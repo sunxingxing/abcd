@@ -487,7 +487,10 @@ export async function verifyNavigationBatch(sources, reference, request) {
     ['ShoppingAvoid', '?.topRect.height', '?.topRect.height + 1'],
     ['ShoppingAvoid', 'this.__windowUtil.aboutToBeDeleted();', 'this.__windowUtil.get();'],
     ['MiniGame', '?.setSystemBarEnabled(false);', '?.setSystemBarEnabled(true);'],
-    ['MiniGame', 'new $value7($phi6, this, "mainWindowInfo")', 'new ObservedPropertyObjectPU($phi6, this, "mainWindowInfo")', {swapAt: capturedClassSite[0]}],
+    // The class is read before its conditional argument; reading it only
+    // after that argument (where the swap happens) must be detected.
+    ['MiniGame', 'new ObservedPropertyObjectPU(($value6 = this.windowUtil)?.mainWindowInfo, this, "mainWindowInfo")',
+      '(($t) => new ObservedPropertyObjectPU($t, this, "mainWindowInfo"))(($value6 = this.windowUtil)?.mainWindowInfo)', {swapAt: capturedClassSite[0]}],
     ['MiniGame', 'this.__mainWindowInfo.set(newValue);', 'this.__windowUtil.set(newValue);', {direct: 'MiniGame'}],
     ['MiniGame', '($value0 = $local0.windowUtil)?.mainWindowInfo', '($value0 = globalThis.windowUtil)?.mainWindowInfo'],
     ['ShoppingFullScreen', '?.setImmersiveType(ImmersiveType.IMMERSIVE);', '?.setImmersiveType(ImmersiveType.NORMAL);'],

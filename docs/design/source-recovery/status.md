@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：派生构造器中读取 `this` 的条件实参（2026-11-04，cc）
+
+- `CallPlanError::kReference`，`kCrossRegionValue`：派生构造器 `super()` 之后，调用的条件实参读取
+  `this`（`log.info(this.a ? "x" : "y")`、`log.info("id:" + this.r?.id())`、`f(this.v ?? s, this.a && this.b)`）。
+  每次 `this` 访问前都有已初始化检查（`throw.ifsupernotcorrectcall`，normal flow 中放置为 `kReceiverGuard`），
+  它阻止了逻辑值融合，于是 callee 读取成为跨区域 root。
+- 修正（logical value 路线与主规划器保持一致）：
+  - `logical_evaluation.cc` 的 `Events`：receiver guard 不是独立事件。与主规划器相同，它的效果属于随后的
+    原生 `this` 访问。
+  - `logical_regions.cc` 的 `OwnedGuard`：选择分支中的 receiver guard（`kRequireInitialized`），只有在同块
+    后续有对 `super()` 结果的 inline 或分支值（phi input）读取时才视为被拥有，检查因此仍在且仅在该读取
+    处执行。孤立的检查仍是屏障。
+- 证据：新 fixture `tests/fixtures/isa/derived_selections`（`?.`、三元、`??`/`&&`，默认与 `-O0`）。harness
+  通过原型 getter 记录 callee getter、每个 `this` 属性 getter 与调用顺序，覆盖抛出的 getter，每级 108 例；
+  5 个变异全部检出。big.abc 10,503 → **10,559**，零回退。cohort 3 条、big.abc 20 条已完整记录的文本变化
+  是条件值内联到其消费者（例如 `new CustomDialogController({..., alignment: c ? A : B, ...})`、
+  `this.phoneNo = (... )?.phoneNumToRegister()`）、`if` 测试中 `!!x` → `x` 以及临时名重编号，均已人工核对等价。
+
 ## ctest 长期失败清理：34 → 2（2026-11-04，cc）
 
 此前 34 个失败项是会话开始时的基线，只被用来防止新增失败。现逐个定位：
