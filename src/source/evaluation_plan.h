@@ -209,6 +209,12 @@ struct EvaluationPlan {
   // objects and phased operand composition share the native forest/placement.
   // Original snapshots, external leaves, effects and catches remain checked.
   std::vector<std::optional<analysis::OpId>> logical_objects;
+  // Effect-snapshot roots re-owned inline by a consumer once a predicate
+  // snapshot at a later operand of that consumer absorbs the intervening
+  // event (`s.charCodeAt($t = ++i)`): the read keeps its place before the
+  // argument. Before logical fusion they are still the original roots;
+  // VerifyPredicateSnapshots re-proves each one's interval.
+  std::vector<std::uint8_t> snapshot_operands;
   LiteralFields literal_fields;
   std::vector<NaNProjection> integer_nans;
   std::optional<ClassSelfOrder> self_order;

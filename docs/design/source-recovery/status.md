@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：调用实参中结果被复用的前缀更新（2026-11-03，cc）
+
+- `CallPlanError::kReference`（原 1,023 条中的主体，如 `s.charCodeAt(++i)` 之后再用 `i`）：
+  成员读 `s.charCodeAt` 在 `inc` 之前执行，`inc` 结果有多处使用。主规划时 `inc` 是独立的 root
+  事件，夹在读与调用之间，于是成员读只能成为 `kEffectSnapshot` root，调用引用不成立。
+- 修正（`predicate_snapshots.cc`）：`BuildPredicateSnapshots` 让某个 consumer 的后续实参成为
+  predicate snapshot（`($v = $arg1, ++$v)`）之后，同一 consumer 更早的、只因该事件才成为
+  effect-snapshot root 的操作数（同块、唯一活跃使用、即此 use、角色可内联），若其事件区间现在
+  恰好接上，就重新内联归该 consumer 所有，标记在 `EvaluationPlan::snapshot_operands`。
+  `BeforeLogicalFusion` 把它们仍报告为原 root，独立的 evaluation 验证器不受影响；
+  `VerifyPredicateSnapshots` 逆序重新推导每个重新内联操作数（必须有已选 snapshot 的后续兄弟，且
+  区间首尾相接）并要求全覆盖。某个 consumer 的任一 snapshot 被撤回时，它的重新内联操作数一并
+  恢复为原 root。
+- 输出：`return $arg0.charCodeAt(($value2 = $arg1, ++$value2)) + $value2;`，保持取方法、数值转换、
+  调用的顺序。
+- 证据：
+  - 新 fixture `tests/fixtures/isa/argument_updates`（默认与 `-O0`）：单个更新实参、计算成员调用、
+    两个更新实参、循环中的转义扫描。harness 记录 getter、`valueOf` 与调用顺序，并覆盖 BigInt、
+    抛出的转换和缺失的方法；引擎 TypeError 按类别比较，因为消息文本会引用源码拼写。
+    有意义的变异全部检出。
+  - big.abc 10,077 → **10,502**，零回退。5 条已完整记录的文本变化只是临时名编号变化
+    （少分配了 root 临时名），代码相同。cohort `csr141/def` 与 `csr140` 逐字节一致。
+- 仍开放：
+  - 后缀形式 `s.charCodeAt(i++) + i`：实参是 `tonumeric` 结果，而 `inc` 位于它与调用之间，
+    却被后面使用，需要另一种放置方式。
+  - `CallPlanError:4` 余 597 条，尚未分类。
+
 ## big.abc：async 完成协议的三种编译布局（2026-11-03，cc）
 
 - **throw 结尾**（`AsyncCompletionCheck::kResolve`）：每条路径都已 return/throw 的 async 体，
