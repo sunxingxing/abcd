@@ -52,6 +52,18 @@ struct AwaitRegionFailure {
 };
 using AwaitRegions = std::variant<std::vector<AwaitRegion>, AwaitRegionFailure>;
 
+// An await protocol whose normal-resume branch targets a later join rather
+// than the instruction after its rejection rethrow (an await that ends one arm
+// of a conditional), and whose join does not read the accumulator. Indices
+// into body.instructions. Shape only: FindAwaitRegions proves the protocol
+// once the caller has made the continuation adjacent. O(I) time.
+struct FarAwaitBranch {
+  std::size_t branch;
+  std::size_t reject;
+};
+[[nodiscard]] std::vector<FarAwaitBranch> FindFarAwaitBranches(
+    const abc::MethodBody& body, std::uint64_t frame_size);
+
 // Requires DecodeMethodBody output. Establishes local await/resume pairing,
 // rejection rethrow and single entry, not ownership of the private async
 // state, catch wrapper or temporary-register liveness. Those must be proved

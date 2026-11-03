@@ -13,7 +13,9 @@ member_literal_methods (object-literal methods inside class member bodies) and
 try_deferred_assign (a try assignment whose final move lies after the protected range) and
 phased_receivers (a try-reassigned value used as a method-call receiver) and
 phased_namespaces (namespace imports in module entries with a top-level try) and
-self_class_arrays (self-referencing classes whose static fields build arrays).
+self_class_arrays (self-referencing classes whose static fields build arrays) and
+async_throw_tails (async bodies ending in a throw; promise copies after constant stores) and
+async_far_joins (awaits ending one arm of an if/else or switch; resume branch targets the join).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -32,7 +34,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'default_calls': 'default_calls.mjs', 'phased_class_accessors': 'phased_class_accessors.mjs',
           'member_literal_methods': 'member_literal_methods.mjs', 'try_deferred_assign': 'try_deferred_assign.mjs',
           'phased_receivers': 'phased_receivers.mjs', 'phased_namespaces': 'phased_namespaces.mjs',
-          'self_class_arrays': 'self_class_arrays.mjs'}
+          'self_class_arrays': 'self_class_arrays.mjs', 'async_throw_tails': 'async_throw_tails.mjs',
+          'async_far_joins': 'async_far_joins.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

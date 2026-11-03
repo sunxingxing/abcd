@@ -1,0 +1,40 @@
+{
+ "fixtures": [
+  {
+   "path": "awaited-dynamic1206.abc",
+   "sha256": "63b8234618f804088644c42ba50f763fcece7564d12d295931c9127a0d01e85b",
+   "source": "awaited.js",
+   "source_sha256": "b1ee5cf8dab00247a0468b9692108d56aa65f78c3eef2b9227ba74d8228b917d",
+   "origin": "constructed",
+   "variant": "awaited",
+   "profile": "DYNAMIC1206"
+  },
+  {
+   "path": "awaited-dynamic2400.abc",
+   "sha256": "ac17801509303e339e513df1aa7b38675aa4a1dedb8cc065ecfccd60db07d47c",
+   "source": "awaited.js",
+   "source_sha256": "b1ee5cf8dab00247a0468b9692108d56aa65f78c3eef2b9227ba74d8228b917d",
+   "origin": "constructed",
+   "variant": "awaited",
+   "profile": "DYNAMIC2400"
+  },
+  {
+   "path": "thrown-dynamic1206.abc",
+   "sha256": "89a8eae47836d2ae4c9b3a6a2e08b30b9e881f71e441d0fd1d7b340d6c663348",
+   "source": "thrown.js",
+   "source_sha256": "d7f01459b6b1bd6731433d51d533716a05ca63dea6f1bee1586d8ed278d4a15a",
+   "origin": "constructed",
+   "variant": "thrown",
+   "profile": "DYNAMIC1206"
+  },
+  {
+   "path": "thrown-dynamic2400.abc",
+   "sha256": "b7ca326086c6c3dc5663c60f83ba99f8cebe930b6335e1e2fd357a7bb67aa5f8",
+   "source": "thrown.js",
+   "source_sha256": "d7f01459b6b1bd6731433d51d533716a05ca63dea6f1bee1586d8ed278d4a15a",
+   "origin": "constructed",
+   "variant": "thrown",
+   "profile": "DYNAMIC2400"
+  }
+ ]
+}

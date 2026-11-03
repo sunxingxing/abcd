@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/async_far_joins/joins-default.abc",
+   "sha256": "6d0476f6427afc0a65816db3a4c3f3bb8dd4822286984d0953aa7d042c5a8267",
+   "source": "tests/fixtures/isa/async_far_joins/joins.js",
+   "source_sha256": "cedc670541e55460c2c776f88d9c7d4001b9b673a09192090a67d3f1494f29af",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=asyncFarJoins",
+    "--source-file=joins.js",
+    "--output=tests/fixtures/isa/async_far_joins/joins-default.abc",
+    "tests/fixtures/isa/async_far_joins/joins.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/async_far_joins/joins-o0.abc",
+   "sha256": "795ec27133c0a323e044643af45bcee2531d24f2771d2357b8c1043125c44ca0",
+   "source": "tests/fixtures/isa/async_far_joins/joins.js",
+   "source_sha256": "cedc670541e55460c2c776f88d9c7d4001b9b673a09192090a67d3f1494f29af",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=asyncFarJoins",
+    "--source-file=joins.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/async_far_joins/joins-o0.abc",
+    "tests/fixtures/isa/async_far_joins/joins.js"
+   ]
+  }
+ ]
+}

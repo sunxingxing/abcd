@@ -5,6 +5,35 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：async 完成协议的三种编译布局（2026-11-03，cc）
+
+- **throw 结尾**（`AsyncCompletionCheck::kResolve`）：每条路径都已 return/throw 的 async 体，
+  编译器不生成末尾 `asyncfunctionresolve; return`，受保护区间以 `throw` 结束。现在整个体保留，
+  该 throw 照常进入完成 catch（`async_completion.cc` 的 `settled_tail`/`body_end`）。
+- **promise 寄存器规范化**（`kResolve`/`kPromiseIdentity`）：新版 ArkTS 编译器几乎在每条指令前
+  `mov v1, v0`，并在 for-of 关闭的 try 前后把 promise 存到别的寄存器再搬回（`mov v14, v0` /
+  `mov v0, v14`）。`NormalizePromiseRegisters` 在正常、挂起与异常边上做 must 数据流，求出每条指令前
+  确定持有 promise 的寄存器（异常边只取可能抛出的指令；标量 move/常量与跳转不抛）。寄存器逐个
+  判定资格：凡读取处都确定持有 promise 才合格（复用的临时寄存器保持普通）；promise 寄存器必须合格，
+  且只被入口 store 与这些拷贝写。合格寄存器之间的拷贝删除，读改名为 promise 寄存器，然后原有
+  布局证明在重建体上运行，报告的 PC 映射回原体。任何一步不成立则原体不变。
+- **远汇合 await**（`kAwaitRegion`/`AwaitRegionError::kUnsupportedShape`）：await 结束 if/else 或
+  switch 的一个分支时，resume 分支直接跳到汇合点，越过另一分支（本地 es2abc 也产生）。
+  `FindFarAwaitBranches`（`await_region.cc`，汇合点不读累加器）找出这些协议；重建时在拒绝 throw
+  后插入与该分支同宽的 `jmp 汇合点`，把分支改指向它，于是协议相邻，`FindAwaitRegions` 与下游
+  消费者不变。插入的跳转报告其 throw 的原 PC（该 throw 属协议，从不保留）。
+  两个重建共享 `Rebuild`（重编号、分支与 try/handler 区间重定基）。
+- 证据：
+  - es2abc fixture `async_throw_tails`（throw 结尾、常量 store 之后的 promise 拷贝）与
+    `async_far_joins`（if/else、switch、嵌套分支中的 await；harness 记录每次结算的微任务 tick 数，
+    使删去 `await` 可被检出），默认与 `-O0`，各 5 个变异全部检出。
+  - 本地 es2abc 不产生的逐指令拷贝布局用测试专用 ABC writer 构造：
+    `tests/isa/async_promise_copies_test.py`（await 协议内与 resolve/return 之间的拷贝、throw 结尾），
+    1206 与 2400 两个 profile；5 个变异全部检出。
+  - big.abc 9,961 → **10,077**，零回退、零文本变化；cohort `csr140/def` 与 `csr139` 逐字节一致。
+- 仍开放：`AwaitRegionError:1` 剩 119 条、`kPromiseIdentity` 51 条、`kResolve` 约 28 条，
+  未逐一分类。
+
 ## big.abc：自引用类静态字段中的数组字面量（2026-11-03，cc）
 
 - `ClassSelfOrderError::kObservation`（75 条）：自引用类的静态字段含数组字面量

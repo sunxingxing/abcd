@@ -65,8 +65,11 @@ struct Matched {
   // prove that register holds exactly that integer on every normal path.
   std::optional<abc::RegisterId> throw_mode;
 };
+// far: the resume branch targets a later join instead of the instruction
+// after the rethrow (an await ending one arm of a conditional). The join's
+// accumulator use is then the caller's to check.
 std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
-                             std::uint64_t frame_size) {
+                             std::uint64_t frame_size, bool far = false) {
   if (sites.size() < kStepCount) return std::nullopt;
   const auto awaited = LiftCoroutineInstruction(sites[kAwait].decoded, frame_size);
   const auto suspended = LiftCoroutineInstruction(sites[kSuspend].decoded, frame_size);
@@ -86,7 +89,7 @@ std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
       CopyRegister(sites[kLoadState], frame_size, false) != *state ||
       CopyRegister(sites[kReloadState], frame_size, false) != *state ||
       CopyRegister(sites[kLoadRejected], frame_size, false) != *result ||
-      ReadsAccumulator(sites[kContinue], frame_size) ||
+      (!far && ReadsAccumulator(sites[kContinue], frame_size)) ||
       !ReadsState(sites[kResume], frame_size, CoroutineReadKind::kResumeValue) ||
       !ReadsState(sites[kReadMode], frame_size, CoroutineReadKind::kResumeMode))
     return std::nullopt;
@@ -110,8 +113,9 @@ std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
   if (!compared_mode || *compared_mode != *mode) return std::nullopt;
   const auto condition = LiftBranchCondition(sites[kBranch].decoded);
   const auto* predicate = std::get_if<UnaryExpression>(&condition);
-  if (!predicate || predicate->op != UnaryOperator::kFalseOrZero ||
-      sites[kBranch].branch_target != sites[kContinue].offset ||
+  const auto& target = sites[kBranch].branch_target;
+  if (!predicate || predicate->op != UnaryOperator::kFalseOrZero || !target ||
+      (far ? *target <= sites[kContinue].offset : *target != sites[kContinue].offset) ||
       sites[kThrow].decoded.opcode != abc::Opcode::kTHROW_PREF_NONE ||
       sites[kThrow].decoded.operand_count != 0)
     return std::nullopt;
@@ -223,6 +227,26 @@ const AwaitRegion* Interior(const std::vector<AwaitRegion>& regions,
   return pc < it->continuation.value ? &*it : nullptr;
 }
 }  // namespace
+
+std::vector<FarAwaitBranch> FindFarAwaitBranches(const abc::MethodBody& body,
+                                                 std::uint64_t frame_size) {
+  std::vector<FarAwaitBranch> found;
+  const auto sites = std::span(body.instructions);
+  for (std::size_t i = 0; i < sites.size(); ++i) {
+    const auto lifted = LiftCoroutineInstruction(sites[i].decoded, frame_size);
+    const auto* transfer = std::get_if<CoroutineTransfer>(&lifted);
+    if (!transfer || transfer->kind != CoroutineTransferKind::kAwait) continue;
+    if (Match(sites.subspan(i), frame_size)) { i += kContinue - 1; continue; }
+    if (!Match(sites.subspan(i), frame_size, true)) continue;
+    const auto target = *sites[i + kBranch].branch_target;
+    const auto join = std::lower_bound(sites.begin(), sites.end(), target,
+        [](const auto& site, abc::CodeOffset pc) { return site.offset < pc; });
+    if (join == sites.end() || join->offset != target || ReadsAccumulator(*join, frame_size)) continue;
+    found.push_back({i + kBranch, i + kThrow});
+    i += kContinue - 1;
+  }
+  return found;
+}
 
 AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profile,
                              std::uint64_t frame_size, std::size_t bytes) {
