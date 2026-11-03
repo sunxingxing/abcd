@@ -1,0 +1,38 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/api12_forms/forms-default.abc",
+   "sha256": "71f6c5a0334582b1bb4b002fe5e62e336a844f3492a9067ed4a6407ac8290c9f",
+   "source": "tests/fixtures/isa/api12_forms/forms.js",
+   "source_sha256": "2ff8a0f67eddaad89e1e150671192a613fc44bb9704b52a774c3f95d696807cb",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--target-api-version=12",
+    "--record-name=api12Forms",
+    "--source-file=forms.js",
+    "--output=tests/fixtures/isa/api12_forms/forms-default.abc",
+    "tests/fixtures/isa/api12_forms/forms.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/api12_forms/forms-o0.abc",
+   "sha256": "286355033768d160181f21ddde2e02c371d215e76aa89126174644b71c5e134c",
+   "source": "tests/fixtures/isa/api12_forms/forms.js",
+   "source_sha256": "2ff8a0f67eddaad89e1e150671192a613fc44bb9704b52a774c3f95d696807cb",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--target-api-version=12",
+    "--record-name=api12Forms",
+    "--source-file=forms.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/api12_forms/forms-o0.abc",
+    "tests/fixtures/isa/api12_forms/forms.js"
+   ]
+  }
+ ]
+}

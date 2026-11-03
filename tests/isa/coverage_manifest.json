@@ -11605,6 +11605,10 @@
     {
       "test": "isa_deprecated_source_test",
       "producer": "tests/isa/deprecated_source_test.py"
+    },
+    {
+      "test": "isa_compiled_sources_test",
+      "producer": "tests/isa/compiled_sources_test.py"
     }
   ]
 }

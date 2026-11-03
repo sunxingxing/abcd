@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/derived_fields/fields-default.abc",
+   "sha256": "fcf56a69f0ec37d22ffcd9da3bd2fdaf9659737727910e32dcef1a91ba099c30",
+   "source": "tests/fixtures/isa/derived_fields/fields.js",
+   "source_sha256": "207057e36a74fa6ecfb80a82d6d2367ffb5477bd0393c7cb0956eab8d092f88f",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=derivedFields",
+    "--source-file=fields.js",
+    "--output=tests/fixtures/isa/derived_fields/fields-default.abc",
+    "tests/fixtures/isa/derived_fields/fields.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/derived_fields/fields-o0.abc",
+   "sha256": "0fe27f9bfd39ffd8cd50cab07df6f9f7a39694453f438204e8a3d622a6895741",
+   "source": "tests/fixtures/isa/derived_fields/fields.js",
+   "source_sha256": "207057e36a74fa6ecfb80a82d6d2367ffb5477bd0393c7cb0956eab8d092f88f",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=derivedFields",
+    "--source-file=fields.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/derived_fields/fields-o0.abc",
+    "tests/fixtures/isa/derived_fields/fields.js"
+   ]
+  }
+ ]
+}

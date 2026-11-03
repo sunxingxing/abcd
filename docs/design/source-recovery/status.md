@@ -1,9 +1,35 @@
 # 当前状态
 
-更新时间：2026-10-30。本页只记录当前事实、阻塞项和证据索引。
+更新时间：2026-11-03。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
+
+## 派生类构造器中的实例字段；家族写入归属实例初始化器（2026-11-03，cc；InstanceInitializationError 阻塞）
+
+- 派生构造器：es2panda 在每个直接 `super()` 之后紧接着发出 `CALLINIT`。
+  `ProjectDerivedInstanceInitialization` 要求 SUPERCALLTHISRANGE/wide/SUPERCALLSPREAD/
+  SUPERCALLFORWARDALLARGS 之后只有对结果的寄存器移动、至多一个
+  `THROW.IFSUPERNOTCORRECTCALL 1`，然后是对该结果的 `LDLEXVAR 0, slot; CALLINIT`；窗口内
+  不允许分支目标、try 边界或 handler，槽位不允许有其他读取。原生 `super()` 先绑定 this
+  再初始化字段（ECMA-262 SuperCall 第 9-10 步），因此每一对指令都换成 NOP。箭头函数里的
+  super 和被 try 切开的窗口仍然拒绝。
+- 基类构造器入口前缀额外接受 rest 参数拷贝（只从本帧实参分配，不执行用户代码）；默认参数
+  表达式仍然拒绝，因为原生 [[Construct]] 会先初始化字段、后求值默认参数。
+- 家族写入覆盖：实例初始化器的 DEFINEMETHOD 归属其类创建（与静态初始化器相同），它的环境
+  存储由原生字段语法消费，不打印。`VerifyLexicalStores` 以排序输入接收这些已消费的存储，
+  逐条二分校验。此前，只要记录的家族里还有第二个成员（例如带字段的类旁边有一个导出函数），
+  整条记录都会被拒绝。
+- 证据：
+  - 新测试 `isa_compiled_sources_test`（合并原 api12_forms）：`derived_fields`（带参数、
+    spread、隐式构造器、两个分支中的 super；default 与 O0），比较实例自有属性的顺序与
+    descriptor；四个植入的变异全部检出。
+  - `class_initializer_composition` 中的 `instance_derived` 由拒绝转为发布，并通过 8 个场景
+    的 Node 差分。
+  - cohort 620 → 620，无回退、无文本变化；big.abc complete 8440，无回退、无文本变化。
+  - 全量 ctest 有 35 个失败，与 HEAD（f084b69c）在同一集合上逐一相同，没有新增。
+    `isa_misc_evidence_test` 在 HEAD 已失败：`array_pattern-O0` 已经可以发布，测试期望过时。
+- 仍然拒绝：捕获环境的初始化器、private names、箭头中的 super、try 内的 super。
 
 ## 已废弃指令：统一的操作数来源槽（2026-10-30，cc；用户决定"支持 + 手工构造 fixture"）
 
