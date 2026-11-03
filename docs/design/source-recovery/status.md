@@ -5,6 +5,21 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：自引用的派生类（2026-11-03，cc）
+
+- `ClassInitializerError::kFlow`（496 条）的主因：派生类（`class F extends Exception`）带静态
+  字段且引用自身名字。`FindClassSelfStores` 只认基类：要求类创建紧跟类作用域环境分配；
+  而派生类的 heritage 读取与其 TDZ guard 位于两者之间（规范中 heritage 本来就在新的
+  class scope 里求值）。
+- 修正（`class_self.cc`）：分配到创建之间允许一条线性的 heritage 事件链；不得创建函数/类、
+  读取新环境本身（depth 0）、写任何环境或 push/pop 环境。其余检查不变。
+- 证据：
+  - 新 fixture `tests/fixtures/isa/derived_self`（三个源文件，默认与 `-O0`）与 Node 差分
+    `derived_self.mjs`；改 heritage、改静态初值两种变异均被检出。
+  - big.abc 8,968 → **9,084**，零回退、零文本变化；cohort `csr131/def` 与 `csr130/def` 逐字节一致。
+- 已知限制（基类同样存在，HEAD 即拒绝）：同一模块中一个类的静态初始化读取自身名字，
+  另一个类又需要 closed self order 时，`SelfOrder` 在前者处提前返回，后者拿不到证书。
+
 ## big.abc：phased 中选择之前的实参（2026-11-03，cc）
 
 - 剩余 `CallPlanError::kReference` 中最大的 phased 形态来自装饰器降级：

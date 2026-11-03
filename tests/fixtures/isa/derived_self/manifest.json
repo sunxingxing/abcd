@@ -1,0 +1,98 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/derived_self/classes-default.abc",
+   "sha256": "8d80a52bedfbfd08658e4250db41aeadb87ea32053aeb959ffc6e6afd116721e",
+   "source": "tests/fixtures/isa/derived_self/classes.js",
+   "source_sha256": "44645ef425b2396cf3f4dca025e983ee8bc6d173f76b8b750cce745017b24854",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=derivedSelf",
+    "--source-file=classes.js",
+    "--output=tests/fixtures/isa/derived_self/classes-default.abc",
+    "tests/fixtures/isa/derived_self/classes.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/derived_self/classes-o0.abc",
+   "sha256": "e1d2e2c094f989fb5ac400fe26ec41f9b38b2874c28cf064080649d32923b6ee",
+   "source": "tests/fixtures/isa/derived_self/classes.js",
+   "source_sha256": "44645ef425b2396cf3f4dca025e983ee8bc6d173f76b8b750cce745017b24854",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=derivedSelf",
+    "--source-file=classes.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/derived_self/classes-o0.abc",
+    "tests/fixtures/isa/derived_self/classes.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/derived_self/early-default.abc",
+   "sha256": "287d2330147e6f3e0ca77465c9e943f6ad7d6ef4046449e1cd4bb5f5cc81a479",
+   "source": "tests/fixtures/isa/derived_self/early.js",
+   "source_sha256": "48cfdfef1bdfb425f6be91090aff4eaaa66262b85196093b7af411c3a5213d0a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=derivedEarly",
+    "--source-file=early.js",
+    "--output=tests/fixtures/isa/derived_self/early-default.abc",
+    "tests/fixtures/isa/derived_self/early.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/derived_self/early-o0.abc",
+   "sha256": "5b1d8c59e961888ef45a4739b4016662a012cd7c89f9b7d75604143324bae0ab",
+   "source": "tests/fixtures/isa/derived_self/early.js",
+   "source_sha256": "48cfdfef1bdfb425f6be91090aff4eaaa66262b85196093b7af411c3a5213d0a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=derivedEarly",
+    "--source-file=early.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/derived_self/early-o0.abc",
+    "tests/fixtures/isa/derived_self/early.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/derived_self/tagged-default.abc",
+   "sha256": "095f0b93e26dbca222c5d7a9bfc87af475ed3fd95cb41965bc37208127868289",
+   "source": "tests/fixtures/isa/derived_self/tagged.js",
+   "source_sha256": "37e55d1437264ca711443d3a120ab5c80c6b71111a0344c80da063429b251380",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=derivedTagged",
+    "--source-file=tagged.js",
+    "--output=tests/fixtures/isa/derived_self/tagged-default.abc",
+    "tests/fixtures/isa/derived_self/tagged.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/derived_self/tagged-o0.abc",
+   "sha256": "462f08bd9d1b2f44feee2bd7ce352f98bbbb50f909f9f0cc9bed606cd9b478d5",
+   "source": "tests/fixtures/isa/derived_self/tagged.js",
+   "source_sha256": "37e55d1437264ca711443d3a120ab5c80c6b71111a0344c80da063429b251380",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=derivedTagged",
+    "--source-file=tagged.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/derived_self/tagged-o0.abc",
+    "tests/fixtures/isa/derived_self/tagged.js"
+   ]
+  }
+ ]
+}

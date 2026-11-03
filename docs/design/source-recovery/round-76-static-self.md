@@ -123,3 +123,29 @@ record metadata, standalone `probe.cc` / `probe.log`, build/test logs, fresh
 exploration exports and the per-record comparison report. The probe uses
 existing analysis APIs with their normal budgets; it is diagnostic, not a new
 production algorithm. No production buffers or asymptotic costs were changed.
+
+## Derived classes (2026-11-03)
+
+`FindClassSelfStores` used to certify a self store only when the class
+creation was the immediate effect successor of the class-scope environment
+allocation, which held only for base classes (`heritage == Hole`). A derived
+class evaluates its heritage inside the fresh class scope (ECMA-262
+ClassDefinitionEvaluation: classScope is created first, then
+ClassHeritage is evaluated in it), so es2abc places the heritage read and
+its TDZ guard between `newlexenv` and `defineclasswithbuffer`.
+
+The allocation-to-creation interval may now be a single linear predecessor
+chain of heritage events. None of them may create a function or class (which
+could capture the fresh environment), read the fresh environment itself
+(depth 0; outer bindings such as a captured base class are depth >= 1), store
+to any environment, or push/pop one. The creation-to-store adjacency and
+every later check are unchanged.
+
+A module where one class's static initializer reads its own name (a captured
+class-inner initializer) while another class needs the closed self order is
+still refused, for base and derived classes alike. `SelfOrder` stops at the
+captured initializer, so the other class gets no certificate.
+
+Evidence: `tests/fixtures/isa/derived_self` (`classes.js`, `early.js`,
+`tagged.js`, default and `-O0`), Node differential `derived_self.mjs`; a wrong
+heritage and a changed static initializer are detected.

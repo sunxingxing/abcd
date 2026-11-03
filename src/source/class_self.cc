@@ -100,12 +100,34 @@ std::variant<ClassSelfStores, ClassSelfError> FindClassSelfStores(
       // Shared past identity and future must-reach discharge the private
       // allocation-to-store interval. Equal counts or block layout cannot prove
       // no observer, bypass, divergence or an earlier allocation activation.
-      if (creation.use_count != 1 || order.before[source->op.value] != EffectPredecessor{local->allocation} ||
-          order.after[local->allocation.value] != source->op ||
-          order.before[store->value] != EffectPredecessor{source->op} ||
-          order.after[source->op.value] != *store) continue;
+      // A derived class evaluates its heritage inside the fresh class scope
+      // (ECMA-262 ClassDefinitionEvaluation steps 5-8), so that evaluation's
+      // own linear effects may lie between allocation and creation. None may
+      // create a closure or class (which could capture the new environment),
+      // read the new environment itself (depth 0; outer bindings such as a
+      // captured base class are depth >= 1), store to any environment, or
+      // push/pop one; the chain must be one predecessor path.
       const auto* heritage = std::get_if<ValueId>(&graph.uses[creation.first_use.value].operand);
-      if (!heritage || graph.values[heritage->value].domain != ValueKinds::Hole()) continue;
+      const bool derived = !heritage || graph.values[heritage->value].domain != ValueKinds::Hole();
+      if (creation.use_count != 1 || order.before[store->value] != EffectPredecessor{source->op} ||
+          order.after[source->op.value] != *store) continue;
+      bool linear = true;
+      for (auto at = source->op;;) {
+        step();
+        const auto* previous = std::get_if<OpId>(&order.before[at.value]);
+        if (!previous || order.after[previous->value] != at) { linear = false; break; }
+        if (*previous == local->allocation) break;
+        const auto& event = graph.ops[previous->value];
+        if (!derived || std::holds_alternative<ValueFunctionCreation>(event.operation) ||
+            std::holds_alternative<ValueClassCreation>(event.operation) ||
+            (std::holds_alternative<ValueLexicalLoad>(event.operation) &&
+             std::get<ValueLexicalLoad>(event.operation).address.depth.value == 0) ||
+            std::holds_alternative<ValueLexicalStore>(event.operation) ||
+            std::holds_alternative<ValueEnvironmentPush>(event.operation) ||
+            std::holds_alternative<ValueEnvironmentPop>(event.operation)) { linear = false; break; }
+        at = *previous;
+      }
+      if (!linear) continue;
       bool observed = false;
       for (std::uint32_t j = 0; j < cell.count; ++j) {
         step(); const auto& access = cells.accesses[cell.first+j];
