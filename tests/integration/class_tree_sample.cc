@@ -95,7 +95,20 @@ int main(int argc, char** argv) {
     const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
     FunctionSyntax syntax{};
     syntax.identity = identity; syntax.method = index.methods[creator->value].offset;
-    syntax.owner = {1}; syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
+    // The synthetic creation root needs an owner distinct from every member
+    // tree of the actual class definition (the family planner rejects
+    // duplicate owners), as a real creating family root has.
+    std::uint32_t root_owner = 0;
+    const auto reserve = [&](const std::optional<PreparedFamily>& family) {
+      if (family) for (const auto& member : family->Family().members)
+        root_owner = std::max(root_owner, member.tree.owner.value + 1);
+    };
+    // Member families are attached only after the parent AST (see below), so
+    // read their owners from a prepared copy of the same definition.
+    const auto owners = prepare();
+    reserve(owners.constructor);
+    for (const auto& member : owners.members) reserve(member);
+    syntax.owner = {root_owner}; syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
     auto constructed = BuildFunctionTree(graph, control, plan, syntax, {constants});
     if (const auto* error = std::get_if<FunctionTreeFailure>(&constructed)) {
       std::cerr << "creation AST failure " << static_cast<unsigned>(error->kind) << '\n'; return 1;
@@ -135,7 +148,11 @@ int main(int argc, char** argv) {
     definition->callable = CallableKind::kBaseConstructor;
     const auto printed = PrintFunctionTree(root, std::cout);
     if (const auto* error = std::get_if<TreePrintFailure>(&printed)) {
-      std::cerr << "creation AST print failure " << static_cast<unsigned>(*error) << '\n'; return 1;
+      std::cerr << "creation AST print failure " << static_cast<unsigned>(error->kind) << " site "
+                << static_cast<unsigned>(error->site) << " cause " << error->cause.index();
+      if (const auto* structure = std::get_if<TreeStructureError>(&error->cause))
+        std::cerr << " structure " << static_cast<unsigned>(*structure);
+      std::cerr << '\n'; return 1;
     }
     const auto& positions = std::get<PrintedFunction>(printed);
     Check(positions.class_members.size() == 3);

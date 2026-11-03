@@ -2215,6 +2215,10 @@ class FlowCheck {
       const auto* assignment = std::get_if<AssignmentExpr>(&expression.expression);
       if (!assignment || !sources[assignment->value.value]) continue;
       const auto source = *sources[assignment->value.value];
+      // A receiver snapshot reuses the native receiver and has no save; an
+      // assignment of that receiver (e.g. `super(...)` stored into a captured
+      // cell) is an ordinary store, checked by its own flow.
+      if (ReceiverRoot(source, assignment->value) != ReceiverValue::kNone) continue;
       Require(expression.origin.value == graph_.ops[source.value].origin.value, Error::kSnapshot);
       RootExpression(source, ExprId{static_cast<std::uint32_t>(i)});
     }

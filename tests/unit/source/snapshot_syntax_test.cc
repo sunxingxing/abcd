@@ -106,7 +106,14 @@ int main() {
       for (std::size_t i = 0; i < plan.omitted_by.size(); ++i) if (plan.omitted_by[i]) {
         const auto base = plan.Base(syntax.tree, *plan.omitted_by[i]);
         Check(positions.expressions[i] == GeneratedRange{positions.expressions[base.value].end, positions.expressions[base.value].end});
-      } else Check(positions.expressions[i].begin < positions.expressions[i].end);
+      } else {
+        // `saved` is reassigned before any read, so its pure initializer
+        // (`let saved = seed`) is a dead store printed as `let saved;`. Only
+        // that initializer may have an empty range.
+        const auto& declaration = std::get<DeclarationStmt>(syntax.tree.statements[1].statement);
+        Check(positions.expressions[i].begin < positions.expressions[i].end ||
+              (declaration.initializer && declaration.initializer->value == i));
+      }
       std::ostringstream mapping; tools::WriteTreePositions(mapping, syntax.tree, positions); Check(bool(mapping));
       const auto json = nlohmann::json::parse(mapping.str());
       for (std::size_t i = 0; i < plan.omitted_by.size(); ++i) if (plan.omitted_by[i])

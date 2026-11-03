@@ -177,14 +177,22 @@
       "causes": [
         {
           "domain": "abcd::source::PhasedMethodError",
-          "value": 5
+          "value": 6
         },
         {
-          "domain": "abcd::source::ExceptionPlanError",
-          "value": 2
+          "domain": "abcd::source::ExceptionControlError",
+          "value": 4
         },
         {
-          "domain": "abcd::analysis::CatchRegionError",
+          "domain": "abcd::source::CompletionPortError",
+          "value": 7
+        },
+        {
+          "domain": "abcd::source::CloseCompletionError",
+          "value": 4
+        },
+        {
+          "domain": "abcd::source::CloseEntryError",
           "value": 1
         }
       ]
@@ -233,21 +241,8 @@
         5115,
         5371
       ],
-      "source_status": 3,
-      "causes": [
-        {
-          "domain": "abcd::source::EvaluationError",
-          "value": 2
-        },
-        {
-          "domain": "abcd::source::EvaluationObligation",
-          "value": 0
-        },
-        {
-          "domain": "abcd::source::EvaluationShapeError",
-          "value": 0
-        }
-      ]
+      "source_status": 0,
+      "causes": []
     },
     {
       "source": "tests/fixtures/isa/misc_evidence/symbol.js",

@@ -296,6 +296,18 @@ inline SourceEffects NormalValueEffects(const TreeExpression& expression,
     return CallbackEffects();
   },expression);
 }
+// False only where NormalValueEffects is a constant of the node type: fresh
+// aggregates and function creation (`allocation`), whose children own their
+// own effects. Their operand kinds can never change this event's effect, so a
+// solver need not wake it on each operand (an N-field literal would otherwise
+// cost N edges for each of its N definition events).
+inline bool NormalValueEffectsReadOperands(const TreeExpression& expression) {
+  return !std::visit([](const auto& node) {
+    using T = std::decay_t<decltype(node)>;
+    return std::is_same_v<T,EmptyArrayExpr>||std::is_same_v<T,EmptyObjectExpr>||
+        std::is_same_v<T,ObjectExpr>||std::is_same_v<T,ArrayExpr>||std::is_same_v<T,FunctionExpr>;
+  },expression);
+}
 inline ExpressionEvaluation NormalValueEvaluation(const TreeExpression& expression,
     std::span<const analysis::ValueKinds> kinds,ResourceFailureScope resources) {
   return NormalValueEffects(expression,kinds,resources).Evaluation();

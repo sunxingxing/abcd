@@ -202,7 +202,7 @@ void SettlementAndFailures() {
     test::Check(std::get<SemanticFailure>(LiftSemanticInstruction(
         site, kProfile, 1)).kind == SemanticError::kMalformedInstruction);
     test::Check(std::get<SemanticFailure>(LiftSemanticInstruction(
-        site, abc::ProfileId::kDynamic2400, kFrameSize)).kind == SemanticError::kUnsupportedProfile);
+        site, abc::ProfileId::kStatic0107, kFrameSize)).kind == SemanticError::kUnsupportedProfile);
   }
   auto enter = test::Body({0xae}).instructions.front();
   enter.decoded.operand_count = 1;

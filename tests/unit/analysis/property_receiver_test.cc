@@ -1,10 +1,12 @@
+#include <source_location>
+#include <cstdio>
 #include "abcd/analysis/property_receiver.h"
 
 #include <cstdlib>
 
 namespace {
-void Check(bool value) {
-  if (!value) std::abort();
+void Check(bool value, std::source_location where = std::source_location::current()) {
+  if (!value) { std::fprintf(stderr, "check failed at %u\n", static_cast<unsigned>(where.line())); std::abort(); }
 }
 abcd::abc::MethodBody Body(std::initializer_list<std::uint8_t> bytes) {
   abcd::abc::MethodBody body;
@@ -55,11 +57,12 @@ int main() {
   result = std::get<std::vector<PropertyReceiver>>(
       ProvePropertyReceivers(invocation, 3, abc::RegisterId{2}));
   Check(result.size() == 1 && result[0].origin == ReceiverOrigin::kEntryThis);
-  // Keep the unknown-instruction barrier test on a valid, still unsupported
-  // DYNAMICIMPORT encoding. GETTEMPLATEOBJECT now has a modeled result;
-  // this independent unmodeled-effect witness must still erase aliases.
-  constexpr auto kImport = static_cast<std::uint8_t>(abc::Opcode::kDYNAMICIMPORT);
-  const auto unknown = Body({0x60, 2, 0x61, 0, kImport, 0xdb, 0, 0, 0, 0, 0x65});
+  // Keep the unknown-instruction barrier test on a valid instruction that
+  // stays unsupported: JSTRICTEQZ_IMM8 is non-executable on the pinned
+  // runtime (non_executable.h); here it targets the next instruction.
+  // DYNAMICIMPORT and GETTEMPLATEOBJECT, used before, are modeled now; this
+  // independent unmodeled-effect witness must still erase aliases.
+  const auto unknown = Body({0x60, 2, 0x61, 0, 0x52, 2, 0xdb, 0, 0, 0, 0, 0x65});
   result = std::get<std::vector<PropertyReceiver>>(
       ProvePropertyReceivers(unknown, 3, abc::RegisterId{2}));
   Check(result.size() == 1 && result[0].origin == ReceiverOrigin::kUnknown);

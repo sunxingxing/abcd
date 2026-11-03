@@ -126,7 +126,7 @@ for (const {source} of reports) {
   // Corrupt the receiver cell while preserving the real super invocation and
   // its saved result, whether saving is nested or occurs in an earlier statement.
   const changed = source.replace(
-    /(\$local\d+ = )(this|\(\$value\d+ = super\([^)]*\)\)|\$value\d+)(;)/,
+    /(\$local\d+ = )(this|\(\$value\d+ = super\([^)]*\)\)|super\([^)]*\)|\$value\d+)(;)/,
     '$1($2, null)$3');
   assert.notEqual(changed, source);
   assert.doesNotThrow(() => new vm.Script(`(class Type extends Parent { ${changed} })`));

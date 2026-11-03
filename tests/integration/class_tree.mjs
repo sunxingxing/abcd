@@ -9,7 +9,8 @@ assert.equal(createHash('sha256').update(readFileSync(abc)).digest('hex'),
   '8de95a4c6579b38133367422d43ffac146cba5e8222a874df4c3d7942380dc6a');
 const run = spawnSync(tool, [abc, '16948', '1'], {encoding: 'utf8', timeout: 60_000});
 assert.equal(run.status, 0, run.stderr);
-assert.match(run.stdout, /class\s*\{/);
+// The class keeps its recovered name (`class IconInfo {`), or none.
+assert.match(run.stdout, /class(\s+IconInfo)?\s*\{/);
 assert.match(run.stdout, /constructor\(info, icon\)/);
 assert.match(run.stdout, /getInfo\(\)/);
 assert.match(run.stdout, /getIcon\(\)/);

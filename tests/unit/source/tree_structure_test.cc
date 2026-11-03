@@ -1,3 +1,5 @@
+#include <source_location>
+#include <cstdio>
 #include "../../../src/source/tree_structure.h"
 #include "../../../src/source/tree_labels.h"
 #include "../../../src/source/family_print.h"
@@ -10,7 +12,9 @@
 namespace {
 using namespace abcd;
 using namespace abcd::source;
-void Check(bool condition) { if (!condition) std::abort(); }
+void Check(bool condition, std::source_location where = std::source_location::current()) {
+  if (!condition) { std::fprintf(stderr, "check failed at %u\n", static_cast<unsigned>(where.line())); std::abort(); }
+}
 FunctionTree Minimal() {
   FunctionTree tree{};
   tree.callable = CallableKind::kFunction;
@@ -26,10 +30,11 @@ FunctionTree Minimal() {
   tree.children.push_back({1});
   return tree;
 }
-void Expect(const FunctionTree& tree, TreeStructureError expected) {
+void Expect(const FunctionTree& tree, TreeStructureError expected,
+            std::source_location where = std::source_location::current()) {
   const auto checked = VerifyTreeStructure(tree);
-  Check(std::holds_alternative<TreeStructureError>(checked));
-  Check(std::get<TreeStructureError>(checked) == expected);
+  Check(std::holds_alternative<TreeStructureError>(checked) &&
+        std::get<TreeStructureError>(checked) == expected, where);
 }
 void SuperContext() {
   for (const unsigned count : {0U, 1U, 200U, 201U, 402U}) {
@@ -110,10 +115,13 @@ void InferredNames() {
   }
   auto tree = Minimal(); tree.inferred_name = NameId{0};
   Expect(tree, TreeStructureError::kName);
-  tree.names.emplace_back(u"run"); tree.callable = CallableKind::kMethod;
-  Expect(tree, TreeStructureError::kUnsupportedSyntax);
-  tree.callable = CallableKind::kGeneratorMethod;
-  Expect(tree, TreeStructureError::kUnsupportedSyntax);
+  tree.names.emplace_back(u"run");
+  // A method without a self binding may carry its runtime name: an
+  // object-literal method, printed only as its key (8cc3e103).
+  for (const auto kind : {CallableKind::kMethod, CallableKind::kAsyncMethod, CallableKind::kGeneratorMethod}) {
+    tree.callable = kind;
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  }
   tree.callable = CallableKind::kFunction; tree.self = SymbolId{0};
   Expect(tree, TreeStructureError::kBinding); // Self still requires an actual immutable symbol/scope.
 }
@@ -351,6 +359,11 @@ void BlockExits() {
       tree.statements.push_back({LoopStmt{{loop.value + 1}}, {0}});
       tree.statements.push_back({BlockStmt{scope, static_cast<std::uint32_t>(tree.children.size()), 1}, {0}});
     }
+    // An observable statement keeps the labelled loop from being elided as
+    // inert (an effect-free terminating loop prints as nothing).
+    std::get<BlockStmt>(tree.statements.back().statement).child_count = 2;
+    tree.children.push_back(StmtId{static_cast<std::uint32_t>(tree.statements.size())});
+    tree.statements.push_back({DebuggerStmt{}, {0}});
     const StmtId exit{static_cast<std::uint32_t>(tree.statements.size())};
     tree.statements.push_back({BreakStmt{{1}}, {0}}); tree.children.push_back(exit);
     Check(std::holds_alternative<TreeStorage>(AssignTreeLabels(tree)));
