@@ -116,7 +116,7 @@ template<bool Outcomes> class Relation {
       std::span<const CompletionEntry> entries,std::span<const CompletionExit> exits,
       CompletionRelationBudget budget,CloseOutcomeQuery query={})
       : flow_(flow),ssa_(ssa),entries_(entries),arena_(budget.resources),raw_(body,arena_),
-        values_(arena_),raw_to_flow_(arena_.Resource()),flow_to_raw_(arena_.Resource()),
+        values_(arena_,ssa.Values().size()),raw_to_flow_(arena_.Resource()),flow_to_raw_(arena_.Resource()),
         outgoing_(arena_.Resource()),phi_count_(arena_.Resource()),fallback_(arena_.Resource()),phi_index_(
           detail::CompletionLess<PhiKey>{&arena_},arena_.Resource()),
         exits_(detail::CompletionLess<CompletionExit>{&arena_},arena_.Resource()),

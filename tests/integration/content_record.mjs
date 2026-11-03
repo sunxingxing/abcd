@@ -6,6 +6,7 @@ import {stripTypeScriptTypes} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {mapPool, runWorker} from './worker_pool.mjs';
 
 const [tool, root] = process.argv.slice(2), abc = join(root, 'modules.abc');
 const index = JSON.parse(readFileSync(new URL('../corpus/abc-index.json', import.meta.url)));
@@ -51,14 +52,15 @@ for (const pattern of [/class Content extends/, /constructor\(parent, params, __
   /Array\.from\(/, /index % colors\.length/, /JSON\.stringify\(image\) \+ index/]) assert.match(sources.Content, pattern);
 
 const worker = fileURLToPath(new URL('./content_record_worker.mjs', import.meta.url));
-const run = request => JSON.parse(execFileSync(process.execPath, ['--experimental-vm-modules', worker], {
-  input: JSON.stringify({sources, reference, request}), encoding: 'utf8', timeout: 60_000,
-  maxBuffer: 8 * 1024 * 1024, stdio: 'pipe',
-}));
-const {inventory, counts} = run({phase: 'inventory', first: 0, count: 0});
+// Independent batch processes; worker_pool.mjs bounds concurrency and keeps
+// rows in batch order.
+const run = request => runWorker(['--experimental-vm-modules', worker], JSON.stringify({sources, reference, request}));
+const {inventory, counts} = await run({phase: 'inventory', first: 0, count: 0});
 const result = {cases: 0, faults: 0, swaps: 0, assignments: 0, mutations: 0};
-for (const [phase, count] of Object.entries(inventory)) for (let first = 0; first < count; first += 64) {
-  const row = run({phase, first, count: Math.min(64, count - first)});
+const batches = [];
+for (const [phase, count] of Object.entries(inventory)) for (let first = 0; first < count; first += 64)
+  batches.push({phase, first, count: Math.min(64, count - first)});
+for (const row of await mapPool(batches, run)) {
   assert.deepEqual(row.counts, counts); assert.deepEqual(row.inventory, inventory);
   for (const key of Object.keys(result)) result[key] += row[key];
 }

@@ -38,10 +38,15 @@ class RawEventArena {
   void Observe(std::size_t bytes) { memory_.Observe(bytes); }
   // Before the first charged operation only; preserves a caller's admission bound.
   void LimitWork(std::uint64_t limit);
-  void Step(std::uint64_t units = 1);
+  // Inline: charged on every comparison of the hot completion relation.
+  void Step(std::uint64_t units = 1) {
+    if (units > left_) [[unlikely]] WorkLimit();
+    left_ -= units;
+  }
   std::uint64_t Work() const { return initial_ - left_; }
   std::uint64_t RemainingWork() const { return left_; }
  private:
+  [[noreturn]] static void WorkLimit();
   detail::IdfScratch memory_;
   std::uint64_t left_, initial_;
 };

@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 测试耗时：图测试并行化与补全关系热点（2026-11-03，cc；用户要求"测试太久，请修复"）
+
+- 原因：全量 ctest（`-j 6`）墙钟 3392 s。其中约 2500 s 来自 10 个图测试：它们 RUN_SERIAL，
+  每个都串行地为每个 batch 启动新的 Node worker（单个 shopping 分片约 550 s）。另外，
+  `abc_structure` 处理 NodeAPILoadModuleWithInfo 需要 45 s，三个 CLI 测试会重复导出它。
+- 测试侧，不改变任何用例与断言：
+  - 新增 `tests/integration/worker_pool.mjs`。每个 batch 仍然是独立进程，保留原有的 60 s
+    超时；并发数由 `ABCD_GRAPH_WORKERS` 控制（默认 1）。RUN_SERIAL 的测试取 6-8；非串行
+    测试取 3，并通过 PROCESSORS 3 预留 CTest 槽位。
+  - navigation、window、community、content 四个 harness 改用该池，结果按请求顺序汇总。
+  - 每个 trace 事件的实参只 normalize 一次，输出逐字节一致。
+  - `result_cache.mjs` 的键改为入口模块的传递闭包，不再是整个目录：修改无关 harness 不再
+    使全部缓存失效。路径无法静态跟踪时退回整个目录。
+- 引擎侧（输出逐字节一致）：
+  - `BasicCompletionValues` 的节点 intern 由有序 map 改为哈希；
+  - trie 深度由固定 32 层改为 bit_width(SSA 值数量)，越界键报 kInput；
+  - `RawEventArena::Step` 内联。
+  - NodeAPILoadModuleWithInfo 45 s → 13 s；big.abc 导出 311 s → 223 s，新旧二进制输出
+    0 文件差异；cohort 620 无文本变化。
+- 结果：
+  - 关闭缓存时，10 个图测试 805 s 全部通过（shopping 分片 550 s → 139 s，window 232 → 60，
+    community_ability 209 → 74，content 174 → 51）。
+  - 全量 ctest 命中缓存时墙钟 455 s，冷启动约 1200 s（此前 3392 s）。
+  - 失败集合与 HEAD 相同（35 个）。
+
 ## 派生类构造器中的实例字段；家族写入归属实例初始化器（2026-11-03，cc；InstanceInitializationError 阻塞）
 
 - 派生构造器：es2panda 在每个直接 `super()` 之后紧接着发出 `CALLINIT`。

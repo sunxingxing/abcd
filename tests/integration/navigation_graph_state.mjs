@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 import {isDeepStrictEqual, types} from 'node:util';
 import {navigationWindow} from './navigation_window.mjs';
+import {mapPool, runWorker} from './worker_pool.mjs';
 
 const indexName = 'default/src/main/ets/pages/Index';
 const pageNames = ['Shopping', 'ShoppingAvoid', 'MiniGame', 'ShoppingFullScreen'];
@@ -68,7 +68,9 @@ export async function exerciseNavigation(sources, config = {}) {
   };
   let components, subscribers, windowSurfaces, leafTypes;
   const event = (name, ...args) => {
-    ++events; sites.push([events, name, ...args.map(normalize)]); trace.push([name, ...args.map(normalize)]);
+    // Normalize once; sites and trace share the read-only descriptions.
+    const values = args.map(normalize);
+    ++events; sites.push([events, name, ...values]); trace.push([name, ...values]);
     if (events === config.swapAt) {
       for (const [name, value] of components[1]) context[name] = value;
       context.SubscriberManager = subscribers[1];
@@ -545,18 +547,16 @@ export async function verifyNavigationBatch(sources, reference, request) {
 
 export async function verifyNavigationGraph(sources, reference, {connected = false, allViews = false, shard = {index: 0, count: 1}} = {}) {
   const worker = fileURLToPath(new URL('./navigation_graph_worker.mjs', import.meta.url));
-  const run = request => {
+  const input = request => JSON.stringify({sources, reference, request: {...request, connected, allViews}});
+  const run = async request => {
     try {
-      return JSON.parse(execFileSync(process.execPath, ['--experimental-vm-modules', worker], {
-        input: JSON.stringify({sources, reference, request: {...request, connected, allViews}}), encoding: 'utf8', timeout: 60_000,
-        maxBuffer: 8 * 1024 * 1024, stdio: 'pipe',
-      }));
+      return await runWorker(['--experimental-vm-modules', worker], input(request));
     } catch (error) {
       error.message = `${request.phase} batch ${request.first} count ${request.count}: ${error.message}`;
       throw error;
     }
   };
-  const {counts, inventory, boundaries} = run({phase: 'inventory', first: 0, count: 0});
+  const {counts, inventory, boundaries} = await run({phase: 'inventory', first: 0, count: 0});
   const result = {cases: 0, faults: 0, swaps: 0, assignments: 0, mutations: 0};
   const selectedCounts = {};
   // A 64-case worker exceeded the existing sixty-second limit while four
@@ -566,18 +566,26 @@ export async function verifyNavigationGraph(sources, reference, {connected = fal
   // Partition the entire independent case inventory, not selected examples.
   // Adjacent integer ranges cover each phase exactly once across all shards;
   // each worker still has the original bounded batch and sixty-second limit.
+  // Batches are independent processes: worker_pool.mjs bounds how many run
+  // at once and returns rows in batch order.
+  const batches = [];
   for (const [phase, count] of Object.entries(inventory)) {
     const begin = Math.floor(count * shard.index / shard.count);
     const end = Math.floor(count * (shard.index + 1) / shard.count);
     selectedCounts[phase] = end - begin;
     if (allViews) process.stderr.write(`navigation shard ${shard.index + 1}/${shard.count}: ${phase} ${begin}..${end}\n`);
-    for (let first = begin; first < end; first += batchCaseLimit) {
-      const batchCount = Math.min(batchCaseLimit, end - first);
-      const row = run({phase, first, count: batchCount});
-      assert.deepEqual(row.counts, counts); assert.deepEqual(row.inventory, inventory); assert.deepEqual(row.boundaries, boundaries);
-      for (const key of Object.keys(result)) result[key] += row[key];
-      if (allViews) process.stderr.write(`navigation shard ${shard.index + 1}/${shard.count}: ${phase} completed ${first + batchCount - begin}/${end - begin}\n`);
-    }
+    for (let first = begin; first < end; first += batchCaseLimit)
+      batches.push({phase, first, count: Math.min(batchCaseLimit, end - first)});
+  }
+  let completed = 0;
+  const rows = await mapPool(batches, async request => {
+    const row = await run(request);
+    if (allViews && ++completed % 16 === 0) process.stderr.write(`navigation shard ${shard.index + 1}/${shard.count}: ${completed}/${batches.length} batches\n`);
+    return row;
+  });
+  for (const row of rows) {
+    assert.deepEqual(row.counts, counts); assert.deepEqual(row.inventory, inventory); assert.deepEqual(row.boundaries, boundaries);
+    for (const key of Object.keys(result)) result[key] += row[key];
   }
   assert.equal(result.cases, selectedCounts.lifecycle); assert.equal(result.faults + result.swaps, selectedCounts.faults);
   assert.equal(result.assignments, selectedCounts.assignments); assert.equal(result.mutations, selectedCounts.mutations);
