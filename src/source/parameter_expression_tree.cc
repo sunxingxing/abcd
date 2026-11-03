@@ -305,6 +305,29 @@ class ParameterTreeBuilder {
              captures[e.operation.value]);
         source->bindings_[e.operation.value] = captures[e.operation.value];
         node = SymbolExpr{*captures[e.operation.value]};
+      } else if (const auto* invoke = std::get_if<ValueInvoke>(&op.operation)) {
+        // The member callee is the read's own MemberExpr; its base already
+        // owns the receiver occurrence (verified by the proof).
+        const bool member = invoke->receiver == InvokeReceiver::kExplicit;
+        const auto callee = Operand(use(0), op.origin);
+        if (member) Need(std::holds_alternative<MemberExpr>(tree.expressions[callee.value].expression));
+        const auto prefix = member ? 2U : 1U;
+        Need(op.use_count == prefix + invoke->arguments);
+        std::vector<ExprId> arguments;
+        for (auto n = prefix; n < op.use_count; ++n) { q.Step(); arguments.push_back(Operand(use(n), op.origin)); }
+        Reserve(tree.arguments, tree.arguments.size() + arguments.size(), q);
+        const ArgumentRange range{static_cast<std::uint32_t>(tree.arguments.size()), invoke->arguments};
+        tree.arguments.insert(tree.arguments.end(), arguments.begin(), arguments.end());
+        node = CallExpr{callee, range, member ? CallReference::kMember : CallReference::kValue};
+      } else if (const auto* construct = std::get_if<ValueConstruct>(&op.operation)) {
+        const auto callee = Operand(use(0), op.origin);
+        Need(op.use_count == 1 + construct->arguments);
+        std::vector<ExprId> arguments;
+        for (std::uint32_t n = 1; n < op.use_count; ++n) { q.Step(); arguments.push_back(Operand(use(n), op.origin)); }
+        Reserve(tree.arguments, tree.arguments.size() + arguments.size(), q);
+        const ArgumentRange range{static_cast<std::uint32_t>(tree.arguments.size()), construct->arguments};
+        tree.arguments.insert(tree.arguments.end(), arguments.begin(), arguments.end());
+        node = ConstructExpr{callee, range};
       } else {
         Need(false);
       }
@@ -529,6 +552,31 @@ void VerifyParameterExpressionTree(const FunctionTree& tree,
              actual->domain == module->domain);
       else
         Need(binding.kind == BindingKind::kCapture);
+    } else if (const auto* invoke = std::get_if<ValueInvoke>(&op.operation)) {
+      const auto* actual = std::get_if<CallExpr>(&syntax);
+      const bool member = invoke->receiver == InvokeReceiver::kExplicit;
+      const auto prefix = member ? 2U : 1U;
+      Need(actual && !actual->array_arguments &&
+           actual->reference == (member ? CallReference::kMember : CallReference::kValue) &&
+           actual->arguments.count == invoke->arguments &&
+           actual->arguments.first <= tree.arguments.size() &&
+           actual->arguments.count <= tree.arguments.size() - actual->arguments.first &&
+           op.use_count == prefix + invoke->arguments);
+      for (auto n = invoke->arguments; n-- > 0;)
+        child(prefix + n, tree.arguments[actual->arguments.first + n]);
+      // The receiver occurrence is the member callee's base (proved); the
+      // callee subtree visits that base exactly once.
+      child(0, actual->callee);
+    } else if (const auto* construct = std::get_if<ValueConstruct>(&op.operation)) {
+      const auto* actual = std::get_if<ConstructExpr>(&syntax);
+      const auto* range = actual ? std::get_if<ArgumentRange>(&actual->arguments) : nullptr;
+      Need(range && range->count == construct->arguments &&
+           range->first <= tree.arguments.size() &&
+           range->count <= tree.arguments.size() - range->first &&
+           op.use_count == 1 + construct->arguments);
+      for (auto n = construct->arguments; n-- > 0;)
+        child(1 + n, tree.arguments[range->first + n]);
+      child(0, actual->constructor);
     } else
       Need(false);
   }

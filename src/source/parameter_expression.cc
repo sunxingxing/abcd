@@ -43,6 +43,12 @@ struct Check {
             return OperandRole::kCondition;
           else if constexpr (std::is_same_v<T, ValueGuard>)
             return OperandRole::kGuardValue;
+          else if constexpr (std::is_same_v<T, ValueInvoke>)
+            return n == 0 ? OperandRole::kCallee
+                 : n == 1 && kind.receiver == InvokeReceiver::kExplicit ? OperandRole::kReceiver
+                 : OperandRole::kArgument;
+          else if constexpr (std::is_same_v<T, ValueConstruct>)
+            return n == 0 ? OperandRole::kConstructor : OperandRole::kArgument;
           else {
             Need(false);
             return OperandRole::kInput;
@@ -51,6 +57,31 @@ struct Check {
         op.operation);
     Need(use.role == role);
     return use;
+  }
+  // The receiver occurrence of a member call (`o.m(...)`): one native
+  // Reference evaluates o once, so this occurrence is not a second consumer.
+  bool SuppressedReceiver(const ValueProgram& graph, const OperandUse& use) {
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (!owner || use.role != OperandRole::kReceiver) return false;
+    const auto* invoke = std::get_if<ValueInvoke>(&graph.ops[owner->value].operation);
+    return invoke && invoke->receiver == InvokeReceiver::kExplicit;
+  }
+  // The callee is this default's own named/computed member read whose base is
+  // the receiver value itself.
+  bool MemberReceiver(const ValueProgram& graph, OpId call,
+                      const std::vector<std::optional<std::uint32_t>>& owner_of) {
+    const auto& op = graph.ops[call.value];
+    const auto* callee = std::get_if<ValueId>(&Use(op, 0).operand);
+    if (!callee || callee->value >= graph.values.size()) return false;
+    const auto* read = std::get_if<OpResult>(&graph.values[callee->value].origin);
+    if (!read || read->op.value >= graph.ops.size() || !owner_of[read->op.value] ||
+        owner_of[read->op.value] != owner_of[call.value]) return false;
+    const auto& property = graph.ops[read->op.value];
+    const auto* named = std::get_if<ValueNamedRead>(&property.operation);
+    if ((!named || named->lookup != PropertyLookup::kObject) &&
+        !std::holds_alternative<ValuePropertyRead>(property.operation)) return false;
+    return Equal(Use(property, 0).operand, Use(op, 1).operand) &&
+        std::holds_alternative<ValueId>(Use(op, 1).operand);
   }
   bool Equal(const ValueOperand& a, const ValueOperand& b) {
     if (a.index() != b.index()) return false;
@@ -307,6 +338,20 @@ struct Check {
                E::kExpression);
         else if (std::holds_alternative<ValueBinary>(op.operation))
           Need(op.use_count == 2, E::kExpression);
+        else if (const auto* invoke = std::get_if<ValueInvoke>(&op.operation)) {
+          // A call in a default (`w = Writer.create()`): register arguments,
+          // value or member Reference. A member receiver must be the exact
+          // base value of its own callee read; that duplicate use is the
+          // suppressed native receiver, not a second consumer.
+          const bool member = invoke->receiver == InvokeReceiver::kExplicit;
+          Need((member || invoke->receiver == InvokeReceiver::kUndefined) &&
+                   invoke->form == CallArgumentForm::kRegisters &&
+                   invoke->range_semantics == RangeCallSemantics::kCommon &&
+                   op.use_count == (member ? 2U : 1U) + invoke->arguments,
+               E::kExpression);
+          if (member) Need(MemberReceiver(g, OpId{i}, owners), E::kExpression);
+        } else if (const auto* construct = std::get_if<ValueConstruct>(&op.operation))
+          Need(op.use_count == 1 + construct->arguments, E::kExpression);
         else
           Need(false, E::kExpression);
       }
@@ -351,8 +396,9 @@ struct Check {
           const auto& target = g.ops[to->value];
           Need(ranks[from->op.value] < ranks[to->value], E::kOrder);
         }
-        if (!to ||
-            !std::holds_alternative<ValueGuard>(g.ops[to->value].operation))
+        if ((!to ||
+             !std::holds_alternative<ValueGuard>(g.ops[to->value].operation)) &&
+            !SuppressedReceiver(g, u))
           ++uses[v->value];
       }
       if (to && to->value < owners.size() && owners[to->value]) {
@@ -471,6 +517,7 @@ struct Check {
       Need(tasks.size() < tasks.capacity(), E::kResourceLimit);
       tasks.push_back({task.value, true, task.parameter});
       for (auto n = op.use_count; n-- > 0;) {
+        if (SuppressedReceiver(g, Use(op, n))) continue;
         Need(tasks.size() < tasks.capacity(), E::kResourceLimit);
         tasks.push_back({Use(op, n).operand, false, task.parameter});
       }

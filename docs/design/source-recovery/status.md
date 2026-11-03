@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：默认参数中的调用与构造（2026-11-03，cc）
+
+- `DefaultBodyError::kProof`（297 条，其中 241 条是生成的 protobuf
+  `encode(message, writer = _m0.Writer.create())`）：参数表达式证明只接受读取、一元/二元、
+  guard 与拷贝，不接受调用。
+- 修正：
+  - `parameter_expression.cc`：接受寄存器实参的值调用、成员调用与 `new`。成员调用的
+    receiver 必须正是其 callee 读取的 base 值，这一重复使用即原生被抑制的 receiver，
+    不计为第二个消费者，后序重推导也跳过它。
+  - `parameter_expression_tree.cc`：构建并独立校验 `CallExpr`/`ConstructExpr`。
+  - `function_abi.cc`：非字面量默认值已移出函数体图，函数体参数统计不再计入签名子树中的
+    引用（签名内的形参读取由 `VerifyParameterExpressionTree` 单独校验）。这同时修复了既有
+    缺口：`f(a, b = a + 1)` 中 `a` 在函数体内未使用时被拒。
+- 证据：
+  - 新 fixture `tests/fixtures/isa/default_calls`（默认与 `-O0`），`default_calls.mjs`
+    17 个用例；丢失 receiver、少调用一次、改为函数体内无条件赋值三种变异均被检出。
+  - big.abc 9,129 → **9,379**，零回退、零文本变化；cohort `csr133/def` 与 `csr132/def` 逐字节一致。
+- 剩余：默认值中的数组/对象字面量（如 `new Map([[a, 1]])`）仍拒绝。
+
 ## big.abc：ISFALSE 测试的逻辑选择（2026-11-03，cc）
 
 - `TreeObligation::kDecisionPrefix`（479 条）中常见 `if (!q || (p[q] && d[q])) return;`：
