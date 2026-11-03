@@ -5,6 +5,22 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：类成员体内的对象字面量方法（2026-11-03，cc）
+
+- `FamilyCreationCheck::kClassPreparationInput`（170 条，全部是模块入口）以及普通入口中的
+  `FamilyPrepareError::kCallable`：类方法体内创建带方法的对象字面量（如生成的 RPC 回调
+  `svc.exec({ onSuccess(r) {...}, onError(e) {...} })`）。`prepared_family.cc` 要求类成员族的
+  非根成员只能是函数、生成器或箭头函数。
+- 修正：非根成员若是方法可调用、且没有类 home object（`HomeObjectBinding::kNone`），就是
+  对象字面量方法，予以接受。类方法只会是类上下文族的根，嵌套类的方法带 `kClass`，仍被拒绝；
+  字面量方法本身沿用普通函数族中已校验的字面量路线。
+- 证据：
+  - 新 fixture `tests/fixtures/isa/member_literal_methods`（默认与 `-O0`），
+    `member_literal_methods.mjs` 比较 receiver、捕获的参数、结果与方法属性（无 `prototype`）；
+    改成箭头属性、改成 function 属性两种变异均被检出。
+  - big.abc 9,496 → **9,656**，零回退、零文本变化；cohort `csr135/def` 与 `csr134/def` 逐字节一致。
+- 剩余：字面量方法中的 `super`（`[1, 21]`）是另一缺口。
+
 ## big.abc：phased 创建者中的访问器类（2026-11-03，cc）
 
 - `ClassInitializerError::kFlow`（263 条，全部是模块入口）：几乎所有 big.abc 模块都有注入的
