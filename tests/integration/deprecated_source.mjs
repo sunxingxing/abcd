@@ -56,7 +56,10 @@ const template = () => {
   return [[tag, 1], [tag, 'x'], [tag, undefined], [tag, {}], [site, 1], [site, 2], [s => s.length, 3],
     [null, 1], [undefined, 1], [() => { throw new RangeError('v'); }, 1]];
 };
-const inputs = {unary, call, named, delete: remove, import: specifiers, spread, method, spreadcall, template}[family];
+// Object literal: f(a) returns an object; its own keys, descriptors and the
+// installed functions' names, lengths and results are compared.
+const object = () => [[1], ['x'], [undefined], [{}]];
+const inputs = {unary, call, named, delete: remove, import: specifiers, spread, method, spreadcall, template, object}[family];
 assert.ok(inputs, `unknown family ${family}`);
 const describe = value => typeof value === 'bigint' ? `${value}n` : Object.is(value, -0) ? '-0' : value;
 const observe = async (f, args) => {
@@ -71,6 +74,12 @@ const observe = async (f, args) => {
   }
   // Each side builds fresh inputs: an object or symbol returned unchanged is identified
   // by its argument position, never compared across the two sides.
+  if (family === 'object' && output && typeof output === 'object')
+    output = JSON.stringify(Reflect.ownKeys(output).map(key => {
+      const d = Object.getOwnPropertyDescriptor(output, key), v = d.value;
+      return [String(key), d.writable, d.enumerable, d.configurable, typeof v,
+        typeof v === 'function' ? [v.name, v.length, describe(v(...args))] : describe(v)];
+    }));
   const passed = args.findIndex(arg => (typeof arg === 'object' && arg !== null || typeof arg === 'symbol') && arg === output);
   return {output: passed >= 0 ? `argument ${passed}` : describe(output), error, settled, trace: trace.slice()};
 };

@@ -547,6 +547,58 @@
    ]
   },
   {
+   "path": "stownbynamewithnameset_imm8_id16_v8-dynamic1206.abc",
+   "sha256": "6627d884c5a615c1619707b710cc8c27963c7c7005b430832d32c1128eb86202",
+   "source": "stownbynamewithnameset_imm8_id16_v8.js",
+   "source_sha256": "2389893153d86be607199299b422fda89666c50e9faae1e5d53917ddc1a7668d",
+   "origin": "constructed",
+   "variant": "STOWNBYNAMEWITHNAMESET_IMM8_ID16_V8",
+   "family": "object",
+   "profile": "DYNAMIC1206",
+   "opcodes": [
+    142
+   ]
+  },
+  {
+   "path": "stownbynamewithnameset_imm8_id16_v8-dynamic2400.abc",
+   "sha256": "9d8286278f2ef1ca1c8364672e2990e4e960dcb2807ae72fd26f6766a08f01c6",
+   "source": "stownbynamewithnameset_imm8_id16_v8.js",
+   "source_sha256": "2389893153d86be607199299b422fda89666c50e9faae1e5d53917ddc1a7668d",
+   "origin": "constructed",
+   "variant": "STOWNBYNAMEWITHNAMESET_IMM8_ID16_V8",
+   "family": "object",
+   "profile": "DYNAMIC2400",
+   "opcodes": [
+    142
+   ]
+  },
+  {
+   "path": "stownbynamewithnameset_imm16_id16_v8-dynamic1206.abc",
+   "sha256": "530a63ef6cd1abd91f11eaa2ee42e05ef639092573bd2d2c4aff9c78663a2ef7",
+   "source": "stownbynamewithnameset_imm16_id16_v8.js",
+   "source_sha256": "2389893153d86be607199299b422fda89666c50e9faae1e5d53917ddc1a7668d",
+   "origin": "constructed",
+   "variant": "STOWNBYNAMEWITHNAMESET_IMM16_ID16_V8",
+   "family": "object",
+   "profile": "DYNAMIC1206",
+   "opcodes": [
+    212
+   ]
+  },
+  {
+   "path": "stownbynamewithnameset_imm16_id16_v8-dynamic2400.abc",
+   "sha256": "878489e65f7c2c35d46bb6082c968660c8ac772e2fed8e41478bdfd3ffcda1c5",
+   "source": "stownbynamewithnameset_imm16_id16_v8.js",
+   "source_sha256": "2389893153d86be607199299b422fda89666c50e9faae1e5d53917ddc1a7668d",
+   "origin": "constructed",
+   "variant": "STOWNBYNAMEWITHNAMESET_IMM16_ID16_V8",
+   "family": "object",
+   "profile": "DYNAMIC2400",
+   "opcodes": [
+    212
+   ]
+  },
+  {
    "path": "deprecated_global_records-dynamic1206.abc",
    "sha256": "185e407d3753d79b6565c9775d1a95fb6b3fd23e42dc4779600f7c9a1a6abdac",
    "source": "deprecated_global_records.js",
