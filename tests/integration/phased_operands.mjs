@@ -22,6 +22,7 @@ const inputs = () => {
 };
 // Each side builds fresh inputs: objects and functions are compared by kind.
 const describe = v => Array.isArray(v) ? v.map(describe) : typeof v === 'function' ? 'function' :
+    v instanceof Error ? ['caught', v.constructor.name, v.constructor === Error ? v.message : ''] :
     v && typeof v === 'object' ? 'object' : v;
 const observe = async path => {
   const m = await load(path), out = {};

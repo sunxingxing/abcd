@@ -5,6 +5,23 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：phased 中选择之前的实参（2026-11-03，cc）
+
+- 剩余 `CallPlanError::kReference` 中最大的 phased 形态来自装饰器降级：
+  `Object.defineProperty(C.prototype, "x", decorate(...) || desc)`。phased 图里每个可能抛出的
+  操作各自成块，被调方法读取与选择之间较早的实参（如 `C.prototype`）原本被当作"移动的前缀
+  快照"，随后因为它的使用者是外层调用而被 `Scope` 拒绝。
+- 修正（`phase_selection_operands.cc`）：属性读取与选择 header 之间、属于同一调用、位置在
+  选中实参之前的实参（整体内联、同一 catch、无本地 stage），记录到 `PhaseSelectionOperand::operands`，
+  与被调读取一样通过 `phase_references` 内联提交；校验器重新计算并逐项核对。这正是源码从左到右
+  的求值顺序，是 `LaterOperands` 的对称情形。
+- 证据：
+  - `phased_operands` fixture 新增 `asyncEarlier`、`tryEarlier`、`asyncAround`，差分 96 个用例
+    （默认与 `-O0`）。harness 改为在 catch 返回错误对象后按类型归一化，因为 V8 的
+    TypeError 文本依赖拼写。交换两个较早实参的变异被检出。
+  - big.abc 8,722 → **8,968**，零回退、零文本变化；cohort `csr130/def` 与 `csr129/def` 逐字节
+    一致；ctest 失败集合与已知基线相同。
+
 ## big.abc：原生 optional 成员调用 `o.m?.(...)`（2026-11-03，cc）
 
 - 剩余的 `CallPlanError::kReference` 中，有 269 条是成员读取作为 predicate snapshot

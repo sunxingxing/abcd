@@ -12,6 +12,18 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
+// The sole live use of an operation's result (an admitted earlier operand).
+std::optional<UseId> uses_of(const ValueProgram& graph, OpId id) {
+  const auto& op = graph.ops[id.value];
+  if (!op.result) return {};
+  std::optional<UseId> found;
+  for (auto at = graph.values[op.result->value].first_use; at; at = graph.uses[at->value].next) {
+    if (graph.uses[at->value].life != ValueLife::kLive) continue;
+    if (found) return {};
+    found = *at;
+  }
+  return found;
+}
 bool Pure(const ValueOp& op) {
   return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
       op.exceptional == ExceptionalCompletion::kImpossible;
@@ -35,6 +47,7 @@ class OperandSelections {
     budget.Array(uses_, graph.values.size()); budget.Array(incoming_, graph.blocks.size());
     budget.Array(copied_, graph.edges.size());
     budget.Array(callees_, graph.values.size()); budget.Array(prefix_, graph.ops.size());
+    budget.Array(operands_, graph.ops.size());
     budget.Array(heads_, graph.values.size()); budget.Array(next_, graph.uses.size());
     budget.Array(owners_, graph.ops.size());
     budget.Array(transport_owners_, graph.ops.size());
@@ -276,8 +289,9 @@ class OperandSelections {
           !corridors_.SameCatch(callee, consumer)) return {};
       // Reference evaluation precedes all operands. Existing prefix ownership
       // keeps those snapshots in their original order and catch dispatch.
+      operand_count_ = 0;
       if (!Prefix(previous.value_or(*result->commit), region.header, consumer, region.branch,
-          prefix_count, previous.has_value())) return {};
+          prefix_count, previous.has_value(), input)) return {};
       owner = PhaseCallReference{callee, consumer};
     } else {
       // Eager consumers need no synthetic callee. Canonical single use and
@@ -294,6 +308,10 @@ class OperandSelections {
     PhaseSelectionOperand selected{owner, region.branch, region.merged, input, transport, execution};
     budget_.Array(selected.prefix, prefix_count);
     std::copy_n(prefix_.begin(), prefix_count, selected.prefix.begin());
+    if (operation) {
+      budget_.Array(selected.operands, operand_count_);
+      std::copy_n(operands_.begin(), operand_count_, selected.operands.begin());
+    }
     return selected;
   }
   enum class Placement : std::uint8_t { kConsumer, kOriginal };
@@ -531,7 +549,25 @@ class OperandSelections {
       child_call = *parent; child_callee = source->op;
     }
   }
-  bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false) {
+  // An earlier argument of the member call (before `limit`, its selected
+  // input) that only crosses into the call's block: wholly inline in that
+  // argument, same catch, no local stage. Source evaluates it in this order.
+  bool EarlierOperand(OpId id, OpId call, std::optional<UseId> limit) {
+    if (!limit) return false;
+    const auto& op = graph_.ops[id.value];
+    const auto placement = BeforeLogicalFusion(graph_, plan_, id.value);
+    if (placement.kind != EvaluationKind::kRoot || placement.temporary != TemporaryReason::kCrossRegionValue ||
+        !op.result || corridors_.NeedsLocalStage(id) ||
+        (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call))) return false;
+    const auto& users = uses_[op.result->value];
+    if (!users.first || users.multiple) return false;
+    const auto& use = graph_.uses[users.first->value];
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    return owner && *owner == call && use.role == OperandRole::kArgument && *users.first < *limit &&
+        operand_count_ < operands_.size();
+  }
+  bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
+      std::optional<UseId> limit = {}) {
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       budget_.Step(); if (at == end) return true;
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0)) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return false;
@@ -548,6 +584,7 @@ class OperandSelections {
         }
         if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call)) return false;
         if (kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard) continue;
+        if (EarlierOperand(id, call, limit)) { operands_[operand_count_++] = id; continue; }
         if (kind != EvaluationKind::kRoot || !op.result || !PhaseCorridors::Expression(op.operation) ||
             callees_[op.result->value] || count >= prefix_.size()) return false;
         prefix_[count++] = id;
@@ -628,7 +665,8 @@ class OperandSelections {
   std::vector<PhaseUse> uses_;
   std::vector<std::uint32_t> incoming_;
   std::vector<std::uint8_t> copied_, callees_, ancestor_checked_, reference_bad_catches_;
-  std::vector<OpId> prefix_, roots_;
+  std::vector<OpId> prefix_, roots_, operands_;
+  std::size_t operand_count_ = 0;
   std::vector<ReferencePosition> reference_positions_;
   std::vector<ReferenceExit> reference_exits_;
   std::vector<std::optional<UseId>> heads_, next_;
@@ -669,6 +707,13 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
       Require(!plan.phase_references[callee] || plan.phase_references[callee] == input);
       plan.phase_references[callee] = input;
       plan.operations[callee] = {EvaluationKind::kInline, input, {}};
+    }
+    for (const auto operand : selected.operands) {
+      budget.Step(); const auto found = uses_of(graph, operand); Require(found.has_value());
+      const auto use = *found;
+      Require(!plan.phase_references[operand.value] && !plan.phase_prefixes[operand.value]);
+      plan.phase_references[operand.value] = use;
+      plan.operations[operand.value] = {EvaluationKind::kInline, use, {}};
     }
     for (const auto& ancestor : selected.ancestors) {
       budget.Step(); Require(!plan.phase_references[ancestor.callee.value] ||
@@ -770,6 +815,13 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
     };
     if (const auto* binding = std::get_if<PhaseCallReference>(&expected->owner)) reference(*binding);
     for (const auto& ancestor : expected->ancestors) reference(ancestor);
+    for (const auto operand : expected->operands) {
+      budget.Step(); const auto use = uses_of(graph, operand);
+      Require(use && plan.phase_references[operand.value] == use && !references[operand.value] &&
+          plan.operations[operand.value].kind == EvaluationKind::kInline &&
+          plan.operations[operand.value].consumer == use && !plan.operations[operand.value].temporary);
+      references[operand.value] = 1;
+    }
     const auto* arm = std::get_if<PhaseSelectionArm>(&expected->owner);
     if (!arm) {
       Require(!values[expected->value.value]); values[expected->value.value] = 1;
