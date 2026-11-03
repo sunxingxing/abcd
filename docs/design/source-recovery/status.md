@@ -26,8 +26,12 @@
     （`global_scripts.mjs` 的 `deprecated_records`，含 const 写入 TypeError）。
   - harness 中原样返回的对象/符号按参数位置比较。
   - 植入的变异（丢失捕获值、改写模板字符串、去掉标签、const 改 let、改初值）均被检出。
+- 补充：STOWNBYNAMEWITHNAMESET（两种宽度）。当前 es2abc 已不再生成这条指令，用 builder 构造
+  `{p: function (x) {…}}`：被重命名的函数取 es2abc 的匿名名 `#*#`，因为 enclosure 只接受原名
+  为空、由属性键命名的函数。`object` family 比较自有键、descriptor 以及函数的 name/length/结果；
+  错误键、预先命名的函数两种变异均被检出。
 - 证据：
-  - ledger SupportedVerified 247 → 255，SupportedUnverified 6 → 2，Unmeasured 51 → 47；
+  - ledger SupportedVerified 247 → 257，SupportedUnverified 6 → 0，Unmeasured 51 → 47；
   - `isa_deprecated_evidence_test` 只有这三个 global-record 变体由拒绝转为提升，其余不变；
   - `isa_|global|template` 相关测试只有已知的 `isa_misc_evidence_test` 失败（HEAD 已失败）。
 - 剩余 deprecated（23 个）：

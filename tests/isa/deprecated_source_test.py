@@ -85,9 +85,20 @@ CASES['DEPRECATED_GETTEMPLATEOBJECT_PREF_V8'] = ([
     ('LDA_V8', (1,)), (DEFINE, (13, 4, 2)), ('DEPRECATED_GETTEMPLATEOBJECT_PREF_V8', (2,)),
     ('STA_V8', (0,)), ('LDA_V8', (8,)), ('CALLARGS2_IMM8_V8_V8', (16, 0, 9))],
     2, 'template', 'return a`p${b}p`;', 5)
+# STOWNBYNAMEWITHNAMESET (both widths; no longer emitted by the pinned
+# es2abc) defines the helper function as own property 'p' and renames it to
+# the key. With the helper at method index 2, pool string 'p' is regional slot 3.
+for store, cache in (('STOWNBYNAMEWITHNAMESET_IMM8_ID16_V8', 1), ('STOWNBYNAMEWITHNAMESET_IMM16_ID16_V8', 1)):
+    CASES[store] = ([('CREATEEMPTYOBJECT', ()), ('STA_V8', (0,)), ('DEFINEFUNC_IMM8_ID16_IMM8', (0, 2, 1)),
+                     (store, (cache, 3, 0)), ('LDA_V8', (0,))], 1, 'object',
+                    'return {p: function (x) {\n    return x;\n  }};', 1)
 # Helper functions after f, by variant: (name, body, kind).
 HELPERS = {name: (('g', [('LDLEXVAR_IMM4_IMM4', (0, 1))], 'ARROW'),)
            for name in CASES if name.startswith('DEPRECATED_STLEXVAR')}
+# The renamed function is anonymous ('#*#' in es2abc's naming), as the older
+# compilers emitted it.
+HELPERS.update({name: (('#*#', [('LDA_V8', (4,))], 'BASE_CONSTRUCTOR', 1),)
+                for name in CASES if name.startswith('STOWNBYNAMEWITHNAMESET')})
 PARAMETERS = 'abcd'
 # Script records (no module field), observed by global_scripts.mjs. Pool slots
 # follow main and k: p=2, q=3, K=4, scriptObservation=5. The class record form
@@ -134,7 +145,8 @@ def module(name, profile):
     child = FunctionCode('f', tuple(encode(c[op], operands) for op, operands in body) + (encode(c['RETURN']),),
                          registers=registers, arguments=3 + arity)
     helpers = tuple(FunctionCode(n, tuple(encode(c[op], operands) for op, operands in code) + (encode(c['RETURN']),),
-                                 kind=FunctionKind[kind]) for n, code, kind in HELPERS.get(name, ()))
+                                 kind=FunctionKind[kind], arguments=3 + (rest[0] if rest else 0))
+                    for n, code, kind, *rest in HELPERS.get(name, ()))
     return Module((encode(c['DEFINEFUNC_IMM8_ID16_IMM8'], (0, 1, arity)), encode(c['STMODULEVAR_IMM8'], (0,)),
                    encode(c['RETURNUNDEFINED'])), profile=profile, functions=(child,) + helpers, exports=('f',),
                   pool_strings=('p',))
