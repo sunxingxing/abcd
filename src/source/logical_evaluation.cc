@@ -226,6 +226,21 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     const auto* logical_left = next && !regions[*next].consequent && regions[*next].left == region.merged ? &regions[*next] : nullptr;
     index.consumers[region.branch.value] = FindSelectionConsumer(graph, region, budget, logical_left);
     auto& consumer=index.consumers[region.branch.value];
+    if(consumer.reason==SelectionExitReason::kCrossBlock && consumer.witness && !consumer.use) {
+      const auto& use=graph.uses[consumer.witness->value];
+      const auto* owner=std::get_if<OpId>(&use.owner);
+      const auto property=owner ? MemberProperty(graph,plan,*owner) : std::nullopt;
+      if(property && use.role==OperandRole::kArgument) {
+        const auto read=BeforeLogicalFusion(graph,plan,property->value);
+        std::size_t count=0;for(auto at=graph.values[region.merged.value].first_use;at;at=graph.uses[at->value].next){budget.Step();if(graph.uses[at->value].life==ValueLife::kLive)++count;}
+        const auto shape=DescribeEvaluation(graph.ops[owner->value].operation);
+        if(read.kind==EvaluationKind::kRoot && read.temporary==TemporaryReason::kCrossRegionValue && count==1 &&
+            shape && !shape->NeedsSnapshot(use.role) && !PredicateSnapshot(graph,graph.ops[owner->value],use.operand)) {
+          consumer={SelectionExitKind::kUnique,SelectionExitReason::kNone,consumer.witness,{},{},{}};
+          consumer.reference_only=true;
+        }
+      }
+    }
     if(!joints.empty() && consumer.reason==SelectionExitReason::kCrossBlock && consumer.witness && !consumer.use) {
       const auto owner=std::get<OpId>(graph.uses[consumer.witness->value].owner);
       if(terminals[region.join.value]==graph.ops[owner.value].block) {
@@ -901,8 +916,8 @@ struct ReferenceRouteIndex {
     for (const auto r: order) {
       budget.Step(); const auto& region = regions[r];
       const auto use = index.consumers[region.branch.value].InlineUse();
-      if (region.parent || !region.complete_phi || !use || (!proposed && (plan.logical_values.empty() ||
-          plan.logical_values[region.merged.value] != region.branch))) continue;
+      if (region.parent || !region.complete_phi || !use || (!proposed && !index.consumers[region.branch.value].reference_only &&
+          (plan.logical_values.empty() || plan.logical_values[region.merged.value] != region.branch))) continue;
       const auto owner = std::get<OpId>(graph.uses[use->value].owner);
       if (roots[owner.value]) ++region_starts[roots[owner.value]->value+1];
     }
@@ -918,7 +933,8 @@ struct ReferenceRouteIndex {
     for(std::size_t i=0;i<roots.size();++i) { budget.Step(); if(roots[i]) owners[next_owner[roots[i]->value]++]={static_cast<std::uint32_t>(i)}; }
     for(const auto r:order) {
       budget.Step(); const auto& region=regions[r]; const auto use=index.consumers[region.branch.value].InlineUse();
-      if(region.parent || !region.complete_phi || !use || (!proposed && (plan.logical_values.empty() || plan.logical_values[region.merged.value]!=region.branch))) continue;
+      if(region.parent || !region.complete_phi || !use || (!proposed && !index.consumers[region.branch.value].reference_only &&
+          (plan.logical_values.empty() || plan.logical_values[region.merged.value]!=region.branch))) continue;
       const auto owner=std::get<OpId>(graph.uses[use->value].owner);
       if(roots[owner.value]) members[next_region[roots[owner.value]->value]++]=r;
     }
@@ -1052,7 +1068,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   budget.Admit(route.capacity() - regions.size(), sizeof(const SelectionRegion*));
   for (const auto r : SelectionOrder(graph, regions, budget)) {
     budget.Step(); const auto& region = regions[r];
-    if (!index.consumers[region.branch.value].InlineUse()) continue;
+    if (!index.consumers[region.branch.value].InlineUse() || index.consumers[region.branch.value].reference_only) continue;
     if (!Available(graph, region, used)) continue;
     selected.clear(); route.clear(); route.push_back(&region);
     auto object = ObjectRoute(graph, plan, regions, index, used, route, budget);
@@ -1063,7 +1079,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
         attempted_chains[region.branch.value] = 1;
         while (const auto next = index.continuations[route.back()->branch.value]) {
           budget.Step(); const auto& following = regions[*next];
-          if (!index.consumers[following.branch.value].InlineUse() ||
+          if (!index.consumers[following.branch.value].InlineUse() || index.consumers[following.branch.value].reference_only ||
               attempted_chains[following.branch.value] || !Available(graph, following, used)) break;
           attempted_chains[following.branch.value] = 1; route.push_back(&following);
         }
@@ -1122,7 +1138,13 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     LogicalReferenceRoute proof{call,{}};
     budget.Admit(route.size(),sizeof(OpId)); proof.branches.reserve(route.size());
     budget.Admit(proof.branches.capacity()-route.size(),sizeof(OpId));
-    for(const auto* region:route) {budget.Step();proof.branches.push_back(region->branch);}
+    for(const auto* region:route) {
+      budget.Step();proof.branches.push_back(region->branch);
+      // A reference-only member is committed by this route alone.
+      if(plan.logical_values.empty())budget.Array(plan.logical_values,graph.values.size());
+      plan.logical_values[region->merged.value]=region->branch;
+      plan.operations[region->branch.value]={EvaluationKind::kLogicalValue,index.consumers[region->branch.value].InlineUse(),{}};
+    }
     if (plan.logical_reference_routes.empty()) {
       budget.Admit(unmet,sizeof(LogicalReferenceRoute)); plan.logical_reference_routes.reserve(unmet);
       budget.Admit(plan.logical_reference_routes.capacity()-unmet,sizeof(LogicalReferenceRoute));

@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_operands/operands-default.abc",
+   "sha256": "b54187eb159f2ef63cd2240efaad0c9331fb81636cf5963d50d319d9664b6bb0",
+   "source": "tests/fixtures/isa/phased_operands/operands.js",
+   "source_sha256": "3141973a199012dd034a21b0c2b828c40650d17f85aa5882e4346603a208be6b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedOperands",
+    "--source-file=operands.js",
+    "--output=tests/fixtures/isa/phased_operands/operands-default.abc",
+    "tests/fixtures/isa/phased_operands/operands.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_operands/operands-o0.abc",
+   "sha256": "ba8e4ab9779d5b9352871100c15c4818b6d11022adec2c10425e1184d9ae7739",
+   "source": "tests/fixtures/isa/phased_operands/operands.js",
+   "source_sha256": "3141973a199012dd034a21b0c2b828c40650d17f85aa5882e4346603a208be6b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedOperands",
+    "--source-file=operands.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_operands/operands-o0.abc",
+    "tests/fixtures/isa/phased_operands/operands.js"
+   ]
+  }
+ ]
+}

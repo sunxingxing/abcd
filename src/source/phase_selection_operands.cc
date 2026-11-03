@@ -190,7 +190,8 @@ class OperandSelections {
           }
         }
       }
-      if (complete) complete = Inert(*previous, graph_.ops[operands[first].consumer.value].block, true);
+      if (complete) complete = Inert(*previous, graph_.ops[operands[first].consumer.value].block, true) ||
+          LaterOperands(*previous, operands[first].consumer, operands[end - 1].input);
       if (!complete) selected.resize(base);
       else {
         group.execution = execution;
@@ -551,6 +552,48 @@ class OperandSelections {
             callees_[op.result->value] || count >= prefix_.size()) return false;
         prefix_[count++] = id;
       }
+      std::optional<EdgeId> normal;
+      for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+        budget_.Step(); const EdgeId edge{block.first_edge.value + i};
+        if (graph_.edges[edge.value].kind == FlowEdgeKind::kException) continue;
+        if (normal || copied_[edge.value]) return false;
+        normal = edge;
+      }
+      if (!normal) return false;
+      at = graph_.edges[normal->value].target;
+    }
+    return false;
+  }
+  // The suffix from the last selected join to its consumer may evaluate only
+  // that consumer's LATER operands (source left-to-right order), each wholly
+  // inline in it and dispatching to the consumer's catch. Pure scaffolding is
+  // transparent. Anything else (an earlier operand, a root snapshot, a local
+  // stage, a split catch or a merge) keeps the original refusal.
+  bool LaterOperands(WorkBlockId at, OpId consumer, UseId last) {
+    const auto end = graph_.ops[consumer.value].block;
+    for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
+      budget_.Step();
+      if ((visited && incoming_[at.value] != 1) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return false;
+      const auto& block = graph_.blocks[at.value];
+      for (std::uint32_t i = 0; i < block.op_count; ++i) {
+        budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
+        if (id == consumer) return at == end;
+        if (op.life != ValueLife::kLive) continue;
+        if (corridors_.NeedsLocalStage(id)) return false;
+        if (Pure(op)) continue;
+        if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, consumer)) return false;
+        auto cursor = id; bool later = false;
+        for (std::size_t depth = 0; depth < graph_.ops.size(); ++depth) {
+          budget_.Step(); const auto placement = BeforeLogicalFusion(graph_, plan_, cursor.value);
+          if (placement.kind != EvaluationKind::kInline || !placement.consumer) break;
+          const auto* owner = std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner);
+          if (!owner) break;
+          if (*owner == consumer) { later = last < *placement.consumer; break; }
+          cursor = *owner;
+        }
+        if (!later) return false;
+      }
+      if (at == end) return false;
       std::optional<EdgeId> normal;
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
         budget_.Step(); const EdgeId edge{block.first_edge.value + i};

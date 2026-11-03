@@ -10,7 +10,7 @@ try {
  const runner=join(dir,'runner.mjs');
  writeFileSync(runner,`
  const m=await import(process.argv[2]), rows=[];
- for(const name of ['direct','copied','and','nested'])
+ for(const name of process.argv[3].split(','))
  for(const mode of ['truthy','falsy','null','undefined','boxed','callee','earlier','child','later','call','h','rewrite','receiver']) {
   const trace=[];let generation=0;
   const boxed={valueOf(){trace.push('valueOf');throw new Error('ToBoolean cannot call valueOf')}};
@@ -26,8 +26,10 @@ try {
  }
  console.log(JSON.stringify(rows));
  `);
- const run=file=>{const p=spawnSync(process.execPath,[runner,file],{encoding:'utf8',timeout:10000});assert.equal(p.status,0,p.stderr);return JSON.parse(p.stdout);};
+ const run=(file,names='direct,copied,and,nested')=>{const p=spawnSync(process.execPath,[runner,file,names],{encoding:'utf8',timeout:10000});assert.equal(p.status,0,p.stderr);return JSON.parse(p.stdout);};
  const expected=run(oracle);assert.ok(expected.every(r=>!r.trace.includes('valueOf')));
+ const twiceOracle=join(dir,'twice-oracle.mjs');copyFileSync(join(fixtures,'twice.js'),twiceOracle);
+ const twiceExpected=run(twiceOracle,'twice');
  let comparisons=0,mutants=0;
  for(const [label,flags] of [['default',[]],['source',['--language-source']]]) {
   const out=join(dir,label),abc=join(fixtures,'retained.abc');
@@ -59,11 +61,17 @@ try {
    assert.notEqual(mutant,text);const path=join(dir,label+'-mutant'+i+'.mjs');writeFileSync(path,mutant);
    assert.notDeepEqual(run(path),expected,'undetected mutant '+i);++mutants;
   }
-  // Two sibling selections remain a separate composition gap. Do not widen
-  // the route or the withdrawn joint-consumer admission to make this pass.
-  const blocked=join(dir,label+'-twice');const b=spawnSync(structure,[join(fixtures,'twice.abc'),blocked,'--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(b.status,0,b.stderr);
-  const r=JSON.parse(readFileSync(join(blocked,'manifest.json'))).records.find(r=>r.source_status!==2);assert.equal(r.source_status,3);
-  assert.ok(r.source_failure.causes.some(c=>c.domain==='abcd::source::CallReferenceError'&&c.value===1),JSON.stringify(r));
+  // Two sibling selections of one call: the joint reference route proves the
+  // whole interval from the callee read through both selections to the call.
+  const twiceOut=join(dir,label+'-twice');const b=spawnSync(structure,[join(fixtures,'twice.abc'),twiceOut,'--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(b.status,0,b.stderr);
+  const r=JSON.parse(readFileSync(join(twiceOut,'manifest.json'))).records.find(r=>r.source_status!==2);assert.equal(r.source_status,0,JSON.stringify(r));
+  const twiceFile=join(twiceOut,r.source),twiceText=readFileSync(twiceFile,'utf8');
+  assert.deepEqual(run(twiceFile,'twice'),twiceExpected,label+' twice');comparisons+=twiceExpected.length;
+  for(const [i,mutant] of [twiceText.replace('$arg1() || $arg2, $arg1() || $arg2','$arg1() || $arg2, $arg2 || $arg1()'),
+      twiceText.replace('$arg0.call(','(0, $arg0.call)('),twiceText.replace(', $arg0.later)',', ($arg0.later, $arg0.later))')].entries()) {
+   assert.notEqual(mutant,twiceText);const path=join(dir,label+'-twice-mutant'+i+'.mjs');writeFileSync(path,mutant);
+   assert.notDeepEqual(run(path,'twice'),twiceExpected,'undetected twice mutant '+i);++mutants;
+  }
  }
- console.log('retained_call_selection_cli_test:',comparisons,'differentials,',mutants,'detected mutants, 2 typed sibling-selection refusals');
+ console.log('retained_call_selection_cli_test:',comparisons,'differentials,',mutants,'detected mutants');
 }finally{rmSync(dir,{recursive:true,force:true});}

@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：方法调用的条件实参（2026-11-03，cc；目标"覆盖 isa.yaml 与 big.abc 反编译"）
+
+- 起点：big.abc 8,440 complete / 5,478 refused。最大的拒绝原因是
+  `CallPlanError::kReference`（1,247 条）：被调方法的属性读取必须内联进调用，但证明失败，
+  读取只能落成临时变量，接收者因此丢失，整条记录被拒。
+- 两处统一修正，都扩展已有的证明，没有新增并行机制，也不按样例特判：
+  - **phased（try 体与 async 函数）**：`phase_selection_operands.cc` 原本要求从最后一个
+    选择的 join 到调用之间没有任何效果。新增 `LaterOperands`：这段区间里的效果只允许来自
+    同一调用中位置更靠后的实参（整棵子树都内联在该调用里），并且派发到同一个 catch。这正是
+    源码从左到右的求值顺序。例：`async f(o,a){ o.init(a ? 1 : 2, a.v) }`。
+  - **同一调用的多个条件实参**（normal 与 phased）：`o.m(a ? 1 : 2, b?.y)` 中前一个选择的
+    唯一使用者（调用）在后面的块里，单独证明必然失败，以前也就从未进入引用路线。现在
+    `IndexSelections` 把这种跨块的唯一实参使用标为 `reference_only`：单区域证明跳过它，
+    只由该调用的联合引用路线（从属性读取经所有兄弟选择到调用的同一区间证明）消费并提交。
+    这个标记只依赖融合前的计划，构建与校验得到相同的结果。
+- 证据：
+  - 新 fixture `tests/fixtures/isa/phased_operands`（es2abc 默认与 `-O0`），Node 差分
+    `phased_operands.mjs`：比较每次读取与调用的顺序、接收者、实参、结果、捕获与拒绝的
+    错误，共 72 个用例。把后面的实参提前求值、丢失接收者两种变异均被检出。
+  - big.abc 8,440 → **8,511**，零回退。第一处改动有 6 个文件文本变化（`new X(...)`
+    实参改为内联、条件表达式等价改写），已逐一核对等价；第二处零文本变化。
+  - 620 用例 cohort（`build/review/csr128/def` 对比 `csr127/def`）620 → 620，无文本变化。
+- 剩余：`CallPlanError::kReference` 仍有 1,160 条，主要是嵌套形态：
+  - 谓词链，如 phased 中的 `!!p ? … : …`；
+  - 内层调用的可选链结果再经 `??` 作为外层调用的实参；
+  - phased 中常量默认值的 `??`（es2abc 把常量提到测试前，再在两个块里分别拷贝进 join）。
+
 ## 已废弃指令：捕获存储、模板对象与全局记录（2026-11-03，cc；ISA 覆盖）
 
 - cohort 现状：620 条含代码的记录全部 complete。其余 387 条是 `kNoModule`（注解/类型记录，

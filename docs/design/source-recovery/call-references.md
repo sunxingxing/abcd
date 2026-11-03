@@ -540,3 +540,30 @@ slot, entry and missing coverage, physical RHS/target/placement, and recovery
 entry/handler correspondence; exact/exhausted grants and 200/201/400/800 wrapper
 scales remain exercised. CameraService whole-record emission and the two supplied
 already-complete source baselines are separate acceptance evidence.
+
+## Conditional operands of one member call (2026-11-03)
+
+Two shapes used to leave the callee read as a cross-region snapshot, which
+unbinds the receiver, so the whole record was refused:
+
+- **Sibling selections** (`o.m(a ? 1 : 2, b?.y)`, normal and phased flow).
+  The earlier selection's only consumer, the call, lies in a later block, past
+  the second selection. A single-region proof must fail. `IndexSelections` now
+  marks a cross-block sole argument use of a member call whose callee read is
+  still a `kCrossRegionValue` root as `reference_only`. Single-region domains
+  and continuation chains skip it. The call's joint reference route admits it
+  as a member and commits it, after the Domain proves the whole interval from
+  the callee read through every sibling selection to the call. The marker
+  depends only on the pre-fusion plan (`BeforeLogicalFusion`), so verification
+  rebuilds the same index and the same route.
+- **Later operands after a phased selection** (`async f(){ o.m(c ? 1 : 2, a.v) }`).
+  The suffix from the last selected join to the call may now contain effects
+  that belong to the consumer's later operands only: each one is wholly inline
+  in a later operand (use index greater than the selected input), not a local
+  stage, and dispatches to the consumer's catch. That is source left-to-right
+  order. Earlier operands, root snapshots, merges and catch splits still refuse.
+
+Evidence: `tests/fixtures/isa/phased_operands` (72-case Node differential,
+default and `-O0`) and `retained_call_selection/twice.abc`, which was a negative
+test and is now a differential with reorder, receiver and repeated-getter
+mutants.
