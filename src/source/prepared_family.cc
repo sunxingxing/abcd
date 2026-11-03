@@ -314,6 +314,11 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
           member.tree.callable == CallableKind::kGenerator ||
           member.tree.callable == CallableKind::kAsyncGenerator ||
           IsArrowCallable(member.tree.callable) ||
+          // A non-root method-callable member without a class home is an
+          // object-literal method (`{ m() {} }`) inside this body; class
+          // methods are only roots of class-context families.
+          (&member != &family.members[family.root.value] && IsMethodCallable(member.tree.callable) &&
+           member.tree.home_object == HomeObjectBinding::kNone) ||
           (&member == &family.members[family.root.value] && root.ClassContext() &&
            (IsMethodCallable(member.tree.callable) || member.tree.callable == CallableKind::kBaseConstructor ||
             member.tree.callable == CallableKind::kDerivedConstructor)), Error::kCallable);

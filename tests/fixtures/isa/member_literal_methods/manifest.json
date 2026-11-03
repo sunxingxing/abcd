@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/member_literal_methods/members-default.abc",
+   "sha256": "25c7749d5196387f72155fca332366f83c3a0cba1f478a9b8c216a25ce600ab8",
+   "source": "tests/fixtures/isa/member_literal_methods/members.js",
+   "source_sha256": "74154ae7d0350d6bd38db16e3d898c8992f1411a603ea315e397838a657becc2",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=memberLiteralMethods",
+    "--source-file=members.js",
+    "--output=tests/fixtures/isa/member_literal_methods/members-default.abc",
+    "tests/fixtures/isa/member_literal_methods/members.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/member_literal_methods/members-o0.abc",
+   "sha256": "161d0c5352f2438ce2c1c894d40f754c1e1daaec0e52d4a60d4762a489fd0f04",
+   "source": "tests/fixtures/isa/member_literal_methods/members.js",
+   "source_sha256": "74154ae7d0350d6bd38db16e3d898c8992f1411a603ea315e397838a657becc2",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=memberLiteralMethods",
+    "--source-file=members.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/member_literal_methods/members-o0.abc",
+    "tests/fixtures/isa/member_literal_methods/members.js"
+   ]
+  }
+ ]
+}
