@@ -16,7 +16,8 @@ phased_namespaces (namespace imports in module entries with a top-level try) and
 self_class_arrays (self-referencing classes whose static fields build arrays) and
 async_throw_tails (async bodies ending in a throw; promise copies after constant stores) and
 async_far_joins (awaits ending one arm of an if/else or switch; resume branch targets the join) and
-argument_updates (prefix updates as call arguments whose result is used again).
+argument_updates (prefix updates as call arguments whose result is used again) and
+derived_selections (conditional call arguments reading `this` after super() in derived constructors).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -36,7 +37,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'member_literal_methods': 'member_literal_methods.mjs', 'try_deferred_assign': 'try_deferred_assign.mjs',
           'phased_receivers': 'phased_receivers.mjs', 'phased_namespaces': 'phased_namespaces.mjs',
           'self_class_arrays': 'self_class_arrays.mjs', 'async_throw_tails': 'async_throw_tails.mjs',
-          'async_far_joins': 'async_far_joins.mjs', 'argument_updates': 'argument_updates.mjs'}
+          'async_far_joins': 'async_far_joins.mjs', 'argument_updates': 'argument_updates.mjs',
+          'derived_selections': 'derived_selections.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/derived_selections/selections-default.abc",
+   "sha256": "7a073268dd6021f38a4022b303b98c2def6f366ada254a1594d06b3e052fded6",
+   "source": "tests/fixtures/isa/derived_selections/selections.js",
+   "source_sha256": "3ef4b64466404fc66e0586f17ed4d5da174e6f2f79a01950507b97b0f73b70f8",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=derivedSelections",
+    "--source-file=selections.js",
+    "--output=tests/fixtures/isa/derived_selections/selections-default.abc",
+    "tests/fixtures/isa/derived_selections/selections.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/derived_selections/selections-o0.abc",
+   "sha256": "fee8460a016476c7a12004a302a635cb42a57bd23d99c521c8c6f50cae66dd22",
+   "source": "tests/fixtures/isa/derived_selections/selections.js",
+   "source_sha256": "3ef4b64466404fc66e0586f17ed4d5da174e6f2f79a01950507b97b0f73b70f8",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=derivedSelections",
+    "--source-file=selections.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/derived_selections/selections-o0.abc",
+    "tests/fixtures/isa/derived_selections/selections.js"
+   ]
+  }
+ ]
+}
