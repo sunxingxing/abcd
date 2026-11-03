@@ -30,10 +30,12 @@ struct LexicalStores {
 // receipt. O(N+I+O+A+C+U+T+S log(R+1)) work, O(I+A+U+T) scratch: phase
 // nodes, instructions, working ops, allocations, final cells, checked inputs,
 // tree statements, stores and original SSA reads. Environment ancestry has
-// fixed 32-bit depth. No per-store walks.
+// fixed 32-bit depth. No per-store walks. `consumed` (sorted, unique) lists
+// live stores whose value verified class syntax prints instead of a store:
+// a stored instance initializer becomes native field definitions.
 [[nodiscard]] std::variant<LexicalStores, LexicalStoreFailure> VerifyLexicalStores(
     LexicalStoreInput input, const analysis::ValueProgram& graph, const CellPlan* cells,
     CaptureTree target, std::span<const std::uint8_t> signature = {},
-    analysis::SemanticBudget budget = {});
+    analysis::SemanticBudget budget = {}, std::span<const analysis::OpId> consumed = {});
 }  // namespace abcd::source
 #endif

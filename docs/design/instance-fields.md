@@ -173,7 +173,10 @@ CALLTHIS0 semantics). The initializer body DEFINEs each field on `this`.
   result or member function.
 - `ResolveConstructor` certifies the slot when the store's environment is the
   one before class creation; `ProjectInstanceInitialization` then requires the
-  base constructor's entry prefix to be register moves, `LDLEXVAR 0, slot;
+  base constructor's entry prefix to be register moves (and rest-parameter
+  copies, which allocate from the frame's own arguments without user code;
+  default-parameter expressions are refused because native [[Construct]]
+  runs fields before them), `LDLEXVAR 0, slot;
   CALLINIT imm, vThis`, an accumulator-free successor, no branch/handler at or
   before the call and no other load of the slot, and replaces both by NOPs:
   native field initialization occurs at exactly this point of [[Construct]].
@@ -182,6 +185,27 @@ CALLTHIS0 semantics). The initializer body DEFINEs each field on `this`.
   and prints it as native fields; a class whose creation owns an initializer
   is refused rather than printed without it.
 
-Derived constructors (CALLINIT after super), capturing initializers and
-private names remain refused. Evidence: fixture `instance_fields` (Node 8;
-a dropped-field mutant fails), o32 ArgumentMatchers complete.
+- Derived constructors: es2panda emits CALLINIT right after every direct
+  super call. `ProjectDerivedInstanceInitialization` requires each
+  SUPERCALLTHISRANGE/wide/SUPERCALLSPREAD/SUPERCALLFORWARDALLARGS to be
+  followed only by register moves of its result, at most one
+  `THROW.IFSUPERNOTCORRECTCALL 1`, then `LDLEXVAR 0, slot; CALLINIT imm, vR`
+  on that result; no branch target, try boundary or handler inside the
+  window; and no other load of the slot. Native `super()` binds this and
+  then initializes fields (ECMA-262 SuperCall steps 9-10), so each pair
+  becomes NOPs. Super calls inside arrows (CALLINIT in another method) and
+  windows split by try regions stay refused.
+- Family write coverage: the instance initializer's DEFINEMETHOD is owned by
+  its class creation, like the static initializer. Its environment store is
+  consumed by the native field syntax, not printed. `VerifyLexicalStores`
+  takes these consumed stores as a sorted input and checks each one by
+  binary search. Before this, any record whose family had a second member
+  (for example, an exported function next to a class with fields) was
+  refused.
+
+Capturing initializers and private names remain refused. Evidence: fixture
+`instance_fields` (Node 8; a dropped-field mutant fails), o32 ArgumentMatchers
+complete; `derived_fields` (arguments, spread, implicit constructor, super in
+both branches; default and O0) and `api12_forms` through
+`isa_compiled_sources_test`; `class_initializer_composition` now publishes
+`instance_derived` through its eight scenarios.

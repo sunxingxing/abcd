@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""es2abc-compiled fixtures with a Node differential harness each:
+api12_forms (--target-api-version=12: ISTRUE, ISFALSE, DEFINEFIELDBYNAME) and
+derived_fields (class fields initialized after super() in derived constructors).
+Each manifest records the exact compiler command and hashes."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests/support/isa'))
+from oracle_evidence import sha, record_node
+BUILD = ROOT / 'build/regression'
+SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mjs'}
+
+class CompiledSources(unittest.TestCase):
+ def test_sources(self):
+  with tempfile.TemporaryDirectory() as temporary:
+   for suite, harness_name in SUITES.items():
+    manifest = json.loads((ROOT / 'tests/fixtures/isa' / suite / 'manifest.json').read_text())
+    harness = ROOT / 'tests/integration' / harness_name
+    for i, fixture in enumerate(manifest['fixtures']):
+     with self.subTest(fixture=fixture['path']):
+      abc, source = ROOT / fixture['path'], ROOT / fixture['source']
+      self.assertEqual(sha(abc), fixture['sha256'])
+      self.assertEqual(sha(source), fixture['source_sha256'])
+      out = Path(temporary) / f'{suite}-{i}'
+      subprocess.run([BUILD / 'abc_structure', abc, out, '--value-source'], check=True, capture_output=True)
+      records = [r for r in json.loads((out / 'manifest.json').read_text())['records'] if r.get('source_status') != 2]
+      self.assertEqual(len(records), 1)
+      self.assertEqual(records[0]['source_status'], 0, records[0].get('source_failure'))
+      emitted = out / records[0]['source']
+      subprocess.run(['node', '--check', emitted], check=True, capture_output=True)
+      observed = json.loads(subprocess.check_output(['node', harness, source, emitted], text=True, timeout=60))
+      record_node(abc, out, source, __file__, observed['cases'], BUILD / 'abc_structure', dependencies=[harness])
+
+if __name__ == '__main__': unittest.main()

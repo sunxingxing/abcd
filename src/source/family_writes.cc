@@ -1,6 +1,8 @@
 #include "abcd/analysis/module_initialization.h"
 #include "family_writes.h"
 
+#include <algorithm>
+#include <bit>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -163,6 +165,7 @@ class WriteCheck {
             signature_[offsets_[i] + commit.store.value] = 1;
           }
       }
+      consumed_.clear();
       Classes(i, source);
       for (const auto& placement : target.tree.signature) {
         Require(std::holds_alternative<CaptureFunction>(source.function), Error::kStore);
@@ -241,6 +244,23 @@ class WriteCheck {
             initializer.context.Identity() == target.tree.identity && initializer.tree.identity == target.tree.identity &&
             initializer.tree.method == initializer.context.Target(), Error::kCoverage);
         owners[call.method.value] = creation;
+      }
+      // The stored instance initializer is printed as native fields of this
+      // class (class_tree.cc refuses rather than drop it), so it owns its
+      // DEFINEMETHOD barrier like the static initializer above.
+      if (definition.instance_fields) {
+        Step();
+        const auto method = definition.instance_fields->site.method;
+        Require(definition.instance_fields->site.creation == creation && method.value < owners.size() &&
+            !owners[method.value] && std::holds_alternative<analysis::ValueFunctionCreation>(graph.ops[method.value].operation),
+            Error::kCoverage);
+        owners[method.value] = creation;
+        // Its environment store is consumed by that native syntax, not printed.
+        const auto store = definition.instance_fields->site.store;
+        Require(store.value < graph.ops.size() && graph.ops[store.value].life == analysis::ValueLife::kLive &&
+            std::holds_alternative<analysis::ValueLexicalStore>(graph.ops[store.value].operation), Error::kStore);
+        Admit(1, sizeof(analysis::OpId));
+        consumed_.push_back(store);
       }
       for (const auto& member : definition.definitions) {
         Require(member.site.creation == creation, Error::kCoverage);
@@ -463,12 +483,15 @@ class WriteCheck {
     const auto& target = trees_.members[owner];
     const auto signature = std::span<const std::uint8_t>(signature_).subspan(
         offsets_[owner], Instructions(source).size());
+    Step(consumed_.size() * (1 + std::bit_width(consumed_.size())));
+    std::sort(consumed_.begin(), consumed_.end(), [](auto a, auto b) { return a.value < b.value; });
+    for (std::size_t k = 1; k < consumed_.size(); ++k) Require(consumed_[k - 1].value != consumed_[k].value, Error::kStore);
     const auto checked = std::visit([&](auto input) {
       if constexpr (std::is_same_v<decltype(input), CaptureFunction>)
         return VerifyLexicalStores(NormalStoreInput{input.input}, input.values.graph,
-            input.values.cells ? &*input.values.cells : nullptr, {target.tree, target.flow}, signature, left_);
+            input.values.cells ? &*input.values.cells : nullptr, {target.tree, target.flow}, signature, left_, consumed_);
       else return VerifyLexicalStores(PhasedStoreInput{input.function, input.body}, input.function.Graph(),
-          input.function.Cells(), {target.tree, target.flow}, signature, left_);
+          input.function.Cells(), {target.tree, target.flow}, signature, left_, consumed_);
     }, source.function);
     if (const auto* error = std::get_if<LexicalStoreFailure>(&checked)) {
       pc_ = error->pc;
@@ -523,6 +546,7 @@ class WriteCheck {
   std::vector<Barrier> barriers_;
   std::vector<std::uint32_t> methods_;
   std::vector<std::uint8_t> signature_;
+  std::vector<analysis::OpId> consumed_;  // Current member's class-consumed stores.
 };
 }  // namespace
 std::variant<FamilyWrites, FamilyWriteFailure> VerifyFamilyWrites(

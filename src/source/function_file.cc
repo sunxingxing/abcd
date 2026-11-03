@@ -39,11 +39,16 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     // method then takes the normal route (analysis/transparent_rethrow.h).
     static_cast<void>(analysis::EraseTransparentRethrowRegions(body));
     // A certified stored instance initializer runs as native class fields:
-    // its base-constructor entry event becomes class syntax, not a statement.
+    // its base-constructor entry (or derived post-super) event becomes class
+    // syntax, not a statement.
     if (const auto* context = owner ? owner->ClassContext() : nullptr;
         context && context->Constructor() && context->InstanceInitializer()) {
-      if (owner->Callable() != CallableKind::kBaseConstructor) return FunctionFileFailure{InstanceInitializationError::kCall};
-      const auto projected = ProjectInstanceInitialization(body, frame, *context->InstanceInitializer());
+      const auto callable = owner->Callable();
+      if (callable != CallableKind::kBaseConstructor && callable != CallableKind::kDerivedConstructor)
+        return FunctionFileFailure{InstanceInitializationError::kCall};
+      const auto projected = callable == CallableKind::kBaseConstructor
+          ? ProjectInstanceInitialization(body, frame, *context->InstanceInitializer())
+          : ProjectDerivedInstanceInitialization(body, *context->InstanceInitializer());
       if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) return FunctionFileFailure{*error};
     }
     arena(body.instructions); arena(body.tries); arena(body.handlers);

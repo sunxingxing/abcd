@@ -1,6 +1,7 @@
 #include "phased_parameter_defaults.h"
 #include "lexical_stores.h"
 
+#include <algorithm>
 #include <bit>
 #include <limits>
 #include <new>
@@ -28,9 +29,10 @@ bool SameOperand(const analysis::ValueOperand& a,
 class StoreCheck {
  public:
   StoreCheck(LexicalStoreInput input, const analysis::ValueProgram& graph, const CellPlan* cells,
-      CaptureTree target, std::span<const std::uint8_t> signature, analysis::SemanticBudget budget)
+      CaptureTree target, std::span<const std::uint8_t> signature, analysis::SemanticBudget budget,
+      std::span<const analysis::OpId> consumed)
       : input_(input), graph_(graph), cells_(cells), target_(target), signature_(signature),
-        initial_(budget), left_(budget) {}
+        consumed_(consumed), initial_(budget), left_(budget) {}
   LexicalStores Run() {
     Admit(1, sizeof(StoreCheck));
     std::visit([&](const auto& input) { Bind(input); }, input_);
@@ -96,6 +98,12 @@ class StoreCheck {
       const auto& origin = graph_.origins[op.origin.value];
       Require(origin.site.value == i && origin.pc == *pc_ && origin.original == instructions_[i].origin &&
           origin.disposition == analysis::OriginDisposition::kRetained, Error::kStore);
+      Step(1 + std::bit_width(consumed_.size()));
+      if (std::binary_search(consumed_.begin(), consumed_.end(), *operation,
+              [](analysis::OpId a, analysis::OpId b) { return a.value < b.value; })) {
+        ++retained;
+        continue;
+      }
       Require(cells_ && cells_->operations[operation->value] &&
           operation->value < flow.expressions.size() && flow.expressions[operation->value], Error::kStore);
       const auto cell = Correspondence(i, *operation, captured);
@@ -448,6 +456,7 @@ class StoreCheck {
   const CellPlan* cells_;
   CaptureTree target_;
   std::span<const std::uint8_t> signature_;
+  std::span<const analysis::OpId> consumed_;
   analysis::SemanticBudget initial_, left_;
   std::span<const analysis::SemanticInstruction> instructions_;
   std::span<const analysis::ValueKinds> domains_;
@@ -466,8 +475,9 @@ class StoreCheck {
 }  // namespace
 std::variant<LexicalStores, LexicalStoreFailure> VerifyLexicalStores(
     LexicalStoreInput input, const analysis::ValueProgram& graph, const CellPlan* cells,
-    CaptureTree target, std::span<const std::uint8_t> signature, analysis::SemanticBudget budget) {
-  try { return StoreCheck(input, graph, cells, target, signature, budget).Run();
+    CaptureTree target, std::span<const std::uint8_t> signature, analysis::SemanticBudget budget,
+    std::span<const analysis::OpId> consumed) {
+  try { return StoreCheck(input, graph, cells, target, signature, budget, consumed).Run();
   } catch (const LexicalStoreFailure& error) { return error;
   } catch (const std::bad_alloc&) { return LexicalStoreFailure{Error::kResourceLimit, {}};
   } catch (const std::length_error&) { return LexicalStoreFailure{Error::kResourceLimit, {}}; }

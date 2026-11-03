@@ -26,9 +26,9 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('grouping', Path(__file__).parents[1]/'tools/grouping_bytecode.py')
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
-published = {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base'}
+published = {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base',
+             'instance_derived'}
 refusals = {
-    'instance_derived': [('abcd::source::InstanceInitializationError', 2)],
     'computed': [('abcd::analysis::SemanticError', 1)],
     'static_block': [('abcd::source::TreePrintError', 0)],
     'public_tdz': [],
