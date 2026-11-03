@@ -5,6 +5,17 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：phased 中经纯拷贝读取的接收者（2026-11-03，cc）
+
+- `CallPlanError::kReceiver`（148 条，全部 phased）：在 try 中重新赋值的参数随后作为方法调用的
+  receiver（`try { s = JSON.parse(s) } catch {} return s.map(...)`）。phased 图保留纯寄存器拷贝，
+  属性读取的 base 是 receiver（phi）的内联拷贝，身份比较失败。
+- 修正：`call_plan.cc` 与 `tree_operands.cc` 的 `Receiver` 在 base 与 receiver 不同时，沿内联、
+  可擦除的单输入纯拷贝链比较；树校验改为按实际 base 子树（含拷贝）检查来源。二者相同时不走链。
+- 证据：新 fixture `tests/fixtures/isa/phased_receivers`（默认与 `-O0`，9 个用例，含自定义
+  receiver 的 `this` 身份）；丢失 receiver 的变异被检出。big.abc 9,768 → **9,861**（另有 3 条
+  由拒绝变为带标记的部分输出），零回退、零文本变化；cohort `csr137/def` 逐字节一致。
+
 ## big.abc：try 之后的延迟赋值拷贝（2026-11-03，cc）
 
 - `ExceptionControlError::kMultipleExits`（258 条）中常见
