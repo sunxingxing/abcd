@@ -5,6 +5,17 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：phased 模块入口中的命名空间导入（2026-11-03，cc）
+
+- `ModuleAliasError::kCoverage`（142 条，全部是模块入口）：带顶层 try 的模块入口是 phased，
+  而 phased 的模块读取证明（`ProveExceptionModules`）不产生命名空间读取事实，guard 配对因此
+  少于解析出的模块读取。
+- 修正：phased 证明与普通证明一致地为 `getmodulenamespace` 产生 `kNamespace`（命名空间对象从不是
+  Hole，无需 guard，提交值是语言值）；`phased_module_guards.cc` 校验该读取并配对为无 guard。
+- 证据：新 fixture `tests/fixtures/isa/phased_namespaces`（`node:path` 命名空间，默认与 `-O0`）；
+  改用其他导出成员的变异被检出。big.abc 9,861 → **9,934**，零回退、零文本变化；cohort
+  `csr138/def` 逐字节一致。
+
 ## big.abc：phased 中经纯拷贝读取的接收者（2026-11-03，cc）
 
 - `CallPlanError::kReceiver`（148 条，全部 phased）：在 try 中重新赋值的参数随后作为方法调用的

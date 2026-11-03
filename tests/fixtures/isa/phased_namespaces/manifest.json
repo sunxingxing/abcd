@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_namespaces/namespaces-default.abc",
+   "sha256": "d9ace2eae5b84ab0a1548977b3c81b2a4014372b5e967762348fbcc378d847f3",
+   "source": "tests/fixtures/isa/phased_namespaces/namespaces.js",
+   "source_sha256": "b32dd5d85b9f919613be2965698a220aab211e966347af8bdee9b282f0750498",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedNamespaces",
+    "--source-file=namespaces.js",
+    "--output=tests/fixtures/isa/phased_namespaces/namespaces-default.abc",
+    "tests/fixtures/isa/phased_namespaces/namespaces.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_namespaces/namespaces-o0.abc",
+   "sha256": "1e11cd36289779541a9a07ab84d14d1a4b181537412a7a479c7d822ce1395531",
+   "source": "tests/fixtures/isa/phased_namespaces/namespaces.js",
+   "source_sha256": "b32dd5d85b9f919613be2965698a220aab211e966347af8bdee9b282f0750498",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedNamespaces",
+    "--source-file=namespaces.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_namespaces/namespaces-o0.abc",
+    "tests/fixtures/isa/phased_namespaces/namespaces.js"
+   ]
+  }
+ ]
+}
