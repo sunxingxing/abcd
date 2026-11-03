@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：phased 创建者中的访问器类（2026-11-03，cc）
+
+- `ClassInitializerError::kFlow`（263 条，全部是模块入口）：几乎所有 big.abc 模块都有注入的
+  顶层 try/catch，模块入口因此是 phased 创建者。带访问器（`definegettersetterbyvalue`）和静态
+  字段的类在这里被拒：phased 图保留纯寄存器拷贝，`ProjectClassDefinitions` 把共享的
+  `prototype` 读取的拷贝当作未拥有的观察者，于是保留该读取；随后静态初始化投影认为它在调用
+  前逃逸。
+- 修正（`class_definition_projection.cc`）：原型读取的观察同样穿透纯拷贝（与同一函数中类值
+  观察的规则一致）。
+- 证据：
+  - 新 fixture `tests/fixtures/isa/phased_class_accessors`（默认与 `-O0`），`phased_class_accessors.mjs`
+    比较 descriptor、访问器行为、静态值与模块状态；改名 getter/setter 两种变异均被检出。
+  - big.abc 9,379 → **9,496**，零回退。1,045 个已完成文件文本变化，全部只是删除无用的
+    `$v.prototype;` 语句并直接绑定类（逐个按模式核对）。读取新类自身的 `prototype` 不可观察，
+    与既有原型投影的论证相同。cohort `csr134/def` 与 `csr133/def` 逐字节一致。
+- 剩余：phased 创建者中静态初始化读取自身类名（`static FAIL = -Result.SUCCESS`）仍需
+  class-inner 初始化的 phased 路线（`SemanticProofError:3 > InternalValueReason:6`，535 条）。
+
 ## big.abc：默认参数中的调用与构造（2026-11-03，cc）
 
 - `DefaultBodyError::kProof`（297 条，其中 241 条是生成的 protobuf
