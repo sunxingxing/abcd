@@ -10,6 +10,7 @@
 #include "class_inner_scope.h"
 #include "parameter_expression_tree.h"
 #include "tree_checks.h"
+#include "expression_children.h"
 
 namespace abcd::source {
 namespace {
@@ -158,9 +159,32 @@ class AbiBuilder {
         std::visit([&](const auto& value) { Entry(value); }, *entry);
       }
     }
-    for (const auto& expression : tree_.expressions) {
+    // Non-literal parameter initializers were moved out of this body graph;
+    // VerifyParameterExpressionTree checks their own formal reads. This body
+    // census therefore counts only body syntax.
+    std::vector<std::uint8_t> signature;
+    if (tree_.parameter_expressions) {
+      Array(signature, tree_.expressions.size());
+      std::vector<ExprId> pending;
+      for (const auto& parameter : tree_.parameters) {
+        Step();
+        if (!parameter.initializer) continue;
+        Require(parameter.initializer->value < signature.size(), Error::kParameter);
+        Admit(1, sizeof(ExprId)); pending.push_back(*parameter.initializer);
+      }
+      while (!pending.empty()) {
+        Step(); const auto id = pending.back(); pending.pop_back();
+        Require(id.value < signature.size() && !signature[id.value], Error::kParameter);
+        signature[id.value] = 1;
+        VisitExpressionChildren(tree_, tree_.expressions[id.value].expression, [&](ExprId child) {
+          Admit(1, sizeof(ExprId)); pending.push_back(child);
+        });
+      }
+    }
+    for (std::size_t i = 0; i < tree_.expressions.size(); ++i) {
       Step();
-      std::visit([&](const auto& value) { Expression(value); }, expression.expression);
+      if (!signature.empty() && signature[i]) continue;
+      std::visit([&](const auto& value) { Expression(value); }, tree_.expressions[i].expression);
     }
     for (const auto& capture : tree_.closure_captures) {
       Step();
