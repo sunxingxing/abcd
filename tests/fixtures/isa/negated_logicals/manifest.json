@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/negated_logicals/logicals-default.abc",
+   "sha256": "fb71443d2d73b13be974cf2268cc6c75485a47105f7257a141ecb47f36860c0e",
+   "source": "tests/fixtures/isa/negated_logicals/logicals.js",
+   "source_sha256": "d613032d92846bf591cca8b14e0a9e6773f3fcb509297d39608c6f6fd0bc9fdc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=negatedLogicals",
+    "--source-file=logicals.js",
+    "--output=tests/fixtures/isa/negated_logicals/logicals-default.abc",
+    "tests/fixtures/isa/negated_logicals/logicals.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/negated_logicals/logicals-o0.abc",
+   "sha256": "f6863ce510d9edb59772f90276c5b1f8cb082b0e21384741e2bc554c9b5b9513",
+   "source": "tests/fixtures/isa/negated_logicals/logicals.js",
+   "source_sha256": "d613032d92846bf591cca8b14e0a9e6773f3fcb509297d39608c6f6fd0bc9fdc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=negatedLogicals",
+    "--source-file=logicals.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/negated_logicals/logicals-o0.abc",
+    "tests/fixtures/isa/negated_logicals/logicals.js"
+   ]
+  }
+ ]
+}
