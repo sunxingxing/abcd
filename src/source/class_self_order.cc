@@ -96,7 +96,14 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(const Cl
         // not just explicit function creation. A child may export this self
         // environment without a receiver operand. This route has no child
         // family/literal capture certificate; retain that obligation.
-        if (!body.input.Children().empty()) return Error::kObservation;
+        // A buffered array literal creates no function and cannot export
+        // this environment; object literals (possible methods) and functions can.
+        for (const auto child : body.input.Children()) {
+          step();
+          require(child.value < body.input.Input().instructions.size(), Error::kInput);
+          if (!std::holds_alternative<analysis::BufferedArrayCreation>(
+                  body.input.Input().instructions[child.value].operation)) return Error::kObservation;
+        }
         admit(attempt.bytes, 1); step(attempt.work);
         // The Closed reader proved this initializer has no incoming captures.
         // Its RHS may still run user code while the fresh class remains private.
