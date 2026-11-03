@@ -118,6 +118,36 @@ std::vector<Candidate> Candidates(const ValueProgram& graph,
   }
   return first;
 }
+// A same-block root kept only as an effect snapshot (one visible use, here),
+// whose role at the consumer admits an inline operand.
+bool Reowned(const EvaluationPlan& plan, OpId id) {
+  return id.value < plan.snapshot_operands.size() && plan.snapshot_operands[id.value];
+}
+bool Reownable(const ValueProgram& graph, const EvaluationPlan& plan, OpId producer, UseId use,
+               std::span<const std::uint8_t> retained) {
+  // Judged on the pre-fusion view, where a re-owned operand is still its
+  // original root; anything else re-owned or retained there is refused.
+  const auto placement = BeforeLogicalFusion(graph, plan, producer.value);
+  const auto actual = plan.operations[producer.value].kind;
+  if (placement.kind != EvaluationKind::kRoot || placement.temporary != TemporaryReason::kEffectSnapshot ||
+      (actual != EvaluationKind::kRoot && !Reowned(plan, producer)) ||
+      (!retained.empty() && retained[producer.value]))
+    return false;
+  const auto& op = graph.ops[producer.value];
+  const auto shape = DescribeEvaluation(op.operation);
+  const auto* owner = std::get_if<OpId>(&graph.uses[use.value].owner);
+  if (!shape || !shape->expression || shape->inputs != InputEvaluation::kEager || !owner || !op.result ||
+      graph.ops[owner->value].block != op.block)
+    return false;
+  const auto consumer = DescribeEvaluation(graph.ops[owner->value].operation);
+  if (!consumer || consumer->NeedsSnapshot(graph.uses[use.value].role)) return false;
+  std::size_t live = 0;
+  for (auto at = graph.values[op.result->value].first_use; at; at = graph.uses[at->value].next) {
+    if (graph.uses[at->value].life != ValueLife::kLive) continue;
+    if (*at != use || ++live > 1) return false;
+  }
+  return live == 1;
+}
 std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget) {
   std::vector<std::optional<UseId>> first; budget.Array(first, graph.ops.size());
@@ -152,9 +182,17 @@ void RetainSnapshotInputs(const ValueProgram& graph, EvaluationPlan& plan,
     if (queued[id.value]) return;
     Require(size < queue.size()); queued[id.value] = 1; queue[size++] = id;
   };
+  // A re-owned operand depended on every snapshot at its consumer: restore
+  // all of them at a consumer that loses one.
+  std::vector<std::uint8_t> lost;
+  if (!plan.snapshot_operands.empty()) budget.Array(lost, graph.ops.size());
   for (const auto id : rejected) {
-    budget.Step(); plan.operations[id.value] = {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses}; enqueue(id);
+    budget.Step();
+    const auto consumer = plan.operations[id.value].consumer;
+    if (!lost.empty() && consumer) lost[std::get<OpId>(graph.uses[consumer->value].owner).value] = 1;
+    plan.operations[id.value] = {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses}; enqueue(id);
   }
+
   for (std::size_t head = 0; head < size; ++head) {
     budget.Step(); const auto& op = graph.ops[queue[head].value];
     for (std::uint32_t i = 0; i < op.use_count; ++i) {
@@ -163,9 +201,17 @@ void RetainSnapshotInputs(const ValueProgram& graph, EvaluationPlan& plan,
       const auto* source = value ? std::get_if<OpResult>(&graph.values[ResolveEvaluationValue(plan, *value).value].origin) : nullptr;
       if (!source) continue; auto& placement = plan.operations[source->op.value];
       if (placement.kind == EvaluationKind::kPredicateSnapshot) {
+        if (!lost.empty() && placement.consumer) lost[std::get<OpId>(graph.uses[placement.consumer->value].owner).value] = 1;
         placement = {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses}; enqueue(source->op);
       } else if (placement.kind == EvaluationKind::kInline && placement.consumer == use) enqueue(source->op);
     }
+  }
+  for (std::size_t i = 0; i < plan.snapshot_operands.size(); ++i) {
+    budget.Step(); if (!plan.snapshot_operands[i]) continue;
+    const auto consumer = plan.operations[i].consumer;
+    if (!consumer || !lost[std::get<OpId>(graph.uses[consumer->value].owner).value]) continue;
+    plan.operations[i] = {EvaluationKind::kRoot, {}, TemporaryReason::kEffectSnapshot};
+    plan.snapshot_operands[i] = 0;
   }
 }
 std::size_t Events(const ValueOp& op, OpEvaluation placement) {
@@ -188,6 +234,8 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
   const auto candidates = Candidates(graph, plan, budget);
   bool any = false; for (const auto& candidate : candidates) { budget.Step(); any |= candidate.consumer.has_value(); }
   if (!any) return;
+  std::vector<std::uint8_t> retained;
+  if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(graph,plan,retained,budget); }
   std::vector<Interval> intervals; budget.Array(intervals, graph.ops.size());
   for (const auto& block : graph.blocks) {
     std::size_t serial = 0;
@@ -197,6 +245,7 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
       if (op.life != ValueLife::kLive) continue;
       const auto count = Events(op, plan.operations[id.value]); intervals[id.value] = {count, serial + count};
       auto expected = serial;
+      bool selected = false;
       for (auto k = op.use_count; k != 0; --k) {
         budget.Step(); const UseId use{op.first_use.value + k - 1};
         const auto* value = std::get_if<ValueId>(&graph.uses[use.value].operand);
@@ -205,11 +254,20 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
         const auto placement = plan.operations[source->op.value];
         const bool owned = placement.kind == EvaluationKind::kInline && placement.consumer == use;
         const bool candidate = candidates[source->op.value].consumer == use;
-        if (!owned && !candidate) continue;
+        // An earlier operand left as an effect snapshot only because a later
+        // operand's event intervened; once that event is a selected snapshot
+        // here, the operand's interval may again end where this one begins.
+        const bool operand = selected && !candidate && !owned && Reownable(graph, plan, source->op, use, retained);
+        if (!owned && !candidate && !operand) continue;
         const auto interval = intervals[source->op.value];
         if (interval.count && interval.end != expected) { if (owned) break; continue; }
         Require(interval.count <= expected); expected -= interval.count; intervals[id.value].count += interval.count;
-        if (candidate) plan.operations[source->op.value] = {EvaluationKind::kPredicateSnapshot, use, TemporaryReason::kMultipleUses};
+        if (candidate) { plan.operations[source->op.value] = {EvaluationKind::kPredicateSnapshot, use, TemporaryReason::kMultipleUses}; selected = true; }
+        if (operand) {
+          if (plan.snapshot_operands.empty()) budget.Array(plan.snapshot_operands, graph.ops.size());
+          plan.operations[source->op.value] = {EvaluationKind::kInline, use, {}};
+          plan.snapshot_operands[source->op.value] = 1;
+        }
       }
       serial += count;
     }
@@ -240,7 +298,12 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
   bool any = false;
   for (const auto& placement : plan.operations) { budget.Step(); any |= placement.kind == EvaluationKind::kPredicateSnapshot; }
-  if (!any) return;
+  if (!any) {
+    for (const auto flag : plan.snapshot_operands) { budget.Step(); Require(!flag); }
+    return;
+  }
+  std::vector<std::uint8_t> retained;
+  if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(graph,plan,retained,budget); }
   Require(plan.flow == EvaluationFlow::kNormal);
   const auto uninitialized = UninitializedSnapshots(graph, plan, budget);
   if (!uninitialized.empty()) witness = EvaluationAt(graph, plan, uninitialized.front(), EvaluationObligation::kRootTemporary);
@@ -280,7 +343,8 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
         const auto before = BeforeLogicalFusion(graph, plan, source->op.value);
         const auto actual = plan.operations[source->op.value];
         if ((before.kind == EvaluationKind::kInline && before.consumer == use) ||
-            (actual.kind == EvaluationKind::kPredicateSnapshot && actual.consumer == use)) {
+            (actual.kind == EvaluationKind::kPredicateSnapshot && actual.consumer == use) ||
+            (Reowned(plan, source->op) && actual.consumer == use)) {
           Require(graph.ops[source->op.value].order < op.order);
           needed[source->op.value] = 1;
         }
@@ -298,7 +362,8 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
       intervals[id.value] = {count, serial + count};
       if (!needed[id.value]) { serial += count; continue; }
       std::optional<Interval> children;
-      for (std::uint32_t k = 0; k < op.use_count; ++k) {
+      bool snapshot_child = false;
+      for (std::uint32_t k = op.use_count; k-- != 0;) {
         budget.Step(); const UseId use{op.first_use.value + k};
         const auto* value = std::get_if<ValueId>(&graph.uses[use.value].operand);
         const auto* source = value ? std::get_if<OpResult>(&graph.values[ResolveEvaluationValue(plan, *value).value].origin) : nullptr;
@@ -306,23 +371,32 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
         const auto placement = BeforeLogicalFusion(graph, plan, source->op.value);
         const auto actual = plan.operations[source->op.value];
         const bool selected = actual.kind == EvaluationKind::kPredicateSnapshot && actual.consumer == use;
-        if (!(placement.kind == EvaluationKind::kInline && placement.consumer == use) && !selected) continue;
+        const bool operand = Reowned(plan, source->op) && actual.kind == EvaluationKind::kInline && actual.consumer == use;
+        if (!(placement.kind == EvaluationKind::kInline && placement.consumer == use) && !selected && !operand) continue;
         if (selected) {
           Require(candidates[source->op.value].consumer == use && actual.temporary == TemporaryReason::kMultipleUses && !consumed[source->op.value]);
+          consumed[source->op.value] = 1; snapshot_child = true;
+        }
+        if (operand) {
+          // Re-derived independently: an effect-snapshot root with this sole
+          // live use, preceding (in reverse) a selected snapshot sibling.
+          Require(snapshot_child && Reownable(graph, plan, source->op, use, retained) && !consumed[source->op.value]);
           consumed[source->op.value] = 1;
         }
         const auto interval = intervals[source->op.value]; Require(interval.count <= interval.end);
         if (!interval.count) continue;
-        if (children) { Require(children->end == interval.end - interval.count); children->count += interval.count; children->end = interval.end; }
-        else children = interval;
+        // Reverse operand order: each child's interval ends where the
+        // previously visited (later) one begins.
+        if (children) { Require(interval.end == children->end - children->count); children->count += interval.count; }
+        else { Require(interval.end == serial); children = interval; }
       }
-      if (children) { Require(children->end == serial); intervals[id.value].count += children->count; }
+      if (children) intervals[id.value].count += children->count;
       serial += count;
     }
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kLiveCoverage);
-    Require((plan.operations[i].kind == EvaluationKind::kPredicateSnapshot) == (consumed[i] != 0));
+    Require((plan.operations[i].kind == EvaluationKind::kPredicateSnapshot || Reowned(plan, {static_cast<std::uint32_t>(i)})) == (consumed[i] != 0));
   }
 }
 }  // namespace abcd::source

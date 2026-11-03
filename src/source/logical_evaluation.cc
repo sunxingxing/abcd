@@ -1042,6 +1042,8 @@ bool CrossLogicalInline(const ValueProgram& graph, const EvaluationPlan& plan, O
 OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan& plan, std::size_t operation) {
   const auto placement = plan.operations[operation];
   if (placement.kind == EvaluationKind::kPredicateSnapshot) return {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
+  if (operation < plan.snapshot_operands.size() && plan.snapshot_operands[operation])
+    return {EvaluationKind::kRoot, {}, TemporaryReason::kEffectSnapshot};
   if (!plan.logical_objects.empty() && plan.logical_objects[operation])
     return {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
   if (placement.kind == EvaluationKind::kInitializer &&
