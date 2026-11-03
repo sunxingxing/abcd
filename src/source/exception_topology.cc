@@ -304,8 +304,42 @@ class Projection {
       // it: compiler finally initializes its pending sentinel outside the
       // protected PC range before joining the catch arm. Keep original SSA,
       // edge copies and semantic scopes; never absorb a throwing/effectful op.
-      const bool transport = (std::holds_alternative<ValueCopy>(op.operation) && op.result &&
-          graph_.values[op.result->value].domain.Contains(VmValueKind::kHole)) ||
+      // es2abc likewise defers a protected assignment's register move until
+      // after the try range (`try { r = f(); } catch {}`): a pure copy that
+      // only the protected arm's normal exit reaches belongs to that arm.
+      const bool copy = std::holds_alternative<ValueCopy>(op.operation) && op.result && op.use_count == 1;
+      // A deferred assignment's move only feeds the join phi, on the edge that
+      // leaves this block or its following jump-only blocks. Any other
+      // consumer (a predicate load, a later read) starts ordinary code and
+      // keeps its original owner.
+      const auto jump_only = [&](std::uint32_t block) {
+        const auto& phase = graph_.phases[block];
+        if (!phase.operation) return graph_.blocks[block].edge_count == 1;
+        const auto& jump = graph_.ops[phase.operation->value];
+        return std::holds_alternative<ValueJump>(jump.operation) && jump.use_count == 0 && !jump.result &&
+            graph_.blocks[block].edge_count == 1;
+      };
+      const auto phi_transport = [&] {
+        if (!std::holds_alternative<ValueId>(graph_.uses[op.first_use.value].operand)) return false;
+        bool any = false;
+        for (auto use = graph_.values[op.result->value].first_use; use; use = graph_.uses[use->value].next) {
+          quota_.Work(); const auto& u = graph_.uses[use->value];
+          if (u.life != ValueLife::kLive) continue;
+          const auto* edge = u.incoming ? std::get_if<EdgeId>(&*u.incoming) : nullptr;
+          if (!std::holds_alternative<ValueId>(u.owner) || u.role != OperandRole::kPhiInput || !edge) return false;
+          auto at = static_cast<std::uint32_t>(b);
+          for (std::size_t hops = 0; at != graph_.edges[edge->value].source.value; ++hops) {
+            quota_.Work();
+            if (hops == graph_.blocks.size() || graph_.blocks[at].edge_count != 1) return false;
+            at = graph_.edges[graph_.blocks[at].first_edge.value].target.value;
+            if (at != graph_.edges[edge->value].source.value && !jump_only(at)) return false;
+          }
+          any = true;
+        }
+        return any;
+      };
+      const bool transport = (copy && (graph_.values[op.result->value].domain.Contains(VmValueKind::kHole) ||
+                                       phi_transport())) ||
           std::holds_alternative<ValueHole>(op.operation);
       const bool jump = std::holds_alternative<ValueJump>(op.operation) && op.use_count == 0 && !op.result;
       nodes[b].candidate = (jump || transport) && op.normal == LanguageEffect::kNone &&

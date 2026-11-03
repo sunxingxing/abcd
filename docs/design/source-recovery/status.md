@@ -5,6 +5,23 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：try 之后的延迟赋值拷贝（2026-11-03，cc）
+
+- `ExceptionControlError::kMultipleExits`（258 条）中常见
+  `let r = null; try { r = JSON.parse(s); } catch {} return r;`：es2abc 把赋值的最后一次寄存器
+  move 放在保护区之后，于是 try 的正常出口经过这个拷贝块，handler 直接到 join，区域出现两个
+  出口。
+- 修正（`exception_topology.cc` 的 `Forwarders`）：原本只把 finally 哨兵（Hole 值）拷贝块
+  归入唯一进入它的分支；现在也接受寄存器拷贝块，条件是其结果只作为 join phi 的输入，
+  且所在边从该块（或其后仅含跳转的块）离开。拷贝不会抛出，只在 try 正常出口执行，归入 try 体
+  末尾不改变语义。作为谓词装载等其他用途的拷贝块仍保持原归属（第一版放宽过宽，在 big.abc
+  导致 1 条回退，已据此收紧）。
+- 证据：
+  - 新 fixture `tests/fixtures/isa/try_deferred_assign`（默认与 `-O0`），`try_deferred_assign.mjs`
+    21 个用例，覆盖正常、抛出、valueOf 抛出与仅首次抛出等路径；改 catch 赋值、去掉 try
+    两种变异均被检出。
+  - big.abc 9,656 → **9,768**，零回退、零文本变化；cohort `csr136/def` 与 `csr135/def` 逐字节一致。
+
 ## big.abc：类成员体内的对象字面量方法（2026-11-03，cc）
 
 - `FamilyCreationCheck::kClassPreparationInput`（170 条，全部是模块入口）以及普通入口中的
