@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/async_throw_tails/tails-default.abc",
+   "sha256": "1854bb7adb65aeb269ce42a6a9fa5f15c9f272aacb642f3f0a48d72f21a2739d",
+   "source": "tests/fixtures/isa/async_throw_tails/tails.js",
+   "source_sha256": "e7d51c0f042c476e76516b807017dbc7c9d26116acfd18eb2e6e490900e296f2",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=asyncThrowTails",
+    "--source-file=tails.js",
+    "--output=tests/fixtures/isa/async_throw_tails/tails-default.abc",
+    "tests/fixtures/isa/async_throw_tails/tails.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/async_throw_tails/tails-o0.abc",
+   "sha256": "df75d26417e4498a71035465211418f23a116771f45b23a99261ef77e706e914",
+   "source": "tests/fixtures/isa/async_throw_tails/tails.js",
+   "source_sha256": "e7d51c0f042c476e76516b807017dbc7c9d26116acfd18eb2e6e490900e296f2",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=asyncThrowTails",
+    "--source-file=tails.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/async_throw_tails/tails-o0.abc",
+    "tests/fixtures/isa/async_throw_tails/tails.js"
+   ]
+  }
+ ]
+}

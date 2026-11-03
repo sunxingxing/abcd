@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Async completions whose private promise alias is re-copied before almost
+every instruction (`mov alias, promise`), including inside the await protocol
+and between a resolve and its return. A newer ArkTS compiler emits this layout;
+local es2abc does not, so the bodies are built with the test-only ABC writer.
+Run with --generate to rewrite the fixtures and manifest."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT/'tests/support/abc'))
+sys.path.insert(0, str(ROOT/'tests/support/isa'))
+from builder import Catch, FunctionCode, FunctionKind, Instruction, Label, Module, Profile, build
+from oracle_evidence import record_node
+BUILD = ROOT/'build/regression'
+FIX = ROOT/'tests/fixtures/isa/async_promise_copies'
+HARNESS = ROOT/'tests/integration/async_promise_copies.mjs'
+
+def sha(p):
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+def catalog():
+    names = {int(v): n for n, v in re.findall(r'\bk(\w+)\s*=\s*(\d+)', (BUILD/'generated/abcd/abc/generated_isa.h').read_text())}
+    return {names[r['opcode']]: r for line in subprocess.check_output([BUILD/'isa_coverage_probe', '--catalog'], text=True).splitlines() if (r := json.loads(line))}
+
+def op(c, name, *operands, target=None):
+    spec = c[name]; fmt = spec['format'][:-1] if target is not None else spec['format']
+    assert len(operands) == len(fmt)
+    bits = shift = 0
+    for value, field in zip(operands, fmt):
+        assert 0 <= value < 1 << field['width']
+        bits |= value << shift; shift += field['width']
+    return Instruction(spec['opcode'], bits.to_bytes((shift + 7)//8, 'little'), target,
+                       spec['format'][-1]['width']//8 if target is not None else 0,
+                       opcode_width=2 if spec['prefix'] is not None else 1)
+
+T, OK, ELSE, END, HEND = (Label(i) for i in range(5))
+# Each case: source, registers, parameter count, body builder. v0 holds the
+# promise and v1 its private copy; parameters follow func/new.target/this.
+def awaited(c):
+    # v2 value, v3 mode, v4 caught, v5 THROW mode; a = v9, b = v10.
+    cp = op(c, 'MOV_V4_V4', 1, 0)
+    return (op(c, 'ASYNCFUNCTIONENTER'), op(c, 'STA_V8', 0), T,
+        op(c, 'LDAI_IMM32', 1), op(c, 'STA_V8', 5), cp,
+        op(c, 'LDA_V8', 9), cp, op(c, 'CALLARG0_IMM8', 0), cp,
+        op(c, 'ASYNCFUNCTIONAWAITUNCAUGHT_V8', 0), cp, op(c, 'SUSPENDGENERATOR_V8', 0), cp,
+        op(c, 'LDA_V8', 0), op(c, 'RESUMEGENERATOR'), op(c, 'STA_V8', 2), cp,
+        op(c, 'LDA_V8', 0), op(c, 'GETRESUMEMODE'), op(c, 'STA_V8', 3), cp,
+        op(c, 'LDA_V8', 5), op(c, 'EQ_IMM8_V8', 1, 3), cp, op(c, 'JEQZ_IMM8', target=OK),
+        op(c, 'LDA_V8', 2), op(c, 'THROW_PREF_NONE'),
+        OK, cp, op(c, 'LDUNDEFINED'), op(c, 'STRICTEQ_IMM8_V8', 2, 2), cp, op(c, 'JEQZ_IMM8', target=ELSE),
+        op(c, 'LDA_V8', 10), op(c, 'ASYNCFUNCTIONRESOLVE_V8', 0), cp, op(c, 'RETURN'),
+        ELSE, cp, op(c, 'LDA_V8', 2), op(c, 'ASYNCFUNCTIONRESOLVE_V8', 0), cp, op(c, 'RETURN'),
+        END, op(c, 'STA_V8', 4), op(c, 'LDA_V8', 4), op(c, 'ASYNCFUNCTIONREJECT_V8', 1), op(c, 'RETURN'), HEND)
+def thrown(c):
+    # The protected range ends in a throw: no trailing settlement. v2 caught; a = v6.
+    cp = op(c, 'MOV_V4_V4', 1, 0)
+    return (op(c, 'ASYNCFUNCTIONENTER'), op(c, 'STA_V8', 0), T,
+        cp, op(c, 'LDUNDEFINED'), cp, op(c, 'STRICTEQ_IMM8_V8', 0, 6), cp, op(c, 'JEQZ_IMM8', target=OK),
+        op(c, 'LDAI_IMM32', 1), op(c, 'ASYNCFUNCTIONRESOLVE_V8', 0), cp, op(c, 'RETURN'),
+        OK, cp, op(c, 'LDA_V8', 6), cp, op(c, 'THROW_PREF_NONE'),
+        END, op(c, 'STA_V8', 2), op(c, 'LDA_V8', 2), op(c, 'ASYNCFUNCTIONREJECT_V8', 1), op(c, 'RETURN'), HEND)
+CASES = {
+    'awaited': ('export async function f(a, b) {\n  const v = await a();\n  if (v === undefined) return b;\n  return v;\n}\n', 6, 2, awaited),
+    'thrown': ('export async function f(a) {\n  if (a === undefined) return 1;\n  throw a;\n}\n', 3, 1, thrown),
+}
+
+def module(name, profile):
+    c = catalog(); _, registers, arity, body = CASES[name]
+    child = FunctionCode('f', body(c), kind=FunctionKind.ASYNC, registers=registers, arguments=3 + arity,
+                         catches=(Catch(T, END, END, HEND),))
+    return Module((op(c, 'DEFINEFUNC_IMM8_ID16_IMM8', 0, 1, arity), op(c, 'STMODULEVAR_IMM8', 0),
+                   op(c, 'RETURNUNDEFINED')), profile=profile, functions=(child,), exports=('f',), pool_strings=('p',))
+
+def generate():
+    FIX.mkdir(parents=True, exist_ok=True); entries = []
+    for name, case in CASES.items():
+        text = FIX/f'{name}.js'; text.write_text(case[0])
+        for profile in (Profile.DYNAMIC1206, Profile.DYNAMIC2400):
+            path = FIX/f'{name}-{profile.name.lower()}.abc'
+            path.write_bytes(build(module(name, profile))[0])
+            entries.append({'path': path.name, 'sha256': sha(path), 'source': text.name, 'source_sha256': sha(text),
+                            'origin': 'constructed', 'variant': name, 'profile': profile.name})
+    (FIX/'manifest.json').write_text(json.dumps({'fixtures': entries}, indent=1) + '\n')
+
+class AsyncPromiseCopies(unittest.TestCase):
+    def test_sources(self):
+        manifest = json.loads((FIX/'manifest.json').read_text())
+        self.assertEqual({e['variant'] for e in manifest['fixtures']}, set(CASES))
+        with tempfile.TemporaryDirectory() as tmp:
+            for n, e in enumerate(manifest['fixtures']):
+                with self.subTest(fixture=e['path']):
+                    abc, original = FIX/e['path'], FIX/e['source']
+                    self.assertEqual(sha(abc), e['sha256']); self.assertEqual(sha(original), e['source_sha256'])
+                    self.assertEqual(original.read_text(), CASES[e['variant']][0])
+                    self.assertEqual(build(module(e['variant'], Profile[e['profile']]))[0], abc.read_bytes())
+                    out = Path(tmp)/str(n)
+                    subprocess.run([BUILD/'abc_structure', abc, out, '--value-source'], check=True, capture_output=True)
+                    records = [r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status') != 2]
+                    self.assertEqual(len(records), 1); self.assertEqual(records[0]['source_status'], 0, records[0].get('source_failure'))
+                    emitted = out/records[0]['source']
+                    subprocess.run(['node', '--check', emitted], check=True, capture_output=True)
+                    observed = json.loads(subprocess.check_output(
+                        ['node', HARNESS, e['variant'], original, emitted], text=True, timeout=60))
+                    record_node(abc, out, original, __file__, observed['cases'], BUILD/'abc_structure', dependencies=[HARNESS])
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(); parser.add_argument('--generate', action='store_true')
+    args, rest = parser.parse_known_args()
+    if args.generate: generate()
+    else: unittest.main(argv=[sys.argv[0]] + rest)
