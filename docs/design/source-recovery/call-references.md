@@ -567,3 +567,11 @@ Evidence: `tests/fixtures/isa/phased_operands` (72-case Node differential,
 default and `-O0`) and `retained_call_selection/twice.abc`, which was a negative
 test and is now a differential with reorder, receiver and repeated-getter
 mutants.
+
+Phased earlier operands (also 2026-11-03): between the callee read and the
+first selected header, a phased graph splits blocks at every throwing event,
+so an earlier argument (`o.m(o.p, g() || 2)`) is a cross-region root. When it
+is wholly inline in an argument before the selected input, in the same catch
+and without a local stage, it is recorded in `PhaseSelectionOperand::operands`
+and committed inline through `phase_references`, exactly like the callee read.
+The verifier recomputes the selections and checks each operand placement.

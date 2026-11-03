@@ -102,6 +102,10 @@ struct PhaseSelectionOperand {
   analysis::OpId execution;
   std::vector<analysis::OpId> prefix;
   std::vector<PhaseCallReference> ancestors;
+  // Earlier operands of the member-call consumer between its callee read and
+  // this selection: each is wholly inline in an argument before the selected
+  // input (source left-to-right order) and is committed inline like the callee.
+  std::vector<analysis::OpId> operands;
   [[nodiscard]] analysis::OpId Consumer() const {
     if (const auto* reference = std::get_if<PhaseCallReference>(&owner)) return reference->call;
     if (const auto* arm = std::get_if<PhaseSelectionArm>(&owner)) return arm->parent;
