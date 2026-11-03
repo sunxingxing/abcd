@@ -5,6 +5,17 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：自引用类静态字段中的数组字面量（2026-11-03，cc）
+
+- `ClassSelfOrderError::kObservation`（75 条）：自引用类的静态字段含数组字面量
+  （生成的查找表 `static ROWS = [Int32Array.from([...]), ...]`）。`ClosedClassFields` 不支持后，
+  回退的私有 receiver 证明要求初始化器没有 capture barrier；而 `CapturesEnvironment` 保守地把
+  缓冲数组字面量也算作 barrier。
+- 修正（`class_self_order.cc`）：回退证明中，缓冲数组字面量子项不再阻止（不创建函数，不能导出
+  环境）；对象字面量（可能含方法）与函数仍然阻止。
+- 证据：新 fixture `tests/fixtures/isa/self_class_arrays`（默认与 `-O0`）；改表值的变异被检出。
+  big.abc 9,934 → **9,961**，零回退、零文本变化；cohort `csr139/def` 逐字节一致。
+
 ## big.abc：phased 模块入口中的命名空间导入（2026-11-03，cc）
 
 - `ModuleAliasError::kCoverage`（142 条，全部是模块入口）：带顶层 try 的模块入口是 phased，
