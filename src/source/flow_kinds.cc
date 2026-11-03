@@ -162,9 +162,13 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         if(provenance_required&&event.expression)dependency(NodeId{event.expression->value},target,DependencyKind::kProvenance,nullptr);
         if(completion&&event.expression) {
           dependency(NodeId{event.expression->value},target,DependencyKind::kEffects,nullptr);
-          VisitExpressionChildren(tree,tree.expressions[event.expression->value].expression,[&](ExprId operand) {
-            budget.Step();dependency(NodeId{operand.value},target,DependencyKind::kEffects,nullptr);
-          });
+          // Operand kinds wake only an effect that reads them (see
+          // EvaluateFlowEventEffects): never a definition's committed write.
+          const auto& node=tree.expressions[event.expression->value].expression;
+          if(!event.definition&&NormalValueEffectsReadOperands(node))
+            VisitExpressionChildren(tree,node,[&](ExprId operand) {
+              budget.Step();dependency(NodeId{operand.value},target,DependencyKind::kEffects,nullptr);
+            });
         }
         if(provenance_required)for(auto edge=event.incoming;edge;edge=flow.edges[*edge].incoming) {
           budget.Step();guard={completion?std::optional<std::size_t>{*edge}:std::nullopt,false};

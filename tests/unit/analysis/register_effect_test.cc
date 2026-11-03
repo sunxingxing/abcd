@@ -1,3 +1,4 @@
+#include <array>
 #include "abcd/analysis/register_effect.h"
 
 #include <cstdlib>
@@ -128,8 +129,15 @@ int main() {
       const auto effect =
           std::get<RegisterEffect>(LiftRegisterEffect(decoded, 4));
       Check(effect.read_count == item.reads.size() && !effect.range);
-      for (std::size_t i = 0; i < item.reads.size(); ++i)
-        Check(Same(effect.reads[i], item.reads[i]));
+      // Reads are a conservative may-read set, not evaluation order
+      // (register_effect.h): compare them as a multiset.
+      std::array<bool, kFixedRegisterReads> matched{};
+      for (const auto& expected : item.reads) {
+        bool found = false;
+        for (std::size_t i = 0; i < effect.read_count && !found; ++i)
+          if (!matched[i] && Same(effect.reads[i], expected)) matched[i] = found = true;
+        Check(found);
+      }
       Check(effect.write.has_value() == item.write.has_value());
       if (item.write) Check(Same(*effect.write, *item.write));
     }
@@ -164,10 +172,11 @@ int main() {
                           {0x2a, 0, 2}})
     Check(std::get<ScalarError>(LiftRegisterEffect(Decode(code), 2)) ==
           ScalarError::kRegisterRange);
-  for (const auto code : {std::initializer_list<std::uint8_t>{0xfd, 4, 1, 0, 1},
-                          {0xfc, 27, 0, 1}})
+  // Non-executable on the pinned runtime (non_executable.h), so no lifter
+  // admits them. The forms used before (WIDE_CALLRANGE, DEPRECATED_LDOBJBYVALUE,
+  // LDNEWTARGET) are supported operations now.
+  for (const auto code : {std::initializer_list<std::uint8_t>{0x52, 0},
+                          {0x9d, 0, 0}, {0x54, 0}})
     Check(std::get<ScalarError>(LiftRegisterEffect(Decode(code), 2)) ==
           ScalarError::kUnsupportedOpcode);
-  Check(std::get<ScalarError>(LiftRegisterEffect(Decode({0x6e}), 2)) ==
-        ScalarError::kUnsupportedOpcode);
 }

@@ -109,15 +109,17 @@ int main() {
   const auto carried_phi = std::get<PhiPlacement>(carried_index.Place(
       carried.Definitions(carried_id), carried_quota, carried_live.Blocks()));
   Check(carried_phi.Blocks().size() == 1 && carried_phi.Blocks()[0].value == 1);
-  // An unknown opcode after return is normal-unreachable, not a static ABC.
-  Check(run(Body({0x65, 0x26, 0, 0, 0x65})).Bindings().empty());
+  // An unsupported opcode after return is normal-unreachable, not a static ABC.
+  Check(run(Body({0x65, 0x52, 2, 0x65})).Bindings().empty());
   const auto failure = [&](const abc::MethodBody& input,
                            const NormalFlow& flow) {
     IdfQuota work{UINT64_MAX};
     return std::get<RegisterUseFailure>(
         RegisterUses::Build(input, flow, 2, work));
   };
-  auto unsupported = Body({0, 0x26, 0, 0, 0x65});
+  // JSTRICTEQZ_IMM8 is non-executable on the pinned runtime, so no lifter
+  // admits it (INSTANCEOF, used before, is now a supported operation).
+  auto unsupported = Body({0, 0x52, 2, 0x65});
   auto rejected =
       failure(unsupported, std::get<NormalFlow>(BuildNormalFlow(unsupported)));
   Check(rejected.kind == RegisterUseError::kInstruction &&

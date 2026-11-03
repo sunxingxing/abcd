@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## ctest 长期失败清理：34 → 2（2026-11-04，cc）
+
+此前 34 个失败项是会话开始时的基线，只被用来防止新增失败。现逐个定位：
+
+- **引擎缺陷（2 处）**
+  - `tree_flow.cc`：`PredicateSnapshots` 把“值等于某 snapshot 表达式的赋值”一律当作该 snapshot 的
+    保存。自 `2a707dc0`（10-06，native receiver 存储复用）起，receiver snapshot 复用原生 `this`/`super(...)`，
+    本身没有保存；把 `super(...)` 存入被捕获 cell 的普通赋值被误判，origin 不符而拒绝。现在 receiver-rooted
+    的 source 跳过保存匹配（其 store 由自身 flow 检查）。修复 13 个 receiver/cell 测试（用 bisect 定位）。
+  - `flow_kinds.cc`：每个带表达式的事件对该表达式的每个子节点建 kEffects 依赖。N 字段字面量的 N 个
+    `kAggregateDefinition` 事件都指向整个字面量，形成 N² 条依赖（800 字段约 645k 条、约 50 MB），耗尽后续
+    printer 预算。对象/数组/函数字面量的 `NormalValueEffects` 是与子节点无关的常量（`allocation`），定义事件
+    的效果只取决于已提交写入；现在只有效果确实读取子节点类型时才建这些依赖
+    （`NormalValueEffectsReadOperands`，与效果表放在一起）。修复 `literal_construct_test` 与 `mixed_literal_test`。
+- **过时的测试预期**（行为本身正确或更好）：曾被当作 unsupported 的 opcode 现已支持（instanceof、
+  dynamicimport、wide.callrange、deprecated ldobjbyvalue、ldnewtarget）→ 改用 non-executable 的 opcode；
+  profile 2400 已支持 → 改用 static profile；register-effect reads 按 may-read 集合比较；libc++ 与 libstdc++
+  的 SSO 差异 → 预算测试改为检查精确边界；10-24 的对象字面量方法名规则；elided 的无效语句或死初始化
+  使用空边界范围；类名恢复（`class IconInfo`）、参数名恢复（`parent`）、声明形式的选择（`const $phi1 =`）与
+  receiver 复用后的文本形式；class tree 样例的合成根 owner 与成员 owner 冲突；`array_pattern -O0`
+  现在完整反编译（固定证据随之更新）。
+- **仍开放（2）**：`file_generator_return(_loop)_source_test`。402 步 yield-return 生成器（2836 ops）的
+  family 构造约 50 MB：同一 plan 分析（如 `EffectOrder`，每 op 约 550 B，线性）被约 8 个独立验证器各自
+  重新推导，并按“已完成的验证 scratch 保守地持续计费”的规则叠加，留给 printer 的预算不足。属于预算模型
+  的设计选择，未修改。
+- 证据：ctest 34 → 2，无新增失败；cohort `csr142` 与 `csr141` 逐字节一致；big.abc 10,502 → **10,503**，
+  零回退。唯一的文本变化是去掉一个永远不会求值的 `|| "成交额"`（前一操作数是真值常量）。
+
 ## big.abc：调用实参中结果被复用的前缀更新（2026-11-03，cc）
 
 - `CallPlanError::kReference`（原 1,023 条中的主体，如 `s.charCodeAt(++i)` 之后再用 `i`）：

@@ -1,3 +1,5 @@
+#include <source_location>
+#include <cstdio>
 #include "../../../src/source/tree_structure.h"
 #include "../../../src/source/family_print.h"
 
@@ -10,7 +12,9 @@ namespace {
 using namespace abcd;
 using namespace abcd::source;
 constexpr std::int32_t kCatchReplacement = 17;
-void Check(bool condition) { if (!condition) std::abort(); }
+void Check(bool condition, std::source_location where = std::source_location::current()) {
+  if (!condition) { std::fprintf(stderr, "check failed at %u\n", static_cast<unsigned>(where.line())); std::abort(); }
+}
 
 // Syntax fixtures, not ABC equivalence certificates. Every expression is an
 // owned occurrence, including repeated reads of the same catch parameter.
@@ -40,23 +44,27 @@ FunctionTree CatchTree() {
   tree.children = {{1}, {3}, {5}, {7}};
   return tree;
 }
-void Expect(const FunctionTree& tree, TreeStructureError expected) {
+void Expect(const FunctionTree& tree, TreeStructureError expected,
+            std::source_location where = std::source_location::current()) {
   const auto checked = VerifyTreeStructure(tree);
-  Check(std::holds_alternative<TreeStructureError>(checked));
-  Check(std::get<TreeStructureError>(checked) == expected);
+  Check(std::holds_alternative<TreeStructureError>(checked) &&
+        std::get<TreeStructureError>(checked) == expected, where);
 }
 std::string Print(const FunctionTree& tree) {
   const auto family = std::get<ConstructedFamily>(BuildFunctionFamily({{tree, {}, {}}}, tree.owner));
   std::ostringstream output;
   const auto printed = std::get<PrintedFamilyDraft>(PrintFamilyDraft(family, output));
   const auto source = output.str();
+  // An effect-free statement (e.g. a discarded read of an initialized local)
+  // is elided at an empty boundary range; every other node is printed.
   for (const auto& range : printed.members[0].statements)
-    Check(range.begin < range.end && range.end <= source.size());
+    Check(range.begin <= range.end && range.end <= source.size());
   const auto range = printed.members[0].statements[1];
   Check(source.substr(range.begin, range.end - range.begin).starts_with("try {"));
   for (std::size_t i = 0; i < tree.expressions.size(); ++i) {
     const auto range = printed.members[0].expressions[i];
-    Check(range.begin < range.end && range.end <= source.size());
+    Check(range.begin <= range.end && range.end <= source.size());
+    if (range.begin == range.end) continue;
     if (const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[i].expression)) {
       const auto& name = tree.names[tree.symbols[symbol->symbol.value].name.value];
       Check(source.substr(range.begin, range.end - range.begin) == std::string(name.begin(), name.end()));

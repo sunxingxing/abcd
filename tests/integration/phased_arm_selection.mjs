@@ -17,7 +17,8 @@ for (const [option, depth, barrier, dispatch, binding] of [
   const source = execFileSync(process.argv[2], [option], {encoding: 'utf8'});
   if (binding && !barrier) {
     assert.doesNotMatch(source, /if \(/);
-    assert.equal((source.match(/\(\$phi\d+ = /g) ?? []).length, 2);
+    // Each selection is bound once: inline `($phiN = ...)` or a declaration.
+    assert.equal((source.match(/\(\$phi\d+ = |const \$phi\d+ = /g) ?? []).length, 2);
     assert.ok(source.includes('? \"suffix\" : null'));
   } else if (!barrier && !dispatch) {
     assert.equal((source.match(/\["__proto__"\]:/g) ?? []).length, 2);

@@ -700,8 +700,9 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
       if (shape == Shape::kArmSelection) {
         wrong = tree; bool changed = false;
         for (auto& expression : wrong.expressions) {
-          if (!std::holds_alternative<SymbolExpr>(expression.expression) ||
-              !std::holds_alternative<CombinedOrigin>(wrong.origins[expression.origin.value])) continue;
+          // The combined arm origin now sits on the selection node rather
+          // than on a symbol read; any combined-origin node must keep it.
+          if (!std::holds_alternative<CombinedOrigin>(wrong.origins[expression.origin.value])) continue;
           expression.origin = TreeOriginId{0}; changed = true; break;
         }
         test::Check(changed);

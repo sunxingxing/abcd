@@ -96,16 +96,19 @@ for (const {source} of reports) {
   // Preserve the actual super invocation and its saved result while corrupting
   // only the captured receiver. Eager use-site saving may be nested in the
   // receiver assignment; neither valid representation can evade the mutant.
+  // The save is either an assignment `($localN = ...)` or, once the receiver
+  // storage is reused natively, the declaration `let $localN = super(...);`.
   const changed = source.replace(
     /(\(\$local\d+ = )(\(\$value\d+ = super\([^)]*\)\)|\$value\d+)(\);)/,
-    '$1($2, null)$3');
+    '$1($2, null)$3').replace(/(let \$local\d+ = )(super\([^)]*\))(;)/, '$1($2, null)$3');
   assert.notEqual(changed, source);
   assert.doesNotThrow(() => new vm.Script(`(class Type extends Parent { ${changed} })`));
   assert.throws(() => exercise(changed, 'ordinary', 'none', {}, false));
   if (literal) {
     // Removing the explicit empty NamedEvaluation wrapper makes JS infer the
     // property key as the arrow's name. Behavior includes observable name.
-    const inferred = source.replace('({[""]: () => {', '(() => {').replace('}})[""]}', '})}');
+    // The wrapper may or may not carry grouping parentheses.
+    const inferred = source.replace(/\(?\{\[""\]: \(\) => \{/, '(() => {').replace(/\}\}\)?\[""\]\}/, '})}');
     assert.notEqual(inferred, source);
     assert.doesNotThrow(() => new vm.Script(`(class Type extends Parent { ${inferred} })`));
     assert.throws(() => exercise(inferred, 'ordinary', 'none', {}, false));

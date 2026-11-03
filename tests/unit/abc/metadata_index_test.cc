@@ -354,10 +354,20 @@ int main() {
   capacity.bytes[330] = 41;
   for (std::size_t i = 0; i < 20; ++i) capacity.bytes[331 + i] = 'm';
   capacity.bytes[351] = 0;
-  constexpr std::size_t kBaseBudget =
+  // String buffers are charged by their actual capacity, which depends on
+  // the standard library (a 20-byte name fits libc++'s inline buffer but not
+  // libstdc++'s). Check the exact boundary instead of a library-specific sum:
+  // the smallest admitted budget covers the fixed entries, and one byte less
+  // is a resource refusal.
+  constexpr std::size_t kFixedBudget =
       sizeof(abcd::abc::RecordInfo) + sizeof(abcd::abc::MethodInfo) +
-      sizeof(abcd::abc::FieldInfo) + sizeof(std::uint32_t) + 40 + 5;
-  Check(std::get<abcd::abc::MetadataError>(capacity.Build(kBaseBudget + 20)) ==
+      sizeof(abcd::abc::FieldInfo) + sizeof(std::uint32_t);
+  std::size_t minimum = 0;
+  while (minimum < 64 * 1024 &&
+         !std::holds_alternative<abcd::abc::MetadataIndex>(capacity.Build(minimum)))
+    ++minimum;
+  Check(minimum < 64 * 1024 && minimum >= kFixedBudget);
+  Check(std::get<abcd::abc::MetadataError>(capacity.Build(minimum - 1)) ==
         abcd::abc::MetadataError::kResourceLimit);
 
   fixture.bytes[129] = 'X';

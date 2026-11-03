@@ -403,8 +403,18 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     if (const auto* tree = std::get_if<FamilyTreeFailure>(&error->cause)) {
       std::cerr << " member " << tree->member.value << " tree cause " << tree->cause.index();
       std::visit([](const auto& cause) {
-        if constexpr (std::is_enum_v<std::decay_t<decltype(cause)>>)
-          std::cerr << " error " << static_cast<unsigned>(cause);
+        using T = std::decay_t<decltype(cause)>;
+        if constexpr (std::is_enum_v<T>) std::cerr << " error " << static_cast<unsigned>(cause);
+        if constexpr (std::is_same_v<T, FunctionTreeFailure>) {
+          std::cerr << " function kind " << static_cast<unsigned>(cause.kind) << " cause " << cause.cause.index();
+          std::visit([](const auto& inner) {
+            using U = std::decay_t<decltype(inner)>;
+            if constexpr (std::is_enum_v<U>) std::cerr << " value " << static_cast<unsigned>(inner);
+            if constexpr (requires { inner.kind; }) std::cerr << " inner kind " << static_cast<unsigned>(inner.kind);
+            if constexpr (std::is_same_v<U, TreeSemanticFailure>)
+              if (const auto* flow = std::get_if<TreeFlowError>(&inner.cause)) std::cerr << " flow " << static_cast<unsigned>(*flow);
+          }, cause.cause);
+        }
       }, tree->cause);
     }
     std::cerr << '\n';

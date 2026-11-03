@@ -72,8 +72,9 @@ foreach(owner RANGE 0 3)
         string(JSON origin GET "${positions}" ${kind} ${node} origin)
         string(JSON start GET "${positions}" ${kind} ${node} begin)
         string(JSON finish GET "${positions}" ${kind} ${node} end)
+        # An elided effect-free node keeps an empty boundary range.
         if(origin LESS 0 OR NOT origin LESS origins OR start LESS begin OR
-            finish GREATER end OR NOT start LESS finish)
+            finish GREATER end OR start GREATER finish)
           message(FATAL_ERROR "node escaped its owner or origin arena")
         endif()
       endforeach()
@@ -100,7 +101,8 @@ string(JSON begin GET "${root}" parameters 0 begin)
 string(JSON end GET "${root}" parameters 0 end)
 math(EXPR length "${end} - ${begin}")
 string(SUBSTRING "${source}" ${begin} ${length} formal)
-if(NOT formal STREQUAL "$arg0 = null")
+# The formal keeps its recovered debug name when present (`parent`).
+if(NOT formal MATCHES "^(\\$arg0|parent) = null$")
   message(FATAL_ERROR "default-formal event does not locate emitted syntax")
 endif()
 # Pure constant copies at PC 20/26 are now substituted before signature recovery.
