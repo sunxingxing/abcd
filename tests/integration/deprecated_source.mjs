@@ -44,7 +44,19 @@ const spreadcall = () => {
   return [[o, [1, 2]], [o, []], [o, 'ab'], [o, iterable], [o, [, 3]], [o, null], [o, 5], [null, [1]], [{p: 1}, [1]],
     [{get p() { trace.push('get'); return o.p; }}, [4]], [o, {[Symbol.iterator]() { throw new RangeError('v'); }}]];
 };
-const inputs = {unary, call, named, delete: remove, import: specifiers, spread, method, spreadcall}[family];
+const template = () => {
+  const tag = (strings, ...values) => {
+    trace.push([strings.slice(), strings.raw.slice(), Array.isArray(strings), Object.isFrozen(strings),
+      Object.isFrozen(strings.raw), Object.keys(strings).join(), values.length, ...values.map(describe)]);
+    return values[0];
+  };
+  // The same call site yields the same template object on every evaluation.
+  let first;
+  const site = strings => { trace.push(first === undefined ? 'first' : first === strings); first ??= strings; };
+  return [[tag, 1], [tag, 'x'], [tag, undefined], [tag, {}], [site, 1], [site, 2], [s => s.length, 3],
+    [null, 1], [undefined, 1], [() => { throw new RangeError('v'); }, 1]];
+};
+const inputs = {unary, call, named, delete: remove, import: specifiers, spread, method, spreadcall, template}[family];
 assert.ok(inputs, `unknown family ${family}`);
 const describe = value => typeof value === 'bigint' ? `${value}n` : Object.is(value, -0) ? '-0' : value;
 const observe = async (f, args) => {
@@ -57,7 +69,10 @@ const observe = async (f, args) => {
     settled = await pending.then(value => ['fulfilled', Object.keys(value).sort().join()],
       e => ['rejected', e?.name ?? typeof e, e?.message === 'v' ? 'v' : '']);
   }
-  return {output: describe(output), error, settled, trace: trace.slice()};
+  // Each side builds fresh inputs: an object or symbol returned unchanged is identified
+  // by its argument position, never compared across the two sides.
+  const passed = args.findIndex(arg => (typeof arg === 'object' && arg !== null || typeof arg === 'symbol') && arg === output);
+  return {output: passed >= 0 ? `argument ${passed}` : describe(output), error, settled, trace: trace.slice()};
 };
 let cases = 0;
 for (let i = 0; i < inputs().length; ++i) {

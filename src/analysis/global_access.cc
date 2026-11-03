@@ -6,6 +6,26 @@ std::variant<GlobalAccess, GlobalAccessError> LiftGlobalAccess(
   GlobalOp operation;
   std::uint64_t cache_max = UINT16_MAX;
   using abc::Opcode;
+  // Deprecated global-record initializations (interpreter-inl.cpp:6359-6424)
+  // run the same StGlobalRecord as the current forms: CONST with isConst true,
+  // LET and CLASS with false. Their only operand is an ID32 that the handler
+  // narrows to a uint16_t pool slot, so only ids the narrowing preserves are
+  // admitted; the accumulator is the value and is restored afterwards.
+  switch (instruction.opcode) {
+    case Opcode::kDEPRECATED_STCONSTTOGLOBALRECORD_PREF_ID32:
+    case Opcode::kDEPRECATED_STLETTOGLOBALRECORD_PREF_ID32:
+    case Opcode::kDEPRECATED_STCLASSTOGLOBALRECORD_PREF_ID32:
+      if (instruction.operand_count != 1 ||
+          instruction.operands[0].kind != abc::OperandKind::kString ||
+          instruction.operands[0].raw_bits > UINT16_MAX)
+        return GlobalAccessError::kMalformedInstruction;
+      return GlobalAccess{
+          instruction.opcode == Opcode::kDEPRECATED_STCONSTTOGLOBALRECORD_PREF_ID32
+              ? GlobalOp::kInitConst : GlobalOp::kInitMutable,
+          {static_cast<std::uint32_t>(instruction.operands[0].raw_bits)}};
+    default:
+      break;
+  }
   switch (instruction.opcode) {
     case Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16:
       cache_max = UINT8_MAX;

@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 已废弃指令：捕获存储、模板对象与全局记录（2026-11-03，cc；ISA 覆盖）
+
+- cohort 现状：620 条含代码的记录全部 complete。其余 387 条是 `kNoModule`（注解/类型记录，
+  既不是模块也不是脚本，没有可反编译的代码）。所以"620 个用例"已经全部完成，剩下的目标是
+  isa.yaml 覆盖。
+- 本轮沿用统一的操作数来源槽方案：deprecated 指令归入其当前形式的类型化操作，没有新增专用
+  操作或源码形式。
+  - `DEPRECATED_STCONST/STLET/STCLASSTOGLOBALRECORD`：与当前形式调用同一个
+    `StGlobalRecord`（CONST 为 isConst=true，LET/CLASS 为 false），归入 `GlobalAccess`
+    init-const/init-mutable；ID32 只接受不被 uint16 截断的值。唯一的生产代码改动在
+    `global_access.cc`。
+  - DEPRECATED_STLEXVAR（三种宽度）、POPLEXENV、GETTEMPLATEOBJECT 原本已经提升，只缺差分
+    证据，本轮补上。
+- 测试构造：
+  - builder 新增 `script` 模式（写 `isCommonjs = 0` 代替 `moduleRecordIdx`，与 es2abc 的
+    merged 脚本一致）；默认关闭，已有 fixture 字节不变。
+  - deprecated 差分新增三类 fixture：捕获闭包（STLEXVAR + POPLEXENV）、标记模板（按 es2abc
+    的指令序列构造，`template` family 校验 strings/raw/冻结/同站点同一性）、全局记录脚本
+    （`global_scripts.mjs` 的 `deprecated_records`，含 const 写入 TypeError）。
+  - harness 中原样返回的对象/符号按参数位置比较。
+  - 植入的变异（丢失捕获值、改写模板字符串、去掉标签、const 改 let、改初值）均被检出。
+- 证据：
+  - ledger SupportedVerified 247 → 255，SupportedUnverified 6 → 2，Unmeasured 51 → 47；
+  - `isa_deprecated_evidence_test` 只有这三个 global-record 变体由拒绝转为提升，其余不变；
+  - `isa_|global|template` 相关测试只有已知的 `isa_misc_evidence_test` 失败（HEAD 已失败）。
+- 剩余 deprecated（23 个）：
+  - LDOBJBYVALUE（慢路径从 acc 读 key）、SETOBJECTWITHPROTO（需要自己的结果规则）、
+    LDSUPERBYNAME/VALUE（等 home object fixture）；
+  - 旧的模块变量（按名字的 LD/STMODULEVAR、GETMODULENAMESPACE）；
+  - 旧的生成器/async 协议（RESUME/SUSPENDGENERATOR、GETRESUMEMODE、ASYNCFUNCTION*、
+    ASYNCGENERATORREJECT）；
+  - 字面量与类（CREATEARRAY/OBJECTWITHBUFFER、CREATEOBJECTHAVINGMETHOD、
+    DEFINECLASSWITHBUFFER、LDHOMEOBJECT）；
+  - LDLEXENV、GETITERATORNEXT。
+
 ## 测试耗时：图测试并行化与补全关系热点（2026-11-03，cc；用户要求"测试太久，请修复"）
 
 - 原因：全量 ctest（`-j 6`）墙钟 3392 s。其中约 2500 s 来自 10 个图测试：它们 RUN_SERIAL，

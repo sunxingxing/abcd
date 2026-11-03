@@ -30,5 +30,13 @@ if(kind==='sloppy'){
   assert.deepEqual(run(now.context),run(old.context));++cases;
  }
  if(kind==='closures'||kind==='lexical_closures'){assert.deepEqual(now.observation,[9,9,true]);++cases;}
+ if(kind==='deprecated_records'){
+  // Deprecated global-record forms: q is const, p and K stay writable bindings.
+  assert.deepEqual(now.observation,[1,2,'function']);
+  for(const expression of ['q = 5','p = 9; p','K = 1; K','typeof q']){
+   const run=context=>{try{return vm.runInContext(expression,context);}catch(e){return [e.name];}};
+   assert.deepEqual(run(now.context),run(old.context));++cases;
+  }
+ }
 }
 console.log(JSON.stringify({cases,exclusions:kind==='sloppy'?['ark-sloppy-unresolved-write']:[]}));

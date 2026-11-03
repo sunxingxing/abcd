@@ -24907,44 +24907,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 4,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
@@ -24986,44 +24979,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 4,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
@@ -25065,44 +25051,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 4,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
@@ -25144,44 +25123,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 4,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
@@ -25469,44 +25441,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 5,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
@@ -25548,44 +25513,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 5,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
@@ -25627,44 +25585,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 5,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
@@ -25706,44 +25657,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 5,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
@@ -26031,44 +25975,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 5,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
@@ -26110,44 +26047,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 5,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
@@ -26189,44 +26119,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 5,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
@@ -26268,44 +26191,37 @@
             1
           ],
           "lift": {
-            "cause": {
-              "domain": "SemanticError",
-              "pc": 3,
-              "value": 1
+            "before_throw_effects": 20,
+            "exception_cause": 0,
+            "exception_exit": {
+              "before": 3,
+              "handler_pc": null,
+              "payload_variant": 0
             },
-            "status": "refused"
+            "exceptional_completion": 1,
+            "inputs": [
+              {
+                "accumulator": true
+              }
+            ],
+            "normal_commit": null,
+            "normal_effects": 20,
+            "roles": {
+              "name": {
+                "type": "abcd::abc::PoolIndex",
+                "value": 1
+              },
+              "operation": 5,
+              "type": "abcd::analysis::GlobalAccess"
+            },
+            "semantic_family": "abcd::analysis::GlobalAccess",
+            "status": "ok"
           },
           "recovery": {
             "language_source_v10": {
-              "method_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
-              "method_status": "refused",
-              "record_first_refusal": {
-                "causes": [
-                  {
-                    "domain": "abcd::analysis::SemanticError",
-                    "value": 1
-                  }
-                ],
-                "causes_truncated": false,
-                "class": "unproved",
-                "method": 240,
-                "pc": 3,
-                "reason": "tree_stage",
-                "working_pc": 3
-              },
+              "method_first_refusal": null,
+              "method_status": "not_individually_reported",
+              "record_first_refusal": null,
               "record_status": 3
             }
           },
