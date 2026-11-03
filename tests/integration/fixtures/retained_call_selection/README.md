@@ -31,6 +31,9 @@ unbind the receiver, move a later getter earlier or repeat the member lookup.
 The oracle does not compare error messages or stacks. These functions have no
 finally, so there is no original-JS/ABC inlined-finalizer discrepancy to mask.
 
-`twice.abc` is an explicit negative test: two sibling retained-result selections
-still fail CallReferenceError::kNotInline. This round does not broaden route
-composition or the deferred Round-46 joint predicate/keep-edge admission.
+`twice.abc` has two sibling retained-result selections in one call. Since
+2026-11-03 it is a positive differential: neither selection can be proved alone
+(the other lies between it and the call), so each is a reference-only consumer
+that the call's joint reference route proves and commits as one interval. The
+deferred Round-46 joint predicate/keep-edge admission is unchanged. Mutants
+that reorder an arm, unbind the receiver or repeat the later getter are detected.

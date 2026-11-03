@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """es2abc-compiled fixtures with a Node differential harness each:
 api12_forms (--target-api-version=12: ISTRUE, ISFALSE, DEFINEFIELDBYNAME) and
-derived_fields (class fields initialized after super() in derived constructors).
+derived_fields (class fields initialized after super() in derived constructors) and
+phased_operands (conditional call operands followed by later operands, sibling
+selections of one call, in try bodies and async functions).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -14,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
 BUILD = ROOT / 'build/regression'
-SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mjs'}
+SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mjs',
+          'phased_operands': 'phased_operands.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

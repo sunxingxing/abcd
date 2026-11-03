@@ -11,6 +11,11 @@ struct SelectionConsumer {
   SelectionExitReason reason = SelectionExitReason::kNoUse;
   std::optional<analysis::UseId> use, witness, keep;
   std::optional<analysis::EdgeId> edge;
+  // A cross-block sole argument of a member call whose callee read is still
+  // a cross-region snapshot. Only the call's joint reference route (one
+  // interval from the read through every sibling selection to the call) may
+  // consume it; single-region domains skip it.
+  bool reference_only = false;
   // Only admitted exits supply an operand occurrence to the interval proof.
   std::optional<analysis::UseId> InlineUse() const {
     return kind == SelectionExitKind::kUnique || kind == SelectionExitKind::kPredicateKeep ? use : std::nullopt;
