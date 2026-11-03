@@ -877,8 +877,9 @@ class OperandCheck {
           }
           RequireMeaning(!call.array_arguments, Error::kOperand);
           if (operation.receiver == analysis::InvokeReceiver::kExplicit) {
-            RequireMeaning(call.reference == CallReference::kMember, Error::kOperand);
-            Receiver(op, call, input(0), input(1));
+            RequireMeaning(call.reference == CallReference::kMember || call.reference == CallReference::kGuardedMember, Error::kOperand);
+            if (call.reference == CallReference::kGuardedMember) GuardedReceiver(op, input(0), input(1));
+            else Receiver(op, call, input(0), input(1));
             Arguments(op, call.arguments, kMemberPrefix, operation.arguments);
           } else {
             RequireMeaning(operation.receiver == analysis::InvokeReceiver::kUndefined &&
@@ -1295,6 +1296,50 @@ class OperandCheck {
         count <= tree_.arguments.size() - arguments.first, Error::kOperand);
     for (std::uint32_t i = 0; i < count; ++i)
       Input(graph_.uses[op.first_use.value + prefix + i].operand, tree_.arguments[arguments.first + i], analysis::UseId{op.first_use.value + prefix + i});
+  }
+  // `o.m?.(...)`: the callee is the predicate snapshot of a member read whose
+  // base is the receiver (same SSA identity, evaluated once by that read).
+  // The callee symbol was checked by InputAt; the suppressed receiver occurrence
+  // is recorded against the snapshot's own member base expression.
+  void GuardedReceiver(const analysis::ValueOp& op, const analysis::ValueOperand& callee,
+      const analysis::ValueOperand& receiver) {
+    const auto resolved_callee = ResolveEvaluationOperand(evaluation_, callee);
+    const auto resolved_receiver = ResolveEvaluationOperand(evaluation_, receiver);
+    const auto* value = std::get_if<analysis::ValueId>(&resolved_callee);
+    RequireMeaning(value != nullptr, Error::kOperand);
+    const auto* result = std::get_if<analysis::OpResult>(&graph_.values[value->value].origin);
+    RequireMeaning(result != nullptr, Error::kOperand);
+    const auto& property = graph_.ops[result->op.value];
+    RequireMeaning((std::holds_alternative<analysis::ValueNamedRead>(property.operation) ||
+        std::holds_alternative<analysis::ValuePropertyRead>(property.operation)) &&
+        property.life == analysis::ValueLife::kLive &&
+        evaluation_.operations[result->op.value].kind == EvaluationKind::kPredicateSnapshot &&
+        flow_.snapshots[result->op.value].has_value(), Error::kOperand);
+    const auto base = ResolveEvaluationOperand(evaluation_, graph_.uses[property.first_use.value].operand);
+    RequireMeaning(base.index() == resolved_receiver.index(), Error::kOperand);
+    if (const auto* id = std::get_if<analysis::ValueId>(&resolved_receiver)) {
+      RequireMeaning(std::get<analysis::ValueId>(base).value == id->value, Error::kOperand);
+      const auto& definition = graph_.values[id->value];
+      if (const auto* producer = std::get_if<analysis::OpResult>(&definition.origin)) {
+        const auto& placement = evaluation_.operations[producer->op.value];
+        RequireMeaning(((placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kPredicateSnapshot) &&
+                (flow_.snapshots[producer->op.value].has_value() || flow_.receivers[producer->op.value] != ReceiverValue::kNone)) ||
+            ((placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral) &&
+                placement.consumer == property.first_use), Error::kOperand);
+      } else RequireMeaning(std::holds_alternative<analysis::EntryDefinition>(definition.origin), Error::kOperand);
+    } else {
+      const auto* left = std::get_if<analysis::SpecialValue>(&base);
+      const auto* right = std::get_if<analysis::SpecialValue>(&resolved_receiver);
+      RequireMeaning(left && right && *left == *right, Error::kOperand);
+    }
+    const auto expression = flow_.expressions[result->op.value];
+    RequireMeaning(expression.has_value(), Error::kOperand);
+    auto member_id = *expression;
+    if (const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[member_id.value].expression))
+      member_id = assignment->value;
+    const auto& member = Node<MemberExpr>(member_id);
+    RecordOriginalInput(original_, receiver, resolved_receiver, member.base,
+                        analysis::UseId{op.first_use.value + 1}, budget_);
   }
   void Receiver(const analysis::ValueOp& op, const CallExpr& call,
       const analysis::ValueOperand& callee, const analysis::ValueOperand& receiver) {

@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：原生 optional 成员调用 `o.m?.(...)`（2026-11-03，cc）
+
+- 剩余的 `CallPlanError::kReference` 中，有 269 条是成员读取作为 predicate snapshot
+  被调用（抽样 40 条中 38 条是 `o.m?.(args)`）。快照会丢失 receiver，以前只能拒绝。
+- 统一方案：CallPlan 的 guarded `MemberCall` → 树中 `CallReference::kGuardedMember`。
+  它只能由已有的 nullish 投影打印（与 `kTemplateObject` 只能由已识别结构消费的先例一致）。
+  - 准入：读取必须是 predicate snapshot，除 callee 外只被纯 null/undefined 比较观察；
+    receiver 是该读取自己的 base。
+  - 投影：只要 optional 访问点是 guarded 调用，base 就换成 formation `($v = o.m)` 里的
+    MemberExpr。调用、后续成员、后续调用三种链形都适用，赋值不物化。
+  - 拒绝：`$v` 的任一其他读取在规划结束时拒绝；未投影的 guarded 调用在 printer 中拒绝。
+  - 修正：实现中先发现 `o.m?.(a).x` 打印成 `($v = o.m)?.(a).x`（receiver 丢失），已改为
+    在投影入口统一替换 base，并加入差分覆盖。
+- 证据：
+  - 新 fixture `tests/fixtures/isa/optional_member_calls`（es2abc 默认与 `-O0`），
+    `optional_member_calls.mjs` 82 个用例。覆盖 receiver、读取次数与顺序、null/undefined/
+    非函数/抛出、计算 key、三种链形、`super.n?.()`/`this.n?.()`。
+  - 改成值调用 `(0, o.m)?.()`、去掉 `?.`、读取两次、`.x` 改 `?.x` 四种变异均被检出。
+  - big.abc 8,511 → **8,722**，零回退、零文本变化；cohort `csr129/def` 与 `csr128/def`
+    逐字节一致。
+- 剩余：phased 流中同一形态的读取是 root 临时值而不是 snapshot，仍拒绝；`o.m?.(a)?.b`
+  仍拒绝；未使用的 `let $v;` 声明保留（可读性问题，计划清理）。
+- 同时观察到 phased 中 `o.m(await x)` 形态（`await` 按设计不内联进外层表达式，属于独立的
+  设计变更）。
+
 ## big.abc：方法调用的条件实参（2026-11-03，cc；目标"覆盖 isa.yaml 与 big.abc 反编译"）
 
 - 起点：big.abc 8,440 complete / 5,478 refused。最大的拒绝原因是

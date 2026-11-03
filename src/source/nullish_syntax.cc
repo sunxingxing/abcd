@@ -312,7 +312,22 @@ std::optional<NullishProjection> ProjectOptional(const FunctionTree& tree, ExprI
   const auto& expression=tree.expressions[result.value].expression;
   const auto& path=paths[result.value];
   if (!path.access || path.reference != std::optional{reference}) return {};
-  const auto base=formed.value_or(PostfixBase(tree,*path.access));
+  auto base=formed.value_or(PostfixBase(tree,*path.access));
+  // `o.m?.(...)`: when the optional access is a guarded member call, the
+  // guarded value is exactly its callee snapshot formed by `($v = o.m)`.
+  // Every native form (call, later member or call links) keeps the member
+  // Reference (receiver o) as the base and never materializes $v; any other
+  // read of $v refuses after planning.
+  if (const auto* access=std::get_if<CallExpr>(&tree.expressions[path.access->value].expression);
+      access && access->reference == CallReference::kGuardedMember) {
+    if (!formed) return {};
+    const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[formed->value].expression);
+    const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
+    const auto* callee = std::get_if<SymbolExpr>(&tree.expressions[access->callee.value].expression);
+    if (!target || !callee || target->symbol != callee->symbol ||
+        !std::holds_alternative<MemberExpr>(tree.expressions[assignment->value.value].expression)) return {};
+    base = assignment->value;
+  }
   if (std::holds_alternative<MemberExpr>(expression)) return OptionalMemberSyntax{result,base,*path.access};
   if (const auto* call=std::get_if<CallExpr>(&expression))
     return OptionalCallSyntax{result,base,result==*path.access ? std::nullopt : std::optional{call->callee},
@@ -384,7 +399,8 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
           else paths[id.value] = paths[member->base.value];
         }
       } else if (const auto* call = std::get_if<CallExpr>(&tree.expressions[id.value].expression)) {
-        if (call->reference == CallReference::kValue && StableReference(tree,call->callee))
+        if ((call->reference == CallReference::kValue || call->reference == CallReference::kGuardedMember) &&
+            StableReference(tree,call->callee))
           paths[id.value] = {StableReference(tree,call->callee),id};
         else if (call->reference == CallReference::kMember ||
             !std::holds_alternative<MemberExpr>(tree.expressions[call->callee.value].expression)) {
@@ -544,6 +560,28 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
           plan.omitted_properties_by[object->properties.first+i].reset();
         }
       }
+    }
+    // A guarded member call never materializes its callee snapshot. Every
+    // read of that symbol must belong to the omitted guard/callee syntax.
+    std::vector<std::uint8_t> guarded; bool any_guarded = false;
+    const auto mark = [&](const std::optional<NullishProjection>& projection) {
+      const auto* call = projection ? std::get_if<OptionalCallSyntax>(&*projection) : nullptr;
+      if (!call) return;
+      const auto& node = std::get<CallExpr>(tree.expressions[call->call.value].expression);
+      if (node.reference != CallReference::kGuardedMember) return;
+      if (!any_guarded) { budget.Array(guarded, tree.symbols.size()); any_guarded = true; }
+      const auto symbol = std::get<SymbolExpr>(tree.expressions[node.callee.value].expression).symbol;
+      RequireTree(symbol.value < guarded.size(), TreeStructureError::kOwnership); guarded[symbol.value] = 1;
+    };
+    for (const auto& projection : plan.projections) { budget.Step(); mark(projection); }
+    for (const auto& projection : plan.statement_projections) { budget.Step(); mark(projection); }
+    if (any_guarded) for (std::size_t i = 0; i < count; ++i) {
+      budget.Step();
+      const auto* read = std::get_if<SymbolExpr>(&tree.expressions[i].expression);
+      if (!read || read->symbol.value >= guarded.size() || !guarded[read->symbol.value]) continue;
+      RequireTree(plan.omitted_by[i].has_value() ||
+          (!plan.statement_expressions_by.empty() && plan.statement_expressions_by[i].has_value()),
+          TreeStructureError::kOwnership);
     }
     plan.allocated_bytes = budget.Bytes(); plan.work = budget.Work(); return plan;
   } catch (TreeStructureError error) { return error; }

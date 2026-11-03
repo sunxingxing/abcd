@@ -202,7 +202,11 @@ struct SequenceExpr { ExprId left; ExprId right; };
 // direct-eval semantics merely because their callee prints as an identifier.
 struct ArgumentRange { std::uint32_t first; std::uint32_t count; };
 struct ObjectRestExpr { ExprId source; ArgumentRange keys; };
-enum class CallReference : std::uint8_t { kValue, kMember };
+// kGuardedMember: `o.m?.(...)`. The callee is the predicate snapshot of a
+// member read and the receiver is that read's base. It has no stand-alone
+// syntax: only the native optional-call projection prints it, as the member
+// expression itself (the snapshot assignment is never materialized).
+enum class CallReference : std::uint8_t { kValue, kMember, kGuardedMember };
 struct CallExpr {
   ExprId callee; ArgumentRange arguments; CallReference reference;
   // Syntax-only argument carrier. Its independent construction/call proof is

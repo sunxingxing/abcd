@@ -857,6 +857,23 @@ member、call、计算 key 与参数保留实际区间。每个候选增加常�
 新依赖或专项 writer。更长链组合、保存的成员 callable 与 receiver 的
 联合 optional 调用等表示缺口仍开放；按当前优先级后移。
 
+2026-11-03 补充（`o.m?.(...)`，保存的成员 callable 与 receiver 的联合 optional 调用）：
+成员读取若是 predicate snapshot，且除调用的 callee 之外只被纯 null/undefined
+比较观察，CallPlan 记为 guarded `MemberCall`，树中为 `CallReference::kGuardedMember`：
+callee 是快照符号 `$v`，receiver 是该读取自己的 base（同一 SSA 身份、只求值一次，
+校验器单独证明并把被抑制的 receiver occurrence 记到快照的 MemberExpr.base）。
+它没有独立语法：只有 nullish 投影能打印它。只要 optional 访问点是 guarded 调用，
+无论投影是 OptionalCall 还是后续成员/调用链，base 都换成 formation `($v = o.m)`
+里的 MemberExpr，于是打印出 `o.m?.(a)`、`o.m?.(a).x`、`o.m?.(a)(1)`，赋值从不
+物化。规划结束后，`$v` 的每次读取都必须属于被省略的 guard/callee，否则整个函数
+拒绝；未投影的 guarded 调用在 printer 中拒绝。super/this 的读取同样保留原 Reference
+（`super.n?.(a)` 的 this 不变）。依据
+[ECMA-262 2024 Optional Chains](https://tc39.es/ecma262/2024/multipage/ecmascript-language-expressions.html#sec-optional-chains)：
+OptionalChain 的 `?.Arguments` 以 baseReference 求 thisValue。
+
+剩余：phased 流（async/try）中这类读取是 root 临时值而不是 predicate snapshot，
+仍然拒绝；`o.m?.(a)?.b` 这种二次可选仍拒绝；未使用的 `let $v;` 声明暂时保留。
+
 规则105将同一计划扩展为typed OptionalMemberSyntax/NullishFallbackSyntax
 投影。两个nullish域返回同一fallback、其他域返回原稳定值时，使用现有
 LogicalExpr kNullish打印value ?? fallback；不改变原AST或控制结构。
