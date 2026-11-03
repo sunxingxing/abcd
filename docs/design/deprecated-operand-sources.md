@@ -19,6 +19,11 @@ separate operation or a separate source form:
 | `DYNAMICIMPORT v` | `DynamicImport` | specifier `v` |
 | `INC/DEC/NEG/NOT/TONUMBER/TONUMERIC v` | scalar unary | input `v` |
 | `COPYDATAPROPERTIES v0, v1` | `CopyProperties` | source `v1` |
+| `GETTEMPLATEOBJECT v` | scalar unary (template object) | template pair array `v` |
+| `STLEXVAR level, slot, v` (three widths) | `LexicalStore` | value `v` |
+| `POPLEXENV` | `PopEnvironment` | none (identical handler) |
+| `STCONSTTOGLOBALRECORD id32` | `GlobalAccess` init-const | none; ID32 narrowed to the uint16 pool slot |
+| `STLETTOGLOBALRECORD id32`, `STCLASSTOGLOBALRECORD id32` | `GlobalAccess` init-mutable | none; ID32 narrowed as above |
 
 Register effects, call operands and value operands read the recorded slot.
 The value IR is therefore identical to the current form, and the source route
@@ -32,6 +37,11 @@ Pinned references are in `ecmascript/interpreter/interpreter-inl.cpp`:
 handlers at 1275-1497), `DEPRECATED_CALLSPREAD` (1612, same `CallSpread` as
 `APPLY` at 1596), `DEPRECATED_DELOBJPROP` (5346), `DEPRECATED_LDOBJBYNAME`
 (6569) and `DEPRECATED_DYNAMICIMPORT` (7580, same `DynamicImport` as 7570).
+
+The three deprecated global-record handlers (6359-6424) call the same
+`StGlobalRecord` as the current forms: CONST with `isConst` true, LET and
+CLASS with false. A CLASS record therefore initializes an ordinary mutable
+binding and prints as `let`.
 
 `DEPRECATED_LDOBJBYNAME` narrows its ID32 operand to a `uint16_t` pool slot.
 Only ids at or below `UINT16_MAX` are admitted, so the regional slot the
@@ -61,3 +71,16 @@ equivalent JavaScript over a per-family input set: results, settled
 promises, errors, and observable conversions, getters, proxy traps and call
 receivers. Spot mutations (wrong receiver, extra argument, `Object.assign`
 for spread, string-converted delete keys) are detected.
+
+Since 2026-11-03 the suite also covers:
+- **Captured stores.** The STLEXVAR fixtures store into a fresh environment
+  that a nested arrow captures, then pop it with `DEPRECATED_POPLEXENV`.
+- **Template objects.** The GETTEMPLATEOBJECT fixture reproduces es2abc's
+  tagged-template sequence. The `template` family checks strings, raw strings,
+  frozenness, substituted values and same-site identity.
+- **Global records.** The global-record fixture is a script record: the
+  builder's `script` mode emits `isCommonjs = 0` in place of
+  `moduleRecordIdx`. It is checked by `global_scripts.mjs`
+  (`deprecated_records`), including the const-write `TypeError`.
+
+Objects and symbols returned unchanged are compared by argument position.

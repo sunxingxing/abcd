@@ -441,6 +441,140 @@
    "opcodes": [
     4348
    ]
+  },
+  {
+   "path": "deprecated_stlexvar_pref_imm4_imm4_v8-dynamic1206.abc",
+   "sha256": "c65cb526dba00e7bed7f2273422a92070c9325c9fd99a4a9d8005f5d2c4a88e2",
+   "source": "deprecated_stlexvar_pref_imm4_imm4_v8.js",
+   "source_sha256": "a99783a3e78310cfcbbb111b51a31da7f81d4ff503d6cc535a5fc755c09f42a9",
+   "origin": "constructed",
+   "variant": "DEPRECATED_STLEXVAR_PREF_IMM4_IMM4_V8",
+   "family": "unary",
+   "profile": "DYNAMIC1206",
+   "opcodes": [
+    8444
+   ]
+  },
+  {
+   "path": "deprecated_stlexvar_pref_imm4_imm4_v8-dynamic2400.abc",
+   "sha256": "e22727861f16cfdb23df8a232b90d5056bdb0cbf52d9703ab8044afc8b99a0a9",
+   "source": "deprecated_stlexvar_pref_imm4_imm4_v8.js",
+   "source_sha256": "a99783a3e78310cfcbbb111b51a31da7f81d4ff503d6cc535a5fc755c09f42a9",
+   "origin": "constructed",
+   "variant": "DEPRECATED_STLEXVAR_PREF_IMM4_IMM4_V8",
+   "family": "unary",
+   "profile": "DYNAMIC2400",
+   "opcodes": [
+    8444
+   ]
+  },
+  {
+   "path": "deprecated_stlexvar_pref_imm8_imm8_v8-dynamic1206.abc",
+   "sha256": "c80732e8120d7d1d635c9fc899270638899762becc57a6269bfcc7e5265916a4",
+   "source": "deprecated_stlexvar_pref_imm8_imm8_v8.js",
+   "source_sha256": "a99783a3e78310cfcbbb111b51a31da7f81d4ff503d6cc535a5fc755c09f42a9",
+   "origin": "constructed",
+   "variant": "DEPRECATED_STLEXVAR_PREF_IMM8_IMM8_V8",
+   "family": "unary",
+   "profile": "DYNAMIC1206",
+   "opcodes": [
+    8700
+   ]
+  },
+  {
+   "path": "deprecated_stlexvar_pref_imm8_imm8_v8-dynamic2400.abc",
+   "sha256": "e15cde6432405d0f3486a0544e5028db1a13608a98879d0190fecf60a447a73f",
+   "source": "deprecated_stlexvar_pref_imm8_imm8_v8.js",
+   "source_sha256": "a99783a3e78310cfcbbb111b51a31da7f81d4ff503d6cc535a5fc755c09f42a9",
+   "origin": "constructed",
+   "variant": "DEPRECATED_STLEXVAR_PREF_IMM8_IMM8_V8",
+   "family": "unary",
+   "profile": "DYNAMIC2400",
+   "opcodes": [
+    8700
+   ]
+  },
+  {
+   "path": "deprecated_stlexvar_pref_imm16_imm16_v8-dynamic1206.abc",
+   "sha256": "bf6e762d8ff4ecb7eacd368ac35a0519c4445dbf5e0a17fdd908b2487a41b5bc",
+   "source": "deprecated_stlexvar_pref_imm16_imm16_v8.js",
+   "source_sha256": "a99783a3e78310cfcbbb111b51a31da7f81d4ff503d6cc535a5fc755c09f42a9",
+   "origin": "constructed",
+   "variant": "DEPRECATED_STLEXVAR_PREF_IMM16_IMM16_V8",
+   "family": "unary",
+   "profile": "DYNAMIC1206",
+   "opcodes": [
+    8956
+   ]
+  },
+  {
+   "path": "deprecated_stlexvar_pref_imm16_imm16_v8-dynamic2400.abc",
+   "sha256": "a0c3b158b8c61ccfef4041dd321521ded2fa8d4c0606b1ebf3a27395b2dc1d04",
+   "source": "deprecated_stlexvar_pref_imm16_imm16_v8.js",
+   "source_sha256": "a99783a3e78310cfcbbb111b51a31da7f81d4ff503d6cc535a5fc755c09f42a9",
+   "origin": "constructed",
+   "variant": "DEPRECATED_STLEXVAR_PREF_IMM16_IMM16_V8",
+   "family": "unary",
+   "profile": "DYNAMIC2400",
+   "opcodes": [
+    8956
+   ]
+  },
+  {
+   "path": "deprecated_gettemplateobject_pref_v8-dynamic1206.abc",
+   "sha256": "58d5a72274004e030949a0ff29c8fe56cd551825c4af120a7af8dc99dca5d607",
+   "source": "deprecated_gettemplateobject_pref_v8.js",
+   "source_sha256": "5f91f76ba0494f38bc8b81780f9ba43dbf3db805165df4c09b6f805a1848413d",
+   "origin": "constructed",
+   "variant": "DEPRECATED_GETTEMPLATEOBJECT_PREF_V8",
+   "family": "template",
+   "profile": "DYNAMIC1206",
+   "opcodes": [
+    5628
+   ]
+  },
+  {
+   "path": "deprecated_gettemplateobject_pref_v8-dynamic2400.abc",
+   "sha256": "2cdeef6ee684b813e78e7c3fd9f12ea154827981e8d170e06c2594e293e42d66",
+   "source": "deprecated_gettemplateobject_pref_v8.js",
+   "source_sha256": "5f91f76ba0494f38bc8b81780f9ba43dbf3db805165df4c09b6f805a1848413d",
+   "origin": "constructed",
+   "variant": "DEPRECATED_GETTEMPLATEOBJECT_PREF_V8",
+   "family": "template",
+   "profile": "DYNAMIC2400",
+   "opcodes": [
+    5628
+   ]
+  },
+  {
+   "path": "deprecated_global_records-dynamic1206.abc",
+   "sha256": "185e407d3753d79b6565c9775d1a95fb6b3fd23e42dc4779600f7c9a1a6abdac",
+   "source": "deprecated_global_records.js",
+   "source_sha256": "08342a4e34881964061756621cc19fb815f1c9baeff8188690fbebac6758f8cf",
+   "origin": "constructed",
+   "variant": "DEPRECATED_GLOBAL_RECORDS",
+   "family": "script",
+   "profile": "DYNAMIC1206",
+   "opcodes": [
+    10748,
+    10492,
+    11004
+   ]
+  },
+  {
+   "path": "deprecated_global_records-dynamic2400.abc",
+   "sha256": "bcfc70cfcf08081dc1171dfe2969f71929e9f332fe511e658cd1a0f81121336e",
+   "source": "deprecated_global_records.js",
+   "source_sha256": "08342a4e34881964061756621cc19fb815f1c9baeff8188690fbebac6758f8cf",
+   "origin": "constructed",
+   "variant": "DEPRECATED_GLOBAL_RECORDS",
+   "family": "script",
+   "profile": "DYNAMIC2400",
+   "opcodes": [
+    10748,
+    10492,
+    11004
+   ]
   }
  ]
 }

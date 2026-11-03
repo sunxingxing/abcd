@@ -128,6 +128,9 @@ class Module:
     profile: Profile = Profile.DYNAMIC1206
     functions: tuple[FunctionCode, ...] = ()
     exports: tuple[str, ...] = ()
+    # A script record carries isCommonjs = 0 (still a merged record, as es2abc
+    # emits) instead of moduleRecordIdx; func_main_0 is its entry.
+    script: bool = False
 
 class Writer:
     def __init__(self, limit, offsets, output=None):
@@ -263,7 +266,7 @@ def layout(w, module, labels, code_size, functions):
     for i, value in enumerate(module.pool_strings):
         w.mark((Entity.METHOD_INDEX, i)); w.string(value)
     w.mark(Entity.METHOD_NAME); w.string('func_main_0')
-    w.mark(Entity.MODULE_NAME); w.string('moduleRecordIdx')
+    w.mark(Entity.MODULE_NAME); w.string('isCommonjs' if module.script else 'moduleRecordIdx')
     for i, function in enumerate(module.functions):
         w.mark((Entity.METHOD_NAME, i)); w.string(function.name)
     for i, name in enumerate(module.exports):
@@ -286,7 +289,10 @@ def layout(w, module, labels, code_size, functions):
     w.uint(0, 4); w.leb(1); w.leb(1); w.leb(1 + len(module.functions))
     w.uint(2, 1); w.uint(ECMASCRIPT, 1); w.uint(0, 1)
     w.uint(0, 2); w.uint(1, 2); w.ref(Entity.MODULE_NAME); w.leb(PUBLIC_STATIC)
-    w.uint(2, 1); w.ref(Entity.MODULE); w.uint(0, 1)
+    w.uint(2, 1)
+    if module.script: w.uint(0, 4)
+    else: w.ref(Entity.MODULE)
+    w.uint(0, 1)
     w.mark(Entity.METHOD)
     w.uint(0, 2); w.uint(NO_PROTO, 2); w.ref(Entity.METHOD_NAME); w.leb(PUBLIC_STATIC)
     w.uint(1, 1); w.ref(Entity.CODE); w.uint(0, 1)
