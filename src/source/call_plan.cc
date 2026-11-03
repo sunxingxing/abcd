@@ -1,4 +1,5 @@
 #include "call_plan.h"
+#include "../analysis/value_edits.h"
 #include "evaluation_liveness.h"
 #include "function_object.h"
 #include "phase_evaluation.h"
@@ -345,8 +346,20 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
             CallReferenceError::kNotInline);
       Require(SameValue(ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand),
           *property.result), Error::kCallee);
-      const auto base = ResolveEvaluationOperand(evaluation, graph.uses[property.first_use.value].operand);
       const auto receiver = ResolveEvaluationOperand(evaluation, graph.uses[member->receiver.value].operand);
+      auto base = ResolveEvaluationOperand(evaluation, graph.uses[property.first_use.value].operand);
+      // Phased graphs keep pure register copies: the read's base may be an
+      // inline copy (`lda r`) of the very value passed as the receiver.
+      for (std::size_t hops = 0; hops < graph.ops.size() && !SameValue(base, receiver); ++hops) {
+        checked.Step();
+        const auto* id = std::get_if<ValueId>(&base);
+        const auto* origin = id ? std::get_if<OpResult>(&graph.values[id->value].origin) : nullptr;
+        if (!origin) break;
+        const auto& copy = graph.ops[origin->op.value];
+        if (!std::holds_alternative<ValueCopy>(copy.operation) || !CanErasePureOp(copy) || copy.use_count != 1 ||
+            evaluation.operations[origin->op.value].kind != EvaluationKind::kInline) break;
+        base = ResolveEvaluationOperand(evaluation, graph.uses[copy.first_use.value].operand);
+      }
       Require(SameValue(base, receiver) && StableReceiver(graph, evaluation, receiver, property.first_use),
           Error::kReceiver);
     }
