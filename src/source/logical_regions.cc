@@ -161,13 +161,17 @@ std::vector<SelectionRegion> FindLogicalRegions(const ValueProgram& graph, const
     const auto& boolean_op = graph.ops[boolean_id.value];
     const auto* branch = std::get_if<ValueBranch>(&branch_op.operation);
     const auto* boolean = std::get_if<ValueUnary>(&boolean_op.operation);
-    if (!branch || !boolean || boolean->op != UnaryOperator::kToBoolean ||
+    // es2abc tests the left value with ISTRUE or with ISFALSE and the
+    // opposite jump; both are the same pure truth test of one input.
+    if (!branch || !boolean || (boolean->op != UnaryOperator::kToBoolean && boolean->op != UnaryOperator::kLogicalNot) ||
         !Pure(branch_op) || !Pure(boolean_op) || !boolean_op.result ||
         branch_op.use_count != 1 || boolean_op.use_count != 1 ||
         use_counts[boolean_op.result->value] != 1 ||
         !SameValue(graph.uses[branch_op.first_use.value].operand, *boolean_op.result)) continue;
-    const bool taken_truthy = branch->predicate == UnaryOperator::kTrueOrNonzeroNumber;
-    if (!taken_truthy && branch->predicate != UnaryOperator::kFalseOrZero) continue;
+    const bool negated = boolean->op == UnaryOperator::kLogicalNot;
+    if (branch->predicate != UnaryOperator::kTrueOrNonzeroNumber && branch->predicate != UnaryOperator::kFalseOrZero) continue;
+    // Taken exactly when the LEFT input is truthy.
+    const bool taken_truthy = (branch->predicate == UnaryOperator::kTrueOrNonzeroNumber) != negated;
     const auto* left = std::get_if<ValueId>(&graph.uses[boolean_op.first_use.value].operand);
     if (!left || !graph.values[left->value].domain.IsLanguage()) continue;
     const auto& join_node = control.nodes[node.next->value];
@@ -202,7 +206,7 @@ std::vector<SelectionRegion> FindLogicalRegions(const ValueProgram& graph, const
       // The existing verified ToBoolean/decision contract supplies meaning,
       // not an additional recovery admission or a native result alias.
       const std::initializer_list<SelectionPureTest> tests{
-          {boolean_id,{TruthDomains::All(),TruthDomains::Truthy(),PureTruthOutcome::kBoolean}},
+          {boolean_id,{TruthDomains::All(),negated?TruthDomains::Truthy().Complement():TruthDomains::Truthy(),PureTruthOutcome::kBoolean}},
           {branch_id,{TruthDomains::All(),taken_truthy?TruthDomains::Truthy():TruthDomains::Truthy().Complement(),PureTruthOutcome::kDecision}}};
       if(budget)budget->Array(result.back().tests,tests.size());else result.back().tests.resize(tests.size());
       std::copy(tests.begin(),tests.end(),result.back().tests.begin());
@@ -740,6 +744,9 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
   std::size_t count = 0;
   for (auto& region : regions) {
     budget.Step();
+    // One owner per branch: a conditional expression already owning it
+    // (e.g. an ISFALSE-tested selection) keeps it.
+    if (selected[region.branch.value]) continue;
     const auto& boolean = evaluation.operations[region.boolean.value];
     if (boolean.kind != EvaluationKind::kInline ||
         boolean.consumer != graph.ops[region.branch.value].first_use) continue;

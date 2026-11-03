@@ -5,6 +5,23 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：ISFALSE 测试的逻辑选择（2026-11-03，cc）
+
+- `TreeObligation::kDecisionPrefix`（479 条）中常见 `if (!q || (p[q] && d[q])) return;`：
+  es2abc 把 `&&` 物化成值，用 `callruntime.isfalse` 加相反的跳转测试左值。`FindLogicalRegions`
+  只认 `ISTRUE`（ToBoolean），所以没有逻辑区域，`||` 判定链的后半段无法表达。
+- 修正（`logical_regions.cc`）：同时接受 `LogicalNot`，跳转极性取反，真值方程记为补集。
+  同一分支已由条件表达式区域认领时，逻辑区域让出（避免同一分支两个 owner；旧编译器
+  的 `isfalse` 形态原本就由条件表达式路线恢复，cohort 一度出现 35 条回退，即为此因，已修正）。
+- 证据：
+  - 新 fixture `tests/fixtures/isa/negated_logicals`（默认与 `-O0`），`negated_logicals.mjs`
+    80 个用例；改变 `||`/`&&` 结合、交换操作数、否定范围三种变异均被检出。
+  - big.abc 9,084 → **9,129**，零回退；448 个已完成文件文本变化，均为语句形式
+    `if ($v = A) { $v = B; }` 改写为原生 `A && B`，抽查确认等价。cohort 与 `csr131/def`
+    逐字节一致。
+- 剩余：`&&` 的右值是保留值（参数或已保存的值，arm 内没有产生者）时仍不成区域，
+  需要 tree_flow、selection_truth 与 Domain 同时支持快照右值。
+
 ## big.abc：自引用的派生类（2026-11-03，cc）
 
 - `ClassInitializerError::kFlow`（496 条）的主因：派生类（`class F extends Exception`）带静态
