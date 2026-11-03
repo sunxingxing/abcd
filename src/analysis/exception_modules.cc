@@ -131,6 +131,15 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     for (std::size_t i = 0; i < sites.size(); ++i) {
       charge();
       if (!std::holds_alternative<ModuleLoad>(flow.instructions[i].operation)) continue;
+      // A namespace object is never Hole: like the normal proof, it needs no
+      // guard and its committed value is a language value.
+      if (std::get<ModuleLoad>(flow.instructions[i].operation).request_namespace) {
+        if (!sites[i].before || !sites[i].commit) return Error::kInvalidFlow;
+        if (!sites[i].written) continue;
+        result.reads.push_back({InstructionId{static_cast<std::uint32_t>(i)}, ModuleReadProof::kNamespace});
+        result.loads.push_back({*sites[i].commit, ExceptionLoadProof::kLanguage});
+        continue;
+      }
       if (initialized < initialized_modules.size() && initialized_modules[initialized].instruction.value == i) {
         ++initialized;
         if (!sites[i].before || !sites[i].commit) return Error::kInvalidFlow;

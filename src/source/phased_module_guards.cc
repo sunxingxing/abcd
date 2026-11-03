@@ -56,9 +56,19 @@ class PhasePairs {
             graph_.values[op.result->value].domain.IsLanguage() && !op.use_count, Error::kRead);
         return {read, {}};
       }
+      case analysis::ModuleReadProof::kNamespace: {
+        const auto site = fact.instruction.value;
+        Require(site < graph_.input.sites.size() && graph_.input.sites[site], Error::kOrigin);
+        const auto read = *graph_.input.sites[site];
+        Require(read.value < graph_.ops.size(), Error::kRead);
+        const auto& op = graph_.ops[read.value];
+        const auto* current = std::get_if<analysis::ValueModuleRead>(&op.operation);
+        Require(current && current->request_namespace && current->space == analysis::ModuleSpace::kExternal &&
+            op.result && graph_.values[op.result->value].domain.IsLanguage() && !op.use_count, Error::kRead);
+        return {read, {}};
+      }
       case analysis::ModuleReadProof::kGuarded:
-      case analysis::ModuleReadProof::kStored:
-      case analysis::ModuleReadProof::kNamespace: throw Error::kUnsupportedProof;
+      case analysis::ModuleReadProof::kStored: throw Error::kUnsupportedProof;
     }
     const auto site = fact.instruction.value;
     Require(fact.guard && fact.guard->value > site && fact.guard->value < graph_.input.sites.size() &&
