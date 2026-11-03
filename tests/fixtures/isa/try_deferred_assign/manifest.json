@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/try_deferred_assign/assign-default.abc",
+   "sha256": "c62a2c89d6ce1d5a919c1fd521e65eda389ffde3f87cbbbc51a6c0d83ac1ae3b",
+   "source": "tests/fixtures/isa/try_deferred_assign/assign.js",
+   "source_sha256": "34e92a85d11a53f9e6b38861ce045f4e83cd98800a19cf5e2611fc6604e38d95",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=tryDeferredAssign",
+    "--source-file=assign.js",
+    "--output=tests/fixtures/isa/try_deferred_assign/assign-default.abc",
+    "tests/fixtures/isa/try_deferred_assign/assign.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/try_deferred_assign/assign-o0.abc",
+   "sha256": "3d74da668da5c3d80cd12484abb0f3d4a3e022bd38154599dc8dbef7e7354153",
+   "source": "tests/fixtures/isa/try_deferred_assign/assign.js",
+   "source_sha256": "34e92a85d11a53f9e6b38861ce045f4e83cd98800a19cf5e2611fc6604e38d95",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=tryDeferredAssign",
+    "--source-file=assign.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/try_deferred_assign/assign-o0.abc",
+    "tests/fixtures/isa/try_deferred_assign/assign.js"
+   ]
+  }
+ ]
+}
