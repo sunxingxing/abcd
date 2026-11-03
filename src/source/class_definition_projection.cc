@@ -179,9 +179,18 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
       const auto creation = result.owners[prototype.value]; require(creation.has_value());
       const auto end = *corridors[creation->value].last;
       bool retain = false;
-      for (auto use = graph.values[op.result->value].first_use; use; use = graph.uses[use->value].next) {
+      // Pure register copies (phased graphs keep them) are no observation;
+      // their own uses are, exactly as for the class value above.
+      std::vector<ValueId> aliases{*op.result};
+      admit(1, sizeof(ValueId));
+      for (std::size_t next_alias = 0; next_alias < aliases.size(); ++next_alias)
+      for (auto use = graph.values[aliases[next_alias].value].first_use; use; use = graph.uses[use->value].next) {
         step(); const auto& occurrence = graph.uses[use->value];
-        if (const auto* owner = std::get_if<OpId>(&occurrence.owner); owner && result.owners[owner->value] == creation) continue;
+        const auto* owner = std::get_if<OpId>(&occurrence.owner);
+        if (owner && result.owners[owner->value] == creation) continue;
+        if (owner && pure_copy(*owner)) {
+          admit(1, sizeof(ValueId)); aliases.push_back(*graph.ops[owner->value].result); continue;
+        }
         completed(occurrence, *creation, end);
         retain = true;
       }

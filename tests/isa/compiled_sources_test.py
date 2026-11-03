@@ -7,7 +7,8 @@ selections of one call, in try bodies and async functions) and
 optional_member_calls (`o.m?.(...)` keeping receiver o, in every chain form) and
 derived_self (self-referencing derived classes; heritage evaluated in the class scope) and
 negated_logicals (&&/|| selections whose left test is ISFALSE with the opposite jump) and
-default_calls (default parameters that call or construct).
+default_calls (default parameters that call or construct) and
+phased_class_accessors (accessor and static-field classes in phased module entries).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -23,7 +24,7 @@ BUILD = ROOT / 'build/regression'
 SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mjs',
           'phased_operands': 'phased_operands.mjs', 'optional_member_calls': 'optional_member_calls.mjs',
           'derived_self': 'derived_self.mjs', 'negated_logicals': 'negated_logicals.mjs',
-          'default_calls': 'default_calls.mjs'}
+          'default_calls': 'default_calls.mjs', 'phased_class_accessors': 'phased_class_accessors.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

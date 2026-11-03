@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_class_accessors/classes-default.abc",
+   "sha256": "1c2f67e02375d274f3b383c3e152a08b2b51f1b2a2b22e69ba1372ebac5ec047",
+   "source": "tests/fixtures/isa/phased_class_accessors/classes.js",
+   "source_sha256": "e0620e31d7a579b3e8ae725f99c46edb9e994bf1e54ec936e209b594d3b4830d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedClassAccessors",
+    "--source-file=classes.js",
+    "--output=tests/fixtures/isa/phased_class_accessors/classes-default.abc",
+    "tests/fixtures/isa/phased_class_accessors/classes.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_class_accessors/classes-o0.abc",
+   "sha256": "3e8e306b6a6550864621480d60cda90b8b0bdde25e7c1810d1bf3f208a72de21",
+   "source": "tests/fixtures/isa/phased_class_accessors/classes.js",
+   "source_sha256": "e0620e31d7a579b3e8ae725f99c46edb9e994bf1e54ec936e209b594d3b4830d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedClassAccessors",
+    "--source-file=classes.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_class_accessors/classes-o0.abc",
+    "tests/fixtures/isa/phased_class_accessors/classes.js"
+   ]
+  }
+ ]
+}
