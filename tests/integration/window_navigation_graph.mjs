@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {mapPool, runWorker} from './worker_pool.mjs';
 
 export async function verifyWindowNavigationGraph(sources, reference) {
   const worker = fileURLToPath(new URL('./window_navigation_worker.mjs', import.meta.url));
-  const run = request => {
+  // Every request is an independent worker process; worker_pool.mjs bounds
+  // how many run at once and keeps results in request order.
+  const run = async request => {
     try {
-      return JSON.parse(execFileSync(process.execPath, ['--no-warnings', '--experimental-vm-modules', worker],
-        {input: JSON.stringify({sources, reference, request}), encoding: 'utf8', timeout: 60_000, maxBuffer: 2_000_000}));
+      return await runWorker(['--no-warnings', '--experimental-vm-modules', worker],
+        JSON.stringify({sources, reference, request}), {maxBuffer: 2_000_000});
     } catch (error) {throw new Error('window/navigation worker ' + JSON.stringify(request) + ': ' + (error.stderr ?? error.message));}
   };
   const events = [], boundaries = [], views = new Set(), instances = new Set(), rendered = new Set();
@@ -19,31 +21,34 @@ export async function verifyWindowNavigationGraph(sources, reference) {
     for (const nextStatus of [0, 1, 3]) cases.push({immediate, areaType, nextStatus});
   for (const immediate of [false, true]) for (const initial of [false, true])
     for (const nextWidth of ['xs', 'md', 'xl']) cases.push({immediate, initial, nextWidth});
-  for (const config of cases) {
-    const result = run({config}); events.push(result.events); ++counts.cases;
+  for (const result of await mapPool(cases, config => run({config}))) {
+    events.push(result.events); ++counts.cases;
     for (const name of result.viewNames) views.add(name);
     for (const name of result.instanceNames) instances.add(name);
     for (const name of result.renderedNames) rendered.add(name);
-    if (counts.cases % 16 === 0) process.stderr.write(`window/navigation cases ${counts.cases}/${cases.length}\n`);
   }
+  process.stderr.write(`window/navigation cases ${counts.cases}/${cases.length}\n`);
   for (const name of views) {
     assert.ok(instances.has(name), 'unexecuted actual view ' + name);
     assert.ok(rendered.has(name), 'unrendered actual view ' + name);
   }
   assert.equal(instances.size, views.size); assert.equal(rendered.size, views.size);
   for (const immediate of [false, true]) {
-    const result = run({config: {immediate}}); events.push(result.events); ++counts.cases;
+    const result = await run({config: {immediate}}); events.push(result.events); ++counts.cases;
     boundaries.push(result.boundaries.length);
     process.stderr.write(`window/navigation baseline ${immediate}: ${result.events} events, ${result.boundaries.length} platform boundaries\n`);
     // Each distinct observable platform boundary, not each repeated UI event.
     // Keep full traces/state and five original throw values in every replay.
+    const replays = [];
     for (const ordinal of result.boundaries) {
-      for (let failureIndex = 0; failureIndex < 5; ++failureIndex) {
-        assert.equal(run({config: {immediate, failAt: ordinal, failureIndex}}).failed, true); ++counts.faults;
-      }
-      run({config: {immediate, swapAt: ordinal}}); ++counts.swaps;
-      if (counts.swaps % 16 === 0) process.stderr.write(`window/navigation faults ${counts.faults}, swaps ${counts.swaps}\n`);
+      for (let failureIndex = 0; failureIndex < 5; ++failureIndex) replays.push({immediate, failAt: ordinal, failureIndex});
+      replays.push({immediate, swapAt: ordinal});
     }
+    const outcomes = await mapPool(replays, config => run({config}));
+    replays.forEach((config, i) => {
+      if (config.failAt !== undefined) {assert.equal(outcomes[i].failed, true); ++counts.faults;} else ++counts.swaps;
+    });
+    process.stderr.write(`window/navigation faults ${counts.faults}, swaps ${counts.swaps}\n`);
   }
   const util = 'commons/src/main/ets/utils/WindowUtil';
   const mini = 'default/src/main/ets/pages/fullScreenImmersive/componentPageImmersive/MiniGame';
@@ -66,10 +71,10 @@ export async function verifyWindowNavigationGraph(sources, reference) {
     [full, '?.setImmersiveType(ImmersiveType.IMMERSIVE);', '?.setImmersiveType(ImmersiveType.NORMAL);'],
     ['minigame/src/main/ets/view/Content', 'this.__mainWindowInfo.set(params.mainWindowInfo);', 'this.__mainWindowInfo.set(undefined);'],
   ];
-  for (const mutation of mutants) {assert.equal(run({mutation}).mutation, true); ++counts.mutations;}
+  for (const outcome of await mapPool(mutants, mutation => run({mutation}))) {assert.equal(outcome.mutation, true); ++counts.mutations;}
   for (const immediate of [false, true]) {
-    assert.equal(run({config: {immediate}, equivalent: [util, '$local2.mainWindowInfo.orientation = $local1',
-      'this.mainWindowInfo.orientation = $local1']}).equivalent, true); ++counts.equivalents;
+    assert.equal((await run({config: {immediate}, equivalent: [util, '$local2.mainWindowInfo.orientation = $local1',
+      'this.mainWindowInfo.orientation = $local1']})).equivalent, true); ++counts.equivalents;
   }
   return {...counts, events: {min: Math.min(...events), max: Math.max(...events)}, boundaries,
     generatedModules: Object.keys(sources).length, viewClasses: views.size, constructedViewClasses: instances.size, renderedViewClasses: rendered.size,

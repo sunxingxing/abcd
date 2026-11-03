@@ -11,6 +11,7 @@ import {editExpression, memberName, callsMember} from './expression_edits.mjs';
 import {classMethodProfiles} from './record_style.mjs';
 import {verifySignatures} from './signature_shapes.mjs';
 import {cachedVerdict} from './result_cache.mjs';
+import {mapPool, runWorker} from './worker_pool.mjs';
 
 const [tool, root, option] = process.argv.slice(2);
 assert.ok(option === undefined || option === '--ability');
@@ -58,12 +59,12 @@ for (const name of Object.keys(sources)) {
 // The runtime graph below is memoized by content; see result_cache.mjs.
 async function verifyCommunityGraph() {
 const worker = fileURLToPath(new URL('./community_graph_worker.mjs', import.meta.url));
-const run = request => {
+// Independent worker processes; worker_pool.mjs bounds concurrency (each
+// worker caps its heap at 512 MiB) and keeps results in request order.
+const run = async request => {
   try {
-    return JSON.parse(execFileSync(process.execPath,
-      ['--max-old-space-size=512', '--expose-gc', '--no-warnings', '--experimental-vm-modules', worker],
-      {input: JSON.stringify({sources, reference, ...request}), encoding: 'utf8', timeout: 60_000,
-        maxBuffer: 2_000_000}));
+    return await runWorker(['--max-old-space-size=512', '--expose-gc', '--no-warnings', '--experimental-vm-modules', worker],
+      JSON.stringify({sources, reference, ...request}), {maxBuffer: 2_000_000});
   } catch (error) {
     throw new Error('community worker ' + JSON.stringify({cases: request.cases, mutation: request.mutation}) +
       ' failed: ' + (error.stderr ?? error.message));
@@ -131,8 +132,7 @@ const preparedMutants = mutants.map(([name, label, edit, extra]) => {
 // Retain the full trace comparison and release each independent VM afterwards.
 const cases = ability ? communityAbilityCases() : communityCases(), views = new Set(), rendered = new Set(), instances = new Set(), events = [];
 let completed = 0;
-for (const config of cases) {
-  const result = run({cases: [config]});
+for (const result of await mapPool(cases, config => run({cases: [config]}))) {
   assert.equal(result.cases, 1);
   for (const key of result.views) views.add(key);
   for (const key of result.instances) instances.add(key);
@@ -149,22 +149,26 @@ let faults = 0, swaps = 0;
 const boundaryCounts = [];
 for (const immediate of [false, true]) {
   const config = {immediate, breakpoint: 'sm', ...(ability ? {ability: true, coerce: true, width: 700, density: 1, resizeWidths: [840]} : {}), storage: {isShowInput: true, isFoldHorizontal: true}};
-  const baseline = run({cases: [config], inventory: true});
+  const baseline = await run({cases: [config], inventory: true});
   assert.equal(baseline.anchors.length, 1);
   const anchors = baseline.anchors[0]; boundaryCounts.push(anchors.length);
   assert.equal(new Set(anchors).size, anchors.length);
+  const replays = [];
   for (const ordinal of anchors) {
-    for (let failureIndex = 0; failureIndex < 5; ++failureIndex) {
-      assert.equal(run({cases: [{...config, failAt: ordinal, failureIndex}]}).cases, 1); ++faults;
-    }
-    assert.equal(run({cases: [{...config, swapAt: ordinal}]}).cases, 1); ++swaps;
+    for (let failureIndex = 0; failureIndex < 5; ++failureIndex) replays.push({...config, failAt: ordinal, failureIndex});
+    replays.push({...config, swapAt: ordinal});
   }
+  const outcomes = await mapPool(replays, replay => run({cases: [replay]}));
+  replays.forEach((replay, i) => {
+    assert.equal(outcomes[i].cases, 1);
+    if (replay.failAt !== undefined) ++faults; else ++swaps;
+  });
 }
 
 let mutations = 0;
-for (const {name, label, changed, extra} of preparedMutants) {
-  const result = run({sources: {...sources, [name]: changed}, mutation: name + ':' + label,
-    cases: [{breakpoint: 'sm', ...(ability ? {ability: true, width: 599, density: 1, resizeWidths: []} : {}), storage: {isShowInput: true, isFoldHorizontal: true}, ...extra}]});
+for (const result of await mapPool(preparedMutants, ({name, label, changed, extra}) =>
+  run({sources: {...sources, [name]: changed}, mutation: name + ':' + label,
+    cases: [{breakpoint: 'sm', ...(ability ? {ability: true, width: 599, density: 1, resizeWidths: []} : {}), storage: {isShowInput: true, isFoldHorizontal: true}, ...extra}]}))) {
   assert.equal(result.mutations, 1); mutations += result.mutations;
 }
 let equivalents = 0;
@@ -172,9 +176,9 @@ if (ability) {
   const name = 'phone/src/main/ets/entryability/EntryAbility';
   const changed = breakpointReceiver('this')(sources[name]); parseJavaScript(changed);
   for (const immediate of [false, true]) {
-    assert.equal(run({sources: {...sources, [name]: changed}, cases: [{ability: true, immediate,
+    assert.equal((await run({sources: {...sources, [name]: changed}, cases: [{ability: true, immediate,
       concurrent: true, width: 599, density: 1, resizeWidths: [840],
-      storage: {isShowInput: true, isFoldHorizontal: true}}]}).cases, 1);
+      storage: {isShowInput: true, isFoldHorizontal: true}}]})).cases, 1);
     ++equivalents;
   }
 }

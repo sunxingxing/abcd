@@ -1,7 +1,10 @@
 #ifndef ABCD_ANALYSIS_COMPLETION_VALUES_H_
 #define ABCD_ANALYSIS_COMPLETION_VALUES_H_
 #include "abcd/analysis/completion_relation.h"
+#include <algorithm>
+#include <bit>
 #include <map>
+#include <unordered_map>
 
 namespace abcd::analysis::detail {
 enum class CompletionConstant : std::uint8_t { kUnknown, kHole, kUndefined, kNull, kFalse, kTrue, kInteger };
@@ -15,9 +18,12 @@ template<class T> struct CompletionLess {
   RawEventArena* arena;
   bool operator()(const T& a, const T& b) const { arena->Step(); return a < b; }
 };
-// Persistent fixed-width SSA map. Every update copies at most 33 trie nodes;
-// ordered interning canonicalizes equal environments, including loop fixed
-// points. The 32 levels come from SsaValueId's specified width, not graph shape.
+// Persistent fixed-width SSA map over keys [0, key_limit). The trie depth is
+// bit_width(key_limit - 1) (at least 1, at most 32), so an update copies at
+// most depth + 1 nodes; keys outside the limit are rejected, never aliased.
+// interning canonicalizes equal environments, including loop fixed points.
+// Node interning is hashed (expected O(1) per node; ids follow insertion
+// order, so results do not depend on the index); values stay ordered. The 32 levels come from SsaValueId's specified width, not graph shape.
 // All nodes, interning entries and overlapping vector growth use the prepaid
 // arena. IDs/values are never addresses into a reallocating vector.
 template<class Value = CompletionValue>
@@ -26,15 +32,27 @@ class BasicCompletionValues {
     std::uint32_t left = 0, right = 0, atom = 0;
     auto operator<=>(const Node&) const = default;
   };
+  struct NodeHash {
+    std::size_t operator()(const Node& n) const noexcept {
+      // splitmix64 finalizer over the packed fields.
+      std::uint64_t h = (std::uint64_t(n.left) << 32 | n.right) ^ (std::uint64_t(n.atom) * 0x9E3779B97F4A7C15ULL);
+      h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9ULL;
+      h = (h ^ (h >> 27)) * 0x94D049BB133111EBULL;
+      return static_cast<std::size_t>(h ^ (h >> 31));
+    }
+  };
  public:
-  explicit BasicCompletionValues(RawEventArena& arena)
-      : arena_(arena), nodes_(arena.Resource()), values_(arena.Resource()),
-        nodes_index_(CompletionLess<Node>{&arena},arena.Resource()),
+  BasicCompletionValues(RawEventArena& arena, std::uint64_t key_limit)
+      : arena_(arena),
+        bits_(static_cast<unsigned>(std::max<int>(1, std::bit_width(std::max<std::uint64_t>(key_limit, 1) - 1)))),
+        key_limit_(key_limit), nodes_(arena.Resource()), values_(arena.Resource()),
+        nodes_index_(arena.Resource()),
         values_index_(CompletionLess<Value>{&arena},arena.Resource()) {
     nodes_.push_back({}); values_.push_back({});
   }
   std::optional<Value> Get(std::uint32_t root, SsaValueId key) const {
-    for (unsigned bit = kBits; root && bit; --bit) {
+    Key(key);
+    for (unsigned bit = bits_; root && bit; --bit) {
       arena_.Step(); const auto n = nodes_[root];
       root = (key.value >> (bit - 1)) & 1 ? n.right : n.left;
     }
@@ -45,8 +63,8 @@ class BasicCompletionValues {
     const auto found = Get(root,key); if (found && *found == value) return root;
     std::array<std::uint32_t,kBits> path{};
     auto cursor=root;
-    for (unsigned bit=kBits;bit;--bit) {
-      arena_.Step(); path[kBits-bit]=cursor;
+    for (unsigned bit=bits_;bit;--bit) {
+      arena_.Step(); path[bits_-bit]=cursor;
       if (cursor) cursor=(key.value>>(bit-1))&1 ? nodes_[cursor].right : nodes_[cursor].left;
     }
     auto at=values_index_.find(value);
@@ -57,8 +75,8 @@ class BasicCompletionValues {
       values_.push_back(value); values_index_.emplace(value,atom);
     }
     cursor=Intern({0,0,atom});
-    for (unsigned bit=0;bit<kBits;++bit) {
-      auto n=nodes_[path[kBits-1-bit]];
+    for (unsigned bit=0;bit<bits_;++bit) {
+      auto n=nodes_[path[bits_-1-bit]];
       if ((key.value>>bit)&1) n.right=cursor; else n.left=cursor;
       cursor=Intern(n);
     }
@@ -66,6 +84,9 @@ class BasicCompletionValues {
   }
  private:
   static constexpr unsigned kBits = std::numeric_limits<std::uint32_t>::digits;
+  void Key(SsaValueId key) const {
+    if (key.value >= key_limit_) throw CompletionRelationFailure{CompletionRelationError::kInput};
+  }
   static void Size(std::size_t size) {
     if (size>=UINT32_MAX) throw CompletionRelationFailure{CompletionRelationError::kResourceLimit};
   }
@@ -76,9 +97,11 @@ class BasicCompletionValues {
     nodes_.push_back(node); nodes_index_.emplace(node,id); return id;
   }
   RawEventArena& arena_;
+  unsigned bits_;
+  std::uint64_t key_limit_;
   std::pmr::vector<Node> nodes_;
   std::pmr::vector<Value> values_;
-  std::pmr::map<Node,std::uint32_t,CompletionLess<Node>> nodes_index_;
+  std::pmr::unordered_map<Node,std::uint32_t,NodeHash> nodes_index_;
   std::pmr::map<Value,std::uint32_t,CompletionLess<Value>> values_index_;
 };
 using CompletionValues = BasicCompletionValues<>;

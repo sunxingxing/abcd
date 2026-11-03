@@ -2390,8 +2390,10 @@ if(BUILD_TESTING)
         --expose-internals --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/community_graph.mjs $<TARGET_FILE:abc_structure>
         ${ABCD_PAIRED_CORPUS_ROOT}/MultiCommunityApplication --ability)
+      # Serial tests own the machine; their independent worker processes run
+      # in a bounded pool (tests/integration/worker_pool.mjs, 512 MiB heaps).
       set_tests_properties(community_graph_source_test community_ability_graph_source_test
-        PROPERTIES RUN_SERIAL TRUE)
+        PROPERTIES RUN_SERIAL TRUE ENVIRONMENT ABCD_GRAPH_WORKERS=6)
     endif()
     if(EXISTS "${ABCD_PAIRED_CORPUS_ROOT}/MultiCommunityApplication/modules.abc" AND
        EXISTS "${ABCD_PAIRED_CORPUS_ROOT}/MultiCommunityApplication/src/detail/src/main/ets/view/CommentItemView.ts")
@@ -2478,6 +2480,8 @@ if(BUILD_TESTING)
         add_test(NAME content_record_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/content_record.mjs $<TARGET_FILE:abc_structure>
           ${ABCD_PAIRED_CORPUS_ROOT}/Immersive)
+        # Parallel graph tests reserve as many CTest slots as worker processes.
+        set_tests_properties(content_record_source_test PROPERTIES PROCESSORS 3 ENVIRONMENT ABCD_GRAPH_WORKERS=3)
         add_test(NAME class_family_gap_paired_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_family_gap_paired.mjs $<TARGET_FILE:abc_semantic>
           ${ABCD_PAIRED_CORPUS_ROOT}/Immersive/modules.abc
@@ -2517,21 +2521,25 @@ if(BUILD_TESTING)
         --expose-internals --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/navigation_graph.mjs $<TARGET_FILE:abc_structure>
         ${ABCD_PAIRED_CORPUS_ROOT}/Immersive --window)
-      set_tests_properties(window_navigation_graph_source_test PROPERTIES RUN_SERIAL TRUE)
+      set_tests_properties(navigation_graph_source_test minigame_navigation_graph_source_test
+        PROPERTIES PROCESSORS 3 ENVIRONMENT ABCD_GRAPH_WORKERS=3)
+      set_tests_properties(window_navigation_graph_source_test PROPERTIES RUN_SERIAL TRUE ENVIRONMENT ABCD_GRAPH_WORKERS=8)
       # Four disjoint case ranges preserve the complete graph matrix while
       # keeping each directed integration job inside the existing CTest timeout.
       # The large graph workers must not compete with other CTest jobs: two
       # parallel replays timed out at different batches, whose isolated replay
       # passed (re-confirmed 2026-10-28: four parallel shards saturate 10 cores
-      # and other graph workers then miss their 60 s limit). Unchanged inputs
-      # reuse the passing verdict through result_cache.mjs instead.
+      # and other graph workers then miss their 60 s limit). Each shard owns
+      # the machine and runs its independent batches in a bounded pool of 8
+      # worker processes (worker_pool.mjs); every batch keeps its 60 s limit.
+      # Unchanged inputs reuse the passing verdict through result_cache.mjs.
       foreach(ABCD_SHOPPING_GRAPH_SHARD RANGE 0 3)
         add_test(NAME shopping_navigation_graph_source_test_${ABCD_SHOPPING_GRAPH_SHARD}
           COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/navigation_graph.mjs $<TARGET_FILE:abc_structure>
           ${ABCD_PAIRED_CORPUS_ROOT}/Immersive --all-views ${ABCD_SHOPPING_GRAPH_SHARD} 4)
         set_tests_properties(shopping_navigation_graph_source_test_${ABCD_SHOPPING_GRAPH_SHARD}
-          PROPERTIES RUN_SERIAL TRUE)
+          PROPERTIES RUN_SERIAL TRUE ENVIRONMENT ABCD_GRAPH_WORKERS=8)
       endforeach()
       add_test(NAME initial_render_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/initial_render.mjs $<TARGET_FILE:class_initializer_file_test>

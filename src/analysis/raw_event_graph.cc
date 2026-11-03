@@ -16,10 +16,7 @@ void RawEventArena::LimitWork(std::uint64_t limit) {
   if (left_ != initial_) Fail(RawEventError::kCorrespondence);
   left_ = std::min(left_, limit); initial_ = left_;
 }
-void RawEventArena::Step(std::uint64_t units) {
-  if (units > left_) Fail(RawEventError::kWorkLimit);
-  left_ -= units;
-}
+void RawEventArena::WorkLimit() { Fail(RawEventError::kWorkLimit); }
 ExceptionDispatch RawEventGraph::Select(abc::ProfileId profile) {
   auto selected = BuildExceptionDispatch(body_, profile, {arena_.Available()});
   if (auto* e = std::get_if<DispatchFailure>(&selected))
