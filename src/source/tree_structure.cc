@@ -544,7 +544,11 @@ class StructureCheck {
         RequireTree(expression.arguments.first <= tree_.arguments.size() &&
             expression.arguments.count <= tree_.arguments.size() - expression.arguments.first, Error::kRange);
         RequireTree(expression.reference == CallReference::kValue ||
-            expression.reference == CallReference::kMember, Error::kUnsupportedSyntax);
+            expression.reference == CallReference::kMember ||
+            expression.reference == CallReference::kGuardedMember, Error::kUnsupportedSyntax);
+        if (expression.reference == CallReference::kGuardedMember)
+          RequireTree(!expression.array_arguments && expression.callee.value < tree_.expressions.size() &&
+              std::holds_alternative<SymbolExpr>(tree_.expressions[expression.callee.value].expression), Error::kUnsupportedSyntax);
         if (expression.reference == CallReference::kMember)
           RequireTree(expression.callee.value < tree_.expressions.size() &&
               std::holds_alternative<MemberExpr>(tree_.expressions[expression.callee.value].expression), Error::kUnsupportedSyntax);

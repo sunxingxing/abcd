@@ -17,7 +17,10 @@ namespace abcd::source {
 struct NoCall {};
 enum class EvalMode : std::uint8_t { kIndirect };
 struct ValueCall { EvalMode eval = EvalMode::kIndirect; std::optional<analysis::OpId> array; };
-struct MemberCall { analysis::OpId property; analysis::UseId receiver; std::optional<analysis::OpId> array; };
+// guarded: the callee read is a predicate snapshot whose only other uses are
+// null/undefined comparisons (`o.m?.(...)`). Only the native optional-call
+// projection may print it; the snapshot binding is then never materialized.
+struct MemberCall { analysis::OpId property; analysis::UseId receiver; std::optional<analysis::OpId> array; bool guarded = false; };
 // Absent is the ordinary explicit argument range. Present identifies the exact
 // private array consumed by NEWOBJAPPLY; shared arrays are never expanded.
 struct ConstructCall {

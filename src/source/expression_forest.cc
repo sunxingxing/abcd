@@ -964,10 +964,12 @@ class ForestBuilder {
   }
   ExprId Call(const analysis::ValueOp& op, const CallBinding& binding, TreeOriginId origin) {
     const bool member = std::holds_alternative<MemberCall>(binding);
+    const bool guarded = member && std::get<MemberCall>(binding).guarded;
     const auto callee = Use(op.first_use, origin);
     const auto spread = member ? std::get<MemberCall>(binding).array :
         (std::holds_alternative<ValueCall>(binding) ? std::get<ValueCall>(binding).array : std::nullopt);
     if (spread) {
+      Require(!guarded, Error::kUnsupportedOperation);
       const auto array = Use(analysis::UseId{op.first_use.value + 2}, origin);
       return Add(CallExpr{callee, {}, member ? CallReference::kMember : CallReference::kValue, array}, origin);
     }
@@ -1004,7 +1006,9 @@ class ForestBuilder {
     }
     if (std::holds_alternative<ConstructCall>(binding))
       return Add(ConstructExpr{callee, arguments}, origin);
-    return Add(CallExpr{callee, arguments, member ? CallReference::kMember : CallReference::kValue}, origin);
+    if (guarded) Require(std::holds_alternative<SymbolExpr>(forest_.expressions[callee.value].expression), Error::kOwnership);
+    return Add(CallExpr{callee, arguments, guarded ? CallReference::kGuardedMember :
+        member ? CallReference::kMember : CallReference::kValue}, origin);
   }
   void Step(std::uint64_t count = 1) {
     Require(count <= work_, Error::kWorkLimit);

@@ -3,7 +3,8 @@
 api12_forms (--target-api-version=12: ISTRUE, ISFALSE, DEFINEFIELDBYNAME) and
 derived_fields (class fields initialized after super() in derived constructors) and
 phased_operands (conditional call operands followed by later operands, sibling
-selections of one call, in try bodies and async functions).
+selections of one call, in try bodies and async functions) and
+optional_member_calls (`o.m?.(...)` keeping receiver o, in every chain form).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -17,7 +18,7 @@ sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
 BUILD = ROOT / 'build/regression'
 SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mjs',
-          'phased_operands': 'phased_operands.mjs'}
+          'phased_operands': 'phased_operands.mjs', 'optional_member_calls': 'optional_member_calls.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

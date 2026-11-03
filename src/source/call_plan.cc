@@ -87,6 +87,31 @@ bool StableReceiver(const ValueProgram& graph, const EvaluationPlan& evaluation,
 bool Property(const ValueOperation& operation) {
   return std::holds_alternative<ValueNamedRead>(operation) || std::holds_alternative<ValuePropertyRead>(operation);
 }
+// `o.m?.(...)`: the member read is a predicate snapshot; besides the call's
+// callee, every live observation is a pure null/undefined comparison.
+bool GuardedSnapshot(const ValueProgram& graph, const EvaluationPlan& evaluation, OpId call, OpId property, CallBudget& budget) {
+  const auto& read = graph.ops[property.value];
+  if (evaluation.operations[property.value].kind != EvaluationKind::kPredicateSnapshot || !read.result) return false;
+  std::size_t callees = 0;
+  for (auto at = graph.values[read.result->value].first_use; at; at = graph.uses[at->value].next) {
+    budget.Step(); const auto& use = graph.uses[at->value];
+    if (use.life != ValueLife::kLive) continue;
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (!owner) return false;
+    if (*owner == call && *at == graph.ops[call.value].first_use) { ++callees; continue; }
+    const auto kind = evaluation.operations[owner->value].kind;
+    if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure) return false;
+    const auto& test = graph.ops[owner->value];
+    const auto* binary = std::get_if<ValueBinary>(&test.operation);
+    if (!binary || test.use_count != 2 || (binary->op != BinaryOperator::kStrictEqual && binary->op != BinaryOperator::kStrictNotEqual &&
+        binary->op != BinaryOperator::kEqual && binary->op != BinaryOperator::kNotEqual)) return false;
+    const auto other = test.first_use.value + (at->value == test.first_use.value ? 1 : 0);
+    const auto constant = ResolveEvaluationOperand(evaluation, graph.uses[other].operand);
+    const auto* special = std::get_if<SpecialValue>(&constant);
+    if (!special || (*special != SpecialValue::kNull && *special != SpecialValue::kUndefined)) return false;
+  }
+  return callees == 1;
+}
 [[noreturn]] void ReferenceFailure(const ValueProgram& graph, const EvaluationPlan& evaluation,
     OpId call, std::optional<OpId> property, CallReferenceError reason) {
   CallPlanFailure failure{Error::kReference};
@@ -253,7 +278,9 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
         ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, {},
             CallReferenceError::kNotPropertyResult);
       const UseId receiver{op.first_use.value + 1};
-      plan.operations[i] = MemberCall{result->op, receiver, spread};
+      const OpId call{static_cast<std::uint32_t>(i)};
+      plan.operations[i] = MemberCall{result->op, receiver, spread,
+          !MemberReferenceInline(graph, evaluation, call, result->op) && GuardedSnapshot(graph, evaluation, call, result->op, checked)};
     }
     // Independent checking below validates the proposed property/receiver
     // association, including the suppressed raw receiver occurrence.
@@ -310,7 +337,10 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
       if (!(property.life == ValueLife::kLive && Property(property.operation) && property.result))
         ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, {},
             CallReferenceError::kNotPropertyResult);
-      if (!MemberReferenceInline(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property))
+      const bool inline_read = MemberReferenceInline(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property);
+      Require(!member->guarded || (!inline_read &&
+          GuardedSnapshot(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property, checked)), Error::kBinding);
+      if (!inline_read && !member->guarded)
         ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property,
             CallReferenceError::kNotInline);
       Require(SameValue(ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand),
