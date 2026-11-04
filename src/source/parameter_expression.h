@@ -45,6 +45,14 @@ struct ParameterRegions {
   std::size_t allocated_bytes;
   std::uint64_t work;
 };
+// The method's own environment prologue at the start of block 0: pushes and
+// lexical stores of entry values other than a defaulted formal (receiver,
+// new.target, callee or a non-default parameter). It runs no user code, reads
+// no defaulted formal, and stays in the residual body; it is never an event.
+// Returns the first operation index after that prefix (block 0's first op if
+// there is none).
+std::uint32_t ParameterEnvironmentPrefixEnd(const analysis::ValueProgram&,
+                                            std::uint32_t length);
 std::variant<ParameterRegions, ParameterExpressionFailure>
 DeriveParameterRegions(const analysis::ValueProgram&,
                        std::span<const DefaultCandidate>,
