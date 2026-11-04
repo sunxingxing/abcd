@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/static_accessors/accessors-default.abc",
+   "sha256": "e2acf8b1e60ad9d5e955b7b90c8788ef4c6c84479882648b03591ceae2113a5e",
+   "source": "tests/fixtures/isa/static_accessors/accessors.js",
+   "source_sha256": "2e82767a890e82885165c18c0d8cb99bea87b974ca683201f0b9c8630b7ef008",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=staticAccessors",
+    "--source-file=accessors.js",
+    "--output=tests/fixtures/isa/static_accessors/accessors-default.abc",
+    "tests/fixtures/isa/static_accessors/accessors.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/static_accessors/accessors-o0.abc",
+   "sha256": "776dca3b96a4f3bbf24abb145cc88c985ec9a57e1d83cdc61af2e2bb3798d04d",
+   "source": "tests/fixtures/isa/static_accessors/accessors.js",
+   "source_sha256": "2e82767a890e82885165c18c0d8cb99bea87b974ca683201f0b9c8630b7ef008",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=staticAccessors",
+    "--source-file=accessors.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/static_accessors/accessors-o0.abc",
+    "tests/fixtures/isa/static_accessors/accessors.js"
+   ]
+  }
+ ]
+}

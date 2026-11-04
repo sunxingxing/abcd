@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：静态访问器与引用自身类的访问器（`ClassInitializerError::kFlow`）（2026-11-04，cc）
+
+- 本地可复现：`export class W { static get normal() { return 1; } }` 失败；访问器体引用自身类（`get x() { return A.k; }`、
+  `static set v(x) { O.seen = x; }`）时实例访问器也失败，除非恰好有静态初始化器提供 self order。
+- 原因：`class_definition_projection.cc` 要求成员安装构成一条以类创建为根的私有 effect 链。
+  - 只有静态访问器时，es2abc 照样 `ldobjbyname "prototype"`，结果被丢弃。访问器的 home 是类本身而非原型，
+    这条读取没有归属，链在此断开。
+  - 成员读取类绑定时，类创建后紧跟 `stlexvar`（类值存入自身环境）。只有 self order 才把它算作私有存储。
+- 修正：
+  - 未使用的自身原型读取（`FindClassPrototypeReads`）在其后有安装时归入该安装 corridor。这是类自身固定的内部
+    访问器，不执行用户代码，与初始化器投影 finish 步骤的既有论证相同。
+  - 存储类值本身（copy root 是该类创建）、且位于最后一次安装之前的词法存储，视为 corridor 私有。存储与安装都不
+    执行用户代码，先后不可观察。它只参与顺序证明，不被拥有，仍照常输出。
+- 证据：新 fixture `tests/fixtures/isa/static_accessors`（只有静态 getter/setter、静态与实例访问器混合、只有 setter；
+  默认与 `-O0`，旧二进制两级都失败），每级 16 例，描述符（get/set、enumerable、configurable）与自有属性顺序都
+  纳入比对；2 个变异全部检出。big.abc 11,007 → **11,047**，零回退、零文本变化；cohort 逐字节一致。
+- 首版对 phased 图也调用 `FindClassPrototypeReads`（它只证明普通图），并把 corridor 外的未用读取判为失败，
+  造成 1,268 条回退；改为只在普通图上发现、只吸收严格位于 corridor 内的读取、其他读取保持原有义务后为零回退。
+
 ## big.abc：hoisting prelude 中的词法存储（`InternalValueReason::kMixed`）（2026-11-04，cc）
 
 - 本地可复现：模块内有非导出函数声明（`stlexvar` 存入模块环境）时，导出函数读取排在其后才存储的导出函数

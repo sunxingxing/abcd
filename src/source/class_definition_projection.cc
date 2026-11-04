@@ -6,6 +6,7 @@
 #include "../analysis/value_edits.h"
 #include "cell_evaluation.h"
 #include "class_definitions.h"
+#include "class_prototype.h"
 #include "class_self_order.h"
 #include "effect_order.h"
 namespace abcd::source {
@@ -89,6 +90,45 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
             std::binary_search(home_consumers.begin(), home_consumers.end(), *consumer), Error::kFlow);
       }
     }
+    // es2abc reads `prototype` before installing static-only accessors and
+    // drops the result. That read is the class's own fixed internal accessor
+    // (see the initializer projection's finish step): it runs no user code and
+    // belongs to the installation corridor it precedes, not to the caller.
+    // Same domain as the stored-instance discovery: normal graphs only. A
+    // graph whose reads are not proved keeps the original chain obligation.
+    if (graph.phases.empty()) {
+      auto reads = FindClassPrototypeReads(graph, budget);
+      if (const auto* error = std::get_if<ClassPrototypeError>(&reads)) {
+        if (*error == ClassPrototypeError::kResourceLimit) return Error::kResourceLimit;
+        if (*error == ClassPrototypeError::kWorkLimit) return Error::kWorkLimit;
+      }
+      static const ClassPrototypeReads none{};
+      const auto& prototypes = std::holds_alternative<ClassPrototypeReads>(reads)
+          ? std::get<ClassPrototypeReads>(reads) : none;
+      admit(prototypes.allocated_bytes, 1); step(prototypes.work);
+      // Only a read strictly inside a corridor joins it; any other unused
+      // read keeps its original position and the initializer projection's
+      // finish step remains its sole owner.
+      const auto inside = [&](const ClassPrototypeRead& read) {
+        const auto& op = graph.ops[read.read.value];
+        if (read.creation.value >= corridors.size() || !corridors[read.creation.value].last ||
+            result.owners[read.read.value] || !op.result || graph.values[op.result->value].first_use) return false;
+        const auto& last = graph.ops[corridors[read.creation.value].last->value];
+        return order.Before(graph, read.creation, op.block, op.order) &&
+            order.Before(graph, read.read, last.block, last.order);
+      };
+      std::size_t extra = 0;
+      for (const auto& read : prototypes.reads) { step(); extra += inside(read); }
+      if (extra) {
+        const auto capacity = result.prototypes.size() + extra;
+        admit(capacity, sizeof(OpId)); result.prototypes.reserve(capacity);
+      }
+      for (const auto& read : prototypes.reads) {
+        step(); if (!inside(read)) continue;
+        result.owners[read.read.value] = read.creation;
+        result.prototypes.push_back(read.read);
+      }
+    }
     std::vector<std::optional<OpId>> private_stores;
     // Phased self orders carry the class's own cell stores without
     // installations; those stores are private to the creation as well.
@@ -106,6 +146,33 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
                                 graph.ops[end->value].order))
           private_stores[store.store.value] = store.creation;
       }
+    }
+    // The class value's own environment store (`stlexvar` of the creation,
+    // emitted when a member reads the class binding) runs no user code, and
+    // neither do the installations it may precede; their relative order is
+    // unobservable. It is private to the corridor exactly like a self-order
+    // store, and remains an ordinary emitted store (it is never owned here).
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      step(); const auto& op = graph.ops[i];
+      if (op.life != ValueLife::kLive || !std::holds_alternative<ValueLexicalStore>(op.operation) ||
+          op.use_count != 1 || op.first_use.value >= graph.uses.size()) continue;
+      const auto& use = graph.uses[op.first_use.value];
+      const auto* stored = std::get_if<ValueId>(&use.operand);
+      if (use.role != OperandRole::kStoredValue || !stored) continue;
+      std::uint64_t hops = 0;
+      const auto root = CopyRoot(graph, *stored, hops); step(hops);
+      const auto* origin = std::get_if<OpResult>(&graph.values[root.value].origin);
+      if (!origin || origin->op.value >= corridors.size() || !corridors[origin->op.value].last ||
+          graph.ops[origin->op.value].result != root ||
+          !std::holds_alternative<ValueClassCreation>(graph.ops[origin->op.value].operation)) continue;
+      const auto& last = graph.ops[corridors[origin->op.value].last->value];
+      if (!order.Before(graph, OpId{static_cast<std::uint32_t>(i)}, last.block, last.order)) continue;
+      if (private_stores.empty()) {
+        admit(graph.ops.size(), sizeof(std::optional<OpId>));
+        private_stores.resize(graph.ops.size());
+        admit(private_stores.capacity() - private_stores.size(), sizeof(std::optional<OpId>));
+      }
+      if (!private_stores[i]) private_stores[i] = origin->op;
     }
     const auto owner = [&](std::size_t i) {
       return result.owners[i]         ? result.owners[i]
