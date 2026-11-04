@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/abrupt_prefix/prefix-default.abc",
+   "sha256": "65fbd822fb783cb09170f445b7e7684d2179ef8b849419c9abade51fcdd75ac7",
+   "source": "tests/fixtures/isa/abrupt_prefix/prefix.js",
+   "source_sha256": "5b3a019261024a10dbd58364c85c4d18742ae25c87629128399fd1b76dc86e25",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=abruptPrefix",
+    "--source-file=prefix.js",
+    "--output=tests/fixtures/isa/abrupt_prefix/prefix-default.abc",
+    "tests/fixtures/isa/abrupt_prefix/prefix.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/abrupt_prefix/prefix-o0.abc",
+   "sha256": "48afbcb844dcc8b1de993ffc6b61eeb60c335203b474f6f55d325470abd080cb",
+   "source": "tests/fixtures/isa/abrupt_prefix/prefix.js",
+   "source_sha256": "5b3a019261024a10dbd58364c85c4d18742ae25c87629128399fd1b76dc86e25",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=abruptPrefix",
+    "--source-file=prefix.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/abrupt_prefix/prefix-o0.abc",
+    "tests/fixtures/isa/abrupt_prefix/prefix.js"
+   ]
+  }
+ ]
+}

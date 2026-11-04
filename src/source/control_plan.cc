@@ -386,13 +386,25 @@ class ControlBuilder {
               frame.previous_level[e] = nearest_level[target]; nearest_level[target] = depth - 1;
             }
           }
+          // A branch with a private abrupt arm (`if (b) return x;`) is a
+          // statement, never a value selection inside a condition prefix: it
+          // may be a decision's own final predicate, but no enclosing decision
+          // extends across it to a later predicate.
+          bool abrupt = false;
+          if (node.arc_count == analysis::kMaxNormalSuccessors)
+            for (std::uint8_t e = 0; e < node.arc_count; ++e) {
+              quota_.Work();
+              abrupt = abrupt || private_terminal_[graph_.Arc({node.first_arc.value + e}).target.value];
+            }
           for (auto query = first_query[id]; query; query = next_query[query->value]) {
             quota_.Work(); const auto edge = graph_.Arc(*query); const auto source = graph_.Node(edge.source);
             const auto shared = graph_.Arc({source.first_arc.value + (1U - edge.successor)}).target.value;
             result[query->value] = nearest[shared];
-            if (nearest[shared] && statement_level && *statement_level > nearest_level[shared])
+            if (nearest[shared] && ((statement_level && *statement_level > nearest_level[shared]) ||
+                                    (abrupt && nearest[shared]->value != id)))
               result[query->value].reset();
           }
+          if (abrupt) statement_level = depth - 1;
         }
       }
       if (frame.child) {

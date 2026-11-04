@@ -5,6 +5,20 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：内层带 abrupt 分支的嵌套 if 不再并成短路 decision（`DecisionPrefixError::kPrefixArms`）（2026-11-04，cc）
+
+- 本地可复现：`if (v.s) { if (v.n) return null; if (g(v)) return true; } return null;`。内层最后一个条件的假边
+  直接跳到外层 join，与外层条件共享假目标。
+- 原因：`control_plan.cc` 的 `RegionalPredicates` 把外层条件与后面的 `g(v)` 规划成一条 `kRegion` decision，
+  中间的 `if (v.n) return null;` 成了条件前缀。条件里只能容纳值选择（两臂会合），带私有 abrupt 臂的分支是语句，
+  树正确拒绝（`kPrefixArms`）。
+- 修正：follow 树遍历中，带 `private_terminal_` 臂的分支本身可以作为 decision 的最终谓词（`if (A && B) return 1`
+  仍是 decision），但不能被跨越：被求值节点自身带这种臂、而找到的谓词不是它时，以及它的后代，都不形成
+  regional 谓词，规划回到普通嵌套 if。
+- 证据：新 fixture `tests/fixtures/isa/abrupt_prefix`（typeof 链 + 内层 return、守卫、真正的 `&&` 与带选择的 `&&`、
+  循环内 break/continue；默认与 `-O0`，旧二进制两级都失败），每级 53 例，条件读取与调用顺序都纳入比对；2 个变异
+  全部检出。big.abc 11,047 → **11,085**，零回退、零文本变化；cohort 逐字节一致。
+
 ## big.abc：静态访问器与引用自身类的访问器（`ClassInitializerError::kFlow`）（2026-11-04，cc）
 
 - 本地可复现：`export class W { static get normal() { return 1; } }` 失败；访问器体引用自身类（`get x() { return A.k; }`、
