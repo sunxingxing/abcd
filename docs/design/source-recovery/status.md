@@ -5,6 +5,17 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 调查：try 中短路条件的 if/else（`ExceptionControlError::kCrossEntry`，265 条）（2026-11-04，cc，未修改代码）
+
+- 本地可复现，并非新编译器独有布局：`try { if (s && s.length) { L(o); } else { W(); } } catch (e) { E(e); } return o;`。
+  单条件 `if (s)` 的同形代码可完整反编译。
+- 原因：单条件时，规划器生成两臂都以 try 出口结束、无 join 的 if/else。短路条件则构成 decision chain：共享臂
+  （这里是 else 代码 `W()`）加上 join（这里把 then 代码 `L(o)` 当作 if 之后的延续）。共享臂在 try 体中途以
+  try-exit 端口结束，而不是到达 join。`control_verify.cc` 拒绝“带延续区域内的正常终止端口”，这是正确的：若不显式
+  表示这个出口，打印出来的 `W()` 会落入 `L(o)`。
+- 需要的特性（未实现）二选一：decision chain 在共享臂终止时带 else 臂；或者 tree 能把 try 中途的出口表达为包住
+  try 语句的带标签 `break`。两者都要同时修改 control plan 构建与验证、tree 构造和 printer。
+
 ## big.abc：常量回退寄存器被复用的 `??`（2026-11-04，cc）
 
 - `CallPlanError::kReference`：`api.f((p?.length ?? 0) > 0)`。编译器在 `??` 的 header 块里装载 `0`，并把同一寄存器
