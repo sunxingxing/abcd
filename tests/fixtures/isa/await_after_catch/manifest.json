@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/await_after_catch/awaits-default.abc",
+   "sha256": "2cdf39bd4bc6e0b8e0d3cf32e1e143675aae4b762bbac26c21ac1755fc13e031",
+   "source": "tests/fixtures/isa/await_after_catch/awaits.js",
+   "source_sha256": "f9f24711c078233041b9b8e6de789b811f586d40aff7d335d2abaec8d7e827df",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=awaitAfterCatch",
+    "--source-file=awaits.js",
+    "--output=tests/fixtures/isa/await_after_catch/awaits-default.abc",
+    "tests/fixtures/isa/await_after_catch/awaits.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/await_after_catch/awaits-o0.abc",
+   "sha256": "526b77551414a790dc70404a7cd26df920bf1de4a579d6747cb4f4e0953c8ec4",
+   "source": "tests/fixtures/isa/await_after_catch/awaits.js",
+   "source_sha256": "f9f24711c078233041b9b8e6de789b811f586d40aff7d335d2abaec8d7e827df",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=awaitAfterCatch",
+    "--source-file=awaits.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/await_after_catch/awaits-o0.abc",
+    "tests/fixtures/isa/await_after_catch/awaits.js"
+   ]
+  }
+ ]
+}

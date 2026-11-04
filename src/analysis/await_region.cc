@@ -9,6 +9,7 @@
 
 #include "abcd/analysis/branch_condition.h"
 #include "abcd/analysis/coroutine.h"
+#include "abcd/analysis/exception_dispatch.h"
 #include "abcd/analysis/normal_flow.h"
 #include "abcd/analysis/register_effect.h"
 
@@ -136,7 +137,8 @@ std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
 // Tracks at most 64 candidate registers; each block state only loses bits,
 // so every block is re-queued at most 65 times.
 struct ConstantObligation { std::size_t instruction; abc::RegisterId slot; };
-bool ProveThrowModeRegisters(const abc::MethodBody& body, std::uint64_t frame_size,
+bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile,
+                             std::uint64_t frame_size,
                              std::span<const ConstantObligation> obligations,
                              std::size_t bytes) {
   std::vector<abc::RegisterId> candidates;
@@ -188,17 +190,37 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, std::uint64_t frame_si
     if (!queued[block]) { queued[block] = 1; work.push_back(static_cast<std::uint32_t>(block)); }
   };
   seed(0, 0);
-  for (const auto& handler : body.handlers)
-    for (std::size_t b = 0; b < blocks.size(); ++b)
-      if (blocks[b].begin == handler.offset) seed(b, 0);
+  // A catch entry sees the registers of the instruction that raised; only
+  // the accumulator receives the exception. Seed each handler with its actual
+  // dispatch sources (the pinned first matching try), never an unknown state.
+  const auto dispatched = BuildExceptionDispatch(body, profile, {bytes});
+  const auto* dispatch = std::get_if<ExceptionDispatch>(&dispatched);
+  if (!dispatch) return false;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> starts;  // block begin pc, block
+  starts.reserve(blocks.size());
+  for (std::size_t b = 0; b < blocks.size(); ++b)
+    starts.emplace_back(blocks[b].begin.value, static_cast<std::uint32_t>(b));
+  std::sort(starts.begin(), starts.end());
+  const auto handler_block = [&](abc::CodeOffset pc) -> std::optional<std::uint32_t> {
+    const auto at = std::lower_bound(starts.begin(), starts.end(), std::pair{pc.value, 0U});
+    if (at == starts.end() || at->first != pc.value) return std::nullopt;
+    return at->second;
+  };
   std::uint64_t visits = 0;
   while (!work.empty()) {
     const auto b = work.back(); work.pop_back(); queued[b] = 0;
     if (++visits > 65 * blocks.size() + 1) return false;
     auto state = entry[b];
     const auto& block = blocks[b];
-    for (std::uint32_t i = 0; i < block.instruction_count; ++i)
-      state = transfer(state, body.instructions[block.first_instruction + i]);
+    for (std::uint32_t i = 0; i < block.instruction_count; ++i) {
+      const auto& site = body.instructions[block.first_instruction + i];
+      if (const auto target = dispatch->Find(site.offset)) {
+        const auto handler = handler_block(target->handler_pc);
+        if (!handler) return false;
+        seed(*handler, state & ~kAccumulator);
+      }
+      state = transfer(state, site);
+    }
     for (std::uint8_t e = 0; e < block.successor_count; ++e)
       seed(block.successors[e].target.value, state);
   }
@@ -284,7 +306,7 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
       i += kContinue - 1;
     }
     if (!obligations.empty() &&
-        !ProveThrowModeRegisters(body, frame_size, obligations, bytes))
+        !ProveThrowModeRegisters(body, profile, frame_size, obligations, bytes))
       return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, obligation_awaits.front()};
     for (const auto& site : sites) {
       if (site.branch_target && Interior(regions, site.branch_target->value))

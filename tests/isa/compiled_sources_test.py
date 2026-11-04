@@ -24,7 +24,8 @@ try_short_circuit (short-circuit if/else conditions in a try whose arms both lea
 try_for_of (for-of loops inside a try: back-edge jump after the protected range, nested close catch) and
 prelude_lexicals (exported functions reading later exports across a hoisting prelude with lexical stores) and
 static_accessors (static/instance accessors after a dead prototype read and the class's own environment store) and
-abrupt_prefix (nested ifs whose abrupt inner branches precede a later test sharing the outer false target).
+abrupt_prefix (nested ifs whose abrupt inner branches precede a later test sharing the outer false target) and
+await_after_catch (awaits reached through a catch handler; the resume-mode constant survives catch entry).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -48,7 +49,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'derived_selections': 'derived_selections.mjs', 'literal_arguments': 'literal_arguments.mjs',
           'shared_fallbacks': 'shared_fallbacks.mjs', 'try_short_circuit': 'try_short_circuit.mjs',
           'try_for_of': 'try_for_of.mjs', 'prelude_lexicals': 'prelude_lexicals.mjs',
-          'static_accessors': 'static_accessors.mjs', 'abrupt_prefix': 'abrupt_prefix.mjs'}
+          'static_accessors': 'static_accessors.mjs', 'abrupt_prefix': 'abrupt_prefix.mjs',
+          'await_after_catch': 'await_after_catch.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

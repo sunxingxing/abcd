@@ -5,6 +5,20 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：经由 catch 到达的 await（`AwaitRegionError::kUnsupportedShape`）（2026-11-04，cc）
+
+- 本地可复现：`try { await a(); } catch (e) { log(e); } await b();`（默认优化级别）。es2abc 只在函数开头装载一次
+  resume-mode 常量（`ldai 1; sta v0`），之后每个 await 的 `getresumemode` 比较都读它。
+- 原因：`await_region.cc` 的 `ProveThrowModeRegisters` 把每个 catch handler 入口播种为 0（未知），于是 catch 之后
+  任何 await 都无法证明该寄存器仍为 1。
+- 修正：catch 入口看到的是抛出指令执行前的寄存器，只有累加器换成异常值。用 `BuildExceptionDispatch`（固定的
+  “文件顺序第一个匹配 try”）把每条受保护指令执行前的状态（清除累加器位）合并到它实际分派到的 handler 块。
+  rethrow 的 handler 自身也是外层的受保护指令，外层 handler 因此照样得到正确的种子。分派无法构建时仍拒绝。
+- 证据：新 fixture `tests/fixtures/isa/await_after_catch`（两个 try 内 if/else 两臂 await，其后再 await；catch 后
+  await 并使用结果；默认与 `-O0`，旧二进制默认级别失败），每级 33 例，比对 resolved/rejected/thenable/同步抛出、
+  catch 日志与 microtask 交错；2 个变异全部检出。big.abc 11,085 → **11,110**，零回退、零文本变化；cohort 逐字节一致。
+  该失败组 128 → 53，其余越过此检查后停在后面的阶段（主要是 call-argument 组）。
+
 ## big.abc：内层带 abrupt 分支的嵌套 if 不再并成短路 decision（`DecisionPrefixError::kPrefixArms`）（2026-11-04，cc）
 
 - 本地可复现：`if (v.s) { if (v.n) return null; if (g(v)) return true; } return null;`。内层最后一个条件的假边
