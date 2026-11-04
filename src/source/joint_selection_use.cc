@@ -27,6 +27,20 @@ bool PredicateInput(const ValueProgram& graph,const EvaluationPlan& plan,const O
   return constant && (*constant==SpecialValue::kNull || *constant==SpecialValue::kUndefined);
 }
 }
+namespace {
+// The allocation of a literal aggregate whose own field definitions store into
+// it; those base uses are the aggregate's construction, not observations.
+std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph, analysis::OpId owner) {
+  using namespace analysis;
+  const auto& op = graph.ops[owner.value];
+  if (!std::holds_alternative<ValueOwnWrite>(op.operation) || op.use_count != 2) return {};
+  const auto* base = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
+  const auto* result = base ? std::get_if<OpResult>(&graph.values[base->value].origin) : nullptr;
+  const auto* allocation = result ? std::get_if<ValueObjectAllocation>(&graph.ops[result->op.value].operation) : nullptr;
+  if (!allocation || !allocation->literal) return {};
+  return *base;
+}
+}  // namespace
 std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     const EvaluationPlan& plan,TreeCheckBudget& budget) {
   using namespace analysis;
@@ -46,6 +60,9 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
       if(kind==EvaluationKind::kAlias || kind==EvaluationKind::kElidedPure)continue;
     }
     const auto input=ResolveEvaluationOperand(plan,use.operand);const auto* value=std::get_if<ValueId>(&input);if(!value)continue;
+    // A literal's own field definitions store into it: not a separate use.
+    if(const auto* owner=std::get_if<OpId>(&use.owner); owner && i==graph.ops[owner->value].first_use.value &&
+        LiteralBase(graph,*owner)==*value)continue;
     auto& set=uses[value->value];if(set.only)set.other=true;else set.only=UseId{static_cast<std::uint32_t>(i)};
     if(std::holds_alternative<ValueId>(use.owner) && use.role==OperandRole::kPhiInput && use.incoming && std::holds_alternative<EdgeId>(*use.incoming)) {
       if(set.keep)set.invalid=true;else set.keep=UseId{static_cast<std::uint32_t>(i)};
@@ -63,6 +80,9 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
       if(const auto property=MemberProperty(graph,plan,owner);property && BeforeLogicalFusion(graph,plan,property->value).kind==EvaluationKind::kRoot && BeforeLogicalFusion(graph,plan,property->value).temporary==TemporaryReason::kCrossRegionValue) roots[i]=owner;
       if(graph.ops[owner.value].result && BeforeLogicalFusion(graph,plan,owner.value).kind==EvaluationKind::kInline)
         parents[i]=graph.ops[owner.value].result;
+      // A value stored by a literal field belongs to that literal.
+      else if(const auto base=LiteralBase(graph,owner); base && use->value==graph.ops[owner.value].first_use.value+1)
+        parents[i]=*base;
     }
   }
   // Compress the actual value-use forest, including phi keep edges. Cycles do

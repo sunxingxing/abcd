@@ -122,6 +122,9 @@ struct GuardedReadPeer { analysis::OpId operation; GuardedReadRole role; };
 struct LogicalReferenceRoute {
   analysis::OpId call;
   std::vector<analysis::OpId> branches;
+  // Proved over the consumer tree that includes a literal argument's fields
+  // (tried only after the plain tree fails); the verifier rebuilds the same.
+  bool literal = false;
 };
 struct EvaluationPlan {
   analysis::IrRevision revision;
