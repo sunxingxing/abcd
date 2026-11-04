@@ -18,7 +18,8 @@ async_throw_tails (async bodies ending in a throw; promise copies after constant
 async_far_joins (awaits ending one arm of an if/else or switch; resume branch targets the join) and
 argument_updates (prefix updates as call arguments whose result is used again) and
 derived_selections (conditional call arguments reading `this` after super() in derived constructors) and
-literal_arguments (object-literal call arguments whose fields hold nested selections).
+literal_arguments (object-literal call arguments whose fields hold nested selections) and
+shared_fallbacks (`??` whose constant fallback register is reused after the selection).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -39,7 +40,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'phased_receivers': 'phased_receivers.mjs', 'phased_namespaces': 'phased_namespaces.mjs',
           'self_class_arrays': 'self_class_arrays.mjs', 'async_throw_tails': 'async_throw_tails.mjs',
           'async_far_joins': 'async_far_joins.mjs', 'argument_updates': 'argument_updates.mjs',
-          'derived_selections': 'derived_selections.mjs', 'literal_arguments': 'literal_arguments.mjs'}
+          'derived_selections': 'derived_selections.mjs', 'literal_arguments': 'literal_arguments.mjs',
+          'shared_fallbacks': 'shared_fallbacks.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

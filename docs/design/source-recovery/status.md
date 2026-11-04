@@ -5,6 +5,17 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：常量回退寄存器被复用的 `??`（2026-11-04，cc）
+
+- `CallPlanError::kReference`：`api.f((p?.length ?? 0) > 0)`。编译器在 `??` 的 header 块里装载 `0`，并把同一寄存器
+  再用于后面的比较。`selection_truth.cc` 的 nullish 投影要求 header 中每个操作都参与真值方程，这个字面量定义
+  使其判为不纯，`??` 没有 logical 投影，joint 消费者因此失败，callee 读取成为跨区域 root。
+- 修正：header 纯度检查跳过 `IsSelectionConstant` 字面量定义（无效果、不可能抛出、不参与判定）。它仍是普通值，
+  投影本身照常证明。
+- 证据：新 fixture `tests/fixtures/isa/shared_fallbacks`（`> 0`、`=== 0`、`* 5`、直接 `p ?? 0`、存储；默认与 `-O0`），
+  harness 记录 callee/属性 getter、`valueOf` 与取值，每级 140 例。`??`→`||` 等有意义的变异全部检出（`=== 0`
+  变体用来区分 `''` 与 `0`）。big.abc 10,591 → **10,627**，零回退、零文本变化；cohort 逐字节一致。
+
 ## big.abc：字段含嵌套选择的对象字面量调用实参（2026-11-04，cc）
 
 - `CallPlanError::kReference`，`kCrossRegionValue`：`api.update({x: p?.x || d})`。callee 读取早于字面量分配和内层

@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/shared_fallbacks/fallbacks-default.abc",
+   "sha256": "ebd56d91b8327dc3d5a236c3f082850572011db11a6539d462a2cca96e73f564",
+   "source": "tests/fixtures/isa/shared_fallbacks/fallbacks.js",
+   "source_sha256": "7330becc65a490e890828bc62e0433d6f7e40afaa5db1e5dbe9ae7934b201d03",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=sharedFallbacks",
+    "--source-file=fallbacks.js",
+    "--output=tests/fixtures/isa/shared_fallbacks/fallbacks-default.abc",
+    "tests/fixtures/isa/shared_fallbacks/fallbacks.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/shared_fallbacks/fallbacks-o0.abc",
+   "sha256": "c8a3402e4a06b01a2cc870dcec3db84b9c0733fc67dc6b2c77bf0a7b2cd6f673",
+   "source": "tests/fixtures/isa/shared_fallbacks/fallbacks.js",
+   "source_sha256": "7330becc65a490e890828bc62e0433d6f7e40afaa5db1e5dbe9ae7934b201d03",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=sharedFallbacks",
+    "--source-file=fallbacks.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/shared_fallbacks/fallbacks-o0.abc",
+    "tests/fixtures/isa/shared_fallbacks/fallbacks.js"
+   ]
+  }
+ ]
+}
