@@ -5,6 +5,20 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：推断 handler 范围不越过外层受保护范围末尾的出口跳转（`CatchRegionError::kCrossingScopes`）（2026-11-04，cc）
+
+- 本地可复现：`for (const l of xs) { try { l.on(ev); } catch (e) { log(e); } }`（默认优化级别）；带 catch 的 finally
+  （`let r = 1; try { r = a(); } catch (e) { c(e); } finally { if (r > 0) b(); }`）同样触发。
+- 原因：内层 catch 的 code_size 为 0，其范围由“只经 catch 入口可达的代码”推断。catch 末尾的出口 `jmp` 恰好位于外层
+  受保护范围（迭代器 close 或 finally 包装）结束之后，推断范围把它吞进 handler，于是 handler 越过外层范围。
+- 修正（`exception_regions.cc`）：推断范围越过某个包含 handler 起点的受保护范围末尾，且超出部分全是无条件跳转时，
+  在该末尾截断。按表这些跳转本就不受外层 try 保护，跳转也不会抛出，它们属于间隙。
+- 剩余：finally 形状随后停在 `ExceptionControlError::kMultipleExits`。try 体正常出口先经过一个纯 `mov` 块
+  （`r = a()` 的结果在 try 之后才写回），再汇入 catch 出口的同一延续，于是形成两个出口端口。
+- 证据：新 fixture `tests/fixtures/isa/catch_exit_jump`（for-of 内 try/catch 调用监听器、对象累计；默认与 `-O0`，旧
+  二进制默认级别失败），每级 9 例，比对迭代器 next/return 协议、监听器调用与捕获错误；2 个变异全部检出。big.abc
+  11,113 → **11,117**，零回退、零文本变化；cohort 逐字节一致。
+
 ## big.abc：环境序言之后的表达式参数默认值（`FunctionAbiError::kLength`）（2026-11-04，cc）
 
 - 本地可复现：`f(t = g.k) { const h = () => this.x; return h() + t; }`。方法里有闭包捕获 `this` 时，es2abc 先执行

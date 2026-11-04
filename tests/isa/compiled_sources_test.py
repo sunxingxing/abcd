@@ -26,7 +26,8 @@ prelude_lexicals (exported functions reading later exports across a hoisting pre
 static_accessors (static/instance accessors after a dead prototype read and the class's own environment store) and
 abrupt_prefix (nested ifs whose abrupt inner branches precede a later test sharing the outer false target) and
 await_after_catch (awaits reached through a catch handler; the resume-mode constant survives catch entry) and
-default_prologue (expression parameter defaults after a method's this-capturing environment prologue).
+default_prologue (expression parameter defaults after a method's this-capturing environment prologue) and
+catch_exit_jump (try/catch in a for-of body whose catch exit jump lies past the iterator-close range).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -51,7 +52,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'shared_fallbacks': 'shared_fallbacks.mjs', 'try_short_circuit': 'try_short_circuit.mjs',
           'try_for_of': 'try_for_of.mjs', 'prelude_lexicals': 'prelude_lexicals.mjs',
           'static_accessors': 'static_accessors.mjs', 'abrupt_prefix': 'abrupt_prefix.mjs',
-          'await_after_catch': 'await_after_catch.mjs', 'default_prologue': 'default_prologue.mjs'}
+          'await_after_catch': 'await_after_catch.mjs', 'default_prologue': 'default_prologue.mjs',
+          'catch_exit_jump': 'catch_exit_jump.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):
