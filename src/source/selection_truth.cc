@@ -182,6 +182,9 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
           std::holds_alternative<ValueBranch>(op.operation)) continue;
       const auto kind = evaluation.operations[at].kind;
       if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure) continue;
+      // A literal definition has no observation and takes no part in the
+      // decision (e.g. a shared `0` reused after the selection).
+      if (IsSelectionConstant(graph, OpId{at})) continue;
       if (!op.result || !equations[op.result->value]) result = false;
     }
     cached = result; return result;
