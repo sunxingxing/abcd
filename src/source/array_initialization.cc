@@ -64,6 +64,19 @@ ArrayInitializationMetadata Metadata(const ValueProgram& graph, ExpressionConsta
   }
   return result;
 }
+}  // namespace
+std::variant<std::vector<std::optional<std::uint32_t>>, ArrayInitializationError>
+ArrayBufferCounts(const ValueProgram& graph, ExpressionConstants constants, std::span<const std::u16string> names,
+    SemanticBudget allowance) {
+  try {
+    Budget budget(allowance);
+    auto metadata = Metadata(graph, constants, names, budget);
+    return std::move(metadata.buffers);
+  } catch (ArrayInitializationError error) { return error;
+  } catch (const std::bad_alloc&) { return ArrayInitializationError::kResourceLimit;
+  } catch (const std::length_error&) { return ArrayInitializationError::kResourceLimit; }
+}
+namespace {
 class Construction {
  public:
   Construction(const ValueProgram& graph, SourceContract contract, const ArrayInitializationMetadata& metadata,

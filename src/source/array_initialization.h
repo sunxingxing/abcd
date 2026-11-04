@@ -37,6 +37,11 @@ struct ArrayInitializationMetadata {
   std::vector<std::uint8_t> length_reads;
   bool operator==(const ArrayInitializationMetadata&) const = default;
 };
+// Dense constant-prefix length of each buffered array literal (OpId-indexed),
+// decoded from the regional pool exactly as array initialization does.
+[[nodiscard]] std::variant<std::vector<std::optional<std::uint32_t>>, ArrayInitializationError>
+ArrayBufferCounts(const analysis::ValueProgram&, ExpressionConstants, std::span<const std::u16string> names,
+    analysis::SemanticBudget = {});
 struct ArrayInitializationPlan {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;

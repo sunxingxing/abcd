@@ -5,6 +5,22 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：带缓冲区前缀的数组字面量中的选择表达式（`kLiteralOrder`）（2026-11-04，cc）
+
+- 本地可复现：`new Map([["liveId", o.liveId ?? ""], ["cmd", o.cmd ?? ""]])`、`["id", o.id ?? ""]`（两级都失败）。
+  `createarraywithbuffer` 先放入常量前缀，后续元素由 `stownbyindex` 写入。
+- 原因：staged indexed 数组的游标从 0 开始，第一个后续定义（下标 1）与之不符。staged 形式的检查也只接受空数组分配。
+  缓冲区元素数只在有 spread 时才由数组初始化计划计算。
+- 修正：
+  - `array_initialization` 导出 `ArrayBufferCounts`，与数组初始化相同的池解码与稠密前缀检查。
+  - 评估计划在存在缓冲数组时计算它（有 spread 时复用其 metadata），传入 literal plan 并记入
+    `LiteralPlan::buffers`。
+  - staged 游标从缓冲前缀长度开始。构建与验证都用该值，第一个后续定义的下标必须恰好等于它。没有计数时游标为 0，
+    检查照旧拒绝。
+- 证据：新 fixture `tests/fixtures/isa/buffered_array_selections`（单对、嵌套对、Map 条目、常量前缀后的条件；
+  默认与 `-O0`，旧二进制两级都失败），每级 22 例，比对元素、getter 顺序、Map 内容，并以 `Array.prototype[1/2]` setter
+  验证元素是定义；2 个变异全部检出。big.abc 11,153 → **11,163**，零回退、零文本变化；cohort 逐字节一致。
+
 ## big.abc：数组字面量元素中的选择表达式（`LiteralError::kDefinition` / `kLiteralStagedStorage`）（2026-11-04，cc）
 
 - 本地可复现：`return [o.a, o.id ?? ""];`（默认优化级别）。元素值在选择 join 之后才可用，数组字面量因此是 staged
@@ -14,8 +30,7 @@
   字面量字段。对象字面量的 staged 形式有赋值回退（缓冲区已有该属性），数组没有。
 - 修正（`reference_arguments.h`）：staged indexed 数组字面量的元素定义也作为种子，原因相同：整个聚合必须是一个
   表达式。随后既有的 object route 把 `[a, b ?? c]` 作为整体输出。
-- 剩余：带缓冲区前缀的数组（`["id", o.id ?? ""]`，`createarraywithbuffer` 加后续 `stownbyindex`）仍失败。literal
-  plan 在没有 spread 时拿不到缓冲区元素数，staged 游标从 0 开始。需要把数组缓冲区元数据传入 literal plan 及其验证器。
+- 带缓冲区前缀的数组见上一条。
 - 证据：新 fixture `tests/fixtures/isa/array_selections`（`??`、`?:`、`||`、`&&` 元素；默认与 `-O0`，旧二进制默认级别
   失败），每级 99 例，比对元素值、getter 顺序、自有键，并安装 `Array.prototype[1]` setter 验证元素是定义而非赋值；
   2 个变异（含改写为下标赋值）全部检出。big.abc 11,150 → **11,153**，零回退、零文本变化；cohort 逐字节一致。

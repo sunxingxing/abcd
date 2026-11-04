@@ -388,8 +388,22 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     }
     if (has_definitions || has_spread) {
       EvaluationInputSite failure;
-      auto built = flow == EvaluationFlow::kPhased ? BuildPhasedLiteralPlan(graph, plan, {bytes, work}, module_index.peers, projected_literals, &failure) :
-          BuildLiteralPlan(graph, {bytes, work}, module_index.peers, projected_literals, plan.receiver_guards, plan.cells ? &*plan.cells : nullptr, &failure, plan.call_spread_contract);
+      // Buffered array literal prefix lengths for staged (late) definitions.
+      std::vector<std::optional<std::uint32_t>> buffers;
+      if (arrays) buffers = arrays->metadata.buffers;
+      else if (array_source.constants.operations.size() == graph.ops.size() &&
+          std::any_of(graph.ops.begin(), graph.ops.end(), [](const auto& op) {
+            const auto* array = std::get_if<analysis::ValueArrayAllocation>(&op.operation);
+            return op.life == analysis::ValueLife::kLive && array && array->literal; })) {
+        auto counted = ArrayBufferCounts(graph, array_source.constants, array_source.names, {bytes, work});
+        if (auto* counts = std::get_if<std::vector<std::optional<std::uint32_t>>>(&counted)) buffers = std::move(*counts);
+        else if (const auto* error = std::get_if<ArrayInitializationError>(&counted);
+            *error == ArrayInitializationError::kResourceLimit || *error == ArrayInitializationError::kWorkLimit)
+          return *error == ArrayInitializationError::kResourceLimit ? Error::kResourceLimit : Error::kWorkLimit;
+      }
+      step(graph.ops.size()); admit(buffers.capacity(), sizeof(std::optional<std::uint32_t>));
+      auto built = flow == EvaluationFlow::kPhased ? BuildPhasedLiteralPlan(graph, plan, {bytes, work}, module_index.peers, projected_literals, &failure, buffers) :
+          BuildLiteralPlan(graph, {bytes, work}, module_index.peers, projected_literals, plan.receiver_guards, plan.cells ? &*plan.cells : nullptr, &failure, plan.call_spread_contract, buffers);
       const auto* error = std::get_if<LiteralError>(&built);
       if (error) {
         witness.plan_cause = *error;
