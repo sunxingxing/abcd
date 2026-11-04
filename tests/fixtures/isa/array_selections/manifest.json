@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/array_selections/arrays-default.abc",
+   "sha256": "ce795cc86a2483f90c181fdb95f4f8a323990ca17e42556af97d91cf86d03090",
+   "source": "tests/fixtures/isa/array_selections/arrays.js",
+   "source_sha256": "70288c684b885599d74a7a275c9b49eb861c85d4792fe146ba5d9cb23824861b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=arraySelections",
+    "--source-file=arrays.js",
+    "--output=tests/fixtures/isa/array_selections/arrays-default.abc",
+    "tests/fixtures/isa/array_selections/arrays.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/array_selections/arrays-o0.abc",
+   "sha256": "7602b278abdc6c58ab6a1b5c3cce5dcec0e92aa7c82616ed24af1df45e6d4e3d",
+   "source": "tests/fixtures/isa/array_selections/arrays.js",
+   "source_sha256": "70288c684b885599d74a7a275c9b49eb861c85d4792fe146ba5d9cb23824861b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=arraySelections",
+    "--source-file=arrays.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/array_selections/arrays-o0.abc",
+    "tests/fixtures/isa/array_selections/arrays.js"
+   ]
+  }
+ ]
+}

@@ -5,6 +5,21 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：数组字面量元素中的选择表达式（`LiteralError::kDefinition` / `kLiteralStagedStorage`）（2026-11-04，cc）
+
+- 本地可复现：`return [o.a, o.id ?? ""];`（默认优化级别）。元素值在选择 join 之后才可用，数组字面量因此是 staged
+  （statements）形式。数组没有对应的源码 Set 回退：`arr[1] = x` 会经过原型链，可被 `Array.prototype` 上的
+  setter 观察到。验证器于是正确要求完整的聚合投影。
+- 原因：`??` 与 `?:` 选择只在 `ReferenceArguments` 种下的子树里被发现，它只覆盖成员调用参数，以及作为参数的对象
+  字面量字段。对象字面量的 staged 形式有赋值回退（缓冲区已有该属性），数组没有。
+- 修正（`reference_arguments.h`）：staged indexed 数组字面量的元素定义也作为种子，原因相同：整个聚合必须是一个
+  表达式。随后既有的 object route 把 `[a, b ?? c]` 作为整体输出。
+- 剩余：带缓冲区前缀的数组（`["id", o.id ?? ""]`，`createarraywithbuffer` 加后续 `stownbyindex`）仍失败。literal
+  plan 在没有 spread 时拿不到缓冲区元素数，staged 游标从 0 开始。需要把数组缓冲区元数据传入 literal plan 及其验证器。
+- 证据：新 fixture `tests/fixtures/isa/array_selections`（`??`、`?:`、`||`、`&&` 元素；默认与 `-O0`，旧二进制默认级别
+  失败），每级 99 例，比对元素值、getter 顺序、自有键，并安装 `Array.prototype[1]` setter 验证元素是定义而非赋值；
+  2 个变异（含改写为下标赋值）全部检出。big.abc 11,150 → **11,153**，零回退、零文本变化；cohort 逐字节一致。
+
 ## big.abc：finally 内 try 的延迟赋值回到其所属分支（`ExceptionControlError::kMultipleExits`）（2026-11-04，cc）
 
 - 本地可复现：`let r = 1; try { r = a(); } catch (e) { c(e); } finally { if (r > 0) b(); } return r;`；finally 中再嵌

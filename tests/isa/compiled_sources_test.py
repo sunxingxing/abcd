@@ -28,7 +28,8 @@ abrupt_prefix (nested ifs whose abrupt inner branches precede a later test shari
 await_after_catch (awaits reached through a catch handler; the resume-mode constant survives catch entry) and
 default_prologue (expression parameter defaults after a method's this-capturing environment prologue) and
 catch_exit_jump (try/catch in a for-of body whose catch exit jump lies past the iterator-close range) and
-finally_deferred (try/catch/finally whose protected assignments are committed by moves after the try range).
+finally_deferred (try/catch/finally whose protected assignments are committed by moves after the try range) and
+array_selections (array literal elements that are ??, ?:, || or && selections).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -54,7 +55,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'try_for_of': 'try_for_of.mjs', 'prelude_lexicals': 'prelude_lexicals.mjs',
           'static_accessors': 'static_accessors.mjs', 'abrupt_prefix': 'abrupt_prefix.mjs',
           'await_after_catch': 'await_after_catch.mjs', 'default_prologue': 'default_prologue.mjs',
-          'catch_exit_jump': 'catch_exit_jump.mjs', 'finally_deferred': 'finally_deferred.mjs'}
+          'catch_exit_jump': 'catch_exit_jump.mjs', 'finally_deferred': 'finally_deferred.mjs',
+          'array_selections': 'array_selections.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

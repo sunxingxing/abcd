@@ -38,7 +38,10 @@ struct ReferenceArguments {
         budget.Step();
         argument = graph.uses[use->value].life == analysis::ValueLife::kLive && Contains(graph.uses[use->value]);
       }
-      if (!argument) continue;
+      // A staged indexed array has no source Set fallback (a fresh index is
+      // not an own property yet): its whole aggregate must be one expression,
+      // exactly like an argument tree, so its element values are seeds too.
+      if (!argument && !object.indexed_first) continue;
       for (std::uint32_t d = 0; d < object.count; ++d) {
         budget.Step();
         const auto definition = evaluation.literals->definitions[object.first + d].value;
