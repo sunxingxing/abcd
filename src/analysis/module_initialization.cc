@@ -329,7 +329,8 @@ BuildModuleInitialization(const SemanticMethod& input,
       // happen before any call of the earlier function. Extend each function
       // creation's snapshot with the module stores that follow it in its block
       // until anything other than a function creation, module store, pure
-      // scalar move or no-op. Each instruction is visited once per creation
+      // scalar move, lexical store (a non-exported declaration into the
+      // module environment; it runs no user code) or no-op. Each instruction is visited once per creation
       // prelude; blocks are walked in order, so total work is O(I + B).
       std::size_t block = 0;
       for (auto& state : result->states) {
@@ -352,6 +353,7 @@ BuildModuleInitialization(const SemanticMethod& input,
           }
           const auto* scalar = std::get_if<ScalarAssignment>(&operation);
           if (std::holds_alternative<FunctionCreation>(operation) || std::holds_alternative<NoOperation>(operation) ||
+              std::holds_alternative<LexicalStore>(operation) ||
               (scalar && scalar->completion == CompletionEffect::kNormal)) continue;
           break;
         }
@@ -428,8 +430,9 @@ ExceptionCreationModuleStates(const ExceptionFlow& flow, const ModuleSlotSet& en
       if (state.instruction.value >= flow.nodes.size()) return Error::kInput;
       state.instruction = flow.nodes[state.instruction.value].instruction;
       // Hoisting prelude, as for normal methods: a created function cannot run
-      // before the straight run of creations/module stores/moves that follows
-      // it; none of these branch, and none may throw to a local handler.
+      // before the straight run of creations/module or lexical stores/moves
+      // that follows it; none of these branch, and none may throw to a local
+      // handler.
       if (!std::holds_alternative<FunctionCreation>(flow.instructions[state.instruction.value].operation)) continue;
       for (auto k = std::size_t(state.instruction.value) + 1; k < flow.instructions.size(); ++k) {
         if (!budget.work) return Error::kWorkLimit;
@@ -438,7 +441,7 @@ ExceptionCreationModuleStates(const ExceptionFlow& flow, const ModuleSlotSet& en
         const auto* store = std::get_if<ModuleStore>(&operation);
         const auto* scalar = std::get_if<ScalarAssignment>(&operation);
         if (!store && !std::holds_alternative<FunctionCreation>(operation) &&
-            !std::holds_alternative<NoOperation>(operation) &&
+            !std::holds_alternative<NoOperation>(operation) && !std::holds_alternative<LexicalStore>(operation) &&
             !(scalar && scalar->completion == CompletionEffect::kNormal)) break;
         if (!before[k] || (flow.nodes[before[k]->value].exception && flow.nodes[before[k]->value].exception->target)) break;
         if (store) {

@@ -5,6 +5,21 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：hoisting prelude 中的词法存储（`InternalValueReason::kMixed`）（2026-11-04，cc）
+
+- 本地可复现：模块内有非导出函数声明（`stlexvar` 存入模块环境）时，导出函数读取排在其后才存储的导出函数
+  （`ldlocalmodulevar`，es2abc 因提升省略 hole 检查），读取值域为 mixed，`SemanticProofError::kInternalValue`。
+  big.abc 中主要是生成的 protobuf 记录（`decodeXxxPB` → `_decodeXxxPB`）。
+- 原因：`module_initialization.cc` 的 hoisting prelude 证明（被创建的函数在后续的连续创建/模块存储/移动执行完之前
+  不可能运行）遇到 `LexicalStore` 即停止，后面的模块存储不计入快照。词法存储不执行用户代码、不抛出。
+- 修正：两条 prelude 遍历（普通 flow 与 exception flow）都接受 `LexicalStore`；exception flow 仍要求该点没有
+  本地 handler 分派。
+- 证据：新 fixture `tests/fixtures/isa/prelude_lexicals`（排序在被调用者之前的导出调用者、非导出 helper、
+  模块 `let` 状态复用，默认与 `-O0`；旧二进制两级都以该原因失败），每级 27 例，2 个变异全部检出。big.abc
+  10,797 → **11,007**，零回退、零文本变化；cohort 逐字节一致。剩余 318 条同类失败为其他 producer。
+- 顺带发现：调用实参中的后缀更新 `out.push(bb.bytes[bb.offset++] * k)` 为 `CallPlanError::kReference`
+  （属 496 条 call-argument 组）。
+
 ## big.abc：try 中的 for-of 循环（`CatchRegionError::kNormalEntry`）（2026-11-04，cc）
 
 - 本地可复现：`try { for (const x of a.codes) r.push(x); } catch (e) { log(e); }`，默认与 `-O0` 都失败，

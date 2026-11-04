@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/prelude_lexicals/prelude-default.abc",
+   "sha256": "d721faa4747df3a76af7598fda24f2135ba6e86ba9dc579a0bb4063cee381632",
+   "source": "tests/fixtures/isa/prelude_lexicals/prelude.js",
+   "source_sha256": "4e73e90e1194d0312422218ce28de7b2f685d2f4d493aef06d3d4349b84a9885",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=preludeLexicals",
+    "--source-file=prelude.js",
+    "--output=tests/fixtures/isa/prelude_lexicals/prelude-default.abc",
+    "tests/fixtures/isa/prelude_lexicals/prelude.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/prelude_lexicals/prelude-o0.abc",
+   "sha256": "e4616afc7716a2101dee2c9891dd1e11bb36d7955b1141e4b5bbbca46d9074a9",
+   "source": "tests/fixtures/isa/prelude_lexicals/prelude.js",
+   "source_sha256": "4e73e90e1194d0312422218ce28de7b2f685d2f4d493aef06d3d4349b84a9885",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=preludeLexicals",
+    "--source-file=prelude.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/prelude_lexicals/prelude-o0.abc",
+    "tests/fixtures/isa/prelude_lexicals/prelude.js"
+   ]
+  }
+ ]
+}

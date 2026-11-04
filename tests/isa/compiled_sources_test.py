@@ -21,7 +21,8 @@ derived_selections (conditional call arguments reading `this` after super() in d
 literal_arguments (object-literal call arguments whose fields hold nested selections) and
 shared_fallbacks (`??` whose constant fallback register is reused after the selection) and
 try_short_circuit (short-circuit if/else conditions in a try whose arms both leave the try) and
-try_for_of (for-of loops inside a try: back-edge jump after the protected range, nested close catch).
+try_for_of (for-of loops inside a try: back-edge jump after the protected range, nested close catch) and
+prelude_lexicals (exported functions reading later exports across a hoisting prelude with lexical stores).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -44,7 +45,7 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'async_far_joins': 'async_far_joins.mjs', 'argument_updates': 'argument_updates.mjs',
           'derived_selections': 'derived_selections.mjs', 'literal_arguments': 'literal_arguments.mjs',
           'shared_fallbacks': 'shared_fallbacks.mjs', 'try_short_circuit': 'try_short_circuit.mjs',
-          'try_for_of': 'try_for_of.mjs'}
+          'try_for_of': 'try_for_of.mjs', 'prelude_lexicals': 'prelude_lexicals.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):
