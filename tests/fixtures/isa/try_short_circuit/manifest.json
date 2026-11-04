@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/try_short_circuit/circuit-default.abc",
+   "sha256": "90daec16085f85503b229d5a24c5df507066705af10be487c830a968319cf211",
+   "source": "tests/fixtures/isa/try_short_circuit/circuit.js",
+   "source_sha256": "2744fc948387dde9dfb73f80e9be27a1d3419ecdaf79b0fe00a3b7bd69e21a35",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=tryShortCircuit",
+    "--source-file=circuit.js",
+    "--output=tests/fixtures/isa/try_short_circuit/circuit-default.abc",
+    "tests/fixtures/isa/try_short_circuit/circuit.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/try_short_circuit/circuit-o0.abc",
+   "sha256": "3f7bdaf977ce490f112c865450c37ac0fe7de1a734af2cc2aef154c89ce68a76",
+   "source": "tests/fixtures/isa/try_short_circuit/circuit.js",
+   "source_sha256": "2744fc948387dde9dfb73f80e9be27a1d3419ecdaf79b0fe00a3b7bd69e21a35",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=tryShortCircuit",
+    "--source-file=circuit.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/try_short_circuit/circuit-o0.abc",
+    "tests/fixtures/isa/try_short_circuit/circuit.js"
+   ]
+  }
+ ]
+}

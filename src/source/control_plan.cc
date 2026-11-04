@@ -37,7 +37,7 @@ class ControlBuilder {
     quota_.Size(owners_, exit_);
     quota_.Size(private_terminal_, exit_);
     quota_.Size(straight_terminal_, exit_);
-    quota_.Size(all_abrupt_, exit_);
+    quota_.Size(all_abrupt_, exit_); quota_.Size(normal_ports_, exit_);
     quota_.Size(shared_continuations_, exit_);
     quota_.Size(shared_terminal_, exit_);
     quota_.Size(closed_suffix_, exit_);
@@ -206,8 +206,10 @@ class ControlBuilder {
       }
       meet[id] = id;
       all_abrupt_[id] = block.arc_count != 0 || block.termination == ControlTermination::kAbrupt;
+      normal_ports_[id] = block.arc_count == 0 && block.termination == ControlTermination::kNormal;
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         quota_.Work(); const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
+        normal_ports_[id] = normal_ports_[id] || normal_ports_[target];
         all_abrupt_[id] = all_abrupt_[id] && all_abrupt_[target]; meet[id] = common(meet[id], meet[target]);
       }
       closed_suffix_[id] = meet[id] == id;
@@ -502,9 +504,15 @@ class ControlBuilder {
           // region. This changes factoring, never the original arcs.
           if (refined_ && private_terminal_[other] && !closed_suffix_[shared]) continue;
           const auto common = Common(shared, other);
+          // With no common follow, the other arm serves as the lexical
+          // continuation. In a try projection where both arms reach a normal
+          // port (the try's normal exit), the shared arm cannot run on into the
+          // other: the decision then has no join and the other arm is its else.
+          const bool open = common == exit_ && graph_.Kind() == ControlViewKind::kProjection &&
+              normal_ports_[shared] && normal_ports_[other];
           const auto join = tail && tail->evaluate.value == other &&
               tail->evaluate_on_taken == (c != 0) ? tail->join :
-              ControlId{common == exit_ ? other : common};
+              ControlId{static_cast<std::uint32_t>(common != exit_ ? common : open ? exit_ : other)};
           if (join.value == shared) continue; // This arm is an unconditional follow, not a decision body.
           decisions_[id] = ControlDecision{{evaluate}, e == 0, c == 0, join,
               predicate.value == evaluate ? std::nullopt : std::optional<ControlId>{predicate},
@@ -668,7 +676,7 @@ class ControlBuilder {
             }
             Require(pending < tasks_.size(), Error::kResourceLimit);
             tasks_[pending++] = {shared, join, false, ControlArcId{block.first_arc.value + (first.evaluate_on_taken ? 1U : 0U)}};
-            if (join != task.stop || task.retain_stop) node.next = ControlId{join};
+            if (join != exit_ && (join != task.stop || task.retain_stop)) node.next = ControlId{join};
             cursor = join; incoming.reset();
             continue;
           }
@@ -723,6 +731,9 @@ class ControlBuilder {
   std::vector<std::uint32_t> indegree_, order_, parent_, depth_, up_;
   std::vector<std::uint32_t> dom_depth_, dom_up_, post_depth_, post_up_;
   std::vector<std::uint8_t> owned_, shared_terminal_, closed_suffix_, private_terminal_, straight_terminal_, all_abrupt_;
+  // Some path reaches a normal termination port (a try's normal exit) inside
+  // this view; such a port only ends its region, it cannot run into a follow.
+  std::vector<std::uint8_t> normal_ports_;
   std::vector<RegionTask> tasks_, owners_;
   std::vector<std::optional<ControlDecision>> decisions_;
   std::vector<DecisionTail> decision_tails_;

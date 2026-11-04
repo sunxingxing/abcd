@@ -65,8 +65,11 @@ class ControlCheck {
           Require(node.arms.has_value(), Error::kInvalidGraph);
           const auto join = node.next ? node.next : task.stop;
           if (node.decision) {
-            Require(join &&
-                node.decision->join == *join &&
+            // No join (`exit` marker): both the shared arm and the final
+            // fallback end the enclosing region themselves; the decision is an
+            // if/else, and the region has no lexical continuation to reach.
+            const bool open = !join && node.decision->join.value == graph_.NodeCount();
+            Require((open || (join && node.decision->join == *join)) &&
                 node.arms->taken.has_value() != node.arms->fallthrough.has_value(), Error::kInvalidGraph);
             const auto shared = node.arms->taken ? *node.arms->taken : *node.arms->fallthrough;
             Require(shared != join, Error::kCrossEntry);
@@ -80,8 +83,9 @@ class ControlCheck {
                   (part == id || !condition.next), Error::kInvalidGraph);
               const auto selected = selected_taken ? 0U : 1U;
               const auto fallback = selected_taken ? condition.arms->fallthrough : condition.arms->taken;
+              Require(condition.decision || fallback || join, Error::kInvalidGraph);
               const auto evaluate = condition.decision ? condition.decision->evaluate : fallback.value_or(*join);
-              Require(!condition.decision || (!fallback && condition.decision->join == *join), Error::kInvalidGraph);
+              Require(!condition.decision || (!fallback && condition.decision->join == node.decision->join), Error::kInvalidGraph);
               Arc(part, static_cast<std::uint8_t>(selected), shared, task.scope,
                   selected == 0 ? EdgePlacement::kTaken : EdgePlacement::kFallthrough);
               Arc(part, static_cast<std::uint8_t>(1 - selected), evaluate, task.scope,

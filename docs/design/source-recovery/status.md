@@ -5,16 +5,23 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
-## 调查：try 中短路条件的 if/else（`ExceptionControlError::kCrossEntry`，265 条）（2026-11-04，cc，未修改代码）
+## big.abc：try 中两臂都离开 try 的短路条件 if/else（`ExceptionControlError::kCrossEntry`）（2026-11-04，cc）
 
-- 本地可复现，并非新编译器独有布局：`try { if (s && s.length) { L(o); } else { W(); } } catch (e) { E(e); } return o;`。
-  单条件 `if (s)` 的同形代码可完整反编译。
-- 原因：单条件时，规划器生成两臂都以 try 出口结束、无 join 的 if/else。短路条件则构成 decision chain：共享臂
-  （这里是 else 代码 `W()`）加上 join（这里把 then 代码 `L(o)` 当作 if 之后的延续）。共享臂在 try 体中途以
-  try-exit 端口结束，而不是到达 join。`control_verify.cc` 拒绝“带延续区域内的正常终止端口”，这是正确的：若不显式
-  表示这个出口，打印出来的 `W()` 会落入 `L(o)`。
-- 需要的特性（未实现）二选一：decision chain 在共享臂终止时带 else 臂；或者 tree 能把 try 中途的出口表达为包住
-  try 语句的带标签 `break`。两者都要同时修改 control plan 构建与验证、tree 构造和 printer。
+- 本地可复现：`try { if (s && s.length) { L(o); } else { W(); } } catch (e) { E(e); } return o;`。单条件 `if (s)` 的
+  同形代码已可完整反编译：两臂都以 try 出口结束、没有 join 的 if/else。
+- 原因：短路条件构成 decision chain（共享臂 + join）。两臂没有公共后继时，规划器把另一臂当作 join
+  （`common == exit_ ? other : common`）。于是共享臂（这里是 else 代码）在 try 中途以 try-exit 端口结束，
+  `control_verify.cc` 正确拒绝“带延续区域内的正常终止端口”，否则 `W()` 会落入 `L(o)`。
+- 修正：
+  - `control_plan.cc`：在 try projection 中，若两臂都能到达正常终止端口（新增 `normal_ports_` 摘要），decision
+    不设 join（`exit_` 标记），另一臂成为最后一个条件的 fallback，即 else 臂。printer 早已支持 decision 的
+    alternate。仅在 join 不是 `exit_` 时才设置 `next`。
+  - `control_verify.cc`：接受 join 为 `exit_` 标记、所在区域也没有延续的 decision。内层条件的 join 与首节点
+    decision 的 join 比较，解引用 join 前要求存在 fallback 或 join。
+  - 首版条件更宽（不限 projection、只看共享臂是否全 abrupt）造成 big.abc 30 条回退、349 条文本变化；缩窄到
+    “projection 且两臂都到达正常端口”后为零回退、零文本变化。
+- 证据：新 fixture `tests/fixtures/isa/try_short_circuit`（`&&`、`||`、三段 `&&` 且含调用的条件，两臂抛出或正常，
+  默认与 `-O0`），每级 42 例；4 个变异全部检出。big.abc 10,627 → **10,751**，零回退、零文本变化；cohort 逐字节一致。
 
 ## big.abc：常量回退寄存器被复用的 `??`（2026-11-04，cc）
 
