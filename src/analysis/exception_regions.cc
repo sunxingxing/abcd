@@ -202,6 +202,23 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         if (handler_begin.value >= count)
           return fail(Error::kHandlerShape, handler.offset, TryId{static_cast<std::uint32_t>(i)});
         handler_end = InstructionId{handler_extent(handler_begin, boundary(region.offset.value))};
+        // The inferred extent may take in the catch's own exit jump just past
+        // an enclosing protected range (a finally's catch arm ends with
+        // `try_end: jmp`). By the table that jump is not protected by the
+        // enclosing try, and a jump cannot throw: it belongs to the gap.
+        for (const auto& outer : body.tries) {
+          charge();
+          const auto begin = boundary(outer.offset.value);
+          const auto end = boundary(std::uint64_t(outer.offset.value) + outer.length);
+          if (!(begin <= handler_begin && handler_begin < end && end < handler_end)) continue;
+          bool jumps = true;
+          for (auto k = end.value; k < handler_end.value && jumps; ++k) {
+            charge();
+            const auto& decoded = body.instructions[k].decoded;
+            jumps = decoded.jump && !decoded.conditional;
+          }
+          if (jumps) handler_end = end;
+        }
       }
       CatchRegion candidate{{boundary(region.offset.value),
                              boundary(std::uint64_t(region.offset.value) + region.length)},
