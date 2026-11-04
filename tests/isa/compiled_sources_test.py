@@ -20,7 +20,8 @@ argument_updates (prefix updates as call arguments whose result is used again) a
 derived_selections (conditional call arguments reading `this` after super() in derived constructors) and
 literal_arguments (object-literal call arguments whose fields hold nested selections) and
 shared_fallbacks (`??` whose constant fallback register is reused after the selection) and
-try_short_circuit (short-circuit if/else conditions in a try whose arms both leave the try).
+try_short_circuit (short-circuit if/else conditions in a try whose arms both leave the try) and
+try_for_of (for-of loops inside a try: back-edge jump after the protected range, nested close catch).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -42,7 +43,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'self_class_arrays': 'self_class_arrays.mjs', 'async_throw_tails': 'async_throw_tails.mjs',
           'async_far_joins': 'async_far_joins.mjs', 'argument_updates': 'argument_updates.mjs',
           'derived_selections': 'derived_selections.mjs', 'literal_arguments': 'literal_arguments.mjs',
-          'shared_fallbacks': 'shared_fallbacks.mjs', 'try_short_circuit': 'try_short_circuit.mjs'}
+          'shared_fallbacks': 'shared_fallbacks.mjs', 'try_short_circuit': 'try_short_circuit.mjs',
+          'try_for_of': 'try_for_of.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

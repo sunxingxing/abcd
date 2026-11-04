@@ -117,11 +117,12 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     // throw/return stops there and a following sibling handler stays outside.
     // A try that starts inside the handler's own code is nested in it, so its
     // catch (reached only by an exceptional arc) belongs to the handler too.
-    std::vector<std::uint32_t> mark;
+    std::vector<std::uint32_t> mark, own;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> nested;  // try start, catch start
     std::uint32_t generation = 0;
     if (inferred) {
       reserve(mark, flow.nodes.size()); mark.resize(flow.nodes.size());
+      reserve(own, flow.nodes.size()); own.resize(flow.nodes.size());
       reserve(nested, body.tries.size());
       for (const auto& region : body.tries) {
         charge();
@@ -132,15 +133,34 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       std::sort(nested.begin(), nested.end());
       charge(nested.size() * std::bit_width(nested.size()));
     }
-    const auto handler_extent = [&](InstructionId begin) -> std::uint32_t {
+    // The try's own protected body reaches its normal join as well: inside
+    // another handler nothing is reachable from the method entry, so code the
+    // body reaches without an exceptional arc (its completion path, e.g. a
+    // gap jump past a nested iterator-close catch) is the join there too.
+    const auto handler_extent = [&](InstructionId begin, InstructionId protect) -> std::uint32_t {
       ++generation;
       auto end = begin.value;
       pending.clear();
       const auto start = before_of[begin.value];
       if (!start || normal[start->value] || joined[start->value]) return end;  // empty catch at the join
+      if (protect.value < count) if (const auto entry = before_of[protect.value]; entry && !normal[entry->value]) {
+        own[entry->value] = generation; pending.push_back(*entry);
+        for (std::size_t head = 0; head < pending.size(); ++head) {
+          charge(); const auto& node = flow.nodes[pending[head].value];
+          for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
+            charge();
+            if (arc.kind == ExceptionArcKind::kException || arc.target.value >= own.size() ||
+                normal[arc.target.value] || own[arc.target.value] == generation) continue;
+            own[arc.target.value] = generation; pending.push_back(arc.target);
+          }
+        }
+        pending.clear();
+        if (own[start->value] == generation) return end;
+      }
       mark[start->value] = generation; pending.push_back(*start);
       const auto visit = [&](ExceptionNodeId target) {
-        if (target.value >= mark.size() || normal[target.value] || mark[target.value] == generation) return;
+        if (target.value >= mark.size() || normal[target.value] || mark[target.value] == generation ||
+            own[target.value] == generation) return;
         mark[target.value] = generation; pending.push_back(target);
       };
       for (std::size_t head = 0; head < pending.size(); ++head) {
@@ -181,7 +201,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         // Bounded by O(R*I) when inferred handlers nest (O(n^2) ceiling).
         if (handler_begin.value >= count)
           return fail(Error::kHandlerShape, handler.offset, TryId{static_cast<std::uint32_t>(i)});
-        handler_end = InstructionId{handler_extent(handler_begin)};
+        handler_end = InstructionId{handler_extent(handler_begin, boundary(region.offset.value))};
       }
       CatchRegion candidate{{boundary(region.offset.value),
                              boundary(std::uint64_t(region.offset.value) + region.length)},
@@ -192,6 +212,21 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           candidate.handler.begin > candidate.handler.end ||
           (candidate.handler.begin == candidate.handler.end && handler.length))
         return fail(Error::kHandlerShape, handler.offset, TryId{static_cast<std::uint32_t>(i)});
+      // es2abc ends a protected for-of loop's range before its back-edge
+      // `jmp`, leaving that jump in the gap. An unconditional jump cannot
+      // throw, so dispatch is the same whichever scope owns it; a trailing
+      // gap jump back strictly inside the body is the body's own code.
+      while (candidate.body.begin < candidate.body.end &&
+             candidate.body.end < candidate.handler.begin) {
+        charge();
+        const auto& jump = body.instructions[candidate.body.end.value];
+        if (!jump.decoded.jump || jump.decoded.conditional || !jump.decoded.branch_delta) break;
+        const auto pc = std::int64_t(jump.offset.value) + *jump.decoded.branch_delta;
+        if (pc < 0) break;
+        const auto target = boundary(static_cast<std::uint64_t>(pc));
+        if (!(candidate.body.begin < target && target < candidate.body.end)) break;
+        ++candidate.body.end.value;
+      }
       result.regions.push_back(candidate);
       order.push_back({static_cast<std::uint32_t>(i)});
     }
