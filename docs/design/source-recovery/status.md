@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：字段含嵌套选择的对象字面量调用实参（2026-11-04，cc）
+
+- `CallPlanError::kReference`，`kCrossRegionValue`：`api.update({x: p?.x || d})`。callee 读取早于字面量分配和内层
+  `p?.x`。直接实参形式（`api.update(p?.x || d)`）已经通过 reference route 成立：callee 引用随所有者链带到调用，
+  内层选择经 joint selection 成为 route 成员。字面量在这条链上断开：字段定义没有结果，分配的结果有多次使用
+  （每个字段的 base 加调用实参）。
+- 修正：
+  - `logical_evaluation.cc`：`ReferenceRouteIndex` 新增“经字面量”变体。字面量字段定义归属其分配，分配归属其
+    外部消费者。`ReferenceObject` 推导该 route 的字面量对象（单个聚合，所有字段都在调用的所有者树中），规划器
+    与验证器共用。Domain 允许 object 与 reference 同时存在。
+  - 先尝试原有的 plain 所有者树，保留全部既有决定；只在它失败时才尝试经字面量的树，并在
+    `LogicalReferenceRoute::literal` 记录所用变体，`VerifyLogicalValues` 重建同一变体。首版两种树混用时，
+    big.abc 有 1 条已完整记录回退，改为 plain 优先后消除。
+  - `joint_selection_use.cc`：字面量字段写入的值归属该字面量，字段自身的 base 使用不算观察。于是内层选择的
+    joint 使用能根到调用。
+- 证据：新 fixture `tests/fixtures/isa/literal_arguments`（默认与 `-O0`，`?.`+`||`、`??`、三元+`||`、多字段与多实参），
+  harness 记录 callee getter、每个字段值 getter、字面量内容与调用顺序，每级 70 例；5 个变异全部检出（含把字面量
+  提到 callee 读取之前）。big.abc 10,559 → **10,591**，零回退、零文本变化；cohort 逐字节一致。
+
 ## big.abc：派生构造器中读取 `this` 的条件实参（2026-11-04，cc）
 
 - `CallPlanError::kReference`，`kCrossRegionValue`：派生构造器 `super()` 之后，调用的条件实参读取

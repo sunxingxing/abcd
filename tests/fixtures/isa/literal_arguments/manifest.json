@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/literal_arguments/arguments-default.abc",
+   "sha256": "150f28dc7bd4db6ee9c4813a2d56c1d176269a4bafcf14fa4f7fb4cd5ac5ecd3",
+   "source": "tests/fixtures/isa/literal_arguments/arguments.js",
+   "source_sha256": "653fda0491f1030b2c5d3609c82e8e656325fd50479031f8c9aec8acda86902d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=literalArguments",
+    "--source-file=arguments.js",
+    "--output=tests/fixtures/isa/literal_arguments/arguments-default.abc",
+    "tests/fixtures/isa/literal_arguments/arguments.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/literal_arguments/arguments-o0.abc",
+   "sha256": "cb872f299d9fe14d3528d971e86da0807fa3e1a51aa840e825c20d7be7052e2e",
+   "source": "tests/fixtures/isa/literal_arguments/arguments.js",
+   "source_sha256": "653fda0491f1030b2c5d3609c82e8e656325fd50479031f8c9aec8acda86902d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=literalArguments",
+    "--source-file=arguments.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/literal_arguments/arguments-o0.abc",
+    "tests/fixtures/isa/literal_arguments/arguments.js"
+   ]
+  }
+ ]
+}

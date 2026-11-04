@@ -471,6 +471,38 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   }
   return SelectedObject{allocation, allocations, definitions, *external};
 }
+// A root literal allocation with an external consumer and its own field
+// group (the same storage ObjectRoute admits).
+bool LiteralAllocation(const ValueProgram& graph, const EvaluationPlan& plan, const SelectionIndex& index, OpId id) {
+  if (!plan.literals || !index.object_consumers[id.value] || !index.object_roots[id.value] ||
+      *index.object_roots[id.value] != id) return false;
+  const auto& group = index.groups[id.value];
+  if (!group.field_count || group.object_count != 1) return false;
+  const auto* object = std::get_if<ValueObjectAllocation>(&graph.ops[id.value].operation);
+  return (object && object->literal) ||
+         (index.objects[id.value] && plan.literals->objects[*index.objects[id.value]].indexed_first);
+}
+// The literal argument of a reference route: one aggregate whose fields all
+// belong to the route's consumer tree. Planner and verifier derive it alike.
+std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const EvaluationPlan& plan,
+    const SelectionIndex& index, std::span<const OpId> owners, TreeCheckBudget& budget) {
+  std::optional<SelectedObject> found;
+  for (const auto owner : owners) {
+    budget.Step(); if (!LiteralAllocation(graph, plan, index, owner)) continue;
+    if (found) return {};
+    const auto& group = index.groups[owner.value];
+    const auto definitions = std::span(index.group_fields).subspan(group.first_field, group.field_count);
+    for (const auto field : definitions) {
+      budget.Step();
+      const auto& op = graph.ops[field.value];
+      if (index.ambiguous_fields[field.value] || op.use_count != 2 || !std::holds_alternative<ValueOwnWrite>(op.operation) ||
+          std::find(owners.begin(), owners.end(), field) == owners.end()) return {};
+    }
+    found = SelectedObject{owner, std::span(index.group_objects).subspan(group.first_object, group.object_count),
+        definitions, *index.object_consumers[owner.value]};
+  }
+  return found;
+}
 struct DomainIndex {
   std::vector<std::uint8_t> blocks, owners, needed;
   std::vector<OpId> needed_ops;
@@ -572,7 +604,7 @@ class Domain {
       budget.Admit(reference_owners.size(), sizeof(OpId));
       chain_.assign(reference_owners.begin(), reference_owners.end());
       budget.Admit(chain_.capacity() - reference_owners.size(), sizeof(OpId));
-      Require(reference.has_value() && !object_);
+      Require(reference.has_value());
       last_owner_ = *reference;
     } else if (!object_) {
       InlineAncestors(graph, plan, last_owner_, budget_, &chain_);
@@ -850,7 +882,8 @@ struct ReferenceRouteIndex {
   std::vector<OpId> owners;
   std::vector<std::size_t> members;
   ReferenceRouteIndex(const ValueProgram& graph, const EvaluationPlan& plan,
-      std::span<const SelectionRegion> regions, const SelectionIndex& index, TreeCheckBudget& budget, bool proposed = false) {
+      std::span<const SelectionRegion> regions, const SelectionIndex& index, TreeCheckBudget& budget, bool proposed = false,
+      bool literals = false) {
     budget.Array(roots, graph.ops.size());
     budget.Array(owner_starts, graph.ops.size()+1); budget.Array(region_starts, graph.ops.size()+1);
     std::vector<std::uint8_t> allocations; budget.Array(allocations, graph.ops.size());
@@ -896,6 +929,17 @@ struct ReferenceRouteIndex {
       budget.Step();const auto use=index.consumers[region.branch.value].InlineUse();
       if(!region.parent && region.complete_phi && use)
         parents[region.branch.value]=std::get<OpId>(graph.uses[use->value].owner);
+    }
+    // A literal aggregate is one argument of its consumer: its field
+    // definitions belong to the allocation, the allocation to that consumer,
+    // so selections stored into the fields join the consumer's reference.
+    if (literals && plan.literals) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step(); if (!LiteralAllocation(graph, plan, index, OpId{static_cast<std::uint32_t>(i)})) continue;
+      const auto& group = index.groups[i];
+      parents[i] = std::get<OpId>(graph.uses[index.object_consumers[i]->value].owner);
+      for (const auto field : std::span(index.group_fields).subspan(group.first_field, group.field_count)) {
+        budget.Step(); if (!parents[field.value]) parents[field.value] = OpId{static_cast<std::uint32_t>(i)};
+      }
     }
     // Compress the actual one-consumer forest. Definition/consumer OpId order
     // is not an availability proof or an admission prerequisite.
@@ -974,7 +1018,8 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
   const auto regions=Regions(graph,plan,budget,proposals);
   const auto index=IndexSelections(graph,plan,regions,budget,proposals);
   DomainIndex domain_index(graph,budget);
-  const ReferenceRouteIndex references(graph,plan,regions,index,budget,true);
+  const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget,true);
+  const ReferenceRouteIndex literal_references(graph,plan,regions,index,budget,true,true);
   std::vector<Interval> intervals;std::vector<SelectionBlock> used;
   std::vector<const SelectionRegion*> route;std::vector<std::pair<OpId,UseId>> selected;
   budget.Array(intervals,graph.ops.size());budget.Array(used,graph.blocks.size());
@@ -986,13 +1031,30 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
   for(std::size_t i=0;i<graph.ops.size();++i) {
     budget.Step();const OpId call{static_cast<std::uint32_t>(i)};
     const auto property=MemberProperty(graph,plan,call);
-    if(!property || MemberReferenceInline(graph,plan,call,*property) || references.roots[i]!=call ||
-        !ReferenceRoute(graph,regions,references,domain_index,call,route,budget))continue;
-    selected.clear();
-    if(!Domain(graph,plan,index,route,intervals,domain_index,used,budget,{},references.Owners(call),call).Build(selected))continue;
-    if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;}))continue;
+    if(!property || MemberReferenceInline(graph,plan,call,*property))continue;
+    std::optional<SelectedObject> object; bool literal=false; bool found=false;
+    for(const bool through:{false,true}) {
+      const auto& references=through?literal_references:plain_references;
+      if(references.roots[i]!=call || !ReferenceRoute(graph,regions,references,domain_index,call,route,budget))continue;
+      selected.clear();
+      object=through?ReferenceObject(graph,plan,index,references.Owners(call),budget):std::nullopt;
+      if(through && !object)continue;
+      if(!Domain(graph,plan,index,route,intervals,domain_index,used,budget,object,references.Owners(call),call).Build(selected))continue;
+      if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;}))continue;
+      literal=through;found=true;break;
+    }
+    if(!found)continue;
+    if (object) {
+      if (plan.logical_objects.empty()) budget.Array(plan.logical_objects, graph.ops.size());
+      for (const auto allocation : object->allocations) {
+        budget.Step(); const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
+        plan.logical_objects[allocation.value] = plan.literals->definitions[literal.first + literal.count - 1];
+        plan.operations[allocation.value] = {EvaluationKind::kInline, index.object_consumers[allocation.value], {}};
+      }
+      for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
+    }
     if(plan.logical_values.empty())budget.Array(plan.logical_values,graph.values.size());
-    LogicalReferenceRoute proof{call,{}};budget.Array(proof.branches,route.size());
+    LogicalReferenceRoute proof{call,{},literal};budget.Array(proof.branches,route.size());
     for(std::size_t j=0;j<route.size();++j) {
       budget.Step();const auto& region=*route[j];proof.branches[j]=region.branch;committed[region.merged.value]=1;owned_branches[region.branch.value]=1;
       plan.logical_values[region.merged.value]=region.branch;
@@ -1131,17 +1193,37 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     if (const auto property=MemberProperty(graph,plan,call); property && !MemberReferenceInline(graph,plan,call,*property)) ++unmet;
   }
   if (!unmet) return; // Existing successful plans retain every old decision.
-  const ReferenceRouteIndex references(graph,plan,regions,index,budget);
+  const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget);
+  const ReferenceRouteIndex literal_references(graph,plan,regions,index,budget,false,true);
   std::vector<SelectionBlock> empty_used; budget.Array(empty_used,graph.blocks.size());
   for (std::size_t i=0;i<graph.ops.size();++i) {
     budget.Step(); const OpId call{static_cast<std::uint32_t>(i)};
     const auto property=MemberProperty(graph,plan,call);
-    if(!property || MemberReferenceInline(graph,plan,call,*property) || references.roots[i]!=call ||
-        !ReferenceRoute(graph,regions,references,domain_index,call,route,budget)) continue;
-    selected.clear();
-    if(!Domain(graph,plan,index,route,intervals,domain_index,empty_used,budget,{},references.Owners(call),call).Build(selected)) continue;
-    if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;})) continue;
-    LogicalReferenceRoute proof{call,{}};
+    if(!property || MemberReferenceInline(graph,plan,call,*property)) continue;
+    // The plain consumer tree keeps every earlier decision; only when it fails
+    // is the tree through a literal argument's fields tried.
+    std::optional<SelectedObject> object; bool literal=false; bool found=false;
+    for (const bool through : {false, true}) {
+      const auto& references = through ? literal_references : plain_references;
+      if(references.roots[i]!=call || !ReferenceRoute(graph,regions,references,domain_index,call,route,budget)) continue;
+      selected.clear();
+      object = through ? ReferenceObject(graph,plan,index,references.Owners(call),budget) : std::nullopt;
+      if (through && !object) continue;
+      if(!Domain(graph,plan,index,route,intervals,domain_index,empty_used,budget,object,references.Owners(call),call).Build(selected)) continue;
+      if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;})) continue;
+      literal = through; found = true; break;
+    }
+    if (!found) continue;
+    if (object) {
+      if (plan.logical_objects.empty()) budget.Array(plan.logical_objects, graph.ops.size());
+      for (const auto allocation : object->allocations) {
+        budget.Step(); const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
+        plan.logical_objects[allocation.value] = plan.literals->definitions[literal.first + literal.count - 1];
+        plan.operations[allocation.value] = {EvaluationKind::kInline, index.object_consumers[allocation.value], {}};
+      }
+      for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
+    }
+    LogicalReferenceRoute proof{call,{},literal};
     budget.Admit(route.size(),sizeof(OpId)); proof.branches.reserve(route.size());
     budget.Admit(proof.branches.capacity()-route.size(),sizeof(OpId));
     for(const auto* region:route) {
@@ -1197,9 +1279,11 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   budget.Admit(route.capacity() - regions.size(), sizeof(const SelectionRegion*));
   std::vector<std::uint8_t> reference_branches; budget.Array(reference_branches,graph.ops.size());
   if(!plan.logical_reference_routes.empty()) {
-    const ReferenceRouteIndex references(graph,plan,regions,index,budget,!plan.joint_selection_uses.empty());
+    const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget,!plan.joint_selection_uses.empty());
+    const ReferenceRouteIndex literal_references(graph,plan,regions,index,budget,!plan.joint_selection_uses.empty(),true);
     std::optional<OpId> previous;
     for(const auto& proof:plan.logical_reference_routes) {
+      const auto& references=proof.literal?literal_references:plain_references;
       budget.Step(); Require(proof.call.value<graph.ops.size());
       witness=EvaluationAt(graph,plan,proof.call,EvaluationObligation::kLogicalJoin);
       Require(!previous || *previous<proof.call); previous=proof.call;
@@ -1213,7 +1297,21 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
         const auto& placement=plan.operations[region.branch.value];
         Require(placement.kind==EvaluationKind::kLogicalValue && placement.consumer==index.consumers[region.branch.value].InlineUse() && !placement.temporary);
       }
-      Domain(graph,plan,index,route,intervals,domain_index,used,budget,{},references.Owners(proof.call),proof.call).Verify(consumed);
+      const auto object=proof.literal?ReferenceObject(graph,plan,index,references.Owners(proof.call),budget):std::nullopt;
+      Require(!proof.literal || object.has_value());
+      if (object) for (const auto allocation : object->allocations) {
+        budget.Step(); objects[allocation.value] = 1;
+        const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
+        Require(!plan.logical_objects.empty() && plan.operations[allocation.value].kind == EvaluationKind::kInline &&
+            plan.operations[allocation.value].consumer == index.object_consumers[allocation.value] &&
+            !plan.operations[allocation.value].temporary &&
+            plan.logical_objects[allocation.value] == plan.literals->definitions[literal.first + literal.count - 1]);
+      }
+      if (object) for (const auto field : object->definitions) {
+        budget.Step(); Require(plan.operations[field.value].kind == EvaluationKind::kInitializer &&
+            !plan.operations[field.value].consumer && !plan.operations[field.value].temporary);
+      }
+      Domain(graph,plan,index,route,intervals,domain_index,used,budget,object,references.Owners(proof.call),proof.call).Verify(consumed);
     }
   }
   for(const auto& proof:plan.joint_selection_uses) {
