@@ -241,13 +241,15 @@ struct Check {
     // One operation census reconstructs the entire owned set; certificate flags
     // cannot hide an observable prefix or an unrelated arm event.
     std::size_t event = 0;
+    const auto prefix_end = ParameterEnvironmentPrefixEnd(g, c.length);
     for (const auto& r : regions.blocks)
       for (std::uint32_t n = 0; n < g.blocks[r.block.value].op_count; ++n) {
         q.Step();
         const auto i = g.blocks[r.block.value].first_op.value + n;
         const auto& op = g.ops[i];
         if (op.life != ValueLife::kLive ||
-            std::holds_alternative<ValueNop>(op.operation))
+            std::holds_alternative<ValueNop>(op.operation) ||
+            (r.block.value == 0 && i < prefix_end))
           continue;
         const auto owner = *blocks[op.block.value];
         const auto& d = c.defaults[owner];
@@ -648,14 +650,18 @@ ParameterExpressionProof::Build(const ValueProgram& g,
     q.Step(regions.work);
     std::vector<std::uint8_t> moved;
     q.Array(moved, g.ops.size());
+    // The environment prologue stays in the residual body (never an event).
+    const auto prefix_end = ParameterEnvironmentPrefixEnd(g, length);
+    const auto event_op = [&](const ParameterRegionBlock& r, std::uint32_t i) {
+      const auto& op = g.ops[i];
+      return op.life == ValueLife::kLive && !std::holds_alternative<ValueNop>(op.operation) &&
+          !(r.block.value == 0 && i < prefix_end);
+    };
     std::size_t count = 0;
     for (const auto& r : regions.blocks)
       for (std::uint32_t n = 0; n < g.blocks[r.block.value].op_count; ++n) {
         q.Step();
-        const auto& op = g.ops[g.blocks[r.block.value].first_op.value + n];
-        if (op.life == ValueLife::kLive &&
-            !std::holds_alternative<ValueNop>(op.operation))
-          ++count;
+        if (event_op(r, g.blocks[r.block.value].first_op.value + n)) ++count;
       }
     q.Array(p.evidence_.events, count);
     count = 0;
@@ -663,9 +669,7 @@ ParameterExpressionProof::Build(const ValueProgram& g,
       for (std::uint32_t n = 0; n < g.blocks[r.block.value].op_count; ++n) {
         q.Step();
         const auto i = g.blocks[r.block.value].first_op.value + n;
-        const auto& op = g.ops[i];
-        if (op.life == ValueLife::kLive &&
-            !std::holds_alternative<ValueNop>(op.operation)) {
+        if (event_op(r, i)) {
           moved[i] = 1;
           p.evidence_.events[count++] = {
               OpId{i}, candidates.values[r.parameter].parameter};

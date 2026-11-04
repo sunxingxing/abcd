@@ -27,6 +27,7 @@ struct Discovery {
     const auto* op = std::get_if<OpResult>(&g.values[v->value].origin);
     return op && op->op.value < g.ops.size() ? &g.ops[op->op.value] : nullptr;
   }
+  std::uint32_t prefix_end = 0;
   std::optional<DefaultCandidate> Match(WorkBlockId entry) {
     Need(generation < UINT32_MAX);
     ++generation;
@@ -39,6 +40,7 @@ struct Discovery {
       const auto& block = g.blocks[header.value];
       for (std::uint32_t n = 0; n < block.op_count; ++n) {
         q.Step();
+        if (header.value == 0 && block.first_op.value + n < prefix_end) continue;
         const auto& op = g.ops[block.first_op.value + n];
         if (op.life != ValueLife::kLive ||
             std::holds_alternative<ValueNop>(op.operation))
@@ -214,6 +216,8 @@ struct Discovery {
     out.values.reserve(p.formals.size() - length);
     q.Admit(out.values.capacity() - (p.formals.size() - length),
             sizeof(DefaultCandidate));
+    prefix_end = ParameterEnvironmentPrefixEnd(g, length);
+    q.Step(prefix_end - g.blocks[0].first_op.value);
     WorkBlockId at{0};
     std::uint32_t next = length;
     while (true) {
@@ -247,6 +251,33 @@ FindParameterExpressionCandidates(const analysis::ValueProgram& g,
   } catch (const std::bad_alloc&) {
     return DefaultCandidateError::kResourceLimit;
   }
+}
+std::uint32_t ParameterEnvironmentPrefixEnd(const ValueProgram& g,
+                                            std::uint32_t length) {
+  if (g.blocks.empty()) return 0;
+  const auto& block = g.blocks[0];
+  auto end = block.first_op.value;
+  for (std::uint32_t n = 0; n < block.op_count; ++n) {
+    const auto id = block.first_op.value + n;
+    if (id >= g.ops.size()) break;
+    const auto& op = g.ops[id];
+    if (op.life != ValueLife::kLive || std::holds_alternative<ValueNop>(op.operation)) {
+      continue;
+    }
+    bool prologue = std::holds_alternative<ValueEnvironmentPush>(op.operation) && !op.use_count;
+    if (std::holds_alternative<ValueLexicalStore>(op.operation) && op.use_count == 1 &&
+        op.first_use.value < g.uses.size()) {
+      const auto* stored = std::get_if<ValueId>(&g.uses[op.first_use.value].operand);
+      const auto* entry = stored && stored->value < g.values.size()
+          ? std::get_if<EntryDefinition>(&g.values[stored->value].origin) : nullptr;
+      const auto* parameter = entry ? std::get_if<ParameterEntry>(entry) : nullptr;
+      prologue = entry && !std::holds_alternative<UnknownEntry>(*entry) &&
+          (!parameter || parameter->index < length);
+    }
+    if (!prologue) break;
+    end = id + 1;
+  }
+  return end;
 }
 std::variant<ParameterRegions, ParameterExpressionFailure>
 DeriveParameterRegions(const ValueProgram& g,

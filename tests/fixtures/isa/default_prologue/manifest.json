@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/default_prologue/defaults-default.abc",
+   "sha256": "7caf788d461f97a0f6de68f2816fc8de3a30a9faa5810d90b4d96714454ecb70",
+   "source": "tests/fixtures/isa/default_prologue/defaults.js",
+   "source_sha256": "a9198ae7ce3c5c57fb3f5a38a1387f1b13049e671e5edb83e9e9a71820c05266",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=defaultPrologue",
+    "--source-file=defaults.js",
+    "--output=tests/fixtures/isa/default_prologue/defaults-default.abc",
+    "tests/fixtures/isa/default_prologue/defaults.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/default_prologue/defaults-o0.abc",
+   "sha256": "49c5c2c70103dce80f4901f3697594c43ddfee2835e1bb9ca726bc135f25c10d",
+   "source": "tests/fixtures/isa/default_prologue/defaults.js",
+   "source_sha256": "a9198ae7ce3c5c57fb3f5a38a1387f1b13049e671e5edb83e9e9a71820c05266",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=defaultPrologue",
+    "--source-file=defaults.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/default_prologue/defaults-o0.abc",
+    "tests/fixtures/isa/default_prologue/defaults.js"
+   ]
+  }
+ ]
+}

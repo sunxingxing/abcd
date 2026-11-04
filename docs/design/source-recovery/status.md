@@ -5,6 +5,22 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：环境序言之后的表达式参数默认值（`FunctionAbiError::kLength`）（2026-11-04，cc）
+
+- 本地可复现：`f(t = g.k) { const h = () => this.x; return h() + t; }`。方法里有闭包捕获 `this` 时，es2abc 先执行
+  `newlexenv; lda a2; stlexvar 0, 0`，再做默认值测试。字面量默认值早已支持这种环境前缀，表达式默认值的发现
+  （`parameter_expression_discovery.cc`）却要求 header 里只有复制/二元/跳转/分支，于是没有候选，签名长度不符。
+- 修正：新增 `ParameterEnvironmentPrefixEnd`，即 block 0 开头的方法环境序言：环境 push 与把入口值（receiver、
+  new.target、callee、非默认形参）存入环境的词法存储。它不执行用户代码，不读取任何带默认值的形参。发现时跳过
+  这段序言；证明的事件构造与 census 同样排除它，它留在残余函数体中。
+  - 初始化器若读取该序言创建的单元（如 `t = () => this.x`，或读取被捕获的前一形参），census 仍拒绝，
+    因为那时序言不能后移。
+  - 带默认值的形参本身被捕获时（`t` 被闭包读取）走 captured default，不在本次范围内。
+- 证据：新 fixture `tests/fixtures/isa/default_prologue`（读 import、读类绑定、读前一个默认值，以及字面量对照；
+  默认与 `-O0`，旧二进制两级都失败），每级 30 例，比对 getter 顺序、`length` 与错误；2 个变异全部检出。big.abc
+  11,110 → **11,113**，零回退、零文本变化；cohort 逐字节一致。其余 `kLength` 组（45 条）另有形状，其中 16 条是
+  `x = undefined`：es2abc 只留下一条结果未用的 `stricteq`，没有分支。
+
 ## big.abc：经由 catch 到达的 await（`AwaitRegionError::kUnsupportedShape`）（2026-11-04，cc）
 
 - 本地可复现：`try { await a(); } catch (e) { log(e); } await b();`（默认优化级别）。es2abc 只在函数开头装载一次
