@@ -41,14 +41,16 @@ if(actual.Tool)assert.equal(new actual.Tool().good(),7);console.log(count);`);
   const [r]=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
   // Default builds record zero-size handlers (extent inferred from the normal
   // join) and empty protected ranges (inactive). The nested handler build then
-  // runs the same oracle as O0; the optimized for-of layouts still enter a
-  // protected range by a normal edge, or (an unconditional break) reach the
-  // completion-port activation check, and keep those typed refusals.
+  // runs the same oracle as O0. The optimized for-of layouts now prove their
+  // regions (the back-edge jump after the protected range joins the body) and
+  // keep later typed refusals: a conditional break stops at the close entry
+  // proof, an unconditional break at the completion-port activation check.
   if(mode==='default' && name!=='handler') {
    assert.equal(r.source_status,3,JSON.stringify(r));
    assert.deepEqual(r.source_failure.causes,name==='loop'
      ?[{domain:'abcd::source::PhasedMethodError',value:6},{domain:'abcd::source::ExceptionControlError',value:4},{domain:'abcd::source::CompletionPortError',value:4}]
-     :[{domain:'abcd::source::PhasedMethodError',value:5},{domain:'abcd::source::ExceptionPlanError',value:2},{domain:'abcd::analysis::CatchRegionError',value:3}]);
+     :[{domain:'abcd::source::PhasedMethodError',value:6},{domain:'abcd::source::ExceptionControlError',value:4},{domain:'abcd::source::CompletionPortError',value:7},
+       {domain:'abcd::source::CloseCompletionError',value:4},{domain:'abcd::source::CloseEntryError',value:3}]);
    ++refused;continue;
   }
   if((name==='close'||name==='member'||name==='loop')) {

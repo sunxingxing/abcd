@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/try_for_of/loops-default.abc",
+   "sha256": "b8d23925adf8d0f0892c8b11789b57673c2781bdbc8be38e40d7e1aba575490d",
+   "source": "tests/fixtures/isa/try_for_of/loops.js",
+   "source_sha256": "244bf176d779fd5ad97d82e0efd1be2d6330a9d0fea2cbce60331a45c387a136",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=tryForOf",
+    "--source-file=loops.js",
+    "--output=tests/fixtures/isa/try_for_of/loops-default.abc",
+    "tests/fixtures/isa/try_for_of/loops.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/try_for_of/loops-o0.abc",
+   "sha256": "02ed9d5255a854e7da6fac0b808bbe4a55c806e687250cd08e58112a5ba97313",
+   "source": "tests/fixtures/isa/try_for_of/loops.js",
+   "source_sha256": "244bf176d779fd5ad97d82e0efd1be2d6330a9d0fea2cbce60331a45c387a136",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=tryForOf",
+    "--source-file=loops.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/try_for_of/loops-o0.abc",
+    "tests/fixtures/isa/try_for_of/loops.js"
+   ]
+  }
+ ]
+}

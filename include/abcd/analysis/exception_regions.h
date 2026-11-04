@@ -51,7 +51,9 @@ struct CatchRegionFailure {
 
 // Matching decoded body and unchanged phased flow. Proves disjoint/nested
 // contiguous try/catch layout, normal entries and actual selected dispatch.
-// Gaps between protected body and handler belong to the surrounding scope.
+// Gaps between protected body and handler belong to the surrounding scope,
+// except trailing unconditional jumps back strictly inside the body (a
+// protected loop's back edge), which cannot throw and join the body.
 // No inferred finally, shared/typed handlers, dispatcher lowering or code
 // motion. Normal exits still require the common region/AST branch lowering.
 // This is a control-region certificate, not value or source admission.

@@ -1,9 +1,28 @@
 # 当前状态
 
-更新时间：2026-11-03。本页只记录当前事实、阻塞项和证据索引。
+更新时间：2026-11-04。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
+
+## big.abc：try 中的 for-of 循环（`CatchRegionError::kNormalEntry`）（2026-11-04，cc）
+
+- 本地可复现：`try { for (const x of a.codes) r.push(x); } catch (e) { log(e); }`，默认与 `-O0` 都失败，
+  big.abc 中 184 条。
+- 原因一：es2abc 把用户 try 的保护范围结束在 for-of 回边 `jmp` 之前，这条 `jmp` 落在 body 与 handler 之间的
+  间隙里（属于外层作用域），回到 body 中途，被判为非法正常进入。无条件跳转不会抛出，归属哪个作用域都不改变
+  异常分派。修正（`exception_regions.cc`）：body 末尾紧跟的无条件跳转，若目标严格落在 body 内部，则并入 body。
+- 原因二：在另一个 handler 内（迭代器 close 的嵌套 catch），code_size 为 0 的 handler 推断范围只把“从方法入口
+  正常可达”的代码当作 join；handler 内部没有这种代码，范围于是越过真正的 join，把 try 出口间隙跳转的目标也
+  吞进 handler。修正：try 自身保护 body 沿非异常弧可达的代码也是 join（每个推断 handler 一次 O(N) 遍历，
+  在既有 O(R·I) 上界之内）。
+- 剩余（已确认在本改动之前就失败，与 try 无关）：`-O2` 寄存器分配把用户赋值/复制下沉进迭代器 close 代码
+  （`mov v10,v0; mov v0,v4; mov v4,v10` 交换），close 的 private-state 证明按寄存器槽位一律视为私有，
+  于是拒绝（`CompletionPortError::kCoverage`，big.abc 107 条）；for-of 内 `break` 在 `-O0` 为
+  `TreeObligation::kDecisionEdgeCopies`；嵌套 for-of 在 `-O2` 为 `CloseEntryError` 3。
+- 证据：新 fixture `tests/fixtures/isa/try_for_of`（for-of 推送、循环内 return、continue，默认与 `-O0`），每级
+  100 例，迭代器 next/return 调用顺序、元素与 iterator 抛出都纳入比对；2 个变异（去掉 try、return 改 break）全部
+  检出。big.abc 10,751 → **10,797**，零回退、零文本变化。
 
 ## big.abc：try 中两臂都离开 try 的短路条件 if/else（`ExceptionControlError::kCrossEntry`）（2026-11-04，cc）
 
