@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/buffered_array_selections/buffered-default.abc",
+   "sha256": "10bd5193a1b53e06379d231110b771871c73e0c2c1151c61bd61a0f856b80786",
+   "source": "tests/fixtures/isa/buffered_array_selections/buffered.js",
+   "source_sha256": "4bcdba9e57f04628a34b3b21021e614000e94839073b7f9daa0bb0ec33c33647",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=bufferedArraySelections",
+    "--source-file=buffered.js",
+    "--output=tests/fixtures/isa/buffered_array_selections/buffered-default.abc",
+    "tests/fixtures/isa/buffered_array_selections/buffered.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/buffered_array_selections/buffered-o0.abc",
+   "sha256": "9feeeb8c3a055da1d58fcac4f770e35b1bba7ab993d8cfa1406fab9e3ebe5dfd",
+   "source": "tests/fixtures/isa/buffered_array_selections/buffered.js",
+   "source_sha256": "4bcdba9e57f04628a34b3b21021e614000e94839073b7f9daa0bb0ec33c33647",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=bufferedArraySelections",
+    "--source-file=buffered.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/buffered_array_selections/buffered-o0.abc",
+    "tests/fixtures/isa/buffered_array_selections/buffered.js"
+   ]
+  }
+ ]
+}

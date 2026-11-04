@@ -20,6 +20,14 @@ namespace {
 using Error = LiteralError;
 using Guards = std::span<const std::optional<analysis::OpId>>;
 void Require(bool condition, Error error) { if (!condition) throw error; }
+// A buffered array literal's dense constant prefix; zero for a fresh empty
+// array or when no count was supplied (the cursor then fails closed).
+std::uint64_t BufferPrefix(std::span<const std::optional<std::uint32_t>> buffers, analysis::OpId allocation,
+    const analysis::ValueProgram& graph) {
+  const auto* array = std::get_if<analysis::ValueArrayAllocation>(&graph.ops[allocation.value].operation);
+  if (!array || !array->literal || allocation.value >= buffers.size() || !buffers[allocation.value]) return 0;
+  return *buffers[allocation.value];
+}
 class LiteralBudget {
  public:
   explicit LiteralBudget(analysis::SemanticBudget budget) : initial_(budget), remaining_(budget) {}
@@ -760,7 +768,7 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const auto* array =
         std::get_if<analysis::ValueArrayAllocation>(&allocation.operation);
     Require((buffer && buffer->literal && !object.indexed_first) ||
-                (array && !array->literal && object.indexed_first),
+                (array && object.indexed_first),
             Error::kDefinition);
     auto last = object.allocation;
     for (std::uint32_t i = 0; i < object.count; ++i) {
@@ -868,6 +876,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
                     object.count <= plan.indexed_commits.size() - indexed_next,
                 Error::kCoverage);
         ArrayCursor cursor{};
+        cursor.offset = BufferPrefix(plan.buffers, object.allocation, graph);
         for (std::uint32_t p = 0; p < object.count; ++p) {
           budget.Step();
           const auto id = plan.definitions[object.first + p];
@@ -1003,9 +1012,16 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
 
 std::variant<LiteralPlan, LiteralError> BuildLiterals(
     const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, analysis::SemanticBudget allowance, Guards guards, Guards projected,
-    std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract) {
+    std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract,
+    std::span<const std::optional<std::uint32_t>> buffers) {
   try {
     LiteralBudget budget(allowance);
+    LiteralPlan staged_buffers;
+    if (!buffers.empty()) {
+      Require(buffers.size() == graph.ops.size(), Error::kDefinition);
+      budget.Size(staged_buffers.buffers, buffers.size());
+      std::copy(buffers.begin(), buffers.end(), staged_buffers.buffers.begin());
+    }
     const auto dominators = Flow(graph, budget, evaluation, cells);
     Require(guards.empty() || guards.size() == graph.ops.size(), Error::kDefinition);
     Require(projected.empty() || projected.size() == graph.ops.size(), Error::kDefinition);
@@ -1023,6 +1039,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
     }
     std::vector<FieldOwner> fields;
     LiteralPlan plan{graph.revision, graph.cfg_revision};
+    plan.buffers = std::move(staged_buffers.buffers);
     budget.Admit(1, sizeof(fields) + sizeof(plan)); budget.Size(fields, count);
     std::size_t next = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -1077,6 +1094,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
       budget.Step();
       if (!object.indexed_first) continue;
       ArrayCursor cursor{};
+      cursor.offset = BufferPrefix(plan.buffers, object.allocation, graph);
       for (std::uint32_t p = 0; p < object.count; ++p) {
         budget.Step();
         const auto id = plan.definitions[object.first + p];
@@ -1148,7 +1166,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         plan.definitions.capacity() * sizeof(analysis::OpId) +
         plan.indexed_commits.capacity() * sizeof(ArrayInitializationStep) +
         plan.nested.capacity() * sizeof(std::optional<analysis::UseId>) +
-        plan.staged.capacity();
+        plan.staged.capacity() + plan.buffers.capacity() * sizeof(std::optional<std::uint32_t>);
     plan.work = budget.Work();
     return plan;
   } catch (Error error) { return error;
@@ -1161,9 +1179,10 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
 }  // namespace
 std::variant<LiteralPlan, LiteralError> BuildLiteralPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget, Guards guards, Guards projected,
-    std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract) {
+    std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract,
+    std::span<const std::optional<std::uint32_t>> buffers) {
   if (failure) *failure = {};
-  return BuildLiterals(graph, nullptr, budget, guards, projected, receiver_guards, cells, failure, contract);
+  return BuildLiterals(graph, nullptr, budget, guards, projected, receiver_guards, cells, failure, contract, buffers);
 }
 std::variant<std::uint64_t, LiteralError> VerifyLiteralPlan(
     const analysis::ValueProgram& graph, const LiteralPlan& plan, analysis::SemanticBudget budget, Guards guards, Guards projected,
@@ -1173,9 +1192,9 @@ std::variant<std::uint64_t, LiteralError> VerifyLiteralPlan(
 }
 std::variant<LiteralPlan, LiteralError> BuildPhasedLiteralPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, analysis::SemanticBudget budget,
-    Guards guards, Guards projected, EvaluationInputSite* failure) {
+    Guards guards, Guards projected, EvaluationInputSite* failure, std::span<const std::optional<std::uint32_t>> buffers) {
   if (failure) *failure = {};
-  return BuildLiterals(graph, &evaluation, budget, guards, projected, {}, nullptr, failure, evaluation.call_spread_contract);
+  return BuildLiterals(graph, &evaluation, budget, guards, projected, {}, nullptr, failure, evaluation.call_spread_contract, buffers);
 }
 std::variant<std::uint64_t, LiteralError> VerifyPhasedLiteralPlan(
     const analysis::ValueProgram& graph, const LiteralPlan& plan, const EvaluationPlan& evaluation,
