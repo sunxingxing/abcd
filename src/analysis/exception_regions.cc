@@ -202,20 +202,29 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         if (handler_begin.value >= count)
           return fail(Error::kHandlerShape, handler.offset, TryId{static_cast<std::uint32_t>(i)});
         handler_end = InstructionId{handler_extent(handler_begin, boundary(region.offset.value))};
-        // The inferred extent may take in the catch's own exit jump just past
-        // an enclosing protected range (a finally's catch arm ends with
-        // `try_end: jmp`). By the table that jump is not protected by the
-        // enclosing try, and a jump cannot throw: it belongs to the gap.
+        // The inferred extent may take in the catch's own exit just past an
+        // enclosing protected range (a finally's catch arm ends with
+        // `try_end: [mov ...;] jmp`). By the table that code is not protected
+        // by the enclosing try; jumps and effect-free moves cannot throw, so
+        // they belong to the gap (pure corridors later rejoin their arm).
         for (const auto& outer : body.tries) {
           charge();
           const auto begin = boundary(outer.offset.value);
           const auto end = boundary(std::uint64_t(outer.offset.value) + outer.length);
-          if (!(begin <= handler_begin && handler_begin < end && end < handler_end)) continue;
+          // Only a try enclosing the catching try itself; a try that begins
+          // inside this handler is nested in it and never truncates it.
+          const auto own = boundary(region.offset.value);
+          if (!(begin <= own && own < end && begin <= handler_begin && handler_begin < end &&
+                end < handler_end)) continue;
           bool jumps = true;
           for (auto k = end.value; k < handler_end.value && jumps; ++k) {
             charge();
             const auto& decoded = body.instructions[k].decoded;
-            jumps = decoded.jump && !decoded.conditional;
+            const auto& effects = flow.instructions[k].effects;
+            jumps = (decoded.jump && !decoded.conditional) ||
+                (!decoded.jump && effects.normal == LanguageEffect::kNone &&
+                 effects.before_throw == LanguageEffect::kNone &&
+                 effects.exceptional == ExceptionalCompletion::kImpossible);
           }
           if (jumps) handler_end = end;
         }

@@ -295,6 +295,16 @@ class Projection {
       }
       return ancestors[source->region.value * levels] == target ? source : Scope{};
     };
+    const auto common_scope = [&](Scope a, Scope b) -> Scope {
+      while (a != b) {
+        quota_.Work();
+        if (!a || !b) return {};
+        const auto da = depth[a->region.value], db = depth[b->region.value];
+        if (da >= db) a = ancestors[a->region.value * levels];
+        if (db >= da) b = ancestors[b->region.value * levels];
+      }
+      return a;
+    };
     for (std::size_t b = 0; b < nodes.size(); ++b) {
       quota_.Work();
       const auto& phase = graph_.phases[b];
@@ -319,6 +329,13 @@ class Projection {
         return std::holds_alternative<ValueJump>(jump.operation) && jump.use_count == 0 && !jump.result &&
             graph_.blocks[block].edge_count == 1;
       };
+      const auto pure_copy = [&](std::uint32_t block) {
+        const auto& at = graph_.phases[block];
+        if (!at.operation || graph_.blocks[block].edge_count != 1) return false;
+        const auto& move = graph_.ops[at.operation->value];
+        return std::holds_alternative<ValueCopy>(move.operation) && move.normal == LanguageEffect::kNone &&
+            move.before_throw == LanguageEffect::kNone && move.exceptional == ExceptionalCompletion::kImpossible;
+      };
       const auto phi_transport = [&] {
         if (!std::holds_alternative<ValueId>(graph_.uses[op.first_use.value].operand)) return false;
         bool any = false;
@@ -332,7 +349,10 @@ class Projection {
             quota_.Work();
             if (hops == graph_.blocks.size() || graph_.blocks[at].edge_count != 1) return false;
             at = graph_.edges[graph_.blocks[at].first_edge.value].target.value;
-            if (at != graph_.edges[edge->value].source.value && !jump_only(at)) return false;
+            // The copy's own Commit phase carries the same operation; a
+            // deferred assignment may be several moves ending in one jump.
+            if (at != graph_.edges[edge->value].source.value && !jump_only(at) &&
+                graph_.phases[at].operation != phase.operation && !pure_copy(at)) return false;
           }
           any = true;
         }
@@ -371,13 +391,17 @@ class Projection {
         const auto target = graph_.edges[block.first_edge.value + e].target;
         auto& next = nodes[target.value];
         if (!next.candidate) continue;
-        const auto promoted = entered_scope(owners_[source.value], owners_[target.value]);
-        const auto scope = promoted ? promoted : owners_[target.value];
+        // The corridor continues the exact arm that enters it (a deferred
+        // protected move stays in the innermost try whose normal exit reaches
+        // it, even inside a finally wrapper). Different entering arms meet at
+        // their nearest common scope, never above the original owner.
+        const auto scope = entered_scope(owners_[source.value], owners_[target.value])
+            ? owners_[source.value] : owners_[target.value];
         if (!next.seen) { next.incoming = scope; next.seen = true; }
-        else if (next.incoming != scope) next.conflict = true;
+        else next.incoming = common_scope(next.incoming, scope);
         Require(next.pending != 0, Error::kInput);
         if (--next.pending != 0) continue;
-        if (!next.conflict) owners_[target.value] = next.incoming;
+        owners_[target.value] = next.incoming;
         Require(last < queue.size(), Error::kInput);
         queue[last++] = target;
       }

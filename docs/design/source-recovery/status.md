@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：finally 内 try 的延迟赋值回到其所属分支（`ExceptionControlError::kMultipleExits`）（2026-11-04，cc）
+
+- 本地可复现：`let r = 1; try { r = a(); } catch (e) { c(e); } finally { if (r > 0) b(); } return r;`；finally 中再嵌
+  try 的形状（`fd = open(); ok = true; ... finally { if (fd > -1) try { ... } catch {} }`）同样失败。
+- 原因：es2abc 把受保护赋值的寄存器 move 推迟到 try 范围之后（`try_end: jmp L; ... L: mov r, tmp`）。拓扑里的
+  `Forwarders` 本来就把只由受保护分支正常出口到达的纯 move 并回该分支，但有三处不足：
+  - 被提升到“原 owner 之下的子作用域”，即最外层。在 finally 包装内，于是落到包装 try 而非内层 try，内层 try
+    出现两个出口延续。
+  - 识别 transport 时，从 copy 走到 phi 边的路径不接受 copy 自身的 Commit 阶段，也不接受连续多条 move。
+  - catch 分支的出口若是 `mov ...; jmp`，前一次的截断只接受跳转，范围仍越界。
+- 修正：
+  - `exception_topology.cc`：纯 corridor 继承进入它的分支的确切（最内层）作用域，只要原 owner 是该作用域的
+    祖先。多个分支进入时取最近公共作用域，不高于原 owner；单层 try 与 finally 哨兵的结果与原来相同。
+  - transport 路径接受 copy 自身的 Commit，以及纯 copy 与 jump-only 块组成的链。
+  - `exception_regions.cc`：推断 handler 的截断也接受无副作用、不会抛出的 move。
+  - 两处既有输出变化（`RpcInterceptorManager`、`NFClandingPerfMonitor`）只是把 `$phi = $hole` 哨兵赋值从内层
+    try/catch 之后移到内层 try 体末尾：赋值不会抛出，try 抛出时两者都跳过，语义相同。
+- 证据：新 fixture `tests/fixtures/isa/finally_deferred`（finally 读延迟赋值、空 catch、finally 内 try；默认与
+  `-O0`，旧二进制默认级别失败），每级 32 例，比对赋值结果、catch/finally 副作用与逃逸异常；2 个变异全部检出。big.abc
+  11,117 → **11,150**，零回退；仅上述两处已审阅的文本变化；cohort 逐字节一致。
+
 ## big.abc：推断 handler 范围不越过外层受保护范围末尾的出口跳转（`CatchRegionError::kCrossingScopes`）（2026-11-04，cc）
 
 - 本地可复现：`for (const l of xs) { try { l.on(ev); } catch (e) { log(e); } }`（默认优化级别）；带 catch 的 finally
