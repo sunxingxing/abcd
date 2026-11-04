@@ -3,6 +3,7 @@
 #include "integer_nan.h"
 #include "staged_literal_names.h"
 #include "expression_forest.h"
+#include "receiver_cell.h"
 #include "recovery_scratch.h"
 #include "for_of_emission.h"
 #include "expression_copies.h"
@@ -1236,8 +1237,11 @@ class ForestBuilder {
         Require(operation.first_argument < forest_.bindings.parameter_count && op.use_count == 0 && op.result, Error::kBinding);
         return Add(SymbolExpr{SymbolId{operation.first_argument}}, origin);
       }
-      else if constexpr (std::is_same_v<T, analysis::ValueLexicalLoad>)
+      else if constexpr (std::is_same_v<T, analysis::ValueLexicalLoad>) {
+        // A method's own receiver cell read as a super member receiver.
+        if (ReceiverCellLoad(graph_, evaluation_, callable_, id)) return Add(ThisExpr{owner_}, origin);
         return Add(SymbolExpr{CellSymbol(id)}, origin);
+      }
       else if constexpr (std::is_same_v<T, analysis::ValueLexicalStore>) {
         // A deferred first store is the binding's declaration, not a write.
         const auto& cells = evaluation_.cells;

@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "assignment_values.h"
+#include "receiver_cell.h"
 #include "class_tree.h"
 #include "derived_projection.h"
 #include "derived_value_states.h"
@@ -632,6 +633,12 @@ class OperandCheck {
           RequireMeaning((evaluation_.operations[i].kind == EvaluationKind::kModuleGuard ||
               evaluation_.operations[i].kind == EvaluationKind::kGuardedCellRead), Error::kUnsupportedOperation);
         } else if constexpr (std::is_same_v<T, analysis::ValueLexicalLoad>) {
+          if (ReceiverCellLoad(graph_, evaluation_, tree_.callable, analysis::OpId{static_cast<std::uint32_t>(i)})) {
+            RequireMeaning(std::holds_alternative<ThisExpr>(tree_.expressions[expression.value].expression) &&
+                std::get<ThisExpr>(tree_.expressions[expression.value].expression).owner == tree_.owner, Error::kOperand);
+            original_.operations[i].intrinsic_expression=expression;
+            return;
+          }
           const auto symbol = CellSymbol(expression,CellAccessKind::kLoad);
           RequireMeaning(Node<SymbolExpr>(expression).symbol == symbol, Error::kOperand);
           if (GuardedInput(evaluation_, current_)) {
@@ -669,7 +676,7 @@ class OperandCheck {
           if (operation.lookup == analysis::PropertyLookup::kSuper) {
             RequireMeaning(tree_.home_object == HomeObjectBinding::kClass, Error::kSuperHomeObject);
             const auto receiver = ResolveEvaluationOperand(evaluation_, input(0));
-            RequireMeaning(IsReceiverOperand(graph_, receiver) &&
+            RequireMeaning((IsReceiverOperand(graph_, receiver) || ReceiverCellValue(receiver)) &&
                 std::holds_alternative<ThisExpr>(tree_.expressions[member.base.value].expression) &&
                 std::get<ThisExpr>(tree_.expressions[member.base.value].expression).owner == tree_.owner,
                 Error::kSuperReceiver);
@@ -704,7 +711,7 @@ class OperandCheck {
             }, key_operand);
             RequireMeaning(primitive, Error::kSuperKeyDomain);
             const auto receiver = ResolveEvaluationOperand(evaluation_, input(0));
-            RequireMeaning(IsReceiverOperand(graph_, receiver) &&
+            RequireMeaning((IsReceiverOperand(graph_, receiver) || ReceiverCellValue(receiver)) &&
                 std::holds_alternative<ThisExpr>(tree_.expressions[member.base.value].expression) &&
                 std::get<ThisExpr>(tree_.expressions[member.base.value].expression).owner == tree_.owner,
                 Error::kSuperReceiver);
@@ -1170,6 +1177,12 @@ class OperandCheck {
     const auto& deferred = evaluation_.cells->deferred;
     if (!cell || cell->value >= deferred.size() || deferred[cell->value] != current_) return {};
     return cell;
+  }
+  bool ReceiverCellValue(const analysis::ValueOperand& operand) const {
+    const auto* value = std::get_if<analysis::ValueId>(&operand);
+    const auto* origin = value && value->value < graph_.values.size()
+        ? std::get_if<analysis::OpResult>(&graph_.values[value->value].origin) : nullptr;
+    return origin && ReceiverCellLoad(graph_, evaluation_, tree_.callable, origin->op);
   }
   SymbolId CellSymbol(ExprId expression,CellAccessKind kind) {
     RequireMeaning(evaluation_.cells.has_value(), Error::kOperand);
