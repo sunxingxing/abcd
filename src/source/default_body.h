@@ -40,6 +40,13 @@ struct DefaultSignatureView {
   auto Defaults() const { return defaults; }
   auto Operations() const { return operations; }
 };
+// `x = undefined`: es2abc keeps only the dead `undefined === x` comparison
+// (no branch). Its removed operation is the signature's whole evidence: the
+// residual body is otherwise unchanged and the default literal is undefined.
+struct DeadDefaultProof {
+  std::vector<DefaultOpPlacement> operations;
+  [[nodiscard]] std::span<const DefaultOpPlacement> Operations() const { return operations; }
+};
 // Residual body under INITIALIZED source-formal inputs, not an equivalent
 // standalone ABC method. Its private owner pairs the graph with the prologue
 // proof. The source factory must add/prove the native signature before any
@@ -74,6 +81,11 @@ class DefaultBody {
       const analysis::ValueProgram& original, const analysis::ValueEnvironments& environments,
       const CellPlan& cells, const ParameterPlan& parameters, const CellDefaults& candidates,
       std::uint32_t length, analysis::SemanticBudget budget = {});
+  // A formal at `length` whose only default evidence is a removed comparison
+  // with undefined at the start of block 0 (after the environment prologue).
+  [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildDeadUndefined(
+      const analysis::ValueProgram&, const ParameterPlan&, std::uint32_t length,
+      analysis::SemanticBudget budget = {});
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildCellParameter(
       const analysis::ValueProgram&, const analysis::ValueEnvironments&, const CellPlan&,
       const ParameterPlan&, std::uint32_t length, analysis::SemanticBudget budget = {});
@@ -104,7 +116,7 @@ class DefaultBody {
  private:
   DefaultBody(analysis::ValueProgram graph,
               std::variant<DefaultValueProof, CellDefaultProof,
-                           CellParameterDefaultProof, ParameterExpressionProof>
+                           CellParameterDefaultProof, ParameterExpressionProof, DeadDefaultProof>
                   proof,
               std::vector<DefaultInitializer> initializers,
               std::vector<SignatureString> strings, std::size_t bytes,
@@ -117,7 +129,7 @@ class DefaultBody {
         work_(work) {}
   analysis::ValueProgram graph_;
   std::variant<DefaultValueProof, CellDefaultProof, CellParameterDefaultProof,
-               ParameterExpressionProof>
+               ParameterExpressionProof, DeadDefaultProof>
       proof_;
   std::vector<DefaultInitializer> initializers_;
   std::vector<SignatureString> strings_;

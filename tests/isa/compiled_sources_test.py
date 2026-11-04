@@ -32,7 +32,8 @@ finally_deferred (try/catch/finally whose protected assignments are committed by
 array_selections (array literal elements that are ??, ?:, || or && selections) and
 buffered_array_selections (selections after a buffered array literal's constant prefix, incl. Map entries) and
 phased_rest_constructor (derived rest constructors capturing this/new.target, created by a phased module entry) and
-super_captured_this (super member reads/calls in methods whose closures capture this).
+super_captured_this (super member reads/calls in methods whose closures capture this) and
+undefined_defaults (`x = undefined` defaults of unused formals, kept by es2abc only as a dead comparison).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -60,7 +61,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'await_after_catch': 'await_after_catch.mjs', 'default_prologue': 'default_prologue.mjs',
           'catch_exit_jump': 'catch_exit_jump.mjs', 'finally_deferred': 'finally_deferred.mjs',
           'array_selections': 'array_selections.mjs', 'buffered_array_selections': 'buffered_array_selections.mjs',
-          'phased_rest_constructor': 'phased_rest_constructor.mjs', 'super_captured_this': 'super_captured_this.mjs'}
+          'phased_rest_constructor': 'phased_rest_constructor.mjs', 'super_captured_this': 'super_captured_this.mjs',
+          'undefined_defaults': 'undefined_defaults.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

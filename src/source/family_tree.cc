@@ -953,6 +953,13 @@ class FamilyTrees {
               Take<DefaultBody, DefaultBodyError>(DefaultBody::BuildExpressions(
                   values.graph, parameters, expressions, length, left_)));
         }
+        if (!projected) {
+          auto dead = DefaultBody::BuildDeadUndefined(values.graph, parameters, length, left_);
+          if (auto* body = std::get_if<DefaultBody>(&dead)) projected.emplace(std::move(*body));
+          else if (const auto error = std::get<DefaultBodyError>(dead);
+              error == DefaultBodyError::kResourceLimit || error == DefaultBodyError::kWorkLimit)
+            throw FamilyTreeFailure{member_, error};
+        }
         if (projected) {
           defaults_proved_ = true;
         } else {
