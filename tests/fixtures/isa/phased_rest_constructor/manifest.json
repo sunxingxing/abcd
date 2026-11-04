@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_rest_constructor/rest-default.abc",
+   "sha256": "975da045135102f9fc60dad1428ff5c591e82b28758319a608d69ff33f2a5238",
+   "source": "tests/fixtures/isa/phased_rest_constructor/rest.js",
+   "source_sha256": "274e897a9bc2b42ad6fd079b41a3db1bdb46065e9c324a73e7599503ec6f0d3c",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedRestConstructor",
+    "--source-file=rest.js",
+    "--output=tests/fixtures/isa/phased_rest_constructor/rest-default.abc",
+    "tests/fixtures/isa/phased_rest_constructor/rest.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_rest_constructor/rest-o0.abc",
+   "sha256": "f8c4cdb922196f6eaa1fbe36f431a4cb686c0965c6609a4c1822458bb299b633",
+   "source": "tests/fixtures/isa/phased_rest_constructor/rest.js",
+   "source_sha256": "274e897a9bc2b42ad6fd079b41a3db1bdb46065e9c324a73e7599503ec6f0d3c",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedRestConstructor",
+    "--source-file=rest.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_rest_constructor/rest-o0.abc",
+    "tests/fixtures/isa/phased_rest_constructor/rest.js"
+   ]
+  }
+ ]
+}

@@ -5,6 +5,20 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：phased 创建者中带环境序言的 rest 构造器（`RestOwnershipError::kOrder`）（2026-11-04，cc）
+
+- 本地可复现：`class H extends B { constructor(...args) { super(...args); this.l = new L(() => [this, new.target]); } }`，
+  模块入口另有顶层 `try`（phased）。构造器在 `copyrestargs` 之前执行 `newlexenv; stlexvar new.target; stlexvar this`。
+  big.abc 中 57 条同形（多为热修复注入的 `_qf_globals` try 包装）。
+- 原因：rest 所有权证明处理带副作用的前缀时，需要函数自身的 `ValueEnvironments`。`descendant_classes.cc` 为 phased
+  创建者的类成员调用 `ResolveFunctionSyntax` 时只传了 cells，没有传 environments，证明于是以 `kOrder` 失败。
+  `family_tree.cc` 的同一调用两者都传。
+- 修正：`descendant_classes.cc` 与 `family_tree.cc` 一致，传入 phased 的 `CellEnvironments()` 或普通的
+  `values.environments`。
+- 证据：新 fixture `tests/fixtures/isa/phased_rest_constructor`（默认与 `-O0`，旧二进制两级都失败），比对转发参数、
+  捕获的 this/new.target、子类化与顶层 try 的两种结果；2 个变异全部检出。big.abc 11,163 → **11,197**，零回退、零文本
+  变化；cohort 逐字节一致。
+
 ## big.abc：带缓冲区前缀的数组字面量中的选择表达式（`kLiteralOrder`）（2026-11-04，cc）
 
 - 本地可复现：`new Map([["liveId", o.liveId ?? ""], ["cmd", o.cmd ?? ""]])`、`["id", o.id ?? ""]`（两级都失败）。
