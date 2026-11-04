@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/finally_deferred/finally-default.abc",
+   "sha256": "4287b1eb2a3884a45eee5c9e4b45e3cb29ac0d381b55e59f1ebeaac049c3d02a",
+   "source": "tests/fixtures/isa/finally_deferred/finally.js",
+   "source_sha256": "b6201d25deaf8fc29df7a8d56ccd2aab59b5e07215e085a4f3104110e06fdaed",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=finallyDeferred",
+    "--source-file=finally.js",
+    "--output=tests/fixtures/isa/finally_deferred/finally-default.abc",
+    "tests/fixtures/isa/finally_deferred/finally.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/finally_deferred/finally-o0.abc",
+   "sha256": "24bc9f849b8d00a4d8bfa7c3cff766ec347dd8d5f9eddfb90f763f606ff6436b",
+   "source": "tests/fixtures/isa/finally_deferred/finally.js",
+   "source_sha256": "b6201d25deaf8fc29df7a8d56ccd2aab59b5e07215e085a4f3104110e06fdaed",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=finallyDeferred",
+    "--source-file=finally.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/finally_deferred/finally-o0.abc",
+    "tests/fixtures/isa/finally_deferred/finally.js"
+   ]
+  }
+ ]
+}
