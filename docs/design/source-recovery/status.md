@@ -5,6 +5,22 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：捕获 this 的方法中的 super 成员（`TreeStructureError::kUnsupportedSyntax`）（2026-11-04，cc）
+
+- 本地可复现：`m(ctx) { this.v = super.m(ctx); this.ch.forEach(c => this.add(c, ctx)); }`。闭包捕获 `this` 时，es2abc
+  把接收者存入私有环境槽（`lda a2; stlexvar`），之后 `ldsuperbyname` 的接收者从该槽读回。树把这次读取打印为单元符号，
+  而 super 成员的 base 必须是 `this`，于是结构检查拒绝。big.abc 中该组 82 条里有 72 条含 super。
+- 修正（新 `receiver_cell.h`，被 expression forest 与 tree operands 共用）：`ReceiverCellLoad` 识别方法（不含构造器：
+  派生构造器会重新绑定 this）中这样一次词法读取。
+  - 单元是本函数的局部单元，唯一一次存储是 receiver entry。
+  - 读取值的每个 live use 都是 super 成员读取的接收者，或经该成员发起的调用的接收者。
+  - 这样的读取打印为 `this`，验证器对 super 接收者同样接受它。其他用途仍是单元符号，按 binding plan 的约定
+    “不把 native receiver 推广到 cell load”。
+- 剩余：箭头函数内的 `super.m()`（读取被捕获的外层接收者单元）；结构检查目前只在方法与构造器中允许 super 成员。
+- 证据：新 fixture `tests/fixtures/isa/super_captured_this`（super 方法调用、super getter、字面量键；默认与 `-O0`，旧二进制
+  两级都失败），比对 super 调用接收者、getter 接收者、回调与改绑接收者；2 个变异全部检出。big.abc 11,197 →
+  **11,231**，零回退、零文本变化；cohort 逐字节一致。
+
 ## big.abc：phased 创建者中带环境序言的 rest 构造器（`RestOwnershipError::kOrder`）（2026-11-04，cc）
 
 - 本地可复现：`class H extends B { constructor(...args) { super(...args); this.l = new L(() => [this, new.target]); } }`，
