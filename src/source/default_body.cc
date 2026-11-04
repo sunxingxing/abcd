@@ -1,4 +1,5 @@
 #include "default_body.h"
+#include "parameter_expression.h"
 
 #include <limits>
 #include <new>
@@ -314,6 +315,60 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::Build(
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 
+std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildDeadUndefined(
+    const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length,
+    analysis::SemanticBudget budget) {
+  using namespace analysis;
+  try {
+    Require(parameters.revision == original.revision && parameters.cfg_revision == original.cfg_revision &&
+        length < parameters.formals.size() && !original.blocks.empty() && original.phases.empty(), Error::kShape);
+    Require(original.ops.size() <= budget.work && original.revision.value < UINT64_MAX &&
+        original.cfg_revision.value < UINT64_MAX, Error::kWorkLimit);
+    const auto entry = parameters.formals[length].entry;
+    const auto prefix = ParameterEnvironmentPrefixEnd(original, length);
+    const auto& block = original.blocks[0];
+    std::optional<OpId> found;
+    for (std::uint32_t n = 0; n < block.op_count; ++n) {
+      const OpId id{block.first_op.value + n};
+      const auto& op = original.ops[id.value];
+      if (id.value < prefix || std::holds_alternative<ValueNop>(op.operation)) continue;
+      // Before any live operation after the prologue: the dead test itself
+      // (its removed `ldundefined` copy may precede it).
+      if (op.life == ValueLife::kLive) break;
+      const auto* binary = std::get_if<ValueBinary>(&op.operation);
+      if (!binary) continue;
+      if (binary->op != BinaryOperator::kStrictEqual || op.use_count != 2 ||
+          op.first_use.value + 1 >= original.uses.size()) break;
+      const auto& left = original.uses[op.first_use.value].operand;
+      const auto& right = original.uses[op.first_use.value + 1].operand;
+      const auto undefined = [](const ValueOperand& v) {
+        const auto* special = std::get_if<SpecialValue>(&v); return special && *special == SpecialValue::kUndefined; };
+      const auto formal = [&](const ValueOperand& v) { const auto* value = std::get_if<ValueId>(&v); return value && *value == entry; };
+      if ((undefined(left) && formal(right)) || (formal(left) && undefined(right))) found = id;
+      break;
+    }
+    Require(found.has_value() && original.ops[found->value].origin.value < original.origins.size(), Error::kShape);
+    auto graph = original;
+    auto& origin = graph.origins[graph.ops[found->value].origin.value];
+    Require(origin.disposition == OriginDisposition::kElidedPure || origin.disposition == OriginDisposition::kRetained,
+        Error::kOrigin);
+    origin.disposition = OriginDisposition::kRetained;  // The signature now owns this pc.
+    graph.revision = {original.revision.value + 1};
+    graph.cfg_revision = {original.cfg_revision.value + 1};
+    const std::size_t bytes = sizeof(ValueProgram) + graph.ops.size() * sizeof(ValueOp) +
+        graph.values.size() * sizeof(ValueDefinition) + graph.uses.size() * sizeof(OperandUse) +
+        graph.origins.size() * sizeof(graph.origins[0]) + graph.blocks.size() * sizeof(graph.blocks[0]) +
+        graph.edges.size() * sizeof(graph.edges[0]);
+    Require(bytes <= budget.bytes, Error::kResourceLimit);
+    DefaultBody body{std::move(graph), DeadDefaultProof{{DefaultOpPlacement{*found, length}}},
+        {DefaultInitializer{length, SpecialValue::kUndefined, *found, std::nullopt}}, {}, bytes, original.ops.size()};
+    body.formal_count_ = static_cast<std::uint32_t>(parameters.formals.size());
+    body.length_ = length;
+    return body;
+  } catch (Error error) { return error;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     const analysis::ValueProgram& original, const ParameterPlan& parameters,
     const DefaultCandidates& candidates, std::uint32_t length,

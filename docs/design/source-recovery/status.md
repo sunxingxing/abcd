@@ -5,6 +5,20 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：只剩死比较的 `x = undefined` 默认值（`FunctionAbiError::kLength`）（2026-11-05，cc）
+
+- 本地可复现：`function g(a, x = undefined) { return a; }`（默认优化级别；形参未被使用）。es2abc 删除了分支，只留下
+  结果未用的 `ldundefined; stricteq a4`，签名因此没有默认值，`length`（1）与形参数不符。
+- 修正：新增 `DefaultBody::BuildDeadUndefined`（`DeadDefaultProof`）。
+  - 条件：block 0 中，环境序言之后、任何 live 操作之前，有一个已移除的 `undefined === formal[length]`。
+  - 签名给该形参 `= undefined`，并接管该比较的 pc（origin 改为 retained，残余图 revision 递增）；函数体不变。
+  - 只在字面量、表达式与 cell 默认值都未命中时尝试；形状不符时照旧回退。
+- 剩余：死比较之后又跟随带提升常量的其他默认值（`f(x = undefined, y = 2)`，`ldai 2; sta v0` 在最前），字面量候选
+  查找仍要求第一个候选恰好是 `length` 号形参。
+- 证据：新 fixture `tests/fixtures/isa/undefined_defaults`（第二个形参、唯一形参、捕获 this 的方法；默认与 `-O0`，旧
+  二进制默认级别失败），比对 `length` 与省略、undefined、null、显式实参的结果；2 个变异全部检出。big.abc 11,231 →
+  **11,245**，零回退、零文本变化；cohort 逐字节一致。
+
 ## big.abc：捕获 this 的方法中的 super 成员（`TreeStructureError::kUnsupportedSyntax`）（2026-11-04，cc）
 
 - 本地可复现：`m(ctx) { this.v = super.m(ctx); this.ch.forEach(c => this.add(c, ctx)); }`。闭包捕获 `this` 时，es2abc
