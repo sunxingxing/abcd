@@ -677,7 +677,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           // A nested selection arm carries its own region proof.
           return std::holds_alternative<SelectionSnapshot>(value) || std::holds_alternative<SelectionChild>(value);
         };
-        if (!self_proved(*consequent) || !self_proved(*alternate)) {
+        // A statement's condition reads the value once, and operand() proved
+        // each arm closed; only a Reference argument needs the literal proof.
+        if ((!self_proved(*consequent) || !self_proved(*alternate)) && references.Contains(graph.uses[used.use->value])) {
           // The saved member read, not the argument allocation, is the unmet
           // Reference. Preserve the predicate snapshot and BOTH original phi
           // edges. Each non-retained arm must own its entire literal forest;
