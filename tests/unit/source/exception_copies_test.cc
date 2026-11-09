@@ -50,8 +50,10 @@ ValueProgram ReadAndCatch(std::uint32_t count) {
   graph.values = {{EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}},
       {OpResult{{0}, WorkBlockId{1}}, ValueKinds::Language(), {}},
       {CatchDefinition{{6}}, ValueKinds::Language(), {}}};
+  // A domain narrower than the input keeps each phi a distinct value; an
+  // exact identity reads its root and would need no catch slot.
   for (std::uint32_t i = 0; i < count; ++i)
-    graph.values.push_back({PhiDefinition{{6}}, ValueKinds::Language(), {}});
+    graph.values.push_back({PhiDefinition{{6}}, ValueKinds::Defined(), {}});
   constexpr auto kReadEffects = LanguageEffect::kHeapRead | LanguageEffect::kUserCode;
   graph.ops = {{ValueNamedRead{{0}}, {0}, 0, {0}, 1, ValueId{1},
       kReadEffects, kReadEffects, ExceptionalCompletion::kMayThrow, {0}},

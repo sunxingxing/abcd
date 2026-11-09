@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/try_for_of_spills/spills-default.abc",
+   "sha256": "079a2057eaa80b9bd0f226e40ffeb33129afe0f4cedc4e17c4b96f978df3688e",
+   "source": "tests/fixtures/isa/try_for_of_spills/spills.js",
+   "source_sha256": "cd220c888a0357ccc7031701ce0d87280950615562bdaad92a26aa145bbd203e",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=try_for_of_spills",
+    "--source-file=spills.js",
+    "--output=tests/fixtures/isa/try_for_of_spills/spills-default.abc",
+    "tests/fixtures/isa/try_for_of_spills/spills.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/try_for_of_spills/spills-o0.abc",
+   "sha256": "db888851755fdc489fec2fa139438daffd7fa671a6bebfa48c15f3ef97bd6a50",
+   "source": "tests/fixtures/isa/try_for_of_spills/spills.js",
+   "source_sha256": "cd220c888a0357ccc7031701ce0d87280950615562bdaad92a26aa145bbd203e",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=try_for_of_spills",
+    "--source-file=spills.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/try_for_of_spills/spills-o0.abc",
+    "tests/fixtures/isa/try_for_of_spills/spills.js"
+   ]
+  }
+ ]
+}

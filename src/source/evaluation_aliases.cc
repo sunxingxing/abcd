@@ -83,7 +83,7 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
   using namespace analysis;
   if (identities.empty() || graph.values[value.value].life != ValueLife::kLive) return {};
   const auto* phi = std::get_if<PhiDefinition>(&graph.values[value.value].origin);
-  if (!phi || (!graph.phases.empty() && graph.phases[phi->block.value].phase == ExceptionPhase::kCatch)) return {};
+  if (!phi) return {};
   const auto root = identities[value.value];
   return root != value && SourceIdentityRoot(graph, root) ? std::optional{root} : std::nullopt;
 }

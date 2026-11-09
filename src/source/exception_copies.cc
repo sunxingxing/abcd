@@ -42,6 +42,19 @@ std::vector<std::uint8_t> ProtocolPhis(const ValueProgram& graph,
   }
   return owned;
 }
+// Catch phis without a slot: for-of protocol phis under a close projection and
+// identity phis, whose readers use the root value.
+std::vector<std::uint8_t> SlotlessPhis(const ValueProgram& graph, const PhiCopies& copies,
+    std::span<const ForOfUseDisposition> for_of, ExceptionCopyProjection projection, CopyBudget& budget) {
+  auto owned=projection==ExceptionCopyProjection::kForOfClose ? ProtocolPhis(graph,for_of,budget) : std::vector<std::uint8_t>{};
+  for(std::size_t i=0;i<copies.copies.size();++i) {
+    budget.Step();
+    if(copies.projection[i]!=PhiCopyUse::kIdentity)continue;
+    if(owned.empty())budget.Array(owned,graph.values.size());
+    owned[copies.copies[i].destination.value]=1;
+  }
+  return owned;
+}
 std::optional<WorkBlockId> CatchPhi(const ValueProgram& graph, const ValueDefinition& value,
     bool protocol = false) {
   if(protocol)return {};
@@ -73,8 +86,7 @@ std::variant<ExceptionCopies, ExceptionCopyError> BuildExceptionCopies(
   try {
     CopyBudget budget(allowance);
     CheckCopies(graph, copies, budget,for_of);
-    const auto protocol=projection==ExceptionCopyProjection::kForOfClose
-        ? ProtocolPhis(graph,for_of,budget) : std::vector<std::uint8_t>{};
+    const auto protocol=SlotlessPhis(graph,copies,for_of,projection,budget);
     ExceptionCopies plan{graph.revision, graph.cfg_revision};
     plan.projection=projection;
     budget.Admit(1, sizeof(plan));
@@ -110,7 +122,7 @@ std::variant<ExceptionCopies, ExceptionCopyError> BuildExceptionCopies(
       if (!std::holds_alternative<ThrowCopies>(plan.placements[b])) continue;
       for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
         budget.Step();
-        if(projection==ExceptionCopyProjection::kForOfClose && copies.projection[i]==PhiCopyUse::kForOfProtocol)continue;
+        if(ConsumedCopyUse(projection,copies.projection[i]))continue;
         const auto slot = slots[copies.copies[i].destination.value];
         Require(slot.has_value(), Error::kSlot);
         plan.staging[i] = slot;
@@ -138,8 +150,7 @@ std::variant<std::uint64_t, ExceptionCopyError> VerifyExceptionCopies(
     Require(plan.projection==projection,Error::kPlacement);
     CopyBudget budget(allowance);
     CheckCopies(graph, copies, budget,for_of);
-    const auto protocol=projection==ExceptionCopyProjection::kForOfClose
-        ? ProtocolPhis(graph,for_of,budget) : std::vector<std::uint8_t>{};
+    const auto protocol=SlotlessPhis(graph,copies,for_of,projection,budget);
     Require(plan.placements.size() == copies.bundles.size(), Error::kPlacement);
     Require(plan.staging.size() == copies.copies.size(), Error::kSlot);
     std::vector<std::optional<CatchSlotId>> slots;
@@ -177,7 +188,7 @@ std::variant<std::uint64_t, ExceptionCopyError> VerifyExceptionCopies(
       const auto* raised = std::get_if<ThrowCopies>(&plan.placements[b]);
       for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
         budget.Step();
-        if (!raised || (projection==ExceptionCopyProjection::kForOfClose && copies.projection[i]==PhiCopyUse::kForOfProtocol)) { Require(!plan.staging[i], Error::kSlot); continue; }
+        if (!raised || ConsumedCopyUse(projection,copies.projection[i])) { Require(!plan.staging[i], Error::kSlot); continue; }
         const auto slot = slots[copies.copies[i].destination.value];
         Require(slot && plan.staging[i] == slot && plan.slots[slot->value].block == raised->handler, Error::kSlot);
       }

@@ -1223,15 +1223,12 @@ class OperandCheck {
           continue;
         }
         RequireMeaning(!copies.stage_group, Error::kOperand);
-        bool ordinary=false;
-        for(std::uint32_t j=0;j<bundle.count;++j) {
-          budget_.Step();ordinary|=!ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,bundle.first+j);
-        }
-        RequireMeaning(copies.expressions.size() == (ordinary?bundle.count:0) && copies.temporaries.empty(), Error::kOperand);
-        for (std::uint32_t j = 0; j < bundle.count; ++j) {
+        budget_.Step(bundle.count);
+        RequireMeaning(copies.expressions.size() == StagedCopyCount(*evaluation_.exceptions,*evaluation_.phis,i) && copies.temporaries.empty(), Error::kOperand);
+        for (std::uint32_t j = 0, placed = 0; j < bundle.count; ++j) {
           if(ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,bundle.first+j))continue;
           budget_.Step();
-          const auto root = copies.expressions[j];
+          const auto root = copies.expressions[placed++];
           origin_ = tree_.expressions[root.value].origin;
           // Snapshot the pre-throw operand, not a normal result or a cycle
           // temporary from the abstract exceptional parallel-copy schedule.
