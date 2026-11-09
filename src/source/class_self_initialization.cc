@@ -213,6 +213,12 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
   q.Reserve(covered, graph.ops.size());
   covered.resize(graph.ops.size());
   covered[input.call.creation.value] = true;
+  // The stored instance initializer is a field-owning member of this class;
+  // only constructing the class can run it.
+  for (const auto& instance : parent.Instances()) {
+    q.Step();
+    if (instance.creation == input.call.creation) covered[instance.method.value] = true;
+  }
   auto definitions_result = FindClassDefinitions(graph, q.left);
   const auto* definitions =
       q.Get<ClassDefinitionSites>(definitions_result, Error::kCorrespondence);
@@ -353,10 +359,16 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                                           {q.left.bytes});
           auto parsed = ReadObjectBuffer(
               *object, instruction.origin.value_or(instruction.pc), constants,
-              {q.left.bytes, q.left.work});
+              {q.left.bytes, q.left.work}, true);
           const auto* buffer = q.Get<ObjectBuffer>(parsed, Error::kWrite);
           q.Admit(buffer->allocated_bytes);
           q.Step(buffer->work);
+          // Each literal method is a child function created at this site.
+          for (std::size_t key = 0; key < buffer->keys.size(); ++key) {
+            q.Step();
+            if (IsBufferMethod(*buffer, key))
+              q.Append(required_children, ChildKey{static_cast<std::uint32_t>(m), site.value});
+          }
         } else if (const auto* array = std::get_if<BufferedArrayCreation>(
                        &instruction.operation)) {
           auto parsed = ReadBufferedArray(input.file, input.header, input.index,
