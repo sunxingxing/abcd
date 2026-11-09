@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/captured_spread_operands/spread-default.abc",
+   "sha256": "e339f49f97344957d7bc716b6fc3385d56ab1eb62192d9e7530c57f6068f738c",
+   "source": "tests/fixtures/isa/captured_spread_operands/spread.js",
+   "source_sha256": "e74b42f1caf488965859a67c416547ebbc2880343ffaba41cd478dcb9bf39c4f",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=captured_spread_operands/spread",
+    "--source-file=spread.js",
+    "--output=tests/fixtures/isa/captured_spread_operands/spread-default.abc",
+    "tests/fixtures/isa/captured_spread_operands/spread.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/captured_spread_operands/spread-o0.abc",
+   "sha256": "8943af4c42edc2649389b5803e3876f142ab58a8fd4d452309e4b345992c72d5",
+   "source": "tests/fixtures/isa/captured_spread_operands/spread.js",
+   "source_sha256": "e74b42f1caf488965859a67c416547ebbc2880343ffaba41cd478dcb9bf39c4f",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=captured_spread_operands/spread",
+    "--source-file=spread.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/captured_spread_operands/spread-o0.abc",
+    "tests/fixtures/isa/captured_spread_operands/spread.js"
+   ]
+  }
+ ]
+}

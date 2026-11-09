@@ -45,7 +45,8 @@ phased_expression_defaults (non-literal parameter defaults kept in try and async
 phased_guarded_arguments (checked bindings in arguments before a selection in try functions) and
 decision_snapshot_arms (conditions whose nested selection has an already-available operand) and
 nested_for_of (for...of directly inside for...of, and close order across both iterators) and
-phased_chained_selections (`||` / `&&` chains as member-call arguments in try and async).
+phased_chained_selections (`||` / `&&` chains as member-call arguments in try and async) and
+captured_spread_operands (array and call spreads of captured, initialized bindings).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -84,7 +85,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'phased_guarded_arguments': 'phased_guarded_arguments.mjs',
           'decision_snapshot_arms': 'decision_snapshot_arms.mjs',
           'nested_for_of': 'nested_for_of.mjs',
-          'phased_chained_selections': 'phased_chained_selections.mjs'}
+          'phased_chained_selections': 'phased_chained_selections.mjs',
+          'captured_spread_operands': 'captured_spread_operands.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

@@ -1,4 +1,5 @@
 #include "array_initialization.h"
+#include "cell_evaluation.h"
 #include "effect_order.h"
 #include "phase_corridor.h"
 #include "evaluation_liveness.h"
@@ -334,6 +335,15 @@ class Construction {
     b_.Array(stack_, g_.ops.size() + g_.uses.size());
     if (evaluation_) for (const auto& module : evaluation_->modules) {
       b_.Step(); plan.guards[module.pair.read.value] = module.pair.guard;
+    }
+    // A cell read's TDZ check, already proved satisfied, pairs with its read
+    // exactly as a module read's guard does.
+    if (evaluation_ && evaluation_->cells) for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
+      b_.Step();
+      const auto input = InitializedCellGuardInput(g_, *evaluation_->cells, OpId{i});
+      if (!input) continue;
+      const auto* read = std::get_if<OpResult>(&g_.values[Canonical(*input).value].origin);
+      if (read && std::holds_alternative<ValueLexicalLoad>(g_.ops[read->op.value].operation)) plan.guards[read->op.value] = OpId{i};
     }
     // Discover only values unavailable at allocation. Ownership is one-use,
     // independent of physical blocks, register names, and instruction order.
