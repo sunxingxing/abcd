@@ -94,10 +94,31 @@ class OperandSelections {
   std::optional<OperandSelection> Operand(const SelectionRegion& region, std::size_t index) {
     if (region.parent || !region.complete_phi) return {};
     const auto& users = uses_[region.merged.value];
-    if (!users.first || users.multiple) return {};
+    if (!users.first) return {};
     auto input = *users.first;
     std::optional<OpId> transport;
-    if (const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner)) {
+    if (users.multiple) {
+      // `(a || b) || c`: read by the outer test (through a register copy) and
+      // kept on the outer phi's edge. The test owns the expression.
+      std::optional<UseId> test; std::optional<OpId> carrier; std::size_t count = 0; bool kept = false;
+      for (auto at = heads_[region.merged.value]; at; at = next_[at->value]) {
+        budget_.Step(); ++count; const auto& use = graph_.uses[at->value];
+        if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+          const auto& op = graph_.ops[owner->value];
+          if (ChainedTest(region, *owner)) test = *at;
+          else if (std::holds_alternative<ValueCopy>(op.operation) && Pure(op) && op.result && op.use_count == 1 &&
+                   uses_[op.result->value].first && !uses_[op.result->value].multiple) {
+            const auto next_use = *uses_[op.result->value].first;
+            if (const auto* reader = std::get_if<OpId>(&graph_.uses[next_use.value].owner); reader && ChainedTest(region, *reader)) {
+              test = next_use; carrier = *owner;
+            }
+          }
+        } else kept |= use.role == OperandRole::kPhiInput;
+      }
+      if (count != 2 || !test || !kept) return {};
+      input = *test; transport = carrier;
+    }
+    if (const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner); owner && !transport) {
       const auto& op = graph_.ops[owner->value];
       if (std::holds_alternative<ValueCopy>(op.operation)) {
         // A transparent SSA copy transports the selected value even when the
@@ -114,6 +135,7 @@ class OperandSelections {
     const auto* consumer = std::get_if<OpId>(&use.owner);
     if (!consumer) return {};
     const auto& operation = graph_.ops[consumer->value];
+    if (ChainedTest(region, *consumer)) return OperandSelection{index, *consumer, input, transport};
     const auto shape = DescribeEvaluation(operation.operation);
     if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(use.role) ||
         use.role == OperandRole::kReceiver || PredicateSnapshot(graph_, operation, use.operand)) {
@@ -127,12 +149,22 @@ class OperandSelections {
     return OperandSelection{index, *consumer, input, transport};
   }
   std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions) {
+    budget_.Array(selection_branches_, graph_.ops.size());
+    budget_.Array(chained_join_, graph_.ops.size());
+    budget_.Array(chain_prefix_, graph_.ops.size());
+    for (const auto& region : regions) { budget_.Step(); selection_branches_[region.branch.value] = 1; }
     std::vector<OperandSelection> operands;
     budget_.Admit(regions.size(), sizeof(OperandSelection)); operands.reserve(regions.size());
     budget_.Admit(operands.capacity() - regions.size(), sizeof(OperandSelection));
     for (std::size_t i = 0; i < regions.size(); ++i) {
       budget_.Step(); if (auto input = Operand(regions[i], i)) {
         operands.push_back(*input);
+        if (ChainedTest(regions[i], input->consumer)) {
+          chained_join_[regions[i].branch.value] = regions[i].join;
+          if (input->transport) chain_prefix_[input->transport->value] = 1;
+          const auto range = predicates_.ranges[regions[i].branch.value];
+          for (std::size_t p = 0; p < range.count; ++p) { budget_.Step(); chain_prefix_[predicates_.operations[range.first + p].value] = 1; }
+        }
         if (input->transport) transport_owners_[input->transport->value] = input->consumer;
       }
     }
@@ -563,6 +595,18 @@ class OperandSelections {
       child_call = *parent; child_callee = source->op;
     }
   }
+  // `(a || b) || c`: the inner selection's value is read only by the outer
+  // selection's truth conversion, so it is that test's left operand.
+  bool ChainedTest(const SelectionRegion& region, OpId consumer) {
+    const auto& op = graph_.ops[consumer.value];
+    const auto* unary = std::get_if<ValueUnary>(&op.operation);
+    if (!unary || (unary->op != UnaryOperator::kToBoolean && unary->op != UnaryOperator::kLogicalNot) || !Pure(op)) return false;
+    const auto placement = BeforeLogicalFusion(graph_, plan_, consumer.value);
+    if (placement.kind != EvaluationKind::kInline || !placement.consumer) return false;
+    const auto* branch = std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner);
+    return branch && *branch != region.branch && std::holds_alternative<ValueBranch>(graph_.ops[branch->value].operation) &&
+        selection_branches_[branch->value];
+  }
   // Diagnostics only; no caller's decision depends on what is recorded here.
   bool Refuse(OpId consumer, CallRouteGate gate, std::optional<OpId> at = {}) {
     if (refusals_ && !(*refusals_)[consumer.value])
@@ -589,13 +633,18 @@ class OperandSelections {
   }
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
       std::optional<UseId> limit = {}) {
+    bool chain_entry = false;
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       budget_.Step(); if (at == end) return true;
-      if ((incoming_[at.value] != 1 && !(join_entry && visited == 0)) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
+      if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
+      chain_entry = false;
       const auto& block = graph_.blocks[at.value];
+      std::optional<WorkBlockId> chained;
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
+        if (chained_join_[id.value]) { chained = chained_join_[id.value]; continue; }
+        if (chain_prefix_[id.value]) continue;
         if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
         const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
@@ -611,6 +660,7 @@ class OperandSelections {
             callees_[op.result->value] || count >= prefix_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
         prefix_[count++] = id;
       }
+      if (chained) { at = *chained; chain_entry = true; continue; }
       std::optional<EdgeId> normal;
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
         budget_.Step(); const EdgeId edge{block.first_edge.value + i};
@@ -695,6 +745,8 @@ class OperandSelections {
   std::vector<std::optional<OpId>> owners_, transport_owners_;
   PhasePredicatePrefixes predicates_;
   std::vector<std::optional<CallRouteRefusal>>* refusals_ = nullptr;
+  std::vector<std::uint8_t> selection_branches_, chain_prefix_;
+  std::vector<std::optional<WorkBlockId>> chained_join_;
 };
 }
 std::vector<PhaseSelectionOperand> FindPhaseSelectionBindings(const ValueProgram& graph,

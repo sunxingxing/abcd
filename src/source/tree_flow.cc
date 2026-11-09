@@ -1234,6 +1234,12 @@ class FlowCheck {
               return;
             }
           }
+          // `(a || b) || c` in a phased function: the kept value is the inner
+          // selection, fused into the test the outer selection already read.
+          if (exceptions_ && !evaluation_.logical_values.empty() && evaluation_.logical_values[snapshot->value.value]) {
+            Require(flow_.expressions[evaluation_.logical_values[snapshot->value.value]->value] == actual, Error::kPlacement);
+            return;
+          }
           Require(actual.value < tree_.expressions.size() &&
               (std::holds_alternative<SymbolExpr>(tree_.expressions[actual.value].expression) ||
                std::holds_alternative<ThisExpr>(tree_.expressions[actual.value].expression)), Error::kPlacement);

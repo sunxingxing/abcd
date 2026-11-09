@@ -5,6 +5,16 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：try / async 中作为成员调用实参的 `||` / `&&` 链（`CallPlanError` 4）（2026-11-09，cc）
+
+- 本地可复现：`try { o.m(a.b || a.c || a.d) } catch …`、`await 0; o.m(a?.b ? c : 1)`。链式选择里内层的值既被外层测试读取（中间隔一条寄存器拷贝），又保留在外层的边上，phased 选择路线因此不认领内层，走到内层的分支就停下（`kPrefixEvent @kRoot`）。
+- 修正：内层选择成为外层测试的操作数，外层路线走到内层时跳到内层的汇合点；内层的前缀和拷贝归内层所有；`TreeFlow` 接受外层保留边上融合的内层表达式。
+- 取舍：`-O0` 下保留边还有一条 `lda` 拷贝，内层表达式会被引用两次，仍拒绝，fixture 暂只含默认编译。
+- 排查记录：`scratchpad/bat.py` 曾向固定目录输出，而 `abc_structure` 拒绝写入已存在目录，重跑读到的是旧结果，一度误判修复无效；已改为临时目录。
+- 文本变化：big.abc 39 条，8 条仅编号不同，其余是分步赋值合成表达式；变化文件语法检查零失败，未赋值临时变量数不变。
+- 剩余：`o.m(a?.b || c)`、`o.m(a?.b ?? c)`（`??` 形式）、`o.m?.(a)`、`o.m(g(a ? 1 : 2))`。
+- 证据：新 fixture `tests/fixtures/isa/phased_chained_selections`（默认编译，旧二进制拒绝）；Node 差分 1,850 个用例，4 个变异全部捕获。big.abc 11,703 → 11,711（+8），零回退；cohort 不变；`ctest` 只剩两个已知 generator 失败。
+
 ## big.abc：`for…of` 直接嵌套在 `for…of` 内（`CompletionPortError` 2）（2026-11-09，cc）
 
 - 本地可复现：`for (const x of xs) { for (const y of x.ys) { g(y); } }`。es2abc 在内层 close 的异常路径上把外层迭代器和完成标志恢复到 `v4` / `v5`（`mov v9, v2; mov v11, v0; mov v4, v11; mov v5, v9`），外层 handler 再读这两个寄存器。

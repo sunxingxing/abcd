@@ -1,0 +1,20 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_chained_selections/chained-default.abc",
+   "sha256": "2ab174d5c7c47b9c131e0d3ccb9ccba82cbd78913ac5ed2444eec040de4bfb36",
+   "source": "tests/fixtures/isa/phased_chained_selections/chained.js",
+   "source_sha256": "8f24621c69044432ac3f67c2be41375a52ad67304b7f00c3121ec05b00b18da1",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_chained_selections/chained",
+    "--source-file=chained.js",
+    "--output=tests/fixtures/isa/phased_chained_selections/chained-default.abc",
+    "tests/fixtures/isa/phased_chained_selections/chained.js"
+   ]
+  }
+ ]
+}
