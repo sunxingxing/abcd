@@ -1,4 +1,5 @@
 #include "phased_selection_paths.h"
+#include "reference_arguments.h"
 #include "evaluation_plan.h"
 #include "evaluation_liveness.h"
 #include "logical_evaluation.h"
@@ -20,7 +21,8 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget) {
   struct Path {
     ValueId value;
-    WorkBlockId tail, join;
+    std::optional<WorkBlockId> tail;  // absent for a bare branch edge into the join
+    WorkBlockId join;
     std::optional<EdgeId> incoming;
     SelectionOperand operand;
     std::size_t leaves = 1;
@@ -41,6 +43,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   budget.Array(inputs, graph.edges.size()); budget.Array(leaves, graph.values.size());
   budget.Array(leaf_parents, graph.edges.size());
   budget.Array(prefix_owner, graph.ops.size());
+  const ReferenceArguments references(graph, plan, budget);
   const auto roots = IndexPhaseInlineRoots(graph, plan, budget);
   const auto prefixes = IndexPhasePredicatePrefixes(graph, plan, roots, budget);
   for (std::size_t b = 0; b < prefixes.ranges.size(); ++b) {
@@ -128,7 +131,28 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     if (!std::holds_alternative<ValueBranch>(op.operation) || op.use_count != 1) continue;
     const auto* condition = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
     const auto* predicate = condition ? std::get_if<OpResult>(&graph.values[condition->value].origin) : nullptr;
-    const auto yes = paths[graph.edges[first->value].target.value], no = paths[graph.edges[second->value].target.value];
+    // A branch edge straight into the join owns no block; it can only forward
+    // an already available value, carried by that edge's own phi input.
+    const auto arm_path = [&](EdgeId edge) -> std::optional<Path> {
+      if (!inputs[edge.value]) return paths[graph.edges[edge.value].target.value];
+      const auto& use = graph.uses[inputs[edge.value]->value];
+      const auto* merged = std::get_if<ValueId>(&use.owner);
+      const auto operand = ResolveEvaluationOperand(plan, use.operand);
+      const auto* value = std::get_if<ValueId>(&operand);
+      if (!merged || !value || !HasRetainedEvaluationValue(graph, plan, *value)) return {};
+      // As in normal flow: only where the selected value completes an unmet
+      // member Reference's argument, whose single use the expression must own.
+      const OperandUse* only = nullptr;
+      bool single = true;
+      for (auto out = graph.values[merged->value].first_use; out && single; out = graph.uses[out->value].next) {
+        budget.Step();
+        if (graph.uses[out->value].life != ValueLife::kLive) continue;
+        single = !only; only = &graph.uses[out->value];
+      }
+      if (!single || !only || !references.Contains(*only)) return {};
+      return Path{*merged, std::nullopt, graph.edges[edge.value].target, edge, SelectionSnapshot{*value}};
+    };
+    const auto yes = arm_path(*first), no = arm_path(*second);
     if (!predicate || !yes || !no || yes->value != no->value || yes->join != no->join ||
         (yes->incoming && yes->incoming == no->incoming) || (yes->child && yes->child == no->child)) continue;
     if ((yes->child && regions[*yes->child].parent) || (no->child && regions[*no->child].parent)) continue;

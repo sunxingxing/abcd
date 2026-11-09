@@ -5,6 +5,18 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：try/async 中成员调用实参的 `a ?? b`（回退值已可用，`CallReferenceError` / `kCrossRegionValue`）（2026-11-09，cc）
+
+- 本地可复现：`try { return o.m(a ?? b); } catch …` 与 `async function f(o, a, b) { return o.m(a ?? b); }`。回退值是已有寄存器时，es2abc 在两条
+  nullish 路径上各放一条 `mov`，join 有三个输入、没有共享块；其中一条分支边直接进入 join，不拥有任何块。phased 嵌套选择只按“块路径”找臂，
+  找不到这条边，外层选择无法闭合，`o.m` 的读取只能留作跨区临时值。
+- 修正：`NestedPhaseSelections` 把携带已可用值的裸分支边当作叶子。准入与普通流相同：只有被选值恰好完成一个未满足的成员引用实参、且唯一使用
+  由该表达式拥有时才成立。第一版不加此限制，big.abc 多 5 个记录，但 1 个回退、140 个已成功记录文本改变，未采用。
+- 剩余：phased 流的 `o.m?.(a)`（读取是 root 临时值而不是 predicate snapshot，且 phased 每个操作自成一块，同块快照逻辑不能直接复用）。
+  该组 542 个记录中约 320 个位于 try/async 函数。
+- 证据：新 fixture `tests/fixtures/isa/phased_nullish_fallbacks`（默认与 `-O0`，默认优化级别旧二进制拒绝）；Node 差分 149 个 case；4 个变异全部捕获。
+  big.abc 11,295 → 11,299，零回退、零文本变化；cohort 零回退、零文本变化；ctest（`build/regression`）只有两个已知失败。
+
 ## big.abc：成员调用实参中嵌套在被测操作数内的 `??`（`CallReferenceError` / `kCrossRegionValue`）（2026-11-09，cc）
 
 - 本地可复现：`m.set(o[c ?? ''] ?? 'r')`、`m.set(o[c?.k ?? ''] ?? 'r')`。外层 `??` 的被测值 `o[…]` 被两个测试和 keep 边共同使用，
