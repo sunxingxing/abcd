@@ -75,29 +75,8 @@
     },
     {
       "recovery": {
-        "status": 3,
-        "causes": [
-          {
-            "domain": "abcd::source::PhasedMethodError",
-            "value": 6
-          },
-          {
-            "domain": "abcd::source::ExceptionControlError",
-            "value": 4
-          },
-          {
-            "domain": "abcd::source::CompletionPortError",
-            "value": 7
-          },
-          {
-            "domain": "abcd::source::CloseCompletionError",
-            "value": 4
-          },
-          {
-            "domain": "abcd::source::CloseEntryError",
-            "value": 3
-          }
-        ]
+        "causes": [],
+        "status": 0
       },
       "path": "iterator-return-default.abc",
       "sha256": "67747371957bbb9d08d05d008c825b72794b28fc95687cc2bf6d588c96fdc6fe",

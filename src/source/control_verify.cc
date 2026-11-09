@@ -68,7 +68,8 @@ class ControlCheck {
             // No join (`exit` marker): both the shared arm and the final
             // fallback end the enclosing region themselves; the decision is an
             // if/else, and the region has no lexical continuation to reach.
-            const bool open = !join && node.decision->join.value == graph_.NodeCount();
+            // The planner's exit marker lies past every node of the view it planned.
+            const bool open = !join && node.decision->join.value >= graph_.NodeCount();
             Require((open || (join && node.decision->join == *join)) &&
                 node.arms->taken.has_value() != node.arms->fallthrough.has_value(), Error::kInvalidGraph);
             const auto shared = node.arms->taken ? *node.arms->taken : *node.arms->fallthrough;

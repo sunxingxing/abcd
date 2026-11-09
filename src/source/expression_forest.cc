@@ -1096,6 +1096,11 @@ class ForestBuilder {
           return Add(ThisExpr{owner_}, origin);
         }
         const auto* result = std::get_if<analysis::OpResult>(&graph_.values[value.value].origin);
+        // A move inside a for-of close event has no binding of its own; the
+        // reader receives the value that move transports.
+        if (result && evaluation_.operations[result->op.value].kind == EvaluationKind::kForOfEvent &&
+            std::holds_alternative<analysis::ValueCopy>(graph_.ops[result->op.value].operation))
+          return Operand(graph_.uses[graph_.ops[result->op.value].first_use.value].operand, origin);
         Require(result && result->op.value < forest_.operations.size() &&
                 (evaluation_.operations[result->op.value].kind == EvaluationKind::kInline ||
                  evaluation_.operations[result->op.value].kind == EvaluationKind::kLogicalLeft ||

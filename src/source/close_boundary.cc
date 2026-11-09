@@ -220,6 +220,9 @@ class Boundary {
           out_.enclosures.push_back({t});
           continue;
         }
+        // Only the handler holds close code. A try does not protect its own
+        // handler, so that close's completion is unaffected by this region.
+        if(!overlaps(region.body))continue;
         region_ok=false;
         Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kUserTry);
         if(out_.missing && out_.missing->ownership_gap==CloseOwnershipGap::kUserTry && !out_.missing->region)out_.missing->region=TryId{t};

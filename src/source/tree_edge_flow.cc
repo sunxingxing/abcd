@@ -63,13 +63,7 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
             throws_[stage->operation.value] = i;
             budget.Array(copies.expressions, StagedCopyCount(*evaluation.exceptions, *evaluation.phis, i));
           }
-        } else {
-          // Identity-only bundles have nothing to stage; a protocol bundle is
-          // instead covered by its close region.
-          for(std::size_t p=bundle.first;p<std::size_t(bundle.first)+bundle.count;++p) {
-            budget.Step();if(evaluation.phis->projection[p]==PhiCopyUse::kIdentity)visited_[i]=1;
-          }
-        }
+        } else visited_[i]=1;  // Every copy is consumed: nothing to stage at this throw.
         continue;
       }
     }
