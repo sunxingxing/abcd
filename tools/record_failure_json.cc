@@ -32,6 +32,7 @@ nlohmann::json DescribeReference(const source::CallReferenceEvidence& evidence) 
   if (evidence.temporary) reference["temporary"] = static_cast<unsigned>(*evidence.temporary);
   if (evidence.consumer) reference["consumer"] = evidence.consumer->value;
   if (evidence.checked) reference["checked"] = source::GuardedCallJson(*evidence.checked);
+  if (evidence.route) reference["route"] = source::CallRouteJson(*evidence.route);
   return reference;
 }
 }  // namespace

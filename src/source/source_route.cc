@@ -275,6 +275,7 @@ std::variant<std::string, RouteReceiptError> SerializeRouteReceipt(
       if (evidence.temporary) reference["temporary"] = static_cast<unsigned>(*evidence.temporary);
       if (evidence.consumer) reference["consumer"] = evidence.consumer->value;
       if (evidence.checked) reference["checked"] = GuardedCallJson(*evidence.checked);
+      if (evidence.route) reference["route"] = CallRouteJson(*evidence.route);
     }
     if (receipt.failure->method) failure["method"] = receipt.failure->method->value;
     if (receipt.failure->working_pc) failure["working_pc"] = receipt.failure->working_pc->value;
@@ -536,6 +537,10 @@ std::variant<MethodRouteReceipt, RouteReceiptError> ParseRouteReceipt(
       if (const auto checked = item->find("checked"); checked != item->end()) {
         evidence.checked = ParseGuardedCall(*checked);
         if (!evidence.checked || evidence.checked->call != evidence.call) return RouteReceiptError::kFailure;
+      }
+      if (const auto route = item->find("route"); route != item->end()) {
+        evidence.route = ParseCallRoute(*route);
+        if (!evidence.route) return RouteReceiptError::kFailure;
       }
       typed.call_reference = evidence;
     }

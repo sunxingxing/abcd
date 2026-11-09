@@ -127,6 +127,7 @@ bool GuardedSnapshot(const ValueProgram& graph, const EvaluationPlan& evaluation
   const auto detail = std::lower_bound(evaluation.checked_failures.begin(), evaluation.checked_failures.end(), call,
       [](const GuardedCallFailure& value, OpId id) { return value.call < id; });
   if (detail != evaluation.checked_failures.end() && detail->call == call) failure.reference->checked = *detail;
+  if (call.value < evaluation.call_route_refusals.size()) failure.reference->route = evaluation.call_route_refusals[call.value];
   const auto origin = graph.ops[call.value].origin;
   if (origin.value < graph.origins.size()) {
     const auto& site = graph.origins[origin.value];

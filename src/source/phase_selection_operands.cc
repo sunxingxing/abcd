@@ -116,10 +116,14 @@ class OperandSelections {
     const auto& operation = graph_.ops[consumer->value];
     const auto shape = DescribeEvaluation(operation.operation);
     if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(use.role) ||
-        use.role == OperandRole::kReceiver || PredicateSnapshot(graph_, operation, use.operand)) return {};
+        use.role == OperandRole::kReceiver || PredicateSnapshot(graph_, operation, use.operand)) {
+      Refuse(*consumer, CallRouteGate::kConsumerShape); return {};
+    }
     const bool member_argument = use.role == OperandRole::kArgument &&
         std::holds_alternative<ValueInvoke>(operation.operation);
-    if (!member_argument && !PhaseCorridors::ConsumesOperands(operation.operation)) return {};
+    if (!member_argument && !PhaseCorridors::ConsumesOperands(operation.operation)) {
+      Refuse(*consumer, CallRouteGate::kConsumerShape); return {};
+    }
     return OperandSelection{index, *consumer, input, transport};
   }
   std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions) {
@@ -183,6 +187,7 @@ class OperandSelections {
       const auto base = selected.size();
       std::optional<WorkBlockId> previous;
       bool complete = execution.has_value();
+      if (!complete) Refuse(operands[first].consumer, CallRouteGate::kParentSelection);
       for (auto i = first; i < end && complete; ++i) {
         budget_.Step(); const auto& region = regions[operands[i].region];
         if (i != first && operands[i - 1].input == operands[i].input) { complete = false; break; }
@@ -198,7 +203,7 @@ class OperandSelections {
             const auto index = *region_indices[child->branch.value];
             Require(regions[index].parent == parent.branch);
             auto entry = Child(regions[index], *execution);
-            if (!entry) { complete = false; break; }
+            if (!entry) { Refuse(operands[first].consumer, CallRouteGate::kNestedArm, regions[index].branch); complete = false; break; }
             nested[child_end++] = index; selected.push_back(std::move(*entry));
           }
         }
@@ -276,17 +281,25 @@ class OperandSelections {
     std::variant<OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner = consumer;
     std::size_t prefix_count = 0;
     if (operation) {
-      if (operation->receiver != InvokeReceiver::kExplicit) return {};
+      if (operation->receiver != InvokeReceiver::kExplicit) { Refuse(consumer, CallRouteGate::kCalleeShape); return {}; }
       const auto callee_value = ResolveEvaluationOperand(plan_, graph_.uses[invoke.first_use.value].operand);
       const auto* value = std::get_if<ValueId>(&callee_value);
       const auto* result = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
-      if (!result || !result->commit || uses_[value->value].multiple || uses_[value->value].first != invoke.first_use) return {};
+      if (!result || !result->commit || uses_[value->value].multiple || uses_[value->value].first != invoke.first_use) {
+        Refuse(consumer, CallRouteGate::kCalleeShape); return {};
+      }
       const auto callee = result->op; const auto& property = graph_.ops[callee.value];
-      if ((!std::holds_alternative<ValueNamedRead>(property.operation) &&
-           !std::holds_alternative<ValuePropertyRead>(property.operation)) ||
-          BeforeLogicalFusion(graph_, plan_, callee.value).kind != EvaluationKind::kRoot ||
-          corridors_.NeedsLocalStage(callee) || corridors_.NeedsLocalStage(consumer) ||
-          !corridors_.SameCatch(callee, consumer)) return {};
+      if (!std::holds_alternative<ValueNamedRead>(property.operation) &&
+          !std::holds_alternative<ValuePropertyRead>(property.operation)) {
+        Refuse(consumer, CallRouteGate::kCalleeShape); return {};
+      }
+      if (BeforeLogicalFusion(graph_, plan_, callee.value).kind != EvaluationKind::kRoot) {
+        Refuse(consumer, CallRouteGate::kCalleeNotRoot, callee); return {};
+      }
+      if (corridors_.NeedsLocalStage(callee) || corridors_.NeedsLocalStage(consumer)) {
+        Refuse(consumer, CallRouteGate::kLocalStage, callee); return {};
+      }
+      if (!corridors_.SameCatch(callee, consumer)) { Refuse(consumer, CallRouteGate::kSplitCatch, callee); return {}; }
       // Reference evaluation precedes all operands. Existing prefix ownership
       // keeps those snapshots in their original order and catch dispatch.
       operand_count_ = 0;
@@ -304,7 +317,7 @@ class OperandSelections {
       if (!count) return {};
       prefix_count = *count;
     }
-    if (!Scope(region, execution, prefix_count)) return {};
+    if (!Scope(region, execution, prefix_count)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
     PhaseSelectionOperand selected{owner, region.branch, region.merged, input, transport, execution};
     budget_.Array(selected.prefix, prefix_count);
     std::copy_n(prefix_.begin(), prefix_count, selected.prefix.begin());
@@ -427,6 +440,7 @@ class OperandSelections {
   void Account() {
     budget_.Step(phase_budget_.Cost().work - accounted_work_);
   }
+  void Record(std::vector<std::optional<CallRouteRefusal>>& refusals) { refusals_ = &refusals; }
  private:
   struct ReferencePosition {
     std::optional<WorkBlockId> head;
@@ -549,6 +563,13 @@ class OperandSelections {
       child_call = *parent; child_callee = source->op;
     }
   }
+  // Diagnostics only; no caller's decision depends on what is recorded here.
+  bool Refuse(OpId consumer, CallRouteGate gate, std::optional<OpId> at = {}) {
+    if (refusals_ && !(*refusals_)[consumer.value])
+      (*refusals_)[consumer.value] = CallRouteRefusal{gate, at,
+          at ? std::optional{BeforeLogicalFusion(graph_, plan_, at->value).kind} : std::nullopt};
+    return false;
+  }
   // An earlier argument of the member call (before `limit`, its selected
   // input) that only crosses into the call's block: wholly inline in that
   // argument, same catch, no local stage. Source evaluates it in this order.
@@ -570,37 +591,37 @@ class OperandSelections {
       std::optional<UseId> limit = {}) {
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       budget_.Step(); if (at == end) return true;
-      if ((incoming_[at.value] != 1 && !(join_entry && visited == 0)) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return false;
+      if ((incoming_[at.value] != 1 && !(join_entry && visited == 0)) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
       const auto& block = graph_.blocks[at.value];
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
-        if (corridors_.NeedsLocalStage(id)) return false;
+        if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
         const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
             id == branch || transport_owners_[id.value] == call || std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
-          if (!Pure(op)) return false;
+          if (!Pure(op)) return Refuse(call, CallRouteGate::kPrefixImpure, id);
           continue;
         }
-        if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call)) return false;
+        if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call)) return Refuse(call, CallRouteGate::kPrefixCatch, id);
         if (kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard ||
             kind == EvaluationKind::kCellGuard) continue;
         if (EarlierOperand(id, call, limit)) { operands_[operand_count_++] = id; continue; }
         if (kind != EvaluationKind::kRoot || !op.result || !PhaseCorridors::Expression(op.operation) ||
-            callees_[op.result->value] || count >= prefix_.size()) return false;
+            callees_[op.result->value] || count >= prefix_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
         prefix_[count++] = id;
       }
       std::optional<EdgeId> normal;
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
         budget_.Step(); const EdgeId edge{block.first_edge.value + i};
         if (graph_.edges[edge.value].kind == FlowEdgeKind::kException) continue;
-        if (normal || copied_[edge.value]) return false;
+        if (normal || copied_[edge.value]) return Refuse(call, CallRouteGate::kPrefixEdge);
         normal = edge;
       }
-      if (!normal) return false;
+      if (!normal) return Refuse(call, CallRouteGate::kPrefixEdge);
       at = graph_.edges[normal->value].target;
     }
-    return false;
+    return Refuse(call, CallRouteGate::kPrefixUnfinished);
   }
   // The suffix from the last selected join to its consumer may evaluate only
   // that consumer's LATER operands (source left-to-right order), each wholly
@@ -611,15 +632,15 @@ class OperandSelections {
     const auto end = graph_.ops[consumer.value].block;
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       budget_.Step();
-      if ((visited && incoming_[at.value] != 1) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return false;
+      if ((visited && incoming_[at.value] != 1) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(consumer, CallRouteGate::kLaterEntry);
       const auto& block = graph_.blocks[at.value];
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (id == consumer) return at == end;
         if (op.life != ValueLife::kLive) continue;
-        if (corridors_.NeedsLocalStage(id)) return false;
+        if (corridors_.NeedsLocalStage(id)) return Refuse(consumer, CallRouteGate::kLaterLocalStage, id);
         if (Pure(op)) continue;
-        if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, consumer)) return false;
+        if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, consumer)) return Refuse(consumer, CallRouteGate::kLaterCatch, id);
         auto cursor = id; bool later = false;
         for (std::size_t depth = 0; depth < graph_.ops.size(); ++depth) {
           budget_.Step(); const auto placement = BeforeLogicalFusion(graph_, plan_, cursor.value);
@@ -629,20 +650,20 @@ class OperandSelections {
           if (*owner == consumer) { later = last < *placement.consumer; break; }
           cursor = *owner;
         }
-        if (!later) return false;
+        if (!later) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
       }
-      if (at == end) return false;
+      if (at == end) return Refuse(consumer, CallRouteGate::kLaterUnfinished);
       std::optional<EdgeId> normal;
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
         budget_.Step(); const EdgeId edge{block.first_edge.value + i};
         if (graph_.edges[edge.value].kind == FlowEdgeKind::kException) continue;
-        if (normal || copied_[edge.value]) return false;
+        if (normal || copied_[edge.value]) return Refuse(consumer, CallRouteGate::kLaterEdge);
         normal = edge;
       }
-      if (!normal) return false;
+      if (!normal) return Refuse(consumer, CallRouteGate::kLaterEdge);
       at = graph_.edges[normal->value].target;
     }
-    return false;
+    return Refuse(consumer, CallRouteGate::kLaterUnfinished);
   }
   bool Inert(WorkBlockId at, WorkBlockId end, bool join_entry = false) {
     budget_.Step(); if (at == end) return true;
@@ -673,6 +694,7 @@ class OperandSelections {
   std::vector<std::optional<UseId>> heads_, next_;
   std::vector<std::optional<OpId>> owners_, transport_owners_;
   PhasePredicatePrefixes predicates_;
+  std::vector<std::optional<CallRouteRefusal>>* refusals_ = nullptr;
 };
 }
 std::vector<PhaseSelectionOperand> FindPhaseSelectionBindings(const ValueProgram& graph,
@@ -690,6 +712,8 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
   if (regions.empty()) return;
   OperandSelections proof(graph, plan, budget, regions);
+  budget.Array(plan.call_route_refusals, graph.ops.size());
+  proof.Record(plan.call_route_refusals);
   auto operands = proof.CheckAll(regions);
   proof.Account();
   if (operands.empty()) return;
