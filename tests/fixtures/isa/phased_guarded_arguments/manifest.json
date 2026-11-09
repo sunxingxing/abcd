@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_guarded_arguments/guarded-default.abc",
+   "sha256": "ea662ef23cc7c1c935a957b5d37397f364a55a2e09fc985ee58e362fce4b0c9a",
+   "source": "tests/fixtures/isa/phased_guarded_arguments/guarded.js",
+   "source_sha256": "4205253c7a613fb96a2d7a618b5ff67ba3215ee51454bc8a859f2d81caba9b6e",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_guarded_arguments/guarded",
+    "--source-file=guarded.js",
+    "--output=tests/fixtures/isa/phased_guarded_arguments/guarded-default.abc",
+    "tests/fixtures/isa/phased_guarded_arguments/guarded.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_guarded_arguments/guarded-o0.abc",
+   "sha256": "619f71485196c742f58e34019ad8bbee0c3331cb56ef597d4b2815fe9fe520f3",
+   "source": "tests/fixtures/isa/phased_guarded_arguments/guarded.js",
+   "source_sha256": "4205253c7a613fb96a2d7a618b5ff67ba3215ee51454bc8a859f2d81caba9b6e",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_guarded_arguments/guarded",
+    "--source-file=guarded.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_guarded_arguments/guarded-o0.abc",
+    "tests/fixtures/isa/phased_guarded_arguments/guarded.js"
+   ]
+  }
+ ]
+}

@@ -583,7 +583,8 @@ class OperandSelections {
           continue;
         }
         if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call)) return false;
-        if (kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard) continue;
+        if (kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard ||
+            kind == EvaluationKind::kCellGuard) continue;
         if (EarlierOperand(id, call, limit)) { operands_[operand_count_++] = id; continue; }
         if (kind != EvaluationKind::kRoot || !op.result || !PhaseCorridors::Expression(op.operation) ||
             callees_[op.result->value] || count >= prefix_.size()) return false;

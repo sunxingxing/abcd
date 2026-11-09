@@ -41,7 +41,8 @@ nested_nullish_arguments (`??` nested in the tested operand of another `??` as a
 phased_nullish_fallbacks (`a ?? b` with an available fallback in try and async functions) and
 argument_selection_trees (several selections inside one member-call argument) and
 phased_class_self (static initializers reading their class in modules with a user try) and
-phased_expression_defaults (non-literal parameter defaults kept in try and async bodies).
+phased_expression_defaults (non-literal parameter defaults kept in try and async bodies) and
+phased_guarded_arguments (checked bindings in arguments before a selection in try functions).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -76,7 +77,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'phased_nullish_fallbacks': 'phased_nullish_fallbacks.mjs',
           'argument_selection_trees': 'argument_selection_trees.mjs',
           'phased_class_self': 'phased_class_self.mjs',
-          'phased_expression_defaults': 'phased_expression_defaults.mjs'}
+          'phased_expression_defaults': 'phased_expression_defaults.mjs',
+          'phased_guarded_arguments': 'phased_guarded_arguments.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

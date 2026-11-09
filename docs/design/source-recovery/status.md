@@ -5,6 +5,20 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 诊断：phased 选择路线的拒绝原因写入 manifest（2026-11-09，cc）
+
+- 背景：`call_reference` 只能说明 callee 没有内联，phased 选择路线里真正拒绝的检查项看不到。
+- 做法：`OperandSelections` 在 `BuildPhaseSelectionOperands` 时按消费者记录第一个拒绝点（`CallRouteGate`、卡住的操作及其放置），经 `CallPlan` 写入 `call_reference.route`。复验路径不记录，任何放置判断都不读取它。
+- 证据：big.abc 相对上一版零回退、零文本变化；cohort 不变。515 条调用失败中，393 条没有进入该路线（普通流，或选择不是直接实参），72 条卡在前置实参里的根事件（`kPrefixEvent @kRoot`），16 条 `kScope`。
+
+## big.abc：try 内成员调用实参读取已初始化的词法绑定（`CallPlanError` 4）（2026-11-09，cc）
+
+- 本地可复现：`Object.defineProperty(T.prototype, k, dec(T.prototype, k, d) || d)`、`o.p(T.q, a ? 1 : 2)`，其中 `T` 是模块里被闭包捕获的 `let` / 类。phased 选择路线的 `Prefix` 只放行 `kModuleGuard`，而词法绑定的初始化检查是 `kCellGuard`，所以模块变量能过、词法绑定被拒。
+- 修正：`Prefix` 同样放行 `kCellGuard`。这种检查已证明绑定完成初始化，不会抛出，也不产生独立事件。
+- 排查记录：曾尝试把未证明初始化的外层绑定读取（`kGuardedCellRead`）一并认领进前置实参，结果原本经组合阶段通过的形状失败，已撤销。
+- 剩余：函数内 try 中读取外层绑定的 `o.p(late.q, a ? 1 : 2)`；实参就是裸绑定的 `o.p(T, a || b)`。
+- 证据：新 fixture `tests/fixtures/isa/phased_guarded_arguments`（默认与 `-O0`，旧二进制拒绝）；Node 差分 53 个用例，4 个变异全部捕获。big.abc 11,598 → 11,615（+17），零回退、零文本变化；cohort 不变；`ctest` 只剩两个已知 generator 失败。
+
 ## big.abc：try / async 函数中的表达式默认值（`PhasedParameterError` 3）（2026-11-09，cc）
 
 - 本地可复现：`function encode(m, w = Writer.create()) { try { … } catch … }`、`async function f(a, b = g()) { … }`。phased 默认值证书只接受字面量，任何带调用、属性读取、对象字面量或闭包的默认值整个函数都被拒绝。big.abc 中 148 条，其中约 100 条是 protobuf 生成的 `encode`。
