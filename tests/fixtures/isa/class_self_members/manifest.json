@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/class_self_members/members-default.abc",
+   "sha256": "8a37a0c9aeb8e5e39f9e09136c3ada4a97ff8c44484804c8078125cdd9ebb2df",
+   "source": "tests/fixtures/isa/class_self_members/members.js",
+   "source_sha256": "b2c37639ffde0e61ebce747db4e831ee9a8f3b0f12f2c0ebaf04550468cae8d4",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=class_self_members",
+    "--source-file=members.js",
+    "--output=tests/fixtures/isa/class_self_members/members-default.abc",
+    "tests/fixtures/isa/class_self_members/members.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/class_self_members/members-o0.abc",
+   "sha256": "8e19ac49da8aca413f9adfe72397e78233abeb0b10fcf9aa1e95cc973d727cb9",
+   "source": "tests/fixtures/isa/class_self_members/members.js",
+   "source_sha256": "b2c37639ffde0e61ebce747db4e831ee9a8f3b0f12f2c0ebaf04550468cae8d4",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=class_self_members",
+    "--source-file=members.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/class_self_members/members-o0.abc",
+    "tests/fixtures/isa/class_self_members/members.js"
+   ]
+  }
+ ]
+}

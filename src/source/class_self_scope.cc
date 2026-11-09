@@ -294,6 +294,14 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     }
     scope.installations.push_back(definition.definition);
   }
+  // The stored instance initializer is installed between the class store and
+  // the static initializer; no user code runs in that closure creation.
+  for (const auto& instance : input.creator.Instances()) {
+    q.Step();
+    if (instance.creation != raw.call.creation) continue;
+    include(instance.method);
+    include(instance.store);
+  }
   auto read_prototypes = FindClassPrototypeReads(graph, q.left);
   const auto* prototypes = std::get_if<ClassPrototypeReads>(&read_prototypes);
   q.Require(

@@ -5,6 +5,13 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：带实例字段或返回方法字面量的 class 自引用（`InternalValueReason` 6）（2026-11-10，cc）
+
+- 现象：静态字段读类自身时，自引用证明要求 class 创建之后、static initializer 之前没有其他闭包或调用。带实例字段的 class 在这段区间里有一次 `definemethod instance_initializer` 和一次写入 lexical 槽，因此被拒绝。成员方法内的对象字面量带方法时，证明用的 `ReadObjectBuffer` 只接受纯数据字面量，也被拒绝。
+- 修正：`class_self_initialization.cc` 把当前 class 的实例 initializer 创建计入已覆盖的子站点，并按 `IsBufferMethod` 把字面量方法算作子函数（`ReadObjectBuffer` 打开 `methods`）。`class_self_scope.cc` 把实例 initializer 的创建和存储计入 corridor。
+- 证据：新增 fixture `class_self_members`（默认与 -O0，Node 差分通过，4 个变异全部捕获）。big.abc 11,889 → 11,893（+4），零回退、零文本变化；cohort 零回退、零变化；ctest 仅两个已知失败（`file_generator_return_source_test`、`file_generator_return_loop_source_test`）。实例字段这部分单独测量时 big.abc 净增 0，这些记录还有其他失败原因。
+- 剩余：同一模块里有多个自引用 class（`ClassInitializerError` 1，29 条，`Self` 只有一个槽位）；成员方法里嵌套 class；实例字段读类自身（`a = C.A`）。`CallPlanError` 4（570 条）集中在 phased 函数：`o.m(g(x?.y))`、`o.m(x?.y || a)`、`o.m?.(x)`、`o.m(i++)`。
+
 ## big.abc：`try` 内的 `for…of` 带 `break`/`return`（`CompletionPortError` 4、`HoleProtocolError` 1）（2026-11-10，cc）
 
 - 现象：`break`/`return` 内联 close 把状态写到与被测寄存器不同的寄存器（`ldtrue; sta v5`，而测试读 `v4`），端口激活要求两者相同。该内联 close 的最后一条跳转落在外层受保护区间之外，整个 close 被当成用户 `try`。catch 只转发异常（`return e`、`a(e)`）时不读属性，不会触发 refined 重试，Hole 留在 catch 值的域里。
