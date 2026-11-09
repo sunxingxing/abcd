@@ -49,6 +49,8 @@ async_for_of_await (for...of loops containing await; iterator close across suspe
 try_for_of_spills (for...of inside a try whose handler or later code reads outer values) and
 class_self_members (static fields reading the class beside instance fields; members returning method literals) and
 nested_conditions (conditions with a `||` holding a computed last arm under `&&`, on either side of `||`) and
+try_open_decisions (a short-circuit if ending a try body inside a loop) and
+for_of_close_payloads (for...of exits returning a literal or caught value, including exits from a user catch) and
 phased_chained_selections (`||` / `&&` chains as member-call arguments in try and async) and
 captured_spread_operands (array and call spreads of captured, initialized bindings) and
 retained_parameter_defaults (defaults whose tests stay in the body, with `length` kept by the signature).
@@ -96,7 +98,9 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'async_for_of_await': 'async_for_of_await.mjs',
           'try_for_of_spills': 'try_for_of_spills.mjs',
           'class_self_members': 'class_self_members.mjs',
-          'nested_conditions': 'nested_conditions.mjs'}
+          'nested_conditions': 'nested_conditions.mjs',
+          'try_open_decisions': 'try_open_decisions.mjs',
+          'for_of_close_payloads': 'for_of_close_payloads.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

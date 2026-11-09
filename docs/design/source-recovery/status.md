@@ -5,6 +5,17 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：`try` 结尾的短路条件；`for…of` 的字面量和 catch 内退出（`ExceptionControlError` 6、`ExpressionError` 3、`CompletionPortError` 2、7）（2026-11-10，cc）
+
+- 现象：
+  - 循环内 `try` 以短路 `if` 结尾时，规划阶段把 join 记成“出口标记”，而校验视图的节点数更少，标记没被识别。
+  - `for…of` 里 `return 1` 这样的字面量经 close 事件内的 `mov` 传递，校验和表达式生成都拿不到值。
+  - `catch` 里的 `return`/`break` 带内联 close 副本：这个 `try` 被当成与 close 重叠；用户 catch 的值被 close 认领；外层 close 被内层 close 支配时取到了内层的守卫。
+- 修正：出口标记按“超出节点范围”判断（`control_verify.cc`）。`close_boundary.cc` 在 close 副本只出现在 handler 时放行（`try` 不保护自己的 handler）。`for_of_evaluation.cc` 把协议未拥有且不是转发的 handler 的 catch 值保留为普通值。`close_entries.cc` 在有更近的分支守卫时使用它。`expression_forest.cc`、`tree_flow.cc` 穿过 close 事件内的拷贝取值和比较字面量（`SameLiteral` 移到 `tree_checks.h` 共用）。`tree_edge_flow.cc` 中全部被消费的 throw bundle 视为已覆盖。
+- 回退分析：过程中“用户 catch 值”的初版把作用域清理用的转发 handler 也算了进去，导致 `for (const v of x) { a(() => v); }` 失败，全量度量前已修正。`isa_recovery_variants_test` 的 `iterator-return-default` 原先记录为拒绝，现在能输出并通过 Node 对照，已更新 manifest。
+- 证据：新增 fixture `try_open_decisions`（默认与 -O0，各 144 个用例，修复前拒绝）和 `for_of_close_payloads`（默认与 -O0，各 336 个用例），变异全部捕获。big.abc 11,912 → 11,954（+42），零回退、零文本变化；cohort 零回退、零变化；ctest 仅两个已知失败（`file_generator_return_source_test`、`file_generator_return_loop_source_test`）。
+- 剩余：`CallPlanError` 4（577 条）的主因是实参内选择的结果被多次使用（`o.m((c ? a : b) ?? 1)`、`o.m((c ? a : b)?.size)`）。
+
 ## big.abc：语句式决策分支上带 phi 拷贝（`TreeObligation` 2 / `kDecisionEdgeCopies`）（2026-11-10，cc）
 
 - 现象：短路条件的谓词要拆成语句（`$condition = ...`）时，分支边上不允许有 phi 拷贝。条件的 false 边是循环回边时，回边带着循环变量的拷贝，整个函数被拒绝。表达式路径早已用 `DecisionEdges` 处理同样的情况。

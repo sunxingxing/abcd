@@ -1822,11 +1822,23 @@ class FlowCheck {
     }
     Require(id.value<tree_.expressions.size(),Error::kPlacement);
     if(const auto* v=std::get_if<analysis::ValueId>(&expected)) {
+      auto value=evaluation_.aliases.empty()?*v:evaluation_.aliases[v->value];
+      // A move inside a for-of close event carries its source through.
+      for(;;) {
+        budget_.Step();
+        const auto* moved=std::get_if<analysis::OpResult>(&graph_.values[value.value].origin);
+        if(!moved || evaluation_.operations[moved->op.value].kind!=EvaluationKind::kForOfEvent ||
+            !std::holds_alternative<analysis::ValueCopy>(graph_.ops[moved->op.value].operation))break;
+        const auto& source=graph_.uses[graph_.ops[moved->op.value].first_use.value].operand;
+        if(const auto* next=std::get_if<analysis::ValueId>(&source)){value=*next;continue;}
+        const auto* literal=std::get_if<TreeLiteral>(&tree_.expressions[id.value].expression);
+        Require(literal && SameLiteral(*literal,source),Error::kPlacement);return;
+      }
       const auto* symbol=std::get_if<SymbolExpr>(&tree_.expressions[id.value].expression);Require(symbol,Error::kPlacement);
-      const auto value=evaluation_.aliases.empty()?*v:evaluation_.aliases[v->value];
       const auto& origin=graph_.values[value.value].origin;std::optional<SymbolId> binding;
       if(const auto* result=std::get_if<analysis::OpResult>(&origin))binding=flow_.snapshots[result->op.value];
       else if(std::holds_alternative<analysis::PhiDefinition>(origin))binding=flow_.phis[value.value];
+      else if(std::holds_alternative<analysis::CatchDefinition>(origin))binding=flow_.catch_parameters[value.value];
       else if(const auto* entry=std::get_if<analysis::EntryDefinition>(&origin))if(const auto* parameter=std::get_if<analysis::ParameterEntry>(entry)) {
         Require(parameter->index<tree_.parameters.size(),Error::kPlacement);binding=tree_.parameters[parameter->index].symbol;
       }

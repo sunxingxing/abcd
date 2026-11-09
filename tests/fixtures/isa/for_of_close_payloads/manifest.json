@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/for_of_close_payloads/payloads-default.abc",
+   "sha256": "0c843240d14af8d8ab7134d83154cea5ff0f7b3662752af68d33f59c0bc219be",
+   "source": "tests/fixtures/isa/for_of_close_payloads/payloads.js",
+   "source_sha256": "2b952061244995793a67e40632a642021609b7abbc894c78320274f8d00c6e78",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=for_of_close_payloads",
+    "--source-file=payloads.js",
+    "--output=tests/fixtures/isa/for_of_close_payloads/payloads-default.abc",
+    "tests/fixtures/isa/for_of_close_payloads/payloads.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/for_of_close_payloads/payloads-o0.abc",
+   "sha256": "6cb1f9f0672d9abf8ccbdcc9a51c13fe880a0bfcbc527f85a4cdc3dd7d421d14",
+   "source": "tests/fixtures/isa/for_of_close_payloads/payloads.js",
+   "source_sha256": "2b952061244995793a67e40632a642021609b7abbc894c78320274f8d00c6e78",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=for_of_close_payloads",
+    "--source-file=payloads.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/for_of_close_payloads/payloads-o0.abc",
+    "tests/fixtures/isa/for_of_close_payloads/payloads.js"
+   ]
+  }
+ ]
+}

@@ -11,29 +11,6 @@ namespace abcd::source {
 namespace {
 using Error = DefaultSignatureError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
-bool SameLiteral(const TreeLiteral& syntax, const analysis::ValueOperand& value) {
-  return std::visit([&](const auto& literal) {
-    using T = std::decay_t<decltype(literal)>;
-    if constexpr (std::is_same_v<T, IntegerLiteral>) {
-      const auto* expected = std::get_if<analysis::IntegerLiteral>(&value);
-      return expected && literal.value == expected->value;
-    } else if constexpr (std::is_same_v<T, NumberLiteral>) {
-      const auto* expected = std::get_if<analysis::Float64Bits>(&value);
-      return expected && literal.bits == expected->value;
-    } else if constexpr (std::is_same_v<T, TextId>) {
-      return false; // Pool-backed default strings need a separate resolution proof.
-    } else {
-      const auto* expected = std::get_if<analysis::SpecialValue>(&value);
-      if (!expected) return false;
-      if constexpr (std::is_same_v<T, UndefinedLiteral>) return *expected == analysis::SpecialValue::kUndefined;
-      else if constexpr (std::is_same_v<T, NullLiteral>) return *expected == analysis::SpecialValue::kNull;
-      else {
-        static_assert(std::is_same_v<T, BooleanLiteral>);
-        return *expected == (literal.value ? analysis::SpecialValue::kTrue : analysis::SpecialValue::kFalse);
-      }
-    }
-  }, syntax);
-}
 class SignatureCheck {
  public:
   SignatureCheck(const DefaultBody& body, const FunctionTree& tree, TreeCheckBudget& budget, const DefaultSignatureContext* capture)

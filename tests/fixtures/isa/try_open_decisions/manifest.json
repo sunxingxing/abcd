@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/try_open_decisions/decisions-default.abc",
+   "sha256": "769d32bd10a1d9a694b02fe1c3d3826ae1839f1bbcabd827f718a7ea898b4440",
+   "source": "tests/fixtures/isa/try_open_decisions/decisions.js",
+   "source_sha256": "c73242c21185deb97db9741fe8df522ffac4401ee1882b877c00da48dfde8081",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=try_open_decisions",
+    "--source-file=decisions.js",
+    "--output=tests/fixtures/isa/try_open_decisions/decisions-default.abc",
+    "tests/fixtures/isa/try_open_decisions/decisions.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/try_open_decisions/decisions-o0.abc",
+   "sha256": "d9a088ba3ca9a823638efdf8fd643143dd67c5b529f9c4aa4f8696c02472cccc",
+   "source": "tests/fixtures/isa/try_open_decisions/decisions.js",
+   "source_sha256": "c73242c21185deb97db9741fe8df522ffac4401ee1882b877c00da48dfde8081",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=try_open_decisions",
+    "--source-file=decisions.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/try_open_decisions/decisions-o0.abc",
+    "tests/fixtures/isa/try_open_decisions/decisions.js"
+   ]
+  }
+ ]
+}

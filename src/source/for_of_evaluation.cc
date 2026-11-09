@@ -34,6 +34,16 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
   // not promoted to an observation of dead VM state. The success value is an explicit protocol output,
   // not an internal iterator value, including its real body copies/phis.
   for(const auto& d:p.iteration.definitions){q.Step();keep(d.value);}
+  // A handler no protocol owns is the user's catch: its payload is a source
+  // parameter even when its body holds an inline close copy.
+  {
+    std::pmr::vector<std::uint8_t> owned(source.regions.regions.size(),0,&q.memory);
+    for(const auto& region:source.ownership.Summary().regions)if(region.boundary)
+      for(const auto id:region.boundary->regions){q.Step();if(id.value<owned.size())owned[id.value]=1;}
+    for(std::size_t r=0;r<owned.size();++r){q.Step();
+      if(!owned[r] && source.regions.regions[r].binding && (source.ownership.Forwarding().regions.empty() || !source.ownership.Forwarding().regions[r]))
+        keep(source.regions.regions[r].binding->value);}
+  }
   if(ports)for(const auto& loop:p.identity.loops) {
     const auto& acquire=g.ops[loop.acquisition.value];
     for(std::uint32_t u=0;u<acquire.use_count;++u) {
