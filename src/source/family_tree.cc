@@ -936,22 +936,26 @@ class FamilyTrees {
           FindDefaultCandidates(values.graph, parameters, length, left_));
       Account(direct);
       std::optional<DefaultBody> projected;
+      // A default no proof can move stays in the body; see the marker below.
+      const auto attempt = [&](std::variant<DefaultBody, DefaultBodyError> built) {
+        if (auto* body = std::get_if<DefaultBody>(&built)) { projected.emplace(std::move(*body)); return; }
+        const auto error = std::get<DefaultBodyError>(built);
+        if (error == DefaultBodyError::kResourceLimit || error == DefaultBodyError::kWorkLimit) throw FamilyTreeFailure{member_, error};
+      };
       if (direct.capture) {
         Require(values.cells && values.environments, FamilyTreeError::kContext);
-        projected.emplace(Take<DefaultBody, DefaultBodyError>(DefaultBody::BuildCaptured(values.graph,
-            *values.environments, *values.cells, parameters, direct, length, left_)));
+        attempt(DefaultBody::BuildCaptured(values.graph,
+            *values.environments, *values.cells, parameters, direct, length, left_));
       } else if (!direct.values.empty()) {
-        projected.emplace(Take<DefaultBody, DefaultBodyError>(
-            DefaultBody::Build(values.graph, parameters, direct, length, left_)));
+        attempt(DefaultBody::Build(values.graph, parameters, direct, length, left_));
       } else {
         auto expressions = Take<DefaultCandidates, DefaultCandidateError>(
             FindParameterExpressionCandidates(values.graph, parameters, length,
                                               left_));
         Account(expressions);
         if (!expressions.values.empty()) {
-          projected.emplace(
-              Take<DefaultBody, DefaultBodyError>(DefaultBody::BuildExpressions(
-                  values.graph, parameters, expressions, length, left_)));
+          attempt(DefaultBody::BuildExpressions(
+                  values.graph, parameters, expressions, length, left_));
         }
         if (!projected) {
           auto dead = DefaultBody::BuildDeadUndefined(values.graph, parameters, length, left_);
@@ -963,7 +967,7 @@ class FamilyTrees {
         if (projected) {
           defaults_proved_ = true;
         } else {
-          if (!values.cells) continue;
+          if (!values.cells) goto length_marker;
           auto candidates =
               Take<CellDefaults, CellDefaultError>(FindCellDefaults(
                   values.graph, *values.cells, parameters, length, left_));
@@ -978,16 +982,31 @@ class FamilyTrees {
               if (*error == DefaultBodyError::kResourceLimit ||
                   *error == DefaultBodyError::kWorkLimit)
                 throw FamilyTreeFailure{member_, *error};
-              continue;
+              goto length_marker;
             }
             projected.emplace(std::get<DefaultBody>(std::move(joint)));
           } else
-            projected.emplace(
-                Take<DefaultBody, DefaultBodyError>(DefaultBody::BuildCell(
+            attempt(DefaultBody::BuildCell(
                     values.graph, *values.environments, *values.cells,
-                    parameters, candidates, length, left_)));
+                    parameters, candidates, length, left_));
           defaults_proved_ = true;
         }
+      }
+      length_marker:
+      if (!projected) {
+        // A rest formal owns the arity itself, and a generator's defaults run
+        // at the call, which the body could only delay to the first next().
+        bool rest = false;
+        for (const auto& op : values.graph.ops) {
+          Step(1);
+          if (op.life != analysis::ValueLife::kLive) continue;
+          if (const auto* item = std::get_if<analysis::ValueRestArguments>(&op.operation)) rest |= item->first_argument == length;
+        }
+        const auto callable = i == 0 ? root->Callable() : member.context->Callable();
+        if (rest || IsGeneratorCallable(callable)) continue;
+        attempt(DefaultBody::BuildLengthMarker(values.graph, parameters, length, left_));
+        if (!projected) continue;
+        defaults_proved_ = true;
       }
       auto& body = *projected;
       Admit(body.AllocatedBytes(), 1); Step(body.Work());

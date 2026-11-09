@@ -369,6 +369,48 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildDeadUndefined(
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
+std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildLengthMarker(
+    const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length,
+    analysis::SemanticBudget budget) {
+  using namespace analysis;
+  try {
+    Require(parameters.revision == original.revision && parameters.cfg_revision == original.cfg_revision &&
+        length < parameters.formals.size() && !original.ops.empty() && original.phases.empty(), Error::kShape);
+    Require(original.ops.size() <= budget.work && original.revision.value < UINT64_MAX &&
+        original.cfg_revision.value < UINT64_MAX, Error::kWorkLimit);
+    // Only a formal the body really tests against undefined has a default; an
+    // arity gap alone (an implicit forwarding constructor) is something else.
+    const auto entry = parameters.formals[length].entry;
+    bool tested = false;
+    for (const auto& op : original.ops) {
+      const auto* binary = std::get_if<ValueBinary>(&op.operation);
+      if (op.life != ValueLife::kLive || !binary || op.use_count != 2 ||
+          (binary->op != BinaryOperator::kStrictEqual && binary->op != BinaryOperator::kStrictNotEqual)) continue;
+      const auto& left = original.uses[op.first_use.value].operand;
+      const auto& right = original.uses[op.first_use.value + 1].operand;
+      const auto undefined = [](const ValueOperand& v) {
+        const auto* special = std::get_if<SpecialValue>(&v); return special && *special == SpecialValue::kUndefined; };
+      const auto formal = [&](const ValueOperand& v) { const auto* value = std::get_if<ValueId>(&v); return value && *value == entry; };
+      tested |= (undefined(left) && formal(right)) || (formal(left) && undefined(right));
+    }
+    Require(tested, Error::kShape);
+    auto graph = original;
+    graph.revision = {original.revision.value + 1};
+    graph.cfg_revision = {original.cfg_revision.value + 1};
+    const std::size_t bytes = sizeof(ValueProgram) + graph.ops.size() * sizeof(ValueOp) +
+        graph.values.size() * sizeof(ValueDefinition) + graph.uses.size() * sizeof(OperandUse) +
+        graph.origins.size() * sizeof(graph.origins[0]) + graph.blocks.size() * sizeof(graph.blocks[0]) +
+        graph.edges.size() * sizeof(graph.edges[0]);
+    Require(bytes <= budget.bytes, Error::kResourceLimit);
+    DefaultBody body{std::move(graph), DeadDefaultProof{},
+        {DefaultInitializer{length, SpecialValue::kUndefined, OpId{0}, std::nullopt}}, {}, bytes, original.ops.size()};
+    body.formal_count_ = static_cast<std::uint32_t>(parameters.formals.size());
+    body.length_ = length;
+    return body;
+  } catch (Error error) { return error;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     const analysis::ValueProgram& original, const ParameterPlan& parameters,
     const DefaultCandidates& candidates, std::uint32_t length,
