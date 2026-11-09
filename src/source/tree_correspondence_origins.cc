@@ -247,7 +247,9 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
       const auto part = stack[--pending];
       if (part.value < graph.origins.size()) {
         const auto& owner = expected[part.value];
-        if (owner.expression == expression) covered[part.value] = 1;
+        const auto* save = std::get_if<AssignmentExpr>(&tree.expressions[i].expression);
+        // A snapshot's save merged with the test reading it: the same value.
+        if (owner.expression == expression || (save && owner.expression == save->value)) covered[part.value] = 1;
         else {
           // A transparent conversion may combine with the selected value's
           // contextual branch label. Fresh flow proves that exact selection;

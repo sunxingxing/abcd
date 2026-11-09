@@ -2195,6 +2195,17 @@ class FlowCheck {
       budget_.Step(); Require(!numeric_symbol(symbol), Error::kSnapshot);
     }
   }
+  // A save merged with the test that reads it carries both original sites.
+  bool OriginIncludes(TreeOriginId origin, std::uint32_t site) {
+    if (origin.value == site) return true;
+    const auto* combined = std::get_if<CombinedOrigin>(&tree_.origins[origin.value]);
+    if (!combined) return false;
+    for (std::uint32_t i = 0; i < combined->part_count; ++i) {
+      budget_.Step();
+      if (OriginIncludes(tree_.origin_parts[combined->first_part + i], site)) return true;
+    }
+    return false;
+  }
   void PredicateSnapshots() {
     bool any = false;
     for (const auto& op : evaluation_.operations) { budget_.Step(); any |= op.kind == EvaluationKind::kPredicateSnapshot; }
@@ -2219,7 +2230,7 @@ class FlowCheck {
       // assignment of that receiver (e.g. `super(...)` stored into a captured
       // cell) is an ordinary store, checked by its own flow.
       if (ReceiverRoot(source, assignment->value) != ReceiverValue::kNone) continue;
-      Require(expression.origin.value == graph_.ops[source.value].origin.value, Error::kSnapshot);
+      Require(OriginIncludes(TreeOriginId{expression.origin.value}, graph_.ops[source.value].origin.value), Error::kSnapshot);
       RootExpression(source, ExprId{static_cast<std::uint32_t>(i)});
     }
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
@@ -2277,7 +2288,7 @@ class FlowCheck {
     }
     const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[expression.value].expression);
     Require(assignment && assignment->value == value &&
-        tree_.expressions[expression.value].origin.value == graph_.ops[id.value].origin.value, Error::kSnapshot);
+        OriginIncludes(TreeOriginId{tree_.expressions[expression.value].origin.value}, graph_.ops[id.value].origin.value), Error::kSnapshot);
     const auto* target = std::get_if<SymbolTarget>(&assignment->target);
     Require(target != nullptr, Error::kSnapshot);
     const auto& symbol = tree_.symbols[target->symbol.value];

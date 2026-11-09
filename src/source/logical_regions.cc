@@ -292,6 +292,33 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   for (const auto& joint : joints) {
     budget.Step(); value_uses[joint.value.value]={joint.keep,false}; joint_values[joint.value.value]=1;
   }
+  // A test between a member call's callee read and its call belongs to that
+  // call's argument route, which owns its own selections.
+  std::vector<std::int32_t> open_calls;
+  budget.Array(open_calls, graph.ops.size() + 1);
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+    budget.Step();
+    if (const auto property = MemberProperty(graph, evaluation, OpId{i})) { ++open_calls[property->value]; --open_calls[i + 1]; }
+  }
+  for (std::size_t i = 1; i < open_calls.size(); ++i) { budget.Step(); open_calls[i] += open_calls[i - 1]; }
+  // One expression owns this value's single use: an unmet member Reference's
+  // argument, or the condition of a statement it decides.
+  const auto expression_owned = [&](ValueId value) {
+    const auto& used = value_uses[value.value];
+    if (used.multiple || !used.use) return false;
+    const auto& sole = graph.uses[used.use->value];
+    if (references.Contains(sole)) return true;
+    const auto* decider = std::get_if<OpId>(&sole.owner);
+    if (!decider) return false;
+    if (std::holds_alternative<ValueBranch>(graph.ops[decider->value].operation)) return open_calls[decider->value] == 0;
+    // `callruntime.isfalse` / `istrue`: the conversion read only by the branch.
+    const auto* unary = std::get_if<ValueUnary>(&graph.ops[decider->value].operation);
+    if (!unary || (unary->op != UnaryOperator::kToBoolean && unary->op != UnaryOperator::kLogicalNot)) return false;
+    const auto placement = BeforeLogicalFusion(graph, evaluation, decider->value);
+    const auto* branch = placement.consumer ? std::get_if<OpId>(&graph.uses[placement.consumer->value].owner) : nullptr;
+    return placement.kind == EvaluationKind::kInline && branch &&
+        std::holds_alternative<ValueBranch>(graph.ops[branch->value].operation) && open_calls[branch->value] == 0;
+  };
   const auto retained = [&](std::optional<WorkBlockId> block, const ValueOperand& input) {
     const auto* value = std::get_if<ValueId>(&input);
     if (!value || !graph.values[value->value].domain.IsLanguage()) return false;
@@ -597,10 +624,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (inputs[merged.value] < 2 || !graph.values[merged.value].domain.IsLanguage()) continue;
     if (!taken->block || !other->block) {
       // A bare arm has no block for a retained assignment statement. Admit it
-      // only where the selected value completes an unmet member Reference's
-      // argument, whose single use the expression must own.
-      const auto& used = value_uses[merged.value];
-      if (used.multiple || !used.use || !references.Contains(graph.uses[used.use->value])) continue;
+      // only where one expression owns the selected value's single use: an
+      // unmet member Reference's argument, or the condition it decides.
+      if (!expression_owned(merged)) continue;
     }
     const auto yes = (node.decision || positive) ? *taken : *other, no = (node.decision || positive) ? *other : *taken;
     const auto operand = [&](const Path& arm) -> std::optional<SelectionOperand> {
@@ -644,8 +670,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       // not widen the deferred joint predicate/keep-edge consumer admission.
       if (kept && boolean.use_count == 1 &&
           SameValue(graph.uses[boolean.first_use.value].operand, kept->value)) {
+        if ((joint_values.empty() || !joint_values[merged.value]) && !expression_owned(merged)) continue;
         const auto& used = value_uses[merged.value];
-        if (used.multiple || !used.use || ((joint_values.empty() || !joint_values[merged.value]) && !references.Contains(graph.uses[used.use->value]))) continue;
+        if (used.multiple || !used.use) continue;
         const auto self_proved = [](const SelectionOperand& value) {
           // A nested selection arm carries its own region proof.
           return std::holds_alternative<SelectionSnapshot>(value) || std::holds_alternative<SelectionChild>(value);
