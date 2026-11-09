@@ -91,6 +91,9 @@ class AbiBuilder {
         Require(
             tree_.parameter_expressions ||
                 std::holds_alternative<TreeLiteral>(initializer) ||
+                (tree_.phased_defaults &&
+                 (std::holds_alternative<EmptyObjectExpr>(initializer) ||
+                  std::holds_alternative<EmptyArrayExpr>(initializer))) ||
                 (captured && captured->symbol.value < tree_.symbols.size() &&
                  tree_.symbols[captured->symbol.value].kind ==
                      BindingKind::kCapture),

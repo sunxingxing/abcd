@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：`= {}` / `= []` 默认值，以及 try/async 函数中读取外层环境的字面量默认值（2026-11-05，cc）
+
+- 本地可复现：
+  - `function f(a, o = {})`（非 phased）：表达式默认值证明不接受对象/数组分配（`DefaultBodyError::kProof`，
+    `ParameterExpressionError::kExpression`）。
+  - `function f(a, o = {}) { try { … } catch … }` 与 async 方法中的同样写法：phased 默认值证书只接受纯字面量
+    （`PhasedParameterError::kInitializer`）。
+  - `function put(a, b = false) { try { if (p) … } … }`，函数体随后读取外层闭包变量或类绑定：phased 默认值证明在
+    最后一个默认值之后继续扫描，遇到不属于序言的 cell 访问时直接拒绝（`PhasedParameterError::kCapture`），
+    而不是把它当作函数体的开始。
+- 修正：
+  - phased 序言扫描遇到非序言分配的 cell（外层环境或之后分配的 cell）的 load/store 时结束序言，不再拒绝。
+  - 表达式默认值语法接受无缓冲区的 `createemptyobject` / `createemptyarray`（`EmptyObjectExpr` / `EmptyArrayExpr`），
+    证明、树构建与树校验三处同步。
+  - phased 证书的初始化值增加 `PhasedEmptyObject` / `PhasedEmptyArray`：
+    - 每次分配是不同的 atom（不与其他分配视为同值）；只允许出现在缺省分支，且结果只流入合并 phi。
+    - 签名生成 `{}` / `[]`；结构、ABI 与打印的签名准入同步接受这两种节点（仅在 phased 证书拥有签名时）。
+    - 残余图中缺省分支不可达，原分配的异常出口只存在于原图；输入校验只允许跳过被移入签名的初始化操作的出口。
+    - 恢复流校验允许分配初始化值多一条抛向调用者的边（资源耗尽），其余边形不变。
+- 剩余：phased 函数的非空表达式默认值（`= Math.PI`、`= g()`、`= m.X`、函数字面量）仍为 `PhasedParameterError::kInitializer`
+  （big.abc 148 个记录，其中部分原先报 `kCapture`）；phased 残余图把缺省分支变成不可达，表达式需要独立于残余图的证明路线。
+  非 phased 路线上，表达式默认值之后跟随提升到寄存器的字面量（`f(a, s = a.x, d = 0)`）仍为
+  `ParameterExpressionError::kScope`；函数字面量默认值（`= () => …`）仍不在表达式语法内。
+- 证据：新 fixture `tests/fixtures/isa/{try_default_captures,empty_literal_defaults,phased_empty_defaults}`（默认与 `-O0`，
+  旧二进制均拒绝）；Node 差分分别 47/17/26 个 case，含 `length`、缺省/undefined/null/实参、每次调用新建对象；
+  变异全部捕获（`{}`↔`[]`、`{}`→`null`、改字面量值、去掉默认值）。big.abc 11,245 → 11,291，零回退、零文本变化；
+  cohort（`harmony-exploration-2026-10-12`）零回退、零文本变化。
+
 ## big.abc：只剩死比较的 `x = undefined` 默认值（`FunctionAbiError::kLength`）（2026-11-05，cc）
 
 - 本地可复现：`function g(a, x = undefined) { return a; }`（默认优化级别；形参未被使用）。es2abc 删除了分支，只留下

@@ -17,9 +17,14 @@ enum class PhasedParameterError : std::uint8_t {
   kResourceLimit,
   kWorkLimit
 };
+// A fresh empty object/array per evaluation (`o = {}`, `xs = []`): an
+// allocation, not a shared constant. Each one is a distinct atom.
+struct PhasedEmptyObject { bool operator==(const PhasedEmptyObject&) const = default; };
+struct PhasedEmptyArray { bool operator==(const PhasedEmptyArray&) const = default; };
 using PhasedDefaultLiteral =
     std::variant<analysis::SpecialValue, analysis::IntegerLiteral,
-                 analysis::Float64Bits, abc::PoolIndex>;
+                 analysis::Float64Bits, abc::PoolIndex, PhasedEmptyObject,
+                 PhasedEmptyArray>;
 struct PhasedParameterCommit {
   analysis::OpId store;
   analysis::OpId initial_store;

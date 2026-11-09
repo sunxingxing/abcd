@@ -256,6 +256,10 @@ class StructureCheck {
       RequireTree(
           tree_.parameter_expressions ||
               std::holds_alternative<TreeLiteral>(expression) ||
+              // Fresh empty literals proved by the phased certificate.
+              (tree_.phased_defaults &&
+               (std::holds_alternative<EmptyObjectExpr>(expression) ||
+                std::holds_alternative<EmptyArrayExpr>(expression))) ||
               (captured && captured->symbol.value < tree_.symbols.size() &&
                tree_.symbols[captured->symbol.value].kind ==
                    BindingKind::kCapture),

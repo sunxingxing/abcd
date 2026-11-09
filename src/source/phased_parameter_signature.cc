@@ -22,6 +22,11 @@ TreeLiteral Literal(const PhasedDefaultLiteral& v,
           Need(text);
           return *text;
         } else {
+          if constexpr (std::is_same_v<T, PhasedEmptyObject> ||
+                        std::is_same_v<T, PhasedEmptyArray>) {
+            Need(false);  // not a TreeLiteral; see Initializer()
+            return UndefinedLiteral{};
+          } else
           switch (x) {
             case analysis::SpecialValue::kUndefined:
               return UndefinedLiteral{};
@@ -38,6 +43,13 @@ TreeLiteral Literal(const PhasedDefaultLiteral& v,
         }
       },
       v);
+}
+TreeExpression Initializer(const PhasedDefaultLiteral& v,
+                           const ExpressionConstants* constants,
+                           const PhasedParameterDefault& d) {
+  if (std::holds_alternative<PhasedEmptyObject>(v)) return EmptyObjectExpr{};
+  if (std::holds_alternative<PhasedEmptyArray>(v)) return EmptyArrayExpr{};
+  return Literal(v, constants, d);
 }
 template <class T>
 void Grow(std::vector<T>& v, std::size_t extra, TreeCheckBudget& q) {
@@ -82,7 +94,7 @@ void BuildPhasedDefaultSignature(
          d.initializer.value < graph.ops.size());
     const ExprId expression{
         static_cast<std::uint32_t>(tree.expressions.size())};
-    tree.expressions.push_back({Literal(d.literal, &constants, d),
+    tree.expressions.push_back({Initializer(d.literal, &constants, d),
                                 {graph.ops[d.initializer.value].origin.value}});
     tree.parameters[d.ordinal].initializer = expression;
   }
@@ -107,12 +119,20 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree,
     Need(p.initializer && p.initializer->value < tree.expressions.size() &&
          !p.rest);
     const auto& expression = tree.expressions[p.initializer->value];
-    const auto* actual = std::get_if<TreeLiteral>(&expression.expression);
-    Need(actual);
     Need(expression.origin.value < tree.origins.size());
     const auto* origin =
         std::get_if<OriginalSite>(&tree.origins[expression.origin.value]);
     Need(origin && origin->site.value == d.initializer.value);
+    if (std::holds_alternative<PhasedEmptyObject>(d.literal)) {
+      Need(std::holds_alternative<EmptyObjectExpr>(expression.expression));
+      continue;
+    }
+    if (std::holds_alternative<PhasedEmptyArray>(d.literal)) {
+      Need(std::holds_alternative<EmptyArrayExpr>(expression.expression));
+      continue;
+    }
+    const auto* actual = std::get_if<TreeLiteral>(&expression.expression);
+    Need(actual);
     std::visit(
         [&](const auto& v) {
           using T = std::decay_t<decltype(v)>;
@@ -125,6 +145,9 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree,
           } else if constexpr (std::is_same_v<T, abc::PoolIndex>) {
             const auto* x = std::get_if<TextId>(actual);
             Need(x && x->value < tree.texts.size());
+          } else if constexpr (std::is_same_v<T, PhasedEmptyObject> ||
+                               std::is_same_v<T, PhasedEmptyArray>) {
+            Need(false);
           } else
             switch (v) {
               case analysis::SpecialValue::kUndefined:
@@ -199,17 +222,38 @@ void VerifyPhasedDefaultInput(const analysis::ValueProgram& graph,
          op.exception_cause == raw.exception_cause);
     if (!decisions[i]) Need(op.operation == raw.operation);
   }
-  Need(graph.exceptional_exits.size() == source.exceptional_exits.size());
-  for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i) {
+  // An initializer moved into the signature (a fresh allocation) keeps its
+  // own exit only in the original; every other exit corresponds in order.
+  std::vector<std::uint8_t> moved;
+  q.Array(moved, graph.ops.size());
+  for (const auto& d : tree.phased_defaults->Evidence().defaults)
+    for (const auto initializer : d.initializer_ops) {
+      q.Step();
+      moved[initializer.value] = 1;
+    }
+  std::size_t j = 0;
+  for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i, ++j) {
     q.Step();
+    while (j < source.exceptional_exits.size() &&
+           source.exceptional_exits[j].op.value < moved.size() &&
+           moved[source.exceptional_exits[j].op.value]) {
+      q.Step();
+      ++j;
+    }
+    Need(j < source.exceptional_exits.size());
     const auto& a = graph.exceptional_exits[i];
-    const auto& b = source.exceptional_exits[i];
+    const auto& b = source.exceptional_exits[j];
     Need(a.op == b.op && a.origin == b.origin &&
          a.before_throw == b.before_throw &&
          a.handler.has_value() == b.handler.has_value());
     if (a.handler)
       Need(a.handler->entry == b.handler->entry &&
            a.handler->dispatch == b.handler->dispatch);
+  }
+  for (; j < source.exceptional_exits.size(); ++j) {
+    q.Step();
+    Need(source.exceptional_exits[j].op.value < moved.size() &&
+         moved[source.exceptional_exits[j].op.value]);
   }
 }
 void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
@@ -330,14 +374,29 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
          !action.exceptions.finalizer &&
          action.before.value < flow.events.size());
     const auto& literal = flow.events[action.before.value];
+    // A fresh empty literal may fail only by resource exhaustion, which
+    // propagates to the caller exactly as the original allocation's exit.
+    const bool allocation = std::holds_alternative<PhasedEmptyObject>(d.literal) ||
+                            std::holds_alternative<PhasedEmptyArray>(d.literal);
     Need(literal.expression == ports.initializer && literal.entry_evaluation &&
          literal.effects &&
-         literal.effects->exceptional ==
-             analysis::ExceptionalCompletion::kImpossible);
+         (literal.effects->exceptional ==
+              analysis::ExceptionalCompletion::kImpossible ||
+          allocation));
     const auto start = flow.expressions[ports.initializer.value];
     if (start != action.before)
       edges(start, {{action.before, FlowCompletion::kNormal}});
-    edges(action.before, {{ports.missing, FlowCompletion::kNormal}});
+    std::size_t outgoing = 0;
+    for (auto at = flow.events[action.before.value].outgoing; at;
+         at = flow.edges[*at].outgoing) {
+      q.Step();
+      Need(*at < flow.edges.size() && ++outgoing <= 2);
+    }
+    if (allocation && outgoing == 2)
+      edges(action.before, {{ports.missing, FlowCompletion::kNormal},
+                            {flow.terminal, FlowCompletion::kThrow}});
+    else
+      edges(action.before, {{ports.missing, FlowCompletion::kNormal}});
     Need(ports.caller_exception == flow.terminal);
     const auto definition = flow.events[ports.initialized.value].definition;
     Need(definition && definition->value < flow.definitions.size() &&

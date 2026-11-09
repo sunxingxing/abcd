@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/try_default_captures/defaults-default.abc",
+   "sha256": "79e0484396e3e2986d36994bb6db8789e7c97001592364222c25da05bbdb57f2",
+   "source": "tests/fixtures/isa/try_default_captures/defaults.js",
+   "source_sha256": "fb8486fcdda41f8dd9454f0e11d952c5985565fda971361d357f6ff53fd30d08",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=tryDefaultCaptures",
+    "--source-file=defaults.js",
+    "--output=tests/fixtures/isa/try_default_captures/defaults-default.abc",
+    "tests/fixtures/isa/try_default_captures/defaults.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/try_default_captures/defaults-o0.abc",
+   "sha256": "fe7f82c8f02b035be17489f3ed116a0a477faa228f3e898f6716f6fdbd5665b1",
+   "source": "tests/fixtures/isa/try_default_captures/defaults.js",
+   "source_sha256": "fb8486fcdda41f8dd9454f0e11d952c5985565fda971361d357f6ff53fd30d08",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=tryDefaultCaptures",
+    "--source-file=defaults.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/try_default_captures/defaults-o0.abc",
+    "tests/fixtures/isa/try_default_captures/defaults.js"
+   ]
+  }
+ ]
+}
