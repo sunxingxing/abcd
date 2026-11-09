@@ -195,8 +195,10 @@ class Boundary {
         // break/return copy inside its protected body is not a user try and
         // must not claim the wrapper/handler. Complete coverage is checked by
         // the wrapper owner's independently recomputed split certificate.
+        // The copy's final exit jump may sit just past the range: it cannot throw.
         if(body_wrapper[t] && entry_dominators_ && live_begin && live_end &&
-            region.body.begin<=*live_begin && *live_end<region.body.end)continue;
+            region.body.begin<=*live_begin && (*live_end<region.body.end || (*live_end==region.body.end &&
+            flow_.instructions[live_end->value].effects.exceptional==ExceptionalCompletion::kImpossible)))continue;
         // A user try may surround a whole sealed close statement. Its
         // handler stays ordinary: only complete protected containment (and
         // disjoint handler code) authorizes composition, not partial overlap.

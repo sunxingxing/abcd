@@ -447,13 +447,25 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     auto verified = VerifyExceptionInputs(flow, ssa, environments, values, quota.Remaining().work,
         arguments ? &*arguments : nullptr, ExceptionInputDomain::kHoleTransport, initialized);
     std::optional<PhasedInputFailure> input_gap;
-    if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified);
-        failure && failure->kind == ExceptionInputError::kInternalValue) {
+    // A payload that is only forwarded passes the transport domain, but a Hole
+    // in a Catch value is refused later. Refine exactly as for a failed read.
+    bool hole_payload = false;
+    if (std::holds_alternative<ExceptionInputProof>(verified))
+      for (std::size_t i = 0; i < ssa.Values().size() && !hole_payload; ++i) {
+        quota.Step();
+        const auto* written = std::get_if<InstructionValue>(&ssa.Values()[i].origin);
+        hole_payload = written && flow.nodes[written->instruction.value].phase == ExceptionPhase::kCatch &&
+            values.Facts()[i].Contains(VmValueKind::kHole);
+      }
+    const auto* failure = std::get_if<ExceptionInputFailure>(&verified);
+    if (hole_payload || (failure && failure->kind == ExceptionInputError::kInternalValue)) {
       // Preserve every successful plan. A caught explicit throw may carry a
       // branch-proven subset of its unrefined SSA domain; never upgrade loads,
       // pending external exceptions, or the value's other uses globally.
-      input_gap = PhasedInputFailure{*failure, quota.Bytes(), quota.Work() + failure->work_units, failure->pc};
-      quota.Step(failure->work_units);
+      if (failure) {
+        input_gap = PhasedInputFailure{*failure, quota.Bytes(), quota.Work() + failure->work_units, failure->pc};
+        quota.Step(failure->work_units);
+      }
       IdfQuota refined_work{quota.Remaining().work};
       auto refined = PhaseResult<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
           refined_work, {quota.Remaining().bytes}, kSourcePendingExceptions, loads, {},

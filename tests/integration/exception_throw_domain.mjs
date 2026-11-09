@@ -40,17 +40,8 @@ if(actual.Tool)assert.equal(new actual.Tool().good(),7);console.log(count);`);
   run(engine,[join(fixtures,name+(mode==='O0'?'':'.default')+'.abc'),out,'--value-source',...flags]);
   const [r]=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
   // Default builds record zero-size handlers (extent inferred from the normal
-  // join) and empty protected ranges (inactive). The nested handler build then
-  // runs the same oracle as O0. The optimized for-of layouts now prove their
-  // regions (the back-edge jump after the protected range joins the body) and
-  // keep a later typed refusal: every break stops at the completion-port
-  // activation check.
-  if(mode==='default' && name!=='handler') {
-   assert.equal(r.source_status,3,JSON.stringify(r));
-   assert.deepEqual(r.source_failure.causes,
-     [{domain:'abcd::source::PhasedMethodError',value:6},{domain:'abcd::source::ExceptionControlError',value:4},{domain:'abcd::source::CompletionPortError',value:4}]);
-   ++refused;continue;
-  }
+  // join) and empty protected ranges (inactive). Every build, including the
+  // optimized for-of layouts with their spills, runs the same behavior oracle.
   if((name==='close'||name==='member'||name==='loop')) {
    assert.equal(r.source_status,0,JSON.stringify(r));++published;
    const output=join(out,r.source);run(process.execPath,['--check',output]);
