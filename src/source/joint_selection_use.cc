@@ -14,6 +14,9 @@ bool Pure(const ValueOp& op) {
 bool Kept(const OpEvaluation& placement) {
   return placement.kind==EvaluationKind::kRoot && placement.temporary==TemporaryReason::kMultipleUses;
 }
+bool Saved(const OpEvaluation& placement) {
+  return placement.kind==EvaluationKind::kRoot && placement.temporary==TemporaryReason::kCrossRegionValue;
+}
 bool PredicateInput(const ValueProgram& graph,const EvaluationPlan& plan,const OperandUse& use) {
   const auto* owner=std::get_if<OpId>(&use.owner); if(!owner) return false;
   const auto& op=graph.ops[owner->value];
@@ -86,7 +89,7 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
       const auto owner=std::get<OpId>(occurrence.owner);
       if(const auto property=MemberProperty(graph,plan,owner);property && BeforeLogicalFusion(graph,plan,property->value).kind==EvaluationKind::kRoot && BeforeLogicalFusion(graph,plan,property->value).temporary==TemporaryReason::kCrossRegionValue) roots[i]=owner;
       const auto placement=BeforeLogicalFusion(graph,plan,owner.value);
-      if(graph.ops[owner.value].result && (placement.kind==EvaluationKind::kInline || Kept(placement)))
+      if(graph.ops[owner.value].result && (placement.kind==EvaluationKind::kInline || Kept(placement) || Saved(placement)))
         parents[i]=graph.ops[owner.value].result;
       // A value stored by a literal field belongs to that literal.
       else if(const auto base=LiteralBase(graph,owner); base && use->value==graph.ops[owner.value].first_use.value+1)

@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/argument_selection_trees/argument_selection_trees-default.abc",
+   "sha256": "e02defcfc545e9fda1a9be56915c1654b46b3b014bbd5503da75bec064846123",
+   "source": "tests/fixtures/isa/argument_selection_trees/argument_selection_trees.js",
+   "source_sha256": "15bd78815bdffd855ffca9e561a0fc9e5cfbfc2b4b724e3ec34a322ff3bd14bb",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=argument_selection_trees",
+    "--source-file=argument_selection_trees.js",
+    "--output=tests/fixtures/isa/argument_selection_trees/argument_selection_trees-default.abc",
+    "tests/fixtures/isa/argument_selection_trees/argument_selection_trees.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/argument_selection_trees/argument_selection_trees-o0.abc",
+   "sha256": "08dddf04d776a5ab49a3c70543517189c1ad0b5166221bdfdc448e50614ceaa6",
+   "source": "tests/fixtures/isa/argument_selection_trees/argument_selection_trees.js",
+   "source_sha256": "15bd78815bdffd855ffca9e561a0fc9e5cfbfc2b4b724e3ec34a322ff3bd14bb",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=argument_selection_trees",
+    "--source-file=argument_selection_trees.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/argument_selection_trees/argument_selection_trees-o0.abc",
+    "tests/fixtures/isa/argument_selection_trees/argument_selection_trees.js"
+   ]
+  }
+ ]
+}

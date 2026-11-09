@@ -6,6 +6,7 @@
 #include "phase_evaluation.h"
 #include "call_plan.h"
 #include "module_evaluation.h"
+#include "reference_arguments.h"
 #include <bit>
 
 namespace abcd::source {
@@ -224,6 +225,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     while(count){budget.Step();const auto id=header_path[--count];index.headers[id.value]=header;terminals[id.value]=terminal;header_state[id.value]=2;}
   }
   }
+  const ReferenceArguments references(graph, plan, budget);
   for (const auto& region : regions) {
     budget.Step(); if (region.parent || !region.complete_phi) continue;
     const auto next = index.headers[region.join.value];
@@ -233,12 +235,14 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     if(consumer.reason==SelectionExitReason::kCrossBlock && consumer.witness && !consumer.use) {
       const auto& use=graph.uses[consumer.witness->value];
       const auto* owner=std::get_if<OpId>(&use.owner);
-      const auto property=owner ? MemberProperty(graph,plan,*owner) : std::nullopt;
-      if(property && use.role==OperandRole::kArgument) {
-        const auto read=BeforeLogicalFusion(graph,plan,property->value);
+      // Any occurrence in an unmet Reference's argument tree, evaluated after
+      // that callee read; the route's interval proof decides the rest.
+      const auto call=owner ? references.ArgumentCall(use) : std::nullopt;
+      const auto read=call ? MemberProperty(graph,plan,*call) : std::nullopt;
+      if(read && *read<region.branch) {
         std::size_t count=0;for(auto at=graph.values[region.merged.value].first_use;at;at=graph.uses[at->value].next){budget.Step();if(graph.uses[at->value].life==ValueLife::kLive)++count;}
         const auto shape=DescribeEvaluation(graph.ops[owner->value].operation);
-        if(read.kind==EvaluationKind::kRoot && read.temporary==TemporaryReason::kCrossRegionValue && count==1 &&
+        if(count==1 &&
             shape && !shape->NeedsSnapshot(use.role) && !PredicateSnapshot(graph,graph.ops[owner->value],use.operand)) {
           consumer={SelectionExitKind::kUnique,SelectionExitReason::kNone,consumer.witness,{},{},{}};
           consumer.reference_only=true;
@@ -981,13 +985,20 @@ struct ReferenceRouteIndex {
     }
     for (const auto root : roots) { budget.Step(); if (root) ++owner_starts[root->value+1]; }
     const auto order = SelectionOrder(graph, regions, budget);
+    // A selection finished before the callee read is an earlier value of the
+    // argument tree, already saved; it is no part of this Reference's interval.
+    const auto member = [&](const SelectionRegion& region, OpId owner) {
+      if (!roots[owner.value]) return false;
+      const auto read = MemberProperty(graph, plan, *roots[owner.value]);
+      return read && *read < region.branch;
+    };
     for (const auto r: order) {
       budget.Step(); const auto& region = regions[r];
       const auto use = index.consumers[region.branch.value].InlineUse();
       if (region.parent || !region.complete_phi || !use || (!proposed && !index.consumers[region.branch.value].reference_only &&
           (plan.logical_values.empty() || plan.logical_values[region.merged.value] != region.branch))) continue;
       const auto owner = std::get<OpId>(graph.uses[use->value].owner);
-      if (roots[owner.value]) ++region_starts[roots[owner.value]->value+1];
+      if (member(region, owner)) ++region_starts[roots[owner.value]->value+1];
     }
     for (std::size_t i=1;i<owner_starts.size();++i) {
       budget.Step(); owner_starts[i]+=owner_starts[i-1]; region_starts[i]+=region_starts[i-1];
@@ -1004,7 +1015,7 @@ struct ReferenceRouteIndex {
       if(region.parent || !region.complete_phi || !use || (!proposed && !index.consumers[region.branch.value].reference_only &&
           (plan.logical_values.empty() || plan.logical_values[region.merged.value]!=region.branch))) continue;
       const auto owner=std::get<OpId>(graph.uses[use->value].owner);
-      if(roots[owner.value]) members[next_region[roots[owner.value]->value]++]=r;
+      if(member(region,owner)) members[next_region[roots[owner.value]->value]++]=r;
     }
   }
   std::span<const OpId> Owners(OpId call) const { return std::span{owners}.subspan(owner_starts[call.value],owner_starts[call.value+1]-owner_starts[call.value]); }

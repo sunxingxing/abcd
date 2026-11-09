@@ -51,10 +51,28 @@ console.log(JSON.stringify({count,trace}));`);
     writeFileSync(wrong,text.replaceAll('$arg0.invoke(','(0, $arg0.invoke)('));
     assert.notEqual(run(process.execPath,[runner,wrong]),expected);
   }
-  // Retained phi predicate/keep-edge consumption has not been widened.
-  const blocked=join(temp,'retained');run(engine,[join(fixture,'retained.abc'),blocked,'--value-source','--language-source']);
-  const refusal=JSON.parse(readFileSync(join(blocked,'manifest.json'))).records.find(r=>r.source_status===3);
-  assert.ok(refusal?.source_failure?.call_reference);
-  assert.equal(refusal.source_failure.call_reference.kind,1);
-  console.log('3456 engine-output/original scenarios passed (O0/default), receiver mutation observed; retained joint-use refusal kept');
+  // Sibling retained selections inside one argument expression: the Reference
+  // stays native and every coercion and getter keeps its original order.
+  const retained=join(temp,'retained');run(engine,[join(fixture,'retained.abc'),retained,'--value-source','--language-source']);
+  const published=JSON.parse(readFileSync(join(retained,'manifest.json'))).records.find(r=>r.source_status===0);
+  assert.ok(published);
+  const siblings=join(temp,'siblings.mjs');
+  writeFileSync(siblings,`
+const m=await import(process.argv[2]);const trace=[];let count=0;
+for(const first of [0,'a',null])for(const second of [0,'b',undefined])for(const fallback of ['f',0])
+for(const mode of ['normal','callee-throw','noncallable','prefix-throw','middle-throw','child-throw','replace']) {
+  let calls=0;const receiver={};
+  Object.defineProperty(receiver,'invoke',{configurable:true,get(){trace.push('callee');if(mode==='callee-throw')throw new RangeError();if(mode==='noncallable')return 1;
+    return function(v){trace.push(['invoke',this===receiver,v]);return v;};}});
+  const child=()=>{const n=calls++;trace.push(['child',n]);if(mode==='child-throw'&&n===1)throw new EvalError();if(mode==='replace')Object.defineProperty(receiver,'invoke',{configurable:true,value(){trace.push('wrong');}});return n?second:first;};
+  const input={get prefix(){trace.push('prefix');if(mode==='prefix-throw')throw new SyntaxError();return 'p';},get middle(){trace.push('middle');if(mode==='middle-throw')throw new URIError();return 'm';}};
+  try{trace.push(['result',m.siblings(receiver,child,fallback,input)]);}catch(e){trace.push(['error',e.constructor.name]);}++count;
+}
+console.log(JSON.stringify({count,trace}));`);
+  const originalSiblings=join(temp,'retained-original.mjs');writeFileSync(originalSiblings,readFileSync(join(fixture,'retained.js')));
+  const siblingsExpected=run(process.execPath,[siblings,originalSiblings]);assert.equal(JSON.parse(siblingsExpected).count,126);
+  const siblingsSource=join(retained,published.source);assert.equal(run(process.execPath,[siblings,siblingsSource]),siblingsExpected);
+  const siblingsText=readFileSync(siblingsSource,'utf8');const siblingsWrong=join(temp,'siblings-wrong.mjs');
+  writeFileSync(siblingsWrong,siblingsText.replaceAll('$arg0.invoke(','(0, $arg0.invoke)('));assert.notEqual(run(process.execPath,[siblings,siblingsWrong]),siblingsExpected);
+  console.log('3456+126 engine-output/original scenarios passed (O0/default/retained), receiver mutations observed');
 } finally {rmSync(temp,{recursive:true,force:true});}

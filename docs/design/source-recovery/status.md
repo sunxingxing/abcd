@@ -5,6 +5,20 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：同一成员调用实参内的多个条件（`CallReferenceError` / `kCrossRegionValue`）（2026-11-09，cc）
+
+- 本地可复现：`o.m(a?.p + b?.q)`、`o.m('s' + (a?.p ?? 'x') + 't' + (c ?? 'y'))`、`o.m(a.l?.p || a.r?.q)`。普通流以前只把直接作为实参的选择纳入成员引用路线；
+  选择落在实参表达式内部（二元运算的左操作数、跨后续选择保存的中间值、`||` 的右臂是另一个选择）时找不到消费者，`o.m` 的读取只能留作跨区临时值。
+- 修正（都是对已有路线的扩展，没有新增并行机制）：
+  - `ReferenceArguments` 记录每个操作属于哪个成员调用的实参树，并沿 `kCrossRegionValue` 的唯一使用继续传播；
+  - `IndexSelections` 对实参树内任意位置的跨块使用都给出 reference-only 消费者，前提是该选择在对应 callee 读取之后求值；选择在读取之前完成的，不进入路线；
+  - `FindJointSelectionUses` 沿跨区保存的中间值继续向上找所属调用；
+  - 条件表达式的臂是嵌套选择时，复用其自身的区域证明，不再要求字面量证明。
+- 取舍：试过“按嵌套层反复重建区域”和“臂头允许常量”，可再多 4 个记录，但 `o.m(a ? n.q(b ? 1 : 2) : 3)` 仍在后续的树流检查失败，未纳入。
+- 既有测试调整：`joint_selection` 的 `booleanNormalized-O0` 和 `logical_reference_routes` 的 `retained.abc` 以前断言拒绝，现在能发布且文本与源码一致，改为正向差分（后者新增 126 个场景）。
+- 剩余：`a?.p ?? b?.q ?? 'z'`（默认优化）；条件臂里的成员调用或对象字面量（`o.m(a ? n.q(b ? 1 : 2) : 3)`、`o.m(a ? 0 : {x: b ? 1 : 2})`）；phased 流的 `o.m?.(a)`、`o.m(a?.b || c)`、`o.m(g(a) ?? c)`；后缀更新实参 `o.m(x++)`。
+- 证据：新 fixture `tests/fixtures/isa/argument_selection_trees`（默认与 `-O0`）；Node 差分 394 个 case；5 个变异全部捕获。big.abc 11,299 → 11,326，零回退、零文本变化；cohort `csr170/def` 与 `csr166/def` 零回退、零文本变化；ctest（`build/regression`）只有两个已知失败。
+
 ## big.abc：try/async 中成员调用实参的 `a ?? b`（回退值已可用，`CallReferenceError` / `kCrossRegionValue`）（2026-11-09，cc）
 
 - 本地可复现：`try { return o.m(a ?? b); } catch …` 与 `async function f(o, a, b) { return o.m(a ?? b); }`。回退值是已有寄存器时，es2abc 在两条
