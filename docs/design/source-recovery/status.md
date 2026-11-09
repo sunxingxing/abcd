@@ -5,6 +5,13 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：`&&` 右侧的 `||` 末臂是计算表达式的条件（`TreeObligation` 3 / `kPrefixArms`）（2026-11-10，cc）
+
+- 现象：`if (x || (a && (y || t.f < a)))` 这类条件，内层选择的一臂是保留值（谓词自身的快照），另一臂是计算表达式。`logical_regions.cc` 要求另一臂也是快照或子选择，否则只接受字面量证明，于是该选择没有形成区域，留下无法归属的分支。
+- 修正：字面量证明只保留给“未满足的成员引用实参”这一原有场景。值只被语句条件读取一次时，`operand()` 已证明两臂封闭，由后续的区间、树和流检查负责其余约束。
+- 证据：新增 fixture `nested_conditions`（默认构建，4 个函数，Node 差分 2048 个用例，比较结果和属性读取顺序，3 个变异全部捕获；-O0 产物走另一种布局，仍被拒绝）。big.abc 11,893 → 11,898（+5），零回退；321 处文本变化，其中 275 处只是临时名编号不同，46 处是等价改写（`if` 合并为逻辑表达式、临时赋值并入条件）。cohort 零回退，3 个文件只有编号变化。ctest 仅两个已知失败（`file_generator_return_source_test`、`file_generator_return_loop_source_test`）。
+- 剩余：`TreeObligation` 3（91 条）。
+
 ## big.abc：带实例字段或返回方法字面量的 class 自引用（`InternalValueReason` 6）（2026-11-10，cc）
 
 - 现象：静态字段读类自身时，自引用证明要求 class 创建之后、static initializer 之前没有其他闭包或调用。带实例字段的 class 在这段区间里有一次 `definemethod instance_initializer` 和一次写入 lexical 槽，因此被拒绝。成员方法内的对象字面量带方法时，证明用的 `ReadObjectBuffer` 只接受纯数据字面量，也被拒绝。

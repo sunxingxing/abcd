@@ -1,0 +1,20 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/nested_conditions/conditions-default.abc",
+   "sha256": "98c0ec88e77d367f21384b09610cb8f7ea79b843ede2eaa16fb33133b791da11",
+   "source": "tests/fixtures/isa/nested_conditions/conditions.js",
+   "source_sha256": "d7a25f78c176739f794033d21bc3eef7bf6db86a64ef0ba9a3ee1d7414d0435d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=nested_conditions",
+    "--source-file=conditions.js",
+    "--output=tests/fixtures/isa/nested_conditions/conditions-default.abc",
+    "tests/fixtures/isa/nested_conditions/conditions.js"
+   ]
+  }
+ ]
+}
