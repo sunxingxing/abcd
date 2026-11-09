@@ -83,6 +83,11 @@ class DefaultBody {
       std::uint32_t length, analysis::SemanticBudget budget = {});
   // A formal at `length` whose only default evidence is a removed comparison
   // with undefined at the start of block 0 (after the environment prologue).
+  // No default could move: the body keeps its tests exactly as compiled and
+  // the first defaulted formal is written `= undefined` only to keep `length`.
+  [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildLengthMarker(
+      const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length,
+      analysis::SemanticBudget budget = {});
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildDeadUndefined(
       const analysis::ValueProgram&, const ParameterPlan&, std::uint32_t length,
       analysis::SemanticBudget budget = {});
