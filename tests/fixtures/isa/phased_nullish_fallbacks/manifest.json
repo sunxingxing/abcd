@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_nullish_fallbacks/fallbacks-default.abc",
+   "sha256": "ba80e8d73d1998acb2e223144e0a6643713bb49e48e2f41b6965d2ac7b433d67",
+   "source": "tests/fixtures/isa/phased_nullish_fallbacks/fallbacks.js",
+   "source_sha256": "091b5a5ca9bfc1ec844f40a2e431f64c62d6f5003c9c5dc75af0e328219cfa61",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedNullishFallbacks",
+    "--source-file=fallbacks.js",
+    "--output=tests/fixtures/isa/phased_nullish_fallbacks/fallbacks-default.abc",
+    "tests/fixtures/isa/phased_nullish_fallbacks/fallbacks.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_nullish_fallbacks/fallbacks-o0.abc",
+   "sha256": "f36e182cf039a7d77b2de291813a2f67a9197e51a05b19172bd7cd348cdafd77",
+   "source": "tests/fixtures/isa/phased_nullish_fallbacks/fallbacks.js",
+   "source_sha256": "091b5a5ca9bfc1ec844f40a2e431f64c62d6f5003c9c5dc75af0e328219cfa61",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedNullishFallbacks",
+    "--source-file=fallbacks.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_nullish_fallbacks/fallbacks-o0.abc",
+    "tests/fixtures/isa/phased_nullish_fallbacks/fallbacks.js"
+   ]
+  }
+ ]
+}
