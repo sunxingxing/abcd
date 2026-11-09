@@ -11,6 +11,9 @@ bool Pure(const ValueOp& op) {
   return op.normal==LanguageEffect::kNone && op.before_throw==LanguageEffect::kNone &&
       op.exceptional==ExceptionalCompletion::kImpossible;
 }
+bool Kept(const OpEvaluation& placement) {
+  return placement.kind==EvaluationKind::kRoot && placement.temporary==TemporaryReason::kMultipleUses;
+}
 bool PredicateInput(const ValueProgram& graph,const EvaluationPlan& plan,const OperandUse& use) {
   const auto* owner=std::get_if<OpId>(&use.owner); if(!owner) return false;
   const auto& op=graph.ops[owner->value];
@@ -71,14 +74,19 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
   }
   for(std::size_t i=0;i<uses.size();++i) {
     budget.Step();const auto& set=uses[i];
-    const bool joint=std::holds_alternative<PhiDefinition>(graph.values[i].origin) && set.keep && set.predicates && !set.invalid;
+    // A tested-and-kept operation result (`o[k] ?? d`) routes like a joint phi;
+    // only phis are published below.
+    const auto* produced=std::get_if<OpResult>(&graph.values[i].origin);
+    const bool kept_root=produced && Kept(BeforeLogicalFusion(graph,plan,produced->op.value));
+    const bool joint=(std::holds_alternative<PhiDefinition>(graph.values[i].origin) || kept_root) && set.keep && set.predicates && !set.invalid;
     const auto use=joint?set.keep:!set.other?set.only:std::nullopt;if(!use)continue;
     const auto& occurrence=graph.uses[use->value];
     if(const auto* phi=std::get_if<ValueId>(&occurrence.owner)) parents[i]=*phi;
     else {
       const auto owner=std::get<OpId>(occurrence.owner);
       if(const auto property=MemberProperty(graph,plan,owner);property && BeforeLogicalFusion(graph,plan,property->value).kind==EvaluationKind::kRoot && BeforeLogicalFusion(graph,plan,property->value).temporary==TemporaryReason::kCrossRegionValue) roots[i]=owner;
-      if(graph.ops[owner.value].result && BeforeLogicalFusion(graph,plan,owner.value).kind==EvaluationKind::kInline)
+      const auto placement=BeforeLogicalFusion(graph,plan,owner.value);
+      if(graph.ops[owner.value].result && (placement.kind==EvaluationKind::kInline || Kept(placement)))
         parents[i]=graph.ops[owner.value].result;
       // A value stored by a literal field belongs to that literal.
       else if(const auto base=LiteralBase(graph,owner); base && use->value==graph.ops[owner.value].first_use.value+1)

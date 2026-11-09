@@ -36,7 +36,8 @@ super_captured_this (super member reads/calls in methods whose closures capture 
 undefined_defaults (`x = undefined` defaults of unused formals, kept by es2abc only as a dead comparison) and
 try_default_captures (literal defaults of try/async functions whose bodies then read enclosing environments) and
 empty_literal_defaults (`= {}` / `= []` parameter defaults) and
-phased_empty_defaults (`= {}` / `= []` defaults of try and async functions).
+phased_empty_defaults (`= {}` / `= []` defaults of try and async functions) and
+nested_nullish_arguments (`??` nested in the tested operand of another `??` as a member-call argument).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -66,7 +67,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'array_selections': 'array_selections.mjs', 'buffered_array_selections': 'buffered_array_selections.mjs',
           'phased_rest_constructor': 'phased_rest_constructor.mjs', 'super_captured_this': 'super_captured_this.mjs',
           'undefined_defaults': 'undefined_defaults.mjs', 'try_default_captures': 'try_default_captures.mjs',
-          'empty_literal_defaults': 'empty_literal_defaults.mjs', 'phased_empty_defaults': 'phased_empty_defaults.mjs'}
+          'empty_literal_defaults': 'empty_literal_defaults.mjs', 'phased_empty_defaults': 'phased_empty_defaults.mjs',
+          'nested_nullish_arguments': 'nested_nullish_arguments.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

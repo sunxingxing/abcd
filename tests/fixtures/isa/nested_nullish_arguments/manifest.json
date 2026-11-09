@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/nested_nullish_arguments/nested-default.abc",
+   "sha256": "4249e2b0374d94604be79be8e91fd9c2e4aed3fe7fba2a8ed69a0fe8732fc490",
+   "source": "tests/fixtures/isa/nested_nullish_arguments/nested.js",
+   "source_sha256": "56049e88677a39918f232526f3bd2fbbde9bc51eb02d768d1b55e2858b42e027",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=nestedNullishArguments",
+    "--source-file=nested.js",
+    "--output=tests/fixtures/isa/nested_nullish_arguments/nested-default.abc",
+    "tests/fixtures/isa/nested_nullish_arguments/nested.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/nested_nullish_arguments/nested-o0.abc",
+   "sha256": "191cbbecb9255c353708607736d92ba328a6e403e804a633f16ad9a643d976aa",
+   "source": "tests/fixtures/isa/nested_nullish_arguments/nested.js",
+   "source_sha256": "56049e88677a39918f232526f3bd2fbbde9bc51eb02d768d1b55e2858b42e027",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=nestedNullishArguments",
+    "--source-file=nested.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/nested_nullish_arguments/nested-o0.abc",
+    "tests/fixtures/isa/nested_nullish_arguments/nested.js"
+   ]
+  }
+ ]
+}

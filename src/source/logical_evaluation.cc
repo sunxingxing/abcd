@@ -930,6 +930,26 @@ struct ReferenceRouteIndex {
       if(!region.parent && region.complete_phi && use)
         parents[region.branch.value]=std::get<OpId>(graph.uses[use->value].owner);
     }
+    // `X ?? d`: X is tested and kept through the join, so it has no single
+    // consumer, yet it is evaluated only for this selection's consumer. A
+    // selection inside X joins that consumer's route; the interval checks it.
+    {
+      std::vector<std::optional<OpId>> kept;
+      budget.Array(kept, graph.values.size());
+      for (const auto& region : regions) {
+        budget.Step(); const auto use = index.consumers[region.branch.value].InlineUse();
+        if (!region.parent && region.complete_phi && use) kept[region.merged.value] = std::get<OpId>(graph.uses[use->value].owner);
+      }
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        budget.Step(); if (parents[i] || !graph.ops[i].result) continue;
+        const auto original = BeforeLogicalFusion(graph, plan, i);
+        if (original.kind != EvaluationKind::kRoot || original.temporary != TemporaryReason::kMultipleUses) continue;
+        for (auto at = graph.values[graph.ops[i].result->value].first_use; at; at = graph.uses[at->value].next) {
+          budget.Step(); const auto* phi = std::get_if<ValueId>(&graph.uses[at->value].owner);
+          if (phi && graph.uses[at->value].life == ValueLife::kLive && kept[phi->value]) { parents[i] = kept[phi->value]; break; }
+        }
+      }
+    }
     // A literal aggregate is one argument of its consumer: its field
     // definitions belong to the allocation, the allocation to that consumer,
     // so selections stored into the fields join the consumer's reference.

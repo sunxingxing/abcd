@@ -1,9 +1,23 @@
 # 当前状态
 
-更新时间：2026-11-04。本页只记录当前事实、阻塞项和证据索引。
+更新时间：2026-11-09。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
+
+## big.abc：成员调用实参中嵌套在被测操作数内的 `??`（`CallReferenceError` / `kCrossRegionValue`）（2026-11-09，cc）
+
+- 本地可复现：`m.set(o[c ?? ''] ?? 'r')`、`m.set(o[c?.k ?? ''] ?? 'r')`。外层 `??` 的被测值 `o[…]` 被两个测试和 keep 边共同使用，
+  不是单一消费者，于是内层选择既进不了成员调用的实参集合（裸臂的条件表达式被拒），也进不了引用路线；`o.set` 的读取
+  只能留作跨区临时值。
+- 修正（均只是发现/路线，区间证明与独立校验不变）：
+  - `ReferenceArguments`：多用途根值经 keep 边流入“唯一用途是实参”的 phi 时，算作该实参的一部分（每个 phi 最多看两个 use）。
+  - `ReferenceRouteIndex`：这样的值把路线接到所在选择的消费者上，内外两个选择进入同一条引用路线。
+  - `FindJointSelectionUses`：同样穿过被测并保留的操作结果，覆盖内层是 `?.` 的形状；发布仍只限 phi。
+- 剩余：手写括号的 `(x?.a)?.b` 作为实参、提升常量的 `(c ?? 1) ?? 'r'`。该组（547 个记录）绝大部分不是本形状，本次仅净增 4 个。
+- 证据：新 fixture `tests/fixtures/isa/nested_nullish_arguments`（默认与 `-O0`，旧二进制拒绝）；Node 差分 59 个 case（接收者、callee
+  先读、getter 次序、各层 null/undefined/假值）；5 个变异全部捕获。big.abc 11,291 → 11,295，零回退、零文本变化；cohort 零回退、零文本
+  变化；ctest（`build/regression`）只有两个已知失败。
 
 ## big.abc：`= {}` / `= []` 默认值，以及 try/async 函数中读取外层环境的字面量默认值（2026-11-05，cc）
 
