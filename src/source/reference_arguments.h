@@ -55,9 +55,36 @@ struct ReferenceArguments {
     for (std::size_t i = graph.ops.size(); i-- > 0;) {
       budget.Step();
       const auto placement = BeforeLogicalFusion(graph, evaluation, i);
+      if (placement.kind == EvaluationKind::kPredicateSnapshot ||
+          (placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kMultipleUses)) {
+        arguments[i] = arguments[i] || KeptIntoArgument(graph, i, budget);
+        continue;
+      }
       if (placement.kind != EvaluationKind::kInline || !placement.consumer) continue;
       arguments[i] = arguments[i] || Contains(graph.uses[placement.consumer->value]);
     }
+  }
+  // `X ?? d` as an argument: X is a predicate snapshot, read by the tests and
+  // kept through the join. A selection inside X (`o[c ?? ''] ?? d`) belongs to
+  // the same argument. Each phi is asked for at most two uses.
+  bool KeptIntoArgument(const analysis::ValueProgram& graph, std::size_t op, TreeCheckBudget& budget) const {
+    const auto& result = graph.ops[op].result;
+    if (!result) return false;
+    for (auto use = graph.values[result->value].first_use; use; use = graph.uses[use->value].next) {
+      budget.Step();
+      const auto* phi = std::get_if<analysis::ValueId>(&graph.uses[use->value].owner);
+      if (!phi || graph.uses[use->value].life != analysis::ValueLife::kLive) continue;
+      const analysis::OperandUse* only = nullptr;
+      bool single = true;
+      for (auto out = graph.values[phi->value].first_use; out && single; out = graph.uses[out->value].next) {
+        budget.Step();
+        if (graph.uses[out->value].life != analysis::ValueLife::kLive) continue;
+        single = !only;
+        only = &graph.uses[out->value];
+      }
+      if (single && only && Contains(*only)) return true;
+    }
+    return false;
   }
   bool Contains(const analysis::OperandUse& use) const {
     const auto* owner = std::get_if<analysis::OpId>(&use.owner);
