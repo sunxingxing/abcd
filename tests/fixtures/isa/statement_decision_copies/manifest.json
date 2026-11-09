@@ -1,0 +1,20 @@
+{
+ "fixtures": [
+  {
+   "path": "loop-dynamic1206.abc",
+   "sha256": "bfd816456d3f41e9b6067796775a577449a19a1240e7b1099fb8d9104f8043cd",
+   "source": "loop.js",
+   "source_sha256": "f4b1257b8dcffc34cd2034cd045877cab6de20c3a7b25b26039f1a74bfb075ed",
+   "origin": "constructed",
+   "profile": "DYNAMIC1206"
+  },
+  {
+   "path": "loop-dynamic2400.abc",
+   "sha256": "a8674d19b5029d2dd34b39ccd3b67527c85d4044824e9f1ba534cd5fe70475e5",
+   "source": "loop.js",
+   "source_sha256": "f4b1257b8dcffc34cd2034cd045877cab6de20c3a7b25b26039f1a74bfb075ed",
+   "origin": "constructed",
+   "profile": "DYNAMIC2400"
+  }
+ ]
+}

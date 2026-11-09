@@ -891,8 +891,7 @@ class FlowCheck {
     bool selected_taken = root.arms->taken.has_value();
     while (true) {
       budget_.Step(); const auto& source = DecisionBlock(*part);
-      Require(!edges_->HasCopies(source.first_edge) &&
-          !edges_->HasCopies(analysis::EdgeId{source.first_edge.value + 1}), Error::kControl);
+      const bool copies = DecisionCopies(source);
       const auto branch = DecisionPredicate(*part);
       const TreeOriginId here{graph_.ops[branch.value].origin.value};
       const auto& block = sequences_.Block(parent);
@@ -905,10 +904,18 @@ class FlowCheck {
           std::get<SymbolTarget>(assignment->target).symbol == saved &&
           tree_.expressions[expression->expression.value].origin == here, Error::kSnapshot);
       decision_expressions_[expression->expression.value] = 1;
-      if (part != &root) Require(flow_.expressions[branch.value] == assignment->value, Error::kPlacement);
-      flow_.expressions[branch.value] = assignment->value;
+      auto predicate_value = assignment->value;
+      if (copies) {
+        const auto* choice = std::get_if<ConditionalExpr>(&tree_.expressions[predicate_value.value].expression);
+        Require(choice, Error::kControl);
+        edges_->Decision(analysis::EdgeId{source.first_edge.value + (selected_taken ? 0U : 1U)}, choice->consequent, true);
+        edges_->Decision(analysis::EdgeId{source.first_edge.value + (selected_taken ? 1U : 0U)}, choice->alternate, false);
+        predicate_value = choice->condition;
+      }
+      if (part != &root) Require(flow_.expressions[branch.value] == predicate_value, Error::kPlacement);
+      flow_.expressions[branch.value] = predicate_value;
       flow_.branch_polarity[branch.value] = selected_taken ? BranchPolarity::kTaken : BranchPolarity::kFallthrough;
-      for (std::uint8_t e = 0; e < source.edge_count; ++e) {
+      for (std::uint8_t e = 0; !copies && e < source.edge_count; ++e) {
         budget_.Step();
         if (part == &root && e == (root.arms->taken ? 0U : 1U)) continue;
         if (!part->decision && (selected_taken ? part->arms->fallthrough : part->arms->taken) &&
@@ -945,14 +952,14 @@ class FlowCheck {
     DecisionRead(final->condition, saved);
     const auto& first = DecisionBlock(root);
     Arm(root.arms->taken ? root.arms->taken : root.arms->fallthrough, final->consequent, origin,
-        analysis::EdgeId{first.first_edge.value + (root.arms->taken ? 0U : 1U)}, pending);
+        analysis::EdgeId{first.first_edge.value + (root.arms->taken ? 0U : 1U)}, pending, !DecisionCopies(first));
     const auto fallback = selected_taken ? part->arms->fallthrough : part->arms->taken;
     Require(fallback.has_value() == final->alternate.has_value(), Error::kControl);
     if (fallback) {
       const auto& last = DecisionBlock(*part);
       const auto predicate = DecisionPredicate(*part);
       Arm(fallback, *final->alternate, TreeOriginId{graph_.ops[predicate.value].origin.value},
-          analysis::EdgeId{last.first_edge.value + (selected_taken ? 1U : 0U)}, pending);
+          analysis::EdgeId{last.first_edge.value + (selected_taken ? 1U : 0U)}, pending, !DecisionCopies(last));
     }
   }
   bool DecisionCopies(const analysis::WorkBlock& block) const {

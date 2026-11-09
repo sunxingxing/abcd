@@ -1602,12 +1602,12 @@ class TreeBuilder {
     while (true) {
       Step(); WitnessScope predicate_witness(*this, TreeObligation::kDecisionPrefix, At(branch));
       const auto& block = DecisionBlock(*part);
-      RequireNoCopies(block.first_edge);
-      RequireNoCopies(analysis::EdgeId{block.first_edge.value + 1});
       const TreeOriginId here{graph_.ops[branch.value].origin.value};
       RequireDecision(forest_.operations[branch.value].has_value(), DecisionPrefixError::kStatementExpression, Error::kOwnership);
-      const auto save = DecisionExpression(AssignmentExpr{SymbolTarget{saved},
-          *forest_.operations[branch.value]}, here);
+      // A predicate is evaluated once; each edge's phi copies run in the
+      // matching arm of its conditional before the Boolean outcome is saved.
+      const auto saved_value = DecisionEdges(block, *forest_.operations[branch.value], selected_taken, here);
+      const auto save = DecisionExpression(AssignmentExpr{SymbolTarget{saved}, saved_value}, here);
       Append(current, Statement(ExpressionStmt{save}, here));
       if (!part->decision) break;
       const auto read = DecisionExpression(SymbolExpr{saved}, here);
@@ -1633,13 +1633,13 @@ class TreeBuilder {
     const auto& first = DecisionBlock(root);
     const auto shared = root.arms->taken ? root.arms->taken : root.arms->fallthrough;
     const auto body = Arm(wrapper, origin, shared,
-        analysis::EdgeId{first.first_edge.value + (root.arms->taken ? 0U : 1U)});
+        analysis::EdgeId{first.first_edge.value + (root.arms->taken ? 0U : 1U)}, !DecisionCopies(first));
     std::optional<StmtId> alternate;
     const auto fallback = selected_taken ? part->arms->fallthrough : part->arms->taken;
     if (fallback) {
       const auto& last = DecisionBlock(*part);
       alternate = drafts_[Arm(wrapper, TreeOriginId{graph_.ops[branch.value].origin.value}, fallback,
-          analysis::EdgeId{last.first_edge.value + (selected_taken ? 1U : 0U)})].statement;
+          analysis::EdgeId{last.first_edge.value + (selected_taken ? 1U : 0U)}, !DecisionCopies(last))].statement;
     }
     const auto condition = DecisionExpression(SymbolExpr{saved}, origin);
     Append(wrapper, Statement(IfStmt{condition, drafts_[body].statement, alternate}, origin));
