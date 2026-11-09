@@ -10,6 +10,7 @@
 - 本地可复现：`constructor(x = 0, y = 0)`、`f(a, b = 0, c = 0)`。es2abc 把相同常量提到第一个测试之前（`ldai 0; sta v0`），各默认值证明都认不出这种形状，函数因 `length` 不符或证明失败被拒。
 - 修正：和 phased 路线同样的办法。所有证明都未命中时，测试和赋值留在函数体，签名只把第一个默认形参写成 `= void 0` 以保持 `length`（`DefaultBody::BuildLengthMarker`）。rest 形参和 generator 不走这条路。
 - 回退分析：第一版使 cohort 回退 16 条（`DerivedProjectionError` 14），都是没有默认值、只是 `length` 小于形参数的隐式转发构造器，判定不合理。修正为函数体确实把该形参和 `undefined` 比较时才加标记。代价是 big.abc 少修 13 条（形参不直接参与比较的形状），后续单独处理。
+- 语义说明：`f(a, b = c, c = 1)` 的默认值读取后面的形参。规范要求抛 `ReferenceError`，但 es2abc 的字节码直接读寄存器，没有 TDZ 检查，方舟上 `f()` 得到 `[undefined, undefined, 1]`。输出保持字节码行为，不写成会引入 TDZ 的原生语法；`parameter_expressions` 的 `later` 用例由断言拒绝改为断言该行为。
 - 证据：新 fixture `tests/fixtures/isa/retained_parameter_defaults`（默认与 `-O0`，旧二进制拒绝）；Node 差分 338 个用例，覆盖 `length`、缺省 / `undefined` / `null` / 假值实参、捕获形参、派生构造器；4 个变异全部捕获。big.abc 11,753 → 11,789（+36），零回退、零文本变化；cohort 不变；`ctest` 只剩两个已知 generator 失败。
 
 ## big.abc：spread 已初始化的捕获变量（`ArrayInitializationError` 11）（2026-11-09，cc）

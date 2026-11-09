@@ -44,9 +44,19 @@ for name in (*cases, "later"):
     assert len(rows)==1, rows
     row=rows[0]
     if name=="later":
-        assert not row["source_complete"] and row.get("source_failure"),row
-        assert row["source_failure"]["causes"]==[{"domain":"abcd::source::DefaultBodyError","value":2}],row
-        report["fixtures"].append({"fixture":name,"refusal":row["source_failure"]})
+        # `b = c` reads a later formal. Native syntax would add a parameter TDZ
+        # the compiled bytecode does not have (it reads the register directly),
+        # so the default stays in the body and keeps the bytecode's behavior.
+        assert row["source_complete"],row
+        emitted=(exported/row["source"]).read_text()
+        assert "$arg1 = void 0" in emitted,emitted
+        js=dest/"later.mjs"
+        js.write_text(emitted)
+        run=dest/"run.mjs"
+        run.write_text("import {f} from './later.mjs';console.log(JSON.stringify([f.length,f(),f(1),f(1,2),f(1,undefined,3),f(1,null,3)]));")
+        observed=json.loads(subprocess.run(["node",str(run)],check=True,text=True,capture_output=True).stdout)
+        assert observed==[1,[None,None,1],[1,None,1],[1,2,1],[1,3,3],[1,None,3]],observed
+        report["fixtures"].append({"fixture":name,"retained_in_body":True})
         continue
     assert row["source_complete"],row
     emitted=(exported/row["source"]).read_text()
