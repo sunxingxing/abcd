@@ -5,6 +5,18 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：try / async 函数中的表达式默认值（`PhasedParameterError` 3）（2026-11-09，cc）
+
+- 本地可复现：`function encode(m, w = Writer.create()) { try { … } catch … }`、`async function f(a, b = g()) { … }`。phased 默认值证书只接受字面量，任何带调用、属性读取、对象字面量或闭包的默认值整个函数都被拒绝。big.abc 中 148 条，其中约 100 条是 protobuf 生成的 `encode`。
+- 修正：不把初始化器搬进签名，默认值测试和赋值按字节码原样留在函数体，签名只写 `= void 0` 以保持函数 `length`：
+  - 前缀中已证明的字面量默认值仍是原生形式；从第一个证明不了的默认值起，它和其后的默认值都留在函数体；
+  - 一个默认值也搬不了时，把位于 `length` 处的形参标记为 `= void 0`（证书字段 `length_marker`）；
+  - 没有新的语义证明：函数体就是原字节码，`undefined` 与缺省本来走同一分支，异常也沿原路径（调用方，或 async 的 reject）；
+  - generator 仍拒绝：默认值在调用时求值，放进函数体会推迟到第一次 `next()`。
+- 取舍：输出是 `function f(a, w = void 0) { if (w !== void 0) … else … }`，语义准确，但不如原生 `w = Writer.create()` 易读。原生形式需要 phased 路线补齐签名内的捕获、模块读取和异常端口，尚未做。
+- 本次发现、未修：try 内 `[a, W]` 这类数组元素读取带 TDZ 检查的外层绑定（`EvaluationError` 5）；默认值之后跟 rest（`f(a, b = g(), ...r)`，`SyntaxResolutionError` 1）；try 内的派生构造器（`DerivedProjectionError` 11）。
+- 证据：新 fixture `tests/fixtures/isa/phased_expression_defaults`（默认与 `-O0`，旧二进制拒绝）；Node 差分 209 个用例，覆盖 `length`、缺省/`undefined`/`null`/`0` 实参、求值顺序、初始化器抛出（try 外、async reject）、捕获形参、方法与构造器；4 个变异全部捕获。`phased_defaults` 中原先断言拒绝的 `effectful` 改为断言成功。big.abc 11,475 → 11,598（+123），零回退、零文本变化；该组 148 条中其余 25 条已转为其他原因。
+
 ## big.abc：含用户 try 的模块中，读取自身的类静态字段（`InternalValueReason` 6）（2026-11-09，cc）
 
 - 本地可复现：模块里有一个用户 `try`（big.abc 中多为每个模块的 `_qf_` 热重载 try）时，模块入口按 phased 读取；`export class A { static y = A.name; }` 的静态初始化器读取类私有环境里的自身，封闭读取被拒，且类内绑定这条路线只为普通创建者实现。
