@@ -41,7 +41,7 @@ class Proof {
       const ExceptionPlan& plan,const IteratorKeys& keys,const IteratorProtocolScan& scan,
       SemanticBudget budget,bool verify,SourceContract contract,const CompletionPorts* ports,CompletionReplay replay):body_(body),profile_(profile),g_(g),in_(in),plan_(plan),keys_(keys),scan_(scan),q_(budget),
       before_(&q_.memory),commit_(&q_.memory),op_(&q_.memory),calls_(&q_.memory),
-      pred_offsets_(&q_.memory),preds_(&q_.memory),marks_(&q_.memory),body_ports_(&q_.memory),body_members_(&q_.memory),verify_(verify),contract_(contract),ports_(ports),replay_(ports?CompletionReplay::kAllProtocols:replay) {
+      pred_offsets_(&q_.memory),preds_(&q_.memory),marks_(&q_.memory),body_ports_(&q_.memory),body_members_(&q_.memory),body_member_nodes_(&q_.memory),verify_(verify),contract_(contract),ports_(ports),replay_(ports?CompletionReplay::kAllProtocols:replay) {
     constexpr std::uint64_t kWorkPerInput=4096;
     const auto n=std::uint64_t(in.flow.nodes.size())+g.uses.size()+g.values.size()+scan.regions.size()+1;
     q_.Require(n<=UINT32_MAX,CloseCompletionError::kResourceLimit);
@@ -91,6 +91,9 @@ class Proof {
     Sort(body_ports_);Sort(body_members_);
     body_ports_.erase(std::unique(body_ports_.begin(),body_ports_.end()),body_ports_.end());
     body_members_.erase(std::unique(body_members_.begin(),body_members_.end()),body_members_.end());
+    for(const auto& member:body_members_){q_.Step();body_member_nodes_.push_back(member.node);}
+    Sort(body_member_nodes_);
+    body_member_nodes_.erase(std::unique(body_member_nodes_.begin(),body_member_nodes_.end()),body_member_nodes_.end());
     std::pmr::vector<CloseObligationResult> ownerships(&q_.memory);ownerships.reserve(entries_.closes.size());
     for(std::size_t r=0;r<entries_.closes.size();++r){q_.Step();ownerships.push_back(Ownership(entries_.closes[r],out.regions[r]));}
     // True nesting, not acquisition count: a protocol is nested when its
@@ -364,7 +367,7 @@ class Proof {
   }
   CloseObligationResult Ownership(const DerivedClose& c,CloseCompletionRegion& r) {
     if(!r.outcomes)return Missing(c,CloseCompletionError::kOwnership);
-    const CloseBodyIndex body_index{&in_.flow,before_,commit_,&body_dom_,body_ports_,body_members_,ports_,replay_};
+    const CloseBodyIndex body_index{&in_.flow,before_,commit_,&body_dom_,body_ports_,body_members_,ports_,replay_,body_member_nodes_};
     auto proof=ProveCloseBoundary(body_,profile_,in_.flow,in_.frame.registers,plan_,scan_,c,r,q_.Remaining(),verify_,&body_index);
     if(const auto* f=std::get_if<CloseCompletionFailure>(&proof))throw *f;
     r.boundary=std::get<CloseBoundaryProof>(std::move(proof));
@@ -399,6 +402,7 @@ class Proof {
   std::pmr::vector<std::uint32_t> marks_;
   std::pmr::vector<CloseBodyPort> body_ports_;
   std::pmr::vector<CloseBodyMember> body_members_;
+  std::pmr::vector<ExceptionNodeId> body_member_nodes_;
   std::uint32_t generation_=0;
   bool verify_;
   SourceContract contract_;

@@ -296,6 +296,10 @@ class Boundary {
       if(witness && entry_dominators_) {
         const auto& members=entry_dominators_->members;
         protocol_read=std::binary_search(members.begin(),members.end(),CloseBodyMember{c_.protocol,*witness},
+            [&](const auto& a,const auto& b){arena_.Step();return a<b;}) ||
+            // The enclosing close reads its own state, restored here. Its
+            // reference proof independently checks the value it reads.
+            std::binary_search(entry_dominators_->member_nodes.begin(),entry_dominators_->member_nodes.end(),*witness,
             [&](const auto& a,const auto& b){arena_.Step();return a<b;});
       }
       if(Reads(node.registers,slot) && !protocol_read) {

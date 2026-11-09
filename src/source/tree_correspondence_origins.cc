@@ -82,10 +82,12 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
       }
       continue; // Original done edge is the native exhausted port, not a fake break statement.
     }
+    // One physical jump can be both an inner loop's exit and the enclosing
+    // loop's continuation, so an edge origin may back two control nodes.
     RequireMeaning(origin.value >= graph.origins.size() && origin.value < tree.origins.size() &&
-        !visited[origin.value] &&
-        (std::holds_alternative<LoopOrigin>(tree.origins[origin.value]) ||
-         std::holds_alternative<TryOrigin>(tree.origins[origin.value]) ||
+        ((!visited[origin.value] &&
+          (std::holds_alternative<LoopOrigin>(tree.origins[origin.value]) ||
+           std::holds_alternative<TryOrigin>(tree.origins[origin.value]))) ||
          std::holds_alternative<EdgeOrigin>(tree.origins[origin.value])), Error::kOrigin);
     visited[origin.value] = 1;
   }

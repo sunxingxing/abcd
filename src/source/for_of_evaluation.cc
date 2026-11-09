@@ -78,7 +78,7 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
   }
   for(std::size_t o=0;o<p.operations.size();++o){q.Step();p.operations[o]=p.identity.operations[o];}
   const auto& forwarding=source.ownership.Forwarding();
-  if(!forwarding.operations.empty())for(std::uint32_t o=0;o<g.ops.size();++o){q.Step();if(forwarding.operations[o]){q.Require(!p.operations[o]);p.operations[o]=ForOfMember{IteratorProtocolId{0},ForOfRole::kForwarded};}}
+  if(!forwarding.operations.empty())for(std::uint32_t o=0;o<g.ops.size();++o){q.Step();if(forwarding.operations[o]){if(p.operations[o]){q.Require(p.operations[o]->role==ForOfRole::kClose || p.operations[o]->role==ForOfRole::kTransport);continue;}p.operations[o]=ForOfMember{IteratorProtocolId{0},ForOfRole::kForwarded};}}
   // Closed scalar dependencies of close code can be transported without a
   // source variable. Expand only erasure-safe pure definitions/phis; getters,
   // calls and all ordinary body events are never absorbed by this closure.
@@ -94,8 +94,9 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     // The label of a closed private value is a storage representative, not a
     // claim that two iterators/SSA values are equal. Only the complete port
     // graph permits shared dead transport; observable roots were kept above.
+    // Another protocol's own value read here is that protocol's to prove.
     if(p.values[v.value]){q.Require(p.values[v.value]->protocol==protocol ||
-        (ports && p.values[v.value]->role==ForOfRole::kClose));return;}
+        (ports && p.values[v.value]->role==ForOfRole::kClose) || p.identity.values[v.value].has_value());return;}
     p.values[v.value]=ForOfMember{protocol,ForOfRole::kClose};queue.push_back({v,protocol});};
   for(std::uint32_t v=0;v<g.values.size();++v){q.Step();if(p.identity.values[v]){q.Require(!ordinary[v]);p.values[v]=p.identity.values[v];}}
   const auto inputs=[&](OpId id,IteratorProtocolId protocol){const auto& o=g.ops[id.value];for(std::uint32_t n=0;n<o.use_count;++n){q.Step();if(const auto* v=std::get_if<ValueId>(&g.uses[o.first_use.value+n].operand))claim(*v,protocol);}};
@@ -150,6 +151,9 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     if(!v || !p.values[v->value])continue;const auto member=*p.values[v->value];
     if(const auto* owner=std::get_if<OpId>(&use.owner)) { q.Require(p.operations[owner->value] &&
         (p.operations[owner->value]->protocol==member.protocol || (ports && member.role==ForOfRole::kClose &&
+          (p.operations[owner->value]->role==ForOfRole::kClose || p.operations[owner->value]->role==ForOfRole::kTransport)) ||
+         // A close's register copy restoring another protocol's own value.
+         (p.identity.values[v->value] && std::holds_alternative<ValueCopy>(g.ops[owner->value].operation) &&
           (p.operations[owner->value]->role==ForOfRole::kClose || p.operations[owner->value]->role==ForOfRole::kTransport)))); }
     else {const auto target=std::get<ValueId>(use.owner);q.Require(p.values[target.value] &&
         (p.values[target.value]->protocol==member.protocol || (ports && member.role==ForOfRole::kClose && p.values[target.value]->role==ForOfRole::kClose)));}
