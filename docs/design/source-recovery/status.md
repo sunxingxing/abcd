@@ -1,9 +1,16 @@
 # 当前状态
 
-更新时间：2026-11-09。本页只记录当前事实、阻塞项和证据索引。
+更新时间：2026-11-10。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
+
+## big.abc：async 函数里含 `await` 的 `for…of`（`AwaitRegionError` 1、`kTryBoundary`、`ExpressionError` 3、`kResolveSuccessor`）（2026-11-10，cc）
+
+- 现象：`for…of` 循环体内有 `await` 时，编译器在每条指令前后重复写溢出拷贝（`mov v8, v0` 等），并生成长度为 0 的 try 区域。await 协议无法匹配固定的指令序列；`asyncfunctionresolve` 与 `return` 之间也夹着这些拷贝；close 所读的迭代器相关 phi 被分段成普通异常拷贝，而其来源值已被协议消费，没有绑定。
+- 修正：`ProveAsyncCompletion` 串联三个归一化：`DropEmptyTries` 去掉零长度 try 及其不可达 handler；`RemoveAwaitSpills` 去掉 await 协议内部重复写入、且期间未改写的拷贝；`RemoveResolveSpills` 去掉 resolve 到 return 之间无跳入的纯拷贝（其后没有可抛出或读取寄存器的指令）。`evaluation_plan` 与 `evaluation_verify` 对存在 `for…of` close 区域的函数统一使用 `kForOfClose` 投影，协议 phi 不再分段。
+- 证据：新增 fixture `async_for_of_await`（默认与 -O0，8 个函数），Node 差分 864 个用例（迭代器 next/return/结果对象故障、await 的 resolve/reject/同步抛出），3 个变异全部捕获。big.abc 11,805 → 11,828（+23，另有 2 条从失败变为部分输出），零回退、零文本变化；cohort 零回退、零变化；ctest 仅两个已知失败（`file_generator_return_source_test`、`file_generator_return_loop_source_test`）。
+- 剩余：async 中循环体只有 `return`、`try` 包裹含 `await` 的 `for…of`、嵌套 `for…of`（`CompletionPortError` 7）；循环体内 try/catch（`TreeObligation` 10）；循环体闭包加 `await`（`TreeFlowError` 6）。
 
 ## big.abc：async 函数把 Promise 寄存器当临时寄存器复用（`AsyncCompletionCheck` 17、28）（2026-11-09，cc）
 

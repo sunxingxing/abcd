@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/async_for_of_await/loops-default.abc",
+   "sha256": "f0b57f2556d4af17148e561d8823b103f798f9c33c552fbe10ef4bd2bbbc5666",
+   "source": "tests/fixtures/isa/async_for_of_await/loops.js",
+   "source_sha256": "6167db0d9a18476537781659f3454ac1d1d7fdefc5e5d88e627c096aa1bf628a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=async_for_of_await",
+    "--source-file=loops.js",
+    "--output=tests/fixtures/isa/async_for_of_await/loops-default.abc",
+    "tests/fixtures/isa/async_for_of_await/loops.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/async_for_of_await/loops-o0.abc",
+   "sha256": "48c9ff43e504650fad36db917d81c10e092d6597577f9c5553de9fefcfb6000f",
+   "source": "tests/fixtures/isa/async_for_of_await/loops.js",
+   "source_sha256": "6167db0d9a18476537781659f3454ac1d1d7fdefc5e5d88e627c096aa1bf628a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=async_for_of_await",
+    "--source-file=loops.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/async_for_of_await/loops-o0.abc",
+    "tests/fixtures/isa/async_for_of_await/loops.js"
+   ]
+  }
+ ]
+}

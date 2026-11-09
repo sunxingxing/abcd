@@ -681,6 +681,126 @@ bool CannotThrow(const abc::BodyInstruction& site, std::uint32_t registers) {
   return assignment && assignment->completion == analysis::CompletionEffect::kNormal &&
          std::holds_alternative<analysis::ScalarValue>(assignment->expression);
 }
+// es2abc wraps iterator acquisition in a catch-all region of length zero:
+// `jmp past; handler...; past:`. It protects nothing, so the handler is
+// unreachable and may read registers no path has written. Drop all three.
+std::optional<Normalized> DropEmptyTries(const abc::MethodBody& body) {
+  const auto& sites = body.instructions;
+  const auto index_of = [&](std::uint64_t pc) -> std::optional<std::size_t> {
+    const auto found = std::lower_bound(sites.begin(), sites.end(), pc,
+        [](const auto& site, std::uint64_t value) { return site.offset.value < value; });
+    if (found == sites.end() || found->offset.value != pc) return std::nullopt;
+    return static_cast<std::size_t>(found - sites.begin());
+  };
+  std::vector<std::uint8_t> removed(sites.size()), dropped_try(body.tries.size()), dropped_handler(body.handlers.size());
+  bool any = false;
+  for (std::size_t r = 0; r < body.tries.size(); ++r) {
+    const auto& region = body.tries[r];
+    if (region.length != 0 || region.handler_count != 1 || region.first_handler >= body.handlers.size()) continue;
+    const auto begin = index_of(region.offset.value);
+    const auto handler = index_of(body.handlers[region.first_handler].offset.value);
+    if (!begin || !handler || *handler != *begin + 1) continue;
+    const auto& jump = sites[*begin];
+    const auto control = abc::GetControlTransfer(jump.decoded.opcode);
+    if (!control || *control != abc::ControlTransfer::kJump || !jump.branch_target) continue;
+    const auto past = index_of(jump.branch_target->value);
+    if (!past || *past <= *handler) continue;
+    // Nothing else may enter the dead range.
+    bool entered = false;
+    for (std::size_t i = 0; i < sites.size() && !entered; ++i)
+      if (sites[i].branch_target && (i < *begin || i >= *past)) {
+        const auto target = sites[i].branch_target->value;
+        entered = target > sites[*begin].offset.value && target < sites[*past].offset.value;
+      }
+    for (std::size_t other = 0; other < body.tries.size() && !entered; ++other) {
+      if (other == r) continue;
+      const auto& t = body.tries[other];
+      for (std::uint32_t h = 0; h < t.handler_count && !entered; ++h) {
+        const auto pc = body.handlers[t.first_handler + h].offset.value;
+        entered = pc > sites[*begin].offset.value && pc < sites[*past].offset.value;
+      }
+    }
+    if (entered) continue;
+    for (auto i = *begin; i < *past; ++i) removed[i] = 1;
+    dropped_try[r] = 1; dropped_handler[region.first_handler] = 1; any = true;
+  }
+  if (!any) return std::nullopt;
+  abc::MethodBody trimmed = body;
+  trimmed.handlers.clear();
+  std::vector<std::uint32_t> remap(body.handlers.size());
+  for (std::size_t h = 0; h < body.handlers.size(); ++h) {
+    remap[h] = static_cast<std::uint32_t>(trimmed.handlers.size());
+    if (!dropped_handler[h]) trimmed.handlers.push_back(body.handlers[h]);
+  }
+  trimmed.tries.clear();
+  for (std::size_t r = 0; r < body.tries.size(); ++r) {
+    if (dropped_try[r]) continue;
+    auto region = body.tries[r];
+    if (region.handler_count) region.first_handler = remap[region.first_handler];
+    trimmed.tries.push_back(region);
+  }
+  return Rebuild(trimmed, removed, {}, [](abc::BodyInstruction&) { return true; });
+}
+// A for-of keeps its close state in handler registers and re-copies it before
+// every instruction that can throw, including inside the await protocol. A
+// copy there repeating one made just before the await, with neither register
+// written since, stores the value the register already has.
+std::optional<Normalized> RemoveAwaitSpills(const abc::MethodBody& body, std::uint32_t registers) {
+  const auto& sites = body.instructions;
+  std::vector<std::uint8_t> removed(sites.size());
+  bool any = false;
+  for (std::size_t i = 0; i < sites.size(); ++i) {
+    const auto lifted = analysis::LiftCoroutineInstruction(sites[i].decoded, registers);
+    const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&lifted);
+    if (!transfer || transfer->kind != analysis::CoroutineTransferKind::kAwait) continue;
+    std::vector<std::pair<abc::RegisterId, abc::RegisterId>> held;
+    for (auto back = i; back-- > 0;) {
+      const auto move = RegisterMove(sites[back], registers);
+      if (!move) break;
+      held.push_back(*move);
+    }
+    std::size_t steps = 0;
+    for (auto at = i + 1; at < sites.size() && steps + 1 < analysis::kAwaitProtocolInstructions && !held.empty(); ++at) {
+      if (const auto move = RegisterMove(sites[at], registers);
+          move && std::find(held.begin(), held.end(), *move) != held.end()) {
+        removed[at] = 1; any = true; continue;
+      }
+      ++steps;
+      const auto effect = analysis::LiftRegisterEffect(sites[at].decoded, registers);
+      const auto* known = std::get_if<analysis::RegisterEffect>(&effect);
+      if (!known) break;
+      if (known->write)
+        if (const auto* written = std::get_if<abc::RegisterId>(&*known->write))
+          std::erase_if(held, [&](const auto& pair) { return pair.first == *written || pair.second == *written; });
+    }
+  }
+  if (!any) return std::nullopt;
+  return Rebuild(body, removed, {}, [](abc::BodyInstruction&) { return true; });
+}
+// Spills between a resolve and its return are dead: nothing after them can
+// throw or read a register, so no handler or later code observes them.
+std::optional<Normalized> RemoveResolveSpills(const abc::MethodBody& body, std::uint32_t registers) {
+  const auto& sites = body.instructions;
+  std::vector<std::uint32_t> entered;
+  for (const auto& site : sites)
+    if (site.branch_target) entered.push_back(site.branch_target->value);
+  for (const auto& handler : body.handlers) entered.push_back(handler.offset.value);
+  std::sort(entered.begin(), entered.end());
+  const auto is_entered = [&](const abc::BodyInstruction& site) {
+    return std::binary_search(entered.begin(), entered.end(), site.offset.value); };
+  std::vector<std::uint8_t> removed(sites.size());
+  bool any = false;
+  for (std::size_t i = 0; i < sites.size(); ++i) {
+    if (sites[i].decoded.opcode != abc::Opcode::kASYNCFUNCTIONRESOLVE_V8) continue;
+    auto end = i + 1;
+    while (end < sites.size() && RegisterMove(sites[end], registers) && !is_entered(sites[end])) ++end;
+    if (end == i + 1 || end == sites.size() || !IsReturn(sites[end]) || is_entered(sites[end])) continue;
+    std::fill(removed.begin() + i + 1, removed.begin() + end, std::uint8_t{1});
+    any = true;
+  }
+  if (!any) return std::nullopt;
+  return Rebuild(body, removed, {}, [](abc::BodyInstruction&) { return true; });
+}
 std::optional<Normalized> NormalizePromiseRegisters(const abc::MethodBody& body,
                                                     const abc::FrameLayout& frame) {
   using abc::Opcode;
@@ -944,7 +1064,8 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
     const auto lifted = analysis::LiftCoroutineInstruction(site.decoded, frame.registers);
     const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&lifted);
     return transfer && transfer->kind == analysis::CoroutineTransferKind::kAwait; });
-  if (!moves && !waits)
+  const bool empty_try = std::any_of(body.tries.begin(), body.tries.end(), [](const auto& region) { return region.length == 0; });
+  if (!moves && !waits && !empty_try)
     return ProveCompletionLayout(body, frame, bytes, source_pcs, awaits, profile, resources);
   // Normalization scratch: per-instruction state, work list, maps and the
   // normalized copy; per-range handler lists.
@@ -958,7 +1079,40 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
   // joins (whose protocol is only recognizable once copies are gone).
   std::optional<Normalized> compacted;
   try {
-    if (moves) compacted = NormalizePromiseRegisters(body, frame);
+    compacted = DropEmptyTries(body);
+    if (moves)
+      if (auto tails = RemoveResolveSpills(compacted ? compacted->body : body, frame.registers)) {
+        if (compacted)
+          for (auto& pc : tails->original) {
+            const auto& code = compacted->body.instructions;
+            const auto found = std::lower_bound(code.begin(), code.end(), pc,
+                [](const auto& site, abc::CodeOffset value) { return site.offset < value; });
+            pc = compacted->original[found - code.begin()];
+          }
+        compacted = std::move(tails);
+      }
+    if (moves)
+      if (auto promise = NormalizePromiseRegisters(compacted ? compacted->body : body, frame)) {
+        if (compacted)
+          for (auto& pc : promise->original) {
+            const auto& code = compacted->body.instructions;
+            const auto found = std::lower_bound(code.begin(), code.end(), pc,
+                [](const auto& site, abc::CodeOffset value) { return site.offset < value; });
+            pc = compacted->original[found - code.begin()];
+          }
+        compacted = std::move(promise);
+      }
+    if (waits)
+      if (auto spills = RemoveAwaitSpills(compacted ? compacted->body : body, frame.registers)) {
+        if (compacted)
+          for (auto& pc : spills->original) {
+            const auto& code = compacted->body.instructions;
+            const auto found = std::lower_bound(code.begin(), code.end(), pc,
+                [](const auto& site, abc::CodeOffset value) { return site.offset < value; });
+            pc = compacted->original[found - code.begin()];
+          }
+        compacted = std::move(spills);
+      }
     const auto& base = compacted ? compacted->body : body;
     const auto joins = waits ? analysis::FindFarAwaitBranches(base, frame.registers)
                              : std::vector<analysis::FarAwaitBranch>{};

@@ -376,7 +376,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       auto projection=ExceptionCopyProjection::kOriginal;
       if(for_of)for(const auto& region:for_of->ownership.Summary().regions)
         for(const auto& range:region.boundary->protected_ranges) {
-          step();if(!range.protocol.empty())projection=ExceptionCopyProjection::kForOfClose;
+          step();projection=ExceptionCopyProjection::kForOfClose;
         }
       const auto checked = VerifyExceptionCopies(graph, *plan.phis, *plan.exceptions, {bytes, work},plan.for_of ? std::span<const ForOfUseDisposition>(plan.for_of->uses) : std::span<const ForOfUseDisposition>{},projection);
       if (const auto* error = std::get_if<ExceptionCopyError>(&checked)) {
