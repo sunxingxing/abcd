@@ -5,6 +5,13 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：spread 已初始化的捕获变量（`ArrayInitializationError` 11）（2026-11-09，cc）
+
+- 本地可复现：`let T = b; const g = () => T; return [1, ...T];`、`o.m(...T)`。被捕获绑定的读取后面跟一条已证明满足的 TDZ 检查，这条检查被算成该读取的第二个使用者。模块变量的读取早已和它的检查配对，词法绑定没有。
+- 修正：`Operands` 把已证明初始化的 cell 检查登记到 `plan.guards`，和模块读取共用同一套配对与事件顺序。
+- 证据：新 fixture `tests/fixtures/isa/captured_spread_operands`（默认与 `-O0`，旧二进制拒绝）；Node 差分 380 个用例，覆盖迭代器打开和 `next` 的顺序、闭包在 spread 前改变绑定、不可迭代值和抛出；3 个变异全部捕获。big.abc 11,711 → 11,753（+42），零回退、零文本变化；cohort 不变；`ctest` 只剩两个已知 generator 失败。
+- 剩余：`new C(...T)`（`CallPlanError` 9，`new o(a, ...b)` 同因）；捕获的 rest 参数（`RestOwnershipError` 2）。
+
 ## big.abc：try / async 中作为成员调用实参的 `||` / `&&` 链（`CallPlanError` 4）（2026-11-09，cc）
 
 - 本地可复现：`try { o.m(a.b || a.c || a.d) } catch …`、`await 0; o.m(a?.b ? c : 1)`。链式选择里内层的值既被外层测试读取（中间隔一条寄存器拷贝），又保留在外层的边上，phased 选择路线因此不认领内层，走到内层的分支就停下（`kPrefixEvent @kRoot`）。
