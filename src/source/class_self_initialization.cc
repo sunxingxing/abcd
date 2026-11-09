@@ -1,4 +1,5 @@
 #include "class_self_initialization.h"
+#include "../analysis/value_edits.h"
 
 #include <algorithm>
 #include <bit>
@@ -23,8 +24,8 @@ class Check {
   explicit Check(const ClassSelfInitializationInput& input,
                  SemanticBudget budget)
       : input(input), initial(budget), left(budget) {
-    failure.creator = input.creator.input.Method();
-    failure.location = OperationLocation(input.creator.values.graph,
+    failure.creator = input.creator.Method();
+    failure.location = OperationLocation(input.creator.Graph(),
                                          input.call.call, failure.creator);
     failure.creation = input.call.creation;
   }
@@ -92,14 +93,14 @@ abc::CodeOffset CreationPc(const FunctionContext& context, Check& q) {
 }
 // Cell IDs are used only inside their owning plan. Crossing the occurrence
 // boundary resolves an address through the real environment ancestry instead.
-bool SelfAt(const FileFunction& parent, const CellPlan& cells, OpId creation,
+bool SelfAt(ClassCreator parent, const CellPlan& cells, OpId creation,
             IncomingCell incoming, OpId allocation, LexicalSlot slot,
             Check& q) {
   q.Step(std::numeric_limits<std::uint32_t>::digits);
-  q.Require(parent.values.environments &&
-                creation.value < parent.values.environments->flow.before.size(),
+  q.Require(parent.Environments() &&
+                creation.value < parent.Environments()->flow.before.size(),
             Error::kStorage);
-  const auto& env = *parent.values.environments;
+  const auto& env = *parent.Environments();
   q.Require(env.flow.before[creation.value].has_value(), Error::kStorage);
   const auto bound = env.flow.environments.ResolveCapture(
       *env.flow.before[creation.value], incoming.depth, incoming.slot);
@@ -121,15 +122,16 @@ using RootKey =
     std::tuple<RootRole, std::uint32_t, std::uint32_t, std::uint32_t>;
 ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                                Check& q) {
-  const auto& parent = input.creator;
-  const auto& graph = parent.values.graph;
-  q.Require(parent.values.cells && parent.values.environments &&
-                parent.values.method == parent.input.Method() &&
-                parent.values.identity == parent.input.Identity(),
+  const ClassCreator parent = input.creator;
+  const auto& graph = parent.Graph();
+  q.Require(parent.Cells() && parent.Environments() &&
+                (!parent.Normal() ||
+                 (parent.Normal()->values.method == parent.Method() &&
+                  parent.Normal()->values.identity == parent.Identity())),
             Error::kOccurrence);
   auto discovered = FindClassSelfStores(
-      graph, *parent.values.environments, *parent.values.cells,
-      parent.values.initializers.calls, q.left);
+      graph, *parent.Environments(), *parent.Cells(),
+      parent.Initializers(), q.left);
   if (const auto* e = std::get_if<ClassSelfError>(&discovered)) {
     q.Require(false,
               *e == ClassSelfError::kResourceLimit ? Error::kResourceLimit
@@ -161,14 +163,14 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
             Error::kInitialization);
   const auto& store = **found;
   const auto* local = std::get_if<AllocatedCell>(
-      &parent.values.cells->cells[store.cell.value].storage);
+      &parent.Cells()->cells[store.cell.value].storage);
   q.Require(local && local->allocation == store.allocation, Error::kStorage);
   q.failure.allocation = store.allocation;
   q.failure.store = store.store;
   q.failure.slot = local->slot;
-  ClassSelfInitialization result{parent.input.Identity(),
+  ClassSelfInitialization result{parent.Identity(),
                                  input.occurrence,
-                                 parent.input.Method(),
+                                 parent.Method(),
                                  {},
                                  graph.revision,
                                  graph.cfg_revision,
@@ -182,16 +184,24 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
   q.Admit(order->allocated_bytes);
   q.Step(order->work);
   const auto& invocation = graph.ops[input.call.call.value];
-  q.Require(graph.ops[input.call.creation.value].result == input.call.receiver,
+  // In a phased graph the receiver is a pure register copy of the class,
+  // already proved by the initializer-call census.
+  q.Require(parent.Phase() ||
+                graph.ops[input.call.creation.value].result == input.call.receiver,
             Error::kOccurrence);
   q.Require(invocation.use_count == 2 &&
                 std::get_if<ValueInvoke>(&invocation.operation),
             Error::kOccurrence);
   const auto* callee =
       std::get_if<ValueId>(&graph.uses[invocation.first_use.value].operand);
+  // Phased graphs keep pure register copies of the callee as well.
+  std::uint64_t hops = 0;
+  const auto root = callee && parent.Phase()
+                        ? std::optional{CopyRoot(graph, *callee, hops)}
+                        : callee ? std::optional{*callee} : std::nullopt;
+  q.Step(hops);
   const auto* source =
-      callee ? std::get_if<OpResult>(&graph.values[callee->value].origin)
-             : nullptr;
+      root ? std::get_if<OpResult>(&graph.values[root->value].origin) : nullptr;
   q.Require(source && source->op == input.call.method &&
                 std::get_if<ValueId>(
                     &graph.uses[invocation.first_use.value + 1].operand) &&
@@ -217,7 +227,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
   auto layout_result =
       BuildClassLayout(input.file, input.header, input.index, input.lookup,
                        input.roles, input.classes, parent, input.call.creation,
-                       parent.input.Identity(), q.left, nullptr, owned);
+                       parent.Identity(), q.left, nullptr, owned);
   const auto* layout = q.Get<ClassTree>(layout_result, Error::kCorrespondence);
   q.Admit(layout->allocated_bytes);
   q.Step(layout->work);
@@ -246,7 +256,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
           &graph.ops[member.operation->value].operation);
       q.Require(function, Error::kOccurrence);
       const auto resolved = abc::ResolvePoolReference(
-          input.file, input.header, input.index, parent.input.Method(),
+          input.file, input.header, input.index, parent.Method(),
           function->method, abc::PoolEntityKind::kMethod);
       q.Step(std::bit_width(input.index.methods.size()) +
              std::bit_width(input.index.regions.size()) + 1);
@@ -265,9 +275,9 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
     const auto& root = input.families[f];
     const auto& family = root.family;
     q.Require(!family.members.empty() &&
-                  root.context.Identity() == parent.input.Identity() &&
+                  root.context.Identity() == parent.Identity() &&
                   family.members.front().function.Identity() ==
-                      parent.input.Identity(),
+                      parent.Identity(),
               Error::kOccurrence);
     const auto creation = AtPc(graph, CreationPc(root.context, q), q);
     const bool initializer = creation == input.call.method;
@@ -302,15 +312,15 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
         actual.emplace_back(RootRole::kLiteralMember, creation.value,
                             m->target.value, m->property);
       q.Require(defined ||
-                    (c && c->creator == parent.input.Method() &&
+                    (c && c->creator == parent.Method() &&
                      creation == input.call.creation) ||
-                    (m && m->creator == parent.input.Method() &&
+                    (m && m->creator == parent.Method() &&
                      creation == input.call.creation),
                 Error::kOccurrence);
     }
     q.Require(
         root.context.CreationSite()
-            ? root.context.CreationSite()->creator == parent.input.Method()
+            ? root.context.CreationSite()->creator == parent.Method()
             : true,
         Error::kOccurrence);
     covered[creation.value] = true;
@@ -388,8 +398,8 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
       const auto view = function.Capture();
       const auto source_input = view.Input();
       const auto& g = function.Graph();
-      q.Require(function.Identity() == parent.input.Identity() &&
-                    function.Record() == parent.input.Record(),
+      q.Require(function.Identity() == parent.Identity() &&
+                    function.Record() == parent.Record(),
                 Error::kOccurrence);
       q.Append(result.owners,
                ClassSelfFamilyStamp{
@@ -465,7 +475,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
         bool alias = false;
         OpId at = creation;
         if (m == 0)
-          alias = SelfAt(parent, *parent.values.cells, creation, *incoming,
+          alias = SelfAt(parent, *parent.Cells(), creation, *incoming,
                          store.allocation, local->slot, q);
         else {
           const auto& edge = *member.incoming;
@@ -590,7 +600,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
       const auto& op = graph.ops[owner->value];
       if (occurrence.role == OperandRole::kStoredValue) {
         q.failure.location =
-            OperationLocation(graph, *owner, parent.input.Method());
+            OperationLocation(graph, *owner, parent.Method());
         q.failure.use = use;
         q.Require(order->Before(graph, input.call.call, op.block, op.order),
                   Error::kOrder);
@@ -609,16 +619,16 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
   q.Step(expected.size());
   q.Require(actual == expected, Error::kOccurrence);
   std::vector<bool> inside;
-  const auto& environments = *parent.values.environments;
+  const auto& environments = *parent.Environments();
   q.Reserve(inside, environments.flow.environments.Size());
   inside.resize(environments.flow.environments.Size());
   for (std::size_t i = 0; i < inside.size(); ++i) {
     q.Step();
     const auto* definition = environments.flow.environments.Find(
         EnvironmentId{static_cast<std::uint32_t>(i)});
-    q.Require(definition && i < parent.values.cells->allocations.size(),
+    q.Require(definition && i < parent.Cells()->allocations.size(),
               Error::kStorage);
-    inside[i] = parent.values.cells->allocations[i] == store.allocation;
+    inside[i] = parent.Cells()->allocations[i] == store.allocation;
     if (const auto* ancestor =
             std::get_if<EnvironmentId>(&definition->parent)) {
       q.Require(ancestor->value < i, Error::kStorage);
@@ -627,7 +637,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
   }
   // The creator's capture barriers are a complete inventory, including class
   // literal members. No closure created in the private environment is omitted.
-  for (const auto site : parent.input.Children()) {
+  for (const auto site : parent.Children()) {
     q.Step();
     q.Require(
         site.value < graph.input.sites.size() && graph.input.sites[site.value],
@@ -642,21 +652,25 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
     const auto* active =
         std::get_if<EnvironmentId>(&*environments.flow.before[op.value]);
     if (active && inside[active->value]) {
-      q.failure.location = OperationLocation(graph, op, parent.input.Method());
+      q.failure.location = OperationLocation(graph, op, parent.Method());
       q.Require(false, Error::kWrite);
     }
   }
-  const auto method = input.lookup.Find(parent.input.Method());
+  const auto method = input.lookup.Find(parent.Method());
   q.Require(method && method->value < input.index.methods.size() &&
                 input.index.methods[method->value].code,
             Error::kOccurrence);
+  // A phased creator keeps its handlers in the source tree: the class's cleanup
+  // try is emitted as ordinary control, so there is no separated projection.
+  if (!parent.Normal()) return result;
+  const auto& normal = *parent.Normal();
   q.Require(!input.index.methods[method->value].code->try_count ||
-                parent.cleanup.has_value(),
+                normal.cleanup.has_value(),
             Error::kCatchState);
-  if (parent.cleanup) {
-    const auto& original = parent.cleanup->Original();
+  if (normal.cleanup) {
+    const auto& original = normal.cleanup->Original();
     auto rebuilt = EnvironmentCleanup::Build(
-        original, parent.input.Identity().profile, parent.frame, q.left);
+        original, parent.Identity().profile, normal.frame, q.left);
     q.Get<EnvironmentCleanup>(rebuilt, Error::kCatchState);
     const auto& cleanup = std::get<EnvironmentCleanup>(rebuilt);
     q.Admit(cleanup.AllocatedBytes());
@@ -664,7 +678,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
     q.Step(std::uint64_t(original.instructions.size()) *
            (std::bit_width(original.tries.size() + 1) + 1));
     const auto dispatch_result = BuildExceptionDispatch(
-        original, parent.input.Identity().profile, {q.left.bytes});
+        original, parent.Identity().profile, {q.left.bytes});
     const auto* dispatch =
         q.Get<ExceptionDispatch>(dispatch_result, Error::kCatchState);
     q.Admit(dispatch->spans.capacity(), sizeof(DispatchSpan));
@@ -693,7 +707,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                               }),
               Error::kCatchState);
   } else
-    q.Require(parent.body.tries.empty(), Error::kCatchState);
+    q.Require(normal.body.tries.empty(), Error::kCatchState);
   return result;
 }
 }  // namespace
@@ -728,7 +742,7 @@ VerifyClassSelfInitialization(const ClassSelfInitializationInput& input,
     const auto expected = Derive(input, q);
     q.Step(expected.reads.size() + expected.captures.size() +
            expected.cleanup.size() + 1);
-    q.failure.location = OperationLocation(input.creator.values.graph,
+    q.failure.location = OperationLocation(input.creator.Graph(),
                                            expected.store, expected.creator);
     q.failure.read.reset();
     q.failure.guard.reset();

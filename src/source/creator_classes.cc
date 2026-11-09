@@ -439,7 +439,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
               task.operation) {
         auto diagnostic = BindDeferredClassSelf(
             input.file, input.header, input.index, input.lookup, input.roles,
-            input.classes, *input.creator.Normal(), *input.creator.Self(),
+            input.classes, input.creator, *input.creator.Self(),
             *task.tree, {static_cast<std::uint32_t>(task.owners->end - 1)},
             *parent, input.storage, q.Left(),
             globals ? globals->module_enclosure : nullptr);

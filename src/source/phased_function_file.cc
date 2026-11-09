@@ -56,6 +56,7 @@ struct FilePhasedFunction::Storage {
   std::uint64_t work;
   // Class self-store order certified by the family reader for this creator.
   std::optional<ClassSelfOrder> self_order;
+  std::shared_ptr<ClassSelfDeferred> class_self;
   // Module slots initialized before each creation (entry set plus this
   // function's own completed stores), keyed by flow instruction.
   std::vector<analysis::ModuleStateSnapshot> module_creations;
@@ -97,6 +98,8 @@ const ModuleSlotSet& FilePhasedFunction::InitializedModulesBefore(analysis::Inst
       [](const auto& state, auto site) { return state.instruction < site; });
   return found != states.end() && found->instruction == creation ? found->slots : storage_->entry_modules;
 }
+std::shared_ptr<ClassSelfDeferred> FilePhasedFunction::Self() const { return storage_->class_self; }
+void FilePhasedFunction::SetSelf(std::shared_ptr<ClassSelfDeferred> self) { storage_->class_self = std::move(self); }
 const ClassSelfOrder* FilePhasedFunction::SelfOrder() const {
   return storage_->self_order ? &*storage_->self_order : nullptr;
 }

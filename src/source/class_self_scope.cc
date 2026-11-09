@@ -20,9 +20,9 @@ class Check {
  public:
   Check(const ClassSelfInitializationInput& input, SemanticBudget budget)
       : initial(budget), left(budget) {
-    failure.creator = input.creator.input.Method();
+    failure.creator = input.creator.Method();
     failure.creation = input.call.creation;
-    failure.location = OperationLocation(input.creator.values.graph,
+    failure.location = OperationLocation(input.creator.Graph(),
                                          input.call.call, failure.creator);
   }
   void Require(bool ok, Error error) const {
@@ -209,7 +209,7 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
               return std::tuple{a.owner.family, a.owner.member, a.read} <
                      std::tuple{b.owner.family, b.owner.member, b.read};
             });
-  const auto& graph = input.creator.values.graph;
+  const auto& graph = input.creator.Graph();
   q.failure.location = OperationLocation(graph, raw.call.call, raw.creator);
   q.failure.read.reset();
   q.failure.guard.reset();
@@ -324,7 +324,19 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     for (auto u = graph.values[op.result->value].first_use; u;
          u = graph.uses[u->value].next) {
       q.Step();
+      if (graph.uses[u->value].life != ValueLife::kLive) continue;
       const auto* consumer = std::get_if<OpId>(&graph.uses[u->value].owner);
+      // An unread register copy (`sta v` of an unused prototype) observes nothing.
+      if (consumer && std::holds_alternative<ValueCopy>(graph.ops[consumer->value].operation) &&
+          graph.ops[consumer->value].result) {
+        bool read = false;
+        for (auto c = graph.values[graph.ops[consumer->value].result->value].first_use; c && !read;
+             c = graph.uses[c->value].next) {
+          q.Step();
+          read = graph.uses[c->value].life == ValueLife::kLive;
+        }
+        if (!read) continue;
+      }
       q.Require(consumer && corridor[consumer->value], Error::kOrder);
     }
     include(read.read);
@@ -361,28 +373,48 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
        raw.call.receiver);
   const auto& store = graph.ops[raw.store.value];
   q.Require(store.use_count == 1, Error::kStorage);
-  port(ClassSelfPortKind::kInternalCommit, raw.store, store.first_use,
-       raw.call.receiver);
+  // The store's own operand: a phased graph stores a register copy.
+  const auto* stored = std::get_if<ValueId>(&graph.uses[store.first_use.value].operand);
+  q.Require(stored, Error::kStorage);
+  port(ClassSelfPortKind::kInternalCommit, raw.store, store.first_use, *stored);
   port(ClassSelfPortKind::kInitializerBefore, raw.call.call);
   port(ClassSelfPortKind::kInitializerCommit, raw.call.call);
   std::vector<bool> values;
   q.Reserve(values, graph.values.size());
   values.resize(graph.values.size());
   values[raw.call.receiver.value] = true;
-  const auto cell = FindCell(*input.creator.values.cells,
+  const auto cell = FindCell(*input.creator.Cells(),
                              AllocatedCell{raw.allocation, raw.slot});
-  q.Step(std::bit_width(input.creator.values.cells->cells.size()) + 1);
+  q.Step(std::bit_width(input.creator.Cells()->cells.size()) + 1);
   q.Require(cell.has_value(), Error::kStorage);
-  const auto& local = input.creator.values.cells->cells[cell->value];
+  const auto& local = input.creator.Cells()->cells[cell->value];
   for (std::uint32_t a = 0; a < local.count; ++a) {
     q.Step();
-    const auto& access = input.creator.values.cells->accesses[local.first + a];
+    const auto& access = input.creator.Cells()->accesses[local.first + a];
     if (access.kind != CellAccessKind::kLoad) continue;
     const auto& op = graph.ops[access.operation.value];
     q.Require(
         op.result && order.Before(graph, raw.call.call, op.block, op.order),
         Error::kOrder);
     values[op.result->value] = true;
+  }
+  // A phased graph keeps pure register copies of the class value: they are
+  // the same value, and no copy is itself a publication.
+  if (const auto& created = graph.ops[raw.call.creation.value].result; created)
+    values[created->value] = true;
+  std::vector<bool> copies;
+  q.Reserve(copies, graph.ops.size());
+  copies.resize(graph.ops.size());
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+    q.Step();
+    const auto& op = graph.ops[i];
+    if (op.life != ValueLife::kLive || !op.result ||
+        !std::holds_alternative<ValueCopy>(op.operation) || !op.use_count)
+      continue;
+    const auto* input = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
+    if (!input || !values[input->value]) continue;
+    values[op.result->value] = true;
+    copies[i] = true;
   }
   for (std::uint32_t u = 0; u < graph.uses.size(); ++u) {
     q.Step();
@@ -422,7 +454,7 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     // Installation and the initializer's own receiver are already certified
     // before/at StaticInitialize. Only successful continuation uses belong to
     // CompletedClass; a use on neither side of the call remains unproved.
-    if (*owner == raw.call.call ||
+    if (*owner == raw.call.call || copies[owner->value] ||
         order.Before(graph, *owner, graph.ops[raw.call.call.value].block,
                      graph.ops[raw.call.call.value].order)) continue;
     q.failure.location = OperationLocation(graph, *owner, raw.creator);

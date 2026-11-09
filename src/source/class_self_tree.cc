@@ -15,9 +15,9 @@ class Quota {
  public:
   Quota(const ClassSelfInitializationInput& input, SemanticBudget budget)
       : initial(budget), left(budget) {
-    failure.creator = input.creator.input.Method();
+    failure.creator = input.creator.Method();
     failure.creation = input.call.creation;
-    failure.location = OperationLocation(input.creator.values.graph,
+    failure.location = OperationLocation(input.creator.Graph(),
                                          input.call.call, failure.creator);
   }
   void Require(bool ok, Error error) const {
@@ -81,7 +81,7 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput& input,
     const auto& graph = function.Graph();
     const auto& tree = draft.tree;
     q.failure.initializer = function.Method();
-    q.Require(tree.identity == input.creator.input.Identity() &&
+    q.Require(tree.identity == input.creator.Identity() &&
                   tree.method == function.Method() &&
                   tree.owner == syntax_owner.value_or(
                                     input.families[0].family.Owner({0})) &&
@@ -277,13 +277,13 @@ std::variant<ClassSelfClassDraft, ClassSelfInitializationFailure>
 BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
                          const ClassSelfInitialization& raw,
                          const ClassSelfScope& scope, ClassTree& layout,
-                         FileFunction& creator, SemanticBudget budget,
+                         FileFunction* creator, SemanticBudget budget,
                          const RecordModuleContext* modules) {
   Quota q(input, budget);
   try {
-    q.Require(&creator == &input.creator &&
+    q.Require(creator == input.creator.Normal() &&
                   layout.operation == raw.call.creation &&
-                  layout.identity == input.creator.input.Identity() &&
+                  layout.identity == input.creator.Identity() &&
                   IsSourceIdentifier(std::u16string_view{layout.name}),
               Error::kOccurrence);
     auto verified = q.Take<ClassSelfInitializationCost>(
@@ -302,13 +302,15 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
            requirement.domain,
            {}});
     }
-    auto cells = q.Take<CellPlan>(
-        BuildDemandedCellPlan(creator.values.graph,
-                              *creator.values.environments, demands, q.left),
-        Error::kStorage);
-    q.Admit(cells.allocated_bytes);
-    q.Step(cells.work);
-    creator.values.cells.emplace(std::move(cells));
+    if (creator) {
+      auto cells = q.Take<CellPlan>(
+          BuildDemandedCellPlan(creator->values.graph,
+                                *creator->values.environments, demands, q.left),
+          Error::kStorage);
+      q.Admit(cells.allocated_bytes);
+      q.Step(cells.work);
+      creator->values.cells.emplace(std::move(cells));
+    }
     auto order = q.Take<ClassSelfOrder>(
         ClassSelfOrder::BindInitialization(input, raw, scope, q.left),
         Error::kOrder);

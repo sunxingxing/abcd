@@ -47,7 +47,7 @@ struct ClassSelfOuterBinding {
 std::variant<ClassSelfClassDraft, ClassSelfInitializationFailure>
 BuildClassSelfClassDraft(const ClassSelfInitializationInput&,
                          const ClassSelfInitialization&, const ClassSelfScope&,
-                         ClassTree&, FileFunction& creator,
+                         ClassTree&, FileFunction* creator,
                          analysis::SemanticBudget = {},
                          const RecordModuleContext* = nullptr);
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>

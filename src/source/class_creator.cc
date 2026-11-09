@@ -59,12 +59,15 @@ std::span<const ClassInstanceInitializer> ClassCreator::Instances() const {
   return Phase() ? std::span<const ClassInstanceInitializer>{}
                  : Normal()->values.initializers.instances;
 }
+std::span<const analysis::InstructionId> ClassCreator::Children() const {
+  return Phase() ? Phase()->Children() : Normal()->input.Children();
+}
 const ClassSelfOrder* ClassCreator::SelfOrder() const {
   if (Phase()) return Phase()->SelfOrder();
   return Normal() && Normal()->self_order ? &*Normal()->self_order : nullptr;
 }
 std::shared_ptr<ClassSelfDeferred> ClassCreator::Self() const {
-  return Normal() ? Normal()->class_self : nullptr;
+  return Phase() ? Phase()->Self() : Normal() ? Normal()->class_self : nullptr;
 }
 const analysis::ValueEnvironments* ClassCreator::Environments() const {
   return Phase()                         ? Phase()->Phases().CellEnvironments()

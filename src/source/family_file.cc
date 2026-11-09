@@ -122,7 +122,7 @@ class FamilyReader {
       if (!member.class_projection && class_sites_ && !prepared_record_root &&
           std::holds_alternative<analysis::ClassCreation>(operation)) {
         if (!parent.Phase()) SelfOrder(member.function.Normal(), cursor.member);
-        else PhasedSelfOrder(*member.function.Phase());
+        else PhasedSelfOrder(*member.function.Phase(), cursor.member);
         const ClassCreator creator = parent.Phase()
                                          ? ClassCreator{*parent.Phase()}
                                          : ClassCreator{parent.Normal()};
@@ -560,40 +560,7 @@ class FamilyReader {
       auto loaded = ReadClassInitializerFunction(file_,header_,index_,lookup_,roles_,sites_,parent,call,Remaining(),modules_);
       if (const auto* error = std::get_if<ClassInitializerReadFailure>(&loaded)) {
         auto failure=FamilyFileFailure{*error,method_,parent_,pc_,root_};
-        // The Closed route stays authoritative unless fresh occurrence/storage
-        // evidence can construct a separate class-inner draft. That draft is
-        // never wrapped as ConstructedFunction: enclosure/recovery must verify
-        // before publication, and every uncertified case keeps this refusal.
-        if (class_sites_)
-          failure.class_self_initialization = ConsumeClassSelfInitialization(
-              file_, header_, index_, lookup_, roles_, sites_, *class_sites_,
-              parent, call, {*root_, result_.first_owner, {creator.value}},
-              Remaining(), modules_);
-        if (failure.class_self_initialization &&
-            failure.class_self_initialization->recovery) {
-          const auto& recovery = *failure.class_self_initialization->recovery;
-          if (parent.class_self &&
-              recovery.kind == ClassSelfInitializationError::kRecoveryGate &&
-              (recovery.projection == ClassSelfInitializationFailure::
-                                          Projection::kCaptureEnclosure ||
-               recovery.projection ==
-                   ClassSelfInitializationFailure::Projection::
-                       kClassInitializationPorts)) {
-            // The initializer is not published here. Its native inner reads
-            // have a seal, and the actual creator tree will discharge the
-            // ordinary outer requirements before any class can finish.
-            Admit(parent.class_self->allocated_bytes, 1);
-            Step(parent.class_self->work);
-            return;
-          }
-          if (recovery.kind == ClassSelfInitializationError::kRecoveryGate)
-            failure.cause = ClassSelfError::kRecoveryGate;
-          else if (recovery.kind ==
-                   ClassSelfInitializationError::kResourceLimit)
-            failure.cause = ClassSelfError::kResourceLimit;
-          else if (recovery.kind == ClassSelfInitializationError::kWorkLimit)
-            failure.cause = ClassSelfError::kWorkLimit;
-        }
+        if (ConsumeClassSelf(failure, parent, call, creator)) return;
         throw failure;
       }
       auto body = std::get<ClassInitializerFunction>(std::move(loaded));
@@ -608,7 +575,32 @@ class FamilyReader {
   // The same self-store certificate for a phased creator. Each initializer is
   // read Closed through the creator; a captured (class-inner) initializer has
   // no phased draft route yet and keeps its typed refusal.
-  void PhasedSelfOrder(FilePhasedFunction& phase) {
+  // The Closed reader refused a class-inner read. A sealed draft may still bind
+  // it; the original refusal stands unless the draft's recovery gate is clean.
+  template <class Creator>
+  bool ConsumeClassSelf(FamilyFileFailure& failure, Creator& parent,
+      const ClassInitializerCall& call, FamilyId creator) {
+    if (!class_sites_) return false;
+    failure.class_self_initialization = ConsumeClassSelfInitialization(
+        file_, header_, index_, lookup_, roles_, sites_, *class_sites_,
+        parent, call, {*root_, result_.first_owner, {creator.value}},
+        Remaining(), modules_);
+    if (!failure.class_self_initialization->recovery) return false;
+    const auto& recovery = *failure.class_self_initialization->recovery;
+    const auto self = ClassCreator{parent}.Self();
+    if (self && recovery.kind == ClassSelfInitializationError::kRecoveryGate &&
+        (recovery.projection == ClassSelfInitializationFailure::Projection::kCaptureEnclosure ||
+         recovery.projection == ClassSelfInitializationFailure::Projection::kClassInitializationPorts)) {
+      // Not published here: the creator tree discharges the outer requirements.
+      Admit(self->allocated_bytes, 1); Step(self->work);
+      return true;
+    }
+    if (recovery.kind == ClassSelfInitializationError::kRecoveryGate) failure.cause = ClassSelfError::kRecoveryGate;
+    else if (recovery.kind == ClassSelfInitializationError::kResourceLimit) failure.cause = ClassSelfError::kResourceLimit;
+    else if (recovery.kind == ClassSelfInitializationError::kWorkLimit) failure.cause = ClassSelfError::kWorkLimit;
+    return false;
+  }
+  void PhasedSelfOrder(FilePhasedFunction& phase, FamilyId creator_id) {
     if (phase.SelfOrder()) return;
     const ClassCreator creator{phase};
     if (!creator.Cells() || !creator.Environments() || creator.Initializers().empty()) return;
@@ -634,8 +626,11 @@ class FamilyReader {
       }
       auto loaded = ReadClassInitializerFunction(file_, header_, index_, lookup_, roles_, sites_, creator, *call,
           Remaining(), modules_);
-      if (const auto* error = std::get_if<ClassInitializerReadFailure>(&loaded))
-        throw FamilyFileFailure{*error, method_, parent_, pc_, root_};
+      if (const auto* error = std::get_if<ClassInitializerReadFailure>(&loaded)) {
+        auto failure = FamilyFileFailure{*error, method_, parent_, pc_, root_};
+        if (ConsumeClassSelf(failure, phase, *call, creator_id)) return;
+        throw failure;
+      }
       auto body = std::get<ClassInitializerFunction>(std::move(loaded));
       Admit(body.function.allocated_bytes, 1); Admit(body.context.AllocatedBytes(), 1); Step(body.context.Work());
       bodies.push_back(std::move(body)); witnesses.push_back({*call, bodies.back()});

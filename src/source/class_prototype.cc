@@ -1,6 +1,7 @@
 #include "class_prototype.h"
 #include "../analysis/value_phi.h"
 #include "../analysis/value_flow.h"
+#include "../analysis/value_edits.h"
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
@@ -30,28 +31,34 @@ std::variant<ClassPrototypeReads, ClassPrototypeError> FindClassPrototypeReads(
       if (n > budget.bytes / width) throw Error::kResourceLimit;
       budget.bytes -= n * width;
     };
-    auto verified = VerifyValueFlow(graph, budget);
-    if (const auto* error = std::get_if<ValueAvailabilityError>(&verified)) {
-      if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
-      if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
-      return Error::kFlow;
+    std::optional<ValueIdentities> identities;
+    if (graph.phases.empty()) {
+      auto verified = VerifyValueFlow(graph, budget);
+      if (const auto* error = std::get_if<ValueAvailabilityError>(&verified)) {
+        if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
+        if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
+        return Error::kFlow;
+      }
+      const auto& flow = std::get<ValueFlowProof>(verified);
+      admit(flow.allocated_bytes, 1); step(flow.work);
+      admit(graph.uses.size(), sizeof(std::uint8_t));
+      step(graph.values.size()); step(graph.ops.size()); step(graph.uses.size()); step(graph.uses.size()); step(graph.uses.size());
+      if (const auto error = VerifyValueUses(graph, graph.uses.size()))
+        return *error == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kFlow;
+      auto analyzed = AnalyzeValueIdentities(graph, budget);
+      if (const auto* error = std::get_if<ValueSimplifyError>(&analyzed)) {
+        if (*error == ValueSimplifyError::kResourceLimit) return Error::kResourceLimit;
+        if (*error == ValueSimplifyError::kWorkLimit) return Error::kWorkLimit;
+        return Error::kFlow;
+      }
+      identities.emplace(std::get<ValueIdentities>(std::move(analyzed)));
+      admit(identities->allocated_bytes, 1); step(identities->work);
     }
-    const auto& flow = std::get<ValueFlowProof>(verified);
-    admit(flow.allocated_bytes, 1); step(flow.work);
-    admit(graph.uses.size(), sizeof(std::uint8_t));
-    step(graph.values.size()); step(graph.ops.size()); step(graph.uses.size()); step(graph.uses.size()); step(graph.uses.size());
-    if (const auto error = VerifyValueUses(graph, graph.uses.size()))
-      return *error == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kFlow;
-    auto analyzed = AnalyzeValueIdentities(graph, budget);
-    if (const auto* error = std::get_if<ValueSimplifyError>(&analyzed)) {
-      if (*error == ValueSimplifyError::kResourceLimit) return Error::kResourceLimit;
-      if (*error == ValueSimplifyError::kWorkLimit) return Error::kWorkLimit;
-      return Error::kFlow;
-    }
-    const auto& identities = std::get<ValueIdentities>(analyzed);
-    admit(identities.allocated_bytes, 1); step(identities.work);
+    // Phased graphs keep pure register copies; producers are copy roots.
     const auto producer = [&](ValueId value) -> std::optional<OpId> {
-      const auto root = identities.canonical[value.value];
+      std::uint64_t hops = 0;
+      const auto root = identities ? identities->canonical[value.value] : CopyRoot(graph, value, hops);
+      step(hops);
       const auto* origin = std::get_if<OpResult>(&graph.values[root.value].origin);
       return origin ? std::optional<OpId>{origin->op} : std::nullopt;
     };

@@ -246,7 +246,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(
           creator.Self()->initialization.Evidence().call == *initializer) {
         auto checked =
             VerifyDeferredClassSelf(file, header, index, lookup, roles, classes,
-                                    *creator.Normal(), *creator.Self(), budget);
+                                    creator, *creator.Self(), budget);
         if (const auto* error =
                 std::get_if<ClassSelfInitializationFailure>(&checked)) {
           if (error->kind == ClassSelfInitializationError::kResourceLimit)
