@@ -98,6 +98,17 @@ void BuildPhasedDefaultSignature(
                                 {graph.ops[d.initializer.value].origin.value}});
     tree.parameters[d.ordinal].initializer = expression;
   }
+  if (c.length_marker) {
+    Need(*c.length_marker < tree.parameters.size() && !graph.ops.empty() &&
+         !IsGeneratorCallable(tree.callable) &&
+         !tree.parameters[*c.length_marker].rest);
+    const ExprId expression{
+        static_cast<std::uint32_t>(tree.expressions.size())};
+    Grow(tree.expressions, 1, q);
+    tree.expressions.push_back({TreeLiteral{UndefinedLiteral{}},
+                                {graph.ops[0].origin.value}});
+    tree.parameters[*c.length_marker].initializer = expression;
+  }
   VerifyPhasedDefaultSignature(tree, q);
 }
 void VerifyPhasedDefaultSignature(const FunctionTree& tree,
@@ -111,6 +122,14 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree,
   for (std::uint32_t i = 0; i < tree.parameters.size(); ++i) {
     q.Step();
     const auto& p = tree.parameters[i];
+    if (c.length_marker == i) {
+      Need(p.initializer && p.initializer->value < tree.expressions.size() &&
+           !p.rest && !IsGeneratorCallable(tree.callable));
+      const auto* actual = std::get_if<TreeLiteral>(
+          &tree.expressions[p.initializer->value].expression);
+      Need(actual && std::holds_alternative<UndefinedLiteral>(*actual));
+      continue;
+    }
     if (next == c.defaults.size() || c.defaults[next].ordinal != i) {
       Need(!p.initializer);
       continue;
@@ -263,7 +282,8 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
   const auto& c = tree.phased_defaults->Evidence();
   Need(flow.original &&
        flow.original->phased_defaults == tree.phased_defaults &&
-       flow.parameter_defaults.size() == c.defaults.size());
+       flow.parameter_defaults.size() ==
+           c.defaults.size() + (c.length_marker ? 1 : 0));
   std::vector<std::optional<FlowPoint>> commits, starts;
   std::vector<std::optional<std::uint32_t>> ordinals;
   q.Array(commits, tree.parameters.size());
@@ -317,12 +337,11 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
         }
         Need(count == expected.size());
       };
-  for (std::size_t i = 0; i < c.defaults.size(); ++i) {
+  const auto check = [&](std::uint32_t ordinal, bool allocation,
+                         const FlowParameterDefault& ports) {
     q.Step();
-    const auto& d = c.defaults[i];
-    const auto& ports = flow.parameter_defaults[i];
-    Need(ports.parameter.value == d.ordinal &&
-         tree.parameters[d.ordinal].initializer == ports.initializer);
+    Need(ports.parameter.value == ordinal &&
+         tree.parameters[ordinal].initializer == ports.initializer);
     for (const auto p : {ports.argument, ports.decision, ports.provided,
                          ports.missing, ports.initialized})
       Need(p.value < flow.events.size());
@@ -333,7 +352,6 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
                             FlowCompletion::kTaken}});
     edges(ports.provided, {{ports.initialized, FlowCompletion::kNormal}});
     edges(ports.missing, {{ports.initialized, FlowCompletion::kNormal}});
-    const auto ordinal = d.ordinal;
     Need(commits[ordinal] == ports.initialized);
     if (ordinal) {
       Need(commits[ordinal - 1].has_value());
@@ -376,8 +394,6 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
     const auto& literal = flow.events[action.before.value];
     // A fresh empty literal may fail only by resource exhaustion, which
     // propagates to the caller exactly as the original allocation's exit.
-    const bool allocation = std::holds_alternative<PhasedEmptyObject>(d.literal) ||
-                            std::holds_alternative<PhasedEmptyArray>(d.literal);
     Need(literal.expression == ports.initializer && literal.entry_evaluation &&
          literal.effects &&
          (literal.effects->exceptional ==
@@ -401,9 +417,18 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
     const auto definition = flow.events[ports.initialized.value].definition;
     Need(definition && definition->value < flow.definitions.size() &&
          flow.definitions[definition->value].binding ==
-             tree.parameters[d.ordinal].symbol &&
+             tree.parameters[ordinal].symbol &&
          flow.definitions[definition->value].kind ==
              FlowDefinitionKind::kParameter);
+  };
+  for (std::size_t i = 0; i < c.defaults.size(); ++i) {
+    const auto& literal = c.defaults[i].literal;
+    check(c.defaults[i].ordinal,
+          std::holds_alternative<PhasedEmptyObject>(literal) ||
+              std::holds_alternative<PhasedEmptyArray>(literal),
+          flow.parameter_defaults[i]);
   }
+  if (c.length_marker)
+    check(*c.length_marker, false, flow.parameter_defaults[0]);
 }
 }  // namespace abcd::source

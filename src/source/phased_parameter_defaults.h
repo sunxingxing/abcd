@@ -46,6 +46,9 @@ struct PhasedParameterCertificate {
   std::uint32_t formals = 0, length = 0;
   std::vector<PhasedParameterDefault> defaults;
   std::vector<analysis::OpId> prefix;
+  // No default moved: the body keeps its own `x === undefined` tests. This
+  // formal is written `= undefined` only so the function's `length` is kept.
+  std::optional<std::uint32_t> length_marker;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };

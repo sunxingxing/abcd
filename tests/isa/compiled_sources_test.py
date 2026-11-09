@@ -40,7 +40,8 @@ phased_empty_defaults (`= {}` / `= []` defaults of try and async functions) and
 nested_nullish_arguments (`??` nested in the tested operand of another `??` as a member-call argument) and
 phased_nullish_fallbacks (`a ?? b` with an available fallback in try and async functions) and
 argument_selection_trees (several selections inside one member-call argument) and
-phased_class_self (static initializers reading their class in modules with a user try).
+phased_class_self (static initializers reading their class in modules with a user try) and
+phased_expression_defaults (non-literal parameter defaults kept in try and async bodies).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -74,7 +75,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'nested_nullish_arguments': 'nested_nullish_arguments.mjs',
           'phased_nullish_fallbacks': 'phased_nullish_fallbacks.mjs',
           'argument_selection_trees': 'argument_selection_trees.mjs',
-          'phased_class_self': 'phased_class_self.mjs'}
+          'phased_class_self': 'phased_class_self.mjs',
+          'phased_expression_defaults': 'phased_expression_defaults.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

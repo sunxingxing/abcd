@@ -190,6 +190,35 @@ class Proof {
       for (std::uint32_t i = 0; i < cells_.size(); ++i) cells_[i].value = i;
     }
     Postdominators();
+    try {
+      Walk();
+    } catch (Error e) {
+      if (e == Error::kResourceLimit || e == Error::kWorkLimit ||
+          e == Error::kInput || e == Error::kCorrespondence || Generator())
+        throw;
+      c_.defaults.clear();
+      c_.prefix.clear();
+      c_.length_marker = length_;
+    }
+    c_.allocated_bytes = q_.Bytes();
+    c_.work = q_.Work();
+    return std::move(c_);
+  }
+
+ private:
+  // A default that cannot be a native initializer stays in the body exactly
+  // as compiled. A generator is the exception: its tests run at the call, and
+  // in the body they would be delayed to the first next().
+  bool Generator() {
+    for (const auto& site : body_.instructions) {
+      q_.Step();
+      if (site.decoded.opcode == abc::Opcode::kCREATEGENERATOROBJ_V8 ||
+          site.decoded.opcode == abc::Opcode::kCREATEASYNCGENERATOROBJ_V8)
+        return true;
+    }
+    return false;
+  }
+  void Walk() {
     BlockId block{0};
     std::uint32_t next = length_;
     for (;;) {
@@ -271,12 +300,14 @@ class Proof {
         }
         Need(have_provided && have_missing, Error::kDecision);
         d.join = g_.ops[flow_.blocks[join.value].first_instruction].block;
+        const auto marked = c_.prefix.size();
         Replay(*branch);
         Mark(*branch);
         // Arms have independent private-cell states. Sparse undo logs charge
         // each actual write, never clone an environment per parameter.
         std::pmr::map<std::uint32_t, Atom> saved{&scratch_},
             provided_cells{&scratch_};
+        try {
         Arm(provided, join, false, d, saved);
         for (const auto& [cell, old] : saved) {
           q_.Step(1 + std::bit_width(saved.size()));
@@ -397,6 +428,22 @@ class Proof {
         }
         Need(g_.ops[d.initializer.value].result.has_value(),
              Error::kInitializer);
+        } catch (Error e) {
+          // This and every later default stay in the body; earlier ones hold.
+          if ((e != Error::kInitializer && e != Error::kCapture) ||
+              c_.defaults.empty() || Generator())
+            throw;
+          for (const auto& [cell, old] : saved) {
+            q_.Step();
+            cells_[cell] = old;
+          }
+          while (c_.prefix.size() > marked) {
+            q_.Step();
+            prefix_[c_.prefix.back().value] = 0;
+            c_.prefix.pop_back();
+          }
+          goto finished;
+        }
         defaulted_[d.ordinal] = 1;
         next = d.ordinal + 1;
         Append(c_.defaults, std::move(d));
@@ -469,12 +516,7 @@ class Proof {
         Need(source.operation && prefix_[source.operation->value],
              Error::kDecision);
     }
-    c_.allocated_bytes = q_.Bytes();
-    c_.work = q_.Work();
-    return std::move(c_);
   }
-
- private:
   template <class T, class E>
   void CheckResult(const std::variant<T, E>& r) {
     if (const auto* e = std::get_if<E>(&r)) {
@@ -796,7 +838,7 @@ std::variant<std::uint64_t, PhasedParameterError> VerifyPhasedParameterDefaults(
         !charge(d.captures.size()))
       return Error::kWorkLimit;
   if (v.formals != c.formals || v.defaults.size() != c.defaults.size() ||
-      v.prefix != c.prefix)
+      v.prefix != c.prefix || v.length_marker != c.length_marker)
     return Error::kCorrespondence;
   for (std::size_t i = 0; i < v.defaults.size(); ++i) {
     const auto& a = v.defaults[i];

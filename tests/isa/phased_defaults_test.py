@@ -22,10 +22,18 @@ class PhasedDefaults(unittest.TestCase):
      out = Path(d) / str(i)
      subprocess.run([BUILD / 'abc_structure', abc, out, '--value-source', '--language-source'], check=True, capture_output=True)
      record = json.loads((out / 'manifest.json').read_text())['records'][-1]
-     if 'refusal' in entry or entry['kind'] == 'effectful':
+     if 'refusal' in entry:
       self.assertEqual(record['source_status'], 3, record)
-      self.assertIn(entry.get('refusal', {'domain':'abcd::source::PhasedParameterError','value':3}), record['source_failure']['causes'])
+      self.assertIn(entry['refusal'], record['source_failure']['causes'])
       self.assertNotIn('source', record)
+      continue
+     if entry['kind'] == 'effectful':
+      # Kept in the body; `= void 0` only holds the function's length.
+      self.assertEqual(record['source_status'], 0, record)
+      text = (out / record['source']).read_text()
+      self.assertIn('= void 0', text)
+      self.assertIn('=== (void 0)', text)
+      subprocess.run(['node', '--check', out / record['source']], check=True, capture_output=True)
       continue
      self.assertEqual(record['source_status'], 0, record)
      emitted = out / record['source']
