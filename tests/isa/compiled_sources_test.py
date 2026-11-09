@@ -44,7 +44,8 @@ phased_class_self (static initializers reading their class in modules with a use
 phased_expression_defaults (non-literal parameter defaults kept in try and async bodies) and
 phased_guarded_arguments (checked bindings in arguments before a selection in try functions) and
 decision_snapshot_arms (conditions whose nested selection has an already-available operand) and
-nested_for_of (for...of directly inside for...of, and close order across both iterators).
+nested_for_of (for...of directly inside for...of, and close order across both iterators) and
+phased_chained_selections (`||` / `&&` chains as member-call arguments in try and async).
 Each manifest records the exact compiler command and hashes."""
 import json
 from pathlib import Path
@@ -82,7 +83,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'phased_expression_defaults': 'phased_expression_defaults.mjs',
           'phased_guarded_arguments': 'phased_guarded_arguments.mjs',
           'decision_snapshot_arms': 'decision_snapshot_arms.mjs',
-          'nested_for_of': 'nested_for_of.mjs'}
+          'nested_for_of': 'nested_for_of.mjs',
+          'phased_chained_selections': 'phased_chained_selections.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):
