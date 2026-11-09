@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_empty_defaults/defaults-default.abc",
+   "sha256": "4cf9c6ecee5d7253bad0f3298e738fc90ef74a5f6bf6b8a4a41231c036e1acdd",
+   "source": "tests/fixtures/isa/phased_empty_defaults/defaults.js",
+   "source_sha256": "bd8238476241b28cbe8144bb87d3da4ed6eb70770cb53fed7daceb8474ff211b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedEmptyDefaults",
+    "--source-file=defaults.js",
+    "--output=tests/fixtures/isa/phased_empty_defaults/defaults-default.abc",
+    "tests/fixtures/isa/phased_empty_defaults/defaults.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_empty_defaults/defaults-o0.abc",
+   "sha256": "4fc9aa1511f0aa43c296507a700ad1c30004c5a231cea10d43ce9a238629fa64",
+   "source": "tests/fixtures/isa/phased_empty_defaults/defaults.js",
+   "source_sha256": "bd8238476241b28cbe8144bb87d3da4ed6eb70770cb53fed7daceb8474ff211b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedEmptyDefaults",
+    "--source-file=defaults.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_empty_defaults/defaults-o0.abc",
+    "tests/fixtures/isa/phased_empty_defaults/defaults.js"
+   ]
+  }
+ ]
+}

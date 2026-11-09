@@ -281,7 +281,13 @@ class ParameterTreeBuilder {
         node = GlobalNameExpr{Name(e.operation)};
       else if (std::holds_alternative<ValueGlobalObject>(op.operation))
         node = RealmObjectExpr{};
-      else if (const auto* module =
+      else if (const auto* object = std::get_if<ValueObjectAllocation>(&op.operation)) {
+        Need(!object->literal);
+        node = EmptyObjectExpr{};
+      } else if (const auto* array = std::get_if<ValueArrayAllocation>(&op.operation)) {
+        Need(!array->literal);
+        node = EmptyArrayExpr{};
+      } else if (const auto* module =
                    std::get_if<ValueModuleRead>(&op.operation)) {
         Need(context.modules);
         const auto binding =
@@ -540,6 +546,12 @@ void VerifyParameterExpressionTree(const FunctionTree& tree,
       name(actual->name);
     } else if (std::holds_alternative<ValueGlobalObject>(op.operation))
       Need(std::holds_alternative<RealmObjectExpr>(syntax));
+    else if (const auto* object = std::get_if<ValueObjectAllocation>(&op.operation))
+      Need(!object->literal && op.use_count == 0 &&
+           std::holds_alternative<EmptyObjectExpr>(syntax));
+    else if (const auto* array = std::get_if<ValueArrayAllocation>(&op.operation))
+      Need(!array->literal && op.use_count == 0 &&
+           std::holds_alternative<EmptyArrayExpr>(syntax));
     else if (std::holds_alternative<ValueModuleRead>(op.operation) ||
              std::holds_alternative<ValueLexicalLoad>(op.operation)) {
       const auto* actual = std::get_if<SymbolExpr>(&syntax);

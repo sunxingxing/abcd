@@ -46,6 +46,15 @@
 
 namespace abcd::source {
 namespace {
+// Signature initializers printable without a parameter-expression owner:
+// literals, captured symbols and (phased certificate) fresh empty literals.
+// The structure and ABI censuses own the admission; this is syntax only.
+bool NativeInitializer(const TreeExpression& expression) {
+  return std::holds_alternative<TreeLiteral>(expression) ||
+         std::holds_alternative<SymbolExpr>(expression) ||
+         std::holds_alternative<EmptyObjectExpr>(expression) ||
+         std::holds_alternative<EmptyArrayExpr>(expression);
+}
 using Error = TreePrintError;
 enum class ClassPrintForm { kExpression, kInferredExpression, kNamedExpression, kBareNamedExpression, kDeclaration, kDerivedBody };
 std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClassPart(
@@ -182,10 +191,7 @@ class TreePrinter {
       if (parameter.initializer) {
         if (parameter.initializer->value >= Tree().expressions.size() ||
             (!Tree().parameter_expressions &&
-             !std::holds_alternative<TreeLiteral>(
-                 Tree().expressions[parameter.initializer->value].expression) &&
-             !std::holds_alternative<SymbolExpr>(
-                 Tree().expressions[parameter.initializer->value].expression)))
+             !NativeInitializer(Tree().expressions[parameter.initializer->value].expression)))
           throw Error::kUnsupportedContext;
         Append(" = ");
         Push(ExpressionOperand{*parameter.initializer,{ExpressionGrammar::kAssignmentValue}});
@@ -1427,11 +1433,8 @@ class TreePrinter {
     Name(parameter.symbol);
     Push(ParameterCursor{cursor.index + 1}); Push(EndParameter{cursor.index});
     if (parameter.initializer) {
-      if ((!Tree().parameter_expressions &&
-           !std::holds_alternative<TreeLiteral>(
-               Tree().expressions[parameter.initializer->value].expression) &&
-           !std::holds_alternative<SymbolExpr>(
-               Tree().expressions[parameter.initializer->value].expression)))
+      if (!Tree().parameter_expressions &&
+          !NativeInitializer(Tree().expressions[parameter.initializer->value].expression))
         throw Error::kUnsupportedContext;
       Append(" = "); Push(ExpressionOperand{*parameter.initializer,{ExpressionGrammar::kAssignmentValue}});
     }

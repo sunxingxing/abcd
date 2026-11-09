@@ -24,7 +24,9 @@ bool SameLiteral(const PhasedDefaultLiteral& a, const PhasedDefaultLiteral& b) {
       [&](const auto& x) {
         using T = std::decay_t<decltype(x)>;
         const auto& y = std::get<T>(b);
-        if constexpr (std::is_same_v<T, SpecialValue>)
+        if constexpr (std::is_same_v<T, SpecialValue> ||
+                      std::is_same_v<T, PhasedEmptyObject> ||
+                      std::is_same_v<T, PhasedEmptyArray>)
           return x == y;
         else
           return x.value == y.value;
@@ -93,6 +95,8 @@ bool SamePreludeOperation(const SemanticOperation& a,
           return same;
         } else if constexpr (std::is_same_v<T, PushEnvironment>)
           return x.slots == y.slots && x.scope == y.scope;
+        else if constexpr (std::is_same_v<T, EmptyObjectCreation>)
+          return true;
         else if constexpr (std::is_same_v<T, StringLoad>)
           return x.value == y.value && x.kind == y.kind;
         else
@@ -526,6 +530,12 @@ class Proof {
       else if (const auto* s = std::get_if<ValueString>(&o.operation);
                s && s->kind == PoolTextKind::kString)
         result = {AtomKind::kLiteral, 0, s->string};
+      else if (const auto* object = std::get_if<ValueObjectAllocation>(&o.operation);
+               object && !object->literal)
+        result = {AtomKind::kLiteral, op->op.value, PhasedEmptyObject{}};
+      else if (const auto* array = std::get_if<ValueArrayAllocation>(&o.operation);
+               array && !array->literal)
+        result = {AtomKind::kLiteral, op->op.value, PhasedEmptyArray{}};
     }
     known_[id.value] = 1;
     atoms_[id.value] = result;
@@ -572,7 +582,14 @@ class Proof {
     const bool pure = o.normal == LanguageEffect::kNone &&
                       o.before_throw == LanguageEffect::kNone &&
                       o.exceptional == ExceptionalCompletion::kImpossible;
-    if (!(pure || push || load || store)) return false;
+    // A fresh empty literal is admitted only as a missing-arm initializer.
+    const auto* object = std::get_if<ValueObjectAllocation>(&o.operation);
+    const auto* array = std::get_if<ValueArrayAllocation>(&o.operation);
+    const bool allocation = initializer && o.result &&
+                            ((object && !object->literal) ||
+                             (array && !array->literal)) &&
+                            o.use_count == 0;
+    if (!(pure || push || load || store || allocation)) return false;
     Replay(op);
     if (push) {
       if (initializer) return false;
@@ -581,12 +598,14 @@ class Proof {
                o.exceptional != ExceptionalCompletion::kImpossible)
       return false;
     else if (load || store) {
+      // A cell the prologue does not own (an enclosing environment, or one
+      // allocated later) ends the prologue: body code starts here.
       const auto cell = CellAt(op);
-      Need(cell.has_value(), Error::kCapture);
+      if (!cell) return false;
       const auto& storage = phases_.Cells()->cells[cell->value].storage;
-      Need(std::holds_alternative<AllocatedCell>(storage), Error::kCapture);
-      const auto allocation = std::get<AllocatedCell>(storage).allocation;
-      Need(prefix_[allocation.value], Error::kCapture);
+      if (!std::holds_alternative<AllocatedCell>(storage) ||
+          !prefix_[std::get<AllocatedCell>(storage).allocation.value])
+        return false;
       if (load)
         Set(op, cells_[cell->value]);
       else {
@@ -628,6 +647,9 @@ class Proof {
         return false;
       Set(op, {AtomKind::kTest, left.value, SpecialValue::kUndefined,
                binary->op == BinaryOperator::kStrictEqual});
+    } else if (allocation) {
+      Need(Resolve(ValueOperand{*o.result}).kind == AtomKind::kLiteral,
+           Error::kInitializer);
     } else if (std::holds_alternative<ValueCopy>(o.operation) ||
                std::holds_alternative<ValueString>(o.operation)) {
       if (o.result) {
