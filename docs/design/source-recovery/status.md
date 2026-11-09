@@ -5,6 +5,13 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：`try` 内的 `for…of` 带 `break`/`return`（`CompletionPortError` 4、`HoleProtocolError` 1）（2026-11-10，cc）
+
+- 现象：`break`/`return` 内联 close 把状态写到与被测寄存器不同的寄存器（`ldtrue; sta v5`，而测试读 `v4`），端口激活要求两者相同。该内联 close 的最后一条跳转落在外层受保护区间之外，整个 close 被当成用户 `try`。catch 只转发异常（`return e`、`a(e)`）时不读属性，不会触发 refined 重试，Hole 留在 catch 值的域里。
+- 修正：`completion_ports.cc` 不再要求写入槽等于被测槽，`State()` 已证明该写入。`close_boundary.cc` 允许 close 的结束位置正好落在区间末尾，前提是这条指令不可能抛出。`phased_method.cc` 在 catch 值的域含 Hole 时走与属性读失败相同的 refined 重试。
+- 证据：fixture `try_for_of_spills` 增加 3 个函数（共 8 个，默认与 -O0 各 360 个用例）。`exception_throw_domain_source_test` 原先断言默认构建被拒绝，现在 16 个输出全部走行为对照（236 个用例，12 个变异）。big.abc 11,875 → 11,889（+14），零回退、零文本变化；cohort 零回退、零变化；ctest 仅两个已知失败（`file_generator_return_source_test`、`file_generator_return_loop_source_test`）。
+- 剩余：`CallPlanError` 4（570 条）、`TreeObligation` 3（96 条）、`InternalValueReason` 6（95 条）、`CompletionPortError` 7（78 条）、2（73 条）。
+
 ## big.abc：`try` 内的 `for…of`，catch 或之后读取外部变量（`ExceptionInputError` 1、`CompletionPortError` 2、7）（2026-11-10，cc）
 
 - 现象：`for…of` 在 `try` 内、且 handler 或 `try` 之后读外部变量时，编译器在每条指令前后写溢出拷贝（`mov v1, v0`）。原有证明把这些拷贝看成协议私有状态外泄；模块读取与 hole 守卫之间夹了拷贝后不再匹配成守卫对，模块值被当成内部值进入 catch；catch phi 的输入全是同一个值的拷贝，却仍要在 `for…of` 协议事件上分段赋值，而协议事件在树里没有位置。

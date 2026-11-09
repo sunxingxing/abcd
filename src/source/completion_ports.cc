@@ -372,7 +372,8 @@ CompletionPorts Build(const abc::MethodBody& body, abc::ProfileId profile,
     }
     const auto definition=input.ssa.Write(*close.state_write);Need(definition.has_value(),Error::kActivation);
     const auto* slot=std::get_if<abc::RegisterId>(&input.ssa.Values()[definition->value].slot);
-    Need(slot && *slot==close.state_slot,Error::kActivation);
+    // State() proved the store; register allocation may place it elsewhere.
+    Need(slot!=nullptr,Error::kActivation);
     out.gates.push_back({close.protocol,close.read,close.predicate,close.state_write,*definition,*slot});
   }
   Qualify(out,scan.candidates.size(),q);

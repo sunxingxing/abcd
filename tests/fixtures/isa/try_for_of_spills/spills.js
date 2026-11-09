@@ -72,3 +72,46 @@ export function mixed(visit, items) {
   }
   return visit(visit === items, value);
 }
+
+export function stops(visit, items) {
+  try {
+    for (const key of items) {
+      visit(key);
+      if (key === 'a') {
+        break;
+      }
+    }
+  } catch (error) {
+    return error;
+  }
+  return 1;
+}
+
+export function returns(visit, items) {
+  try {
+    for (const key of items) {
+      if (key === 'b') {
+        return key;
+      }
+      visit(key);
+    }
+  } catch (error) {
+    return error;
+  }
+  return 1;
+}
+
+export function kept(visit, items) {
+  const out = {};
+  try {
+    for (const key of items) {
+      if (key === 'b') {
+        break;
+      }
+      out[key] = visit(key);
+    }
+  } catch (error) {
+    visit(error);
+  }
+  return out;
+}
