@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_CLASS_SELF_INITIALIZATION_H_
 #include "abcd/source/class_self_failure.h"
 #include "abcd/source/creator_class_occurrence.h"
+#include "class_creator.h"
 #include "class_initializer_file.h"
 namespace abcd::source {
 struct FileFamily;
@@ -18,7 +19,7 @@ struct ClassSelfInitializationInput {
   const abc::MethodLookup& lookup;
   const analysis::MethodRoleIndex& roles;
   const analysis::ClassMethodSites& classes;
-  const FileFunction& creator;
+  ClassCreator creator;
   CreatorClassOccurrence occurrence;
   ClassInitializerCall call;
   std::span<const ClassSelfFamilyInput>

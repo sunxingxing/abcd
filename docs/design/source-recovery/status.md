@@ -5,6 +5,20 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：含用户 try 的模块中，读取自身的类静态字段（`InternalValueReason` 6）（2026-11-09，cc）
+
+- 本地可复现：模块里有一个用户 `try`（big.abc 中多为每个模块的 `_qf_` 热重载 try）时，模块入口按 phased 读取；`export class A { static y = A.name; }` 的静态初始化器读取类私有环境里的自身，封闭读取被拒，且类内绑定这条路线只为普通创建者实现。
+- 修正：class-self 证明链（`ClassSelfInitializationInput` 及 proof/scope/draft/enclosure）改为基于 `ClassCreator`，同一套证明同时服务普通与 phased 创建者，phased 只在确实不同的地方分支：
+  - phased 保留寄存器副本：callee、receiver、类值与 store 操作数都按副本根比较，未被读取的 `sta`（如未使用的 `prototype`）不算观察；
+  - phased 没有分离出的清理投影，类的 cleanup try 作为普通控制保留，异常沿它走，不再要求直达函数出口；
+  - phased 创建者传递已初始化的模块槽，初始化器可读取 import；
+  - `FindClassPrototypeReads` 支持 phased 图。
+  - 顺带把普通与 phased 的“封闭读取失败后尝试草案”收敛到同一个 `ConsumeClassSelf`。
+- 取舍：初始化器读取外层局部变量（`kOuter`）的 phased 情况仍拒绝，尚未建立 phased 的捕获绑定。
+- 排查记录：`try { f = 1 } catch { f = -1 }` 输出中 `f = $value3` 看起来像丢值，实际 `try` 体不可抛出，catch 是不可达死代码，语义正确，未改动。
+- 剩余：同组 98 条，主因是 `kScope` 58、`kGuard` 16、`kWrite` 10、`kOrder` 10；一个模块里两个都读自身的类（`ClassInitializerError` 1，普通流也拒绝）；函数内部 try 中的类（`CaptureEvaluationError` 1，普通流也拒绝）；async 函数内的类。
+- 证据：新 fixture `tests/fixtures/isa/phased_class_self`（默认与 `-O0`，旧二进制拒绝）；Node 差分通过；4 个变异全部捕获。big.abc 11,326 → 11,475（+149），零回退、零文本变化；cohort `csr171/def` 与 `csr170/def` 零回退、零文本变化；ctest（`build/regression`）只有两个已知失败。
+
 ## big.abc：同一成员调用实参内的多个条件（`CallReferenceError` / `kCrossRegionValue`）（2026-11-09，cc）
 
 - 本地可复现：`o.m(a?.p + b?.q)`、`o.m('s' + (a?.p ?? 'x') + 't' + (c ?? 'y'))`、`o.m(a.l?.p || a.r?.q)`。普通流以前只把直接作为实参的选择纳入成员引用路线；

@@ -76,6 +76,7 @@ class ClassCreator {
   std::span<const ClassDefinitionSite> Definitions() const;
   std::span<const ClassInitializerCall> Initializers() const;
   std::span<const ClassInstanceInitializer> Instances() const;
+  std::span<const analysis::InstructionId> Children() const;
   const ClassSelfOrder* SelfOrder() const;
   std::shared_ptr<ClassSelfDeferred> Self() const;
   const analysis::ValueEnvironments* Environments() const;

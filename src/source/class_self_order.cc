@@ -212,12 +212,12 @@ ClassSelfOrder::BindInitialization(
     const auto cost = std::get<ClassSelfInitializationCost>(verified);
     admit(cost.bytes, 1);
     step(cost.work);
-    const auto& parent = original.creator;
-    const auto& graph = parent.values.graph;
+    const ClassCreator creator = original.creator;
+    const auto& graph = creator.Graph();
     const auto cell =
-        FindCell(*parent.values.cells,
+        FindCell(*creator.Cells(),
                  AllocatedCell{initialization.allocation, initialization.slot});
-    step(parent.values.cells->cells.size());
+    step(creator.Cells()->cells.size());
     require(cell.has_value(), Error::kInput);
     ClassSelfOrder result;
     admit(sizeof(result), 1);
@@ -233,6 +233,19 @@ ClassSelfOrder::BindInitialization(
     admit(result.installations_.capacity() - result.installations_.size(),
           sizeof(OpId));
     step(scope.installations.size());
+    result.operations_ = graph.ops.data();
+    result.values_ = graph.values.data();
+    result.operation_count_ = graph.ops.size();
+    result.value_count_ = graph.values.size();
+    result.revision_ = graph.revision;
+    result.cfg_ = graph.cfg_revision;
+    if (!creator.Normal()) {
+      // As in Build: a phased creator has no LocalAccessPlan to prefix.
+      result.bytes_ = initial.bytes - budget.bytes;
+      result.work_ = initial.work - budget.work;
+      return result;
+    }
+    const auto& parent = *creator.Normal();
     const auto& input = parent.input;
     const auto& locals = input.Proof().locals;
     admit(locals.cells.size(), sizeof(decltype(result.prefixes_)::value_type));
@@ -277,12 +290,6 @@ ClassSelfOrder::BindInitialization(
     require(found, Error::kInput);
     result.instructions_ = input.Input().instructions.data();
     result.cells_ = locals.cells.data();
-    result.operations_ = graph.ops.data();
-    result.values_ = graph.values.data();
-    result.operation_count_ = graph.ops.size();
-    result.value_count_ = graph.values.size();
-    result.revision_ = graph.revision;
-    result.cfg_ = graph.cfg_revision;
     result.bytes_ = initial.bytes - budget.bytes;
     result.work_ = initial.work - budget.work;
     return result;

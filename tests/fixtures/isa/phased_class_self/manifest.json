@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_class_self/phased_class_self-default.abc",
+   "sha256": "6fe4f1eba6bfce35c1b2ec44c27ee64d1bf05f9781f5dc2099091dbf3171b48a",
+   "source": "tests/fixtures/isa/phased_class_self/phased_class_self.js",
+   "source_sha256": "4e8637cebbb7717d610a683205766608efd3ffa376e62750d59c95e6ea1f85dd",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_class_self",
+    "--source-file=phased_class_self.js",
+    "--output=tests/fixtures/isa/phased_class_self/phased_class_self-default.abc",
+    "tests/fixtures/isa/phased_class_self/phased_class_self.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_class_self/phased_class_self-o0.abc",
+   "sha256": "3462feeeea9475bac6669eba19f912eec047caa8752d634617ef5abdb39fa837",
+   "source": "tests/fixtures/isa/phased_class_self/phased_class_self.js",
+   "source_sha256": "4e8637cebbb7717d610a683205766608efd3ffa376e62750d59c95e6ea1f85dd",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_class_self",
+    "--source-file=phased_class_self.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_class_self/phased_class_self-o0.abc",
+    "tests/fixtures/isa/phased_class_self/phased_class_self.js"
+   ]
+  }
+ ]
+}

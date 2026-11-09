@@ -73,7 +73,7 @@ std::vector<ClassSelfFamilyInput> Families(const ClassSelfDeferred& p,
 ClassSelfInitializationInput Input(
     const corpus::AbcFile& f, const abc::Header& h, const abc::MetadataIndex& i,
     const abc::MethodLookup& l, const analysis::MethodRoleIndex& roles,
-    const analysis::ClassMethodSites& classes, const FileFunction& creator,
+    const analysis::ClassMethodSites& classes, ClassCreator creator,
     const ClassSelfDeferred& p,
     std::span<const ClassSelfFamilyInput> families) {
   const auto& raw = p.initialization.Evidence();
@@ -87,12 +87,12 @@ struct OuterTarget {
 std::vector<OuterTarget> ResolveTargets(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    const FileFunction& creator, const ClassSelfDeferred& p, CaptureTree parent,
+    ClassCreator creator, const ClassSelfDeferred& p, CaptureTree parent,
     const CaptureStorage* storage, Quota& q) {
   const auto& raw = p.initialization.Evidence();
   const auto& scope = p.scope.Evidence();
   const auto& child = p.initializer_family.members[0].function;
-  const auto& graph = creator.values.graph;
+  const auto& graph = creator.Graph();
   q.Require(parent.tree.identity == raw.identity &&
                 parent.tree.method == raw.creator &&
                 parent.flow.value_revision == graph.revision &&
@@ -100,24 +100,36 @@ std::vector<OuterTarget> ResolveTargets(
                 parent.tree.value_revision == graph.revision &&
                 parent.tree.cfg_revision == graph.cfg_revision,
             Error::kOccurrence);
+  if (!creator.Normal()) {
+    // Phased creator: no outer capture binding yet, so an initializer reading
+    // an enclosing variable keeps its typed refusal.
+    for (const auto& requirement : scope.requirements) {
+      q.Step();
+      q.Require(requirement.owner.family || requirement.owner.member ||
+                    requirement.kind != ClassSelfRequirementKind::kOuter,
+                Error::kStorage);
+    }
+    return {};
+  }
+  const auto& normal = *creator.Normal();
   const analysis::InstructionId site{
       graph.origins[graph.ops[raw.call.method.value].origin.value].site.value};
   auto creation = q.Take<analysis::CreationBinding>(
       analysis::BindCreation(file, header, index, lookup,
-                             creator.input.Method(), creator.body,
-                             creator.input.Proof().environments, site.value),
+                             normal.input.Method(), normal.body,
+                             normal.input.Proof().environments, site.value),
       Error::kOccurrence);
   q.Require(creation.target.position == p.context.Position() &&
                 p.context.CreationSite() &&
                 creation.creation == p.context.CreationSite()->creation,
             Error::kOccurrence);
   const CaptureFunction original{
-      creator.input,
-      creator.values,
+      normal.input,
+      normal.values,
       storage,
-      creator.module_capture_prefix ? &*creator.module_capture_prefix : nullptr,
+      normal.module_capture_prefix ? &*normal.module_capture_prefix : nullptr,
       nullptr,
-      creator.self_order ? &*creator.self_order : nullptr};
+      normal.self_order ? &*normal.self_order : nullptr};
   auto cells =
       q.Take<CaptureCells>(BindCaptureCells(index, original, child.Capture(),
                                             site, creation, q.left),
@@ -131,8 +143,8 @@ std::vector<OuterTarget> ResolveTargets(
   q.Step(q.Take<std::uint64_t>(VerifyDeferredCaptureTree(cells, parent, q.left),
                                Error::kScope));
   const auto* source = storage                ? &storage->cells
-                       : creator.values.cells ? &*creator.values.cells
-                                              : nullptr;
+                       : normal.values.cells ? &*normal.values.cells
+                                             : nullptr;
   q.Require(source && child.Cells() && p.evaluation.cells, Error::kStorage);
   const auto& bindings = parent.flow.original && parent.flow.original->cells
                              ? parent.flow.original->cells->bindings
@@ -205,7 +217,7 @@ VerifyDeferredClassSelf(const corpus::AbcFile& f, const abc::Header& h,
                         const abc::MetadataIndex& i, const abc::MethodLookup& l,
                         const analysis::MethodRoleIndex& roles,
                         const analysis::ClassMethodSites& classes,
-                        const FileFunction& creator, const ClassSelfDeferred& p,
+                        ClassCreator creator, const ClassSelfDeferred& p,
                         analysis::SemanticBudget budget) {
   Quota q(p, budget);
   try {
@@ -230,7 +242,7 @@ std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyClassSelfEnclosure(
     const corpus::AbcFile& f, const abc::Header& h, const abc::MetadataIndex& i,
     const abc::MethodLookup& l, const analysis::MethodRoleIndex& roles,
-    const analysis::ClassMethodSites& classes, const FileFunction& creator,
+    const analysis::ClassMethodSites& classes, ClassCreator creator,
     const ClassSelfDeferred& p, const ClassTree& layout,
     FunctionOwnerId syntax_owner, CaptureTree parent,
     const CaptureStorage* storage, analysis::SemanticBudget budget) {
@@ -286,7 +298,7 @@ VerifyClassSelfEnclosure(
         &parent.tree.expressions[expression.value].expression);
     q.Require(original && original->definition.get() == &layout &&
                   layout.operation == creation &&
-                  layout.identity == creator.input.Identity(),
+                  layout.identity == creator.Identity(),
               Error::kOccurrence);
     q.Account(q.Take<ClassSelfInitializationCost>(
         VerifyClassSelfClassDraft(input, p.initialization.Evidence(),
@@ -312,7 +324,7 @@ VerifyClassSelfEnclosure(
 ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     const corpus::AbcFile& f, const abc::Header& h, const abc::MetadataIndex& i,
     const abc::MethodLookup& l, const analysis::MethodRoleIndex& roles,
-    const analysis::ClassMethodSites& classes, const FileFunction& creator,
+    const analysis::ClassMethodSites& classes, ClassCreator creator,
     ClassSelfDeferred& p, ClassTree& layout, FunctionOwnerId syntax_owner,
     CaptureTree parent, const CaptureStorage* storage,
     analysis::SemanticBudget budget, const ModuleEnclosure* module_enclosure) {
@@ -408,7 +420,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     q.Require(
         p.members.layout.class_self &&
             layout.operation == p.initialization.Evidence().call.creation &&
-            layout.identity == creator.input.Identity(),
+            layout.identity == creator.Identity(),
         Error::kOccurrence);
     // The existing structure traversal checks visibility and shadowing at the
     // real ClassExpr, in one pass, including declarations that are still TDZ.
@@ -472,8 +484,8 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     q.failure.projection =
         ClassSelfInitializationFailure::Projection::kClassInitializationPorts;
     q.failure.location = OperationLocation(
-        creator.values.graph, p.initialization.Evidence().call.call,
-        creator.input.Method());
+        creator.Graph(), p.initialization.Evidence().call.call,
+        creator.Method());
     const auto& graph = p.initializer_family.members[0].function.Graph();
     auto constants = q.Take<TreeConstants>(
         ResolveTreeConstants(f, h, i, p.context.Target(), graph, q.left),
@@ -496,8 +508,8 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     result.recovery->projection =
         ClassSelfInitializationFailure::Projection::kClassInitializationPorts;
     result.recovery->location = OperationLocation(
-        creator.values.graph, p.initialization.Evidence().call.call,
-        creator.input.Method());
+        creator.Graph(), p.initialization.Evidence().call.call,
+        creator.Method());
     p.enclosure_cost = q.Cost();
     return result;
   } catch (const ClassSelfInitializationFailure& e) {

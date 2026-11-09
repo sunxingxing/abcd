@@ -350,8 +350,10 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
     Need(raw.expression.value < source.size() && source[raw.expression.value]);
     const auto& c = flow.class_initializations[*source[raw.expression.value]];
     const auto& klass = Class(tree, raw.expression);
-    Need(klass.certificate == raw.certificate &&
-         c.exceptions.thrown == flow.terminal && !c.exceptions.finalizer);
+    // Without separated cleanup the class's handlers are ordinary source
+    // control around it, and a throw follows them; the Arc below checks it.
+    Need(klass.certificate == raw.certificate && !c.exceptions.finalizer &&
+         (!klass.exception || c.exceptions.thrown == flow.terminal));
     const auto& scope = raw.certificate->Scope();
     Need(klass.binding == scope.binding && klass.ports == scope.ports &&
          klass.cleanup == scope.cleanup &&

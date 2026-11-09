@@ -28,14 +28,14 @@ std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyDeferredClassSelf(const corpus::AbcFile&, const abc::Header&,
                         const abc::MetadataIndex&, const abc::MethodLookup&,
                         const analysis::MethodRoleIndex&,
-                        const analysis::ClassMethodSites&, const FileFunction&,
+                        const analysis::ClassMethodSites&, ClassCreator,
                         const ClassSelfDeferred&,
                         analysis::SemanticBudget = {});
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyClassSelfEnclosure(const corpus::AbcFile&, const abc::Header&,
                          const abc::MetadataIndex&, const abc::MethodLookup&,
                          const analysis::MethodRoleIndex&,
-                         const analysis::ClassMethodSites&, const FileFunction&,
+                         const analysis::ClassMethodSites&, ClassCreator,
                          const ClassSelfDeferred&, const ClassTree&,
                          FunctionOwnerId, CaptureTree, const CaptureStorage*,
                          analysis::SemanticBudget = {});
@@ -43,7 +43,7 @@ VerifyClassSelfEnclosure(const corpus::AbcFile&, const abc::Header&,
 ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
-    const analysis::ClassMethodSites&, const FileFunction&, ClassSelfDeferred&,
+    const analysis::ClassMethodSites&, ClassCreator, ClassSelfDeferred&,
     ClassTree&, FunctionOwnerId, CaptureTree, const CaptureStorage*,
     analysis::SemanticBudget = {}, const ModuleEnclosure* = nullptr);
 }  // namespace abcd::source

@@ -7,6 +7,7 @@
 #include "class_self_resource.h"
 #include "class_self_scope.h"
 #include "class_tree.h"
+#include "phased_function_file.h"
 namespace abcd::source {
 namespace {
 template <class T>
@@ -33,20 +34,20 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& functions,
-    const analysis::ClassMethodSites& classes, const FileFunction& parent,
+    const analysis::ClassMethodSites& classes, ClassCreator parent,
     const ClassInitializerCall& call, CreatorClassOccurrence occurrence,
     analysis::SemanticBudget budget, const RecordModuleContext* modules,
-    FileFunction* consumer) {
+    FileFunction* normal, FilePhasedFunction* phased) {
   const auto initial = budget;
   using Error = ClassSelfInitializationError;
   ClassSelfInitializationDiagnostic result;
-  result.creator = parent.input.Method();
+  result.creator = parent.Method();
   result.creation = call.creation;
   ClassSelfInitializationFailure failure{Error::kOccurrence};
   failure.creator = result.creator;
   failure.creation = call.creation;
   failure.location =
-      OperationLocation(parent.values.graph, call.call, result.creator);
+      OperationLocation(parent.Graph(), call.call, result.creator);
   const auto require = [&](bool ok, Error error) {
     if (!ok) {
       failure.kind = error;
@@ -74,25 +75,28 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
     step(initializer->Work());
     result.initializer = initializer->Target();
     failure.initializer = result.initializer;
-    const auto& graph = parent.values.graph;
+    const auto& graph = parent.Graph();
     const auto site =
         graph.origins[graph.ops[call.method.value].origin.value].site;
-    const ParentModuleInput input_modules{parent.input, {site.value}};
+    std::optional<ParentModuleInput> input_modules;
+    if (parent.Normal())
+      input_modules.emplace(ParentModuleInput{parent.Normal()->input, {site.value}});
     auto read = ReadFunctionFamily(
         file, header, index, lookup, roles, functions, initializer->Position(),
-        parent.input.Identity(), budget, modules, initializer, {},
-        FamilyClassMode::kReject, &input_modules, {}, nullptr, &classes,
+        parent.Identity(), budget, modules, initializer, {},
+        FamilyClassMode::kReject, input_modules ? &*input_modules : nullptr, {},
+        parent.Phase() ? parent : ClassCreator{nullptr}, &classes,
         nullptr, ClassRootBinding::kRequirements);
     const auto* family = std::get_if<FileFamily>(&read);
     require(family, ClassSelfResource(read).value_or(Error::kScope));
     admit(family->allocated_bytes);
     step(family->work);
     std::vector<ClassDefinitionSite> definitions;
-    admit(parent.values.definitions.sites.size(), sizeof(ClassDefinitionSite));
-    definitions.reserve(parent.values.definitions.sites.size());
-    admit(definitions.capacity() - parent.values.definitions.sites.size(),
+    admit(parent.Definitions().size(), sizeof(ClassDefinitionSite));
+    definitions.reserve(parent.Definitions().size());
+    admit(definitions.capacity() - parent.Definitions().size(),
           sizeof(ClassDefinitionSite));
-    for (const auto& definition : parent.values.definitions.sites) {
+    for (const auto& definition : parent.Definitions()) {
       step(1);
       if (definition.creation == call.creation)
         definitions.push_back(definition);
@@ -101,7 +105,7 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
     // not admission of mixed accessor/static-field source placement.
     auto prepared = PrepareClassTree(
         file, header, index, lookup, roles, functions, classes, parent,
-        call.creation, parent.input.Identity(), nullptr, budget, nullptr,
+        call.creation, parent.Identity(), nullptr, budget, nullptr,
         definitions, {static_cast<std::uint32_t>(family->members.size())},
         RecoveryMode::kCompleteOnly, nullptr, ClassRootBinding::kRequirements);
     auto* members = std::get_if<ClassPreparation>(&prepared);
@@ -191,9 +195,9 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
             scope.public_commits +=
                 port.kind == ClassSelfPortKind::kPublicCommit;
           }
-          if (consumer) {
+          if (normal || phased) {
             auto built = BuildClassSelfClassDraft(input, evidence, prepared,
-                                                  members->layout, *consumer,
+                                                  members->layout, normal,
                                                   budget, modules);
             if (const auto* error =
                     std::get_if<ClassSelfInitializationFailure>(&built)) {
@@ -214,7 +218,8 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
               auto& draft = std::get<ClassSelfClassDraft>(built);
               admit(draft.allocated_bytes);
               step(draft.work);
-              consumer->self_order.emplace(std::move(draft.order));
+              if (normal) normal->self_order.emplace(std::move(draft.order));
+              else phased->SetSelfOrder(std::move(draft.order));
               const auto& tree = draft.initializer.tree;
               result.syntax_owners =
                   static_cast<std::uint32_t>(members->next_owner);
@@ -234,7 +239,7 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
               recovery.store = evidence.store;
               recovery.slot = evidence.slot;
               recovery.location = OperationLocation(
-                  parent.values.graph, evidence.call.call, evidence.creator);
+                  parent.Graph(), evidence.call.call, evidence.creator);
               for (const auto& reference : prepared.references) {
                 step(1);
                 if (reference.owner.family || reference.owner.member) continue;
@@ -261,8 +266,8 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
                 completed |= port.kind == ClassSelfPortKind::kCompletedClass;
               }
               result.scope_view = scope;
-              if ((scope.public_commits || completed) && !consumer->class_self) {
-                consumer->class_self = std::allocate_shared<ClassSelfDeferred>(
+              if ((scope.public_commits || completed) && !parent.Self()) {
+                auto deferred = std::allocate_shared<ClassSelfDeferred>(
                     DeferredAllocator<ClassSelfDeferred>{budget},
                     std::move(std::get<FunctionContext>(loaded)),
                     std::move(std::get<FileFamily>(read)), std::move(*members),
@@ -270,9 +275,10 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
                     std::move(std::get<ClassSelfScopeProof>(scoped)),
                     std::move(draft.initializer), std::move(draft.evaluation),
                     result);
-                consumer->class_self->allocated_bytes =
-                    initial.bytes - budget.bytes;
-                consumer->class_self->work = initial.work - budget.work;
+                deferred->allocated_bytes = initial.bytes - budget.bytes;
+                deferred->work = initial.work - budget.work;
+                if (normal) normal->class_self = std::move(deferred);
+                else phased->SetSelf(std::move(deferred));
               }
             }
           }
@@ -307,7 +313,7 @@ ClassSelfInitializationDiagnostic DiagnoseClassSelfInitialization(
     analysis::SemanticBudget budget, const RecordModuleContext* modules) {
   return PrepareClassSelfInitialization(file, header, index, lookup, roles,
                                         functions, classes, parent, call,
-                                        occurrence, budget, modules, nullptr);
+                                        occurrence, budget, modules, nullptr, nullptr);
 }
 ClassSelfInitializationDiagnostic ConsumeClassSelfInitialization(
     const corpus::AbcFile& file, const abc::Header& header,
@@ -319,6 +325,18 @@ ClassSelfInitializationDiagnostic ConsumeClassSelfInitialization(
     analysis::SemanticBudget budget, const RecordModuleContext* modules) {
   return PrepareClassSelfInitialization(file, header, index, lookup, roles,
                                         functions, classes, parent, call,
-                                        occurrence, budget, modules, &parent);
+                                        occurrence, budget, modules, &parent, nullptr);
+}
+ClassSelfInitializationDiagnostic ConsumeClassSelfInitialization(
+    const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
+    const analysis::MethodRoleIndex& roles,
+    const analysis::FunctionCreationSites& functions,
+    const analysis::ClassMethodSites& classes, FilePhasedFunction& parent,
+    const ClassInitializerCall& call, CreatorClassOccurrence occurrence,
+    analysis::SemanticBudget budget, const RecordModuleContext* modules) {
+  return PrepareClassSelfInitialization(file, header, index, lookup, roles,
+                                        functions, classes, ClassCreator{parent}, call,
+                                        occurrence, budget, modules, nullptr, &parent);
 }
 }  // namespace abcd::source

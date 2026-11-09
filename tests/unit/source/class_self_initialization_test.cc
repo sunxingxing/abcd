@@ -298,14 +298,14 @@ void ScopeMutations(const ClassSelfInitializationInput& input,
       ClassSelfScopeProof::Build(input, extra)));
   // Original creator read moved before successful initializer completion must
   // not acquire an initialized class-inner interpretation.
-  auto& graph = const_cast<FileFunction&>(input.creator).values.graph;
+  auto& graph = const_cast<FileFunction&>(*input.creator.Normal()).values.graph;
   const auto cell =
-      FindCell(*input.creator.values.cells,
+      FindCell(*input.creator.Cells(),
                AllocatedCell{raw.Evidence().allocation, raw.Evidence().slot});
   test::Check(cell.has_value());
-  const auto& local = input.creator.values.cells->cells[cell->value];
+  const auto& local = input.creator.Cells()->cells[cell->value];
   for (std::uint32_t a = 0; a < local.count; ++a) {
-    const auto& access = input.creator.values.cells->accesses[local.first + a];
+    const auto& access = input.creator.Cells()->accesses[local.first + a];
     if (access.kind != CellAccessKind::kLoad) continue;
     auto& read = graph.ops[access.operation.value];
     auto& call = graph.ops[input.call.call.value];
@@ -408,7 +408,7 @@ void DraftMutations(const ClassSelfInitializationInput& input,
                                 draft.initializer)));
   // Exhaustion cannot turn a conditional draft into a publishable function.
   const auto build = [&](analysis::SemanticBudget budget) {
-    return BuildClassSelfClassDraft(input, raw, scope, layout, creator, budget,
+    return BuildClassSelfClassDraft(input, raw, scope, layout, &creator, budget,
                                     &module);
   };
   const auto full = Take<ClassSelfClassDraft>(build({}));
@@ -659,7 +659,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
           ClassSelfScopeProof::Build(input, proof.Evidence()));
       auto consumed =
           BuildClassSelfClassDraft(input, proof.Evidence(), scoped.Evidence(),
-                                   prepared.layout, *parent, {}, &module);
+                                   prepared.layout, parent, {}, &module);
       if (const auto* f =
               std::get_if<ClassSelfInitializationFailure>(&consumed)) {
         std::cerr << "consumption failed kind "
