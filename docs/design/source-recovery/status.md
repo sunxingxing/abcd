@@ -5,6 +5,18 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：`for…of` 直接嵌套在 `for…of` 内（`CompletionPortError` 2）（2026-11-09，cc）
+
+- 本地可复现：`for (const x of xs) { for (const y of x.ys) { g(y); } }`。es2abc 在内层 close 的异常路径上把外层迭代器和完成标志恢复到 `v4` / `v5`（`mov v9, v2; mov v11, v0; mov v4, v11; mov v5, v9`），外层 handler 再读这两个寄存器。
+- 修正（都是把“内层 close 只是在传递外层状态”这一事实告诉各层检查）：
+  - `close_boundary`：读取方是任一已认证 close 的成员时，不算私有状态泄露。两边都会被原生 `for…of` 取代，读到的值由外层自己的迭代器引用证明检查。
+  - `for_of_identity` / `for_of_evaluation`：close 里的纯寄存器拷贝可以传递另一协议的迭代器值，值的归属不变，后续使用继续检查；同时属于转发和 close 的操作以 close 为准。
+  - `tree_flow`：内层迭代完成的边直接跳回外层循环头时，这条 `continue` 形态的传递也算迭代完成端口。
+  - `tree_correspondence_origins`：一条物理跳转可同时是内层出口和外层继续，边来源允许被两个控制节点引用。
+  - `function_tree`：被标给内层协议、而内层循环尚未生成的死传递操作，留给末尾的统一补记。
+- 剩余：内层或外层有 `break` / `return` 的嵌套形状（`CloseEntryError` 3）；`try` 内的 `for…of`（`CompletionPortError` 2）；内外层变量同时被闭包捕获（`TreeFlowError` 6）。
+- 证据：新 fixture `tests/fixtures/isa/nested_for_of`（默认与 `-O0`，默认编译旧二进制拒绝）；Node 差分 2,592 个用例，逐个记录两层迭代器的打开、`next`、`done` / `value` 读取、`return` 顺序，并组合 open/next/return 抛出和循环体抛出；4 个变异全部捕获。big.abc 11,686 → 11,703（+17），零回退、零文本变化；cohort 不变；`ctest` 只剩两个已知 generator 失败。
+
 ## big.abc：条件中嵌套选择的操作数已有值（`kPrefixArms`、`TreeFlowError` 5）（2026-11-09，cc）
 
 - 本地可复现：`if (a && (b.q || c))`、`if (a.p && (b || c))`（`TreeObligation` 3，`DecisionPrefixError::kPrefixArms`）；`-O0` 的 `if ((a > b && (b > c || d)) || a < c)`（`TreeFlowError::kSnapshot`）。

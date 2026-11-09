@@ -174,6 +174,10 @@ class Proof {
           q.Step(1+std::bit_width(ports->members.size()));
           supported=CompletionPortOwns(*ports,g.phases[g.ops[owner.value].block.value].input,member.protocol);
         }
+        // Another close restoring this iterator only transports it. The copy's
+        // value keeps this protocol's membership, so its own uses are checked.
+        if(!supported && plan.operations[owner.value] && plan.operations[owner.value]->role==ForOfRole::kClose)
+          supported=std::holds_alternative<ValueCopy>(g.ops[owner.value].operation);
         q.Require(supported,ForOfIdentityError::kEscape);
         const auto role=plan.operations[owner.value]->role;
         q.Require(role==ForOfRole::kTransport || role==ForOfRole::kClose ||

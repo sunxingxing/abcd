@@ -2032,6 +2032,9 @@ class TreeBuilder {
       const auto statement=Statement(ForOfStmt{*forest_.operations[op.value],*target,drafts_[body].statement},origin);
       iteration_drafts_[member.protocol.value]=body;iteration_parents_[member.protocol.value]=draft;IterationStatement(member.protocol.value)=statement;
     }
+    // State shared with an enclosing protocol can be labeled with the inner one
+    // before that loop exists. The final census records this dead transport.
+    if(member.role==ForOfRole::kTransport && !IterationStatement(member.protocol.value))return;
     Require(IterationStatement(member.protocol.value) && !iteration_recorded_[op.value],Error::kControl);
     tree_.operations.push_back({op,*IterationStatement(member.protocol.value)});iteration_recorded_[op.value]=1;
   }

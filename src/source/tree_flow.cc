@@ -190,6 +190,11 @@ class FlowCheck {
       budget_.Array(iteration_statements_,iteration_->loops.size());budget_.Array(iteration_scopes_,iteration_->loops.size());
       flow_.for_of.emplace();budget_.Array(flow_.for_of->statements,iteration_->loops.size());budget_.Array(flow_.for_of->closes,iteration_->closes.size());
       budget_.Array(flow_.for_of->controls,flow_.controls.size());
+      // An inner loop's exhausted edge may jump straight to the enclosing
+      // loop's header: native fallthrough, spelled here as that loop's continue.
+      std::vector<std::uint8_t> exhausted_edges;
+      budget_.Array(exhausted_edges,graph_.edges.size());
+      for(const auto& loop:iteration_->loops){budget_.Step();if(loop.exhausted.value<exhausted_edges.size())exhausted_edges[loop.exhausted.value]=1;}
       for(std::size_t n=flow_.first_control.value;n<control_.nodes.size();++n) {
         budget_.Step();const auto& node=control_.nodes[n];
         if(std::holds_alternative<IteratorScopeControl>(node.synthetic))flow_.for_of->controls[n-flow_.first_control.value]=EnumerationControl::kLoop;
@@ -199,6 +204,11 @@ class FlowCheck {
           const auto native=iteration_->wrappers[transfer->loop.value];const auto* edge=std::get_if<analysis::EdgeId>(&transfer->source);
           if(native && edge && transfer->kind==LoopTransferKind::kBreak && exceptions_->control.arcs[edge->value].edge==iteration_->loops[*native].exhausted)
             flow_.for_of->controls[n-flow_.first_control.value]=EnumerationControl::kExhausted;
+          else if(edge && transfer->kind==LoopTransferKind::kContinue) {
+            const auto arc=exceptions_->control.arcs[edge->value].edge;
+            if(arc && arc->value<exhausted_edges.size() && exhausted_edges[arc->value])
+              flow_.for_of->controls[n-flow_.first_control.value]=EnumerationControl::kExhausted;
+          }
         }
       }
     }

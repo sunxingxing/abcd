@@ -25,6 +25,9 @@ struct CloseBodyIndex {
   std::span<const CloseBodyMember> members;
   const CompletionPorts* completion_ports = nullptr;
   analysis::CompletionReplay replay=analysis::CompletionReplay::kAwaits;
+  // Every node of any certified close copy, sorted. Implementation code of an
+  // enclosing close may read a slot this close restores; the source has neither.
+  std::span<const analysis::ExceptionNodeId> member_nodes = {};
 };
 // Original control only; source ranges are checked AFTER the body is derived.
 // Return protection stays close code; only the body wrapper receives this role.
