@@ -149,14 +149,11 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
         continue;
       }
       // es2abc may copy the loaded value to registers before its guard
-      // (`sta vN`); each copy is a non-throwing single-entry step.
+      // (`sta vN`) and spill live registers in between (`mov vA, vB`); each
+      // copy is a non-throwing single-entry step.
       std::size_t at = i + 1;
       const auto copy = [&](std::size_t k) {
-        const auto* assignment = std::get_if<ScalarAssignment>(&flow.instructions[k].operation);
-        const auto* from = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
-        return assignment && assignment->completion == CompletionEffect::kNormal &&
-            std::holds_alternative<abc::RegisterId>(assignment->destination) && from &&
-            std::holds_alternative<Accumulator>(*from);
+        return AccumulatorCopy(std::get_if<ScalarAssignment>(&flow.instructions[k].operation));
       };
       while (at < sites.size() && copy(at)) { charge(); ++at; }
       if (at == sites.size()) continue;
@@ -204,8 +201,19 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       // A local Catch would observe each copied Hole unless its value is dead
       // on the guard's exception arc (pruned SSA: no phi input there).
       bool hidden = true;
+      std::vector<abc::RegisterId> holding;
       for (auto k = i + 1; hidden && guard_exit->handler && k < at; ++k) {
         charge(std::bit_width(carried.size()) + 1);
+        const auto& assignment = std::get<ScalarAssignment>(flow.instructions[k].operation);
+        const auto& source = std::get<ScalarValue>(assignment.expression);
+        const auto destination = std::get<abc::RegisterId>(assignment.destination);
+        const auto* moved = std::get_if<abc::RegisterId>(&source);
+        // Only the load's value can be a Hole; a spill of another register is not.
+        const bool holds = !moved || std::find(holding.begin(), holding.end(), *moved) != holding.end();
+        std::erase(holding, destination);
+        if (!holds) continue;
+        charge(holding.size() + 1);
+        holding.push_back(destination);
         const auto value = ssa.Write(*sites[k].commit);
         if (!value) return Error::kInvalidFlow;
         hidden = !std::binary_search(carried.begin(), carried.end(), Carried{next.value, value->value}, by_site);

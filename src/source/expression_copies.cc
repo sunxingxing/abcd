@@ -134,6 +134,13 @@ class CopyExpressions {
           Require(forest_.operations[producer->op.value].has_value(), Error::kUnavailableValue);
           return *forest_.operations[producer->op.value];
         }
+        // A spill move inside a for-of protocol event has no binding of its
+        // own; the copy receives the value that move transports.
+        if (producer && evaluation_.operations[producer->op.value].kind == EvaluationKind::kForOfEvent &&
+            std::holds_alternative<analysis::ValueCopy>(graph_.ops[producer->op.value].operation)) {
+          const auto& use = graph_.uses[graph_.ops[producer->op.value].first_use.value];
+          return Operand(use.operand, origin);
+        }
         if (std::holds_alternative<NewTargetEntryBinding>(binding)) return Add(NewTargetExpr{owner_}, origin);
         // The derived ABI entry is a value (undefined), whereas native this
         // is a checked read. Phi edges obey the same distinction as operands.

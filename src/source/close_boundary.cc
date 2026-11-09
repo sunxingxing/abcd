@@ -284,9 +284,19 @@ class Boundary {
     std::pmr::set<State,WorkLess> seen(WorkLess{&arena_},arena_.Resource());
     std::pmr::vector<State> todo(arena_.Resource());
     const auto add=[&](State s){arena_.Step();if(seen.insert(s).second)todo.push_back(s);};
-    for(const auto& port:out_.ports)if(const auto* edge=std::get_if<CompletionEdge>(&port.exit)) {
-      arena_.Step();const auto target=flow_.nodes[edge->source.value].successors[edge->successor].target;
-      for(const auto slot:private_){arena_.Step();add({flow_raw_[target.value],slot});}
+    // Protocol state originates at a close write that is not a register move.
+    // A move carries its source's state, so a spill of a user value and the
+    // register a later move overwrites stay clean on the paths leaving close.
+    for(const auto& m:r_.members) {
+      arena_.Step();const auto& node=raw_.Nodes()[flow_raw_[m.node.value]];
+      if(!node.registers.write)continue;
+      ClosePrivateSlot written;
+      if(const auto* reg=std::get_if<abc::RegisterId>(&*node.registers.write))written.reg=*reg;
+      const auto& instruction=flow_.instructions[flow_.nodes[m.node.value].instruction.value];
+      const auto* assignment=std::get_if<ScalarAssignment>(&instruction.operation);
+      const auto* value=assignment?std::get_if<ScalarValue>(&assignment->expression):nullptr;
+      if(written.reg && value && std::holds_alternative<abc::RegisterId>(*value))continue;
+      for(std::uint8_t j=0;j<node.count;++j)add({node.next[j],written});
     }
     for(std::size_t i=0;i<todo.size();++i) {
       arena_.Step();const auto [id,slot]=todo[i];const auto& node=raw_.Nodes()[id];
@@ -323,7 +333,7 @@ class Boundary {
             }
           }
         }
-        if(!transport) {
+        if(!transport && !(witness && member_[witness->value])) {
           private_ok=false;
           Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kLiveOut,witness);continue;
         }

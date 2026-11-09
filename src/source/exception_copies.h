@@ -44,10 +44,14 @@ struct ExceptionCopies {
 // its destination is owned by the native close, not by a catch slot. Every
 // consumer (selection discovery, corridors, operands, flow) asks this owner
 // instead of reading raw bundle counts, so all stages agree.
+// An identity phi reads its root directly, so its copies stage nothing either.
+inline bool ConsumedCopyUse(ExceptionCopyProjection projection, PhiCopyUse use) {
+  return use == PhiCopyUse::kIdentity ||
+         (projection == ExceptionCopyProjection::kForOfClose && use == PhiCopyUse::kForOfProtocol);
+}
 inline bool ProtocolConsumedCopy(const ExceptionCopies& exceptions, const PhiCopies& phis,
                                  std::size_t copy) {
-  return exceptions.projection == ExceptionCopyProjection::kForOfClose &&
-         phis.projection[copy] == PhiCopyUse::kForOfProtocol;
+  return ConsumedCopyUse(exceptions.projection, phis.projection[copy]);
 }
 // Executable staging copies of one bundle; O(bundle size).
 inline std::uint32_t StagedCopyCount(const ExceptionCopies& exceptions, const PhiCopies& phis,

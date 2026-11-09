@@ -586,7 +586,7 @@ class Derivation {
     }
   }
   void Between(ExceptionNodeId begin,ExceptionNodeId end,abc::RegisterId storage,
-      bool allow_true,bool pure) {
+      bool allow_true,bool pure,bool allow_spill=false) {
     q_.Require(Dominates(begin,end),CloseEntryError::kGuard,end);
     const auto stamp=Stamp();std::pmr::vector<ExceptionNodeId> queue(&q_.memory);queue.push_back(end);
     for(std::size_t i=0;i<queue.size();++i) {
@@ -598,7 +598,9 @@ class Derivation {
       }
       if(const auto write=Write(node)) {
         if(const auto* slot=std::get_if<abc::RegisterId>(&in_.ssa.Values()[write->value].slot);slot && *slot==storage)
-          q_.Require(allow_true && deps_[write->value].boolean==true,CloseEntryError::kGuard,node);
+          q_.Require((allow_true && deps_[write->value].boolean==true) ||
+              (allow_spill && !deps_[write->value].boolean && copy_[write->value] &&
+               std::holds_alternative<abc::RegisterId>(in_.ssa.Values()[copy_[write->value]->value].slot)),CloseEntryError::kGuard,node);
       }
       for(auto p=pred_offsets_[node.value];p<pred_offsets_[node.value+1];++p){q_.Step();queue.push_back(preds_[p].source);}
     }
@@ -695,7 +697,9 @@ class Derivation {
     // allocation may differ from the tested one (the old one can be reused).
     if(guard.write)Between(*guard.write,region.read.before,
         std::get<abc::RegisterId>(in_.ssa.Values()[Write(*guard.write)->value].slot),true,false);
-    else Between(guard.predicate,region.read.before,guard.storage,false,false);
+    // Without a store, the tested SSA value stays in force; the compiler may
+    // reuse its register to spill an unrelated value on the way to the getter.
+    else Between(guard.predicate,region.read.before,guard.storage,false,false,true);
     // The return method must be called on this exact iterator, not on the
     // flag, the next-result object, or a separately created iterator.
     const auto result=g_.ops[region.read.operation.value].result;q_.Require(result.has_value(),CloseEntryError::kAcquisition);

@@ -34,7 +34,7 @@ inline bool AccumulatorCopy(const ScalarAssignment* copy) {
   const auto* from = copy ? std::get_if<ScalarValue>(&copy->expression) : nullptr;
   return copy && copy->completion == CompletionEffect::kNormal &&
       std::holds_alternative<abc::RegisterId>(copy->destination) && from &&
-      std::holds_alternative<Accumulator>(*from);
+      (std::holds_alternative<Accumulator>(*from) || std::holds_alternative<abc::RegisterId>(*from));
 }
 // A static-name Hole guard of the accumulator.
 inline bool AccumulatorGuard(const HoleGuard* guard) {

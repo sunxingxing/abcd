@@ -5,6 +5,14 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：`try` 内的 `for…of`，catch 或之后读取外部变量（`ExceptionInputError` 1、`CompletionPortError` 2、7）（2026-11-10，cc）
+
+- 现象：`for…of` 在 `try` 内、且 handler 或 `try` 之后读外部变量时，编译器在每条指令前后写溢出拷贝（`mov v1, v0`）。原有证明把这些拷贝看成协议私有状态外泄；模块读取与 hole 守卫之间夹了拷贝后不再匹配成守卫对，模块值被当成内部值进入 catch；catch phi 的输入全是同一个值的拷贝，却仍要在 `for…of` 协议事件上分段赋值，而协议事件在树里没有位置。
+- 修正：close 边界改为按控制流跟踪污点，只有非寄存器拷贝的写入产生污点，拷贝传递污点，覆盖写入清除污点（`close_boundary.cc`）。守卫对允许中间夹寄存器拷贝，只有持有该读取值的拷贝才要求不被 handler 观察（`exception_modules.cc`、`hole_guard.h`），staged 来源比较穿过拷贝（`module_phase_order.cc`）。`SourcePhiAlias` 放开 catch 阶段：输入恒等的 catch phi 直接读根值，不分配 slot、不分段（`evaluation_aliases.cc`、`exception_copies.*`）；同一 bundle 里 identity 与普通拷贝混合时，`expressions` 只保存实际分段的拷贝（`tree_edge_flow.cc`、`tree_operands.cc`）。close 守卫在没有 `done = true` 写入时，允许被测寄存器此后用来溢出无关的值（`close_entries.cc`）。staged 拷贝的来源是协议事件内的拷贝时，取它搬运的值（`expression_copies.cc`）。
+- 回退分析：`big86`/`big87` 出现 2 条 `TreeObligation` 10，是混合 bundle 的 `expressions` 留空造成的实现缺陷，已修复。`exception_throw_domain_source_test` 的默认构建从 `CloseEntryError` 推进到后面的 `CompletionPortError` 4，仍以带类型的方式拒绝，已更新期望值。`exception_copies_test` 的图只有单一输入，现在属于恒等 phi，测试改用更窄的 phi 域以继续覆盖分段机制。
+- 证据：新增 fixture `try_for_of_spills`（默认与 -O0，5 个函数），Node 差分 225 个用例（迭代器 next/return/结果对象故障、循环体抛出），4 个变异全部捕获。big.abc 11,828 → 11,875（+47），另有 6 条部分输出（status 4）转为完整输出；零回退，7 处文本变化全部只是临时名编号不同；cohort 零回退、零变化；ctest 仅两个已知失败（`file_generator_return_source_test`、`file_generator_return_loop_source_test`）。
+- 剩余：`CompletionPortError` 4（99 条）、7（71 条）、2（53 条）；`TreeFlowError` 1（47 条，变量在 `for…of` 循环内改写且 catch 读取，协议事件上需要分段赋值）。
+
 ## big.abc：async 函数里含 `await` 的 `for…of`（`AwaitRegionError` 1、`kTryBoundary`、`ExpressionError` 3、`kResolveSuccessor`）（2026-11-10，cc）
 
 - 现象：`for…of` 循环体内有 `await` 时，编译器在每条指令前后重复写溢出拷贝（`mov v8, v0` 等），并生成长度为 0 的 try 区域。await 协议无法匹配固定的指令序列；`asyncfunctionresolve` 与 `return` 之间也夹着这些拷贝；close 所读的迭代器相关 phi 被分段成普通异常拷贝，而其来源值已被协议消费，没有绑定。

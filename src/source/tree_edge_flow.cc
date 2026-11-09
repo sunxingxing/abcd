@@ -61,7 +61,13 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
           } else {
             Require(!throws_[stage->operation.value], TreeFlowError::kControl);
             throws_[stage->operation.value] = i;
-            budget.Array(copies.expressions, bundle.count);
+            budget.Array(copies.expressions, StagedCopyCount(*evaluation.exceptions, *evaluation.phis, i));
+          }
+        } else {
+          // Identity-only bundles have nothing to stage; a protocol bundle is
+          // instead covered by its close region.
+          for(std::size_t p=bundle.first;p<std::size_t(bundle.first)+bundle.count;++p) {
+            budget.Step();if(evaluation.phis->projection[p]==PhiCopyUse::kIdentity)visited_[i]=1;
           }
         }
         continue;
@@ -231,6 +237,7 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
   Require(!visited_[index], TreeFlowError::kSequence);
   visited_[index] = 1;
   const auto& bundle = evaluation_.phis->bundles[index];
+  std::size_t placed = 0;
   for (std::uint32_t i = 0; i < bundle.count; ++i) {
     budget_.Step();
     if(ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,bundle.first+i))continue;
@@ -240,7 +247,7 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
     const auto& assignment = std::get<AssignmentExpr>(tree_.expressions[expression.value].expression);
     Bind(flow_.catch_slots[slot->value], std::get<SymbolTarget>(assignment.target).symbol,
         TemporaryReason::kExceptionSnapshot);
-    flow_.copies[index].expressions[i] = expression;
+    flow_.copies[index].expressions[placed++] = expression;
     flow_.definitions[expression.value]=OriginalSourceDefinition{
         OriginalSavedDefinition{evaluation_.phis->copies[bundle.first+i].source,operation},
         std::get<SymbolTarget>(assignment.target).symbol,assignment.value};

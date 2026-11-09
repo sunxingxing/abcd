@@ -43,14 +43,12 @@ if(actual.Tool)assert.equal(new actual.Tool().good(),7);console.log(count);`);
   // join) and empty protected ranges (inactive). The nested handler build then
   // runs the same oracle as O0. The optimized for-of layouts now prove their
   // regions (the back-edge jump after the protected range joins the body) and
-  // keep later typed refusals: a conditional break stops at the close entry
-  // proof, an unconditional break at the completion-port activation check.
+  // keep a later typed refusal: every break stops at the completion-port
+  // activation check.
   if(mode==='default' && name!=='handler') {
    assert.equal(r.source_status,3,JSON.stringify(r));
-   assert.deepEqual(r.source_failure.causes,name==='loop'
-     ?[{domain:'abcd::source::PhasedMethodError',value:6},{domain:'abcd::source::ExceptionControlError',value:4},{domain:'abcd::source::CompletionPortError',value:4}]
-     :[{domain:'abcd::source::PhasedMethodError',value:6},{domain:'abcd::source::ExceptionControlError',value:4},{domain:'abcd::source::CompletionPortError',value:7},
-       {domain:'abcd::source::CloseCompletionError',value:4},{domain:'abcd::source::CloseEntryError',value:3}]);
+   assert.deepEqual(r.source_failure.causes,
+     [{domain:'abcd::source::PhasedMethodError',value:6},{domain:'abcd::source::ExceptionControlError',value:4},{domain:'abcd::source::CompletionPortError',value:4}]);
    ++refused;continue;
   }
   if((name==='close'||name==='member'||name==='loop')) {
