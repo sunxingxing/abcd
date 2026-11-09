@@ -204,6 +204,8 @@ struct EvaluationPlan {
   // re-proved before this certificate can replace corridor equations.
   std::vector<analysis::OpId> checked_compositions;
   std::vector<GuardedCallFailure> checked_failures; // Sorted by call; diagnostics only.
+  // First refusal of the phased selection route per consumer; diagnostics only.
+  std::vector<std::optional<CallRouteRefusal>> call_route_refusals;
   // Original phi inputs certified by a private literal arm view. Independently
   // rederived before exempting these allocations from the phased root pin.
   std::vector<std::optional<analysis::UseId>> literal_arm_inputs;

@@ -33,5 +33,31 @@ inline std::optional<GuardedCallFailure> ParseGuardedCall(const nlohmann::json& 
       !pc("guard_pc", result.guard_pc) || !pc("guard_working_pc", result.guard_working_pc)) return {};
   return result;
 }
+inline nlohmann::json CallRouteJson(const CallRouteRefusal& value) {
+  nlohmann::json result{{"gate", static_cast<unsigned>(value.gate)}};
+  if (value.at) result["at"] = value.at->value;
+  if (value.at_kind) result["at_kind"] = static_cast<unsigned>(*value.at_kind);
+  return result;
+}
+inline std::optional<CallRouteRefusal> ParseCallRoute(const nlohmann::json& object) {
+  if (!object.is_object()) return {};
+  const auto number = [&](const char* key) -> std::optional<std::uint32_t> {
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_number_unsigned() || it->get<std::uint64_t>() > UINT32_MAX) return {};
+    return static_cast<std::uint32_t>(it->get<std::uint64_t>());
+  };
+  const auto gate = number("gate");
+  if (!gate || *gate > static_cast<unsigned>(CallRouteGate::kLaterUnfinished)) return {};
+  CallRouteRefusal result{static_cast<CallRouteGate>(*gate)};
+  if (object.contains("at")) {
+    const auto at = number("at"); if (!at) return {};
+    result.at = analysis::OpId{*at};
+  }
+  if (object.contains("at_kind")) {
+    const auto kind = number("at_kind"); if (!kind) return {};
+    result.at_kind = static_cast<EvaluationKind>(*kind);
+  }
+  return result;
+}
 }  // namespace abcd::source
 #endif
