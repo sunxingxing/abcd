@@ -5,6 +5,12 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：语句式决策分支上带 phi 拷贝（`TreeObligation` 2 / `kDecisionEdgeCopies`）（2026-11-10，cc）
+
+- 现象：短路条件的谓词要拆成语句（`$condition = ...`）时，分支边上不允许有 phi 拷贝。条件的 false 边是循环回边时，回边带着循环变量的拷贝，整个函数被拒绝。表达式路径早已用 `DecisionEdges` 处理同样的情况。
+- 修正：`EmitStatementDecision` 用 `DecisionEdges` 把每条边的拷贝放进谓词的条件表达式，只在对应路径上执行；有拷贝的决策不再由 arm 重复写入。`tree_flow.cc` 的 `StatementDecision` 同步校验这个形状。
+- 证据：新增 `isa_statement_decision_copies_source_test`（手工构造字节码，dynamic1206 与 dynamic2400，当前 es2abc 不生成该布局）。修复前的二进制拒绝、修复后输出，Node 差分 324 个用例，3 个变异全部捕获。big.abc 11,898 → 11,912（+14），零回退、零文本变化；cohort 零回退、零变化；ctest 仅两个已知失败（`file_generator_return_source_test`、`file_generator_return_loop_source_test`）。
+
 ## big.abc：`&&` 右侧的 `||` 末臂是计算表达式的条件（`TreeObligation` 3 / `kPrefixArms`）（2026-11-10，cc）
 
 - 现象：`if (x || (a && (y || t.f < a)))` 这类条件，内层选择的一臂是保留值（谓词自身的快照），另一臂是计算表达式。`logical_regions.cc` 要求另一臂也是快照或子选择，否则只接受字面量证明，于是该选择没有形成区域，留下无法归属的分支。
