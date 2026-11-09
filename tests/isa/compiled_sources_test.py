@@ -45,6 +45,7 @@ phased_expression_defaults (non-literal parameter defaults kept in try and async
 phased_guarded_arguments (checked bindings in arguments before a selection in try functions) and
 decision_snapshot_arms (conditions whose nested selection has an already-available operand) and
 nested_for_of (for...of directly inside for...of, and close order across both iterators) and
+async_for_of_await (for...of loops containing await; iterator close across suspension points) and
 phased_chained_selections (`||` / `&&` chains as member-call arguments in try and async) and
 captured_spread_operands (array and call spreads of captured, initialized bindings) and
 retained_parameter_defaults (defaults whose tests stay in the body, with `length` kept by the signature).
@@ -88,7 +89,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'nested_for_of': 'nested_for_of.mjs',
           'phased_chained_selections': 'phased_chained_selections.mjs',
           'captured_spread_operands': 'captured_spread_operands.mjs',
-          'retained_parameter_defaults': 'retained_parameter_defaults.mjs'}
+          'retained_parameter_defaults': 'retained_parameter_defaults.mjs',
+          'async_for_of_await': 'async_for_of_await.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):
