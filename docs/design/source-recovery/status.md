@@ -5,6 +5,13 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：async 函数把 Promise 寄存器当临时寄存器复用（`AsyncCompletionCheck` 17、28）（2026-11-09，cc）
+
+- 现象：优化后的 async 函数把 Promise 存到别的寄存器（`mov v1, v0`），`v0` 另作他用，之后再 `mov v0, v1` 放回。原有归一化要求 Promise 寄存器及其拷贝只放 Promise，有任何其他用途就整体放弃。
+- 修正：`NormalizePromiseRegisters` 改为按读取判断。逐条指令计算“必定持有 Promise”和“可能持有”。选一个只放 Promise 的拷贝作基准（Promise 寄存器合格时就是它自己），必定持有时的读取改写到基准，持有 Promise 的拷贝移除，其他时刻的普通用途保持不动。只在部分路径上持有的读取、调用窗口里含 Promise 的情况拒绝。所有候选都合格时走原路径，已通过的输出不受影响。
+- 证据：`async_promise_copies` 新增手工构造的 `reused` 用例（dynamic1206 与 dynamic2400，旧二进制拒绝，源码层面 es2abc 难以稳定触发）；输出与源码逐句一致，Node 差分 13 个用例，4 个变异全部捕获。big.abc 11,789 → 11,805（+16），零回退、零文本变化，`kPromiseIdentity` 58 → 14、`kPromiseUse` 81 → 13；cohort 不变；`ctest` 只剩两个已知 generator 失败。
+- 剩余：`AwaitRegionError` 1（80 条，`for…of` 循环体内的 `await`）；`kTryBoundary`（56 条，长度为 0 的 try 区域）。
+
 ## big.abc：普通函数里证明不了的默认值留在函数体（`FunctionAbiError` 7、`DefaultBodyError` 2）（2026-11-09，cc）
 
 - 本地可复现：`constructor(x = 0, y = 0)`、`f(a, b = 0, c = 0)`。es2abc 把相同常量提到第一个测试之前（`ldai 0; sta v0`），各默认值证明都认不出这种形状，函数因 `length` 不符或证明失败被拒。

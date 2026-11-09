@@ -67,8 +67,27 @@ def thrown(c):
         op(c, 'LDAI_IMM32', 1), op(c, 'ASYNCFUNCTIONRESOLVE_V8', 0), cp, op(c, 'RETURN'),
         OK, cp, op(c, 'LDA_V8', 6), cp, op(c, 'THROW_PREF_NONE'),
         END, op(c, 'STA_V8', 2), op(c, 'LDA_V8', 2), op(c, 'ASYNCFUNCTIONREJECT_V8', 1), op(c, 'RETURN'), HEND)
+def reused(c):
+    # v0 also serves as a temporary between its own save and restore; the
+    # completion handler settles through the alias v1. a = v9, b = v10.
+    return (op(c, 'ASYNCFUNCTIONENTER'), op(c, 'STA_V8', 0), T,
+        op(c, 'MOV_V4_V4', 1, 0),
+        op(c, 'LDAI_IMM32', 1), op(c, 'STA_V8', 5),
+        op(c, 'LDAI_IMM32', 1), op(c, 'STA_V8', 0),
+        op(c, 'LDA_V8', 9), op(c, 'ADD2_IMM8_V8', 0, 0), op(c, 'STA_V8', 2),
+        op(c, 'MOV_V4_V4', 0, 1),
+        op(c, 'LDA_V8', 10), op(c, 'CALLARG1_IMM8_V8', 1, 2),
+        op(c, 'ASYNCFUNCTIONAWAITUNCAUGHT_V8', 0), op(c, 'SUSPENDGENERATOR_V8', 0),
+        op(c, 'LDA_V8', 0), op(c, 'RESUMEGENERATOR'), op(c, 'STA_V8', 3),
+        op(c, 'LDA_V8', 0), op(c, 'GETRESUMEMODE'), op(c, 'STA_V8', 4),
+        op(c, 'LDA_V8', 5), op(c, 'EQ_IMM8_V8', 2, 4), op(c, 'JEQZ_IMM8', target=OK),
+        op(c, 'LDA_V8', 3), op(c, 'THROW_PREF_NONE'),
+        OK, op(c, 'LDA_V8', 3), op(c, 'ADD2_IMM8_V8', 3, 2),
+        op(c, 'ASYNCFUNCTIONRESOLVE_V8', 0), op(c, 'RETURN'),
+        END, op(c, 'STA_V8', 3), op(c, 'LDA_V8', 3), op(c, 'ASYNCFUNCTIONREJECT_V8', 1), op(c, 'RETURN'), HEND)
 CASES = {
     'awaited': ('export async function f(a, b) {\n  const v = await a();\n  if (v === undefined) return b;\n  return v;\n}\n', 6, 2, awaited),
+    'reused': ('export async function f(a, b) {\n  const t = 1 + a;\n  const v = await b(t);\n  return t + v;\n}\n', 6, 2, reused),
     'thrown': ('export async function f(a) {\n  if (a === undefined) return 1;\n  throw a;\n}\n', 3, 1, thrown),
 }
 

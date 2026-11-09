@@ -14,6 +14,9 @@ const INPUTS = {
     [async () => { throw new Error('a'); }, 'b'], [() => { throw new Error('s'); }, 'b'],
     [() => Promise.reject(new Error('r')), 'b'], [() => ({then: r => r(undefined)}), 'thenable']],
   thrown: [[undefined], [null], [0], ['x'], [new Error('e')]],
+  reused: [[1, async v => v * 2], [2, v => v + 1], ['s', async v => v], [{valueOf() { throw new Error('valueOf'); }}, async v => v],
+    [1, async () => { throw new Error('a'); }], [1, () => { throw new Error('s'); }], [1, () => Promise.reject(new Error('r'))],
+    [1, () => ({then: r => r(9)})], [1, async () => ({valueOf() { throw new Error('sum'); }})], [null, async v => v], [undefined, async v => v], [1, async () => 'x'], ['p', async () => 'q']],
 };
 const observe = async path => {
   const m = await load(path), out = [];

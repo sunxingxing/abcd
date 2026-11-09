@@ -19,6 +19,24 @@
    "profile": "DYNAMIC2400"
   },
   {
+   "path": "reused-dynamic1206.abc",
+   "sha256": "b6a92243c57aebbf2307554a874e491f86eebfd624ef6b127fc144540cd2178b",
+   "source": "reused.js",
+   "source_sha256": "430996850f187007910ed2f508db2053bdc403486060a0ed68bd0f178796ef8f",
+   "origin": "constructed",
+   "variant": "reused",
+   "profile": "DYNAMIC1206"
+  },
+  {
+   "path": "reused-dynamic2400.abc",
+   "sha256": "c8fbcaeff922752d98b9d0f28f9798add818668f39a88ba3b69ccbabb879b796",
+   "source": "reused.js",
+   "source_sha256": "430996850f187007910ed2f508db2053bdc403486060a0ed68bd0f178796ef8f",
+   "origin": "constructed",
+   "variant": "reused",
+   "profile": "DYNAMIC2400"
+  },
+  {
    "path": "thrown-dynamic1206.abc",
    "sha256": "89a8eae47836d2ae4c9b3a6a2e08b30b9e881f71e441d0fd1d7b340d6c663348",
    "source": "thrown.js",
