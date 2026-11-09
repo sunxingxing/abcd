@@ -5,6 +5,16 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：条件中嵌套选择的操作数已有值（`kPrefixArms`、`TreeFlowError` 5）（2026-11-09，cc）
+
+- 本地可复现：`if (a && (b.q || c))`、`if (a.p && (b || c))`（`TreeObligation` 3，`DecisionPrefixError::kPrefixArms`）；`-O0` 的 `if ((a > b && (b > c || d)) || a < c)`（`TreeFlowError::kSnapshot`）。
+- 原因与修正：
+  - 内层选择的一臂是已有的值，没有自己的求值块。选择发现只在结果是成员调用实参时才接受这种“裸臂”，放到条件前缀里就没有归属。现在结果由分支（含其 `isfalse` / `istrue` 转换）唯一读取时也接受；两处相同判断合并为 `expression_owned`。
+  - 比较结果本身是布尔值时，`ToBoolean` 把来源合并到了保存比较结果的赋值上。`TreeFlow` 的两处来源比较和来源对应校验只认严格相等，现在识别这种合并来源。
+- 回退分析：第一版有 1 条回退（`Image.visibility(!a.h && a.g() && !a.l() ? V : H)`）。实参内部的选择被新规则认领，打乱了调用原有的路线，判定不合理。修正为：判断落在成员调用的 callee 读取与调用之间时保持原规则。修正后零回退。
+- 文本变化：big.abc 已成功记录中 327 条文本变化，99 条仅临时变量编号不同，其余是同一机制把 `$phi` 分步赋值合成条件表达式，例如 `if (!a || !b || !c)`、`return !(x || y)`。按类抽样审查语义等价；全部变化文件通过语法检查（`.ets` 的 `import lazy` 按普通 import 处理后），未赋值临时变量数不变（56）。cohort 有 7 条同类文本变化。
+- 证据：新 fixture `tests/fixtures/isa/decision_snapshot_arms`（默认与 `-O0`，旧二进制拒绝）；Node 差分 3,027 个用例；4 个变异中 3 个捕获，未捕获的 `b || c` → `c || b` 两侧均为普通值，只看真假，属等价变异。big.abc 11,615 → 11,686（+71），零回退；`ctest` 只剩两个已知 generator 失败。
+
 ## 诊断：phased 选择路线的拒绝原因写入 manifest（2026-11-09，cc）
 
 - 背景：`call_reference` 只能说明 callee 没有内联，phased 选择路线里真正拒绝的检查项看不到。

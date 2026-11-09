@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/decision_snapshot_arms/decisions-default.abc",
+   "sha256": "4ad75626e4b376bdb5d276714b61dc7a62d7b5c411dc07a9fa21caa4e7773c52",
+   "source": "tests/fixtures/isa/decision_snapshot_arms/decisions.js",
+   "source_sha256": "aa0f8e5a8e85fd1b716aaf622cd3f1c42396d7e1972682e276279622bc0a64d0",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=decision_snapshot_arms/decisions",
+    "--source-file=decisions.js",
+    "--output=tests/fixtures/isa/decision_snapshot_arms/decisions-default.abc",
+    "tests/fixtures/isa/decision_snapshot_arms/decisions.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/decision_snapshot_arms/decisions-o0.abc",
+   "sha256": "aea38815b0a857a08ad6860244786b449ae256ee3d7d23d21bd71d7fe7fe006f",
+   "source": "tests/fixtures/isa/decision_snapshot_arms/decisions.js",
+   "source_sha256": "aa0f8e5a8e85fd1b716aaf622cd3f1c42396d7e1972682e276279622bc0a64d0",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=decision_snapshot_arms/decisions",
+    "--source-file=decisions.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/decision_snapshot_arms/decisions-o0.abc",
+    "tests/fixtures/isa/decision_snapshot_arms/decisions.js"
+   ]
+  }
+ ]
+}
