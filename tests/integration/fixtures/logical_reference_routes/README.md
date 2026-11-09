@@ -4,10 +4,9 @@
 `calls.abc` is O0; `default.abc` is the default optimization. The three exports
 exercise two optional selections with independent child-call snapshots, ordinary
 conditional arms, and earlier argument reads before both optional results.
-`retained.abc` deliberately retains the existing `kNotInline` refusal: this
-round does not discover earlier retained predicate/keep-edge selections through
-an uncommitted cross-region expression. JS files are independent Node oracles;
-only the ABCs enter the engine.
+`retained.abc` has two sibling retained selections inside one argument
+expression; it publishes and is checked against `retained.js` (126 scenarios).
+JS files are independent Node oracles; only the ABCs enter the engine.
 
 The Node test compares 1,728 scenarios per compiler mode, including getters,
 throws, non-callable timing, null/undefined, receiver identity, callee replacement,

@@ -646,8 +646,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           SameValue(graph.uses[boolean.first_use.value].operand, kept->value)) {
         const auto& used = value_uses[merged.value];
         if (used.multiple || !used.use || ((joint_values.empty() || !joint_values[merged.value]) && !references.Contains(graph.uses[used.use->value]))) continue;
-        if (!std::holds_alternative<SelectionSnapshot>(*consequent) ||
-            !std::holds_alternative<SelectionSnapshot>(*alternate)) {
+        const auto self_proved = [](const SelectionOperand& value) {
+          // A nested selection arm carries its own region proof.
+          return std::holds_alternative<SelectionSnapshot>(value) || std::holds_alternative<SelectionChild>(value);
+        };
+        if (!self_proved(*consequent) || !self_proved(*alternate)) {
           // The saved member read, not the argument allocation, is the unmet
           // Reference. Preserve the predicate snapshot and BOTH original phi
           // edges. Each non-retained arm must own its entire literal forest;
@@ -659,7 +662,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             catch (LiteralEventError) { throw EvaluationError::kOwnership; }
           }
           const auto proven = [&](const Path& arm, const SelectionOperand& value) {
-            if (std::holds_alternative<SelectionSnapshot>(value)) return true;
+            if (self_proved(value)) return true;
             return arm.incoming && edge_inputs[arm.incoming->value] &&
                 std::holds_alternative<LiteralArmView>(literal_arms->Prove(
                     arm.entry, *edge_inputs[arm.incoming->value]));

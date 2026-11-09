@@ -16,7 +16,7 @@ const m=await import(process.argv[2]);const name=process.argv[3];const trace=[];
 const sentinel={get valueOf(){trace.push('unexpected-valueOf');throw new TypeError();}};
 const values=[null,undefined,false,0,-0,NaN,'',1,'yes',sentinel];
 const encode=value=>value===undefined?['undefined']:typeof value==='number'&&Number.isNaN(value)?['NaN']:Object.is(value,-0)?['-0']:value!==null&&typeof value==='object'?['identity',values.indexOf(value)]:value;
-if(m[name].length!==({booleanJoin:4,booleanNot:3,booleanConjunction:2})[name]||m[name].name!==name)throw new Error('function ABI');
+if(m[name].length!==({booleanJoin:4,booleanNot:3,booleanConjunction:2,booleanNormalized:2})[name]||m[name].name!==name)throw new Error('function ABI');
 for(const x of values)for(const y of values)for(const z of values)
 for(const mode of ['normal','callee-throw','noncallable','a-throw','b-throw','c-throw','replace']) {
  const object={};
@@ -37,7 +37,7 @@ console.log(JSON.stringify({count,trace}));`);
     }
     // Optimized builds keep only bare/move-only arms; booleanJoin's arms are
     // already available values. The remaining default routes stay refused.
-    const publish=entry.mode==='O0'?['booleanJoin','booleanNot','booleanConjunction'].includes(entry.name):entry.name==='booleanJoin';
+    const publish=entry.mode==='O0'?['booleanJoin','booleanNot','booleanConjunction','booleanNormalized'].includes(entry.name):entry.name==='booleanJoin';
     if(!publish) {
       assert.equal(record.source_status,3,entry.abc);assert.equal(record.source_failure?.call_reference?.kind,1,entry.abc);++refused;continue;
     }
@@ -48,10 +48,10 @@ console.log(JSON.stringify({count,trace}));`);
     const text=readFileSync(source,'utf8');assert.match(text,/\$arg0\.invoke\(/);assert.ok(!text.includes('.call(')&&!text.includes('.apply('));
     const wrong=join(temp,entry.name+'-wrong.mjs');
     writeFileSync(wrong,text.replaceAll('$arg0.invoke(','(0, $arg0.invoke)('));assert.notEqual(run(process.execPath,[runner,wrong,entry.name]),expected);
-    if(entry.name==='booleanJoin'||entry.name==='booleanConjunction') {
+    if(entry.name==='booleanJoin'||entry.name==='booleanConjunction'||entry.name==='booleanNormalized') {
       assert.ok(text.includes(' && '));writeFileSync(wrong,text.replace(' && ',' || '));assert.notEqual(run(process.execPath,[runner,wrong,entry.name]),expected);
     }
   }
-  assert.equal(scenarios,28000);assert.equal(refused,4);
+  assert.equal(scenarios,35000);assert.equal(refused,3);
   console.log(scenarios+' engine-output/original scenarios; booleanJoin published in both builds; '+refused+' precise remaining reference refusals; 6 nullish publication checks; receiver/operator mutations observed');
 } finally {rmSync(temp,{recursive:true,force:true});}
