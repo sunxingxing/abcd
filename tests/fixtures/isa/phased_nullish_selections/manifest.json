@@ -1,0 +1,20 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_nullish_selections/selections-default.abc",
+   "sha256": "83e3e181f64faa5fa66317405ee055b29f075a45f2bfed60b5d2d2af93266cdd",
+   "source": "tests/fixtures/isa/phased_nullish_selections/selections.js",
+   "source_sha256": "f04d95cbbdec8752935c1a9af4fdf2c5ff6fd66cad7565bc0295c2f64fa8e061",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=selections",
+    "--source-file=selections.js",
+    "--output=tests/fixtures/isa/phased_nullish_selections/selections-default.abc",
+    "tests/fixtures/isa/phased_nullish_selections/selections.js"
+   ]
+  }
+ ]
+}

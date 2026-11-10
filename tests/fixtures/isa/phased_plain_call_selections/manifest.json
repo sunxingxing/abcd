@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_plain_call_selections/calls-default.abc",
+   "sha256": "415b1a4bef8617f3e5423d178fd694963615a8418121ed95bb690ab65f489336",
+   "source": "tests/fixtures/isa/phased_plain_call_selections/calls.js",
+   "source_sha256": "3ed46f80af02a8065e5a05d2d61a793628d9400ef8132dd65aebd3e462f21d65",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=calls",
+    "--source-file=calls.js",
+    "--output=tests/fixtures/isa/phased_plain_call_selections/calls-default.abc",
+    "tests/fixtures/isa/phased_plain_call_selections/calls.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_plain_call_selections/calls-o0.abc",
+   "sha256": "f6da519c2c699070cab3814d2ff08ecd6f8f7284fde15c85ebe9f51aa99069cf",
+   "source": "tests/fixtures/isa/phased_plain_call_selections/calls.js",
+   "source_sha256": "3ed46f80af02a8065e5a05d2d61a793628d9400ef8132dd65aebd3e462f21d65",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=calls",
+    "--source-file=calls.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_plain_call_selections/calls-o0.abc",
+    "tests/fixtures/isa/phased_plain_call_selections/calls.js"
+   ]
+  }
+ ]
+}

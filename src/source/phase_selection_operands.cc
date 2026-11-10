@@ -28,6 +28,11 @@ std::optional<UseId> uses_of(const ValueProgram& graph, OpId id) {
 bool MemberRead(const ValueOperation& operation) {
   return std::holds_alternative<ValueNamedRead>(operation) || std::holds_alternative<ValuePropertyRead>(operation);
 }
+// A plain call's callee read: evaluated before the arguments, no receiver.
+bool BindingRead(const ValueOperation& operation) {
+  return std::holds_alternative<ValueGlobalRead>(operation) || std::holds_alternative<ValueModuleRead>(operation) ||
+      std::holds_alternative<ValueLexicalLoad>(operation);
+}
 bool Pure(const ValueOp& op) {
   return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
       op.exceptional == ExceptionalCompletion::kImpossible;
@@ -180,6 +185,7 @@ class OperandSelections {
     if (!users.first) return {};
     auto input = *users.first;
     std::optional<OpId> transport;
+    bool saved = false;
     if (users.multiple) {
       if (auto guarded = Guarded(region, index, region.merged)) return guarded;
     } else if (const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner)) {
@@ -193,23 +199,26 @@ class OperandSelections {
     if (users.multiple) {
       // `(a || b) || c`: read by the outer test (through a register copy) and
       // kept on the outer phi's edge. The test owns the expression.
-      std::optional<UseId> test; std::optional<OpId> carrier; std::size_t count = 0; bool kept = false;
+      // `(a || b) ?? c`: the outer null and undefined tests both read it.
+      std::optional<UseId> test; std::optional<OpId> carrier; std::size_t count = 0, tests = 0; bool kept = false;
       for (auto at = heads_[region.merged.value]; at; at = next_[at->value]) {
         budget_.Step(); ++count; const auto& use = graph_.uses[at->value];
         if (const auto* owner = std::get_if<OpId>(&use.owner)) {
           const auto& op = graph_.ops[owner->value];
-          if (ChainedTest(region, *owner)) test = *at;
+          if (ChainedTest(region, *owner, &use)) { ++tests; if (!test || *at < *test) test = *at; }
           else if (std::holds_alternative<ValueCopy>(op.operation) && Pure(op) && op.result && op.use_count == 1 &&
                    uses_[op.result->value].first && !uses_[op.result->value].multiple) {
             const auto next_use = *uses_[op.result->value].first;
             if (const auto* reader = std::get_if<OpId>(&graph_.uses[next_use.value].owner); reader && ChainedTest(region, *reader)) {
-              test = next_use; carrier = *owner;
+              test = next_use; carrier = *owner; ++tests;
             }
           }
         } else kept |= use.role == OperandRole::kPhiInput;
       }
-      if (count != 2 || !test || !kept) return {};
+      if (count != tests + 1 || !test || !kept || (carrier && tests != 1)) return {};
       input = *test; transport = carrier;
+      // Read again by a later test and the kept edge: the first test saves it.
+      saved = tests > 1;
     }
     if (const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner); owner && !transport) {
       const auto& op = graph_.ops[owner->value];
@@ -228,7 +237,7 @@ class OperandSelections {
     const auto* consumer = std::get_if<OpId>(&use.owner);
     if (!consumer) return {};
     const auto& operation = graph_.ops[consumer->value];
-    if (ChainedTest(region, *consumer)) return OperandSelection{index, *consumer, input, transport};
+    if (ChainedTest(region, *consumer, &use)) return OperandSelection{index, *consumer, input, transport, saved};
     const auto shape = DescribeEvaluation(operation.operation);
     if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(use.role) ||
         use.role == OperandRole::kReceiver || PredicateSnapshot(graph_, operation, use.operand)) {
@@ -246,7 +255,11 @@ class OperandSelections {
     budget_.Array(selection_branches_, graph_.ops.size());
     budget_.Array(chained_join_, graph_.ops.size());
     budget_.Array(chain_prefix_, graph_.ops.size());
-    for (const auto& region : regions) { budget_.Step(); selection_branches_[region.branch.value] = 1; }
+    for (const auto& region : regions) {
+      budget_.Step(); selection_branches_[region.branch.value] = 1;
+      // A shared-arm decision's other scalar tests (`??`: null, then undefined).
+      for (const auto& condition : region.conditions) { budget_.Step(); selection_branches_[condition.branch.value] = 1; }
+    }
     std::vector<OperandSelection> operands;
     budget_.Admit(regions.size(), sizeof(OperandSelection)); operands.reserve(regions.size());
     budget_.Admit(operands.capacity() - regions.size(), sizeof(OperandSelection));
@@ -254,7 +267,7 @@ class OperandSelections {
       budget_.Step(); if (auto input = Operand(regions[i], i)) {
         operands.push_back(*input);
         // A saved selection nests in its guard's tests like a chained test.
-        if (input->saved || ChainedTest(regions[i], input->consumer)) {
+        if (input->saved || ChainedTest(regions[i], input->consumer, &graph_.uses[input->input.value])) {
           chained_join_[regions[i].branch.value] = regions[i].join;
           if (input->transport) chain_prefix_[input->transport->value] = 1;
           const auto range = predicates_.ranges[regions[i].branch.value];
@@ -409,7 +422,9 @@ class OperandSelections {
     std::variant<OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner = consumer;
     std::size_t prefix_count = 0;
     if (operation) {
-      if (operation->receiver != InvokeReceiver::kExplicit) { Refuse(consumer, CallRouteGate::kCalleeShape); return {}; }
+      // `g(a || b)`: a plain call's callee is a read evaluated before its
+      // arguments, exactly like a member Reference without a receiver.
+      const bool plain = operation->receiver != InvokeReceiver::kExplicit;
       const auto callee_value = ResolveEvaluationOperand(plan_, graph_.uses[invoke.first_use.value].operand);
       const auto* value = std::get_if<ValueId>(&callee_value);
       const auto* result = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
@@ -417,7 +432,7 @@ class OperandSelections {
         Refuse(consumer, CallRouteGate::kCalleeShape); return {};
       }
       const auto callee = result->op; const auto& property = graph_.ops[callee.value];
-      if (!MemberRead(property.operation)) {
+      if (plain ? !BindingRead(property.operation) : !MemberRead(property.operation)) {
         Refuse(consumer, CallRouteGate::kCalleeShape); return {};
       }
       if (BeforeLogicalFusion(graph_, plan_, callee.value).kind != EvaluationKind::kRoot) {
@@ -667,14 +682,15 @@ class OperandSelections {
       if (!parent || input.role != OperandRole::kArgument) break;
       const auto& call = graph_.ops[parent->value];
       const auto* invoke = std::get_if<ValueInvoke>(&call.operation);
-      if (!invoke || invoke->receiver != InvokeReceiver::kExplicit) break;
+      if (!invoke) break;
+      const bool plain = invoke->receiver != InvokeReceiver::kExplicit;
       const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[call.first_use.value].operand);
       const auto* value = std::get_if<ValueId>(&operand);
       const auto* source = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
       if (!source || !source->commit ||
           uses_[value->value].multiple || uses_[value->value].first != call.first_use) break;
       const auto& property = graph_.ops[source->op.value];
-      if (!MemberRead(property.operation) ||
+      if ((plain ? !BindingRead(property.operation) : !MemberRead(property.operation)) ||
           BeforeLogicalFusion(graph_, plan_, source->op.value).kind != EvaluationKind::kRoot ||
           corridors_.NeedsLocalStage(source->op) || corridors_.NeedsLocalStage(*parent) ||
           !corridors_.SameCatch(source->op, *parent) || !corridors_.SameCatch(child_call, *parent) ||
@@ -691,10 +707,12 @@ class OperandSelections {
   }
   // `(a || b) || c`: the inner selection's value is read only by the outer
   // selection's truth conversion, so it is that test's left operand.
-  bool ChainedTest(const SelectionRegion& region, OpId consumer) {
+  bool ChainedTest(const SelectionRegion& region, OpId consumer, const OperandUse* use = nullptr) {
     const auto& op = graph_.ops[consumer.value];
     const auto* unary = std::get_if<ValueUnary>(&op.operation);
-    if (!unary || (unary->op != UnaryOperator::kToBoolean && unary->op != UnaryOperator::kLogicalNot) || !Pure(op)) return false;
+    const bool truth = unary && (unary->op == UnaryOperator::kToBoolean || unary->op == UnaryOperator::kLogicalNot) && Pure(op);
+    // A nullish test reading the value itself (`??`, `?.`).
+    if (!truth && !(use && std::holds_alternative<ValueBinary>(op.operation) && Test(consumer, *use))) return false;
     const auto placement = BeforeLogicalFusion(graph_, plan_, consumer.value);
     if (placement.kind != EvaluationKind::kInline || !placement.consumer) return false;
     const auto* branch = std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner);

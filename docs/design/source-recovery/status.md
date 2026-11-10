@@ -5,6 +5,20 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：phased 中的普通调用参数、可选调用与 `??`（`CallPlanError` 4）（2026-11-10，cc）
+
+- 现象（均在 async 函数或 try 内，即 phased 图）：
+  1. `o.m(g(a || b))`：内层是普通调用（callee 是全局/模块/词法读取），选择操作数路由只接受成员调用，直接拒绝。
+  2. `o.cb?.(v)`：可选调用要求成员读取是谓词快照，而谓词快照只在普通流程构建；phased 图里读取会抛异常，单独成块，第一次判空在后继块。
+  3. `o.m((a || b) ?? d)`、`o.m(x?.y ?? d)`：phased 的链式测试只认 ToBoolean/取反，`??` 的严格判空和条件分支都不算。
+- 修正：
+  1. `OperandSelections::Check` 与 `Ancestors` 接受普通调用：callee 是全局、模块或词法读取的根值时，与成员 Reference 一样在参数之前内联求值。
+  2. phased 流程只为“可选调用的成员读取”构建谓词快照：读取的使用只有对 null/undefined 的严格比较和一次调用的 callee（穿过别名拷贝，允许异常边上的 phi 使用），且读取与第一次判空之间只隔单边、纯操作的 phase 块（`Corridor`）。先做不分配内存的预扫描，没有可选调用时整个遍历跳过。`call_plan` 在 phased 中用同一判定（`PhasedGuardedCallee`）。验证不再限定普通流程，走廊快照直接计为已消费。
+  3. `ChainedTest` 接受对 null/undefined 的严格比较，区域的条件分支也算选择分支；内层值被两次以上测试读取时按上一节的保存型选择处理（`($phi = a || b) ?? d`），树流与边拷贝校验接受保留边读取保存的符号。
+- 证据：新增 fixture `phased_plain_call_selections`（默认与 -O0，各 864 个用例，用 `globalThis` 上的 getter 记录 callee 读取时机，修复前拒绝，3 个变异全部捕获）、`phased_optional_calls`（仅默认构建，96 个用例，修复前拒绝，4 个变异全部捕获）、`phased_nullish_selections`（仅默认构建，768 个用例，修复前拒绝，4 个变异全部捕获）。完整版本：big.abc 11,972 → 12,021（+49），零回退；49 处文本变化：16 处为编号顺延或等价内联（如 `px2vp($value3?.…)` 直接内联，求值顺序不变），其余为 `const $phi = x?.y; a = $phi ?? d` 合并成 `a = ($phi = x?.y) ?? d`。cohort 零回退、零变化。ctest 仅两个已知失败。
+- 回退分析：中间版本 `selection_module_test` 在 201 次重复时超出字节预算（新的 phased 快照遍历总是分配整套数组）；加了预扫描后恢复。
+- 剩余：-O0 下可选调用与 `??` 的寄存器拷贝不进别名表（在异常路径上有可观察身份），需要下游整体沿拷贝回溯，未做；try 中带成员读取的链、条件表达式作为 `??`/`||` 的内层（基线即失败，`kScope`/`TreeObligation` 10）；参数直接被 `??` 测试并保留；callee 是参数或局部变量的普通调用。
+
 ## big.abc：可选链的基值是条件或短路表达式（`CallPlanError` 4）（2026-11-10，cc）
 
 - 现象：`o.m((c ? a : b)?.size)`、`o.m((a || b)?.f())`。内层选择的值被 `?.` 的两次判空和守卫分支里的成员读取共同使用，不是单一使用，只能拆成语句，语句又打断了 callee `o.m` 的内联。

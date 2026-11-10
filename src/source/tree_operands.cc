@@ -1243,7 +1243,8 @@ class OperandCheck {
         const auto& operand = std::get<analysis::ValueOperand>(schedule.steps[0].source);
         std::optional<analysis::UseId> forwarded;
         if (const auto* value = std::get_if<analysis::ValueId>(&operand);
-            value && !evaluation_.logical_values.empty() && evaluation_.logical_values[value->value]) {
+            value && !evaluation_.logical_values.empty() && evaluation_.logical_values[value->value] &&
+            !SavedSelection(evaluation_, *value)) {  // a saved selection's keep edge reads its symbol
           forwarded = evaluation_.operations[evaluation_.logical_values[value->value]->value].consumer;
           RequireMeaning(forwarded && forwarded->value < graph_.uses.size(), Error::kOperand);
           const auto& use = graph_.uses[forwarded->value];
@@ -1522,8 +1523,9 @@ class OperandCheck {
         if (std::holds_alternative<analysis::PhiDefinition>(definition.origin)) {
           if (!evaluation_.logical_values.empty() && evaluation_.logical_values[value.value] && SavedSelection(evaluation_, value)) {
             const auto branch = *evaluation_.logical_values[value.value];
-            RequireMeaning(!edge_input_ && value.value < flow_.phis.size() && flow_.phis[value.value], Error::kOperand);
+            RequireMeaning(value.value < flow_.phis.size() && flow_.phis[value.value], Error::kOperand);
             if (evaluation_.operations[branch.value].consumer == occurrence) {
+              RequireMeaning(!edge_input_, Error::kOperand);
               const auto& save = Node<AssignmentExpr>(expression);
               const auto* target = std::get_if<SymbolTarget>(&save.target);
               RequireMeaning(target && target->symbol == *flow_.phis[value.value] &&

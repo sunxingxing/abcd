@@ -95,6 +95,7 @@ bool Property(const ValueOperation& operation) {
 bool GuardedSnapshot(const ValueProgram& graph, const EvaluationPlan& evaluation, OpId call, OpId property, CallBudget& budget) {
   const auto& read = graph.ops[property.value];
   if (evaluation.operations[property.value].kind != EvaluationKind::kPredicateSnapshot || !read.result) return false;
+  if (evaluation.flow == EvaluationFlow::kPhased) return PhasedGuardedCallee(graph, evaluation, property, call);
   std::size_t callees = 0;
   for (auto at = graph.values[read.result->value].first_use; at; at = graph.uses[at->value].next) {
     budget.Step(); const auto& use = graph.uses[at->value];

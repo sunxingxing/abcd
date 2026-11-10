@@ -2,6 +2,7 @@
 #include "evaluation_failure.h"
 #include "cell_evaluation.h"
 #include "object_rest_plan.h"
+#include "logical_regions.h"
 
 namespace abcd::source {
 namespace {
@@ -60,11 +61,88 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
 struct Candidate {
   std::optional<UseId> consumer;
   SnapshotCandidateEvidence evidence;
+  // Phased only: the producer's block reaches the consumer's through pure
+  // single-edge phase blocks (an instruction split, not control flow).
+  bool corridor = false;
 };
+bool PureOp(const ValueOp& op) {
+  return op.life != ValueLife::kLive || (op.normal == LanguageEffect::kNone &&
+      op.before_throw == LanguageEffect::kNone && op.exceptional == ExceptionalCompletion::kImpossible);
+}
+// `o.cb?.(v)` in a phased graph: the member read's live uses are pure
+// null/undefined tests and the callee of exactly one call.
+bool GuardedCallee(const ValueProgram& graph, const EvaluationPlan& plan, OpId producer) {
+  const auto& read = graph.ops[producer.value];
+  if ((!std::holds_alternative<ValueNamedRead>(read.operation) && !std::holds_alternative<ValuePropertyRead>(read.operation)) ||
+      !read.result) return false;
+  std::size_t callees = 0, tests = 0;
+  // Register moves of the read are aliases of it; follow them (bounded by ops).
+  std::vector<ValueId> values{*read.result};
+  for (std::size_t v = 0; v < values.size() && values.size() <= graph.ops.size(); ++v)
+  for (auto at = graph.values[values[v].value].first_use; at; at = graph.uses[at->value].next) {
+    const auto& use = graph.uses[at->value];
+    if (use.life != ValueLife::kLive) continue;
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (!owner) {
+      // The handler's register state: an exception edge into a catch phi.
+      const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+      if (!edge || graph.edges[edge->value].kind != FlowEdgeKind::kException) return false;
+      continue;
+    }
+    const auto& op = graph.ops[owner->value];
+    if (plan.operations[owner->value].kind == EvaluationKind::kAlias) {
+      if (op.result) values.push_back(*op.result);
+      continue;
+    }
+    if (const auto* invoke = std::get_if<ValueInvoke>(&op.operation)) {
+      if (invoke->receiver != InvokeReceiver::kExplicit || *at != op.first_use) return false;
+      ++callees; continue;
+    }
+    const auto* binary = std::get_if<ValueBinary>(&op.operation);
+    if (!binary || !PureOp(op) || op.use_count != 2 ||
+        (binary->op != BinaryOperator::kStrictEqual && binary->op != BinaryOperator::kStrictNotEqual)) return false;
+    const auto other = graph.uses[op.first_use.value + (*at == op.first_use ? 1 : 0)].operand;
+    auto constant = ResolveEvaluationOperand(plan, other);
+    if (const auto* value = std::get_if<ValueId>(&constant))
+      if (const auto* load = std::get_if<OpResult>(&graph.values[value->value].origin); load && IsSelectionConstant(graph, load->op))
+        constant = graph.uses[graph.ops[load->op.value].first_use.value].operand;
+    const auto* special = std::get_if<SpecialValue>(&constant);
+    if (!special || (*special != SpecialValue::kNull && *special != SpecialValue::kUndefined)) return false;
+    ++tests;
+  }
+  return callees == 1 && tests;
+}
+bool Corridor(const ValueProgram& graph, std::span<const std::uint32_t> incoming, OpId producer, OpId consumer,
+    TreeCheckBudget& budget) {
+  auto block = graph.ops[producer.value].block;
+  const auto end = graph.ops[consumer.value].block;
+  for (auto id = producer.value + 1; id < graph.blocks[block.value].first_op.value + graph.blocks[block.value].op_count; ++id) {
+    budget.Step(); if (!PureOp(graph.ops[id])) return false;
+  }
+  for (std::size_t steps = 0; steps < graph.blocks.size(); ++steps) {
+    budget.Step(); const auto& at = graph.blocks[block.value];
+    std::optional<WorkBlockId> next;
+    for (std::uint32_t e = 0; e < at.edge_count; ++e) {
+      budget.Step(); const auto& edge = graph.edges[at.first_edge.value + e];
+      if (edge.kind == FlowEdgeKind::kException) continue;
+      if (next) return false;
+      next = edge.target;
+    }
+    if (!next || incoming[next->value] != 1) return false;
+    block = *next; const auto& target = graph.blocks[block.value];
+    for (std::uint32_t i = 0; i < target.op_count; ++i) {
+      budget.Step(); const OpId id{target.first_op.value + i};
+      if (id == consumer) return block == end;
+      if (!PureOp(graph.ops[id.value])) return false;
+    }
+  }
+  return false;
+}
 std::vector<Candidate> Candidates(const ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget) {
   std::vector<Candidate> first;
   budget.Array(first, graph.ops.size());
+  std::vector<std::uint32_t> incoming;
   std::vector<std::uint8_t> retained;
   if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(graph,plan,retained,budget); }
   // The first actual eager occurrence acquires initialization; later reads
@@ -87,7 +165,16 @@ std::vector<Candidate> Candidates(const ValueProgram& graph,
     using Reason = SnapshotCandidateReason;
     if (use.life != ValueLife::kLive) { evidence.reason = Reason::kDeadUse; continue; }
     if (!owner) { evidence.reason = Reason::kPhiOwner; continue; }
-    if (graph.ops[source->op.value].block != graph.ops[owner->value].block) { evidence.reason = Reason::kCrossBlock; continue; }
+    if (graph.ops[source->op.value].block != graph.ops[owner->value].block) {
+      if (plan.flow == EvaluationFlow::kPhased && GuardedCallee(graph, plan, source->op)) {
+        if (incoming.empty()) {
+          budget.Array(incoming, graph.blocks.size());
+          for (const auto& edge : graph.edges) { budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming[edge.target.value]; }
+        }
+        candidate.corridor = Corridor(graph, incoming, source->op, *owner, budget);
+      }
+      if (!candidate.corridor) { evidence.reason = Reason::kCrossBlock; continue; }
+    } else if (plan.flow == EvaluationFlow::kPhased) { evidence.reason = Reason::kCrossBlock; continue; }
     if (plan.operations[owner->value].kind == EvaluationKind::kAlias) { evidence.reason = Reason::kAliasOwner; continue; }
     if (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) { evidence.reason = Reason::kInitializedGuard; continue; }
     const auto placement = BeforeLogicalFusion(graph, plan, source->op.value);
@@ -228,7 +315,22 @@ std::size_t Events(const ValueOp& op, OpEvaluation placement) {
   return OrderedEvaluation(op) || IsEnvironmentState(op.operation);
 }
 }  // namespace
+bool PhasedGuardedCallee(const ValueProgram& graph, const EvaluationPlan& plan, OpId property, OpId call) {
+  if (plan.flow != EvaluationFlow::kPhased || plan.operations[property.value].kind != EvaluationKind::kPredicateSnapshot ||
+      !GuardedCallee(graph, plan, property)) return false;
+  const auto callee = ResolveEvaluationOperand(plan, graph.uses[graph.ops[call.value].first_use.value].operand);
+  const auto* value = std::get_if<ValueId>(&callee);
+  return value && *value == ResolveEvaluationValue(plan, *graph.ops[property.value].result);
+}
 void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  if (plan.flow == EvaluationFlow::kPhased) {
+    // Allocation-free scan: only a guarded member call needs the pass.
+    bool guarded = false;
+    for (std::size_t i = 0; i < graph.ops.size() && !guarded; ++i) {
+      budget.Step(); guarded = GuardedCallee(graph, plan, OpId{static_cast<std::uint32_t>(i)});
+    }
+    if (!guarded) return;
+  }
   EvaluationEvidence witness;
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
   const auto candidates = Candidates(graph, plan, budget);
@@ -272,6 +374,11 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
       serial += count;
     }
   }
+  // A corridor holds no event between the read and its first test.
+  for (std::size_t i = 0; i < candidates.size(); ++i) {
+    budget.Step(); if (candidates[i].corridor && candidates[i].consumer)
+      plan.operations[i] = {EvaluationKind::kPredicateSnapshot, candidates[i].consumer, TemporaryReason::kMultipleUses};
+  }
   const auto rejected = UninitializedSnapshots(graph, plan, budget);
   if (!rejected.empty()) RetainSnapshotInputs(graph, plan, rejected, budget);
 }
@@ -304,7 +411,6 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
   }
   std::vector<std::uint8_t> retained;
   if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(graph,plan,retained,budget); }
-  Require(plan.flow == EvaluationFlow::kNormal);
   const auto uninitialized = UninitializedSnapshots(graph, plan, budget);
   if (!uninitialized.empty()) witness = EvaluationAt(graph, plan, uninitialized.front(), EvaluationObligation::kRootTemporary);
   Require(uninitialized.empty());
@@ -323,6 +429,8 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
     witness.expected_consumer = candidates[i].consumer;
     witness.snapshot_candidate = candidates[i].evidence;
     Require(actual.consumer && candidates[i].consumer == actual.consumer && actual.temporary == TemporaryReason::kMultipleUses);
+    Require(plan.flow == EvaluationFlow::kNormal || candidates[i].corridor);
+    if (candidates[i].corridor) { consumed[i] = 1; continue; }
     needed[std::get<OpId>(graph.uses[actual.consumer->value].owner).value] = 1;
   }
   // This proof owns the selected consumers and their original inline operand

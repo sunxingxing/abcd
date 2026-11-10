@@ -53,6 +53,9 @@ try_open_decisions (a short-circuit if ending a try body inside a loop) and
 for_of_close_payloads (for...of exits returning a literal or caught value, including exits from a user catch) and
 selection_nullish_arguments (`??` whose left operand is a conditional, as call arguments) and
 selection_optional_arguments (optional chains on a conditional or short-circuit base, as call arguments) and
+phased_plain_call_selections (plain calls holding a selection, as member-call arguments in async functions and try) and
+phased_optional_calls (optional member calls `o.cb?.(v)` in async functions and try; default build) and
+phased_nullish_selections (`??` over a selection or optional chain, as member-call arguments in async functions; default build) and
 phased_chained_selections (`||` / `&&` chains as member-call arguments in try and async) and
 captured_spread_operands (array and call spreads of captured, initialized bindings) and
 retained_parameter_defaults (defaults whose tests stay in the body, with `length` kept by the signature).
@@ -104,7 +107,10 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'try_open_decisions': 'try_open_decisions.mjs',
           'for_of_close_payloads': 'for_of_close_payloads.mjs',
           'selection_nullish_arguments': 'selection_nullish_arguments.mjs',
-          'selection_optional_arguments': 'selection_optional_arguments.mjs'}
+          'selection_optional_arguments': 'selection_optional_arguments.mjs',
+          'phased_plain_call_selections': 'phased_plain_call_selections.mjs',
+          'phased_optional_calls': 'phased_optional_calls.mjs',
+          'phased_nullish_selections': 'phased_nullish_selections.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):
