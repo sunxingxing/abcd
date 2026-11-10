@@ -5,6 +5,13 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：`??` 的左操作数是条件表达式（`CallPlanError` 4）（2026-11-10，cc）
+
+- 现象：`o.m((c ? a : b) ?? 1)`。内层条件的值被 `??` 的两次判断和保留边使用，不是单一使用。有一臂是裸边时，内层条件不能成为区域，只能拆成赋值语句，语句又打断了 callee 的内联。
+- 修正：`logical_regions.cc` 的裸边条件接受 joint 使用的值（已由 `FindJointSelectionUses` 证明它的判断和保留边都属于同一个调用）。
+- 证据：新增 fixture `selection_nullish_arguments`（默认与 -O0，各 1000 个用例，比较 getter、条件臂和调用的顺序，修复前拒绝，3 个变异全部捕获）。`joint_selection_source_test` 的默认构建 `booleanConjunction`、`booleanNormalized` 原先断言被拒绝，现在能输出并走行为对照（场景 35000 → 49000）。big.abc 11,954 → 11,963（+9），零回退、零文本变化；cohort 零回退、零变化；ctest 仅两个已知失败（`file_generator_return_source_test`、`file_generator_return_loop_source_test`）。
+- 剩余：`o.m((c ? a : b)?.size)` 仍被拒绝。
+
 ## big.abc：`try` 结尾的短路条件；`for…of` 的字面量和 catch 内退出（`ExceptionControlError` 6、`ExpressionError` 3、`CompletionPortError` 2、7）（2026-11-10，cc）
 
 - 现象：

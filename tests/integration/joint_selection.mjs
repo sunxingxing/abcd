@@ -36,8 +36,9 @@ console.log(JSON.stringify({count,trace}));`);
       assert.equal(record.source_status,0,JSON.stringify(record));run(process.execPath,['--check',join(output,record.source)]);continue; // Full differential: nullish_call_values_source_test.
     }
     // Optimized builds keep only bare/move-only arms; booleanJoin's arms are
-    // already available values. The remaining default routes stay refused.
-    const publish=entry.mode==='O0'?['booleanJoin','booleanNot','booleanConjunction','booleanNormalized'].includes(entry.name):entry.name==='booleanJoin';
+    // already available values and the normalized conjunctions' bare arms are kept
+    // values owned by their tests. The remaining default routes stay refused.
+    const publish=entry.mode==='O0'?['booleanJoin','booleanNot','booleanConjunction','booleanNormalized'].includes(entry.name):['booleanJoin','booleanConjunction','booleanNormalized'].includes(entry.name);
     if(!publish) {
       assert.equal(record.source_status,3,entry.abc);assert.equal(record.source_failure?.call_reference?.kind,1,entry.abc);++refused;continue;
     }
@@ -52,6 +53,6 @@ console.log(JSON.stringify({count,trace}));`);
       assert.ok(text.includes(' && '));writeFileSync(wrong,text.replace(' && ',' || '));assert.notEqual(run(process.execPath,[runner,wrong,entry.name]),expected);
     }
   }
-  assert.equal(scenarios,35000);assert.equal(refused,3);
+  assert.equal(scenarios,49000);assert.equal(refused,1);
   console.log(scenarios+' engine-output/original scenarios; booleanJoin published in both builds; '+refused+' precise remaining reference refusals; 6 nullish publication checks; receiver/operator mutations observed');
 } finally {rmSync(temp,{recursive:true,force:true});}
