@@ -626,7 +626,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       // A bare arm has no block for a retained assignment statement. Admit it
       // only where one expression owns the selected value's single use: an
       // unmet member Reference's argument, or the condition it decides.
-      if (!expression_owned(merged)) continue;
+      if ((joint_values.empty() || !joint_values[merged.value]) && !expression_owned(merged)) continue;
     }
     const auto yes = (node.decision || positive) ? *taken : *other, no = (node.decision || positive) ? *other : *taken;
     const auto operand = [&](const Path& arm) -> std::optional<SelectionOperand> {
