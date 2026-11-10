@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_optional_chains/chains-default.abc",
+   "sha256": "697aec3c81625825517962eb4fe1cc90e37c868f25913e2e80575febfa4ee02b",
+   "source": "tests/fixtures/isa/phased_optional_chains/chains.js",
+   "source_sha256": "d2752c372b1752184c03597a82bb1b92bd834b6c12d9fb22a104fe048b53f834",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=chains",
+    "--source-file=chains.js",
+    "--output=tests/fixtures/isa/phased_optional_chains/chains-default.abc",
+    "tests/fixtures/isa/phased_optional_chains/chains.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_optional_chains/chains-o0.abc",
+   "sha256": "db02182a0c181fdfe59d2e95de6b697522f5be0cc81f037389549050eaee3d79",
+   "source": "tests/fixtures/isa/phased_optional_chains/chains.js",
+   "source_sha256": "d2752c372b1752184c03597a82bb1b92bd834b6c12d9fb22a104fe048b53f834",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=chains",
+    "--source-file=chains.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_optional_chains/chains-o0.abc",
+    "tests/fixtures/isa/phased_optional_chains/chains.js"
+   ]
+  }
+ ]
+}

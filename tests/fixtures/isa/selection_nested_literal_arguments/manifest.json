@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/selection_nested_literal_arguments/literals-default.abc",
+   "sha256": "95434a82dd851a25389d692d2b0e68f2999d5c96409556d679e1bbfc2cff2cb8",
+   "source": "tests/fixtures/isa/selection_nested_literal_arguments/literals.js",
+   "source_sha256": "04c34ec17f374584acb023897fd13dd9590338309ddfabba8a02438e53925224",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=literals",
+    "--source-file=literals.js",
+    "--output=tests/fixtures/isa/selection_nested_literal_arguments/literals-default.abc",
+    "tests/fixtures/isa/selection_nested_literal_arguments/literals.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/selection_nested_literal_arguments/literals-o0.abc",
+   "sha256": "83d15a411f8bc34b676191cf469da52d840dfc0ba9ac6e3b0e040ae2ac2bbd6b",
+   "source": "tests/fixtures/isa/selection_nested_literal_arguments/literals.js",
+   "source_sha256": "04c34ec17f374584acb023897fd13dd9590338309ddfabba8a02438e53925224",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=literals",
+    "--source-file=literals.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/selection_nested_literal_arguments/literals-o0.abc",
+    "tests/fixtures/isa/selection_nested_literal_arguments/literals.js"
+   ]
+  }
+ ]
+}
