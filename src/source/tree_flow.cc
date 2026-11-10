@@ -1242,6 +1242,18 @@ class FlowCheck {
               return;
             }
           }
+          // `(a || b) ?? c` read by two tests: the first saved it; the kept
+          // value is that save or its symbol.
+          if (const auto kept = ResolveEvaluationValue(evaluation_, snapshot->value); SavedSelection(evaluation_, kept)) {
+            const auto& node = tree_.expressions[actual.value].expression;
+            const auto* read = std::get_if<SymbolExpr>(&node);
+            const auto* save = std::get_if<AssignmentExpr>(&node);
+            const auto* target = save ? std::get_if<SymbolTarget>(&save->target) : nullptr;
+            Require(kept.value < flow_.phis.size() && flow_.phis[kept.value] &&
+                ((read && read->symbol == *flow_.phis[kept.value]) || (target && target->symbol == *flow_.phis[kept.value])),
+                Error::kPlacement);
+            return;
+          }
           // `(a || b) || c` in a phased function: the kept value is the inner
           // selection, fused into the test the outer selection already read.
           if (exceptions_ && !evaluation_.logical_values.empty() && evaluation_.logical_values[snapshot->value.value]) {

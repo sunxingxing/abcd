@@ -1,0 +1,20 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_optional_calls/calls-default.abc",
+   "sha256": "87ae299c60198491cfeefa9ce82740d592fe1a2094706414143a41e47cb9231e",
+   "source": "tests/fixtures/isa/phased_optional_calls/calls.js",
+   "source_sha256": "9eb3be283b31ec12756e057600fb9b0cb2fd7f6d77e8845d46b7df7579c45d89",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=calls",
+    "--source-file=calls.js",
+    "--output=tests/fixtures/isa/phased_optional_calls/calls-default.abc",
+    "tests/fixtures/isa/phased_optional_calls/calls.js"
+   ]
+  }
+ ]
+}

@@ -652,6 +652,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       CommitPredicateSnapshots(graph, plan, logical_budget);
       admit(logical_budget.Bytes(), 1); step(logical_budget.Work());
     }
+    if (flow == EvaluationFlow::kPhased) {
+      // Only guarded member calls split across phase blocks (`o.cb?.(v)`).
+      TreeCheckBudget snapshot_budget({bytes, work});
+      witness = {}; witness.obligation = EvaluationObligation::kProjection;
+      BuildPredicateSnapshots(graph, plan, snapshot_budget);
+      admit(snapshot_budget.Bytes(), 1); step(snapshot_budget.Work());
+    }
     if (flow == EvaluationFlow::kNormal && plan.phis) {
       TreeCheckBudget logical_budget({bytes, work});
       witness = {}; witness.obligation = EvaluationObligation::kProjection;

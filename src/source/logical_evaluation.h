@@ -10,6 +10,9 @@ struct SelectionRegion;
 // eligible use. Current interval proofs are local; reference/RHS and repeated
 // input boundaries retain snapshots. No consumer opcode or predicate shape gate.
 void BuildPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
+// Phased `o.cb?.(v)`: the read is a corridor predicate snapshot whose uses are
+// the guard's null/undefined tests and this call's callee (through moves).
+bool PhasedGuardedCallee(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId property, analysis::OpId call);
 void CommitPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 // The builder starts from a freshly constructed local forest. Its backwards
