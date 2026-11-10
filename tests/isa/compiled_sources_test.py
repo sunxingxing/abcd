@@ -57,6 +57,8 @@ phased_plain_call_selections (plain calls holding a selection, as member-call ar
 phased_optional_calls (optional member calls `o.cb?.(v)` in async functions and try; default build) and
 phased_nullish_selections (`??` over a selection or optional chain, as member-call arguments in async functions; default build) and
 phased_guarded_throw_arguments (member calls reading TDZ-checked bindings, thrown inside try and async functions) and
+selection_nested_literal_arguments (selections inside nested array literals passed through new/plain calls to member calls) and
+phased_optional_chains (two-link optional chains as member-call arguments in async functions and try) and
 phased_chained_selections (`||` / `&&` chains as member-call arguments in try and async) and
 captured_spread_operands (array and call spreads of captured, initialized bindings) and
 retained_parameter_defaults (defaults whose tests stay in the body, with `length` kept by the signature).
@@ -112,7 +114,9 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'phased_plain_call_selections': 'phased_plain_call_selections.mjs',
           'phased_optional_calls': 'phased_optional_calls.mjs',
           'phased_nullish_selections': 'phased_nullish_selections.mjs',
-          'phased_guarded_throw_arguments': 'phased_guarded_throw_arguments.mjs'}
+          'phased_guarded_throw_arguments': 'phased_guarded_throw_arguments.mjs',
+          'selection_nested_literal_arguments': 'selection_nested_literal_arguments.mjs',
+          'phased_optional_chains': 'phased_optional_chains.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

@@ -490,7 +490,8 @@ bool LiteralAllocation(const ValueProgram& graph, const EvaluationPlan& plan, co
   if (!plan.literals || !index.object_consumers[id.value] || !index.object_roots[id.value] ||
       *index.object_roots[id.value] != id) return false;
   const auto& group = index.groups[id.value];
-  if (!group.field_count || group.object_count != 1) return false;
+  // Nested aggregates (`[[k, v]]`) share the root's group, as in ObjectRoute.
+  if (!group.field_count || !group.object_count) return false;
   const auto* object = std::get_if<ValueObjectAllocation>(&graph.ops[id.value].operation);
   return (object && object->literal) ||
          (index.objects[id.value] && plan.literals->objects[*index.objects[id.value]].indexed_first);
@@ -508,8 +509,10 @@ std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const E
     for (const auto field : definitions) {
       budget.Step();
       const auto& op = graph.ops[field.value];
-      // A staged indexed array stores its elements by index (ObjectRoute's storage).
-      const bool indexed = index.objects[owner.value] && plan.literals->objects[*index.objects[owner.value]].indexed_first &&
+      // A staged indexed array stores its elements by index (ObjectRoute's
+      // storage); a nested aggregate's field belongs to its own allocation.
+      const auto base = index.fields[field.value].value_or(owner);
+      const bool indexed = index.objects[base.value] && plan.literals->objects[*index.objects[base.value]].indexed_first &&
           std::holds_alternative<ValueIndexedWrite>(op.operation);
       if (index.ambiguous_fields[field.value] || op.use_count != 2 || (!std::holds_alternative<ValueOwnWrite>(op.operation) && !indexed) ||
           std::find(owners.begin(), owners.end(), field) == owners.end()) return {};
