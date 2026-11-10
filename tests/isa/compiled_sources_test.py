@@ -52,6 +52,7 @@ nested_conditions (conditions with a `||` holding a computed last arm under `&&`
 try_open_decisions (a short-circuit if ending a try body inside a loop) and
 for_of_close_payloads (for...of exits returning a literal or caught value, including exits from a user catch) and
 selection_nullish_arguments (`??` whose left operand is a conditional, as call arguments) and
+selection_optional_arguments (optional chains on a conditional or short-circuit base, as call arguments) and
 phased_chained_selections (`||` / `&&` chains as member-call arguments in try and async) and
 captured_spread_operands (array and call spreads of captured, initialized bindings) and
 retained_parameter_defaults (defaults whose tests stay in the body, with `length` kept by the signature).
@@ -102,7 +103,8 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'nested_conditions': 'nested_conditions.mjs',
           'try_open_decisions': 'try_open_decisions.mjs',
           'for_of_close_payloads': 'for_of_close_payloads.mjs',
-          'selection_nullish_arguments': 'selection_nullish_arguments.mjs'}
+          'selection_nullish_arguments': 'selection_nullish_arguments.mjs',
+          'selection_optional_arguments': 'selection_optional_arguments.mjs'}
 
 class CompiledSources(unittest.TestCase):
  def test_sources(self):

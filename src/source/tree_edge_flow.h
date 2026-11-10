@@ -25,10 +25,10 @@ class TreeEdgeFlow {
   void Forwarded(const ForInEmissionView&);
   void ProtocolOwned(const ForOfEmissionView&);
   void Finish();
+  void Bind(std::optional<SymbolId>& binding, SymbolId symbol, TemporaryReason reason);
  private:
   void ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& block, std::uint32_t& child, std::optional<ExprId>* sequence);
   void CheckAssignment(analysis::IncomingKey incoming, ExprId expression, bool allow_phi_expression);
-  void Bind(std::optional<SymbolId>& binding, SymbolId symbol, TemporaryReason reason);
   ExprId Assignment(analysis::IncomingKey incoming, const BlockStmt& block, std::uint32_t& child,
       bool allow_phi_expression = false);
   const analysis::ValueProgram& graph_;

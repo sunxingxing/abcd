@@ -4,6 +4,8 @@
 #include "logical_evaluation.h"
 #include "call_plan.h"
 #include "tree_checks.h"
+#include "control_plan.h"
+#include "logical_regions.h"
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -32,17 +34,37 @@ bool PredicateInput(const ValueProgram& graph,const EvaluationPlan& plan,const O
   const auto* constant=std::get_if<SpecialValue>(&operand);
   return constant && (*constant==SpecialValue::kNull || *constant==SpecialValue::kUndefined);
 }
+// The base of the member read guarded by this value's tests. The read's result
+// reaches the guard's join as one arm.
+bool MemberBase(const ValueProgram& graph,const EvaluationPlan& plan,const OperandUse& use) {
+  const auto* owner=std::get_if<OpId>(&use.owner);
+  if(!owner || use.role!=OperandRole::kBase) return false;
+  const auto& operation=graph.ops[owner->value].operation;
+  if(!std::holds_alternative<ValueNamedRead>(operation) && !std::holds_alternative<ValuePropertyRead>(operation)) return false;
+  const auto placement=BeforeLogicalFusion(graph,plan,owner->value);
+  return placement.kind==EvaluationKind::kPhiInput || placement.kind==EvaluationKind::kInline;
+}
+// `(a || b)?.c()`: the guarded call's receiver is another read of the value.
+bool GuardedReceiver(const ValueProgram& graph,const OperandUse& use) {
+  const auto* owner=std::get_if<OpId>(&use.owner);
+  return owner && use.role==OperandRole::kReceiver && std::holds_alternative<ValueInvoke>(graph.ops[owner->value].operation);
+}
 }
 namespace {
 // The allocation of a literal aggregate whose own field definitions store into
 // it; those base uses are the aggregate's construction, not observations.
-std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph, analysis::OpId owner) {
+// A staged indexed array (`[x, y]`) stores its elements the same way.
+std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph, analysis::OpId owner,
+    const std::vector<std::uint8_t>& indexed) {
   using namespace analysis;
   const auto& op = graph.ops[owner.value];
-  if (!std::holds_alternative<ValueOwnWrite>(op.operation) || op.use_count != 2) return {};
+  const bool element = std::holds_alternative<ValueIndexedWrite>(op.operation);
+  if ((!std::holds_alternative<ValueOwnWrite>(op.operation) && !element) || op.use_count != 2) return {};
   const auto* base = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
   const auto* result = base ? std::get_if<OpResult>(&graph.values[base->value].origin) : nullptr;
-  const auto* allocation = result ? std::get_if<ValueObjectAllocation>(&graph.ops[result->op.value].operation) : nullptr;
+  if (!result) return {};
+  if (element) return indexed[result->op.value] ? std::optional{*base} : std::nullopt;
+  const auto* allocation = std::get_if<ValueObjectAllocation>(&graph.ops[result->op.value].operation);
   if (!allocation || !allocation->literal) return {};
   return *base;
 }
@@ -50,13 +72,18 @@ std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph
 std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     const EvaluationPlan& plan,TreeCheckBudget& budget) {
   using namespace analysis;
-  struct Uses {std::optional<UseId> only,keep;std::size_t predicates=0;bool other=false,invalid=false;};
+  struct Uses {std::optional<UseId> only,keep,base;std::size_t predicates=0;bool other=false,invalid=false,receiver=false;};
   std::vector<Uses> uses;
   std::vector<std::optional<ValueId>> parents;
   std::vector<std::optional<OpId>> roots;
   std::vector<ValueId> path;
   enum class Visit : std::uint8_t {kUnseen,kActive,kDone};
   std::vector<Visit> visited;
+  std::vector<std::uint8_t> indexed;budget.Array(indexed,graph.ops.size());
+  std::vector<std::optional<OpId>> deciders;
+  if(plan.literals) for(const auto& object:plan.literals->objects) {
+    budget.Step();if(object.indexed_first)indexed[object.allocation.value]=1;
+  }
   budget.Array(uses,graph.values.size()); budget.Array(parents,graph.values.size());
   budget.Array(roots,graph.values.size()); budget.Array(path,graph.values.size());budget.Array(visited,graph.values.size());
   for(std::size_t i=0;i<graph.uses.size();++i) {
@@ -68,11 +95,13 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     const auto input=ResolveEvaluationOperand(plan,use.operand);const auto* value=std::get_if<ValueId>(&input);if(!value)continue;
     // A literal's own field definitions store into it: not a separate use.
     if(const auto* owner=std::get_if<OpId>(&use.owner); owner && i==graph.ops[owner->value].first_use.value &&
-        LiteralBase(graph,*owner)==*value)continue;
+        LiteralBase(graph,*owner,indexed)==*value)continue;
     auto& set=uses[value->value];if(set.only)set.other=true;else set.only=UseId{static_cast<std::uint32_t>(i)};
     if(std::holds_alternative<ValueId>(use.owner) && use.role==OperandRole::kPhiInput && use.incoming && std::holds_alternative<EdgeId>(*use.incoming)) {
       if(set.keep)set.invalid=true;else set.keep=UseId{static_cast<std::uint32_t>(i)};
     } else if(PredicateInput(graph,plan,use)) {++set.predicates;}
+    else if(!set.base && MemberBase(graph,plan,use)) set.base=UseId{static_cast<std::uint32_t>(i)};
+    else if(GuardedReceiver(graph,use)) set.receiver=true;
     else set.invalid=true;
   }
   for(std::size_t i=0;i<uses.size();++i) {
@@ -81,19 +110,40 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     // only phis are published below.
     const auto* produced=std::get_if<OpResult>(&graph.values[i].origin);
     const bool kept_root=produced && Kept(BeforeLogicalFusion(graph,plan,produced->op.value));
-    const bool joint=(std::holds_alternative<PhiDefinition>(graph.values[i].origin) || kept_root) && set.keep && set.predicates && !set.invalid;
-    const auto use=joint?set.keep:!set.other?set.only:std::nullopt;if(!use)continue;
+    const bool phi=std::holds_alternative<PhiDefinition>(graph.values[i].origin);
+    const bool joint=(phi || kept_root) && set.keep && !set.base && !set.receiver && set.predicates && !set.invalid;
+    const bool guarded=phi && !set.keep && set.base && set.predicates && !set.invalid;
+    const auto use=joint?set.keep:guarded?set.base:!set.other?set.only:std::nullopt;if(!use)continue;
     const auto& occurrence=graph.uses[use->value];
     if(const auto* phi=std::get_if<ValueId>(&occurrence.owner)) parents[i]=*phi;
     else {
       const auto owner=std::get<OpId>(occurrence.owner);
       if(const auto property=MemberProperty(graph,plan,owner);property && BeforeLogicalFusion(graph,plan,property->value).kind==EvaluationKind::kRoot && BeforeLogicalFusion(graph,plan,property->value).temporary==TemporaryReason::kCrossRegionValue) roots[i]=owner;
       const auto placement=BeforeLogicalFusion(graph,plan,owner.value);
-      if(graph.ops[owner.value].result && (placement.kind==EvaluationKind::kInline || Kept(placement) || Saved(placement)))
+      if(graph.ops[owner.value].result && (placement.kind==EvaluationKind::kInline || placement.kind==EvaluationKind::kPhiInput || Kept(placement) || Saved(placement)))
         parents[i]=graph.ops[owner.value].result;
       // A value stored by a literal field belongs to that literal.
-      else if(const auto base=LiteralBase(graph,owner); base && use->value==graph.ops[owner.value].first_use.value+1)
+      else if(const auto base=LiteralBase(graph,owner,indexed); base && use->value==graph.ops[owner.value].first_use.value+1)
         parents[i]=*base;
+      // A tested value belongs to the selection its branch decides
+      // (`!(a || b)?.c`, `(a || b)?.c ? x : y`); resolved below.
+      else if(std::holds_alternative<ValueBranch>(graph.ops[owner.value].operation)) {
+        if(deciders.empty())budget.Array(deciders,graph.values.size());
+        deciders[i]=owner;
+      }
+    }
+  }
+  if(!deciders.empty()) {
+    auto built=BuildControlPlan(graph,budget.Remaining());
+    if(const auto* control=std::get_if<ControlPlan>(&built)) {
+      budget.Admit(control->allocated_bytes,1);budget.Step(control->work);
+      std::vector<std::optional<ValueId>> decided;budget.Array(decided,graph.ops.size());
+      for(const auto& region:FindSelectionExpressions(graph,*control,plan,budget,nullptr,{},false)) {
+        budget.Step();if(region.complete_phi)decided[region.branch.value]=region.merged;
+      }
+      for(std::size_t i=0;i<deciders.size();++i) {
+        budget.Step();if(deciders[i] && !parents[i])parents[i]=decided[deciders[i]->value];
+      }
     }
   }
   // Compress the actual value-use forest, including phi keep edges. Cycles do
@@ -115,8 +165,8 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
   std::vector<std::optional<std::size_t>> indices;budget.Array(indices,graph.values.size());
   for(std::size_t i=0;i<uses.size();++i) {
     budget.Step();const auto& set=uses[i];
-    if(!roots[i] || !std::holds_alternative<PhiDefinition>(graph.values[i].origin) || !set.keep || !set.predicates || set.invalid)continue;
-    indices[i]=result.size();result.push_back({ValueId{static_cast<std::uint32_t>(i)},*set.keep,*roots[i],{}});
+    if(!roots[i] || !std::holds_alternative<PhiDefinition>(graph.values[i].origin) || !(set.keep || set.base) || (set.keep && (set.base || set.receiver)) || !set.predicates || set.invalid)continue;
+    indices[i]=result.size();result.push_back({ValueId{static_cast<std::uint32_t>(i)},set.keep.value_or(*set.base),*roots[i],{},!set.keep});
     auto& predicates=result.back().predicates;budget.Admit(set.predicates,sizeof(UseId));predicates.reserve(set.predicates);
     budget.Admit(predicates.capacity()-set.predicates,sizeof(UseId));
   }
@@ -125,6 +175,8 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     const auto input=ResolveEvaluationOperand(plan,use.operand);const auto* value=std::get_if<ValueId>(&input);
     if(value && indices[value->value] && PredicateInput(graph,plan,use))result[*indices[value->value]].predicates.push_back(UseId{static_cast<std::uint32_t>(i)});
   }
+  // The save is the first test in use order.
+  for(auto& proof:result) if(proof.snapshot) proof.keep=proof.predicates.front();
   return result;
 }
 void VerifyJointSelectionUses(const analysis::ValueProgram& graph,const EvaluationPlan& plan,

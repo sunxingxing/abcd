@@ -256,7 +256,8 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
           // A transparent conversion may combine with the selected value's
           // contextual branch label. Fresh flow proves that exact selection;
           // it cannot cover the original predicate's separate execution site.
-          RequireMeaning(owner.selection == expression, Error::kOrigin);
+          // A saved selection's label sits on its save `($v = c ? a : b)`.
+          RequireMeaning(owner.selection == expression || (save && owner.selection == save->value), Error::kOrigin);
         }
         continue;
       }

@@ -1078,7 +1078,12 @@ class ForestBuilder {
       } else {
         static_assert(std::is_same_v<T, analysis::ValueId>);
         Require(value.value < forest_.bindings.values.size(), Error::kBinding);
-        if (!evaluation_.logical_values.empty() && evaluation_.logical_values[value.value]) {
+        if (const auto saved = SavedTransport(graph_, evaluation_, value)) {
+          const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[saved->value]);
+          Require(symbol != nullptr, Error::kBinding);
+          return Add(SymbolExpr{*symbol}, origin);
+        }
+        if (!evaluation_.logical_values.empty() && evaluation_.logical_values[value.value] && !SavedSelection(evaluation_, value)) {
           const auto branch = *evaluation_.logical_values[value.value];
           Require(forest_.operations[branch.value].has_value(), Error::kUnavailableValue);
           return *forest_.operations[branch.value];
@@ -1118,6 +1123,22 @@ class ForestBuilder {
     const auto& operand = graph_.uses[use.value].operand;
     const auto resolved = ResolveEvaluationOperand(evaluation_, operand);
     const auto* value = std::get_if<analysis::ValueId>(&resolved);
+    if (value && SavedTransport(graph_, evaluation_, *value)) {
+      const auto carrier = std::get<analysis::OpResult>(graph_.values[value->value].origin).op;
+      if (evaluation_.phase_transports[carrier.value] == use) {
+        Require(forest_.operations[carrier.value].has_value(), Error::kUnavailableValue);
+        return *forest_.operations[carrier.value];
+      }
+    }
+    if (value && SavedSelection(evaluation_, *value)) {
+      const auto branch = *evaluation_.logical_values[value->value];
+      if (evaluation_.operations[branch.value].consumer == use) {
+        const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[value->value]);
+        Require(symbol && forest_.operations[branch.value], Error::kBinding);
+        return Add(AssignmentExpr{SymbolTarget{*symbol}, *forest_.operations[branch.value]},
+            TreeOriginId{graph_.ops[branch.value].origin.value});
+      }
+    }
     const auto* source = value ? std::get_if<analysis::OpResult>(&graph_.values[value->value].origin) : nullptr;
     if (source && evaluation_.operations[source->op.value].kind == EvaluationKind::kPredicateSnapshot &&
         evaluation_.operations[source->op.value].consumer == use) {
@@ -1225,6 +1246,12 @@ class ForestBuilder {
           // A logical projection owns its pure truth/branch sites at one root.
           // A conditional retains its separate scalar predicate at the branch
           // site; only its selected value root receives the transport origin.
+          // A saved selection arrives as its save `($v = a || b)`, which
+          // this copy's site joins.
+          if (op.result && SavedTransport(graph_, evaluation_, *op.result)) {
+            Require(std::holds_alternative<AssignmentExpr>(forest_.expressions[operands[0].value].expression), Error::kOwnership);
+            return Combine(operands[0], origin);
+          }
           if (std::holds_alternative<LogicalExpr>(forest_.expressions[operands[0].value].expression))
             return Combine(operands[0], origin);
           Require(std::holds_alternative<ConditionalExpr>(forest_.expressions[operands[0].value].expression), Error::kOwnership);

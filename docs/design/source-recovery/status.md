@@ -5,6 +5,14 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：可选链的基值是条件或短路表达式（`CallPlanError` 4）（2026-11-10，cc）
+
+- 现象：`o.m((c ? a : b)?.size)`、`o.m((a || b)?.f())`。内层选择的值被 `?.` 的两次判空和守卫分支里的成员读取共同使用，不是单一使用，只能拆成语句，语句又打断了 callee `o.m` 的内联。
+- 修正：选择值在第一次判空处保存——`o.m(($phi = a || b)?.c)`，其余读取改读同一个符号。计划里新增 `saved_selections`，由所属路由各自证明：普通流程在 `FindJointSelectionUses` 里接受“判空 + 守卫分支内的成员基址/接收者”这类使用（`snapshot` 证明，首个判空必须在 join 块），phased 流程在 `OperandSelections::Guarded` 里识别同样的形状（允许 join 到下一个区域头之间的纯 phase 块，以及 -O0 的寄存器拷贝 `sta v`，后者走已有的 `phase_transports`）。森林、绑定、`TreeFlow`、操作数校验与 origin 校验按同一表处理。顺带补上：数组字面量元素作为联合使用的归属（`LiteralBase`、`ReferenceObject` 接受按索引写入的数组），被条件分支消费的选择值沿分支所在区域的合并值继续向上归属（`!(a || b)?.c`、`(a || b)?.c ? x : y`），`o.m(x).n(y)` 中作为下一个 callee 基址的调用在外层区间不覆盖它时保持独立的根。
+- 证据：新增 fixture `selection_optional_arguments`（默认与 -O0，各 1872 个用例，含 async 与 try，比较 getter、成员读取和调用顺序；修复前拒绝；5 个变异全部捕获）。big.abc 11,963 → 11,972（+9），零回退；1 处文本变化是语义等价的 `await ($phi0 = $value8?.context)?.windowStage…`（原先先拆成语句）。cohort 零回退、零变化。ctest 仅两个已知失败（`file_generator_return_source_test`、`file_generator_return_loop_source_test`）。
+- 回退分析：第一版把“作为下一个 callee 基址的调用”一律切为独立根，导致 `o.p(1).q(c, new Map().set(a ?? "").set(b ?? ""))` 这类嵌套在外层调用参数里的链回退（big.abc 2 条）；改为仅在链最终所属调用的 callee 读取晚于它时才切开，两条恢复。`selection_module_test` 在 200 次重复时超出字节预算：`Guarded` 的区域头索引改为首次需要时才建，并用 4 字节下标。`joint_selection_use_test` 中篡改的证明在比对前被用于索引：`FindSelectionExpressions` 增加参数，提议搜索不再读取计划里已提交的联合证明。
+- 剩余：`CallPlanError` 4 仍有 556 条，是“callee 读取与调用之间有无法内联的东西”的兜底类别。按指令窗口分类：phased 中的可选调用 `o.cb?.(v)`（谓词快照仍限普通流程）、phased 中 `x?.y ?? d`、TDZ 空洞检查、参数中的 `await`、`!!`/真值链、`++`/`--` 等。
+
 ## big.abc：`??` 的左操作数是条件表达式（`CallPlanError` 4）（2026-11-10，cc）
 
 - 现象：`o.m((c ? a : b) ?? 1)`。内层条件的值被 `??` 的两次判断和保留边使用，不是单一使用。有一臂是裸边时，内层条件不能成为区域，只能拆成赋值语句，语句又打断了 callee 的内联。

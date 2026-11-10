@@ -1379,7 +1379,9 @@ class OperandCheck {
              evaluation_.for_in->values[id->value]->role == ForInRole::kNextResult) ||
             ((base.kind == EvaluationKind::kRoot || base.kind == EvaluationKind::kPredicateSnapshot) &&
                 (flow_.snapshots[producer->op.value].has_value() || flow_.receivers[producer->op.value] != ReceiverValue::kNone)) ||
-            ((base.kind == EvaluationKind::kInline || base.kind == EvaluationKind::kNestedLiteral) && base.consumer == property.first_use), Error::kOperand);
+            ((base.kind == EvaluationKind::kInline || base.kind == EvaluationKind::kNestedLiteral) && base.consumer == property.first_use) ||
+            // A saved selection's copy: the base reads the same saved symbol.
+            (SavedTransport(graph_, evaluation_, *id) && flow_.phis[SavedTransport(graph_, evaluation_, *id)->value]), Error::kOperand);
       } else if (std::holds_alternative<analysis::PhiDefinition>(definition.origin))
         // TreeFlow derives this symbol from the actual, exclusively owned edge
         // assignments. Same-block/no-copy corridor checks exclude a write to
@@ -1518,6 +1520,20 @@ class OperandCheck {
           return;
         }
         if (std::holds_alternative<analysis::PhiDefinition>(definition.origin)) {
+          if (!evaluation_.logical_values.empty() && evaluation_.logical_values[value.value] && SavedSelection(evaluation_, value)) {
+            const auto branch = *evaluation_.logical_values[value.value];
+            RequireMeaning(!edge_input_ && value.value < flow_.phis.size() && flow_.phis[value.value], Error::kOperand);
+            if (evaluation_.operations[branch.value].consumer == occurrence) {
+              const auto& save = Node<AssignmentExpr>(expression);
+              const auto* target = std::get_if<SymbolTarget>(&save.target);
+              RequireMeaning(target && target->symbol == *flow_.phis[value.value] &&
+                  save.value == flow_.expressions[branch.value], Error::kOperand);
+              return;
+            }
+            LeafOrigin(expression);
+            RequireMeaning(Node<SymbolExpr>(expression).symbol == *flow_.phis[value.value], Error::kOperand);
+            return;
+          }
           if (!evaluation_.logical_values.empty() && evaluation_.logical_values[value.value]) {
             const auto branch = *evaluation_.logical_values[value.value];
             RequireMeaning((!edge_input_ || (occurrence && evaluation_.operations[branch.value].consumer == occurrence)) &&
@@ -1537,6 +1553,13 @@ class OperandCheck {
         }
         const auto* result = std::get_if<analysis::OpResult>(&definition.origin);
         RequireMeaning(result != nullptr, Error::kOperand);
+        if (const auto saved = SavedTransport(graph_, evaluation_, value);
+            saved && occurrence != evaluation_.phase_transports[result->op.value]) {
+          LeafOrigin(expression);
+          RequireMeaning(!edge_input_ && saved->value < flow_.phis.size() && flow_.phis[saved->value] &&
+              Node<SymbolExpr>(expression).symbol == *flow_.phis[saved->value], Error::kOperand);
+          return;
+        }
         const auto& placement = evaluation_.operations[result->op.value];
         const auto receiver = flow_.receivers[result->op.value];
         if (receiver != ReceiverValue::kNone) {

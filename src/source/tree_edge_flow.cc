@@ -323,7 +323,7 @@ void TreeEdgeFlow::Finish() {
     const auto& value = graph_.values[i];
     const bool phi = (evaluation_.aliases.empty() || evaluation_.aliases[i] == analysis::ValueId{static_cast<std::uint32_t>(i)}) && value.life == analysis::ValueLife::kLive &&
         std::holds_alternative<analysis::PhiDefinition>(value.origin);
-    Require(flow_.phis[i].has_value() == (phi && (!evaluation_.for_in || !evaluation_.for_in->values[i]) && !ForOfValue(evaluation_,{static_cast<std::uint32_t>(i)}) && (evaluation_.logical_values.empty() || !evaluation_.logical_values[i])), TreeFlowError::kSnapshot);
+    Require(flow_.phis[i].has_value() == (phi && (!evaluation_.for_in || !evaluation_.for_in->values[i]) && !ForOfValue(evaluation_,{static_cast<std::uint32_t>(i)}) && (evaluation_.logical_values.empty() || !evaluation_.logical_values[i] || SavedSelection(evaluation_,{static_cast<std::uint32_t>(i)}))), TreeFlowError::kSnapshot);
   }
 }
 }  // namespace abcd::source

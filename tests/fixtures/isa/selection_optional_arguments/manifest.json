@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/selection_optional_arguments/selections-default.abc",
+   "sha256": "a9d03cc8bc5ee4a0ff7b3cb7919e316e9909d59e8822fdd0ea05df4b2e495811",
+   "source": "tests/fixtures/isa/selection_optional_arguments/selections.js",
+   "source_sha256": "aa819cc0d389d1c69c1b49f442a633535e1a9b983b732b6e4d8960181ea2c6c5",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=selections",
+    "--source-file=selections.js",
+    "--output=tests/fixtures/isa/selection_optional_arguments/selections-default.abc",
+    "tests/fixtures/isa/selection_optional_arguments/selections.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/selection_optional_arguments/selections-o0.abc",
+   "sha256": "60def207752f49b96670d5ff58c597bf4798f372e16c4e4fd9f560abebc396f3",
+   "source": "tests/fixtures/isa/selection_optional_arguments/selections.js",
+   "source_sha256": "aa819cc0d389d1c69c1b49f442a633535e1a9b983b732b6e4d8960181ea2c6c5",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=selections",
+    "--source-file=selections.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/selection_optional_arguments/selections-o0.abc",
+    "tests/fixtures/isa/selection_optional_arguments/selections.js"
+   ]
+  }
+ ]
+}

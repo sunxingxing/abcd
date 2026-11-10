@@ -269,6 +269,7 @@ class FlowCheck {
     CapturedCells();
     ModuleAliases();
     auto first_child = Declarations();
+    SavedSelections();
     PredicateSnapshots();
     edges_->Consume(analysis::MethodEntryKey{},
         sequences_.Block(tree_.body), first_child);
@@ -2240,6 +2241,25 @@ class FlowCheck {
       if (OriginIncludes(tree_.origin_parts[combined->first_part + i], site)) return true;
     }
     return false;
+  }
+  // `($v = a || b)?.c`: the phi's only definition is the assignment of its
+  // owned selection, at the occurrence planning named.
+  void SavedSelections() {
+    if (evaluation_.saved_selections.empty()) return;
+    std::vector<std::optional<ExprId>> saves;
+    budget_.Array(saves, tree_.expressions.size());
+    for (std::size_t i = 0; i < tree_.expressions.size(); ++i) {
+      budget_.Step(); const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[i].expression);
+      if (assignment && std::holds_alternative<SymbolTarget>(assignment->target))
+        saves[assignment->value.value] = ExprId{static_cast<std::uint32_t>(i)};
+    }
+    for (const auto value : evaluation_.saved_selections) {
+      budget_.Step(); Require(evaluation_.logical_values[value.value].has_value(), Error::kSnapshot);
+      const auto branch = *evaluation_.logical_values[value.value];
+      Require(flow_.expressions[branch.value] && saves[flow_.expressions[branch.value]->value], Error::kSnapshot);
+      const auto& save = std::get<AssignmentExpr>(tree_.expressions[saves[flow_.expressions[branch.value]->value]->value].expression);
+      edges_->Bind(flow_.phis[value.value], std::get<SymbolTarget>(save.target).symbol, TemporaryReason::kPhiJoin);
+    }
   }
   void PredicateSnapshots() {
     bool any = false;
