@@ -27,6 +27,8 @@ const observe = async path => {
     await run('short', receiver, p());
     await run('optional', receiver, p());
     await run('wrapped', receiver, p());
+    await run('literal', receiver, p());
+    await run('parameter', receiver, p(), 'd');
   }
   return out;
 };

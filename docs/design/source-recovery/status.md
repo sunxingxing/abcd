@@ -5,6 +5,16 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：phased 中 `throw` 的组合根、只被证明守卫读取的值、复制右臂的 `??`（`CallPlanError` 4）（2026-11-11，cc）
+
+- 现象（用 `abc_semantic --record-source` 在真实记录 DownloadUtil 上定位）：
+  1. `throw o.m(T, \`${X.p}\`)`：`throw` 是 `kAlwaysThrow`，`EvaluationMayThrow` 只认 `kMayThrow`，组合认为根不会抛，拒绝收入会抛的子表达式。
+  2. phased 的使用计数不排除已证明初始化的单元守卫（普通流程排除），`TAG` 这类词法读取因此被记为多次使用，不能进入 checked 组合。
+  3. `o.m("k", a.b ?? 1)`、`o.m(a.b ?? d)`：编译器把右臂复制到两个判空分支，undefined 判空落在嵌套子区域里，`Scope` 只登记了本区域分支；合并点的第三条入边也不是记录的 keep/evaluate 边。
+- 修正：`EvaluationMayThrow` 改为“不是 `kImpossible`”；checked 组合的 `Eligible` 接受“除已证明守卫外只有这一个可见使用”的根（`GuardOnlyUses`，穿过别名拷贝）；`Scope` 递归登记子区域的分支与条件（索引首次需要时才建），前缀快照的 phi 使用接受任一流入闭合 join 的边。
+- 证据：新增 fixture `phased_guarded_throw_arguments`（默认与 -O0，修复前拒绝，用全局 getter 观察参数求值时机，2 个变异全部捕获）；`phased_nullish_selections` 增加 `?? 1`、`?? d`（1280 个用例，修复前拒绝，2 个变异捕获）。big.abc 12,021 → 12,033（+12），零回退、零文本变化；cohort 零回退、零变化；ctest 仅两个已知失败。
+- 剩余：DownloadUtil 中 try 内的守卫读取需要局部异常暂存（`NeedsLocalStage`），仍拒绝；调用参数中的后缀自增 `o.m(i++)`。
+
 ## big.abc：phased 中的普通调用参数、可选调用与 `??`（`CallPlanError` 4）（2026-11-10，cc）
 
 - 现象（均在 async 函数或 try 内，即 phased 图）：

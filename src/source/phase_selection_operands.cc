@@ -251,7 +251,7 @@ class OperandSelections {
     return OperandSelection{index, *consumer, input, transport};
   }
   std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions) {
-    regions_ = regions; headers_.clear();
+    regions_ = regions; headers_.clear(); branch_regions_.clear();
     budget_.Array(selection_branches_, graph_.ops.size());
     budget_.Array(chained_join_, graph_.ops.size());
     budget_.Array(chain_prefix_, graph_.ops.size());
@@ -475,6 +475,24 @@ class OperandSelections {
     for (std::size_t i = 0; i < prefix_count; ++i) owners_[prefix_[i].value] = region.branch;
     owners_[region.branch.value] = region.branch;
     for (const auto& condition : region.conditions) owners_[condition.branch.value] = region.branch;
+    // Nested selections' tests read the same prefix (`x ?? 1` duplicates its
+    // arm per test, nesting the undefined test in the null test's arm).
+    for (std::vector<const SelectionRegion*> nested{&region}; !nested.empty();) {
+      budget_.Step(); const auto* at = nested.back(); nested.pop_back();
+      for (const auto* arm : {&at->right, at->consequent ? &*at->consequent : nullptr}) {
+        const auto* child = arm ? std::get_if<SelectionChild>(arm) : nullptr;
+        if (!child || regions_.empty()) continue;
+        if (branch_regions_.empty()) {
+          budget_.Array(branch_regions_, graph_.ops.size());
+          for (std::size_t i = 0; i < regions_.size(); ++i) { budget_.Step(); branch_regions_[regions_[i].branch.value] = static_cast<std::uint32_t>(i + 1); }
+        }
+        if (!branch_regions_[child->branch.value]) continue;
+        const auto& inner = regions_[branch_regions_[child->branch.value] - 1];
+        owners_[inner.branch.value] = region.branch;
+        for (const auto& condition : inner.conditions) owners_[condition.branch.value] = region.branch;
+        nested.push_back(&inner);
+      }
+    }
     for (const auto* arm : {&region.right, &*region.consequent}) {
       // Snapshot inputs have no producer owned by the selected arm. Discovery
       // preserves their inert path, original edge use and available binding.
@@ -503,7 +521,10 @@ class OperandSelections {
         const auto* merged = std::get_if<ValueId>(&use.owner);
         const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
         if (!merged || *merged != region.merged || use.role != OperandRole::kPhiInput ||
-            !edge || (*edge != region.keep_input && *edge != region.evaluate_input)) return false;
+            !edge || (*edge != region.keep_input && *edge != region.evaluate_input &&
+                      // `x ?? 1`: the arm is duplicated per test; every edge into
+                      // the closed join is one of this selection's arms.
+                      graph_.edges[edge->value].target != region.join)) return false;
       }
     }
     return true;
@@ -860,6 +881,7 @@ class OperandSelections {
   std::vector<std::uint8_t> selection_branches_, chain_prefix_;
   std::span<const SelectionRegion> regions_;
   std::vector<std::uint32_t> headers_;  // region index + 1 by header block
+  std::vector<std::uint32_t> branch_regions_;  // region index + 1 by branch
   std::vector<std::optional<WorkBlockId>> chained_join_;
 };
 }
