@@ -106,6 +106,9 @@ struct PhaseSelectionOperand {
   // this selection: each is wholly inline in an argument before the selected
   // input (source left-to-right order) and is committed inline like the callee.
   std::vector<analysis::OpId> operands;
+  // The selected value is also read after its first test (`($v = a || b)?.c`):
+  // that test saves it and the guarded reads use the save.
+  bool saved = false;
   [[nodiscard]] analysis::OpId Consumer() const {
     if (const auto* reference = std::get_if<PhaseCallReference>(&owner)) return reference->call;
     if (const auto* arm = std::get_if<PhaseSelectionArm>(&owner)) return arm->parent;
@@ -199,6 +202,9 @@ struct EvaluationPlan {
   std::vector<analysis::OpId> phase_compositions;
   std::vector<LogicalReferenceRoute> logical_reference_routes;
   std::vector<JointSelectionUse> joint_selection_uses;
+  // Ascending selection phis saved by their first test (`($v = a || b)?.c`).
+  // The owning route (joint uses, or phased selection operands) re-proves it.
+  std::vector<analysis::ValueId> saved_selections;
   // Whole trees repairing unmet member references with checked capture events.
   // Separate from selection-only composition; every member is independently
   // re-proved before this certificate can replace corridor equations.
@@ -224,6 +230,24 @@ struct EvaluationPlan {
   std::vector<NaNProjection> integer_nans;
   std::optional<ClassSelfOrder> self_order;
 };
+// A selection phi saved by its first test (`($v = a || b)?.c`): the selection
+// stays one expression and the other occurrences read its symbol.
+inline bool SavedSelection(const EvaluationPlan& plan, analysis::ValueId value) {
+  return std::binary_search(plan.saved_selections.begin(), plan.saved_selections.end(), value);
+}
+// The register copy carrying a saved selection to its first test (phase
+// transport). Its other reads are reads of the save.
+inline std::optional<analysis::ValueId> SavedTransport(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::ValueId value) {
+  if (plan.saved_selections.empty()) return {};
+  const auto* result = std::get_if<analysis::OpResult>(&graph.values[value.value].origin);
+  if (!result || result->op.value >= plan.phase_transports.size() || !plan.phase_transports[result->op.value]) return {};
+  const auto& op = graph.ops[result->op.value];
+  const auto* carried = std::get_if<analysis::ValueId>(&graph.uses[op.first_use.value].operand);
+  if (!carried || !SavedSelection(plan, *carried)) return {};
+  return *carried;
+}
+
 inline analysis::ValueId ResolveEvaluationValue(const EvaluationPlan& plan, analysis::ValueId value) {
   return plan.aliases.empty() ? value : plan.aliases[value.value];
 }

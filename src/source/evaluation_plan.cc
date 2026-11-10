@@ -753,6 +753,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.operations.capacity() * sizeof(OpEvaluation) +
         plan.logical_reference_routes.capacity() * sizeof(LogicalReferenceRoute) +
         plan.joint_selection_uses.capacity() * sizeof(JointSelectionUse) +
+        plan.saved_selections.capacity() * sizeof(analysis::ValueId) +
         plan.logical_values.capacity() * sizeof(std::optional<analysis::OpId>) +
         plan.logical_objects.capacity() *
             sizeof(std::optional<analysis::OpId>) +

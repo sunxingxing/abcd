@@ -595,8 +595,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         if (!plan.closed_expressions.empty() && plan.closed_expressions[i]) {
           Require(visible[i].first == placement.consumer && !visible[i].multiple && owner, Error::kOwnership);
         }
+        // A saved selection's register copy is also read after its first test;
+        // those reads are of the save (SavedTransport).
+        const bool saved = op.result && SavedTransport(graph, plan, *op.result).has_value();
         if (!cross(i)) {
-          Require(visible[i].first == placement.consumer && !visible[i].multiple && owner &&
+          Require(visible[i].first == placement.consumer && (!visible[i].multiple || saved) && owner &&
               graph.ops[owner->value].block == op.block && graph.ops[owner->value].order > op.order,
               Error::kOwnership);
         }

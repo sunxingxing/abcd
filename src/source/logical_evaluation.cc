@@ -272,8 +272,17 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   }
   for (const auto& region:regions) {
     budget.Step();if(region.parent || !region.complete_phi || !joint_values[region.merged.value])continue;
+    const auto& proof=joints[*joint_values[region.merged.value]];
+    if(proof.snapshot) {
+      // The save happens where the join first looks at the value; every other
+      // occurrence is dominated by it and reads the saved symbol.
+      const auto owner=std::get<OpId>(graph.uses[proof.keep.value].owner);
+      if(graph.ops[owner.value].block==region.join)
+        index.consumers[region.branch.value]={SelectionExitKind::kPredicateKeep,SelectionExitReason::kNone,proof.keep,{},proof.keep,{}};
+      continue;
+    }
     const auto next=index.headers[region.join.value];if(!next)continue;
-    const auto& later=regions[*next];const auto& proof=joints[*joint_values[region.merged.value]];
+    const auto& later=regions[*next];
     if(!later.logical || later.logical->value!=region.merged)continue;
     const auto& keep=graph.uses[proof.keep.value];
     const auto incoming=later.logical->shared_keep
@@ -499,7 +508,10 @@ std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const E
     for (const auto field : definitions) {
       budget.Step();
       const auto& op = graph.ops[field.value];
-      if (index.ambiguous_fields[field.value] || op.use_count != 2 || !std::holds_alternative<ValueOwnWrite>(op.operation) ||
+      // A staged indexed array stores its elements by index (ObjectRoute's storage).
+      const bool indexed = index.objects[owner.value] && plan.literals->objects[*index.objects[owner.value]].indexed_first &&
+          std::holds_alternative<ValueIndexedWrite>(op.operation);
+      if (index.ambiguous_fields[field.value] || op.use_count != 2 || (!std::holds_alternative<ValueOwnWrite>(op.operation) && !indexed) ||
           std::find(owners.begin(), owners.end(), field) == owners.end()) return {};
     }
     found = SelectedObject{owner, std::span(index.group_objects).subspan(group.first_object, group.object_count),
@@ -901,6 +913,7 @@ struct ReferenceRouteIndex {
     const auto uses = IndexEvaluationUses(graph, plan, *modules, allocations, plan.class_projection.owners,
         plan.cells ? &*plan.cells : nullptr, plan.receiver_guards, budget);
     std::vector<std::optional<OpId>> parents;
+    std::vector<std::uint8_t> bases;
     enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
     std::vector<Visit> state;
     std::vector<OpId> path;
@@ -927,6 +940,10 @@ struct ReferenceRouteIndex {
       const auto shape = owner ? DescribeEvaluation(graph.ops[owner->value].operation) : std::nullopt;
       if (!owner || !shape || shape->NeedsSnapshot(occurrence.role) ||
           occurrence.role == OperandRole::kReceiver || PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand)) continue;
+      if (roots[i] == id && occurrence.role == OperandRole::kBase) {
+        if (bases.empty()) budget.Array(bases, graph.ops.size());
+        bases[i] = 1;
+      }
       parents[i] = *owner;
     }
     if(proposed) for(const auto& region:regions) {
@@ -967,21 +984,40 @@ struct ReferenceRouteIndex {
     }
     // Compress the actual one-consumer forest. Definition/consumer OpId order
     // is not an availability proof or an admission prerequisite.
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); if (state[i] == Visit::kDone) continue;
-      OpId cursor{static_cast<std::uint32_t>(i)}; std::size_t count = 0;
-      while (state[cursor.value] == Visit::kUnseen) {
-        budget.Step(); state[cursor.value] = Visit::kActive; path[count++] = cursor;
-        if (!parents[cursor.value]) break;
-        cursor = *parents[cursor.value];
+    std::vector<std::optional<OpId>> seeds;
+    if (!bases.empty()) { budget.Array(seeds, graph.ops.size()); std::copy(roots.begin(), roots.end(), seeds.begin()); }
+    const auto compress = [&] {
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        budget.Step(); if (state[i] == Visit::kDone) continue;
+        OpId cursor{static_cast<std::uint32_t>(i)}; std::size_t count = 0;
+        while (state[cursor.value] == Visit::kUnseen) {
+          budget.Step(); state[cursor.value] = Visit::kActive; path[count++] = cursor;
+          if (!parents[cursor.value]) break;
+          cursor = *parents[cursor.value];
+        }
+        Require(!parents[cursor.value] || state[cursor.value] == Visit::kDone);
+        auto root = roots[cursor.value];
+        while (count) {
+          budget.Step(); const auto id = path[--count];
+          if (!root) root = roots[id.value];
+          roots[id.value] = root; state[id.value] = Visit::kDone;
+        }
       }
-      Require(!parents[cursor.value] || state[cursor.value] == Visit::kDone);
-      auto root = roots[cursor.value];
-      while (count) {
-        budget.Step(); const auto id = path[--count];
-        if (!root) root = roots[id.value];
-        roots[id.value] = root; state[id.value] = Visit::kDone;
-      }
+    };
+    compress();
+    // `o.m(x).n(y)`: a saved invocation that is the base of the next callee
+    // read completes before that Reference starts. Unless an enclosing
+    // Reference read earlier covers it, it keeps its own interval.
+    bool cut = false;
+    for (std::size_t i = 0; i < bases.size(); ++i) {
+      budget.Step(); if (!bases[i] || !roots[i] || roots[i] == OpId{static_cast<std::uint32_t>(i)}) continue;
+      const auto read = MemberProperty(graph, plan, *roots[i]);
+      if (read && read->value > i) { parents[i].reset(); cut = true; }
+    }
+    if (cut) {
+      std::copy(seeds.begin(), seeds.end(), roots.begin());
+      std::fill(state.begin(), state.end(), Visit::kUnseen); budget.Step(state.size());
+      compress();
     }
     for (const auto root : roots) { budget.Step(); if (root) ++owner_starts[root->value+1]; }
     const auto order = SelectionOrder(graph, regions, budget);
@@ -1112,6 +1148,7 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
     budget.Step();if(!committed[proof.value.value])continue;
     budget.Admit(proof.predicates.size(),sizeof(UseId));plan.joint_selection_uses.push_back(proof);
     budget.Admit(plan.joint_selection_uses.back().predicates.capacity()-proof.predicates.size(),sizeof(UseId));
+    if(proof.snapshot){budget.Admit(1,sizeof(ValueId));plan.saved_selections.push_back(proof.value);}
   }
   budget.Step(plan.logical_reference_routes.size() * std::bit_width(plan.logical_reference_routes.size()));
   std::sort(plan.logical_reference_routes.begin(),plan.logical_reference_routes.end(),[](const auto& a,const auto& b){return a.call<b.call;});
@@ -1149,6 +1186,9 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
   if (FieldValue(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
     return {EvaluationKind::kRoot, {}, TemporaryReason::kEffectSnapshot};
   if (placement.kind == EvaluationKind::kLogicalValue) return {EvaluationKind::kRoot, {}, {}};
+  // A saved selection's register copy was a multiply read root.
+  if (graph.ops[operation].result && SavedTransport(graph, plan, *graph.ops[operation].result))
+    return {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
   if (CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
     return {EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue};
   return placement;
@@ -1286,7 +1326,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   Require(plan.logical_objects.empty() || plan.logical_objects.size() == graph.ops.size());
   Require(plan.logical_values.empty() || (plan.flow == EvaluationFlow::kNormal && plan.logical_values.size() == graph.values.size()));
   if (plan.logical_values.empty()) {
-    Require(plan.logical_objects.empty() && plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty());
+    Require(plan.logical_objects.empty() && plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() && plan.saved_selections.empty());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kLogicalCoverage); Require(plan.operations[i].kind != EvaluationKind::kLogicalValue &&
           !(plan.operations[i].kind == EvaluationKind::kInitializer &&
@@ -1345,6 +1385,11 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       Domain(graph,plan,index,route,intervals,domain_index,used,budget,object,references.Owners(proof.call),proof.call).Verify(consumed);
     }
   }
+  std::size_t saved=0;
+  for(const auto& proof:plan.joint_selection_uses) if(proof.snapshot) {
+    budget.Step();Require(saved<plan.saved_selections.size() && plan.saved_selections[saved++]==proof.value);
+  }
+  Require(saved==plan.saved_selections.size());
   for(const auto& proof:plan.joint_selection_uses) {
     budget.Step();Require(proof.value.value<plan.logical_values.size() && plan.logical_values[proof.value.value].has_value());
     const auto branch=*plan.logical_values[proof.value.value];

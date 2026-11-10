@@ -764,7 +764,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
 }  // namespace
 std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget, const ExceptionControl* projection,
-    std::span<const JointSelectionUse> joints) {
+    std::span<const JointSelectionUse> joints, bool committed_joints) {
   if (!graph.phases.empty() && control.view == ControlViewKind::kProjection &&
       evaluation.flow == EvaluationFlow::kPhased && control.revision == graph.revision &&
       control.cfg_revision == graph.cfg_revision && evaluation.revision == graph.revision &&
@@ -788,7 +788,7 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
     return {};
   }
   budget.Admit(modules->allocated_bytes, 1); budget.Step(modules->work);
-  if (joints.empty()) joints = evaluation.joint_selection_uses;
+  if (joints.empty() && committed_joints) joints = evaluation.joint_selection_uses;
   auto conditional = FindConditionalExpressions(graph, control, evaluation, *modules, budget, joints);
   std::vector<std::optional<std::size_t>> selected;
   std::vector<OpId> prefix_branches;

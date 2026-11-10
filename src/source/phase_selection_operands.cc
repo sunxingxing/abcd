@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bit>
 
 #include "../analysis/value_flow.h"
 #include "evaluation_aliases.h"
@@ -23,6 +24,9 @@ std::optional<UseId> uses_of(const ValueProgram& graph, OpId id) {
     found = *at;
   }
   return found;
+}
+bool MemberRead(const ValueOperation& operation) {
+  return std::holds_alternative<ValueNamedRead>(operation) || std::holds_alternative<ValuePropertyRead>(operation);
 }
 bool Pure(const ValueOp& op) {
   return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
@@ -90,13 +94,102 @@ class OperandSelections {
     OpId consumer;
     UseId input;
     std::optional<OpId> transport;
+    bool saved = false;
   };
+  // `(a || b)?.c`: the value is read only by the pure tests of the selection
+  // starting at its join and by the member access on that selection's guarded
+  // arm. The first test, in the join itself, consumes the selection.
+  std::optional<OperandSelection> Guarded(const SelectionRegion& region, std::size_t index,
+      ValueId observed, std::optional<OpId> transport = {}) {
+    // Phase blocks between the join and the next header hold only pure
+    // operations on one edge; the first test may sit on that path.
+    if (headers_.empty()) {
+      // Built on first use: most selections are read once.
+      budget_.Array(headers_, graph_.blocks.size());
+      for (std::size_t i = 0; i < regions_.size(); ++i) {
+        budget_.Step(); if (!regions_[i].parent) headers_[regions_[i].header.value] = static_cast<std::uint32_t>(i + 1);
+      }
+    }
+    std::vector<WorkBlockId> path{region.join};
+    auto at_block = region.join;
+    while (!headers_[at_block.value]) {
+      budget_.Step(); const auto& block = graph_.blocks[at_block.value];
+      if (block.edge_count != 1 || path.size() > graph_.blocks.size()) return {};
+      for (std::uint32_t i = 0; i < block.op_count; ++i) {
+        budget_.Step(); const auto& op = graph_.ops[block.first_op.value + i];
+        if (op.life == ValueLife::kLive && !Pure(op)) return {};
+      }
+      const auto& edge = graph_.edges[block.first_edge.value];
+      if (edge.kind == FlowEdgeKind::kException) return {};
+      at_block = edge.target; path.push_back(at_block);
+    }
+    const auto& guard = regions_[headers_[at_block.value] - 1];
+    if (guard.branch == region.branch) return {};
+    std::vector<OpId> arms;
+    for (const auto* arm : {&guard.right, guard.consequent ? &*guard.consequent : nullptr}) {
+      const auto* input = arm ? std::get_if<ValueId>(arm) : nullptr;
+      if (const auto* producer = input ? std::get_if<OpResult>(&graph_.values[input->value].origin) : nullptr) arms.push_back(producer->op);
+    }
+    const auto decided = [&](OpId branch) {
+      if (branch == guard.branch) return true;
+      for (const auto& condition : guard.conditions) { budget_.Step(); if (condition.branch == branch) return true; }
+      return false;
+    };
+    std::optional<UseId> first; bool read = false;
+    for (auto at = heads_[observed.value]; at; at = next_[at->value]) {
+      budget_.Step(); const auto& use = graph_.uses[at->value];
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (!owner) return {};
+      const auto& op = graph_.ops[owner->value];
+      if (Test(*owner, use)) {
+        const auto placement = BeforeLogicalFusion(graph_, plan_, owner->value);
+        const auto* branch = placement.consumer ? std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner) : nullptr;
+        if (placement.kind != EvaluationKind::kInline || !branch || !decided(*branch)) return {};
+        if (std::find(path.begin(), path.end(), op.block) != path.end() && (!first || *at < *first)) first = *at;
+        continue;
+      }
+      const bool member = (use.role == OperandRole::kBase && (std::holds_alternative<ValueNamedRead>(op.operation) ||
+          std::holds_alternative<ValuePropertyRead>(op.operation))) ||
+          (use.role == OperandRole::kReceiver && std::holds_alternative<ValueInvoke>(op.operation)) ||
+          (std::holds_alternative<ValueCopy>(op.operation) && Pure(op));  // the arm's register transport
+      if (!member || std::find(arms.begin(), arms.end(), roots_[owner->value]) == arms.end()) return {};
+      read = true;
+    }
+    if (!first || !read) return {};
+    return OperandSelection{index, std::get<OpId>(graph_.uses[first->value].owner), *first, transport, true};
+  }
+  bool Test(OpId id, const OperandUse& use) const {
+    const auto& op = graph_.ops[id.value];
+    if (!Pure(op)) return false;
+    if (const auto* unary = std::get_if<ValueUnary>(&op.operation))
+      return unary->op == UnaryOperator::kToBoolean || unary->op == UnaryOperator::kLogicalNot;
+    const auto* binary = std::get_if<ValueBinary>(&op.operation);
+    if (!binary || op.use_count != 2 || (binary->op != BinaryOperator::kStrictEqual && binary->op != BinaryOperator::kStrictNotEqual)) return false;
+    const auto other = op.first_use.value + (&use == &graph_.uses[op.first_use.value] ? 1 : 0);
+    auto operand = ResolveEvaluationOperand(plan_, graph_.uses[other].operand);
+    // Phase graphs keep a constant load as its own copy.
+    if (const auto* value = std::get_if<ValueId>(&operand))
+      if (const auto* load = std::get_if<OpResult>(&graph_.values[value->value].origin); load && IsSelectionConstant(graph_, load->op))
+        operand = graph_.uses[graph_.ops[load->op.value].first_use.value].operand;
+    const auto* constant = std::get_if<SpecialValue>(&operand);
+    return constant && (*constant == SpecialValue::kNull || *constant == SpecialValue::kUndefined);
+  }
   std::optional<OperandSelection> Operand(const SelectionRegion& region, std::size_t index) {
     if (region.parent || !region.complete_phi) return {};
     const auto& users = uses_[region.merged.value];
     if (!users.first) return {};
     auto input = *users.first;
     std::optional<OpId> transport;
+    if (users.multiple) {
+      if (auto guarded = Guarded(region, index, region.merged)) return guarded;
+    } else if (const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner)) {
+      // `sta v` keeps the joined value in a register first (-O0); the copy
+      // carries it to the tests and the guarded reads.
+      const auto& op = graph_.ops[owner->value];
+      if (std::holds_alternative<ValueCopy>(op.operation) && Pure(op) && op.result && op.use_count == 1 &&
+          op.first_use == input && uses_[op.result->value].multiple)
+        if (auto guarded = Guarded(region, index, *op.result, *owner)) return guarded;
+    }
     if (users.multiple) {
       // `(a || b) || c`: read by the outer test (through a register copy) and
       // kept on the outer phi's edge. The test owns the expression.
@@ -149,6 +242,7 @@ class OperandSelections {
     return OperandSelection{index, *consumer, input, transport};
   }
   std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions) {
+    regions_ = regions; headers_.clear();
     budget_.Array(selection_branches_, graph_.ops.size());
     budget_.Array(chained_join_, graph_.ops.size());
     budget_.Array(chain_prefix_, graph_.ops.size());
@@ -159,7 +253,8 @@ class OperandSelections {
     for (std::size_t i = 0; i < regions.size(); ++i) {
       budget_.Step(); if (auto input = Operand(regions[i], i)) {
         operands.push_back(*input);
-        if (ChainedTest(regions[i], input->consumer)) {
+        // A saved selection nests in its guard's tests like a chained test.
+        if (input->saved || ChainedTest(regions[i], input->consumer)) {
           chained_join_[regions[i].branch.value] = regions[i].join;
           if (input->transport) chain_prefix_[input->transport->value] = 1;
           const auto range = predicates_.ranges[regions[i].branch.value];
@@ -225,6 +320,7 @@ class OperandSelections {
         if (i != first && operands[i - 1].input == operands[i].input) { complete = false; break; }
         auto entry = Check(region, operands[i], previous, *execution);
         if (!entry) { complete = false; break; }
+        entry->saved = operands[i].saved;
         previous = region.join; selected.push_back(std::move(*entry));
         std::size_t child_begin = 0, child_end = 1; nested[0] = operands[i].region;
         while (child_begin < child_end && complete) {
@@ -321,8 +417,7 @@ class OperandSelections {
         Refuse(consumer, CallRouteGate::kCalleeShape); return {};
       }
       const auto callee = result->op; const auto& property = graph_.ops[callee.value];
-      if (!std::holds_alternative<ValueNamedRead>(property.operation) &&
-          !std::holds_alternative<ValuePropertyRead>(property.operation)) {
+      if (!MemberRead(property.operation)) {
         Refuse(consumer, CallRouteGate::kCalleeShape); return {};
       }
       if (BeforeLogicalFusion(graph_, plan_, callee.value).kind != EvaluationKind::kRoot) {
@@ -579,8 +674,7 @@ class OperandSelections {
       if (!source || !source->commit ||
           uses_[value->value].multiple || uses_[value->value].first != call.first_use) break;
       const auto& property = graph_.ops[source->op.value];
-      if ((!std::holds_alternative<ValueNamedRead>(property.operation) &&
-           !std::holds_alternative<ValuePropertyRead>(property.operation)) ||
+      if (!MemberRead(property.operation) ||
           BeforeLogicalFusion(graph_, plan_, source->op.value).kind != EvaluationKind::kRoot ||
           corridors_.NeedsLocalStage(source->op) || corridors_.NeedsLocalStage(*parent) ||
           !corridors_.SameCatch(source->op, *parent) || !corridors_.SameCatch(child_call, *parent) ||
@@ -746,6 +840,8 @@ class OperandSelections {
   PhasePredicatePrefixes predicates_;
   std::vector<std::optional<CallRouteRefusal>>* refusals_ = nullptr;
   std::vector<std::uint8_t> selection_branches_, chain_prefix_;
+  std::span<const SelectionRegion> regions_;
+  std::vector<std::uint32_t> headers_;  // region index + 1 by header block
   std::vector<std::optional<WorkBlockId>> chained_join_;
 };
 }
@@ -817,6 +913,11 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
       plan.operations[selected.transport->value] = {EvaluationKind::kInline, selected.input, {}};
     }
   }
+  for (const auto& selected : operands) {
+    budget.Step(); if (selected.saved) { budget.Admit(1, sizeof(ValueId)); plan.saved_selections.push_back(selected.value); }
+  }
+  budget.Step(plan.saved_selections.size() * std::bit_width(plan.saved_selections.size()));
+  std::sort(plan.saved_selections.begin(), plan.saved_selections.end());
   plan.phase_selections = std::move(operands);
 }
 // A composition can expose another valid, still-uncommitted selection (for
@@ -861,6 +962,13 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
 }
 void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   Require(plan.logical_values.empty() || plan.logical_values.size() == graph.values.size());
+  {
+    std::vector<ValueId> saved;
+    for (const auto& selected : plan.phase_selections) { budget.Step(); if (selected.saved) saved.push_back(selected.value); }
+    budget.Step(saved.size() * std::bit_width(saved.size()));
+    std::sort(saved.begin(), saved.end());
+    Require(saved == plan.saved_selections);
+  }
   if (plan.phase_selections.empty()) {
     Require(plan.logical_values.empty() && plan.phase_transports.empty() && plan.phase_prefixes.empty() && plan.phase_references.empty() && plan.phase_children.empty());
     for (const auto& op : plan.operations) { budget.Step(); Require(op.kind != EvaluationKind::kLogicalValue); }

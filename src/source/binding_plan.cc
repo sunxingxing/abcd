@@ -216,7 +216,7 @@ std::variant<BindingPlan, BindingError> BuildBindings(
       }
       if (const auto* phi = std::get_if<PhiDefinition>(&value.origin)) {
         if ((!evaluation.aliases.empty() && evaluation.aliases[i] != ValueId{static_cast<std::uint32_t>(i)}) ||
-            (!evaluation.logical_values.empty() && evaluation.logical_values[i])) continue;
+            (!evaluation.logical_values.empty() && evaluation.logical_values[i] && !SavedSelection(evaluation, ValueId{static_cast<std::uint32_t>(i)}))) continue;
         if (!evaluation.phis) return Error::kLivePhi;
         const SymbolId symbol{static_cast<std::uint32_t>(plan.symbols.size())};
         plan.symbols.emplace_back(PhiBinding{ValueId{static_cast<std::uint32_t>(i)}, phi->block});

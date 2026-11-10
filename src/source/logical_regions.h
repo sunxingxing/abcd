@@ -117,7 +117,10 @@ inline bool IsSelectionConstant(const analysis::ValueProgram& graph, analysis::O
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget,
     const ExceptionControl* projection = nullptr,
-    std::span<const JointSelectionUse> joints = {});
+    std::span<const JointSelectionUse> joints = {},
+    // False: discovery without the plan's committed joint proofs (the
+    // proposal search itself, identical before and after commitment).
+    bool committed_joints = true);
 // Project only branch-owned pure truth equations testing the exact retained
 // SSA value. Copies/aliases, unary composition and predicate polarity share
 // one indexed proof; VM numeric predicates require a Boolean input.

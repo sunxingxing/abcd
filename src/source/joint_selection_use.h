@@ -12,6 +12,9 @@ struct JointSelectionUse {
   analysis::UseId keep;
   analysis::OpId call;
   std::vector<analysis::UseId> predicates;
+  // No keep edge: `(a || b)?.c`. The selection is saved by its first test
+  // (`keep` names that occurrence); later tests and member bases read the save.
+  bool snapshot = false;
   bool operator==(const JointSelectionUse&) const = default;
 };
 std::vector<JointSelectionUse> FindJointSelectionUses(const analysis::ValueProgram&,
