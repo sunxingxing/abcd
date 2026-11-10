@@ -3,9 +3,9 @@
  "fixtures": [
   {
    "path": "tests/fixtures/isa/phased_nullish_selections/selections-default.abc",
-   "sha256": "83e3e181f64faa5fa66317405ee055b29f075a45f2bfed60b5d2d2af93266cdd",
+   "sha256": "dc6a1727871a1fe8c6c8a8a8e33c03173baf717d21be172888e05e40aec8013f",
    "source": "tests/fixtures/isa/phased_nullish_selections/selections.js",
-   "source_sha256": "f04d95cbbdec8752935c1a9af4fdf2c5ff6fd66cad7565bc0295c2f64fa8e061",
+   "source_sha256": "1c53c28aea33dffae6cb17c376eaa9b9c7570730ab975c31fffcc2f63efae420",
    "command": [
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
     "--module",

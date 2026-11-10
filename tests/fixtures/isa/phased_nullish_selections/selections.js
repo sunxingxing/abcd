@@ -9,3 +9,11 @@ export async function optional(o, p) {
 export async function wrapped(o, p) {
   return o.m(String(p.a?.size ?? ''));
 }
+
+export async function literal(o, p) {
+  return o.m('k', p.a ?? 1);
+}
+
+export async function parameter(o, p, d) {
+  return o.m(p.b ?? d);
+}

@@ -11,8 +11,9 @@ inline analysis::OpId EvaluationThrowSite(const EvaluationPlan& plan, analysis::
 }
 inline bool EvaluationMayThrow(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::OpId operation) {
-  return graph.ops[EvaluationThrowSite(plan, operation).value].exceptional ==
-      analysis::ExceptionalCompletion::kMayThrow;
+  // An always-throwing operation (`throw`) is a throw site too.
+  return graph.ops[EvaluationThrowSite(plan, operation).value].exceptional !=
+      analysis::ExceptionalCompletion::kImpossible;
 }
 }  // namespace abcd::source
 #endif

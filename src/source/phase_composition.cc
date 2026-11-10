@@ -4,6 +4,7 @@
 
 #include "assignment_values.h"
 #include "call_plan.h"
+#include "cell_evaluation.h"
 #include "checked_read_event.h"
 #include "literal_reference_view.h"
 #include "logical_evaluation.h"
@@ -516,11 +517,39 @@ class Composition {
     // canonical occurrence, including receiver/guard ownership independently.
     return placement.kind == EvaluationKind::kRoot &&
         (placement.temporary != TemporaryReason::kMultipleUses ||
-         (checked_mode_ && GuardedInput(plan_,producer)) ||
+         (checked_mode_ && (GuardedInput(plan_,producer) || GuardOnlyUses(producer, use))) ||
          plan_.exception_stage_domain == ExceptionStageDomain::kUniform) &&
         placement.temporary != TemporaryReason::kPredicateSnapshot && !excluded_[producer.value] &&
         !(producer.value < plan_.literal_fields.prefix_fields.size() && plan_.literal_fields.prefix_fields[producer.value]) &&
         !region_of_[producer.value] && !Owned(producer) && !Transport(producer) && Fusable(producer, consumer, use);
+  }
+  // Phased scheduling counted the producer's proven cell guard (a TDZ check
+  // the cell proof discharged, not an event) as a second use. Its only visible
+  // use is `use`, reached through register aliases.
+  bool GuardOnlyUses(OpId producer, UseId use) const {
+    if (!plan_.cells || !graph_.ops[producer.value].result) return false;
+    bool guard = false; std::size_t visible = 0;
+    ValueId pending[8]; std::size_t count = 0, next = 0;
+    pending[count++] = *graph_.ops[producer.value].result;
+    while (next < count) {
+      budget_.Step(); const auto value = pending[next++];
+      for (auto at = graph_.values[value.value].first_use; at; at = graph_.uses[at->value].next) {
+        budget_.Step(); const auto& occurrence = graph_.uses[at->value];
+        if (occurrence.life != ValueLife::kLive) continue;
+        const auto* owner = std::get_if<OpId>(&occurrence.owner);
+        if (!owner) return false;
+        const auto& op = graph_.ops[owner->value];
+        const auto kind = plan_.operations[owner->value].kind;
+        if (kind == EvaluationKind::kAlias) {
+          if (!op.result || count == std::size(pending)) return false;
+          pending[count++] = *op.result; continue;
+        }
+        if (kind == EvaluationKind::kElidedPure) continue;
+        if (kind == EvaluationKind::kCellGuard && IsInitializedCellGuard(graph_, *plan_.cells, *owner)) { guard = true; continue; }
+        if (*at != use || ++visible > 1) return false;
+      }
+    }
+    return guard && visible == 1;
   }
   // One operand occurrence of a node: a committed selection, an owned
   // producer (actual inline edge, or in kBuild a newly eligible root), or
