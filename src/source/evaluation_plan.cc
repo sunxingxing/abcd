@@ -51,7 +51,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     PhasePrefixDomain phased_prefixes = PhasePrefixDomain::kPredicate,
     ExceptionStageDomain staging = ExceptionStageDomain::kOriginal,
     std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
-    bool postfix = false, bool* postfix_marked = nullptr) {
+    bool postfix = false, bool* postfix_marked = nullptr,
+    std::optional<analysis::OpId> postfix_skip = std::nullopt) {
   EvaluationEvidence witness;
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness}; };
   auto work = budget.work; auto bytes = budget.bytes;
@@ -473,7 +474,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         const auto kind = plan.operations[id].kind;
         return !pinned[id] && (kind == EvaluationKind::kRoot || kind == EvaluationKind::kRemoved);
       };
-      if (!unset(i)) continue;
+      if (!unset(i) || postfix_skip == inc) continue;
       const auto source = PostfixSource(graph, plan, inc);
       if (!source || !unset(source->value)) continue;
       std::size_t others = 0; bool later = true; std::uint32_t consumer = 0, consumer_use = 0;
@@ -888,11 +889,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
           if (const auto* source = std::get_if<analysis::ValueUnary>(&graph.ops[produced->op.value].operation))
             has_postfix |= source->op == analysis::UnaryOperator::kToNumeric;
   }
-  // Optional proposals each keep a disjoint share: postfix updates, then
-  // assignment values. A failed proposal is dropped and the plan rebuilt.
+  // Optional proposals each keep disjoint shares: postfix updates (all, then
+  // all but the one that failed), then assignment values. A failed proposal
+  // is dropped and the plan rebuilt; the number of attempts is constant.
   const bool attempt = has_write && has_call;
   const bool postfix = has_postfix && has_call && flow == EvaluationFlow::kNormal;
-  const std::uint64_t shares = 1 + (attempt ? 1 : 0) + (postfix ? 1 : 0);
+  const std::uint64_t shares = 1 + (attempt ? 1 : 0) + (postfix ? 2 : 0);
   const auto allowance = (budget.work - scan) / shares;
   bool proposed = false, marked = false;
   std::uint64_t cost = 0;
@@ -902,22 +904,28 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, self_order, prototype_reads, array_source, attempt,
       &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise, postfix, &marked);
-  std::uint64_t used = 0;
-  if (std::holds_alternative<EvaluationFailure>(result) && marked) {
+  std::uint64_t used = 0, attempts = 1;
+  for (std::optional<analysis::OpId> skip; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
     if (error == Error::kResourceLimit || error == Error::kWorkLimit) {
-      if (spent) *spent = scan + cost * shares;
+      if (spent) *spent = scan + used + cost * (shares - attempts + 1);
       if (exact_cost) *exact_cost = precise;
       return result;
     }
-    used = allowance; proposed = false;
+    used += allowance; ++attempts; proposed = false; marked = false;
+    // One update's old value could not be placed: retry without that one.
+    const bool retry = !skip && error.evaluation.placement == EvaluationKind::kPostfixUpdate &&
+        error.evaluation.location.operation.has_value();
+    if (retry) skip = error.evaluation.location.operation;
     result = BuildEvaluationAttempt(
         graph, {budget.bytes, allowance}, incoming, functions, modules, flow,
         demands, initializers, closure_writes, definitions, receiver_guards,
         entry_demands, self_order, prototype_reads, array_source, attempt,
-        &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise);
+        &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise,
+        retry, retry ? &marked : nullptr, skip);
+    if (!retry) break;
   }
-  const std::uint64_t left = shares - (used ? 1 : 0);
+  const std::uint64_t left = shares - attempts + 1;
   if (auto* plan = std::get_if<EvaluationPlan>(&result)) {
     // Each remaining share also admits this same successful attempt at plan.work.
     plan->work = scan + used + plan->work * left;

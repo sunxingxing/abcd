@@ -5,6 +5,13 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：后缀提议按更新撤回（`a[i++] = s.charCodeAt(j++)`）（2026-11-11，cc）
+
+- 现象：复制循环 `while (n--) a[i++] = s.charCodeAt(j++)`。`i++` 的旧值是写入的键，消费者在调用之后，键不能跨调用内联，带标记的计划在 `i` 的后缀上失败；整体撤回又丢掉了本可成立的 `j++`，调用计划拒绝。
+- 修正：带标记的计划若在某个 `kPostfixUpdate` 上失败（证据给出该操作），只排除这一个更新再试一次；仍失败才不带任何后缀标记重建。尝试次数固定（最多三次加赋值值回退），后缀提议占两份工作预算，保持线性。
+- 证据：fixture `postfix_update_arguments` 新增 `copy`（默认与 -O0，各 84 个用例；上一提交的二进制拒绝该记录）。big.abc 12,068 → 12,075（+7），零回退、零文本变化；cohort 零回退、零变化；ctest 仅两个已知失败。
+- 剩余：被闭包捕获的变量 `o.m(x++)`（LDLEXVAR → TONUMERIC → INC → STLEXVAR，需要原生 `x++` 作用在单元绑定上）；phased 流程中的后缀更新。
+
 ## big.abc：后缀更新作为调用参数（`o.m(i++)`，`CallPlanError` 4）（2026-11-11，cc）
 
 - 现象：`o.m(i++)`、`o.m(a[i++])`、`while (…) o.m(a[i++])`。旧值由 ToNumeric 产生、被调用消费；`inc` 的新值只能作为根语句落在被调用者读取与调用之间，于是被调用者读取无法内联，调用计划拒绝。
