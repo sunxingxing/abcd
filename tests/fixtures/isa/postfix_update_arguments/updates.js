@@ -31,3 +31,10 @@ export function loop(o, a) {
   }
   return i;
 }
+
+export function copy(a, s, i, j, n) {
+  while (n--) {
+    a[i++] = s.charCodeAt(j++);
+  }
+  return [i, j];
+}
