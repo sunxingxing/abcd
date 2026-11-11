@@ -310,7 +310,10 @@ std::size_t Events(const ValueOp& op, OpEvaluation placement) {
       placement.kind == EvaluationKind::kNestedLiteral || placement.kind == EvaluationKind::kClassProjection ||
       // ArrayInitialization independently proves private length/cursor bookkeeping.
       // It is not an additional observable event between the array and its call.
-      placement.kind == EvaluationKind::kArrayCursor) return 0;
+      placement.kind == EvaluationKind::kArrayCursor ||
+      // A postfix update (or a captured binding's absorbed load/update/store)
+      // happens inside its conversion's own expression, counted there.
+      placement.kind == EvaluationKind::kPostfixUpdate || placement.kind == EvaluationKind::kCellUpdate) return 0;
   if (std::holds_alternative<ValueModuleRead>(op.operation)) return 2;
   return OrderedEvaluation(op) || IsEnvironmentState(op.operation);
 }
