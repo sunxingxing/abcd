@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -94,9 +95,14 @@ std::string Hex(const corpus::Sha256& hash) {
   }
   return result;
 }
+// `--shard K/N`: export only records whose index is K modulo N, so N
+// processes can share one corpus file. Every record is still indexed.
+// `--entities FILE`: export only the listed record entities (decimal, one
+// per line), for quick re-checks of a known subset.
+struct Shard { std::size_t index = 0, count = 1; std::vector<std::uint32_t> entities; };
 int Export(const std::filesystem::path& input,
            const std::filesystem::path& output, SourceMode mode, source::SourceContract contract,
-           const tools::ProcessLimit& limit) {
+           const tools::ProcessLimit& limit, Shard shard) {
   // The value-tree route is the only source route; without it only record
   // structure and declarations are exported.
   const bool emit_source = mode == SourceMode::kValueTree;
@@ -229,6 +235,12 @@ int Export(const std::filesystem::path& input,
   std::size_t record_index = 0;
   for (const auto& record : index->records) {
     if (const auto code = process_failed(record.offset.value)) return *code;
+    if (record_index % shard.count != shard.index ||
+        (!shard.entities.empty() && !std::binary_search(shard.entities.begin(), shard.entities.end(),
+                                                        record.offset.value))) {
+      ++record_index;
+      continue;
+    }
     const auto planned = structure::PlanRecordPath(record);
     const auto* path = std::get_if<structure::RecordPath>(&planned);
     if (!path) {
@@ -498,17 +510,39 @@ int main(int argc, char** argv) {
   SourceMode mode = SourceMode::kNone;
   unsigned modes = 0, source = 0;
   const auto removed = tools::FindRemovedSourceOption(argc, argv);
-  bool valid = argc >= 3 && argc <= 5 && !removed;
+  bool valid = argc >= 3 && argc <= 9 && !removed;
+  Shard shard;
+  unsigned shards = 0;
   for (int i = 3; valid && i < argc; ++i) {
     const std::string_view option{argv[i]};
     if (option == "--language-source") { ++source; continue; }
+    if (option == "--shard" && i + 1 < argc) {
+      const std::string_view value{argv[++i]};
+      const auto slash = value.find('/');
+      std::size_t k = 0, n = 0;
+      const auto parse = [](std::string_view text, std::size_t& out) {
+        const auto end = text.data() + text.size();
+        return !text.empty() && std::from_chars(text.data(), end, out).ptr == end;
+      };
+      valid = slash != std::string_view::npos && parse(value.substr(0, slash), k) &&
+              parse(value.substr(slash + 1), n) && n != 0 && k < n;
+      shard.index = k; shard.count = n; ++shards; continue;
+    }
+    if (option == "--entities" && i + 1 < argc && shard.entities.empty()) {
+      std::ifstream list(argv[++i]);
+      for (std::uint64_t entity = 0; list >> entity;)
+        if (entity <= UINT32_MAX) shard.entities.push_back(static_cast<std::uint32_t>(entity));
+      valid = list.eof() && !shard.entities.empty();
+      std::sort(shard.entities.begin(), shard.entities.end());
+      continue;
+    }
     ++modes;
     if (option == "--value-source") mode = SourceMode::kValueTree;
     else valid = false;
   }
-  if (!valid || modes > 1 || source > 1 ||
+  if (!valid || modes > 1 || source > 1 || shards > 1 ||
       (source && mode != SourceMode::kValueTree)) {
-    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--value-source [--language-source]]\n"
+    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--value-source [--language-source]] [--shard K/N] [--entities FILE]\n"
                  "  source recovery defaults to language-source; --language-source is an alias\n";
     if (removed) tools::ReportRemovedSourceOption(std::cerr, *removed);
     return Fail(ExportError::kArguments);
@@ -521,7 +555,7 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
   try {
-    return Export(argv[1], argv[2], mode, contract, limit);
+    return Export(argv[1], argv[2], mode, contract, limit, shard);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return EXIT_FAILURE;
