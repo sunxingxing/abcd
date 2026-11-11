@@ -5,6 +5,20 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：phased 中 TDZ 检查过的绑定与选择、`+` 操作数中的嵌套 `??`（`CallPlanError` 4）（2026-11-12，cc）
+
+- 现象（phased：try/async）：
+  1. `L.e(ev?.n)`，`ev` 是闭包捕获的 `let`：读取后的 TDZ 检查已被单元证明消除（`kCellGuard`），但选择的作用域检查仍把这次检查当成另一个消费者对前缀快照的读取，拒绝（`kScope`）。
+  2. phased 的使用计数（`IndexEvaluationUses`）只在普通流程跳过已消除的单元检查，phased 中 `L.error(TAG, "x" + ev?.n)` 的 `TAG` 读取因此成为多用的根快照，参数无法组合。
+  3. `"x" + (e?.stack ?? "")`：外层 `??` 的测试读取内层可选链保存的值；`+` 作为选择的消费者时，组合证明从调用回溯，在消费完外层选择的事件后停在内层选择的合并点，拒绝。
+- 修正：
+  1. `Scope` 检查前缀值的使用时跳过已被单元证明消除的 TDZ 检查（`IsInitializedCellGuard`）。
+  2. phased 的规划与验证也把已消除的单元检查排除在可见使用之外（与普通流程一致）。
+  3. `Compose` 消费一个选择区域后，若紧接着到达的是外层测试读取的已保存内层选择（已提交、在 `saved_selections` 中）的合并点，用相同的条件（两个分支进入合并点、抛出者同一 catch、拥有的事件按序）一并消费，再继续回溯。
+- 证据：新增 fixture `phased_guarded_selections`（默认与 -O0，各 30 个用例）、`phased_nested_nullish_operands`（默认构建，32 个用例；-O0 的寄存器复制形状与既有 phased `??` 相同尚不支持）；上一提交的二进制均拒绝。big.abc 12,079 → 12,103（+24），零回退；163 处文本变化中 128 处只是重命名，其余是删除已被证明初始化的 `let` 上多余的单独读取语句（如 `$local16;`、`bufferSize;`，过去因 TDZ 检查被计为第二次使用而保留）并重命名。cohort 零回退，15 个文件同类变化。ctest 仅两个已知失败。门禁 10 分钟。
+- 检查缺口：调查中曾尝试允许调用自身读取前缀快照，输出把 `TAG` 参数打印成 `void 0` 却通过了全部检查；该放宽已撤回，但说明前缀快照被调用读取时缺少独立的对应检查，需要补上。
+- 剩余：`L.error(TAG, ev?.n)`（TDZ 检查过的较早参数直接后跟选择参数）：选择证明自身的使用索引仍把已消除的检查算作第二次使用，`EarlierOperand` 因而不成立；三环 phased 链；-O0 寄存器复制形状。
+
 ## 工具：`abc_structure --shard K/N`、`--entities FILE`（2026-11-12，cc）
 
 - 目的：缩短验证轮次。big.abc 单进程全量导出约 12 分钟（Release 与 Debug 相同，单线程计算受限）。

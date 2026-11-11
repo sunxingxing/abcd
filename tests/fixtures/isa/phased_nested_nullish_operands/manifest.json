@@ -1,0 +1,20 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_nested_nullish_operands/operands-default.abc",
+   "sha256": "7afa14c220b44605be8d33dca08763ab9c3edf636386ff942147bcbec8787407",
+   "source": "tests/fixtures/isa/phased_nested_nullish_operands/operands.js",
+   "source_sha256": "4b0aaa9584c4ee020c4f57d8c7ce5950a07073a1a9cee4d1f605388d6dc03a50",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_nested_nullish_operands/operands",
+    "--source-file=operands.js",
+    "--output=tests/fixtures/isa/phased_nested_nullish_operands/operands-default.abc",
+    "tests/fixtures/isa/phased_nested_nullish_operands/operands.js"
+   ]
+  }
+ ]
+}
