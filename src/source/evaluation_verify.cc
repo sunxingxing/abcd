@@ -515,6 +515,15 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         visits[i] = EvaluationVisit::kDone; continue;
       }
       Require(placement.kind != EvaluationKind::kClassProjection, Error::kOwnership);
+      if (placement.kind == EvaluationKind::kPostfixUpdate) {
+        // Re-derived: the paired ToNumeric is an inline expression whose
+        // scratch holds this result; no syntax of its own.
+        const auto source = PostfixSource(graph, plan, analysis::OpId{static_cast<std::uint32_t>(i)});
+        Require(flow == EvaluationFlow::kNormal && source && !placement.consumer && !placement.temporary &&
+            plan.operations[source->value].kind == EvaluationKind::kInline, Error::kOwnership);
+        visits[i] = EvaluationVisit::kDone;
+        continue;
+      }
       if (placement.kind == EvaluationKind::kElidedPure) {
         Require(flow == EvaluationFlow::kPhased && analysis::CanErasePureOp(op) &&
             !placement.consumer && !placement.temporary, Error::kOwnership);
@@ -650,6 +659,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         }
         while (expected < end && (TemplateOwned(plan,{static_cast<std::uint32_t>(expected)}) || graph.ops[expected].life != analysis::ValueLife::kLive ||
                                   BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kArrayCursor ||
+                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kPostfixUpdate ||
                                   ForInOperation(plan, {static_cast<std::uint32_t>(expected)}) || ForOfOperation(plan,{static_cast<std::uint32_t>(expected)}) ||
                                   BeforeLogicalFusion(graph,plan,expected).kind == EvaluationKind::kConcurrentNotification ||
                                   BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kClassProjection ||
@@ -719,6 +729,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                 Require(value && value->value < plan.for_in->values.size(), Error::kOwnership);
                 const auto member = plan.for_in->values[value->value];
                 Require(member && member->role == ForInRole::kNextResult, Error::kOwnership);
+                continue;
+              }
+              // A postfix update's value is its ToNumeric's scratch, written by
+              // that inline expression; the expression has already completed.
+              if (placement.kind == EvaluationKind::kPostfixUpdate) {
+                const auto source = PostfixSource(graph, plan, *result);
+                Require(source && visits[source->value] == EvaluationVisit::kDone, Error::kUnavailableValue);
                 continue;
               }
               Require(placement.kind == EvaluationKind::kRoot, Error::kOwnership);

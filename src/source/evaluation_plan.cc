@@ -50,7 +50,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const DerivedNativeProtocol* derived = nullptr,
     PhasePrefixDomain phased_prefixes = PhasePrefixDomain::kPredicate,
     ExceptionStageDomain staging = ExceptionStageDomain::kOriginal,
-    std::uint64_t* spent = nullptr, bool* exact_cost = nullptr) {
+    std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
+    bool postfix = false, bool* postfix_marked = nullptr) {
   EvaluationEvidence witness;
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness}; };
   auto work = budget.work; auto bytes = budget.bytes;
@@ -464,6 +465,42 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (assignments) BuildAssignmentValues(graph, plan, use_budget);
     if (proposed) *proposed = !plan.assignment_values.empty();
     if(plan.object_rest) { TreeCheckBudget rest_budget({bytes,work}); PinObjectRests(graph,plan,pinned,rest_budget); admit(rest_budget.Bytes(),1);step(rest_budget.Work()); }
+    if (postfix && flow == EvaluationFlow::kNormal) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      // `o.m(i++)`: the old value has one later consumer in this block; the
+      // new value is the scratch the postfix expression already updated.
+      step(); const analysis::OpId inc{static_cast<std::uint32_t>(i)};
+      const auto unset = [&](std::size_t id) {
+        const auto kind = plan.operations[id].kind;
+        return !pinned[id] && (kind == EvaluationKind::kRoot || kind == EvaluationKind::kRemoved);
+      };
+      if (!unset(i)) continue;
+      const auto source = PostfixSource(graph, plan, inc);
+      if (!source || !unset(source->value)) continue;
+      std::size_t others = 0; bool later = true; std::uint32_t consumer = 0, consumer_use = 0;
+      for (auto at = graph.values[graph.ops[source->value].result->value].first_use; at; at = graph.uses[at->value].next) {
+        step(); const auto& use = graph.uses[at->value];
+        if (use.life != analysis::ValueLife::kLive || *at == graph.ops[i].first_use) continue;
+        const auto* owner = std::get_if<analysis::OpId>(&use.owner);
+        if (owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
+        ++others;
+        later &= owner && graph.ops[owner->value].block == graph.ops[i].block && graph.ops[owner->value].order > graph.ops[i].order;
+        if (owner) { consumer = graph.ops[owner->value].order; consumer_use = at->value; }
+      }
+      // Reads of the new value follow the old value's consumer, which writes it.
+      for (auto at = graph.values[graph.ops[i].result->value].first_use; at && later; at = graph.uses[at->value].next) {
+        step(); const auto& use = graph.uses[at->value];
+        if (use.life != analysis::ValueLife::kLive) continue;
+        const auto* owner = std::get_if<analysis::OpId>(&use.owner);
+        if (owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
+        // The same consumer may read it as a later operand (`o.m(i++, i)`).
+        if (owner && graph.ops[owner->value].block == graph.ops[i].block && (graph.ops[owner->value].order < consumer ||
+            (graph.ops[owner->value].order == consumer && at->value < consumer_use))) later = false;
+      }
+      if (others == 1 && later) {
+        plan.operations[i] = {EvaluationKind::kPostfixUpdate, {}, {}};
+        if (postfix_marked) *postfix_marked = true;
+      }
+    }
     visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,plan.class_projection.owners,
         flow == EvaluationFlow::kNormal && plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
     admit(use_budget.Bytes(),1); step(use_budget.Work());
@@ -497,6 +534,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (op.life != analysis::ValueLife::kLive ||
             plan.operations[index].kind == EvaluationKind::kElidedPure ||
             plan.operations[index].kind == EvaluationKind::kAlias ||
+            plan.operations[index].kind == EvaluationKind::kPostfixUpdate ||
             plan.operations[index].kind == EvaluationKind::kNestedLiteral) continue;
         if (std::binary_search(plan.receiver_guards.begin(), plan.receiver_guards.end(), analysis::OpId{static_cast<std::uint32_t>(index)})) {
           plan.operations[index].kind = EvaluationKind::kReceiverGuard;
@@ -572,7 +610,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           if (const auto error = CheckEvaluationUse(graph, occurrence, *shape, ordinal - 1)) return *error;
           const auto result = EvaluationProducer(graph, plan, use);
           if (!result || visible[result->value].first != use || visible[result->value].multiple) continue;
-          if (pinned[result->value]) continue;
+          if (pinned[result->value] || plan.operations[result->value].kind == EvaluationKind::kPostfixUpdate) continue;
           // STOBJBYVALUE receives an already evaluated RHS. JS computes its
           // Reference (including key coercion) before evaluating RHS syntax.
           // Retain the producer snapshot, even for a pure parent of a getter.
@@ -833,7 +871,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
   std::uint64_t scan = 0;
-  bool has_write = false, has_call = false;
+  bool has_write = false, has_call = false, has_postfix = false;
   for (const auto& op : graph.ops) {
     if (scan == budget.work) return Error::kWorkLimit;
     ++scan;
@@ -841,25 +879,53 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     has_write |= op.life == analysis::ValueLife::kLive && shape && shape->assignment_result.has_value();
     const auto* call = std::get_if<analysis::ValueInvoke>(&op.operation);
     has_call |= op.life == analysis::ValueLife::kLive && call && call->arguments != 0;
+    // A postfix value (`i++` read as a value): inc/dec of a ToNumeric result.
+    const auto* unary = std::get_if<analysis::ValueUnary>(&op.operation);
+    if (op.life == analysis::ValueLife::kLive && unary && op.use_count == 1 &&
+        (unary->op == analysis::UnaryOperator::kIncrement || unary->op == analysis::UnaryOperator::kDecrement))
+      if (const auto* value = std::get_if<analysis::ValueId>(&graph.uses[op.first_use.value].operand))
+        if (const auto* produced = std::get_if<analysis::OpResult>(&graph.values[value->value].origin))
+          if (const auto* source = std::get_if<analysis::ValueUnary>(&graph.ops[produced->op.value].operation))
+            has_postfix |= source->op == analysis::UnaryOperator::kToNumeric;
   }
+  // Optional proposals each keep a disjoint share: postfix updates, then
+  // assignment values. A failed proposal is dropped and the plan rebuilt.
   const bool attempt = has_write && has_call;
-  const auto allowance = attempt ? (budget.work - scan) / 2 : budget.work - scan;
-  bool proposed = false;
+  const bool postfix = has_postfix && has_call && flow == EvaluationFlow::kNormal;
+  const std::uint64_t shares = 1 + (attempt ? 1 : 0) + (postfix ? 1 : 0);
+  const auto allowance = (budget.work - scan) / shares;
+  bool proposed = false, marked = false;
   std::uint64_t cost = 0;
   bool precise = false;
   auto result = BuildEvaluationAttempt(
       graph, {budget.bytes, allowance}, incoming, functions, modules, flow,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, self_order, prototype_reads, array_source, attempt,
-      &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise);
+      &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise, postfix, &marked);
+  std::uint64_t used = 0;
+  if (std::holds_alternative<EvaluationFailure>(result) && marked) {
+    const auto error = std::get<EvaluationFailure>(result);
+    if (error == Error::kResourceLimit || error == Error::kWorkLimit) {
+      if (spent) *spent = scan + cost * shares;
+      if (exact_cost) *exact_cost = precise;
+      return result;
+    }
+    used = allowance; proposed = false;
+    result = BuildEvaluationAttempt(
+        graph, {budget.bytes, allowance}, incoming, functions, modules, flow,
+        demands, initializers, closure_writes, definitions, receiver_guards,
+        entry_demands, self_order, prototype_reads, array_source, attempt,
+        &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise);
+  }
+  const std::uint64_t left = shares - (used ? 1 : 0);
   if (auto* plan = std::get_if<EvaluationPlan>(&result)) {
-    // Twice actual work also admits this same successful attempt at plan.work.
-    plan->work = scan + plan->work * (attempt ? 2 : 1);
+    // Each remaining share also admits this same successful attempt at plan.work.
+    plan->work = scan + used + plan->work * left;
     if (spent) *spent = plan->work;
     if (exact_cost) *exact_cost = true;
     return result;
   }
-  if (spent) *spent = scan + cost * (attempt ? 2 : 1);
+  if (spent) *spent = scan + used + cost * left;
   if (exact_cost) *exact_cost = precise;
   const auto error = std::get<EvaluationFailure>(result);
   if (!proposed || error == Error::kResourceLimit || error == Error::kWorkLimit) return result;
@@ -868,10 +934,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, staging, &cost, &precise);
-  if (spent) *spent = scan + allowance + cost;
+  if (spent) *spent = scan + used + allowance + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
-    plan->work += scan + allowance;
+    plan->work += scan + used + allowance;
     if (spent) *spent = plan->work;
   }
   return fallback;

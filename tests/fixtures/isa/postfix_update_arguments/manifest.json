@@ -1,0 +1,36 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/postfix_update_arguments/updates-default.abc",
+   "sha256": "686c8200030b9a4ad667821801f8fe895bc9223ad0b13ddfeef51d4a586de9ad",
+   "source": "tests/fixtures/isa/postfix_update_arguments/updates.js",
+   "source_sha256": "f51bd1e9defc4f39f6cab219611b456766052287573c50a630130597d8f11132",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=postfix_update_arguments/updates",
+    "--source-file=updates.js",
+    "--output=tests/fixtures/isa/postfix_update_arguments/updates-default.abc",
+    "tests/fixtures/isa/postfix_update_arguments/updates.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/postfix_update_arguments/updates-o0.abc",
+   "sha256": "57418553a43eff810b3c7866eff1e5aadb70dcfd18483dfb3ab2a14cb0ffaa90",
+   "source": "tests/fixtures/isa/postfix_update_arguments/updates.js",
+   "source_sha256": "f51bd1e9defc4f39f6cab219611b456766052287573c50a630130597d8f11132",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=postfix_update_arguments/updates",
+    "--source-file=updates.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/postfix_update_arguments/updates-o0.abc",
+    "tests/fixtures/isa/postfix_update_arguments/updates.js"
+   ]
+  }
+ ]
+}

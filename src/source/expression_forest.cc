@@ -350,7 +350,7 @@ class ForestBuilder {
           continue;
         }
         if (IsAbsentHeritageTransport(graph_, evaluation_, op)) continue;
-        if (evaluation_.operations[i].kind == EvaluationKind::kElidedPure ||
+        if (evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate ||
             evaluation_.operations[i].kind == EvaluationKind::kAlias)
           continue;
         if (!evaluation_.logical_objects.empty() && evaluation_.logical_objects[i]) continue;
@@ -1286,7 +1286,7 @@ class ForestBuilder {
       }
       else if constexpr (std::is_same_v<T, analysis::ValueUnary>) {
         using U = analysis::UnaryOperator;
-        if (NeedsNumericScratch(graph_, op)) {
+        if (NumericScratch(graph_, evaluation_, id)) {
           Require(id.value < forest_.bindings.updates.size() && forest_.bindings.updates[id.value], Error::kBinding);
           const auto symbol = *forest_.bindings.updates[id.value];
           // Ark publishes acc only on success and leaves the input register
@@ -1296,7 +1296,12 @@ class ForestBuilder {
           const auto save = Add(AssignmentExpr{SymbolTarget{symbol}, operands[0]}, origin);
           // ToNumeric returns the postfix old value; only compiler scratch
           // receives the extra arithmetic result. Publication gates resources.
-          const auto update = Add(UpdateExpr{symbol, operation.op == U::kDecrement
+          // A postfix source's scratch keeps the update's own new value.
+          auto direction = operation.op;
+          if (operation.op == U::kToNumeric)
+            if (const auto postfix = PostfixUpdateOf(graph_, evaluation_, id))
+              direction = std::get<analysis::ValueUnary>(graph_.ops[postfix->value].operation).op;
+          const auto update = Add(UpdateExpr{symbol, direction == U::kDecrement
               ? UpdateDirection::kDecrement : UpdateDirection::kIncrement,
               operation.op == U::kToNumeric ? UpdateResult::kPostfix : UpdateResult::kPrefix}, origin);
           return Add(SequenceExpr{save, update}, origin);

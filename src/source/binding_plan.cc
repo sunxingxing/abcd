@@ -55,7 +55,7 @@ std::variant<BindingPlan, BindingError> BuildBindings(
          std::holds_alternative<ValueArgumentSnapshot>(op.operation))) return Error::kParameter;
     needs_self |= op.life == ValueLife::kLive && std::holds_alternative<ValueFrameFunction>(op.operation);
     const auto kind = evaluation.operations[static_cast<std::size_t>(&op - graph.ops.data())].kind;
-    update_count += op.life == ValueLife::kLive && kind != EvaluationKind::kElidedPure && kind != EvaluationKind::kArrayCursor && !MemberUpdateIntrinsic(evaluation,{static_cast<std::uint32_t>(&op-graph.ops.data())}) && NeedsNumericScratch(graph, op);
+    update_count += op.life == ValueLife::kLive && kind != EvaluationKind::kElidedPure && kind != EvaluationKind::kArrayCursor && kind != EvaluationKind::kPostfixUpdate && !MemberUpdateIntrinsic(evaluation,{static_cast<std::uint32_t>(&op-graph.ops.data())}) && NumericScratch(graph, evaluation, OpId{static_cast<std::uint32_t>(&op-graph.ops.data())});
   }
   const std::size_t self_count = needs_self ? 1 : 0;
   const std::size_t hole_count = NeedsHoleToken(evaluation) ? 1 : 0;
@@ -273,7 +273,8 @@ std::variant<BindingPlan, BindingError> BuildBindings(
       --work;
       const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive || evaluation.operations[i].kind == EvaluationKind::kElidedPure || evaluation.operations[i].kind == EvaluationKind::kArrayCursor ||
-          (MemberUpdateIntrinsic(evaluation,{static_cast<std::uint32_t>(i)}) || !NeedsNumericScratch(graph, op))) continue;
+          evaluation.operations[i].kind == EvaluationKind::kPostfixUpdate ||
+          (MemberUpdateIntrinsic(evaluation,{static_cast<std::uint32_t>(i)}) || !NumericScratch(graph, evaluation, OpId{static_cast<std::uint32_t>(i)}))) continue;
       // The producer's private result is unavailable until its Commit. Its
       // own snapshot can stage conversion without exposing input/phi/cell
       // storage; the outer publication still stores the exact returned value
@@ -290,6 +291,15 @@ std::variant<BindingPlan, BindingError> BuildBindings(
       }
       plan.updates[i] = SymbolId{static_cast<std::uint32_t>(plan.symbols.size())};
       plan.symbols.emplace_back(UpdateBinding{OpId{static_cast<std::uint32_t>(i)}});
+    }
+    // `i++`'s new value is the scratch its ToNumeric's `$u++` leaves behind.
+    if (update_count) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      if (!work) return Error::kWorkLimit;
+      --work;
+      if (evaluation.operations[i].kind != EvaluationKind::kPostfixUpdate) continue;
+      const auto source = PostfixSource(graph, evaluation, OpId{static_cast<std::uint32_t>(i)});
+      if (!source || !plan.updates[source->value]) return Error::kEvaluation;
+      plan.values[graph.ops[i].result->value] = *plan.updates[source->value];
     }
     for (std::size_t i = 0; i < bundles; ++i) {
       if (work == 0) return Error::kWorkLimit;

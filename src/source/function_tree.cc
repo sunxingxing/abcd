@@ -1099,7 +1099,7 @@ class TreeBuilder {
         Step();
         const auto& op = graph_.ops[range.first_op.value + i];
         if (op.life != analysis::ValueLife::kLive ||
-            evaluation_.operations[range.first_op.value + i].kind == EvaluationKind::kElidedPure ||
+            evaluation_.operations[range.first_op.value + i].kind == EvaluationKind::kElidedPure || evaluation_.operations[range.first_op.value + i].kind == EvaluationKind::kPostfixUpdate ||
             evaluation_.operations[range.first_op.value + i].kind == EvaluationKind::kAlias) continue;
         Require(op.origin.value < tree_.origins.size(), Error::kOrigin);
         return {op.origin.value};
