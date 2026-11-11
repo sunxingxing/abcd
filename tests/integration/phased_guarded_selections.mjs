@@ -17,7 +17,9 @@ const observe = async path => {
       get error() { log.push('get error'); return (...args) => { log.push(['call error', args]); if (fail) throw new TypeError('error'); return 'r'; }; },
     };
     const holder = mod.holder(); holder.set(ev);
-    const cases = [['on', () => holder.on(L)], ['later', () => holder.later(L)], ['tagged', () => mod.tagged(L).on(ev)]];
+    const direct = mod.direct(L);
+    const cases = [['on', () => holder.on(L)], ['later', () => holder.later(L)], ['tagged', () => mod.tagged(L).on(ev)],
+        ['direct', () => direct.on(ev)], ['directLater', () => direct.later(ev)]];
     for (const [name, run] of cases) {
       log = [];
       let result;

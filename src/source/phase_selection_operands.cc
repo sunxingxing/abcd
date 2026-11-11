@@ -14,14 +14,32 @@ namespace {
 using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
 // The sole live use of an operation's result (an admitted earlier operand).
-std::optional<UseId> uses_of(const ValueProgram& graph, OpId id) {
+// The sole canonical use of an operation's result: register copies are
+// followed (as the evaluator resolves them) and a TDZ check the cell proof
+// discharged is not an observation. Bounded by the copy chain length.
+std::optional<UseId> uses_of(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
   const auto& op = graph.ops[id.value];
   if (!op.result) return {};
   std::optional<UseId> found;
-  for (auto at = graph.values[op.result->value].first_use; at; at = graph.uses[at->value].next) {
-    if (graph.uses[at->value].life != ValueLife::kLive) continue;
-    if (found) return {};
-    found = *at;
+  ValueId pending[8]; std::size_t count = 0, next = 0;
+  pending[count++] = *op.result;
+  while (next < count) {
+    const auto value = pending[next++];
+    for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
+      const auto& use = graph.uses[at->value];
+      if (use.life != ValueLife::kLive) continue;
+      if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+        const auto kind = plan.operations[owner->value].kind;
+        if (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) continue;
+        if (kind == EvaluationKind::kElidedPure) continue;
+        if (kind == EvaluationKind::kAlias) {
+          if (!graph.ops[owner->value].result || count == std::size(pending)) return {};
+          pending[count++] = *graph.ops[owner->value].result; continue;
+        }
+      }
+      if (found) return {};
+      found = *at;
+    }
   }
   return found;
 }
@@ -74,6 +92,8 @@ class OperandSelections {
       if (const auto* op = std::get_if<OpId>(&use.owner)) {
         const auto kind = BeforeLogicalFusion(graph, plan, op->value).kind;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure) continue;
+        // A TDZ check the cell proof discharged observes nothing (`let TAG`).
+        if (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *op)) continue;
       }
       const auto operand = ResolveEvaluationOperand(plan, use.operand);
       if (const auto* value = std::get_if<ValueId>(&operand)) {
@@ -515,10 +535,6 @@ class OperandSelections {
         budget_.Step(); const auto& use = graph_.uses[at->value];
         if (const auto* owner = std::get_if<OpId>(&use.owner);
             owner && owners_[roots_[owner->value].value] == region.branch) continue;
-        // A TDZ check the cell proof discharged observes nothing (`let ev`
-        // read as `ev?.n`); it is not an earlier input of another consumer.
-        if (const auto* owner = std::get_if<OpId>(&use.owner);
-            owner && plan_.cells && IsInitializedCellGuard(graph_, *plan_.cells, *owner)) continue;
         // A retained selected-arm input is an actual observation on this
         // region's phi edge. It belongs to the same input expression, not
         // to an external phi or an enclosing consumer's earlier input.
@@ -926,7 +942,7 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
       plan.operations[callee] = {EvaluationKind::kInline, input, {}};
     }
     for (const auto operand : selected.operands) {
-      budget.Step(); const auto found = uses_of(graph, operand); Require(found.has_value());
+      budget.Step(); const auto found = uses_of(graph, plan, operand); Require(found.has_value());
       const auto use = *found;
       Require(!plan.phase_references[operand.value] && !plan.phase_prefixes[operand.value]);
       plan.phase_references[operand.value] = use;
@@ -1045,7 +1061,7 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
     if (const auto* binding = std::get_if<PhaseCallReference>(&expected->owner)) reference(*binding);
     for (const auto& ancestor : expected->ancestors) reference(ancestor);
     for (const auto operand : expected->operands) {
-      budget.Step(); const auto use = uses_of(graph, operand);
+      budget.Step(); const auto use = uses_of(graph, plan, operand);
       Require(use && plan.phase_references[operand.value] == use && !references[operand.value] &&
           plan.operations[operand.value].kind == EvaluationKind::kInline &&
           plan.operations[operand.value].consumer == use && !plan.operations[operand.value].temporary);

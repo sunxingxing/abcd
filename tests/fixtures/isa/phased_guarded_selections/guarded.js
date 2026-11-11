@@ -30,3 +30,20 @@ export function tagged(L) {
     },
   };
 }
+
+export function direct(L) {
+  const TAG = "T";
+  return {
+    on(ev) {
+      try {
+        return L.error(TAG, ev?.n);
+      } catch (e) {
+        return "caught " + e.constructor.name;
+      }
+    },
+    async later(ev) {
+      await 0;
+      return L.error(TAG, ev?.n);
+    },
+  };
+}
