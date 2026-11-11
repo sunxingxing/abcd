@@ -543,7 +543,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,plan.class_projection.owners,
-        flow == EvaluationFlow::kNormal && plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
+        plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
     admit(use_budget.Bytes(),1); step(use_budget.Work());
     std::size_t next_op = 0;
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {

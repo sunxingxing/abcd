@@ -515,6 +515,10 @@ class OperandSelections {
         budget_.Step(); const auto& use = graph_.uses[at->value];
         if (const auto* owner = std::get_if<OpId>(&use.owner);
             owner && owners_[roots_[owner->value].value] == region.branch) continue;
+        // A TDZ check the cell proof discharged observes nothing (`let ev`
+        // read as `ev?.n`); it is not an earlier input of another consumer.
+        if (const auto* owner = std::get_if<OpId>(&use.owner);
+            owner && plan_.cells && IsInitializedCellGuard(graph_, *plan_.cells, *owner)) continue;
         // A retained selected-arm input is an actual observation on this
         // region's phi edge. It belongs to the same input expression, not
         // to an external phi or an enclosing consumer's earlier input.

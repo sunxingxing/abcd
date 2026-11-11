@@ -228,24 +228,45 @@ class Composition {
         }
       }
       if (link.selection) {
-        const auto& region = regions_[*region_of_[link.selection->value]];
-        if (stop.kind != Stop::Kind::kJoin || stop.region != *region_of_[link.selection->value]) return fail();
-        // The join's normal entries are exactly this selection's two arms.
-        if (!region.keep_input || !region.evaluate_input || *region.keep_input == *region.evaluate_input ||
-            graph_.edges[region.keep_input->value].target != region.join ||
-            graph_.edges[region.evaluate_input->value].target != region.join ||
-            incoming_[region.join.value] != 2) return fail();
-        const auto thrower = RegionThrower(*region_of_[link.selection->value]);
-        if (!thrower || (*thrower && !fits_catch(**thrower))) return fail();
-        auto inner = Cursor{region.header, graph_.blocks[region.header.value].op_count};
-        for (std::size_t owned = 0; owned < owned_count_[link.selection->value]; ++owned) {
-          const auto event = Next(inner);
-          if (event.kind != Stop::Kind::kEvent || owner_[event.op.value] != *link.selection ||
-              (EvaluationMayThrow(graph_, plan_, event.op) && !fits_catch(event.op))) return fail();
-          inner = event.after;
+        // One selection region: its join is the stop, both arms enter it, its
+        // throwing events share the consumer's catch, and every event its
+        // branch owns lies in its header, in order. Returns the header start.
+        const auto consume = [&](std::size_t index, OpId branch, Stop at) -> std::optional<Cursor> {
+          const auto& region = regions_[index];
+          if (at.kind != Stop::Kind::kJoin || at.region != index) return {};
+          // The join's normal entries are exactly this selection's two arms.
+          if (!region.keep_input || !region.evaluate_input || *region.keep_input == *region.evaluate_input ||
+              graph_.edges[region.keep_input->value].target != region.join ||
+              graph_.edges[region.evaluate_input->value].target != region.join ||
+              incoming_[region.join.value] != 2) return {};
+          const auto thrower = RegionThrower(index);
+          if (!thrower || (*thrower && !fits_catch(**thrower))) return {};
+          auto inner = Cursor{region.header, graph_.blocks[region.header.value].op_count};
+          for (std::size_t owned = 0; owned < owned_count_[branch.value]; ++owned) {
+            const auto event = Next(inner);
+            if (event.kind != Stop::Kind::kEvent || owner_[event.op.value] != branch ||
+                (EvaluationMayThrow(graph_, plan_, event.op) && !fits_catch(event.op))) return {};
+            inner = event.after;
+          }
+          return inner;
+        };
+        auto inner = consume(*region_of_[link.selection->value], *link.selection, stop);
+        if (!inner) return fail();
+        // `(e?.stack) ?? ""`: the header's tests read an inner selection the
+        // first test saved. Its region ends where this header begins; consume
+        // it too, so the operand interval continues before both selections.
+        for (auto next = Next(*inner); next.kind == Stop::Kind::kJoin && next.region < regions_.size();
+             next = Next(*inner)) {
+          const auto& child = regions_[next.region];
+          if (!Committed(child.branch) ||
+              !std::binary_search(plan_.saved_selections.begin(), plan_.saved_selections.end(), child.merged,
+                  [](ValueId a, ValueId b) { return a.value < b.value; })) break;
+          const auto nested = consume(next.region, child.branch, next);
+          if (!nested) return fail();
+          inner = nested;
         }
         if (!last) last = *link.selection;
-        events = selection = true; cursor = inner; stop = Next(cursor);
+        events = selection = true; cursor = *inner; stop = Next(cursor);
         continue;
       }
       if (!link.producer) continue;
