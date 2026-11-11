@@ -463,10 +463,110 @@ inline std::optional<analysis::OpId> PostfixUpdateOf(const analysis::ValueProgra
   }
   return {};
 }
+// `o.m(x++)` on a captured binding: LexicalLoad(c) -> ToNumeric -> inc/dec ->
+// LexicalStore(c), adjacent in one block. This is native `x++` exactly: the
+// read, ToNumeric (user valueOf), and the store of old +/- 1 in that order.
+struct CellPostfix { analysis::OpId load, conversion, update, store; };
+inline std::optional<CellPostfix> CellPostfixAt(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::OpId conversion) {
+  using namespace analysis;
+  const auto& op = graph.ops[conversion.value];
+  const auto* unary = std::get_if<ValueUnary>(&op.operation);
+  if (!plan.cells || op.life != ValueLife::kLive || !unary || unary->op != UnaryOperator::kToNumeric ||
+      !op.result || op.use_count != 1) return {};
+  const auto producer = [&](const ValueOperand& operand) -> std::optional<OpId> {
+    const auto resolved = ResolveEvaluationOperand(plan, operand);
+    const auto* value = std::get_if<ValueId>(&resolved);
+    const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+    return result ? std::optional{result->op} : std::nullopt;
+  };
+  // The single live, non-alias reader of an operation's result.
+  const auto only = [&](OpId id) -> std::optional<OpId> {
+    std::optional<OpId> found;
+    for (auto at = graph.values[graph.ops[id.value].result->value].first_use; at; at = graph.uses[at->value].next) {
+      const auto& use = graph.uses[at->value];
+      if (use.life != ValueLife::kLive) continue;
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
+      if (!owner || found) return {};
+      found = *owner;
+    }
+    return found;
+  };
+  const auto load = producer(graph.uses[op.first_use.value].operand);
+  if (!load || !std::holds_alternative<ValueLexicalLoad>(graph.ops[load->value].operation) ||
+      !graph.ops[load->value].result || only(*load) != conversion) return {};
+  std::optional<OpId> update;
+  for (auto at = graph.values[op.result->value].first_use; at; at = graph.uses[at->value].next) {
+    const auto& use = graph.uses[at->value];
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (use.life != ValueLife::kLive || !owner) continue;
+    const auto* step = std::get_if<ValueUnary>(&graph.ops[owner->value].operation);
+    if (step && (step->op == UnaryOperator::kIncrement || step->op == UnaryOperator::kDecrement) &&
+        graph.ops[owner->value].use_count == 1 && graph.ops[owner->value].result) update = *owner;
+  }
+  if (!update) return {};
+  const auto store = only(*update);
+  if (!store || !std::holds_alternative<ValueLexicalStore>(graph.ops[store->value].operation) ||
+      producer(graph.uses[graph.ops[store->value].first_use.value].operand) != update) return {};
+  const auto& cells = *plan.cells;
+  const auto cell = cells.cells.operations[load->value];
+  if (!cell || cells.cells.operations[store->value] != cell ||
+      (cell->value < cells.deferred.size() && cells.deferred[cell->value] == *store)) return {};
+  const auto& block = graph.ops[load->value].block;
+  if (graph.ops[store->value].block != block || graph.ops[conversion.value].block != block ||
+      graph.ops[update->value].block != block) return {};
+  const auto first = graph.blocks[block.value].first_op.value;
+  for (auto i = first + graph.ops[load->value].order + 1; i < first + graph.ops[store->value].order; ++i) {
+    const auto kind = plan.operations[i].kind;
+    if (i != conversion.value && i != update->value && graph.ops[i].life == ValueLife::kLive &&
+        kind != EvaluationKind::kAlias && kind != EvaluationKind::kElidedPure) return {};
+  }
+  if (!(graph.ops[load->value].order < op.order && op.order < graph.ops[update->value].order &&
+        graph.ops[update->value].order < graph.ops[store->value].order)) return {};
+  return CellPostfix{*load, conversion, *update, *store};
+}
+// A conversion whose load, update and store were absorbed into native `x++`.
+inline std::optional<CellPostfix> AbsorbedCellPostfix(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::OpId conversion) {
+  const auto found = CellPostfixAt(graph, plan, conversion);
+  if (!found || plan.operations[found->update.value].kind != EvaluationKind::kCellUpdate) return {};
+  return found;
+}
+// The native update that absorbed this load, update or store, re-derived.
+inline std::optional<CellPostfix> CellPostfixOwning(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::OpId part) {
+  using namespace analysis;
+  const auto& op = graph.ops[part.value];
+  const auto producer = [&](UseId use) -> std::optional<OpId> {
+    const auto resolved = ResolveEvaluationOperand(plan, graph.uses[use.value].operand);
+    const auto* value = std::get_if<ValueId>(&resolved);
+    const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+    return result ? std::optional{result->op} : std::nullopt;
+  };
+  std::optional<OpId> conversion;
+  if (std::holds_alternative<ValueLexicalLoad>(op.operation) && op.result) {
+    for (auto at = graph.values[op.result->value].first_use; at && !conversion; at = graph.uses[at->value].next) {
+      const auto* owner = std::get_if<OpId>(&graph.uses[at->value].owner);
+      if (graph.uses[at->value].life == ValueLife::kLive && owner &&
+          plan.operations[owner->value].kind != EvaluationKind::kAlias) conversion = *owner;
+    }
+  } else if (std::holds_alternative<ValueUnary>(op.operation) && op.use_count == 1) {
+    conversion = producer(op.first_use);
+  } else if (std::holds_alternative<ValueLexicalStore>(op.operation) && op.use_count >= 1) {
+    if (const auto update = producer(op.first_use); update && graph.ops[update->value].use_count == 1)
+      conversion = producer(graph.ops[update->value].first_use);
+  }
+  if (!conversion) return {};
+  const auto found = AbsorbedCellPostfix(graph, plan, *conversion);
+  if (!found || (found->load != part && found->update != part && found->store != part)) return {};
+  return found;
+}
 // Numeric conversions and updates that print through compiler scratch,
 // including a number-identity ToNumeric whose postfix update reads it.
 inline bool NumericScratch(const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::OpId id) {
   const auto& op = graph.ops[id.value];
+  if (AbsorbedCellPostfix(graph, plan, id)) return false;
   if (NeedsNumericScratch(graph, op)) return true;
   const auto* unary = std::get_if<analysis::ValueUnary>(&op.operation);
   return unary && unary->op == analysis::UnaryOperator::kToNumeric && PostfixUpdateOf(graph, plan, id).has_value();

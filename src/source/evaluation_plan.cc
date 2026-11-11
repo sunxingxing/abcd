@@ -475,6 +475,29 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         return !pinned[id] && (kind == EvaluationKind::kRoot || kind == EvaluationKind::kRemoved);
       };
       if (!unset(i) || postfix_skip == inc) continue;
+      if (const auto* unary = std::get_if<analysis::ValueUnary>(&graph.ops[i].operation);
+          unary && unary->op == analysis::UnaryOperator::kToNumeric) {
+        // `o.m(x++)` on a captured binding: the conversion becomes native
+        // `x++`; its old value keeps exactly one later consumer.
+        const auto cell = CellPostfixAt(graph, plan, inc);
+        if (!cell || !unset(cell->load.value) || !unset(cell->update.value) || !unset(cell->store.value) ||
+            postfix_skip == cell->load || postfix_skip == cell->update || postfix_skip == cell->store) continue;
+        std::size_t others = 0; bool later = true;
+        for (auto at = graph.values[graph.ops[i].result->value].first_use; at; at = graph.uses[at->value].next) {
+          step(); const auto& use = graph.uses[at->value];
+          const auto* owner = std::get_if<analysis::OpId>(&use.owner);
+          if (use.life != analysis::ValueLife::kLive || (owner && *owner == cell->update)) continue;
+          if (owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
+          ++others;
+          later &= owner && graph.ops[owner->value].block == graph.ops[i].block &&
+              graph.ops[owner->value].order > graph.ops[cell->store.value].order;
+        }
+        if (others != 1 || !later) continue;
+        for (const auto part : {cell->load, cell->update, cell->store})
+          plan.operations[part.value] = {EvaluationKind::kCellUpdate, {}, {}};
+        if (postfix_marked) *postfix_marked = true;
+        continue;
+      }
       const auto source = PostfixSource(graph, plan, inc);
       if (!source || !unset(source->value)) continue;
       std::size_t others = 0; bool later = true; std::uint32_t consumer = 0, consumer_use = 0;
@@ -535,7 +558,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (op.life != analysis::ValueLife::kLive ||
             plan.operations[index].kind == EvaluationKind::kElidedPure ||
             plan.operations[index].kind == EvaluationKind::kAlias ||
-            plan.operations[index].kind == EvaluationKind::kPostfixUpdate ||
+            plan.operations[index].kind == EvaluationKind::kPostfixUpdate || plan.operations[index].kind == EvaluationKind::kCellUpdate ||
             plan.operations[index].kind == EvaluationKind::kNestedLiteral) continue;
         if (std::binary_search(plan.receiver_guards.begin(), plan.receiver_guards.end(), analysis::OpId{static_cast<std::uint32_t>(index)})) {
           plan.operations[index].kind = EvaluationKind::kReceiverGuard;
@@ -611,7 +634,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           if (const auto error = CheckEvaluationUse(graph, occurrence, *shape, ordinal - 1)) return *error;
           const auto result = EvaluationProducer(graph, plan, use);
           if (!result || visible[result->value].first != use || visible[result->value].multiple) continue;
-          if (pinned[result->value] || plan.operations[result->value].kind == EvaluationKind::kPostfixUpdate) continue;
+          if (pinned[result->value] || plan.operations[result->value].kind == EvaluationKind::kPostfixUpdate ||
+              plan.operations[result->value].kind == EvaluationKind::kCellUpdate) continue;
           // STOBJBYVALUE receives an already evaluated RHS. JS computes its
           // Reference (including key coercion) before evaluating RHS syntax.
           // Retain the producer snapshot, even for a pure parent of a getter.
@@ -914,7 +938,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     }
     used += allowance; ++attempts; proposed = false; marked = false;
     // One update's old value could not be placed: retry without that one.
-    const bool retry = !skip && error.evaluation.placement == EvaluationKind::kPostfixUpdate &&
+    const bool retry = !skip && (error.evaluation.placement == EvaluationKind::kPostfixUpdate ||
+        error.evaluation.placement == EvaluationKind::kCellUpdate) &&
         error.evaluation.location.operation.has_value();
     if (retry) skip = error.evaluation.location.operation;
     result = BuildEvaluationAttempt(

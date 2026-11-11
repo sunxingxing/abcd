@@ -297,7 +297,7 @@ class OperandCheck {
       if ((!original_.enumeration_operations.empty() && original_.enumeration_operations[i]) ||
           (!original_.forwarded_operations.empty() && original_.forwarded_operations[i])) continue;
       if (evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kArrayCursor || evaluation_.operations[i].kind == EvaluationKind::kClassProjection || IsAbsentHeritageTransport(graph_, evaluation_, op) || op.life != analysis::ValueLife::kLive ||
-          evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate ||
+          evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[i].kind == EvaluationKind::kCellUpdate ||
           evaluation_.operations[i].kind == EvaluationKind::kAlias) continue;
       current_ = {static_cast<std::uint32_t>(i)};
       origin_ = {op.origin.value};
@@ -1717,6 +1717,19 @@ class OperandCheck {
         }
         Predicate(operation, operand, expression); return {};
       case U::kToNumeric:
+        if (const auto cell = AbsorbedCellPostfix(graph_, evaluation_, current_)) {
+          // Native `x++`: the cell's own load and store reference this one
+          // update of its binding, in the absorbed operations' direction.
+          const auto& update = Node<UpdateExpr>(expression); LeafOrigin(expression);
+          const auto conversion = current_;
+          current_ = cell->load; const auto read = CellSymbol(expression, CellAccessKind::kLoad);
+          current_ = cell->store; const auto write = CellSymbol(expression, CellAccessKind::kStore);
+          current_ = conversion;
+          const bool decrement = std::get<analysis::ValueUnary>(graph_.ops[cell->update.value].operation).op == U::kDecrement;
+          RequireMeaning(read == write && update.symbol == read && update.result == UpdateResult::kPostfix &&
+              (update.direction == UpdateDirection::kDecrement) == decrement, Error::kOperator);
+          return expression;
+        }
         if (NumberEvaluation(graph_, operand) && !PostfixUpdateOf(graph_, evaluation_, current_)) {
           Input(operand, expression, occurrence);
           original_.operations[current_.value].number_identity=OriginalNumberIdentity{occurrence,expression};

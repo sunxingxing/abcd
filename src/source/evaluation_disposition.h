@@ -18,7 +18,7 @@ constexpr EvaluationDisposition Disposition(EvaluationKind kind) {
     case EvaluationKind::kCellGuard:
     case EvaluationKind::kAlias:
     case EvaluationKind::kElidedPure:
-    case EvaluationKind::kPostfixUpdate: return EvaluationDisposition::kAnchor;
+    case EvaluationKind::kPostfixUpdate: case EvaluationKind::kCellUpdate: return EvaluationDisposition::kAnchor;
     case EvaluationKind::kTemplateConstruction:
     case EvaluationKind::kClassProjection:
     case EvaluationKind::kArrayCursor: return EvaluationDisposition::kEnclosingAnchor;
