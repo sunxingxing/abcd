@@ -19,11 +19,11 @@ const observe = async path => {
     const a = new Proxy([], {get(t, key) { log.push(['get a', String(key)]); return key === 'length' ? 2 : 'a' + String(key); }});
     const text = {charCodeAt(k) { log.push(['charCodeAt', k]); if (fail) throw new RangeError('charCodeAt'); return 65 + k; }};
     const target = new Proxy({}, {set(t, key, v) { log.push(['set', key, v]); t[key] = v; return true; }});
-    for (const name of ['increment', 'decrement', 'indexed', 'twice', 'sum', 'loop', 'copy', 'captured', 'capturedDown', 'counter']) {
+    for (const name of ['increment', 'decrement', 'indexed', 'twice', 'sum', 'loop', 'copy', 'captured', 'capturedDown', 'counter', 'pack']) {
       log = [];
       let result;
       const args = name === 'indexed' ? [receiver, a, make()] : name === 'loop' || name === 'counter' ? [receiver, a] :
-          name === 'copy' ? [target, text, make(), 1, 2] : [receiver, make()];
+          name === 'copy' ? [target, text, make(), 1, 2] : name === 'pack' ? [receiver, text, target, 6] : [receiver, make()];
       try { result = ['value', await mod[name](...args)]; } catch (e) { result = ['throw', e.constructor.name, e instanceof RangeError ? e.message : '']; }
       out.push([name, fail, JSON.stringify(result, show), JSON.stringify(log, show)]);
     }

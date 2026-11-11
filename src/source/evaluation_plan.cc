@@ -52,7 +52,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     ExceptionStageDomain staging = ExceptionStageDomain::kOriginal,
     std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
     bool postfix = false, bool* postfix_marked = nullptr,
-    std::optional<analysis::OpId> postfix_skip = std::nullopt) {
+    std::span<const analysis::OpId> postfix_skip = {},
+    std::vector<analysis::OpId>* postfix_unplaced = nullptr) {
   EvaluationEvidence witness;
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness}; };
   auto work = budget.work; auto bytes = budget.bytes;
@@ -466,6 +467,22 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (assignments) BuildAssignmentValues(graph, plan, use_budget);
     if (proposed) *proposed = !plan.assignment_values.empty();
     if(plan.object_rest) { TreeCheckBudget rest_budget({bytes,work}); PinObjectRests(graph,plan,pinned,rest_budget); admit(rest_budget.Bytes(),1);step(rest_budget.Work()); }
+    // Readers of each value through register copies: live uses by non-copy
+    // owners, chained by the operand's alias root in use order (one pass).
+    std::vector<std::optional<analysis::UseId>> readers, next_reader;
+    if (postfix && flow == EvaluationFlow::kNormal) {
+      admit(graph.values.size(), sizeof(std::optional<analysis::UseId>)); readers.resize(graph.values.size());
+      admit(graph.uses.size(), sizeof(std::optional<analysis::UseId>)); next_reader.resize(graph.uses.size());
+      for (std::size_t u = graph.uses.size(); u-- > 0;) {
+        step(); const auto& use = graph.uses[u];
+        const auto* owner = std::get_if<analysis::OpId>(&use.owner);
+        const auto* value = std::get_if<analysis::ValueId>(&use.operand);
+        if (use.life != analysis::ValueLife::kLive || !value ||
+            (owner && plan.operations[owner->value].kind == EvaluationKind::kAlias)) continue;
+        const auto root = plan.aliases.empty() ? *value : plan.aliases[value->value];
+        next_reader[u] = readers[root.value]; readers[root.value] = analysis::UseId{static_cast<std::uint32_t>(u)};
+      }
+    }
     if (postfix && flow == EvaluationFlow::kNormal) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       // `o.m(i++)`: the old value has one later consumer in this block; the
       // new value is the scratch the postfix expression already updated.
@@ -474,20 +491,23 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         const auto kind = plan.operations[id].kind;
         return !pinned[id] && (kind == EvaluationKind::kRoot || kind == EvaluationKind::kRemoved);
       };
-      if (!unset(i) || postfix_skip == inc) continue;
+      const auto skipped = [&](analysis::OpId id) {
+        return std::binary_search(postfix_skip.begin(), postfix_skip.end(), id,
+            [](analysis::OpId a, analysis::OpId b) { return a.value < b.value; });
+      };
+      if (!unset(i) || skipped(inc)) continue;
       if (const auto* unary = std::get_if<analysis::ValueUnary>(&graph.ops[i].operation);
           unary && unary->op == analysis::UnaryOperator::kToNumeric) {
         // `o.m(x++)` on a captured binding: the conversion becomes native
         // `x++`; its old value keeps exactly one later consumer.
         const auto cell = CellPostfixAt(graph, plan, inc);
         if (!cell || !unset(cell->load.value) || !unset(cell->update.value) || !unset(cell->store.value) ||
-            postfix_skip == cell->load || postfix_skip == cell->update || postfix_skip == cell->store) continue;
+            skipped(cell->load) || skipped(cell->update) || skipped(cell->store)) continue;
         std::size_t others = 0; bool later = true;
-        for (auto at = graph.values[graph.ops[i].result->value].first_use; at; at = graph.uses[at->value].next) {
+        for (auto at = readers[graph.ops[i].result->value]; at; at = next_reader[at->value]) {
           step(); const auto& use = graph.uses[at->value];
           const auto* owner = std::get_if<analysis::OpId>(&use.owner);
-          if (use.life != analysis::ValueLife::kLive || (owner && *owner == cell->update)) continue;
-          if (owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
+          if (owner && *owner == cell->update) continue;
           ++others;
           later &= owner && graph.ops[owner->value].block == graph.ops[i].block &&
               graph.ops[owner->value].order > graph.ops[cell->store.value].order;
@@ -501,21 +521,18 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       const auto source = PostfixSource(graph, plan, inc);
       if (!source || !unset(source->value)) continue;
       std::size_t others = 0; bool later = true; std::uint32_t consumer = 0, consumer_use = 0;
-      for (auto at = graph.values[graph.ops[source->value].result->value].first_use; at; at = graph.uses[at->value].next) {
+      for (auto at = readers[graph.ops[source->value].result->value]; at; at = next_reader[at->value]) {
         step(); const auto& use = graph.uses[at->value];
-        if (use.life != analysis::ValueLife::kLive || *at == graph.ops[i].first_use) continue;
+        if (*at == graph.ops[i].first_use) continue;
         const auto* owner = std::get_if<analysis::OpId>(&use.owner);
-        if (owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
         ++others;
         later &= owner && graph.ops[owner->value].block == graph.ops[i].block && graph.ops[owner->value].order > graph.ops[i].order;
         if (owner) { consumer = graph.ops[owner->value].order; consumer_use = at->value; }
       }
       // Reads of the new value follow the old value's consumer, which writes it.
-      for (auto at = graph.values[graph.ops[i].result->value].first_use; at && later; at = graph.uses[at->value].next) {
+      for (auto at = readers[graph.ops[i].result->value]; at && later; at = next_reader[at->value]) {
         step(); const auto& use = graph.uses[at->value];
-        if (use.life != analysis::ValueLife::kLive) continue;
         const auto* owner = std::get_if<analysis::OpId>(&use.owner);
-        if (owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
         // The same consumer may read it as a later operand (`o.m(i++, i)`).
         if (owner && graph.ops[owner->value].block == graph.ops[i].block && (graph.ops[owner->value].order < consumer ||
             (graph.ops[owner->value].order == consumer && at->value < consumer_use))) later = false;
@@ -791,6 +808,24 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
     const auto normalization_cost = std::get<IntegerNaNCost>(normalized);
     admit(normalization_cost.bytes, 1); step(normalization_cost.work);
+    // A proposed postfix whose old value did not become an inline operand is
+    // unplaceable; report all of them so one rebuild can drop exactly those.
+    if (postfix_marked && *postfix_marked && postfix_unplaced) {
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        step(); const analysis::OpId id{static_cast<std::uint32_t>(i)};
+        if (plan.operations[i].kind == EvaluationKind::kPostfixUpdate) {
+          const auto source = PostfixSource(graph, plan, id);
+          if (!source || plan.operations[source->value].kind != EvaluationKind::kInline) postfix_unplaced->push_back(id);
+        } else if (const auto cell = CellPostfixAt(graph, plan, id);
+            cell && plan.operations[cell->update.value].kind == EvaluationKind::kCellUpdate &&
+            plan.operations[i].kind != EvaluationKind::kInline) postfix_unplaced->push_back(cell->update);
+      }
+      if (!postfix_unplaced->empty()) {
+        witness = EvaluationAt(graph, plan, postfix_unplaced->front(), EvaluationObligation::kPlan);
+        witness.placement = plan.operations[postfix_unplaced->front().value].kind;
+        return EvaluationFailure{Error::kOwnership, witness};
+      }
+    }
     const auto checked = VerifyEvaluationForFlow(graph, plan, {bytes, work}, flow,for_of);
     if (const auto* error = std::get_if<EvaluationFailure>(&checked)) return *error;
     step(std::get<std::uint64_t>(checked));
@@ -923,13 +958,14 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   bool proposed = false, marked = false;
   std::uint64_t cost = 0;
   bool precise = false;
+  std::vector<analysis::OpId> unplaced;
   auto result = BuildEvaluationAttempt(
       graph, {budget.bytes, allowance}, incoming, functions, modules, flow,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, self_order, prototype_reads, array_source, attempt,
-      &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise, postfix, &marked);
+      &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise, postfix, &marked, {}, &unplaced);
   std::uint64_t used = 0, attempts = 1;
-  for (std::optional<analysis::OpId> skip; std::holds_alternative<EvaluationFailure>(result) && marked;) {
+  for (bool skip = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
     if (error == Error::kResourceLimit || error == Error::kWorkLimit) {
       if (spent) *spent = scan + used + cost * (shares - attempts + 1);
@@ -937,17 +973,20 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       return result;
     }
     used += allowance; ++attempts; proposed = false; marked = false;
-    // One update's old value could not be placed: retry without that one.
+    // Updates whose old values could not be placed (all of them, or the one
+    // a later proof named): retry once without exactly those.
     const bool retry = !skip && (error.evaluation.placement == EvaluationKind::kPostfixUpdate ||
         error.evaluation.placement == EvaluationKind::kCellUpdate) &&
         error.evaluation.location.operation.has_value();
-    if (retry) skip = error.evaluation.location.operation;
+    if (retry && unplaced.empty()) unplaced.push_back(*error.evaluation.location.operation);
+    std::sort(unplaced.begin(), unplaced.end(), [](analysis::OpId a, analysis::OpId b) { return a.value < b.value; });
+    skip = retry;
     result = BuildEvaluationAttempt(
         graph, {budget.bytes, allowance}, incoming, functions, modules, flow,
         demands, initializers, closure_writes, definitions, receiver_guards,
         entry_demands, self_order, prototype_reads, array_source, attempt,
         &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise,
-        retry, retry ? &marked : nullptr, skip);
+        retry, retry ? &marked : nullptr, retry ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{});
     if (!retry) break;
   }
   const std::uint64_t left = shares - attempts + 1;

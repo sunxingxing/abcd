@@ -3,9 +3,9 @@
  "fixtures": [
   {
    "path": "tests/fixtures/isa/postfix_update_arguments/updates-default.abc",
-   "sha256": "4d0007b1fac174cbc9451a4687eff4374eb04057e4dba3126042fdd2662b2149",
+   "sha256": "aebff7745f17ef4c6db1b603e38bfea730b09638ace3813a229c516a0d283e72",
    "source": "tests/fixtures/isa/postfix_update_arguments/updates.js",
-   "source_sha256": "eb2fb6ac13b566493af7eac5a79e271009d501756af22479a41a86e757cf5ccf",
+   "source_sha256": "8f8161804fe37ac802c774363b136a33de53b13e4b2cb1a515becf959d0d019e",
    "command": [
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
     "--module",
@@ -18,9 +18,9 @@
   },
   {
    "path": "tests/fixtures/isa/postfix_update_arguments/updates-o0.abc",
-   "sha256": "94f57323aa26dcdfa2b607c7ad2cb8ba526ff3c2bff069c47d71c7914186f71e",
+   "sha256": "30cce609e01b092056273fbb97e00642a5849b8977b37862b3c11ae9199883e4",
    "source": "tests/fixtures/isa/postfix_update_arguments/updates.js",
-   "source_sha256": "eb2fb6ac13b566493af7eac5a79e271009d501756af22479a41a86e757cf5ccf",
+   "source_sha256": "8f8161804fe37ac802c774363b136a33de53b13e4b2cb1a515becf959d0d019e",
    "command": [
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
     "--module",

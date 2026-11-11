@@ -58,3 +58,13 @@ export function counter(o, a) {
   next();
   return i;
 }
+
+export function pack(o, s, a, n) {
+  let i = 0, j = 0;
+  while (i < n) {
+    a[j++] = s.charCodeAt(i++);
+    a[j++] = s.charCodeAt(i++);
+    if (!o.m(a[i++])) break;
+  }
+  return [i, j];
+}
