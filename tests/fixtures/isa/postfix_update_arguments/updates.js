@@ -1,0 +1,33 @@
+export function increment(o, i) {
+  o.m(i++);
+  return i;
+}
+
+export function decrement(o, i) {
+  o.m(i--);
+  return i;
+}
+
+export function indexed(o, a, i) {
+  o.m(a[i++]);
+  return i;
+}
+
+export function twice(o, i) {
+  o.m(i++);
+  o.k(i++);
+  return i;
+}
+
+export function sum(o, i) {
+  o.m(i++ + 1);
+  return i;
+}
+
+export function loop(o, a) {
+  let i = 0;
+  while (i < a.length) {
+    o.m(a[i++]);
+  }
+  return i;
+}

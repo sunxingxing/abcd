@@ -5,6 +5,14 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：后缀更新作为调用参数（`o.m(i++)`，`CallPlanError` 4）（2026-11-11，cc）
+
+- 现象：`o.m(i++)`、`o.m(a[i++])`、`while (…) o.m(a[i++])`。旧值由 ToNumeric 产生、被调用消费；`inc` 的新值只能作为根语句落在被调用者读取与调用之间，于是被调用者读取无法内联，调用计划拒绝。
+- 修正：新增 `EvaluationKind::kPostfixUpdate`。普通流程中，`inc`/`dec` 的输入是同一块内紧邻（中间只有别名或已消除的纯操作）的 ToNumeric，且该 ToNumeric 只有一个更晚的其他消费者时，`inc` 不再求值：ToNumeric 打印为 `($u = i, $u++)`（方向随 `inc`/`dec`），`inc` 的结果绑定到同一个 `$u`。数值已知的 ToNumeric 作为后缀来源时也使用这个暂存（`NumericScratch`）。新值的读取必须在旧值的消费者之后（同一消费者内则须是更后的操作数）；验证器另外要求读取时 ToNumeric 表达式已经完成，`TreeFlow`/`TreeOperands` 独立核对暂存符号、后缀形式与方向。后缀标记是可撤回的提议：带标记的计划失败就不带标记重建（与赋值值提议相同的模式，各自占一份工作预算）。
+- 证据：新增 fixture `postfix_update_arguments`（默认与 -O0，各 72 个用例，含字符串、BigInt、`valueOf` 对象与循环；修复前拒绝）。两个变异（丢掉 `dec` 方向、改成前缀）均被捕获，后者也被检查拒绝。big.abc 12,062 → 12,068（+6），零回退；646 处文本变化都是旧的 `$v = $x = $x++, ++$v; … $a[$x]` 改成 `$a[$x++]` 或 `($u = $x, $u--) > 0` 这样的后缀形式（抽查确认读取顺序与值不变）。cohort 零回退、零变化。ctest 仅两个已知失败（`push_graph_source_test` 并行负载下超时一次，单独重跑通过）。
+- 回退分析：第一版在内联决定之前无条件标记，641 条记录因旧值的消费者无法内联（中间有 TDZ 检查）而违反计划义务，6 条与谓词快照冲突，共 647 条回退。改为可撤回提议后全部恢复。
+- 剩余：phased 流程（async、try、for-of 关闭）中的后缀更新，每个可能抛出的操作都结束一个块，ToNumeric 与 `inc` 不在同一块；`o.m(i++, i)` 在谓词快照验证中失败（修复前同样失败，与后缀无关）。
+
 ## big.abc：嵌套数组字面量参数、phased 两环可选链（`CallPlanError` 4）（2026-11-11，cc）
 
 - 现象：

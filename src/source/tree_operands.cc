@@ -297,7 +297,7 @@ class OperandCheck {
       if ((!original_.enumeration_operations.empty() && original_.enumeration_operations[i]) ||
           (!original_.forwarded_operations.empty() && original_.forwarded_operations[i])) continue;
       if (evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kArrayCursor || evaluation_.operations[i].kind == EvaluationKind::kClassProjection || IsAbsentHeritageTransport(graph_, evaluation_, op) || op.life != analysis::ValueLife::kLive ||
-          evaluation_.operations[i].kind == EvaluationKind::kElidedPure ||
+          evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate ||
           evaluation_.operations[i].kind == EvaluationKind::kAlias) continue;
       current_ = {static_cast<std::uint32_t>(i)};
       origin_ = {op.origin.value};
@@ -1596,6 +1596,18 @@ class OperandCheck {
               assignment.value == flow_.expressions[result->op.value], Error::kOperand);
           return;
         }
+        if (placement.kind == EvaluationKind::kPostfixUpdate) {
+          // `i++`'s new value: the scratch its ToNumeric `($u = i, $u++)`
+          // incremented. Only that update writes the scratch (NumericUpdates).
+          const auto source = PostfixSource(graph_, evaluation_, result->op);
+          RequireMeaning(source && flow_.expressions[source->value], Error::kOperand);
+          const auto* sequence = std::get_if<SequenceExpr>(&tree_.expressions[flow_.expressions[source->value]->value].expression);
+          const auto* save = sequence ? std::get_if<AssignmentExpr>(&tree_.expressions[sequence->left.value].expression) : nullptr;
+          const auto* target = save ? std::get_if<SymbolTarget>(&save->target) : nullptr;
+          LeafOrigin(expression);
+          RequireMeaning(target && Node<SymbolExpr>(expression).symbol == target->symbol, Error::kOperand);
+          return;
+        }
         if (evaluation_.operations[result->op.value].kind == EvaluationKind::kNestedLiteral) {
           RequireMeaning(flow_.expressions[result->op.value] == expression, Error::kOperand);
           return;
@@ -1705,7 +1717,7 @@ class OperandCheck {
         }
         Predicate(operation, operand, expression); return {};
       case U::kToNumeric:
-        if (NumberEvaluation(graph_, operand)) {
+        if (NumberEvaluation(graph_, operand) && !PostfixUpdateOf(graph_, evaluation_, current_)) {
           Input(operand, expression, occurrence);
           original_.operations[current_.value].number_identity=OriginalNumberIdentity{occurrence,expression};
           return {};
@@ -1717,9 +1729,14 @@ class OperandCheck {
         const auto& save = Node<AssignmentExpr>(sequence.left); LeafOrigin(sequence.left);
         const auto* target = std::get_if<SymbolTarget>(&save.target);
         const auto& update = Node<UpdateExpr>(sequence.right); LeafOrigin(sequence.right);
+        // A postfix source's scratch moves in its update's direction.
+        auto direction = operation;
+        if (operation == U::kToNumeric)
+          if (const auto postfix = PostfixUpdateOf(graph_, evaluation_, current_))
+            direction = std::get<analysis::ValueUnary>(graph_.ops[postfix->value].operation).op;
         RequireMeaning(target && target->symbol == update.symbol &&
             update.result == (operation == U::kToNumeric ? UpdateResult::kPostfix : UpdateResult::kPrefix) &&
-            update.direction == (operation == U::kDecrement ? UpdateDirection::kDecrement : UpdateDirection::kIncrement), Error::kOperator);
+            update.direction == (direction == U::kDecrement ? UpdateDirection::kDecrement : UpdateDirection::kIncrement), Error::kOperator);
         Input(operand, save.value, occurrence);
         // The verified save carries the captured raw input. Conversion/update
         // effects belong to the native action, not this save or its GetValue.
