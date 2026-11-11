@@ -38,3 +38,23 @@ export function copy(a, s, i, j, n) {
   }
   return [i, j];
 }
+
+export function captured(o, i) {
+  const read = () => i;
+  o.m(i++);
+  return [i, read()];
+}
+
+export function capturedDown(o, i) {
+  const read = () => i;
+  o.m(i--);
+  return [i, read()];
+}
+
+export function counter(o, a) {
+  var i = 0;
+  const next = () => o.m(a[i++]);
+  next();
+  next();
+  return i;
+}

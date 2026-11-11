@@ -433,7 +433,7 @@ class FlowCheck {
           const auto& placement = tree_.operations[*placements_[id.value]].node;
           if (evaluation_.operations[id.value].kind == EvaluationKind::kConcurrentNotification || IsReceiverGuard(tree_, id) || evaluation_.operations[id.value].kind == EvaluationKind::kCellGuard || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
               std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
-              evaluation_.operations[id.value].kind == EvaluationKind::kElidedPure || evaluation_.operations[id.value].kind == EvaluationKind::kPostfixUpdate ||
+              evaluation_.operations[id.value].kind == EvaluationKind::kElidedPure || evaluation_.operations[id.value].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[id.value].kind == EvaluationKind::kCellUpdate ||
               evaluation_.operations[id.value].kind == EvaluationKind::kAlias || evaluation_.operations[id.value].kind == EvaluationKind::kArrayCursor) {
             const auto* anchor = std::get_if<AnchorId>(&placement);
             Require(anchor != nullptr, Error::kPlacement);
@@ -839,7 +839,7 @@ class FlowCheck {
       if (kind == EvaluationKind::kConcurrentNotification || IsReceiverGuard(tree_, id) || kind == EvaluationKind::kCellGuard ||
           (kind == EvaluationKind::kTemplateConstruction || kind == EvaluationKind::kClassProjection) || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
           std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
-          kind == EvaluationKind::kElidedPure || kind == EvaluationKind::kPostfixUpdate || kind == EvaluationKind::kAlias || kind == EvaluationKind::kArrayCursor) {
+          kind == EvaluationKind::kElidedPure || kind == EvaluationKind::kPostfixUpdate || kind == EvaluationKind::kCellUpdate || kind == EvaluationKind::kAlias || kind == EvaluationKind::kArrayCursor) {
         const auto* anchor = std::get_if<AnchorId>(&placement);
         Require(anchor, Error::kPlacement);
         const auto* boundary = std::get_if<BlockBoundary>(&sequences_.Anchor(*anchor));
@@ -2001,7 +2001,7 @@ class FlowCheck {
         budget_.Step();
         const auto& op = graph_.ops[block.first_op.value + i];
         if (op.life == analysis::ValueLife::kLive &&
-            evaluation_.operations[block.first_op.value + i].kind != EvaluationKind::kElidedPure && evaluation_.operations[block.first_op.value + i].kind != EvaluationKind::kPostfixUpdate &&
+            evaluation_.operations[block.first_op.value + i].kind != EvaluationKind::kElidedPure && evaluation_.operations[block.first_op.value + i].kind != EvaluationKind::kPostfixUpdate && evaluation_.operations[block.first_op.value + i].kind != EvaluationKind::kCellUpdate &&
             evaluation_.operations[block.first_op.value + i].kind != EvaluationKind::kAlias) {
           Require(tree_.statements[tree_.body.value].origin.value == op.origin.value,
                   Error::kPlacement);
@@ -2111,7 +2111,7 @@ class FlowCheck {
         Require(std::holds_alternative<StmtId>(placement), Error::kPlacement);
       } else if (IsAbsentHeritageTransport(graph_, evaluation_, op) ||
               std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
-          evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate ||
+          evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[i].kind == EvaluationKind::kCellUpdate ||
           evaluation_.operations[i].kind == EvaluationKind::kAlias) {
         Require(std::holds_alternative<AnchorId>(placement), Error::kPlacement);
       } else {
@@ -2185,7 +2185,7 @@ class FlowCheck {
       budget_.Step();
       const auto& op = graph_.ops[i];
       const auto* unary = std::get_if<analysis::ValueUnary>(&op.operation);
-      if (op.life != analysis::ValueLife::kLive || evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate ||
+      if (op.life != analysis::ValueLife::kLive || evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[i].kind == EvaluationKind::kCellUpdate ||
           !unary || MemberUpdateIntrinsic(evaluation_, {static_cast<std::uint32_t>(i)}) || !NumericScratch(graph_, evaluation_, {static_cast<std::uint32_t>(i)})) continue;
       Require(flow_.expressions[i].has_value(), Error::kSnapshot);
       const auto* sequence = std::get_if<SequenceExpr>(&tree_.expressions[flow_.expressions[i]->value].expression);
@@ -2232,6 +2232,24 @@ class FlowCheck {
       if (postfix.empty()) budget_.Array(postfix, tree_.symbols.size());
       postfix[target->symbol.value] = 1;
     }
+    // Native `x++` on a captured binding: exactly the absorbed conversion's
+    // expression updates exactly that load/store cell's binding.
+    std::vector<std::optional<SymbolId>> natives;
+    for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
+      budget_.Step();
+      const auto cell = AbsorbedCellPostfix(graph_, evaluation_, {static_cast<std::uint32_t>(i)});
+      if (!cell) continue;
+      const auto id = evaluation_.cells->cells.operations[cell->load.value];
+      Require(id && id->value < flow_.cells.size() && flow_.cells[id->value] && flow_.expressions[i], Error::kSnapshot);
+      const auto* update = std::get_if<UpdateExpr>(&tree_.expressions[flow_.expressions[i]->value].expression);
+      const bool decrement = std::get<analysis::ValueUnary>(graph_.ops[cell->update.value].operation).op ==
+          analysis::UnaryOperator::kDecrement;
+      Require(update && update->symbol == *flow_.cells[id->value] && update->result == UpdateResult::kPostfix &&
+          (update->direction == UpdateDirection::kDecrement) == decrement, Error::kSnapshot);
+      if (natives.empty()) budget_.Array(natives, tree_.expressions.size());
+      Require(!natives[flow_.expressions[i]->value], Error::kSnapshot);
+      natives[flow_.expressions[i]->value] = update->symbol;
+    }
     // Check actual writes/captures, independently of allocation decisions.
     // Shared storage permits only this operation's save/update/publication;
     // its later SSA reads remain subject to the common operand proof.
@@ -2254,7 +2272,8 @@ class FlowCheck {
           }
         }
       if (const auto* update = std::get_if<UpdateExpr>(&expression))
-        Require(numeric_symbol(update->symbol) && updates[update->symbol.value] == id, Error::kSnapshot);
+        Require((numeric_symbol(update->symbol) && updates[update->symbol.value] == id) ||
+            (!natives.empty() && natives[i] == update->symbol), Error::kSnapshot);
     }
     for (std::size_t i = 0; i < publications.size(); ++i) {
       budget_.Step(); Require(!publications[i] || published[i], Error::kSnapshot);

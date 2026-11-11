@@ -6,7 +6,10 @@ enum class EvaluationKind : std::uint8_t {
   kRemoved, kRoot, kInline, kInitializer, kEnvironment, kModuleGuard, kElidedPure, kAlias, kNestedLiteral, kClassProjection, kReceiverGuard, kCellGuard, kPhiInput, kLogicalLeft, kLogicalValue, kPredicateSnapshot, kArrayCursor, kGuardedCellRead, kForInEvent, kConcurrentNotification, kForOfEvent, kTemplateConstruction,
   // `o.m(i++)`: an increment/decrement whose input is a postfix ToNumeric's
   // scratch. That scratch holds this result after the ToNumeric expression.
-  kPostfixUpdate
+  kPostfixUpdate,
+  // `o.m(x++)` on a captured binding: the load, update and store that the
+  // conversion's native `x++` performs.
+  kCellUpdate
 };
 enum class TemporaryReason : std::uint8_t {
   kMultipleUses, kEffectSnapshot, kPhiJoin, kParallelCopyCycle,

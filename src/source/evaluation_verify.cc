@@ -515,6 +515,16 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         visits[i] = EvaluationVisit::kDone; continue;
       }
       Require(placement.kind != EvaluationKind::kClassProjection, Error::kOwnership);
+      if (placement.kind == EvaluationKind::kCellUpdate) {
+        // Re-derived: the conversion's native `x++` reads, converts and stores.
+        const auto cell = CellPostfixOwning(graph, plan, analysis::OpId{static_cast<std::uint32_t>(i)});
+        Require(flow == EvaluationFlow::kNormal && cell && !placement.consumer && !placement.temporary &&
+            plan.operations[cell->load.value].kind == EvaluationKind::kCellUpdate &&
+            plan.operations[cell->store.value].kind == EvaluationKind::kCellUpdate &&
+            plan.operations[cell->conversion.value].kind == EvaluationKind::kInline, Error::kOwnership);
+        visits[i] = EvaluationVisit::kDone;
+        continue;
+      }
       if (placement.kind == EvaluationKind::kPostfixUpdate) {
         // Re-derived: the paired ToNumeric is an inline expression whose
         // scratch holds this result; no syntax of its own.
@@ -660,6 +670,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         while (expected < end && (TemplateOwned(plan,{static_cast<std::uint32_t>(expected)}) || graph.ops[expected].life != analysis::ValueLife::kLive ||
                                   BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kArrayCursor ||
                                   BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kPostfixUpdate ||
+                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kCellUpdate ||
                                   ForInOperation(plan, {static_cast<std::uint32_t>(expected)}) || ForOfOperation(plan,{static_cast<std::uint32_t>(expected)}) ||
                                   BeforeLogicalFusion(graph,plan,expected).kind == EvaluationKind::kConcurrentNotification ||
                                   BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kClassProjection ||
@@ -733,6 +744,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               }
               // A postfix update's value is its ToNumeric's scratch, written by
               // that inline expression; the expression has already completed.
+              // Only the native update's own conversion reads its absorbed load.
+              if (placement.kind == EvaluationKind::kCellUpdate) {
+                const auto cell = CellPostfixOwning(graph, plan, *result);
+                Require(cell && cell->load == *result && cell->conversion == frame.op, Error::kOwnership);
+                continue;
+              }
               if (placement.kind == EvaluationKind::kPostfixUpdate) {
                 const auto source = PostfixSource(graph, plan, *result);
                 Require(source && visits[source->value] == EvaluationVisit::kDone, Error::kUnavailableValue);

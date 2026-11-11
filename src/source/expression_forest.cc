@@ -350,7 +350,7 @@ class ForestBuilder {
           continue;
         }
         if (IsAbsentHeritageTransport(graph_, evaluation_, op)) continue;
-        if (evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate ||
+        if (evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[i].kind == EvaluationKind::kCellUpdate ||
             evaluation_.operations[i].kind == EvaluationKind::kAlias)
           continue;
         if (!evaluation_.logical_objects.empty() && evaluation_.logical_objects[i]) continue;
@@ -475,6 +475,15 @@ class ForestBuilder {
               Error::kOwnership);
           const auto iterable = Use(analysis::UseId{op.first_use.value + 1}, origin);
           forest_.operations[i] = Add(SuperCallExpr{SpreadArguments{iterable}}, origin);
+          continue;
+        }
+        if (const auto cell = AbsorbedCellPostfix(graph_, evaluation_, {static_cast<std::uint32_t>(i)})) {
+          // Native `x++` on the captured binding performs the absorbed load,
+          // conversion, update and store; its value is the converted old value.
+          const bool decrement = std::get<analysis::ValueUnary>(graph_.ops[cell->update.value].operation).op ==
+              analysis::UnaryOperator::kDecrement;
+          forest_.operations[i] = Add(UpdateExpr{CellSymbol(cell->load), decrement ? UpdateDirection::kDecrement :
+              UpdateDirection::kIncrement, UpdateResult::kPostfix}, origin);
           continue;
         }
         std::array<ExprId, kFixedExpressionOperands> operands{};

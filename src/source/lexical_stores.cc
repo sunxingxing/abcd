@@ -104,6 +104,20 @@ class StoreCheck {
         ++retained;
         continue;
       }
+      // Native `x++` on this binding (operand-checked against the absorbed
+      // load/update/store): the store's recorded reference is that update.
+      if (const auto* references = flow.original && flow.original->cells ? &flow.original->cells->references : nullptr;
+          cells_ && cells_->operations[operation->value] && references && operation->value < references->size() &&
+          (*references)[operation->value] && (*references)[operation->value]->kind == CellAccessKind::kStore &&
+          !(operation->value < flow.expressions.size() && flow.expressions[operation->value])) {
+        const auto& reference = *(*references)[operation->value];
+        const auto cell = Correspondence(i, *operation, captured);
+        Require(reference.cell == cell && reference.expression.value < tree.expressions.size(), Error::kStore);
+        const auto* update = std::get_if<UpdateExpr>(&tree.expressions[reference.expression.value].expression);
+        Require(update && update->symbol == *flow.cells[cell.value] && update->result == UpdateResult::kPostfix, Error::kStore);
+        ++retained;
+        continue;
+      }
       Require(cells_ && cells_->operations[operation->value] &&
           operation->value < flow.expressions.size() && flow.expressions[operation->value], Error::kStore);
       const auto cell = Correspondence(i, *operation, captured);
@@ -332,9 +346,13 @@ class StoreCheck {
               Error::kStore);
       return *found;
     }
+    // A store absorbed into native `x++` has no expression of its own; its
+    // reference names that update (checked by the caller).
+    const bool own = operation.value < target_.flow.expressions.size() &&
+                     target_.flow.expressions[operation.value].has_value();
     Require(reference->kind == CellAccessKind::kStore &&
-                reference->expression ==
-                    *target_.flow.expressions[operation.value] &&
+                (!own || reference->expression ==
+                    *target_.flow.expressions[operation.value]) &&
                 reference->cell.value < cells.bindings.size(),
             Error::kStore);
     const auto& binding = cells.bindings[reference->cell.value];

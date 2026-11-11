@@ -5,6 +5,13 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：被捕获变量的后缀更新作为调用参数（`o.m(x++)`）（2026-11-12，cc）
+
+- 现象：闭包捕获的变量 `x` 上的 `o.m(x++)` 编译为 LDLEXVAR → TONUMERIC → INC → STLEXVAR → CALL。单元写入是根语句，落在被调用者读取与调用之间，调用计划拒绝。
+- 修正：新增 `EvaluationKind::kCellUpdate`。普通流程中同一块内相邻的 LexicalLoad(c) → ToNumeric → inc/dec → LexicalStore(c)（中间只有别名或已消除的纯操作，读取结果只被 ToNumeric 使用，`inc` 结果只被同一单元的写入使用，写入不是延迟声明，ToNumeric 的旧值另有一个在写入之后的消费者）恰好是原生 `x++` 的语义（读、ToNumeric 调用 `valueOf`、写回旧值 ±1），于是读取、更新、写入被吸收，ToNumeric 内联打印为单元绑定上的 `x++`/`x--`。验证器、`TreeFlow`（原生更新只能出现在被吸收的转换上，符号是该单元的绑定、方向一致）、`TreeOperands`（读取与写入的单元引用都指向这个更新表达式）与 `lexical_stores`（无表达式的写入以其记录的单元引用对应到该更新）各自重新核对。它和普通后缀一样是可撤回的提议。
+- 证据：fixture `postfix_update_arguments` 新增 `captured`、`capturedDown`、`counter`（默认与 -O0，各 120 个用例；上一提交的二进制拒绝）。把方向固定为递增的变异被差分检查捕获。big.abc 12,075 → 12,076（+1，11118099），零回退、零文本变化；3956114 越过此处，失败移到另一方法的不同形状。cohort 零回退、零变化；ctest 仅两个已知失败。
+- 剩余：`let` 绑定在读取与写入之间有 TDZ 检查的形状；phased 流程中的后缀更新。
+
 ## big.abc：后缀提议按更新撤回（`a[i++] = s.charCodeAt(j++)`）（2026-11-11，cc）
 
 - 现象：复制循环 `while (n--) a[i++] = s.charCodeAt(j++)`。`i++` 的旧值是写入的键，消费者在调用之后，键不能跨调用内联，带标记的计划在 `i` 的后缀上失败；整体撤回又丢掉了本可成立的 `j++`，调用计划拒绝。

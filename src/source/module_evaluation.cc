@@ -26,11 +26,13 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
     const auto producer = EvaluationProducer(graph, plan, UseId{static_cast<std::uint32_t>(i)});
     if (!producer) continue;
     const auto id = *producer;
+    // The conversion's native `x++` performs the absorbed load itself.
+    if (plan.operations[id.value].kind == EvaluationKind::kCellUpdate) continue;
     if (const auto* owner = std::get_if<OpId>(&use.owner)) {
       if (IsArrayInitialization(plan, *owner) && use.role != OperandRole::kSource && use.role != OperandRole::kStoredValue) continue;
       if (plan.operations[owner->value].kind == EvaluationKind::kAlias ||
           plan.operations[owner->value].kind == EvaluationKind::kElidedPure ||
-          plan.operations[owner->value].kind == EvaluationKind::kPostfixUpdate) continue;
+          (plan.operations[owner->value].kind == EvaluationKind::kPostfixUpdate || plan.operations[owner->value].kind == EvaluationKind::kCellUpdate)) continue;
       if (!modules.peers.empty() && modules.peers[id.value] == *owner &&
           std::holds_alternative<ValueModuleRead>(graph.ops[id.value].operation)) continue;
       if (!class_projection.empty() && class_projection[owner->value]) continue;
