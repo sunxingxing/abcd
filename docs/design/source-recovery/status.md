@@ -28,6 +28,14 @@
   `probes/results.json`、`scalar-probes/results.json`、`navigation-trace.log`、
   `clean-build.log`、`diagnostic-evidence.json`。本轮没有生产语义改动；完整记录数
   仍为 **12,147**。未重跑整包或恢复暂停的全语料/RSS 任务；目标继续开放。
+- 后续标量跟踪：`trace2-both.log` 将失败定位到 `FindConditionalExpressions`
+  的连续选择路径。可选访问的 phi 同时被 nullish 谓词和原始 keep 边使用；
+  路径要求唯一操作消费者，而已有 `JointSelectionUse` 的 keep 是 phi owner。
+  仅尝试以原 keep owner 和谓词 ancestry 接通该路径的实验仍拒绝（同一
+  CallPlanError:4），没有证明功能修复，已还原。实验差异和结果保存为
+  `joint-experiment.patch`、`joint-experiment/manifest.json`。下一实现必须同时
+  处理嵌套范围内联合使用的消费者绑定、条件化求值和独立验证；不能只扩大
+  路径发现，或把内层条件求值提前到外层条件之前。
 
 ## big.abc：混合 phased 条件选择前缀（2026-11-12，Codex）
 
