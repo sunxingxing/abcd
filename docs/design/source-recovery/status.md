@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：条件字面量阻塞缩减（2026-11-12，Codex）
+
+- `cd95e954` 后针对 NavigationBar record 4167047 / method 4167593 的实际
+  首次失败复核：成员引用 op47 到调用 op125（pc350）经过含条件字段的参数对象。
+  临时诊断确认是 **normal flow**，不是 phased flow；两个相关对象仍为
+  statements form。诊断已移除，重新构建 `abc_structure` 成功。
+- 独立源码缩减共 20 例。14 例对象组合覆盖 normal/try：普通条件嵌套对象
+  两例完整；在条件臂内的对象字段加入 optional/nullish 后，余下 12 例拒绝。
+  清除诊断后的二进制重跑得到相同结果。另六例 normal 对照中，独立 nullish
+  字段、普通嵌套 nullish 字段、条件对象、条件标量 nullish、条件标量 optional
+  均完整；条件标量 `a.x ? a.x?.y ?? "0" : undefined` 仍拒绝。
+  这是导出能力探测，**不是运行等价性验收**。
+- 代码复核明确了须分开处理的组合边界：`ObjectConsumer` 只接收操作 owner，
+  不能将仍为 statements form 的对象接入实际 phi 边；`LiteralEventView` 只
+  索引 expression form，不能给上述对象提供现成事件证明；普通选择路径的
+  子选择入口又要求其前缀已获得求值所有权。对象分配、条件字段、外层 phi
+  形成待证明的依赖链。应从实际 def-use/控制依赖组合完整构造事件与选择证书，
+  不得直接删除外部使用、覆盖或效果顺序检查。标量 optional+nullish 的失败
+  独立存在，不能把所有失败归因于对象路径。
+- 证据在 `build/review/codex-big-condition-literals/`：`probes.py`、
+  `probes/results.json`、`scalar-probes/results.json`、`navigation-trace.log`、
+  `clean-build.log`、`diagnostic-evidence.json`。本轮没有生产语义改动；完整记录数
+  仍为 **12,147**。未重跑整包或恢复暂停的全语料/RSS 任务；目标继续开放。
+
 ## big.abc：混合 phased 条件选择前缀（2026-11-12，Codex）
 
 - 接续 `c4be8da1`。候选发现按原始正常 CFG 后序关闭内层完整 phi 选择，
