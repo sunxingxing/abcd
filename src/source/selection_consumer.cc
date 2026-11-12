@@ -2,8 +2,48 @@
 #include "tree_checks.h"
 namespace abcd::source {
 using namespace analysis;
+SelectionCorridors::SelectionCorridors(const ValueProgram& graph,TreeCheckBudget& budget) {
+    budget.Array(previous, graph.blocks.size());
+    budget.Array(corridor, graph.blocks.size()); budget.Array(position, graph.blocks.size());
+    budget.Array(tails, graph.blocks.size());
+    std::vector<std::size_t> incoming;
+    std::vector<std::optional<WorkBlockId>> next;
+    std::vector<std::uint8_t> predecessors, visited;
+    budget.Array(incoming, graph.blocks.size()); budget.Array(next, graph.blocks.size());
+    budget.Array(predecessors, graph.blocks.size()); budget.Array(visited, graph.blocks.size());
+    for (const auto& edge : graph.edges) { budget.Step(); ++incoming[edge.target.value]; }
+    // A sole ordinary successor and sole incoming edge prove equal execution
+    // counts along a linear corridor. Edge polarity and physical block order
+    // do not define it. Resume/exception transfers and closed cycles stay out.
+    for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
+      budget.Step(); const auto& block = graph.blocks[b];
+      if (block.edge_count != 1) continue;
+      const auto& edge = graph.edges[block.first_edge.value];
+      if ((edge.kind != FlowEdgeKind::kTaken && edge.kind != FlowEdgeKind::kFallthrough) ||
+          incoming[edge.target.value] != 1) continue;
+      next[b] = edge.target; predecessors[edge.target.value] = 1;
+    }
+    for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
+      budget.Step(); if (predecessors[root]) continue;
+      auto block = WorkBlockId{static_cast<std::uint32_t>(root)};
+      std::size_t rank = 0;
+      for (;;) {
+        budget.Step(); RequireTree(!visited[block.value],TreeStructureError::kOwnership); visited[block.value] = 1;
+        corridor[block.value] = WorkBlockId{static_cast<std::uint32_t>(root)}; position[block.value] = rank++;
+        if (!next[block.value]) break;
+        const auto following = *next[block.value];
+        previous[following.value] = block; block = following;
+      }
+      tails[root]=block;
+    }
+}
+bool SelectionCorridors::Follows(WorkBlockId start,WorkBlockId end) const {
+  return start==end || (corridor[start.value] && corridor[start.value]==corridor[end.value] &&
+      position[start.value]<position[end.value]);
+}
+
 SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const SelectionRegion& region,
-    TreeCheckBudget& budget, const SelectionRegion* logical_left) {
+    TreeCheckBudget& budget, const SelectionRegion* logical_left, const SelectionCorridors* corridors) {
   SelectionConsumer result;
   const auto refuse = [&](SelectionExitReason reason, UseId witness) {
     result.kind = reason == SelectionExitReason::kSnapshot ? SelectionExitKind::kSnapshot : SelectionExitKind::kMaterialized;
@@ -24,7 +64,9 @@ SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const Selecti
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
     if (!owner) return refuse(SelectionExitReason::kPhiUse, *use);
     if (result.use) return refuse(SelectionExitReason::kMultipleUses, *use);
-    if (graph.ops[owner->value].block != region.join) return refuse(SelectionExitReason::kCrossBlock, *use);
+    if (graph.ops[owner->value].block != region.join &&
+        (!corridors || !corridors->Follows(region.join,graph.ops[owner->value].block)))
+      return refuse(SelectionExitReason::kCrossBlock, *use);
     if (logical_left && *use != graph.ops[logical_left->boolean.value].first_use)
       return refuse(SelectionExitReason::kProtocolRole, *use);
     const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);

@@ -21,7 +21,16 @@ struct SelectionConsumer {
     return kind == SelectionExitKind::kUnique || kind == SelectionExitKind::kPredicateKeep ? use : std::nullopt;
   }
 };
+// Shared normal CFG equality-of-execution index. Single-entry/single-successor
+// corridors preserve availability and execution count, independent of layout.
+// They do not prove effect order; each consumer still seals its effect domain.
+struct SelectionCorridors {
+  std::vector<std::optional<analysis::WorkBlockId>> previous, corridor, tails;
+  std::vector<std::size_t> position;
+  SelectionCorridors(const analysis::ValueProgram&,TreeCheckBudget&);
+  bool Follows(analysis::WorkBlockId start,analysis::WorkBlockId end) const;
+};
 SelectionConsumer FindSelectionConsumer(const analysis::ValueProgram&, const SelectionRegion&,
-    TreeCheckBudget&, const SelectionRegion* logical_left = nullptr);
+    TreeCheckBudget&, const SelectionRegion* logical_left = nullptr, const SelectionCorridors* = nullptr);
 }
 #endif

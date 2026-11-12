@@ -183,7 +183,16 @@ std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const ObjectInit&
     if (use.life != ValueLife::kLive) continue;
     const auto* owner = std::get_if<OpId>(&use.owner);
     if (owner && index.fields[owner->value] == object.allocation && *at == graph.ops[owner->value].first_use) continue;
-    if (external || !owner || *owner <= last) return {};
+    if (external) return {};
+    if (!owner) {
+      const auto* phi=std::get_if<ValueId>(&use.owner);
+      const auto* edge=use.incoming?std::get_if<EdgeId>(&*use.incoming):nullptr;
+      const auto* definition=phi?std::get_if<PhiDefinition>(&graph.values[phi->value].origin):nullptr;
+      if(!definition || !edge || use.role!=OperandRole::kPhiInput ||
+          graph.edges[edge->value].target!=definition->block) return {};
+      external=*at; continue;
+    }
+    if (*owner <= last) return {};
     const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
     if (!shape || shape->NeedsSnapshot(use.role) || use.role == OperandRole::kReceiver ||
         PredicateSnapshot(graph, graph.ops[owner->value], use.operand)) return {};
@@ -208,8 +217,8 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
     const auto use = ObjectConsumer(graph, object, *plan.literals, index, uses, budget);
     index.object_consumers[i] = use; index.object_roots[i] = object.allocation;
     if (use) {
-      const auto& occurrence = graph.uses[use->value]; const auto owner = std::get<OpId>(occurrence.owner);
-      const auto parent = index.fields[owner.value];
+      const auto& occurrence = graph.uses[use->value]; const auto* owner = std::get_if<OpId>(&occurrence.owner);
+      const auto parent = owner ? index.fields[owner->value] : std::nullopt;
       if (parent && parent->value < i && occurrence.role == OperandRole::kStoredValue &&
           index.object_consumers[parent->value]) index.object_roots[i] = index.object_roots[parent->value];
     }
@@ -237,7 +246,7 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
   }
 }
 SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const SelectionRegion> regions, TreeCheckBudget& budget, std::span<const JointSelectionUse> joints = {}) {
+    std::span<const SelectionRegion> regions, TreeCheckBudget& budget, const SelectionCorridors& corridors, std::span<const JointSelectionUse> joints = {}) {
   SelectionIndex index;
   budget.Array(index.headers, graph.blocks.size()); budget.Array(index.objects, graph.ops.size());
   budget.Array(index.consumers, graph.ops.size()); budget.Array(index.fields, graph.ops.size());
@@ -282,7 +291,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     budget.Step(); if (region.parent || !region.complete_phi) continue;
     const auto next = index.headers[region.join.value];
     const auto* logical_left = next && !regions[*next].consequent && regions[*next].left == region.merged ? &regions[*next] : nullptr;
-    index.consumers[region.branch.value] = FindSelectionConsumer(graph, region, budget, logical_left);
+    index.consumers[region.branch.value] = FindSelectionConsumer(graph, region, budget, logical_left, &corridors);
     auto& consumer=index.consumers[region.branch.value];
     if(consumer.reason==SelectionExitReason::kCrossBlock && consumer.witness && !consumer.use) {
       const auto& use=graph.uses[consumer.witness->value];
@@ -473,13 +482,31 @@ std::vector<std::size_t> SelectionOrder(const ValueProgram& graph, std::span<con
   });
   return order;
 }
-struct SelectedObject { OpId allocation; std::span<const OpId> allocations, definitions; UseId consumer; };
+// A construction may finish at an ordinary operand or at its original phi
+// edge. The edge remains an edge: no synthetic operation/consumer is invented.
+struct SelectedObject {
+  OpId allocation;
+  std::span<const OpId> allocations, definitions;
+  UseId consumer;
+  std::variant<OpId,EdgeId> exit;
+};
+OpId ObjectTail(const ValueProgram& graph,const SelectedObject& object) {
+  if(const auto* op=std::get_if<OpId>(&object.exit))return *op;
+  const auto& block=graph.blocks[graph.edges[std::get<EdgeId>(object.exit).value].source.value];
+  return OpId{block.first_op.value+block.op_count-1};
+}
+EvaluationKind ObjectPlacement(const ValueProgram& graph,UseId use) {
+  return std::holds_alternative<ValueId>(graph.uses[use.value].owner)?EvaluationKind::kPhiInput:EvaluationKind::kInline;
+}
+struct DomainIndex;
+bool CorridorAfter(const DomainIndex&,WorkBlockId,WorkBlockId);
+WorkBlockId CorridorTail(const DomainIndex&,WorkBlockId);
 // Follow adjacent complete selections and intervening ordinary definitions in
 // original field order. Only the first-selection candidate visits the object's
 // fields/use chain; no per-field whole-object or whole-CFG search is needed.
 std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const SelectionRegion> regions, const SelectionIndex& index,
-    const std::vector<SelectionBlock>& used, std::vector<const SelectionRegion*>& route, TreeCheckBudget& budget) {
+    const std::vector<SelectionBlock>& used, std::vector<const SelectionRegion*>& route, TreeCheckBudget& budget, const DomainIndex& domain_index) {
   const auto first_use = index.consumers[route.front()->branch.value].InlineUse();
   if (!first_use || !plan.literals) return {};
   if (!index.selection_fields[route.front()->branch.value]) return {};
@@ -507,7 +534,10 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     if (index.ambiguous_fields[definition.value]) return {};
     const auto& field = graph.ops[definition.value];
     while (field.block != block) {
-      budget.Step(); const auto next = index.headers[block.value];
+      budget.Step();
+      if(CorridorAfter(domain_index,block,field.block)){block=field.block;break;}
+      block=CorridorTail(domain_index,block);
+      const auto next = index.headers[block.value];
       if (!next) return {};
       const auto& region = regions[*next];
       if (index.selection_fields[region.branch.value] != definition || !Available(graph, region, used)) return {};
@@ -530,19 +560,36 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   if (!selected) return {};
   const auto external = index.object_consumers[allocation.value];
   if (!external) return {};
-  const auto owner = std::get<OpId>(graph.uses[external->value].owner);
-  if (graph.ops[owner.value].block != route.back()->join || owner <= definitions.back()) return {};
+  const auto& occurrence=graph.uses[external->value];
+  std::variant<OpId,EdgeId> exit;
+  if(const auto* owner=std::get_if<OpId>(&occurrence.owner)) {
+    if(graph.ops[owner->value].block!=route.back()->join || *owner<=definitions.back())return {};
+    exit=*owner;
+  } else {
+    const auto* edge=occurrence.incoming?std::get_if<EdgeId>(&*occurrence.incoming):nullptr;
+    if(!edge)return {};
+    const auto& transfer=graph.edges[edge->value];
+    const auto& tail=graph.blocks[transfer.source.value];
+    // Moving a private construction to its phi input must preserve execution
+    // count. This original edge is the tail's only normal completion; Domain
+    // proves the equal-count corridor and the entire ordered suffix.
+    if(!CorridorAfter(domain_index,route.back()->join,transfer.source) ||
+        !tail.op_count || tail.edge_count!=1 || tail.first_edge!=*edge ||
+        (transfer.kind!=FlowEdgeKind::kTaken && transfer.kind!=FlowEdgeKind::kFallthrough))return {};
+    exit=*edge;
+  }
   for (const auto id : allocations) {
     budget.Step();
     if (!storage(id) || !index.object_consumers[id.value]) return {};
   }
-  return SelectedObject{allocation, allocations, definitions, *external};
+  return SelectedObject{allocation, allocations, definitions, *external, exit};
 }
 // A root literal allocation with an external consumer and its own field
 // group (the same storage ObjectRoute admits).
 bool LiteralAllocation(const ValueProgram& graph, const EvaluationPlan& plan, const SelectionIndex& index, OpId id) {
   if (!plan.literals || !index.object_consumers[id.value] || !index.object_roots[id.value] ||
-      *index.object_roots[id.value] != id) return false;
+      *index.object_roots[id.value] != id ||
+      !std::holds_alternative<OpId>(graph.uses[index.object_consumers[id.value]->value].owner)) return false;
   const auto& group = index.groups[id.value];
   // Nested aggregates (`[[k, v]]`) share the root's group, as in ObjectRoute.
   if (!group.field_count || !group.object_count) return false;
@@ -572,57 +619,32 @@ std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const E
           std::find(owners.begin(), owners.end(), field) == owners.end()) return {};
     }
     found = SelectedObject{owner, std::span(index.group_objects).subspan(group.first_object, group.object_count),
-        definitions, *index.object_consumers[owner.value]};
+        definitions, *index.object_consumers[owner.value], std::get<OpId>(graph.uses[index.object_consumers[owner.value]->value].owner)};
   }
   return found;
 }
-struct DomainIndex {
+struct DomainIndex : SelectionCorridors {
   std::vector<std::uint8_t> blocks, owners, needed;
   std::vector<OpId> needed_ops;
   std::vector<WorkBlockId> order;
   std::vector<std::uint32_t> starts;
-  std::vector<std::optional<WorkBlockId>> previous, corridor;
-  std::vector<std::size_t> position;
   std::vector<std::optional<OpId>> values;
   std::vector<std::optional<UseId>> branches;
-  DomainIndex(const ValueProgram& graph, TreeCheckBudget& budget) {
+  DomainIndex(const ValueProgram& graph, TreeCheckBudget& budget) : SelectionCorridors(graph,budget) {
     budget.Array(blocks, graph.blocks.size()); budget.Array(owners, graph.ops.size());
     budget.Array(values, graph.values.size()); budget.Array(branches, graph.ops.size());
     budget.Array(needed, graph.ops.size()); budget.Array(needed_ops, graph.ops.size()); needed_ops.clear();
     budget.Array(order, graph.blocks.size()); order.clear();
-    budget.Array(starts, graph.blocks.size()); budget.Array(previous, graph.blocks.size());
-    budget.Array(corridor, graph.blocks.size()); budget.Array(position, graph.blocks.size());
-    std::vector<std::size_t> incoming;
-    std::vector<std::optional<WorkBlockId>> next;
-    std::vector<std::uint8_t> predecessors, visited;
-    budget.Array(incoming, graph.blocks.size()); budget.Array(next, graph.blocks.size());
-    budget.Array(predecessors, graph.blocks.size()); budget.Array(visited, graph.blocks.size());
-    for (const auto& edge : graph.edges) { budget.Step(); ++incoming[edge.target.value]; }
-    // A sole ordinary successor and sole incoming edge prove equal execution
-    // counts along a linear corridor. Edge polarity and physical block order
-    // do not define it. Resume/exception transfers and closed cycles stay out.
-    for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-      budget.Step(); const auto& block = graph.blocks[b];
-      if (block.edge_count != 1) continue;
-      const auto& edge = graph.edges[block.first_edge.value];
-      if ((edge.kind != FlowEdgeKind::kTaken && edge.kind != FlowEdgeKind::kFallthrough) ||
-          incoming[edge.target.value] != 1) continue;
-      next[b] = edge.target; predecessors[edge.target.value] = 1;
-    }
-    for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
-      budget.Step(); if (predecessors[root]) continue;
-      auto block = WorkBlockId{static_cast<std::uint32_t>(root)};
-      std::size_t rank = 0;
-      for (;;) {
-        budget.Step(); Require(!visited[block.value]); visited[block.value] = 1;
-        corridor[block.value] = WorkBlockId{static_cast<std::uint32_t>(root)}; position[block.value] = rank++;
-        if (!next[block.value]) break;
-        const auto following = *next[block.value];
-        previous[following.value] = block; block = following;
-      }
-    }
+    budget.Array(starts, graph.blocks.size());
+
   }
 };
+bool CorridorAfter(const DomainIndex& index,WorkBlockId start,WorkBlockId end) {
+  return index.Follows(start,end);
+}
+WorkBlockId CorridorTail(const DomainIndex& index,WorkBlockId block) {
+  return index.corridor[block.value] ? *index.tails[index.corridor[block.value]->value] : block;
+}
 // The selection's consumer may itself be an inline operand of a larger
 // expression in the same block (e.g. the argument call of `o.f(G(x?.y))`).
 // That whole expression is the transformation's final consumer: its earlier
@@ -667,7 +689,7 @@ class Domain {
       std::span<const SelectionRegion* const> route, std::vector<Interval>& intervals,
       DomainIndex& index, const std::vector<SelectionBlock>& used, TreeCheckBudget& budget, std::optional<SelectedObject> object = {}, std::span<const OpId> reference_owners = {}, std::optional<OpId> reference = {})
       : graph_(graph), plan_(plan), selections_(selections), route_(route), intervals_(intervals), index_(index), budget_(budget), object_(object),
-        last_owner_(LogicalOwner(graph, plan, object ? std::optional{object->consumer} :
+        last_owner_(object ? ObjectTail(graph,*object) : LogicalOwner(graph, plan,
             selections.consumers[route.back()->branch.value].InlineUse(), route.back()->branch)) {
     witness_ = EvaluationAt(graph_, plan_, last_owner_, EvaluationObligation::kLogicalJoin);
     const auto owner_block=graph.ops[last_owner_.value].block;
@@ -708,7 +730,7 @@ class Domain {
       const auto first = index_.order.size();
       auto at = route[r]->header;
       index_.order.push_back(at); index_.starts[at.value] = 0;
-      if (!reference_owners.empty()) {
+      if (!reference_owners.empty() || object_) {
         // Restore intervening sole-entry normal corridors. This proves split
         // blocks by their edges, never by physical block/operation adjacency.
         while (at != route[r-1]->join) {
@@ -743,7 +765,7 @@ class Domain {
       index_.owners[owner.value] = 1;
     }
     if (object_) {
-      index_.owners[std::get<OpId>(graph.uses[object_->consumer.value].owner).value] = 1;
+      index_.owners[last_owner_.value] = 1;
       for (const auto field : object_->definitions) index_.owners[field.value] = 1;
     }
     for (const auto owner : chain_) { budget_.Step(); index_.owners[owner.value] = 1; }
@@ -760,7 +782,7 @@ class Domain {
     for (const auto block : index_.order) index_.blocks[block.value] = 0;
     index_.order.clear();
     if (object_) {
-      index_.owners[std::get<OpId>(graph_.uses[object_->consumer.value].owner).value] = 0;
+      index_.owners[last_owner_.value] = 0;
       for (const auto field : object_->definitions) index_.owners[field.value] = 0;
     }
     for (const auto owner : chain_) index_.owners[owner.value] = 0;
@@ -807,6 +829,10 @@ class Domain {
     // already own them). Each unique selection occurrence must actually pass
     // the reverse interval proof before any member is published. The forward
     // verifier independently accounts for those same occurrences.
+    if(object_ && std::holds_alternative<EdgeId>(object_->exit)) {
+      if(!Inside(object_->allocation) || intervals_[object_->allocation.value].end!=serial)return false;
+      ++objects_consumed;
+    }
     return selections_consumed == route_.size() &&
         (!object_ || (objects_consumed == object_->allocations.size() && definition == object_->definitions.size()));
   }
@@ -828,9 +854,9 @@ class Domain {
           const auto producer = Producer(occurrence); if (!producer || !Inside(*producer)) continue;
           const auto& placement = plan_.operations[producer->value];
           if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer != use) continue;
-          if (placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kLogicalLeft &&
-              placement.kind != EvaluationKind::kLogicalValue && placement.kind != EvaluationKind::kPredicateSnapshot) continue;
           const bool base = field && selections_.fields[id.value] == *producer;
+          if (!base && placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kLogicalLeft &&
+              placement.kind != EvaluationKind::kLogicalValue && placement.kind != EvaluationKind::kPredicateSnapshot) continue;
           witness_ = EvaluationAt(graph_, plan_, *producer, EvaluationObligation::kOperandOwnership);
           witness_.use = witness_.expected_consumer = use; witness_.expected_owner = OperationLocation(graph_, id);
           Require(base || placement.consumer == use);
@@ -857,6 +883,13 @@ class Domain {
       }
     }
     Require(!object_ || definition == object_->definitions.size());
+    if(object_ && std::holds_alternative<EdgeId>(object_->exit)) {
+      const auto allocation=object_->allocation;
+      Require(Inside(allocation) && intervals_[allocation.value].end==serial && !consumed[allocation.value]);
+      const auto& placement=plan_.operations[allocation.value];
+      Require(placement.kind==EvaluationKind::kPhiInput && placement.consumer==object_->consumer && !placement.temporary);
+      consumed[allocation.value]=1;
+    }
   }
  private:
   EvaluationEvidence witness_;
@@ -1184,8 +1217,8 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
   if(!unmet)return;
   const auto proposals=FindJointSelectionUses(graph,plan,budget);if(proposals.empty())return;
   const auto regions=Regions(graph,plan,budget,proposals);
-  const auto index=IndexSelections(graph,plan,regions,budget,proposals);
   DomainIndex domain_index(graph,budget);
+  const auto index=IndexSelections(graph,plan,regions,budget,domain_index,proposals);
   const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget,true);
   const ReferenceRouteIndex literal_references(graph,plan,regions,index,budget,true,true);
   const ReferencePrefixIndex plain_prefixes(graph,regions,plain_references,budget);
@@ -1227,7 +1260,7 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
       for (const auto allocation : object->allocations) {
         budget.Step(); const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
         plan.logical_objects[allocation.value] = plan.literals->definitions[literal.first + literal.count - 1];
-        plan.operations[allocation.value] = {EvaluationKind::kInline, index.object_consumers[allocation.value], {}};
+        plan.operations[allocation.value] = {ObjectPlacement(graph,*index.object_consumers[allocation.value]), index.object_consumers[allocation.value], {}};
       }
       for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
     }
@@ -1314,7 +1347,8 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
 }
 void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   const auto regions = Regions(graph, plan, budget); if (regions.empty()) return;
-  const auto index = IndexSelections(graph, plan, regions, budget); DomainIndex domain_index(graph, budget);
+  DomainIndex domain_index(graph, budget);
+  const auto index = IndexSelections(graph, plan, regions, budget, domain_index);
   std::vector<Interval> intervals; std::vector<SelectionBlock> used;
   std::vector<std::uint8_t> attempted_chains;
   std::vector<std::pair<OpId, UseId>> selected; std::vector<const SelectionRegion*> route;
@@ -1329,7 +1363,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     if (!index.consumers[region.branch.value].InlineUse() || index.consumers[region.branch.value].reference_only) continue;
     if (!Available(graph, region, used)) continue;
     selected.clear(); route.clear(); route.push_back(&region);
-    auto object = ObjectRoute(graph, plan, regions, index, used, route, budget);
+    auto object = ObjectRoute(graph, plan, regions, index, used, route, budget, domain_index);
     if (object && !Domain(graph, plan, index, route, intervals, domain_index, used, budget, object).Build(selected)) object.reset();
     if (!object) {
       selected.clear(); route.resize(1);
@@ -1353,7 +1387,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       for (const auto allocation : object->allocations) {
         budget.Step(); const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
         plan.logical_objects[allocation.value] = plan.literals->definitions[literal.first + literal.count - 1];
-        plan.operations[allocation.value] = {EvaluationKind::kInline, index.object_consumers[allocation.value], {}};
+        plan.operations[allocation.value] = {ObjectPlacement(graph,*index.object_consumers[allocation.value]), index.object_consumers[allocation.value], {}};
       }
       for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
     }
@@ -1367,6 +1401,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       // The consumed join prefix ends at the domain's final consumer.
       used[selected_region->join.value].prefix_end = selected_region == route.back() && !object
           ? InlineAncestors(graph, plan, std::get<OpId>(graph.uses[consumer.value].owner), budget)
+          : selected_region==route.back() && object ? ObjectTail(graph,*object)
           : std::get<OpId>(graph.uses[consumer.value].owner);
     }
     for (const auto& [producer, use] : selected) { budget.Step(); plan.operations[producer.value] = {EvaluationKind::kInline, use, {}}; }
@@ -1409,7 +1444,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       for (const auto allocation : object->allocations) {
         budget.Step(); const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
         plan.logical_objects[allocation.value] = plan.literals->definitions[literal.first + literal.count - 1];
-        plan.operations[allocation.value] = {EvaluationKind::kInline, index.object_consumers[allocation.value], {}};
+        plan.operations[allocation.value] = {ObjectPlacement(graph,*index.object_consumers[allocation.value]), index.object_consumers[allocation.value], {}};
       }
       for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
     }
@@ -1458,8 +1493,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   // Validate the untrusted certificate census before any region view indexes
   // its value/keep identities. Range/owner mutations must be typed refusals.
   VerifyJointSelectionUses(graph, plan, plan.joint_selection_uses, budget);
-  const auto regions = Regions(graph, plan, budget); const auto index = IndexSelections(graph, plan, regions, budget, plan.joint_selection_uses);
-  DomainIndex domain_index(graph, budget);
+  const auto regions = Regions(graph, plan, budget); DomainIndex domain_index(graph, budget);
+  const auto index = IndexSelections(graph, plan, regions, budget, domain_index, plan.joint_selection_uses);
   std::vector<Interval> intervals; std::vector<SelectionBlock> used;
   std::vector<std::uint8_t> consumed, values, objects;
   std::vector<const SelectionRegion*> route;
@@ -1551,7 +1586,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     if (!plan.logical_values[region.merged.value] || values[region.merged.value]) continue;
     Require(Available(graph, region, used) && index.consumers[region.branch.value].InlineUse());
     route.clear(); route.push_back(&region);
-    auto object = ObjectRoute(graph, plan, regions, index, used, route, budget);
+    auto object = ObjectRoute(graph, plan, regions, index, used, route, budget, domain_index);
     if (object && (plan.logical_objects.empty() || !plan.logical_objects[object->allocation.value])) object.reset();
     if (!object) {
       route.resize(1);
@@ -1566,7 +1601,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       for (const auto allocation : object->allocations) {
         budget.Step(); objects[allocation.value] = 1;
         const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
-        Require(plan.operations[allocation.value].kind == EvaluationKind::kInline &&
+        Require(plan.operations[allocation.value].kind == ObjectPlacement(graph,*index.object_consumers[allocation.value]) &&
             plan.operations[allocation.value].consumer == index.object_consumers[allocation.value] &&
             !plan.operations[allocation.value].temporary &&
             plan.logical_objects[allocation.value] == plan.literals->definitions[literal.first + literal.count - 1]);
@@ -1593,7 +1628,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       budget.Step(); used[selected_region->header.value].header = true;
       const auto consumer = selected_region == route.back() && object ? object->consumer :
           *index.consumers[selected_region->branch.value].InlineUse();
-      used[selected_region->join.value].prefix_end = std::get<OpId>(graph.uses[consumer.value].owner);
+      used[selected_region->join.value].prefix_end = selected_region==route.back() && object
+          ? ObjectTail(graph,*object) : std::get<OpId>(graph.uses[consumer.value].owner);
     }
   }
   for (const auto& region : regions) {

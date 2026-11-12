@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const [original, emitted] = process.argv.slice(2);
+let generation = 0;
+async function run(path) {
+  const source = readFileSync(path, 'utf8') + '\n//' + generation++;
+  const mod = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  const results = [];
+  for (const name of Object.keys(mod).sort())
+  for (const condition of [false, true, 0, 1, null, {}])
+  for (const y of [undefined, null, false, 0, '', 7, NaN])
+  for (const z of [undefined, null, false, 0, '', 7, NaN])
+  for (const mode of ['none', 'callee1', 'callee2', 'y', 'z', 'invoke1', 'invoke2',
+      'replace', 'noncallable', 'null-object', 'null-argument']) {
+    const log = [];
+    const o = {};
+    let reads = 0, calls = 0;
+    const method = version => ({configurable: true, get() {
+      ++reads; log.push(['callee', reads, version]);
+      if (mode === 'callee'+reads) throw new Error(mode);
+      if (mode === 'noncallable') return 1;
+      return function(value) {
+        ++calls; log.push(['invoke', calls, version, this === o, value]);
+        if (mode === 'invoke'+calls) throw new Error(mode);
+        return value;
+      };
+    }});
+    Object.defineProperty(o, 'm', method(0));
+    const a = {};
+    for (const [key, value] of [['y', y], ['z', z]]) Object.defineProperty(a, key, {get() {
+      log.push(key);
+      if (mode === key) throw new Error(mode);
+      if (mode === 'replace') Object.defineProperty(o, 'm', method(key));
+      return value;
+    }});
+    try {
+      const result = mod[name](mode === 'null-object' ? null : o,
+          mode === 'null-argument' ? null : a, condition);
+      results.push({log, result,
+        descriptors: result === undefined ? [] : Object.entries(Object.getOwnPropertyDescriptors(result))});
+    } catch (error) {
+      results.push({log, error: error instanceof TypeError ? [error.name] : [error.name, error.message]});
+    }
+  }
+  return results;
+}
+const expected = await run(original), actual = await run(emitted);
+assert.equal(actual.length, expected.length);
+for (let i = 0; i < expected.length; ++i) assert.deepEqual(actual[i], expected[i], `case ${i}`);
+console.log(JSON.stringify({cases: expected.length, passed: true}));
