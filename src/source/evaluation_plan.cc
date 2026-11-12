@@ -9,7 +9,6 @@
 
 #include "assignment_values.h"
 #include "call_plan.h"
-#include "call_spread_inputs.h"
 #include "evaluation_aliases.h"
 #include "evaluation_failure.h"
 #include "evaluation_flow.h"
@@ -437,16 +436,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             pinned[result->op.value] = 1;
       }
     }
-    TreeCheckBudget spread_budget({bytes,work});
-    const auto spread_inputs = IndexCallSpreadInputs(graph, plan, spread_budget);
-    admit(spread_budget.Bytes(),1); step(spread_budget.Work());
     if (const auto* arrays = ArrayInitializations(plan)) {
       for (std::size_t i = 0; i < arrays->nested.size(); ++i) {
         step(); if (arrays->nested[i]) plan.operations[i] = {EvaluationKind::kNestedLiteral, arrays->nested[i], {}};
       }
       for (const auto& array : arrays->arrays) {
-        step(); literal_allocations[array.allocation.value] = 1; pinned[array.allocation.value] =
-            spread_inputs.empty() || !spread_inputs[array.allocation.value];
+        // The verified private initialization is one native array expression.
+        // Common use/reference and effect-order proofs select its consumer;
+        // APPLY is not the only syntax that can consume that expression.
+        // Preserve any enclosing literal's existing operand ownership pin.
+        step(); literal_allocations[array.allocation.value] = 1;
       }
       for (const auto& item : arrays->steps) {
         step(); plan.operations[item.operation.value] = {item.value ? EvaluationKind::kInitializer : EvaluationKind::kArrayCursor, {}, {}};

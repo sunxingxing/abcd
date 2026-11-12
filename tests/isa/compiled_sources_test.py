@@ -62,6 +62,7 @@ phased_optional_chains (two-link optional chains as member-call arguments in asy
 postfix_update_arguments (postfix `i++` / `i--` as member-call arguments, with the binding read afterwards) and
 phased_guarded_selections (optional chains on and after TDZ-checked captured bindings, in try and async) and
 await_call_arguments (`await` as member-call arguments, callee read before the suspension, in and outside try) and
+spread_receiver_arguments (private array spreads used as member receivers and ordinary call arguments) and
 phased_nested_nullish_operands (`e?.stack ?? ""` as an operand of `+` in member-call arguments, in async and try; default build) and
 phased_chained_selections (`||` / `&&` chains as member-call arguments in try and async) and
 captured_spread_operands (array and call spreads of captured, initialized bindings) and
@@ -120,6 +121,7 @@ SUITES = {'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mj
           'postfix_update_arguments': 'postfix_update_arguments.mjs',
           'phased_guarded_selections': 'phased_guarded_selections.mjs',
           'await_call_arguments': 'await_call_arguments.mjs',
+          'spread_receiver_arguments': 'spread_receiver_arguments.mjs',
           'phased_nested_nullish_operands': 'phased_nested_nullish_operands.mjs',
           'phased_nullish_selections': 'phased_nullish_selections.mjs',
           'phased_guarded_throw_arguments': 'phased_guarded_throw_arguments.mjs',

@@ -2,18 +2,18 @@
 
 ## 最新复验（2026-11-12）
 
-接续 Claude Code 后完成 await 操作数恢复及两条回退修正。相同输入的完整记录数
-从 **12,108 增至 12,125**，新增 **17**，**零回退**；仍有 **1,794** 条拒绝，
-另有 **55** 条非执行记录，总计 **13,974**，可执行记录完整率 **87.11%**。
+在 await 操作数恢复后，继续解除已验证私有展开数组的消费者限制。相同输入的
+完整记录数从 **12,125 增至 12,131**，新增 **6**，**零回退**；仍有 **1,788** 条拒绝，
+另有 **55** 条非执行记录，总计 **13,974**，可执行记录完整率 **87.15%**。
 所有已发布源码通过语法检查。整应用运行等价和全部记录恢复仍未完成。
 
-两个有界分片的导出、合并及语法检查耗时 **432.7 秒**；两个 CLI 的峰值 RSS
-之和为 **518,012,928 字节**（保守合计上界）。固定回归 65/65、定向 4/4、
-编译样例 129 个 ABC 全部通过。详细边界及剩余类别见 [status.md](status.md)。
+两个有界分片的导出、合并及语法检查耗时 **429.6 秒**；两个 CLI 的峰值 RSS
+之和为 **522,731,520 字节**（保守合计上界）。固定回归 65/65、定向 10/10、
+编译样例 133 个 ABC 全部通过。详细边界及剩余类别见 [status.md](status.md)。
 
-本地最终输出：`build/review/codex-big-resume/big-final/`；比较清单：
-`build/review/codex-big-resume/accepted-comparison.json`；测量与语法结果：
-`build/review/codex-big-resume/big-final-summary.json`。以下保留历史基线。
+本地最终输出：`build/review/codex-big-call/big-final/`；比较清单：
+`build/review/codex-big-call/accepted-comparison.json`；测量与语法结果：
+`build/review/codex-big-call/big-final-summary.json`。以下保留历史基线。
 
 ## 输入与复现
 

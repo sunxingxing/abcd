@@ -5,7 +5,6 @@
 #include "../analysis/value_edits.h"
 #include "abcd/analysis/exception_throw_domain.h"
 #include "assignment_values.h"
-#include "call_spread_inputs.h"
 #include "derived_native_protocol.h"
 #include "environment_renewal_binding.h"
 #include "evaluation_aliases.h"
@@ -276,9 +275,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       admit(graph.ops.size(),sizeof(std::optional<analysis::OpId>));literal_projection.resize(graph.ops.size());
       for(std::size_t i=0;i<graph.ops.size();++i){step();literal_projection[i]=plan.templates->owners[i]?plan.templates->owners[i]:(plan.class_projection.owners.empty()?std::nullopt:plan.class_projection.owners[i]);}projected_literals=literal_projection;
     }
-    TreeCheckBudget spread_budget({bytes,work});
-    const auto spread_inputs = IndexCallSpreadInputs(graph, plan, spread_budget);
-    admit(spread_budget.Bytes(),1); step(spread_budget.Work());
     if (const auto* arrays = ArrayInitializations(plan)) {
       const auto proof = VerifyArrayInitializationStructure(graph, *arrays, {bytes, work}, &plan);
       if (const auto* error = std::get_if<ArrayInitializationError>(&proof)) return
@@ -292,8 +288,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       }
       projected_literals = literal_projection;
       for (const auto& array : arrays->arrays) {
-        step(); literal_allocations[array.allocation.value] = 1; pinned[array.allocation.value] =
-            spread_inputs.empty() || !spread_inputs[array.allocation.value];
+        // Recompute observations of the same verified construction atom;
+        // ordinary ownership/order verification, not a consumer whitelist,
+        // proves whether its one native expression can be inline.
+        step(); literal_allocations[array.allocation.value] = 1;
       }
       for (const auto& item : arrays->steps) if (item.value) {
         step(); const auto operand = ResolveEvaluationOperand(plan, graph.uses[item.value->value].operand);
