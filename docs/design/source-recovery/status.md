@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：选择值的成员引用观察（2026-11-13，Codex）
+
+- 接续 `925399bf`。联合使用分析复用实际 callee/base/receiver 身份证明，将
+  唯一成员基值与其显式 receiver 视为一次原生 Reference 求值，不再要求该
+  选择值还必须被后续 predicate 测试。额外 base/receiver/keep 使用仍不借用
+  此证明，选择真值、effect/exception 次序、调用区间和独立验证均保留。
+  使用索引仅增加每个 SSA 值的常量存储，无名称、opcode 或固定布局补丁。
+- 最终整包 **13,974 条：完整 12,202，拒绝 1,717，非执行 55；新增 10、回退 0，
+  既有 12,192 份完整源码文本全部相同**。新增 APBGAudioExtension、
+  EditDefAccountInfoVM、AuthCommunityViewModel、CommentJumpComponent、
+  SocialStrangerSessionSettingViewModel、RechargePage、XMediaIDAutoOcr、
+  ScanMainPage、ScanRoutePage、ScanRouter。完整输出全部语法通过；这不等于
+  整个应用的 Ark 运行验收。
+- 构建、原生联合使用专项通过；固定回归 **67/67**（110.71 秒）。原生新增
+  复制、寄存器偏移、optional arm 拆块、receiver 不匹配拒绝，以及
+  200/201/400/800 调用的工作量增长（约 5.04/5.06/10.15/20.43 百万步）。
+- SDK/API12 default/O0 四配置均完整，各 **40,824** 个运行差分通过：可选链
+  边界、`||`/`??`/条件选择后的成员调用、falsy/nullish、callee 捕获、getter
+  次数、所有 receiver、参数顺序及任意值异常。七种语义变异全部检出。
+  编译回归 **83 组、197 个 ABC** 通过；样例源码未输入引擎。
+- 整包导出、合并、语法检查 **436.8 秒**；两个 CLI 峰值 RSS 保守合计
+  **511,606,784 字节**。CLI/冻结快照 SHA-256 均为
+  `c0d58130f0554be1bdb5bd377cb670e99ac7c14186cda69bd0c3d4e8af7b378d`。
+  输入仍为 114,709,204 字节，SHA-256
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-call-observations/`：final-validation/big-final、
+  comparison、big-final-summary、identities、gains-review、merge-verification；
+  expanded-fixture、runtime-summary、mutations；regression-build、native-tests、
+  final-tests、compiled-tests-accepted 日志。64,554 份分片文件与合并结果逐一
+  验证 same-inode 后清理分片重复树和输入副本，原始 ABC 未修改。
+- **big.abc 尚未完成**。紧邻 join 的跨块观察在原生缩减例中仍会遇到既有
+  snapshot/ownership 缺口；这些拆块没有计入通过变体，也没有添加形状分支。
+  前轮 O0 phi 首次读取/复制问题仍开放。字段、全局、完整签名、函数体的
+  端到端 gate 未关闭；广域 full-corpus/RSS 仍暂停，`sample.tar.gz` 未修改。
+
 ## big.abc：条件选择的执行区间组合（2026-11-13，Codex）
 
 - 接续 `280f4d31`。用已发布选择的实际 consumer、inline/prefix owner 和条件
