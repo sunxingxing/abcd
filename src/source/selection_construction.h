@@ -1,0 +1,10 @@
+#ifndef ABCD_SOURCE_SELECTION_CONSTRUCTION_H_
+#define ABCD_SOURCE_SELECTION_CONSTRUCTION_H_
+#include "logical_regions.h"
+namespace abcd::source {
+// Bind construction-arm dependencies from original control containment in one
+// traversal. Ownership here orders candidate proofs; it does not publish them.
+void BindConstructionPrefixes(const analysis::ValueProgram&, const ControlPlan&,
+    std::span<SelectionRegion>, TreeCheckBudget&);
+}
+#endif

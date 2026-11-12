@@ -859,6 +859,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.joint_selection_uses.capacity() * sizeof(JointSelectionUse) +
         plan.saved_selections.capacity() * sizeof(analysis::ValueId) +
         plan.logical_values.capacity() * sizeof(std::optional<analysis::OpId>) +
+        plan.construction_branches.capacity() * sizeof(analysis::OpId) +
         plan.logical_objects.capacity() *
             sizeof(std::optional<analysis::OpId>) +
         plan.snapshot_operands.capacity() +
@@ -895,7 +896,19 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     measured = true;
     return plan;
   } catch (TreeStructureError error) {
-    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+    // A failed structural proof is not evidence of exhausted memory.
+    switch (error) {
+      case TreeStructureError::kWorkLimit: return Error::kWorkLimit;
+      case TreeStructureError::kResourceLimit: return Error::kResourceLimit;
+      case TreeStructureError::kRange: case TreeStructureError::kOwnership:
+      case TreeStructureError::kScope: case TreeStructureError::kBinding:
+      case TreeStructureError::kName: case TreeStructureError::kTarget:
+      case TreeStructureError::kOrigin: case TreeStructureError::kUnsupportedSyntax:
+      case TreeStructureError::kGlobalShadowed: case TreeStructureError::kRegExpSyntax:
+      case TreeStructureError::kRegExpUnproven: case TreeStructureError::kRegExpSource:
+      case TreeStructureError::kContract: return EvaluationFailure{Error::kOwnership, witness};
+    }
+    return EvaluationFailure{Error::kOwnership, witness};
   } catch (const EvaluationFailure& error) { return error;
   } catch (Error error) { return EvaluationFailure{error, witness};
   } catch (MemberUpdateError) { return Error::kOwnership;

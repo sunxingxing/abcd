@@ -82,14 +82,45 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
           parents[field.value] = allocation;
       }
     }
-    // A published selection owns all its original predicates, including shared
-    // null/undefined tests. Unpublished regions never acquire native ownership.
-    for (const auto& region : selections) {
-      budget.Step();
-      if (plan.logical_values.empty() || plan.logical_values[region.merged.value] != region.branch) continue;
-      const auto use = plan.operations[region.branch.value].consumer;
-      if (!use || plan.operations[region.branch.value].kind != EvaluationKind::kLogicalValue) continue;
-      attach(region.merged, *use); parents[region.branch.value] = region.merged;
+    // A published selection owns its structured child selections as well as
+    // flat decision predicates. A same-phi child needs no separate native phi
+    // marker; prefix_parent only orders proofs and grants no such ownership.
+    std::vector<std::optional<std::size_t>> selected;
+    std::vector<Visit> selection_state;
+    std::vector<std::uint8_t> native;
+    std::vector<std::size_t> selection_path;
+    budget.Array(selected, graph.ops.size()); budget.Array(selection_state, selections.size());
+    budget.Array(native, selections.size()); budget.Array(selection_path, selections.size());
+    for (std::size_t i = 0; i < selections.size(); ++i) {
+      budget.Step(); selected[selections[i].branch.value] = i;
+      const auto& region = selections[i]; const auto& placement = plan.operations[region.branch.value];
+      if (plan.logical_values.empty() || plan.logical_values[region.merged.value] != region.branch ||
+          placement.kind != EvaluationKind::kLogicalValue || !placement.consumer) continue;
+      native[i] = 1; attach(region.merged, *placement.consumer);
+    }
+    for (std::size_t i = 0; i < selections.size(); ++i) {
+      budget.Step(); if (selection_state[i] == Visit::kDone) continue;
+      auto at = i; std::size_t depth = 0;
+      while (selection_state[at] == Visit::kUnseen) {
+        budget.Step(); selection_state[at] = Visit::kActive; selection_path[depth++] = at;
+        const auto parent = selections[at].parent;
+        if (native[at] || !parent) break;
+        RequireTree(parent->value < selected.size() && selected[parent->value].has_value(), TreeStructureError::kOwnership);
+        at = *selected[parent->value];
+      }
+      RequireTree(native[at] || !selections[at].parent || selection_state[at] == Visit::kDone, TreeStructureError::kOwnership);
+      while (depth) {
+        budget.Step(); const auto child = selection_path[--depth]; const auto parent = selections[child].parent;
+        if (!native[child] && parent) {
+          const auto p = *selected[parent->value];
+          native[child] = native[p] && selections[child].merged == selections[p].merged;
+        }
+        selection_state[child] = Visit::kDone;
+      }
+    }
+    for (std::size_t i = 0; i < selections.size(); ++i) {
+      budget.Step(); if (!native[i]) continue; const auto& region = selections[i];
+      parents[region.branch.value] = region.merged;
       for (const auto& condition : region.conditions) {
         budget.Step(); parents[condition.branch.value] = region.merged;
       }

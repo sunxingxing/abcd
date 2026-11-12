@@ -225,6 +225,11 @@ struct EvaluationPlan {
   // objects and phased operand composition share the native forest/placement.
   // Original snapshots, external leaves, effects and catches remain checked.
   std::vector<std::optional<analysis::OpId>> logical_objects;
+  // Explicitly published selections whose arms contain a separately proved
+  // native construction. Rebuild original arm outputs and whole-arm coverage
+  // before source consumers see this representation; LogicalValue alone is
+  // not permission to change an existing selection's discovery.
+  std::vector<analysis::OpId> construction_branches;
   // Effect-snapshot roots re-owned inline by a consumer once a predicate
   // snapshot at a later operand of that consumer absorbs the intervening
   // event (`s.charCodeAt($t = ++i)`): the read keeps its place before the

@@ -1,6 +1,8 @@
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/selection_arm_coverage.h"
+#include "../../../src/source/construction_dependencies.h"
+#include "../../../src/source/logical_evaluation.h"
 #include "../../../src/source/tree_checks.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
@@ -11,9 +13,9 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 constexpr SemanticBudget kBudget{256ULL*1024*1024,100'000'000};
-enum class Barrier { kNone, kBeforeAllocation, kBeforeField, kBeforeExit, kObserveAfterField };
+enum class Barrier { kNone, kLoopBeforeAllocation, kBeforeAllocation, kBeforeField, kBeforeExit, kObserveAfterField };
 ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned shift=0,
-    Barrier barrier=Barrier::kNone) {
+    Barrier barrier=Barrier::kNone,bool retained=false) {
   std::vector<std::uint8_t> bytes;
   const auto reg=[&](unsigned n){return static_cast<std::uint8_t>(n+shift);};
   const auto emit=[&](abc::Opcode op){const auto n=static_cast<unsigned>(op);bytes.push_back(n);if(n>UINT8_MAX)bytes.push_back(n>>8);};
@@ -24,10 +26,19 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
   const auto corridor=[&]{if(split){emit(abc::Opcode::kJMP_IMM8);bytes.push_back(2);}};
   for(unsigned i=0;i<count;++i) {
     load(4);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(0);
-    load(6);emit(abc::Opcode::kISTRUE);const auto skip=branch(abc::Opcode::kJEQZ_IMM16);
+    if(retained){load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,1,0});save(2);}
+    load(6);emit(abc::Opcode::kISTRUE);
+    if(barrier==Barrier::kLoopBeforeAllocation)save(3);
+    const auto skip=branch(abc::Opcode::kJEQZ_IMM16);
+    if(barrier==Barrier::kLoopBeforeAllocation) {
+      const auto head=bytes.size();load(3);const auto done=branch(abc::Opcode::kJEQZ_IMM16);
+      const auto back=branch(abc::Opcode::kJMP_IMM16);
+      const auto distance=static_cast<std::int16_t>(static_cast<std::ptrdiff_t>(head)-static_cast<std::ptrdiff_t>(back));
+      bytes[back+1]=static_cast<std::uint16_t>(distance);bytes[back+2]=static_cast<std::uint16_t>(distance)>>8;bind(done);
+    }
     corridor();if(barrier==Barrier::kBeforeAllocation)emit(abc::Opcode::kDEBUGGER);
     emit(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(1);
-    load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,1,0});save(2);
+    if(!retained){load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,1,0});save(2);}
     if(copies){emit(abc::Opcode::kMOV_V8_V8);bytes.insert(bytes.end(),{reg(3),reg(2)});load(3);}
     emit(abc::Opcode::kLDNULL);emit(abc::Opcode::kSTRICTEQ_IMM8_V8);bytes.insert(bytes.end(),{0,reg(2)});
     const auto nil=branch(abc::Opcode::kJNEZ_IMM16);
@@ -80,12 +91,55 @@ EvaluationPlan Plan(const ValueProgram& graph,unsigned expected) {
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kBudget)));
   return plan;
 }
-std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsigned expected) {
+std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsigned expected,std::uint64_t* dependency_work=nullptr) {
   const auto control=std::get<ControlPlan>(BuildControlPlan(graph,kBudget));
   TreeCheckBudget regions_budget(kBudget);
-  const auto regions=FindSelectionExpressions(graph,control,plan,regions_budget);
+  const auto regions=FindSelectionExpressions(graph,control,plan,regions_budget,nullptr,{},true,ConstructionArmDiscovery::kExisting);
+  const auto candidates=FindSelectionExpressions(graph,control,plan,regions_budget,nullptr,{},true,
+      ConstructionArmDiscovery::kCandidates);
+  unsigned proposals=0;
+  for(const auto& region:candidates)if(!region.constructions.empty()) {
+    ++proposals;test::Check(region.constructions.size()==1);
+    test::Check(!region.arm_prefixes.empty());
+    for(const auto branch:region.arm_prefixes) {
+      const auto child=std::find_if(candidates.begin(),candidates.end(),[&](const auto& r){return r.branch==branch;});
+      test::Check(child!=candidates.end() && child->prefix_parent==region.branch);
+    }
+  }
+  test::Check(proposals>0);
+  for(const auto& region:regions)test::Check(region.constructions.empty());
   TreeCheckBudget budget(kBudget);
-  const SelectionArmCoverage coverage(graph,plan,regions,budget);
+  const SelectionArmCoverage coverage(graph,plan,candidates,budget);
+  TreeCheckBudget dependency_budget(kBudget);
+  auto pending=plan;
+  for(std::size_t i=0;i<graph.ops.size();++i)pending.operations[i]=BeforeLogicalFusion(graph,plan,i);
+  pending.logical_objects.clear();pending.logical_values.clear();
+  {
+    const auto retained=dependency_budget.ActiveBytes();
+    ConstructionDependencies dependencies(graph,pending,candidates,dependency_budget);
+    for(const auto& region:candidates)for(const auto& arm:region.constructions)test::Check(!dependencies.Ready(arm));
+    pending=plan;
+    for(std::size_t i=0;i<graph.ops.size();++i)dependencies.Refresh(OpId{static_cast<std::uint32_t>(i)});
+    for(std::size_t i=0;i<graph.values.size();++i)dependencies.Refresh(ValueId{static_cast<std::uint32_t>(i)});
+    unsigned ready=0;
+    for(const auto& region:candidates)for(const auto& arm:region.constructions)ready+=dependencies.Ready(arm);
+    if(ready!=expected)std::cerr<<"ready "<<ready<<" expected "<<expected<<'\n';
+    test::Check(ready==expected);
+    if(expected) {
+      const auto field=std::find_if(pending.operations.begin(),pending.operations.end(),[](const auto& op){return op.kind==EvaluationKind::kInitializer;})-pending.operations.begin();
+      test::Check(field<pending.operations.size());
+      const auto saved=pending.operations[field];pending.operations[field]={EvaluationKind::kRoot,{},{}};
+      dependencies.Refresh(OpId{static_cast<std::uint32_t>(field)});
+      unsigned after=0;for(const auto& region:candidates)for(const auto& arm:region.constructions)after+=dependencies.Ready(arm);
+      test::Check(after+1==ready);
+      pending.operations[field]=saved;dependencies.Refresh(OpId{static_cast<std::uint32_t>(field)});
+      after=0;for(const auto& region:candidates)for(const auto& arm:region.constructions)after+=dependencies.Ready(arm);
+      test::Check(after==ready);
+    }
+    test::Check(dependency_budget.ActiveBytes()>retained);
+  }
+  test::Check(dependency_budget.ActiveBytes()==0);
+  if(dependency_work)*dependency_work=dependency_budget.Work();
   unsigned found=0;std::optional<OpId> branch;
   for(std::size_t i=0;i<graph.ops.size();++i) {
     if(std::holds_alternative<ValueBranch>(graph.ops[i].operation))branch=OpId{static_cast<std::uint32_t>(i)};
@@ -104,11 +158,24 @@ std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsi
   return budget.Work();
 }
 void Variations() {
-  for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}) {
-    const auto graph=Graph(1,copies,split,shift);const auto plan=Plan(graph,1);
+  for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7})for(bool retained:{false,true}) {
+    const auto graph=Graph(1,copies,split,shift,Barrier::kNone,retained);const auto plan=Plan(graph,1);
     Coverage(graph,plan,1);
-    const auto prefix=Graph(1,copies,split,shift,Barrier::kBeforeAllocation);
-    Coverage(prefix,Plan(prefix,1),0);
+    if(!retained)test::Check(plan.construction_branches.size()==1);
+    if(!plan.construction_branches.empty()) {
+      auto missing=plan;missing.construction_branches.clear();
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
+      auto duplicate=plan;duplicate.construction_branches.push_back(plan.construction_branches.front());
+      const auto duplicate_result=VerifyEvaluationPlan(graph,duplicate,kBudget);
+      test::Check(std::holds_alternative<EvaluationFailure>(duplicate_result));
+      // A rejected certificate is an ownership failure, not memory exhaustion.
+      test::Check(std::get<EvaluationFailure>(duplicate_result).kind==EvaluationError::kOwnership);
+      auto invalid=plan;invalid.construction_branches.front()=OpId{static_cast<std::uint32_t>(graph.ops.size())};
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,invalid,kBudget)));
+    }
+    const auto prefix=Graph(1,copies,split,shift,Barrier::kBeforeAllocation,retained);
+    const auto blocked=Plan(prefix,1);Coverage(prefix,blocked,0);
+    test::Check(blocked.construction_branches.empty());
     const auto at=std::find_if(plan.logical_objects.begin(),plan.logical_objects.end(),[](const auto& value){return value.has_value();})-plan.logical_objects.begin();
     auto wrong=plan;wrong.operations[at].consumer.reset();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
@@ -119,6 +186,16 @@ void Variations() {
   }
   for(const auto barrier:{Barrier::kBeforeField,Barrier::kBeforeExit,Barrier::kObserveAfterField})
     for(bool split:{false,true})Plan(Graph(1,true,split,7,barrier),0);
+}
+void PureControlBarrier() {
+  const auto graph=Graph(1,false,false,0,Barrier::kLoopBeforeAllocation);
+  const auto plan=Plan(graph,1);
+  test::Check(plan.construction_branches.empty());
+  const auto control=std::get<ControlPlan>(BuildControlPlan(graph,kBudget));
+  test::Check(!control.loops.empty());
+  TreeCheckBudget budget(kBudget);
+  const auto candidates=FindSelectionExpressions(graph,control,plan,budget,nullptr,{},true,ConstructionArmDiscovery::kCandidates);
+  for(const auto& region:candidates)test::Check(region.constructions.empty());
 }
 void CoverageBudgets() {
   const auto graph=Graph();const auto plan=Plan(graph,1);
@@ -139,24 +216,45 @@ void CoverageBudgets() {
     catch(TreeStructureError error) {caught=error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
     test::Check(caught);
   }
+  const auto candidates=FindSelectionExpressions(graph,control,plan,region_budget,nullptr,{},true,ConstructionArmDiscovery::kCandidates);
+  TreeCheckBudget dependency_measured(kBudget);
+  {const ConstructionDependencies dependencies(graph,plan,candidates,dependency_measured);}
+  test::Check(dependency_measured.ActiveBytes()==0);
+  const SemanticBudget dependency_exact{dependency_measured.Bytes(),dependency_measured.Work()};
+  TreeCheckBudget dependency_accepted(dependency_exact);
+  {const ConstructionDependencies dependencies(graph,plan,candidates,dependency_accepted);}
+  test::Check(dependency_accepted.ActiveBytes()==0 && dependency_accepted.Work()==dependency_exact.work);
+  for(const bool bytes:{false,true}) {
+    auto limit=dependency_exact;if(bytes)--limit.bytes;else --limit.work;
+    TreeCheckBudget bounded(limit);bool caught=false;
+    try {const ConstructionDependencies dependencies(graph,plan,candidates,bounded);}
+    catch(TreeStructureError error) {caught=error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
+    test::Check(caught);
+  }
   for(std::size_t i=0;i<plan.operations.size();++i) {
     if(plan.operations[i].kind!=EvaluationKind::kInitializer &&
         plan.operations[i].kind!=EvaluationKind::kLogicalValue)continue;
     auto missing=plan;missing.operations[i]={EvaluationKind::kRoot,{},{}};
-    Coverage(graph,missing,0);
+    const bool outer=std::find(plan.construction_branches.begin(),plan.construction_branches.end(),
+        OpId{static_cast<std::uint32_t>(i)})!=plan.construction_branches.end();
+    Coverage(graph,missing,outer?1:0);
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
   }
 }
 void Scale() {
-  std::uint64_t previous=0,previous_coverage=0;
+  std::uint64_t previous=0,previous_coverage=0,previous_dependencies=0;
   for(unsigned count:{200,201,400,800}) {
     const auto graph=Graph(count);const auto plan=Plan(graph,count);
-    const auto coverage=Coverage(graph,plan,count);
+    std::uint64_t dependencies=0;const auto coverage=Coverage(graph,plan,count,&dependencies);
     std::cout<<"coverage "<<count<<" work="<<coverage<<'\n';
     if(previous_coverage)test::Check(coverage<previous_coverage*3);
     previous_coverage=coverage;
+    if(previous_dependencies)test::Check(dependencies<previous_dependencies*3);
+    previous_dependencies=dependencies;
+    std::cout<<"dependencies "<<count<<" work="<<dependencies<<'\n';
     if(previous)test::Check(plan.work<previous*3);
     previous=plan.work;std::cout<<count<<" work="<<plan.work<<'\n';
   }
 }
 }
-int main(){Variations();CoverageBudgets();Scale();}
+int main(){Variations();PureControlBarrier();CoverageBudgets();Scale();}

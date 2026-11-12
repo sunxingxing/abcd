@@ -43,6 +43,16 @@ struct SelectionLogical {
 inline SelectionOperand SelectionLeaf(const analysis::ValueOperand& value) {
   return std::visit([](const auto& input) -> SelectionOperand { return input; }, value);
 }
+enum class ConstructionArmDiscovery : std::uint8_t { kExisting, kCandidates, kPublished };
+// An original construction output, not a native-expression certificate.
+// Candidate discovery is private to evaluation planning. Existing source
+// consumers see only explicitly published, independently checked proposals.
+struct SelectionConstructionArm {
+  ControlId control;
+  analysis::OpId allocation;
+  analysis::UseId input;
+  analysis::EdgeId entry, exit;
+};
 struct SelectionRegion {
   TreeLogical operation;
   analysis::OpId boolean;
@@ -97,6 +107,7 @@ struct SelectionRegion {
   // Semantic components survive either existing selection representation.
   // Source verification publishes them once; recovery never re-reads opcodes.
   std::vector<SelectionPureTest> tests;
+  std::vector<SelectionConstructionArm> constructions;
 };
 inline bool IsSelectionConstant(const analysis::ValueProgram& graph, analysis::OpId id) {
   if (id.value >= graph.ops.size()) return false;
@@ -122,7 +133,8 @@ inline bool IsSelectionConstant(const analysis::ValueProgram& graph, analysis::O
     std::span<const JointSelectionUse> joints = {},
     // False: discovery without the plan's committed joint proofs (the
     // proposal search itself, identical before and after commitment).
-    bool committed_joints = true);
+    bool committed_joints = true,
+    ConstructionArmDiscovery constructions = ConstructionArmDiscovery::kPublished);
 // Project only branch-owned pure truth equations testing the exact retained
 // SSA value. Copies/aliases, unary composition and predicate polarity share
 // one indexed proof; VM numeric predicates require a Boolean input.

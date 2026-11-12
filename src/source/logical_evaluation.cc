@@ -1,4 +1,5 @@
 #include "logical_evaluation.h"
+#include "construction_dependencies.h"
 #include "evaluation_failure.h"
 #include "evaluation_aliases.h"
 #include "logical_regions.h"
@@ -70,7 +71,8 @@ bool Inputs(EvaluationKind kind) {
   return kind == EvaluationKind::kRoot || kind == EvaluationKind::kInline || kind == EvaluationKind::kPredicateSnapshot ||
       kind == EvaluationKind::kLogicalLeft || kind == EvaluationKind::kLogicalValue || kind == EvaluationKind::kPhiInput;
 }
-std::vector<SelectionRegion> Regions(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, std::span<const JointSelectionUse> joints = {}) {
+std::vector<SelectionRegion> Regions(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, std::span<const JointSelectionUse> joints = {},
+    ConstructionArmDiscovery constructions = ConstructionArmDiscovery::kPublished) {
   if (plan.flow != EvaluationFlow::kNormal || !plan.phis) return {};
   bool predicate = false;
   for (const auto& op : graph.ops) {
@@ -87,7 +89,7 @@ std::vector<SelectionRegion> Regions(const ValueProgram& graph, const Evaluation
     return {};
   }
   budget.Admit(control->allocated_bytes, 1); budget.Step(control->work);
-  return FindSelectionExpressions(graph, *control, plan, budget, nullptr, joints);
+  return FindSelectionExpressions(graph, *control, plan, budget, nullptr, joints, true, constructions);
 }
 std::size_t Events(const ValueOp& op, const OpEvaluation& placement, OpId id, OpId branch) {
   if (id == branch) return 1; // One conditional region; RHS is independently owned/checked.
@@ -1346,7 +1348,37 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
   return placement;
 }
 void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
-  const auto regions = Regions(graph, plan, budget); if (regions.empty()) return;
+  const auto regions = Regions(graph, plan, budget, {}, ConstructionArmDiscovery::kCandidates); if (regions.empty()) return;
+  std::optional<ConstructionDependencies> construction_dependencies;
+  std::vector<std::uint8_t> construction_published;
+  std::size_t construction_count = 0;
+  for (const auto& region : regions) { budget.Step(); construction_count += !region.constructions.empty(); }
+  if (construction_count) {
+    construction_dependencies.emplace(graph, plan, regions, budget);
+    budget.Array(construction_published, graph.ops.size());
+    budget.Admit(construction_count, sizeof(OpId)); plan.construction_branches.reserve(construction_count);
+    budget.Admit(plan.construction_branches.capacity() - construction_count, sizeof(OpId));
+  }
+  const auto construction_ready = [&](const SelectionRegion& region) {
+    for (const auto& arm : region.constructions) { budget.Step(); if (!construction_dependencies->Ready(arm)) return false; }
+    return true;
+  };
+  const auto publish_construction = [&](const SelectionRegion& region) {
+    if (!region.constructions.empty() && !construction_published[region.branch.value]) {
+      construction_published[region.branch.value] = 1; plan.construction_branches.push_back(region.branch);
+    }
+  };
+  const auto refresh = [&](const auto& object, const auto& route, const auto& selected) {
+    if (!construction_dependencies) return;
+    if (object) {
+      for (const auto allocation : object->allocations) construction_dependencies->Refresh(allocation);
+      for (const auto field : object->definitions) construction_dependencies->Refresh(field);
+    }
+    for (const auto* region : route) {
+      construction_dependencies->Refresh(region->branch); construction_dependencies->Refresh(region->merged);
+    }
+    for (const auto& [producer, use] : selected) { (void)use; construction_dependencies->Refresh(producer); }
+  };
   DomainIndex domain_index(graph, budget);
   const auto index = IndexSelections(graph, plan, regions, budget, domain_index);
   std::vector<Interval> intervals; std::vector<SelectionBlock> used;
@@ -1361,10 +1393,15 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   for (const auto r : SelectionOrder(graph, regions, budget)) {
     budget.Step(); const auto& region = regions[r];
     if (!index.consumers[region.branch.value].InlineUse() || index.consumers[region.branch.value].reference_only) continue;
-    if (!Available(graph, region, used)) continue;
+    if (!Available(graph, region, used) || !construction_ready(region)) continue;
     selected.clear(); route.clear(); route.push_back(&region);
     auto object = ObjectRoute(graph, plan, regions, index, used, route, budget, domain_index);
-    if (object && !Domain(graph, plan, index, route, intervals, domain_index, used, budget, object).Build(selected)) object.reset();
+    // ObjectRoute may extend the initial selection through later fields.
+    // Every construction arm in that expanded domain needs its own native
+    // dependency proof before any of the route can be published.
+    if (object && (!std::all_of(route.begin(), route.end(),
+            [&](const auto* candidate) { return construction_ready(*candidate); }) ||
+        !Domain(graph, plan, index, route, intervals, domain_index, used, budget, object).Build(selected))) object.reset();
     if (!object) {
       selected.clear(); route.resize(1);
       if (!attempted_chains[region.branch.value]) {
@@ -1372,7 +1409,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
         while (const auto next = index.continuations[route.back()->branch.value]) {
           budget.Step(); const auto& following = regions[*next];
           if (!index.consumers[following.branch.value].InlineUse() || index.consumers[following.branch.value].reference_only ||
-              attempted_chains[following.branch.value] || !Available(graph, following, used)) break;
+              attempted_chains[following.branch.value] || !Available(graph, following, used) || !construction_ready(following)) break;
           attempted_chains[following.branch.value] = 1; route.push_back(&following);
         }
       }
@@ -1393,7 +1430,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     }
     if (plan.logical_values.empty()) budget.Array(plan.logical_values, graph.values.size());
     for (const auto* selected_region : route) {
-      budget.Step(); plan.logical_values[selected_region->merged.value] = selected_region->branch;
+      budget.Step(); publish_construction(*selected_region); plan.logical_values[selected_region->merged.value] = selected_region->branch;
       plan.operations[selected_region->branch.value] = {EvaluationKind::kLogicalValue, index.consumers[selected_region->branch.value].InlineUse(), {}};
       used[selected_region->header.value].header = true;
       const auto consumer = selected_region == route.back() && object ? object->consumer :
@@ -1405,6 +1442,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
           : std::get<OpId>(graph.uses[consumer.value].owner);
     }
     for (const auto& [producer, use] : selected) { budget.Step(); plan.operations[producer.value] = {EvaluationKind::kInline, use, {}}; }
+    refresh(object, route, selected);
   }
   for (const auto& region : regions) {
     budget.Step(); if (!region.forwarded) continue;
@@ -1431,6 +1469,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     for (const bool through : {false, true}) {
       const auto& references = through ? literal_references : plain_references;
       if(references.roots[i]!=call || !ReferenceRoute(graph,regions,references,domain_index,call,route,budget)) continue;
+      if (!std::all_of(route.begin(), route.end(), [&](const auto* region) { return construction_ready(*region); })) continue;
       selected.clear();
       object = through ? ReferenceObject(graph,plan,index,references.Owners(call),budget) : std::nullopt;
       if (through && !object) continue;
@@ -1452,7 +1491,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     budget.Admit(route.size(),sizeof(OpId)); proof.branches.reserve(route.size());
     budget.Admit(proof.branches.capacity()-route.size(),sizeof(OpId));
     for(const auto* region:route) {
-      budget.Step();proof.branches.push_back(region->branch);
+      budget.Step();publish_construction(*region);proof.branches.push_back(region->branch);
       // A reference-only member is committed by this route alone.
       if(plan.logical_values.empty())budget.Array(plan.logical_values,graph.values.size());
       plan.logical_values[region->merged.value]=region->branch;
@@ -1464,6 +1503,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     }
     plan.logical_reference_routes.push_back(std::move(proof));
     for(const auto& [producer,use]:selected) {budget.Step();plan.operations[producer.value]={EvaluationKind::kInline,use,{}};}
+    refresh(object, route, selected);
   }
   BuildJointReferences(graph,plan,budget);
 }
@@ -1472,7 +1512,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
   VerifyPredicateSnapshots(graph, plan, budget);
   if (plan.flow == EvaluationFlow::kPhased) {
-    Require(plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty());
+    Require(plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() && plan.construction_branches.empty());
     VerifyPhaseSelectionOperands(graph, plan, budget);
     VerifyPhasedObjectOperands(graph, plan, budget); return;
   }
@@ -1480,7 +1520,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   Require(plan.logical_objects.empty() || plan.logical_objects.size() == graph.ops.size());
   Require(plan.logical_values.empty() || (plan.flow == EvaluationFlow::kNormal && plan.logical_values.size() == graph.values.size()));
   if (plan.logical_values.empty()) {
-    Require(plan.logical_objects.empty() && plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() && plan.saved_selections.empty());
+    Require(plan.construction_branches.empty() && plan.logical_objects.empty() && plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() && plan.saved_selections.empty());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kLogicalCoverage); Require(plan.operations[i].kind != EvaluationKind::kLogicalValue &&
           !(plan.operations[i].kind == EvaluationKind::kInitializer &&
