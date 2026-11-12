@@ -25,9 +25,27 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
     const RecoveryFlow& flow,const FlowDemand& demand,analysis::SemanticBudget allowance) {
   try {
     TreeCheckBudget budget(allowance);DefinitionElisions result;
+    std::vector<std::uint8_t> staged, retained_regions;
+    if(flow.original&&!flow.original->exception_stages.empty()) {
+      budget.Array(staged,flow.bindings.size());budget.Array(retained_regions,flow.discarded.size());
+    }
+    if(flow.original)for(const auto& stage:flow.original->exception_stages) {
+      budget.Step();RequireTree(stage.assignment.value<flow.original->definitions.size(),TreeStructureError::kOwnership);
+      const auto& definition=flow.original->definitions[stage.assignment.value];
+      RequireTree(definition && definition->binding.value<staged.size(),TreeStructureError::kOwnership);
+      staged[definition->binding.value]=1;
+    }
+    // Shared staging is a live proof obligation even when source effect
+    // refinement removes a coarse throw edge. Retiring its writes requires
+    // retiring that coverage certificate too; ordinary dead-store cleanup
+    // cannot leave the immutable original relation pointing at an erased save.
     budget.Array(result.writes,flow.definitions.size());std::size_t count=0;
     for(std::size_t i=0;i<flow.definitions.size();++i) {
       budget.Step();const auto& definition=flow.definitions[i];
+      if(!staged.empty()&&staged[definition.binding.value]) {
+        if(const auto region=flow.events[definition.point.value].discarded)retained_regions[region->value]=1;
+        continue;
+      }
       if(demand.definitions[i] || definition.effect!=FlowWriteEffect::kInert)continue;
       switch(definition.kind) {
         case FlowDefinitionKind::kAssignment:case FlowDefinitionKind::kUndefinedStore:
@@ -51,7 +69,7 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
     result.writes.resize(count);count=0;
     budget.Array(result.statements,flow.discarded.size());
     for(std::size_t i=0;i<flow.discarded.size();++i) {
-      budget.Step();if(!demand.retained[i]&&!flow.discarded[i].initializer)result.statements[count++]=flow.discarded[i].statement;
+      budget.Step();if(!demand.retained[i]&&(retained_regions.empty()||!retained_regions[i])&&!flow.discarded[i].initializer)result.statements[count++]=flow.discarded[i].statement;
     }
     result.statements.resize(count);result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;
   } catch(TreeStructureError error){return error;}
