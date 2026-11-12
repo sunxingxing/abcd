@@ -1,3 +1,4 @@
+#include "../../../src/source/selection_scope.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/call_plan.h"
@@ -29,6 +30,47 @@ enum class Variant {
   kChain,     // A chain of Binaries over the selection, each split by a foreign getter.
   kPureChain  // A run of pure (non-event) typeof wrappers over the selection's Binary.
 };
+void SelectionScopeDomains() {
+  {
+    std::vector<SelectionRegion> view(2);view[0].branch={0};view[0].parent=OpId{2};
+    view[1].branch={1};view[1].parent=OpId{0};
+    TreeCheckBudget budget({});const SelectionScopeTree tree(3,view,budget);
+    test::Check(!tree.indices[2]);
+    test::Check(tree.intervals[0].first<=tree.intervals[1].first && tree.intervals[1].first<tree.intervals[0].second);
+  }
+  for (bool reverse : {false,true}) {
+    std::uint64_t previous=0;
+    for (std::uint32_t count : {1U,200U,201U,402U}) {
+      std::vector<SelectionRegion> regions(count+1);
+      const auto branch=[&](std::uint32_t i){return OpId{reverse?count-i:i};};
+      for(std::uint32_t i=0;i<=count;++i) {
+        regions[i].branch=branch(i);
+        if(i && i<count)regions[i].parent=branch(i-1);
+      }
+      if(reverse)std::reverse(regions.begin(),regions.end());
+      TreeCheckBudget cost({});const SelectionScopeTree tree(count+1,regions,cost);
+      const auto interval=[&](std::uint32_t i){return tree.intervals[tree.indices[branch(i).value]-1];};
+      const auto work=cost.Work(); const auto bytes=cost.Bytes();
+      TreeCheckBudget exact({bytes,work});const SelectionScopeTree repeated(count+1,regions,exact);
+      test::Check(tree.indices==repeated.indices && tree.intervals==repeated.intervals);
+      for(const auto limit:{SemanticBudget{bytes-1,work},SemanticBudget{bytes,work-1}}) {
+        bool exhausted=false;try{TreeCheckBudget short_budget(limit);SelectionScopeTree denied(count+1,regions,short_budget);}
+        catch(TreeStructureError e){exhausted=e==TreeStructureError::kWorkLimit||e==TreeStructureError::kResourceLimit;}test::Check(exhausted);
+      }
+      const std::array<SelectionScopeOwner,2> owners{{{{0},interval(count-1).first},{{1},interval(0).first}}};
+      test::Check(SelectionOwns(owners,{0},interval(0),cost));
+      test::Check(SelectionOwns(owners,{0},interval(count-1),cost));
+      test::Check(!SelectionOwns(owners,{0},interval(count),cost));
+      test::Check(!SelectionOwns(owners,{2},interval(0),cost));
+      if(count>1)test::Check(!SelectionOwns(owners,{1},interval(count-1),cost));
+      if(count==402)test::Check(work<previous*3);previous=work;
+      // A parent cycle is not a completed source execution domain.
+      regions[tree.indices[branch(0).value]-1].parent=branch(count-1);
+      bool refused=false;try{TreeCheckBudget budget({});SelectionScopeTree invalid(count+1,regions,budget);}
+      catch(TreeStructureError e){refused=e==TreeStructureError::kOwnership;}test::Check(refused);
+    }
+  }
+}
 void PredicateAncestry() {
   enum class Boundary { kBranch, kCycle, kRetained, kEffect, kThrow, kSnapshot };
   for (const bool reverse : {false, true}) {
@@ -544,6 +586,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
 }
 }  // namespace
 int main() {
+  SelectionScopeDomains();
   PredicateAncestry();
   BoundaryCounts();
   for (const auto variant : {Variant::kCondition, Variant::kConditionCopies, Variant::kConditionForeign, Variant::kConditionEscape,

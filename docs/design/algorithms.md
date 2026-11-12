@@ -5209,3 +5209,34 @@ conditional-region refusal, exact/one-short budgets and geometric work growth.
 Four compiler profiles exercise inherited setters, descriptors, receiver/self
 identity, ordered effects, frozen/read-only/deleted properties, arbitrary throws
 and leaked partially initialized classes; semantic mutants check oracle sensitivity.
+
+## Closed nested selection scopes (2026-11-13)
+
+Phased argument and original-binding groups check prefix-use closure after every
+nested PhaseSelectionOperand has passed its placement, local-stage, catch and
+effect-order obligations. Domain facts come only from those actual records:
+selected prefixes, condition prefixes, tests and arm producers. A proposed or
+retained predicate outside these records cannot supply ownership. The existing
+phi-edge observation rule remains unchanged. Failure withdraws the whole group;
+independent evaluation verification rebuilds the same proof before emission.
+
+SelectionScopeTree indexes the verified candidate forest using iterative Euler
+intervals, independent of operation/region storage order. A candidate whose parent
+is absent from the current view starts a local root; this grants no ownership
+across the missing boundary and does not invalidate unrelated candidate groups. A sorted (operation,
+selection ordinal) occurrence index answers whether a canonical use root belongs
+to the prefix's own selection or a descendant. An earlier enclosing operand,
+sibling, unrelated phi or escaped use still fails. This replaces per-ancestor
+nested subtree scans; it is not a compiler/opcode/block-layout recognizer.
+
+For O operations, R regions, P published ownership occurrences and U canonical
+prefix uses, indexing costs O(O+R), group occurrence sorting O(P log P), and
+queries O(U log P); storage is O(O+R+P). Distinct prefix definitions own distinct
+use lists; publication separately rejects duplicated prefix emission. Existing
+budgets charge arrays, sorting and queries, including temporary queue storage.
+Provenance is standard interval indexing of a rooted forest and the existing
+selection/evaluation contracts; no dependency or licensing change. Native tests
+cover 1/200/201/402 nesting, reverse storage, foreign/earlier domains, missing
+owners, cycles, exact/one-short quotas and geometric work. Compiler-paired runtime
+oracles cover nested calls/getters inside catch, receiver, captured callee,
+argument order and arbitrary exceptions across four profiles.

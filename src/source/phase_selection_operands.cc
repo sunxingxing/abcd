@@ -1,3 +1,4 @@
+#include "selection_scope.h"
 #include <algorithm>
 #include <bit>
 
@@ -76,7 +77,7 @@ class OperandSelections {
     budget.Array(callees_, graph.values.size()); budget.Array(prefix_, graph.ops.size());
     budget.Array(operands_, graph.ops.size());
     budget.Array(heads_, graph.values.size()); budget.Array(next_, graph.uses.size());
-    budget.Array(owners_, graph.ops.size());
+    regions_ = regions;
     budget.Array(transport_owners_, graph.ops.size());
     budget.Array(ancestor_checked_, graph.ops.size());
     roots_ = IndexPhaseInlineRoots(graph, plan, budget);
@@ -271,7 +272,7 @@ class OperandSelections {
     return OperandSelection{index, *consumer, input, transport};
   }
   std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions) {
-    regions_ = regions; headers_.clear(); branch_regions_.clear();
+    regions_ = regions; headers_.clear();
     budget_.Array(selection_branches_, graph_.ops.size());
     budget_.Array(chained_join_, graph_.ops.size());
     budget_.Array(chain_prefix_, graph_.ops.size());
@@ -376,6 +377,9 @@ class OperandSelections {
           }
         }
       }
+      if (complete && !ClosedScope(std::span(selected).subspan(base))) {
+        Refuse(operands[first].consumer, CallRouteGate::kScope, selected[base].branch); complete = false;
+      }
       if (complete) complete = Inert(*previous, graph_.ops[operands[first].consumer.value].block, true) ||
           LaterOperands(*previous, operands[first].consumer, operands[end - 1].input);
       if (!complete) { selected.resize(base); publication_groups.resize(base); }
@@ -440,7 +444,7 @@ class OperandSelections {
       budget_.Step(); const auto& root = regions[i];
       if (root.parent || !root.complete_phi || owned[root.branch.value]) continue;
       const auto base = selected.size();
-      if (!Scope(root, root.branch, 0, Placement::kOriginal)) continue;
+      if (!ArmScope(root, root.branch, Placement::kOriginal)) continue;
       PhaseSelectionOperand binding{PhaseSelectionBinding{}, root.branch, root.merged, {}, {}, root.branch};
       if (!ConditionPrefixes(root, binding, Placement::kOriginal)) continue;
       selected.push_back(std::move(binding));
@@ -457,6 +461,7 @@ class OperandSelections {
           nested[child_end++] = index; selected.push_back(std::move(*entry));
         }
       }
+      if (complete) complete = ClosedScope(std::span(selected).subspan(base));
       if (!complete) selected.resize(base);
       else for (auto at = base; at < selected.size(); ++at) {
         budget_.Step(); Require(!owned[selected[at].branch.value]); owned[selected[at].branch.value] = 1;
@@ -517,7 +522,7 @@ class OperandSelections {
       if (!count) return {};
       prefix_count = *count;
     }
-    if (!Scope(region, execution, prefix_count)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
+    if (!ArmScope(region, execution)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
     PhaseSelectionOperand selected{owner, region.branch, region.merged, input, transport, execution};
     budget_.Array(selected.prefix, prefix_count);
     std::copy_n(prefix_.begin(), prefix_count, selected.prefix.begin());
@@ -529,29 +534,8 @@ class OperandSelections {
     return selected;
   }
   enum class Placement : std::uint8_t { kConsumer, kOriginal };
-  bool Scope(const SelectionRegion& region, OpId execution, std::size_t prefix_count,
+  bool ArmScope(const SelectionRegion& region, OpId execution,
       Placement placement = Placement::kConsumer) {
-    for (std::size_t i = 0; i < prefix_count; ++i) owners_[prefix_[i].value] = region.branch;
-    owners_[region.branch.value] = region.branch;
-    for (const auto& condition : region.conditions) owners_[condition.branch.value] = region.branch;
-    // Nested selections' tests read the same prefix (`x ?? 1` duplicates its
-    // arm per test, nesting the undefined test in the null test's arm).
-    for (std::vector<const SelectionRegion*> nested{&region}; !nested.empty();) {
-      budget_.Step(); const auto* at = nested.back(); nested.pop_back();
-      for (const auto* arm : {&at->right, at->consequent ? &*at->consequent : nullptr}) {
-        const auto* child = arm ? std::get_if<SelectionChild>(arm) : nullptr;
-        if (!child || regions_.empty()) continue;
-        if (branch_regions_.empty()) {
-          budget_.Array(branch_regions_, graph_.ops.size());
-          for (std::size_t i = 0; i < regions_.size(); ++i) { budget_.Step(); branch_regions_[regions_[i].branch.value] = static_cast<std::uint32_t>(i + 1); }
-        }
-        if (!branch_regions_[child->branch.value]) continue;
-        const auto& inner = regions_[branch_regions_[child->branch.value] - 1];
-        owners_[inner.branch.value] = region.branch;
-        for (const auto& condition : inner.conditions) owners_[condition.branch.value] = region.branch;
-        nested.push_back(&inner);
-      }
-    }
     for (const auto* arm : {&region.right, &*region.consequent}) {
       // Snapshot inputs have no producer owned by the selected arm. Discovery
       // preserves their inert path, original edge use and available binding.
@@ -559,31 +543,66 @@ class OperandSelections {
       const auto* input = std::get_if<ValueId>(arm);
       const auto* producer = input ? std::get_if<OpResult>(&graph_.values[input->value].origin) : nullptr;
       if (!producer) return false;
-      owners_[producer->op.value] = region.branch;
       const auto& op = graph_.ops[producer->op.value];
       if ((placement == Placement::kOriginal && corridors_.NeedsLocalStage(producer->op)) ||
           (placement == Placement::kConsumer && op.exceptional == ExceptionalCompletion::kMayThrow &&
            !corridors_.SameCatch(producer->op, execution))) return false;
     }
-    // A moved prefix snapshot may be consumed only by this prefix, scalar
-    // decision or selected arms. In particular an earlier input of an
-    // enclosing consumer must not read it before the inner consumer evaluates it.
-    for (std::size_t i = 0; i < prefix_count; ++i) {
-      budget_.Step(); const auto value = *graph_.ops[prefix_[i].value].result;
-      for (auto at = heads_[value.value]; at; at = next_[at->value]) {
-        budget_.Step(); const auto& use = graph_.uses[at->value];
-        if (const auto* owner = std::get_if<OpId>(&use.owner);
-            owner && owners_[roots_[owner->value].value] == region.branch) continue;
-        // A retained selected-arm input is an actual observation on this
-        // region's phi edge. It belongs to the same input expression, not
-        // to an external phi or an enclosing consumer's earlier input.
-        const auto* merged = std::get_if<ValueId>(&use.owner);
-        const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
-        if (!merged || *merged != region.merged || use.role != OperandRole::kPhiInput ||
-            !edge || (*edge != region.keep_input && *edge != region.evaluate_input &&
-                      // `x ?? 1`: the arm is duplicated per test; every edge into
-                      // the closed join is one of this selection's arms.
-                      graph_.edges[edge->value].target != region.join)) return false;
+    return true;
+  }
+  bool ClosedScope(std::span<const PhaseSelectionOperand> selected) {
+    if (!scope_tree_) scope_tree_.emplace(graph_.ops.size(), regions_, budget_);
+    // Only proved, publishable records own an operation. In particular a
+    // descendant predicate prefix may consume the enclosing saved value;
+    // an uncomposed/retained prefix or an earlier outer operand may not.
+    // Euler intervals express descendant membership without ancestor walks.
+    using Owned = SelectionScopeOwner;
+    std::vector<Owned> owned;
+    std::size_t capacity = 0;
+    for (const auto& entry : selected) {
+      budget_.Step(); const auto& region = regions_[scope_tree_->indices[entry.branch.value] - 1];
+      capacity += 1 + region.conditions.size() + entry.prefix.size() + entry.condition_prefixes.size();
+      for (const auto* arm : {&region.right, &*region.consequent}) {
+        budget_.Step(); if (std::holds_alternative<ValueId>(*arm)) ++capacity;
+      }
+    }
+    budget_.Array(owned, capacity); std::size_t count = 0;
+    for (const auto& entry : selected) {
+      budget_.Step(); const auto index = scope_tree_->indices[entry.branch.value] - 1;
+      const auto& region = regions_[index]; const auto ordinal = scope_tree_->intervals[index].first;
+      const auto add = [&](OpId operation) { budget_.Step(); owned[count++] = {operation, ordinal}; };
+      add(entry.branch);
+      for (const auto& condition : region.conditions) add(condition.branch);
+      for (const auto op : entry.prefix) add(op);
+      for (const auto& prefix : entry.condition_prefixes) add(prefix.operation);
+      for (const auto* arm : {&region.right, &*region.consequent}) {
+        if (const auto* value = std::get_if<ValueId>(arm)) {
+          const auto* origin = std::get_if<OpResult>(&graph_.values[value->value].origin);
+          Require(origin); add(origin->op);
+        }
+      }
+    }
+    Require(count == capacity);
+    std::sort(owned.begin(), owned.end(), [&](const Owned& a, const Owned& b) { budget_.Step(); return a < b; });
+    for (const auto& entry : selected) {
+      const auto index = scope_tree_->indices[entry.branch.value] - 1;
+      const auto& region = regions_[index]; const auto interval = scope_tree_->intervals[index];
+      for (const auto prefix : entry.prefix) {
+        budget_.Step(); const auto value = *graph_.ops[prefix.value].result;
+        for (auto at = heads_[value.value]; at; at = next_[at->value]) {
+          budget_.Step(); const auto& use = graph_.uses[at->value];
+          if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+            const auto root = roots_[owner->value];
+            if (SelectionOwns(owned, root, interval, budget_)) continue;
+          }
+          // Retain the original selected phi observation, never another phi
+          // or an enclosing consumer's earlier input.
+          const auto* merged = std::get_if<ValueId>(&use.owner);
+          const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+          if (!merged || *merged != region.merged || use.role != OperandRole::kPhiInput ||
+              !edge || (*edge != region.keep_input && *edge != region.evaluate_input &&
+                        graph_.edges[edge->value].target != region.join)) return false;
+        }
       }
     }
     return true;
@@ -654,7 +673,7 @@ class OperandSelections {
   std::optional<PhaseSelectionOperand> Child(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer) {
     Require(region.parent.has_value());
     const auto count = PredicatePrefix(region, execution, placement);
-    if (!count || !Scope(region, execution, *count, placement)) return {};
+    if (!count || !ArmScope(region, execution, placement)) return {};
     PhaseSelectionOperand result{PhaseSelectionArm{*region.parent}, region.branch, region.merged, {}, {}, execution};
     budget_.Array(result.prefix, *count); std::copy_n(prefix_.begin(), *count, result.prefix.begin());
     if (!ConditionPrefixes(region, result, placement)) return {};
@@ -962,13 +981,13 @@ class OperandSelections {
   std::vector<ReferencePosition> reference_positions_;
   std::vector<ReferenceExit> reference_exits_;
   std::vector<std::optional<UseId>> heads_, next_;
-  std::vector<std::optional<OpId>> owners_, transport_owners_;
+  std::vector<std::optional<OpId>> transport_owners_;
+  std::optional<SelectionScopeTree> scope_tree_;
   PhasePredicatePrefixes predicates_;
   std::vector<std::optional<CallRouteRefusal>>* refusals_ = nullptr;
   std::vector<std::uint8_t> selection_branches_, chain_prefix_;
   std::span<const SelectionRegion> regions_;
   std::vector<std::uint32_t> headers_;  // region index + 1 by header block
-  std::vector<std::uint32_t> branch_regions_;  // region index + 1 by branch
   std::vector<std::optional<WorkBlockId>> chained_join_;
 };
 }
