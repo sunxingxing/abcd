@@ -300,6 +300,9 @@ class OperandSelections {
       budget_.Step(); return a.consumer != b.consumer ? a.consumer < b.consumer : a.input < b.input;
     });
     std::vector<PhaseSelectionOperand> selected;
+    std::vector<std::size_t> publication_groups;
+    budget_.Admit(regions.size(), sizeof(std::size_t)); publication_groups.reserve(regions.size());
+    budget_.Admit(publication_groups.capacity() - regions.size(), sizeof(std::size_t));
     budget_.Admit(regions.size(), sizeof(PhaseSelectionOperand)); selected.reserve(regions.size());
     budget_.Admit(selected.capacity() - regions.size(), sizeof(PhaseSelectionOperand));
     struct Group {
@@ -319,6 +322,10 @@ class OperandSelections {
       for (auto i = first; i < end; ++i) {
         budget_.Step(); const auto branch = regions[operands[i].region].branch;
         Require(!branches[branch.value]); branches[branch.value] = groups.size();
+        for (const auto& condition : regions[operands[i].region].conditions) {
+          budget_.Step(); Require(!branches[condition.branch.value] || branches[condition.branch.value] == groups.size());
+          branches[condition.branch.value] = groups.size();
+        }
       }
       groups.push_back({first, end}); first = end;
     }
@@ -340,7 +347,7 @@ class OperandSelections {
     // execution scope. Cycles and failed parents remain unowned. Group siblings
     // retain operand order and the existing joint interval obligations.
     while (begin < finish) {
-      budget_.Step(); auto& group = groups[queue[begin++]];
+      budget_.Step(); const auto group_index = queue[begin++]; auto& group = groups[group_index];
       const auto first = group.first, end = group.end;
       const auto execution = group.parent ? groups[*group.parent].execution :
           std::optional{roots_[operands[first].consumer.value]};
@@ -354,7 +361,7 @@ class OperandSelections {
         auto entry = Check(region, operands[i], previous, *execution);
         if (!entry) { complete = false; break; }
         entry->saved = operands[i].saved;
-        previous = region.join; selected.push_back(std::move(*entry));
+        previous = region.join; selected.push_back(std::move(*entry)); publication_groups.push_back(group_index);
         std::size_t child_begin = 0, child_end = 1; nested[0] = operands[i].region;
         while (child_begin < child_end && complete) {
           budget_.Step(); const auto& parent = regions[nested[child_begin++]];
@@ -365,13 +372,13 @@ class OperandSelections {
             Require(regions[index].parent == parent.branch);
             auto entry = Child(regions[index], *execution);
             if (!entry) { Refuse(operands[first].consumer, CallRouteGate::kNestedArm, regions[index].branch); complete = false; break; }
-            nested[child_end++] = index; selected.push_back(std::move(*entry));
+            nested[child_end++] = index; selected.push_back(std::move(*entry)); publication_groups.push_back(group_index);
           }
         }
       }
       if (complete) complete = Inert(*previous, graph_.ops[operands[first].consumer.value].block, true) ||
           LaterOperands(*previous, operands[first].consumer, operands[end - 1].input);
-      if (!complete) selected.resize(base);
+      if (!complete) { selected.resize(base); publication_groups.resize(base); }
       else {
         group.execution = execution;
         if (std::holds_alternative<PhaseCallReference>(selected[base].owner)) Ancestors(selected[base]);
@@ -380,6 +387,35 @@ class OperandSelections {
         budget_.Step(); queue[finish++] = *child;
       }
     }
+    // A predicate prefix is part of the enclosing expression, not an optional
+    // earlier statement. Publish only complete dependency families; otherwise
+    // retain the original snapshots and let the existing fallback try its domain.
+    std::vector<std::uint8_t> closed; budget_.Array(closed, groups.size());
+    for (std::size_t i = 0; i < groups.size(); ++i) { budget_.Step(); closed[i] = groups[i].execution.has_value(); }
+    for (const auto& region : regions) {
+      budget_.Step(); if (!region.prefix_parent) continue;
+      const auto parent = branches[region.prefix_parent->value], child = branches[region.branch.value];
+      if (parent && (!child || !closed[*child])) closed[*parent] = 0;
+    }
+    for (std::size_t q = finish; q-- > 0;) {
+      const auto index = queue[q]; budget_.Step();
+      if (closed[index]) continue;
+      for (auto i = groups[index].first; i < groups[index].end; ++i) {
+        budget_.Step(); const auto parent = regions[operands[i].region].prefix_parent;
+        if (parent && branches[parent->value]) closed[*branches[parent->value]] = 0;
+      }
+    }
+    for (std::size_t q = 0; q < finish; ++q) {
+      budget_.Step(); const auto index = queue[q];
+      if (groups[index].parent && !closed[*groups[index].parent]) closed[index] = 0;
+    }
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+      budget_.Step(); if (!closed[publication_groups[i]]) continue;
+      if (kept != i) selected[kept] = std::move(selected[i]);
+      ++kept;
+    }
+    selected.resize(kept);
     std::sort(selected.begin(), selected.end(), [&](const auto& a, const auto& b) {
       budget_.Step(); return a.branch < b.branch;
     });

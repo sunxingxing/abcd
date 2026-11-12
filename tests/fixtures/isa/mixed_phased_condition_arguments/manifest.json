@@ -1,0 +1,69 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/mixed_phased_condition_arguments/conditions-default.abc",
+   "sha256": "6f223242270fdcde5cf59143a683ef91362f2f649c3dd1950183a92dce87a476",
+   "source": "tests/fixtures/isa/mixed_phased_condition_arguments/conditions.js",
+   "source_sha256": "94f5a40fa3084a6c697518e939a9e90cb6b8522d17c69ded6d61333eb07acac6",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=mixed_phased_condition_arguments/conditions",
+    "--source-file=conditions.js",
+    "--output=tests/fixtures/isa/mixed_phased_condition_arguments/conditions-default.abc",
+    "tests/fixtures/isa/mixed_phased_condition_arguments/conditions.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/mixed_phased_condition_arguments/conditions-o0.abc",
+   "sha256": "d0b2769618c6acc63d0eabd51d13d76484a34006d1f7f5031fdaf0ca24ebe315",
+   "source": "tests/fixtures/isa/mixed_phased_condition_arguments/conditions.js",
+   "source_sha256": "94f5a40fa3084a6c697518e939a9e90cb6b8522d17c69ded6d61333eb07acac6",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=mixed_phased_condition_arguments/conditions",
+    "--source-file=conditions.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/mixed_phased_condition_arguments/conditions-o0.abc",
+    "tests/fixtures/isa/mixed_phased_condition_arguments/conditions.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/mixed_phased_condition_arguments/conditions-api12-default.abc",
+   "sha256": "5ecb8ac2f27fcc93261c9d0c7476e11547ded1b4f7071724a77734448f6bd20f",
+   "source": "tests/fixtures/isa/mixed_phased_condition_arguments/conditions.js",
+   "source_sha256": "94f5a40fa3084a6c697518e939a9e90cb6b8522d17c69ded6d61333eb07acac6",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=mixed_phased_condition_arguments/conditions",
+    "--source-file=conditions.js",
+    "--target-api-version=12",
+    "--output=tests/fixtures/isa/mixed_phased_condition_arguments/conditions-api12-default.abc",
+    "tests/fixtures/isa/mixed_phased_condition_arguments/conditions.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/mixed_phased_condition_arguments/conditions-api12-o0.abc",
+   "sha256": "278811280324fcaeb717a7e37ca690035687c57369794aa5c5a495042b902506",
+   "source": "tests/fixtures/isa/mixed_phased_condition_arguments/conditions.js",
+   "source_sha256": "94f5a40fa3084a6c697518e939a9e90cb6b8522d17c69ded6d61333eb07acac6",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=mixed_phased_condition_arguments/conditions",
+    "--source-file=conditions.js",
+    "--target-api-version=12",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/mixed_phased_condition_arguments/conditions-api12-o0.abc",
+    "tests/fixtures/isa/mixed_phased_condition_arguments/conditions.js"
+   ]
+  }
+ ]
+}

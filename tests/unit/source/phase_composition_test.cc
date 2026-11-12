@@ -18,6 +18,7 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 enum class Variant {
   kCondition, kConditionCopies, kConditionForeign, kConditionEscape,
+  kMixedCondition, kMixedCopies, kMixedSplit, kMixedForeign, kMixedEscape,
   kBase, kForeignBefore, kForeignAfterJoin, kCallOutsideTry, kCatchCopies, kUniformCopies,
   kExtraUse,  // The callee value is observed again after the call.
   kSelectionInput,  // One retained getter feeds both predicate and selected arm.
@@ -56,7 +57,12 @@ void PredicateAncestry() {
         const auto middle = id(count / 2);
         switch (boundary) {
           case Boundary::kBranch: case Boundary::kCycle: break;
-          case Boundary::kRetained: plan.operations[middle] = {EvaluationKind::kRoot, {}, {}}; break;
+          case Boundary::kRetained:
+            plan.operations[middle] = {EvaluationKind::kRoot, {}, {}};
+            graph.ops[middle].operation = ValueCopy{};
+            graph.ops[middle].result = ValueId{0}; graph.ops[middle].use_count = 1;
+            graph.values.resize(1); graph.values[0].first_use = UseId{middle};
+            break;
           case Boundary::kEffect: graph.ops[middle].before_throw = LanguageEffect::kHeapRead; break;
           case Boundary::kThrow: graph.ops[middle].exceptional = ExceptionalCompletion::kMayThrow; break;
           case Boundary::kSnapshot: plan.operations[middle].kind = EvaluationKind::kPredicateSnapshot; break;
@@ -68,6 +74,16 @@ void PredicateAncestry() {
               (boundary == Boundary::kBranch || i > count / 2);
           test::Check(roots[id(i)] == (owned ? std::optional{OpId{terminal}} : std::nullopt));
         }
+        TreeCheckBudget transparent_budget{SemanticBudget{}};
+        const auto transparent = IndexPredicateRoots(graph, plan, transparent_budget, PredicateCopies::kTransparent);
+        if (boundary == Boundary::kRetained) {
+          for (const auto root : transparent) test::Check(root == OpId{terminal});
+          graph.uses[middle].next = UseId{static_cast<std::uint32_t>(graph.uses.size())};
+          graph.uses.push_back(graph.uses[middle]); graph.uses.back().next.reset();
+          TreeCheckBudget multiple_budget{SemanticBudget{}};
+          test::Check(IndexPredicateRoots(graph, plan, multiple_budget, PredicateCopies::kTransparent) == roots);
+          graph.uses.pop_back(); graph.uses[middle].next.reset();
+        } else test::Check(transparent == roots);
         test::Check(budget.ActiveBytes() == roots.capacity() * sizeof(roots.front()));
         TreeCheckBudget exact{{budget.Bytes(), budget.Work()}};
         test::Check(IndexPredicateRoots(graph, plan, exact) == roots);
@@ -113,7 +129,9 @@ void BoundaryCounts() {
 }
 // Returns the planner's work, for linear-scaling checks.
 std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain = 0) {
-  const bool conditional = variant == Variant::kCondition || variant == Variant::kConditionCopies ||
+  const bool mixed = variant == Variant::kMixedCondition || variant == Variant::kMixedCopies ||
+      variant == Variant::kMixedSplit || variant == Variant::kMixedForeign || variant == Variant::kMixedEscape;
+  const bool conditional = mixed || variant == Variant::kCondition || variant == Variant::kConditionCopies ||
       variant == Variant::kConditionForeign || variant == Variant::kConditionEscape;
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr std::uint8_t kCallee = 0, kLeft = 1, kArgument = 2, kResult = 3;
@@ -121,7 +139,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   constexpr std::uint8_t kObject = 8, kCondition = 9, kX = 10, kY = 11;
   // Prelude outside the try: the handler may read kLeft on every path.
   std::vector<std::uint8_t> bytes{op(abc::Opcode::kLDAI_IMM32), 0, 0, 0, 0, op(abc::Opcode::kSTA_V8), kLeft};
-  if (variant == Variant::kConditionEscape)
+  if (variant == Variant::kConditionEscape || variant == Variant::kMixedEscape)
     bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kSnapshot});
   const auto try_begin = static_cast<std::uint32_t>(bytes.size());
   if (variant == Variant::kUniformCopies) {
@@ -158,7 +176,29 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
       branches.push_back(bytes.size()); bytes.insert(bytes.end(), {op(abc::Opcode::kJNEZ_IMM32), 0, 0, 0, 0});
     };
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kCondition}); test();
-    for (std::uint32_t i = 0; i < std::max(1U, chain); ++i) {
+    if (mixed) {
+      // Independent inner phi: x && (getter || getter), then the outer arms.
+      // Copies change transport length without changing the two phi identities.
+      foreign(); bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kSnapshot,
+          static_cast<std::uint8_t>(kIsFalse), static_cast<std::uint8_t>(kIsFalse >> kByteBits), 0});
+      const auto evaluate = bytes.size(); bytes.insert(bytes.end(), {op(abc::Opcode::kJNEZ_IMM32), 0, 0, 0, 0});
+      bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kSnapshot});
+      const auto join = bytes.size(); bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM32), 0, 0, 0, 0});
+      const auto rhs = bytes.size(); foreign();
+      const auto end = bytes.size();
+      for (const auto [branch, target] : {std::pair{evaluate, rhs}, std::pair{join, end}}) {
+        const auto distance = static_cast<std::uint32_t>(target - branch);
+        for (unsigned b = 0; b < sizeof(distance); ++b) bytes[branch + 1 + b] = static_cast<std::uint8_t>(distance >> (b * kByteBits));
+      }
+      if (variant == Variant::kMixedCopies)
+        for (std::uint32_t i = 0; i < chain; ++i)
+          bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument, op(abc::Opcode::kLDA_V8), kArgument});
+      if (variant == Variant::kMixedSplit)
+        for (std::uint32_t i = 0; i < chain; ++i)
+          bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
+      if (variant == Variant::kMixedForeign) bytes.push_back(op(abc::Opcode::kDEBUGGER));
+      test();
+    } else for (std::uint32_t i = 0; i < std::max(1U, chain); ++i) {
       foreign();
       if (variant == Variant::kConditionCopies || variant == Variant::kConditionEscape) {
         bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kSnapshot, op(abc::Opcode::kLDA_V8), kSnapshot});
@@ -202,7 +242,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kResult});
   if (variant == Variant::kExtraUse)
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kCallee, op(abc::Opcode::kSTA_V8), kResult});
-  if (variant == Variant::kSelectionEscape || variant == Variant::kConditionEscape)
+  if (variant == Variant::kSelectionEscape || variant == Variant::kConditionEscape || variant == Variant::kMixedEscape)
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kSnapshot, op(abc::Opcode::kSTA_V8), kResult});
   bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kResult, op(abc::Opcode::kRETURN)});
   const auto handler_pc = static_cast<std::uint32_t>(bytes.size());
@@ -245,9 +285,46 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   test::Check(std::holds_alternative<EvaluationPlan>(built));
   const auto evaluation = std::get<EvaluationPlan>(std::move(built));
   if (conditional) {
-    const bool accepted = variant == Variant::kCondition || variant == Variant::kConditionCopies;
+    const bool accepted = variant == Variant::kCondition || variant == Variant::kConditionCopies ||
+        variant == Variant::kMixedCondition || variant == Variant::kMixedCopies || variant == Variant::kMixedSplit;
     test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == accepted);
     test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation, condition_budget)));
+    if (mixed) {
+      if (accepted) {
+        test::Check(evaluation.phase_selections.size() == 2);
+        test::Check(evaluation.phase_selections[0].value != evaluation.phase_selections[1].value);
+        test::Check(evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection);
+        auto forged = evaluation;
+        forged.phase_selections.pop_back();
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
+        forged = evaluation;
+        forged.phase_selections.back().execution = forged.phase_selections.back().branch;
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
+        if (chain == 1) {
+          const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+          const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
+          const ExceptionTreeInput context{body, input, regions, control};
+          std::vector<ExpressionConstant> constants(graph.ops.size());
+          for (std::size_t i = 0; i < graph.ops.size(); ++i)
+            if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{0};
+          FunctionSyntax syntax{}; syntax.callable = CallableKind::kFunction;
+          syntax.strictness = Strictness::kStrict; syntax.names = {u"field"};
+          syntax.parameters.resize(frame.parameters);
+          const auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(
+              graph, context, evaluation, syntax, {constants, 1}));
+          test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(
+              graph, context, evaluation, draft.tree, {constants, 1})));
+          auto tree = draft.tree;
+          bool changed = false;
+          for (auto& node : tree.expressions) if (auto* logical = std::get_if<LogicalExpr>(&node.expression)) {
+            std::swap(logical->left, logical->right); changed = true; break;
+          }
+          test::Check(changed && std::holds_alternative<TreeFlowError>(VerifyExceptionTreeFlow(
+              graph, context, evaluation, tree)));
+        }
+      }
+      return evaluation.work;
+    }
     if (accepted) {
       test::Check(evaluation.phase_selections.size() == 1);
       const auto& selection = evaluation.phase_selections.front();
@@ -469,7 +546,8 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
 int main() {
   PredicateAncestry();
   BoundaryCounts();
-  for (const auto variant : {Variant::kCondition, Variant::kConditionCopies, Variant::kConditionForeign, Variant::kConditionEscape}) {
+  for (const auto variant : {Variant::kCondition, Variant::kConditionCopies, Variant::kConditionForeign, Variant::kConditionEscape,
+                             Variant::kMixedCondition, Variant::kMixedCopies, Variant::kMixedSplit, Variant::kMixedForeign, Variant::kMixedEscape}) {
     std::uint64_t previous = 0;
     for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
       const auto work = Run(abc::ProfileId::kDynamic1206, variant, count);
@@ -484,6 +562,9 @@ int main() {
                                Variant::kSelectionInput, Variant::kSelectionCopy, Variant::kSelectionForeign,
                                Variant::kSelectionEscape, Variant::kSelectionValue})
       Run(profile, variant);
+  for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+    for (const auto variant : {Variant::kMixedCondition, Variant::kMixedCopies, Variant::kMixedSplit,
+                               Variant::kMixedForeign, Variant::kMixedEscape}) Run(profile, variant, 1);
   // A failing chain must not be re-expanded per candidate: linear planner work.
   // A run of pure wrappers is not rescanned per consumer either.
   for (const auto variant : {Variant::kChain, Variant::kPureChain, Variant::kSelectionInput,
