@@ -1,0 +1,87 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/number_catch_snapshot/calls-default.abc",
+      "sha256": "cf7d4a26675e0f56cad0f87cdcf074251fcb02e2f2ca10b63d7748712a64cdbb",
+      "source": "tests/fixtures/isa/number_catch_snapshot/calls.js",
+      "source_sha256": "cf5abf5febcf09bc5c2807a0b155bc0f59350a9dfdc738ab9c6645b3e3f3d49c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=number_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--output=tests/fixtures/isa/number_catch_snapshot/calls-default.abc",
+        "tests/fixtures/isa/number_catch_snapshot/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/number_catch_snapshot/calls-o0.abc",
+      "sha256": "a07150290a4695427f0d5b5d5351961b85656a7140f79df1a1f13c9df77e37ef",
+      "source": "tests/fixtures/isa/number_catch_snapshot/calls.js",
+      "source_sha256": "cf5abf5febcf09bc5c2807a0b155bc0f59350a9dfdc738ab9c6645b3e3f3d49c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=number_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/number_catch_snapshot/calls-o0.abc",
+        "tests/fixtures/isa/number_catch_snapshot/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/number_catch_snapshot/calls-api12-default.abc",
+      "sha256": "60b9f176798d013ee9485e316962f3d935a67222b5738259f62bee1eaf201ac0",
+      "source": "tests/fixtures/isa/number_catch_snapshot/calls.js",
+      "source_sha256": "cf5abf5febcf09bc5c2807a0b155bc0f59350a9dfdc738ab9c6645b3e3f3d49c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=number_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/number_catch_snapshot/calls-api12-default.abc",
+        "tests/fixtures/isa/number_catch_snapshot/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/number_catch_snapshot/calls-api12-o0.abc",
+      "sha256": "b6c01c2a802f4251d25a1907a7fe1b0a81a55e2c88363bd26069eb958adc88cf",
+      "source": "tests/fixtures/isa/number_catch_snapshot/calls.js",
+      "source_sha256": "cf5abf5febcf09bc5c2807a0b155bc0f59350a9dfdc738ab9c6645b3e3f3d49c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=number_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/number_catch_snapshot/calls-api12-o0.abc",
+        "tests/fixtures/isa/number_catch_snapshot/calls.js"
+      ]
+    }
+  ],
+  "unresolved_probes": [
+    {
+      "path": "tests/fixtures/isa/number_catch_snapshot/unresolved-default.abc",
+      "sha256": "9dc94f6095d0658f4b01e21c28eef39efdd7d8146e376feae9b8a906e3c3e677",
+      "source": "tests/fixtures/isa/number_catch_snapshot/unresolved.js",
+      "source_sha256": "fd2b8c2fcfdd9c7c8f33195e2fae912a9dab2e4176489a209987f3ce1f3daa12",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=number_catch_snapshot/unresolved",
+        "--source-file=unresolved.js",
+        "--output=tests/fixtures/isa/number_catch_snapshot/unresolved-default.abc",
+        "tests/fixtures/isa/number_catch_snapshot/unresolved.js"
+      ],
+      "gap": "A separate observed postfix update remains refused by member-reference planning."
+    }
+  ]
+}

@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：Number 恒等转换与 catch 保存存活（2026-11-13，Codex）
+
+- 接续 `3dbb1820`。普通异常出口复用 `FlowExcludedNumberFailure`：只有公共
+  Number 身份证明成立才允许没有物理转换 action；输入值及 completion 来源仍由
+  联合求解器传递至 handler。共享保存验证按 operation 建立有预算的索引，验证
+  原始异常边和 catch 目标，不以 action 缺失本身作为免检条件。
+- 死存储清理保留不可变共享覆盖证据仍引用的私有保存及其外层语句。普通无用
+  写仍可消除；当前会保留冗余私有赋值，后续优化须同时退役对应覆盖证据。
+  新增索引和标记为线性空间/工作量；没有添加样本、指令序列或布局分支。
+- 整包 13,974 条：完整 **12,204（+1）**、拒绝 **1,715**、非执行 **55**，
+  无回退，所有已发布源码语法通过。新增记录 **3902805**（DeviceInfoCapture）。
+  四份原有完整源码共七处变化仅将同位置成员读取存入新临时变量，并重复相同的
+  私有 catch 保存后执行 typeof；逐项规范化还原与旧源码完全一致。
+- 最终导出、合并及语法检查 **431.9 秒**；两 CLI 峰值 RSS 保守合计
+  **500,432,896 字节**。当前与冻结 CLI SHA-256 相同：
+  `cadab78c7622de77f6f7cf3c6c5b1697894b9cfd7bcc40b3062742234158efc0`。
+  输入 SHA-256 仍为 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-number-stages/`：final-validation 的 big-final、
+  comparison、text-review、failure-changes、big-final-summary、identities；
+  fixture-comparison、mutations、core-tests、fixed-tests、compiled-tests、
+  baseline-native、remaining-probes。已核验相同字节/同 inode 的重复产物才去重，
+  原始 ABC 和 `sample.tar.gz` 未修改。
+- 原生回归覆盖 200/201/400/800、逆序定义、同语句普通死写、无效保存和精确/
+  少一预算；用旧实现链接新测试会失败，新实现通过。核心 3/3 通过；固定回归
+  **67/67（174.51 秒）**，编译回归 **87 组、213 个 ABC（30.837 秒）**通过。
+- 新 SDK/API12 default/O0 四配置旧 CLI 全拒绝、新 CLI 全完整，每配置
+  **23,040** 个运行差分通过，七种语法合法错误变体检出。覆盖 await/thenable、
+  任意抛出值、getter/callback 次序、receiver、循环转换、副作用及 catch 可见值。
+  一个手工 Number/catch 原型未生成预期共享保存，未纳入测试或通过证据；
+  端到端证据来自已固定的编译夹具，外部源码只作为差分 oracle。
+- 双 await 保存、嵌套混合条件、early-effect 及 observed-postfix 调用探针仍拒绝。
+  字段/全局/签名/函数体 gate 仍开放，广域 full-corpus/RSS 保持暂停。
+  **big.abc 尚未完成**；单条完整状态不代表位置映射或应用设备运行已验收。
+
 ## big.abc：短路条件右侧的共享 catch 保存（2026-11-13，Codex）
 
 - 接续 `83a347bd`。有公共表达式入口证明的共享 catch 保存可在短路 RHS 中

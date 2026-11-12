@@ -983,6 +983,11 @@ class FlowBuilder {
         }
       }
       const auto target=exit.handler?FindOriginalPhase(result,exit.handler->entry,analysis::ExceptionPhase::kCatch):std::optional{result.terminal};
+      if(target)if(const auto input=FindFlowOriginalNumberIdentity(result,exit.op)) {
+        // A proved Number identity has no native conversion action. Preserve
+        // its value/completion dependencies just as on forwarded cleanup routes.
+        route=FlowExcludedNumberFailure{input->expression,input->input,*target};continue;
+      }
       if(target)if(const auto input=FindFlowOriginalGuard(result,exit.op)) {
         route=FlowExcludedGuardFailure{input->expression,input->entry,*target};continue;
       }

@@ -12,6 +12,23 @@ void VerifyExceptionStageRecovery(const RecoveryFlow& flow, TreeCheckBudget& bud
   using Error = TreeStructureError;
   const auto need = [](bool ok) { RequireTree(ok, Error::kOwnership); };
   if (!flow.original || flow.original->exception_stages.empty()) return;
+  // Index the shared typed route proof once; never scan exits per saved slot.
+  // The joint solver still carries each excluded conversion's current input
+  // provenance into its handler. Absence of an action by itself proves nothing.
+  std::vector<const FlowExcludedNumberFailure*> number_routes;
+  budget.Array(number_routes, flow.original->operations.size());
+  need(flow.original_exceptions.size() == flow.original->exceptional_exits.size());
+  for (std::size_t i = 0; i < flow.original_exceptions.size(); ++i) {
+    budget.Step(); const auto& route = flow.original_exceptions[i];
+    if (!route) continue;
+    const auto* number = std::get_if<FlowExcludedNumberFailure>(&*route);
+    if (!number) continue;
+    const auto operation = flow.original->exceptional_exits[i].op;
+    need(operation.value < number_routes.size() && !number_routes[operation.value]);
+    const auto input = FindFlowOriginalNumberIdentity(flow, operation);
+    need(input && input->expression == number->value && input->input == number->input);
+    number_routes[operation.value] = number;
+  }
   const auto built = AnalyzeFlowDominance(flow, budget.Remaining());
   if (const auto* error = std::get_if<Error>(&built)) throw *error;
   const auto& order = std::get<FlowDominance>(built);
@@ -62,6 +79,12 @@ void VerifyExceptionStageRecovery(const RecoveryFlow& flow, TreeCheckBudget& bud
     need(edge.kind == analysis::FlowEdgeKind::kException && edge.target == stage.handler &&
         edge.source.value < flow.original->phases.size() &&
         flow.original->phases[edge.source.value].operation == stage.operation);
+    need(stage.operation.value < number_routes.size());
+    if (const auto* number = number_routes[stage.operation.value]) {
+      const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
+      need(handler && number->target == *handler);
+      continue;  // No throwing conversion exists to observe this saved slot.
+    }
     auto id = definitions[stage.assignment.value];
     const auto& expected = flow.original->definitions[stage.assignment.value]; need(expected.has_value());
     if (!id) {

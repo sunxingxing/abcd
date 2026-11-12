@@ -3997,3 +3997,15 @@ and execution count. Uncertified local stages remain a documented representation
 gap rather than being silently hoisted. Copy/register/split variants and adverse
 order/domain mutations are native tests. Mixed nested predicate branch ownership
 remains unresolved and is not represented as a language restriction.
+
+### 2026-11-13: Number identity exceptions and mandatory save definitions
+
+A missing physical conversion action is accepted only through the common typed
+Number-identity exclusion, rechecked against its input occurrence and target
+handler. The ordinary path now matches the existing forwarded-cleanup contract.
+Other missing actions remain rejected. Current input provenance still controls
+original catch bounds. Shared save writes and their enclosing statements survive
+dead-store cleanup while immutable stage coverage refers to them; retiring these
+redundant private writes requires updating the proof, not a local opcode pattern.
+The native elision oracle varies definition order and unrelated dead writes and
+exercises shared statements, 200/201/400/800 sizes and budget boundaries.

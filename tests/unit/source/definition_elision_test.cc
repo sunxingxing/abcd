@@ -576,7 +576,44 @@ void BindingDependencyOracle() {
 }
 
 }
+void RequiredStageWrites() {
+  std::uint64_t previous=0;
+  for(unsigned count:{1U,200U,201U,400U,800U})for(bool reverse:{false,true}) {
+    RecoveryFlow flow{};OriginalFlow original;flow.original=&original;
+    flow.bindings.resize(count*2);flow.events.resize(count*2);flow.discarded.resize(count*2);
+    original.definitions.resize(count);
+    for(unsigned i=0;i<count*2;++i) {
+      flow.bindings[i].exposure=FlowBindingExposure::kPrivate;
+      FlowDefinition definition{{i},{i},FlowDefinitionKind::kAssignment};
+      definition.write=ExprId{i};definition.value=ExprId{count*2+i};definition.effect=FlowWriteEffect::kInert;
+      flow.definitions.push_back(definition);flow.events[i].discarded=DiscardedId{i};flow.discarded[i].statement={i};
+      if(i<count) {
+        original.definitions[i]=OriginalSourceDefinition{OriginalSavedDefinition{analysis::SpecialValue::kFalse,analysis::OpId{i}},SymbolId{i},ExprId{count*2+i}};
+        original.exception_stages.push_back({ExprId{i},ExprId{count*2+i},analysis::OpId{i},analysis::OpId{i},analysis::EdgeId{i},analysis::WorkBlockId{i}});
+      }
+    }
+    if(reverse)std::reverse(flow.definitions.begin(),flow.definitions.end());
+    FlowDemand demand;demand.definitions.resize(count*2);demand.retained.resize(count*2);
+    const auto plan=std::get<DefinitionElisions>(PlanDefinitionElisions(flow,demand));
+    test::Check(plan.writes.size()==count && plan.statements.size()==count);
+    for(const auto& write:plan.writes)test::Check(std::get<ExprId>(write.site).value>=count);
+    for(const auto statement:plan.statements)test::Check(statement.value>=count);
+    test::Check(std::holds_alternative<DefinitionElisions>(PlanDefinitionElisions(flow,demand,{plan.allocated_bytes,plan.work})));
+    test::Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand,{plan.allocated_bytes-1,plan.work}))==TreeStructureError::kResourceLimit);
+    test::Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand,{plan.allocated_bytes,plan.work-1}))==TreeStructureError::kWorkLimit);
+    if(!reverse) {if(previous&&count>=400)test::Check(plan.work<3*previous);previous=plan.work;}
+    // An ordinary dead write in the same expression may disappear, but the
+    // enclosing statement must survive its required catch save.
+    flow.events[count].discarded=DiscardedId{0};
+    const auto shared=std::get<DefinitionElisions>(PlanDefinitionElisions(flow,demand));
+    test::Check(shared.writes.size()==count);
+    for(const auto statement:shared.statements)test::Check(statement!=StmtId{0});
+    original.definitions[0].reset();
+    test::Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand))==TreeStructureError::kOwnership);
+  }
+}
 int main(int argc,char**) {
+  RequiredStageWrites();
   for(unsigned form=0;form<26;++form)for(bool reverse:{false,true}) {
     std::uint64_t previous=0;
     for(unsigned count:{0U,1U,200U,201U,400U,800U}) {

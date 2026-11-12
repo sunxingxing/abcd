@@ -5381,3 +5381,33 @@ Native copy/register/split variants and 200/201/400/800 scaling exercise fresh
 TreeFlow; adverse trees swap a save with its RHS or hoist it across the logical.
 Compiler default/O0/API12 runtime oracles cover complete variable recovery.
 Mixed nested predicate ownership and local-stage scheduling remain distinct gaps.
+
+## Number exclusions and catch-save retirement (2026-11-13)
+
+Ordinary original exception routes now publish the same FlowExcludedNumberFailure
+used by forwarded and iterator cleanup routes. FindFlowOriginalNumberIdentity
+checks the live single input occurrence, original Number domain and expression
+identity. It invents no action for an erased identity. The joint value/completion
+solver retains current input provenance dependencies at the original handler;
+projection changes withdraw the original catch bounds. The stage verifier indexes
+these typed routes once, rechecks their input/expression identity and requires the
+same handler before dispensing with a physical save obligation for that exit.
+Missing actions without such a certificate still fail.
+
+Dead-store cleanup now preserves writes to bindings referenced by immutable
+shared stage coverage, and their enclosing discarded-expression regions. The
+existing variable-recovery owner already prevents alias/storage removal of these
+required snapshots. A source refinement can eliminate a coarse VM throw edge and
+make a store operationally dead, but ordinary store elision cannot leave the
+stage relation pointing to erased storage. Redundant private assignments remain
+until a dedicated coverage-retirement proof exists; this is an implementation
+limit on optimization, not an observable language effect.
+
+For O original operations, E exits, S coverage entries, B bindings, D definitions
+and R discarded regions, additional route/stage indexing uses O(O+E+S) work and
+O(O) space; elision retention uses O(B+D+R+S) work and O(B+R) space only when shared
+stages exist. All allocations/scans are charged to existing budgets. No per-slot
+CFG walk or exit scan is added. Provenance is the existing Number identity and
+joint provenance solver plus immutable SSA/source-definition correspondence;
+there is no new dependency or license change. Native mutation, 200/201/400/800,
+exact/short budget checks and four compiler/runtime profiles cover the change.

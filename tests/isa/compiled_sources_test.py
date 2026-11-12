@@ -81,7 +81,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
 BUILD = ROOT / 'build/regression'
-SUITES = {'decision_catch_snapshot': 'decision_catch_snapshot.mjs',
+SUITES = {'number_catch_snapshot': 'number_catch_snapshot.mjs',
+          'decision_catch_snapshot': 'decision_catch_snapshot.mjs',
           'await_catch_snapshot': 'await_catch_snapshot.mjs',
           'early_pure_catch': 'early_pure_catch.mjs',
           'selection_member_receiver': 'selection_member_receiver.mjs',
