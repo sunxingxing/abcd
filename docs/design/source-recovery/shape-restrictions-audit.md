@@ -1,5 +1,16 @@
 # 按用户要求进行的恢复条件审计
 
+2026-11-13 可选语句结果写入补充：以同一 null/undefined/other 抽象域
+证明每条正常路径恰好向同一原始 SymbolTarget 写入一次，空值域写入
+undefined，再消费既有成员 Reference、形成顺序和 postfix 证明。
+不要求固定分支数、寄存器、PC、相邻块或某一种对象参数。两种语句观察
+共享按子节点就绪的线性遍历，保留原赋值/调用身份和源码位置；不能用
+`.call`、重新读取成员或删掉 guarded-call 拒绝来绕过 receiver 义务。
+属性目标、不同/缺失写入、额外效果和 abrupt completion 保留原语句；
+多目标写入尚无对应的 native 单表达式表示，属于实现缺口。
+重复谓词的 1/200/201/402、反向 arena、computed/chained/value call、
+反例和四种官方编译配置见 optional_statement_test、assigned_optional_calls。
+
 2026-11-13 条件构造补充：恢复候选保存原始控制臂和 phi 出口，通过唯一活使用、
 支配可用性和构造依赖闭合排序；不要求固定寄存器、PC、同块或固定嵌套深度。
 候选入口与发布视图分离，整个扩展字段路径都检查就绪，Domain 的独立效果/

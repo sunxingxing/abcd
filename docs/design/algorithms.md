@@ -1801,6 +1801,46 @@ Language-store checks and exposure transfer when extending cell lifetimes.
 Decoded fixtures exercise 1/200/201/402 disjoint regions and reversed block
 layouts; generated common-tree source has independent identity/effect tests.
 
+## Common result stores in optional statements (2026-11-13)
+
+The existing null/undefined/other abstract interpreter now carries a second
+statement observation: a value stored into a declarative SymbolTarget. Every
+normal domain must execute exactly one store to the same original binding;
+null and undefined must store the undefined literal. The non-nullish value
+must independently satisfy the existing postfix Reference and ordered
+formation proof. The projection retains its original assignment occurrence,
+callee, receiver, arguments and terminal access. Other store occurrences get
+omission anchors through the existing syntax provenance machinery. Binding
+recovery still scans the original tree and treats the whole projected region
+as projected; it cannot independently move its declarations into erased arms.
+
+Declarative target resolution has no object-environment/property effect in
+this tree model. PutValue, including an immutable-binding or TDZ failure,
+remains after the selected RHS. Member targets require their own reference
+ordering proof and are not admitted here. An effect followed by another
+reference read or formation cannot be erased/reordered by the statement
+summary. Different targets, missing writes, non-undefined short-circuit
+results, extra effects and abrupt completions retain original statements.
+This is a syntax projection over verified control and value identities, not
+a new phi, an opcode/layout matcher or a permission to re-read a member.
+
+Provenance is the project-owned abstract interpreter and ECMA-262 optional
+chain/assignment evaluation rules; there is no new dependency or license.
+The two observations use constant-size summaries per original statement,
+processed once in the shared child-ready order, then the existing linear
+omission walk. Added work/storage is O(statements + child edges); expression
+planning retains its existing bounds. Allocations and both child scans are
+charged to the current semantic budget. The implementation does not currently
+represent multiple destination stores or abrupt statement outcomes as one
+native expression; these are representation gaps, not language invariants.
+
+`optional_statement_test` covers 1/200/201/402 repeated predicates, reversed
+statement arenas, formed references, computed/chained/value calls, negative
+store/effect/control cases and exact/one-short budgets. Its runtime oracle
+compares 160 trees across 64,000 cases. `assigned_optional_calls` compiles eight
+independent source functions under SDK/API12 default/O0 and checks getter and
+argument order, receiver/result identity and exceptions at each event.
+
 ## Native nullish syntax (rules 104, 105)
 
 PlanNullishSyntax (formerly PlanOptionalAccess) interprets typed meanings over

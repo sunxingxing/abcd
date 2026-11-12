@@ -15,7 +15,7 @@ struct Syntax {
   FunctionTree tree{};
   StmtId root;
   ExprId call;
-  Syntax(unsigned guards, bool formed, bool computed, bool chained, bool reverse, bool value_call=false) {
+  Syntax(unsigned guards, bool formed, bool computed, bool chained, bool reverse, bool value_call=false, bool assigned=false) {
     tree.owner = {0}; tree.callable = CallableKind::kFunction; tree.strictness = Strictness::kStrict;
     tree.parameter_scope = {0}; tree.body_scope = {1}; tree.body = {0};
     tree.scopes = {{ScopeKind::kParameters, {}}, {ScopeKind::kFunctionBody, ScopeId{0}}};
@@ -24,6 +24,15 @@ struct Syntax {
       tree.symbols.push_back({{0}, {i}, BindingKind::kParameter, DeclarationKind::kParameter, NameEvidence::kSynthesized, {}});
       tree.parameters.push_back({{i}, {}, false});
     }
+    if (assigned) {
+      tree.names.push_back(u"result");
+      tree.symbols.push_back({{0}, {4}, BindingKind::kParameter, DeclarationKind::kParameter, NameEvidence::kSynthesized, {}});
+      tree.parameters.push_back({{3}, {}, false});
+    }
+    const auto empty = [&] {
+      if (!assigned) return B({});
+      return B({S(ExpressionStmt{E(AssignmentExpr{SymbolTarget{{3}},E(TreeLiteral{UndefinedLiteral{}})})})});
+    };
     auto member = E(SymbolExpr{{0}});
     if(!value_call) member = E(MemberExpr{member, NameId{3}});
     if (chained) member = E(MemberExpr{member, NameId{3}});
@@ -31,19 +40,20 @@ struct Syntax {
     const auto argument = E(CallExpr{E(SymbolExpr{{1}}), {0, 0}, CallReference::kValue});
     tree.arguments.push_back(argument); call = E(CallExpr{member, {0, 1}, value_call ? CallReference::kValue : CallReference::kMember});
     tree.statements.push_back({BlockStmt{{1}, 0, 0}, {0}});
-    auto body = S(ExpressionStmt{call});
+    auto body = S(ExpressionStmt{assigned ? E(AssignmentExpr{SymbolTarget{{3}},call}) : call});
     for (unsigned i = guards; i > 0; --i) {
       const auto absent = E(BinaryExpr{analysis::BinaryOperator::kStrictEqual,
         E(SymbolExpr{{0}}), E(TreeLiteral{UndefinedLiteral{}})});
-      body = S(IfStmt{absent, B({}), B({body})});
+      body = S(IfStmt{absent, empty(), B({body})});
       const auto first = formed && i == 1 ? E(AssignmentExpr{SymbolTarget{{0}},
         E(CallExpr{E(SymbolExpr{{2}}), {0, 0}, CallReference::kValue})}) : E(SymbolExpr{{0}});
       const auto nil = E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, first, E(TreeLiteral{NullLiteral{}})});
-      body = S(IfStmt{nil, B({}), B({body})});
+      body = S(IfStmt{nil, empty(), B({body})});
     }
     root = body; tree.children.push_back(root);
     std::get<BlockStmt>(tree.statements[0].statement).first_child = static_cast<std::uint32_t>(tree.children.size()-1);
-    std::get<BlockStmt>(tree.statements[0].statement).child_count = 1;
+    std::get<BlockStmt>(tree.statements[0].statement).child_count = assigned ? 2 : 1;
+    if (assigned) tree.children.push_back(S(ReturnStmt{E(SymbolExpr{{3}})}));
     std::vector<std::pair<StmtId, ScopeId>> queue{{tree.body, {0}}};
     for (std::size_t at = 0; at < queue.size(); ++at) {
       const auto [id, scope] = queue[at]; const auto& node = tree.statements[id.value].statement;
@@ -77,11 +87,11 @@ struct Syntax {
 };
 }
 int main(int argc, char**) {
-  std::array<std::uint64_t,32> baseline{};
+  std::array<std::uint64_t,64> baseline{};
   for (const unsigned guards : {1u,200u,201u,402u}) for(const bool formed:{false,true})
-    for(const bool computed:{false,true}) for(const bool chained:{false,true}) for(const bool reverse:{false,true}) for(const bool value:{false,true}) {
+    for(const bool computed:{false,true}) for(const bool chained:{false,true}) for(const bool reverse:{false,true}) for(const bool value:{false,true}) for(const bool assigned:{false,true}) {
       if(value && (computed || chained)) continue;
-      Syntax syntax(guards,formed,computed,chained,reverse,value);std::ostringstream source;
+      Syntax syntax(guards,formed,computed,chained,reverse,value,assigned);std::ostringstream source;
       const auto result=PrintFunctionTree(syntax.tree,source);
       if(const auto* error=std::get_if<TreePrintFailure>(&result)) std::cerr<<"print error="<<unsigned(*error)<<'\n';
       Check(std::holds_alternative<PrintedFunction>(result));
@@ -89,19 +99,26 @@ int main(int argc, char**) {
       const auto& positions=std::get<PrintedFunction>(result);Check(positions.expressions[syntax.call.value].begin<positions.expressions[syntax.call.value].end);
       const auto planned=PlanNullishSyntax(syntax.tree);Check(std::holds_alternative<NullishSyntax>(planned));
       const auto& plan=std::get<NullishSyntax>(planned);Check(bool(plan.statement_projections[syntax.root.value]));
+      if (assigned) {
+        const auto store=plan.statement_assignments[syntax.root.value];Check(store.has_value());
+        const auto range=positions.expressions[store->value];
+        const auto call_range=positions.expressions[syntax.call.value];
+        Check(range.begin<call_range.begin && range.end==call_range.end);
+        Check(!plan.Omission(*store));
+      }
       const auto base=plan.Base(syntax.tree,NullishRoot{syntax.root});
       const GeneratedRange boundary{positions.expressions[base.value].end,positions.expressions[base.value].end};
       for(std::size_t i=0;i<plan.statement_expressions_by.size();++i) if(plan.statement_expressions_by[i]) Check(positions.expressions[i]==boundary);
       for(std::size_t i=0;i<plan.statement_omitted_by.size();++i) if(plan.statement_omitted_by[i]) Check(positions.statements[i]==boundary);
-      const auto shape=(formed?16u:0u)+(computed?8u:0u)+(chained?4u:0u)+(reverse?2u:0u)+(value?1u:0u);
+      const auto shape=(assigned?32u:0u)+(formed?16u:0u)+(computed?8u:0u)+(chained?4u:0u)+(reverse?2u:0u)+(value?1u:0u);
       if(guards==201) baseline[shape]=plan.work;if(guards==402) Check(plan.work<3*baseline[shape]);
       std::ostringstream mapping;tools::WriteTreePositions(mapping,syntax.tree,positions);Check(bool(mapping));
-      if(argc>1) std::cout<<nlohmann::json{{"guards",guards},{"formed",formed},{"computed",computed},{"chained",chained},{"reverse",reverse},{"value",value},{"source",source.str()}}<<'\n';
+      if(argc>1) std::cout<<nlohmann::json{{"guards",guards},{"formed",formed},{"computed",computed},{"chained",chained},{"reverse",reverse},{"value",value},{"assigned",assigned},{"source",source.str()}}<<'\n';
     }
   // A void observation cannot erase abrupt completion, debugger, a second
   // effect, or guards that would consume a reference after an opaque effect.
-  for(unsigned form=0;form<4;++form) {
-    Syntax syntax(1,true,false,false,false);
+  for(unsigned form=0;form<6;++form) for(const bool assigned:{false,true}) {
+    Syntax syntax(1,form<4,false,false,false,false,assigned);
     const StmtId leaf{1};const auto original=syntax.tree.statements[leaf.value];
     const auto parent=std::find_if(syntax.tree.statements.begin(),syntax.tree.statements.end(),[&](const auto& node) {
       const auto* block=std::get_if<BlockStmt>(&node.statement);
@@ -112,6 +129,9 @@ int main(int argc, char**) {
     const auto kept=syntax.S(original.statement);
     const auto extra=form==0 ? syntax.S(DebuggerStmt{}) : form==1 ? syntax.S(ReturnStmt{}) :
       form==2 ? syntax.S(ExpressionStmt{syntax.E(MemberExpr{syntax.E(SymbolExpr{{0}}),NameId{3}})}) :
+      form==4 ? syntax.S(ExpressionStmt{syntax.E(SymbolExpr{{0}})}) :
+      form==5 ? syntax.S(ExpressionStmt{syntax.E(AssignmentExpr{SymbolTarget{{0}},
+        syntax.E(CallExpr{syntax.E(SymbolExpr{{2}}),{0,0},CallReference::kValue})})}) :
       syntax.S(IfStmt{syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual,syntax.E(SymbolExpr{{0}}),syntax.E(TreeLiteral{NullLiteral{}})}),
         syntax.B({syntax.S(ExpressionStmt{syntax.E(MemberExpr{syntax.E(SymbolExpr{{0}}),NameId{3}})})}),syntax.B({})});
     if(form==3) {
@@ -147,12 +167,39 @@ int main(int argc, char**) {
     Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(syntax.tree, text)));
     Check(text.str().find("if (") != std::string::npos);
   }
-  Syntax bounded(201, true, true, true, true);
-  const auto full = std::get<NullishSyntax>(PlanNullishSyntax(bounded.tree));
-  analysis::SemanticBudget memory;
-  memory.bytes = full.allocated_bytes - 1;
-  Check(std::get<TreeStructureError>(PlanNullishSyntax(bounded.tree, memory)) == TreeStructureError::kResourceLimit);
-  analysis::SemanticBudget work;
-  work.work = full.work - 1;
-  Check(std::get<TreeStructureError>(PlanNullishSyntax(bounded.tree, work)) == TreeStructureError::kWorkLimit);
+  // All paths must store exactly once to the same declarative reference.
+  // Neither a missing store, different target, non-undefined fallback nor a
+  // property-reference evaluation is licensed by equal guard truth values.
+  for (unsigned form=0;form<4;++form) {
+    Syntax syntax(1,true,false,false,false,false,true);
+    auto found=std::find_if(syntax.tree.expressions.begin(),syntax.tree.expressions.end(),[&](const auto& node) {
+      const auto* store=std::get_if<AssignmentExpr>(&node.expression);
+      return store && std::holds_alternative<TreeLiteral>(syntax.tree.expressions[store->value.value].expression);
+    });
+    Check(found!=syntax.tree.expressions.end());
+    const auto id=static_cast<std::uint32_t>(found-syntax.tree.expressions.begin());
+    auto& store=std::get<AssignmentExpr>(syntax.tree.expressions[id].expression);
+    if(form==0) syntax.tree.expressions[id].expression=TreeLiteral{UndefinedLiteral{}};
+    else if(form==1) store.target=SymbolTarget{{1}};
+    else if(form==2) syntax.tree.expressions[store.value.value].expression=TreeLiteral{NullLiteral{}};
+    else {
+      const auto base=syntax.E(SymbolExpr{{2}});
+      std::get<AssignmentExpr>(syntax.tree.expressions[id].expression).target=MemberTarget{base,NameId{3}};
+    }
+    const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+    Check(!plan.statement_projections[syntax.root.value]);
+  }
+  for (const bool assigned : {false, true}) {
+    Syntax bounded(201, true, true, true, true, false, assigned);
+    const auto full = std::get<NullishSyntax>(PlanNullishSyntax(bounded.tree));
+    analysis::SemanticBudget exact;
+    exact.bytes=full.allocated_bytes;exact.work=full.work;
+    Check(std::holds_alternative<NullishSyntax>(PlanNullishSyntax(bounded.tree,exact)));
+    analysis::SemanticBudget memory;
+    memory.bytes = full.allocated_bytes - 1;
+    Check(std::get<TreeStructureError>(PlanNullishSyntax(bounded.tree, memory)) == TreeStructureError::kResourceLimit);
+    analysis::SemanticBudget work;
+    work.work = full.work - 1;
+    Check(std::get<TreeStructureError>(PlanNullishSyntax(bounded.tree, work)) == TreeStructureError::kWorkLimit);
+  }
 }
