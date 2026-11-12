@@ -1962,9 +1962,8 @@ std::pair<std::uint64_t,std::size_t> RawProjectionClosure(bool changed,RawClosur
     const auto unknown_live=std::get<FlowLiveness>(AnalyzeFlowLiveness(unknown.flow));
     const auto independently=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(t,unknown.flow,unknown_live,incomplete));
     Check(independently.expressions==unknown.expressions.kinds);
-    // A source-only cleanup is an explicit precision gap even when the
-    // selected catch stays the same. The conservative completion graph has
-    // additional routes; it cannot borrow the raw region's pending-value cap.
+    // A finally after the local catch does not change its incoming value.
+    // The same cleanup before that catch must still withdraw raw provenance.
     auto cleanup=t;auto cleanup_plan=f.plan;auto cleanup_original=f.original;
     const ScopeId cleanup_scope{static_cast<unsigned>(cleanup.scopes.size())};
     const StmtId finalizer{static_cast<unsigned>(cleanup.statements.size())};
@@ -1979,8 +1978,26 @@ std::pair<std::uint64_t,std::size_t> RawProjectionClosure(bool changed,RawClosur
     Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(cleanup)));
     const auto conservative=std::get<RecoveryProjection>(PrepareRecoveryProjection(cleanup,cleanup_projection,cleanup_input));
     Check(FindOriginalPhase(conservative.flow,{2},analysis::ExceptionPhase::kCatch).has_value());
-    Check(!conservative.flow.original_exceptions[0]);
-    Check(OriginalCatchKinds(conservative.flow,*cleanup_original.catches[2]).IsEmpty());
+    Check(conservative.flow.original_exceptions[0].has_value());
+    Check(OriginalCatchKinds(conservative.flow,*cleanup_original.catches[2])==OriginalCatchKinds(model.flow,*f.original.catches[2]));
+    auto intervening=t;auto intervening_plan=f.plan;auto intervening_original=f.original;
+    const auto protected_body=std::get<TryStmt>(intervening.statements[attempt.value].statement).body;
+    const auto protected_scope=std::get<BlockStmt>(intervening.statements[protected_body.value].statement).scope;
+    const ScopeId wrapper_scope{static_cast<unsigned>(intervening.scopes.size())};
+    intervening.scopes.push_back({ScopeKind::kBlock,intervening.scopes[protected_scope.value].parent});
+    intervening.scopes[protected_scope.value].parent=wrapper_scope;
+    const ScopeId final_scope{static_cast<unsigned>(intervening.scopes.size())};intervening.scopes.push_back({ScopeKind::kBlock,wrapper_scope});
+    const StmtId inner_finalizer{static_cast<unsigned>(intervening.statements.size())};intervening.statements.push_back({BlockStmt{final_scope,0,0},{0}});
+    const StmtId inner_try{static_cast<unsigned>(intervening.statements.size())};intervening.statements.push_back({TryStmt{protected_body,{},inner_finalizer},{0}});
+    const StmtId wrapper{static_cast<unsigned>(intervening.statements.size())};
+    intervening.statements.push_back({BlockStmt{wrapper_scope,static_cast<unsigned>(intervening.children.size()),1},{0}});intervening.children.push_back(inner_try);
+    std::get<TryStmt>(intervening.statements[attempt.value].statement).body=wrapper;
+    intervening_plan.omitted.resize(intervening.statements.size());intervening_plan.statements.resize(intervening.statements.size());intervening_original.statements=intervening.statements.size();
+    auto intervening_projection=projection;intervening_projection.omitted=intervening_plan.omitted;intervening_projection.initializers=intervening_plan.statements;
+    const RecoveryExpressionInput intervening_input{intervening_plan,f.equations,f.order,&intervening_original};
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(intervening)));
+    const auto crossing=std::get<RecoveryProjection>(PrepareRecoveryProjection(intervening,intervening_projection,intervening_input));
+    Check(!crossing.flow.original_exceptions[0]);Check(OriginalCatchKinds(crossing.flow,*intervening_original.catches[2]).IsEmpty());
     // Change only the successful binding commit's provenance: its incoming
     // pending value is unchanged. Withdrawal must replay that contribution,
     // even when no value-domain change can wake the incoming edge again.

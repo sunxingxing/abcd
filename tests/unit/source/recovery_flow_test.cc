@@ -3520,6 +3520,41 @@ void BindingActivationScaling() {
     }
   }
 }
+void CatchBeforeCleanup() {
+  for(bool handler:{false,true})for(bool enclosing:{false,true}) {
+    if(enclosing&&!handler)continue;
+    FunctionTree tree{};tree.callable=CallableKind::kFunction;tree.strictness=Strictness::kStrict;
+    tree.parameter_scope={0};tree.body_scope={1};tree.origins={OriginalSite{{0},{0}}};
+    tree.scopes={{ScopeKind::kParameters,{}}};tree.names={u"input",u"error"};
+    tree.symbols={{{0},{0},BindingKind::kParameter,DeclarationKind::kParameter,NameEvidence::kMetadata,{}}};tree.parameters={{{0},{},false}};
+    const auto block=[&](ScopeId parent,ScopeKind kind=ScopeKind::kBlock){
+      const ScopeId scope{static_cast<std::uint32_t>(tree.scopes.size())};tree.scopes.push_back({kind,parent});
+      const StmtId id{static_cast<std::uint32_t>(tree.statements.size())};tree.statements.push_back({BlockStmt{scope,0,0},{0}});return id;
+    };
+    const auto children=[&](StmtId id,std::initializer_list<StmtId> list){auto& b=std::get<BlockStmt>(tree.statements[id.value].statement);b.first_child=tree.children.size();b.child_count=list.size();tree.children.insert(tree.children.end(),list);};
+    const auto read=[&](){const ExprId e{static_cast<std::uint32_t>(tree.expressions.size())};tree.expressions.push_back({SymbolExpr{{0}},{0}});const StmtId id{static_cast<std::uint32_t>(tree.statements.size())};tree.statements.push_back({ExpressionStmt{e},{0}});return std::pair{id,e};};
+    const auto scope=[&](StmtId id){return std::get<BlockStmt>(tree.statements[id.value].statement).scope;};
+    tree.body=block({0},ScopeKind::kFunctionBody);tree.body_scope=scope(tree.body);
+    const auto outer=block(tree.body_scope),cleanup=block(tree.body_scope);const auto parent=enclosing?scope(outer):tree.body_scope;
+    const auto body=block(parent);const auto inside=read();children(body,{inside.first});
+    std::optional<CatchClause> caught;std::optional<std::pair<StmtId,ExprId>> catch_read;
+    if(handler){const auto catch_body=block(parent,ScopeKind::kCatch);const SymbolId error{static_cast<std::uint32_t>(tree.symbols.size())};tree.symbols.push_back({scope(catch_body),{1},BindingKind::kCatchParameter,DeclarationKind::kCatchParameter,NameEvidence::kMetadata,{}});catch_read=read();children(catch_body,{catch_read->first});caught=CatchClause{error,catch_body};}
+    const auto final_read=read();children(cleanup,{final_read.first});
+    const StmtId inner{static_cast<std::uint32_t>(tree.statements.size())};tree.statements.push_back({TryStmt{body,caught,enclosing?std::nullopt:std::optional{cleanup}},{0}});
+    if(enclosing){children(outer,{inner});const StmtId wrapper{static_cast<std::uint32_t>(tree.statements.size())};tree.statements.push_back({TryStmt{outer,{},cleanup},{0}});children(tree.body,{wrapper});}
+    else {children(outer,{});children(tree.body,{outer,inner});}
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+    std::vector<std::optional<SymbolId>> aliases(tree.symbols.size());std::vector<std::optional<PrimitiveId>> literals(tree.symbols.size());
+    std::vector<std::optional<ExprId>> replacements(tree.expressions.size());std::vector<std::uint8_t> omitted(tree.statements.size()),stores(tree.expressions.size());
+    std::vector<ExpressionEvaluation> evaluations(tree.expressions.size(),ExpressionEvaluation::kRequired);
+    const auto built=BuildRecoveryFlow(tree,{aliases,literals,replacements,omitted,evaluations,stores});Check(std::holds_alternative<RecoveryFlow>(built));const auto& flow=std::get<RecoveryFlow>(built);
+    const auto exceptions=[&](ExprId e){for(const auto& ref:flow.references)if(ref.site==FlowReferenceSite{e})return *ref.exceptions;std::abort();};
+    const auto active=exceptions(inside.second);Check(bool(active.finalizer)==!handler);
+    Check(active.thrown==flow.statements[(handler?caught->body:cleanup).value]);
+    if(catch_read){const auto port=exceptions(catch_read->second);Check(port.finalizer==flow.statements[cleanup.value]&&port.thrown==flow.statements[cleanup.value]);}
+    const auto outside=exceptions(final_read.second);Check(!outside.finalizer&&outside.thrown==flow.terminal);
+  }
+}
 void CatchActivationOrder() {
   FunctionTree tree{};tree.callable=CallableKind::kFunction;tree.parameter_scope={0};tree.body_scope={1};tree.body={0};
   tree.scopes={{ScopeKind::kParameters,{}},{ScopeKind::kFunctionBody,ScopeId{0}},
@@ -3552,6 +3587,7 @@ void CatchActivationOrder() {
     Check(initialized.Completed(reference.binding,reference.point));
 }
 int main(int argc,char** argv){
+  CatchBeforeCleanup();
   if(argc==2&&std::string_view(argv[1])=="--prerequisites"){PassPrerequisites();StablePassAttempts();return 0;}
   InitializationUnitCapability();
   if(argc==2&&std::string_view(argv[1])=="--initialization"){InitializationOracle();ScopedInitializationOracle();EnclosingCleanup();BindingActivationScaling();return 0;}

@@ -5154,3 +5154,29 @@ exact/one-short budgets. Compiler-paired synchronous default/O0/API12 fixtures a
 asynchronous default/API12 fixtures exercise runtime order, receiver, getter count,
 await assimilation, falsy values and arbitrary exceptions. Async O0 currently stops
 at the earlier callee-snapshot proof; it is not counted as passing this feature.
+
+## Catch routing versus ambient cleanup (2026-11-13)
+
+Recovery flow carries separate continuations for return/jump cleanup and cleanup
+on the route of a throw. On entry to a protected body with a handler, throws reach
+that catch directly; its own or an enclosing finally runs after the handler's
+completion. The handler inherits the pending throw-cleanup route. A try without a
+handler retains cleanup before propagation; a finalizer's body inherits the outer
+context so a new abrupt completion can override the pending completion.
+
+All action, reference, property, construction and enumeration exception ports
+consume the same Context::Exceptions mapping. Abrupt return/jump graph edges keep
+their existing conservative cleanup model. Exception-stage validation continues
+to require identical catch identity, no intervening cleanup, dominance, private
+snapshot identity, no competing writes and paired execution counts. An ambient
+finally is not itself an intervening cleanup on the route to a local catch.
+No bytecode sequence, PC/layout condition or diagnostic dispatch is introduced.
+
+This is constant-size state in the existing iterative source traversal: O(S+E)
+additional aggregate work/storage bounds remain unchanged. Existing allocation
+and work budgets include the context frames. Provenance is the language's nested
+try/catch/finally completion semantics and the existing typed exception graph;
+no dependency or licensing change. General completion substitution through an
+executed finalizer remains a representation gap. Native tests distinguish local
+catch, nested catch under finally, handler propagation and throws within finally;
+compiler-paired runtime tests inject arbitrary values at every observable event.

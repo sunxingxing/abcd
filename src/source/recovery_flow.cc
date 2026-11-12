@@ -51,6 +51,10 @@ struct Context {
   FlowLoopContext loop_scope=UnmodeledScope{};
   ExpressionRole expression_role=ExpressionRole::kValue;
   std::optional<StmtId> iteration;
+  // Return/jump cleanup and the route to the nearest catch are distinct.
+  // A protected body reaches its own catch before any enclosing finally.
+  std::optional<Point> throw_cleanup;
+  FlowExceptionContext Exceptions() const { return {thrown,throw_cleanup}; }
   Context Operand(Point continuation,FlowValueUse use=FlowValueUse::kObserved) const {
     auto result=*this;result.next=continuation;result.value_use=use;result.expression_role=ExpressionRole::kValue;return result;
   }
@@ -1199,7 +1203,7 @@ class FlowBuilder {
     const auto conversion=phase(FlowPropertyPhase::kKey,NormalPropertyKeyEffects(key,result_.normal_kinds,resources));
     if(!result_.actions.empty())result_.actions[site.value]->before=receiver;
     Link(receiver,conversion);Link(conversion,access);
-    FlowPropertyReference reference{acquisition,receiver,conversion,access,context.next,kind,site,base,key,{context.thrown,context.finalizer},context.owner};
+    FlowPropertyReference reference{acquisition,receiver,conversion,access,context.next,kind,site,base,key,context.Exceptions(),context.owner};
     reference.lookup = lookup;
     if(result_.original) {
       const auto range=result_.original->input_ranges[base.value];if(range.count)reference.original_base=range;
@@ -1375,14 +1379,14 @@ class FlowBuilder {
       events_[allocation.value].effects=effects;events_[allocation.value].effect=effects.Evaluation();
       Link(allocation,next);
       if(effects.exceptional==analysis::ExceptionalCompletion::kMayThrow)Link(allocation,context.thrown,FlowCompletion::kThrow);
-      if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{allocation,next,{context.thrown,context.finalizer}};
+      if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{allocation,next,context.Exceptions()};
       Link(start,allocation);return;
     }
     if(std::holds_alternative<PatternFailureExpr>(node)) {
       const auto failed=New({FlowEventKind::kEvaluation,{},{},at.id});
       events_[failed.value].effects=SourceEffects{analysis::LanguageEffect::kNone,analysis::LanguageEffect::kAllocation,analysis::ExceptionalCompletion::kAlwaysThrow};
       events_[failed.value].effect=ExpressionEvaluation::kRequired;Link(failed,context.thrown,FlowCompletion::kThrow);
-      if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{failed,context.next, {context.thrown,context.finalizer}};
+      if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{failed,context.next, context.Exceptions()};
       Link(start,failed);return;
     }
     if(const auto* aggregate=std::get_if<ObjectExpr>(&node)) {
@@ -1415,14 +1419,14 @@ class FlowBuilder {
           events_[define.value].effects=spread_effects;events_[define.value].effect=ExpressionEvaluation::kRequired;
           if(!required)Link(define,context.thrown,FlowCompletion::kThrow);
         }
-        result_.property_initializers[property]=FlowAction{define,next,{context.thrown,context.finalizer}};
+        result_.property_initializers[property]=FlowAction{define,next,context.Exceptions()};
         next=Expr(tree_.properties[property].value,context.Operand(define));
         if (tree_.properties[property].computed_key)
           next=Expr(*tree_.properties[property].computed_key,context.Operand(next));
       }
       const auto allocation=action(FlowEventKind::kEvaluation,next);
-      Append(result_.aggregates,FlowAggregate{at.id,allocation,next,context.next,aggregate->properties,{context.thrown,context.finalizer}});
-      if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{allocation,next,{context.thrown,context.finalizer}};
+      Append(result_.aggregates,FlowAggregate{at.id,allocation,next,context.next,aggregate->properties,context.Exceptions()});
+      if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{allocation,next,context.Exceptions()};
       Link(start,allocation);return;
     }
     if (const auto* klass = std::get_if<ClassExpr>(&node);
@@ -1464,14 +1468,14 @@ class FlowBuilder {
       }
       if (!result_.actions.empty())
         result_.actions[at.id.value] =
-            FlowAction{allocation, inner, {context.thrown, context.finalizer}};
+            FlowAction{allocation, inner, context.Exceptions()};
       Append(result_.class_initializations,
              FlowClassInitialization{at.id,
                                      allocation,
                                      inner,
                                      before,
                                      commit,
-                                     {context.thrown, context.finalizer}});
+                                     context.Exceptions()});
       Link(start, klass->heritage
                       ? Expr(*klass->heritage, context.Operand(allocation))
                       : allocation);
@@ -1502,12 +1506,12 @@ class FlowBuilder {
               ExpressionEvaluation::kRequired;
         if (!result_.actions.empty())
           result_.actions[at.id.value] = FlowAction{
-              construct, context.next, {context.thrown, context.finalizer}};
+              construct, context.next, context.Exceptions()};
         Append(result_.derived_constructions,
                FlowDerivedConstruction{
                    at.id,
-                   {construct, bind, {context.thrown, context.finalizer}},
-                   {bind, context.next, {context.thrown, context.finalizer}}});
+                   {construct, bind, context.Exceptions()},
+                   {bind, context.next, context.Exceptions()}});
         const auto* arguments = std::get_if<ArgumentRange>(&super->arguments);
         RequireTree(arguments, Error::kOwnership);
         auto next = construct;
@@ -1523,14 +1527,14 @@ class FlowBuilder {
     if(!projection_.cells->captures.empty())for(const auto capture:projection_.cells->Captured(at.id,budget_)) {
       budget_.Step();Append(result_.unit_captures,FlowUnitCapture{effect,Resolve(capture.binding)});
     }
-    if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{effect,context.next,{context.thrown,context.finalizer}};
+    if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{effect,context.next,context.Exceptions()};
     events_[effect.value].discarded=context.discarded;
     bool required=NormalValueEvaluation(node,result_.normal_kinds,kSourceResourceFailures)==ExpressionEvaluation::kRequired &&
         projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert;
     if(const auto* read=std::get_if<SymbolExpr>(&node)) {
       if(!projection_.ReadLiteral(at.id,read->symbol)) {
         events_[effect.value].read=ResolveRead(at.id,read->symbol);events_[effect.value].kind=FlowEventKind::kRead;
-        Reference(effect,ResolveRead(at.id,read->symbol),FlowReferenceKind::kRead,at.id,FlowExceptionContext{context.thrown,context.finalizer},context.owner);
+        Reference(effect,ResolveRead(at.id,read->symbol),FlowReferenceKind::kRead,at.id,context.Exceptions(),context.owner);
       }
     }
     if(const auto* name=std::get_if<GlobalNameExpr>(&node))
@@ -1550,13 +1554,13 @@ class FlowBuilder {
         if(declaration && context.discarded)
           discarded_[context.discarded->value].evaluation=assignment->value;
         normal=Define(target->symbol,kind,copied,assignment->value,declaration,at.id,
-            inert?FlowWriteEffect::kInert:FlowWriteEffect::kObservable,context.discarded,FlowExceptionContext{context.thrown,context.finalizer},context.owner);Link(normal,context.next);
-        WriteAction(definitions_.back(),FlowAction{effect,context.next,{context.thrown,context.finalizer}});
+            inert?FlowWriteEffect::kInert:FlowWriteEffect::kObservable,context.discarded,context.Exceptions(),context.owner);Link(normal,context.next);
+        WriteAction(definitions_.back(),FlowAction{effect,context.next,context.Exceptions()});
         required=!inert;
       }
     }
     if(const auto* update=std::get_if<UpdateExpr>(&node)) {
-      normal=Define(update->symbol,FlowDefinitionKind::kUpdate,{},at.id,{},at.id,FlowWriteEffect::kObservable,context.discarded,FlowExceptionContext{context.thrown,context.finalizer},context.owner);Link(normal,context.next);
+      normal=Define(update->symbol,FlowDefinitionKind::kUpdate,{},at.id,{},at.id,FlowWriteEffect::kObservable,context.discarded,context.Exceptions(),context.owner);Link(normal,context.next);
     }
     // Region effects are composed from semantic operations, independently of
     // whether their result is later used. Inert private writes can be dropped;
@@ -1587,7 +1591,7 @@ class FlowBuilder {
     // All motion/liveness/trial consumers see these same phase edges.
     if(const auto* mutation=std::get_if<MemberMutationExpr>(&node)) {
       RequireTree(tree_.strictness==Strictness::kStrict,Error::kOwnership);
-      const FlowExceptionContext exceptions{context.thrown,context.finalizer};
+      const auto exceptions=context.Exceptions();
       const auto action=[&](SourceEffects effects) {
         const auto before=New({FlowEventKind::kEvaluation,{},{},at.id}),commit=New();
         events_[before.value].effects=effects;events_[before.value].effect=effects.Evaluation();
@@ -1692,7 +1696,7 @@ class FlowBuilder {
       Append(result_.captured_inputs,FlowCapturedInput{effect,captured});
       events_[read.value].effect=ExpressionEvaluation::kRequired;
       events_[read.value].effects=NormalValueEffects(SymbolExpr{update->symbol},{},kSourceResourceFailures);
-      Reference(read,Resolve(update->symbol),FlowReferenceKind::kRead,at.id,FlowExceptionContext{context.thrown,context.finalizer},context.owner);
+      Reference(read,Resolve(update->symbol),FlowReferenceKind::kRead,at.id,context.Exceptions(),context.owner);
       Link(read,context.thrown,FlowCompletion::kThrow);next=read;
     }
     for(auto i=children.rbegin();i!=children.rend();++i) {
@@ -1757,7 +1761,7 @@ class FlowBuilder {
         evaluation.discarded=id;
       }
       const auto commit=Define(completion->binding,initialize?FlowDefinitionKind::kUndefined:FlowDefinitionKind::kUndefinedStore,
-          {},{},at.id,{},FlowWriteEffect::kInert,id,FlowExceptionContext{context.thrown,context.finalizer},context.owner);
+          {},{},at.id,{},FlowWriteEffect::kInert,id,context.Exceptions(),context.owner);
       Link(commit,context.next);evaluation.next=commit;
       Link(start,completion->evaluation?Expr(*completion->evaluation,evaluation):commit);return;
     }
@@ -1773,7 +1777,7 @@ class FlowBuilder {
             evaluation.value_use=FlowValueUse::kObserved;
             const auto commit=Define(*value->target,FlowDefinitionKind::kAssignment,CopyValue(value->value),
                 value->value,at.id,{},FlowWriteEffect::kInert,id,
-                FlowExceptionContext{context.thrown,context.finalizer},context.owner);
+                context.Exceptions(),context.owner);
             evaluation.next=commit;Link(commit,context.next);
           }
           Link(start,Expr(value->value,evaluation));return;
@@ -1834,7 +1838,7 @@ class FlowBuilder {
       else if constexpr(std::is_same_v<T,DeclarationStmt>) {
         if(!projection_.undefined_stores.empty())if(const auto target=projection_.undefined_stores[at.id.value]) {
           events_[start.value].provenance=FlowProvenance::kChanged;
-          const auto commit=Define(*target,FlowDefinitionKind::kUndefinedStore,{},{},at.id,{},FlowWriteEffect::kInert,{},FlowExceptionContext{context.thrown,context.finalizer},context.owner);
+          const auto commit=Define(*target,FlowDefinitionKind::kUndefinedStore,{},{},at.id,{},FlowWriteEffect::kInert,{},context.Exceptions(),context.owner);
           Link(start,commit);Link(commit,context.next);return;
         }
         auto evaluation=context;
@@ -1848,8 +1852,8 @@ class FlowBuilder {
         }
         auto commit=Define(node.symbol,node.initializer?FlowDefinitionKind::kInitializer:FlowDefinitionKind::kUndefined,
             node.initializer?CopyValue(*node.initializer):std::nullopt,node.initializer,at.id,{},
-            private_binding?FlowWriteEffect::kInert:FlowWriteEffect::kObservable,id,FlowExceptionContext{context.thrown,context.finalizer},context.owner);
-        WriteAction(definitions_.back(),FlowAction{commit,context.next,{context.thrown,context.finalizer}});
+            private_binding?FlowWriteEffect::kInert:FlowWriteEffect::kObservable,id,context.Exceptions(),context.owner);
+        WriteAction(definitions_.back(),FlowAction{commit,context.next,context.Exceptions()});
         if(node.initializer&&!private_binding)events_[commit.value].effect=ExpressionEvaluation::kRequired;
         Link(commit,context.next);
         Link(start,node.initializer?Expr(*node.initializer,evaluation.Operand(commit)):commit);
@@ -1884,12 +1888,12 @@ class FlowBuilder {
         const auto next=ports[static_cast<unsigned>(ForOfEventKind::kNextCall)].before;
         const auto acquire=ports[static_cast<unsigned>(ForOfEventKind::kAcquire)].before;
         const auto write=New({FlowEventKind::kEnumerationBind});
-        const auto commit=Define(node.target,FlowDefinitionKind::kAssignment,{},{},at.id,{},FlowWriteEffect::kObservable,{},FlowExceptionContext{context.thrown,context.finalizer},at.id);
+        const auto commit=Define(node.target,FlowDefinitionKind::kAssignment,{},{},at.id,{},FlowWriteEffect::kObservable,{},context.Exceptions(),at.id);
         definitions_.back().iteration=at.id;
         const auto close=Close(at.id,analysis::PendingCompletionKind::kThrow,context.thrown,context.thrown,FlowCompletion::kThrow);
         const auto thrown=result_.iteration_closes[close].entry;
-        Reference(write,Resolve(node.target),FlowReferenceKind::kWrite,at.id,FlowExceptionContext{thrown,context.finalizer},at.id);
-        WriteAction(definitions_.back(),FlowAction{write,commit,{thrown,context.finalizer}});
+        Reference(write,Resolve(node.target),FlowReferenceKind::kWrite,at.id,FlowExceptionContext{thrown,context.throw_cleanup},at.id);
+        WriteAction(definitions_.back(),FlowAction{write,commit,{thrown,context.throw_cleanup}});
         events_[write.value].effects=SourceEffects{analysis::LanguageEffect::kLexicalWrite,analysis::LanguageEffect::kNone,analysis::ExceptionalCompletion::kMayThrow};events_[write.value].effect=ExpressionEvaluation::kRequired;
         Link(write,commit);Link(write,thrown,FlowCompletion::kThrow);
         for(std::uint32_t i=0;i<static_cast<std::uint32_t>(ForOfEventKind::kDoneDecision);++i)Link(ports[i].commit,ports[i+1].before);
@@ -1901,7 +1905,7 @@ class FlowBuilder {
         const auto body=Stmt(node.body,body_context);Link(commit,body);
         const auto rhs=Expr(node.iterable,context.Operand(acquire));Link(start,rhs);
         semantics.progress=FlowStatementProgress::kMayRepeat;semantics.repeat_point=next;semantics.entry_value=node.iterable;
-        result_.iterations[at.id.value]=FlowIteration{at.id,rhs,done,write,commit,body,context.next,context.thrown,context.finalizer,ports,close,context.iteration};
+        result_.iterations[at.id.value]=FlowIteration{at.id,rhs,done,write,commit,body,context.next,context.thrown,context.throw_cleanup,ports,close,context.iteration};
       } else if constexpr(std::is_same_v<T,ForInStmt>) {
         RequireTree(node.binding == ForInBinding::kAssignment, Error::kUnsupportedSyntax);
         // RHS once; exhaustion bypasses PutValue entirely. Continue returns to
@@ -1914,12 +1918,12 @@ class FlowBuilder {
         const auto done=New({FlowEventKind::kControl});
         const auto write=New({FlowEventKind::kEnumerationBind});
         const auto commit=Define(node.key,FlowDefinitionKind::kAssignment,{},{},at.id,{},
-            FlowWriteEffect::kObservable,{},FlowExceptionContext{context.thrown,context.finalizer},at.id);
+            FlowWriteEffect::kObservable,{},context.Exceptions(),at.id);
         definitions_.back().enumeration=FlowEnumerationDefinition{at.id,{}};
         // Availability is queried at PutValue, before its successful definition.
         Reference(write,Resolve(node.key),FlowReferenceKind::kWrite,at.id,
-            FlowExceptionContext{context.thrown,context.finalizer},at.id);
-        WriteAction(definitions_.back(),FlowAction{write,commit,{context.thrown,context.finalizer}});
+            context.Exceptions(),at.id);
+        WriteAction(definitions_.back(),FlowAction{write,commit,context.Exceptions()});
         for(const auto event:{acquire,advance}) {
           events_[event.value].effects=CallbackEffects();
           events_[event.value].effect=ExpressionEvaluation::kRequired;
@@ -1941,7 +1945,7 @@ class FlowBuilder {
         const auto body=Stmt(node.body,context.Child(advance,at.id,FlowStatementRetention::kRequired));
         Link(commit,body);
         result_.enumerations[at.id.value]=FlowEnumeration{at.id,rhs,acquire,acquire_commit,advance,next_commit,
-            done,write,commit,body,context.next,context.thrown,context.finalizer};
+            done,write,commit,body,context.next,context.thrown,context.throw_cleanup};
       } else if constexpr(std::is_same_v<T,LoopStmt>) {
         semantics.progress=FlowStatementProgress::kMayRepeat;semantics.repeat_point=start;
         if(projection_.loops)if(const auto& program=projection_.loops->conditions[at.id.value]) {
@@ -2028,28 +2032,29 @@ class FlowBuilder {
             events_[returned.value].effect = ExpressionEvaluation::kRequired;
             Link(returned, terminal_, FlowCompletion::kThrow);
           }
-          if(!statement_actions_.empty())statement_actions_[at.id.value]=FlowStatementAction{OriginalStatementKind::kReturn,{returned,context.finalizer?std::nullopt:std::optional{terminal_},{context.thrown,context.finalizer}}};
+          if(!statement_actions_.empty())statement_actions_[at.id.value]=FlowStatementAction{OriginalStatementKind::kReturn,{returned,context.finalizer?std::nullopt:std::optional{terminal_},context.Exceptions()}};
           Link(start,node.value?Expr(*node.value,context.Operand(returned)):returned);
         }
       } else if constexpr(std::is_same_v<T,ThrowStmt>) {
         semantics.completion=FlowStatementCompletion::kAbrupt;
         const auto thrown=New();Link(thrown,context.thrown,FlowCompletion::kThrow);
         events_[thrown.value].thrown_value=node.value;
-        if(!statement_actions_.empty())statement_actions_[at.id.value]=FlowStatementAction{OriginalStatementKind::kThrow,{thrown,{}, {context.thrown,context.finalizer}}};
+        if(!statement_actions_.empty())statement_actions_[at.id.value]=FlowStatementAction{OriginalStatementKind::kThrow,{thrown,{}, context.Exceptions()}};
         Link(start,Expr(node.value,context.Operand(thrown)));
       }
       else if constexpr(std::is_same_v<T,TryStmt>) {
         auto normal=context.next,thrown=context.thrown;auto cleanup=context.finalizer;
+        auto throw_cleanup=context.throw_cleanup;
         if(node.finalizer) {
           // Conservative cleanup routes do not yet prove exact completion
           // substitution. Publish that capability gap, never guess a shape.
           semantics.completion=FlowStatementCompletion::kCleanup;
           const auto resume=New();Link(resume,context.next);Link(resume,dispatch_,FlowCompletion::kConservativeCleanup);
-          cleanup=Stmt(*node.finalizer,context.Child(resume,at.id,FlowStatementRetention::kRequired));normal=*cleanup;thrown=*cleanup;
+          cleanup=Stmt(*node.finalizer,context.Child(resume,at.id,FlowStatementRetention::kRequired));normal=*cleanup;thrown=*cleanup;throw_cleanup=cleanup;
           Link(dispatch_,*cleanup,FlowCompletion::kConservativeCleanup);Link(dispatch_,context.thrown,FlowCompletion::kConservativeCleanup);
         }
         if(node.handler) {
-          auto caught=context.Child(normal,at.id,FlowStatementRetention::kRequired);caught.thrown=thrown;caught.finalizer=cleanup;
+          auto caught=context.Child(normal,at.id,FlowStatementRetention::kRequired);caught.thrown=thrown;caught.finalizer=cleanup;caught.throw_cleanup=throw_cleanup;
           const auto handler=Stmt(node.handler->body,caught);
           // CatchClause creates its environment before InitializeBinding.
           // Publish the initialization inside the handler's activation, so all
@@ -2057,11 +2062,12 @@ class FlowBuilder {
           catch_parameters_[node.handler->body.value]=node.handler->parameter;thrown=handler;
         }
         auto protected_body=context.Child(normal,at.id,FlowStatementRetention::kRequired);protected_body.thrown=thrown;protected_body.finalizer=cleanup;
+        protected_body.throw_cleanup=node.handler ? std::nullopt : throw_cleanup;
         Link(start,Stmt(node.body,protected_body));
       } else if constexpr(std::is_same_v<T,DebuggerStmt>) {
         events_[start.value].effect=ExpressionEvaluation::kRequired;Link(start,context.next);
         if(!statement_actions_.empty())statement_actions_[at.id.value]=FlowStatementAction{
-            OriginalStatementKind::kNormal,{start,context.next,{context.thrown,context.finalizer}}};
+            OriginalStatementKind::kNormal,{start,context.next,context.Exceptions()}};
       }
       else {static_assert(std::is_same_v<T,UnrecoveredStmt>);throw Error::kUnsupportedSyntax;}
     },tree_.statements[at.id.value].statement);
