@@ -59,9 +59,9 @@ bool PhaseCorridors::ConsumesOperands(const ValueOperation& operation) {
     case SourceEvaluation::kDirect: case SourceEvaluation::kPure:
     case SourceEvaluation::kSnapshotInputs:
     // Await/yield evaluate their operand before suspension. They may own the
-    // preceding effect suffix but remain roots: Expression() does not admit
-    // transporting the suspension itself. CanFuse and final-root SameCatch
-    // still prove availability, execution count, order and abrupt completion.
+    // preceding effect suffix. Await may itself be an operand; yield remains
+    // a root. CanFuse and final-root SameCatch still prove availability,
+    // execution count, order and abrupt completion.
     case SourceEvaluation::kSuspending: return true;
     case SourceEvaluation::kInvocation:
     case SourceEvaluation::kUnsupported: return false;
@@ -319,11 +319,21 @@ std::optional<bool> PhaseCorridors::FuseSemantics(OpId producer, OpId consumer, 
       !EvaluationMayThrow(graph_, plan_, producer) && child.result &&
       graph_.values[child.result->value].domain.IsLanguage();
   const bool closed = pure && child.use_count == 0 && shape->Count() == 0;
+  // Native await can occupy its one operand occurrence when the common
+  // corridor, effect order and final-root catch proof hold. This grants value
+  // fusion, not the separate prefix-snapshot or phi-input placement contract.
+  const bool await_operand = std::holds_alternative<ValueAwait>(child.operation);
+  // ExceptionCopyEmission currently publishes only non-suspending groups.
+  // A suspension with catch copies keeps its own staging boundary until that
+  // representation supports resumption. This is an emission gap, not a JS
+  // restriction; preserve the independently executable root in both domains.
+  if (shape && shape->source == SourceEvaluation::kSuspending && HasCatchCopies(producer))
+    return std::nullopt;
   const bool assignment = AssignmentProducer(plan_, use) == producer &&
       (MemberUpdateAt(plan_,producer) || (shape && shape->assignment_result &&
       producer.value < plan_.assignment_consumers.size() && plan_.assignment_consumers[producer.value] == use));
   if (producer.value >= consumer.value || child.life != ValueLife::kLive ||
-      (!child.result && !assignment) || (!Expression(child.operation) && !closed && !assignment) ||
+      (!child.result && !assignment) || (!Expression(child.operation) && !closed && !assignment && !await_operand) ||
       (!Expression(parent.operation) && !ConsumesOperands(parent.operation))) return std::nullopt;
   if (!assignment) {
     const auto& uses = uses_[child.result->value];

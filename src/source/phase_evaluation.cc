@@ -25,7 +25,8 @@ bool Inputs(const ValueOp& op, const OpEvaluation& placement) {
   return op.life == ValueLife::kLive && placement.kind != EvaluationKind::kTemplateConstruction && placement.kind != EvaluationKind::kConcurrentNotification && placement.kind != EvaluationKind::kForOfEvent && placement.kind != EvaluationKind::kForInEvent && placement.kind != EvaluationKind::kAlias &&
       placement.kind != EvaluationKind::kElidedPure && placement.kind != EvaluationKind::kClassProjection &&
       (PhaseCorridors::Expression(op.operation) ||
-       ((placement.kind == EvaluationKind::kRoot || assignment) && PhaseCorridors::ConsumesOperands(op.operation)));
+       ((placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kInline || assignment) &&
+        PhaseCorridors::ConsumesOperands(op.operation)));
 }
 std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget) {
   std::vector<OpId> roots;
