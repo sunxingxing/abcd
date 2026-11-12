@@ -6,6 +6,10 @@
 
 namespace abcd::source {
 struct SelectionRegion;
+// Memoized pure, uniquely inline consumer ancestry ending at an original branch.
+// Cycles and effectful or retained intermediates have no predicate owner.
+std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::ValueProgram&,
+    const EvaluationPlan&, TreeCheckBudget&);
 // Eager expressions can assign their retained private slot at the earliest
 // eligible use. Current interval proofs are local; reference/RHS and repeated
 // input boundaries retain snapshots. No consumer opcode or predicate shape gate.

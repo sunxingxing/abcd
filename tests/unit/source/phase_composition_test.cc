@@ -5,6 +5,7 @@
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/source_variables.h"
 #include "../../../src/source/flow_motion.h"
+#include "../../../src/source/logical_evaluation.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/arithmetic_semantics.h"
 
@@ -27,6 +28,66 @@ enum class Variant {
   kChain,     // A chain of Binaries over the selection, each split by a foreign getter.
   kPureChain  // A run of pure (non-event) typeof wrappers over the selection's Binary.
 };
+void PredicateAncestry() {
+  enum class Boundary { kBranch, kCycle, kRetained, kEffect, kThrow, kSnapshot };
+  for (const bool reverse : {false, true}) {
+    std::uint64_t previous = 0;
+    for (const std::uint32_t count : {200U, 201U, 400U, 800U}) {
+      for (const auto boundary : {Boundary::kBranch, Boundary::kCycle, Boundary::kRetained,
+                                  Boundary::kEffect, Boundary::kThrow, Boundary::kSnapshot}) {
+        ValueProgram graph; EvaluationPlan plan;
+        graph.ops.resize(count); graph.uses.resize(count); plan.operations.resize(count);
+        plan.flow = EvaluationFlow::kPhased;
+        const auto id = [&](std::uint32_t ordinal) { return reverse ? count - 1 - ordinal : ordinal; };
+        for (std::uint32_t i = 0; i < count; ++i) {
+          const auto index = id(i);
+          auto& op = graph.ops[index]; op.operation = ValueUnary{UnaryOperator::kToBoolean};
+          op.normal = op.before_throw = LanguageEffect::kNone;
+          op.exceptional = ExceptionalCompletion::kImpossible;
+          graph.uses[index].owner = OpId{id((i + 1) % count)};
+          graph.uses[index].role = OperandRole::kInput;
+          plan.operations[index] = {EvaluationKind::kInline, UseId{index}, {}};
+        }
+        const auto terminal = id(count - 1);
+        if (boundary != Boundary::kCycle) {
+          graph.ops[terminal].operation = ValueBranch{UnaryOperator::kToBoolean};
+          plan.operations[terminal] = {EvaluationKind::kRoot, {}, {}};
+        }
+        const auto middle = id(count / 2);
+        switch (boundary) {
+          case Boundary::kBranch: case Boundary::kCycle: break;
+          case Boundary::kRetained: plan.operations[middle] = {EvaluationKind::kRoot, {}, {}}; break;
+          case Boundary::kEffect: graph.ops[middle].before_throw = LanguageEffect::kHeapRead; break;
+          case Boundary::kThrow: graph.ops[middle].exceptional = ExceptionalCompletion::kMayThrow; break;
+          case Boundary::kSnapshot: plan.operations[middle].kind = EvaluationKind::kPredicateSnapshot; break;
+        }
+        TreeCheckBudget budget{SemanticBudget{}};
+        const auto roots = IndexPredicateRoots(graph, plan, budget);
+        for (std::uint32_t i = 0; i < count; ++i) {
+          const bool owned = boundary != Boundary::kCycle &&
+              (boundary == Boundary::kBranch || i > count / 2);
+          test::Check(roots[id(i)] == (owned ? std::optional{OpId{terminal}} : std::nullopt));
+        }
+        test::Check(budget.ActiveBytes() == roots.capacity() * sizeof(roots.front()));
+        TreeCheckBudget exact{{budget.Bytes(), budget.Work()}};
+        test::Check(IndexPredicateRoots(graph, plan, exact) == roots);
+        for (const bool bytes : {false, true}) {
+          TreeCheckBudget short_budget{{budget.Bytes() - (bytes ? 1 : 0), budget.Work() - (bytes ? 0 : 1)}};
+          bool refused = false;
+          try { (void)IndexPredicateRoots(graph, plan, short_budget); }
+          catch (TreeStructureError error) {
+            refused = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit);
+          }
+          test::Check(refused);
+        }
+        if (boundary == Boundary::kBranch) {
+          if (count >= 400) test::Check(budget.Work() < 3 * previous);
+          previous = budget.Work();
+        }
+      }
+    }
+  }
+}
 void BoundaryCounts() {
   for (const bool repeated_stage : {false, true}) {
     RecoveryFlow flow; flow.events.resize(5); flow.entry = {0}; flow.terminal = {4};
@@ -406,6 +467,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
 }
 }  // namespace
 int main() {
+  PredicateAncestry();
   BoundaryCounts();
   for (const auto variant : {Variant::kCondition, Variant::kConditionCopies, Variant::kConditionForeign, Variant::kConditionEscape}) {
     std::uint64_t previous = 0;

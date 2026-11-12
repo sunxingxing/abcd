@@ -10,6 +10,43 @@
 #include <bit>
 
 namespace abcd::source {
+std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  using namespace analysis;
+  enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
+  std::vector<std::optional<OpId>> roots;
+  budget.Array(roots, graph.ops.size());
+  const auto retained = budget.ActiveBytes();
+  {
+    std::vector<OpId> path;
+    std::vector<Visit> state;
+    budget.Array(path, graph.ops.size()); budget.Array(state, graph.ops.size());
+    // Functional-graph memoization is linear in operations. Storage order is
+    // not a dominance fact; an active cycle never acquires a branch owner.
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step(); if (state[i] == Visit::kDone) continue;
+      OpId at{static_cast<std::uint32_t>(i)}; std::size_t count = 0;
+      while (state[at.value] == Visit::kUnseen) {
+        budget.Step(); state[at.value] = Visit::kActive; path[count++] = at;
+        const auto original = BeforeLogicalFusion(graph, plan, at.value);
+        const auto& op = graph.ops[at.value];
+        if (original.kind != EvaluationKind::kInline || !original.consumer ||
+            op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
+            op.exceptional != ExceptionalCompletion::kImpossible) break;
+        const auto* owner = std::get_if<OpId>(&graph.uses[original.consumer->value].owner);
+        if (!owner) break;
+        at = *owner;
+      }
+      const auto root = state[at.value] == Visit::kDone ? roots[at.value] :
+          std::holds_alternative<ValueBranch>(graph.ops[at.value].operation) ? std::optional{at} : std::nullopt;
+      while (count) {
+        budget.Step(); const auto id = path[--count]; roots[id.value] = root; state[id.value] = Visit::kDone;
+      }
+    }
+  }
+  budget.Release(budget.ActiveBytes() - retained);
+  return roots;
+}
 namespace {
 using namespace analysis;
 void Require(bool condition) { if (!condition) throw EvaluationError::kOwnership; }

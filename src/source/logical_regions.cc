@@ -415,26 +415,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       }
     }
   }
-  // Branch-owned pure evaluation ancestry, computed once from actual
-  // consumer identities. A suffix may compose arbitrary pure conversions;
-  // its register spelling and direct producer are not admission conditions.
-  std::vector<std::optional<OpId>> predicate_roots;
-  {
-    std::vector<OpId> path;std::vector<std::uint8_t> state;
-    budget.Array(predicate_roots,graph.ops.size());budget.Array(path,graph.ops.size());budget.Array(state,graph.ops.size());
-    for(std::size_t i=0;i<graph.ops.size();++i) {
-      budget.Step();if(state[i]==2)continue;OpId at{static_cast<std::uint32_t>(i)};std::size_t count=0;
-      while(!state[at.value]) {
-        budget.Step();state[at.value]=1;path[count++]=at;
-        const auto original=BeforeLogicalFusion(graph,evaluation,at.value);
-        if(original.kind!=EvaluationKind::kInline || !original.consumer || !Pure(graph.ops[at.value]))break;
-        const auto* owner=std::get_if<OpId>(&graph.uses[original.consumer->value].owner);if(!owner)break;at=*owner;
-      }
-      std::optional<OpId> root=state[at.value]==2?predicate_roots[at.value]:
-          std::holds_alternative<ValueBranch>(graph.ops[at.value].operation)?std::optional{at}:std::nullopt;
-      while(count){budget.Step();const auto id=path[--count];predicate_roots[id.value]=root;state[id.value]=2;}
-    }
-  }
+  const auto predicate_roots = IndexPredicateRoots(graph, evaluation, budget);
   std::vector<std::optional<std::size_t>> predicate_prefixes;
   std::vector<std::size_t> chained_prefixes;
   budget.Array(chained_prefixes,control.nodes.size());
