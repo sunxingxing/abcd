@@ -4009,3 +4009,16 @@ dead-store cleanup while immutable stage coverage refers to them; retiring these
 redundant private writes requires updating the proof, not a local opcode pattern.
 The native elision oracle varies definition order and unrelated dead writes and
 exercises shared statements, 200/201/400/800 sizes and budget boundaries.
+
+## Catch-stage counts and provisional TDZ edges
+
+The conservative builder now returns typed count obligations after checking save
+identity, availability, private storage, reaching definitions and handler routing.
+The same projection's common coupled initialization/value/completion solver then
+refines the graph, and mandatory bidirectional count verification runs before
+publication. This removes an accidental dependency on a save's operand already
+being nonthrowing during bootstrap; it does not remove genuine exception paths,
+accept a missing count proof, or use a per-slot graph walk. Point identity is
+preserved across edge compaction. Multiple slots, transparent events, repeated
+execution, bypass, real throws and infinite paths have explicit native coverage;
+four pinned compiler configurations independently exercise two await snapshots.

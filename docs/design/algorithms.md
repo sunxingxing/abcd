@@ -5411,3 +5411,33 @@ CFG walk or exit scan is added. Provenance is the existing Number identity and
 joint provenance solver plus immutable SSA/source-definition correspondence;
 there is no new dependency or license change. Native mutation, 200/201/400/800,
 exact/short budget checks and four compiler/runtime profiles cover the change.
+
+### Catch-stage counts after joint completion solving
+
+`VerifyExceptionStageRecovery` verifies raw save identity, private-slot exposure,
+current ownership, dominance, reaching definitions and handler correspondence on
+the conservative graph. It returns typed `FlowStageBoundary` obligations owned by
+`RecoveryFlow`; their capacity is included in retained storage. These are pending
+execution-count obligations, not a successful source-publication certificate.
+`PrepareRecoveryProjection` must discharge them after its existing joint
+initialization/value/completion solve and edge refinement, before returning.
+Refinement preserves event identity; no point mapping or cross-revision facts
+are borrowed. This separates proof dependencies without weakening either proof.
+
+Previously the universal count solver ran during raw graph construction, before
+private reads could be proved initialized. Multiple catch slots consequently
+introduced provisional TDZ paths between saves and refused faithful source.
+Only the common coupled solver may retire these edges. Count verification still
+uses bidirectional universal boundary histories on every remaining completion,
+including exceptions and suspension. It proves one execution per expression,
+allows other same-root save boundaries, and rejects skipped/replayed saves or
+observation-free cycles. No bound on the number of saved slots is introduced.
+
+The retained boundary table costs O(S) space; final indexing plus existing
+`AnalyzeFlowBoundaryMotion` costs O(N+E+S) work and O(N+S) space. Budgets charge
+both construction and final checking, including live flow and solver products.
+The existing universal-dataflow implementation and provenance remain unchanged;
+there is no new dependency or license. Native 200/201/400/800 tests cover scaling,
+exact/short budgets, multiple saves, repetition, bypass, true throw and cycles.
+The compiler-paired `multiple_catch_snapshot` suite covers actual source output
+and runtime ordering, independently of the native execution-count unit tests.

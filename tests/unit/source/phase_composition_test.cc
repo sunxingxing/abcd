@@ -6,6 +6,7 @@
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/source_variables.h"
 #include "../../../src/source/flow_motion.h"
+#include "../../../src/source/exception_stage_recovery.h"
 #include "../../../src/source/logical_evaluation.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/arithmetic_semantics.h"
@@ -143,6 +144,50 @@ void PredicateAncestry() {
           if (count >= 400) test::Check(budget.Work() < 3 * previous);
           previous = budget.Work();
         }
+      }
+    }
+  }
+}
+void StageCounts() {
+  enum class Route { kOnce, kRepeatAll, kRepeatExpression, kThrow, kSkip, kCycle };
+  for (const auto route : {Route::kOnce, Route::kRepeatAll, Route::kRepeatExpression,
+                           Route::kThrow, Route::kSkip, Route::kCycle}) {
+    std::uint64_t previous = 0;
+    for (std::uint32_t count : {2U, 200U, 201U, 400U, 800U}) {
+      RecoveryFlow flow; flow.events.resize(count * 2 + 3);
+      flow.entry = {0}; flow.terminal = {count * 2 + 2};
+      const FlowPoint expression{count * 2 + 1};
+      const auto edge = [&](FlowPoint from, FlowPoint to, FlowCompletion completion = FlowCompletion::kNormal) {
+        const auto id = flow.edges.size();
+        flow.edges.push_back({from, to, completion, flow.events[to.value].incoming, flow.events[from.value].outgoing});
+        flow.events[to.value].incoming = flow.events[from.value].outgoing = id;
+      };
+      for (std::uint32_t i = 0; i < flow.terminal.value; ++i) edge({i}, {i + 1});
+      for (std::uint32_t i = 0; i < count; ++i)
+        flow.stage_boundaries.push_back({{i * 2 + 1}, {0}, FlowStageBoundaryKind::kStage});
+      flow.stage_boundaries.push_back({expression, {0}, FlowStageBoundaryKind::kExpression});
+      switch (route) {
+        case Route::kOnce: break;
+        case Route::kRepeatAll: edge(expression, {1}); break;
+        case Route::kRepeatExpression: edge(expression, expression); break;
+        case Route::kThrow: edge({2}, flow.terminal, FlowCompletion::kThrow); break;
+        case Route::kSkip: edge({0}, expression); break;
+        case Route::kCycle: edge({2}, {2}); break;
+      }
+      TreeCheckBudget budget({}); bool accepted = false;
+      try { VerifyExceptionStageCounts(flow, budget); accepted = true; }
+      catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+      test::Check(accepted == (route == Route::kOnce || route == Route::kRepeatAll));
+      if (!accepted) continue;
+      if (count >= 400) test::Check(budget.Work() < 3 * previous);
+      previous = budget.Work();
+      TreeCheckBudget exact({budget.Bytes(), budget.Work()}); VerifyExceptionStageCounts(flow, exact);
+      for (const bool bytes : {false, true}) {
+        TreeCheckBudget short_budget({budget.Bytes() - (bytes ? 1 : 0), budget.Work() - (bytes ? 0 : 1)});
+        bool rejected = false;
+        try { VerifyExceptionStageCounts(flow, short_budget); }
+        catch (TreeStructureError error) { rejected = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit); }
+        test::Check(rejected);
       }
     }
   }
@@ -607,6 +652,7 @@ int main() {
   SelectionScopeDomains();
   PredicateAncestry();
   BoundaryCounts();
+  StageCounts();
   for (const auto variant : {Variant::kCondition, Variant::kConditionCopies, Variant::kConditionForeign, Variant::kConditionEscape,
                              Variant::kMixedCondition, Variant::kMixedCopies, Variant::kMixedSplit, Variant::kMixedForeign, Variant::kMixedEscape,
                              Variant::kMixedSpan, Variant::kMixedSpanCopies, Variant::kMixedSpanSplit}) {

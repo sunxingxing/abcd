@@ -90,6 +90,7 @@ class FlowBuilder {
     definitions_=std::move(result_.definitions);definitions_.clear();references_=std::move(result_.references);references_.clear();
     names_=std::move(result_.names);names_.clear();
     discarded_=std::move(result_.discarded);discarded_.clear();
+    decltype(result_.stage_boundaries){}.swap(result_.stage_boundaries);
     result_.properties.clear();
     result_.class_initializations.clear();
     result_.derived_constructions.clear();
@@ -462,7 +463,7 @@ class FlowBuilder {
     result.source_shadows=std::move(names.shadows);result.binding_presence=std::move(names.presence);
     result.source_names=std::move(names.index);
     ProjectOriginal();
-    VerifyExceptionStageRecovery(result, budget_);
+    result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_);
     VerifyForInRecovery(tree_, result, budget_);
     VerifyForOfRecovery(tree_,result,budget_);
     VerifyProtocolForwardingRecovery(tree_,result,budget_);
@@ -487,7 +488,7 @@ class FlowBuilder {
     // Ownership census, not semantic dispatch. Add any new owned flow buffer
     // here; original evidence is borrowed and scopes are charged separately.
     add(flow.enumerations);add(flow.iterations);add(flow.iteration_closes);add(flow.parameter_defaults);add(flow.parameter_expression_events);add(flow.parameter_guards);
-    add(flow.class_initializations);
+    add(flow.stage_boundaries);add(flow.class_initializations);
     add(flow.derived_constructions);
     add(flow.derived_bindings);
     add(flow.member_updates);

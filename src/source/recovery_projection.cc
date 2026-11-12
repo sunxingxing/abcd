@@ -2,6 +2,7 @@
 #include "recovery_projection.h"
 #include "expression_children.h"
 #include "flow_kinds.h"
+#include "exception_stage_recovery.h"
 #include <algorithm>
 #include <new>
 #include <limits>
@@ -353,6 +354,12 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
         result.expressions.normal_stores,remaining(live),domains.executable);
     if(const auto* error=std::get_if<TreeStructureError>(&refined))throw *error;
     const auto& refinement=std::get<FlowRefinement>(refined);charge(live,refinement.allocated_bytes,refinement.work);
+    TreeCheckBudget stage_budget(remaining(live));
+    // Only the joint solve can retire TDZ/conversion exits. Correspondence was
+    // checked before it ran; execution count consumes these same-revision
+    // solved completions, never raw opcode effects or caller-supplied masks.
+    VerifyExceptionStageCounts(result.flow,stage_budget);
+    charge(live,stage_budget.Bytes(),stage_budget.Work());
     result.flow.normal_truths=std::move(domains.truths);
     result.flow.allocated_bytes+=result.flow.normal_truths.capacity()*sizeof(TruthDomains);
     result.flow.retained_bytes+=result.flow.normal_truths.capacity()*sizeof(TruthDomains);

@@ -548,6 +548,8 @@ struct FlowLoop {
   std::optional<FlowPoint> entry_copy,repeat_copy;
   std::optional<FlowPoint> entry_allocation,repeat_allocation;
 };
+enum class FlowStageBoundaryKind : std::uint8_t { kStage, kExpression };
+struct FlowStageBoundary { FlowPoint point; ExprId root; FlowStageBoundaryKind kind; };
 struct RecoveryFlow {
   std::vector<FlowClassInitialization> class_initializations;
   std::vector<FlowDerivedConstruction> derived_constructions;
@@ -664,6 +666,10 @@ struct RecoveryFlow {
   RouteInputIdentity identity;
   analysis::IrRevision value_revision;
   analysis::CfgRevision cfg_revision;
+  // Correspondence is checked on the conservative graph before type solving.
+  // These execution-count obligations must then pass on the same graph's
+  // solved completions before a RecoveryProjection can be published.
+  std::vector<FlowStageBoundary> stage_boundaries;
   std::vector<FlowEvent> events;
   std::vector<FlowEdge> edges;
   std::vector<FlowDefinition> definitions;

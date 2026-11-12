@@ -8,10 +8,10 @@
 #include "exception_copy_emission.h"
 
 namespace abcd::source {
-void VerifyExceptionStageRecovery(const RecoveryFlow& flow, TreeCheckBudget& budget) {
+std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(const RecoveryFlow& flow, TreeCheckBudget& budget) {
   using Error = TreeStructureError;
   const auto need = [](bool ok) { RequireTree(ok, Error::kOwnership); };
-  if (!flow.original || flow.original->exception_stages.empty()) return;
+  if (!flow.original || flow.original->exception_stages.empty()) return {};
   // Index the shared typed route proof once; never scan exits per saved slot.
   // The joint solver still carries each excluded conversion's current input
   // provenance into its handler. Absence of an action by itself proves nothing.
@@ -56,7 +56,7 @@ void VerifyExceptionStageRecovery(const RecoveryFlow& flow, TreeCheckBudget& bud
   }
   const auto saved_key = [](const Saved& row) { return std::pair{row.input, row.binding}; };
   std::sort(saved.begin(), saved.end(), [&](const auto& a, const auto& b) { budget.Step(); return saved_key(a) < saved_key(b); });
-  enum class BoundaryKind : std::uint8_t { kStage, kExpression };
+  using BoundaryKind = FlowStageBoundaryKind;
   struct Boundary { ExprId root; BoundaryKind kind; };
   std::vector<std::optional<Boundary>> boundaries;
   std::vector<FlowPoint> queries;
@@ -161,12 +161,31 @@ void VerifyExceptionStageRecovery(const RecoveryFlow& flow, TreeCheckBudget& bud
     budget.Step(); const auto range = std::equal_range(observed.begin(), observed.end(), expected, less);
     need(range.second - range.first == 1 && range.first->definition == expected.definition);
   }
+  std::vector<FlowStageBoundary> result; budget.Array(result, query_count);
+  for (std::size_t i = 0; i < query_count; ++i) {
+    budget.Step(); const auto point = queries[i]; const auto boundary = *boundaries[point.value];
+    result[i] = {point, boundary.root, boundary.kind};
+  }
+  return result;
+}
+void VerifyExceptionStageCounts(const RecoveryFlow& flow, TreeCheckBudget& budget) {
+  if (flow.stage_boundaries.empty()) return;
+  const auto need = [](bool ok) { RequireTree(ok, TreeStructureError::kOwnership); };
+  using BoundaryKind = FlowStageBoundaryKind;
+  std::vector<std::optional<FlowStageBoundary>> boundaries;
+  std::vector<FlowPoint> queries;
+  budget.Array(boundaries, flow.events.size()); budget.Array(queries, flow.stage_boundaries.size());
+  std::size_t query_count = 0;
+  for (const auto boundary : flow.stage_boundaries) {
+    budget.Step(); need(boundary.point.value < boundaries.size() && !boundaries[boundary.point.value]);
+    boundaries[boundary.point.value] = boundary; queries[query_count++] = boundary.point;
+  }
   // Static dominance alone would permit one stage outside a repeated loop.
   // Pair universal boundary histories in BOTH directions, through every normal
   // and exceptional completion, so each stage executes once per expression.
   const auto counted = AnalyzeFlowBoundaryMotion(flow,
       std::span<const FlowPoint>(queries).first(query_count), budget.Remaining());
-  if (const auto* error = std::get_if<Error>(&counted)) throw *error;
+  if (const auto* error = std::get_if<TreeStructureError>(&counted)) throw *error;
   const auto& motion = std::get<FlowMotion>(counted);
   budget.Admit(motion.allocated_bytes, 1); budget.Step(motion.work);
   for (std::size_t i = 0; i < query_count; ++i) {
