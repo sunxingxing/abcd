@@ -2,6 +2,7 @@
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/selection_arm_coverage.h"
 #include "../../../src/source/construction_dependencies.h"
+#include "../../../src/source/selection_dependencies.h"
 #include "../../../src/source/logical_evaluation.h"
 #include "../../../src/source/tree_checks.h"
 #include "analysis/ssa_fixture.h"
@@ -15,7 +16,7 @@ using namespace abcd::source;
 constexpr SemanticBudget kBudget{256ULL*1024*1024,100'000'000};
 enum class Barrier { kNone, kLoopBeforeAllocation, kBeforeAllocation, kBeforeField, kBeforeExit, kObserveAfterField };
 ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned shift=0,
-    Barrier barrier=Barrier::kNone,bool retained=false) {
+    Barrier barrier=Barrier::kNone,bool retained=false,bool optional_field=false,bool optional_condition=false) {
   std::vector<std::uint8_t> bytes;
   const auto reg=[&](unsigned n){return static_cast<std::uint8_t>(n+shift);};
   const auto emit=[&](abc::Opcode op){const auto n=static_cast<unsigned>(op);bytes.push_back(n);if(n>UINT8_MAX)bytes.push_back(n>>8);};
@@ -24,10 +25,20 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
   const auto branch=[&](abc::Opcode op){const auto at=bytes.size();emit(op);bytes.insert(bytes.end(),{0,0});return at;};
   const auto bind=[&](std::size_t at){const auto distance=bytes.size()-at;test::Check(distance<INT16_MAX);bytes[at+1]=distance;bytes[at+2]=distance>>8;};
   const auto corridor=[&]{if(split){emit(abc::Opcode::kJMP_IMM8);bytes.push_back(2);}};
+  const auto optional_read=[&](unsigned input,unsigned output) {
+    load(input);save(output);
+    emit(abc::Opcode::kLDNULL);emit(abc::Opcode::kSTRICTEQ_IMM8_V8);bytes.insert(bytes.end(),{0,reg(output)});
+    const auto nil=branch(abc::Opcode::kJNEZ_IMM16);
+    corridor();emit(abc::Opcode::kLDUNDEFINED);emit(abc::Opcode::kSTRICTEQ_IMM8_V8);bytes.insert(bytes.end(),{0,reg(output)});
+    const auto undefined=branch(abc::Opcode::kJNEZ_IMM16);
+    load(output);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,1,0});
+    const auto end=branch(abc::Opcode::kJMP_IMM16);
+    bind(nil);bind(undefined);emit(abc::Opcode::kLDUNDEFINED);bind(end);save(output);
+  };
   for(unsigned i=0;i<count;++i) {
     load(4);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(0);
     if(retained){load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,1,0});save(2);}
-    load(6);emit(abc::Opcode::kISTRUE);
+    if(optional_condition)optional_read(6,3);else load(6);emit(abc::Opcode::kISTRUE);
     if(barrier==Barrier::kLoopBeforeAllocation)save(3);
     const auto skip=branch(abc::Opcode::kJEQZ_IMM16);
     if(barrier==Barrier::kLoopBeforeAllocation) {
@@ -38,7 +49,7 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
     }
     corridor();if(barrier==Barrier::kBeforeAllocation)emit(abc::Opcode::kDEBUGGER);
     emit(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(1);
-    if(!retained){load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,1,0});save(2);}
+    if(!retained){if(optional_field)optional_read(5,2);else{load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,1,0});save(2);}}
     if(copies){emit(abc::Opcode::kMOV_V8_V8);bytes.insert(bytes.end(),{reg(3),reg(2)});load(3);}
     emit(abc::Opcode::kLDNULL);emit(abc::Opcode::kSTRICTEQ_IMM8_V8);bytes.insert(bytes.end(),{0,reg(2)});
     const auto nil=branch(abc::Opcode::kJNEZ_IMM16);
@@ -187,6 +198,81 @@ void Variations() {
   for(const auto barrier:{Barrier::kBeforeField,Barrier::kBeforeExit,Barrier::kObserveAfterField})
     for(bool split:{false,true})Plan(Graph(1,true,split,7,barrier),0);
 }
+void JointConstructions() {
+  for(bool condition:{false,true})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}) {
+    const auto graph=Graph(1,copies,split,shift,Barrier::kNone,false,true,condition);
+    const auto plan=Plan(graph,1);
+    test::Check(plan.local_joint_values.size()==1 && plan.construction_branches.size()==1);
+    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget)));
+    auto missing=plan;missing.local_joint_values.clear();
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
+    missing=plan;missing.joint_selection_uses.clear();
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
+    const auto value=plan.local_joint_values.front();
+    missing=plan;missing.operations[missing.logical_values[value.value]->value]={EvaluationKind::kRoot,{},{}};
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
+  }
+  std::uint64_t previous=0;
+  for(unsigned count:{200,201,400,800}) {
+    const auto graph=Graph(count,false,true,0,Barrier::kNone,false,true,true);
+    const auto plan=Plan(graph,count);
+    test::Check(plan.local_joint_values.size()==count && plan.construction_branches.size()==count);
+    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget)));
+    if(previous)test::Check(plan.work<previous*3);previous=plan.work;
+    std::cout<<"joint constructions "<<count<<" work="<<plan.work<<'\n';
+  }
+}
+void PrefixDependencies() {
+  const auto graph=Graph(1,true,true,7,Barrier::kNone,false,true,true);
+  const auto plan=Plan(graph,1);
+  const auto control=std::get<ControlPlan>(BuildControlPlan(graph,kBudget));
+  TreeCheckBudget regions_budget(kBudget);
+  const auto regions=FindSelectionExpressions(graph,control,plan,regions_budget);
+  std::vector<const SelectionRegion*> all;
+  const SelectionRegion* outer=nullptr;
+  for(const auto& region:regions) {
+    all.push_back(&region);
+    if(!region.constructions.empty())outer=&region;
+  }
+  test::Check(outer!=nullptr);
+  const std::array<const SelectionRegion*,1> route{outer};
+  const auto exercise=[&](TreeCheckBudget& budget) {
+    SelectionDependencies dependencies(graph,regions,budget);
+    test::Check(!dependencies.Ready(route));
+    test::Check(dependencies.Ready(all));
+    // A successful query is not publication, and must restore every prefix.
+    test::Check(!dependencies.Ready(route));
+    for(const auto& region:regions)dependencies.Publish(region);
+    test::Check(dependencies.Ready(route));
+    test::Check(budget.ActiveBytes()<budget.Bytes());
+  };
+  TreeCheckBudget measured(kBudget);exercise(measured);
+  test::Check(measured.ActiveBytes()==0);
+  const SemanticBudget exact{measured.Bytes(),measured.Work()};
+  TreeCheckBudget accepted(exact);exercise(accepted);
+  test::Check(accepted.ActiveBytes()==0 && accepted.Work()==exact.work);
+  for(const bool bytes:{false,true}) {
+    auto limit=exact;if(bytes)--limit.bytes;else --limit.work;
+    TreeCheckBudget bounded(limit);bool caught=false;
+    try {exercise(bounded);}
+    catch(TreeStructureError error) {caught=error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
+    test::Check(caught);
+  }
+  TreeCheckBudget invalid_budget(kBudget);
+  SelectionDependencies dependencies(graph,regions,invalid_budget);
+  auto invalid=*outer;invalid.branch=OpId{static_cast<std::uint32_t>(graph.ops.size())};
+  const std::array<const SelectionRegion*,1> invalid_route{&invalid};
+  bool caught=false;
+  try {dependencies.Ready(invalid_route);}
+  catch(TreeStructureError error) {caught=error==TreeStructureError::kOwnership;}
+  test::Check(caught);
+  auto cyclic=regions;
+  for(auto& region:cyclic)if(region.branch==outer->branch)region.prefix_parent=region.branch;
+  TreeCheckBudget cycle_budget(kBudget);caught=false;
+  try {SelectionDependencies cycle(graph,cyclic,cycle_budget);}
+  catch(TreeStructureError error) {caught=error==TreeStructureError::kOwnership;}
+  test::Check(caught);
+}
 void PureControlBarrier() {
   const auto graph=Graph(1,false,false,0,Barrier::kLoopBeforeAllocation);
   const auto plan=Plan(graph,1);
@@ -257,4 +343,4 @@ void Scale() {
   }
 }
 }
-int main(){Variations();PureControlBarrier();CoverageBudgets();Scale();}
+int main(){PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CoverageBudgets();Scale();}

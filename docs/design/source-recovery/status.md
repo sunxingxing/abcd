@@ -5,6 +5,52 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：局部联合选择与调用域组合（2026-11-13，Codex）
+
+- 接续 `f300ca62`。原始 optional/nullish 联合 phi 现在可在实际局部求值域
+  独立证明，再由外层构造和成员调用复用。非保存值保留定义支配与完整 keep
+  phi 闭合义务；保存值保留原始 storage/predicate/guarded-use 身份。
+  新增 `SelectionDependencies` 区分实际 Domain 发布和单纯 placement 标记；
+  调用证书分别记录独占 prefix 与独立 prefix，校验器重建完整有序清单及覆盖。
+- 求值顺序使用既有 continuation 的 DSU 分组和稀疏 Kahn 排序，把后续字段的
+  prefix 依赖放在候选入口前，同时保留字段各自的证明顺序。普通字段不能合并
+  为不可分组，期间的调用参数仍需独立区间。没有加入样本、名称、opcode 序列、
+  固定寄存器或块布局匹配；算法/预算/表示缺口见 algorithms.md 和形状限制记录。
+- 最终整包 **13,974 条，完整 12,162，拒绝 1,757，非执行 55；新增 4、回退 0，
+  既有完整源码文本变化 18**。新增 NavigationBar（4167047）、ChatBackupHomePage
+  （5326799）、HCDownGuideTips（6709952）、AppGlobalCardContainerComponent
+  （10657276）。全部 **12,162** 份输出源码语法通过。18 份既有源码变化已检查，
+  包括临时名调整、保留值赋值位置、等价临时拆分及已初始化绑定的冗余读取消除。
+- 中间候选曾错误地局部发布不完整 keep phi，或把字面量字段合并成不可分
+  排序组；这些结果没有接受。前者由 partialKeep 和完整 prefix 证明约束修复，
+  后者由 `Number(a.x || "0") || 0` 数组字段组合缩减例修复。最终 MyFollowerComp、
+  STEventTracker、XRiverWindowProxy、FBDocument 四处曾回退的记录均完整。
+- 最终构建通过；固定回归 **65/65**（173.63 秒）、联合/构造/独立 prefix 专项
+  **6/6**（9.38 秒）通过；编译样例 **75 组、169 个 ABC**（21.677 秒）通过。
+  新增 11 个函数的四种 SDK/API12 default/O0 配置，各 **105,204** 个差分用例
+  通过；既有构造样例四配置各 **66,948** 个通过。覆盖 getter 顺序/次数、异常、
+  方法替换、receiver、对象身份、nullish/falsy、保存值、字段与调用参数组合。
+  旧接受二进制拒绝四份新样例；九种语义变异均由明确 AssertionError 检出。
+- 单元检查还覆盖复制、寄存器偏移、拆块、缺证/重复/伪造/冲突证书、prefix
+  查询状态恢复、cycle 拒绝、exact/少一预算与存储释放。200/201/400/800 个联合
+  构造的计划 work 为 **16162929/16243509/32598069/65746485**；普通构造覆盖
+  与依赖索引保持此前线性规模证据。计数日志在 `picker-probes/sparse-construction.log`。
+- 最终导出、合并及语法检查 **425.8 秒**；两个 CLI 峰值 RSS 保守合计
+  **505,233,408 字节**。最终 CLI 与验收快照 SHA-256 相同：
+  `55e89c6540c7c2df0ea79ca3aab8906ea9736007c22873e26ec9f2368c9b949f`。
+  输入仍为 114,709,204 字节、SHA-256
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 接受证据根 `build/review/codex-big-local-joints/final-validation/`：`big-final/`、
+  `accepted-comparison.json`、`big-final-summary.json`、`source-changes.diff`、
+  `identities.json`、`fixed-tests.log`、`focused-tests.log`、`compiled-tests.log`、
+  `fixture-runtime.json`、`fixture-before.json`、`mutations/results.json`。
+  同级 `validation/` 是含 FBDocument 回退的未接受候选；该候选曾因磁盘满中断
+  合并并续跑，不得混用其时间/RSS。临时重复分片已清理，原始 ABC 和接受基线保留。
+- **big.abc 目标仍未完成**：尚有 1,757 条拒绝，primitive fallback 的一般
+  重物化、异常/异步与其余调用引用等仍需证明。NavigationBar 的本项缺口已关闭，
+  不能据此关闭全量门禁。整包迭代仍超过五分钟；未恢复暂停的全语料/RSS，
+  Node oracle 与语法/内部证明不等于整应用 Ark 运行验收。
+
 ## big.abc：条件构造依赖闭合与发布（2026-11-13，Codex）
 
 - 接续 `8ca313a9`。普通选择现在区分构造候选与已发布视图。原始控制/phi

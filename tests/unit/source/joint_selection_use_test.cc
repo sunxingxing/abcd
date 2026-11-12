@@ -193,13 +193,21 @@ void Scoped() {
   for(bool nullish:{false,true}) for(bool copies:{false,true}) for(bool split:{false,true}) {
     const auto graph=Graph(1,copies,split,7,false,false,nullish,false,true);
     const auto plan=Plan(graph,1);Tree(graph,plan);
-    test::Check(plan.logical_reference_routes.size()==1 && !plan.logical_reference_routes.front().prefixes.empty());
-    auto wrong=plan;wrong.logical_reference_routes.front().prefixes.clear();
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
-    wrong=plan;wrong.logical_reference_routes.front().prefixes.front()={UINT32_MAX};
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
-    wrong=plan;wrong.logical_reference_routes.front().prefixes.push_back(wrong.logical_reference_routes.front().prefixes.front());
-    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
+    const auto reject=[&](const EvaluationPlan& wrong){test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));};
+    if (!plan.local_joint_values.empty()) {
+      test::Check(plan.local_joint_values.size()==1);
+      auto wrong=plan;wrong.local_joint_values.clear();reject(wrong);
+      wrong=plan;wrong.local_joint_values.push_back(wrong.local_joint_values.front());reject(wrong);
+      wrong=plan;wrong.local_joint_values.front()={UINT32_MAX};reject(wrong);
+      wrong=plan;wrong.local_joint_values.front()={0};reject(wrong);
+      wrong=plan;const auto value=wrong.local_joint_values.front();
+      wrong.operations[wrong.logical_values[value.value]->value]={EvaluationKind::kRoot,{},{}};reject(wrong);
+    } else {
+      test::Check(plan.logical_reference_routes.size()==1 && !plan.logical_reference_routes.front().prefixes.empty());
+      auto wrong=plan;wrong.logical_reference_routes.front().prefixes.clear();reject(wrong);
+      wrong=plan;wrong.logical_reference_routes.front().prefixes.front()={UINT32_MAX};reject(wrong);
+      wrong=plan;wrong.logical_reference_routes.front().prefixes.push_back(wrong.logical_reference_routes.front().prefixes.front());reject(wrong);
+    }
   }
 }
 int main(){Scoped();for(bool nullish:{false,true}){for(bool nested:{false,true})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}){const auto graph=Graph(1,copies,split,shift,false,false,nullish,nested);const auto plan=Plan(graph,1);if(!shift)Tree(graph,plan);}Mutations(nullish);Scale(nullish);}}

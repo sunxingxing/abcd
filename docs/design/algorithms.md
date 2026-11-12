@@ -5013,3 +5013,64 @@ budget yields the corresponding typed exhaustion. At 200/201/400/800 independent
 constructions, indexed coverage including queries charges
 221529/222636/442929/885729 work units. These are deterministic counters, not
 latency, RSS or an end-to-end arbitrary-nesting acceptance result.
+
+### Local joint-selection domains and prefix readiness (2026-11-13)
+
+Joint-use discovery now distinguishes a proposed use census from published
+reference ownership. A complete locally proved selection can retain its original
+joint phi identity without waiting for the outer member-call certificate. For
+unsaved values, the original definition must dominate the kept phi definition,
+and the complete kept selection must be in the same route or already native.
+A partial enclosing phi cannot be consumed merely because its first predicate
+was reached. Saved joint values retain their storage and original guarded uses.
+ConstructionDependencies maps these original nodes to their proved predicate
+occurrence; its readiness index still grants no movement or effect permission.
+
+EvaluationOrder groups only existing continuation chains using disjoint sets
+(union by size/path halving). Containment edges also constrain the first selection
+of the containing staged literal; selections in that literal retain their original
+relative proof order. These sparse edges feed Kahn's topological order, with a
+heap using the original selection order as priority. Later fields' nested prefixes
+therefore precede the route entry. Ordinary fields are not one atomic group:
+intervening call-argument domains may need separate intervals. Cyclic conservative
+groups retain the old order and gain no proof. Every domain independently checks
+execution count,
+effect/exception order, scope, identity and construction readiness. There is no
+fixed retry count or per-depth whole-method scan.
+
+SelectionDependencies separately indexes proof readiness, rather than treating
+native placement markers as proofs. An iterative containment-forest Euler tour
+and a Fenwick pending-prefix census give subtree queries and point publication.
+A query temporarily excludes exactly its proposed route members and restores
+all exclusions before returning; only a successful Domain publishes readiness.
+Unresolved joint calls bypass the plain reference path. The joint reference
+builder either seals its own prefix or records an independently proved prefix;
+the verifier reconstructs the exact ordered partition and requires the latter
+to be covered by an actual local Domain. Forwarded markers alone do not qualify.
+
+For O operations, V values, R selections and Q total queried/published route
+members, the additional ordering uses O(O+R) space and O(O+R log(R+1)) work;
+prefix indexing uses O(O+R) space and O(O+R+Q log(R+1)) work. Eligibility invokes
+the existing VerifyValueFlow once and queries original dominance per joint use.
+These are local costs, not a bound on the entire recovery pipeline. Allocation,
+heap comparisons, union walks, DFS and Fenwick steps are budgeted; scratch is
+credited only after destruction. Retained plan accounting includes local joint
+identities and both owned/reused reference-prefix capacities. Failed budgets
+terminate the attempt; its partially updated index is never reused.
+
+Provenance: standard disjoint-set/Kahn ordering and Euler-tour/Fenwick range
+counting, implemented locally with existing typed selection and flow contracts.
+No imported implementation, dependency or license change. Source evaluation owns
+maintenance. Normal-flow construction and the original control/exit representation
+remain implementation boundaries; this does not admit arbitrary phased literals
+or primitive rematerialization.
+
+Tests cover original decoded register shifts/copies/split blocks, partial kept
+phis, saved optional values, mixed local/reference domains, revoked/duplicate/
+forged certificates, temporary query restoration, cycles, exact/one-short budgets,
+and 200/201/400/800 scaling. Joint-construction plan work is
+16162929/16243509/32598069/65746485. Four pinned compiler configurations of
+local_joint_constructions each execute 105204 differential cases including getter
+order/count, callee replacement, receiver, nested identity and exceptions. These
+are planner counters and independent Node oracles, not Ark execution or proof of
+whole-application equivalence; final big.abc acceptance is recorded in status.md.
