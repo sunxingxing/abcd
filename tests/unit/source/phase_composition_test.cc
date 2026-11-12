@@ -16,6 +16,7 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 enum class Variant {
+  kCondition, kConditionCopies, kConditionForeign, kConditionEscape,
   kBase, kForeignBefore, kForeignAfterJoin, kCallOutsideTry, kCatchCopies, kUniformCopies,
   kExtraUse,  // The callee value is observed again after the call.
   kSelectionInput,  // One retained getter feeds both predicate and selected arm.
@@ -51,12 +52,16 @@ void BoundaryCounts() {
 }
 // Returns the planner's work, for linear-scaling checks.
 std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain = 0) {
+  const bool conditional = variant == Variant::kCondition || variant == Variant::kConditionCopies ||
+      variant == Variant::kConditionForeign || variant == Variant::kConditionEscape;
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr std::uint8_t kCallee = 0, kLeft = 1, kArgument = 2, kResult = 3;
   constexpr std::uint8_t kSnapshot = 4;
   constexpr std::uint8_t kObject = 8, kCondition = 9, kX = 10, kY = 11;
   // Prelude outside the try: the handler may read kLeft on every path.
   std::vector<std::uint8_t> bytes{op(abc::Opcode::kLDAI_IMM32), 0, 0, 0, 0, op(abc::Opcode::kSTA_V8), kLeft};
+  if (variant == Variant::kConditionEscape)
+    bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kSnapshot});
   const auto try_begin = static_cast<std::uint32_t>(bytes.size());
   if (variant == Variant::kUniformCopies) {
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kObject,
@@ -85,16 +90,40 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   }
   constexpr auto kIsFalse = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_ISFALSE_PREF_IMM8);
   constexpr unsigned kByteBits = 8;
+  if (conditional) {
+    std::vector<std::size_t> branches;
+    const auto test = [&] {
+      bytes.insert(bytes.end(), {static_cast<std::uint8_t>(kIsFalse), static_cast<std::uint8_t>(kIsFalse >> kByteBits), 0});
+      branches.push_back(bytes.size()); bytes.insert(bytes.end(), {op(abc::Opcode::kJNEZ_IMM32), 0, 0, 0, 0});
+    };
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kCondition}); test();
+    for (std::uint32_t i = 0; i < std::max(1U, chain); ++i) {
+      foreign();
+      if (variant == Variant::kConditionCopies || variant == Variant::kConditionEscape) {
+        bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kSnapshot, op(abc::Opcode::kLDA_V8), kSnapshot});
+      }
+      if (variant == Variant::kConditionForeign) bytes.push_back(op(abc::Opcode::kDEBUGGER));
+      test();
+    }
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kX, op(abc::Opcode::kJMP_IMM8), 4});
+    const auto shared = bytes.size();
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kY});
+    for (const auto branch : branches) {
+      const auto distance = static_cast<std::uint32_t>(shared - branch);
+      for (unsigned b = 0; b < sizeof(distance); ++b) bytes[branch + 1 + b] = static_cast<std::uint8_t>(distance >> (b * kByteBits));
+    }
+  } else {
   bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), selection_input ? kSnapshot : kCondition, static_cast<std::uint8_t>(kIsFalse),
       static_cast<std::uint8_t>(kIsFalse >> kByteBits), 0, op(abc::Opcode::kJNEZ_IMM8), 6,
       op(abc::Opcode::kLDA_V8), selection_input ? kSnapshot : kX, op(abc::Opcode::kJMP_IMM8), 4,
       op(abc::Opcode::kLDA_V8), kY});
+  }
   if (variant == Variant::kForeignAfterJoin) {
     bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument});
     foreign();
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kArgument});
   }
-  bytes.insert(bytes.end(), {op(abc::Opcode::kADD2_IMM8_V8), 0, kLeft});
+  if (!conditional) bytes.insert(bytes.end(), {op(abc::Opcode::kADD2_IMM8_V8), 0, kLeft});
   for (std::uint32_t i = 0; variant == Variant::kChain && i < chain; ++i) {
     bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument});
     foreign();
@@ -112,7 +141,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kResult});
   if (variant == Variant::kExtraUse)
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kCallee, op(abc::Opcode::kSTA_V8), kResult});
-  if (variant == Variant::kSelectionEscape)
+  if (variant == Variant::kSelectionEscape || variant == Variant::kConditionEscape)
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kSnapshot, op(abc::Opcode::kSTA_V8), kResult});
   bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kResult, op(abc::Opcode::kRETURN)});
   const auto handler_pc = static_cast<std::uint32_t>(bytes.size());
@@ -150,7 +179,62 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     if (std::holds_alternative<ValueInvoke>(graph.ops[i].operation)) call = OpId{static_cast<std::uint32_t>(i)};
   }
   test::Check(callee && call);
-  const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject));
+  const SemanticBudget condition_budget{};
+  auto built = BuildPhasedEvaluationPlan(graph, conditional ? condition_budget : SemanticBudget{}, IncomingCells::kReject);
+  test::Check(std::holds_alternative<EvaluationPlan>(built));
+  const auto evaluation = std::get<EvaluationPlan>(std::move(built));
+  if (conditional) {
+    const bool accepted = variant == Variant::kCondition || variant == Variant::kConditionCopies;
+    test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == accepted);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation, condition_budget)));
+    if (accepted) {
+      test::Check(evaluation.phase_selections.size() == 1);
+      const auto& selection = evaluation.phase_selections.front();
+      test::Check(selection.condition_prefixes.size() == std::max(1U, chain));
+      auto forged = evaluation;
+      const auto prefix = selection.condition_prefixes.front();
+      forged.phase_selections.front().condition_prefixes.front().branch = selection.branch;
+      forged.phase_prefixes[prefix.operation.value] = selection.branch;
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged, condition_budget)));
+      forged = evaluation;
+      forged.phase_selections.front().condition_prefixes.erase(forged.phase_selections.front().condition_prefixes.begin());
+      forged.phase_prefixes[prefix.operation.value].reset();
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged, condition_budget)));
+      if (chain == 1) {
+        const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+        const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
+        const ExceptionTreeInput context{body, input, regions, control};
+        std::vector<ExpressionConstant> constants(graph.ops.size());
+        for (std::size_t i = 0; i < graph.ops.size(); ++i)
+          if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{0};
+        FunctionSyntax syntax{}; syntax.callable = CallableKind::kFunction;
+        syntax.strictness = Strictness::kStrict; syntax.names = {u"field"};
+        syntax.parameters.resize(frame.parameters);
+        const auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(
+            graph, context, evaluation, syntax, {constants, 1}));
+        test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(
+            graph, context, evaluation, draft.tree, {constants, 1})));
+        auto tree = draft.tree;
+        bool moved = false;
+        for (std::size_t i = 0; i < tree.expressions.size(); ++i) {
+          const auto* logical = std::get_if<LogicalExpr>(&tree.expressions[i].expression);
+          if (!logical) continue;
+          const auto right = logical->right;
+          const auto* sequence = std::get_if<SequenceExpr>(&tree.expressions[right.value].expression);
+          if (!sequence || tree.expressions[right.value].origin.value != graph.ops[prefix.branch.value].origin.value) continue;
+          const auto old_logical = *logical; const auto old_sequence = *sequence;
+          // Same nodes and occurrences: move only the RHS getter before the
+          // short circuit. Independent flow must reject its new execution domain.
+          tree.expressions[right.value] = {LogicalExpr{old_logical.operation, old_logical.left, old_sequence.right}, tree.expressions[i].origin};
+          tree.expressions[i].expression = SequenceExpr{old_sequence.left, right};
+          moved = true; break;
+        }
+        test::Check(moved && std::holds_alternative<TreeFlowError>(VerifyExceptionTreeFlow(
+            graph, context, evaluation, tree)));
+      }
+    }
+    return evaluation.work;
+  }
   if (variant == Variant::kUniformCopies) callee = MemberProperty(graph, evaluation, *call);
   test::Check(callee.has_value());
   const bool composed = variant == Variant::kBase || variant == Variant::kPureChain ||
@@ -323,6 +407,14 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
 }  // namespace
 int main() {
   BoundaryCounts();
+  for (const auto variant : {Variant::kCondition, Variant::kConditionCopies, Variant::kConditionForeign, Variant::kConditionEscape}) {
+    std::uint64_t previous = 0;
+    for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+      const auto work = Run(abc::ProfileId::kDynamic1206, variant, count);
+      if (count == 400 || count == 800) test::Check(work < 3 * previous);
+      previous = work;
+    }
+  }
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                             abc::ProfileId::kDynamic1301})
     for (const auto variant : {Variant::kBase, Variant::kForeignBefore, Variant::kForeignAfterJoin,

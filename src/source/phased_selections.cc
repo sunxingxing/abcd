@@ -196,6 +196,26 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
   std::vector<WorkBlockId> scratch;
   budget.Array(links, graph.blocks.size()); budget.Array(parent, graph.blocks.size());
   budget.Array(scratch, graph.blocks.size());
+  std::vector<std::optional<OpId>> condition_owners;
+  const auto owns_condition = [&](OpId root, OpId branch) {
+    if (condition_owners.empty()) {
+      budget.Array(condition_owners, graph.ops.size());
+      const auto retained = budget.ActiveBytes();
+      {
+        const auto predicates = IndexPhasePredicatePrefixes(graph, evaluation, roots, budget);
+        for (std::size_t b = 0; b < predicates.ranges.size(); ++b) {
+          budget.Step(); const auto range = predicates.ranges[b];
+          for (std::size_t p = 0; p < range.count; ++p) {
+            budget.Step(); condition_owners[predicates.operations[range.first + p].value] = OpId{static_cast<std::uint32_t>(b)};
+          }
+        }
+      }
+      // Discovery retains only the ownership index. The full def-use/order
+      // scratch has been destroyed; peak admission and cumulative work remain.
+      budget.Release(budget.ActiveBytes() - retained);
+    }
+    return condition_owners[root.value] == branch;
+  };
   const auto next_condition = [&](EdgeId entry) -> std::optional<ConditionLink> {
     if (copies[entry.value]) return {};
     auto at = graph.edges[entry.value].target; std::size_t count = 0;
@@ -206,31 +226,46 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
       const auto& block = graph.blocks[at.value]; const auto& phase = graph.phases[at.value];
       if (phase.phase == ExceptionPhase::kCommit && phase.operation && block.edge_count == 2 &&
           std::holds_alternative<ValueBranch>(graph.ops[phase.operation->value].operation)) {
+        for (std::size_t p = 0; p < count; ++p) {
+          const auto& path = graph.blocks[scratch[p].value];
+          for (std::uint32_t i = 0; i < path.op_count; ++i) {
+            budget.Step(); const OpId id{path.first_op.value + i}; const auto& op = graph.ops[id.value];
+            if (op.life != ValueLife::kLive) continue;
+            const auto kind = BeforeLogicalFusion(graph, evaluation, id.value).kind;
+            if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
+                std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) continue;
+            const auto root = roots[id.value];
+            if (root != *phase.operation && !owns_condition(root, *phase.operation)) return {};
+          }
+        }
         ConditionLink link{at}; budget.Array(link.path, count);
         std::copy_n(scratch.begin(), count, link.path.begin()); return link;
       }
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
-        const auto kind = evaluation.operations[id.value].kind;
-        if (staged[id.value] || op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
-            op.exceptional != ExceptionalCompletion::kImpossible) return {};
-        if (kind != EvaluationKind::kInline && kind != EvaluationKind::kAlias && kind != EvaluationKind::kElidedPure &&
-            !std::holds_alternative<ValueBranch>(op.operation) && !std::holds_alternative<ValueJump>(op.operation) &&
-            !std::holds_alternative<ValueNop>(op.operation)) return {};
+        if (staged[id.value]) return {};
       }
-      if (block.edge_count != 1 || copies[block.first_edge.value] ||
-          graph.edges[block.first_edge.value].kind == FlowEdgeKind::kException) return {};
-      at = graph.edges[block.first_edge.value].target;
+      std::optional<EdgeId> normal;
+      for (std::uint32_t e = 0; e < block.edge_count; ++e) {
+        budget.Step(); const EdgeId edge{block.first_edge.value + e};
+        if (graph.edges[edge.value].kind == FlowEdgeKind::kException) continue;
+        if (normal || copies[edge.value]) return {};
+        normal = edge;
+      }
+      if (!normal) return {};
+      at = graph.edges[normal->value].target;
     }
     return {};
   };
   // Index adjacent scalar tests once. Mark chain children so a long shared-arm
   // decision is visited only from its maximal root, never once per suffix.
+  std::size_t candidate_bound = 0;
   for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
     budget.Step(); const auto& phase = graph.phases[b]; const auto& block = graph.blocks[b];
     if (phase.phase != ExceptionPhase::kCommit || !phase.operation || block.edge_count != 2 ||
         !std::holds_alternative<ValueBranch>(graph.ops[phase.operation->value].operation)) continue;
+    ++candidate_bound;
     for (std::uint32_t side = 0; side != 2; ++side) {
       const auto shared = graph.edges[block.first_edge.value + side].target;
       if (incoming[shared.value] < 2) continue;
@@ -244,8 +279,11 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
       parent[link->next.value] = 1; links[b] = std::move(link); break;
     }
   }
-  budget.Admit(graph.blocks.size(), sizeof(SelectionRegion)); result.reserve(graph.blocks.size());
-  budget.Admit(result.capacity() - graph.blocks.size(), sizeof(SelectionRegion));
+  // At most one region owns each original branch Commit. Before/throw/copy
+  // phase blocks cannot create extra candidates; reserving by all phases
+  // needlessly multiplies retained capacity for copied/split expressions.
+  budget.Admit(candidate_bound, sizeof(SelectionRegion)); result.reserve(candidate_bound);
+  budget.Admit(result.capacity() - candidate_bound, sizeof(SelectionRegion));
   const auto consider = [&](std::size_t b, bool nest) {
     budget.Step(); const WorkBlockId header_id{static_cast<std::uint32_t>(b)};
     const auto& phase = graph.phases[b];
@@ -424,6 +462,19 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
       const auto* owner = FindPhaseSelectionOperand(graph, evaluation, region.branch);
       if (!owner && !binding_indices[region.branch.value]) continue;
     }
+    // Discovery may cross an effectful scalar-test path, but only its
+    // operand/original-site certificate owns those conditional snapshots.
+    // Without that certificate retain the ordinary statement decision.
+    bool condition_effects = false;
+    for (const auto phase : region.condition_phases) {
+      const auto& block = graph.blocks[phase.value];
+      for (std::uint32_t i = 0; i < block.op_count; ++i) {
+        budget.Step(); const auto& op = graph.ops[block.first_op.value + i];
+        condition_effects |= op.life == ValueLife::kLive && HasOrderedEffect(op);
+      }
+    }
+    if (condition_effects && !binding_indices[region.branch.value] &&
+        !FindPhaseSelectionOperand(graph, evaluation, region.branch)) continue;
     const auto& node = control.nodes[headers[region.header.value]->value];
     if (region.parent) {
       if (node.next && source_block(control.nodes[node.next->value]) != region.join) continue;
@@ -464,8 +515,10 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
         !bound_arm(fallback, EdgeId{end.value + (last_taken ? 1U : 0U)}, region.evaluate,
             std::holds_alternative<SelectionChild>(region.right))) continue;
     region.keep_path = shared; region.evaluate_path = fallback;
-    if (const auto index = binding_indices[region.branch.value])
+    if (const auto index = binding_indices[region.branch.value]) {
       region.original_prefix = std::move(bindings[*index].prefix);
+      region.original_condition_prefixes = std::move(bindings[*index].condition_prefixes);
+    }
     if (&regions[kept] != &region) regions[kept] = std::move(region);
     ++kept;
   }

@@ -54,6 +54,7 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     };
     enclose(selected.branch);
     for (const auto prefix : selected.prefix) { budget.Step(); enclose(prefix); }
+    for (const auto& prefix : selected.condition_prefixes) { budget.Step(); enclose(prefix.operation); }
     for (const auto& test : region.conditions) { budget.Step(); enclose(test.branch); }
     for (const auto* arm : {&region.right, region.consequent ? &*region.consequent : nullptr}) {
       budget.Step(); if (!arm) continue;
