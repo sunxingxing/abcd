@@ -1,5 +1,7 @@
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/call_plan.h"
+#include "../../../src/source/selection_arm_coverage.h"
+#include "../../../src/source/tree_checks.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
@@ -9,7 +11,7 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 constexpr SemanticBudget kBudget{256ULL*1024*1024,100'000'000};
-enum class Barrier { kNone, kBeforeField, kBeforeExit, kObserveAfterField };
+enum class Barrier { kNone, kBeforeAllocation, kBeforeField, kBeforeExit, kObserveAfterField };
 ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned shift=0,
     Barrier barrier=Barrier::kNone) {
   std::vector<std::uint8_t> bytes;
@@ -23,7 +25,8 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
   for(unsigned i=0;i<count;++i) {
     load(4);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(0);
     load(6);emit(abc::Opcode::kISTRUE);const auto skip=branch(abc::Opcode::kJEQZ_IMM16);
-    corridor();emit(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(1);
+    corridor();if(barrier==Barrier::kBeforeAllocation)emit(abc::Opcode::kDEBUGGER);
+    emit(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(1);
     load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,1,0});save(2);
     if(copies){emit(abc::Opcode::kMOV_V8_V8);bytes.insert(bytes.end(),{reg(3),reg(2)});load(3);}
     emit(abc::Opcode::kLDNULL);emit(abc::Opcode::kSTRICTEQ_IMM8_V8);bytes.insert(bytes.end(),{0,reg(2)});
@@ -77,9 +80,35 @@ EvaluationPlan Plan(const ValueProgram& graph,unsigned expected) {
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kBudget)));
   return plan;
 }
+std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsigned expected) {
+  const auto control=std::get<ControlPlan>(BuildControlPlan(graph,kBudget));
+  TreeCheckBudget regions_budget(kBudget);
+  const auto regions=FindSelectionExpressions(graph,control,plan,regions_budget);
+  TreeCheckBudget budget(kBudget);
+  const SelectionArmCoverage coverage(graph,plan,regions,budget);
+  unsigned found=0;std::optional<OpId> branch;
+  for(std::size_t i=0;i<graph.ops.size();++i) {
+    if(std::holds_alternative<ValueBranch>(graph.ops[i].operation))branch=OpId{static_cast<std::uint32_t>(i)};
+    if(plan.logical_objects.empty() || !plan.logical_objects[i])continue;
+    test::Check(branch.has_value());
+    const auto& header=graph.blocks[graph.ops[branch->value].block.value];
+    bool covered=false;
+    for(std::uint32_t e=0;e<header.edge_count;++e)
+      covered|=coverage.Covers(EdgeId{header.first_edge.value+e},OpId{static_cast<std::uint32_t>(i)});
+    found+=covered;
+  }
+  if(found!=expected)std::cerr<<"arm coverage "<<found<<" expected "<<expected<<'\n';
+  test::Check(found==expected);
+  test::Check(!coverage.Covers(EdgeId{static_cast<std::uint32_t>(graph.edges.size())},OpId{0}));
+  test::Check(!coverage.Covers(EdgeId{0},OpId{static_cast<std::uint32_t>(graph.ops.size())}));
+  return budget.Work();
+}
 void Variations() {
   for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}) {
     const auto graph=Graph(1,copies,split,shift);const auto plan=Plan(graph,1);
+    Coverage(graph,plan,1);
+    const auto prefix=Graph(1,copies,split,shift,Barrier::kBeforeAllocation);
+    Coverage(prefix,Plan(prefix,1),0);
     const auto at=std::find_if(plan.logical_objects.begin(),plan.logical_objects.end(),[](const auto& value){return value.has_value();})-plan.logical_objects.begin();
     auto wrong=plan;wrong.operations[at].consumer.reset();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
@@ -91,13 +120,43 @@ void Variations() {
   for(const auto barrier:{Barrier::kBeforeField,Barrier::kBeforeExit,Barrier::kObserveAfterField})
     for(bool split:{false,true})Plan(Graph(1,true,split,7,barrier),0);
 }
+void CoverageBudgets() {
+  const auto graph=Graph();const auto plan=Plan(graph,1);
+  const auto control=std::get<ControlPlan>(BuildControlPlan(graph,kBudget));
+  TreeCheckBudget region_budget(kBudget);
+  const auto regions=FindSelectionExpressions(graph,control,plan,region_budget);
+  TreeCheckBudget measured(kBudget);
+  {const SelectionArmCoverage index(graph,plan,regions,measured);}
+  test::Check(measured.ActiveBytes()<measured.Bytes());
+  const SemanticBudget exact{measured.Bytes(),measured.Work()};
+  TreeCheckBudget accepted(exact);
+  {const SelectionArmCoverage index(graph,plan,regions,accepted);}
+  test::Check(accepted.Work()==exact.work && accepted.Bytes()==exact.bytes);
+  for(const bool bytes:{false,true}) {
+    auto limit=exact;if(bytes)--limit.bytes;else --limit.work;
+    TreeCheckBudget bounded(limit);bool caught=false;
+    try {const SelectionArmCoverage index(graph,plan,regions,bounded);}
+    catch(TreeStructureError error) {caught=error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
+    test::Check(caught);
+  }
+  for(std::size_t i=0;i<plan.operations.size();++i) {
+    if(plan.operations[i].kind!=EvaluationKind::kInitializer &&
+        plan.operations[i].kind!=EvaluationKind::kLogicalValue)continue;
+    auto missing=plan;missing.operations[i]={EvaluationKind::kRoot,{},{}};
+    Coverage(graph,missing,0);
+  }
+}
 void Scale() {
-  std::uint64_t previous=0;
+  std::uint64_t previous=0,previous_coverage=0;
   for(unsigned count:{200,201,400,800}) {
-    const auto plan=Plan(Graph(count),count);
+    const auto graph=Graph(count);const auto plan=Plan(graph,count);
+    const auto coverage=Coverage(graph,plan,count);
+    std::cout<<"coverage "<<count<<" work="<<coverage<<'\n';
+    if(previous_coverage)test::Check(coverage<previous_coverage*3);
+    previous_coverage=coverage;
     if(previous)test::Check(plan.work<previous*3);
     previous=plan.work;std::cout<<count<<" work="<<plan.work<<'\n';
   }
 }
 }
-int main(){Variations();Scale();}
+int main(){Variations();CoverageBudgets();Scale();}

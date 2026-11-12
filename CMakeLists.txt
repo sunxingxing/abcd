@@ -189,7 +189,7 @@ target_sources(abcd_source PRIVATE
 target_sources(abcd_source PRIVATE src/source/source_route.cc)
 target_sources(abcd_source PRIVATE src/source/value_stage.cc)
 target_sources(abcd_source PRIVATE src/source/control_plan.cc src/source/control_forwarding.cc src/source/switch_region.cc src/source/switch_syntax.cc src/source/control_verify.cc src/source/logical_regions.cc src/source/logical_evaluation.cc src/source/joint_selection_use.cc
-  src/source/selection_consumer.cc src/source/predicate_snapshots.cc)
+  src/source/selection_consumer.cc src/source/selection_arm_coverage.cc src/source/predicate_snapshots.cc)
 target_sources(abcd_source PRIVATE src/source/control_skeleton_verify.cc)
 target_sources(abcd_source PRIVATE src/source/exception_plan.cc)
 target_sources(abcd_source PRIVATE src/source/phased_method.cc)
