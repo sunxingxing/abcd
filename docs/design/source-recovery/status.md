@@ -5,6 +5,38 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：共同初始化求解后的 catch 保存次数证明（2026-11-13，Codex）
+
+- 接续 `c3f0e7e0`。当前 CLI 复现双 await 夹具在 point167 的次数检查失败：
+  第一保存到第二保存之间的私有读取仍有 bootstrap TDZ 边。公共初始化求解
+  尚未执行，不能据此声称有真实异常，也不能直接删除该边。
+- 保守图上的原始身份、私有槽、保存来源、支配、精确到达定义和 handler 检查
+  保持执行；返回当前图的 typed stage-boundary 义务并计入 retained bytes。
+  `PrepareRecoveryProjection` 在共同初始化/值/异常联合求解与边精化后，必须
+  通过双向 universal boundary histories 才可返回。事件身份不变，异常/挂起
+  边只由现有共同求解器处理，没有增加 opcode、布局、样本或槽数分支。
+- 新原生测试覆盖 2/200/201/400/800 个保存、透明事件、整组重执行、表达式
+  单独重放、跳过保存、真实 throw、无限循环，以及精确/少一 bytes/work。
+  `phase_composition_test` 通过。双 await 的四种 SDK/API12 default/O0 配置
+  旧 CLI 均拒绝、新 CLI 均完整，每配置 **18,432** 个差分通过，七种语法合法
+  错误变体检出。全部编译回归 **88 组、217 个 ABC（31.924 秒）**通过。
+  最终固定回归 **67/67（176.75 秒）**通过。
+- **整包完整数未增加**：13,974 条仍为完整 **12,204**、拒绝 **1,715**、
+  非执行 **55**；新增/回退/完整源码变化均为 0，拒绝诊断亦无变化，全部语法
+  通过。不能把双 await 编译夹具通过称为 big.abc 已完成或覆盖数增加。
+- 最终导出、合并及语法检查 **433.3 秒**，两个 CLI 峰值 RSS 保守合计
+  **500,940,800 字节**。冻结与当前 CLI SHA-256 一致：
+  `b25663b8202c1888ec0b5dab8f6d6577aaf6f92e4a9a614e15bb2d241da83028`；
+  输入仍为 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-stage-counts/`：debug、graph、fixture-comparison、
+  mutations、native、fixed-tests、compiled-tests、remaining-probes；final-validation
+  的 big-final、comparison、failure-changes、big-final-summary、identities 和
+  duplicate-cleanup。只清理同 inode 或逐字节核验相同的重复输出，输入副本在
+  hash 核验后删除；原始 ABC 与 `sample.tar.gz` 未修改。下一步应直接沿 big.abc
+  仍拒绝记录定位实际首个失败，不把这个已修复夹具继续当作整包主阻塞。
+- 嵌套混合条件、early-effect 和 observed-postfix 探针仍拒绝。字段/全局/
+  签名/函数体 gate 仍开放，广域 full-corpus/RSS 保持暂停；big.abc 尚未完成。
+
 ## big.abc：Number 恒等转换与 catch 保存存活（2026-11-13，Codex）
 
 - 接续 `3dbb1820`。普通异常出口复用 `FlowExcludedNumberFailure`：只有公共

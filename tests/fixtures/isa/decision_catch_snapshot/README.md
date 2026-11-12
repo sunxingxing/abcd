@@ -13,9 +13,9 @@ duplicate RHS evaluation, incorrect logical operator and lost receiver.
 
 The mixed nested predicate in unresolved.js remains refused at independent
 TreeFlow branch ownership. It is pinned separately, never counted as passing.
-The additional multiple.js probe with two catch-visible await results remains
-refused by source-variable boundary-motion verification. It is also pinned
-separately. Ordinary local catch saves without a shared expression-entry proof also remain
+The additional multiple.js probe with two catch-visible await results is now
+covered as a passing four-profile suite in ../multiple_catch_snapshot. Its original
+probe bytes remain pinned here. Ordinary local catch saves without a shared expression-entry proof also remain
 unresolved. The native phased_decision_prefix_test constructs evaluation proofs
 directly to test TreeFlow, two-slot saves and scaling; full source-variable recovery for that
 synthetic retained-cell schedule is not claimed by that test. End-to-end source
