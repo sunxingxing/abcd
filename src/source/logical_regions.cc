@@ -287,9 +287,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (phi && edge && !multiple[phi->block.value]) edge_inputs[edge->value] = UseId{static_cast<std::uint32_t>(i)};
     }
   }
-  std::vector<std::uint8_t> joint_values; if(!joints.empty())budget.Array(joint_values, graph.values.size());
-  for (const auto& joint : joints) {
-    budget.Step(); value_uses[joint.value.value]={joint.keep,false}; joint_values[joint.value.value]=1;
+  std::vector<std::optional<std::size_t>> joint_values; if(!joints.empty())budget.Array(joint_values, graph.values.size());
+  for (std::size_t i=0;i<joints.size();++i) {
+    const auto& joint=joints[i];
+    budget.Step(); value_uses[joint.value.value]={joint.keep,false}; joint_values[joint.value.value]=i;
   }
   // The sole branch consumer owns the selected value regardless of whether
   // the condition is a statement or an enclosing expression's predicate.
@@ -415,7 +416,39 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       }
     }
   }
+  // Empty single-entry continuations retain execution count and all original
+  // phi identities. Memoize their terminal in control postorder so splitting
+  // an edge does not add a new selection layout or a per-parent path walk.
+  std::vector<ControlId> terminals; budget.Array(terminals,control.nodes.size());
+  std::vector<std::size_t> incoming; budget.Array(incoming,graph.blocks.size());
+  for(const auto& edge:graph.edges) {budget.Step();++incoming[edge.target.value];}
+  for(const auto id:order) {
+    budget.Step(); terminals[id.value]=id; const auto& node=control.nodes[id.value];
+    const auto& block=graph.blocks[node.block.value];
+    if(node.arms || !node.next || block.edge_count!=1 || !std::holds_alternative<std::monostate>(node.synthetic))continue;
+    const auto target=control.nodes[node.next->value].block;
+    if(graph.edges[block.first_edge.value].target!=target || incoming[target.value]!=1)continue;
+    bool empty=true;
+    for(std::uint32_t j=0;j<block.op_count;++j) {
+      budget.Step(); const auto at=block.first_op.value+j; const auto& op=graph.ops[at];
+      const auto kind=evaluation.operations[at].kind;
+      if(op.life!=ValueLife::kLive || kind==EvaluationKind::kAlias || kind==EvaluationKind::kElidedPure)continue;
+      const auto shape=DescribeEvaluation(op.operation);
+      if(!Pure(op) || !shape || shape->control!=ControlEvaluation::kNormal || shape->Count()!=0)empty=false;
+    }
+    if(empty)terminals[id.value]=terminals[node.next->value];
+  }
   const auto predicate_roots = IndexPredicateRoots(graph, evaluation, budget);
+  std::vector<std::optional<OpId>> condition_owners; if(!joints.empty()) budget.Array(condition_owners, graph.ops.size());
+  const auto condition_owner=[&](OpId input)->std::optional<OpId> {
+    if(!condition_owners[input.value])return {};
+    auto root=input;
+    while(condition_owners[root.value] && condition_owners[root.value]!=root) {budget.Step();root=*condition_owners[root.value];}
+    if(!condition_owners[root.value])return {};
+    auto at=input;
+    while(at!=root) {budget.Step();const auto next=*condition_owners[at.value];condition_owners[at.value]=root;at=next;}
+    return root;
+  };
   std::vector<std::optional<std::size_t>> predicate_prefixes;
   std::vector<std::size_t> chained_prefixes;
   budget.Array(chained_prefixes,control.nodes.size());
@@ -441,12 +474,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         auto child = *selected[at->value]; const auto* current = &result[child];
         std::optional<std::size_t> prefixes;
         auto following=node.next;
+        if(following && control.nodes[following->value].block!=current->join)return {};
+        if(following && control.nodes[terminals[following->value].value].arms) following=terminals[following->value];
         // Original single-use predicate ancestry owns this continuation.
         // A separate joint-use task is not a prerequisite for composing it;
         // retain every child phi, edge, effect and exclusive-use check below.
         while(following && control.nodes[following->value].arms) {
           budget.Step();const auto& bridge=control.nodes[following->value];
-          if(!selected[following->value] || bridge.block!=current->join || !current->complete_phi || current->parent || current->prefix_parent) return {};
+          if(!selected[following->value] || !current->complete_phi || current->parent || current->prefix_parent) return {};
           const auto next=*selected[following->value];const auto& later=result[next];
           const auto& header=graph.blocks[bridge.block.value];
           for(std::uint32_t j=0;j<header.op_count;++j) {
@@ -457,9 +492,25 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           }
           const auto use=value_uses[current->merged.value];
           const auto* owner=use.use?std::get_if<OpId>(&graph.uses[use.use->value].owner):nullptr;
-          if(!owner || use.multiple || predicate_roots[owner->value]!=later.branch) return {};
+          bool transferred = owner && !use.multiple && predicate_roots[owner->value]==later.branch;
+          // A tested-and-kept phi is evaluated once despite its multiple SSA
+          // reads. Discovery retains the original keep owner and every pure
+          // test; scoped evaluation and truth verification must still seal it.
+          if (!transferred && !joint_values.empty() && joint_values[current->merged.value]) {
+            const auto& proof=joints[*joint_values[current->merged.value]];
+            const auto* kept=std::get_if<ValueId>(&graph.uses[proof.keep.value].owner);
+            transferred=!proof.snapshot && kept && *kept==later.merged;
+            for (const auto predicate:proof.predicates) {
+              budget.Step(); const auto* reader=std::get_if<OpId>(&graph.uses[predicate.value].owner);
+              const auto root=reader?predicate_roots[reader->value]:std::nullopt;
+              if(!root || condition_owner(*root)!=later.branch) transferred=false;
+            }
+          }
+          if(!transferred) return {};
           if(predicate_prefixes[next] && predicate_prefixes[next]!=child)return {};
           predicate_prefixes[next]=child;prefixes=child;child=next;current=&later;following=bridge.next;
+          if(following && control.nodes[following->value].block!=current->join)return {};
+          if(following && control.nodes[terminals[following->value].value].arms) following=terminals[following->value];
         }
         const auto& region=*current;
         if (region.parent || region.prefix_parent) return {};
@@ -474,9 +525,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         // Distinct joins remain distinct in the CFG/SSA. Only an exclusively
         // consumed child phi and either pure forwarding or one independently
         // closed suffix can enter the parent expression. Each child is examined once.
-        const auto& bridge = control.nodes[following->value];
+        const auto& bridge = control.nodes[terminals[following->value].value];
         const auto& tail = graph.blocks[bridge.block.value];
-        if (!region.complete_phi || bridge.block != region.join || bridge.next || bridge.arms ||
+        if (!region.complete_phi || bridge.next || bridge.arms ||
             !std::holds_alternative<std::monostate>(bridge.synthetic) || tail.edge_count != 1 ||
             value_uses[region.merged.value].multiple) return {};
         bool suffix = false;
@@ -706,6 +757,15 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         node.decision ? (node.arms->taken ? node.arms->taken : node.arms->fallthrough) : positive ? node.arms->taken : node.arms->fallthrough,
         node.decision ? (shared_taken ? tail->arms->fallthrough : tail->arms->taken) : positive ? node.arms->fallthrough : node.arms->taken,
         leaves == inputs[merged.value] && node.next.has_value(), {}, dependency});
+    if(!condition_owners.empty()) {
+      condition_owners[branch_id.value]=branch_id;
+      for(std::size_t c=0;c<condition_count;++c) {budget.Step(); condition_owners[conditions[c].branch.value]=branch_id;}
+      // A shared phi may be partitioned by nested tests as well as a flat
+      // decision. Link its actual containment forest; truth projection still
+      // proves the kept domain and every original edge independently.
+      for(const auto& arm:{yes,no}) if(arm.child && !arm.suffix && result[*arm.child].merged==merged)
+        condition_owners[result[*arm.child].branch.value]=branch_id;
+    }
     std::size_t chained_count=0;
     for(const auto& arm:{yes,no}) for(auto prefix=arm.prefixes;prefix;prefix=predicate_prefixes[*prefix]) {
       budget.Step();RequireTree(chained_count<chained_prefixes.size(),TreeStructureError::kOwnership);

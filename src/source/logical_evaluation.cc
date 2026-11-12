@@ -316,6 +316,8 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   // Joint discovery is not a generic phi-use exemption. The later region's
   // independently derived truth projection must own every predicate and the
   // exact unchanged keep edge, beginning at this selection's original join.
+  std::vector<std::optional<std::size_t>> joint_headers; budget.Array(joint_headers, graph.blocks.size());
+  for(std::size_t i=0;i<regions.size();++i) {budget.Step(); joint_headers[regions[i].header.value]=i;}
   std::vector<std::optional<std::size_t>> joint_values; budget.Array(joint_values, graph.values.size());
   for (std::size_t i=0;i<joints.size();++i) {budget.Step();joint_values[joints[i].value.value]=i;}
   std::vector<std::optional<OpId>> truth_owners;budget.Array(truth_owners,graph.ops.size());
@@ -333,7 +335,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
         index.consumers[region.branch.value]={SelectionExitKind::kPredicateKeep,SelectionExitReason::kNone,proof.keep,{},proof.keep,{}};
       continue;
     }
-    const auto next=index.headers[region.join.value];if(!next)continue;
+    const auto next=joint_headers[terminals[region.join.value].value];if(!next)continue;
     const auto& later=regions[*next];
     if(!later.logical || later.logical->value!=region.merged)continue;
     const auto& keep=graph.uses[proof.keep.value];
@@ -668,7 +670,11 @@ class Domain {
         last_owner_(LogicalOwner(graph, plan, object ? std::optional{object->consumer} :
             selections.consumers[route.back()->branch.value].InlineUse(), route.back()->branch)) {
     witness_ = EvaluationAt(graph_, plan_, last_owner_, EvaluationObligation::kLogicalJoin);
-    Require(!reference_owners.empty() || graph.ops[last_owner_.value].block == route.back()->join);
+    const auto owner_block=graph.ops[last_owner_.value].block;
+    const auto join=route.back()->join;
+    Require(!reference_owners.empty() || owner_block==join ||
+        (index.corridor[join.value] && index.corridor[join.value]==index.corridor[owner_block.value] &&
+         index.position[join.value]<index.position[owner_block.value]));
     // Object routes keep their literal consumer as the final consumer.
     if (!reference_owners.empty()) {
       budget.Step(reference_owners.size());
@@ -716,7 +722,7 @@ class Domain {
       }
     }
     const auto suffix = index_.order.size();
-    auto tail = reference_owners.empty() ? route.back()->join : graph.ops[last_owner_.value].block;
+    auto tail = graph.ops[last_owner_.value].block;
     for (;;) {
       budget_.Step(); Require(index_.order.size() < index_.blocks.size());
       index_.order.push_back(tail); index_.starts[tail.value] = 0;
@@ -1080,6 +1086,12 @@ struct ReferenceRouteIndex {
     // argument tree, already saved; it is no part of this Reference's interval.
     const auto member = [&](const SelectionRegion& region, OpId owner) {
       if (!roots[owner.value]) return false;
+      // Scope is relative to the reference, not merely to a surrounding
+      // conditional. A call inside an optional arm still owns its own linear
+      // argument route; only a prefix of this same enclosing reference is
+      // discharged by a separate conditional domain.
+      if(proposed && region.prefix_parent && roots[region.prefix_parent->value] &&
+          roots[region.prefix_parent->value]==roots[owner.value]) return false;
       const auto read = MemberProperty(graph, plan, *roots[owner.value]);
       return read && *read < region.branch;
     };
@@ -1129,6 +1141,40 @@ bool ReferenceRoute(const ValueProgram& graph, std::span<const SelectionRegion> 
   }
   return linear(route.back()->join, graph.ops[call.value].block);
 }
+// Scoped prefixes are separate evaluation domains inside a containing arm.
+// Containment assigns each prefix to its reference once; it never moves an
+// arm's getter to the unconditional call corridor.
+struct ReferencePrefixIndex {
+  std::vector<std::size_t> starts, members;
+  ReferencePrefixIndex(const ValueProgram& graph, std::span<const SelectionRegion> regions,
+      const ReferenceRouteIndex& references, TreeCheckBudget& budget) {
+    bool needed=false;
+    for(const auto& region:regions) {budget.Step(); if(region.prefix_parent) needed=true;}
+    if(!needed)return;
+    std::vector<std::optional<std::size_t>> branches;
+    std::vector<std::optional<OpId>> calls;
+    budget.Array(branches, graph.ops.size()); budget.Array(calls, regions.size());
+    budget.Array(starts, graph.ops.size()+1);
+    for(std::size_t i=0;i<regions.size();++i) {budget.Step(); branches[regions[i].branch.value]=i;}
+    const auto order=SelectionOrder(graph,regions,budget);
+    for(auto it=order.rbegin();it!=order.rend();++it) {
+      budget.Step(); const auto i=*it; const auto& region=regions[i];
+      const auto parent=region.prefix_parent?region.prefix_parent:region.parent;
+      if(parent) {Require(branches[parent->value].has_value()); calls[i]=calls[*branches[parent->value]];}
+      else calls[i]=references.roots[region.branch.value];
+      if(region.prefix_parent && calls[i]) ++starts[calls[i]->value+1];
+    }
+    for(std::size_t i=1;i<starts.size();++i) {budget.Step(); starts[i]+=starts[i-1];}
+    budget.Array(members,starts.back());
+    std::vector<std::size_t> next; budget.Array(next,starts.size());
+    budget.Step(starts.size()); std::copy(starts.begin(),starts.end(),next.begin());
+    for(const auto i:order) {budget.Step(); if(regions[i].prefix_parent && calls[i]) members[next[calls[i]->value]++]=i;}
+  }
+  std::span<const std::size_t> For(OpId call) const {
+    if(starts.empty())return {};
+    return std::span(members).subspan(starts[call.value],starts[call.value+1]-starts[call.value]);
+  }
+};
 void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   bool unmet=false;
   for(std::size_t i=0;i<graph.ops.size();++i) {
@@ -1142,6 +1188,8 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
   DomainIndex domain_index(graph,budget);
   const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget,true);
   const ReferenceRouteIndex literal_references(graph,plan,regions,index,budget,true,true);
+  const ReferencePrefixIndex plain_prefixes(graph,regions,plain_references,budget);
+  const ReferencePrefixIndex literal_prefixes(graph,regions,literal_references,budget);
   std::vector<Interval> intervals;std::vector<SelectionBlock> used;
   std::vector<const SelectionRegion*> route;std::vector<std::pair<OpId,UseId>> selected;
   budget.Array(intervals,graph.ops.size());budget.Array(used,graph.blocks.size());
@@ -1163,6 +1211,14 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
       if(through && !object)continue;
       if(!Domain(graph,plan,index,route,intervals,domain_index,used,budget,object,references.Owners(call),call).Build(selected))continue;
       if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;}))continue;
+      bool closed=true;
+      for(const auto r:(through?literal_prefixes:plain_prefixes).For(call)) {
+        budget.Step(); const auto& prefix=regions[r];
+        if(!prefix.complete_phi || !index.consumers[prefix.branch.value].InlineUse()) {closed=false;break;}
+        const std::array<const SelectionRegion*,1> scoped{&prefix};
+        if(!Domain(graph,plan,index,scoped,intervals,domain_index,used,budget).Build(selected)) {closed=false;break;}
+      }
+      if(!closed)continue;
       literal=through;found=true;break;
     }
     if(!found)continue;
@@ -1181,6 +1237,14 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
       budget.Step();const auto& region=*route[j];proof.branches[j]=region.branch;committed[region.merged.value]=1;owned_branches[region.branch.value]=1;
       plan.logical_values[region.merged.value]=region.branch;
       plan.operations[region.branch.value]={EvaluationKind::kLogicalValue,index.consumers[region.branch.value].InlineUse(),{}};
+    }
+    const auto prefixes=(literal?literal_prefixes:plain_prefixes).For(call);
+    budget.Array(proof.prefixes,prefixes.size());
+    for(std::size_t j=0;j<prefixes.size();++j) {
+      budget.Step(); const auto& prefix=regions[prefixes[j]];
+      proof.prefixes[j]=prefix.branch; committed[prefix.merged.value]=1; owned_branches[prefix.branch.value]=1;
+      plan.logical_values[prefix.merged.value]=prefix.branch;
+      plan.operations[prefix.branch.value]={EvaluationKind::kLogicalValue,index.consumers[prefix.branch.value].InlineUse(),{}};
     }
     plan.logical_reference_routes.push_back(std::move(proof));
     for(const auto& [producer,use]:selected){budget.Step();plan.operations[producer.value]={EvaluationKind::kInline,use,{}};}
@@ -1407,6 +1471,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   if(!plan.logical_reference_routes.empty()) {
     const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget,!plan.joint_selection_uses.empty());
     const ReferenceRouteIndex literal_references(graph,plan,regions,index,budget,!plan.joint_selection_uses.empty(),true);
+    const ReferencePrefixIndex plain_prefixes(graph,regions,plain_references,budget);
+    const ReferencePrefixIndex literal_prefixes(graph,regions,literal_references,budget);
     std::optional<OpId> previous;
     for(const auto& proof:plan.logical_reference_routes) {
       const auto& references=proof.literal?literal_references:plain_references;
@@ -1438,6 +1504,19 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
             !plan.operations[field.value].consumer && !plan.operations[field.value].temporary);
       }
       Domain(graph,plan,index,route,intervals,domain_index,used,budget,object,references.Owners(proof.call),proof.call).Verify(consumed);
+      const auto prefixes=(proof.literal?literal_prefixes:plain_prefixes).For(proof.call);
+      Require(prefixes.size()==proof.prefixes.size());
+      for(std::size_t j=0;j<prefixes.size();++j) {
+        budget.Step(); const auto& prefix=regions[prefixes[j]];
+        Require(prefix.complete_phi && prefix.prefix_parent && proof.prefixes[j]==prefix.branch &&
+            !reference_branches[prefix.branch.value] && !values[prefix.merged.value]);
+        reference_branches[prefix.branch.value]=1; values[prefix.merged.value]=1;
+        const auto& placement=plan.operations[prefix.branch.value];
+        Require(placement.kind==EvaluationKind::kLogicalValue &&
+            placement.consumer==index.consumers[prefix.branch.value].InlineUse() && !placement.temporary);
+        const std::array<const SelectionRegion*,1> scoped{&prefix};
+        Domain(graph,plan,index,scoped,intervals,domain_index,used,budget).Verify(consumed);
+      }
     }
   }
   std::size_t saved=0;

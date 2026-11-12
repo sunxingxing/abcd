@@ -5,6 +5,42 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：normal 条件臂内联合使用（2026-11-12，Codex）
+
+- 接续 `4458530f` 的定位结果（生产代码基线 `cd95e954`）。选择结果既被纯
+  谓词测试又沿原始 keep 边保留时，按实际使用清单、共享 phi 的包含森林和
+  truth 分区恢复。完整内层 phi 可以位于另一个选择的臂内；空单入口控制块
+  由共同控制路径和效果证明连接，不要求测试或转发发生在同一物理块。
+- 条件前缀与外层成员调用分别验证求值域，全部通过后共同发布。验证器重建
+  前缀清单及效果顺序，拒绝缺失、重复和伪造前缀。范围以同一引用 owner 为界，
+  可选臂内另一个调用仍拥有自己的线性参数路径，不因 `prefix_parent` 被排除。
+- 最终同输入整包：**13,974 条，完整 12,152，拒绝 1,767，非执行 55；新增 5、
+  回退 0**。新增 InputField、APGCSDynamicCardCell、BottomBarButtonOrArrowView、
+  TabBarItem、MLSpmUtils。四条既有完整源码文本变化均已审阅：原临时 phi 赋值
+  收拢为条件/optional 表达式。全部 **12,152** 份发布源码通过语法检查。
+- 导出、合并及语法检查 **428.4 秒**；两个 CLI 峰值 RSS 保守合计
+  **501,678,080 字节**，生产预算未提高，整包迭代仍超过五分钟。
+  固定回归 **65/65**（177.13 秒）、专项 **2/2**（11.78 秒）通过；新增嵌套
+  foreign-effect 反例也独立通过。编译样例 **71 组、153 个 ABC** 通过
+  （14.438 秒）。新四份 ABC 各 **2,160** 个运行差分用例通过，提前求值、错误
+  truthy fallback、重复 getter、延后 callee 四种变异全部检出。
+- `joint_selection_use_test` 覆盖复制、拆块、嵌套完整 phi、共享 phi 分区、
+  证书及 AST 变异；200/201/400/800 个条件臂内调用的 work 分别为
+  9,870,255 / 9,919,150 / 19,994,230 / 40,511,887。运行差分还覆盖方法替换、
+  receiver、抛错、空容器/参数和字段顺序。旧接受二进制拒绝新功能样例；
+  单独的 optional 语句缩减例在旧版本完整、首轮失败、最终恢复。
+- 首轮 **5 新增、4 回退**，未接受。四条回退已定位为引用范围归属问题并修复，
+  最终重新整包验收。证据根 `build/review/codex-big-scoped-joint/`：
+  `big-final/`、`accepted-comparison.json`、`big-final-summary.json`、
+  `fixture-final-results.json`、`final-mutations/results.json`、
+  `final-fixed-tests.log`、`fixed-scope-focused.log`、`final-adverse-test.log`、
+  `final-compiled-tests.log`、`identities.json`。`big-first/`、`first-shards/`、
+  `first-comparison.json`、`abc_structure-first` 明确属于未接受首轮。
+- **目标仍未完成**：NavigationBar 的条件对象字段仍拒绝；本次关闭的是其中
+  独立存在的标量选择组合及其引用范围缺口，未把 statements-form 对象构造
+  与外层 phi 的事件所有权接通。下一步继续该对象构造问题；未恢复暂停的
+  全语料/RSS 任务，也未宣称整应用运行等价。
+
 ## big.abc：条件字面量阻塞缩减（2026-11-12，Codex）
 
 - `cd95e954` 后针对 NavigationBar record 4167047 / method 4167593 的实际

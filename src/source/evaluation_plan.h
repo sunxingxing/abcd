@@ -130,6 +130,9 @@ struct LogicalReferenceRoute {
   // Proved over the consumer tree that includes a literal argument's fields
   // (tried only after the plain tree fails); the verifier rebuilds the same.
   bool literal = false;
+  // Separately ordered domains evaluated inside the route's conditional arms.
+  // Their original containment and joint keep edges are rebuilt by verification.
+  std::vector<analysis::OpId> prefixes;
 };
 struct EvaluationPlan {
   analysis::IrRevision revision;
