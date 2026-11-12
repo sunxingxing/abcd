@@ -405,7 +405,9 @@ class OperandSelections {
       if (root.parent || !root.complete_phi || owned[root.branch.value]) continue;
       const auto base = selected.size();
       if (!Scope(root, root.branch, 0, Placement::kOriginal)) continue;
-      selected.push_back({PhaseSelectionBinding{}, root.branch, root.merged, {}, {}, root.branch});
+      PhaseSelectionOperand binding{PhaseSelectionBinding{}, root.branch, root.merged, {}, {}, root.branch};
+      if (!ConditionPrefixes(root, binding, Placement::kOriginal)) continue;
+      selected.push_back(std::move(binding));
       std::size_t child_begin = 0, child_end = 1; nested[0] = i; bool complete = true;
       while (child_begin < child_end && complete) {
         budget_.Step(); const auto& parent = regions[nested[child_begin++]];
@@ -487,6 +489,7 @@ class OperandSelections {
       budget_.Array(selected.operands, operand_count_);
       std::copy_n(operands_.begin(), operand_count_, selected.operands.begin());
     }
+    if (!ConditionPrefixes(region, selected, Placement::kConsumer)) return {};
     return selected;
   }
   enum class Placement : std::uint8_t { kConsumer, kOriginal };
@@ -618,7 +621,35 @@ class OperandSelections {
     if (!count || !Scope(region, execution, *count, placement)) return {};
     PhaseSelectionOperand result{PhaseSelectionArm{*region.parent}, region.branch, region.merged, {}, {}, execution};
     budget_.Array(result.prefix, *count); std::copy_n(prefix_.begin(), *count, result.prefix.begin());
+    if (!ConditionPrefixes(region, result, placement)) return {};
     return result;
+  }
+  // Each suffix belongs to its scalar test's exclusive-use domain. The
+  // common effect-order index proves its once-only order; original staging
+  // and final catch dispatch must remain representable at that same test.
+  bool ConditionPrefixes(const SelectionRegion& region, PhaseSelectionOperand& selected, Placement placement) {
+    std::size_t count = 0;
+    for (std::size_t c = 1; c < region.conditions.size(); ++c) {
+      budget_.Step(); count += predicates_.ranges[region.conditions[c].branch.value].count;
+    }
+    budget_.Array(selected.condition_prefixes, count); count = 0;
+    for (std::size_t c = 1; c < region.conditions.size(); ++c) {
+      budget_.Step(); const auto branch = region.conditions[c].branch;
+      const auto range = predicates_.ranges[branch.value];
+      for (std::size_t p = 0; p < range.count; ++p) {
+        budget_.Step(); const auto id = predicates_.operations[range.first + p];
+        const auto next = p + 1 == range.count ? branch : predicates_.operations[range.first + p + 1];
+        const auto& op = graph_.ops[id.value];
+        if (predicates_.order.after[id.value] != next ||
+            predicates_.order.before[next.value] != EffectPredecessor{id} ||
+            !predicates_.order.Before(graph_, id, graph_.ops[branch.value].block, graph_.ops[branch.value].order) ||
+            corridors_.NeedsLocalStage(id) ||
+            (op.exceptional == ExceptionalCompletion::kMayThrow &&
+             !corridors_.SameCatch(id, placement == Placement::kOriginal ? branch : selected.execution))) return false;
+        selected.condition_prefixes[count++] = {id, branch};
+      }
+    }
+    return true;
   }
   void Account() {
     budget_.Step(phase_budget_.Cost().work - accounted_work_);
@@ -958,6 +989,11 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
       budget.Step(); Require(!plan.phase_prefixes[prefix.value] && plan.operations[prefix.value].kind == EvaluationKind::kRoot);
       plan.phase_prefixes[prefix.value] = selected.branch;
     }
+    for (const auto& prefix : selected.condition_prefixes) {
+      budget.Step(); const auto id = prefix.operation.value;
+      Require(!plan.phase_prefixes[id] && plan.operations[id].kind == EvaluationKind::kRoot);
+      plan.phase_prefixes[id] = prefix.branch;
+    }
     if (const auto* arm = std::get_if<PhaseSelectionArm>(&selected.owner)) {
       Require(!selected.input && !selected.transport && !plan.phase_children[selected.branch.value]);
       plan.phase_children[selected.branch.value] = arm->parent;
@@ -1013,9 +1049,9 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
   for (std::size_t i = 0; i < operands.size(); ++i) {
     // Field-wise, without copying the prefix/ancestor containers.
     const auto& a = operands[i]; const auto& b = plan.phase_selections[i];
-    budget.Step(a.prefix.size() + a.ancestors.size() + 1);
+    budget.Step(a.prefix.size() + a.condition_prefixes.size() + a.ancestors.size() + 1);
     if (a.owner != b.owner || a.branch != b.branch || a.value != b.value || a.input != b.input ||
-        a.transport != b.transport || a.prefix != b.prefix || a.ancestors != b.ancestors) return false;
+        a.transport != b.transport || a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes || a.ancestors != b.ancestors) return false;
   }
   for (std::size_t i = 0; i < operands.size(); ++i) { budget.Step(); plan.phase_selections[i].execution = operands[i].execution; }
   return true;
@@ -1049,7 +1085,7 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
   std::vector<std::uint8_t> references; budget.Array(references, graph.ops.size());
   for (std::size_t index = 0; index < expected_operands.size(); ++index) {
     budget.Step(); const auto* expected = &expected_operands[index];
-    budget.Step(expected->prefix.size()); budget.Step(expected->ancestors.size());
+    budget.Step(expected->prefix.size()); budget.Step(expected->condition_prefixes.size()); budget.Step(expected->ancestors.size());
     Require(plan.phase_selections[index] == *expected);
     const auto reference = [&](PhaseCallReference binding) {
       budget.Step(); const auto callee = binding.callee.value;
@@ -1079,6 +1115,11 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
       budget.Step(); Require(!prefixes[prefix.value] && plan.phase_prefixes[prefix.value] == expected->branch &&
           plan.operations[prefix.value].kind == EvaluationKind::kRoot);
       prefixes[prefix.value] = 1;
+    }
+    for (const auto& prefix : expected->condition_prefixes) {
+      budget.Step(); const auto id = prefix.operation.value;
+      Require(!prefixes[id] && plan.phase_prefixes[id] == prefix.branch && plan.operations[id].kind == EvaluationKind::kRoot);
+      prefixes[id] = 1;
     }
     if (expected->transport) {
       const auto op = expected->transport->value;

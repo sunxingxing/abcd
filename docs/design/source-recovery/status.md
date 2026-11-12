@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：phased 短路条件的执行前缀（2026-11-12，Codex）
+
+- 接续 `44878632`。try/async 的短路右侧可能读取属性、比较或抛异常，不能
+  直接当作纯分支内联，也不能提到整个选择式入口。新增 typed `ConditionPrefix`
+  保留实际标量 branch；共同独占使用索引、效果顺序、值可用性、catch 和异常
+  暂存证明决定归属，表达式生成及 TreeFlow 分别检查对应的条件执行位置。
+  共享输入保持原选择范围；缺少完整证明时保留原语句决策。
+- 索引改为按需建立，销毁后的临时预算正确释放，同时保留峰值及累计工作。
+  候选存储按原始 branch Commit 数这一上界预留，避免按全部阶段块放大容量。
+  **没有提高生产预算**；1/200/201/400/800 条件及复制变体最终均以默认预算通过。
+- 相同 SHA-256 的完整 big.abc 验收：**13,974 条记录，完整 12,142 → 12,147
+  （+5），零回退，拒绝 1,772，非执行 55**，可执行记录完整率 **87.27%**。
+  FortuneAdBySpaceCodeView、APSGetRunDataExtension 解除条件参数阻塞；EditView、
+  PushJSApiExt、ChatMessageFactory 解除既有内存预算阻塞。名称仅作结果索引。
+  14 份既有完整源码变化，主要为 if/phi 暂存转为原生条件表达式及临时名称变化；
+  已检查原始差异和归一化筛选结果，归一化不作为等价证明。另有 10 条拒绝记录
+  首次失败证据变化，仍计未完成。全部 **12,147** 份发布源码通过语法检查。
+- 导出、合并及语法检查 **422.8 秒**；两个 CLI 峰值 RSS 保守合计
+  **511,950,848 字节**，低于 1 GB，整包迭代仍超过五分钟。固定回归
+  **65/65**（174.67 秒）；phased/条件专项 **4/4**（11.81 秒）；编译样例
+  **69 组、145 个 ABC** 全部通过（15.030 秒）。
+- 新增 `phased_condition_arguments`：当前 SDK/API12 各默认/-O0，四份 ABC
+  旧二进制均拒绝，新实现每份 **648** 个运行差分用例通过。覆盖 try/async、
+  连续 AND/OR、非布尔条件、getter 抛错、callee/receiver 顺序、方法替换、回调。
+  提前求值、重复 getter、错误条件、延后 callee、错误 catch 五种变异被检出。
+  `phase_composition_test` 新增 20 个规模/复制/额外效果/外部观察组合，验证线性
+  工作增长，并拒绝错误前缀证书及将 RHS getter 提前执行的伪造 AST。
+- 最新源码与证据：`build/review/codex-big-phase-condition/big-final/`。同目录上一级
+  有 `identities.json`、`accepted-comparison.json`、`source-changes.diff`、
+  `big-final-summary.json`、`failure-changes.json`、`remaining-work.json`、
+  `regression-final-tests.log`、`targeted-accepted.log`、`compiled-sources-final.log`
+  和 `mutations.json`。`big-first/` 与 `interrupted-shards/` 仅保留诊断历史。
+- **目标仍未完成**：CallPlanError:4 仍有 338 条，TreeObligation:3 98 条，
+  InternalValueReason:6 87 条；混合 AND/OR 的 phased 条件树、其他参数/字面量
+  组合及其余 completion/control 缺口继续开放。没有恢复暂停的全语料/RSS任务，
+  也未把源码语法与差分样例验收等同于整应用运行等价。
+
 ## big.abc：复合短路条件作为选择参数（2026-11-12，Codex）
 
 - 接续 `befcd205`。缩减 CKInputView 的失败后确认，普通路径对

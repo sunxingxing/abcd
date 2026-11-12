@@ -160,6 +160,9 @@ class FlowCheck {
           if (logicals_[i].original_prefix) for (const auto prefix : *logicals_[i].original_prefix) {
             budget.Step(); Require(!original_prefixes_[prefix.value], Error::kPlacement); original_prefixes_[prefix.value] = 1;
           }
+          for (const auto& prefix : logicals_[i].original_condition_prefixes) {
+            budget.Step(); Require(!original_prefixes_[prefix.operation.value], Error::kPlacement); original_prefixes_[prefix.operation.value] = 1;
+          }
         }
       }
     }
@@ -1166,6 +1169,9 @@ class FlowCheck {
         Require(flow_.expressions[current.boolean.value] == selected_condition, Error::kPlacement);
       } else if (!current.logical) {
         auto condition = selected_condition;
+        const auto& condition_prefixes = current.original_prefix ? current.original_condition_prefixes :
+            call ? call->condition_prefixes : current.original_condition_prefixes;
+        std::size_t prefix_at = 0;
         for (std::size_t i = 0; i < current.conditions.size(); ++i) {
           budget_.Step(); const auto& scalar = current.conditions[i];
           auto expression = condition;
@@ -1174,10 +1180,18 @@ class FlowCheck {
             Require(logical && logical->operation == TreeLogical::kOr, Error::kControl);
             expression = logical->left; condition = logical->right;
           }
+          while (prefix_at < condition_prefixes.size() && condition_prefixes[prefix_at].branch == scalar.branch) {
+            budget_.Step(); const auto& prefix = condition_prefixes[prefix_at++];
+            const auto& node = tree_.expressions[expression.value];
+            const auto* sequence = std::get_if<SequenceExpr>(&node.expression);
+            Require(sequence && node.origin.value == graph_.ops[scalar.branch.value].origin.value, Error::kPlacement);
+            RootExpression(prefix.operation, sequence->left); expression = sequence->right;
+          }
           flow_.branch_polarity[scalar.branch.value] = scalar.shared_on_taken ? BranchPolarity::kTaken : BranchPolarity::kFallthrough;
           if (i == 0) flow_.branch_predicates[scalar.branch.value] = expression;
           else Require(flow_.expressions[scalar.branch.value] == expression, Error::kPlacement);
         }
+        Require(prefix_at == condition_prefixes.size(), Error::kPlacement);
       }
       if (!current.conditions.empty()) {
         for (const auto id : current.condition_blocks) {
@@ -1187,6 +1201,11 @@ class FlowCheck {
             budget_.Step(); const analysis::OpId op{block.first_op.value + i};
             if (std::holds_alternative<analysis::ValueBranch>(graph_.ops[op.value].operation) ||
                 evaluation_.operations[op.value].kind == EvaluationKind::kModuleGuard) continue;
+            if ((op.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[op.value]) ||
+                (!original_prefixes_.empty() && original_prefixes_[op.value])) {
+              Require(flow_.expressions[op.value].has_value(), Error::kPlacement);
+              continue;
+            }
             DecisionOperation(op, parent, child, nullptr, exceptions_ ? std::optional{current.branch} : std::nullopt);
           }
           for (std::uint8_t i = 0; i < block.edge_count; ++i) {

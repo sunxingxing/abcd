@@ -59,6 +59,37 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   std::vector<std::optional<OpId>> enclosures;
   std::vector<std::optional<PhiOwner>> phi_owners;
   budget.Array(enclosures, graph.ops.size()); budget.Array(phi_owners, graph.edges.size());
+  // An exclusively used RHS prefix belongs to its own scalar test. Shared
+  // retained inputs still use the enclosing selection's existing ownership.
+  // Compute this partition before enclosure substitution, with the same
+  // reverse-use equations; neither index grants permission to move effects.
+  std::vector<std::uint8_t> conditional;
+  bool condition_effects = false;
+  for (const auto& region : regions) {
+    for (const auto phase : region.condition_phases) {
+      const auto& block = graph.blocks[phase.value];
+      for (std::uint32_t i = 0; i < block.op_count; ++i) {
+        budget.Step(); const auto& op = graph.ops[block.first_op.value + i];
+        condition_effects |= op.life == ValueLife::kLive && HasOrderedEffect(op);
+      }
+    }
+  }
+  if (condition_effects) {
+    budget.Array(conditional, graph.ops.size());
+    const auto retained = budget.ActiveBytes();
+    {
+      const auto scalar = IndexPhasePredicatePrefixes(graph, plan, roots, budget);
+      for (const auto& region : regions) {
+        for (std::size_t c = 1; c < region.conditions.size(); ++c) {
+          budget.Step(); const auto range = scalar.ranges[region.conditions[c].branch.value];
+          for (std::size_t p = 0; p < range.count; ++p) {
+            budget.Step(); conditional[scalar.operations[range.first + p].value] = 1;
+          }
+        }
+      }
+    }
+    budget.Release(budget.ActiveBytes() - retained);
+  }
   // A selection reads its retained inputs in both its predicates and its
   // selected arms. These are one source enclosure, not competing consumers.
   // This index proposes ownership only: PredicatePrefix must still prove the
@@ -103,7 +134,7 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
       const auto placement = BeforeLogicalFusion(graph, plan, owner->value).kind;
       if (placement == EvaluationKind::kAlias || placement == EvaluationKind::kElidedPure) continue;
       const auto root = roots[owner->value];
-      target = enclosures[root.value].value_or(root);
+      target = !conditional.empty() && conditional[source.value] ? root : enclosures[root.value].value_or(root);
     } else if (use.role == OperandRole::kPhiInput && use.incoming) {
       if (const auto* edge = std::get_if<EdgeId>(&*use.incoming)) {
         const auto& owner = phi_owners[edge->value];

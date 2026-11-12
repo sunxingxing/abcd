@@ -206,6 +206,9 @@ class TreeBuilder {
             if (logicals_[i].original_prefix) for (const auto prefix : *logicals_[i].original_prefix) {
               logical_budget.Step(); Require(!original_prefixes_[prefix.value], Error::kOwnership); original_prefixes_[prefix.value] = 1;
             }
+            for (const auto& prefix : logicals_[i].original_condition_prefixes) {
+              logical_budget.Step(); Require(!original_prefixes_[prefix.operation.value], Error::kOwnership); original_prefixes_[prefix.operation.value] = 1;
+            }
           }
         }
       } catch (EvaluationError error) {

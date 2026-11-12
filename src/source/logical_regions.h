@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_LOGICAL_REGIONS_H_
 #define ABCD_SOURCE_LOGICAL_REGIONS_H_
+#include "condition_prefix.h"
 
 #include "control_plan.h"
 #include "joint_selection_use.h"
@@ -92,6 +93,7 @@ struct SelectionRegion {
   // Present only after the complete original-site binding family is bound to
   // source control. Empty on the root; child prefixes stay in selected arms.
   std::optional<std::vector<analysis::OpId>> original_prefix;
+  std::vector<ConditionPrefix> original_condition_prefixes;
   // Semantic components survive either existing selection representation.
   // Source verification publishes them once; recovery never re-reads opcodes.
   std::vector<SelectionPureTest> tests;

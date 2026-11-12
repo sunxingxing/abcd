@@ -1,6 +1,7 @@
 #include "member_update.h"
 #ifndef ABCD_SOURCE_EVALUATION_PLAN_H_
 #define ABCD_SOURCE_EVALUATION_PLAN_H_
+#include "condition_prefix.h"
 #include "for_of_evaluation_plan.h"
 #include "template_construction.h"
 #include "joint_selection_use.h"
@@ -101,6 +102,7 @@ struct PhaseSelectionOperand {
   // checked outer selections carry the original execution/exception scope.
   analysis::OpId execution;
   std::vector<analysis::OpId> prefix;
+  std::vector<ConditionPrefix> condition_prefixes;
   std::vector<PhaseCallReference> ancestors;
   // Earlier operands of the member-call consumer between its callee read and
   // this selection: each is wholly inline in an argument before the selected

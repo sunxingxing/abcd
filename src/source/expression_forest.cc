@@ -219,10 +219,14 @@ class ForestBuilder {
     for (const auto& call : evaluation_.phase_selections) {
       Step(); Require(call.prefix.size() <= kMaxId - prefixes, Error::kResourceLimit);
       prefixes += call.prefix.size();
+      Require(call.condition_prefixes.size() <= kMaxId - prefixes, Error::kResourceLimit);
+      prefixes += call.condition_prefixes.size();
     }
     for (const auto& region : logicals_) if (region.original_prefix) {
       Step(); Require(region.original_prefix->size() <= kMaxId - prefixes, Error::kResourceLimit);
       prefixes += region.original_prefix->size();
+      Require(region.original_condition_prefixes.size() <= kMaxId - prefixes, Error::kResourceLimit);
+      prefixes += region.original_condition_prefixes.size();
     }
     Require(evaluation_.literal_fields.prefixes.size() <= kMaxId-prefixes, Error::kResourceLimit);
     prefixes += evaluation_.literal_fields.prefixes.size();
@@ -571,18 +575,41 @@ class ForestBuilder {
       const auto use = graph_.ops[region.consequent ? region.branch.value : region.boolean.value].first_use;
       left = Use(use, boolean_origin);
     }
+    const auto* selection = FindPhaseSelectionOperand(graph_, evaluation_, region.branch);
+    const auto& condition_prefixes = region.original_prefix ? region.original_condition_prefixes :
+        selection ? selection->condition_prefixes : region.original_condition_prefixes;
+    std::size_t prefix_end = condition_prefixes.size();
+    const auto condition = [&](analysis::OpId branch) {
+      Require(forest_.operations[branch.value].has_value(), Error::kOwnership);
+      auto result = *forest_.operations[branch.value];
+      while (prefix_end && condition_prefixes[prefix_end - 1].branch == branch) {
+        Step(); const auto id = condition_prefixes[--prefix_end].operation;
+        const auto& op = graph_.ops[id.value];
+        Require(forest_.operations[id.value].has_value(), Error::kOwnership);
+        auto expression = *forest_.operations[id.value];
+        if (evaluation_.operations[id.value].temporary) {
+          Require(op.result.has_value(), Error::kOwnership);
+          const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[op.result->value]);
+          Require(symbol != nullptr, Error::kBinding);
+          expression = Add(AssignmentExpr{SymbolTarget{*symbol}, expression}, TreeOriginId{op.origin.value});
+        }
+        result = Add(SequenceExpr{expression, result}, TreeOriginId{graph_.ops[branch.value].origin.value});
+      }
+      return result;
+    };
     if (!region.logical && !region.conditions.empty()) {
       Require(region.consequent && region.conditions.front().branch == region.branch, Error::kOwnership);
       const auto last = region.conditions.back().branch;
       Require(forest_.operations[last.value].has_value(), Error::kOwnership);
-      left = *forest_.operations[last.value];
+      left = condition(last);
       for (auto i = region.conditions.size() - 1; i != 0; --i) {
         Step(); const auto branch = region.conditions[i - 1].branch;
         Require(forest_.operations[branch.value].has_value(), Error::kOwnership);
-        left = Add(LogicalExpr{TreeLogical::kOr, *forest_.operations[branch.value], left},
+        left = Add(LogicalExpr{TreeLogical::kOr, condition(branch), left},
             TreeOriginId{graph_.ops[branch.value].origin.value});
       }
     }
+    Require(prefix_end == 0, Error::kOwnership);
     const auto operand = [&](const SelectionOperand& input) {
       if (const auto* snapshot = std::get_if<SelectionSnapshot>(&input)) return Operand(snapshot->value, branch_origin);
       analysis::OpId producer;
