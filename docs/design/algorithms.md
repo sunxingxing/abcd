@@ -5357,3 +5357,27 @@ censuses; there is no per-binding graph walk. Native tests compare 1,024 graph
 variants to a finite-state oracle and exercise 200/201/400/800 and budget limits.
 Four compiler profiles exercise await resolution, rejection, thenable effects,
 catch values and repeated execution against external source oracles.
+
+## Shared exception staging in lazy decision operands (2026-11-13)
+
+A decision's selected RHS consumes its shared catch-save certificate at the same
+entry used by ordinary statements. FunctionTree appends the assignment roots to
+that RHS's native SequenceExpr prefix. TreeEdgeFlow independently consumes those
+commas in expected group order, checks each original edge origin, private target
+and saved operand, and records original-definition and throw-coverage identity.
+Its per-group visitation prevents duplicate or omitted physical stages. Ordinary
+local stages without this expression-boundary proof remain refused.
+
+The shared group already proves availability, handler/snapshot identity and
+entry dominance. Source recovery still checks incoming definitions and paired
+per-execution boundary histories; a comma is not permission to move a save across
+a short-circuit LHS or an earlier throwing operand. No opcode, register, PC or
+compiler-layout admission condition was added. Work/storage added to emission and
+fresh checking is O(A) for A actual save assignments; the existing vector/budget
+reservations include every shared assignment, including multiple slots per
+entry. No dependency/license change: provenance is native
+short-circuit/sequence evaluation and the existing typed exception certificates.
+Native copy/register/split variants and 200/201/400/800 scaling exercise fresh
+TreeFlow; adverse trees swap a save with its RHS or hoist it across the logical.
+Compiler default/O0/API12 runtime oracles cover complete variable recovery.
+Mixed nested predicate ownership and local-stage scheduling remain distinct gaps.

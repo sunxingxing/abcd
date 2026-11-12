@@ -207,7 +207,7 @@ void TreeEdgeFlow::CheckAssignment(analysis::IncomingKey incoming, ExprId expres
 }
 
 void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
-    std::uint32_t& child) {
+    std::uint32_t& child, ExprId* sequence) {
   budget_.Step();
   const auto& emission = evaluation_.exception_emission;
   if (!emission.entries.empty()) if (const auto g = emission.entries[operation.value]) {
@@ -217,7 +217,16 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
     for (std::uint32_t j = 0; j < group.count; ++j) {
       budget_.Step(); const auto a = group.first + j;
       const auto& expected = emission.assignments[a];
-      const auto expression = Assignment(incoming, block, child);
+      ExprId expression{};
+      if (sequence) {
+        // Consume only the group's independently certified entry, within the
+        // current conditional RHS. Original origin and snapshot identity are
+        // identical to statement staging; no ordinary local save is absorbed.
+        const auto* comma = std::get_if<SequenceExpr>(&tree_.expressions[sequence->value].expression);
+        Require(comma, TreeFlowError::kSequence);
+        expression = comma->left; *sequence = comma->right;
+        CheckAssignment(incoming, expression, false);
+      } else expression = Assignment(incoming, block, child);
       const auto& assignment = std::get<AssignmentExpr>(tree_.expressions[expression.value].expression);
       const auto symbol = std::get<SymbolTarget>(assignment.target).symbol;
       Bind(flow_.catch_slots[expected.slot.value], symbol, TemporaryReason::kExceptionSnapshot);
@@ -227,6 +236,7 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
     }
   }
   if (throws_.empty() || !throws_[operation.value]) return;
+  Require(!sequence, TreeFlowError::kSequence);
   const auto index = *throws_[operation.value];
   Require(!visited_[index], TreeFlowError::kSequence);
   visited_[index] = 1;

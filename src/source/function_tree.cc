@@ -677,6 +677,10 @@ class TreeBuilder {
       Require(graph_.ops.size() <= kMaxId - control_.nodes.size(), Error::kResourceLimit);
       Require(control_.nodes.size() <= (kMaxId - graph_.ops.size()) / kDecisionExpressionSlots, Error::kResourceLimit);
       decision_expressions = graph_.ops.size() + kDecisionExpressionSlots * control_.nodes.size();
+      // A shared snapshot can save several catch bindings at one operation.
+      // Account for every possible RHS comma once, not one per operation.
+      Require(evaluation_.exception_emission.assignments.size() <= kMaxId - decision_expressions, Error::kResourceLimit);
+      decision_expressions += evaluation_.exception_emission.assignments.size();
       if (decision_copies_) {
         Require(control_.nodes.size() <= (kMaxId - decision_expressions) / kDecisionCopyExpressionSlots, Error::kResourceLimit);
         decision_expressions += kDecisionCopyExpressionSlots * control_.nodes.size();
@@ -712,7 +716,7 @@ class TreeBuilder {
     Grow(links_, statements);
     Grow(tasks_, blocks);
     Grow(decision_path_, control_.nodes.size());
-    if (decisions) Grow(decision_roots_, graph_.ops.size());
+    if (decisions) Grow(decision_roots_, graph_.ops.size() + evaluation_.exception_emission.assignments.size());
     Grow(name_order_, forest_.bindings.SourceParameterCount());
     Grow(reserved_names_, constants_.name_count);
     Grow(loops_, control_.loops.size());
@@ -1373,10 +1377,21 @@ class TreeBuilder {
         const auto& enclosing = exceptions_->regions.layout.scopes[parent];
         Require(scope.has_value() == enclosing.has_value() &&
             (!scope || (scope->region == enclosing->region && scope->part == enclosing->part)), Error::kOwnership, TreeObligation::kCatchScope);
-        // A shared prefix was emitted at its independently certified entry.
-        // Any remaining local stage still needs statements at this exact port;
-        // never move one across a selected LHS or a throwing RHS.
-        Require(!throw_ranges_[id.value] || forest_.throws[*throw_ranges_[id.value]].count == 0, Error::kOwnership, TreeObligation::kCatchStaging);
+        // A certified shared save executes at its original entry inside this
+        // lazy RHS. Sequence prefixes preserve the selected execution domain;
+        // local saves still need an expression-boundary proof before admission.
+        if (throw_ranges_[id.value]) {
+          const auto& range = forest_.throws[*throw_ranges_[id.value]];
+          if (range.count) {
+            const auto& emission = evaluation_.exception_emission;
+            Require(!emission.entries.empty() && emission.entries[id.value] &&
+                emission.groups[*emission.entries[id.value]].count == range.count,
+                Error::kOwnership, TreeObligation::kCatchStaging);
+            for (std::uint32_t j = 0; j < range.count; ++j) {
+              Step(); decision_roots_.push_back(forest_.throw_assignments[range.first + j]);
+            }
+          }
+        }
         if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {
           Require(BranchCommitAdmissible(placement.kind, path.edge_count, path.first_edge), Error::kControl);
           continue;

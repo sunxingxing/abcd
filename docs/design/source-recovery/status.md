@@ -5,6 +5,47 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：短路条件右侧的共享 catch 保存（2026-11-13，Codex）
+
+- 接续 `83a347bd`。有公共表达式入口证明的共享 catch 保存可在短路 RHS 中
+  输出为原生逗号前缀。独立 TreeEdgeFlow 在该惰性域内按组消费原始边、槽及
+  操作数身份，记录保存定义和覆盖关系；普通局部保存仍需独立入口证明。
+  每个保存赋值均计入前缀数组和表达式容量预算，支持一个入口的多个槽。
+- **整包完整数未增加**：13,974 条仍为完整 **12,203**、拒绝 **1,716**、
+  非执行 **55**；新增 0、回退 0，原有完整源码文本全部相同，全部语法通过。
+  五条拒绝记录（3902805、8228984、8891484、9288461、13137462）推进到后续
+  义务；不能把组件通过算作整包完成。
+- SDK/API12 default/O0 四配置旧 CLI 均拒绝，新 CLI 均完整，每配置
+  **46,080** 个差分通过：&&/|| 短路、falsy/nullish/Symbol/object、原始值与
+  thenable await、resolve/reject、getter/callback 次序、任意异常、receiver 和
+  catch 可见值。七个语法合法变异全部检出。编译回归 **86 组、209 个 ABC**
+  （31.426 秒）通过；最终固定回归 **67/67**（181.88 秒）通过。
+- 原生新测试验证 fresh TreeFlow 的复制、寄存器变化、拆块、双槽保存与
+  200/201/400/800 规模，并拒绝交换逗号顺序或移出惰性 RHS 的树；单槽/双槽
+  精确与少一预算通过。共享保存规模的 draft 工作量约 18.43/18.53/36.85/
+  73.76 百万步。原生完整目标通过。该手工证明夹具的变量准备仍有独立缺口，
+  原生测试不声称完成其源码输出；编译夹具提供端到端输出证据。
+- 已固定两个不计入通过数的编译探针：嵌套混合条件在 fresh TreeFlow 分支
+  statement 归属处失败；双 await catch 值在保存/表达式逐次配对检查处失败。
+  普通 local-stage 探针亦未恢复。未放宽上述检查或引入形状分支。
+- 原目标记录 3902805 已越过 method3903441/pc201 的 RHS 保存。外层打印诊断
+  标记 source_method3902967；O0 单文件调试确认实际失败仍在内层 **3903441**：
+  original op154（expression100、stage root103、edge371、handler709）含
+  **OriginalNumberIdentity**，变量投影后的 original action 缺失，导致
+  exception_stage_recovery.cc 的 action.has_value 义务失败。下一步需证明
+  数值转换的消除及异常覆盖如何对应，不能直接跳过缺失端口。
+- 最终导出、合并及语法检查 **444.2 秒**，两个 CLI 峰值 RSS 保守合计
+  **523,190,272 字节**。冻结 CLI SHA-256
+  `815d67fa418d603ed3d30d92e9aee6d9f4577b1552abaf292501fc647d6e7ff9`；
+  输入仍为 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+  一次早期试验导出因容量复查主动终止，未作为验收；最终结果来自重建后快照。
+- 证据根 `build/review/codex-big-decision-stages/`：final-validation 的 big-final、
+  comparison、failure-changes、big-final-summary、identities；fixture-comparison、
+  mutations、native-accepted、fixed-tests-final、compiled-tests-accepted；
+  remaining-gaps、target-stage-details、nested-debug、multiple-debug。仅对已验证
+  相同的输出去重，原始 ABC 和 `sample.tar.gz` 未修改。广域 full-corpus/RSS
+  继续暂停，字段/全局/签名/函数体 gate 仍开放；**big.abc 尚未完成**。
+
 ## big.abc：await 根节点与 catch 到达定义（2026-11-13，Codex）
 
 - 接续 `623cbb30`。统一 catch 保存允许原生挂起节点作为表达式根；保留

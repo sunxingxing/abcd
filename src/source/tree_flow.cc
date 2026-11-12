@@ -746,7 +746,7 @@ class FlowCheck {
       Require(scope.has_value() == enclosing.has_value() &&
           (!scope || (scope->region == enclosing->region && scope->part == enclosing->part)), Error::kPlacement);
       std::uint32_t empty = 0;
-      edges_->Stage(op, BlockStmt{}, empty);
+      edges_->Stage(op, BlockStmt{}, empty, condition);
     }
     const auto kind = evaluation_.operations[op.value].kind;
     const auto& placement = tree_.operations[*placements_[op.value]].node;
