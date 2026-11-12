@@ -5298,3 +5298,32 @@ still encounters existing snapshot/cross-block ownership limitations in the
 synthetic graph. These are unresolved implementation gaps, not Reference
 semantics, and are not counted as passing split variants. No layout-specific
 branch was added to admit them.
+
+## Catch staging boundaries of relocated pure operands (2026-11-13)
+
+Uniform exception-copy groups previously chose the earliest original definition
+among all owned operations. An operand already proved inline may be a pure eager
+expression defined much earlier than its consumer. That historical SSA location
+can precede definitions of the group's catch-visible values, falsely rejecting
+an otherwise available save at the expression's execution boundary.
+
+Staging entry selection and its independent reconstruction now exclude only
+already-inline, effect-free, eager expressions with no control or separate source
+protocol (direct/pure EvaluationShape). Retained snapshots, reads with effects,
+control, guards, suspension and protocol operations remain boundaries. Existing
+original-handler and snapshot equality, retained-value availability at the chosen
+entry, dominance of every real boundary and no-suspension requirements remain.
+The emitted save still has explicit coverage for every original throw copy.
+This uses the established evaluation schedule; it does not independently license
+moving a pure operation or discard phi storage/identity checks.
+
+The added classification is O(O) work with no auxiliary allocation for O original
+operations, inside existing budgeted scans; prior group and snapshot-index costs
+are unchanged. Provenance is effect-preserving expression scheduling and the
+existing EvaluationShape/effect model; no dependency or license change. Native
+three-profile and 200/201/400/800 tests include early pure conditions and forged
+stage entries. Compiler default/O0/API12 oracles cover coercions, branch choice,
+getter/call/receiver order, arbitrary exceptions and catch-visible values. An
+early effectful producer and the investigated big.abc record's earlier module
+read still retain their original boundary and may refuse; they are explicit
+remaining scheduling gaps, not evidence that those source programs are invalid.
