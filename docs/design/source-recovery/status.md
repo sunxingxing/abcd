@@ -5,6 +5,42 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：条件构造的原始 phi 出口（2026-11-12，Codex）
+
+- 接续 `d3635c22`。私有对象/索引数组构造现在可由真实操作或原始 phi 边消费。
+  原 LiteralPlan 与 canonical use census 保留身份、完整定义和唯一外部观察；
+  共同求值域以逆向构造、独立前向区间验证证明分配、条件 RHS、字段和整个
+  出口后缀。未伪造操作消费者，也未把对象标记当成移动许可。
+- 选择消费者与构造域共享单入口/单后继路径索引，纯跳转拆块不再构成同块
+  准入限制。字段前或出口前的外来效果、额外对象观察、错误 phi 归属均拒绝。
+  普通对象能输出原生字面量并沿原始 phi 赋值；索引数组无需不正确的源码 Set。
+- 整包 **13,974 条，完整 12,154，拒绝 1,765，非执行 55；新增 1、回退 0**。
+  新增 CommonInteractiveNoticeVMV2（record 7779474），此前首次失败是
+  `checkMyFriend`（method 7780009、pc129）的条件数组构造。两条既有完整源码
+  变化已审阅：StockTradeJSAPIPresent 与 StockTradeJSAPIPresentCard 的条件对象
+  分步初始化恢复为字面量，原字段求值顺序保持。全部 **12,154** 份源码语法通过。
+- 导出、合并及语法检查 **436.0 秒**；两个 CLI 峰值 RSS 保守合计
+  **437,911,552 字节**。未提高生产预算，整包迭代仍超过五分钟。
+  固定回归 **65/65**（177.45 秒）、专项 **4/4**（15.86 秒）、编译样例
+  **73 组、161 个 ABC**（15.132 秒）通过。新四份 ABC 各 **9,702** 个运行差分
+  用例通过，覆盖一/两字段、条件数组、getter 次数、抛错、方法替换、receiver、
+  falsy/nullish 和属性描述符。旧二进制拒绝四份含条件数组的新样例。
+- 六种语义变异全部由 assertion 检出：truthy fallback、重复读取、错误 receiver、
+  越出条件范围、字段换序、丢失数组元素。首轮大数组差异格式化时 scope 变异
+  进程被终止（-9），不计检出；测试改为逐用例比较后全部重新运行，最终均为
+  明确 AssertionError。200/201/400/800 个构造的 work 为
+  5998547/6028519/12065826/24272265；复制、拆块和寄存器变换也通过。
+- 证据根 `build/review/codex-big-phi-construction/`：`big-final/`、
+  `accepted-comparison.json`、`big-final-summary.json`、`12956648.diff`、
+  `12957320.diff`、`fixed-tests.log`、`focused-tests.log`、`corridor-test.log`、
+  `final-compiled-tests.log`、`fixture-exports.json`、`fixture-runtime.json`、
+  `final-mutations/results.json`、`identities.json`。`first-mutations/` 不算最终
+  变异验收；临时生产诊断已移除，整包快照与最终 CLI 的 SHA-256 完全相同。
+- **目标仍未完成**：NavigationBar 缩减例的内层构造已获得原始 phi 出口证明，外层
+  条件选择与该构造的依赖闭合仍缺失，成员调用仍拒绝。后续须按依赖闭合，
+  不能固定重跑两遍或按嵌套深度反复全函数扫描；完整条件臂的覆盖证明也不能
+  由单个构造区间替代。未恢复暂停的全语料/RSS，未宣称整应用运行等价。
+
 ## big.abc：跨 phi 的参数归属（2026-11-12，Codex）
 
 - 接续 `dfadda9e`。`ReferenceArguments` 以共同 alias/活使用索引和缓存使用森林

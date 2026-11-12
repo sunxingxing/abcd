@@ -590,14 +590,15 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         visits[i] = EvaluationVisit::kDone;
       } else if (placement.kind == EvaluationKind::kPhiInput) {
         witness.obligation = EvaluationObligation::kPhiInput;
-        Require(
-            !pinned[i] && op.result && !placement.temporary &&
-                placement.consumer &&
+        // VerifyLogicalValues already rebuilt the original phi sink, private
+        // construction census and forward effect interval for a logical object.
+        // Its construction-base uses are not extra external observations.
+        const bool object=!plan.logical_objects.empty() && plan.logical_objects[i].has_value();
+        Require(op.result && !placement.temporary && placement.consumer &&
+            (object || (!pinned[i] &&
                 ((!phi_inputs.empty() && phi_inputs[i] == placement.consumer) ||
-                 (!plan.literal_arm_inputs.empty() &&
-                  plan.literal_arm_inputs[i] == placement.consumer)) &&
-                visible[i].first == placement.consumer && !visible[i].multiple,
-            Error::kOwnership);
+                 (!plan.literal_arm_inputs.empty() && plan.literal_arm_inputs[i] == placement.consumer)) &&
+                visible[i].first == placement.consumer && !visible[i].multiple)),Error::kOwnership);
       } else if (placement.kind == EvaluationKind::kLogicalLeft) {
         witness.obligation = EvaluationObligation::kLogicalInput;
         Require(!pinned[i] && op.result && !placement.temporary && placement.consumer &&
