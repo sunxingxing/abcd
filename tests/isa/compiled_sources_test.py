@@ -81,7 +81,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
 BUILD = ROOT / 'build/regression'
-SUITES = {'nested_call_scope': 'nested_call_scope.mjs',
+SUITES = {'predicate_selection_spans': 'predicate_selection_spans.mjs',
+          'nested_call_scope': 'nested_call_scope.mjs',
           'static_element_sequence': 'static_element_sequence.mjs',
           'catch_before_finally': 'catch_before_finally.mjs',
           'loop_optional_calls': 'loop_optional_calls.mjs',

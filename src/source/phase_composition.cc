@@ -60,6 +60,29 @@ class Composition {
       if (join) shared_join_[regions_[i].join.value] = 1;
       join = i;
     }
+    // A selected predicate input belongs to the actual inline/prefix owner,
+    // independently of whether printing needs a saved temporary. Canonical
+    // condition branches map back to their sealed selection certificate.
+    std::vector<std::optional<std::size_t>> conditions;
+    budget.Array(conditions, graph.ops.size());
+    budget.Array(predicate_parent_, regions_.size());
+    budget.Array(selection_spans_, regions_.size());
+    budget.Array(span_stack_, regions_.size());
+    for (std::size_t i = 0; i < regions_.size(); ++i) {
+      budget.Step(); if (!Committed(regions_[i].branch)) continue;
+      conditions[regions_[i].branch.value] = i;
+      for (const auto& condition : regions_[i].conditions) {
+        budget.Step(); conditions[condition.branch.value] = i;
+      }
+    }
+    for (const auto& selected : plan.phase_selections) {
+      budget.Step(); const auto* consumer = std::get_if<OpId>(&selected.owner);
+      if (!consumer || !region_of_[selected.branch.value]) continue;
+      auto root = roots[consumer->value];
+      if (root.value < plan.phase_prefixes.size() && plan.phase_prefixes[root.value])
+        root = *plan.phase_prefixes[root.value];
+      predicate_parent_[*region_of_[selected.branch.value]] = conditions[root.value];
+    }
     budget.Array(incoming_, graph.blocks.size()); budget.Array(outgoing_, graph.blocks.size());
     budget.Array(predecessor_, graph.blocks.size()); budget.Array(copied_, graph.edges.size());
     budget.Array(visited_, graph.blocks.size());
@@ -228,45 +251,13 @@ class Composition {
         }
       }
       if (link.selection) {
-        // One selection region: its join is the stop, both arms enter it, its
-        // throwing events share the consumer's catch, and every event its
-        // branch owns lies in its header, in order. Returns the header start.
-        const auto consume = [&](std::size_t index, OpId branch, Stop at) -> std::optional<Cursor> {
-          const auto& region = regions_[index];
-          if (at.kind != Stop::Kind::kJoin || at.region != index) return {};
-          // The join's normal entries are exactly this selection's two arms.
-          if (!region.keep_input || !region.evaluate_input || *region.keep_input == *region.evaluate_input ||
-              graph_.edges[region.keep_input->value].target != region.join ||
-              graph_.edges[region.evaluate_input->value].target != region.join ||
-              incoming_[region.join.value] != 2) return {};
-          const auto thrower = RegionThrower(index);
-          if (!thrower || (*thrower && !fits_catch(**thrower))) return {};
-          auto inner = Cursor{region.header, graph_.blocks[region.header.value].op_count};
-          for (std::size_t owned = 0; owned < owned_count_[branch.value]; ++owned) {
-            const auto event = Next(inner);
-            if (event.kind != Stop::Kind::kEvent || owner_[event.op.value] != branch ||
-                (EvaluationMayThrow(graph_, plan_, event.op) && !fits_catch(event.op))) return {};
-            inner = event.after;
-          }
-          return inner;
-        };
-        auto inner = consume(*region_of_[link.selection->value], *link.selection, stop);
-        if (!inner) return fail();
-        // `(e?.stack) ?? ""`: the header's tests read an inner selection the
-        // first test saved. Its region ends where this header begins; consume
-        // it too, so the operand interval continues before both selections.
-        for (auto next = Next(*inner); next.kind == Stop::Kind::kJoin && next.region < regions_.size();
-             next = Next(*inner)) {
-          const auto& child = regions_[next.region];
-          if (!Committed(child.branch) ||
-              !std::binary_search(plan_.saved_selections.begin(), plan_.saved_selections.end(), child.merged,
-                  [](ValueId a, ValueId b) { return a.value < b.value; })) break;
-          const auto nested = consume(next.region, child.branch, next);
-          if (!nested) return fail();
-          inner = nested;
-        }
+        const auto index = *region_of_[link.selection->value];
+        if (stop.kind != Stop::Kind::kJoin || stop.region != index) return fail();
+        const auto* span = SelectionSpan(index);
+        if (!span || (span->thrower && !fits_catch(*span->thrower))) return fail();
+        const auto inner = span->begin;
         if (!last) last = *link.selection;
-        events = selection = true; cursor = *inner; stop = Next(cursor);
+        events = selection = true; cursor = inner; stop = Next(cursor);
         continue;
       }
       if (!link.producer) continue;
@@ -644,6 +635,61 @@ class Composition {
     for (const auto member : chain_) { budget_.Step(); entry_state_[member.value] = 2; entry_stop_[member.value] = stop; }
     return stop;
   }
+  enum class SpanState : std::uint8_t { kUnseen, kActive, kReady, kRefused };
+  struct SelectionInterval {
+    SpanState state = SpanState::kUnseen;
+    Cursor begin;
+    std::optional<OpId> thrower;
+    std::size_t pending_events = 0;
+  };
+  // Memoized source intervals include only certified predicate dependencies.
+  // Each dependency is visited once, with no recursive C++ stack or repeated
+  // ancestor walks. The caller checks the aggregate original throw scope.
+  const SelectionInterval* SelectionSpan(std::size_t index) {
+    std::size_t depth = 1; span_stack_[0] = index;
+    const auto merge_throw = [&](SelectionInterval& span, std::optional<OpId> thrower) {
+      if (!thrower) return true;
+      if (corridors_.NeedsLocalStage(*thrower) ||
+          (span.thrower && !corridors_.SameCatch(*span.thrower, *thrower))) return false;
+      span.thrower = thrower; return true;
+    };
+    while (depth) {
+      budget_.Step(); const auto at = span_stack_[depth - 1];
+      auto& span = selection_spans_[at]; const auto& region = regions_[at];
+      if (span.state == SpanState::kReady || span.state == SpanState::kRefused) { --depth; continue; }
+      if (span.state == SpanState::kUnseen) {
+        span.state = SpanState::kActive;
+        const auto thrower = RegionThrower(at);
+        if (!region.keep_input || !region.evaluate_input || *region.keep_input == *region.evaluate_input ||
+            graph_.edges[region.keep_input->value].target != region.join ||
+            graph_.edges[region.evaluate_input->value].target != region.join ||
+            incoming_[region.join.value] != 2 || !thrower || !merge_throw(span, *thrower)) {
+          span.state = SpanState::kRefused; continue;
+        }
+        span.begin = {region.header, graph_.blocks[region.header.value].op_count};
+        span.pending_events = owned_count_[region.branch.value];
+      }
+      const auto next = Next(span.begin);
+      if (next.kind == Stop::Kind::kEvent && span.pending_events && owner_[next.op.value] == region.branch) {
+        if (EvaluationMayThrow(graph_, plan_, next.op) && !merge_throw(span, next.op)) {
+          span.state = SpanState::kRefused; continue;
+        }
+        --span.pending_events; span.begin = next.after; continue;
+      }
+      if (next.kind != Stop::Kind::kJoin || predicate_parent_[next.region] != at) {
+        span.state = span.pending_events ? SpanState::kRefused : SpanState::kReady; continue;
+      }
+      const auto& child = selection_spans_[next.region];
+      if (child.state == SpanState::kUnseen) {
+        Require(depth < span_stack_.size()); span_stack_[depth++] = next.region; continue;
+      }
+      if (child.state != SpanState::kReady || !merge_throw(span, child.thrower)) {
+        span.state = SpanState::kRefused; continue;
+      }
+      span.begin = child.begin;
+    }
+    return selection_spans_[index].state == SpanState::kReady ? &selection_spans_[index] : nullptr;
+  }
   // Every throw point between a committed selection's header and its join:
   // nullopt if they disagree or need unplaceable local copies; otherwise one
   // representative (or none). Every normal path must reach the join.
@@ -701,7 +747,9 @@ class Composition {
   std::vector<SelectionRegion> regions_;
   std::vector<std::optional<LiteralReferenceView>> literal_atoms_;
   std::vector<std::optional<OpId>> literal_members_;
-  std::vector<std::optional<std::size_t>> region_of_, join_of_;
+  std::vector<std::optional<std::size_t>> region_of_, join_of_, predicate_parent_;
+  std::vector<SelectionInterval> selection_spans_;
+  std::vector<std::size_t> span_stack_;
   std::vector<std::uint32_t> incoming_, outgoing_, visited_;
   std::vector<std::optional<EdgeId>> predecessor_;
   std::vector<std::uint8_t> copied_, excluded_, shared_join_, added_, valid_, events_, selection_, fresh_, region_state_,

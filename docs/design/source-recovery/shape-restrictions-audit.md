@@ -3939,3 +3939,12 @@ PhaseSelectionOperand 的 prefix/condition-prefix/test/arm 才提供归属。用
 选择树区间及排序 occurrence 索引查询后代域，替代每个祖先扫描嵌套子树；保留
 earlier outer operand、sibling、外部 phi 和 escaped use 拒绝。没有去掉 catch、
 local-stage、effect-order 或执行次数证明，没有依据诊断字符串或样本放行。
+
+### 2026-11-13: predicate selection interval composition
+
+Replaced the saved-selection-only prefix gate with certified predicate ownership.
+Memoized intervals alternate real owned events and child dependencies instead of
+requiring all predicate events in one header segment. Catch, local-stage, join,
+edge-copy and external-use obligations remain. Unsealed O0 transport/multiple-use
+and independent sibling predicates remain upstream implementation gaps; no
+compiler-layout workaround was added to the composer.
