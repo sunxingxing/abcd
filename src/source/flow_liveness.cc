@@ -8,7 +8,7 @@ namespace {
 enum class Roots { kAllReads, kObservable };
 struct LivenessResult { FlowLiveness liveness; std::vector<std::uint8_t> retained; };
 std::variant<LivenessResult,TreeStructureError> Solve(
-    const RecoveryFlow& flow,Roots roots,analysis::SemanticBudget allowance) {
+    const RecoveryFlow& flow,Roots roots,analysis::SemanticBudget allowance, std::span<const LiveBinding> queries = {}) {
   using Error=TreeStructureError;
   try {
     TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);LivenessResult result;
@@ -50,6 +50,10 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       // before successful copy commit. It is not an executed GetValue read:
       // observable demand must never seed this proof-only query.
       add({definition.point,*definition.copy});
+    }
+    if (roots == Roots::kAllReads) for (const auto query : queries) {
+      budget.Step(); RequireTree(query.point.value < flow.events.size() && query.binding.value < flow.bindings.size(), Error::kOwnership);
+      add(query);
     }
     const auto retain=[&](DiscardedId id) {
       if(result.retained[id.value])return;
@@ -107,8 +111,8 @@ std::variant<LivenessResult,TreeStructureError> Solve(
 }
 }
 std::variant<FlowLiveness,TreeStructureError> AnalyzeFlowLiveness(
-    const RecoveryFlow& flow,analysis::SemanticBudget allowance) {
-  auto solved=Solve(flow,Roots::kAllReads,allowance);
+    const RecoveryFlow& flow,analysis::SemanticBudget allowance, std::span<const LiveBinding> queries) {
+  auto solved=Solve(flow,Roots::kAllReads,allowance,queries);
   if(const auto* error=std::get_if<TreeStructureError>(&solved))return *error;
   return std::move(std::get<LivenessResult>(solved).liveness);
 }

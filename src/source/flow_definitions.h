@@ -34,7 +34,10 @@ struct FlowReadCoverage {
 // The liveness input must come from this exact unchanged graph; original
 // CFG/SSA revisions alone do not identify a source projection. The preparation
 // owner must discard both products when applying a projection delta.
+// Extra queries must also seed liveness; returned facts include them before
+// same-point writes. They prove possible definitions, not lifetime/initialization.
 [[nodiscard]] std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
-    const RecoveryFlow&,const FlowLiveness&,analysis::SemanticBudget = {});
+    const RecoveryFlow&,const FlowLiveness&,analysis::SemanticBudget = {},
+    std::span<const LiveBinding> queries = {});
 }
 #endif
