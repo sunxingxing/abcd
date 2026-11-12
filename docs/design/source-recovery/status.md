@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：定位逻辑选择内 catch 保存的错误语句位置（2026-11-13，Codex）
+
+- 接续 `bde5119b`，本轮为实际 big.abc 定位，**尚无引擎修复或覆盖增量**。
+  当前 CLI 与上次冻结 SHA-256 相同。record **8891484** 的实际失败方法
+  **8892070**、op118/pc341 在 TreeFlow 的 branch-placement 检查拒绝：
+  原始操作映射到 stmt70，但当前块游标遇到 stmt69。stmt70 是逻辑选择的
+  ExpressionStmt（expr452），不是普通 IfStmt；不能将检查改成跳过前置语句。
+- stmt69 是 expr492 的私有保存 AssignmentExpr，origin712 对应异常 edge283。
+  该原始分支属于 logical region2，邻近共享组9 为 root127/entry119/handler1200。
+  生成器 `EmitBranch` 遍历 selection_paths，调用普通 `EmitBlock`；后者会把
+  条件 arm 内的 throw_assignments 追加到外层 draft。需要保留保存的惰性
+  求值范围，而非放宽独立语句归属证明。当前已证实额外保存位置；尚未完成
+  任意嵌套/组合表达式的保存表示和独立消费验证。
+- 固定 nested 编译探针复现同一机制：op19 应映射 stmt24（IfStmt），游标
+  却遇到 stmt22/expr47；其 origin69 是异常 edge62，源为 op27 的右侧
+  ValueNamedRead。共享组 root28/entry27，保存不应提前放到外层条件之前。
+  新 scratch 探针 OR、AND、mixed 仍拒绝，ternary 完整；错误阶段有所不同。
+  这些结果不是允许按布尔表达式形状添加分支的依据，也不计入通过夹具数。
+- 后续修复应给共享保存建立公共的原生表达式入口表示，保持原操作/值身份，
+  由独立消费者核对逗号前缀、真实 selected arm、handler、到达值及执行次数。
+  不能把嵌套选择的保存无条件并到整个 decision 的前缀，也不能忽略多余语句。
+  本轮未修改恢复检查，未重跑没有代码变化的整包/固定回归；上一轮完整
+  **12,204**、拒绝 **1,715** 仍为最近整包结果，不声称本轮重新验收。
+- 证据根 `build/review/codex-big-branch-owners/`：target-debug、target-statements、
+  target-origin、nested-debug、statements、origin、edge、shape-probes、identities；
+  O0 单文件调试构建链接当前库，原始 ABC、`sample.tar.gz` 未修改。广域
+  full-corpus/RSS 继续暂停；big.abc 目标保持进行中。
+
 ## big.abc：共同初始化求解后的 catch 保存次数证明（2026-11-13，Codex）
 
 - 接续 `c3f0e7e0`。当前 CLI 复现双 await 夹具在 point167 的次数检查失败：
