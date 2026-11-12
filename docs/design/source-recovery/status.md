@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：混合 phased 条件的共同谓词索引（2026-11-12，Codex）
+
+- 接续 `79970697`。缩减图确认 `a.x || (a.y && a.z)` 在 try 内有两个独立
+  phi；内层选择结果经纯转换进入外层第二个测试，不能复制外层共享叶子或
+  合成替代 phi。当前候选发现尚不能跨过这一完整内层选择。
+- 将普通路径已有的纯消费者 ancestry 提取为 `IndexPredicateRoots`，继续由
+  原始 evaluation placement 和 typed 效果确定归属，保持原恢复规则。
+  使用线性 memoization；中间值被保留、有可观察效果、可能抛错或形成环时，
+  不授予谓词所有权。临时索引销毁后释放活跃预算，保留峰值和累计工作。
+- `phase_composition_test` 新增 48 个索引组合：正反操作存储顺序、
+  200/201/400/800 规模和六种边界；检查准确归属、线性工作、精确预算及
+  少一字节/一步的拒绝。此提交只提供共同证明，尚未扩大 phased 恢复范围。
+- 缩减复查：简单 OR 仍完整；混合 AND/OR 仍拒绝于 `CallPlanError:4`。
+  **最近整包验收仍为 12,147 完整 / 1,772 拒绝；本次未重跑整包或宣称增量**。
+  下一步是按控制依赖顺序发现完整内层选择、绑定 `prefix_parent` 与真实
+  ControlId，并贯通 secondary-condition 执行所有权及独立 TreeFlow 验证。
+- 构建通过；固定回归 **65/65**（166.89 秒）、含新增组合的
+  `phase_composition_test`、编译样例检查（14.549 秒）均通过。
+- 构建与验证证据在 `build/review/codex-big-mixed-condition/ancestry-*.log`；
+  原始两 phi 诊断及接入点在同目录 `findings.md`、`graph.log`。
+
 ## big.abc：phased 短路条件的执行前缀（2026-11-12，Codex）
 
 - 接续 `44878632`。try/async 的短路右侧可能读取属性、比较或抛异常，不能
