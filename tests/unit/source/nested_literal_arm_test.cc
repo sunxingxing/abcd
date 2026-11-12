@@ -15,7 +15,7 @@ using namespace abcd::source;
 // independently proved nested literal forests, then the member invocation.
 ValueProgram Graph(unsigned count, bool split = false, bool escape = false,
                    bool rename = false, bool retained = false,
-                   bool producer_outside_try = false) {
+                   bool producer_outside_try = false, bool direct = false) {
   std::vector<std::uint8_t> code;
   std::uint32_t try_begin = 0;
   const auto local = [&](std::uint8_t value) {
@@ -73,16 +73,22 @@ ValueProgram Graph(unsigned count, bool split = false, bool escape = false,
     emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);
     code.insert(code.end(), {0, 0, 0});
     save(0);
-    object(1);
-    for (unsigned n = 0; n < count; ++n) {
-      constant();
-      field(1);
+    if (!direct) {
+      object(1);
+      for (unsigned n = 0; n < count; ++n) {
+        constant();
+        field(1);
+      }
     }
     load(8);
     emit(abc::Opcode::kISTRUE);
     const auto branch = jump(abc::Opcode::kJEQZ_IMM32);
     const auto arm = [&] {
       object(2);
+      if (direct) for (unsigned n = 0; n < count; ++n) {
+        constant();
+        field(2);
+      }
       emit(abc::Opcode::kCREATEEMPTYARRAY_IMM8);
       code.push_back(0);
       field(2);
@@ -104,10 +110,12 @@ ValueProgram Graph(unsigned count, bool split = false, bool escape = false,
     bind(branch);
     arm();
     bind(join);
-    field(1);
-    constant();
-    field(1);
-    load(1);
+    if (!direct) {
+      field(1);
+      constant();
+      field(1);
+      load(1);
+    }
     save(3);
     load(0);
     emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8);
@@ -176,12 +184,12 @@ std::uint64_t Check(unsigned count, bool split, bool rename = false,
   test::Check(std::holds_alternative<CallPlan>(calls));
   test::Check(plan.phase_compositions.size() == 1);
   TreeCheckBudget budget({});
-  const auto arms = IndexNestedLiteralInputs(graph, plan, budget);
+  const auto arms = IndexLiteralArmInputs(graph, plan, budget);
   test::Check(arms == plan.literal_arm_inputs);
   for (bool bytes : {false, true}) {
     auto limits = SemanticBudget{budget.Bytes(), budget.Work()};
     TreeCheckBudget exact(limits);
-    test::Check(IndexNestedLiteralInputs(graph, plan, exact) == arms);
+    test::Check(IndexLiteralArmInputs(graph, plan, exact) == arms);
     if (bytes)
       --limits.bytes;
     else
@@ -189,7 +197,7 @@ std::uint64_t Check(unsigned count, bool split, bool rename = false,
     bool refused = false;
     try {
       TreeCheckBudget limited(limits);
-      static_cast<void>(IndexNestedLiteralInputs(graph, plan, limited));
+      static_cast<void>(IndexLiteralArmInputs(graph, plan, limited));
     } catch (TreeStructureError e) {
       refused = e == TreeStructureError::kResourceLimit ||
                 e == TreeStructureError::kWorkLimit;
@@ -331,6 +339,31 @@ std::uint64_t Check(unsigned count, bool split, bool rename = false,
     }
   return budget.Work() + references.Work() + selection_work;
 }
+void DirectArms() {
+  // Consumer placement is not a construction-identity condition. Exercise
+  // the same private forests directly at a phi, with no containing object.
+  for (bool split : {false, true}) for (bool rename : {false, true}) {
+    std::uint64_t previous = 0;
+    for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+      const auto graph = Graph(count, split, false, rename, false, false, true);
+      const auto built = BuildPhasedEvaluationPlan(graph);
+      test::Check(std::holds_alternative<EvaluationPlan>(built));
+      const auto& plan = std::get<EvaluationPlan>(built);
+      test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, plan)));
+      TreeCheckBudget budget({});
+      const auto arms = IndexLiteralArmInputs(graph, plan, budget);
+      test::Check(arms == plan.literal_arm_inputs);
+      test::Check(std::count_if(arms.begin(), arms.end(),
+          [](const auto& input) { return input.has_value(); }) == 2);
+      if (count > 200) test::Check(budget.Work() < 3 * previous);
+      previous = budget.Work();
+      auto wrong = plan;
+      wrong.literal_arm_inputs.clear();
+      test::Check(std::holds_alternative<EvaluationFailure>(
+          VerifyPhasedEvaluationPlan(graph, wrong)));
+    }
+  }
+}
 }  // namespace
 int main(int argc, char**) {
   if (argc > 1) {
@@ -346,6 +379,7 @@ int main(int argc, char**) {
     return 0;
   }
   Check(1, false);
+  DirectArms();
   Check(1, true);
   Check(1, true, true);
   std::uint64_t previous = 0;
@@ -354,12 +388,14 @@ int main(int argc, char**) {
     if (previous) test::Check(work < 3 * previous);
     previous = work;
   }
-  const auto graph = Graph(1, false, true);
-  const auto rejected = BuildPhasedEvaluationPlan(graph);
-  if (const auto* failure = std::get_if<EvaluationFailure>(&rejected))
-    test::Check(failure->kind != EvaluationError::kResourceLimit &&
-                failure->kind != EvaluationError::kWorkLimit);
-  if (const auto* plan = std::get_if<EvaluationPlan>(&rejected))
-    test::Check(std::holds_alternative<CallPlanFailure>(
-        BuildPhasedCallPlan(graph, *plan)));
+  for (bool direct : {false, true}) {
+    const auto graph = Graph(1, false, true, false, false, false, direct);
+    const auto rejected = BuildPhasedEvaluationPlan(graph);
+    if (const auto* failure = std::get_if<EvaluationFailure>(&rejected))
+      test::Check(failure->kind != EvaluationError::kResourceLimit &&
+                  failure->kind != EvaluationError::kWorkLimit);
+    if (const auto* plan = std::get_if<EvaluationPlan>(&rejected))
+      test::Check(std::holds_alternative<CallPlanFailure>(
+          BuildPhasedCallPlan(graph, *plan)));
+  }
 }

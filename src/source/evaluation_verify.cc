@@ -330,7 +330,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     {
       TreeCheckBudget arm_budget({bytes, work});
-      const auto expected = IndexNestedLiteralInputs(graph, plan, arm_budget);
+      const auto expected = IndexLiteralArmInputs(graph, plan, arm_budget);
       Require(expected == plan.literal_arm_inputs, Error::kOwnership);
       for (std::size_t i = 0; i < expected.size(); ++i) {
         arm_budget.Step();
