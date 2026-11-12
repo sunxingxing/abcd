@@ -8,7 +8,6 @@
 #include "tree_checks.h"
 #include "module_evaluation.h"
 #include "cell_evaluation.h"
-#include "call_plan.h"
 
 #include <array>
 #include <algorithm>
@@ -292,17 +291,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   for (const auto& joint : joints) {
     budget.Step(); value_uses[joint.value.value]={joint.keep,false}; joint_values[joint.value.value]=1;
   }
-  // A test between a member call's callee read and its call belongs to that
-  // call's argument route, which owns its own selections.
-  std::vector<std::int32_t> open_calls;
-  budget.Array(open_calls, graph.ops.size() + 1);
-  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
-    if (const auto property = MemberProperty(graph, evaluation, OpId{i})) { ++open_calls[property->value]; --open_calls[i + 1]; }
-  }
-  for (std::size_t i = 1; i < open_calls.size(); ++i) { budget.Step(); open_calls[i] += open_calls[i - 1]; }
-  // One expression owns this value's single use: an unmet member Reference's
-  // argument, or the condition of a statement it decides.
+  // The sole branch consumer owns the selected value regardless of whether
+  // the condition is a statement or an enclosing expression's predicate.
+  // Regional-prefix and consumer proofs retain the original effect order;
+  // an open member Reference is not a second use of this selected value.
   const auto expression_owned = [&](ValueId value) {
     const auto& used = value_uses[value.value];
     if (used.multiple || !used.use) return false;
@@ -310,14 +302,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (references.Contains(sole)) return true;
     const auto* decider = std::get_if<OpId>(&sole.owner);
     if (!decider) return false;
-    if (std::holds_alternative<ValueBranch>(graph.ops[decider->value].operation)) return open_calls[decider->value] == 0;
+    if (std::holds_alternative<ValueBranch>(graph.ops[decider->value].operation)) return true;
     // `callruntime.isfalse` / `istrue`: the conversion read only by the branch.
     const auto* unary = std::get_if<ValueUnary>(&graph.ops[decider->value].operation);
     if (!unary || (unary->op != UnaryOperator::kToBoolean && unary->op != UnaryOperator::kLogicalNot)) return false;
     const auto placement = BeforeLogicalFusion(graph, evaluation, decider->value);
     const auto* branch = placement.consumer ? std::get_if<OpId>(&graph.uses[placement.consumer->value].owner) : nullptr;
     return placement.kind == EvaluationKind::kInline && branch &&
-        std::holds_alternative<ValueBranch>(graph.ops[branch->value].operation) && open_calls[branch->value] == 0;
+        std::holds_alternative<ValueBranch>(graph.ops[branch->value].operation);
   };
   const auto retained = [&](std::optional<WorkBlockId> block, const ValueOperand& input) {
     const auto* value = std::get_if<ValueId>(&input);
@@ -427,7 +419,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   // consumer identities. A suffix may compose arbitrary pure conversions;
   // its register spelling and direct producer are not admission conditions.
   std::vector<std::optional<OpId>> predicate_roots;
-  if(!joints.empty()) {
+  {
     std::vector<OpId> path;std::vector<std::uint8_t> state;
     budget.Array(predicate_roots,graph.ops.size());budget.Array(path,graph.ops.size());budget.Array(state,graph.ops.size());
     for(std::size_t i=0;i<graph.ops.size();++i) {
@@ -445,7 +437,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   }
   std::vector<std::optional<std::size_t>> predicate_prefixes;
   std::vector<std::size_t> chained_prefixes;
-  if(!joints.empty()){budget.Array(chained_prefixes,control.nodes.size());budget.Array(predicate_prefixes,control.nodes.size());}
+  budget.Array(chained_prefixes,control.nodes.size());
+  budget.Array(predicate_prefixes,control.nodes.size());
   struct Path { std::optional<WorkBlockId> block; WorkBlockId join; std::optional<EdgeId> incoming; std::optional<std::size_t> child; bool suffix = false; EdgeId entry; std::optional<std::size_t> prefixes; };
   const auto path = [&](std::optional<ControlId> at, EdgeId entry) -> std::optional<Path> {
     const auto original_entry = entry;
@@ -467,7 +460,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         auto child = *selected[at->value]; const auto* current = &result[child];
         std::optional<std::size_t> prefixes;
         auto following=node.next;
-        while(!joints.empty() && following && control.nodes[following->value].arms) {
+        // Original single-use predicate ancestry owns this continuation.
+        // A separate joint-use task is not a prerequisite for composing it;
+        // retain every child phi, edge, effect and exclusive-use check below.
+        while(following && control.nodes[following->value].arms) {
           budget.Step();const auto& bridge=control.nodes[following->value];
           if(!selected[following->value] || bridge.block!=current->join || !current->complete_phi || current->parent || current->prefix_parent) return {};
           const auto next=*selected[following->value];const auto& later=result[next];

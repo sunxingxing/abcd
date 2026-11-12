@@ -64,6 +64,7 @@ phased_guarded_selections (optional chains on and after TDZ-checked captured bin
 await_call_arguments (`await` as member-call arguments, callee read before the suspension, in and outside try) and
 spread_receiver_arguments (private array spreads used as member receivers and ordinary call arguments) and
 phased_literal_consumers (private conditional object constructions with direct, returned, stored and shared consumers) and
+compound_condition_arguments (mixed short-circuit predicates of selected member-call arguments) and
 phased_nested_nullish_operands (`e?.stack ?? ""` as an operand of `+` in member-call arguments, in async and try; default build) and
 phased_chained_selections (`||` / `&&` chains as member-call arguments in try and async) and
 captured_spread_operands (array and call spreads of captured, initialized bindings) and
@@ -80,7 +81,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
 BUILD = ROOT / 'build/regression'
-SUITES = {'phased_literal_consumers': 'phased_literal_consumers.mjs',
+SUITES = {'compound_condition_arguments': 'compound_condition_arguments.mjs',
+          'phased_literal_consumers': 'phased_literal_consumers.mjs',
           'api12_forms': 'api12_forms.mjs', 'derived_fields': 'derived_fields.mjs',
           'phased_operands': 'phased_operands.mjs', 'optional_member_calls': 'optional_member_calls.mjs',
           'derived_self': 'derived_self.mjs', 'negated_logicals': 'negated_logicals.mjs',

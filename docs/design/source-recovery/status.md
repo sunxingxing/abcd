@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：复合短路条件作为选择参数（2026-11-12，Codex）
+
+- 接续 `befcd205`。缩减 CKInputView 的失败后确认，普通路径对
+  `o.m(a.x || (a.y && a.z) ? undefined : {value: ...}, later)` 有两项额外限制：
+  位于成员读取与调用之间的测试不能拥有内部选择值；选择继续作为下一谓词
+  输入的既有证明，仅在存在 joint-use 任务时启用。移除这两项准入条件，
+  由唯一 def-use、完整子选择、纯谓词 ancestry 和原始控制归属决定组合。
+  原始 phi、边、效果、callee/receiver 及后续消费者检查保留。
+- 相同 SHA-256 的完整 big.abc 验收：**13,974 条记录，完整 12,131 → 12,142
+  （+11），零回退，拒绝 1,777，非执行 55**。新增含 CKInputView、
+  B2HWorkletMessageHandler、HHeaderView、XRiverTabBarComponent 等；名字仅作结果索引。
+  17 份既有完整源码发生文本变化，主要为嵌套 if/phi 暂存恢复为原生选择与
+  短路表达式及其临时名称变化；已抽查原始差异并查看归一化筛选后的改写。
+  归一化仅用于差异筛选，不作为语义等价证明。另有 7 条拒绝记录的首条失败
+  证据变化，仍计为未完成。全部 **12,142** 份发布源码通过既有语法检查。
+- 导出、合并及语法检查 **420.3 秒**；两个 CLI 峰值 RSS 保守合计
+  **512,851,968 字节**，低于 1 GB。固定回归 **65/65**（175.03 秒）；
+  控制/选择专项 **5/5**，包含复制、拆块、200/201/400/800、额外效果及错误
+  归属反例；编译样例 **68 组、141 个 ABC** 全部通过。
+- 新增 `compound_condition_arguments`：当前 SDK/API12 各默认/-O0，四份 ABC
+  旧二进制均拒绝，新实现每份 **936** 个差分用例通过。覆盖真假及非布尔
+  保留值、两种短路优先级、getter/调用抛错、方法替换、共享值和回调捕获。
+  提前求值全部条件、错误优先级、延后 callee、把保留值布尔化四个变异被检出。
+- 最新源码与证据：`build/review/codex-big-condition/big-final/`；同目录上一级
+  包含 `identities.json`、`accepted-comparison.json`、`failure-changes.json`、
+  `source-changes.diff`、`big-final-summary.json`、测试日志、`mutations.json`
+  和更新后的 `remaining-work.json`。
+- **目标仍未完成**：`CallPlanError:4` 340 条、`TreeObligation:3` 97 条、
+  `InternalValueReason:6` 87 条，主要 completion 类别仍为 72/70 条。
+  phased 的右侧有副作用测试仍缺每个测试独立的条件前缀归属。单纯放宽
+  候选发现的纯度检查不足以解决该问题，实验已撤回，未删除其暂存/异常检查。
+  全语料批跑仍未恢复；源码语法通过也不代表整应用运行等价。
+
 ## 字面量分支：由唯一 phi 观察证明归属，解除消费位置限制（2026-11-12，Codex）
 
 - 接续 `a0365bb0`。`IndexNestedLiteralInputs` 原先只由未满足成员引用的外层
