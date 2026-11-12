@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：混合 phased 条件选择前缀（2026-11-12，Codex）
+
+- 接续 `c4be8da1`。候选发现按原始正常 CFG 后序关闭内层完整 phi 选择，
+  通过共同纯谓词 ancestry 和唯一活使用关系接入外层后续测试，保留两个
+  原始 phi；不复制共享叶子、不合成替代 Boolean phi。透明 SSA 复制在发布前后
+  均从原始唯一使用重建身份；多用、效果、异常及循环仍不能据此取得移动权限。
+- 内层前缀绑定真实投影 ControlId 和 join；secondary condition 继承已证明的
+  外层执行范围。候选、效果前缀、operand 证书和源码控制分别复核。前缀依赖组
+  只有全部取得证书才发布；缺少内层表达式证书时保留原语句绑定。嵌套分支只在
+  Commit 放置一次，Before 节点仍参与独立边对应检查。
+- 首轮整包出现 **2 条既有完整记录回退**，未接受。依赖组关闭及语句回退修复后，
+  对相同 SHA-256 输入重新整包验收：**13,974 条，完整 12,147，拒绝 1,772，
+  非执行 55；新增 0、回退 0、既有完整源码文本变化 0**。五条拒绝记录的首次
+  失败证据变化，仍计未完成；单独方法探测也未证明其完整，不把失败位置变化
+  当作整条记录或函数完成。全部 **12,147** 份发布源码通过语法检查。
+- 最终导出、合并及语法检查 **435.9 秒**；两个 CLI 峰值 RSS 保守合计
+  **504,414,208 字节**。生产预算未提高；整包迭代仍超过五分钟。
+  固定回归 **65/65**（180.00 秒），控制/前缀专项 **4/4**（6.15 秒），
+  编译样例 **70 组、149 个 ABC** 通过（15.282 秒）。最终工作二进制与导出
+  备份 SHA-256 一致，见 `identities.json`。
+- 新增 `mixed_phased_condition_arguments`，当前 SDK/API12 各默认/-O0，
+  四份 ABC 各 **1,440** 个运行差分用例通过。覆盖 try/async、混合 AND/OR、
+  非布尔值、getter/调用抛错、方法替换、receiver、回调及保留语句的 optional
+  前缀；回退缩减例在首轮错误二进制失败、修正版完整。提前求值、重复 getter、
+  错误条件、错误 receiver、错误 catch、延后 callee 六种变异全部检出。
+  32 个原有条件组合探针全部完整。专项增加复制/拆块 1/200/201/400/800、
+  三个 ISA profile、额外效果/逃逸反例及缺失证书、错误执行 owner、伪造 AST。
+- 接受输出：`build/review/codex-big-mixed-condition/big-final/`。同目录上一级
+  有 `accepted-comparison.json`、`big-final-summary.json`、`failure-changes.json`、
+  `fixture-results.json`、`mutations.json`、`final-regression-tests.log`、
+  `focused-tests.log`、`final-compiled.log`；`big-first/` 和 `first-shards/`
+  是明确未接受的首轮结果。未恢复暂停的全语料/RSS 任务。
+- **目标仍未完成**：CallPlanError:4 338 条，TreeObligation:3 98 条，
+  InternalValueReason:6 87 条；复杂谓词与有作用的字面量参数组合、未封闭前缀、
+  completion/control 等缺口继续开放。另确认既有诊断风险：选择阶段捕获
+  TreeStructureError 时，会把非工作限制错误统一显示为资源错误；早期调试中
+  ownership 曾显示为 memory_limit。本轮未以该文本驱动恢复，也未将诊断重构
+  作为功能前置条件。
+
 ## big.abc：混合 phased 条件的共同谓词索引（2026-11-12，Codex）
 
 - 接续 `79970697`。缩减图确认 `a.x || (a.y && a.z)` 在 try 内有两个独立

@@ -1200,6 +1200,10 @@ class TreeBuilder {
       }
       if (op.life != analysis::ValueLife::kLive) continue;
       if (selected_condition && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+        // A nested predicate selection owns its branch at Commit. Its Before
+        // block remains in the condition path for edge correspondence only.
+        if (exceptions_ && logical_branches_[id.value] &&
+            logicals_[*logical_branches_[id.value]].prefix_parent) continue;
         Require(forest_.operations[id.value].has_value(), Error::kOwnership);
         tree_.operations.push_back({id, *forest_.operations[id.value]}); continue;
       }

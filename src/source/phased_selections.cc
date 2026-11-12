@@ -190,6 +190,7 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
     WorkBlockId next;
     bool shared_on_taken = false, next_shared_on_taken = false;
     std::vector<WorkBlockId> path;
+    std::vector<std::size_t> prefixes;
   };
   std::vector<std::optional<ConditionLink>> links;
   std::vector<std::uint8_t> parent;
@@ -216,29 +217,71 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
     }
     return condition_owners[root.value] == branch;
   };
-  const auto next_condition = [&](EdgeId entry) -> std::optional<ConditionLink> {
+  std::vector<std::optional<OpId>> predicate_roots;
+  std::vector<std::size_t> pending_prefixes, prefix_visits;
+  std::size_t prefix_epoch = 0;
+  const auto next_condition = [&](EdgeId entry, bool composed = false) -> std::optional<ConditionLink> {
     if (copies[entry.value]) return {};
-    auto at = graph.edges[entry.value].target; std::size_t count = 0;
+    auto at = graph.edges[entry.value].target; std::size_t count = 0, checked = 0;
+    pending_prefixes.clear();
+    if (composed) ++prefix_epoch;
+    bool joined = false;
+    std::optional<OpId> expected;
+    const auto owned = [&](OpId branch) {
+      for (; checked < count; ++checked) {
+        const auto& path = graph.blocks[scratch[checked].value];
+        for (std::uint32_t i = 0; i < path.op_count; ++i) {
+          budget.Step(); const OpId id{path.first_op.value + i}; const auto& op = graph.ops[id.value];
+          if (op.life != ValueLife::kLive) continue;
+          if (staged[id.value]) return false;
+          const auto kind = BeforeLogicalFusion(graph, evaluation, id.value).kind;
+          if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
+              std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) continue;
+          const auto root = roots[id.value];
+          if (root != branch && !(composed && predicate_roots[id.value] == branch) && !owns_condition(root, branch) &&
+              (!composed || prefix_owner.empty() || prefix_owner[root.value] != branch)) return false;
+        }
+      }
+      return true;
+    };
     for (; count < graph.blocks.size();) {
       budget.Step();
-      if (incoming[at.value] != 1 || graph.phases[at.value].phase == ExceptionPhase::kCatch) return {};
+      if ((!joined && incoming[at.value] != 1) || graph.phases[at.value].phase == ExceptionPhase::kCatch) return {};
+      joined = false;
       scratch[count++] = at;
       const auto& block = graph.blocks[at.value]; const auto& phase = graph.phases[at.value];
       if (phase.phase == ExceptionPhase::kCommit && phase.operation && block.edge_count == 2 &&
           std::holds_alternative<ValueBranch>(graph.ops[phase.operation->value].operation)) {
-        for (std::size_t p = 0; p < count; ++p) {
-          const auto& path = graph.blocks[scratch[p].value];
-          for (std::uint32_t i = 0; i < path.op_count; ++i) {
-            budget.Step(); const OpId id{path.first_op.value + i}; const auto& op = graph.ops[id.value];
-            if (op.life != ValueLife::kLive) continue;
-            const auto kind = BeforeLogicalFusion(graph, evaluation, id.value).kind;
-            if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
-                std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) continue;
-            const auto root = roots[id.value];
-            if (root != *phase.operation && !owns_condition(root, *phase.operation)) return {};
-          }
+        if (composed && header_regions[at.value]) {
+          const auto index = header_regions[at.value] - 1;
+          // A source expression cannot execute the same original selection
+          // twice. Reject cyclic prefix walks before revisiting their summaries.
+          if (prefix_visits[index] == prefix_epoch) return {};
+          prefix_visits[index] = prefix_epoch;
+          const auto& inner = result[index];
+          if (!inner.complete_phi || inner.parent || inner.prefix_parent || !owned(inner.branch)) return {};
+          const auto reader = [&](ValueId value) -> std::optional<OpId> {
+            std::optional<OpId> found;
+            for (auto use = graph.values[value.value].first_use; use; use = graph.uses[use->value].next) {
+              budget.Step(); const auto& input = graph.uses[use->value];
+              if (input.life != ValueLife::kLive) continue;
+              const auto* owner = std::get_if<OpId>(&input.owner);
+              if (!owner || found) return {};
+              found = *owner;
+            }
+            return found;
+          };
+          const auto consumer = reader(inner.merged);
+          if (!consumer || !predicate_roots[consumer->value]) return {};
+          const auto target = *predicate_roots[consumer->value];
+          if (target == inner.branch || (expected && expected != inner.branch)) return {};
+          expected = target; pending_prefixes.push_back(index);
+          at = inner.join; joined = true; continue;
         }
+        if ((expected && expected != phase.operation) || !owned(*phase.operation)) return {};
         ConditionLink link{at}; budget.Array(link.path, count);
+        budget.Array(link.prefixes, pending_prefixes.size());
+        std::copy(pending_prefixes.begin(), pending_prefixes.end(), link.prefixes.begin());
         std::copy_n(scratch.begin(), count, link.path.begin()); return link;
       }
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
@@ -341,14 +384,93 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
     region_leaves.push_back(yes->leaves + no->leaves);
     result.push_back(std::move(region));
     for (const auto* side : {&*yes, &*no}) if (side->child) result[*side->child].parent = branch;
+    auto part = header_id;
+    while (links[part.value]) {
+      budget.Step(); const auto& link = *links[part.value];
+      for (const auto index : link.prefixes) { budget.Step(); result[index].prefix_parent = branch; }
+      part = link.next;
+    }
   };
   for (std::size_t b = 0; b < graph.blocks.size(); ++b) consider(b, false);
+  // Close predicate selections before enclosing decisions, using graph postorder
+  // rather than physical block order. Inner phis remain independent values.
+  bool needs_prefixes = false;
+  std::size_t existing = 0;  // Initial candidates were indexed in header order.
+  for (std::size_t b = 0; b < graph.blocks.size() && !needs_prefixes; ++b) {
+    budget.Step(); const auto& phase = graph.phases[b]; const auto& block = graph.blocks[b];
+    if (existing < result.size() && result[existing].header.value == b) { ++existing; continue; }
+    if (parent[b] || links[b] || phase.phase != ExceptionPhase::kCommit || !phase.operation ||
+        block.edge_count != 2 || !std::holds_alternative<ValueBranch>(graph.ops[phase.operation->value].operation)) continue;
+    needs_prefixes = incoming[graph.edges[block.first_edge.value].target.value] > 1 ||
+        incoming[graph.edges[block.first_edge.value + 1].target.value] > 1;
+  }
+  if (!result.empty() && needs_prefixes) {
+    budget.Array(header_regions, graph.blocks.size());
+    for (std::size_t i = 0; i < result.size(); ++i) {
+      budget.Step(); header_regions[result[i].header.value] = static_cast<std::uint32_t>(i + 1);
+    }
+    predicate_roots = IndexPredicateRoots(graph, evaluation, budget, PredicateCopies::kTransparent);
+    budget.Array(prefix_owner, graph.ops.size());
+    const auto retained = budget.ActiveBytes();
+    {
+      const auto prefixes = IndexPhasePredicatePrefixes(graph, evaluation, roots, budget,
+          evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection ?
+              std::span<const SelectionRegion>{result} : std::span<const SelectionRegion>{});
+      for (std::size_t r = 0; r < prefixes.ranges.size(); ++r) {
+        budget.Step(); const auto range = prefixes.ranges[r];
+        for (std::size_t i = 0; i < range.count; ++i) {
+          budget.Step(); prefix_owner[prefixes.operations[range.first + i].value] = OpId{static_cast<std::uint32_t>(r)};
+        }
+      }
+    }
+    budget.Release(budget.ActiveBytes() - retained);
+    budget.Array(prefix_visits, result.capacity());
+    budget.Admit(result.capacity(), sizeof(std::size_t)); pending_prefixes.reserve(result.capacity());
+    budget.Admit(pending_prefixes.capacity() - result.capacity(), sizeof(std::size_t));
+    struct Visit { WorkBlockId block; std::uint32_t edge = 0; };
+    std::vector<Visit> stack; std::vector<std::uint8_t> seen;
+    budget.Array(stack, graph.blocks.size()); budget.Array(seen, graph.blocks.size());
+    for (std::size_t start = 0; start < graph.blocks.size(); ++start) {
+      budget.Step(); if (seen[start]) continue;
+      std::size_t depth = 1; stack[0] = {WorkBlockId{static_cast<std::uint32_t>(start)}}; seen[start] = 1;
+      while (depth) {
+        budget.Step(); auto& visit = stack[depth - 1]; const auto b = visit.block.value;
+        const auto& block = graph.blocks[b];
+        if (visit.edge != block.edge_count) {
+          const auto& edge = graph.edges[block.first_edge.value + visit.edge++];
+          if (edge.kind != FlowEdgeKind::kException && !seen[edge.target.value]) {
+            seen[edge.target.value] = 1; stack[depth++] = {edge.target};
+          }
+          continue;
+        }
+        --depth;
+        if (header_regions[b] || parent[b] || links[b] || block.edge_count != 2 ||
+            graph.phases[b].phase != ExceptionPhase::kCommit || !graph.phases[b].operation ||
+            !std::holds_alternative<ValueBranch>(graph.ops[graph.phases[b].operation->value].operation)) continue;
+        for (std::uint32_t side = 0; side != 2; ++side) {
+          const auto shared = graph.edges[block.first_edge.value + side].target;
+          if (incoming[shared.value] < 2) continue;
+          auto link = next_condition(EdgeId{block.first_edge.value + (1 - side)}, true);
+          if (!link || link->prefixes.empty()) continue;
+          const auto& next = graph.blocks[link->next.value];
+          const bool taken = graph.edges[next.first_edge.value].target == shared;
+          const bool other = graph.edges[next.first_edge.value + 1].target == shared;
+          if (taken == other || parent[link->next.value]) continue;
+          link->shared_on_taken = side == 0; link->next_shared_on_taken = taken;
+          links[b] = std::move(link); consider(b, false);
+          if (header_regions[b]) parent[links[b]->next.value] = 1;
+          else links[b].reset();
+          break;
+        }
+      }
+    }
+  }
   // Inner links first: a later header may already be found, an earlier one
   // not. Each round adds at least one enclosing link; a constant bound keeps
   // discovery linear (a longer chain stays opaque).
   bool partial = false;
   for (const auto& region : result) { budget.Step(); partial |= !region.complete_phi; }
-  if (partial) {
+  if (partial && header_regions.empty()) {
     budget.Array(header_regions, graph.blocks.size());
     for (std::size_t i = 0; i < result.size(); ++i) { budget.Step(); header_regions[result[i].header.value] = static_cast<std::uint32_t>(i + 1); }
   }
@@ -415,6 +537,24 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
   };
   using namespace analysis;
   auto regions = FindPhasedPhiSelections(graph, evaluation, budget);
+  // A retained phi binding cannot stand in for an expression-valued prefix.
+  // Keep the ordinary statement regions if any child lacks its sealed value
+  // certificate. The graph candidate alone never claims executable ownership.
+  std::vector<std::uint8_t> unavailable; budget.Array(unavailable, graph.ops.size());
+  for (const auto& region : regions) {
+    budget.Step(); if (region.prefix_parent &&
+        (unavailable[region.branch.value] || evaluation.operations[region.branch.value].kind != EvaluationKind::kLogicalValue))
+      unavailable[region.prefix_parent->value] = 1;
+  }
+  std::size_t retained = 0;
+  for (std::size_t i = 0; i < regions.size(); ++i) {
+    budget.Step(); auto& region = regions[i];
+    if (unavailable[region.branch.value]) continue;
+    if (region.prefix_parent && unavailable[region.prefix_parent->value]) region.prefix_parent.reset();
+    if (retained != i) regions[retained] = std::move(region);
+    ++retained;
+  }
+  regions.resize(retained);
   auto bindings = FindPhaseSelectionBindings(graph, evaluation, regions, budget);
   std::vector<std::optional<std::size_t>> binding_indices;
   budget.Array(binding_indices, graph.ops.size());
@@ -449,6 +589,13 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     }
     return false;
   };
+  struct PredicatePrefix { OpId parent; WorkBlockId join; };
+  std::vector<std::optional<PredicatePrefix>> predicate_prefixes;
+  for (const auto& region : regions) {
+    budget.Step(); if (!region.prefix_parent) continue;
+    if (predicate_prefixes.empty()) budget.Array(predicate_prefixes, graph.blocks.size());
+    predicate_prefixes[region.header.value] = PredicatePrefix{*region.prefix_parent, region.join};
+  }
   std::size_t kept = 0;
   for (auto& region : regions) {
     budget.Step(); if (!headers[region.header.value]) continue;
@@ -479,7 +626,7 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     if (region.parent) {
       if (node.next && source_block(control.nodes[node.next->value]) != region.join) continue;
     } else if (!node.next || source_block(control.nodes[node.next->value]) != region.join) continue;
-    const auto* last = &node; std::size_t phase = 0; bool bound = true;
+    const auto* last = &node; std::size_t phase = 0, blocks = 0; bool bound = true;
     budget.Array(region.condition_blocks, region.condition_phases.size());
     for (std::size_t i = 1; i < region.conditions.size() && bound; ++i) {
       budget.Step();
@@ -490,7 +637,21 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
         budget.Step(); const auto& part = control.nodes[at.value];
         if (phase >= region.condition_phases.size() || source_block(part) != region.condition_phases[phase] ||
             !std::holds_alternative<std::monostate>(part.synthetic)) { bound = false; break; }
-        region.condition_blocks[phase++] = at;
+        const auto source = region.condition_phases[phase++];
+        if (const auto prefix = predicate_prefixes.empty() ? std::nullopt : predicate_prefixes[source.value];
+            prefix && prefix->parent == region.branch) {
+          if (!part.arms || !part.next || source_block(control.nodes[part.next->value]) != prefix->join) {
+            bound = false; break;
+          }
+          if (region.prefix_regions.size() == region.prefix_regions.capacity()) {
+            const auto capacity = region.prefix_regions.empty() ? 1 :
+                std::min(regions.size(), region.prefix_regions.size() * 2);
+            budget.Admit(capacity, sizeof(ControlId)); region.prefix_regions.reserve(capacity);
+            budget.Admit(region.prefix_regions.capacity() - capacity, sizeof(ControlId));
+          }
+          region.prefix_regions.push_back(at); at = *part.next; continue;
+        }
+        region.condition_blocks[blocks] = at; region.condition_phases[blocks++] = source;
         if (at == terminal) { last = &part; break; }
         if (part.arms || part.decision || !part.next) { bound = false; break; }
         at = *part.next;
@@ -498,6 +659,7 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
       if (!bound || graph.phases[source_block(*last)->value].operation != region.conditions[i].branch) bound = false;
     }
     if (!bound || phase != region.condition_phases.size() || last->decision) continue;
+    region.condition_blocks.resize(blocks); region.condition_phases.resize(blocks);
     const bool first_taken = region.conditions.front().shared_on_taken;
     const bool last_taken = region.conditions.back().shared_on_taken;
     const auto first = graph.blocks[region.header.value].first_edge;
@@ -534,11 +696,16 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
       if (const auto* child = std::get_if<SelectionChild>(arm))
         complete &= indices[child->branch.value] && closed[*indices[child->branch.value]];
     }
+    for (const auto prefix : regions[i].prefix_regions) {
+      budget.Step(); const auto block = source_block(control.nodes[prefix.value]);
+      const auto branch = block ? graph.phases[block->value].operation : std::nullopt;
+      complete &= branch && indices[branch->value] && closed[*indices[branch->value]];
+    }
     closed[i] = complete;
   }
   for (std::size_t i = regions.size(); i-- > 0;) {
-    budget.Step(); if (const auto parent = regions[i].parent)
-      closed[i] &= indices[parent->value] && closed[*indices[parent->value]];
+    budget.Step(); const auto parent = regions[i].parent ? regions[i].parent : regions[i].prefix_parent;
+    if (parent) closed[i] &= indices[parent->value] && closed[*indices[parent->value]];
   }
   kept = 0;
   for (std::size_t i = 0; i < regions.size(); ++i) {

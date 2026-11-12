@@ -11,7 +11,7 @@
 
 namespace abcd::source {
 std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan, TreeCheckBudget& budget, PredicateCopies copies) {
   using namespace analysis;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<std::optional<OpId>> roots;
@@ -30,10 +30,25 @@ std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::V
         budget.Step(); state[at.value] = Visit::kActive; path[count++] = at;
         const auto original = BeforeLogicalFusion(graph, plan, at.value);
         const auto& op = graph.ops[at.value];
-        if (original.kind != EvaluationKind::kInline || !original.consumer ||
-            op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
+        if (op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
             op.exceptional != ExceptionalCompletion::kImpossible) break;
-        const auto* owner = std::get_if<OpId>(&graph.uses[original.consumer->value].owner);
+        std::optional<OpId> owner;
+        if (copies == PredicateCopies::kTransparent && std::holds_alternative<ValueCopy>(op.operation) &&
+            op.result && op.use_count == 1) {
+          // Original SSA identity, independent of a published transport's
+          // restored placement. Multiple observations retain the snapshot.
+          bool multiple = false;
+          for (auto use = graph.values[op.result->value].first_use; use; use = graph.uses[use->value].next) {
+            budget.Step(); const auto& input = graph.uses[use->value];
+            if (input.life != ValueLife::kLive) continue;
+            const auto* reader = std::get_if<OpId>(&input.owner);
+            if (!reader || owner) { multiple = true; break; }
+            owner = *reader;
+          }
+          if (multiple) break;
+        } else if (original.kind == EvaluationKind::kInline && original.consumer) {
+          if (const auto* reader = std::get_if<OpId>(&graph.uses[original.consumer->value].owner)) owner = *reader;
+        }
         if (!owner) break;
         at = *owner;
       }
