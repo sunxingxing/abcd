@@ -5269,3 +5269,32 @@ Native tests cover composed mixed predicates and 1/200/201/400/800 copy/split
 variations, work growth and independent proof rejection. Runtime oracles cover
 observable coercions and failures. Earlier unsealed multiple-use/copy cases in
 O0 and independent sibling predicates remain explicit gaps, not scope rules.
+
+## Selection values used by native member References (2026-11-13)
+
+A phi used as a member property's base and that property's explicit call receiver
+has one source observation, even when no later predicate tests the phi. Joint-use
+discovery now records both occurrences and asks the existing IsMemberReceiver
+identity proof to relate the actual callee property and receiver. The unique base
+must belong to that exact property. Additional receivers, base reads, keep edges
+or unrelated uses cannot borrow this proof. The first base occurrence takes the
+existing saved-selection role; region truth, call interval, effects, exception
+order and independent tree/operand verification still seal the proposal.
+
+This adds constant-sized fields to the existing O(V) value-use census and O(1)
+checks per value, where V is the number of SSA values; use scanning remains O(U).
+TreeCheckBudget charges the enlarged census. No per-variable graph walk or new
+round of fixed-point recovery is introduced. Provenance is native ECMAScript
+Reference evaluation and the existing common member-receiver identity analysis;
+there is no new dependency or licensing change.
+
+Native tests cover transported copies, register shifts, split optional arms,
+200/201/400/800 independent calls, work growth and rejection of a mismatched
+receiver. Four compiler profiles exercise parenthesized optional results,
+computed members, nested calls and continued optional-chain controls, observing
+callee capture, receiver identity, getters, order and arbitrary thrown values.
+Transparent splitting immediately before/after the join's member observation
+still encounters existing snapshot/cross-block ownership limitations in the
+synthetic graph. These are unresolved implementation gaps, not Reference
+semantics, and are not counted as passing split variants. No layout-specific
+branch was added to admit them.

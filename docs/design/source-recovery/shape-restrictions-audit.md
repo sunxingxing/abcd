@@ -3948,3 +3948,15 @@ requiring all predicate events in one header segment. Catch, local-stage, join,
 edge-copy and external-use obligations remain. Unsealed O0 transport/multiple-use
 and independent sibling predicates remain upstream implementation gaps; no
 compiler-layout workaround was added to the composer.
+
+### 2026-11-13: selection member Reference observation
+
+A selected value used by a property's base and its matching explicit receiver no
+longer requires a later predicate occurrence. The common actual-callee/receiver
+identity proof establishes one native Reference observation. Extra observations
+remain visible, and existing selection truth, effect/exception ordering and
+ownership checks still apply. This is not a particular optional-call sequence.
+Compiler default/O0/API12 cases and native copied/register-shifted/split-arm cases
+exercise the change. Synthetic splits around the join observation still expose
+existing snapshot/cross-block limitations; they remain explicit gaps, rather
+than being described as a required same-block language invariant.

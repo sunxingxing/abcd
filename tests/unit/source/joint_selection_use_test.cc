@@ -11,7 +11,7 @@
 using namespace abcd;using namespace abcd::analysis;using namespace abcd::source;
 namespace {
 constexpr SemanticBudget kBudget{256ULL*1024*1024,100000000};
-ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned shift=0,bool effect=false,bool width=false,bool nullish=false,bool nested=false,bool scoped=false) {
+ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned shift=0,bool effect=false,bool width=false,bool nullish=false,bool nested=false,bool scoped=false,bool member=false) {
   std::vector<std::uint8_t> bytes;
   const auto reg=[&](unsigned n){return static_cast<std::uint8_t>(n+shift+(nested&&n>=3));};
   const auto emit=[&](abc::Opcode op){const auto n=static_cast<unsigned>(op);bytes.push_back(n);if(n>UINT8_MAX)bytes.push_back(n>>8);};
@@ -36,6 +36,7 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
       const auto nil=branch(abc::Opcode::kJNEZ_IMM8);
       emit(abc::Opcode::kLDUNDEFINED);emit(abc::Opcode::kSTRICTEQ_IMM8_V8);bytes.insert(bytes.end(),{0,reg(1)});
       const auto undef=branch(abc::Opcode::kJNEZ_IMM8);
+      if(member)corridor();
       load(1);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(2);
       load(2);emit(abc::Opcode::kCALLTHIS0_IMM8_V8);bytes.insert(bytes.end(),{0,reg(1)});
       const auto join=branch(abc::Opcode::kJMP_IMM8);
@@ -45,10 +46,14 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
       emit(abc::Opcode::kLDTRUE);const auto join=branch(abc::Opcode::kJMP_IMM8);
       bind(no);emit(abc::Opcode::kLDFALSE);bind(join);save(1);
     }
-    if(copies){emit(abc::Opcode::kMOV_V8_V8);bytes.insert(bytes.end(),{reg(2),reg(1)});load(2);}
+    if(copies){emit(abc::Opcode::kMOV_V8_V8);bytes.insert(bytes.end(),{reg(2),reg(1)});load(2);if(member)save(1);}
     for(unsigned j=0;j<(width?count:1);++j) {
-    corridor();
-    if(nullish) {
+    if(!member)corridor();
+    if(member) {
+      load(1);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(2);
+      if(effect)emit(abc::Opcode::kDEBUGGER);
+      load(2);emit(abc::Opcode::kCALLTHIS0_IMM8_V8);bytes.insert(bytes.end(),{0,reg(1)});save(1);
+    } else if(nullish) {
       load(1);emit(abc::Opcode::kLDNULL);emit(abc::Opcode::kSTRICTEQ_IMM8_V8);bytes.insert(bytes.end(),{0,reg(1)});
       const auto nonnull=branch(abc::Opcode::kJEQZ_IMM8);
       emit(abc::Opcode::kLDAI_IMM32);bytes.insert(bytes.end(),{7,0,0,0});const auto first=branch(abc::Opcode::kJMP_IMM8);
@@ -210,4 +215,31 @@ void Scoped() {
     }
   }
 }
-int main(){Scoped();for(bool nullish:{false,true}){for(bool nested:{false,true})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}){const auto graph=Graph(1,copies,split,shift,false,false,nullish,nested);const auto plan=Plan(graph,1);if(!shift)Tree(graph,plan);}Mutations(nullish);Scale(nullish);}}
+void MemberObservations() {
+  for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}) {
+    const auto graph=Graph(1,copies,split,shift,false,false,true,false,false,true);
+    const auto plan=Plan(graph,1);
+    test::Check(plan.joint_selection_uses.front().snapshot && plan.joint_selection_uses.front().predicates.empty());
+    bool changed=false;
+    for(const auto& op:graph.ops) {
+      const auto* call=std::get_if<ValueInvoke>(&op.operation);if(!call || call->receiver!=InvokeReceiver::kExplicit)continue;
+      const UseId receiver{op.first_use.value+1};
+      const auto input=ResolveEvaluationOperand(plan,graph.uses[receiver.value].operand);
+      const auto* value=std::get_if<ValueId>(&input);
+      if(!value || *value!=plan.joint_selection_uses.front().value)continue;
+      auto wrong=graph;test::Check(!ReplaceLiteralUse(wrong,receiver,SpecialValue::kNull));
+      TreeCheckBudget budget(kBudget);bool rejected=false;
+      try{VerifyJointSelectionUses(wrong,plan,plan.joint_selection_uses,budget);}catch(TreeStructureError){rejected=true;}
+      test::Check(rejected);changed=true;
+    }
+    test::Check(changed);
+  }
+  std::uint64_t previous=0;
+  for(unsigned count:{200,201,400,800}) {
+    const auto graph=Graph(count,true,true,0,false,false,true,false,false,true);
+    const auto plan=Plan(graph,count);
+    std::cerr<<"member calls "<<count<<" work="<<plan.work<<'\n';
+    if(previous)test::Check(plan.work<previous*3);previous=plan.work;
+  }
+}
+int main(){MemberObservations();Scoped();for(bool nullish:{false,true}){for(bool nested:{false,true})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}){const auto graph=Graph(1,copies,split,shift,false,false,nullish,nested);const auto plan=Plan(graph,1);if(!shift)Tree(graph,plan);}Mutations(nullish);Scale(nullish);}}

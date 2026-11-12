@@ -3,6 +3,7 @@
 #include "evaluation_aliases.h"
 #include "logical_evaluation.h"
 #include "call_plan.h"
+#include "phase_evaluation.h"
 #include "tree_checks.h"
 #include "control_plan.h"
 #include "logical_regions.h"
@@ -72,7 +73,7 @@ std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph
 std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     const EvaluationPlan& plan,TreeCheckBudget& budget) {
   using namespace analysis;
-  struct Uses {std::optional<UseId> only,keep,base;std::size_t predicates=0;bool other=false,invalid=false,receiver=false;};
+  struct Uses {std::optional<UseId> only,keep,base,receiver_use;std::size_t predicates=0;bool other=false,invalid=false,receiver=false,repeated_receiver=false;};
   std::vector<Uses> uses;
   std::vector<std::optional<ValueId>> parents;
   std::vector<std::optional<OpId>> roots;
@@ -101,9 +102,24 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
       if(set.keep)set.invalid=true;else set.keep=UseId{static_cast<std::uint32_t>(i)};
     } else if(PredicateInput(graph,plan,use)) {++set.predicates;}
     else if(!set.base && MemberBase(graph,plan,use)) set.base=UseId{static_cast<std::uint32_t>(i)};
-    else if(GuardedReceiver(graph,use)) set.receiver=true;
+    else if(GuardedReceiver(graph,use)) {
+      set.receiver=true;
+      if(set.receiver_use)set.repeated_receiver=true;
+      else set.receiver_use=UseId{static_cast<std::uint32_t>(i)};
+    }
     else set.invalid=true;
   }
+  // A native member Reference evaluates its base once. Its explicit VM
+  // receiver is that same observation only when the actual callee read and
+  // receiver identity agree. Additional reads remain outside this proof.
+  const auto member_reference = [&](const Uses& set) {
+    if(set.keep || !set.base || !set.receiver_use || set.repeated_receiver || set.predicates || set.invalid)return false;
+    const auto& receiver=graph.uses[set.receiver_use->value];
+    if(!IsMemberReceiver(graph,plan,receiver))return false;
+    const auto property=MemberProperty(graph,plan,std::get<OpId>(receiver.owner));
+    return property && graph.uses[set.base->value].owner==decltype(receiver.owner){*property} &&
+        graph.ops[property->value].first_use==*set.base;
+  };
   for(std::size_t i=0;i<uses.size();++i) {
     budget.Step();const auto& set=uses[i];
     // A tested-and-kept operation result (`o[k] ?? d`) routes like a joint phi;
@@ -112,7 +128,7 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     const bool kept_root=produced && Kept(BeforeLogicalFusion(graph,plan,produced->op.value));
     const bool phi=std::holds_alternative<PhiDefinition>(graph.values[i].origin);
     const bool joint=(phi || kept_root) && set.keep && !set.base && !set.receiver && set.predicates && !set.invalid;
-    const bool guarded=phi && !set.keep && set.base && set.predicates && !set.invalid;
+    const bool guarded=phi && ((!set.keep && set.base && set.predicates && !set.invalid) || member_reference(set));
     const auto use=joint?set.keep:guarded?set.base:!set.other?set.only:std::nullopt;if(!use)continue;
     const auto& occurrence=graph.uses[use->value];
     if(const auto* phi=std::get_if<ValueId>(&occurrence.owner)) parents[i]=*phi;
@@ -167,7 +183,7 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
   std::vector<std::optional<std::size_t>> indices;budget.Array(indices,graph.values.size());
   for(std::size_t i=0;i<uses.size();++i) {
     budget.Step();const auto& set=uses[i];
-    if(!roots[i] || !std::holds_alternative<PhiDefinition>(graph.values[i].origin) || !(set.keep || set.base) || (set.keep && (set.base || set.receiver)) || !set.predicates || set.invalid)continue;
+    if(!roots[i] || !std::holds_alternative<PhiDefinition>(graph.values[i].origin) || !(set.keep || set.base) || (set.keep && (set.base || set.receiver)) || (!set.predicates && !member_reference(set)) || set.invalid)continue;
     indices[i]=result.size();result.push_back({ValueId{static_cast<std::uint32_t>(i)},(set.keep ? *set.keep : *set.base),*roots[i],{},!set.keep});
     auto& predicates=result.back().predicates;budget.Admit(set.predicates,sizeof(UseId));predicates.reserve(set.predicates);
     budget.Admit(predicates.capacity()-set.predicates,sizeof(UseId));
@@ -177,8 +193,8 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     const auto input=ResolveEvaluationOperand(plan,use.operand);const auto* value=std::get_if<ValueId>(&input);
     if(value && indices[value->value] && PredicateInput(graph,plan,use))result[*indices[value->value]].predicates.push_back(UseId{static_cast<std::uint32_t>(i)});
   }
-  // The save is the first test in use order.
-  for(auto& proof:result) if(proof.snapshot) proof.keep=proof.predicates.front();
+  // Guarded values save at the first test; a member Reference saves at its base.
+  for(auto& proof:result) if(proof.snapshot && !proof.predicates.empty()) proof.keep=proof.predicates.front();
   return result;
 }
 void VerifyJointSelectionUses(const analysis::ValueProgram& graph,const EvaluationPlan& plan,
