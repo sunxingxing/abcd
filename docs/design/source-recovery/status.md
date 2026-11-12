@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：纯内联操作的 catch 保存边界（2026-11-13，Codex）
+
+- 接续 `55b07640`。统一 catch 保存区间不再被已内联纯操作的旧 SSA 定义位置
+  提前锚定。仅排除既有 inline 证明下的 eager、无效果、无控制且 direct/pure
+  source 语义的操作；效果、控制、保留快照和协议边界仍参与入口/支配证明。
+  handler、快照相等、保存值可用性、异常覆盖及独立重建检查全部保留。
+- **整包完整数没有增加**：13,974 条仍为完整 **12,202**、拒绝 **1,717**、
+  非执行 **55**。回退 0，原有完整源码文本全部相同，全部语法通过。此为
+  通用语义缺口修复，不能替代 big.abc 端到端完成。记录 14849099 仍拒绝，
+  失败从打印阶段变为方法 14849468 的 TreeCensus 义务；未输出未验证源码。
+- 原生新增 early-pure 测试用旧实现链接运行失败，用新实现通过，覆盖三个
+  ISA profile、200/201/400/800 规模、精确/少一预算及伪造保存入口拒绝。
+  SDK/API12 default/O0 四配置旧 CLI 均拒绝，新 CLI 均完整，各 **36,864** 个
+  运行差分通过（getter/call/coercion 次序、receiver、catch 可见值、分支和
+  任意值异常）。六种语义变异全部检出且语法合法。
+- 最终构建、原生专项、固定回归 **67/67**（109.20 秒）、编译回归 **84 组、
+  201 个 ABC**（30.125 秒）通过。提前 getter 的对照固定为 unresolved probe，
+  不计入成功配置；独立异步探针也仍拒绝。
+- 最初目标记录 3902805／方法 3903441 的检查调用仍未恢复：旧统一方案在
+  catch 值可用性检查处选择纯 copy op1 为入口；本次排除该历史定义后，
+  后续观测入口为 module read op15。其效果边界仍保留，优化调试信息不足以
+  单凭此日志认定下一项精确义务。证据 remaining-gaps.md、uniform-failure、
+  uniform-after 和 target-after。未绕过模块读取或异常状态检查。
+- 整包导出、合并及语法检查 **433.3 秒**；两个 CLI 峰值 RSS 保守合计
+  **506,855,424 字节**。CLI/冻结快照 SHA-256 均为
+  `5037780c4099d4fd84335217f35a6883f5ef2eba8a6d209bb392444df0b7742c`；
+  输入 SHA-256 仍为 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-checked-order/`：final-validation/big-final、
+  comparison、failure-changes、big-final-summary、identities；final-fixtures、
+  runtime-summary、mutations；baseline-native、native-final-tests、final-tests、
+  compiled-tests 日志。旧验收目录仅对逐字节相同文件硬链接去重；原始 ABC 和
+  `sample.tar.gz` 未修改。字段/全局/完整签名/函数体 gate 仍开放，广域
+  full-corpus/RSS 继续暂停，**big.abc 尚未完成**。
+
 ## big.abc：选择值的成员引用观察（2026-11-13，Codex）
 
 - 接续 `925399bf`。联合使用分析复用实际 callee/base/receiver 身份证明，将

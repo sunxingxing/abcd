@@ -3960,3 +3960,14 @@ Compiler default/O0/API12 cases and native copied/register-shifted/split-arm cas
 exercise the change. Synthetic splits around the join observation still expose
 existing snapshot/cross-block limitations; they remain explicit gaps, rather
 than being described as a required same-block language invariant.
+
+### 2026-11-13: pure inline operands and exception staging
+
+A pure eager operand's old SSA definition no longer pins a uniform catch save
+before the actual source expression. Exclusion requires an existing inline proof,
+no effects/control, and direct/pure source evaluation semantics. The rule does not
+look at opcode sequences, register numbers, adjacency or operation names.
+Effectful reads, retained snapshots, control and source protocol boundaries stay
+visible. Snapshot equality, handler identity, retained-source availability and
+boundary dominance remain independently checked; no catch state is discarded.
+Early getter/module-read scheduling remains an explicit unresolved boundary.

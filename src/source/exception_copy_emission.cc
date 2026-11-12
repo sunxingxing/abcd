@@ -22,6 +22,18 @@ template<class T> void Reserve(std::vector<T>& rows, std::size_t count,
 bool Ordinary(const EvaluationPlan& plan, std::size_t copy) {
   return plan.exceptions->staging[copy].has_value();
 }
+// A pure eager inline operand has no independent execution point after the
+// schedule has proved its relocation. Its old SSA definition must not pull a
+// catch save before unrelated definitions. Control, effects and retained
+// snapshots still anchor the group; the verifier rebuilds this classification.
+bool StagingBoundary(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
+  const auto& op = graph.ops[id.value];
+  if (plan.operations[id.value].kind != EvaluationKind::kInline || HasOrderedEffect(op)) return true;
+  const auto shape = DescribeEvaluation(op.operation);
+  return !shape || !shape->expression || shape->inputs != InputEvaluation::kEager ||
+      shape->control != ControlEvaluation::kNone ||
+      (shape->source != SourceEvaluation::kDirect && shape->source != SourceEvaluation::kPure);
+}
 // Inline ownership alone excludes selected arms/prefixes. Add their verified
 // source enclosures, then resolve this functional forest once (no CFG walks
 // per variable or expression). Selection/control verifiers still own execution.
@@ -166,7 +178,9 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
   // every member; physical operation/PC order supplies no movement permission.
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (graph.ops[i].life != ValueLife::kLive) continue;
-    const OpId id{static_cast<std::uint32_t>(i)}; const auto root = owners[i];
+    const OpId id{static_cast<std::uint32_t>(i)};
+    if (!StagingBoundary(graph, plan, id)) continue;
+    const auto root = owners[i];
     auto& entry = entries[root.value]; const auto& op = graph.ops[i];
     if (!entry || order.dominators.nodes[op.block.value].begin <
         order.dominators.nodes[graph.ops[entry->value].block.value].begin ||
@@ -237,6 +251,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     budget.Step(); const auto group = group_of[owners[i].value]; if (!group) continue;
     const auto& shared = result.groups[*group]; const auto& start = graph.ops[shared.entry.value];
     const auto& op = graph.ops[i];
+    if (!StagingBoundary(graph, plan, OpId{static_cast<std::uint32_t>(i)})) continue;
     Require(order.dominators.Dominates({start.block.value}, {op.block.value}) &&
         (start.block != op.block || start.order <= op.order));
     Require(!std::holds_alternative<ValueAwait>(op.operation) && !std::holds_alternative<ValueYield>(op.operation));

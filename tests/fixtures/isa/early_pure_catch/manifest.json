@@ -1,0 +1,87 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/early_pure_catch/calls-default.abc",
+      "sha256": "ebe104d8e139abd4958954000df489c499533446aa997b3032a8c35788ebd5dc",
+      "source": "tests/fixtures/isa/early_pure_catch/calls.js",
+      "source_sha256": "d971c847057998c7abd9652528e5c1f9b0f99c79217ef921c40512e2a7eca7f9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=early_pure_catch/calls",
+        "--source-file=calls.js",
+        "--output=tests/fixtures/isa/early_pure_catch/calls-default.abc",
+        "tests/fixtures/isa/early_pure_catch/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/early_pure_catch/calls-o0.abc",
+      "sha256": "190dca735002662e12c8de4eb1ea2702188aae89e193954e16ce25f96d885ab3",
+      "source": "tests/fixtures/isa/early_pure_catch/calls.js",
+      "source_sha256": "d971c847057998c7abd9652528e5c1f9b0f99c79217ef921c40512e2a7eca7f9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=early_pure_catch/calls",
+        "--source-file=calls.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/early_pure_catch/calls-o0.abc",
+        "tests/fixtures/isa/early_pure_catch/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/early_pure_catch/calls-api12-default.abc",
+      "sha256": "596f85dbd7be3f0c602588da5e86f54ad8011bbb719cf9880b723b92a6b28296",
+      "source": "tests/fixtures/isa/early_pure_catch/calls.js",
+      "source_sha256": "d971c847057998c7abd9652528e5c1f9b0f99c79217ef921c40512e2a7eca7f9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=early_pure_catch/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/early_pure_catch/calls-api12-default.abc",
+        "tests/fixtures/isa/early_pure_catch/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/early_pure_catch/calls-api12-o0.abc",
+      "sha256": "c93a06e4565b3b2c83932acd0ecc3f2be75a32813f67a029712b7a493b81943d",
+      "source": "tests/fixtures/isa/early_pure_catch/calls.js",
+      "source_sha256": "d971c847057998c7abd9652528e5c1f9b0f99c79217ef921c40512e2a7eca7f9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=early_pure_catch/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/early_pure_catch/calls-api12-o0.abc",
+        "tests/fixtures/isa/early_pure_catch/calls.js"
+      ]
+    }
+  ],
+  "unresolved_probes": [
+    {
+      "path": "tests/fixtures/isa/early_pure_catch/unresolved-default.abc",
+      "sha256": "8db97cc7d49e110d64c48e593dd369e9da5854acc728db879eec902cc4979606",
+      "source": "tests/fixtures/isa/early_pure_catch/unresolved.js",
+      "source_sha256": "75b4334aec3873ea14619f3ae066390387a64cd01426c1ea0afc768a880993cc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=early_pure_catch/unresolved",
+        "--source-file=unresolved.js",
+        "--output=tests/fixtures/isa/early_pure_catch/unresolved-default.abc",
+        "tests/fixtures/isa/early_pure_catch/unresolved.js"
+      ],
+      "gap": "An early effectful value remains an original execution boundary; catch staging cannot be hoisted across it."
+    }
+  ]
+}

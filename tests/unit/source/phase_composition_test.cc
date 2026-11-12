@@ -171,7 +171,7 @@ void BoundaryCounts() {
   }
 }
 // Returns the planner's work, for linear-scaling checks.
-std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain = 0) {
+std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain = 0, bool early_pure = false) {
   const bool span = variant == Variant::kMixedSpan || variant == Variant::kMixedSpanCopies || variant == Variant::kMixedSpanSplit;
   const bool mixed = span || variant == Variant::kMixedCondition || variant == Variant::kMixedCopies ||
       variant == Variant::kMixedSplit || variant == Variant::kMixedForeign || variant == Variant::kMixedEscape;
@@ -185,11 +185,14 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   std::vector<std::uint8_t> bytes{op(abc::Opcode::kLDAI_IMM32), 0, 0, 0, 0, op(abc::Opcode::kSTA_V8), kLeft};
   if (variant == Variant::kConditionEscape || variant == Variant::kMixedEscape)
     bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kSnapshot});
+  if (early_pure) bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kCondition,
+      op(abc::Opcode::kISTRUE), op(abc::Opcode::kSTA_V8), kSnapshot});
   const auto try_begin = static_cast<std::uint32_t>(bytes.size());
   if (variant == Variant::kUniformCopies) {
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kObject,
-        op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0,
-        op(abc::Opcode::kLDAI_IMM32), 1, 0, 0, 0, op(abc::Opcode::kSTA_V8), kLeft});
+        op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
+    if (!early_pure) bytes.insert(bytes.end(), {op(abc::Opcode::kLDAI_IMM32), 1, 0, 0, 0});
+    bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kLeft});
   }
   bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kObject,
       op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0, op(abc::Opcode::kSTA_V8), kCallee});
@@ -258,7 +261,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
       for (unsigned b = 0; b < sizeof(distance); ++b) bytes[branch + 1 + b] = static_cast<std::uint8_t>(distance >> (b * kByteBits));
     }
   } else {
-  bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), selection_input ? kSnapshot : kCondition, static_cast<std::uint8_t>(kIsFalse),
+  bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), (selection_input || early_pure) ? kSnapshot : kCondition, static_cast<std::uint8_t>(kIsFalse),
       static_cast<std::uint8_t>(kIsFalse >> kByteBits), 0, op(abc::Opcode::kJNEZ_IMM8), 6,
       op(abc::Opcode::kLDA_V8), selection_input ? kSnapshot : kX, op(abc::Opcode::kJMP_IMM8), 4,
       op(abc::Opcode::kLDA_V8), kY});
@@ -480,6 +483,11 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     changed.exception_emission.groups[0].entry = *call;
     rejected(changed);
     changed = evaluation;
+    if (early_pure) {
+      changed.exception_emission.groups[0].entry = OpId{0};
+      rejected(changed);  // An old pure definition is not the stage execution point.
+      changed = evaluation;
+    }
     changed.exception_emission.coverage.pop_back();
     rejected(changed);
     changed = evaluation;
@@ -588,6 +596,14 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
 }
 }  // namespace
 int main() {
+  for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+    Run(profile, Variant::kUniformCopies, 0, true);
+  std::uint64_t early_work = 0;
+  for (const auto count : {200U, 201U, 400U, 800U}) {
+    const auto work = Run(abc::ProfileId::kDynamic1206, Variant::kUniformCopies, count, true);
+    if (early_work) test::Check(work < 3 * early_work);
+    early_work = work;
+  }
   SelectionScopeDomains();
   PredicateAncestry();
   BoundaryCounts();
