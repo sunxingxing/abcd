@@ -45,8 +45,12 @@ struct ConstructionDependencies::Impl {
         const auto value = at - graph.ops.size();
         if (plan.logical_values.empty() || !plan.logical_values[value]) return false;
         const auto& owner = plan.operations[plan.logical_values[value]->value];
-        return owner.kind == EvaluationKind::kLogicalValue && owner.consumer &&
-            (!parents[at] || graph.uses[owner.consumer->value].owner == *parents[at]);
+        if (owner.kind != EvaluationKind::kLogicalValue || !owner.consumer) return false;
+        const auto consumer = graph.uses[owner.consumer->value].owner;
+        // A jointly tested-and-kept phi is evaluated at its proved predicate;
+        // that occurrence belongs to the unchanged keep phi's subtree.
+        return !parents[at] || consumer == *parents[at] ||
+            (std::holds_alternative<ValueId>(*parents[at]) && Inside(Slot(*parents[at]), Slot(consumer)));
       }
       case Role::kAllocation:
         if (plan.operations[at].kind != EvaluationKind::kInline && plan.operations[at].kind != EvaluationKind::kPhiInput &&
@@ -83,7 +87,7 @@ struct ConstructionDependencies::Impl {
     return sum;
   }
   Impl(const ValueProgram& graph, const EvaluationPlan& plan, std::span<const SelectionRegion> regions,
-      TreeCheckBudget& budget) : graph(graph), plan(plan), budget(budget) {
+      TreeCheckBudget& budget, std::span<const JointSelectionUse> joints) : graph(graph), plan(plan), budget(budget) {
     RequireTree(graph.phases.empty(), TreeStructureError::kOwnership);
     auto flow = VerifyValueFlow(graph, budget.Remaining());
     if (const auto* error = std::get_if<ValueAvailabilityError>(&flow)) {
@@ -164,6 +168,11 @@ struct ConstructionDependencies::Impl {
       for (std::size_t i = 0; i < graph.values.size(); ++i) {
         budget.Step(); if (graph.values[i].life != ValueLife::kLive || !std::holds_alternative<PhiDefinition>(graph.values[i].origin)) continue;
         const auto at = graph.ops.size() + i; roles[at] = Role::kPhi; use_parent(at, ValueId{static_cast<std::uint32_t>(i)});
+      }
+      // A saved joint phi is evaluated at its first proved predicate and read
+      // from storage by the remaining guarded uses. Keep the original phi node.
+      for (const auto& joint : joints) {
+        budget.Step(); if (joint.snapshot) parents[graph.ops.size() + joint.value.value] = graph.uses[joint.keep.value].owner;
       }
       for (const auto& region : regions) {
         budget.Step(); parents[region.branch.value] = region.merged;
@@ -246,9 +255,9 @@ struct ConstructionDependencies::Impl {
   }
 };
 ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const SelectionRegion> regions, TreeCheckBudget& budget) : budget_(budget) {
+    std::span<const SelectionRegion> regions, TreeCheckBudget& budget, std::span<const JointSelectionUse> joints) : budget_(budget) {
   const auto retained = budget.ActiveBytes(); budget.Admit(1, sizeof(Impl));
-  impl_ = std::make_unique<Impl>(graph, plan, regions, budget); bytes_ = budget.ActiveBytes() - retained;
+  impl_ = std::make_unique<Impl>(graph, plan, regions, budget, joints); bytes_ = budget.ActiveBytes() - retained;
 }
 ConstructionDependencies::~ConstructionDependencies() { impl_.reset(); budget_.Release(bytes_); }
 bool ConstructionDependencies::Ready(const SelectionConstructionArm& arm) const { return impl_->Ready(arm); }

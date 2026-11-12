@@ -37,13 +37,63 @@ async function run(path) {
     try {
       const result = mod[name](mode === 'null-object' ? null : o,
           mode === 'null-argument' ? null : a, condition);
-      const identities = [['bottom'], ['width', 'bottom'], ['width', 'right'], ['first', 'bottom']].map(path => {
+      const identities = [[0], ['bottom'], ['right'], ['width', 'bottom'], ['width', 'right'], ['first', 'bottom']].map(path => {
         let value = result;
         for (const key of path) value = value?.[key];
         return [value === y, value === z];
       });
       results.push({log, result, identities,
         descriptors: result === undefined ? [] : Object.entries(Object.getOwnPropertyDescriptors(result))});
+    } catch (error) {
+      results.push({log, error: error instanceof TypeError ? [error.name] : [error.name, error.message]});
+    }
+  }
+  // Nested getters are non-enumerable so assertions do not execute them.
+  // Compare the selected identities separately from their structural values.
+  for (const name of Object.keys(mod).sort())
+  for (const condition of [false, true])
+  for (const choice of ['object', 'null', 'false'])
+  for (const mode of ['none', 'p', 'y', 'z', 'callee', 'invoke', 'replace', 'noncallable',
+      'null-object', 'null-argument']) {
+    const log = [], selectedY = {token: 'selected-y'}, selectedZ = {token: 'selected-z'};
+    const o = {};
+    const method = version => ({configurable: true, get() {
+      log.push(['callee', version]);
+      if (mode === 'callee') throw new Error(mode);
+      if (mode === 'noncallable') return 1;
+      return function(value) {
+        log.push(['invoke', version, this === o, value]);
+        if (mode === 'invoke') throw new Error(mode);
+        return value;
+      };
+    }});
+    Object.defineProperty(o, 'm', method(0));
+    const carrier = (key, value) => {
+      const object = {token: key};
+      Object.defineProperty(object, 'p', {get() {
+        log.push(['p', key]);
+        if (mode === 'p') throw new Error(mode);
+        if (mode === 'replace') Object.defineProperty(o, 'm', method('p'));
+        return value;
+      }});
+      return object;
+    };
+    const y = choice === 'object' ? carrier('y', selectedY) : choice === 'null' ? null : false;
+    const z = carrier('z', selectedZ), a = {};
+    for (const [key, value] of [['x', condition], ['y', y], ['z', z]]) Object.defineProperty(a, key, {get() {
+      log.push(key);
+      if (mode === key) throw new Error(mode);
+      if (mode === 'replace') Object.defineProperty(o, 'm', method(key));
+      return value;
+    }});
+    try {
+      const result = mod[name](mode === 'null-object' ? null : o, mode === 'null-argument' ? null : a, condition);
+      const identities = [[0], ['bottom'], ['right'], ['width', 'bottom'], ['first', 'bottom']].map(path => {
+        let value = result;
+        for (const key of path) value = value?.[key];
+        return [value === y, value === z, value === selectedY, value === selectedZ];
+      });
+      results.push({log, result, identities});
     } catch (error) {
       results.push({log, error: error instanceof TypeError ? [error.name] : [error.name, error.message]});
     }

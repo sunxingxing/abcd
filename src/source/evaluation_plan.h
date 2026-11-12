@@ -133,6 +133,9 @@ struct LogicalReferenceRoute {
   // Separately ordered domains evaluated inside the route's conditional arms.
   // Their original containment and joint keep edges are rebuilt by verification.
   std::vector<analysis::OpId> prefixes;
+  // Reused prefixes whose complete local domains are verified separately.
+  // They are dependencies of this route, never events owned twice by it.
+  std::vector<analysis::OpId> independent_prefixes;
 };
 struct EvaluationPlan {
   analysis::IrRevision revision;
@@ -207,6 +210,9 @@ struct EvaluationPlan {
   std::vector<analysis::OpId> phase_compositions;
   std::vector<LogicalReferenceRoute> logical_reference_routes;
   std::vector<JointSelectionUse> joint_selection_uses;
+  // Joint uses sealed by a local evaluation domain rather than a call route.
+  // Sorted original phi identities; verification must reconstruct that domain.
+  std::vector<analysis::ValueId> local_joint_values;
   // Ascending selection phis saved by their first test (`($v = a || b)?.c`).
   // The owning route (joint uses, or phased selection operands) re-proves it.
   std::vector<analysis::ValueId> saved_selections;

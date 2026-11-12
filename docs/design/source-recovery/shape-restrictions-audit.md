@@ -3886,3 +3886,17 @@ statements-form 构造到 phi 的事件证明，以及条件子域与外层 lite
 索引采用一次 parent-first 排序、逆序聚合与 O(1) 查询，不以嵌套层数反复
 扫全函数。单入口、normal-only 是当前索引接口边界；出口、控制、effect、
 catch 与动态候选依赖闭合仍须另证。本次没有扩大生产选择准入或完整记录数。
+
+2026-11-13：联合选择允许在内层构造的真实求值域独立发布，原始 phi/keep/predicate
+身份不变。非保存值要求原定义支配 keep phi 定义，并且 keep 所属完整选择已闭合；
+这些证明作用域和完整取值，不以块邻接、固定寄存器或某条 opcode 序列为准入。
+仅到达部分外层 phi 的第一个 predicate 不能替代完整域证明，partialKeep 缩减例
+和 big.abc 的三个回退记录验证该边界。保存值仍保留显式 storage 与 guarded uses。
+
+既有 continuation 采用 DSU 分组，prefix/字面量入口与原字段次序采用 Kahn 排序；
+后面字段的 prefix 依赖先于入口尝试，普通字段不合并成不可分组，期间的调用参数
+仍可独立证明。不增加按嵌套层数的重跑或固定模式分支。独立 prefix 通过
+Euler/Fenwick 记录实际 Domain 的发布，LogicalValue/forwarded 标记不是证据。
+调用域对 prefix 的独占证明和独立证明复用分开记录，校验器重建完整有序清单，
+并要求被复用者有实际局部覆盖。构造就绪、控制/出口、效果/异常顺序和最终覆盖
+义务均保留；当前 normal-flow/单原始出口及 primitive 重物化缺口仍是实现边界。

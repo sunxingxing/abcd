@@ -10,7 +10,7 @@ namespace abcd::source {
 class ConstructionDependencies {
  public:
   ConstructionDependencies(const analysis::ValueProgram&, const EvaluationPlan&,
-      std::span<const SelectionRegion>, TreeCheckBudget&);
+      std::span<const SelectionRegion>, TreeCheckBudget&, std::span<const JointSelectionUse> = {});
   ~ConstructionDependencies();
   ConstructionDependencies(const ConstructionDependencies&) = delete;
   ConstructionDependencies& operator=(const ConstructionDependencies&) = delete;

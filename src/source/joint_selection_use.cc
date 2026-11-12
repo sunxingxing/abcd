@@ -138,7 +138,9 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     if(const auto* control=std::get_if<ControlPlan>(&built)) {
       budget.Admit(control->allocated_bytes,1);budget.Step(control->work);
       std::vector<std::optional<ValueId>> decided;budget.Array(decided,graph.ops.size());
-      for(const auto& region:FindSelectionExpressions(graph,*control,plan,budget,nullptr,{},false)) {
+      // This is use ancestry discovery, not published expression ownership.
+      // A condition selecting a construction may still await its inner domain.
+      for(const auto& region:FindSelectionExpressions(graph,*control,plan,budget,nullptr,{},false,ConstructionArmDiscovery::kCandidates)) {
         budget.Step();if(region.complete_phi)decided[region.branch.value]=region.merged;
       }
       for(std::size_t i=0;i<deciders.size();++i) {
@@ -166,7 +168,7 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
   for(std::size_t i=0;i<uses.size();++i) {
     budget.Step();const auto& set=uses[i];
     if(!roots[i] || !std::holds_alternative<PhiDefinition>(graph.values[i].origin) || !(set.keep || set.base) || (set.keep && (set.base || set.receiver)) || !set.predicates || set.invalid)continue;
-    indices[i]=result.size();result.push_back({ValueId{static_cast<std::uint32_t>(i)},set.keep.value_or(*set.base),*roots[i],{},!set.keep});
+    indices[i]=result.size();result.push_back({ValueId{static_cast<std::uint32_t>(i)},(set.keep ? *set.keep : *set.base),*roots[i],{},!set.keep});
     auto& predicates=result.back().predicates;budget.Admit(set.predicates,sizeof(UseId));predicates.reserve(set.predicates);
     budget.Admit(predicates.capacity()-set.predicates,sizeof(UseId));
   }

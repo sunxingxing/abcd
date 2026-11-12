@@ -857,6 +857,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.operations.capacity() * sizeof(OpEvaluation) +
         plan.logical_reference_routes.capacity() * sizeof(LogicalReferenceRoute) +
         plan.joint_selection_uses.capacity() * sizeof(JointSelectionUse) +
+        plan.local_joint_values.capacity() * sizeof(analysis::ValueId) +
         plan.saved_selections.capacity() * sizeof(analysis::ValueId) +
         plan.logical_values.capacity() * sizeof(std::optional<analysis::OpId>) +
         plan.construction_branches.capacity() * sizeof(analysis::OpId) +
@@ -890,7 +891,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     }
     for (const auto& proof : plan.joint_selection_uses) plan.allocated_bytes += proof.predicates.capacity()*sizeof(analysis::UseId);
     for (const auto& route : plan.logical_reference_routes) {
-      step(); plan.allocated_bytes += route.branches.capacity() * sizeof(analysis::OpId);
+      step(); plan.allocated_bytes += (route.branches.capacity() + route.prefixes.capacity() +
+          route.independent_prefixes.capacity()) * sizeof(analysis::OpId);
     }
     plan.work = budget.work - work;
     measured = true;
