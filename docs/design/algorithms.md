@@ -4837,3 +4837,42 @@ Tests compare 4096 small graphs with an independent slow oracle and reversed
 arenas. At B=200/201/400/800, forward work is3199/3215/6399/12799 and reverse work
 3398/3415/6798/13598. Exact and one-short budgets are exercised. These are local
 normalization bounds, not proof of whole-pass convergence or aggregate cost.
+
+### Scoped joint-selection reference domains (2026-11-12)
+
+Normal selection discovery retains a phi's original predicate observations and
+keep edge when that selection is evaluated inside an enclosing conditional arm.
+The existing joint-use census, truth-domain partition, control containment and
+forward/reverse event-interval proofs remain authoritative. A complete phi's
+truth partition is valid inside another selection; completeness is measured
+against its own original incoming edges, not absence of a containing selection.
+
+For O operations, E edges, V values, R selections and U predicate observations,
+empty single-entry control continuations are memoized in verified control-tree
+postorder. Shared-phi condition ownership uses a parent forest with iterative
+path compression; no producer or source-name whitelist selects the recovery.
+The existing depth/root ordering assigns conditional prefixes to their containing
+reference once. Counting offsets group them without per-call whole-method scans.
+These new indexes use O(O+E+V+R) space and conservatively
+O(O+E+V+(R+U) log(R+1)) work, including ordering and unranked path compression.
+This is a local indexing bound, not a new bound for the complete decompiler.
+
+Each prefix has its own original conditional execution domain. Its interval
+proof and the outer member-call proof must all succeed before publication.
+Scope is relative to that same reference owner. A different call inside an
+optional arm keeps its own linear argument route; containment alone cannot
+remove its prefix from the route's independently reconstructed census.
+Verification reconstructs the prefix census and repeats the forward interval
+proof; missing/duplicate/forged prefix identities cannot be trusted as hints.
+This reuses the project's existing forest, corridor and event-interval algorithms;
+there is no imported implementation, external dependency or license change.
+Unneeded prefix indexes remain empty. Production memory/work budgets are unchanged.
+
+`joint_selection_use_test` covers copies, split edges, complete nested phis,
+shared-phi partitions, certificate mutations, and 200/201/400/800 scaling.
+The scoped-call work counters are 9,870,255 / 9,919,150 / 19,994,230 /
+40,511,887 respectively; these are deterministic planner counters, not timings.
+`scoped_joint_arguments` adds source-paired current-SDK/API12 default/O0 fixtures
+and an execution oracle observing skipped getters, exceptions, method replacement,
+receiver identity and literal field order. These tests do not close the separate
+conditional object-construction gap or establish whole-big.abc acceptance.

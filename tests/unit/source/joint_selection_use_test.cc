@@ -11,7 +11,7 @@
 using namespace abcd;using namespace abcd::analysis;using namespace abcd::source;
 namespace {
 constexpr SemanticBudget kBudget{256ULL*1024*1024,100000000};
-ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned shift=0,bool effect=false,bool width=false,bool nullish=false,bool nested=false) {
+ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned shift=0,bool effect=false,bool width=false,bool nullish=false,bool nested=false,bool scoped=false) {
   std::vector<std::uint8_t> bytes;
   const auto reg=[&](unsigned n){return static_cast<std::uint8_t>(n+shift+(nested&&n>=3));};
   const auto emit=[&](abc::Opcode op){const auto n=static_cast<unsigned>(op);bytes.push_back(n);if(n>UINT8_MAX)bytes.push_back(n>>8);};
@@ -26,6 +26,10 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
       emit(abc::Opcode::kSTA_V8);bytes.push_back(static_cast<std::uint8_t>(shift+3));
     }
     load(3);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(0);
+    std::optional<std::size_t> skip;
+    const auto branch16=[&](abc::Opcode op){const auto pos=bytes.size();emit(op);bytes.insert(bytes.end(),{0,0});return pos;};
+    const auto bind16=[&](std::size_t pos){const auto distance=bytes.size()-pos;test::Check(distance<INT16_MAX);bytes[pos+1]=distance;bytes[pos+2]=distance>>8;};
+    if(scoped) {load(5);emit(abc::Opcode::kISTRUE);skip=branch16(abc::Opcode::kJEQZ_IMM16);}
     if(nullish) {
       load(4);save(1);
       emit(abc::Opcode::kLDNULL);emit(abc::Opcode::kSTRICTEQ_IMM8_V8);bytes.insert(bytes.end(),{0,reg(1)});
@@ -58,6 +62,10 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
       load(5);const auto end=branch(abc::Opcode::kJMP_IMM8);
       bind(keep);if(effect)emit(abc::Opcode::kDEBUGGER);load(1);bind(end);save(1);corridor();
     }
+    }
+    if(scoped) {
+      const auto end=branch16(abc::Opcode::kJMP_IMM16);
+      bind16(*skip);emit(abc::Opcode::kLDUNDEFINED);save(1);bind16(end);
     }
     load(1);save(2);load(0);emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8);bytes.insert(bytes.end(),{0,reg(3),reg(2)});
     if(nested) {
@@ -169,4 +177,29 @@ void Scale(bool nullish=false) {
   }
 }
 }
-int main(){for(bool nullish:{false,true}){for(bool nested:{false,true})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}){const auto graph=Graph(1,copies,split,shift,false,false,nullish,nested);const auto plan=Plan(graph,1);if(!shift)Tree(graph,plan);}Mutations(nullish);Scale(nullish);}}
+void Scoped() {
+  std::uint64_t previous=0;
+  for(unsigned count:{200,201,400,800}) {
+    const auto graph=Graph(count,false,true,0,false,false,true,false,true);
+    const auto plan=Plan(graph,count);
+    if(previous)test::Check(plan.work<previous*3);previous=plan.work;
+    std::cout<<"scoped calls "<<count<<" work="<<plan.work<<'\n';
+  }
+  for(bool nullish:{false,true}) {
+    const auto graph=Graph(1,false,true,0,true,false,nullish,false,true);
+    const auto plan=std::get<EvaluationPlan>(BuildEvaluationPlan(graph,kBudget));
+    test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(graph,plan,kBudget)));
+  }
+  for(bool nullish:{false,true}) for(bool copies:{false,true}) for(bool split:{false,true}) {
+    const auto graph=Graph(1,copies,split,7,false,false,nullish,false,true);
+    const auto plan=Plan(graph,1);Tree(graph,plan);
+    test::Check(plan.logical_reference_routes.size()==1 && !plan.logical_reference_routes.front().prefixes.empty());
+    auto wrong=plan;wrong.logical_reference_routes.front().prefixes.clear();
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
+    wrong=plan;wrong.logical_reference_routes.front().prefixes.front()={UINT32_MAX};
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
+    wrong=plan;wrong.logical_reference_routes.front().prefixes.push_back(wrong.logical_reference_routes.front().prefixes.front());
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
+  }
+}
+int main(){Scoped();for(bool nullish:{false,true}){for(bool nested:{false,true})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}){const auto graph=Graph(1,copies,split,shift,false,false,nullish,nested);const auto plan=Plan(graph,1);if(!shift)Tree(graph,plan);}Mutations(nullish);Scale(nullish);}}

@@ -318,7 +318,10 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
   for (std::size_t root = 0; root < regions.size(); ++root) {
     budget.Step(); const auto& first = regions[root];
     const auto truth = branch_truths[first.branch.value];
-    if (first.parent || !first.complete_phi || first.logical || !first.consequent ||
+    // Completeness belongs to this original phi, even when its whole result
+    // is an arm of another selection. Containment restricts execution; it does
+    // not invalidate the independently closed retained/fallback partition.
+    if (!first.complete_phi || first.logical || !first.consequent ||
         !truth || !joint_values[truth->value.value]) continue;
     const auto& joint = joints[*joint_values[truth->value.value]];
     std::size_t pending = 1, count = 0; tasks[0] = {root, kAll};
