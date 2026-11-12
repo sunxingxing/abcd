@@ -3586,7 +3586,61 @@ void CatchActivationOrder() {
   for(const auto& reference:flow.references)if(reference.kind==FlowReferenceKind::kRead&&reference.binding!=SymbolId{0})
     Check(initialized.Completed(reference.binding,reference.point));
 }
+void DefinitionQueries() {
+  for (bool reverse : {false,true}) for (unsigned mask=0; mask<512; ++mask) {
+    const unsigned edges=mask|6U;  // All nodes reachable; remaining edges vary.
+    RecoveryFlow flow{}; flow.events.resize(3);
+    flow.bindings={{BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate}};
+    const auto point=[&](unsigned i){return FlowPoint{reverse?2-i:i};};
+    flow.entry=point(0); flow.terminal=point(2);
+    for (unsigned i=0;i<2;++i) {
+      flow.events[point(i).value].definition=FlowDefinitionId{i};
+      flow.definitions.push_back({point(i),{0},FlowDefinitionKind::kAssignment});
+    }
+    for(unsigned i=0;i<9;++i) if(edges&(1U<<i)) Link(flow,point(i/3).value,point(i%3).value);
+    const std::array<LiveBinding,3> queries{{{point(1),{0}},{point(2),{0}},{point(2),{0}}}};
+    // Independent finite execution states: the query observes incoming state;
+    // a write becomes visible only on outgoing completion edges.
+    std::array<std::array<bool,3>,3> seen{}; seen[0][2]=true;
+    std::vector<std::pair<unsigned,unsigned>> pending{{0,2}};
+    while(!pending.empty()) {
+      const auto [at,state]=pending.back();pending.pop_back();const auto output=at<2?at:state;
+      for(unsigned to=0;to<3;++to) if((edges&(1U<<(at*3+to)))&&!seen[to][output]) {
+        seen[to][output]=true;pending.push_back({to,output});
+      }
+    }
+    std::vector<ReachingDefinition> expected;
+    for(unsigned at=1;at<3;++at)for(unsigned d=0;d<2;++d)if(seen[at][d])expected.push_back({point(at),{d}});
+    std::sort(expected.begin(),expected.end());
+    const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow,{},queries));
+    const auto definitions=std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,{},queries));
+    Check(definitions.reads==expected);
+    const auto plain=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
+    Check(std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,plain)).reads.empty());
+    Check(std::get<TreeStructureError>(AnalyzeFlowDefinitions(flow,plain,{},queries))==TreeStructureError::kOwnership);
+    const auto demand=std::get<FlowDemand>(AnalyzeFlowDemand(flow));
+    Check(std::none_of(demand.definitions.begin(),demand.definitions.end(),[](auto x){return x!=0;}));
+  }
+  std::uint64_t previous=0;
+  for(unsigned count:{200U,201U,400U,800U}) {
+    RecoveryFlow flow{};flow.events.resize(count*2);flow.entry={0};flow.terminal={count*2-1};
+    flow.bindings={{BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate}};
+    std::vector<LiveBinding> queries;
+    for(unsigned i=0;i<count;++i){flow.events[2*i].definition=FlowDefinitionId{i};flow.definitions.push_back({{2*i},{0},FlowDefinitionKind::kAssignment});queries.push_back({{2*i+1},{0}});}
+    for(unsigned i=1;i<flow.events.size();++i)Link(flow,i-1,i);
+    const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow,{},queries));
+    const auto defs=std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,{},queries));
+    Check(defs.reads.size()==count);for(unsigned i=0;i<count;++i)Check(defs.reads[i]==ReachingDefinition{{2*i+1},{i}});
+    const auto work=live.work+defs.work;if(previous)Check(work<3*previous);previous=work;
+    Check(std::holds_alternative<FlowLiveness>(AnalyzeFlowLiveness(flow,{live.allocated_bytes,live.work},queries)));
+    Check(std::holds_alternative<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,{defs.allocated_bytes,defs.work},queries)));
+    Check(std::get<TreeStructureError>(AnalyzeFlowLiveness(flow,{live.allocated_bytes,live.work-1},queries))==TreeStructureError::kWorkLimit);
+    Check(std::get<TreeStructureError>(AnalyzeFlowDefinitions(flow,live,{defs.allocated_bytes-1,defs.work},queries))==TreeStructureError::kResourceLimit);
+  }
+}
 int main(int argc,char** argv){
+  DefinitionQueries();
+  if(argc==2&&std::string_view(argv[1])=="--definition-queries")return 0;
   CatchBeforeCleanup();
   if(argc==2&&std::string_view(argv[1])=="--prerequisites"){PassPrerequisites();StablePassAttempts();return 0;}
   InitializationUnitCapability();

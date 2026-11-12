@@ -3971,3 +3971,17 @@ Effectful reads, retained snapshots, control and source protocol boundaries stay
 visible. Snapshot equality, handler identity, retained-source availability and
 boundary dominance remain independently checked; no catch state is discarded.
 Early getter/module-read scheduling remains an explicit unresolved boundary.
+
+### 2026-11-13: suspension-root catch saves and exact incoming definitions
+
+A native suspension at the shared group's root no longer fails an unconditional
+suspension ban. The root requirement preserves the actual continuation boundary;
+embedding a staged suspension into a later consumer remains an implementation
+gap. Group entry, handler, operand availability and snapshot proofs still apply.
+The recovery verifier replaces its one-write-per-statement restriction with
+common reaching-definition queries at each throwing action. Sequential writes
+may share a statement, while competing incoming definitions remain rejected.
+Private identity, lifetime availability, handler routing and execution-count
+checks remain. Conditional-RHS catch staging and generator callable envelopes
+are separate unresolved representation gaps; no fixed opcode/layout pattern was
+added to admit them.

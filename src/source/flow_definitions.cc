@@ -33,13 +33,22 @@ std::variant<FlowReadCoverage,TreeStructureError> AnalyzeFlowReadCoverage(
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
 }
 std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
-    const RecoveryFlow& flow,const FlowLiveness& live,analysis::SemanticBudget allowance) {
+    const RecoveryFlow& flow,const FlowLiveness& live,analysis::SemanticBudget allowance,
+    std::span<const LiveBinding> queries) {
   using Error=TreeStructureError;
   try {
     TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);
     const auto less=[&](const ReachingDefinition& a,const ReachingDefinition& b){budget.Step();return a<b;};
     std::pmr::set<ReachingDefinition,decltype(less)> facts(less,&memory),reads(less,&memory);
     std::pmr::vector<ReachingDefinition> pending(&memory);
+    std::vector<LiveBinding> observed; budget.Array(observed, queries.size());
+    std::copy(queries.begin(), queries.end(), observed.begin());
+    const auto query_less = [&](LiveBinding a, LiveBinding b) { budget.Step(); return a < b; };
+    std::sort(observed.begin(), observed.end(), query_less);
+    for (const auto query : observed) {
+      budget.Step(); RequireTree(query.point.value < flow.events.size() && query.binding.value < flow.bindings.size(), Error::kOwnership);
+      RequireTree(std::binary_search(live.live_in.begin(), live.live_in.end(), query, query_less), Error::kOwnership);
+    }
     const auto add=[&](ReachingDefinition fact) {
       const LiveBinding key{fact.point,flow.definitions[fact.definition.value].binding};
       const auto found=std::lower_bound(live.live_in.begin(),live.live_in.end(),key,
@@ -58,7 +67,7 @@ std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
       budget.Step();const auto fact=pending.back();pending.pop_back();
       const auto binding=flow.definitions[fact.definition.value].binding;
       const auto& event=flow.events[fact.point.value];
-      if(event.read==binding)reads.insert(fact);
+      if(event.read==binding || std::binary_search(observed.begin(), observed.end(), LiveBinding{fact.point,binding}, query_less))reads.insert(fact);
       if(event.definition&&flow.definitions[event.definition->value].binding==binding)continue;
       for(auto edge=event.outgoing;edge;edge=flow.edges[*edge].outgoing) {
         budget.Step();if(flow.TransferBinding(binding,flow.edges[*edge])!=FlowUnitTransfer::kEnded)

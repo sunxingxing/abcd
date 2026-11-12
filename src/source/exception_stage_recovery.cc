@@ -4,6 +4,7 @@
 
 #include "flow_dominance.h"
 #include "flow_motion.h"
+#include "flow_definitions.h"
 #include "exception_copy_emission.h"
 
 namespace abcd::source {
@@ -21,10 +22,12 @@ void VerifyExceptionStageRecovery(const RecoveryFlow& flow, TreeCheckBudget& bud
   std::vector<Saved> saved;
   budget.Admit(flow.definitions.size(), sizeof(Saved)); saved.reserve(flow.definitions.size());
   budget.Admit(saved.capacity() - flow.definitions.size(), sizeof(Saved));
-  struct Write { StmtId owner; SymbolId binding; FlowDefinitionId definition; };
-  std::vector<Write> writes;
-  budget.Admit(flow.definitions.size(), sizeof(Write)); writes.reserve(flow.definitions.size());
-  budget.Admit(writes.capacity() - flow.definitions.size(), sizeof(Write));
+  struct Expected { LiveBinding query; FlowDefinitionId definition; };
+  std::vector<Expected> expected_states;
+  std::vector<LiveBinding> state_queries;
+  budget.Array(expected_states, flow.original->exception_stages.size());
+  budget.Array(state_queries, flow.original->exception_stages.size());
+  std::size_t state_count = 0;
   for (std::size_t d = 0; d < flow.definitions.size(); ++d) {
     budget.Step(); const auto& definition = flow.definitions[d];
     if (definition.original && std::holds_alternative<OriginalSavedDefinition>(definition.original->origin))
@@ -33,15 +36,9 @@ void VerifyExceptionStageRecovery(const RecoveryFlow& flow, TreeCheckBudget& bud
       need(!definitions[definition.write->value]);
       definitions[definition.write->value] = FlowDefinitionId{static_cast<std::uint32_t>(d)};
     }
-    if (const auto owner = flow.events[definition.point.value].owner)
-      writes.push_back({*owner, definition.binding, FlowDefinitionId{static_cast<std::uint32_t>(d)}});
   }
   const auto saved_key = [](const Saved& row) { return std::pair{row.input, row.binding}; };
   std::sort(saved.begin(), saved.end(), [&](const auto& a, const auto& b) { budget.Step(); return saved_key(a) < saved_key(b); });
-  const auto key = [](const Write& write) { return std::pair{write.owner, write.binding}; };
-  std::sort(writes.begin(), writes.end(), [&](const auto& a, const auto& b) {
-    budget.Step(); return key(a) < key(b);
-  });
   enum class BoundaryKind : std::uint8_t { kStage, kExpression };
   struct Boundary { ExprId root; BoundaryKind kind; };
   std::vector<std::optional<Boundary>> boundaries;
@@ -54,10 +51,10 @@ void VerifyExceptionStageRecovery(const RecoveryFlow& flow, TreeCheckBudget& bud
     else { previous = Boundary{root, kind}; queries[query_count++] = point; }
   };
   // Current source expression evaluation is indivisible by statements. With a
-  // private slot, its dominating prefix write and absence of competing writes
-  // in that evaluation prove the exact reaching snapshot at every throw. The
+  // private slot, its dominating prefix write and the reaching definition
+  // at each throw prove the exact snapshot, including resume-throw ports. The
   // owner comes from current flow, including trial projections, not raw PCs.
-  // One shared write index avoids per-copy/per-variable graph traversals.
+  // Shared sparse liveness/definition queries avoid per-copy graph traversals.
   for (const auto& stage : flow.original->exception_stages) {
     budget.Step(); need(stage.assignment.value < definitions.size());
     need(stage.edge.value < flow.original->edges.size());
@@ -109,15 +106,37 @@ void VerifyExceptionStageRecovery(const RecoveryFlow& flow, TreeCheckBudget& bud
     need(order.Dominates(definition.point, entry));
     boundary(definition.point, stage.root, BoundaryKind::kStage);
     boundary(entry, stage.root, BoundaryKind::kExpression);
-    const auto wanted = std::pair{*owner, definition.binding};
-    const auto begin = std::lower_bound(writes.begin(), writes.end(), wanted,
-        [&](const auto& a, auto b) { budget.Step(); return key(a) < b; });
-    const auto end = std::upper_bound(begin, writes.end(), wanted,
-        [&](auto a, const auto& b) { budget.Step(); return a < key(b); });
-    // At most the same prefix definition may now be inside the expression.
-    need(end - begin <= 1 && (begin == end || begin->definition == *id));
+    // Current statement ownership may contain several sequential saves after
+    // snapshot forwarding. Query the exact incoming definition at each throw,
+    // rather than assuming one write per enclosing expression statement.
+    const LiveBinding query{action->before, definition.binding};
+    state_queries[state_count] = query;
+    expected_states[state_count++] = {query, *id};
     const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
     need(handler && action->exceptions.thrown == *handler && !action->exceptions.finalizer);
+  }
+  state_queries.resize(state_count); expected_states.resize(state_count);
+  auto live_built = AnalyzeFlowLiveness(flow, budget.Remaining(), state_queries);
+  if (const auto* error = std::get_if<Error>(&live_built)) throw *error;
+  const auto& live = std::get<FlowLiveness>(live_built);
+  budget.Admit(live.allocated_bytes, 1); budget.Step(live.work);
+  std::vector<std::uint8_t> queried; budget.Array(queried, flow.bindings.size());
+  for (const auto query : state_queries) { budget.Step(); queried[query.binding.value] = 1; }
+  for (const auto query : live.unavailable) { budget.Step(); need(!queried[query.binding.value]); }
+  auto reaching_built = AnalyzeFlowDefinitions(flow, live, budget.Remaining(), state_queries);
+  if (const auto* error = std::get_if<Error>(&reaching_built)) throw *error;
+  const auto& reaching = std::get<FlowDefinitions>(reaching_built);
+  budget.Admit(reaching.allocated_bytes, 1); budget.Step(reaching.work);
+  std::vector<Expected> observed; budget.Array(observed, reaching.reads.size());
+  for (std::size_t i = 0; i < reaching.reads.size(); ++i) {
+    budget.Step(); const auto fact = reaching.reads[i];
+    observed[i] = {{fact.point, flow.definitions[fact.definition.value].binding}, fact.definition};
+  }
+  const auto less = [&](const Expected& a, const Expected& b) { budget.Step(); return a.query < b.query; };
+  std::sort(observed.begin(), observed.end(), less);
+  for (const auto expected : expected_states) {
+    budget.Step(); const auto range = std::equal_range(observed.begin(), observed.end(), expected, less);
+    need(range.second - range.first == 1 && range.first->definition == expected.definition);
   }
   // Static dominance alone would permit one stage outside a repeated loop.
   // Pair universal boundary histories in BOTH directions, through every normal

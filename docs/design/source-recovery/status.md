@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：await 根节点与 catch 到达定义（2026-11-13，Codex）
+
+- 接续 `623cbb30`。统一 catch 保存允许原生挂起节点作为表达式根；保留
+  resume/throw/return 边界，不允许把带保存的挂起点融合到后续 consumer。
+  保存来源、handler、可用性、支配及逐次执行证明全部保留。变量恢复通过
+  公共稀疏数据流查询每个异常入口的实际到达定义，替代“一条语句最多一次
+  保存写入”的布局限制；证明查询不产生可观察读取或增加死代码需求。
+- 最终整包 **13,974 条：完整 12,203，拒绝 1,716，非执行 55**。新增记录
+  **4078812 DownloadUtil**，回退 **0**；原有 12,202 份完整源码文本全部相同，
+  全部输出语法通过。新增源码经静态检查，未声称完成整应用 Ark 运行验收。
+- 新增 SDK/API12 default/O0 四配置旧 CLI 均拒绝、新 CLI 均完整；每配置
+  **3,240** 个运行差分通过，覆盖原始值/thenable、resolve/reject、getter、
+  回调效果、任意异常值、receiver、catch 保存和 0/1/2/200/201 次循环。
+  六个语法合法的语义变异全部检出。生成器 callable envelope 仍为开放缺口，
+  没有计入本次通过配置。
+- 原生公共查询测试以有限状态 oracle 对照 **1,024** 个图/arena 变体，包含
+  分支、回边、同点写入前观察、重复查询、需求隔离和 200/201/400/800、预算
+  边界。三个原生专项通过。全部目标重建后固定回归 **67/67**（171.67 秒）；
+  编译回归 **85 组、205 个 ABC**（28.622 秒）通过。第一次并行重建/测试出现
+  stale-producer 失败及构建别名错误，已修正并串行重跑；不采用初次结果。
+- 本轮无优化调试确认原目标 3902805／3903441 的旧失败实际在 root await
+  op21，而非 module read op15。现推进到短路 RHS op64／pc201 的 catch
+  staging，仍拒绝；尚需证明保存赋值在条件右侧的惰性执行位置。查询的生命期
+  检查仍保守拒绝存在 unavailable 事实的保存 cell，尚无分区生命期查询。
+- 导出、合并和语法检查 **433.7 秒**，两个 CLI 峰值 RSS 保守合计
+  **503,070,720 字节**。冻结 CLI SHA-256
+  `61fc1dcf764789da657094d63f0b2a4bc2f8a93d5f7b1669209482913ca22393`；
+  输入仍为 114,709,204 字节，SHA-256
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-stage-availability/`：final-validation 的
+  big-final、comparison、failure-changes、big-final-summary、identities；
+  fixture-comparison、mutations、fixed-build-final、fixed-tests-final、
+  compiled-tests-final；debug、boundary、projection-debug 定位日志。
+  仅清理已逐一校验的分片重复输出和输入副本，对相同输出硬链接去重。
+  原始 ABC 和 `sample.tar.gz` 未修改。字段/全局/签名/函数体 gate 仍开放，
+  广域 full-corpus/RSS 仍暂停；**big.abc 尚未完成**。
+
 ## big.abc：纯内联操作的 catch 保存边界（2026-11-13，Codex）
 
 - 接续 `55b07640`。统一 catch 保存区间不再被已内联纯操作的旧 SSA 定义位置

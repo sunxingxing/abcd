@@ -5312,7 +5312,8 @@ already-inline, effect-free, eager expressions with no control or separate sourc
 protocol (direct/pure EvaluationShape). Retained snapshots, reads with effects,
 control, guards, suspension and protocol operations remain boundaries. Existing
 original-handler and snapshot equality, retained-value availability at the chosen
-entry, dominance of every real boundary and no-suspension requirements remain.
+entry and dominance of every real boundary remain. Suspension retains its native
+continuation boundary, as detailed in the following section.
 The emitted save still has explicit coverage for every original throw copy.
 This uses the established evaluation schedule; it does not independently license
 moving a pure operation or discard phi storage/identity checks.
@@ -5324,6 +5325,35 @@ existing EvaluationShape/effect model; no dependency or license change. Native
 three-profile and 200/201/400/800 tests include early pure conditions and forged
 stage entries. Compiler default/O0/API12 oracles cover coercions, branch choice,
 getter/call/receiver order, arbitrary exceptions and catch-visible values. An
-early effectful producer and the investigated big.abc record's earlier module
-read still retain their original boundary and may refuse; they are explicit
-remaining scheduling gaps, not evidence that those source programs are invalid.
+early effectful producer still retains its original boundary and may refuse.
+The investigated big.abc module read remains a real boundary; precise unoptimized
+debugging subsequently located its next refusal at the root await, not that
+module read. Remaining scheduling gaps do not make the source program invalid.
+
+## Catch saves at native suspension roots (2026-11-13)
+
+A uniform catch group may end at a retained native suspension. Its private save
+is invocation-local and survives native resume-next/throw/return ports; all
+existing same-handler, snapshot-identity, availability and boundary-dominance
+proofs still apply. A suspension inside another group's consumer remains refused:
+this change does not prove moving a staged suspension into later operands.
+
+Source snapshot forwarding can combine sequential saves in one statement. The
+verifier now queries the shared sparse liveness and reaching-definition analyses
+at each original action's incoming port and requires exactly the original saved
+definition. Queries are typed (FlowPoint, SymbolId), observe before same-point
+writes, and are proof roots only: observable demand is unchanged. Private-cell,
+source identity, handler, dominance and bidirectional per-execution boundary
+checks remain independent. Queried cells with unavailable lifetime facts remain
+conservatively refused; lifetime-partitioned stage queries are not implemented.
+
+Provenance is the existing compiler gen/kill worklist and native completion graph;
+no dependency or licensing change. For F live facts, E traversed fact/edge pairs,
+Q queries and D returned definition facts, sparse sets and sorted query indexes
+cost O((F+E+D) log(F+Q+D)) work and O(F+Q+D) storage, plus existing graph traversal.
+Dense definition/read output is possible and is charged to existing byte/work
+budgets, never truncated. One shared analysis replaces per-statement write
+censuses; there is no per-binding graph walk. Native tests compare 1,024 graph
+variants to a finite-state oracle and exercise 200/201/400/800 and budget limits.
+Four compiler profiles exercise await resolution, rejection, thenable effects,
+catch values and repeated execution against external source oracles.

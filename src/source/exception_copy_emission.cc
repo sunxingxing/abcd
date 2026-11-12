@@ -254,7 +254,13 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     if (!StagingBoundary(graph, plan, OpId{static_cast<std::uint32_t>(i)})) continue;
     Require(order.dominators.Dominates({start.block.value}, {op.block.value}) &&
         (start.block != op.block || start.order <= op.order));
-    Require(!std::holds_alternative<ValueAwait>(op.operation) && !std::holds_alternative<ValueYield>(op.operation));
+    // A root suspension keeps its native resume/throw/return boundary. Its
+    // private catch save is established before evaluating the operand and
+    // survives in the invocation frame. A group owning post-resume operands
+    // still needs a separate continuation proof; do not absorb that boundary.
+    const auto shape = DescribeEvaluation(op.operation);
+    if (shape && shape->source == SourceEvaluation::kSuspending)
+      Require(shared.root == OpId{static_cast<std::uint32_t>(i)});
     if (op.exceptional == ExceptionalCompletion::kImpossible) continue;
     const auto& representative = std::get<ThrowCopies>(plan.exceptions->placements[shared.bundle]);
     Require(snapshots[i] && snapshots[i] == snapshots[representative.operation.value]);

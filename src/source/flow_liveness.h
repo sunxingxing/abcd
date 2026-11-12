@@ -40,7 +40,8 @@ struct FlowDemand {
 // One shared sparse worklist; no per-binding graph reconstruction. A live
 // definition is not permission to move storage, and a dead definition is not
 // permission to remove its RHS effects or its lexical initialization.
+// Extra incoming-value queries are proof roots, never observable demand.
 [[nodiscard]] std::variant<FlowLiveness,TreeStructureError> AnalyzeFlowLiveness(
-    const RecoveryFlow&,analysis::SemanticBudget = {});
+    const RecoveryFlow&,analysis::SemanticBudget = {}, std::span<const LiveBinding> queries = {});
 }
 #endif
