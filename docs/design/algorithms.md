@@ -4928,3 +4928,51 @@ The scoped-call work counters are 9,870,255 / 9,919,150 / 19,994,230 /
 and an execution oracle observing skipped getters, exceptions, method replacement,
 receiver identity and literal field order. These tests do not close the separate
 conditional object-construction gap or establish whole-big.abc acceptance.
+
+### Native selection-arm event coverage (2026-11-13)
+
+`SelectionArmCoverage` separates whole-arm event coverage from the existing
+allocation-to-phi interval proof. It is an internal normal-flow index awaiting
+integration with conditional-literal dependency discovery; it does not currently
+change source recovery or authorize expression publication. Inputs are verified
+SSA/evaluation placements and corresponding selection regions. Fields belong to
+their original literal allocation, native operands to their actual use owner,
+and selected phi values remain distinct nodes. A published selection connects
+its original predicate branches to that phi. Unpublished selections and rooted
+statements acquire no native parent.
+
+The implementation reuses the project's verified value-flow dominator index.
+Iterative functional-forest ordering detects cycles; one reverse accumulation
+computes event counts and minimum/maximum dominator coordinates for each node.
+A prefix census of all original non-control events makes an arm query constant
+work: the native allocation subtree must lie entirely in the entry target's
+dominated range and have exactly its event count. This catches foreign effects
+before allocation as well as detached fields/predicates. Alias/elided transports
+are omitted through existing verified placements. Snapshot expressions retain
+their owning occurrence; the census does not itself justify other snapshot uses.
+
+For O operations, V values, B blocks, E edges, D literal definitions and P
+selection predicates, additional indexing is O(O+V+B+E+D+P) time and space,
+plus one existing VerifyValueFlow invocation. Q queries add O(Q) work. There is
+no per-allocation graph walk or per-depth repeated scan. Storage and work are
+charged before use; temporary forest storage is destroyed before crediting it.
+There is no imported code, dependency or licensing change. Provenance is the
+standard functional-forest postorder and dominator interval/prefix-count method,
+implemented locally; maintenance belongs to source selection/evaluation.
+
+The census deliberately does NOT prove unique original exit, branch semantics,
+effect/exception order, scope, availability or expression readiness during
+candidate discovery. It currently accepts only a single incoming normal entry;
+that is an implementation boundary, not a language rule. Phased flow, dynamic
+publication updates, and provisional candidate ownership are not implemented.
+The eventual consumer must retain the common control/interval proofs and must
+not present census success as a complete native-expression certificate.
+
+`phi_literal_evaluation_test` exercises real decoded SSA with copies, register
+shifts and jump splitting. A debugger before allocation allows the inner object
+interval proof but rejects whole-arm coverage. Removing a field/selection owner
+also rejects coverage. Exact work/byte budgets succeed; each one-unit-short
+budget yields the corresponding typed exhaustion. At 200/201/400/800 independent
+constructions, indexed coverage including queries charges
+221529/222636/442929/885729 work units. These are deterministic counters, not
+latency, RSS or an end-to-end arbitrary-nesting acceptance result.
