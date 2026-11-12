@@ -1,4 +1,7 @@
 #include "constructor_event_view.h"
+#include "evaluation_aliases.h"
+#include "selection_construction.h"
+#include "selection_arm_coverage.h"
 #include "literal_arm_view.h"
 #include "reference_arguments.h"
 #include "logical_regions.h"
@@ -247,8 +250,19 @@ namespace {
 
 std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const ModuleEvaluationIndex& modules, TreeCheckBudget& budget,
-    std::span<const JointSelectionUse> joints) {
+    std::span<const JointSelectionUse> joints, ConstructionArmDiscovery construction_mode) {
   std::vector<SelectionRegion> result;
+  std::vector<std::uint8_t> published;
+  if (construction_mode == ConstructionArmDiscovery::kPublished && !evaluation.construction_branches.empty()) {
+    RequireTree(evaluation.logical_values.size() == graph.values.size() &&
+        (evaluation.logical_objects.empty() || evaluation.logical_objects.size() == graph.ops.size()), TreeStructureError::kOwnership);
+    budget.Array(published, graph.ops.size());
+    for (const auto branch : evaluation.construction_branches) {
+      budget.Step(); RequireTree(branch.value < graph.ops.size() && !published[branch.value] &&
+          evaluation.operations[branch.value].kind == EvaluationKind::kLogicalValue, TreeStructureError::kOwnership);
+      published[branch.value] = 1;
+    }
+  }
   const ReferenceArguments references(graph, evaluation, budget);
   std::optional<LiteralArmIndex> literal_arms;
   std::optional<ConstructorEventView> constructors;
@@ -453,7 +467,46 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   std::vector<std::size_t> chained_prefixes;
   budget.Array(chained_prefixes,control.nodes.size());
   budget.Array(predicate_prefixes,control.nodes.size());
-  struct Path { std::optional<WorkBlockId> block; WorkBlockId join; std::optional<EdgeId> incoming; std::optional<std::size_t> child; bool suffix = false; EdgeId entry; std::optional<std::size_t> prefixes; };
+  std::vector<ControlId> construction_tails;
+  std::vector<std::uint8_t> construction_allocations, construction_control;
+  const auto construction = [&](std::optional<ControlId> at, EdgeId entry)
+      -> std::optional<SelectionConstructionArm> {
+    if (!at || !evaluation.literals) return {};
+    if (construction_tails.empty()) {
+      construction_tails = ArmTails(control, &budget);
+      budget.Array(construction_control, control.nodes.size());
+      // A native expression cannot absorb an unrepresented loop/transfer.
+      // Event equality alone says nothing about divergence. The verified
+      // control forest supplies containment; summarize every subtree once.
+      for (const auto id : order) {
+        budget.Step(); const auto& part = control.nodes[id.value];
+        bool covered = std::holds_alternative<std::monostate>(part.synthetic) ||
+            std::holds_alternative<ControlForward>(part.synthetic);
+        const auto include = [&](std::optional<ControlId> child) { if (child && !construction_control[child->value]) covered = false; };
+        include(part.next);
+        if (part.arms) { include(part.arms->taken); include(part.arms->fallthrough); }
+        if (part.decision) include(part.decision->evaluate);
+        construction_control[id.value] = covered;
+      }
+      budget.Array(construction_allocations, graph.ops.size());
+      for (const auto& object : evaluation.literals->objects) {
+        budget.Step(); construction_allocations[object.allocation.value] = 1;
+      }
+    }
+    if (!construction_control[at->value]) return {};
+    const auto& tail = control.nodes[construction_tails[at->value].value];
+    const auto& block = graph.blocks[tail.block.value];
+    if (tail.arms || tail.decision || !std::holds_alternative<std::monostate>(tail.synthetic) || block.edge_count != 1) return {};
+    const auto exit = block.first_edge;
+    if (!edge_inputs[exit.value]) return {};
+    const auto input = *edge_inputs[exit.value];
+    const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[input.value].operand);
+    const auto* value = std::get_if<ValueId>(&operand);
+    const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+    if (!origin || !construction_allocations[origin->op.value]) return {};
+    return SelectionConstructionArm{*at, origin->op, input, entry, exit};
+  };
+  struct Path { std::optional<WorkBlockId> block; WorkBlockId join; std::optional<EdgeId> incoming; std::optional<std::size_t> child; bool suffix = false; EdgeId entry; std::optional<std::size_t> prefixes; std::optional<SelectionConstructionArm> construction; };
   const auto path = [&](std::optional<ControlId> at, EdgeId entry) -> std::optional<Path> {
     const auto original_entry = entry;
     if (!at) {
@@ -635,14 +688,28 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (!decision_closed) continue;
     }
     const auto& last = graph.blocks[tail->block.value];
-    const auto taken = node.decision
+    auto taken = node.decision
         ? path(node.arms->taken ? node.arms->taken : node.arms->fallthrough,
             {block.first_edge.value + (node.arms->taken ? 0U : 1U)})
         : path(node.arms->taken, block.first_edge);
-    const auto other = node.decision
+    auto other = node.decision
         ? path(shared_taken ? tail->arms->fallthrough : tail->arms->taken,
             {last.first_edge.value + (shared_taken ? 1U : 0U)})
         : path(node.arms->fallthrough, {block.first_edge.value + 1});
+    // Broad proposals retain original output edges. They are deliberately
+    // distinct from ordinary closed arms: no coverage/movement is implied.
+    const bool discover = construction_mode == ConstructionArmDiscovery::kCandidates ||
+        (!published.empty() && published[branch_id.value]);
+    const auto propose = [&](std::optional<Path>& arm, std::optional<ControlId> at, EdgeId entry) {
+      if (arm || !discover) return;
+      const auto candidate = construction(at, entry); if (!candidate) return;
+      const auto& edge = graph.edges[candidate->exit.value];
+      arm = Path{edge.source, edge.target, candidate->exit, {}, false, entry, {}, candidate};
+    };
+    propose(taken, node.decision ? (node.arms->taken ? node.arms->taken : node.arms->fallthrough) : node.arms->taken,
+        {block.first_edge.value + (node.decision && !node.arms->taken ? 1U : 0U)});
+    propose(other, node.decision ? (shared_taken ? tail->arms->fallthrough : tail->arms->taken) : node.arms->fallthrough,
+        {last.first_edge.value + (node.decision ? (shared_taken ? 1U : 0U) : 1U)});
     if (!taken || !other) continue;
     const auto join = taken->join;
     if (other->join != join || !phis[join.value] || multiple[join.value]) continue;
@@ -658,6 +725,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     const auto yes = (node.decision || positive) ? *taken : *other, no = (node.decision || positive) ? *other : *taken;
     const auto operand = [&](const Path& arm) -> std::optional<SelectionOperand> {
+      if (arm.construction) return SelectionLeaf(ResolveEvaluationOperand(evaluation, graph.uses[arm.construction->input.value].operand));
       if (arm.child) {
         const auto& nested = result[*arm.child];
         if (nested.merged != merged) {
@@ -732,6 +800,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         (no.child && !no.incoming ? leaf_counts[*no.child] : 1);
     auto dependency = branch_id;
     for (const auto& arm : {yes, no}) {
+      if (arm.construction) {
+        const auto& tail = graph.blocks[graph.edges[arm.construction->exit.value].source.value];
+        if (tail.op_count) dependency = std::max(dependency, OpId{tail.first_op.value + tail.op_count - 1});
+        continue;
+      }
       if (arm.child) dependency = std::max(dependency, *result[*arm.child].last_dependency);
       if (!arm.child || arm.suffix) {
         const auto value = std::get<ValueId>(graph.uses[edge_inputs[arm.incoming->value]->value].operand);
@@ -757,6 +830,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         node.decision ? (node.arms->taken ? node.arms->taken : node.arms->fallthrough) : positive ? node.arms->taken : node.arms->fallthrough,
         node.decision ? (shared_taken ? tail->arms->fallthrough : tail->arms->taken) : positive ? node.arms->fallthrough : node.arms->taken,
         leaves == inputs[merged.value] && node.next.has_value(), {}, dependency});
+    const auto construction_count = static_cast<std::size_t>(yes.construction.has_value()) +
+        static_cast<std::size_t>(no.construction.has_value());
+    if (construction_count) {
+      budget.Array(result.back().constructions, construction_count);
+      std::size_t at = 0;
+      for (const auto& arm : {yes, no}) if (arm.construction) result.back().constructions[at++] = *arm.construction;
+    }
     if(!condition_owners.empty()) {
       condition_owners[branch_id.value]=branch_id;
       for(std::size_t c=0;c<condition_count;++c) {budget.Step(); condition_owners[conditions[c].branch.value]=branch_id;}
@@ -801,7 +881,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
 }  // namespace
 std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget, const ExceptionControl* projection,
-    std::span<const JointSelectionUse> joints, bool committed_joints) {
+    std::span<const JointSelectionUse> joints, bool committed_joints, ConstructionArmDiscovery constructions) {
   if (!graph.phases.empty() && control.view == ControlViewKind::kProjection &&
       evaluation.flow == EvaluationFlow::kPhased && control.revision == graph.revision &&
       control.cfg_revision == graph.cfg_revision && evaluation.revision == graph.revision &&
@@ -826,7 +906,7 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
   }
   budget.Admit(modules->allocated_bytes, 1); budget.Step(modules->work);
   if (joints.empty() && committed_joints) joints = evaluation.joint_selection_uses;
-  auto conditional = FindConditionalExpressions(graph, control, evaluation, *modules, budget, joints);
+  auto conditional = FindConditionalExpressions(graph, control, evaluation, *modules, budget, joints, constructions);
   std::vector<std::optional<std::size_t>> selected;
   std::vector<OpId> prefix_branches;
   budget.Array(selected, graph.ops.size()); budget.Array(prefix_branches, control.nodes.size());
@@ -902,6 +982,19 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
   budget.Admit(conditional.size(), sizeof(SelectionRegion));
   regions.insert(regions.end(), std::make_move_iterator(conditional.begin()), std::make_move_iterator(conditional.end()));
   ProjectSelectionLogicals(graph, control, evaluation, regions, budget, joints);
+  BindConstructionPrefixes(graph, control, regions, budget);
+  if (constructions == ConstructionArmDiscovery::kPublished && !evaluation.construction_branches.empty()) {
+    const SelectionArmCoverage coverage(graph, evaluation, regions, budget);
+    std::size_t found = 0;
+    for (const auto& region : regions) {
+      budget.Step(); if (region.constructions.empty()) continue;
+      ++found;
+      for (const auto& arm : region.constructions) {
+        budget.Step(); RequireTree(coverage.Covers(arm.entry, arm.allocation), TreeStructureError::kOwnership);
+      }
+    }
+    RequireTree(found == evaluation.construction_branches.size(), TreeStructureError::kOwnership);
+  }
   return regions;
 }
 std::vector<std::optional<UseId>> FindLogicalLeftInputs(const ValueProgram& graph,

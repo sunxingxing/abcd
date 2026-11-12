@@ -1,0 +1,257 @@
+#include "construction_dependencies.h"
+#include "evaluation_aliases.h"
+#include "evaluation_liveness.h"
+#include "evaluation_plan.h"
+#include "tree_checks.h"
+#include "../analysis/value_flow.h"
+namespace abcd::source {
+namespace {
+using namespace analysis;
+using Node = std::variant<OpId, ValueId>;
+enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
+enum class Role : std::uint8_t { kIgnored, kOperation, kControl, kAllocation, kField, kPhi };
+bool ControlOnly(const ValueOp& op) {
+  return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
+      op.exceptional == ExceptionalCompletion::kImpossible &&
+      (std::holds_alternative<ValueNop>(op.operation) || std::holds_alternative<ValueJump>(op.operation) ||
+       std::holds_alternative<ValueBranch>(op.operation));
+}
+}
+struct ConstructionDependencies::Impl {
+  const ValueProgram& graph;
+  const EvaluationPlan& plan;
+  TreeCheckBudget& budget;
+  DominatorTree dominators;
+  struct Events { std::size_t count = 0; std::optional<std::size_t> first, last; };
+  std::vector<std::optional<Node>> parents;
+  std::vector<Role> roles;
+  std::vector<std::uint8_t> expression, invalid, bad;
+  std::vector<Events> events;
+  std::vector<std::size_t> begin, end, fenwick, prefix;
+  std::vector<std::uint32_t> incoming;
+  std::size_t Slot(const Node& node) const {
+    if (const auto* op = std::get_if<OpId>(&node)) return op->value;
+    return graph.ops.size() + std::get<ValueId>(node).value;
+  }
+  bool Inside(std::size_t root, std::size_t child) const {
+    return begin[root] <= begin[child] && begin[child] < end[root];
+  }
+  bool Native(std::size_t at) const {
+    if (invalid[at]) return false;
+    switch (roles[at]) {
+      case Role::kIgnored: case Role::kControl: return true;
+      case Role::kField: return plan.operations[at].kind == EvaluationKind::kInitializer;
+      case Role::kPhi: {
+        const auto value = at - graph.ops.size();
+        if (plan.logical_values.empty() || !plan.logical_values[value]) return false;
+        const auto& owner = plan.operations[plan.logical_values[value]->value];
+        return owner.kind == EvaluationKind::kLogicalValue && owner.consumer &&
+            (!parents[at] || graph.uses[owner.consumer->value].owner == *parents[at]);
+      }
+      case Role::kAllocation:
+        if (plan.operations[at].kind != EvaluationKind::kInline && plan.operations[at].kind != EvaluationKind::kPhiInput &&
+            plan.operations[at].kind != EvaluationKind::kNestedLiteral) return false;
+        if (!expression[at] && (plan.logical_objects.empty() || !plan.logical_objects[at])) return false;
+        break;
+      case Role::kOperation: break;
+    }
+    const auto& placement = plan.operations[at];
+    switch (placement.kind) {
+      case EvaluationKind::kInline: case EvaluationKind::kPhiInput:
+      case EvaluationKind::kNestedLiteral: case EvaluationKind::kLogicalLeft:
+      case EvaluationKind::kPredicateSnapshot: break;
+      default: return false;
+    }
+    if (!placement.consumer) return false;
+    const auto owner = graph.uses[placement.consumer->value].owner;
+    if (!parents[at] || owner == *parents[at]) return true;
+    // A native tested-and-kept value is evaluated at its predicate occurrence;
+    // the candidate's unique keep phi owns that same expression, not a replay.
+    return (placement.kind == EvaluationKind::kPredicateSnapshot || placement.kind == EvaluationKind::kLogicalLeft) &&
+        std::holds_alternative<ValueId>(*parents[at]) && Inside(Slot(*parents[at]), Slot(owner));
+  }
+  void Refresh(std::size_t at) {
+    budget.Step(); const bool next = !Native(at); if (next == static_cast<bool>(bad[at])) return;
+    bad[at] = next;
+    for (auto p = begin[at] + 1; p < fenwick.size(); p += p & (~p + 1)) {
+      budget.Step(); if (next) ++fenwick[p]; else { RequireTree(fenwick[p] != 0, TreeStructureError::kOwnership); --fenwick[p]; }
+    }
+  }
+  std::size_t Sum(std::size_t at) const {
+    std::size_t sum = 0;
+    for (auto p = at; p; p -= p & (~p + 1)) { budget.Step(); sum += fenwick[p]; }
+    return sum;
+  }
+  Impl(const ValueProgram& graph, const EvaluationPlan& plan, std::span<const SelectionRegion> regions,
+      TreeCheckBudget& budget) : graph(graph), plan(plan), budget(budget) {
+    RequireTree(graph.phases.empty(), TreeStructureError::kOwnership);
+    auto flow = VerifyValueFlow(graph, budget.Remaining());
+    if (const auto* error = std::get_if<ValueAvailabilityError>(&flow)) {
+      if (*error == ValueAvailabilityError::kResourceLimit) throw TreeStructureError::kResourceLimit;
+      if (*error == ValueAvailabilityError::kWorkLimit) throw TreeStructureError::kWorkLimit;
+      throw TreeStructureError::kOwnership;
+    }
+    std::visit([&](auto& checked) {
+      using T = std::decay_t<decltype(checked)>;
+      if constexpr (!std::is_same_v<T, ValueAvailabilityError>) {
+        budget.Admit(checked.allocated_bytes, 1); budget.Step(checked.work); dominators = std::move(checked.dominators);
+      }
+    }, flow);
+    const auto count = graph.ops.size() + graph.values.size();
+    budget.Array(parents, count); budget.Array(roles, count); budget.Array(expression, graph.ops.size());
+    budget.Array(invalid, count); budget.Array(bad, count); budget.Array(events, count);
+    budget.Array(begin, count); budget.Array(end, count); budget.Array(fenwick, count + 1);
+    budget.Array(prefix, graph.blocks.size() + 2); budget.Array(incoming, graph.blocks.size());
+    const auto retained = budget.ActiveBytes();
+    {
+      std::vector<std::optional<OpId>> fields;
+      std::vector<std::optional<UseId>> sole;
+      std::vector<std::optional<ValueId>> keep;
+      std::vector<std::uint8_t> multiple, multiple_keeps;
+      std::vector<Visit> state;
+      std::vector<std::optional<WorkBlockId>> scopes;
+      std::vector<std::size_t> path, order, starts, children, cursor;
+      budget.Array(fields, graph.ops.size()); budget.Array(sole, graph.values.size()); budget.Array(keep, graph.values.size());
+      budget.Array(multiple, graph.values.size()); budget.Array(multiple_keeps, graph.values.size());
+      budget.Array(state, count); budget.Array(scopes, count); budget.Array(path, count); budget.Array(order, count);
+      budget.Array(starts, count + 1); budget.Array(children, count); budget.Array(cursor, count);
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        budget.Step(); const auto& op = graph.ops[i]; const auto kind = plan.operations[i].kind;
+        if (op.life != ValueLife::kLive || kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure) continue;
+        roles[i] = ControlOnly(op) ? Role::kControl : Role::kOperation;
+        if (roles[i] == Role::kOperation) {
+          const auto point = dominators.nodes[op.block.value].begin;
+          events[i] = {1, point, point}; ++prefix[point + 1];
+        }
+      }
+      if (plan.literals) for (const auto& object : plan.literals->objects) {
+        budget.Step(); roles[object.allocation.value] = Role::kAllocation;
+        expression[object.allocation.value] = object.form == LiteralForm::kExpression;
+        for (std::size_t d = 0; d < object.count; ++d) {
+          budget.Step(); const auto field = plan.literals->definitions[object.first + d];
+          fields[field.value] = object.allocation; parents[field.value] = object.allocation; roles[field.value] = Role::kField;
+        }
+      }
+      for (const auto& region : regions) for (const auto& arm : region.constructions) {
+        budget.Step(); scopes[arm.allocation.value] = graph.edges[arm.entry.value].target;
+      }
+      for (std::size_t i = 0; i < graph.uses.size(); ++i) {
+        budget.Step(); const auto& use = graph.uses[i];
+        if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
+        const auto* owner = std::get_if<OpId>(&use.owner);
+        if (owner && roles[owner->value] == Role::kIgnored) continue;
+        const auto operand = ResolveEvaluationOperand(plan, use.operand);
+        const auto* value = std::get_if<ValueId>(&operand); if (!value) continue;
+        const auto* origin = std::get_if<OpResult>(&graph.values[value->value].origin);
+        if (owner && origin && fields[owner->value] == origin->op && i == graph.ops[owner->value].first_use.value) continue;
+        if (sole[value->value]) multiple[value->value] = 1; else sole[value->value] = UseId{static_cast<std::uint32_t>(i)};
+        if (const auto* phi = std::get_if<ValueId>(&use.owner)) {
+          if (keep[value->value] && keep[value->value] != *phi) multiple_keeps[value->value] = 1;
+          else keep[value->value] = *phi;
+        }
+      }
+      const auto use_parent = [&](std::size_t at, ValueId value) {
+        if (sole[value.value] && !multiple[value.value]) parents[at] = graph.uses[sole[value.value]->value].owner;
+        else if (keep[value.value] && !multiple_keeps[value.value]) parents[at] = *keep[value.value];
+      };
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        budget.Step(); if (roles[i] == Role::kIgnored || fields[i]) continue;
+        const auto& placement = plan.operations[i]; const auto& op = graph.ops[i];
+        if (placement.consumer && placement.kind != EvaluationKind::kRoot && placement.kind != EvaluationKind::kLogicalValue)
+          parents[i] = graph.uses[placement.consumer->value].owner;
+        else if (op.result) use_parent(i, ResolveEvaluationValue(plan, *op.result));
+      }
+      for (std::size_t i = 0; i < graph.values.size(); ++i) {
+        budget.Step(); if (graph.values[i].life != ValueLife::kLive || !std::holds_alternative<PhiDefinition>(graph.values[i].origin)) continue;
+        const auto at = graph.ops.size() + i; roles[at] = Role::kPhi; use_parent(at, ValueId{static_cast<std::uint32_t>(i)});
+      }
+      for (const auto& region : regions) {
+        budget.Step(); parents[region.branch.value] = region.merged;
+        for (const auto& condition : region.conditions) { budget.Step(); parents[condition.branch.value] = region.merged; }
+        if (region.logical) for (const auto branch : region.logical->shared_branches) { budget.Step(); parents[branch.value] = region.merged; }
+      }
+      std::size_t ordered = 0;
+      for (std::size_t i = 0; i < count; ++i) {
+        budget.Step(); if (state[i] != Visit::kUnseen) continue;
+        auto at = i; std::size_t depth = 0;
+        while (state[at] == Visit::kUnseen) {
+          budget.Step(); state[at] = Visit::kActive; path[depth++] = at;
+          if (!parents[at]) break;
+          at = Slot(*parents[at]); RequireTree(at < count, TreeStructureError::kOwnership);
+        }
+        const bool cycle = parents[at] && state[at] == Visit::kActive;
+        while (depth) {
+          budget.Step(); at = path[--depth];
+          if (cycle) { parents[at].reset(); invalid[at] = 1; }
+          state[at] = Visit::kDone; order[ordered++] = at;
+        }
+      }
+      // Retained values outside the conditional execution scope are leaves,
+      // not proposed replays. Dominance and the existing storage proof define
+      // this cut; allocation order, PC distance and register identity do not.
+      for (std::size_t n = 0; n < ordered; ++n) {
+        budget.Step(); const auto at = order[n];
+        if (!scopes[at] && parents[at]) scopes[at] = scopes[Slot(*parents[at])];
+        if (!scopes[at] || !parents[at]) continue;
+        std::optional<ValueId> value; WorkBlockId block{};
+        if (at < graph.ops.size()) {
+          if (plan.operations[at].kind != EvaluationKind::kRoot) continue;
+          value = graph.ops[at].result; block = graph.ops[at].block;
+        } else {
+          const auto v = at - graph.ops.size();
+          if (roles[at] != Role::kPhi || (!plan.logical_values.empty() && plan.logical_values[v])) continue;
+          value = ValueId{static_cast<std::uint32_t>(v)}; block = std::get<PhiDefinition>(graph.values[v].origin).block;
+        }
+        if (value && !dominators.Dominates({scopes[at]->value}, {block.value}) && HasRetainedEvaluationValue(graph, plan, *value)) parents[at].reset();
+      }
+      for (std::size_t i = 0; i < count; ++i) { budget.Step(); if (parents[i]) ++starts[Slot(*parents[i]) + 1]; }
+      for (std::size_t i = 1; i < starts.size(); ++i) { budget.Step(); starts[i] += starts[i - 1]; }
+      budget.Step(count); std::copy_n(starts.begin(), count, cursor.begin());
+      for (std::size_t i = 0; i < count; ++i) { budget.Step(); if (parents[i]) children[cursor[Slot(*parents[i])]++] = i; }
+      std::size_t point = 0;
+      for (std::size_t root = 0; root < count; ++root) {
+        budget.Step(); if (parents[root]) continue;
+        std::size_t depth = 1; path[0] = root; begin[root] = point++; cursor[root] = starts[root];
+        while (depth) {
+          budget.Step(); const auto at = path[depth - 1];
+          if (cursor[at] == starts[at + 1]) { end[at] = point; --depth; continue; }
+          const auto child = children[cursor[at]++]; begin[child] = point++; cursor[child] = starts[child]; path[depth++] = child;
+        }
+      }
+      RequireTree(point == count, TreeStructureError::kOwnership);
+      for (auto n = ordered; n; --n) {
+        budget.Step(); const auto at = order[n - 1]; if (!parents[at]) continue;
+        auto& parent = events[Slot(*parents[at])]; const auto& child = events[at]; parent.count += child.count;
+        if (child.first) parent.first = parent.first ? std::min(*parent.first, *child.first) : child.first;
+        if (child.last) parent.last = parent.last ? std::max(*parent.last, *child.last) : child.last;
+      }
+      for (std::size_t i = 0; i < count; ++i) { budget.Step(); bad[i] = !Native(i); fenwick[begin[i] + 1] = bad[i]; }
+      for (std::size_t p = 1; p < fenwick.size(); ++p) {
+        budget.Step(); const auto parent = p + (p & (~p + 1)); if (parent < fenwick.size()) fenwick[parent] += fenwick[p];
+      }
+    }
+    budget.Release(budget.ActiveBytes() - retained);
+    for (std::size_t i = 1; i < prefix.size(); ++i) { budget.Step(); prefix[i] += prefix[i - 1]; }
+    for (const auto& edge : graph.edges) { budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming[edge.target.value]; }
+  }
+  bool Ready(const SelectionConstructionArm& arm) const {
+    budget.Step();
+    if (arm.entry.value >= graph.edges.size() || arm.allocation.value >= graph.ops.size()) return false;
+    const auto start = graph.edges[arm.entry.value].target;
+    const auto range = dominators.nodes[start.value]; const auto& owned = events[arm.allocation.value];
+    return incoming[start.value] == 1 && range.begin && owned.first && owned.last &&
+        *owned.first >= range.begin && *owned.last < range.end &&
+        owned.count == prefix[range.end] - prefix[range.begin] &&
+        Sum(end[arm.allocation.value]) == Sum(begin[arm.allocation.value]);
+  }
+};
+ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, const EvaluationPlan& plan,
+    std::span<const SelectionRegion> regions, TreeCheckBudget& budget) : budget_(budget) {
+  const auto retained = budget.ActiveBytes(); budget.Admit(1, sizeof(Impl));
+  impl_ = std::make_unique<Impl>(graph, plan, regions, budget); bytes_ = budget.ActiveBytes() - retained;
+}
+ConstructionDependencies::~ConstructionDependencies() { impl_.reset(); budget_.Release(bytes_); }
+bool ConstructionDependencies::Ready(const SelectionConstructionArm& arm) const { return impl_->Ready(arm); }
+void ConstructionDependencies::Refresh(OpId op) { impl_->Refresh(op.value); }
+void ConstructionDependencies::Refresh(ValueId value) { impl_->Refresh(impl_->graph.ops.size() + value.value); }
+}

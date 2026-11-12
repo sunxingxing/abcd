@@ -5,6 +5,51 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：条件构造依赖闭合与发布（2026-11-13，Codex）
+
+- 接续 `8ca313a9`。普通选择现在区分构造候选与已发布视图。原始控制/phi
+  输入保留身份，构造臂按共同控制包含关系绑定证明依赖；动态使用森林通过
+  Euler 区间与 Fenwick 点更新检查 native placements 就绪，不固定重跑次数，
+  不按嵌套层数重扫函数。既有 Domain 继续独立检查执行次数、效果/异常顺序，
+  最终 SelectionArmCoverage 从真实 placement 重建整臂事件覆盖。
+- 已发布同 phi 的结构化子选择归属由 parent 森林重建，prefix_parent 只排序。
+  控制摘要另外排除没有额外事件却可能发散的纯控制循环；未表示的控制与单
+  原始出口仍是实现边界。没有加入样本名、opcode 序列或固定寄存器/块布局。
+  算法成本、来源、预算与表示缺口见 algorithms.md 和 shape-restrictions-audit.md。
+- 最终整包 **13,974 条，完整 12,158，拒绝 1,761，非执行 55；新增 4、回退 0，
+  既有完整源码文本变化 0**。新增 NetworkError（4235801）、PermissionTips
+  （4352556）、PopTips（4355838）、RecordTips（4361859），此前均在条件构造
+  参数的成员引用处出现 CallPlanError:4。全部 **12,158** 份源码语法通过。
+- 首轮探索曾有 4 新增、1 回退，未接受。NoteDetailVM.initCommentModel
+  回退来自 ObjectRoute 扩展了字段路径，却未检查新加入构造臂的就绪状态；
+  最终校验正确拒绝，错误映射却误报 memory_limit。现在扩展路径全量检查
+  就绪，结构证明失败归类 ownership，只有真实预算失败归类资源/工作耗尽。
+  最终 NoteDetailVM 源码与原接受版本逐字一致；缩减回归加入四种编译配置。
+- 最终构建、固定回归 **65/65**（172.62 秒）、专项通过；编译样例 **74 组、
+  165 个 ABC**（18.250 秒）通过。新四份 ABC 各 **66,528** 个运行差分用例
+  通过，覆盖嵌套对象、getter/方法替换/receiver、抛错、nullish/falsy/NaN/-0、
+  字段顺序、保留值及扩展路径回归。旧接受二进制拒绝四份新样例；首轮探索
+  二进制在默认/API12 默认配置复现扩展路径回归，两个 O0 原已通过。
+  truthy fallback、重复 getter、receiver、条件范围、字段换序、丢保留读取、
+  延后 callee 七种变异均由明确 AssertionError 检出（exit 1）。
+- 200/201/400/800 项的 coverage work 为 230330/231481/460530/920930，
+  dependency work 为 498451/500951/999333/2003822；整个计划 work 为
+  5788643/5817484/11625035/23348499。复制、寄存器偏移、拆块、外来效果、
+  纯控制循环、撤证、exact/少一预算和存储释放通过。
+- 导出、合并及语法检查 **425.6 秒**；两个 CLI 峰值 RSS 保守合计
+  **506,331,136 字节**。最终 CLI 与验收快照 SHA-256 相同：
+  `154ed82cd5d562f2935fb957df2e47c1ec8f3b0c4b5ee16d208939ffcb456090`。
+  证据根 `build/review/codex-big-arm-candidates/final-validation/`：`big-final/`、
+  `accepted-comparison.json`、`big-final-summary.json`、`identities.json`、
+  `fixed-tests.log`、`focused.log`、`compiled-tests.log`、`fixture-runtime.json`、
+  `fixture-before.json`、`mutations/results.json`。父目录的 `big-final/` 与
+  `exploratory-comparison.json` 是未接受的首轮，不得混用。
+- **目标仍未完成**：NavigationBar 的原始 optional/nullish 联合使用尚不能在
+  内层构造域独立发布，当前 call-route 证书与构造就绪仍有循环依赖。普通
+  nullish 的缩减例现已完整。另有被编译器提升、沿多个原 phi 输入使用的
+  primitive fallback，仍须一般的常量投影/重物化证明，不能忽略 Root 事件。
+  整包迭代仍超过五分钟；未恢复暂停的全语料/RSS，未宣称整应用运行等价。
+
 ## big.abc：整条件臂覆盖索引（2026-11-13，Codex）
 
 - 接续 `97522142`。新增内部 `SelectionArmCoverage`，将整个条件臂的事件
