@@ -687,7 +687,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (flow == EvaluationFlow::kPhased) {
       TreeCheckBudget arm_budget({bytes, work});
       plan.literal_arm_inputs =
-          IndexNestedLiteralInputs(graph, plan, arm_budget);
+          IndexLiteralArmInputs(graph, plan, arm_budget);
       for (std::size_t i = 0; i < plan.literal_arm_inputs.size(); ++i) {
         arm_budget.Step();
         if (!plan.literal_arm_inputs[i]) continue;

@@ -1,0 +1,69 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_literal_consumers/consumers-default.abc",
+   "sha256": "4e4e02033cfa2c95df3b2da72face6e5fbcc5a3a6d341011f2ff34d702a48839",
+   "source": "tests/fixtures/isa/phased_literal_consumers/consumers.js",
+   "source_sha256": "88256ab910c6e7f63a67a84546467b011d2288b729eefabb221e06ab3b3ca4d1",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_literal_consumers/consumers",
+    "--source-file=consumers.js",
+    "--output=tests/fixtures/isa/phased_literal_consumers/consumers-default.abc",
+    "tests/fixtures/isa/phased_literal_consumers/consumers.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_literal_consumers/consumers-o0.abc",
+   "sha256": "e6c64ad42e93d1f9ceaf9d57cfde293f4fd5e47219a625896350c29e52678c80",
+   "source": "tests/fixtures/isa/phased_literal_consumers/consumers.js",
+   "source_sha256": "88256ab910c6e7f63a67a84546467b011d2288b729eefabb221e06ab3b3ca4d1",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_literal_consumers/consumers",
+    "--source-file=consumers.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_literal_consumers/consumers-o0.abc",
+    "tests/fixtures/isa/phased_literal_consumers/consumers.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_literal_consumers/consumers-api12-default.abc",
+   "sha256": "e997a3a56b8b4a2b219b60308ad7483bb435e38201302765aec1ce791fad5fa0",
+   "source": "tests/fixtures/isa/phased_literal_consumers/consumers.js",
+   "source_sha256": "88256ab910c6e7f63a67a84546467b011d2288b729eefabb221e06ab3b3ca4d1",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_literal_consumers/consumers",
+    "--source-file=consumers.js",
+    "--target-api-version=12",
+    "--output=tests/fixtures/isa/phased_literal_consumers/consumers-api12-default.abc",
+    "tests/fixtures/isa/phased_literal_consumers/consumers.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_literal_consumers/consumers-api12-o0.abc",
+   "sha256": "4961e4a44986b0a586b4cf5d3a3b6aeaefa1f430908324c8a951aaf30678725d",
+   "source": "tests/fixtures/isa/phased_literal_consumers/consumers.js",
+   "source_sha256": "88256ab910c6e7f63a67a84546467b011d2288b729eefabb221e06ab3b3ca4d1",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_literal_consumers/consumers",
+    "--source-file=consumers.js",
+    "--target-api-version=12",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_literal_consumers/consumers-api12-o0.abc",
+    "tests/fixtures/isa/phased_literal_consumers/consumers.js"
+   ]
+  }
+ ]
+}

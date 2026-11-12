@@ -50,11 +50,11 @@ class LiteralArmIndex {
   std::uint64_t accounted_work_ = 0;
   LiteralArmResult Derive(analysis::OpId, analysis::EdgeId, analysis::UseId);
 };
-// Only unmet member references seed this extension: a selected phi is stored
-// by a private outer literal whose sole external observation is that argument.
+// Certify private construction occurrences on their original phi edges,
+// independently of the eventual consumer of the merged value.
 // Returns certified original phi occurrences; no names or placements allocated.
 [[nodiscard]] std::vector<std::optional<analysis::UseId>>
-IndexNestedLiteralInputs(const analysis::ValueProgram&, const EvaluationPlan&,
+IndexLiteralArmInputs(const analysis::ValueProgram&, const EvaluationPlan&,
                          TreeCheckBudget&);
 }  // namespace abcd::source
 #endif

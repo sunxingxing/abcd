@@ -1,8 +1,6 @@
 #include "literal_arm_view.h"
 
-#include "call_plan.h"
 #include "evaluation_aliases.h"
-#include "logical_evaluation.h"
 
 namespace abcd::source {
 namespace {
@@ -192,29 +190,17 @@ void LiteralArmIndex::Verify(const LiteralArmView& supplied) {
   if (!expected || *expected != supplied) throw LiteralEventError::kCorrespondence;
 }
 
-std::vector<std::optional<UseId>> IndexNestedLiteralInputs(
+std::vector<std::optional<UseId>> IndexLiteralArmInputs(
     const ValueProgram& graph, const EvaluationPlan& plan,
     TreeCheckBudget& budget) {
   std::vector<std::optional<UseId>> result;
   if (graph.phases.empty() || !plan.literals || !plan.phis) return result;
-  std::vector<std::optional<OpId>> fields;
-  std::vector<std::optional<UseId>> external;
-  std::vector<std::uint8_t> escaped, seeded, selected;
+  // A private construction's only observation is its original phi edge.
+  // That ownership is independent of how the merged value is later consumed.
+  // Prove every candidate with the shared identity, coverage, order and catch
+  // index; ordinary selection/consumer proofs still decide source placement.
   std::vector<std::optional<EdgeId>> entries;
-  budget.Array(fields, graph.ops.size());
-  budget.Array(external, graph.ops.size());
-  budget.Array(escaped, graph.ops.size());
-  budget.Array(seeded, graph.ops.size());
-  budget.Array(selected, graph.values.size());
   budget.Array(entries, graph.blocks.size());
-  for (const auto& object : plan.literals->objects) {
-    budget.Step();
-    for (std::uint32_t j = 0; j < object.count; ++j) {
-      budget.Step();
-      fields[plan.literals->definitions[object.first + j].value] =
-          object.allocation;
-    }
-  }
   for (std::size_t e = 0; e < graph.edges.size(); ++e) {
     budget.Step();
     const auto& edge = graph.edges[e];
@@ -229,91 +215,26 @@ std::vector<std::optional<UseId>> IndexNestedLiteralInputs(
         v ? std::get_if<OpResult>(&graph.values[v->value].origin) : nullptr;
     return r ? std::optional{r->op} : std::nullopt;
   };
-  for (std::size_t u = 0; u < graph.uses.size(); ++u) {
-    budget.Step();
-    const auto& use = graph.uses[u];
-    if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
-    const auto* owner = std::get_if<OpId>(&use.owner);
-    if (owner &&
-        (plan.operations[owner->value].kind == EvaluationKind::kAlias ||
-         plan.operations[owner->value].kind == EvaluationKind::kElidedPure))
-      continue;
-    const auto p = producer(use.operand);
-    if (!p) continue;
-    if (owner && fields[owner->value] == p && use.role == OperandRole::kBase)
-      continue;
-    if (external[p->value]) escaped[p->value] = 1;
-    external[p->value] = UseId{static_cast<std::uint32_t>(u)};
-  }
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
-    const OpId call{static_cast<std::uint32_t>(i)};
-    const auto property = MemberProperty(graph, plan, call);
-    if (!property) continue;
-    const auto placement = BeforeLogicalFusion(graph, plan, property->value);
-    const bool proposed =
-        placement.kind == EvaluationKind::kInline &&
-        placement.consumer == graph.ops[call.value].first_use &&
-        std::binary_search(plan.phase_compositions.begin(),
-                           plan.phase_compositions.end(), call);
-    if (!proposed &&
-        (placement.kind != EvaluationKind::kRoot ||
-         placement.temporary != TemporaryReason::kCrossRegionValue))
-      continue;
-    const auto& op = graph.ops[i];
-    for (std::uint32_t j = 0; j < op.use_count; ++j) {
-      budget.Step();
-      const UseId u{op.first_use.value + j};
-      const auto& use = graph.uses[u.value];
-      if (use.role != OperandRole::kArgument) continue;
-      const auto p = producer(use.operand);
-      if (p && !escaped[p->value] && external[p->value] == u)
-        seeded[p->value] = 1;
-    }
-  }
-  bool any = false;
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step();
-    if (!fields[i] || !seeded[fields[i]->value]) continue;
-    const auto& op = graph.ops[i];
-    for (std::uint32_t j = 0; j < op.use_count; ++j) {
-      budget.Step();
-      const auto& use = graph.uses[op.first_use.value + j];
-      if (use.role != OperandRole::kStoredValue) continue;
-      const auto v = ResolveEvaluationOperand(plan, use.operand);
-      if (const auto* id = std::get_if<ValueId>(&v);
-          id && std::holds_alternative<PhiDefinition>(
-                    graph.values[id->value].origin)) {
-        selected[id->value] = 1;
-        any = true;
-      }
-    }
-  }
-  if (!any) return result;
-  LiteralArmIndex proof(graph, plan, budget);
-  budget.Array(result, graph.ops.size());
+  std::optional<LiteralArmIndex> proof;
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
     budget.Step();
     const auto& use = graph.uses[u];
     const auto* merged = std::get_if<ValueId>(&use.owner);
-    if (!merged || !selected[merged->value] ||
+    if (!merged || use.life != ValueLife::kLive ||
         use.role != OperandRole::kPhiInput)
       continue;
     const auto p = producer(use.operand);
     if (!p) continue;
     const auto entry = entries[graph.ops[p->value].block.value];
     if (!entry) continue;
+    if (!proof) proof.emplace(graph, plan, budget);
     const auto checked =
-        proof.Prove(*entry, UseId{static_cast<std::uint32_t>(u)});
-    if (std::holds_alternative<LiteralArmView>(checked))
+        proof->Prove(*entry, UseId{static_cast<std::uint32_t>(u)});
+    if (std::holds_alternative<LiteralArmView>(checked)) {
+      if (result.empty()) budget.Array(result, graph.ops.size());
       result[p->value] = UseId{static_cast<std::uint32_t>(u)};
+    }
   }
-  bool complete = false;
-  for (const auto& input : result) {
-    budget.Step();
-    complete |= input.has_value();
-  }
-  if (!complete) result = {};
   return result;
 }
 }  // namespace abcd::source
