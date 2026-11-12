@@ -1,0 +1,69 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/spread_receiver_arguments/receivers-default.abc",
+   "sha256": "c52c5edeed20e4f5d4cf1389b907b264713febeefe85ee1559511da08e56cf5d",
+   "source": "tests/fixtures/isa/spread_receiver_arguments/receivers.js",
+   "source_sha256": "ee75808ba57a0f36da972e4a5834ac910ae96431cdd44221412cee2f44c91f40",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=spread_receiver_arguments/receivers",
+    "--source-file=receivers.js",
+    "--output=tests/fixtures/isa/spread_receiver_arguments/receivers-default.abc",
+    "tests/fixtures/isa/spread_receiver_arguments/receivers.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/spread_receiver_arguments/receivers-o0.abc",
+   "sha256": "0d1ddc35c3a331a0ff3e842328c4495a23fd7ab67437c2e2c37be1b54197701a",
+   "source": "tests/fixtures/isa/spread_receiver_arguments/receivers.js",
+   "source_sha256": "ee75808ba57a0f36da972e4a5834ac910ae96431cdd44221412cee2f44c91f40",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=spread_receiver_arguments/receivers",
+    "--source-file=receivers.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/spread_receiver_arguments/receivers-o0.abc",
+    "tests/fixtures/isa/spread_receiver_arguments/receivers.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/spread_receiver_arguments/receivers-api12-default.abc",
+   "sha256": "3306c94e3c1a5927481b9fa37fdf29f958873b99f0c7c35db1dcd9024e3c57c6",
+   "source": "tests/fixtures/isa/spread_receiver_arguments/receivers.js",
+   "source_sha256": "ee75808ba57a0f36da972e4a5834ac910ae96431cdd44221412cee2f44c91f40",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=spread_receiver_arguments/receivers",
+    "--source-file=receivers.js",
+    "--target-api-version=12",
+    "--output=tests/fixtures/isa/spread_receiver_arguments/receivers-api12-default.abc",
+    "tests/fixtures/isa/spread_receiver_arguments/receivers.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/spread_receiver_arguments/receivers-api12-o0.abc",
+   "sha256": "4f8b02913d665b9b2bad2fd8da5f93703ddd6b74c7d286fa9362677f75745733",
+   "source": "tests/fixtures/isa/spread_receiver_arguments/receivers.js",
+   "source_sha256": "ee75808ba57a0f36da972e4a5834ac910ae96431cdd44221412cee2f44c91f40",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=spread_receiver_arguments/receivers",
+    "--source-file=receivers.js",
+    "--target-api-version=12",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/spread_receiver_arguments/receivers-api12-o0.abc",
+    "tests/fixtures/isa/spread_receiver_arguments/receivers.js"
+   ]
+  }
+ ]
+}

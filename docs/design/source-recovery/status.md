@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：私有展开数组的成员接收者与普通操作数（2026-11-12，Codex）
+
+- 接续 `858c3199`。已证明的私有数组初始化原先只能内联到 APPLY 数组参数，
+  使 `o.m(a, b, [x, ...args].join(" "))` 的外层成员调用被拒绝。
+  现在普通规划、独立验证与 phased 融合由共同使用次数、成员引用、完整构造
+  区间、效果及异常顺序决定消费者；删除专用候选索引。外层字面量已有的
+  操作数归属 pin 保留，没有增加名字、指令序列、邻接或同块恢复条件。
+- 相同 SHA-256 的完整 big.abc 验收：**13,974 条记录，完整 12,125 → 12,131
+  （+6），零回退，拒绝 1,788，非执行 55**。新增包含四个 Logger、
+  FortuneServiceAreaViewV2 和 DeCAuthTextField；这些名称仅是结果索引。
+  已有完整输出 10 份变化，已查看全部差异：数组暂存合回原生属性赋值，
+  以及相关临时名称变化。所有 **12,131** 份发布源码通过既有语法检查。
+- 两个有界分片的导出、合并及语法检查共 **429.6 秒**；两个 CLI 实测峰值
+  RSS 之和 **522,731,520 字节**，是同时运行 CLI 的保守上界，低于 1 GB。
+- 验证：固定 `source-regression -j 1` **65/65**（177.92 秒）；数组、phased、
+  APPLY/construct/spread 定向 **10/10**。既有底层测试覆盖复制、拆块、晚操作数、
+  200/201/400/800 规模、逃逸/异常暂存以及伪造构造顺序等反例。
+  `compiled_sources_test.py` **66 组、133 个 ABC** 全部通过；新增默认/API12 各
+  默认与 -O0 四份 ABC，每份 **220** 个差分用例，覆盖普通/async/try、共享数组、
+  getter/迭代/调用/写入抛错，以及迭代期间替换外层方法和写入基对象。
+  接收者丢失、重复迭代、延后 callee、延后写入基对象四个变异均被检出。
+- 本地最终源码：`build/review/codex-big-call/big-final/`；证据包括同目录上一级的
+  `identities.json`、`accepted-comparison.json`、`source-changes.diff`、
+  `big-final-summary.json`、`regression-tests.log`、`targeted-tests.log`、
+  `compiled-sources.log` 和 `mutations.json`。
+- **目标仍未完成**：`CallPlanError:4` 仍有 354 条，`TreeObligation:3` 98 条，
+  `InternalValueReason:6` 87 条，两个 `CompletionPortError` 类别为 72/70 条。
+  `remaining-work.json` 已更新；独立复现已确认条件分支对象及嵌套对象/选择参数
+  的剩余组合缺口，尚未修改其生产实现。不把源码语法通过当作整应用运行等价。
+  全语料批跑仍未恢复，本轮只运行 big.abc、固定回归及上述定向验证。
+
 ## big.abc：原生 await 操作数及挂起暂存边界（2026-11-12，Codex）
 
 - 接续 `5712f759` 和工作区中未提交的 `await_call_arguments` 改动。`FuseSemantics`
