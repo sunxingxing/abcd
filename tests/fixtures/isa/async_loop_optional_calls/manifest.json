@@ -1,0 +1,36 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/async_loop_optional_calls/calls-default.abc",
+      "sha256": "cb305088863570fda3ea5e9fce184807010a8adbf6de1fcc171ccf99f67bd154",
+      "source": "tests/fixtures/isa/async_loop_optional_calls/calls.js",
+      "source_sha256": "a3f61e690aa22e4866556c9067325f4990b65701a94cdbdcc19e1f894d907c17",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=async_loop_optional_calls/calls",
+        "--source-file=calls.js",
+        "--output=tests/fixtures/isa/async_loop_optional_calls/calls-default.abc",
+        "tests/fixtures/isa/async_loop_optional_calls/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/async_loop_optional_calls/calls-api12-default.abc",
+      "sha256": "106e189638b563b3d958a414ebaecee812caaa8cdaa790b32a9b2420d60ea6d8",
+      "source": "tests/fixtures/isa/async_loop_optional_calls/calls.js",
+      "source_sha256": "a3f61e690aa22e4866556c9067325f4990b65701a94cdbdcc19e1f894d907c17",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=async_loop_optional_calls/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/async_loop_optional_calls/calls-api12-default.abc",
+        "tests/fixtures/isa/async_loop_optional_calls/calls.js"
+      ]
+    }
+  ]
+}

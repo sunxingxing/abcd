@@ -274,7 +274,7 @@ target_sources(abcd_source PRIVATE src/source/default_body.cc src/source/default
 target_sources(abcd_source PRIVATE src/source/call_plan.cc)
 target_sources(abcd_source PRIVATE src/source/default_signature.cc src/source/default_signature_verify.cc)
 target_sources(abcd_source PRIVATE src/source/tree_printer.cc src/source/tree_print_tokens.cc src/source/grouping_plan.cc
-  src/source/brace_plan.cc src/source/readable_statements.cc src/source/nullish_syntax.cc src/source/loop_syntax.cc src/source/loop_transition.cc src/source/loop_initializer.cc)
+  src/source/brace_plan.cc src/source/readable_statements.cc src/source/nullish_syntax.cc src/source/statement_program.cc src/source/loop_syntax.cc src/source/loop_transition.cc src/source/loop_initializer.cc)
 target_sources(abcd_source PRIVATE src/source/super_store.cc src/source/template_construction.cc src/source/template_literal.cc src/source/template_tree.cc)
 target_sources(abcd_source PRIVATE src/source/loop_declarations.cc src/source/binding_initializer.cc src/source/binding_normalization.cc src/source/recovery_projection.cc src/source/snapshot_projection.cc src/source/snapshot_retention.cc src/source/source_variables.cc src/source/object_rest_plan.cc src/source/object_rest_surface.cc src/source/array_pattern_surface.cc src/source/regexp_literal.cc src/source/binding_interference.cc src/source/recovery_flow.cc src/source/cell_access.cc src/source/flow_scopes.cc src/source/flow_units.cc src/source/flow_binding_names.cc src/source/source_names.cc src/source/source_name_retirement.cc src/source/flow_liveness.cc src/source/flow_dominance.cc src/source/flow_initializations.cc src/source/flow_initialization_cuts.cc src/source/flow_motion.cc src/source/flow_definitions.cc src/source/flow_constants.cc src/source/flow_copies.cc src/source/flow_kinds.cc src/source/flow_value_states.cc src/source/flow_statements.cc src/source/flow_cycles.cc src/source/definition_elision.cc)
 target_sources(abcd_source PRIVATE src/source/evaluation_boolean.cc src/source/storage_coalescing.cc)
@@ -1210,6 +1210,9 @@ if(BUILD_TESTING)
   add_executable(optional_statement_test tests/unit/source/optional_statement_test.cc tools/tree_position_json.cc)
   target_link_libraries(optional_statement_test PRIVATE abcd_source abcd_json)
   add_test(NAME optional_statement_test COMMAND optional_statement_test)
+  add_executable(optional_continuation_test tests/unit/source/optional_continuation_test.cc)
+  target_link_libraries(optional_continuation_test PRIVATE abcd_source abcd_json)
+  add_test(NAME optional_continuation_test COMMAND optional_continuation_test)
   add_executable(nullish_fallback_test tests/unit/source/nullish_fallback_test.cc tools/tree_position_json.cc)
   target_link_libraries(nullish_fallback_test PRIVATE abcd_source abcd_json)
   add_test(NAME nullish_fallback_test COMMAND nullish_fallback_test)
@@ -2742,6 +2745,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_postfix.mjs $<TARGET_FILE:optional_postfix_test>)
     add_test(NAME optional_postfix_decode_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_postfix.mjs $<TARGET_FILE:optional_postfix_decode_test> --decoded)
+    add_test(NAME optional_continuation_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_optional_calls.mjs --tree $<TARGET_FILE:optional_continuation_test>)
     add_test(NAME optional_statement_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_statement.mjs $<TARGET_FILE:optional_statement_test>)
     add_test(NAME nullish_fallback_source_test COMMAND ${ABCD_NODE_EXECUTABLE}

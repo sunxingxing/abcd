@@ -20,7 +20,7 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
       budget.Admit(facts.allocated_bytes,1);budget.Step(facts.work);return facts;
     };
     result.nullish=consume(PlanNullishSyntax(tree,budget.Remaining()));
-    result.loops=consume(PlanLoopSyntax(tree,budget.Remaining()));
+    result.loops=consume(PlanLoopSyntax(tree,budget.Remaining(),&result.nullish));
     result.bindings=consume(PlanBindingInitializers(tree,result.loops,result.nullish,budget.Remaining(),original));
     // The binding planner and its revision facts have been destroyed. Keep
     // its peak admission in Bytes(), but do not retain that scratch for every

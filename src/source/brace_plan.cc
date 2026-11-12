@@ -7,7 +7,7 @@ bool Projected(StmtId id,const BindingInitializers& bindings,const NullishSyntax
   // the original block scope has no symbols. Its new scope must remain intact.
   return bindings.statements[id.value] || bindings.omitted[id.value] || bindings.statement_values[id.value] ||
       bindings.declaration_completions[id.value] || bindings.declaration_values[id.value] ||
-      (!nullish.statement_projections.empty() && nullish.statement_projections[id.value]);
+      (!nullish.statement_projections.empty() && nullish.statement_projections[id.value]) || nullish.Omission(id).has_value();
 }
 }
 BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bindings,

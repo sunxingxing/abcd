@@ -1,0 +1,69 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/loop_optional_calls/calls-default.abc",
+      "sha256": "d2c0adcb400031feb6726472197c5ead8734ae7f0c8abdfec666aa9a5b9b64d2",
+      "source": "tests/fixtures/isa/loop_optional_calls/calls.js",
+      "source_sha256": "f6fe505b3d93cd75bd2247953d7ef71c4feef913fbe4193ef95a353117b834f8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=loop_optional_calls/calls",
+        "--source-file=calls.js",
+        "--output=tests/fixtures/isa/loop_optional_calls/calls-default.abc",
+        "tests/fixtures/isa/loop_optional_calls/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/loop_optional_calls/calls-o0.abc",
+      "sha256": "d5446bed1e63bdb32235f4bcc771272deafbce5b747c993bb057d60f24130471",
+      "source": "tests/fixtures/isa/loop_optional_calls/calls.js",
+      "source_sha256": "f6fe505b3d93cd75bd2247953d7ef71c4feef913fbe4193ef95a353117b834f8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=loop_optional_calls/calls",
+        "--source-file=calls.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/loop_optional_calls/calls-o0.abc",
+        "tests/fixtures/isa/loop_optional_calls/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/loop_optional_calls/calls-api12-default.abc",
+      "sha256": "82f815ae8b01e1dbf4857151d1208d97b4c0692a1684d4f6e063f2419bae9b9b",
+      "source": "tests/fixtures/isa/loop_optional_calls/calls.js",
+      "source_sha256": "f6fe505b3d93cd75bd2247953d7ef71c4feef913fbe4193ef95a353117b834f8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=loop_optional_calls/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/loop_optional_calls/calls-api12-default.abc",
+        "tests/fixtures/isa/loop_optional_calls/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/loop_optional_calls/calls-api12-o0.abc",
+      "sha256": "d971c04f199c2062ef33a9bc25a1a89717be034101d87e9b9ba4d35bdbbcc325",
+      "source": "tests/fixtures/isa/loop_optional_calls/calls.js",
+      "source_sha256": "f6fe505b3d93cd75bd2247953d7ef71c4feef913fbe4193ef95a353117b834f8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=loop_optional_calls/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/loop_optional_calls/calls-api12-o0.abc",
+        "tests/fixtures/isa/loop_optional_calls/calls.js"
+      ]
+    }
+  ]
+}

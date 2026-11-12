@@ -1995,7 +1995,14 @@ class TreePrinter {
   }
   void StatementNode(const IfStmt& node, Statement at) {
     if(!Nullish().statement_projections.empty() && Nullish().statement_projections[at.id.value]) {
-      Push(std::string_view(";"));
+      const bool program=Nullish().statement_forms[at.id.value]==NullishStatementForm::kProgram;
+      if(program) {
+        Append("{\n");Run(Indent{at.depth+1});Push(std::string_view("}"));Push(Indent{at.depth});
+        if(const auto transfer=Nullish().statement_transfers[at.id.value]) {
+          Push(std::string_view("\n"));Push(Statement{*transfer,at.depth+1});Push(Indent{at.depth+1});
+        }
+      }
+      Push(std::string_view(program ? ";\n" : ";"));
       const auto assignment=Nullish().statement_assignments[at.id.value];
       if (assignment) {
         BeginExpression(*assignment);
@@ -2401,6 +2408,9 @@ class TreePrinter {
       }
     }
     const auto child = Tree().children[block.first_child + at.index];
+    // A continuation program can own later siblings as well as descendants.
+    // Its retained expression/transfer ranges must not be erased a second time.
+    if(Nullish().Omission(child))return;
     if (const auto read = DiscardedInvocationRead(Tree(), child)) {
       Result().statements[child.value] = {written_, written_};
       Result().statement_extents[child.value] = GeneratedExtent::kBoundary;
@@ -2480,16 +2490,17 @@ class TreePrinter {
     };
     finalize(syntax.omitted_by, Result().expressions, Result().expression_extents);
     finalize(syntax.omitted_properties_by, Result().properties, Result().property_extents);
-    const auto statements=[&](const auto& omitted,auto& ranges,auto& extents) {
+    const auto statements=[&](const auto& omitted,auto& ranges,auto& extents,bool statement_nodes=false) {
       for(std::size_t i=0;i<omitted.size();++i) {
         Step();if(!omitted[i]) continue;
+        if(statement_nodes && syntax.statement_transfers[omitted[i]->value]==StmtId{static_cast<std::uint32_t>(i)})continue;
         const auto base=syntax.Base(Tree(),NullishRoot{*omitted[i]});
         const auto boundary=Result().expressions[base.value].end;ranges[i]={boundary,boundary};extents[i]=GeneratedExtent::kBoundary;
       }
     };
     statements(syntax.statement_expressions_by,Result().expressions,Result().expression_extents);
     statements(syntax.statement_properties_by,Result().properties,Result().property_extents);
-    statements(syntax.statement_omitted_by,Result().statements,Result().statement_extents);
+    statements(syntax.statement_omitted_by,Result().statements,Result().statement_extents,true);
     if(!syntax.statement_omitted_by.empty()) for(std::size_t i=0;i<Tree().anchors.size();++i) {
       Step();if(const auto* boundary=std::get_if<BlockBoundary>(&Tree().anchors[i].position))
         if(const auto root=syntax.statement_omitted_by[boundary->block.value])

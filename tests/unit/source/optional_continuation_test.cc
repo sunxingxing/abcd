@@ -1,0 +1,160 @@
+#include "abcd/source/tree_printer.h"
+#include "../../../src/source/nullish_syntax.h"
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
+#include <nlohmann/json.hpp>
+#include <sstream>
+#include <source_location>
+using namespace abcd;
+using namespace abcd::source;
+namespace {
+void Check(bool value,const std::source_location at=std::source_location::current()){if(!value){std::cerr<<at.line()<<": check failed\n";std::abort();}}
+enum class Adverse { kNone,kDifferentExit,kExtraEffect,kLaterRead,kSharedEntry };
+struct Syntax {
+  FunctionTree tree{};StmtId loop,root;ExprId call;
+  ExprId E(TreeExpression e){const ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};tree.expressions.push_back({std::move(e),{0}});return id;}
+  StmtId S(TreeStatement s){const StmtId id{static_cast<std::uint32_t>(tree.statements.size())};tree.statements.push_back({std::move(s),{0}});return id;}
+  StmtId B(const std::vector<StmtId>& children){
+    const ScopeId scope{static_cast<std::uint32_t>(tree.scopes.size())};tree.scopes.push_back({ScopeKind::kBlock,{}});
+    const auto first=static_cast<std::uint32_t>(tree.children.size());tree.children.insert(tree.children.end(),children.begin(),children.end());
+    return S(BlockStmt{scope,first,static_cast<std::uint32_t>(children.size())});
+  }
+  ExprId Invoke(unsigned symbol){return E(CallExpr{E(SymbolExpr{{symbol}}),{0,0},CallReference::kValue});}
+  Syntax(unsigned count,bool nested,bool split,bool reverse,Adverse adverse=Adverse::kNone){
+    tree.owner={0};tree.callable=CallableKind::kFunction;tree.strictness=Strictness::kStrict;
+    tree.parameter_scope={0};tree.body_scope={1};tree.scopes={{ScopeKind::kParameters,{}},{ScopeKind::kFunctionBody,ScopeId{0}}};
+    tree.origins={OriginalSite{{0},{0}}};tree.names={u"object",u"argument",u"tick",u"callee",u"m"};
+    for(unsigned i=0;i<3;++i){tree.symbols.push_back({{0},{i},BindingKind::kParameter,DeclarationKind::kParameter,NameEvidence::kSynthesized,{}});tree.parameters.push_back({{i},{},false});}
+    tree.symbols.push_back({{1},{3},BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}});
+    tree.body=S(BlockStmt{{1},0,0});loop=S(LoopStmt{{}});const auto declaration=S(DeclarationStmt{{3},{}});
+    const auto argument=Invoke(1);tree.arguments.push_back(argument);
+    call=E(CallExpr{E(SymbolExpr{{3}}),{0,1},CallReference::kGuardedMember});
+    std::vector<StmtId> suffix{S(ExpressionStmt{call})};
+    if(adverse==Adverse::kExtraEffect)suffix.push_back(S(ExpressionStmt{Invoke(2)}));
+    if(adverse==Adverse::kLaterRead)suffix.push_back(S(ExpressionStmt{E(SymbolExpr{{3}})}));
+    suffix.push_back(S(ContinueStmt{loop,{}}));
+    std::vector<std::pair<ExprId,StmtId>> tests;
+    for(unsigned i=0;i<count;++i)for(const bool nil:{true,false}) {
+      const auto reference=i==0 && nil ? E(AssignmentExpr{SymbolTarget{{3}},E(MemberExpr{E(SymbolExpr{{0}}),NameId{4}})}) : E(SymbolExpr{{3}});
+      const auto literal=nil ? E(TreeLiteral{NullLiteral{}}) : E(TreeLiteral{UndefinedLiteral{}});
+      const auto condition=E(BinaryExpr{analysis::BinaryOperator::kStrictEqual,reference,literal});
+      const auto transfer=adverse==Adverse::kDifferentExit && i==0 && nil ? S(BreakStmt{loop,{}}) : S(ContinueStmt{loop,{}});
+      tests.emplace_back(condition,B({transfer}));
+    }
+    std::vector<StmtId> body;
+    if(nested) {
+      auto tail=B(suffix);
+      for(auto i=tests.size();i-->0;)tail=B({S(IfStmt{tests[i].first,tests[i].second,tail})});
+      root=tree.children[std::get<BlockStmt>(tree.statements[tail.value].statement).first_child];body.push_back(tail);
+    } else {
+      for(const auto& [condition,exit]:tests){const auto branch=S(IfStmt{condition,exit,{}});if(body.empty())root=branch;body.push_back(split ? B({branch}) : branch);}
+      if(adverse==Adverse::kSharedEntry)body[0]=S(IfStmt{Invoke(2),B({body[0]}),{}});
+      if(split)body.push_back(B(suffix));else body.insert(body.end(),suffix.begin(),suffix.end());
+    }
+    const auto header=S(IfStmt{E(UnaryExpr{TreeUnary::kNot,Invoke(2)}),B({S(BreakStmt{loop,{}})}),{}});
+    body.insert(body.begin(),header);std::get<LoopStmt>(tree.statements[loop.value].statement).body=B(body);
+    auto& function=std::get<BlockStmt>(tree.statements[tree.body.value].statement);function.first_child=static_cast<std::uint32_t>(tree.children.size());function.child_count=2;
+    tree.children.push_back(declaration);tree.children.push_back(loop);
+    std::vector<std::pair<StmtId,ScopeId>> pending{{tree.body,{0}}};
+    for(std::size_t at=0;at<pending.size();++at){const auto [id,scope]=pending[at];const auto& node=tree.statements[id.value].statement;
+      if(const auto* block=std::get_if<BlockStmt>(&node)){tree.scopes[block->scope.value].parent=scope;for(unsigned j=0;j<block->child_count;++j)pending.emplace_back(tree.children[block->first_child+j],block->scope);}
+      else if(const auto* branch=std::get_if<IfStmt>(&node)){pending.emplace_back(branch->consequent,scope);if(branch->alternate)pending.emplace_back(*branch->alternate,scope);}
+      else if(const auto* iteration=std::get_if<LoopStmt>(&node))pending.emplace_back(iteration->body,scope);
+    }
+    if(reverse){const auto map=[&](StmtId id){return StmtId{static_cast<std::uint32_t>(tree.statements.size()-1-id.value)};};
+      std::reverse(tree.statements.begin(),tree.statements.end());for(auto& record:tree.statements){
+        if(auto* branch=std::get_if<IfStmt>(&record.statement)){branch->consequent=map(branch->consequent);if(branch->alternate)branch->alternate=map(*branch->alternate);}
+        if(auto* iteration=std::get_if<LoopStmt>(&record.statement))iteration->body=map(iteration->body);
+        if(auto* transfer=std::get_if<ContinueStmt>(&record.statement))transfer->target=map(transfer->target);
+        if(auto* transfer=std::get_if<BreakStmt>(&record.statement))transfer->target=map(transfer->target);
+      }
+      for(auto& child:tree.children)child=map(child);tree.body=map(tree.body);loop=map(loop);root=map(root);
+    }
+  }
+};
+}
+int main(int argc,char**) {
+  std::uint64_t baseline[8]{};
+  for(unsigned count:{1u,200u,201u,402u})for(bool nested:{false,true})for(bool split:{false,true})for(bool reverse:{false,true}){
+    Syntax syntax(count,nested,split,reverse);Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    const auto result=PlanNullishSyntax(syntax.tree);Check(std::holds_alternative<NullishSyntax>(result));const auto& plan=std::get<NullishSyntax>(result);
+    Check(plan.statement_forms[syntax.root.value]==NullishStatementForm::kProgram);Check(plan.statement_transfers[syntax.root.value].has_value());
+    const auto shape=(nested?4u:0u)+(split?2u:0u)+(reverse?1u:0u);if(count==201)baseline[shape]=plan.work;if(count==402)Check(plan.work<3*baseline[shape]);
+    std::ostringstream text;const auto printed=PrintFunctionTree(syntax.tree,text);
+    if(const auto* error=std::get_if<TreePrintFailure>(&printed))std::cerr<<"print failure "<<unsigned(*error)<<'\n';
+    Check(std::holds_alternative<PrintedFunction>(printed));const auto& positions=std::get<PrintedFunction>(printed);
+    const auto transfer=*plan.statement_transfers[syntax.root.value];const auto range=positions.statements[transfer.value];
+    Check(range.begin<range.end);Check(text.str().substr(range.begin,range.end-range.begin).find("continue")!=std::string::npos);
+    const auto call_range=positions.expressions[syntax.call.value];Check(call_range.begin<call_range.end && call_range.end<range.begin);
+    if(argc>1)std::cout<<nlohmann::json{{"count",count},{"nested",nested},{"split",split},{"reverse",reverse},{"source",text.str()}}<<'\n';
+  }
+  for(auto adverse:{Adverse::kDifferentExit,Adverse::kExtraEffect,Adverse::kLaterRead,Adverse::kSharedEntry}) {
+    Syntax syntax(1,false,true,true,adverse);Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    const auto planned=PlanNullishSyntax(syntax.tree);Check(std::holds_alternative<NullishSyntax>(planned));
+    const auto& plan=std::get<NullishSyntax>(planned);Check(std::none_of(plan.statement_forms.begin(),plan.statement_forms.end(),[](auto form){return form==NullishStatementForm::kProgram;}));
+  }
+  // A common break is distinct from an iteration continuation and retains its span.
+  {
+    Syntax syntax(1,false,true,false);
+    for(auto& record:syntax.tree.statements)if(const auto* transfer=std::get_if<ContinueStmt>(&record.statement))
+      record.statement=BreakStmt{transfer->target,transfer->label};
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+    Check(plan.statement_forms[syntax.root.value]==NullishStatementForm::kProgram);
+    const auto transfer=*plan.statement_transfers[syntax.root.value];
+    Check(std::holds_alternative<BreakStmt>(syntax.tree.statements[transfer.value].statement));
+    std::ostringstream text;const auto printed=PrintFunctionTree(syntax.tree,text);Check(std::holds_alternative<PrintedFunction>(printed));
+    const auto range=std::get<PrintedFunction>(printed).statements[transfer.value];
+    Check(text.str().substr(range.begin,range.end-range.begin)=="break;");
+  }
+  // A projection inside a binding scope cannot consume an outside sibling.
+  {
+    Syntax syntax(1,false,true,false);
+    const auto loop_body=std::get<LoopStmt>(syntax.tree.statements[syntax.loop.value].statement).body;
+    const auto& body=std::get<BlockStmt>(syntax.tree.statements[loop_body.value].statement);
+    const auto wrapper=syntax.tree.children[body.first_child+1];
+    const auto scope=std::get<BlockStmt>(syntax.tree.statements[wrapper.value].statement).scope;
+    const SymbolId local{static_cast<std::uint32_t>(syntax.tree.symbols.size())};
+    const NameId local_name{static_cast<std::uint32_t>(syntax.tree.names.size())};syntax.tree.names.push_back(u"scoped");
+    syntax.tree.symbols.push_back({scope,local_name,BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}});
+    const auto declaration=syntax.S(DeclarationStmt{local,{}});
+    auto& block=std::get<BlockStmt>(syntax.tree.statements[wrapper.value].statement);
+    const auto index=block.first_child;block.child_count=2;
+    syntax.tree.children[index]=declaration;syntax.tree.children.insert(syntax.tree.children.begin()+index+1,syntax.root);
+    for(auto& record:syntax.tree.statements)if(auto* other=std::get_if<BlockStmt>(&record.statement);other && other->first_child>index)++other->first_child;
+    const auto checked=VerifyTreeStructure(syntax.tree);if(const auto* error=std::get_if<TreeStructureError>(&checked))std::cerr<<"structure "<<unsigned(*error)<<"\n";Check(std::holds_alternative<TreeStructure>(checked));
+    const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+    Check(plan.statement_forms[syntax.root.value]!=NullishStatementForm::kProgram);
+  }
+  // Preserve the original labelled transfer when all arms leave an inner loop.
+  {
+    Syntax syntax(1,false,true,false);
+    const auto outer=syntax.S(LoopStmt{{},LabelId{0}});syntax.tree.labels.push_back(outer);
+    for(auto& record:syntax.tree.statements)if(auto* transfer=std::get_if<ContinueStmt>(&record.statement)){
+      transfer->target=outer;transfer->label=LabelId{0};
+    }
+    const auto outer_body=syntax.B({syntax.loop});
+    const auto scope=std::get<BlockStmt>(syntax.tree.statements[outer_body.value].statement).scope;
+    syntax.tree.scopes[scope.value].parent=syntax.tree.body_scope;
+    const auto inner_body=std::get<LoopStmt>(syntax.tree.statements[syntax.loop.value].statement).body;
+    syntax.tree.scopes[std::get<BlockStmt>(syntax.tree.statements[inner_body.value].statement).scope.value].parent=scope;
+    std::get<LoopStmt>(syntax.tree.statements[outer.value].statement).body=outer_body;
+    const auto& body=std::get<BlockStmt>(syntax.tree.statements[syntax.tree.body.value].statement);
+    syntax.tree.children[body.first_child+1]=outer;
+    const auto checked=VerifyTreeStructure(syntax.tree);if(const auto* error=std::get_if<TreeStructureError>(&checked))std::cerr<<"structure "<<unsigned(*error)<<"\n";Check(std::holds_alternative<TreeStructure>(checked));
+    const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+    Check(plan.statement_forms[syntax.root.value]==NullishStatementForm::kProgram);
+    const auto transfer=*plan.statement_transfers[syntax.root.value];
+    Check(std::get<ContinueStmt>(syntax.tree.statements[transfer.value].statement).target==outer);
+    std::ostringstream text;const auto printed=PrintFunctionTree(syntax.tree,text);
+    Check(std::holds_alternative<PrintedFunction>(printed));
+    const auto range=std::get<PrintedFunction>(printed).statements[transfer.value];
+    Check(text.str().substr(range.begin,range.end-range.begin).find("continue $loop")!=std::string::npos);
+  }
+  Syntax syntax(201,false,true,true);const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+  analysis::SemanticBudget exact;exact.bytes=plan.allocated_bytes;exact.work=plan.work;
+  Check(std::holds_alternative<NullishSyntax>(PlanNullishSyntax(syntax.tree,exact)));
+  --exact.bytes;Check(std::get<TreeStructureError>(PlanNullishSyntax(syntax.tree,exact))==TreeStructureError::kResourceLimit);
+  exact.bytes=plan.allocated_bytes;--exact.work;Check(std::get<TreeStructureError>(PlanNullishSyntax(syntax.tree,exact))==TreeStructureError::kWorkLimit);
+}

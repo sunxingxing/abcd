@@ -3,6 +3,7 @@
 #include "tree_structure.h"
 namespace abcd::source {
 class TreeCheckBudget;
+struct NullishSyntax;
 // A statement prefix expressible as ordered effects and a Boolean normal
 // completion and one typed transfer owner (break or continue).
 // This is a syntax domain, not an opcode/effect whitelist: every expression,
@@ -51,7 +52,7 @@ struct LoopSyntax {
 // A shared write census selects condition-read bindings written inside the loop;
 // prior definitions/intervening effects retain source order and exact ownership.
 [[nodiscard]] std::variant<LoopSyntax, TreeStructureError>
-PlanLoopSyntax(const FunctionTree& tree, analysis::SemanticBudget budget = {});
+PlanLoopSyntax(const FunctionTree& tree, analysis::SemanticBudget budget = {}, const NullishSyntax* nullish = nullptr);
 // Internal continuation ownership and carried-binding dependency projection.
 // Moves an ordered program, never an opcode or a numeric-update pattern.
 void PlanLoopTransitions(const FunctionTree&, LoopSyntax&, TreeCheckBudget&,

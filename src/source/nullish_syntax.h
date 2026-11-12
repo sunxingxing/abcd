@@ -12,6 +12,7 @@ struct OptionalCallSyntax { ExprId call; ExprId base; std::optional<ExprId> pref
 struct NullishFallbackSyntax { ExprId value; ExprId fallback; };
 using NullishProjection = std::variant<OptionalMemberSyntax, OptionalCallSyntax, NullishFallbackSyntax>;
 using NullishRoot = std::variant<ExprId, StmtId>;
+enum class NullishStatementForm : std::uint8_t { kExpression, kProgram };
 enum class NullishForm : std::uint8_t { kOptionalMember, kOptionalCall, kFallback };
 // Native nullish syntax over an unchanged verified expression/statement tree.
 // Tests refer to one binding/receiver domain. An ordered reference-forming
@@ -23,6 +24,8 @@ struct NullishSyntax {
   std::vector<std::optional<NullishProjection>> statement_projections;
   // Representative original store; all domains write this same binding once.
   std::vector<std::optional<ExprId>> statement_assignments;
+  std::vector<std::optional<StmtId>> statement_transfers;
+  std::vector<NullishStatementForm> statement_forms;
   std::vector<std::optional<StmtId>> statement_omitted_by;
   std::vector<std::optional<StmtId>> statement_expressions_by;
   std::vector<std::optional<StmtId>> statement_properties_by;

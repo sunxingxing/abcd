@@ -5114,3 +5114,43 @@ local_joint_constructions each execute 105204 differential cases including gette
 order/count, callee replacement, receiver, nested identity and exceptions. These
 are planner counters and independent Node oracles, not Ark execution or proof of
 whole-application equivalence; final big.abc acceptance is recorded in status.md.
+
+## Optional-call programs with common loop transfers (2026-11-13)
+
+StatementProgram adapts original FunctionTree statements to an acyclic normal-flow
+program, stopping at typed (continue/break, original target) completions. Nested
+loops have separate entries. Declarations, handlers and unsupported operations are
+barriers; bound or labelled blocks also have a lexical exit barrier before an
+outside continuation. The adapter never infers a VM operation from printed text.
+
+The existing null/undefined/other abstract interpreter computes two constant-size
+summaries per node (discarded result and common binding store), in reverse execution
+order. A projection requires identical completion and reference formation in all
+three domains, at most one retained effect, and the existing guarded member/postfix
+proof. A later read or effect cannot be silently absorbed. Standard dominator-tree
+Euler extrema over each node's entire forward footprint prove single entry: every
+removed continuation must be dominated by its replacement. This handles shared
+siblings and arbitrary transparent block nesting without a fixed guard count.
+Outer candidates claim each covered occurrence once. The original transfer is
+printed with its original target, label and source span; implicit loop ends remain
+implicit. Loop/header and readability planners cannot separately relocate owned
+fragments. Omitted sibling traversal must not overwrite retained expression spans.
+
+For S statements, E expressions and B bindings, the adapter has at most 2S+1 nodes
+and O(S) edges. The existing simple Lengauer-Tarjan dominator implementation
+takes O(S log(2+S)) time and O(S) space. All additional scans, summaries and
+ownership walks take O(S+E+B) work and space. No per-root reachability scan is performed. Allocations,
+edge visits and dominator work consume the existing shared budget; temporary
+accounting remains conservative until the planner returns. Provenance is standard
+CFG composition, abstract interpretation and dominance, implemented locally using
+the existing analysis library. No new dependency/license; source recovery owns
+maintenance. Handler/finalizer crossing and earlier missing callee-snapshot proofs
+remain explicit representation gaps, not language restrictions.
+
+Tests cover 1/200/201/402 guards, nested/sequential forms, split blocks, reverse
+statement arenas, external continuation ingress, different exits, extra effects,
+later reads, lexical scope exit, outer labelled transfers, retained spans and
+exact/one-short budgets. Compiler-paired synchronous default/O0/API12 fixtures and
+asynchronous default/API12 fixtures exercise runtime order, receiver, getter count,
+await assimilation, falsy values and arbitrary exceptions. Async O0 currently stops
+at the earlier callee-snapshot proof; it is not counted as passing this feature.
