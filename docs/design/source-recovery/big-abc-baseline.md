@@ -1,5 +1,22 @@
 # big.abc 完整反编译基线（2026-10-28）
 
+## 最新复验（2026-11-12）
+
+接续 Claude Code 后完成 await 操作数恢复及两条回退修正。相同输入的完整记录数
+从 **12,108 增至 12,125**，新增 **17**，**零回退**；仍有 **1,794** 条拒绝，
+另有 **55** 条非执行记录，总计 **13,974**，可执行记录完整率 **87.11%**。
+所有已发布源码通过语法检查。整应用运行等价和全部记录恢复仍未完成。
+
+两个有界分片的导出、合并及语法检查耗时 **432.7 秒**；两个 CLI 的峰值 RSS
+之和为 **518,012,928 字节**（保守合计上界）。固定回归 65/65、定向 4/4、
+编译样例 129 个 ABC 全部通过。详细边界及剩余类别见 [status.md](status.md)。
+
+本地最终输出：`build/review/codex-big-resume/big-final/`；比较清单：
+`build/review/codex-big-resume/accepted-comparison.json`；测量与语法结果：
+`build/review/codex-big-resume/big-final-summary.json`。以下保留历史基线。
+
+## 输入与复现
+
 输入为 `samples/big.abc`（114,709,204 字节，sha256 `d22cdea7…bb242`），属于大型
 支付宝应用：alipayportal 加 @alipay 系列 HAR，共 13,974 条记录。
 
@@ -28,7 +45,7 @@
 字段）Node 无法直接解析。最初直接用 `node --check` 报出的 209 个"错误"全部属于
 这两种合法形式。
 
-## 当前（2026-10-29：try 内 guarded import 拷贝 + 嵌套 catch 范围）
+## 历史复验（2026-10-29：try 内 guarded import 拷贝 + 嵌套 catch 范围）
 
 | 指标 | 值 |
 |---|---:|

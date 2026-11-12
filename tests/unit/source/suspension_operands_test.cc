@@ -6,8 +6,9 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-enum class Boundary { kShared, kEffect, kHandler, kMultiple };
-std::uint64_t Run(unsigned splits, bool yield, Boundary boundary) {
+enum class Boundary { kShared, kEffect, kHandler, kMultiple, kAfterEffect, kAwaitMultiple,
+                      kPhiInput, kCatchCopies, kUniformCopies };
+std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_event) {
   ValueProgram graph; EvaluationPlan plan; plan.flow = EvaluationFlow::kPhased;
   graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
   const auto block = [&](std::optional<OpId> operation) {
@@ -42,19 +43,60 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary) {
   const auto suspension=add(yield ? ValueOperation{ValueYield{}} : ValueOperation{ValueAwait{}},
       OperandRole::kInput,*graph.ops[read.value].result,true);
   if(boundary==Boundary::kHandler)graph.exceptional_exits.back().handler=ValueHandler{{},{1}};
-  const auto after = add(ValueUnary{UnaryOperator::kTypeOf},OperandRole::kInput,*graph.ops[suspension.value].result,false);
+  for(unsigned i=0;i<splits;++i)block({});
+  if(boundary==Boundary::kAfterEffect)add(ValueNamedRead{{1}},OperandRole::kBase,ValueId{0},true);
+  auto after_input = *graph.ops[suspension.value].result;
+  if (boundary == Boundary::kPhiInput) {
+    // A suspension committed to an edge is a different placement contract
+    // from a native operand. Extending operand fusion must not silently start
+    // absorbing its earlier call/read into the phi-input expression.
+    const ValueId phi{static_cast<std::uint32_t>(graph.values.size())};
+    const UseId input{static_cast<std::uint32_t>(graph.uses.size())};
+    graph.values.push_back({PhiDefinition{{static_cast<std::uint32_t>(graph.blocks.size())}},
+        ValueKinds::Language(), {}});
+    graph.uses.push_back({phi, OperandRole::kPhiInput, ReadPurpose::kOperand,
+        after_input, IncomingKey{EdgeId{static_cast<std::uint32_t>(graph.edges.size())}}, {}, {}, {}});
+    graph.values[after_input.value].first_use = input;
+    plan.operations[suspension.value] = {EvaluationKind::kPhiInput, input, {}};
+    after_input = phi;
+  }
+  const auto after = consumer_event
+      ? add(ValueNamedRead{{2}}, OperandRole::kBase, after_input, true)
+      : add(ValueUnary{UnaryOperator::kTypeOf}, OperandRole::kInput, after_input, false);
   if(boundary==Boundary::kMultiple)add(ValueUnary{UnaryOperator::kTypeOf},OperandRole::kInput,*graph.ops[read.value].result,false);
+  if(boundary==Boundary::kAwaitMultiple)add(ValueUnary{UnaryOperator::kTypeOf},OperandRole::kInput,*graph.ops[suspension.value].result,false);
+  const bool staged = boundary == Boundary::kCatchCopies || boundary == Boundary::kUniformCopies;
+  if (staged) {
+    plan.phis.emplace(); plan.exceptions.emplace();
+    plan.exceptions->slots.push_back({{}, {0}});
+    if (boundary == Boundary::kUniformCopies) plan.exception_stage_domain = ExceptionStageDomain::kUniform;
+    for (const auto& exit : graph.exceptional_exits) {
+      const auto copy = static_cast<std::uint32_t>(plan.phis->copies.size());
+      plan.phis->copies.push_back({{0}, SpecialValue::kFalse});
+      plan.phis->projection.push_back(PhiCopyUse::kRetained);
+      plan.phis->bundles.push_back({IncomingKey{MethodEntryKey{}}, copy, 1, {}, {}});
+      plan.exceptions->placements.push_back(ThrowCopies{{}, exit.op, {}});
+      plan.exceptions->staging.push_back(CatchSlotId{0});
+    }
+  }
   const auto built=BuildPhaseExpressions(graph,plan,{});
   test::Check(std::holds_alternative<PhaseEvaluationCost>(built));
-  test::Check(plan.operations[read.value].kind==(boundary==Boundary::kShared ? EvaluationKind::kInline : EvaluationKind::kRoot));
-  test::Check(plan.operations[suspension.value].kind==EvaluationKind::kRoot);
+  const bool inline_read = boundary == Boundary::kShared || boundary == Boundary::kAfterEffect ||
+      boundary == Boundary::kAwaitMultiple || staged;
+  test::Check(plan.operations[read.value].kind==(inline_read ? EvaluationKind::kInline : EvaluationKind::kRoot));
+  const bool inline_await = consumer_event && !yield && boundary != Boundary::kHandler &&
+      boundary != Boundary::kAfterEffect && boundary != Boundary::kAwaitMultiple && boundary != Boundary::kPhiInput && !staged;
+  test::Check(plan.operations[suspension.value].kind ==
+      (boundary == Boundary::kPhiInput ? EvaluationKind::kPhiInput :
+       inline_await ? EvaluationKind::kInline : EvaluationKind::kRoot));
   test::Check(std::holds_alternative<PhaseEvaluationCost>(VerifyPhaseExpressions(graph,plan,{})));
   auto moved = plan;
   moved.operations[suspension.value] = {EvaluationKind::kInline, graph.ops[after.value].first_use, {}};
-  test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, moved, {})));
+  if (!inline_await)
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, moved, {})));
   // A fabricated fusion across an intervening effect, handler change or extra
   // observation must fail the independent interval/identity/catch equations.
-  if(boundary!=Boundary::kShared) {
+  if(!inline_read) {
     auto altered=plan;altered.operations[read.value]={EvaluationKind::kInline,graph.ops[suspension.value].first_use,{}};
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph,altered,{})));
   }
@@ -63,10 +105,10 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary) {
 }
 int main() {
   unsigned cases=0;
-  for(bool yield:{false,true})for(auto boundary:{Boundary::kShared,Boundary::kEffect,Boundary::kHandler,Boundary::kMultiple}) {
+  for(bool consumer_event:{false,true})for(bool yield:{false,true})for(auto boundary:{Boundary::kShared,Boundary::kEffect,Boundary::kHandler,Boundary::kMultiple,Boundary::kAfterEffect,Boundary::kAwaitMultiple,Boundary::kPhiInput,Boundary::kCatchCopies,Boundary::kUniformCopies}) {
     std::uint64_t previous=0;
     for(unsigned splits:{0U,1U,200U,201U,400U,800U}) {
-      const auto work=Run(splits,yield,boundary);
+      const auto work=Run(splits,yield,boundary,consumer_event);
       if(splits>=400)test::Check(work<3*previous);
       previous=work;++cases;
     }

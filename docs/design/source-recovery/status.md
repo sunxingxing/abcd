@@ -1,9 +1,41 @@
 # 当前状态
 
-更新时间：2026-11-10。本页只记录当前事实、阻塞项和证据索引。
+更新时间：2026-11-12。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
+
+## big.abc：原生 await 操作数及挂起暂存边界（2026-11-12，Codex）
+
+- 接续 `5712f759` 和工作区中未提交的 `await_call_arguments` 改动。`FuseSemantics`
+  允许 await 的唯一值使用进入原生操作数；继续由共同 def-use、corridor、效果顺序和
+  final-root catch 证明决定归属。内联消费者仍须验证其操作数，不改变 yield 的支持边界。
+- 修正初版的两条整包回退：直接扩展共用 `Expression` 分类，会改变 phi-input await
+  对此前调用的吸收，导致 9081279 回退；现在值融合与前缀/phi-input 归属分开。
+  9928349 则暴露已有 `ExceptionCopyEmission` 不支持包含挂起点的暂存组；共同融合
+  检查保留需要 catch 副本的挂起边界。这个限制是输出表示缺口，不是 JS 语言限制，
+  未撤掉异常暂存验证。两条记录均重新完整输出。
+- 完整重跑：相同输入 SHA-256 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`，
+  **13,974 条记录，完整 12,108 → 12,125（+17），零回退，拒绝 1,794，非执行 55**。
+  已有完整输出有 282 处文本变化；其中包含临时名称变化和把 await 暂存合入属性赋值等
+  原生表达式。文本归一化只用于筛选差异，不作为语义等价证明；已抽查实际改写。
+  所有 12,125 份发布源码通过既有 JS/ArkTS 语法检查，不据此声称整应用运行等价。
+- 最终导出采用两个独立输入副本、两个有界分片，合并时逐 entity 对齐原清单并拒绝
+  文件冲突。导出、合并和语法检查共 432.7 秒；两个反编译 CLI 的实测峰值 RSS 之和
+  **518,012,928 字节**，是同时运行两个 CLI 的保守上界，低于 1,000,000,000 字节。
+- 验证：固定 `source-regression -j 1` **65/65**（178.43 秒）；phase/suspension 定向
+  **4/4**；底层 **216** 组，包含 200/201/400/800 个空块、额外效果、多用、不同
+  handler、phi-input、原始及统一 catch 暂存，并拒绝伪造合并。
+  `compiled_sources_test.py` 覆盖 **65 组、129 个 ABC**；await 默认与 -O0 差分每组
+  **71** 个用例，覆盖接收者、挂起期间方法/写入基对象被替换、getter/setter 抛错、
+  Promise/thenable 拒绝及读取 then 抛错。延后 callee、丢失接收者、丢失 await 三个变异被检出。
+- 本地证据：`build/review/codex-big-resume/identities.json`、`accepted-comparison.json`、
+  `big-final-summary.json`、`accepted-*-tests.log`、`accepted-compiled-sources.log`。
+  最终源码及逐记录状态在 `build/review/codex-big-resume/big-final/`。
+- **目标仍未完成**：1,794 条仍拒绝，首要类别是 `CallPlanError:4`（360 条），其次
+  `TreeObligation:3`（98）、`InternalValueReason:6`（87）、两个 `CompletionPortError`
+  类别（72/70）。后续继续按共同分析恢复，不能把这些拒绝当成完整源码。
+  全语料批跑没有恢复，本轮只验证 big.abc、固定回归及上述定向样例。
 
 ## big.abc：phased 中 TDZ 检查过的较早参数后跟选择参数（`L.error(TAG, ev?.n)`）（2026-11-12，cc）
 
