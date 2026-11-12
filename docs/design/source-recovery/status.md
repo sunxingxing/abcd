@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：条件选择的执行区间组合（2026-11-13，Codex）
+
+- 接续 `280f4d31`。用已发布选择的实际 consumer、inline/prefix owner 和条件
+  证明建立依赖关系，替代“必须是 saved selection”的限制。每个选择缓存起始
+  cursor 和原始异常代表，按真实顺序交替消费归属事件与子选择区间；显式有界
+  栈避免递归与重复祖先扫描。外部使用、独立提前参数、copy/edge、catch 和
+  local-stage 检查保留，独立验证重新构建区间。未使用名称或 opcode/layout 补丁。
+- 最终整包 **13,974 条：完整 12,192，拒绝 1,727，非执行 55；新增 6、回退 0，
+  既有 12,186 份完整源码文本全部相同**。新增 CSTemplateComponentNext（3645249）、
+  Bundle2HFMMicroApp（4991447）、ComponentWidget（4997628）、CNKAppRender
+  （5082062）、config-service/service（5123442）、FortuneTabSearchTitleView
+  （6157790）。全部 **12,192** 份完整输出语法通过，不等于整应用 Ark 执行验收。
+- 最终构建通过；固定回归 **67/67**（109.49 秒），编译回归 **82 组、193 个
+  ABC**（24.79 秒）通过。原生组合专项（2.47 秒）加入外层 addition、条件内
+  混合选择及 1/200/201/400/800 copy/split 变体、工作量增长和独立证明拒绝。
+- SDK/API12 默认两配置旧 CLI 均拒绝，新 CLI 均完整，各 **31,104** 个运行差分
+  通过：callee/receiver、getter 次数、falsy/nullish、Symbol、可观察 ToPrimitive、
+  任意值异常、catch 回调及独立提前选择。五种语义变异全部检出。对应 O0 ABC
+  已固定为 unresolved_probes，仍拒绝，**没有计入通过配置**。
+- 剩余明确缺口：O0 中内层值通过纯复制进入保留 phi，当前直接使用计数未形成
+  内层选择证明；两个独立可选值参与条件计算时也只发布外层选择。当前组合器
+  不接管未证明候选。证据 remaining-gaps.md、unsealed-uses/gate、siblings 日志。
+  原始长链测试的接受假设不成立，保留为 unaccepted-predicate-chain-test.cc；
+  未计作通过，也未据此放宽生产条件。
+- 首轮整包采用较早的区间实现，结果同为新增 6、无回退，但不作为最终基线。
+  最终重跑导出、合并及语法检查 **421.2 秒**，两个 CLI 峰值 RSS 保守合计
+  **502,202,368 字节**。CLI/冻结快照 SHA-256 均为
+  `9b5545f4115be93554f7285d244c589fd5cc4c12833dfaa20a52aeaee4d372a8`。
+  输入仍为 114,709,204 字节，SHA-256
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-predicate-spans/`：final-validation/big-final、
+  comparison、big-final-summary、identities、gains-review、merge-verification；
+  fixture-final、runtime-summary、mutations、before-and-unresolved；final-build、
+  final-tests、compiled-tests 日志。磁盘不足曾中断静态库重打包，清理旧未接受
+  产物后重新构建通过。分片副本经 same-inode 验证后清理；较早轮次仅删除与
+  最终产物逐字节相同的文件，manifest、差异和日志保留。
+- **big.abc 尚未完成**。字段/全局/完整签名/函数体端到端 gate 仍开放；广域
+  full-corpus/RSS 仍暂停。原始 ABC 与 `sample.tar.gz` 未修改。
+
 ## big.abc：嵌套参数选择的闭合作用域（2026-11-13，Codex）
 
 - 接续 `c3e86cf0`。将前缀使用闭包检查推迟到整个嵌套选择组完成证明后，

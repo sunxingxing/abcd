@@ -20,6 +20,7 @@ using namespace abcd::source;
 enum class Variant {
   kCondition, kConditionCopies, kConditionForeign, kConditionEscape,
   kMixedCondition, kMixedCopies, kMixedSplit, kMixedForeign, kMixedEscape,
+  kMixedSpan, kMixedSpanCopies, kMixedSpanSplit,
   kBase, kForeignBefore, kForeignAfterJoin, kCallOutsideTry, kCatchCopies, kUniformCopies,
   kExtraUse,  // The callee value is observed again after the call.
   kSelectionInput,  // One retained getter feeds both predicate and selected arm.
@@ -171,7 +172,8 @@ void BoundaryCounts() {
 }
 // Returns the planner's work, for linear-scaling checks.
 std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain = 0) {
-  const bool mixed = variant == Variant::kMixedCondition || variant == Variant::kMixedCopies ||
+  const bool span = variant == Variant::kMixedSpan || variant == Variant::kMixedSpanCopies || variant == Variant::kMixedSpanSplit;
+  const bool mixed = span || variant == Variant::kMixedCondition || variant == Variant::kMixedCopies ||
       variant == Variant::kMixedSplit || variant == Variant::kMixedForeign || variant == Variant::kMixedEscape;
   const bool conditional = mixed || variant == Variant::kCondition || variant == Variant::kConditionCopies ||
       variant == Variant::kConditionForeign || variant == Variant::kConditionEscape;
@@ -232,10 +234,10 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
         const auto distance = static_cast<std::uint32_t>(target - branch);
         for (unsigned b = 0; b < sizeof(distance); ++b) bytes[branch + 1 + b] = static_cast<std::uint8_t>(distance >> (b * kByteBits));
       }
-      if (variant == Variant::kMixedCopies)
+      if (variant == Variant::kMixedCopies || variant == Variant::kMixedSpanCopies)
         for (std::uint32_t i = 0; i < chain; ++i)
           bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument, op(abc::Opcode::kLDA_V8), kArgument});
-      if (variant == Variant::kMixedSplit)
+      if (variant == Variant::kMixedSplit || variant == Variant::kMixedSpanSplit)
         for (std::uint32_t i = 0; i < chain; ++i)
           bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
       if (variant == Variant::kMixedForeign) bytes.push_back(op(abc::Opcode::kDEBUGGER));
@@ -266,7 +268,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     foreign();
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kArgument});
   }
-  if (!conditional) bytes.insert(bytes.end(), {op(abc::Opcode::kADD2_IMM8_V8), 0, kLeft});
+  if (!conditional || span) bytes.insert(bytes.end(), {op(abc::Opcode::kADD2_IMM8_V8), 0, kLeft});
   for (std::uint32_t i = 0; variant == Variant::kChain && i < chain; ++i) {
     bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument});
     foreign();
@@ -327,7 +329,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   test::Check(std::holds_alternative<EvaluationPlan>(built));
   const auto evaluation = std::get<EvaluationPlan>(std::move(built));
   if (conditional) {
-    const bool accepted = variant == Variant::kCondition || variant == Variant::kConditionCopies ||
+    const bool accepted = span || variant == Variant::kCondition || variant == Variant::kConditionCopies ||
         variant == Variant::kMixedCondition || variant == Variant::kMixedCopies || variant == Variant::kMixedSplit;
     test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == accepted);
     test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation, condition_budget)));
@@ -590,7 +592,8 @@ int main() {
   PredicateAncestry();
   BoundaryCounts();
   for (const auto variant : {Variant::kCondition, Variant::kConditionCopies, Variant::kConditionForeign, Variant::kConditionEscape,
-                             Variant::kMixedCondition, Variant::kMixedCopies, Variant::kMixedSplit, Variant::kMixedForeign, Variant::kMixedEscape}) {
+                             Variant::kMixedCondition, Variant::kMixedCopies, Variant::kMixedSplit, Variant::kMixedForeign, Variant::kMixedEscape,
+                             Variant::kMixedSpan, Variant::kMixedSpanCopies, Variant::kMixedSpanSplit}) {
     std::uint64_t previous = 0;
     for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
       const auto work = Run(abc::ProfileId::kDynamic1206, variant, count);

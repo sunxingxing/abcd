@@ -5240,3 +5240,32 @@ cover 1/200/201/402 nesting, reverse storage, foreign/earlier domains, missing
 owners, cycles, exact/one-short quotas and geometric work. Compiler-paired runtime
 oracles cover nested calls/getters inside catch, receiver, captured callee,
 argument order and arbitrary exceptions across four profiles.
+
+## Predicate selection interval summaries (2026-11-13)
+
+Composition indexes dependencies from actual sealed PhaseSelectionOperand
+consumers through canonical inline/prefix ownership to condition certificates.
+A selected value's need for a printed save is not a dependency requirement.
+Only an owned predicate dependency can extend the interval; an earlier operand
+or an unrelated preceding selection cannot. Existing join/edge, copy-free
+corridor, original exception scope and local-stage checks remain authoritative.
+
+Each selection interval is memoized with its starting cursor and an original
+throw representative. A bounded explicit stack evaluates predicate dependencies;
+active cycles refuse. The backward walk alternates owned predicate events and
+certified child intervals and requires every owned event to be consumed. All
+throw sites in the interval must share scope; the final composition checks that
+scope against its execution owner. Independent evaluation verification rebuilds
+both the dependency index and intervals from the actual graph and plan.
+
+For O operations, R candidate regions, C condition certificates and P predicate
+ownership events, the added index uses O(O+R+C) work and O(O+R) storage; memoized
+predicate expansion uses O(R+P) work/storage plus existing amortized corridor
+queries. This does not change the existing RegionThrower body traversal cost,
+which can revisit overlapping region bodies; no whole-planner linearity claim is
+made. TreeCheckBudget accounts arrays, stack and traversal. Provenance is standard
+memoized acyclic dependency evaluation; no dependencies or license changes.
+Native tests cover composed mixed predicates and 1/200/201/400/800 copy/split
+variations, work growth and independent proof rejection. Runtime oracles cover
+observable coercions and failures. Earlier unsealed multiple-use/copy cases in
+O0 and independent sibling predicates remain explicit gaps, not scope rules.

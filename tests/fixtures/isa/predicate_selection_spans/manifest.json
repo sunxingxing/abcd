@@ -1,0 +1,71 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/predicate_selection_spans/calls-default.abc",
+      "sha256": "3779c8c48374ff75c2dc29daef2d17c3eec1b51c507e6a831687c6b3998ecc2c",
+      "source": "tests/fixtures/isa/predicate_selection_spans/calls.js",
+      "source_sha256": "d5f98f2f995f3aa7cc9e33a6baf847f3a546c384c13e3fcea2b71773fb2049b2",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=predicate_selection_spans/calls",
+        "--source-file=calls.js",
+        "--output=tests/fixtures/isa/predicate_selection_spans/calls-default.abc",
+        "tests/fixtures/isa/predicate_selection_spans/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/predicate_selection_spans/calls-api12-default.abc",
+      "sha256": "8c3b010ed4349f22aa33f81d179456c4ea789738bf5f0a0beb2faa766c2bcc2a",
+      "source": "tests/fixtures/isa/predicate_selection_spans/calls.js",
+      "source_sha256": "d5f98f2f995f3aa7cc9e33a6baf847f3a546c384c13e3fcea2b71773fb2049b2",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=predicate_selection_spans/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/predicate_selection_spans/calls-api12-default.abc",
+        "tests/fixtures/isa/predicate_selection_spans/calls.js"
+      ]
+    }
+  ],
+  "unresolved_probes": [
+    {
+      "path": "tests/fixtures/isa/predicate_selection_spans/calls-o0.abc",
+      "sha256": "2dd550e4dcf0776eb2b058438b841a8f80c7f5d34883a448cbe081eb51370942",
+      "source": "tests/fixtures/isa/predicate_selection_spans/calls.js",
+      "source_sha256": "d5f98f2f995f3aa7cc9e33a6baf847f3a546c384c13e3fcea2b71773fb2049b2",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=predicate_selection_spans/calls",
+        "--source-file=calls.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/predicate_selection_spans/calls-o0.abc",
+        "tests/fixtures/isa/predicate_selection_spans/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/predicate_selection_spans/calls-api12-o0.abc",
+      "sha256": "4cf9e67f02ba37299e270ccba1e15670718264a5b0de4e0206bc471414e24990",
+      "source": "tests/fixtures/isa/predicate_selection_spans/calls.js",
+      "source_sha256": "d5f98f2f995f3aa7cc9e33a6baf847f3a546c384c13e3fcea2b71773fb2049b2",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=predicate_selection_spans/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/predicate_selection_spans/calls-api12-o0.abc",
+        "tests/fixtures/isa/predicate_selection_spans/calls.js"
+      ]
+    }
+  ]
+}
