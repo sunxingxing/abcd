@@ -3985,3 +3985,15 @@ Private identity, lifetime availability, handler routing and execution-count
 checks remain. Conditional-RHS catch staging and generator callable envelopes
 are separate unresolved representation gaps; no fixed opcode/layout pattern was
 added to admit them.
+
+### 2026-11-13: shared catch saves in decision RHS
+
+Removed the zero-save restriction from lazy RHS emission only where the common
+shared-group certificate proves an expression entry. Save assignments are native
+comma prefixes inside the original selected domain. The independent verifier
+consumes the same original edge/slot/operand identities and counts each group
+once; source recovery still checks exact incoming definitions, handler routing
+and execution count. Uncertified local stages remain a documented representation
+gap rather than being silently hoisted. Copy/register/split variants and adverse
+order/domain mutations are native tests. Mixed nested predicate branch ownership
+remains unresolved and is not represented as a language restriction.

@@ -1,4 +1,6 @@
 #include "../../../src/source/exception_tree.h"
+#include "../../../src/source/exception_copy_emission.h"
+#include "../../../src/source/phase_evaluation.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/function_values.h"
 #include "../../../src/source/function_tree.h"
@@ -67,6 +69,109 @@ abc::MethodBody Body(unsigned count, bool copies, bool split, bool reverse, unsi
   abc::TryRegion region; region.offset={0}; region.length=handler_pc; region.handler_count=1;
   abc::CatchHandler handler; handler.offset={handler_pc}; handler.length=1;
   body.tries.push_back(region); body.handlers.push_back(handler); return body;
+}
+std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned saved, bool multiple = false) {
+  std::vector<std::uint8_t> bytes;
+  const auto emit=[&](abc::Opcode op){bytes.push_back(static_cast<std::uint8_t>(op));};
+  const auto load=[&](unsigned r){emit(abc::Opcode::kLDA_V8);bytes.push_back(r);};
+  const auto store=[&](unsigned r){emit(abc::Opcode::kSTA_V8);bytes.push_back(r);};
+  const auto read=[&](unsigned name){emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,static_cast<std::uint8_t>(name),0});};
+  emit(abc::Opcode::kLDAI_IMM32);bytes.insert(bytes.end(),{0,0,0,0});store(saved);
+  if(multiple)store(1-saved);
+  const auto begin=static_cast<std::uint32_t>(bytes.size());
+  for(unsigned i=0;i<count;++i) {
+    load(3);read(0);store(saved);
+    if(multiple){load(3);read(6);store(1-saved);}
+    load(3);read(1);emit(abc::Opcode::kISTRUE);
+    const auto branch=bytes.size();emit(abc::Opcode::kJEQZ_IMM8);bytes.push_back(0);
+    if(split){emit(abc::Opcode::kJMP_IMM8);bytes.push_back(2);}
+    load(3);read(2);
+    if(copies){store(2);load(2);}
+    read(3);emit(abc::Opcode::kISTRUE);
+    const auto second=bytes.size();emit(abc::Opcode::kJEQZ_IMM8);bytes.push_back(0);
+    load(3);read(4);
+    const auto end=bytes.size();emit(abc::Opcode::kJMP_IMM8);bytes.push_back(0);
+    Check(bytes.size()-branch<128);bytes[branch+1]=bytes.size()-branch;bytes[second+1]=bytes.size()-second;
+    load(3);read(5);bytes[end+1]=bytes.size()-end;
+  }
+  load(saved);emit(abc::Opcode::kRETURN);
+  const auto handler_pc=static_cast<std::uint32_t>(bytes.size());
+  if(multiple){load(1-saved);read(7);}
+  load(saved);emit(abc::Opcode::kRETURN);
+  auto body=test::Body(bytes);
+  abc::TryRegion region;region.offset={begin};region.length=handler_pc-begin;region.handler_count=1;
+  abc::CatchHandler handler;handler.offset={handler_pc};handler.length=static_cast<std::uint32_t>(bytes.size())-handler_pc;
+  body.tries.push_back(region);body.handlers.push_back(handler);
+  const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
+  RouteInputIdentity identity; identity.profile = abc::ProfileId::kDynamic1206;
+  const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,identity.profile,frame.registers));
+  IdfQuota quota{kDefaultSemanticWork};const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota));
+  const auto environments=Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  std::vector<EntryValueFact> entries;
+  for(std::size_t i=0;i<ssa.Values().size();++i) {
+    const auto& value=ssa.Values()[i];const auto* reg=std::get_if<abc::RegisterId>(&value.slot);
+    if(std::holds_alternative<MethodEntry>(value.origin)&&reg&&reg->value>=frame.locals)
+      entries.push_back({{static_cast<std::uint32_t>(i)},ValueKinds::Language()});
+  }
+  IdfQuota value_work{kDefaultSemanticWork};
+  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,value_work,{},
+      PendingExceptionValues::kLanguage,{}, {},CallResultValues::kLanguage));
+  const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,environments,values));
+  const PhasedValueInput input{flow,ssa,environments,values,proof,frame};
+  const auto graph=Take<ValueProgram>(ImportPhasedValues(input));
+  auto evaluation=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
+  evaluation.exception_stage_domain=ExceptionStageDomain::kUniform;
+  Take<PhaseEvaluationCost>(BuildPhaseExpressions(graph,evaluation,{}));
+  TreeCheckBudget emission_budget({});
+  evaluation.exception_emission=BuildExceptionCopyEmission(graph,evaluation,emission_budget);
+  const auto regions=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
+  const auto control=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
+  const ExceptionTreeInput exceptions{body,input,regions,control};
+
+  FunctionSyntax syntax{};syntax.identity=identity;syntax.callable=CallableKind::kFunction;
+  syntax.strictness=Strictness::kStrict;syntax.names={u"start",u"flag",u"left",u"q",u"yes",u"no",u"other",u"probe"};syntax.parameters.resize(1);
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  for(std::size_t i=0;i<graph.ops.size();++i)if(const auto* read=std::get_if<ValueNamedRead>(&graph.ops[i].operation))constants[i]=NameId{read->name.value};
+  const ExpressionConstants resolved{constants,syntax.names.size(),0};
+  const SemanticBudget allowance{128 * 1024 * 1024}; // Same cap as the surrounding scaling fixtures.
+  const auto draft=Take<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved,allowance));
+  const auto semantics=Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,draft.tree,resolved,allowance));
+  // This fixture constructs the evaluation proof directly to isolate fresh
+  // TreeFlow consumption. Full variable recovery is exercised by SDK fixtures;
+  // this synthetic retained-cell schedule still exposes a downstream gap.
+  unsigned prefixes=0,hoisted_count=0;
+  for(std::size_t i=0;i<draft.tree.expressions.size();++i) {
+    const auto* sequence=std::get_if<SequenceExpr>(&draft.tree.expressions[i].expression);
+    if(!sequence || std::find(semantics.flow.shared_stages.begin(),semantics.flow.shared_stages.end(),sequence->left)==semantics.flow.shared_stages.end())continue;
+    ++prefixes;
+    if(count==1) {
+      auto wrong=draft.tree;auto& comma=std::get<SequenceExpr>(wrong.expressions[i].expression);std::swap(comma.left,comma.right);
+      Check(!std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,wrong,resolved)));
+      // Preserve every occurrence but execute the save before the short circuit.
+      bool hoisted=false;
+      for(std::size_t j=0;j<draft.tree.expressions.size();++j) {
+        const auto* logical=std::get_if<LogicalExpr>(&draft.tree.expressions[j].expression);
+        if(!logical || logical->right!=ExprId{static_cast<std::uint32_t>(i)})continue;
+        wrong=draft.tree;
+        wrong.expressions[i].expression=LogicalExpr{logical->operation,logical->left,sequence->right};
+        wrong.expressions[j].expression=SequenceExpr{sequence->left,ExprId{static_cast<std::uint32_t>(i)}};
+        Check(!std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,wrong,resolved)));hoisted=true;
+      }
+      hoisted_count+=hoisted;
+    }
+  }
+  Check(prefixes==count*(multiple?2U:1U));
+  if(count==1)Check(hoisted_count!=0);
+  if(count==1 && (multiple || (!copies && !split && saved==0))) {
+    const auto build=[&](SemanticBudget budget){return BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved,budget);};
+    Take<ExceptionFunctionDraft>(build({allowance.bytes,draft.work}));
+    Check(std::get<FunctionTreeFailure>(build({allowance.bytes,draft.work-1})).kind==FunctionTreeError::kWorkLimit);
+    std::size_t low=0,high=allowance.bytes;
+    while(low+1<high){const auto mid=low+(high-low)/2;if(std::holds_alternative<ExceptionFunctionDraft>(build({mid,allowance.work})))high=mid;else low=mid;}
+    Take<ExceptionFunctionDraft>(build({high,allowance.work}));
+    Check(std::get<FunctionTreeFailure>(build({high-1,allowance.work})).kind==FunctionTreeError::kResourceLimit);
+  }
+  return draft.work;
 }
 std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, bool split = false, bool reverse = false, unsigned saved = 0, bool statement = false) {
   const auto body = Body(count, copies, split, reverse, saved, statement);
@@ -176,7 +281,16 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   return {built.work, high};
 }
 }
-int main() {
+int main(int argc,char**) {
+  for(bool copies:{false,true})for(bool split:{false,true})for(unsigned saved:{0U,1U})StagedDecision(1,copies,split,saved);
+  for(unsigned count:{1U,200U,201U})StagedDecision(count,true,true,1,true);
+  std::uint64_t previous_stage_work=0;
+  for(unsigned count:{200U,201U,400U,800U}) {
+    const auto work=StagedDecision(count,false,false,0);
+    if(previous_stage_work)Check(work<3*previous_stage_work);
+    previous_stage_work=work;std::cout<<count<<" stage work="<<work<<'\n';
+  }
+  if(argc>1)return 0;
   for (bool copies : {false, true}) for (bool split : {false, true}) for (bool reverse : {false, true}) for (unsigned saved : {0U, 1U}) Run(1, copies, split, reverse, saved);
   std::pair<std::uint64_t, std::size_t> previous{};
   for (unsigned n : {200, 201, 400, 800}) {

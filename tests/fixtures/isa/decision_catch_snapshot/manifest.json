@@ -1,0 +1,103 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/decision_catch_snapshot/calls-default.abc",
+      "sha256": "b3244f76486a1a53823ef1e22d4fffc29b5f3e736f3a368f75962546ad36d4ce",
+      "source": "tests/fixtures/isa/decision_catch_snapshot/calls.js",
+      "source_sha256": "58303b6d0cc7bf9b6ff67d2ff071640840c2853b603a764f5b9af89e87f49c1c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=decision_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--output=tests/fixtures/isa/decision_catch_snapshot/calls-default.abc",
+        "tests/fixtures/isa/decision_catch_snapshot/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/decision_catch_snapshot/calls-o0.abc",
+      "sha256": "a84fa4dad3a4c458a29f579acee1341c62ccdc72ab3e5e0094bf6a230299decb",
+      "source": "tests/fixtures/isa/decision_catch_snapshot/calls.js",
+      "source_sha256": "58303b6d0cc7bf9b6ff67d2ff071640840c2853b603a764f5b9af89e87f49c1c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=decision_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/decision_catch_snapshot/calls-o0.abc",
+        "tests/fixtures/isa/decision_catch_snapshot/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/decision_catch_snapshot/calls-api12-default.abc",
+      "sha256": "d253edb9b7d4bbf1c2371f4b59d94cdfe4f013ea3db99b45d1372aa0a07ee85a",
+      "source": "tests/fixtures/isa/decision_catch_snapshot/calls.js",
+      "source_sha256": "58303b6d0cc7bf9b6ff67d2ff071640840c2853b603a764f5b9af89e87f49c1c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=decision_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/decision_catch_snapshot/calls-api12-default.abc",
+        "tests/fixtures/isa/decision_catch_snapshot/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/decision_catch_snapshot/calls-api12-o0.abc",
+      "sha256": "ed57670d6b1c006eeeba5554cbe1c7fd40d64e8bcfc96b9dd9d4ad530172ffdb",
+      "source": "tests/fixtures/isa/decision_catch_snapshot/calls.js",
+      "source_sha256": "58303b6d0cc7bf9b6ff67d2ff071640840c2853b603a764f5b9af89e87f49c1c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=decision_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/decision_catch_snapshot/calls-api12-o0.abc",
+        "tests/fixtures/isa/decision_catch_snapshot/calls.js"
+      ]
+    }
+  ],
+  "unresolved_probes": [
+    {
+      "path": "tests/fixtures/isa/decision_catch_snapshot/unresolved-default.abc",
+      "sha256": "05ec852d48a5e75f3222c692fc068ee982dc6a3b5dae3fed2e875d2e9be7c689",
+      "source": "tests/fixtures/isa/decision_catch_snapshot/unresolved.js",
+      "source_sha256": "f24a3a30b1801421a50cec85a1d5c690653b26117ed9565ed393f34b7c1cba5d",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=decision_catch_snapshot/unresolved",
+        "--source-file=unresolved.js",
+        "--output=tests/fixtures/isa/decision_catch_snapshot/unresolved-default.abc",
+        "tests/fixtures/isa/decision_catch_snapshot/unresolved.js"
+      ],
+      "gap": "Nested mixed predicate branch ownership remains refused by independent TreeFlow."
+    },
+    {
+      "path": "tests/fixtures/isa/decision_catch_snapshot/multiple-default.abc",
+      "sha256": "ee821f75366b9f18851da801cb700b1f2022679cb7ef4818e4327cdf942dad87",
+      "source": "tests/fixtures/isa/decision_catch_snapshot/multiple.js",
+      "source_sha256": "06d62c89c28d39e281c974b3931e21aa57435701a9b847a6fb7dfce72be7581a",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=decision_catch_snapshot/multiple",
+        "--source-file=multiple.js",
+        "--output=tests/fixtures/isa/decision_catch_snapshot/multiple-default.abc",
+        "tests/fixtures/isa/decision_catch_snapshot/multiple.js"
+      ],
+      "gap": "Two catch-visible await results reach a source-variable projection refusal."
+    }
+  ]
+}
