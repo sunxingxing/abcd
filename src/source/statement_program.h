@@ -1,0 +1,32 @@
+#ifndef ABCD_SOURCE_STATEMENT_PROGRAM_H_
+#define ABCD_SOURCE_STATEMENT_PROGRAM_H_
+#include "tree_checks.h"
+#include "abcd/analysis/dominators.h"
+#include <array>
+namespace abcd::source {
+struct StatementProgramId { std::uint32_t value; auto operator<=>(const StatementProgramId&) const = default; };
+enum class StatementTransferKind : std::uint8_t { kContinue, kBreak };
+struct StatementTransfer {
+  StatementTransferKind kind;
+  StmtId target;
+  bool operator==(const StatementTransfer&) const = default;
+};
+struct StatementStop {};
+using StatementSuccessor = std::variant<StatementStop,StatementProgramId,StatementTransfer>;
+enum class StatementProgramKind : std::uint8_t { kBarrier,kTransparent,kExpression,kDecision,kTransfer };
+struct StatementProgramNode {
+  StatementProgramKind kind=StatementProgramKind::kBarrier;
+  std::optional<StmtId> statement;
+  std::array<StatementSuccessor,2> successors;
+};
+// Acyclic source execution programs stop at actual loop transfers. Lexical
+// scope boundaries and unrepresented handlers remain barriers. Synthetic
+// graph nodes carry no source operation or invented phi identity.
+struct StatementProgram {
+  std::vector<StatementProgramNode> nodes;
+  std::vector<StatementProgramId> postorder;
+  analysis::DominatorTree dominators;
+};
+[[nodiscard]] StatementProgram BuildStatementProgram(const FunctionTree&,TreeCheckBudget&);
+}
+#endif

@@ -13,7 +13,7 @@ bool Projected(StmtId id, const BindingInitializers& b, const NullishSyntax& n,
   return b.omitted[id.value] || b.statements[id.value] || b.statement_values[id.value] ||
       b.declaration_values[id.value] || b.declaration_completions[id.value] ||
       loops.initializer_owners[id.value] || loops.tail_starts[id.value] ||
-      (!n.statement_projections.empty() && n.statement_projections[id.value]);
+      (!n.statement_projections.empty() && n.statement_projections[id.value]) || n.Omission(id).has_value();
 }
 }
 ReadableStatements BuildReadableStatements(const FunctionTree& tree,

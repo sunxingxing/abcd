@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：循环末尾可选调用与共同跳转（2026-11-13，Codex）
+
+- 接续 `c9c41e07`。将原始语句正常执行后继与 typed continue/break 目标建成
+  有界 DAG；沿 null/undefined/other 域解释效果、共同写入和完成。支配区间证明
+  被替换的全部后继仅从候选入口进入；保留原成员 Reference、receiver、getter、
+  参数及异常顺序，打印原跳转及 label/源码范围。不按两个相邻 if、固定条件数、
+  寄存器、样本名或 opcode 序列识别。声明/绑定作用域出口和 handler/finalizer
+  是明确表示边界。loop-header/update/readability 不再独立移动已拥有的片段。
+- 最终整包 **13,974 条：完整 12,167，拒绝 1,752，非执行 55；新增 1、回退 0，
+  既有 12,166 份完整源码文本全部相同**。新增 asr_recorder（4820505），其异步
+  runReadDataTask 末尾 `_onDecibel?.(calculateDecibelsFromBuffer(...))` 保留共同
+  continue。全部 **12,167** 份完整源码语法通过；这不等于整应用 Ark 执行验收。
+- 构建通过；固定门禁原 **65/65** 通过（整次含新增测试耗时 108.37 秒）。
+  新增两项首次因手工测试树局部名字遮蔽而在作用域校验中失败，修正测试后
+  **2/2** 通过（1.31 秒），生产代码未因此改动。门禁现固定收录 **67** 项。
+  编译回归 **78 组、179 个 ABC** 全通过（38.27 秒）。
+- 新增同步 10 函数的 SDK/API12 default/O0 四配置，各 **22,220** 个运行差分；
+  异步 10 函数的 SDK/API12 default 两配置，各 **22,790** 个差分通过。
+  旧接受 CLI 拒绝全部六份，新 CLI 全部完整。覆盖 await then 读取、getter
+  次数、receiver/参数身份、computed key、嵌套调用、提前 continue/break、
+  outer-loop 转移、空值/falsy 及每事件任意值抛错。六种语义变异全部被断言检出。
+- 树级 **32** 个变体、**53,760** 个运行差分；1/200/201/402 条件、透明拆块、
+  嵌套/顺序分支、反向 arena、不同出口、额外效果、后续读取、外来入口、作用域
+  出口、共同 break、跨层带标签 continue、原始源码范围、exact/少一预算均检查。
+  402 条件 work 小于 201 的三倍；成本与维护边界见 algorithms.md。
+- 导出、合并及语法检查 **438.7 秒**，两个 CLI 峰值 RSS 保守合计
+  **517,095,424 字节**。CLI/验收快照 SHA-256 均为
+  `81ce574829e1100acf8f75cdd7be05a203bdef2799a84fd7ada9be15c07f37e4`。
+  输入仍为 114,709,204 字节，SHA-256
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-guarded-loop/final-validation/`：完整 `big-final/`、
+  comparison、summary、identities、fixtures、mutations、verification 与合并检查。
+  仅清理验证为合并文件同一 inode 的分片副本及输入副本；保留日志和 manifest。
+- **big.abc 尚未完成**。异步 O0 在更早的 callee-snapshot 证明阶段仍拒绝，原始
+  证据保留于同级 `async-o0-pending/evidence.json`，未计作通过；ToolUtil 的
+  class-name 准备、BeeStateMachine 的 static-block 字段及其余 1,752 条拒绝
+  仍待恢复。字段/全局/完整签名/函数体端到端 gate 仍开放；广域 full-corpus/RSS
+  仍暂停，没有修改原始 ABC 或 `sample.tar.gz`。
+
 ## big.abc：可选调用的共同结果写入（2026-11-13，Codex）
 
 - 接续 `c979a2e6`。语句级 null/undefined/other 解释现在分别建模丢弃结果与

@@ -3911,3 +3911,12 @@ Euler/Fenwick 记录实际 Domain 的发布，LogicalValue/forwarded 标记不�
 调用域对 prefix 的独占证明和独立证明复用分开记录，校验器重建完整有序清单，
 并要求被复用者有实际局部覆盖。构造就绪、控制/出口、效果/异常顺序和最终覆盖
 义务均保留；当前 normal-flow/单原始出口及 primitive 重物化缺口仍是实现边界。
+
+2026-11-13：循环末尾 optional-call 现在通过原始语句执行图建模共同
+continue/break 完成，而非识别两个相邻 if 或删除 continue。原目标、label、
+形成引用、receiver、效果/异常顺序和写入身份保留；支配树 Euler 区间对整个
+后继集合证明单入口，存在外来入口的共享尾部不能被删除。透明拆块、任意
+条件数量和反向 arena 无需新分支。声明、绑定作用域出入口及 handler/finalizer
+仍是明确表示边界；无 handler 跨越证明时不恢复。已发布的语句程序拥有其完整
+continuation，loop-header/update/readability 不得独立挪动其中片段。
+异步 O0 的 callee snapshot 在更早阶段仍可能缺证，不以本次打印成功替代它。

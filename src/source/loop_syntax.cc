@@ -1,4 +1,5 @@
 #include "loop_syntax.h"
+#include "nullish_syntax.h"
 #include "statement_children.h"
 #include <new>
 #include <stdexcept>
@@ -23,7 +24,7 @@ LoopCompletionMeaning Follow(LoopCompletionMeaning left, const LoopCompletionMea
 struct Visit { StmtId statement; bool finish; };
 }
 std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
-    const FunctionTree& tree, analysis::SemanticBudget limit) {
+    const FunctionTree& tree, analysis::SemanticBudget limit, const NullishSyntax* nullish) {
   try {
     TreeCheckBudget budget(limit);
     LoopSyntax result;
@@ -59,6 +60,12 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
           pending[count++] = {child, false};
         });
         continue;
+      }
+      // An already sealed statement program owns its complete continuation.
+      // Do not independently relocate pieces of it into a for-update/header.
+      if(nullish && !nullish->statement_forms.empty()) {
+        const auto owner=nullish->statement_omitted_by[id.value].value_or(id);
+        if(nullish->statement_forms[owner.value]==NullishStatementForm::kProgram)continue;
       }
       const auto& node = tree.statements[id.value].statement;
       auto& meaning = result.meanings[id.value];
@@ -98,7 +105,8 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
               if (header.exit == id && header.transfer == LoopCompletionTransfer::kBreak) result.conditions[id.value] = LoopConditionSyntax{i + 1, {}};
               break;
             }
-            if (const auto* branch = std::get_if<IfStmt>(&tree.statements[child.value].statement)) {
+            if (const auto* branch = std::get_if<IfStmt>(&tree.statements[child.value].statement); branch &&
+                !(nullish && !nullish->statement_forms.empty() && nullish->statement_forms[child.value]==NullishStatementForm::kProgram)) {
               const auto& yes = result.meanings[branch->consequent.value];
               const auto no = branch->alternate ? result.meanings[branch->alternate->value] : Normal();
               const auto exits = [&](const LoopCompletionMeaning& arm) {
