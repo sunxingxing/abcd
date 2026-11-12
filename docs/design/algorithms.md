@@ -5180,3 +5180,32 @@ no dependency or licensing change. General completion substitution through an
 executed finalizer remains a representation gap. Native tests distinguish local
 catch, nested catch under finally, handler propagation and throws within finally;
 compiler-paired runtime tests inject arbitrary values at every observable event.
+
+## Native static-element sequences (2026-11-13)
+
+The class printer composes already recovered own-field definitions and ordinary
+statements as ordered native class elements. ECMA-262 ClassDefinitionEvaluation,
+DefineField and static-block evaluation supply the distinction: a field defines
+an own data property, while an assignment can invoke an inherited setter. No
+Object.defineProperty replacement, field-to-assignment rewrite or replay occurs.
+
+The existing initializer contract proves a strict method, class-inner environment,
+no local bindings, a void tail completion, and no other return. The layout walks
+language-owned lexical sequences in the verified AST; scopes with no bindings can
+be split without sharing storage between static blocks. It keeps opaque control
+and exception regions intact. Field definitions that would need lifting through
+such regions, or labelled completion regions, remain an explicit representation
+gap. This is source grammar projection, not a bytecode/compiler-layout recognizer;
+transparent block splitting and statement arena order do not change admission.
+The earlier no-class-inner-proof static-block limitation remains separate.
+
+PlanStaticElementSequences counts expression definitions and walks each eligible
+statement once, using a bounded queue and per-statement sequence bit. Time and
+storage are O(E+S); existing work/byte accounting charges both retained flags and
+queue peak. Printing adds linear wrapper text and retains original expression,
+statement and boundary identities. No dependency, license or maintenance change.
+Native tests cover 1/200/201/402 fields, transparent blocks, reversed arenas,
+conditional-region refusal, exact/one-short budgets and geometric work growth.
+Four compiler profiles exercise inherited setters, descriptors, receiver/self
+identity, ordered effects, frozen/read-only/deleted properties, arbitrary throws
+and leaked partially initialized classes; semantic mutants check oracle sensitivity.

@@ -3926,3 +3926,10 @@ cleanup。protected body 的本地 catch 先于本层或外层 finally；catch �
 无 catch 的 try 仍保留 cleanup。所有 native exception ports 共享该映射。
 异常暂存验证原有 catch 身份、dominance、private snapshot、写入唯一性、执行
 次数和“不跨实际 cleanup”义务未删减。此为完成语义建模，不按样本或形状放行。
+
+2026-11-13：静态类元素输出不再因 field-definition 与普通语句并存而整体拒绝。
+在既有 class-inner/无局部绑定证明下，按 AST 词法序列输出原生字段和静态块；
+透明拆块、反向 arena 和字段数量不改变结果。保留 own-definition/assignment
+差异，控制、handler 和 labelled completion 区域不被提升或猜测展开；这些区域
+内的字段仍是明确的原生输出表示缺口，不声称 VM 禁止该行为。未添加样本、PC、
+寄存器、opcode 模式或调用白名单。缺失 class-inner proof 的旧门禁仍单独存在。

@@ -1,3 +1,4 @@
+#include "static_elements.h"
 #include "sendable_class.h"
 #include "concurrent_references.h"
 #include "concurrent_print.h"
@@ -276,12 +277,7 @@ class TreePrinter {
               (!tail || s != tail->statement.value))
             throw Error::kUnsupportedContext;
         }
-        for (const auto& expression : Tree().expressions) {
-          Step();
-          if (std::holds_alternative<FieldDefinitionExpr>(
-                  expression.expression))
-            throw Error::kUnsupportedContext;
-        }
+        PlanStaticElements();
       }
     }
     if (module) { CheckProgramBody(); CheckDefaultExport(); }
@@ -1873,6 +1869,9 @@ class TreePrinter {
     }else Push(value.value);
   }
   void StatementNode(const BlockStmt& node, Statement at) {
+    if (!static_sequences_.empty() && static_sequences_[at.id.value]) {
+      Push(BlockCursor{at.id, 0, at.depth}); return;
+    }
     if(at.block!=BlockForm::kBraced){Push(BlockCursor{at.id,0,at.depth,at.block});return;}
     if (node.label) { Label(*node.label); Append(": "); }
     if (!ProgramBody() || at.id != Tree().body) Append("{\n");
@@ -2389,7 +2388,8 @@ class TreePrinter {
     };
     const bool relocated = at.index < end && moved(at.index);
     if ((!tail || at.index < end) && !relocated && !(at.index && moved(at.index - 1))) Boundary({at.id, at.index});
-    const bool root = (ProgramBody() && at.id == Tree().body) || at.form!=BlockForm::kBraced;
+    const bool elements = !static_sequences_.empty() && static_sequences_[at.id.value];
+    const bool root = elements || (ProgramBody() && at.id == Tree().body) || at.form!=BlockForm::kBraced;
     if (at.index == end) { if (!root) { Run(Indent{at.depth}); Append("}"); } return; }
     Push(BlockCursor{at.id, at.index + 1, at.depth, at.form});
     if (relocated) return;
@@ -2422,6 +2422,17 @@ class TreePrinter {
         (!Variables().array_patterns.members.empty()&&Variables().array_patterns.members[child.value]) || Initializers().omitted[child.value] || Variables().readable.omit_snapshots[child.value] || Variables().readable.omit_continues[child.value] || Variables().readable.guards[child.value]==ReadableGuard::kRemove) {
       Push(ElideStatement{child}); return;
     }
+    if (elements) {
+      const auto* value = std::get_if<ExpressionStmt>(&Tree().statements[child.value].statement);
+      const bool field = value && std::holds_alternative<FieldDefinitionExpr>(Tree().expressions[value->expression.value].expression);
+      if (static_sequences_[child.value]) { Push(Statement{child, at.depth}); return; }
+      Push(std::string_view("\n"));
+      if (!field) { Push(std::string_view("}")); Push(Indent{at.depth}); Push(std::string_view("\n")); }
+      Push(Statement{child, at.depth + (field ? 0 : 1)});
+      Push(Indent{at.depth + (field ? 0 : 1)});
+      if (!field) { Push(std::string_view("static {\n")); Push(Indent{at.depth}); }
+      return;
+    }
     if(at.form==BlockForm::kElseIf){Push(Statement{child,at.depth});return;}
     const auto depth = root ? at.depth : at.depth + 1;
     if(Variables().braces.statements[child.value]==BraceReason::kStatementList){
@@ -2430,6 +2441,18 @@ class TreePrinter {
     Push(std::string_view("\n"));
     Push(Statement{Tree().children[block.first_child + at.index], depth});
     Push(Indent{depth});
+  }
+  void PlanStaticElements() {
+    TreeCheckBudget budget(remaining_);
+    try {
+      static_sequences_ = PlanStaticElementSequences(Tree(), budget);
+    } catch (TreeStructureError error) {
+      if (error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
+      if (error == TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
+      throw Error::kUnsupportedContext;
+    }
+    Admit(budget.Bytes(), 1); Step(budget.Work());
+    if (!static_sequences_.empty()) static_block_ = false;
   }
   void PrepareAnchors() {
     if(enclosing_names_) {
@@ -2539,6 +2562,7 @@ class TreePrinter {
   std::optional<ModuleDefaultExport> default_export_;
   bool static_fields_ = false;
   bool static_block_ = false;
+  std::vector<std::uint8_t> static_sequences_;
   bool instance_fields_ = false;
   std::vector<LocatedAnchor> located_;
   std::vector<std::vector<LocatedAnchor>> locations_;

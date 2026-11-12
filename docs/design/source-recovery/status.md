@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：原生静态字段与静态语句组合（2026-11-13，Codex）
+
+- 接续 `0a513a84`。在既有 class-inner scope、无局部绑定和 void tail 证明下，
+  将已恢复 AST 的词法序列输出为有序原生字段与 static block。保留 own-property
+  definition 与普通 assignment 的差别、this/self、异常和执行顺序。透明拆块及
+  arena 顺序不影响布局；不使用样本名、PC/寄存器/opcode 模式。控制/handler/
+  labelled completion 区域内字段仍需独立表示证明，未强行提升；旧的缺失
+  class-inner proof 与工厂参数 capture 门禁也未撤销。
+- 最终整包 **13,974 条：完整 12,184，拒绝 1,735，非执行 55；新增 13、回退 0，
+  既有 12,171 份完整源码文本全部相同**。新增 BeeStateMachine、UIPluginUtils、
+  BeeRecordStateMachine、两处 ExtensionUtils、EnvironmentUtils、CCDNInstance、
+  EmbedAPImageService、SchemaRouter、SentryHelper、EmbedNodeFactory、EngineUtils、
+  Target。全部 **12,184** 份完整源码语法通过；不等于整应用 Ark 执行验收。
+- 构建通过，固定回归 **67/67**（110.65 秒）通过。编译回归 **80 组、187 个 ABC**
+  （22.51 秒）通过。新增树测试首次因 if 的 consequent 没有按结构契约包成 block
+  而失败；修正测试后，透明块/反向 arena 共 **16** 个 1/200/201/402 变体、条件
+  区域拒绝、exact/少一预算及几何工作量通过（tree_structure_test 0.89 秒）。
+- SDK/API12 default/O0 四配置原 CLI 全拒绝，候选全完整，各 **252** 个运行差分
+  通过。覆盖继承 setter、属性描述符、删除/只读/freeze、部分初始化类泄漏、
+  receiver/self 身份和任意值抛错；五种语义变异全部检出。
+- 导出、合并及语法检查 **428.0 秒**；两个 CLI 峰值 RSS 保守合计
+  **515,751,936 字节**。CLI/验收快照 SHA-256 均为
+  `ab38c64b23470da43503db78aa154aefda4d39aeea992ddbe5bfdeac00d11362`。
+  输入仍为 114,709,204 字节，SHA-256
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-static-composition/`：final-validation/big-final
+  完整输出及 comparison、summary、identities、gains-review、merge-verification；
+  fixture-before/fixture-final、focused、native-final-tests、regression-tests 日志。
+  分片仅清理经 same-inode 验证的副本及输入副本；日志、manifest 保留。
+- **big.abc 尚未完成**。剩余 1,735 条拒绝中，调用引用/跨区域暂存类别仍有
+  317 条；已选 CSTemplateComponentNext（3645249，方法 3645626）为下一因果
+  定位入口，证据 next-callee.json。字段/全局/完整签名/函数体端到端 gate 仍
+  开放；广域 full-corpus/RSS 仍暂停。原始 ABC 和 `sample.tar.gz` 未修改。
+
 ## big.abc：本地 catch 与外围 finally 的异常路径（2026-11-13，Codex）
 
 - 接续 `4f614170`。RecoveryFlow 区分 return/jump 的外围 cleanup 与 throw 到最近
