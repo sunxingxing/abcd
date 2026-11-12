@@ -21,6 +21,8 @@ struct NullishSyntax {
   std::vector<std::optional<ExprId>> omitted_by;
   std::vector<std::optional<ExprId>> omitted_properties_by;
   std::vector<std::optional<NullishProjection>> statement_projections;
+  // Representative original store; all domains write this same binding once.
+  std::vector<std::optional<ExprId>> statement_assignments;
   std::vector<std::optional<StmtId>> statement_omitted_by;
   std::vector<std::optional<StmtId>> statement_expressions_by;
   std::vector<std::optional<StmtId>> statement_properties_by;

@@ -1995,7 +1995,15 @@ class TreePrinter {
   }
   void StatementNode(const IfStmt& node, Statement at) {
     if(!Nullish().statement_projections.empty() && Nullish().statement_projections[at.id.value]) {
-      Push(std::string_view(";"));PrintNullish(*Nullish().statement_projections[at.id.value],ExpressionObservation::kDiscarded);return;
+      Push(std::string_view(";"));
+      const auto assignment=Nullish().statement_assignments[at.id.value];
+      if (assignment) {
+        BeginExpression(*assignment);
+        const auto& store=std::get<AssignmentExpr>(Tree().expressions[assignment->value].expression);
+        Name(std::get<SymbolTarget>(store.target).symbol);Append(" = ");
+      }
+      PrintNullish(*Nullish().statement_projections[at.id.value],assignment ? ExpressionObservation::kValue : ExpressionObservation::kDiscarded);
+      return;
     }
     const auto rewrite=Variables().readable.branches[at.id.value];
     Append("if (");

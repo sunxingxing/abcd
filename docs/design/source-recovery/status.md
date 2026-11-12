@@ -5,6 +5,47 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：可选调用的共同结果写入（2026-11-13，Codex）
+
+- 接续 `c979a2e6`。语句级 null/undefined/other 解释现在分别建模丢弃结果与
+  向同一原始 SymbolTarget 写入结果；所有正常域必须恰好写入一次，空值域
+  写入 undefined。继续消费原有成员 Reference、形成顺序和 postfix 证明，
+  保留赋值身份、receiver、参数、异常顺序及后续强制访问，不重新读取成员。
+  不同目标、缺失写入、属性目标、额外效果、后续引用读取和 abrupt completion
+  保留原语句。没有样本名、opcode 序列、固定寄存器或块布局分支。
+- 最终整包 **13,974 条，完整 12,166，拒绝 1,753，非执行 55；新增 4、回退 0，
+  既有完整源码文本变化 139**。新增 WindowContent（4386236）、WebViewTabVM
+  （7864089）、AccountAuthServiceUtil（8038330）、ScreenShotPopupWindow
+  （8461487）。全部 **12,166** 份源码语法通过；139 份变化中的 275 处共同赋值
+  收敛为可选成员/调用，其余为原分支内容的缩进变化，差异和逐记录摘要已保留。
+- 首轮整包没有接受：新增源码位置断言发现调用范围包含左侧赋值目标。
+  打印器现先输出目标，再开始 RHS 调用范围；保留原赋值完整范围。重新导出后
+  全部 12,166 份源码哈希与首轮相同，最终位置文件来自修复后的二进制。
+- 最终构建、固定回归 **65/65**（107.58 秒）通过；扩展位置/顺序/预算专项
+  **2/2**（3.51 秒）通过。编译样例 **76 组、173 个 ABC**（22.179 秒）通过。
+  新增 8 函数的 SDK/API12 default/O0 四配置，各 **5,874** 个差分通过；旧接受
+  二进制拒绝全部四份。测试涵盖 getter/参数顺序、callee 替换、receiver/结果
+  身份、空值/falsy、闭包、computed key 和每个事件的任意值抛错。七种语义变异
+  均由 AssertionError 检出；补充了调用返回空值后强制访问的反例。
+- 树级测试覆盖 **160** 组、**64,000** 个运行差分，以及 1/200/201/402 个谓词、
+  反向 arena、形成引用、computed/chained/value 调用、缺失/不同目标/属性写入、
+  非 undefined 回退、额外效果与调用后的引用访问、源码范围、精确及少一预算。
+  两种观察沿同一子节点就绪顺序线性处理，未增加生产预算或新的依赖。
+- 最终导出、合并及语法检查 **426.0 秒**；两个 CLI 峰值 RSS
+  保守合计 **507,527,168 字节**，低于 1,000,000,000。
+  最终 CLI 与验收快照 SHA-256 均为
+  `ba4ea1bc7a997fbedb8aa715e30f07eb1e83b33b48b3128f6f3f2200ce6e7293`。
+  输入仍为 114,709,204 字节、SHA-256
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 接受证据根 `build/review/codex-big-print-context/final-validation/`，含完整
+  `big-final/`、comparison、summary、identities、四配置前后比较、变异日志、
+  源码差异与位置修复前后比较。分片输出/输入副本在验证合并后清理，保留分片
+  manifest 和日志。首轮 `validation/` 仅保留差异记录、源码哈希和诊断证据。
+- **big.abc 尚未完成**。asr_recorder 的 guarded call、ToolUtil 的 class-name
+  准备和 BeeStateMachine 的 static-block 字段仍有独立表示缺口；其余 refused
+  记录及字段/全局/签名/函数体端到端 gate 继续开放。广域 full-corpus/RSS 测试
+  仍暂停，未改输入 ABC 或 `sample.tar.gz`，不把 Node 差分等同于整应用 Ark 验收。
+
 ## big.abc：局部联合选择与调用域组合（2026-11-13，Codex）
 
 - 接续 `f300ca62`。原始 optional/nullish 联合 phi 现在可在实际局部求值域
