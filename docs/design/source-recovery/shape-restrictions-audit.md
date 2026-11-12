@@ -3920,3 +3920,9 @@ continue/break 完成，而非识别两个相邻 if 或删除 continue。原目�
 仍是明确表示边界；无 handler 跨越证明时不恢复。已发布的语句程序拥有其完整
 continuation，loop-header/update/readability 不得独立挪动其中片段。
 异步 O0 的 callee snapshot 在更早阶段仍可能缺证，不以本次打印成功替代它。
+
+2026-11-13：异常图区分 ambient return/jump cleanup 与到最近 catch 的 throw
+cleanup。protected body 的本地 catch 先于本层或外层 finally；catch 自身抛错和
+无 catch 的 try 仍保留 cleanup。所有 native exception ports 共享该映射。
+异常暂存验证原有 catch 身份、dominance、private snapshot、写入唯一性、执行
+次数和“不跨实际 cleanup”义务未删减。此为完成语义建模，不按样本或形状放行。

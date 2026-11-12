@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：本地 catch 与外围 finally 的异常路径（2026-11-13，Codex）
+
+- 接续 `4f614170`。RecoveryFlow 区分 return/jump 的外围 cleanup 与 throw 到最近
+  catch 之前真正经过的 cleanup；本地 catch 先执行，catch 自身抛错仍经过 finally。
+  所有 action/reference/property/construction/enumeration 异常端口共享该映射。
+  原异常阶段验证器未改动，catch 身份、保存值、支配、执行次数及不跨实际 cleanup
+  的义务仍保留。没有样本名、寄存器/PC 布局或 opcode 序列分支。
+- 最终整包 **13,974 条：完整 12,171，拒绝 1,748，非执行 55；新增 4、回退 0，
+  既有 12,167 份完整源码文本全部相同**。新增 ToolUtil（4798931）及 antcloudrender、
+  metadataservice、xic 的 CommonUtil（8284914、9689116、10574705）。全部
+  **12,171** 份完整源码语法通过；不等于整应用 Ark 执行验收。
+- 最终构建、固定回归 **67/67**（105.89 秒）通过；编译回归 **79 组、183 个 ABC**
+  （22.87 秒）及 phase_composition_test（1.51 秒）通过。原始异常投影测试现在
+  区分 catch 后执行 finally 与先经过内层 finally 再到外层 catch，后者仍撤销证明。
+- SDK/API12 default/O0 四配置各 **2,184** 个运行差分通过：getter/参数/调用抛错、
+  模块绑定在参数求值时改变、receiver、catch 观察未提交结果、finally 抛错覆盖
+  不同 pending 异常。六种语义变异全部检出。提前 return 探索样例发现官方编译器
+  在 default/O0 将 finally 调用放入 catchall 保护范围，与编译前 JS 不同；旧/新 CLI
+  输出相同，该样例未计为源码 oracle 通过。保留官方汇编，未声称 Ark 运行验证。
+- 导出、合并及语法检查 **419.2 秒**；两个 CLI 峰值 RSS 保守合计
+  **504,315,904 字节**。CLI/验收快照 SHA-256 均为
+  `e42410c3e7805884a93b8d5c7361fd8be87e12e1e3f58580d89a94377071322c`。
+  输入仍为 114,709,204 字节，SHA-256
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-catch-routing/`：final-validation/big-final 完整
+  输出、comparison、summary、identities、merge-verification；fixture-final 的四配置
+  运行与变异日志；final-build、final-tests、final-compiled-tests 日志；
+  early-return-source-mismatch 与 probes 的编译差异证据。分片只清理验证与合并
+  产物同一 inode 的副本及输入副本，日志和 manifest 保留。
+- **big.abc 尚未完成**。BeeStateMachine 的同一静态初始化函数混合 own-field
+  definition 与普通语句，仍需通用的静态字段/块组合输出；不得把定义改为赋值。
+  其余 1,748 条拒绝、异步 O0 callee-snapshot、字段/全局/签名/函数体端到端 gate
+  仍开放。广域 full-corpus/RSS 仍暂停；输入 ABC 和 `sample.tar.gz` 未修改。
+
 ## big.abc：循环末尾可选调用与共同跳转（2026-11-13，Codex）
 
 - 接续 `c9c41e07`。将原始语句正常执行后继与 typed continue/break 目标建成

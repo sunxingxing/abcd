@@ -244,6 +244,8 @@ struct FlowBinding {
 };
 enum class FlowReferenceKind : std::uint8_t { kRead, kWrite };
 using FlowReferenceSite=std::variant<ExprId,StmtId>;
+// The route of a throw to its current destination, not ambient return/jump
+// cleanup. A local catch is reached before an enclosing finally executes.
 struct FlowExceptionContext {
   FlowPoint thrown;
   std::optional<FlowPoint> finalizer;
