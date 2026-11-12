@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：嵌套参数选择的闭合作用域（2026-11-13，Codex）
+
+- 接续 `c3e86cf0`。将前缀使用闭包检查推迟到整个嵌套选择组完成证明后，
+  仅使用实际 PhaseSelectionOperand 的前缀、条件、分支和 arm producer 归属。
+  Euler 区间和排序索引表达自身/后代执行域，替代逐祖先子树扫描；提前参数、
+  外部使用、兄弟域和非本选择 phi 仍拒绝。catch、local-stage、effect/order
+  义务保留，独立验证重新构建证明；没有名称、PC、寄存器或 opcode 模式分支。
+- 最终整包 **13,974 条：完整 12,186，拒绝 1,733，非执行 55；新增 2、回退 0，
+  既有 12,184 份完整源码文本全部相同**。新增 CardLiveDataUpdateVM（7293751）
+  和 PaasREPO（10548920）。全部 **12,186** 份完整输出语法通过；不等于应用
+  Ark 运行验收。
+- 最终构建和固定回归 **67/67**（110.95 秒）通过，编译回归 **81 组、191 个
+  ABC**（24.53 秒）通过。原生专项 2/2（3.96 秒），覆盖 1/200/201/402、反向
+  arena、祖先/外部域、缺失父候选、循环、exact/少一预算和几何增长。
+- SDK/API12 default/O0 四配置旧 CLI 全拒绝，新 CLI 全完整，各 **21,600** 个
+  运行差分通过：函数、类、捕获 this 的闭包，callee 捕获、receiver、getter
+  次数、参数顺序、nullish/falsy、任意值抛错及 catch 自身抛错。六种语义变异
+  全部检出；最终输出与接受变异测试的版本逐字节相同。
+- 首轮整包曾产生两条回退，未接受。原因是错误要求候选视图必须包含每个父区域；
+  现在缺失父区域仅形成局部根，不推断跨缺口归属。PageEventExecutor 和
+  ShowcaseEntryView 定向复验恢复，第二轮整包确认无回退。失败证据保留于
+  attempt1-validation；没有把首轮结果作为正式基线。
+- 最终导出、合并及语法检查 **426.2 秒**；两个 CLI 峰值 RSS 保守合计
+  **500,432,896 字节**。CLI/验收快照 SHA-256 均为
+  `837e56891443545544b44d0e546072ca4d1c947e528a2b6add954747dccc1c78`。
+  输入仍为 114,709,204 字节，SHA-256
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-closed-scope/`：final-validation/big-final、
+  comparison、big-final-summary、identities、gains-review、merge-verification；
+  fixture-final/summary、fixtures/mutations、final-build、final-tests、
+  final-compiled-tests 日志。64,506 个分片文件经 same-inode 验证后清理重复树和
+  输入副本，完整输出、日志及 manifest 保留。
+- **big.abc 尚未完成**。CSTemplateComponentNext（3645249）已越过原方法
+  3645626 的 scope 失败，仍在方法 3646400、PC 647 的跨区域调用证明处拒绝；
+  见 target/manifest.json、next-callee.md。字段/全局/完整签名/函数体端到端
+  gate 仍开放；广域 full-corpus/RSS 仍暂停。原始 ABC 和 `sample.tar.gz` 未修改。
+
 ## big.abc：原生静态字段与静态语句组合（2026-11-13，Codex）
 
 - 接续 `0a513a84`。在既有 class-inner scope、无局部绑定和 void tail 证明下，

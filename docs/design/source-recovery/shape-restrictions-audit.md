@@ -3933,3 +3933,9 @@ cleanup。protected body 的本地 catch 先于本层或外层 finally；catch �
 差异，控制、handler 和 labelled completion 区域不被提升或猜测展开；这些区域
 内的字段仍是明确的原生输出表示缺口，不声称 VM 禁止该行为。未添加样本、PC、
 寄存器、opcode 模式或调用白名单。缺失 class-inner proof 的旧门禁仍单独存在。
+
+2026-11-13：phased prefix 的归属闭包推迟到子选择证明完成后检查；只有实际
+PhaseSelectionOperand 的 prefix/condition-prefix/test/arm 才提供归属。用已验证
+选择树区间及排序 occurrence 索引查询后代域，替代每个祖先扫描嵌套子树；保留
+earlier outer operand、sibling、外部 phi 和 escaped use 拒绝。没有去掉 catch、
+local-stage、effect-order 或执行次数证明，没有依据诊断字符串或样本放行。

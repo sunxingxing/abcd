@@ -1,0 +1,69 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/nested_call_scope/calls-default.abc",
+      "sha256": "39a12341e9c0e43dd36198d3782eaee9da356bb8027dc3409063aa31ef1106af",
+      "source": "tests/fixtures/isa/nested_call_scope/calls.js",
+      "source_sha256": "bcff677021f6b68f02a903085739568c75819f7c7bba4acc83ed022e83926a20",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=nested_call_scope/calls",
+        "--source-file=calls.js",
+        "--output=tests/fixtures/isa/nested_call_scope/calls-default.abc",
+        "tests/fixtures/isa/nested_call_scope/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/nested_call_scope/calls-o0.abc",
+      "sha256": "40cbad2c9aaa85818be82186a7735886ce83a91244e316d4e35342156b4ff302",
+      "source": "tests/fixtures/isa/nested_call_scope/calls.js",
+      "source_sha256": "bcff677021f6b68f02a903085739568c75819f7c7bba4acc83ed022e83926a20",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=nested_call_scope/calls",
+        "--source-file=calls.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/nested_call_scope/calls-o0.abc",
+        "tests/fixtures/isa/nested_call_scope/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/nested_call_scope/calls-api12-default.abc",
+      "sha256": "9744a2cad4630611c62beba08d57f6a499000ddb328b05543dbfb1f5354fda76",
+      "source": "tests/fixtures/isa/nested_call_scope/calls.js",
+      "source_sha256": "bcff677021f6b68f02a903085739568c75819f7c7bba4acc83ed022e83926a20",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=nested_call_scope/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/nested_call_scope/calls-api12-default.abc",
+        "tests/fixtures/isa/nested_call_scope/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/nested_call_scope/calls-api12-o0.abc",
+      "sha256": "b0819385baffb93fb12644da6e287711171820bb755731ca40e1f4e08adc52df",
+      "source": "tests/fixtures/isa/nested_call_scope/calls.js",
+      "source_sha256": "bcff677021f6b68f02a903085739568c75819f7c7bba4acc83ed022e83926a20",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=nested_call_scope/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/nested_call_scope/calls-api12-o0.abc",
+        "tests/fixtures/isa/nested_call_scope/calls.js"
+      ]
+    }
+  ]
+}
