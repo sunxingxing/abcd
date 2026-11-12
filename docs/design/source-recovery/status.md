@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：跨 phi 的参数归属（2026-11-12，Codex）
+
+- 接续 `dfadda9e`。`ReferenceArguments` 以共同 alias/活使用索引和缓存使用森林
+  替代固定两次传播，接通字段、分配、原始 phi 与外层参数的任意深度祖先。
+  字段自身的构造 base 与真正外部观察分开；额外观察切断独占链。该索引只给
+  恢复候选，既有范围、效果顺序、引用身份和异常验证仍负责发布。
+- 同输入整包 **13,974 条，完整 12,153，拒绝 1,766，非执行 55；新增 1、
+  回退 0**。新增 SkinCenterDetailPicPreviewer（record 12746258；此前首次
+  失败 method 12748140、pc439）。MessageSender 一条既有完整源码变化已审阅：
+  两个构造实参的 nullish 临时赋值改成原生 `??`，读取次数与先后保持不变。
+  全部 **12,153** 份发布源码语法通过。
+- 导出、合并与语法检查 **433.7 秒**；两个 CLI 峰值 RSS 保守合计
+  **506,118,144 字节**，未提高生产预算，整包迭代仍超过五分钟。
+  固定回归 **65/65**（176.40 秒）、专项 **3/3**通过；编译样例
+  **72 组、157 个 ABC**通过（14.864 秒）。新四份 ABC 各 **3,024** 个运行差分
+  通过，覆盖两次不同条件读取、optional/nullish、NaN、getter/coercion 抛错、
+  方法替换和 receiver。truthy fallback、重复读取、错误 receiver、延后 callee
+  四种变异全部检出。旧二进制拒绝默认及 API12 默认样例，两个 O0 样例原已完整。
+- 索引测试覆盖 200/201/400/800 层、透明复制、字面量清单反排、额外观察、
+  work/byte 差一预算和 scratch 释放。无复制 work 为
+  15114/15189/30114/60114；有复制为 20714/20817/41314/82514。
+  这是候选索引单测，不是单凭该索引证明任意深度对象可被完整输出。
+- 证据根 `build/review/codex-big-literal-arms/`：`big-final/`、
+  `accepted-comparison.json`、`big-final-summary.json`、`source-change.diff`、
+  `fixed-tests.log`、`final-focused-tests.log`、`identity-test.log`、
+  `final-compiled-tests.log`、`fixture-export-results.json`、
+  `fixture-runtime-results.json`、`mutations/results.json`、`identities.json`。
+  重新链接的最终二进制与整包快照的所有 Mach-O `__TEXT` section 完全一致，
+  记录于 `binary-text-identity.json`；临时诊断已移除。
+- **目标仍未完成**：NavigationBar 的条件对象构造仍拒绝。缩减例的内层
+  nullish phi 已能恢复，但 statements-form 对象到外层原始 phi 的构造事件
+  证明尚未接通。`ObjectConsumer` 的操作消费者接口与外层选择发现的依赖关系
+  仍是下一步；不能把本次候选发现扩大当成这个门槛已完成。
+  未恢复暂停的全语料/RSS 任务，未宣称整应用运行等价。
+
 ## big.abc：normal 条件臂内联合使用（2026-11-12，Codex）
 
 - 接续 `4458530f` 的定位结果（生产代码基线 `cd95e954`）。选择结果既被纯
