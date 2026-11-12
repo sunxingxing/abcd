@@ -1,3 +1,4 @@
+#include "../../../src/source/static_elements.h"
 #include <source_location>
 #include <cstdio>
 #include "../../../src/source/tree_structure.h"
@@ -402,6 +403,61 @@ void RequiredTryBlocks() {
     Expect(tree, TreeStructureError::kUnsupportedSyntax);
   }
 }
+void StaticElementSequences() {
+  std::uint64_t previous_work = 0;
+  for (unsigned count : {1U, 200U, 201U, 402U}) for (bool wrapped : {false, true}) for (bool reverse : {false, true}) {
+    auto tree = Minimal(); tree.callable = CallableKind::kMethod;
+    tree.expressions.clear(); tree.statements.resize(1); tree.children.clear();
+    std::vector<StmtId> sequence;
+    for (unsigned i = 0; i < count; ++i) {
+      const NameId name{static_cast<std::uint32_t>(tree.names.size())}; tree.names.push_back(u"field");
+      const ExprId receiver{static_cast<std::uint32_t>(tree.expressions.size())};
+      tree.expressions.push_back({ThisExpr{tree.owner}, {0}});
+      const ExprId value{static_cast<std::uint32_t>(tree.expressions.size())};
+      tree.expressions.push_back({TreeLiteral{UndefinedLiteral{}}, {0}});
+      const ExprId definition{static_cast<std::uint32_t>(tree.expressions.size())};
+      tree.expressions.push_back({FieldDefinitionExpr{receiver,name,value}, {0}});
+      StmtId field{static_cast<std::uint32_t>(tree.statements.size())};tree.statements.push_back({ExpressionStmt{definition},{0}});
+      if (wrapped) {
+        const ScopeId scope{static_cast<std::uint32_t>(tree.scopes.size())};tree.scopes.push_back({ScopeKind::kBlock,tree.body_scope});
+        const StmtId block{static_cast<std::uint32_t>(tree.statements.size())};
+        tree.statements.push_back({BlockStmt{scope,static_cast<std::uint32_t>(tree.children.size()),1},{0}});tree.children.push_back(field);field=block;
+      }
+      sequence.push_back(field);
+      sequence.push_back({static_cast<std::uint32_t>(tree.statements.size())});tree.statements.push_back({DebuggerStmt{},{0}});
+    }
+    sequence.push_back({static_cast<std::uint32_t>(tree.statements.size())});tree.statements.push_back({ReturnStmt{},{0}});
+    tree.statements[0].statement=BlockStmt{tree.body_scope,static_cast<std::uint32_t>(tree.children.size()),static_cast<std::uint32_t>(sequence.size())};
+    tree.children.insert(tree.children.end(),sequence.begin(),sequence.end());
+    if (reverse) {
+      const auto last=static_cast<std::uint32_t>(tree.statements.size()-1);
+      std::reverse(tree.statements.begin(),tree.statements.end());
+      tree.body.value=last-tree.body.value;
+      for(auto& child:tree.children)child.value=last-child.value;
+      for(auto& child:sequence)child.value=last-child.value;
+    }
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+    TreeCheckBudget cost({}); const auto plan=PlanStaticElementSequences(tree,cost);
+    Check(plan[tree.body.value]); Check(std::count(plan.begin(),plan.end(),1)==1+(wrapped?count:0));
+    TreeCheckBudget exact({cost.Bytes(),cost.Work()});Check(PlanStaticElementSequences(tree,exact)==plan);
+    for (const auto limit : {analysis::SemanticBudget{cost.Bytes()-1,cost.Work()},analysis::SemanticBudget{cost.Bytes(),cost.Work()-1}}) {
+      bool refused=false;try {TreeCheckBudget short_budget(limit);(void)PlanStaticElementSequences(tree,short_budget);}catch(TreeStructureError e){refused=e==TreeStructureError::kResourceLimit||e==TreeStructureError::kWorkLimit;}Check(refused);
+    }
+    if (wrapped) {if(count==402)Check(cost.Work()<previous_work*3);previous_work=cost.Work();}
+    // Conditional regions need a separate projection proof; never flatten them.
+    const ExprId condition{static_cast<std::uint32_t>(tree.expressions.size())};tree.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+    auto consequent=sequence.front();
+    if (!wrapped) {
+      const ScopeId scope{static_cast<std::uint32_t>(tree.scopes.size())};tree.scopes.push_back({ScopeKind::kBlock,tree.body_scope});
+      consequent={static_cast<std::uint32_t>(tree.statements.size())};
+      tree.statements.push_back({BlockStmt{scope,static_cast<std::uint32_t>(tree.children.size()),1},{0}});tree.children.push_back(sequence.front());
+    }
+    const StmtId branch{static_cast<std::uint32_t>(tree.statements.size())};tree.statements.push_back({IfStmt{condition,consequent,{}},{0}});
+    const auto first=std::get<BlockStmt>(tree.statements[tree.body.value].statement).first_child;tree.children[first]=branch;
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+    bool refused=false;try {TreeCheckBudget budget({});(void)PlanStaticElementSequences(tree,budget);}catch(TreeStructureError e){refused=e==TreeStructureError::kUnsupportedSyntax;}Check(refused);
+  }
+}
 void StaticUndefinedFields() {
   for (const unsigned count : {1U, 200U, 201U, 402U}) {
     auto tree = Minimal();
@@ -450,6 +506,7 @@ void StaticUndefinedFields() {
 }
 }  // namespace
 int main() {
+  StaticElementSequences();
   SuperContext();
   YieldContext();
   InferredNames();
