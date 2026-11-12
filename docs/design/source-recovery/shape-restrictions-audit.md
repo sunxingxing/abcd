@@ -3850,3 +3850,11 @@ async/direct-yield/finally闭包的真实构造树还验证缺动作证书、sou
 receiver guard保持无独立原生动作，super本身的源码效果仍必需；既有协议所有权不由
 共同模型擅自推导。构造源码整体验收、yield*和async-generator等仍在R10明确余项。
 这些是现有共同算法的消费者验收，未新增生产准入条件或额外优化pass。
+
+
+2026-11-12：`ReferenceArguments` 的固定两次传播已由共同使用森林替代。
+字段→分配→原始 phi→外层字段/调用的任意祖先关系通过唯一使用、alias 身份
+和缓存解析发现；字面量清单顺序不影响结果。独占使用与 cycle 拒绝是候选
+归属边界，不是对象构造已完成的证明。`ObjectConsumer` 的 OpId-only 接口、
+statements-form 构造到 phi 的事件证明，以及条件子域与外层 literal arm 的
+组合仍是明确实现缺口；本次没有删除对应覆盖、执行次数、effect/catch 检查。

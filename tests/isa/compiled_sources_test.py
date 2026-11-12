@@ -81,7 +81,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
 BUILD = ROOT / 'build/regression'
-SUITES = {'scoped_joint_arguments': 'scoped_joint_arguments.mjs',
+SUITES = {'phi_argument_ancestry': 'phi_argument_ancestry.mjs',
+          'scoped_joint_arguments': 'scoped_joint_arguments.mjs',
           'mixed_phased_condition_arguments': 'mixed_phased_condition_arguments.mjs',
           'phased_condition_arguments': 'phased_condition_arguments.mjs',
           'compound_condition_arguments': 'compound_condition_arguments.mjs',
