@@ -27,10 +27,24 @@ struct ObjectDescriptor {
   ObjectDefinitionPosition first;
   ObjectDescriptorValue value;
 };
+struct ObjectDescriptorId {
+  std::uint32_t value;
+  auto operator<=>(const ObjectDescriptorId&) const = default;
+};
+struct ObjectDescriptorEvent {
+  ObjectDescriptorId property;
+  ObjectDefinitionPosition position;
+  ObjectDescriptorValue value;
+  bool operator==(const ObjectDescriptorEvent&) const = default;
+};
 struct ObjectDescriptorState {
   // Allocation then first-definition order; replacing a component never moves
   // the property's slot. Integer-key enumeration is left to native objects.
   std::vector<ObjectDescriptor> properties;
+  // Original buffer/update events in allocation/position order, including
+  // overwritten methods. IDs index properties after insertion-order sorting.
+  // Final descriptor equality alone cannot discharge these source occurrences.
+  std::vector<ObjectDescriptorEvent> events;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };

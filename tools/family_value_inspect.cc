@@ -233,6 +233,7 @@ nlohmann::json InspectFamilyValues(const abcd::corpus::AbcFile& file,
     if (member.object_descriptors) {
       entry["object_descriptor_sites"] = member.object_descriptors->sites.size();
       entry["object_descriptor_properties"] = member.object_descriptors->state.properties.size();
+      entry["object_descriptor_events"] = member.object_descriptors->state.events.size();
     }
     entry["primitive_arrays"] = member.arrays.size();
     if (member.context) entry["callable"] = static_cast<unsigned>(member.context->Callable());

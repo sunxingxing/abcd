@@ -33,3 +33,9 @@ three/four installation sites, four final properties and the expected capture
 counts. Constants distinguish literal values, methods and accessor placeholders;
 none of the latter can enter a primitive fallback. Preparation is not source
 publication; descriptor-backed properties and source/barrier correspondence remain incomplete.
+
+
+Family checks now require seven/eight original descriptor events for
+`create`/`replace`. The overwritten getter is retained in the update trace even
+though the final descriptor points to its replacement. Event IDs refer to owned
+property names; they do not authorize source emission or discard child bodies.

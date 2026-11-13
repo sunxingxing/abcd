@@ -68,6 +68,10 @@ FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate> updates,
       return key ? key < 0 : Position(left.position) < Position(right.position);
     });
     ObjectDescriptorState result;
+    admit(updates.size(), sizeof(ObjectDescriptorEvent));
+    result.events.resize(updates.size());
+    admit(result.events.capacity() - result.events.size(),
+          sizeof(ObjectDescriptorEvent));
     admit(updates.size(), sizeof(ObjectDescriptor));
     result.properties.reserve(updates.size());
     admit(result.properties.capacity() - updates.size(),
@@ -93,6 +97,16 @@ FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate> updates,
         } else
           value = next.value;
       }
+      if (result.properties.size() >= std::numeric_limits<std::uint32_t>::max())
+        throw Error::kResourceLimit;
+      const ObjectDescriptorId property{
+          static_cast<std::uint32_t>(result.properties.size())};
+      for (auto at = begin; at < end; ++at) {
+        step();
+        const auto index = order[at];
+        const auto& update = updates[index];
+        result.events[index] = {property, update.position, update.value};
+      }
       step(first.key.size());
       if (first.key.size() == std::numeric_limits<std::size_t>::max())
         throw Error::kResourceLimit;
@@ -103,12 +117,45 @@ FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate> updates,
           {first.allocation, std::move(key), first.position, value});
       begin = end;
     }
-    std::sort(result.properties.begin(), result.properties.end(),
-              [&](const auto& a, const auto& b) {
-                step();
-                return std::tuple(a.allocation, Position(a.first)) <
-                       std::tuple(b.allocation, Position(b.first));
-              });
+    // Reuse the update-order arena to sort property IDs, then remap events in
+    // one linear pass. No per-property scan of the event stream or key copies.
+    order.resize(result.properties.size());
+    step(order.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](auto a, auto b) {
+      step();
+      const auto& left = result.properties[a];
+      const auto& right = result.properties[b];
+      return std::tuple(left.allocation, Position(left.first)) <
+             std::tuple(right.allocation, Position(right.first));
+    });
+    std::vector<ObjectDescriptorId> remap;
+    admit(order.size(), sizeof(ObjectDescriptorId));
+    remap.resize(order.size());
+    admit(remap.capacity() - remap.size(), sizeof(ObjectDescriptorId));
+    std::vector<ObjectDescriptor> properties;
+    admit(order.size(), sizeof(ObjectDescriptor));
+    properties.reserve(order.size());
+    admit(properties.capacity() - order.size(), sizeof(ObjectDescriptor));
+    for (std::size_t i = 0; i < order.size(); ++i) {
+      step();
+      remap[order[i]] = {static_cast<std::uint32_t>(i)};
+      properties.push_back(std::move(result.properties[order[i]]));
+    }
+    result.properties = std::move(properties);
+    for (auto& event : result.events) {
+      step();
+      event.property = remap[event.property.value];
+    }
+    std::sort(
+        result.events.begin(), result.events.end(),
+        [&](const auto& a, const auto& b) {
+          step();
+          return std::tuple(result.properties[a.property.value].allocation,
+                            Position(a.position)) <
+                 std::tuple(result.properties[b.property.value].allocation,
+                            Position(b.position));
+        });
     result.allocated_bytes = initial.bytes - budget.bytes;
     result.work = initial.work - budget.work;
     return result;
