@@ -103,6 +103,9 @@ void Failure(nlohmann::json& report, const FamilyFileFailure& failure) {
       report["class_self_error"] = Code(error);
     } else if constexpr (std::is_same_v<T, ClassInitializerReadFailure>) {
       report["initializer_read_failure"] = error.index(); report["initializer_read_error"] = Code(error);
+    } else if constexpr (std::is_same_v<T, ObjectDescriptorReadFailure>) {
+      report["object_descriptor_failure"] = error.cause.index();
+      report["object_descriptor_error"] = Code(error);
     } else if constexpr (std::is_same_v<T, BufferedArrayError> || std::is_same_v<T, abc::MetadataError> ||
         std::is_same_v<T, abc::LiteralFailure>) {
       report["array_error"] = Code(error);
@@ -218,7 +221,19 @@ nlohmann::json InspectFamilyValues(const abcd::corpus::AbcFile& file,
         {"operations", member.function.Graph().ops.size()},
         {"child_obligations", member.function.Children().size()}};
     if (!member.function.Phase()) entry["capture_occurrences"] = member.function.Normal().input.Captures().size();
-    entry["primitive_objects"] = member.objects.size();
+    std::size_t accessor_objects = 0;
+    for (const auto& object : member.objects) {
+      bool accessor = false;
+      for (std::size_t key = 0; key < object.buffer.keys.size(); ++key)
+        accessor |= IsBufferAccessor(object.buffer, key);
+      accessor_objects += accessor;
+    }
+    entry["primitive_objects"] = member.objects.size() - accessor_objects;
+    if (accessor_objects) entry["accessor_objects"] = accessor_objects;
+    if (member.object_descriptors) {
+      entry["object_descriptor_sites"] = member.object_descriptors->sites.size();
+      entry["object_descriptor_properties"] = member.object_descriptors->state.properties.size();
+    }
     entry["primitive_arrays"] = member.arrays.size();
     if (member.context) entry["callable"] = static_cast<unsigned>(member.context->Callable());
     if (member.incoming) {

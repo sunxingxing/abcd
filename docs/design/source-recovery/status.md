@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象访问器family与捕获绑定接入（2026-11-14）
+
+- FileFamilyMember按需缓存ObjectDescriptorPlan并检查graph revision。
+  Accessor buffer须匹配计划allocation，普通流DEFINEMETHOD须有对象
+  projection归属才进入kMethodBody；保留实际occurrence/capture绑定与
+  未解决super-home拒绝。FamilyWrites尚无源码/barrier证明，显式拒绝
+  将Accessor计作primitive；diagnostic输出单独报告accessor及plan数。
+- CaptureEvaluation移除不属于单元映射职责的DescribeEvaluation门槛。
+  VerifyCaptureCells仍新鲜核对实际creation/home元数据；新增原生方法
+  捕获映射通过，错误home与少一预算拒绝，逃逸方法仍不能进入普通
+  EvaluationPlan。此变化不授予方法的普通function表达式语义。
+- abc_structure/abc_semantic及相关测试构建通过，原生4/4（3.02s），
+  固定编译样例22/22（56.072s）。default/O0各验证create/replace的
+  4/5个family成员、3/4安装、4属性及捕获数；当前拒绝更新为
+  TreeConstantError::3并保留先前buffer拒绝。git diff --check通过。
+- 第二批big复验7/12，原七份完整源码逐字节不变。ThemeManager越过
+  buffer解析与捕获阶段，当前报TreeConstantError::kObjectLiteral，
+  method4376724；无新增完整记录。证据build/review/codex-big-object-accessors/
+  family-native.log、family-compiled.log、family-inspect-default.json、
+  family-capture-default/、family-capture-O0/、family-batch/comparison.json。
+  下一步需将descriptor plan接入常量/对象属性/方法表达式及源码对应。
+  全量big/RSS及暂停语料未恢复。
+
 ## 对象描述符文件/值图适配（2026-11-14）
 
 - 新ReadObjectDescriptors批量发现/重验对象成员及私有安装区间，按唯一

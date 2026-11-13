@@ -9,6 +9,7 @@
 #include "function_family.h"
 #include "function_file.h"
 #include "object_buffer.h"
+#include "object_descriptor_file.h"
 #include "phased_creations.h"
 #include "record_array.h"
 
@@ -24,8 +25,9 @@ struct FamilyCreation {
 struct FamilyObject {
   analysis::InstructionId site;
   analysis::BufferedObjectCreation creation;
-  // Primitive-only literal evidence, not permission to erase allocation or
-  // its input barrier. AST construction must still account for this operation.
+  // Typed literal evidence, not permission to erase allocation or its input
+  // barrier. Accessors additionally require the member's descriptor plan and
+  // later source/barrier correspondence; they are never primitive data.
   ObjectBuffer buffer;
 };
 struct FamilyArray {
@@ -56,6 +58,9 @@ struct FileFamilyMember {
   std::optional<ClassProjection> class_projection;
   std::vector<FamilyClassObligation> classes;
   std::vector<FamilyArray> arrays;
+  // One method-local object installation/descriptor plan. It prepares method
+  // occurrences only; source constants and barrier publication remain checked.
+  std::optional<ObjectDescriptorPlan> object_descriptors;
 };
 struct FileFamily {
   // Preorder, root at kRoot. FamilyId indexes occurrences; syntax owners live
@@ -91,7 +96,7 @@ struct FamilyFileFailure {
   std::variant<FamilyFileError, FunctionFileFailure, CreationContextFailure,
       CaptureCellFailure, CaptureEvaluationFailure, BodyEmitFailure, PhasedFileFailure, PhasedCreationFailure,
       ClassInitializerError, BufferedArrayError, abc::MetadataError, abc::LiteralFailure,
-      ClassInitializerReadFailure, ClassSelfError, ClassSelfOrderError> cause;
+      ClassInitializerReadFailure, ClassSelfError, ClassSelfOrderError, ObjectDescriptorReadFailure> cause;
   std::optional<abc::EntityOffset> method;
   std::optional<abc::EntityOffset> parent;
   std::optional<abc::CodeOffset> creation_pc;
