@@ -11,7 +11,7 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 namespace {
 ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
-                   bool escape = false, bool rename = false, bool chained = false) {
+                   bool escape = false, bool rename = false, bool chained = false, bool prefixed = false) {
   std::vector<std::uint8_t> code;
   const auto op = [&](abc::Opcode o) {
     const auto n = static_cast<std::uint16_t>(o);
@@ -43,6 +43,12 @@ ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
   op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);
   code.insert(code.end(), {0, 0, 0});
   save(0);
+  if (prefixed) {
+    load(11);
+    op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);
+    code.insert(code.end(), {0, 0, 0});
+    save(6);
+  }
   op(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);
   code.insert(code.end(), {0, 0, 0});
   save(1);
@@ -85,8 +91,13 @@ ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
   load(1);
   save(5);
   load(0);
-  op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8);
-  code.insert(code.end(), {0, 9, 5});
+  if (prefixed) {
+    op(abc::Opcode::kCALLTHIS2_IMM8_V8_V8_V8);
+    code.insert(code.end(), {0, 9, 6, 5});
+  } else {
+    op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8);
+    code.insert(code.end(), {0, 9, 5});
+  }
   if (chained) {
     save(5);
     op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);
@@ -137,8 +148,8 @@ ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
   return std::get<ValueProgram>(ImportPhasedValues(input));
 }
 auto Run(unsigned count, bool copies = false, bool split = false,
-         bool rename = false, bool chained = false) {
-  const auto graph = Graph(count, copies, split, false, rename, chained);
+         bool rename = false, bool chained = false, bool prefixed = false) {
+  const auto graph = Graph(count, copies, split, false, rename, chained, prefixed);
   // This intentionally large synthetic method includes all independent
   // planning/verifier passes in one cumulative allowance. The exact field
   // proof boundaries below are measured separately; production defaults stay
@@ -257,9 +268,11 @@ int main() {
   Run(1, true, true, true);
   Run(1, false, false, false, true);
   Run(1, true, true, true, true);
+  Run(1, false, false, false, false, true);
+  Run(1, true, true, true, true, true);
   std::pair<std::size_t, std::uint64_t> previous{};
   for (unsigned n : {200U, 201U, 400U, 800U}) {
-    const auto cost = Run(n, false, false, false, true);
+    const auto cost = Run(n, false, false, false, true, true);
     if (n > 200)
       test::Check(cost.first < 3 * previous.first &&
                   cost.second < 3 * previous.second);

@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：字面量参数之前的独立求值（2026-11-14）
+
+- LiteralFieldForests只证明allocation到最后definition的完整构造区间，
+  不再额外要求callee与allocation相邻。更早参数允许在两者之间执行；
+  PhaseComposition仍按原始操作数逆序消费各区间、验证callee/receiver、
+  catch状态和完整效果顺序后才恢复调用。没有忽略中间效果或新增形状分支。
+- 新phased_literal_argument_prefix默认/O0各通过768场景Node差分及2负例，
+  覆盖捕获变量TDZ读取、对象内nullish、callee改写、receiver、同步异常、
+  thenable读取/完成/拒绝及await。原生增加先行getter参数、寄存器改名、
+  copy/块分割、链式调用，保留200/201/400/800及exact/少一预算证明。
+- 4312434/PanelManager.ets的83方法完整输出，官方es2abc语法解析通过。
+  12个定向记录现11个完整，仅4324636/DateTimePicker仍拒绝。既有14/14
+  编译源码54.016秒，新样例独立1/1通过；2/2相关原生3.89秒；构建及
+  git diff --check通过。全量big/RSS及暂停语料未恢复，整体目标仍未完成。
+- 单独发现数值fallback（`source.value ?? 0`）的重建不一致：森林构建
+  将原始branch计为字段prefix，最终Derive丢失该prefix而严格相等校验
+  拒绝。隔离样例case0在改动前已触发EvaluationError::kOwnership；
+  捕获变量case1/3/4在解除更早callee阻断后到达相同检查。保留拒绝，
+  未以undefined成功样例声称数值fallback已支持，未删除重建验证。
+- 证据`build/review/codex-big-panel-manager/`：build.log、native-build.log、
+  native.log、compiled.log、prefix.log、targets-final/manifest.json、
+  targets-final/panel-syntax.log。未解决重建问题的独立case*.js/.abc、
+  forest-diff.log及prefix-diff.log供后续定位；隔离probe不进入生产。
+
 ## 当前推进：带效果谓词的候选归属（2026-11-14）
 
 - `??` 的结果进入可执行类型转换的比较时，纯谓词索引不应充当候选
