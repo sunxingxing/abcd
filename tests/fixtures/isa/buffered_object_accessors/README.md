@@ -6,7 +6,7 @@ The manifest pins compiler, source and ABC hashes and exact current refusals.
 Both currently fail with BodyEmitError / ObjectBufferError; this fixture is a
 recovery boundary, not evidence of successful decompilation.
 
-The independent descriptor model checks 40 scenarios and three mutants. It
+The independent descriptor model checks 80 scenarios and four mutants. It
 checks construction without getter execution, getter/setter descriptors and
 arity, property order, receiver identity, returned values, callback exceptions,
 and fresh object/accessor identities. Source stays outside engine inputs. If
@@ -18,3 +18,9 @@ creation occurrences with home-object and capture proofs, and source accessor
 syntax. The buffer placeholder cannot be printed as a data property or replaced
 with a fabricated function. Installation order, repeated keys, observation and
 exception order must be proved through the common construction model.
+
+`replace` also installs a setter between two getter definitions. The final getter
+must retain that setter, the dead getter must never execute, and replacing a
+property must not move its first insertion position. A fourth mutant explicitly
+clears the setter. See docs/reference/object-accessors.md for the pinned VM
+partial-descriptor update semantics that make this distinction necessary.
