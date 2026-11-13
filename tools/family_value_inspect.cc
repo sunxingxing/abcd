@@ -234,6 +234,10 @@ nlohmann::json InspectFamilyValues(const abcd::corpus::AbcFile& file,
       entry["object_descriptor_sites"] = member.object_descriptors->sites.size();
       entry["object_descriptor_properties"] = member.object_descriptors->state.properties.size();
       entry["object_descriptor_events"] = member.object_descriptors->state.events.size();
+      std::vector<std::uint32_t> property_order;
+      for (const auto event : member.object_descriptors->property_order.events)
+        property_order.push_back(event.value);
+      entry["object_property_events"] = property_order;
     }
     entry["primitive_arrays"] = member.arrays.size();
     if (member.context) entry["callable"] = static_cast<unsigned>(member.context->Callable());

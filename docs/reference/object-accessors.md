@@ -309,3 +309,29 @@ candidate discovery. Empty-name native source equivalence remains a gap: native
 JavaScript syntax would produce a prefixed name, so no output is authorized by
 this context alone. Non-ASCII metadata parsing and true name-setting flags remain
 existing representation gaps.
+
+## Source property event order
+
+ObjectPropertyOrder is a descriptor-level candidate consumed by the actual file
+adapter. It references original event IDs, without cloning method identities or
+turning an empty accessor into a primitive. A linear first-concrete-event index
+lets an empty seed retain its first-key position by using that key's first real
+definition there; the original occurrence is then consumed once. All remaining
+concrete events, including overwritten getter/setter definitions, are retained.
+
+VerifyObjectPropertyOrder independently replays original and proposed streams.
+It checks canonical original event/first-key order, every concrete event exactly
+once, unchanged per-key event order, allocation grouping, first-key order and
+final descriptors. An empty seed after data can reset the descriptor; deleting
+that reset is refused if replay differs. Different valid inter-key orders are
+accepted, rather than requiring the builder's precise permutation. Complexity
+is O(E + P) time/storage after the existing descriptor reducer; scratch and result
+capacities are admitted, and the builder includes verifier scratch in its budget.
+
+This is not yet native syntax or execution correspondence. Getter/setter pairs
+still need separate native property nodes; buffered prefix mapping, method
+creation/capture scopes, original/recovered effects, exception order, names and
+FamilyWrites must consume and independently check the event mapping. In
+particular descriptor equality plus occurrence conservation does not alone
+prove moving a function allocation across another operation is safe. Existing
+forest/operand publication refusals remain until those obligations are closed.

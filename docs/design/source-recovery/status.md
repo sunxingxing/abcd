@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 描述符到源码属性事件顺序（2026-11-14）
+
+- ObjectPropertyOrder以原始event ID表达源码候选顺序，将空accessor seed
+  的首键位置对应到同键第一个具体定义；不虚构普通值或访问器，不丢弃
+  被覆盖的方法事件。实际ReadObjectDescriptors已生成该顺序，diagnostic
+  和default/O0编译样例检查具体event映射。
+- VerifyObjectPropertyOrder独立重放，验证具体事件恰好一次、同键更新
+  顺序、首次键序、allocation分组与最终描述符；允许不同的等价跨键顺序。
+  空seed重置data且移除后改变最终描述符的反例拒绝。O(E+P)，临时与结果
+  容量计入预算，builder含验证scratch，无逐属性图遍历。
+- abc_structure/abc_semantic/相关原生目标构建通过。原生3/3（1.52s），
+  覆盖漏掉被覆盖getter、重复事件、键序/更新序/对象归属变化、空seed冒充
+  源码值、篡改最终描述符、精确/少一预算。200/201/400/800的排序work
+  为3200/3216/6400/12800。
+- 固定编译样例22/22（57.573s）通过，含实际default/O0事件顺序断言。
+- 第二批big仍7/12，七份源码及五项拒绝全部不变，无新增完整记录。
+  此层仅完成描述符与事件对应，未授权移动函数创建：下一步接入forest
+  属性节点、buffer前缀映射及原始/恢复图的创建、捕获、异常和效果校验。
+  forest/operand发布关卡仍保留。全量big/RSS及暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/property-order-build.log、
+  property-order-native.log、property-order-scaling.log、
+  property-order-compiled.log、property-order-default/O0-448/476.json及
+  property-order-batch/comparison.json。
+
 ## 对象安装后的名称与签名上下文（2026-11-14）
 
 - 新ResolveObjectMembers批量重验对象投影、唯一pool键、原始方法
