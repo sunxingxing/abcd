@@ -1,4 +1,5 @@
 #include "selection_arm_coverage.h"
+#include "assignment_values.h"
 #include "evaluation_aliases.h"
 #include "cell_evaluation.h"
 #include "tree_checks.h"
@@ -68,8 +69,9 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
       // Any verified expression yielding this phi input can own an arm.
       // Coverage counts its full native operand forest against the dominated
       // region; the producer's operation kind is not a syntax admission list.
+      const bool assignment = placement.consumer && AssignmentProducer(plan, *placement.consumer) == OpId{static_cast<std::uint32_t>(i)};
       totals[i].native = placement.kind == EvaluationKind::kPhiInput &&
-          op.result && graph.values[op.result->value].domain.IsLanguage();
+          ((op.result && graph.values[op.result->value].domain.IsLanguage()) || assignment);
       switch (placement.kind) {
         case EvaluationKind::kInline: case EvaluationKind::kPhiInput:
         case EvaluationKind::kPredicateSnapshot: case EvaluationKind::kLogicalLeft:

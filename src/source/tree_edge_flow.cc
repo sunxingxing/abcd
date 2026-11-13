@@ -1,3 +1,4 @@
+#include "assignment_values.h"
 #include "tree_edge_flow.h"
 #include "for_in_emission.h"
 #include "for_of_evaluation.h"
@@ -153,8 +154,11 @@ void TreeEdgeFlow::ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& 
       const auto* value = operand ? std::get_if<analysis::ValueId>(operand) : nullptr;
       const auto* producer = value ? std::get_if<analysis::OpResult>(
           &graph_.values[ResolveEvaluationValue(evaluation_, *value).value].origin) : nullptr;
-      Require(producer && evaluation_.operations[producer->op.value].kind == EvaluationKind::kPhiInput &&
-          flow_.expressions[producer->op.value] == assignment.value, TreeFlowError::kPlacement);
+      const auto input = evaluation_.phis->bundles[*bundle].expression_input;
+      const auto store = input ? AssignmentProducer(evaluation_, *input) : std::nullopt;
+      const auto origin = store ? store : producer ? std::optional{producer->op} : std::nullopt;
+      Require(origin && evaluation_.operations[origin->value].kind == EvaluationKind::kPhiInput &&
+          flow_.expressions[origin->value] == assignment.value, TreeFlowError::kPlacement);
     }
     copies.expressions[i] = expression;
   }

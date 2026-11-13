@@ -596,7 +596,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         // construction census and forward effect interval for a logical object.
         // Its construction-base uses are not extra external observations.
         const bool object=!plan.logical_objects.empty() && plan.logical_objects[i].has_value();
-        Require(op.result && !placement.temporary && placement.consumer &&
+        const bool assignment = placement.consumer && AssignmentProducer(plan, *placement.consumer) == analysis::OpId{static_cast<std::uint32_t>(i)};
+        Require((op.result || assignment) && !placement.temporary && placement.consumer &&
             (object || (!pinned[i] &&
                 ((!phi_inputs.empty() && phi_inputs[i] == placement.consumer) ||
                  (!plan.literal_arm_inputs.empty() && plan.literal_arm_inputs[i] == placement.consumer)) &&

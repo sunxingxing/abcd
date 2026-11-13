@@ -1,3 +1,8 @@
+#include "../../../src/source/function_values.h"
+#include "../../../src/source/function_tree.h"
+#include "../../../src/source/tree_semantics.h"
+#include "abcd/source/tree_printer.h"
+#include <sstream>
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/assignment_values.h"
 
@@ -188,7 +193,89 @@ void Phased(bool snapshot, bool split, std::uint32_t copies) {
   }
 }
 } // namespace
-int main() {
+enum class PhiBoundary { kNone, kExtraRead, kInterveningCall, kDifferentOutput };
+void PhiAssignments(bool emit = false) {
+  using namespace abcd;
+  for(unsigned copies:{0u,1u,200u,201u})for(bool split:{false,true})for(bool invoke:{false,true})for(auto boundary:{PhiBoundary::kNone,PhiBoundary::kExtraRead,PhiBoundary::kInterveningCall,PhiBoundary::kDifferentOutput}) {
+    const auto op=[](abc::Opcode code){return static_cast<std::uint8_t>(code);};
+    std::vector<std::uint8_t> bytes{op(abc::Opcode::kLDA_V8),3,op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16),0,1,0,
+      op(abc::Opcode::kSTA_V8),1,op(abc::Opcode::kLDA_V8),3,op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16),0,0,0,
+      op(abc::Opcode::kSTA_V8),0,op(abc::Opcode::kLDNULL),op(abc::Opcode::kSTRICTEQ_IMM8_V8),0,0};
+    const auto jump=[&](abc::Opcode code){const auto at=bytes.size();bytes.insert(bytes.end(),{op(code),0,0,0,0});return at;};
+    const auto patch=[&](std::size_t at,std::size_t target){const auto delta=static_cast<std::uint32_t>(target-at);for(unsigned i=0;i<4;++i)bytes[at+1+i]=static_cast<std::uint8_t>(delta>>(8*i));};
+    const auto first=jump(abc::Opcode::kJNEZ_IMM32);
+    bytes.insert(bytes.end(),{op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kSTRICTEQ_IMM8_V8),0,0});
+    const auto second=jump(abc::Opcode::kJEQZ_IMM32);patch(first,bytes.size());
+    bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),5});
+    if(invoke)bytes.insert(bytes.end(),{op(abc::Opcode::kCALLARG0_IMM8),0});
+    bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),0});
+    for(unsigned i=0;i<copies;++i)bytes.insert(bytes.end(),{op(abc::Opcode::kMOV_V8_V8),2,0,op(abc::Opcode::kMOV_V8_V8),0,2});
+    bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kSTOBJBYNAME_IMM8_ID16_V8),0,0,0,3});
+    switch(boundary){
+      case PhiBoundary::kNone:break;
+      case PhiBoundary::kExtraRead:bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16),0,2,0});break;
+      case PhiBoundary::kInterveningCall:bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),4,op(abc::Opcode::kCALLARG0_IMM8),0});break;
+      case PhiBoundary::kDifferentOutput:bytes.insert(bytes.end(),{op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kSTA_V8),0});break;
+    }
+    if(split){const auto at=jump(abc::Opcode::kJMP_IMM32);patch(at,bytes.size());}
+    patch(second,bytes.size());
+    bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),1,op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8),0,3,0,op(abc::Opcode::kRETURN)});
+    const auto body=test::Body(bytes);const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,3,{}));
+    RouteInputIdentity identity;identity.profile=abc::ProfileId::kDynamic1206;
+    const auto input=std::get<FunctionInput>(FunctionInput::Build(identity,{200},{100},body,frame,InputCaptureMode::kConditional));
+    const auto graph=std::get<FunctionValues>(BuildFunctionValues(input,body,frame)).graph;
+    const auto result=BuildEvaluationPlan(graph);Check(std::holds_alternative<EvaluationPlan>(result));
+    const auto& plan=std::get<EvaluationPlan>(result);Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan)));
+    unsigned assignments=0;for(std::size_t i=0;i<plan.assignment_consumers.size();++i)if(plan.assignment_consumers[i]) {
+      ++assignments;Check(plan.operations[i].kind==EvaluationKind::kPhiInput);
+    }
+    if(boundary!=PhiBoundary::kNone){
+      Check(assignments==0);
+      // Rejected placement work must not scale with the caller's allowance;
+      // otherwise many small methods exhaust a shared family budget by halving it.
+      analysis::SemanticBudget bounded;
+      Check(plan.work < bounded.work / 2);bounded.work=plan.work*2;
+      const auto retry=BuildEvaluationPlan(graph,bounded);
+      Check(std::holds_alternative<EvaluationPlan>(retry));
+      Check(std::get<EvaluationPlan>(retry).work==plan.work);
+      continue;
+    }
+    if(assignments!=1)std::fprintf(stderr,"phi assignment missing copies%u split%d\n",copies,split);
+    Check(assignments==1);Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan)));
+    const auto control=std::get<ControlPlan>(BuildControlPlan(graph));
+    FunctionSyntax syntax{};syntax.identity=identity;syntax.method={200};syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;
+    syntax.names={u"target",u"flag",u"rhs",u"field",u"member"};
+    syntax.parameters={{NameId{0},NameEvidence::kDebugRange},{NameId{1},NameEvidence::kDebugRange},{NameId{2},NameEvidence::kDebugRange}};
+    std::vector<ExpressionConstant> constants(graph.ops.size());
+    for(std::size_t i=0;i<graph.ops.size();++i) {
+      if(const auto* read=std::get_if<ValueNamedRead>(&graph.ops[i].operation))constants[i]=NameId{read->name.value+3};
+      if(const auto* write=std::get_if<ValueNamedWrite>(&graph.ops[i].operation))constants[i]=NameId{write->name.value+3};
+    }
+    const ExpressionConstants resolved{constants,syntax.names.size()};
+    const auto built=BuildFunctionTree(graph,control,plan,syntax,resolved);
+    if(!std::holds_alternative<ConstructedFunction>(built))std::fprintf(stderr,"phi tree failed copies%u split%d invoke%d\n",copies,split,invoke);
+    Check(std::holds_alternative<ConstructedFunction>(built));const auto& tree=std::get<ConstructedFunction>(built).tree;
+    Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph,control,plan,tree,resolved)));
+    bool mutated=false;
+    for(std::size_t i=0;i<tree.expressions.size();++i)if(const auto* assignment=std::get_if<AssignmentExpr>(&tree.expressions[i].expression);
+        assignment&&std::holds_alternative<MemberTarget>(assignment->target)) {
+      auto wrong=tree;wrong.expressions[i].expression=tree.expressions[assignment->value.value].expression;
+      Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph,control,plan,wrong,resolved)));mutated=true;break;
+    }
+    Check(mutated);
+    std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
+    if(emit){
+      constexpr char hex[]="0123456789abcdef";std::cout<<invoke<<' '<<copies<<' '<<split<<' ';
+      for(const unsigned char c:output.str())std::cout<<hex[c>>4]<<hex[c&15];
+      std::cout<<'\n';
+    }
+
+  }
+}
+
+int main(int argc,char** argv) {
+  if(argc==2&&std::string_view(argv[1])=="--phi-sources"){PhiAssignments(true);return 0;}
+  PhiAssignments();
   std::uint64_t previous=0;
   for (auto n : {1U,200U,201U,400U,800U}) {
     const auto work=Assignments(n);

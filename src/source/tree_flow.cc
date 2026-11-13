@@ -1,3 +1,4 @@
+#include "assignment_values.h"
 #include "tree_flow.h"
 #include "forward_control.h"
 #include "forward_prefix.h"
@@ -1115,6 +1116,13 @@ class FlowCheck {
           const auto* snapshot = std::get_if<SelectionSnapshot>(&input);
           actual = snapshot && ResolveEvaluationValue(evaluation_, snapshot->value) == current.logical->value
               ? selected_condition : logical->right;
+        }
+        if (const auto* assignment = std::get_if<SelectionAssignment>(&input)) {
+          const auto producer = AssignmentProducer(evaluation_, assignment->input);
+          Require(producer && evaluation_.operations[producer->value].kind == EvaluationKind::kPhiInput &&
+              evaluation_.operations[producer->value].consumer == assignment->input &&
+              flow_.expressions[producer->value] == actual, Error::kPlacement);
+          return;
         }
         if (const auto* snapshot = std::get_if<SelectionSnapshot>(&input)) {
           if (current.logical && actual == selected_condition &&

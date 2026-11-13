@@ -17,6 +17,9 @@ struct ExceptionControl;
 struct SelectionChild { analysis::OpId branch; };
 // A dominating entry/private snapshot, read again without replaying its producer.
 struct SelectionSnapshot { analysis::ValueId value; };
+// The original phi occurrence observes the RHS after its proved assignment.
+// No synthetic SSA value: the assignment certificate retains the exact use.
+struct SelectionAssignment { analysis::UseId input; };
 struct SelectionCondition {
   analysis::OpId branch;
   bool shared_on_taken;
@@ -25,7 +28,7 @@ struct SelectionPureTest {analysis::OpId operation;PureTruthTest meaning;};
 // Representation of a proved retained-value truth selection. The original
 // arms/edges remain authoritative; this is not another control recognizer.
 using SelectionOperand = std::variant<analysis::ValueId, analysis::SpecialValue,
-    analysis::IntegerLiteral, analysis::Float64Bits, SelectionChild, SelectionSnapshot>;
+    analysis::IntegerLiteral, analysis::Float64Bits, SelectionChild, SelectionSnapshot, SelectionAssignment>;
 struct SelectionLogical {
   TreeLogical operation;
   analysis::ValueId value;

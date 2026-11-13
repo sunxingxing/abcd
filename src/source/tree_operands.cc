@@ -1321,7 +1321,10 @@ class OperandCheck {
             }
           }
         }
-        if (!retained_left) Input(operand, *copies.selected, forwarded);
+        if (!retained_left) {
+          const auto input = evaluation_.phis->bundles[i].expression_input;
+          Input(operand, *copies.selected, input && AssignmentProducer(evaluation_, *input) ? input : forwarded);
+        }
         continue;
       }
       RequireMeaning(copies.expressions.size() == schedule.steps.size(), Error::kOperand);
@@ -1337,7 +1340,11 @@ class OperandCheck {
           LeafOrigin(assignment.value);
           RequireMeaning(Node<SymbolExpr>(assignment.value).symbol ==
               *copies.temporaries[temporary->value], Error::kOperand);
-        } else Input(std::get<analysis::ValueOperand>(source), assignment.value);
+        } else {
+          const auto input = evaluation_.phis->bundles[i].expression_input;
+          Input(std::get<analysis::ValueOperand>(source), assignment.value,
+              schedule.steps.size() == 1 ? input : std::nullopt);
+        }
       }
     }
     RequireMeaning(covered == original_.exception_stages.size(), Error::kOperand);
@@ -1499,7 +1506,11 @@ class OperandCheck {
     budget_.Step();
     if (!flow_.staged_values.empty() && flow_.staged_values[expression.value]) expression = *flow_.staged_values[expression.value];
     if (occurrence) if (const auto assignment = AssignmentProducer(evaluation_, *occurrence)) {
-      RequireMeaning(!edge_input_ && flow_.expressions[assignment->value] == expression, Error::kOperand);
+      const auto& use = graph_.uses[occurrence->value];
+      RequireMeaning((!edge_input_ || (std::holds_alternative<analysis::ValueId>(use.owner) &&
+          use.role == analysis::OperandRole::kPhiInput && use.incoming &&
+          std::holds_alternative<analysis::EdgeId>(*use.incoming))) &&
+          flow_.expressions[assignment->value] == expression, Error::kOperand);
       // The store's own operand check independently verifies this expression's
       // reference and RHS; fresh evaluation proof ties RHS to this SSA use.
       return;

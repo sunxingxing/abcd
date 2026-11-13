@@ -1542,6 +1542,11 @@ if(BUILD_TESTING)
   target_include_directories(assignment_values_test PRIVATE tests/support)
   target_link_libraries(assignment_values_test PRIVATE abcd_source)
   add_test(NAME assignment_values_test COMMAND assignment_values_test)
+  if(ABCD_NODE_EXECUTABLE)
+    add_test(NAME assignment_phi_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/assignment_phi_source.mjs"
+      $<TARGET_FILE:assignment_values_test>)
+  endif()
   add_executable(call_plan_test tests/unit/source/call_plan_test.cc)
   target_link_libraries(call_plan_test PRIVATE abcd_source)
   add_test(NAME call_plan_test COMMAND call_plan_test)
