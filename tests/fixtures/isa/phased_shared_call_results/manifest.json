@@ -1,0 +1,98 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_shared_call_results/shared-default.abc",
+      "sha256": "ac385398d603768c9f88072b7f203870fe056ddc5032d0998743263f13573014",
+      "source": "tests/fixtures/isa/phased_shared_call_results/shared.js",
+      "source_sha256": "aeb9912c7e620d0669cf383566fd4422d68cb3fbd2ad365c061881557610fae8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=shared",
+        "--source-file=shared.js",
+        "--output=tests/fixtures/isa/phased_shared_call_results/shared-default.abc",
+        "tests/fixtures/isa/phased_shared_call_results/shared.js"
+      ],
+      "expected_refusal": {
+        "method": 377,
+        "pc": 30,
+        "reason": "tree_stage",
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ]
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/phased_shared_call_results/shared-o0.abc",
+      "sha256": "96bd7d909a13c8068068c64512a2dbaf6cf990dff8e586dd20fe0c5c2bf689e3",
+      "source": "tests/fixtures/isa/phased_shared_call_results/shared.js",
+      "source_sha256": "aeb9912c7e620d0669cf383566fd4422d68cb3fbd2ad365c061881557610fae8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=shared",
+        "--source-file=shared.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_shared_call_results/shared-o0.abc",
+        "tests/fixtures/isa/phased_shared_call_results/shared.js"
+      ],
+      "expected_refusal": {
+        "method": 377,
+        "pc": 57,
+        "reason": "tree_stage",
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ]
+      }
+    }
+  ]
+}

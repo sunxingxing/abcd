@@ -631,3 +631,39 @@ and work are charged. Native tests cover copy transport, 1/200/201/400/800 cells
 observed versus unobserved reads, altered evidence and exact budgets; the paired
 `cell_assignment_values` fixtures exercise normal/try calls, callback/getter
 mutation, receiver and RHS identity, abrupt completion and deferred TDZ.
+
+## Shared phased argument and changing catch state (2026-11-13)
+
+At74997b03, bytebuffer record3956114 fails next at method3958840/PC385.
+The retained callee read is op145; op150 supplies an earlier argument, and op153
+produces a later argument also used after invocation and in an exceptional phi.
+These IDs identify diagnostics only, never production admission conditions.
+The common phase-corridor probe reports uniform staging, catch copies at all
+four throw points145/150/153/157, and unequal snapshots for each earlier point
+versus the outer invocation157. `FuseSemantics` additionally rejects153's multiple
+canonical observations. Merely allowing a shared use or relaxing SameCatch
+would not establish the required saved-state semantics.
+
+An independent small compiler fixture reproduces the failure under default/O0:
+`target.m(first(), saved = make())` inside try, with catch and later return both
+reading saved. The callee getter, first argument and producer exceptions observe
+the old saved state; only the producer's successful completion installs the new
+state before the outer invocation. Source/ABC identities and current typed
+refusals are pinned in`tests/fixtures/isa/phased_shared_call_results/manifest.json`.
+The Node oracle has360 scenarios and3 negative implementations; the boundary
+runner counts a refusal as an open gap and requires the full oracle on any
+future successful output. Evaluation source stays outside engine inputs.
+
+Existing same-block shared snapshots and guarded-callee corridors do not cover
+this phased result assignment. Uniform ExceptionCopyEmission currently groups
+one exact saved snapshot per expression root. Recovery needs a common
+normal-completion assignment/availability proof plus per-throw reaching saved
+state; it must preserve callee/receiver and operand order. Reuse shared sparse
+flow definitions, dominance/liveness and exception-stage verification, not a
+per-variable CFG walk, opcode sequence or a special two-call pattern. A changed
+snapshot cannot be admitted simply because the handler identity is equal.
+
+Diagnostic evidence:`build/review/codex-big-call-after-loop/` contains the original
+instructions, typed operation/use/placement trace, corridor snapshot results,
+paired minimal reproduction and boundary-test log. No production change or
+new complete record is claimed by this investigation.

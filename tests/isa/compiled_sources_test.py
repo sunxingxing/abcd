@@ -170,6 +170,32 @@ SUITES = {'cell_assignment_values': 'cell_assignment_values.mjs',
           'phased_optional_chains': 'phased_optional_chains.mjs'}
 
 class CompiledSources(unittest.TestCase):
+ def test_phased_shared_call_boundary(self):
+  # A shared argument changes the catch snapshot only after its producer
+  # succeeds. Pin the current typed gap; never count this refusal as recovery.
+  manifest=json.loads((ROOT/'tests/fixtures/isa/phased_shared_call_results/manifest.json').read_text())
+  harness=ROOT/'tests/integration/phased_shared_call_results.mjs'
+  with tempfile.TemporaryDirectory() as temporary:
+   for i,fixture in enumerate(manifest['fixtures']):
+    with self.subTest(fixture=fixture['path']):
+     abc,source=ROOT/fixture['path'],ROOT/fixture['source']
+     self.assertEqual(sha(abc),fixture['sha256']);self.assertEqual(sha(source),fixture['source_sha256'])
+     subprocess.run(['node',harness,source],check=True,capture_output=True)
+     out=Path(temporary)/str(i)
+     subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
+     records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
+     self.assertEqual(len(records),1);record=records[0]
+     if record['source_status']==3:
+      failure=record['source_failure'];expected=fixture['expected_refusal']
+      for key in ('method','pc','reason','causes'):self.assertEqual(failure[key],expected[key])
+      self.assertFalse(record.get('source_complete'));self.assertNotIn('source',record)
+      continue
+     self.assertEqual(record['source_status'],0)
+     emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
+     observed=json.loads(subprocess.check_output(['node',harness,source,emitted],text=True,timeout=60))
+     self.assertTrue(observed['decompiled'])
+     record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[harness])
+
  def test_optional_tail_control_boundary(self):
   # Forward regions solve ownership, but guarded member calls still require
   # optional-call projection across labels. Refusal is not recovery; future
