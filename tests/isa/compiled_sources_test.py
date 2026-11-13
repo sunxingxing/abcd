@@ -191,6 +191,29 @@ class CompiledSources(unittest.TestCase):
      self.assertTrue(observed['decompiled'])
      record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[harness])
 
+ def test_phased_nested_optional_call_boundary(self):
+  manifest=json.loads((ROOT/'tests/fixtures/isa/phased_nested_optional_call/manifest.json').read_text())
+  harness=ROOT/'tests/integration/phased_nested_optional_call.mjs'
+  with tempfile.TemporaryDirectory() as temporary:
+   for i,fixture in enumerate(manifest['fixtures']):
+    with self.subTest(fixture=fixture['path']):
+     abc,source=ROOT/fixture['path'],ROOT/fixture['source']
+     self.assertEqual(sha(abc),fixture['sha256']);self.assertEqual(sha(source),fixture['source_sha256'])
+     subprocess.run(['node',harness,source],check=True,capture_output=True)
+     out=Path(temporary)/str(i)
+     subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
+     records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
+     self.assertEqual(len(records),1);record=records[0]
+     if record['source_status']==3:
+      self.assertEqual(record['source_failure'],fixture['expected_refusal'])
+      self.assertFalse(record['source_complete']);self.assertNotIn('source',record)
+      continue
+     self.assertEqual(record['source_status'],0)
+     emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
+     observed=json.loads(subprocess.check_output(['node',harness,source,emitted],text=True,timeout=60))
+     self.assertTrue(observed['decompiled'])
+     record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[harness])
+
  def test_optional_tail_control_boundary(self):
   # Forward regions solve ownership, but guarded member calls still require
   # optional-call projection across labels. Refusal is not recovery; future

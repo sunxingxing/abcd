@@ -1,0 +1,130 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_nested_optional_call/default.abc",
+      "source": "tests/fixtures/isa/phased_nested_optional_call/source.js",
+      "sha256": "4d0806858d084b82c2f293da2487c0dc29ccf5e11f120bfb8d025469a47094af",
+      "source_sha256": "9fa990bb67954044c638a5d68c78005e7e7ff255b59e7df85c356a591bdb3db1",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/phased_nested_optional_call/default.abc",
+        "tests/fixtures/isa/phased_nested_optional_call/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 52,
+          "kind": 1,
+          "placement": 1,
+          "property": 2,
+          "route": {
+            "at": 6,
+            "at_kind": 1,
+            "gate": 9
+          },
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 393,
+        "pc": 110,
+        "reason": "tree_stage",
+        "working_pc": 110
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/phased_nested_optional_call/O0.abc",
+      "source": "tests/fixtures/isa/phased_nested_optional_call/source.js",
+      "sha256": "c8fa9add7ea041a7609ba02133b2cfcd8f2e491c3c3357b1853e2166cd5febf8",
+      "source_sha256": "9fa990bb67954044c638a5d68c78005e7e7ff255b59e7df85c356a591bdb3db1",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_nested_optional_call/O0.abc",
+        "tests/fixtures/isa/phased_nested_optional_call/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 77,
+          "kind": 1,
+          "placement": 1,
+          "property": 11,
+          "route": {
+            "at": 19,
+            "at_kind": 1,
+            "gate": 9
+          },
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 393,
+        "pc": 169,
+        "reason": "tree_stage",
+        "working_pc": 169
+      }
+    }
+  ]
+}
