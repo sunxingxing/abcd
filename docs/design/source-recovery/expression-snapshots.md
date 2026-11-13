@@ -42,6 +42,52 @@ phi. A subsequent logical-LHS ownership proof queries the original forest via
 `BeforeLogicalFusion`; its exclusive predicate/keep-edge identity proof may
 supersede the provisional snapshot. Extra observations retain the private slot.
 
+## Nested assignment availability
+
+A locally valid snapshot can become unavailable when its enclosing expression
+is itself moved. For example, after `result = object.method(saved = input + 1)`,
+`next = saved + result.length` reads `saved` before the RHS member expression.
+Placing the whole call inside that RHS would move the save past its other read.
+Keeping the call as a statement permits the member Reference and argument save
+to remain native while preserving the actual order.
+
+Construction now indexes the original eager occurrence forest. Each proposed
+expression component owns a meldable heap of reads of its nested saved values.
+Only observations outside the component constrain relocation: reads inside it
+move together and are removed from the heap. A prospective snapshot must precede
+the earliest remaining observation. Selecting it merges its component with the
+consumer; original inline ownership is indexed before proposals. Every heap
+node is an original `UseId`, introduced at most once for its selected producer.
+This does not classify calls, arithmetic, getter names, register allocations or
+sample identities. The existing event interval proof still decides whether the
+producer and all its effects can move at all.
+
+The implementation uses union by size with path compression and a leftist
+meld heap (Knuth, *The Art of Computer Programming*, volume 3, section 5.2.3).
+The independently written implementation adds no dependency or third-party
+source/license. Meld and deletion follow logarithmic right spines; each original
+observation is inserted and removed at most once. Storage is O(operations + uses),
+and work is O((operations + uses) log(uses + 1)), charged to the existing budget.
+The motivation for a meldable heap is to avoid copying every descendant's read
+set on every ancestor or doing a graph walk for every shared value.
+
+These are construction decisions, not certificates trusted by the verifier.
+`UninitializedSnapshots` still reconstructs actual eager reads, and independent
+verification still checks the original first-use identity, event intervals and
+full value flow. The existing conservative restoration remains available when
+later logical projection invalidates a selected occurrence. Existing local /
+phased admission boundaries are unchanged; this does not claim all shared-value
+placement or cross-control-flow assignment problems are solved.
+
+`evaluation_plan_test` covers competing nested saves, safely moving an outer
+expression, intervening effects, forged late initialization, exact work budgets,
+and 1/200/201/400/800 independent and single-heap observations. Internal repeated
+reads impose no external bound. The default/O0 `shared_call_arguments` fixtures
+exercise generated source with receiver identity, getter/argument mutation,
+coercion, shared result identity and injected throws; wrong-order/unbound-receiver/
+missing-save mutants must disagree. Those are Node source-oracle checks, not Ark
+execution or complete application validation.
+
 ## Source composition
 
 The forest passes actual `UseId`s through scalar operands, calls, module stores
@@ -64,8 +110,9 @@ obligations remain binding; this does not license callee rereads or `.call`.
 
 ## Complexity and remaining scope
 
-Candidate, interval and verifier passes are O(operations + uses + blocks), with
-O(operations + blocks) bounded scratch. Existing budget admission accounts for
+Candidate, interval and verifier passes are O(operations + uses + blocks); the
+nested assignment availability index has the logarithmic bound above. They use
+O(operations + uses + blocks) bounded scratch. Existing budget admission accounts for
 their arrays/work. No per-value graph traversal or selection-count limit is
 introduced. Tests exercise 0/1/200/201/402 transparent copy dimensions, register
 permutations and three explicit historical profiles.

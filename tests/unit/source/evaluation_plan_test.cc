@@ -4,11 +4,15 @@
 #include "abcd/analysis/value_simplify.h"
 
 #include <cstdlib>
+#include <cstdio>
+#include <source_location>
 
 namespace {
 using namespace abcd;
 using namespace abcd::source;
-void Check(bool condition) { if (!condition) std::abort(); }
+void Check(bool condition, std::source_location at = std::source_location::current()) {
+  if (!condition) { std::fprintf(stderr, "%s:%u: check failed\n", at.file_name(), at.line()); std::abort(); }
+}
 class Fixture {
  public:
   Fixture() {
@@ -148,6 +152,98 @@ void SharedValue() {
   budget.work = plan.work;
   Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(fixture.graph, budget)));
 }
+// A shared call's argument is initialized inside that call. Moving the call
+// into a later RHS must not put the argument's other read before its save.
+std::uint64_t NestedSharedValue(std::uint32_t count, bool read_first, bool barrier) {
+  using namespace analysis;
+  Fixture fixture;
+  std::vector<OpId> calls, arguments, properties;
+  for (std::uint32_t i = 0; i < count; ++i) {
+    fixture.Read(); const auto property = OpId{static_cast<std::uint32_t>(fixture.graph.ops.size() - 1)};
+    const auto callee = *fixture.graph.ops.back().result;
+    fixture.Read(); const auto argument = OpId{static_cast<std::uint32_t>(fixture.graph.ops.size() - 1)};
+    const auto shared = *fixture.graph.ops.back().result;
+    if (barrier) fixture.Write();
+    const auto call = fixture.Add(ValueInvoke{InvokeReceiver::kExplicit, 1}, true,
+        {{OperandRole::kCallee, callee}, {OperandRole::kReceiver, ValueId{0}},
+         {OperandRole::kArgument, shared}}, LanguageEffect::kUserCode);
+    const auto result = *fixture.graph.ops.back().result;
+    fixture.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, result}},
+        LanguageEffect::kHeapRead | LanguageEffect::kUserCode);
+    const auto member = *fixture.graph.ops.back().result;
+    fixture.Add(ValueBinary{BinaryOperator::kStrictEqual}, true,
+        {{OperandRole::kLeft, read_first ? shared : member},
+         {OperandRole::kRight, read_first ? member : shared}});
+    const auto comparison = *fixture.graph.ops.back().result;
+    fixture.Add(ValueBinary{BinaryOperator::kStrictEqual}, true,
+        {{OperandRole::kLeft, comparison}, {OperandRole::kRight, result}});
+    const auto observed = *fixture.graph.ops.back().result;
+    fixture.Add(ValueNamedWrite{{0}}, false,
+        {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, observed}},
+        LanguageEffect::kHeapWrite | LanguageEffect::kUserCode);
+    calls.push_back(call); arguments.push_back(argument); properties.push_back(property);
+  }
+  fixture.Return({0});
+  const auto plan = fixture.Plan();
+  for (std::size_t i = 0; i < calls.size(); ++i) {
+    const auto call = calls[i];
+    Check(plan.operations[properties[i].value].kind == (barrier ? EvaluationKind::kRoot : EvaluationKind::kInline));
+    if (barrier) continue;
+    Check(plan.operations[arguments[i].value].kind == EvaluationKind::kPredicateSnapshot);
+    Check(plan.operations[arguments[i].value].consumer == UseId{fixture.graph.ops[call.value].first_use.value + 2});
+    Check(plan.operations[call.value].kind == (read_first ? EvaluationKind::kRoot : EvaluationKind::kPredicateSnapshot));
+  }
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
+  auto late = plan;
+  const auto call = calls.front();
+  // Forged call motion recreates the original uninitialized nested assignment.
+  if (read_first && !barrier) {
+    late.operations[call.value] = {EvaluationKind::kPredicateSnapshot,
+        fixture.graph.ops[call.value + 1].first_use, TemporaryReason::kMultipleUses};
+    Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, late)));
+  }
+  analysis::SemanticBudget budget;
+  budget.work = plan.work;
+  Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(fixture.graph, budget)));
+  --budget.work;
+  Check(std::get<EvaluationFailure>(BuildEvaluationPlan(fixture.graph, budget)) == EvaluationError::kWorkLimit);
+  return plan.work;
+}
+std::uint64_t SharedReadHeap(std::uint32_t count, bool internal) {
+  using namespace analysis;
+  Fixture fixture;
+  fixture.Read(); const auto callee = *fixture.graph.ops.back().result;
+  std::vector<ValueId> values;
+  std::vector<OpId> definitions;
+  using Operand = std::pair<OperandRole, ValueOperand>;
+  std::vector<Operand> operands{{OperandRole::kCallee, callee}, {OperandRole::kReceiver, ValueId{0}}};
+  for (std::uint32_t i = 0; i < count; ++i) {
+    fixture.Read(); values.push_back(*fixture.graph.ops.back().result);
+    definitions.push_back(OpId{static_cast<std::uint32_t>(fixture.graph.ops.size() - 1)});
+    operands.emplace_back(OperandRole::kArgument, values.back());
+  }
+  if (internal) for (const auto value : values) operands.emplace_back(OperandRole::kArgument, value);
+  const auto call = fixture.Add(ValueInvoke{InvokeReceiver::kExplicit, count * (internal ? 2U : 1U)}, true,
+      std::span<const Operand>(operands), LanguageEffect::kUserCode);
+  const auto result = *fixture.graph.ops.back().result;
+  fixture.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, result}},
+      LanguageEffect::kHeapRead | LanguageEffect::kUserCode);
+  auto combined = *fixture.graph.ops.back().result;
+  if (!internal) for (const auto value : values) {
+    fixture.Add(ValueBinary{BinaryOperator::kStrictEqual}, true,
+        {{OperandRole::kLeft, value}, {OperandRole::kRight, combined}});
+    combined = *fixture.graph.ops.back().result;
+  }
+  fixture.Add(ValueBinary{BinaryOperator::kStrictEqual}, true,
+      {{OperandRole::kLeft, combined}, {OperandRole::kRight, result}});
+  fixture.Return(*fixture.graph.ops.back().result);
+  const auto plan = fixture.Plan();
+  for (const auto id : definitions) Check(plan.operations[id.value].kind == EvaluationKind::kPredicateSnapshot);
+  Check(plan.operations[call.value].kind == (internal ? EvaluationKind::kPredicateSnapshot : EvaluationKind::kRoot));
+  Check(plan.operations[0].kind == EvaluationKind::kInline);
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
+  return plan.work;
+}
 void CrossBlock() {
   Fixture fixture;
   fixture.Read();
@@ -158,7 +254,10 @@ void CrossBlock() {
   fixture.graph.ops[2].block = {1}; fixture.graph.ops[2].order = 0;
   const auto built = BuildEvaluationPlan(fixture.graph);
   const auto* plan = std::get_if<EvaluationPlan>(&built);
-  Check(plan && plan->operations[0].temporary == TemporaryReason::kCrossRegionValue);
+  // The normal execution corridor owns this exact original use across the jump.
+  Check(plan && plan->operations[0].kind == EvaluationKind::kInline);
+  Check(plan->operations[0].consumer == fixture.graph.ops[2].first_use);
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, *plan)));
 }
 void LongExpression() {
   for (const std::uint32_t count : {200U, 201U, 4096U}) {
@@ -410,6 +509,23 @@ int main() {
   Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(self.graph)));
   Barrier(false); Barrier(true);
   SharedValue(); CrossBlock();
+  for (const bool read_first : {false, true}) for (const bool barrier : {false, true}) {
+    std::uint64_t previous_work = 0; std::uint32_t previous_count = 0;
+    for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+      const auto work = NestedSharedValue(count, read_first, barrier);
+      // Geometric input doubling must stay below quadratic work growth.
+      if (previous_count && count <= 2 * previous_count) Check(work < 3 * previous_work);
+      previous_work = work; previous_count = count;
+    }
+  }
+  for (const bool internal : {false, true}) {
+    std::uint64_t previous_work = 0; std::uint32_t previous_count = 0;
+    for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+      const auto work = SharedReadHeap(count, internal);
+      if (previous_count && count <= 2 * previous_count) Check(work < 3 * previous_work);
+      previous_work = work; previous_count = count;
+    }
+  }
   LongExpression();
   PredicateReads();
   CallOrder(false, false); CallOrder(true, false);

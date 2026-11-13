@@ -58,6 +58,94 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
   }
   ordered.resize(used); return ordered;
 }
+// Maintain the eager reads outside each proposed expression component. A
+// nested save may move with its owner only while all those reads remain after
+// the new save site. Internal reads move with the component and impose no
+// additional bound. This is value availability, not a producer-shape rule.
+// Union by size/path compression plus a leftist meld heap (Knuth, TAOCP 3,
+// section 5.2.3) gives O((operations + uses) log(uses + 1)) work and linear
+// storage. Heap right spines are logarithmic; no per-value ancestor walks.
+class SnapshotReads {
+ public:
+  SnapshotReads(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget)
+      : graph_(graph), budget_(budget) {
+    budget.Array(parents_, graph.ops.size()); budget.Array(sizes_, graph.ops.size());
+    budget.Array(heaps_, graph.ops.size()); budget.Array(first_, graph.ops.size());
+    budget.Array(next_, graph.uses.size()); budget.Array(nodes_, graph.uses.size());
+    const auto ordered = OrderedUses(graph, plan, budget);
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step(); parents_[i] = OpId{static_cast<std::uint32_t>(i)}; sizes_[i] = 1;
+    }
+    for (std::size_t i = 0; i < ordered.size(); ++i) {
+      budget.Step(); const auto use = ordered[i]; const auto& occurrence = graph.uses[use.value];
+      const auto* owner = std::get_if<OpId>(&occurrence.owner);
+      if (occurrence.life != ValueLife::kLive || !owner ||
+          plan.operations[owner->value].kind == EvaluationKind::kAlias ||
+          (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner))) continue;
+      nodes_[use.value].position = i + 1;
+      const auto* value = std::get_if<ValueId>(&occurrence.operand);
+      const auto* source = value ? std::get_if<OpResult>(&graph.values[ResolveEvaluationValue(plan, *value).value].origin) : nullptr;
+      if (!source) continue;
+      next_[use.value] = first_[source->op.value]; first_[source->op.value] = use;
+    }
+    // Existing inline ownership is already reflected in OrderedUses. Only new
+    // snapshot/re-owned edges below can change that eager schedule.
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step(); const auto placement = BeforeLogicalFusion(graph, plan, i);
+      if (placement.kind == EvaluationKind::kInline && placement.consumer)
+        Join(OpId{static_cast<std::uint32_t>(i)}, std::get<OpId>(graph.uses[placement.consumer->value].owner));
+    }
+  }
+  bool Available(OpId source, UseId use) {
+    const auto component = Find(source); auto& heap = heaps_[component.value];
+    while (heap) {
+      budget_.Step(); const auto& node = nodes_[heap->value];
+      const auto owner = std::get<OpId>(graph_.uses[heap->value].owner);
+      if (Find(owner) != component) break;
+      heap = Meld(node.left, node.right);
+    }
+    Require(nodes_[use.value].position != 0);
+    return !heap || nodes_[heap->value].position > nodes_[use.value].position;
+  }
+  void Save(OpId source, UseId use) {
+    auto component = Find(source);
+    for (auto at = first_[source.value]; at; at = next_[at->value]) {
+      budget_.Step(); if (*at != use) heaps_[component.value] = Meld(heaps_[component.value], at);
+    }
+    Join(source, std::get<OpId>(graph_.uses[use.value].owner));
+  }
+  void Own(OpId source, UseId use) {
+    Join(source, std::get<OpId>(graph_.uses[use.value].owner));
+  }
+ private:
+  struct Node { std::optional<UseId> left, right; std::size_t height = 1, position = 0; };
+  OpId Find(OpId id) {
+    auto root = id;
+    while (parents_[root.value] != root) { budget_.Step(); root = parents_[root.value]; }
+    while (parents_[id.value] != id) {
+      budget_.Step(); const auto next = parents_[id.value]; parents_[id.value] = root; id = next;
+    }
+    return root;
+  }
+  std::optional<UseId> Meld(std::optional<UseId> left, std::optional<UseId> right) {
+    budget_.Step(); if (!left) return right; if (!right) return left;
+    if (nodes_[left->value].position > nodes_[right->value].position) std::swap(left, right);
+    auto& node = nodes_[left->value]; node.right = Meld(node.right, right);
+    const auto height = [&](std::optional<UseId> id) { return id ? nodes_[id->value].height : 0; };
+    if (height(node.left) < height(node.right)) std::swap(node.left, node.right);
+    node.height = height(node.right) + 1; return left;
+  }
+  void Join(OpId left, OpId right) {
+    left = Find(left); right = Find(right); if (left == right) return;
+    if (sizes_[left.value] < sizes_[right.value]) std::swap(left, right);
+    parents_[right.value] = left; sizes_[left.value] += sizes_[right.value];
+    heaps_[left.value] = Meld(heaps_[left.value], heaps_[right.value]); heaps_[right.value].reset();
+  }
+  const ValueProgram& graph_; TreeCheckBudget& budget_;
+  std::vector<OpId> parents_; std::vector<std::size_t> sizes_;
+  std::vector<std::optional<UseId>> heaps_, first_, next_;
+  std::vector<Node> nodes_;
+};
 struct Candidate {
   std::optional<UseId> consumer;
   SnapshotCandidateEvidence evidence;
@@ -341,6 +429,7 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
   if (!any) return;
   std::vector<std::uint8_t> retained;
   if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(graph,plan,retained,budget); }
+  SnapshotReads reads(graph, plan, budget);
   std::vector<Interval> intervals; budget.Array(intervals, graph.ops.size());
   for (const auto& block : graph.blocks) {
     std::size_t serial = 0;
@@ -358,7 +447,7 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
         if (!source || graph.ops[source->op.value].block != op.block) continue;
         const auto placement = plan.operations[source->op.value];
         const bool owned = placement.kind == EvaluationKind::kInline && placement.consumer == use;
-        const bool candidate = candidates[source->op.value].consumer == use;
+        const bool candidate = candidates[source->op.value].consumer == use && reads.Available(source->op, use);
         // An earlier operand left as an effect snapshot only because a later
         // operand's event intervened; once that event is a selected snapshot
         // here, the operand's interval may again end where this one begins.
@@ -367,8 +456,12 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
         const auto interval = intervals[source->op.value];
         if (interval.count && interval.end != expected) { if (owned) break; continue; }
         Require(interval.count <= expected); expected -= interval.count; intervals[id.value].count += interval.count;
-        if (candidate) { plan.operations[source->op.value] = {EvaluationKind::kPredicateSnapshot, use, TemporaryReason::kMultipleUses}; selected = true; }
+        if (candidate) {
+          reads.Save(source->op, use);
+          plan.operations[source->op.value] = {EvaluationKind::kPredicateSnapshot, use, TemporaryReason::kMultipleUses}; selected = true;
+        }
         if (operand) {
+          reads.Own(source->op, use);
           if (plan.snapshot_operands.empty()) budget.Array(plan.snapshot_operands, graph.ops.size());
           plan.operations[source->op.value] = {EvaluationKind::kInline, use, {}};
           plan.snapshot_operands[source->op.value] = 1;
