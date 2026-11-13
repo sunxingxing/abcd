@@ -1,0 +1,36 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/call_literal_arms/arms-default.abc",
+      "sha256": "ba775f00a02a2c0a04d59825d856101e47f11e7784404e91a57f9bd2bfcea6b4",
+      "source": "tests/fixtures/isa/call_literal_arms/arms.js",
+      "source_sha256": "7ad7b80109249112a1494d464087b9706a129f2ec229e53521e772f91fc3110e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=arms",
+        "--source-file=arms.js",
+        "--output=tests/fixtures/isa/call_literal_arms/arms-default.abc",
+        "tests/fixtures/isa/call_literal_arms/arms.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/call_literal_arms/arms-o0.abc",
+      "sha256": "032c3b3f4d7f3c2116b1dc95f6d494b9d8e092e6405b5296dcbe710d659f36fa",
+      "source": "tests/fixtures/isa/call_literal_arms/arms.js",
+      "source_sha256": "7ad7b80109249112a1494d464087b9706a129f2ec229e53521e772f91fc3110e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=arms",
+        "--source-file=arms.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/call_literal_arms/arms-o0.abc",
+        "tests/fixtures/isa/call_literal_arms/arms.js"
+      ]
+    }
+  ]
+}

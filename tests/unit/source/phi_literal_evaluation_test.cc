@@ -1,4 +1,5 @@
 #include "../../../src/source/evaluation_plan.h"
+#include "../../../src/source/evaluation_sequence.h"
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/selection_arm_coverage.h"
 #include "../../../src/source/reference_arguments.h"
@@ -483,6 +484,104 @@ void ConstructionForests() {
   std::uint64_t prior=0;for(unsigned n:{200,201,400,800}){const auto work=run(n);if(prior)test::Check(work<prior*3);prior=work;}
 }
 
+// The ordinary forest must follow execution order even when storage order
+// runs backwards. Copies, external entries and cycles bound the domain.
+void OrdinarySequences() {
+  for (const unsigned count : {1, 200, 201, 400, 800}) {
+    ValueProgram graph;
+    for (unsigned b = 0; b < count; ++b) {
+      WorkBlock block{{b}, 1, {static_cast<std::uint32_t>(graph.edges.size())}, static_cast<std::uint8_t>(b != 0)};
+      ValueOp op{}; op.block = {b}; op.operation = ValueNop{};
+      graph.ops.push_back(op); graph.blocks.push_back(block);
+      if (b) graph.edges.push_back({{b}, {b-1}, FlowEdgeKind::kTaken, 0});
+    }
+    EvaluationPlan plan{}; plan.flow = EvaluationFlow::kNormal;
+    TreeCheckBudget measured(kBudget); const EvaluationSequence sequence(graph, plan, measured);
+    test::Check(sequence.ends.size() == 1 && sequence.operations.size() == count);
+    for (unsigned i = 0; i < count; ++i) test::Check(sequence.operations[i] == OpId{count-1-i});
+    TreeCheckBudget exact({measured.Bytes(), measured.Work()});
+    test::Check(EvaluationSequence(graph, plan, exact).operations == sequence.operations);
+    for (const bool bytes : {false, true}) {
+      TreeCheckBudget short_budget({measured.Bytes() - unsigned(bytes), measured.Work() - unsigned(!bytes)});
+      bool refused = false;
+      try { (void)EvaluationSequence(graph, plan, short_budget); }
+      catch (TreeStructureError error) { refused = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit); }
+      test::Check(refused);
+    }
+    if (count == 1) continue;
+    plan.phis.emplace(); PhiBundle bundle{}; bundle.incoming = EdgeId{0};
+    bundle.schedule.steps.push_back({ValueId{0}, ValueOperand{SpecialValue::kUndefined}});
+    plan.phis->bundles.push_back(bundle);
+    TreeCheckBudget copied(kBudget); const EvaluationSequence split(graph, plan, copied);
+    test::Check(split.ends.size() == 2 && !split.Before({1}, {0}));
+    plan.phis.reset();
+    auto entered = graph;
+    entered.blocks.back().edge_count = 2;
+    entered.edges.push_back({{count-1}, {0}, FlowEdgeKind::kFallthrough, 1});
+    TreeCheckBudget external(kBudget); const EvaluationSequence entry(entered, plan, external);
+    test::Check(!entry.Before({1}, {0}));
+    // Close the chain into a cycle: no operation can be moved to a different
+    // iteration merely because each block has one predecessor and successor.
+    graph.blocks[0].first_edge = {static_cast<std::uint32_t>(graph.edges.size())};
+    graph.blocks[0].edge_count = 1;
+    graph.edges.push_back({{0}, {count-1}, FlowEdgeKind::kTaken, 0});
+    TreeCheckBudget cyclic(kBudget); const EvaluationSequence cycle(graph, plan, cyclic);
+    test::Check(cycle.ends.size() == count && !cycle.Before({1}, {0}));
+  }
+}
+
+// A selected call owns all initialization events of its literal argument.
+ValueProgram CallLiteralArm(unsigned fields, bool copies, bool split, unsigned shift, bool foreign) {
+  std::vector<std::uint8_t> bytes;
+  const auto reg=[&](unsigned n){return static_cast<std::uint8_t>(n+shift);};
+  const auto emit=[&](abc::Opcode op){auto n=static_cast<unsigned>(op);bytes.push_back(n);if(n>UINT8_MAX)bytes.push_back(n>>8);};
+  const auto load=[&](unsigned n){emit(abc::Opcode::kLDA_V8);bytes.push_back(reg(n));};
+  const auto save=[&](unsigned n){emit(abc::Opcode::kSTA_V8);bytes.push_back(reg(n));};
+  const auto jump=[&](abc::Opcode op){auto at=bytes.size();emit(op);bytes.insert(bytes.end(),{0,0});return at;};
+  const auto bind=[&](std::size_t at){auto d=bytes.size()-at;test::Check(d<INT16_MAX);bytes[at+1]=d;bytes[at+2]=d>>8;};
+  const auto corridor=[&]{if(split){emit(abc::Opcode::kJMP_IMM8);bytes.push_back(2);}};
+  load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(0);
+  load(7);emit(abc::Opcode::kISTRUE);const auto alternate=jump(abc::Opcode::kJEQZ_IMM16);
+  emit(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(1);
+  for(unsigned i=0;i<fields;++i){load(8);if(copies){save(2);load(2);}emit(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8);bytes.insert(bytes.end(),{0,1,0,reg(1)});corridor();}
+  if(foreign)emit(abc::Opcode::kDEBUGGER);
+  load(6);emit(abc::Opcode::kCALLARG1_IMM8_V8);bytes.insert(bytes.end(),{0,reg(1)});save(1);
+  const auto joined=jump(abc::Opcode::kJMP_IMM16);bind(alternate);load(8);save(1);bind(joined);
+  load(0);emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8);bytes.insert(bytes.end(),{0,reg(5),reg(1)});emit(abc::Opcode::kRETURN);
+  const auto body=test::Body(bytes);const auto semantic=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,shift+9));
+  const auto proof=VerifySemanticSource(body,semantic,shift+9,shift+5,{},CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
+  test::Check(std::holds_alternative<SemanticProof>(proof));
+  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(shift+5,4,{}));
+  auto graph=std::get<ValueProgram>(ImportNormalValues(body,semantic,std::get<SemanticProof>(proof),frame));
+  test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph,graph.revision)));return graph;
+}
+void CallLiteralArms(){
+  for(const bool copies:{false,true})for(const bool split:{false,true})for(const bool foreign:{false,true}) {
+    std::uint64_t prior=0;
+    for(unsigned fields:{1,200,201,400,800}) {
+      const auto graph=CallLiteralArm(fields,copies,split,copies?11:0,foreign);
+      const auto result=BuildEvaluationPlan(graph,kBudget);
+      test::Check(std::holds_alternative<EvaluationPlan>(result));
+      const auto& plan=std::get<EvaluationPlan>(result);
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kBudget)));
+      const auto call=BuildCallPlan(graph,plan,kBudget);
+      std::cout<<"call literal "<<fields<<" copies"<<copies<<" split"<<split<<" foreign"<<foreign<<" work="<<plan.work<<std::endl;
+      test::Check(std::holds_alternative<CallPlan>(call)!=foreign);
+      if (fields == 1 && split && !foreign) {
+        test::Check(!plan.normal_expressions.empty());
+        test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph, {kBudget.bytes, plan.work})));
+        test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph, {kBudget.bytes, plan.work-1})) == EvaluationError::kWorkLimit);
+        auto missing = plan; missing.normal_expressions.clear();
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, missing, kBudget)));
+        auto wrong = plan;
+        for (auto& use : wrong.normal_expressions) if (use) { use = UseId{0}; break; }
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, wrong, kBudget)));
+      }
+      if(prior&&fields!=200)test::Check(plan.work<prior*3);prior=plan.work;
+    }
+  }
+}
+
 void Scale() {
   std::uint64_t previous=0,previous_coverage=0,previous_dependencies=0;
   for(unsigned count:{200,201,400,800}) {
@@ -499,4 +598,4 @@ void Scale() {
   }
 }
 }
-int main(){ConstructionForests();ExpressionArms();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CoverageBudgets();Scale();}
+int main(){OrdinarySequences();CallLiteralArms();ConstructionForests();ExpressionArms();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CoverageBudgets();Scale();}

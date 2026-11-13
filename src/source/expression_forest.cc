@@ -3,6 +3,7 @@
 #include "integer_nan.h"
 #include "staged_literal_names.h"
 #include "expression_forest.h"
+#include "evaluation_sequence.h"
 #include "receiver_cell.h"
 #include "recovery_scratch.h"
 #include "for_of_emission.h"
@@ -295,13 +296,19 @@ class ForestBuilder {
       forest_.operations[i] = Lower({static_cast<std::uint32_t>(i)}, op, {}, {op.origin.value}, constants_.operations[i]);
       Require(forest_.operations[i].has_value(), Error::kUnsupportedOperation);
     }
+    TreeCheckBudget sequence_budget({bytes_, work_});
+    const EvaluationSequence sequence(graph_, evaluation_, sequence_budget);
+    Admit(sequence_budget.Bytes(), 1); Step(sequence_budget.Work());
     const bool partial = CanRetainPrefix();
     struct Boundary {
       std::size_t operation = 0, expressions = 0, arguments = 0, origins = 0, parts = 0;
     } boundary{0, 0, 0, forest_.origins.size(), 0};
     std::optional<std::size_t> last_consumer;
-    for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      Step();
+    // Ordinary inline producers can follow their consumer in the physical
+    // arena. Build each proven execution corridor in its original order;
+    // this creates syntax once and never replays the original effects.
+    for (const auto operation : sequence.operations) {
+      Step(); const auto i = operation.value;
       if (!logical_joins.empty() && logical_joins[i]) LogicalTree(logicals_[*logical_joins[i]]);
       if (partial && (!last_consumer || *last_consumer < i))
         boundary = {i, forest_.expressions.size(), forest_.arguments.size(),
@@ -1544,6 +1551,10 @@ std::variant<ExpressionForest, ExpressionFailure> BuildForest(
   try {
     return ForestBuilder(graph, evaluation, owner, constants, budget,
                          std::get<BindingPlan>(std::move(bindings)), modules, recovery, names, logicals, polarity, callable, arithmetic, enumeration, iteration_view, iteration).Build();
+  } catch (TreeStructureError error) {
+    if (error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;
+    if (error == TreeStructureError::kResourceLimit) return Error::kResourceLimit;
+    return Error::kOwnership;
   } catch (Error error) { return error;
   } catch (const ExpressionFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

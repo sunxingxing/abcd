@@ -11,6 +11,7 @@
 #include "evaluation_aliases.h"
 #include "evaluation_failure.h"
 #include "evaluation_flow.h"
+#include "evaluation_sequence.h"
 #include "evaluation_plan.h"
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
@@ -55,6 +56,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         (plan.guarded_peers.empty() || plan.guarded_peers.size() == graph.ops.size()), Error::kOwnership);
     Require(plan.closed_expressions.empty() || (flow == EvaluationFlow::kNormal &&
         plan.closed_expressions.size() == graph.ops.size()), Error::kOwnership);
+    Require(plan.normal_expressions.empty() || (flow == EvaluationFlow::kNormal &&
+        plan.normal_expressions.size() == graph.ops.size()), Error::kOwnership);
     if (graph.environment_renewal) {
       TreeCheckBudget checked(budget);
       VerifyRenewalInput(graph, checked);
@@ -446,6 +449,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto cross = [&](std::size_t i) {
       return (i<MemberUpdates(plan).owned.size() && MemberUpdates(plan).owned[i]) || CrossEvaluationInline(graph, plan, analysis::OpId{static_cast<std::uint32_t>(i)});
     };
+    TreeCheckBudget sequence_budget({bytes, work});
+    const EvaluationSequence sequence(graph, plan, sequence_budget);
+    admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
     admit(graph.ops.size(), sizeof(EvaluationFrame));
     admit(graph.ops.size(), sizeof(EvaluationVisit));
     step(graph.ops.size()); step(graph.ops.size());
@@ -458,6 +464,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kPlan);
       const auto placement = BeforeLogicalFusion(graph, plan, i);
       if(MemberUpdateIntrinsic(plan,{static_cast<std::uint32_t>(i)})){visits[i]=EvaluationVisit::kDone;continue;}
+      if (!plan.normal_expressions.empty() && plan.normal_expressions[i]) {
+        Require(placement.kind == EvaluationKind::kInline && placement.consumer == plan.normal_expressions[i] &&
+            !placement.temporary, Error::kOwnership);
+      }
       if (!plan.closed_expressions.empty() && plan.closed_expressions[i]) {
         Require(IsClosedPureValue(graph, {static_cast<std::uint32_t>(i)}) &&
             placement.kind == EvaluationKind::kInline && placement.consumer == plan.closed_expressions[i] &&
@@ -621,7 +631,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         const bool saved = op.result && SavedTransport(graph, plan, *op.result).has_value();
         if (!cross(i)) {
           Require(visible[i].first == placement.consumer && (!visible[i].multiple || saved) && owner &&
-              graph.ops[owner->value].block == op.block && graph.ops[owner->value].order > op.order,
+              sequence.Before({static_cast<std::uint32_t>(i)}, *owner) &&
+              (graph.ops[owner->value].block == op.block ||
+               (!plan.normal_expressions.empty() && plan.normal_expressions[i] == placement.consumer)),
               Error::kOwnership);
         }
         Require(!PredicateSnapshot(graph, graph.ops[owner->value], use.operand), Error::kOwnership);
@@ -657,43 +669,39 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     witness = {};
     std::size_t next_op = 0;
     std::optional<analysis::OpId> fused_guard;
-    for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
+    for (const auto end : sequence.ends) {
       step();
-      const auto& block = graph.blocks[b];
-      Require(block.first_op.value == next_op && block.op_count <= graph.ops.size() - next_op,
-              Error::kInvalidGraph);
-      const auto end = next_op + block.op_count;
       auto expected = next_op;
+      const auto expected_op = [&] { return sequence.operations[expected].value; };
       const auto skip_pure = [&] {
-        if (expected < end && fused_guard && fused_guard->value == expected) {
-          Require(BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kModuleGuard, Error::kOrder);
+        if (expected < end && fused_guard && fused_guard->value == expected_op()) {
+          Require(BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kModuleGuard, Error::kOrder);
           step(); ++expected; fused_guard.reset();
         }
-        while (expected < end && (TemplateOwned(plan,{static_cast<std::uint32_t>(expected)}) || graph.ops[expected].life != analysis::ValueLife::kLive ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kArrayCursor ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kPostfixUpdate ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kCellUpdate ||
-                                  ForInOperation(plan, {static_cast<std::uint32_t>(expected)}) || ForOfOperation(plan,{static_cast<std::uint32_t>(expected)}) ||
-                                  BeforeLogicalFusion(graph,plan,expected).kind == EvaluationKind::kConcurrentNotification ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kClassProjection ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kReceiverGuard ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kCellGuard ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kGuardedCellRead ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kElidedPure ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kAlias ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kInitializer ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kNestedLiteral ||
-                                  BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kEnvironment ||
-                                  (BeforeLogicalFusion(graph, plan, expected).kind == EvaluationKind::kModuleGuard &&
-                                   !module_index.peers.empty() && module_index.peers[expected] &&
-                                   (cross(module_index.peers[expected]->value) ||
-                                    BeforeLogicalFusion(graph, plan, module_index.peers[expected]->value).kind == EvaluationKind::kNestedLiteral)) ||
-                                  cross(expected) ||
-                                  MemberUpdateIntrinsic(plan,{static_cast<std::uint32_t>(expected)}) || !OrderedEvaluation(graph.ops[expected]))) { step(); ++expected; }
+        while (expected < end && (TemplateOwned(plan,{expected_op()}) || graph.ops[expected_op()].life != analysis::ValueLife::kLive ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kArrayCursor ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kPostfixUpdate ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kCellUpdate ||
+                                  ForInOperation(plan, {expected_op()}) || ForOfOperation(plan,{expected_op()}) ||
+                                  BeforeLogicalFusion(graph,plan,expected_op()).kind == EvaluationKind::kConcurrentNotification ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kClassProjection ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kReceiverGuard ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kCellGuard ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kGuardedCellRead ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kElidedPure ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kAlias ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kInitializer ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kNestedLiteral ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kEnvironment ||
+                                  (BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kModuleGuard &&
+                                   !module_index.peers.empty() && module_index.peers[expected_op()] &&
+                                   (cross(module_index.peers[expected_op()]->value) ||
+                                    BeforeLogicalFusion(graph, plan, module_index.peers[expected_op()]->value).kind == EvaluationKind::kNestedLiteral)) ||
+                                  cross(expected_op()) ||
+                                  MemberUpdateIntrinsic(plan,{expected_op()}) || !sequence.Ordered(graph.ops[expected_op()]))) { step(); ++expected; }
       };
-      for (auto i = next_op; i < end; ++i) {
-        step();
-        Require(graph.ops[i].block.value == b && graph.ops[i].order == i - next_op, Error::kInvalidGraph);
+      for (auto cursor = next_op; cursor < end; ++cursor) {
+        step(); const auto i = sequence.operations[cursor].value;
         // The phi root moves only across inert trailing control, proved above.
         // Expanding it here checks its subtree's original effect order exactly.
         if (BeforeLogicalFusion(graph, plan, i).kind != EvaluationKind::kRoot &&
@@ -722,7 +730,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             const auto& producer = graph.ops[result->value];
             const auto placement = BeforeLogicalFusion(graph, plan, result->value);
             if (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kLogicalLeft) {
-              Require(placement.consumer == use_id && (producer.block == op.block || cross(result->value)) &&
+              Require(placement.consumer == use_id && (producer.block == op.block || cross(result->value) ||
+                       (!plan.normal_expressions.empty() && plan.normal_expressions[result->value] == use_id && sequence.Before(*result, frame.op))) &&
                       visits[result->value] == EvaluationVisit::kUnseen, Error::kOwnership);
               Require(depth < stack.size(), Error::kResourceLimit);
               visits[result->value] = EvaluationVisit::kActive;
@@ -767,9 +776,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             // consumer: a pure wrapper must not carry a closure past pop/push.
             if (CapturesEnvironment(op.operation))
               Require(environment_epochs[frame.op.value] == environment_epochs[i], Error::kOrder);
-            if (OrderedEvaluation(op) && !cross(frame.op.value)) {
+            if (sequence.Ordered(op) && !cross(frame.op.value)) {
               skip_pure();
-              Require(expected < end && expected == frame.op.value, Error::kOrder);
+              Require(expected < end && expected_op() == frame.op.value, Error::kOrder);
               ++expected;
               if (std::holds_alternative<analysis::ValueModuleRead>(op.operation) &&
                   !module_index.peers.empty() && module_index.peers[frame.op.value]) {
@@ -783,11 +792,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                   // Only pure register copies may separate the pair; they are
                   // not ordered events, so the guard is the next ordered event.
                   const auto guard = module_index.peers[frame.op.value];
-                  Require(guard && guard->value >= expected && guard->value < end &&
+                  Require(guard && sequence.position[guard->value] >= expected && sequence.position[guard->value] < end &&
                       CopyOnlyModuleGuardInterval(graph, frame.op, *guard) &&
                       BeforeLogicalFusion(graph, plan, guard->value).kind == EvaluationKind::kModuleGuard, Error::kOrder);
-                  step(guard->value - expected);
-                  expected = guard->value + 1;
+                  step(sequence.position[guard->value] - expected);
+                  expected = sequence.position[guard->value] + 1;
                 }
               }
             }
@@ -797,8 +806,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         }
       }
       skip_pure();
-      witness = {}; witness.location.block = analysis::WorkBlockId{static_cast<std::uint32_t>(b)};
-      if (expected < end) witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(expected)}, EvaluationObligation::kPlan);
+      witness = {};
+      if (expected < end) witness = EvaluationAt(graph, plan, {expected_op()}, EvaluationObligation::kPlan);
       Require(expected == end, Error::kOrder);
       next_op = end;
     }

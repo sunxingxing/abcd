@@ -1,79 +1,97 @@
 # Normal expression domains inside selected arms
 
-Status: diagnosis and unaccepted implementation in progress. Last accepted
-big.abc engine is c8f479b3; its complete count remains 12,313.
+Status: full acceptance passes against c8f479b3. big.abc has 12,324 complete
+records, 1,595 refusals and 55 nonexecuting records (+11/-0).
 
-## Evidence
+## Original ownership and execution coordinates
 
-Record3916677/method3917087 saves a member Reference before evaluating two
-arguments. The first selects between a call consuming a freshly initialized
-array, a captured value and a concatenation; the second calls a conversion
-function. The array definitions already have original LiteralPlan ownership.
-The old closed-arm scan rejects their initializer placements even though they
-belong to the selected call's operand forest.
+A selected call can own a literal operand, including all original definitions.
+Its phi UseId, entry and exit remain the output contract. Candidate discovery
+retains that original expression producer, rather than requiring the output to
+be the allocation itself. New ordinary outputs must already pass full native
+arm coverage. Existing LiteralPlan outputs retain their separate deferred
+staging contract; deferred compound calls over uncommitted selections remain
+an implementation gap. Unproved proposals must not displace an existing
+conditional/logical recovery path. ConstructionDependencies requires a fully native
+operand forest; SelectionArmCoverage independently checks the entire arm's
+original dominated event set. Neither candidate discovery nor set equality
+proves evaluation order.
 
-Using SelectionArmCoverage for the complete forest makes the actual record and
-a compiler-produced fixture complete in an initial prototype. The generated
-fixture passes 5,824 controlled runtime cases and four destructive mutants; the
-actual callback passes 3,724 cases against original instruction order. These
-results are not full-corpus acceptance and do not describe the later WIP build.
+EvaluationSequence supplies ordinary expression coordinates. It reuses the
+existing SelectionCorridors index of single-entry, single-successor ordinary
+CFG chains, splitting at retained phi-copy schedules. Closed cycles, external
+entries and nonordinary transfers cannot be absorbed into another domain.
+Operations are flattened in execution order, independently of physical block
+or operation IDs. Phased evaluation retains its existing per-block sequence.
 
-Strict native tests then split the normal edge between literal initialization
-and its call consumer. The call remains a phi-input expression, but the literal
-allocation remains a root. This is a representation gap, not a language or VM
-restriction. Copy/rename and 200/201/400/800 variants remain required; the split
-case must not be weakened into an accepted refusal to claim completion.
+The existing reverse operand scheduler consumes an exact suffix of original
+ordered events. Sole observations, input snapshots, initialized cells, literal
+ownership and receiver obligations remain unchanged. The independent forward
+forest traversal concatenates the actual operand evaluations and checks every
+original ordered event once. Cross-block occurrences have an explicit original
+UseId in normal_expressions; deleting or forging that relation is rejected.
+These occurrences are distinct from later conditional-expression fusion and
+are not skipped by the ordinary event verifier. ExpressionForest builds syntax
+in the same execution order, including producers stored after their consumers.
+This is construction scheduling; original effects are never replayed.
 
-Review evidence is under `build/review/codex-big-next-reference/`, including
-`values.log`, compiler fixture before/after output, runtime oracles and native
-failure logs. Source oracles are not engine inputs.
+Operand-free normal control with no language effect and no abrupt completion
+has no language observation. Its execution boundary is already represented by
+the verified CFG domains. EvaluationShape's ControlEvaluation contract owns
+this distinction; no opcode-sequence or sample-name check selects the rule.
+Conditions with operands, debugger, calls, stores, environment transitions and
+all other real effects retain their ordering obligations. A control boundary
+outside a corridor still separates domains even when it has no language effect.
 
-## Boundary exposed by the rejected prototypes
+LiteralPlan separately proves the native construction interval and definitions;
+ordinary expression fusion does not invent or drop initializer events. Final
+source-tree checks still own operand/reference, scope and control correspondence.
+The outer conditional only consumes an already-proved inner operand forest.
+A structured same-phi child has no separate value-map entry: its construction
+census is retained with its active parent. Independent discovery reconstructs
+that parent/value identity and rechecks each original arm, so registering a
+child does not make an unproved arm native.
+The abandoned pending-literal/outer-Domain projection prototype is removed.
 
-Broad candidate discovery can retain the original expression output, phi UseId,
-entry and exit instead of requiring an allocation as the output. Original
-operand/phi ancestry can also connect the inner construction to its enclosing
-call. Neither action publishes a valid expression by itself.
+## Cost and provenance
 
-Construction readiness must distinguish representability from placement. A
-pending literal must appear in the exact allocation set approved by the ordered
-expression proof. Otherwise the outer conditional can be published while the
-literal remains a separate root: independent SelectionArmCoverage correctly
-rejects that missing subtree. The WIP indexed projection-set check detects this.
+The algorithm extends this repository's existing backward suffix scheduler and
+independent forward forest verifier with its existing CFG-chain index. No new
+upstream dependency or license is introduced. For B blocks, E edges, O operations,
+U operand occurrences and P copy bundles, coordinate construction costs
+O(B+E+O+P) time and space; scheduling/traversal remain O(O+U), in addition to their
+existing prerequisite proofs. Arrays and work are charged to the semantic budget.
+There are no per-literal graph walks or retry-to-fixed-point loops.
 
-The final diagnostic establishes the remaining boundary:
+## Evidence and remaining acceptance
 
-- The plain reference route exists and proves the outer conditional interval,
-  but does not own the pending literal; projection-set checking rejects it.
-- The literal route now finds the group and all seven relevant operation owners.
-  Its Domain proof fails because Domain visits the selection header/join while
-  treating its arm as an already proved atomic expression. Definitions inside
-  that arm do not belong to this outer linear interval.
+The actual miss is record3916677/method3917087: saved member Reference, a
+conditional renderKey([key], index, dots) argument, then a conversion argument.
+The original strict split counterexample remains required. Focused native
+checks cover 40 field/copy/register/split/foreign-effect variants, including
+200/201/400/800 scaling. Coordinate tests cover reversed physical order,
+external entries, phi copies, closed cycles and exact budget boundaries.
+Certificate mutations remove the relation or change its original UseId.
 
-Do not enlarge the outer interval to execute arm effects unconditionally, weaken
-its definition census, or publish a root literal merely because it is printable.
-Do not add a special case for this method, call shape, register or block count.
+Default and O0 compiler fixtures each pass 5,824 controlled runtime cases and
+four destructive mutants. The actual emitted callback passes 3,724 cases
+against original instruction order with controlled dependencies. These are
+source oracles, not engine inputs or Ark/whole-app acceptance.
 
-## Required continuation
-
-Prove the inner ordinary expression domain before using it as a selected arm.
-Reuse the existing reverse interval construction and independent forward check:
-ordered definitions, sole observation, receiver/key formation, original phi exit,
-exceptions and all intervening effects remain obligations. An empty selection
-route needs an explicit expression-domain input rather than a fabricated branch.
-Its published certificate must be reconstructed by independent evaluation/tree
-verification, including complete ownership of every cross-block inline operation.
-
-Discovery must batch original def-use/literal groups and use CFG execution
-corridors and containment indexes. Do not repeatedly scan each arm or retry one
-literal at a time; multiple groups connected by calls must be processed together.
-A future extension to nested selections must compose their original domains,
-not count their events twice. Missing output, foreign effects, external entries,
-loops/divergence and exceptional paths need explicit refusal or a separate proved
-representation. Successful current paths and the accepted big output remain the
-regression baseline.
-
-Before accepting this work, pass the strict native variants and independent
-mutations, both compiler modes and source runtime oracles, fixed regression,
-then a new full big export/syntax/comparison/RSS run. No new complete count is
-accepted yet, and paused broad corpus runs remain paused.
+Evidence: build/review/codex-big-next-reference/{producer-tests.log,focused.log,
+corridor-actual-runtime.log}. The first focused driver omitted Node's required
+--expose-internals flag for the existing parser harness; the separate actual
+runtime log records the successful corrected invocation. The final compiled
+suite passes all three groups (52.415 seconds). The first
+fixed run passed 80/81: the reverse class-initializer failure exposed the missing
+ExpressionForest construction order and is now fixed. The full class oracle
+passes 3,228 comparisons/scenarios; the final fixed regression passes 81/81 in
+184.13 seconds. Full big
+export, syntax and comparison pass: 33 old complete sources change, 12,280
+remain byte-identical, and all 13,974 metadata/declaration pairs are identical.
+Export/deduplication/merge/syntax take 373.2 seconds. The sum of exporter peaks
+is 714,817,536 bytes; including the orchestrator peak gives a conservative
+842,088,448-byte bound. Final evidence is in final-validation/ under that review
+root, including comparison.json, big-final-summary.json and identities.json. The
+first ten optional/composition fixture regressions were rejected; fresh child
+census and native-arm admission preserve the existing valid recoveries.
