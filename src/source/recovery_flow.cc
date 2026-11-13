@@ -677,6 +677,40 @@ class FlowBuilder {
       RequireTree(!result.original_actions[port.notification.value],Error::kOwnership);
       result.original_actions[port.notification.value]=statement_notifications_[port.statement.value];
     }
+    std::vector<std::uint8_t> numeric_operations;
+    if (result.original && !result.original->numeric_updates.empty()) {
+      std::vector<std::optional<std::size_t>> native;
+      budget_.Array(native,tree_.expressions.size());
+      budget_.Array(numeric_operations,result.original->operations.size());
+      for (std::size_t i=0;i<result.numeric_updates.size();++i) {
+        budget_.Step();const auto expression=result.numeric_updates[i].expression;
+        RequireTree(!native[expression.value],Error::kOwnership);native[expression.value]=i;
+      }
+      for (const auto& original:result.original->numeric_updates) {
+        budget_.Step();
+        RequireTree(original.expression.value<native.size(),Error::kOwnership);
+        for (const auto op:{original.conversion,original.update}) {
+          RequireTree(op.value<numeric_operations.size()&&!numeric_operations[op.value],Error::kOwnership);
+          numeric_operations[op.value]=1;
+        }
+        RequireTree(result.original->operations[original.conversion.value].intrinsic_expression==original.expression,
+            Error::kOwnership);
+        const auto at=native[original.expression.value];
+        if (!at) continue; // Removing/replacing the update withdraws both ports.
+        const auto& current=result.numeric_updates[*at];
+        RequireTree(current.syntax.symbol==original.syntax.symbol &&
+            current.syntax.direction==original.syntax.direction && current.syntax.result==original.syntax.result,
+            Error::kOwnership);
+        RequireTree(!result.original_actions[original.conversion.value]&&!result.original_actions[original.update.value],
+            Error::kOwnership);
+        result.original_actions[original.conversion.value]=FlowOriginalAction{
+            current.conversion.before,current.conversion.normal,current.conversion.exceptions};
+        // The arithmetic result is available after its private scratch write,
+        // not at the old-value conversion's successful completion.
+        result.original_actions[original.update.value]=FlowOriginalAction{
+            current.calculation.before,current.set.normal,current.calculation.exceptions};
+      }
+    }
     if(result.original && !result.original->member_updates.empty()) {
       std::vector<std::optional<std::size_t>> native;
       budget_.Array(native,tree_.expressions.size());
@@ -763,6 +797,7 @@ class FlowBuilder {
       budget_.Step();const auto& operation=result.original->operations[i];
       if(operation.life!=analysis::ValueLife::kLive)continue;
       auto& current=result.original_actions[i];
+      if (!numeric_operations.empty()&&numeric_operations[i]) continue;
       if (operation.derived_construction || operation.derived_binding) continue;
       if(result.original->cells&&result.original->cells->references[i]&&
           !FindFlowOriginalCellReference(result,analysis::OpId{static_cast<std::uint32_t>(i)})) {

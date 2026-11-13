@@ -883,6 +883,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
              ? ArrayInitializations(plan)->allocated_bytes
              : 0);
     plan.allocated_bytes += plan.numeric_updates.capacity() * sizeof(std::optional<analysis::OpId>);
+    plan.allocated_bytes += plan.numeric_successors.capacity() * sizeof(std::optional<analysis::OpId>);
     for (const auto& call : plan.phase_selections) plan.allocated_bytes += call.prefix.capacity() * sizeof(analysis::OpId) + call.condition_prefixes.capacity() * sizeof(ConditionPrefix) + call.ancestors.capacity() * sizeof(PhaseCallReference);
     if (plan.derived_protocol)
       plan.allocated_bytes += plan.derived_protocol->AllocatedBytes();
@@ -951,7 +952,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
   std::uint64_t scan = 0;
-  bool has_write = false, has_call = false, has_postfix = false;
+  bool has_write = false, has_call = false, has_conversion = false, has_update = false;
   for (const auto& op : graph.ops) {
     if (scan == budget.work) return Error::kWorkLimit;
     ++scan;
@@ -959,20 +960,19 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     has_write |= op.life == analysis::ValueLife::kLive && shape && shape->assignment_result.has_value();
     const auto* call = std::get_if<analysis::ValueInvoke>(&op.operation);
     has_call |= op.life == analysis::ValueLife::kLive && call && call->arguments != 0;
-    // A postfix value (`i++` read as a value): inc/dec of a ToNumeric result.
+    // Admission census only: actual alias-resolved pairs are proved inside
+    // the attempt. A raw one-hop producer test misses copied converted values.
     const auto* unary = std::get_if<analysis::ValueUnary>(&op.operation);
-    if (op.life == analysis::ValueLife::kLive && unary && op.use_count == 1 &&
-        (unary->op == analysis::UnaryOperator::kIncrement || unary->op == analysis::UnaryOperator::kDecrement))
-      if (const auto* value = std::get_if<analysis::ValueId>(&graph.uses[op.first_use.value].operand))
-        if (const auto* produced = std::get_if<analysis::OpResult>(&graph.values[value->value].origin))
-          if (const auto* source = std::get_if<analysis::ValueUnary>(&graph.ops[produced->op.value].operation))
-            has_postfix |= source->op == analysis::UnaryOperator::kToNumeric;
+    if (op.life == analysis::ValueLife::kLive && unary) {
+      has_conversion |= unary->op == analysis::UnaryOperator::kToNumeric;
+      has_update |= unary->op == analysis::UnaryOperator::kIncrement || unary->op == analysis::UnaryOperator::kDecrement;
+    }
   }
   // Optional proposals each keep disjoint shares: postfix updates (all, then
   // all but the one that failed), then assignment values. A failed proposal
   // is dropped and the plan rebuilt; the number of attempts is constant.
   const bool attempt = has_write && has_call;
-  const bool postfix = has_postfix && has_call && flow == EvaluationFlow::kNormal;
+  const bool postfix = has_conversion && has_update && has_call && flow == EvaluationFlow::kNormal;
   const std::uint64_t shares = 1 + (attempt ? 1 : 0) + (postfix ? 2 : 0);
   const auto allowance = (budget.work - scan) / shares;
   bool proposed = false, marked = false;

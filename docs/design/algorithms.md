@@ -5600,3 +5600,22 @@ refinement retains the distinct boundaries for both normal and phased source
 flows. Native port presence is not original correspondence: phased postfix
 emission still needs independently verified old/new result ownership and raw
 conversion/update exception mappings.
+
+The pair now has independently checked forward and reverse indexes. Both
+PostfixSource and PostfixUpdateOf query the same alias-resolved relation in O(1);
+the latter must not traverse only direct uses of the conversion result. The
+proposal census checks for live conversion/update/call kinds and leaves actual
+pair identity to the common proof, so an intervening register copy cannot hide
+a candidate before analysis. Both O(I) arrays are budgeted; verification checks
+their inverse equations, bounds and the original effect-order obligations.
+
+Operand verification retains OriginalNumericUpdate for an emitted private
+postfix pair. RecoveryFlow maps its conversion to the native conversion port
+and its arithmetic to the interval ending after scratch writeback. Replacing
+the native update withdraws both ports, with no fallback to its old whole-action
+anchor. This adds O(I+X+P) work/storage for I original operations, X expressions
+and P retained pairs, using one native-expression index and one ownership
+bitmap. The existing private-scratch, input and direction/result checks remain;
+this correspondence does not enable phased postfix placement or supply a new
+original-result expression for the updated value. Those consumers must still
+prove snapshot and value availability independently.

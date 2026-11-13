@@ -58,21 +58,35 @@ void BuildNumericUpdates(const analysis::ValueProgram& graph, EvaluationPlan& pl
   if (!needed) return;
   const auto order = Order(graph, plan, budget);
   budget.Array(plan.numeric_updates, graph.ops.size());
+  budget.Array(plan.numeric_successors, graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const analysis::OpId update{static_cast<std::uint32_t>(i)};
     const auto source = Conversion(graph, plan, update);
-    if (source && Paired(graph, order, *source, update)) plan.numeric_updates[i] = source;
+    if (source && Paired(graph, order, *source, update)) {
+      // A successful must-reach successor is unique. Both queries must use
+      // this same alias-resolved identity, never a raw one-hop use chain.
+      if (plan.numeric_successors[source->value]) throw EvaluationError::kOwnership;
+      plan.numeric_updates[i] = source;
+      plan.numeric_successors[source->value] = update;
+    }
   }
 }
 void VerifyNumericUpdates(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
-  if (plan.numeric_updates.empty()) return;
-  if (plan.numeric_updates.size() != graph.ops.size()) throw EvaluationError::kOwnership;
+  if (plan.numeric_updates.empty() && plan.numeric_successors.empty()) return;
+  if (plan.numeric_updates.size() != graph.ops.size() ||
+      plan.numeric_successors.size() != graph.ops.size()) throw EvaluationError::kOwnership;
   const auto order = Order(graph, plan, budget);
   for (std::size_t i = 0; i < plan.numeric_updates.size(); ++i) {
-    budget.Step(); if (!plan.numeric_updates[i]) continue;
+    budget.Step();
+    if (const auto update = plan.numeric_successors[i]; update &&
+        (update->value >= graph.ops.size() ||
+         plan.numeric_updates[update->value] != analysis::OpId{static_cast<std::uint32_t>(i)}))
+      throw EvaluationError::kOwnership;
+    if (!plan.numeric_updates[i]) continue;
     const analysis::OpId update{static_cast<std::uint32_t>(i)};
     const auto source = Conversion(graph, plan, update);
-    if (source != plan.numeric_updates[i] || !Paired(graph, order, *source, update))
+    if (source != plan.numeric_updates[i] || plan.numeric_successors[source->value] != update ||
+        !Paired(graph, order, *source, update))
       throw EvaluationError::kOwnership;
   }
 }
