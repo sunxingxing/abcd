@@ -22,16 +22,23 @@ struct ObjectBuffer {
   std::uint64_t work = 0;
 };
 using ObjectBufferResult = std::variant<ObjectBuffer, BodyEmitFailure>;
-// methods=false keeps the primitive-only contract. methods=true also admits
-// v7 key+METHOD*+METHOD_AFFILIATE triples; their function objects are NOT
-// values here and require an indexed creation occurrence per method.
+enum class ObjectBufferMode : std::uint8_t { kData, kMethods, kDescriptors };
+// Data mode keeps the primitive-only contract. Methods also admits v7
+// key+METHOD*+METHOD_AFFILIATE triples requiring indexed child occurrences.
+// Descriptors additionally retains ACCESSOR placeholders as their original
+// typed entries. They are not JS values or getter/setter bodies; consumers must
+// prove actual descriptor installations before any source can be emitted.
 ObjectBufferResult ReadObjectBuffer(
     const analysis::BufferedObjectCreation& creation, abc::CodeOffset offset,
     const MethodConstants& constants, ObjectBufferBudget scratch_budget,
-    bool methods = false);
+    ObjectBufferMode mode = ObjectBufferMode::kData);
 [[nodiscard]] inline bool IsBufferMethod(const ObjectBuffer& buffer, std::size_t key) {
   return key < buffer.values.size() && buffer.values[key] < buffer.literal.entries.size() &&
       buffer.literal.entries[buffer.values[key]].tag == abc::LiteralTag::kMethodAffiliate;
+}
+[[nodiscard]] inline bool IsBufferAccessor(const ObjectBuffer& buffer, std::size_t key) {
+  return key < buffer.values.size() && buffer.values[key] < buffer.literal.entries.size() &&
+      buffer.literal.entries[buffer.values[key]].tag == abc::LiteralTag::kAccessor;
 }
 BodyEmitResult WriteObjectBuffer(const analysis::BufferedObjectCreation& creation,
                                  abc::CodeOffset offset,

@@ -359,7 +359,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                                           {q.left.bytes});
           auto parsed = ReadObjectBuffer(
               *object, instruction.origin.value_or(instruction.pc), constants,
-              {q.left.bytes, q.left.work}, true);
+              {q.left.bytes, q.left.work}, ObjectBufferMode::kMethods);
           const auto* buffer = q.Get<ObjectBuffer>(parsed, Error::kWrite);
           q.Admit(buffer->allocated_bytes);
           q.Step(buffer->work);

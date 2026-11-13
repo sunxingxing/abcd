@@ -6,6 +6,7 @@
 #include <string>
 
 #include "abcd/abc/literal_array.h"
+#include "object_buffer.h"
 #include "abcd/source/method_context.h"
 #include "analysis/ssa_fixture.h"
 #include "source/allocation_actions.h"
@@ -30,6 +31,27 @@ int main() {
     for (std::size_t i = 0; i < sizeof(value); ++i)
       bytes[at + i] = static_cast<std::uint8_t>(value >> (8 * i));
   };
+  constexpr std::uint32_t kAccessorSlot = 11;
+  constexpr std::uint32_t kAccessorLiteral = 400;
+  constexpr std::array<std::uint32_t, 4> kAccessorLiterals{30000, 32000, 34000, 38000};
+  constexpr std::array<std::uint32_t, 4> kAccessorCounts{200, 201, 400, 800};
+  word(kPool + kAccessorSlot * sizeof(std::uint32_t), kAccessorLiteral);
+  word(kAccessorLiteral, 4);
+  bytes[kAccessorLiteral + 4] = static_cast<std::uint8_t>(abc::LiteralTag::kString);
+  word(kAccessorLiteral + 5, kKey);
+  bytes[kAccessorLiteral + 9] = static_cast<std::uint8_t>(abc::LiteralTag::kAccessor);
+  bytes[kAccessorLiteral + 10] = UINT8_MAX; // Payload is not an accessor identity.
+  for (std::size_t scale = 0; scale < kAccessorLiterals.size(); ++scale) {
+    word(kPool + (kAccessorSlot + 1 + scale) * sizeof(std::uint32_t), kAccessorLiterals[scale]);
+    word(kAccessorLiterals[scale], 4 * kAccessorCounts[scale]);
+    std::size_t cursor = kAccessorLiterals[scale] + sizeof(std::uint32_t);
+    for (std::uint32_t i = 0; i < kAccessorCounts[scale]; ++i) {
+      bytes[cursor++] = static_cast<std::uint8_t>(abc::LiteralTag::kString);
+      word(cursor, 20000 + i * 8); cursor += sizeof(std::uint32_t);
+      bytes[cursor++] = static_cast<std::uint8_t>(abc::LiteralTag::kAccessor);
+      bytes[cursor++] = 0;
+    }
+  }
   word(kPool, kLiteral);
   word(kPool + 4, 320);
   word(kPool + 8, 360);
@@ -76,7 +98,7 @@ int main() {
       bytes[at++] = 0;
     }
   }
-  for (std::uint32_t i = 0; i < kScaleCounts.back(); ++i) {
+  for (std::uint32_t i = 0; i < kAccessorCounts.back(); ++i) {
     const auto name = "k" + std::to_string(i);
     const auto at = 20000 + i * 8;
     bytes[at] = static_cast<std::uint8_t>(name.size() * 2 + 1);
@@ -127,9 +149,35 @@ int main() {
   header.file_size = bytes.size();
   header.layout = abc::DynamicLayout{};
   abc::MetadataIndex index;
-  index.regions.push_back({200, 300, {}, {11, kPool}, {}, {}});
+  index.regions.push_back({200, 300, {}, {16, kPool}, {}, {}});
   const source::MethodConstants constants{file, header, index, {kMethod},
                                           {1024}};
+  std::uint64_t previous_work = 0;
+  for (std::uint32_t slot = kAccessorSlot; slot < kAccessorSlot + 1 + kAccessorCounts.size(); ++slot) {
+    const analysis::BufferedObjectCreation creation{{slot}};
+    for (auto mode : {source::ObjectBufferMode::kData, source::ObjectBufferMode::kMethods})
+      test::Check(std::get<source::BodyEmitFailure>(source::ReadObjectBuffer(creation, {}, constants, {}, mode)).object_error == source::ObjectBufferError::kValue);
+    auto parsed = source::ReadObjectBuffer(creation, {}, constants, {}, source::ObjectBufferMode::kDescriptors);
+    const auto& buffer = std::get<source::ObjectBuffer>(parsed);
+    test::Check(buffer.keys.size() == (slot == kAccessorSlot ? 1 : kAccessorCounts[slot-kAccessorSlot-1]));
+    for (std::size_t key = 0; key < buffer.keys.size(); ++key)
+      test::Check(source::IsBufferAccessor(buffer, key) && !source::IsBufferMethod(buffer, key));
+    test::Check(!source::IsBufferAccessor(buffer, buffer.keys.size()));
+    source::ObjectBufferBudget exact; exact.work = buffer.work;
+    test::Check(std::holds_alternative<source::ObjectBuffer>(source::ReadObjectBuffer(creation, {}, constants, exact, source::ObjectBufferMode::kDescriptors)));
+    --exact.work;
+    test::Check(std::get<source::BodyEmitFailure>(source::ReadObjectBuffer(creation, {}, constants, exact, source::ObjectBufferMode::kDescriptors)).object_error == source::ObjectBufferError::kWorkLimit);
+    ++exact.work; exact.bytes = buffer.allocated_bytes;
+    test::Check(std::holds_alternative<source::ObjectBuffer>(source::ReadObjectBuffer(creation, {}, constants, exact, source::ObjectBufferMode::kDescriptors)));
+    --exact.bytes;
+    test::Check(std::get<source::BodyEmitFailure>(source::ReadObjectBuffer(creation, {}, constants, exact, source::ObjectBufferMode::kDescriptors)).kind == source::BodyEmitError::kResourceLimit);
+    std::ostringstream rejected;
+    test::Check(std::holds_alternative<source::BodyEmitFailure>(source::WriteObjectBuffer(creation, {}, constants, rejected, {}, {})));
+    test::Check(rejected.str().empty());
+    if (slot > kAccessorSlot + 1) test::Check(buffer.work < previous_work * 3);
+    previous_work = buffer.work;
+    std::cout << "accessors=" << buffer.keys.size() << " work=" << buffer.work << '\n';
+  }
   for (const std::uint32_t slot : {0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U}) {
     analysis::ValueProgram values;
     values.origins.push_back({});
