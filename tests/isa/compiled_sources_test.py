@@ -197,6 +197,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_shared_optional_key_boundary(self):
   self.check_optional_call_fixture('phased_shared_optional_key')
 
+ def test_phased_selection_stage_boundary(self):
+  self.check_optional_call_fixture('phased_selection_stage')
+
  def check_optional_call_fixture(self,name):
   manifest=json.loads((ROOT/'tests/fixtures/isa'/name/'manifest.json').read_text())
   harness=ROOT/'tests/integration'/(name+'.mjs')
