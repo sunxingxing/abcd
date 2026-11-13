@@ -30,6 +30,8 @@ struct ForwardForestLayout {
 };
 [[nodiscard]] ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     std::span<const ControlNodeId> entries, ControlQuota& quota);
+void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
+    const ForwardLayout& layout,std::span<const ForwardComponent> components,ControlQuota& quota);
 void VerifyForwardForestLayout(ControlGraphView graph, std::span<const ControlNodeId> entries,
     const ForwardForestLayout& forest, ControlQuota& quota);
 // Acyclic, single-entry control only. No operation or edge is cloned, elided,

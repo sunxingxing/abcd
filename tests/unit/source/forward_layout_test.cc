@@ -30,20 +30,21 @@ template<class F> void Refuses(F action,ControlError expected) {
 }
 // Compare actual plan traversal with the original CFG, including both original
 // node and edge identities. Region exits must not replay or omit edge events.
-void ExecutePlan(const analysis::ValueProgram& graph,const ControlPlan& plan) {
+void ExecutePlan(const analysis::ValueProgram& graph,const ControlPlan& plan,
+    std::uint32_t root=0,std::optional<ControlId> entry={}) {
   for(std::uint32_t seed=0;seed<64;++seed) {
     const auto choose=[&](std::uint32_t node,std::uint32_t count) {
       return count==2?((node*2654435761u+seed*2246822519u)>>(seed%31))%2:0u;
     };
     std::vector<std::uint32_t> expected_nodes,expected_edges,actual_nodes,actual_edges;
-    std::uint32_t original=0;
+    std::uint32_t original=root;
     while(true) {
       Check(expected_nodes.size()<graph.blocks.size());expected_nodes.push_back(original);
       const auto& block=graph.blocks[original];if(!block.edge_count)break;
       const auto edge=block.first_edge.value+choose(original,block.edge_count);
       expected_edges.push_back(edge);original=graph.edges[edge].target.value;
     }
-    std::vector<ForwardScopeId> active;std::optional<ControlId> cursor=plan.entry;
+    std::vector<ForwardScopeId> active;std::optional<ControlId> cursor=entry.value_or(plan.entry);
     std::size_t steps=0;
     while(cursor || !active.empty()) {
       Check(++steps<=plan.nodes.size()*3);
@@ -166,7 +167,16 @@ std::uint64_t Forest(std::uint32_t count,bool reverse) {
     for(std::uint32_t n=0;n<width;++n)for(std::uint32_t e=0;e<2;++e)
       if(edges[n][e])targets[rename(b+n)][e]=rename(*edges[n][e]);
   }
-  const auto graph=Graph(targets);const ControlGraphView view(graph);
+  auto graph=Graph(targets);
+  for(std::uint32_t c=0;c<count;++c) {
+    auto& terminal=graph.ops[graph.blocks[rename(c*width+width-1)].first_op.value];
+    if(c%3==0)terminal.operation=analysis::ValueNop{};
+    if(c%3==1)terminal.operation=analysis::ValueThrow{};
+  }
+  const ControlGraphView original(graph);std::vector<ControlVertex> vertices;std::vector<ControlLink> arcs;
+  for(std::uint32_t n=0;n<graph.blocks.size();++n)vertices.push_back(original.Node({n}));
+  for(std::uint32_t e=0;e<graph.edges.size();++e)arcs.push_back(original.Arc({e}));
+  const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,vertices,arcs});
   const analysis::SemanticBudget budget{};ControlQuota build(budget),check(budget);
   const auto forest=BuildForwardForestLayout(view,roots,build);
   VerifyForwardForestLayout(view,roots,forest,check);
@@ -197,7 +207,35 @@ std::uint64_t Forest(std::uint32_t count,bool reverse) {
     bad=forest;const auto scope=bad.layout.openings[0];Check(scope.has_value());
     bad.layout.scopes[scope->value].target=roots[1];reject(bad);
   }
-  return exact.work+verified.work;
+  ControlQuota control_build(budget),control_check(budget);
+  const auto plan=BuildForwardControlView(view,roots,control_build);
+  VerifyForwardControlView(view,roots,plan,control_check);
+  Check(plan.forward_regions->entries.size()==roots.size());
+  for(std::uint32_t c=0;c<count;++c)ExecutePlan(graph,plan,roots[c].value,plan.forward_regions->entries[c]);
+  auto control_exact=budget;control_exact.bytes-=control_build.Remaining().bytes;control_exact.work-=control_build.RemainingWork();
+  ControlQuota control_precise(control_exact);(void)BuildForwardControlView(view,roots,control_precise);
+  auto fewer=control_exact;--fewer.work;ControlQuota control_work(fewer);
+  Refuses([&]{(void)BuildForwardControlView(view,roots,control_work);},ControlError::kWorkLimit);
+  fewer=control_exact;--fewer.bytes;ControlQuota control_bytes(fewer);
+  Refuses([&]{(void)BuildForwardControlView(view,roots,control_bytes);},ControlError::kResourceLimit);
+  auto check_exact=budget;check_exact.bytes-=control_check.Remaining().bytes;check_exact.work-=control_check.RemainingWork();
+  ControlQuota check_precise(check_exact);VerifyForwardControlView(view,roots,plan,check_precise);
+  fewer=check_exact;--fewer.work;ControlQuota insufficient_work(fewer);
+  Refuses([&]{VerifyForwardControlView(view,roots,plan,insufficient_work);},ControlError::kWorkLimit);
+  fewer=check_exact;--fewer.bytes;ControlQuota insufficient_bytes(fewer);
+  Refuses([&]{VerifyForwardControlView(view,roots,plan,insufficient_bytes);},ControlError::kResourceLimit);
+  const auto reject_control=[&](const ControlPlan& bad){ControlQuota q(budget);Refuses([&]{VerifyForwardControlView(view,roots,bad,q);},ControlError::kInvalidGraph);};
+  {auto bad=plan;bad.nodes[roots[0].value].block=analysis::WorkBlockId{rename(1)};reject_control(bad);}
+  {auto bad=plan;bad.view=ControlViewKind::kNormal;reject_control(bad);}
+  if(count>1) {
+    auto bad=plan;auto regions=std::make_shared<ForwardRegions>(*plan.forward_regions);
+    std::swap(regions->entries[0],regions->entries[1]);bad.forward_regions=regions;reject_control(bad);
+    for(std::size_t i=0;i<plan.nodes.size();++i)if(const auto* transfer=std::get_if<RegionTransfer>(&plan.nodes[i].synthetic)) {
+      bad=plan;std::get<RegionTransfer>(bad.nodes[i].synthetic).scope={static_cast<std::uint32_t>(forest.layout.scopes.size()+1)};
+      reject_control(bad);break;
+    }
+  }
+  return exact.work+verified.work+control_exact.work+check_exact.work;
 }
 void ForestFailures() {
   const auto shared=Graph({{2,{}},{2,{}},{}});const std::array<ControlNodeId,2> roots{{{0},{1}}};
