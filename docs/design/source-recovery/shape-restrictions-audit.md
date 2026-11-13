@@ -4060,3 +4060,16 @@ original operation expression identity remains unchanged. No adjacency,
 selection-count, opcode-list, sample or register layout rule is added. Ordinary
 statement staging remains valid. Local singleton tests vary copies, saved
 registers and split blocks and reject hoisting, reversed order and wrong values.
+
+## Normal deferred declaration scope
+
+The ordinary function path no longer treats equal allocation/store block IDs
+as a lexical invariant. It invokes the same CellLifetimes proof as phased
+functions and independently binds the actual declaration to the proven scope.
+Original cell identity, private enclosure of all accesses/capture demands and
+activation count remain mandatory. No extra loops may create fresh cells for
+one old allocation. Native mutations cover outside captures and repeated scopes;
+compiled function/arrow/nested-arm cases cover retained TDZ closures and failed
+initializers. Early outer closure creation is still rejected if the proposed
+scope excludes its demand. No source-name, opcode or fixed CFG shape branch is
+added, and no original allocation event is erased.

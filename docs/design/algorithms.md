@@ -5525,3 +5525,30 @@ exception-copy implementation under the repository license, with no dependency.
 `local_catch_snapshot` supplies four compiler configurations and runtime oracles;
 `phased_decision_prefix_test` exercises local singleton prefixes, copy/register/
 block variations, adverse mutations, exact/short budgets and geometric scaling.
+
+### Deferred lifetimes on ordinary control plans
+
+Normal FunctionTree construction previously required a deferred declaration to
+occupy the allocation's exact emitted block. The common CellLifetimes planner
+already models source scope ancestry, original environment identity, capture
+demands and repeated activations. Expose its existing deferred-store input to
+the normal entry point and independently derive the same lifetime certificate
+in TreeFlow. Both routes now require the declared scope to enclose every access
+and demand, descend from the original allocation, and introduce no extra loop
+activation (except an independently certified environment renewal). The
+original allocation event remains present; the first store remains the native
+TDZ initializer. This replaces a layout restriction with the owning proof.
+
+After existing control/cell validation, for S source scopes, B working blocks,
+C cells, A accesses and D capture demands, the scope/interval pass costs
+O(S+B+C+A+D log(C+1)) time and O(S+B+C) space; environment-depth queries use the
+existing fixed-width indexed lookup. Validation costs are still charged rather
+than hidden in this bound. The implementation reuses these existing indexes;
+no dependency or license change, per-cell CFG walk or new selection pattern is
+introduced. The normal
+route now pays for this budgeted analysis when deferred cells are present.
+`cell_plan_test` checks narrowing, outside capture and loop rejection, exact/short
+bytes and work, and 200/201/400/800 geometric work. Four pinned compiler modes in
+`normal_deferred_scope` verify TDZ, escaped closures, failed initialization and
+independent activations at runtime. Broader same-scope lifting remains a gap:
+an outside closure demand is not made safe merely by dominance of the store.

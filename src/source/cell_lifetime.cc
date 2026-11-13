@@ -345,8 +345,9 @@ class Planner {
 }  // namespace
 std::variant<CellLifetimes, CellLifetimeError> BuildCellLifetimes(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& cells, const ControlPlan& control, analysis::SemanticBudget budget) {
-  try { return Planner(graph, cells, control, budget).Build(environments);
+    const CellPlan& cells, const ControlPlan& control, analysis::SemanticBudget budget,
+    std::span<const std::optional<analysis::OpId>> deferred) {
+  try { return Planner(graph, cells, control, budget).Build(environments, deferred);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

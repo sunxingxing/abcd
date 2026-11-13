@@ -6,12 +6,13 @@
 #include "abcd/analysis/value_simplify.h"
 #include "abcd/analysis/value_import.h"
 #include "analysis/ssa_fixture.h"
+#include <iostream>
 
 namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-void Run(std::uint32_t count) {
+std::uint64_t Run(std::uint32_t count) {
   // Pinned v7: each push creates fresh slot zero; two writes intentionally share
   // that cell. Equal slots across allocations must not be merged.
   constexpr std::uint8_t kPush = 0x09, kLoad = 0x60, kStore = 0x3d,
@@ -100,6 +101,22 @@ void Run(std::uint32_t count) {
   const auto lifetime = std::get<CellLifetimes>(BuildCellLifetimes(graph, environments, *plan, control));
   test::Check(lifetime.scopes.size() == 1 && std::holds_alternative<CellBodyScope>(lifetime.scopes[0].origin));
   for (const auto& cell : lifetime.cells) test::Check(std::get<CellScopeId>(cell) == CellScopeId{0});
+  // Normal and phased routes share the same deferred lifetime proof. Exercise
+  // its indexed cell/access pass at the existing 200/201/geometric sizes.
+  std::vector<std::optional<OpId>> deferred(plan->cells.size());
+  for (std::size_t i = 0; i < plan->cells.size(); ++i)
+    deferred[i] = plan->accesses[plan->cells[i].first].operation;
+  const auto narrowed = std::get<CellLifetimes>(BuildCellLifetimes(
+      graph, environments, *plan, control, {}, deferred));
+  test::Check(std::holds_alternative<CellLifetimes>(BuildCellLifetimes(
+      graph, environments, *plan, control, {SemanticBudget{}.bytes, narrowed.work}, deferred)));
+  test::Check(std::get<CellLifetimeError>(BuildCellLifetimes(
+      graph, environments, *plan, control, {SemanticBudget{}.bytes, narrowed.work - 1}, deferred)) == CellLifetimeError::kWorkLimit);
+  if (count) {
+    auto invalid = deferred; invalid[0] = std::get<AllocatedCell>(plan->cells[0].storage).allocation;
+    test::Check(std::get<CellLifetimeError>(BuildCellLifetimes(
+        graph, environments, *plan, control, {}, invalid)) == CellLifetimeError::kCells);
+  }
   SemanticBudget lifetime_budget; lifetime_budget.work = lifetime.work;
   test::Check(std::holds_alternative<CellLifetimes>(BuildCellLifetimes(graph, environments, *plan, control, lifetime_budget)));
   --lifetime_budget.work;
@@ -135,6 +152,61 @@ void Run(std::uint32_t count) {
   test::Check(std::get<CellError>(BuildCellPlan(graph, environments, budget)) == CellError::kWorkLimit);
   budget = {}; budget.bytes = 0;
   test::Check(std::get<CellError>(BuildCellPlan(graph, environments, budget)) == CellError::kResourceLimit);
+  std::cout << count << " normal deferred work=" << narrowed.work << " bytes=" << narrowed.allocated_bytes << '\n';
+  return narrowed.work;
+}
+void DeferredScope(bool repeat) {
+  std::vector<std::uint8_t> code;
+  const auto emit = [&](abc::Opcode op) { code.push_back(static_cast<std::uint8_t>(op)); };
+  const auto creation = [&] { emit(abc::Opcode::kDEFINEFUNC_IMM8_ID16_IMM8); code.insert(code.end(), {0, 0, 0, 0}); };
+  emit(abc::Opcode::kNEWLEXENV_IMM8); code.push_back(1);
+  creation();
+  const auto header = code.size();
+  emit(abc::Opcode::kLDA_V8); code.push_back(0);
+  const auto branch = code.size(); emit(abc::Opcode::kJEQZ_IMM8); code.push_back(0);
+  creation();
+  emit(abc::Opcode::kLDUNDEFINED); emit(abc::Opcode::kSTLEXVAR_IMM4_IMM4); code.push_back(0);
+  if (repeat) {
+    const auto back = code.size(); emit(abc::Opcode::kJMP_IMM8);
+    code.push_back(static_cast<std::uint8_t>(static_cast<int>(header) - static_cast<int>(back)));
+  } else emit(abc::Opcode::kRETURNUNDEFINED);
+  code[branch + 1] = static_cast<std::uint8_t>(code.size() - branch);
+  emit(abc::Opcode::kRETURNUNDEFINED);
+  const auto body = test::Body(code);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {false,false,false,false}));
+  const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, frame.registers));
+  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers,
+      frame.locals, {}, CapturedValues::kReject, {}, ClosureWrites::kLanguage));
+  const auto graph = std::get<ValueProgram>(ImportNormalValues(body, input, proof, frame));
+  const auto env = std::get<ValueEnvironments>(BuildValueEnvironments(graph));
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+  std::vector<OpId> creations; OpId store{};
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+    if (std::holds_alternative<ValueFunctionCreation>(graph.ops[i].operation)) creations.push_back({i});
+    if (std::holds_alternative<ValueLexicalStore>(graph.ops[i].operation)) store = {i};
+  }
+  test::Check(creations.size() == 2);
+  const CellDemand demand{creations[1], {{0},{0}}, CaptureDomain::kSourceAccess};
+  const auto cells = std::get<CellPlan>(BuildDemandedCellPlan(graph, env, {&demand,1}));
+  const std::vector<std::optional<OpId>> deferred{store};
+  const auto build = [&](const CellPlan& plan, SemanticBudget budget = {}) {
+    return BuildCellLifetimes(graph, env, plan, control, budget, deferred);
+  };
+  // A loop would introduce new lexical cells for one original allocation.
+  if (repeat) { test::Check(std::get<CellLifetimeError>(build(cells)) == CellLifetimeError::kScopeEscape); return; }
+  const auto scopes = std::get<CellLifetimes>(build(cells));
+  const auto declared = std::get<CellScopeId>(scopes.cells[0]);
+  const auto allocation = std::get<AllocatedCell>(cells.cells[0].storage).allocation;
+  test::Check(scopes.blocks[graph.ops[allocation.value].block.value] != declared);
+  test::Check(scopes.blocks[graph.ops[store.value].block.value] == declared);
+  auto escape = cells; escape.demands[0].creation = creations[0];
+  test::Check(std::get<CellLifetimeError>(build(escape)) == CellLifetimeError::kScopeEscape);
+  std::size_t lo = 0, hi = SemanticBudget{}.bytes;
+  while (lo < hi) { const auto mid = lo + (hi-lo)/2;
+    if (std::holds_alternative<CellLifetimes>(build(cells,{mid}))) hi=mid; else lo=mid+1; }
+  test::Check(std::holds_alternative<CellLifetimes>(build(cells,{lo,scopes.work})));
+  test::Check(std::get<CellLifetimeError>(build(cells,{lo-1,scopes.work})) == CellLifetimeError::kResourceLimit);
+  test::Check(std::get<CellLifetimeError>(build(cells,{lo,scopes.work-1})) == CellLifetimeError::kWorkLimit);
 }
 void Incoming() {
   constexpr std::uint8_t kLoadCell = 0x3c, kReturn = 0x64;
@@ -251,7 +323,7 @@ void ForwardedStorage() {
   test::Check(std::holds_alternative<CellError>(VerifyCellPlan(graph, environments, forged)));
   forged = plan; std::get<IncomingCell>(forged.cells[0].storage).depth = {1};
   test::Check(std::holds_alternative<CellError>(VerifyCellPlan(graph, environments, forged)));
-  for (const auto count : {0U, 1U, 2U, 200U, 201U}) {
+  for (const auto count : {0U, 1U, 2U, 200U, 201U, 400U, 800U}) {
     std::vector<CellDemand> demands;
     for (std::uint16_t slot = 0; slot < count; ++slot) {
       demands.push_back({{1}, {{1}, {slot}}});
@@ -278,4 +350,8 @@ void ForwardedStorage() {
   }
 }
 }  // namespace
-int main() { for (const auto count : {0U, 1U, 2U, 200U, 201U}) Run(count); Incoming(); Iteration(); ClosurePremise(); ReadSnapshot(); ForwardedStorage(); }
+int main() {
+  std::uint64_t previous = 0;
+  for (const auto count : {0U, 1U, 2U, 200U, 201U, 400U, 800U}) {
+    const auto work = Run(count); if (count >= 400) test::Check(work < 3 * previous); previous = work;
+  } DeferredScope(false); DeferredScope(true); Incoming(); Iteration(); ClosurePremise(); ReadSnapshot(); ForwardedStorage(); }

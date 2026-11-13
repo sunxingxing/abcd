@@ -1284,18 +1284,15 @@ class TreeBuilder {
       }
       Require(expression.has_value(), Error::kOwnership);
       if (forest_.initializations[id.value]) {
-        // A deferred cell is declared by its first store. Normal plans keep
-        // the allocation scope; phased narrowing needs the private scope proof.
+        // A deferred cell is declared by its first store. Any scope narrowing
+        // needs the independent private-lifetime proof.
         if (std::holds_alternative<analysis::ValueLexicalStore>(op.operation)) {
           const auto cell = evaluation_.cells->cells.operations[id.value];
           Require(evaluation.kind == EvaluationKind::kRoot && cell && cell->value < deferred_drafts_.size(), Error::kBinding);
-          if (exceptions_) {
-            // The original allocation stays at its original event. The native
-            // declaration enters only the independently checked private scope.
-            Require(deferred_drafts_[cell->value].has_value(), Error::kBinding);
-            tree_.symbols[forest_.initializations[id.value]->value].scope = drafts_[draft].scope;
-          } else Require(deferred_drafts_[cell->value] == draft &&
-              tree_.symbols[forest_.initializations[id.value]->value].scope == drafts_[draft].scope, Error::kBinding);
+          // Keep the original allocation event. Fresh lifetime verification
+          // proves private enclosure and activation count before publication.
+          Require(deferred_drafts_[cell->value].has_value(), Error::kBinding);
+          tree_.symbols[forest_.initializations[id.value]->value].scope = drafts_[draft].scope;
         }
         const auto statement = Statement(DeclarationStmt{*forest_.initializations[id.value], expression}, origin);
         Append(draft, statement);
@@ -2084,8 +2081,8 @@ class TreeBuilder {
       const auto index = static_cast<std::size_t>(cell - cells.begin());
       const auto symbol = forest_.bindings.cells[index];
       tree_.symbols[symbol.value].scope = drafts_[draft].scope;
-      // A deferred cell keeps this scope; its first store declares it, and
-      // only directly in this same block statement (checked at the store).
+      // Retain the original allocation scope. A deferred first store may
+      // narrow it only under the independent private-lifetime proof.
       const auto& deferred = evaluation_.cells->deferred;
       if (index < deferred.size() && deferred[index]) {
         if (deferred_drafts_.empty()) {
