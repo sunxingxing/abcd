@@ -1,3 +1,4 @@
+#include "assignment_values.h"
 #include "expression_copies.h"
 
 #include <bit>
@@ -65,8 +66,12 @@ class CopyExpressions {
         const auto destination = temporary ? CycleSymbol(b, *temporary)
             : PhiSymbol(std::get<analysis::ValueId>(copy.destination));
         const auto* saved = std::get_if<CopyTempId>(&copy.source);
-        const auto source = saved ? Add(SymbolExpr{CycleSymbol(b, *saved)}, origin)
-            : Operand(std::get<analysis::ValueOperand>(copy.source), origin);
+        const auto assignment = bundle.expression_input ? AssignmentProducer(evaluation_, *bundle.expression_input) : std::nullopt;
+        if (assignment) Require(!saved && bundle.schedule.steps.size() == 1 &&
+            forest_.operations[assignment->value].has_value(), Error::kOwnership);
+        const auto source = assignment ? *forest_.operations[assignment->value] :
+            saved ? Add(SymbolExpr{CycleSymbol(b, *saved)}, origin)
+                  : Operand(std::get<analysis::ValueOperand>(copy.source), origin);
         Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{destination}, source}, origin));
       }
       Push(forest_.edges, EdgeExpressions{bundle.incoming, first,

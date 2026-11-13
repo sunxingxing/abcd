@@ -130,3 +130,45 @@ rather than casting that alternative to NullishFallbackSyntax. A logical-region
 assertion now reads the selected native truth projection when one exists.
 The old coverage algorithm reproduced the original oracle crash at the same
 site; final reruns pass without exempting that test.
+
+## Original phi occurrence as an assignment result
+
+The first production integration reuses assignment-value recovery rather than
+introducing a new sequence representation. A store and one consumer can observe
+the same original RHS. That consumer may now be an original normal-edge phi use,
+not only a call argument. The proposal changes neither ValueIR nor the phi value;
+it maps the exact UseId to the original store. Additional observations still
+require separate materialization and are not admitted by this representation.
+
+IndexPhiExpressionInputs resolves this occurrence to the store, then applies the
+existing PhiTails all-path exit/effect proof. Evaluation verification independently
+rebuilds that proof. SelectionAssignment retains the original input UseId, and
+expression/copy construction and TreeFlow verify the matching store expression,
+its original receiver/reference and RHS. An intervening call, extra observation,
+or different phi output cannot become an assignment expression. The proposal's
+old numerical OpId ordering filter was removed: execution proof owns ordering.
+
+This adds linear census/storage and constant-time indexed occurrence lookups to
+the existing analyses. There is no per-variable CFG walk or new dependency. The
+single-expression copy bundle restriction remains a representation limit; this
+does not implement arbitrary multi-output assignment sequences or remove the
+existing normal-expression placement limits across producer blocks. Multi-root
+coverage remains available for later sequence composition, but is unnecessary
+for the verified store-result case.
+
+Native tests exercise 16 accepted copy/tail-split/call-or-parameter variants and
+48 adverse variants, including the 200/201 boundary. Tree mutation removes the
+write and must fail independent semantics verification. The generated-source
+oracle checks 9,408 cases and rejects four mutations of write/callee/receiver/
+getter behavior. Actual method14779665 is tested from the emitted full callback,
+including width/height effects, against original instruction order in 3,200
+controlled cases; neither test claims Ark or whole-application execution.
+
+The first full export exposed one work-budget regression: rejected assignment
+proposals consumed half the remaining family allowance on each small method.
+Before full verification, an unplaced proposal now returns the measured cost of
+successful preceding passes plus its placement census. Fallback charges that
+exact cost only when certified; failures inside unmeasured subpasses retain the
+conservative full-allowance charge. Work/memory exhaustion still propagates.
+Adverse tests require identical reported work under different sufficient budgets.
+This is accounting of completed work, not a raised budget or suppressed failure.

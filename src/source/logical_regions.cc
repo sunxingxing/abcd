@@ -1,3 +1,4 @@
+#include "assignment_values.h"
 #include "constructor_event_view.h"
 #include "evaluation_aliases.h"
 #include "selection_construction.h"
@@ -335,8 +336,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         producer && graph.ops[producer->op.value].block == block) return false;
     return HasRetainedEvaluationValue(graph, evaluation, *value);
   };
-  const auto closed = [&](std::optional<WorkBlockId> block, const ValueOperand& input) {
-    if (retained(block,input)) {
+  const auto closed = [&](std::optional<WorkBlockId> block, const ValueOperand& input, std::optional<UseId> occurrence = {}) {
+    const auto assignment = occurrence ? AssignmentProducer(evaluation, *occurrence) : std::nullopt;
+    if (!assignment && retained(block,input)) {
       // Availability is already proved by the input flow. An empty arm may
       // forward its snapshot, but cannot hide another effect or replay a getter.
       // A bare branch edge has no operation at all.
@@ -351,20 +353,21 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     const auto* value = std::get_if<ValueId>(&input);
     const auto* producer = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-    if (!block || !producer || graph.ops[producer->op.value].block != *block ||
-        evaluation.operations[producer->op.value].kind != EvaluationKind::kPhiInput) return false;
-    const auto literal = literal_ends.empty() ? std::nullopt : literal_ends[producer->op.value];
+    const auto selected = assignment ? assignment : producer ? std::optional{producer->op} : std::nullopt;
+    if (!block || !selected || graph.ops[selected->value].block != *block ||
+        evaluation.operations[selected->value].kind != EvaluationKind::kPhiInput) return false;
+    const auto literal = literal_ends.empty() ? std::nullopt : literal_ends[selected->value];
     const auto& range = graph.blocks[block->value];
     bool covered = true;
     for (std::uint32_t i = 0; i < range.op_count; ++i) {
       budget.Step(); const auto id = range.first_op.value + i; const auto& op = graph.ops[id];
       if (op.life != ValueLife::kLive || std::holds_alternative<ValueJump>(op.operation)) continue;
-      if (literal && id >= producer->op.value && id <= literal->value) continue;
-      if (id != producer->op.value && evaluation.operations[id].kind != EvaluationKind::kInline &&
+      if (literal && id >= selected->value && id <= literal->value) continue;
+      if (id != selected->value && evaluation.operations[id].kind != EvaluationKind::kInline &&
           !OwnedGuard(graph, evaluation, modules, id)) covered = false;
     }
     if (covered) return true;
-    if (!std::holds_alternative<ValueConstruct>(graph.ops[producer->op.value].operation)) return false;
+    if (!std::holds_alternative<ValueConstruct>(graph.ops[selected->value].operation)) return false;
     // Pay for the view only after old coverage fails. Fresh tree/evaluation
     // verification reconstructs the same forest; no allocation exclusion is
     // removed and no successful placement is changed.
@@ -374,7 +377,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         VerifyConstructorEventView(graph, evaluation, *constructors, budget);
       } catch (ConstructorEventError) { throw EvaluationError::kOwnership; }
     }
-    const auto output = constructors->outputs[producer->op.value];
+    const auto output = constructors->outputs[selected->value];
     const auto* merged = output ? std::get_if<ValueId>(&graph.uses[output->value].owner) : nullptr;
     if (!merged) return false;
     const auto& use = value_uses[merged->value];
@@ -748,7 +751,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       }
       if (!arm.incoming || !edge_inputs[arm.incoming->value]) return {};
       const auto& value = graph.uses[edge_inputs[arm.incoming->value]->value].operand;
-      if (!closed(arm.block, value)) return {};
+      const auto input = *edge_inputs[arm.incoming->value];
+      if (!closed(arm.block, value, input)) return {};
+      if (AssignmentProducer(evaluation, input)) return SelectionAssignment{input};
       if (retained(arm.block,value)) return SelectionSnapshot{std::get<ValueId>(value)};
       return SelectionLeaf(value);
     };
@@ -798,7 +803,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[input.value].operand);
             const auto* id = std::get_if<ValueId>(&operand);
             const auto* origin = id ? std::get_if<OpResult>(&graph.values[id->value].origin) : nullptr;
-            return origin && expression_arms->Covers(arm.entry, origin->op);
+            const auto assignment = AssignmentProducer(evaluation, input);
+            return (assignment || origin) && expression_arms->Covers(arm.entry, assignment.value_or(origin ? origin->op : OpId{}));
           };
           if (!proven(yes, *consequent) || !proven(no, *alternate)) continue;
         }
@@ -816,8 +822,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (arm.child) dependency = std::max(dependency, *result[*arm.child].last_dependency);
       if (!arm.child || arm.suffix) {
         const auto value = std::get<ValueId>(graph.uses[edge_inputs[arm.incoming->value]->value].operand);
-        if (retained(arm.block,value)) continue;
-        const auto source = std::get<OpResult>(graph.values[value.value].origin).op;
+        const auto assignment = AssignmentProducer(evaluation, *edge_inputs[arm.incoming->value]);
+        if (!assignment && retained(arm.block,value)) continue;
+        const auto source = assignment ? *assignment : std::get<OpResult>(graph.values[value.value].origin).op;
         if (!IsSelectionConstant(graph, source)) {
           const auto literal = literal_ends.empty() ? std::nullopt : literal_ends[source.value];
           dependency = std::max(dependency, literal.value_or(source));

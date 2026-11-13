@@ -1,4 +1,5 @@
 #include "evaluation_plan.h"
+#include "assignment_values.h"
 #include "phi_copies.h"
 #include "tree_checks.h"
 #include "reference_arguments.h"
@@ -174,7 +175,7 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     std::span<const std::optional<analysis::OpId>> module_guards,
     std::span<const std::optional<analysis::OpId>> literal_ends,
     TreeCheckBudget& budget, std::span<const analysis::ValueId> aliases,
-    std::span<const std::uint8_t> guards = {}) {
+    std::span<const std::uint8_t> guards = {}, const EvaluationPlan* source = nullptr) {
   using namespace analysis;
   PhiTails tails(graph, copies, budget, guards);
   std::vector<std::uint8_t> identity_inputs;
@@ -209,8 +210,9 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     }
     const auto value = canonical(use.operand);
     const auto* producer = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-    if (!producer) continue;
-    const auto id = producer->op;
+    const auto assignment = source ? AssignmentProducer(*source, UseId{static_cast<std::uint32_t>(i)}) : std::nullopt;
+    if (!producer && !assignment) continue;
+    const auto id = assignment.value_or(producer ? producer->op : OpId{});
     const auto guard =
         module_guards.empty() ? std::nullopt : module_guards[id.value];
     if (guard && i == graph.ops[guard->value].first_use.value &&
@@ -243,11 +245,12 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     const auto input = *bundle.expression_input;
     const auto value = canonical(graph.uses[input.value].operand);
     const auto* producer = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-    if (!producer) continue;
-    const auto id = producer->op;
+    const auto assignment = source ? AssignmentProducer(*source, input) : std::nullopt;
+    if (!producer && !assignment) continue;
+    const auto id = assignment.value_or(producer ? producer->op : OpId{});
     const auto& op = graph.ops[id.value];
     const auto shape = DescribeEvaluation(op.operation);
-    if (op.life != ValueLife::kLive || !shape || !shape->expression ||
+    if (op.life != ValueLife::kLive || !shape || (!shape->expression && !assignment) ||
         observations[id.value].multiple ||
         observations[id.value].first != input)
       continue;
@@ -284,10 +287,10 @@ std::vector<std::optional<analysis::UseId>> IndexPhiExpressionInputs(
           IsInitializedCellGuard(graph, *source->cells, analysis::OpId{i});
     }
     return IndexPhiInputs(graph, copies, module_guards, literal_ends,
-                          budget, aliases, guards);
+                          budget, aliases, guards, source);
   }
   auto result = IndexPhiInputs(graph, copies, module_guards, literal_ends,
-                               budget, aliases);
+                               budget, aliases, {}, source);
   if (!source || !graph.phases.empty() || !source->cells) return result;
   const ReferenceArguments references(graph, *source, budget);
   budget.Step(references.calls.size());
@@ -455,7 +458,7 @@ std::vector<std::optional<analysis::UseId>> IndexPhiExpressionInputs(
     mask[guard.value] = 1;
   }
   auto projected = IndexPhiInputs(graph, copies, module_guards, literal_ends,
-                                  budget, aliases, mask);
+                                  budget, aliases, mask, source);
   for (std::uint32_t i = 0; i < result.size(); ++i) {
     budget.Step();
     if (!result[i] && guards[i] && mask[guards[i]->value]) result[i] = projected[i];

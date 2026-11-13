@@ -830,6 +830,22 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
     const auto normalization_cost = std::get<IntegerNaNCost>(normalized);
     admit(normalization_cost.bytes, 1); step(normalization_cost.work);
+    // An unplaced assignment proposal needs a rebuild, not a full verifier
+    // failure charged as its entire allowance. All preceding passes succeeded,
+    // so this census can report exact work without hiding failed subpass work.
+    // VerifyAssignmentValues independently repeats this placement obligation.
+    for (std::size_t i = 0; i < plan.assignment_consumers.size(); ++i) {
+      step();
+      const auto consumer = plan.assignment_consumers[i];
+      if (!consumer) continue;
+      const bool phi = std::holds_alternative<analysis::ValueId>(graph.uses[consumer->value].owner);
+      const auto& placement = plan.operations[i];
+      if (placement.kind != (phi ? EvaluationKind::kPhiInput : EvaluationKind::kInline) ||
+          placement.consumer != consumer || placement.temporary) {
+        measured = true;
+        return EvaluationFailure{Error::kOwnership, witness};
+      }
+    }
     // A proposed postfix whose old value did not become an inline operand is
     // unplaceable; report all of them so one rebuild can drop exactly those.
     if (postfix_marked && *postfix_marked && postfix_unplaced) {
@@ -989,7 +1005,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   // Optional proposals each keep disjoint shares: postfix updates (all, then
   // all but the one that failed), then assignment values. A failed proposal
   // is dropped and the plan rebuilt; the number of attempts is constant.
-  const bool attempt = has_write && has_call;
+  const bool attempt = has_write;
   const bool postfix = has_conversion && has_update && has_call;
   const std::uint64_t shares = 1 + (attempt ? 1 : 0) + (postfix ? 2 : 0);
   const auto allowance = (budget.work - scan) / shares;
@@ -1039,15 +1055,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   if (exact_cost) *exact_cost = precise;
   const auto error = std::get<EvaluationFailure>(result);
   if (!proposed || error == Error::kResourceLimit || error == Error::kWorkLimit) return result;
+  const auto rejected_work = precise ? cost : allowance;
   auto fallback = BuildEvaluationAttempt(
       graph, {budget.bytes, allowance}, incoming, functions, modules, flow,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, staging, &cost, &precise);
-  if (spent) *spent = scan + used + allowance + cost;
+  if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
-    plan->work += scan + used + allowance;
+    plan->work += scan + used + rejected_work;
     if (spent) *spent = plan->work;
   }
   return fallback;

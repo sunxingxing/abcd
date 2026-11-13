@@ -71,10 +71,13 @@ class ForestBuilder {
         const auto* right = std::get_if<analysis::ValueId>(&region.right);
         const auto* child = std::get_if<SelectionChild>(&region.right);
         const auto* snapshot = std::get_if<SelectionSnapshot>(&region.right);
+        const auto* assignment = std::get_if<SelectionAssignment>(&region.right);
         Require(((right && right->value < graph_.values.size() &&
             std::holds_alternative<analysis::OpResult>(graph_.values[right->value].origin)) ||
             (child && child->branch.value < graph_.ops.size()) ||
-            (snapshot && region.consequent && snapshot->value.value < graph_.values.size())) &&
+            (snapshot && region.consequent && snapshot->value.value < graph_.values.size()) ||
+            (assignment && region.consequent && assignment->input.value < graph_.uses.size() &&
+             AssignmentProducer(evaluation_, assignment->input))) &&
             !predicates[region.boolean.value] && !predicates[region.branch.value], Error::kOwnership);
         for (const auto incoming : {region.keep_input, region.evaluate_input}) {
           if (!incoming) continue;
@@ -611,6 +614,7 @@ class ForestBuilder {
     }
     Require(prefix_end == 0, Error::kOwnership);
     const auto operand = [&](const SelectionOperand& input) {
+      if (const auto* assignment = std::get_if<SelectionAssignment>(&input)) return Use(assignment->input, branch_origin);
       if (const auto* snapshot = std::get_if<SelectionSnapshot>(&input)) return Operand(snapshot->value, branch_origin);
       analysis::OpId producer;
       if (const auto* child = std::get_if<SelectionChild>(&input)) producer = child->branch;

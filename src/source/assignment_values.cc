@@ -4,11 +4,11 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 void Require(bool ok) { if (!ok) throw EvaluationError::kOwnership; }
-// Exactly one write and one argument may share this occurrence. Additional
+// Exactly one write and one consumer may share this occurrence. Additional
 // observations require separate materialization, never duplicated evaluation.
-constexpr std::uint32_t kStoreAndArgumentUses = 2;
-constexpr std::uint32_t kExtraObservation = kStoreAndArgumentUses + 1;
-struct Observations { std::uint32_t count = 0; std::optional<UseId> store, argument; };
+constexpr std::uint32_t kStoreAndConsumerUses = 2;
+constexpr std::uint32_t kExtraObservation = kStoreAndConsumerUses + 1;
+struct Observations { std::uint32_t count = 0; std::optional<UseId> store, consumer; };
 std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   std::vector<Observations> counts; budget.Array(counts, graph.values.size());
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
@@ -22,12 +22,16 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
     const auto* value = std::get_if<ValueId>(&operand);
     if (!value || !graph.values[value->value].domain.IsLanguage()) continue;
     auto& item = counts[value->value]; if (item.count < kExtraObservation) ++item.count;
-    if (!owner) continue;
+    if (!owner) {
+      if (use.role == OperandRole::kPhiInput && use.incoming && std::holds_alternative<EdgeId>(*use.incoming))
+        item.consumer = UseId{static_cast<std::uint32_t>(u)};
+      continue;
+    }
     const auto& op = graph.ops[owner->value]; const auto shape = DescribeEvaluation(op.operation);
     if (shape && shape->assignment_result == use.role && !op.result &&
         use.purpose == ReadPurpose::kOperand) item.store = UseId{static_cast<std::uint32_t>(u)};
     if (use.role == OperandRole::kArgument && std::holds_alternative<ValueInvoke>(op.operation))
-      item.argument = UseId{static_cast<std::uint32_t>(u)};
+      item.consumer = UseId{static_cast<std::uint32_t>(u)};
   }
   return counts;
 }
@@ -53,16 +57,14 @@ void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan, Tree
   if (!needed) return;
   const auto counts = Census(graph, plan, budget);
   for (const auto& item : counts) {
-    budget.Step(); if (item.count != kStoreAndArgumentUses || !item.store || !item.argument) continue;
+    budget.Step(); if (item.count != kStoreAndConsumerUses || !item.store || !item.consumer) continue;
     const auto store = std::get<OpId>(graph.uses[item.store->value].owner);
-    const auto call = std::get<OpId>(graph.uses[item.argument->value].owner);
-    if (store.value >= call.value) continue;  // Dependency order, not CFG execution proof.
     if (plan.assignment_values.empty()) {
       budget.Array(plan.assignment_values, graph.uses.size());
       budget.Array(plan.assignment_consumers, graph.ops.size());
     }
-    plan.assignment_values[item.argument->value] = store;
-    plan.assignment_consumers[store.value] = item.argument;
+    plan.assignment_values[item.consumer->value] = store;
+    plan.assignment_consumers[store.value] = item.consumer;
   }
 }
 void VerifyAssignmentValues(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
@@ -76,11 +78,13 @@ void VerifyAssignmentValues(const ValueProgram& graph, const EvaluationPlan& pla
     const auto input = ResolveEvaluationOperand(plan, graph.uses[u].operand);
     const auto* value = std::get_if<ValueId>(&input); Require(value && value->value < counts.size());
     const auto& item = counts[value->value];
-    Require(item.count == kStoreAndArgumentUses && item.store && item.argument == UseId{static_cast<std::uint32_t>(u)} &&
+    Require(item.count == kStoreAndConsumerUses && item.store && item.consumer == UseId{static_cast<std::uint32_t>(u)} &&
         graph.uses[item.store->value].owner == decltype(OperandUse::owner){store});
     const auto& placement = plan.operations[store.value];
-    Require(plan.assignment_consumers[store.value] == item.argument && placement.kind == EvaluationKind::kInline &&
-        placement.consumer == item.argument && !placement.temporary);
+    const bool phi = std::holds_alternative<ValueId>(graph.uses[u].owner);
+    Require(plan.assignment_consumers[store.value] == item.consumer &&
+        placement.kind == (phi ? EvaluationKind::kPhiInput : EvaluationKind::kInline) &&
+        placement.consumer == item.consumer && !placement.temporary);
     // The common schedule verifier must independently prove execution, effect
     // suffix, key/RHS boundary and (for phased IR) successful Commit/catch state.
   }
