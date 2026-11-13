@@ -1,0 +1,58 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_receiver_copy/default.abc",
+      "source": "tests/fixtures/isa/phased_receiver_copy/source.js",
+      "sha256": "151f9f14bab173d9c1ae66cdafc2d90f468c4f9325b00cd7a393183f358d2ff4",
+      "source_sha256": "4cd990baad3b4f29669f011e8d7f916c71e2e7bef1f1548e4ba5d7e1590dd1f3",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=receiver_copy",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/phased_receiver_copy/default.abc",
+        "tests/fixtures/isa/phased_receiver_copy/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 3
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 384,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/phased_receiver_copy/O0.abc",
+      "source": "tests/fixtures/isa/phased_receiver_copy/source.js",
+      "sha256": "74e049ca9bf9b175f991b43fca3f1a835ce71d4797120ddaed8d203681252bb1",
+      "source_sha256": "4cd990baad3b4f29669f011e8d7f916c71e2e7bef1f1548e4ba5d7e1590dd1f3",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=receiver_copy",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_receiver_copy/O0.abc",
+        "tests/fixtures/isa/phased_receiver_copy/source.js"
+      ]
+    }
+  ]
+}
