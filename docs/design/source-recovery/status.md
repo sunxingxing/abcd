@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象描述符文件/值图适配（2026-11-14）
+
+- 新ReadObjectDescriptors批量发现/重验对象成员及私有安装区间，按唯一
+  pool key解码一次，读取真实buffer并合并typed更新；保留revision、
+  buffer、sites与projection。不同pool索引同名属性合并，未解决的
+  空访问器占位及非pinned profile拒绝。没有候选安装的对象不在计划内。
+- abc_structure/原生构建通过，object_buffer/object_descriptors原生
+  2/2通过（1.01s）；访问器固定样例1/1（0.647s，仍为精确拒绝及源码
+  模型）。覆盖data转accessor、交替覆盖、同名pool别名、错误键、逃逸、
+  profile与work/bytes精确/少一预算。200/400/800安装work97122/
+  193722/386922，几何检查通过；git diff --check通过。
+- 隔离adapter-probe在真实default/O0图中得到3 sites/1 object/4
+  properties；ThemeManager方法4377434得到6 sites/2 objects/69
+  properties，work23974。诊断仅调用适配器，未改变正常buffer拒绝。
+  ThemeManager仍在pc9 ObjectBufferError::kValue，无新增完整big记录。
+- 证据build/review/codex-big-object-accessors/adapter-tests.log、
+  adapter-native.log、adapter-fixture.log、adapter-default.log、
+  adapter-O0.log、adapter-theme.log及对应manifest。后续应每method缓存
+  一份结果，接入family准备及源码对应，不能逐buffer重复全图分析。
+  全量big/RSS及暂停语料未恢复。
+
 ## 对象描述符值的批量合并（2026-11-14）
 
 - 新FoldObjectDescriptors接收typed buffer seed/installation update，

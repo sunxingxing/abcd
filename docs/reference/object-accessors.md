@@ -137,3 +137,29 @@ Native tests cover duplicate positions, reversed input order, distinct storage
 for equal keys, multiple allocations, data/method/accessor transitions, first
 insertion order, 200/201/400/800 scaling and exact/one-below work/byte budgets.
 The graph/file adapter and source publication are still pending.
+
+## File/value-graph adapter
+
+ReadObjectDescriptors now batches discovered object member sites, freshly proves
+their private installation corridor, resolves unique pool keys once, reads each
+selected object's real buffer in descriptor mode, and folds the typed updates.
+Equal decoded key spelling merges even across different pool indices. It keeps
+the graph revision, original buffers, sites and projection for later method-family
+preparation. A remaining empty accessor seed refuses; unsupported runtime profiles
+also refuse. Objects without discovered member installations are outside this
+plan and are not silently declared recovered.
+
+The adapter is method-local. Its graph and MethodConstants must refer to the same
+method; a family integration should retain one result per member, not rerun the
+whole graph for each buffer. Prepared child identities, captures, descriptor
+attributes and source correspondence remain publication obligations. Synthetic
+unit method bodies exercise the adapter but do not claim child-method resolution.
+
+Native tests cover buffer data-to-accessor conversion, alternating getter/setter
+replacement, distinct pool indices sharing a spelling, wrong-key unresolved
+placeholders, early escape, unsupported profile and exact/one-below budgets.
+One isolated family-reader probe also exercised the actual compiled default/O0
+fixture and big.abc ThemeManager. It only called this adapter for diagnostics;
+it retained the normal buffer refusal and did not replace the production binary.
+The ThemeManager method 4377434 yielded six sites, two objects and 69 properties.
+Its production export remains incomplete at pc 9 with ObjectBufferError::kValue.
