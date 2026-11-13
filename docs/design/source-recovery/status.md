@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：跨嵌套选择的算术参数回归（2026-11-14）
+
+- big记录4211843/方法4212641的call106/property60拒绝已缩小到普通流
+  嵌套条件参数：内层选择前的算术值在内层join之后参与外层arm结果。
+  FindConditionalExpressions的child header放置检查拒绝该前缀；备用
+  SelectionArmCoverage没有嵌套选择归属，不能覆盖整个arm。单层选择算术
+  和不含跨选择算术值的嵌套条件控制样例均完整生成。
+- 新nested_arithmetic_argument独立配对样例固定默认/O0精确拒绝；
+  3072场景的顺序模型覆盖getter、Symbol.toPrimitive、故障注入、callee
+  改写、receiver及NaN/负零，2个负例验证callee和算术求值顺序。
+  两种ABC仍未恢复，拒绝断言仅保存缺口，不能计为成功反编译。
+- 本次没有生产变更；沿用99f347e4已构建引擎。新定向测试通过，编译源码
+  11/11通过（50.951秒），git diff --check通过。诊断与控制样例在
+  `build/review/codex-big-nested-arithmetic/`，big操作记录在
+  `build/review/codex-big-call-next/fourth-detail.log`。
+- 下一步需统一候选嵌套选择与原始表达式的拥有关系，再由公共效果/异常
+  顺序证明核验；不得只追加允许的placement类型，也不得每分支重建全图
+  索引。全量big/RSS及暂停语料未恢复，整个目标未完成。
+
 ## 当前推进：普通流纯谓词归属接入（2026-11-14）
 
 - FindConditionalExpressions的expression_owned此前只准入直接branch或

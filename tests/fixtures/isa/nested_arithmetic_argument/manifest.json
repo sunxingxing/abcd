@@ -1,0 +1,120 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/nested_arithmetic_argument/default.abc",
+      "source": "tests/fixtures/isa/nested_arithmetic_argument/source.js",
+      "sha256": "bc5044efbdd73c8ff380a9176ece58e6fcaf7b9189a9da2693578441cfbe738b",
+      "source_sha256": "9a0a621b8819402fbdb8d032d60c048ca7f528b7d15b5f5ab3a78e0c9c80a98e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested_arithmetic",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/nested_arithmetic_argument/default.abc",
+        "tests/fixtures/isa/nested_arithmetic_argument/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 41,
+          "kind": 1,
+          "placement": 1,
+          "property": 3,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 396,
+        "pc": 108,
+        "reason": "tree_stage",
+        "working_pc": 108
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/nested_arithmetic_argument/O0.abc",
+      "source": "tests/fixtures/isa/nested_arithmetic_argument/source.js",
+      "sha256": "bd716604f2bcd75ca60e12a6ce98381d4029c314e5b7e9860b65b733516a2b0a",
+      "source_sha256": "9a0a621b8819402fbdb8d032d60c048ca7f528b7d15b5f5ab3a78e0c9c80a98e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested_arithmetic",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/nested_arithmetic_argument/O0.abc",
+        "tests/fixtures/isa/nested_arithmetic_argument/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 54,
+          "kind": 1,
+          "placement": 1,
+          "property": 8,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 396,
+        "pc": 151,
+        "reason": "tree_stage",
+        "working_pc": 151
+      }
+    }
+  ]
+}
