@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 数组构造证明的内部阶段分离（2026-11-14）
+
+- 将Construction的数组身份/游标归属发现提取为DiscoverStorage，返回
+  私有StorageCandidates；该类型不携带表达式、效果顺序、异常或逃逸
+  证明，不能作为ArrayInitializationPlan发布。Run仍依次执行Operands、
+  must-reach事件链、catch检查与Census后才返回完整计划。
+- 这是为接入选择构造证明准备的内部重构，接受范围未扩大。未把隔离
+  probe的非OpResult放行带入生产，也未移除数组顺序/对应检查。
+- 新诊断确认late_available的phi4在ExpressionForest::Array仍构造为
+  SymbolExpr，最终输出才成为undefined；因此问题不能归因于输入已被
+  合法常量折叠。原始分配点、选择赋值与源码构造的执行映射必须共同证明。
+  证据build/review/codex-big-array/forest-trace.log及forest-trace输出。
+- 构建通过；原生array_initialization_test 1/1通过（1.25s）。固定编译
+  样例20/20通过（54.531s），git diff --check通过。证据storage-build.log、storage-native.log、
+  storage-compiled.log均在build/review/codex-big-array/。
+- 第二批仍7/12完整，本轮无新增完整记录；全量big/RSS与暂停语料未恢复。
+  下一步需让存储候选参与选择发现，再以原始图封闭构造/操作数/效果证明，
+  同时验证表达式执行位置，不能仅让完整计划接受晚phi。
+
 ## 条件展开：隔离放行实验发现对应义务（2026-11-14）
 
 - 在build/review/codex-big-array/probe-retained.cc中仅作诊断地绕过
