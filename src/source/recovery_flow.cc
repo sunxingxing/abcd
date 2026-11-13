@@ -997,6 +997,7 @@ class FlowBuilder {
           FlowOriginalRouteCoverage::kComplete:FlowOriginalRouteCoverage::kUnmodeled;
     }
     Resize(result.original_exceptions,result.original_phases.empty()?0:result.original->exceptional_exits.size());
+    Resize(result.original_exception_evaluations,result.original_exceptions.size());
     for(std::size_t i=0;i<result.original_exceptions.size();++i) {
       budget_.Step();auto& route=result.original_exceptions[i];route.reset();
       const auto& exit=result.original->exceptional_exits[i];

@@ -1,0 +1,389 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/exception_demand/outer-default.abc",
+      "sha256": "f779b61d104ba6ac584e82c30e74843309beef7fab66cdd1e341e04ee9d94929",
+      "source": "tests/fixtures/isa/exception_demand/outer.js",
+      "source_sha256": "b798dfad3c100598eefb53af91237546d0096ae23ef2114c28bd2a2676a7de63",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/outer",
+        "--source-file=outer.js",
+        "--output=tests/fixtures/isa/exception_demand/outer-default.abc",
+        "tests/fixtures/isa/exception_demand/outer.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/outer-o0.abc",
+      "sha256": "aba822c8b360002db7223b741bec73809553dc03aae022cc11d87b5e4c7108aa",
+      "source": "tests/fixtures/isa/exception_demand/outer.js",
+      "source_sha256": "b798dfad3c100598eefb53af91237546d0096ae23ef2114c28bd2a2676a7de63",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/outer",
+        "--source-file=outer.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/outer-o0.abc",
+        "tests/fixtures/isa/exception_demand/outer.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/outer-api12.abc",
+      "sha256": "c40bd77c30499a02427f8fd831fdbb955f54ea4d50a8c7b8a1b32a8f8fc8519b",
+      "source": "tests/fixtures/isa/exception_demand/outer.js",
+      "source_sha256": "b798dfad3c100598eefb53af91237546d0096ae23ef2114c28bd2a2676a7de63",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/outer",
+        "--source-file=outer.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/exception_demand/outer-api12.abc",
+        "tests/fixtures/isa/exception_demand/outer.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/outer-api12-o0.abc",
+      "sha256": "5890c562cfae2a97503bd05c320d1f013c6edbe128c44e1ced07dbed3d974223",
+      "source": "tests/fixtures/isa/exception_demand/outer.js",
+      "source_sha256": "b798dfad3c100598eefb53af91237546d0096ae23ef2114c28bd2a2676a7de63",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/outer",
+        "--source-file=outer.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/outer-api12-o0.abc",
+        "tests/fixtures/isa/exception_demand/outer.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/inner-default.abc",
+      "sha256": "1d1d0961b3e0372c224a1d9a2abf527c0d30336cde8cb29bd794736a43d0cdab",
+      "source": "tests/fixtures/isa/exception_demand/inner.js",
+      "source_sha256": "79544a3f9bda062029e138b1dacb0ae5a21bda8e5a0b7d8483d6280eefe09e29",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/inner",
+        "--source-file=inner.js",
+        "--output=tests/fixtures/isa/exception_demand/inner-default.abc",
+        "tests/fixtures/isa/exception_demand/inner.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/inner-o0.abc",
+      "sha256": "3b4443281274e95f593411d0093c929ebb050273f67526b42ba6284dc7acfb9b",
+      "source": "tests/fixtures/isa/exception_demand/inner.js",
+      "source_sha256": "79544a3f9bda062029e138b1dacb0ae5a21bda8e5a0b7d8483d6280eefe09e29",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/inner",
+        "--source-file=inner.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/inner-o0.abc",
+        "tests/fixtures/isa/exception_demand/inner.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/inner-api12.abc",
+      "sha256": "74adc13d7cf9bbaec1fbb821765e768a723d66b18b065d4463241a128b5c8dc5",
+      "source": "tests/fixtures/isa/exception_demand/inner.js",
+      "source_sha256": "79544a3f9bda062029e138b1dacb0ae5a21bda8e5a0b7d8483d6280eefe09e29",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/inner",
+        "--source-file=inner.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/exception_demand/inner-api12.abc",
+        "tests/fixtures/isa/exception_demand/inner.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/inner-api12-o0.abc",
+      "sha256": "50c419000967f65a89f1f4911ad64bf24ab1dfac2f4a91b2c7184aac1fc1b3cf",
+      "source": "tests/fixtures/isa/exception_demand/inner.js",
+      "source_sha256": "79544a3f9bda062029e138b1dacb0ae5a21bda8e5a0b7d8483d6280eefe09e29",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/inner",
+        "--source-file=inner.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/inner-api12-o0.abc",
+        "tests/fixtures/isa/exception_demand/inner.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/iteration-default.abc",
+      "sha256": "0db5666ca51a530860a5fe2e801210c712851d07a86ad654d671af53e8a67130",
+      "source": "tests/fixtures/isa/exception_demand/iteration.js",
+      "source_sha256": "d2c254163f7a02ecfc9f45c2576b3364c61613e487f80bdf6076a026138c28dc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/iteration",
+        "--source-file=iteration.js",
+        "--output=tests/fixtures/isa/exception_demand/iteration-default.abc",
+        "tests/fixtures/isa/exception_demand/iteration.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/iteration-o0.abc",
+      "sha256": "01e66f55c185dac7eff8863d452f79184fcc7c65d6d67b230baa8dab11bef301",
+      "source": "tests/fixtures/isa/exception_demand/iteration.js",
+      "source_sha256": "d2c254163f7a02ecfc9f45c2576b3364c61613e487f80bdf6076a026138c28dc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/iteration",
+        "--source-file=iteration.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/iteration-o0.abc",
+        "tests/fixtures/isa/exception_demand/iteration.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/iteration-api12.abc",
+      "sha256": "48bb98448d2194c4c023cb596b19ec19749f8f5cd24228274c2d68876f3d3572",
+      "source": "tests/fixtures/isa/exception_demand/iteration.js",
+      "source_sha256": "d2c254163f7a02ecfc9f45c2576b3364c61613e487f80bdf6076a026138c28dc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/iteration",
+        "--source-file=iteration.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/exception_demand/iteration-api12.abc",
+        "tests/fixtures/isa/exception_demand/iteration.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/iteration-api12-o0.abc",
+      "sha256": "c965272cc09e63b97b6aa09081061a32337dca8b4d4f2d9b23289de536ed4d94",
+      "source": "tests/fixtures/isa/exception_demand/iteration.js",
+      "source_sha256": "d2c254163f7a02ecfc9f45c2576b3364c61613e487f80bdf6076a026138c28dc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/iteration",
+        "--source-file=iteration.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/iteration-api12-o0.abc",
+        "tests/fixtures/isa/exception_demand/iteration.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/discarded-default.abc",
+      "sha256": "b7b8401deca54da74bebaef80da16595fc9a34d3e690b72dfa6bbec6667a8f30",
+      "source": "tests/fixtures/isa/exception_demand/discarded.js",
+      "source_sha256": "cedf88668278ec5c3e8b30063fa52f6f4a166bcc9956208bc647b5fe352c1f08",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/discarded",
+        "--source-file=discarded.js",
+        "--output=tests/fixtures/isa/exception_demand/discarded-default.abc",
+        "tests/fixtures/isa/exception_demand/discarded.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/discarded-o0.abc",
+      "sha256": "82d336f60b0f2677eabf4ae6aa76b8057999fdf69f5b898ed246bf20c6e5351c",
+      "source": "tests/fixtures/isa/exception_demand/discarded.js",
+      "source_sha256": "cedf88668278ec5c3e8b30063fa52f6f4a166bcc9956208bc647b5fe352c1f08",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/discarded",
+        "--source-file=discarded.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/discarded-o0.abc",
+        "tests/fixtures/isa/exception_demand/discarded.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/discarded-api12.abc",
+      "sha256": "1cb70df7492fd83266ba3d6f48a65bce22ae14ac0d724a70caee36ecacf86dcf",
+      "source": "tests/fixtures/isa/exception_demand/discarded.js",
+      "source_sha256": "cedf88668278ec5c3e8b30063fa52f6f4a166bcc9956208bc647b5fe352c1f08",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/discarded",
+        "--source-file=discarded.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/exception_demand/discarded-api12.abc",
+        "tests/fixtures/isa/exception_demand/discarded.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/discarded-api12-o0.abc",
+      "sha256": "6313a1f0c7db735f0240ebe70ebab514f5f81f16d001747c379de1c420442840",
+      "source": "tests/fixtures/isa/exception_demand/discarded.js",
+      "source_sha256": "cedf88668278ec5c3e8b30063fa52f6f4a166bcc9956208bc647b5fe352c1f08",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/discarded",
+        "--source-file=discarded.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/discarded-api12-o0.abc",
+        "tests/fixtures/isa/exception_demand/discarded.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/assigned-default.abc",
+      "sha256": "f3091d316f23925b5aec081ddd6b6d05b0ded7372347b98ec96266ab3fdf7599",
+      "source": "tests/fixtures/isa/exception_demand/assigned.js",
+      "source_sha256": "da66ad16376051fdebe0edd0b34863d3da2a871bfc1e498533af67a6bacc6c0e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/assigned",
+        "--source-file=assigned.js",
+        "--output=tests/fixtures/isa/exception_demand/assigned-default.abc",
+        "tests/fixtures/isa/exception_demand/assigned.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/assigned-o0.abc",
+      "sha256": "c76719c9d14ff547956996c48612be0bc6c05536fb4b08e74db608a008a081de",
+      "source": "tests/fixtures/isa/exception_demand/assigned.js",
+      "source_sha256": "da66ad16376051fdebe0edd0b34863d3da2a871bfc1e498533af67a6bacc6c0e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/assigned",
+        "--source-file=assigned.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/assigned-o0.abc",
+        "tests/fixtures/isa/exception_demand/assigned.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/assigned-api12.abc",
+      "sha256": "7d60731107a1caaa6db7c206e625b01b981858d76f0004ee21ee773bebf603a6",
+      "source": "tests/fixtures/isa/exception_demand/assigned.js",
+      "source_sha256": "da66ad16376051fdebe0edd0b34863d3da2a871bfc1e498533af67a6bacc6c0e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/assigned",
+        "--source-file=assigned.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/exception_demand/assigned-api12.abc",
+        "tests/fixtures/isa/exception_demand/assigned.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/assigned-api12-o0.abc",
+      "sha256": "fa95e0918b2d11812892eec82fde1d1127581c75bff8ae6b5f57442248a1d5d8",
+      "source": "tests/fixtures/isa/exception_demand/assigned.js",
+      "source_sha256": "da66ad16376051fdebe0edd0b34863d3da2a871bfc1e498533af67a6bacc6c0e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/assigned",
+        "--source-file=assigned.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/assigned-api12-o0.abc",
+        "tests/fixtures/isa/exception_demand/assigned.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/tdz-default.abc",
+      "sha256": "2d434ba390516ce22979cb765e0f3701e489fadbad5ef56b2939c62f02edd6ce",
+      "source": "tests/fixtures/isa/exception_demand/tdz.js",
+      "source_sha256": "34d6f82c698b2f2415292585f4f299ce3766c34eed7f9c85c6e8daa9ccc93149",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/tdz",
+        "--source-file=tdz.js",
+        "--output=tests/fixtures/isa/exception_demand/tdz-default.abc",
+        "tests/fixtures/isa/exception_demand/tdz.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/tdz-o0.abc",
+      "sha256": "63364c9108a1e4f9710e6d93e9203a94d1465fa7dcc46cca29aa790ee20e370e",
+      "source": "tests/fixtures/isa/exception_demand/tdz.js",
+      "source_sha256": "34d6f82c698b2f2415292585f4f299ce3766c34eed7f9c85c6e8daa9ccc93149",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/tdz",
+        "--source-file=tdz.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/tdz-o0.abc",
+        "tests/fixtures/isa/exception_demand/tdz.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/tdz-api12.abc",
+      "sha256": "3e6e306b16c8dac05257298716f7b53aa4af6efbfbfa184894746fd57812f990",
+      "source": "tests/fixtures/isa/exception_demand/tdz.js",
+      "source_sha256": "34d6f82c698b2f2415292585f4f299ce3766c34eed7f9c85c6e8daa9ccc93149",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/tdz",
+        "--source-file=tdz.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/exception_demand/tdz-api12.abc",
+        "tests/fixtures/isa/exception_demand/tdz.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/exception_demand/tdz-api12-o0.abc",
+      "sha256": "e678b3fd01e7f95b59a66821adeb274defea5e126e2298e8a576ea0b572c05ee",
+      "source": "tests/fixtures/isa/exception_demand/tdz.js",
+      "source_sha256": "34d6f82c698b2f2415292585f4f299ce3766c34eed7f9c85c6e8daa9ccc93149",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=exception_demand/tdz",
+        "--source-file=tdz.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/exception_demand/tdz-api12-o0.abc",
+        "tests/fixtures/isa/exception_demand/tdz.js"
+      ]
+    }
+  ]
+}

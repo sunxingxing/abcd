@@ -305,6 +305,9 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         const auto& action=*f.actions[input->expression.value];
         Need(action.exceptions.thrown==close.entry && !action.exceptions.finalizer);
         f.original_exceptions[e]=FlowExcludedGuardFailure{input->expression,input->entry,close.entry};
+        // This close-context proof consumes a physical source read/action.
+        // Publish its occurrence obligation for every later cleanup pass.
+        f.original_exception_evaluations[e]=action.before;
       } else {
         auto action=f.original_actions[exit.op.value];
         if(FindOriginalActionRegion(raw,exit.op)) {
@@ -315,6 +318,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         }
         Need(action && action->exceptions.thrown==close.entry && !action->exceptions.finalizer);
         f.original_exceptions[e]=FlowIterationException{*owner,e,action->before,close.entry};
+        f.original_exception_evaluations[e]=action->before;
       }
     }
     else if(!f.original_exceptions[e]) {

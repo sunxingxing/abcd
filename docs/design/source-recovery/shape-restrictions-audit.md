@@ -4210,3 +4210,26 @@ than replaying projected guards or rescanning each operand's statement subtree.
 Tests retain block-split variants, 200/201/geometric sizes, exact resource budgets,
 callee writes and abrupt/zero-argument barriers; compiled independent argument
 programs cover getters, constructors, receiver identity and throwing branches.
+
+## Exception correspondence through dead evaluation cleanup
+
+Dead-definition demand now includes explicit physical-occurrence obligations
+published by the correspondence verifier. Conditional exclusion alone is not
+such an obligation: pure number exclusions remain removable. Before ports and
+expression evaluations are
+resolved through indexed flow actions/events; no opcode sequence, producer
+whitelist, register layout or block adjacency is used. The shared demand
+worklist retains reaching definitions. Statement observations carry demanded
+regions through semantic ownership to ancestors and residuals, so a later inert
+statement pass cannot discard an evaluation retained by the proof.
+
+An inert current effect is not itself a proof that its physical TDZ/close
+correspondence may disappear. Retaining these evaluations is a conservative
+representation limitation until explicit correspondence retirement is available,
+not a language invariant. TDZ, receiver, lifetime and exception-target checks
+remain unchanged. Native tests cover each correspondence alternative, resource
+exclusions, separate before/evaluation points, parent/entry ownership, exact
+budgets and 200/201/geometric scaling; compiled fixtures vary capture scope,
+discarded reads, assignments, optimization and ISA profile, including TDZ and
+iterator-return failures. This change does not claim a general retirement model
+for every expression rewrite.
