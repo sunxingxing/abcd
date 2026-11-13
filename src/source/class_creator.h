@@ -19,7 +19,8 @@ struct ValueEnvironments;
 }
 namespace abcd::source {
 struct CellPlan;
-struct ClassDefinitionSite;
+struct MemberDefinitionSite;
+using ClassDefinitionSite = MemberDefinitionSite;
 struct ClassInitializerCall;
 struct ClassInstanceInitializer;
 struct FileFunction;

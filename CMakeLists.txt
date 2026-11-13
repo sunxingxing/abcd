@@ -1537,6 +1537,7 @@ if(BUILD_TESTING)
   add_test(NAME class_initializers_test COMMAND class_initializers_test)
   add_test(NAME class_static_installations_test COMMAND class_initializers_test --static-installations)
   add_test(NAME class_overwrite_test COMMAND class_initializers_test --overwrites)
+  add_test(NAME object_definitions_test COMMAND class_initializers_test --object-definitions)
   if(ABCD_BUILD_TOOLS AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
     add_test(NAME class_initializer_composition_source_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_initializer_composition.py"

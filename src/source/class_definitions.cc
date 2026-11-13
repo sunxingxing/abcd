@@ -7,8 +7,8 @@
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
-std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
+std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions(
+    const analysis::ValueProgram& graph, DefinitionReceiver receiver, analysis::SemanticBudget budget) {
   using namespace analysis;
   using Error = ClassDefinitionError;
   const auto initial = budget;
@@ -26,7 +26,7 @@ std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
     // es2abc may leave a member function in acc as a stored instance
     // initializer's home object: that one extra use is not an escape.
     std::vector<OpId> instance_methods;
-    if (graph.phases.empty()) {
+    if (receiver == DefinitionReceiver::kClass && graph.phases.empty()) {
       auto found = FindClassInitializerCalls(graph, budget);
       if (const auto* error = std::get_if<ClassInitializerError>(&found))
         return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
@@ -102,12 +102,22 @@ std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
       } else key = std::get<ValueOwnWrite>(op.operation).name;
       std::optional<OpId> prototype;
       if (const auto* read = std::get_if<ValueNamedRead>(&graph.ops[owner->value].operation);
-          read && read->lookup == PropertyLookup::kObject) {
+          receiver == DefinitionReceiver::kClass && read && read->lookup == PropertyLookup::kObject) {
         prototype = owner;
         require(graph.ops[owner->value].use_count == 1);
         owner = producer(input(*owner, 0, OperandRole::kBase));
       }
-      if (!owner || !std::holds_alternative<ValueClassCreation>(graph.ops[owner->value].operation)) continue;
+      if (!owner) continue;
+      bool matching_owner = false;
+      switch (receiver) {
+        case DefinitionReceiver::kClass:
+          matching_owner = std::holds_alternative<ValueClassCreation>(graph.ops[owner->value].operation);
+          break;
+        case DefinitionReceiver::kObject:
+          matching_owner = std::holds_alternative<ValueObjectAllocation>(graph.ops[owner->value].operation);
+          break;
+      }
+      if (!matching_owner) continue;
       std::optional<OpId> methods[2]; bool valid = true;
       for (std::uint32_t n = 0; n < (accessor ? 2U : 1U); ++n) {
         step(); const auto ordinal = accessor ? 2 + n : 1;
@@ -179,4 +189,9 @@ std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
+std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
+    const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
+  return FindMemberDefinitions(graph, DefinitionReceiver::kClass, budget);
+}
+
 }

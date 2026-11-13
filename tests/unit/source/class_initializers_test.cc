@@ -13,15 +13,19 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 enum class AccessorCase { kValid, kWrongHome, kEscape, kNameFlag, kClassEscape, kPrototypeEscape, kBarrier, kUsedResult, kLaterClassUse, kLaterPrototypeUse, kPair, kEnvironment, kLaterBlock, kLaterPhi, kLaterLoop, kSplitInstall, kPureDiamond, kEffectDiamond, kPureLoop, kRepeatedInstall, kConditionalInstall, kBalancedEffects };
 enum class StaticTail { kNone, kValid, kSplit, kBarrier, kEscape, kWrongReceiver };
-void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool setter, AccessorCase kind = AccessorCase::kValid, bool ordinary = false, StaticTail tail = StaticTail::kNone) {
+void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool setter, AccessorCase kind = AccessorCase::kValid, bool ordinary = false, StaticTail tail = StaticTail::kNone, bool object = false) {
   std::vector<std::uint8_t> bytes;
   const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
   const auto word = [&](std::uint16_t n) { bytes.push_back(n); bytes.push_back(n >> 8); };
   const auto load = [&](std::uint8_t r) { op(abc::Opcode::kLDA_V8); bytes.push_back(r); };
   const auto save = [&](std::uint8_t r) { op(abc::Opcode::kSTA_V8); bytes.push_back(r); };
   op(abc::Opcode::kLDHOLE); save(0);
-  op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8);
-  bytes.push_back(0); word(7); word(9); word(0); bytes.push_back(0); save(1);
+  if (object) op(abc::Opcode::kCREATEEMPTYOBJECT);
+  else {
+    op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8);
+    bytes.push_back(0); word(7); word(9); word(0); bytes.push_back(0);
+  }
+  save(1);
   for (unsigned i = 0; i < count; ++i) {
     const auto conditional = bytes.size();
     if (kind == AccessorCase::kConditionalInstall) { load(6); op(abc::Opcode::kJEQZ_IMM8); bytes.push_back(0); }
@@ -92,7 +96,8 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(6, args, {false, false, false, false}));
   auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
   test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
-  const auto result = std::get<ClassDefinitionSites>(FindClassDefinitions(graph));
+  const auto result = std::get<MemberDefinitionSites>(FindMemberDefinitions(
+      graph, object ? DefinitionReceiver::kObject : DefinitionReceiver::kClass));
   const bool candidate = kind != AccessorCase::kWrongHome && kind != AccessorCase::kEscape && kind != AccessorCase::kNameFlag && !(ordinary && kind == AccessorCase::kUsedResult);
   test::Check(result.sites.size() == (candidate ? count : 0));
   for (const auto& site : result.sites) {
@@ -100,6 +105,19 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
     test::Check(site.Method(abc::ClassMethodKind::kOrdinary).has_value() == ordinary);
     test::Check(site.Method(abc::ClassMethodKind::kGetter).has_value() == (!ordinary && !setter));
     test::Check(site.Method(abc::ClassMethodKind::kSetter).has_value() == (!ordinary && (setter || kind == AccessorCase::kPair)));
+  }
+  if (object) {
+    test::Check(std::get<ClassDefinitionSites>(FindClassDefinitions(graph)).sites.empty());
+    if (!result.sites.empty())
+      test::Check(std::holds_alternative<ClassDefinitionError>(ProjectClassDefinitions(graph, result.sites)));
+    SemanticBudget exact{result.allocated_bytes, result.work};
+    test::Check(std::holds_alternative<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject, exact)));
+    --exact.work;
+    test::Check(std::get<MemberDefinitionError>(FindMemberDefinitions(graph, DefinitionReceiver::kObject, exact)) == MemberDefinitionError::kWorkLimit);
+    ++exact.work; --exact.bytes;
+    test::Check(std::get<MemberDefinitionError>(FindMemberDefinitions(graph, DefinitionReceiver::kObject, exact)) == MemberDefinitionError::kResourceLimit);
+    std::cout << "object definitions=" << count << " work=" << result.work << '\n';
+    return;
   }
   if (tail != StaticTail::kNone) {
     const auto calls = std::get<ClassInitializerCalls>(FindClassInitializerCalls(graph));
@@ -422,6 +440,18 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
 }
 }
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--object-definitions") {
+    for (const auto count : {1U, 200U, 201U, 400U, 800U})
+      for (const auto kind : {AccessorCase::kValid, AccessorCase::kPair, AccessorCase::kSplitInstall})
+        for (const bool setter : {false, true}) {
+          if (setter && kind == AccessorCase::kPair) continue;
+          Accessors(abc::ProfileId::kDynamic1206, count, false, setter, kind, false, StaticTail::kNone, true);
+        }
+    for (const auto kind : {AccessorCase::kWrongHome, AccessorCase::kEscape, AccessorCase::kNameFlag,
+        AccessorCase::kClassEscape, AccessorCase::kBarrier, AccessorCase::kUsedResult})
+      Accessors(abc::ProfileId::kDynamic1206, 1, false, false, kind, false, StaticTail::kNone, true);
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--overwrites") {
     for (const bool split : {false, true}) {
       std::uint64_t previous = 0;

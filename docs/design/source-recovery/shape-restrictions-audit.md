@@ -1,5 +1,13 @@
 # 按用户要求进行的恢复条件审计
 
+2026-11-14 对象成员候选：FindMemberDefinitions共享原类方法/home/唯一消费
+检查，并用typed receiver选择新对象或类归属。对象路径不继承类实例初始化
+的额外home消费例外；class wrapper与投影重新发现仍仅接收类。候选不证明
+描述符合并、观察/异常顺序或源码对应，不能发布。保留既有常量字符串键、
+false命名标志、copy-root归属及0/1 length表示限制；setter默认参数可有
+length0，故这些条件明确是覆盖缺口，不能描述成语言规则。未加入同块或
+相邻条件，拆块与200/201/400/800候选测试覆盖。
+
 2026-11-14 普通流条件拥有者：FindConditionalExpressions移除直接branch或
 单层ToBoolean/LogicalNot的准入枚举，复用原本已构建的IndexPredicateRoots。
 唯一消费值可以经任意纯、唯一内联的表达式链到达原始branch；保留/快照、
