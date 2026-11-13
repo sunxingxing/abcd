@@ -16,7 +16,7 @@ std::optional<analysis::OpId> MemberProperty(const analysis::ValueProgram& graph
     const EvaluationPlan& plan, analysis::OpId call) {
   const auto& op = graph.ops[call.value];
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&op.operation);
-  if (op.life != analysis::ValueLife::kLive || plan.operations[call.value].kind == EvaluationKind::kClassProjection ||
+  if (op.life != analysis::ValueLife::kLive || plan.operations[call.value].kind == EvaluationKind::kMemberProjection ||
       !invoke || invoke->receiver != analysis::InvokeReceiver::kExplicit || !op.use_count) return {};
   const auto operand = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value].operand);
   const auto* value = std::get_if<analysis::ValueId>(&operand);
@@ -258,7 +258,7 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
     const auto array_uses = ArrayUses(graph, evaluation, checked);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       checked.Step(); const auto& op = graph.ops[i];
-      if (op.life != ValueLife::kLive || evaluation.operations[i].kind == EvaluationKind::kClassProjection || evaluation.operations[i].kind == EvaluationKind::kForOfEvent) continue;
+      if (op.life != ValueLife::kLive || evaluation.operations[i].kind == EvaluationKind::kMemberProjection || evaluation.operations[i].kind == EvaluationKind::kForOfEvent) continue;
       if (std::holds_alternative<ValueConstruct>(op.operation)) {
         plan.operations[i] = ConstructCall{};
         continue;
@@ -333,7 +333,7 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
       checked.Step(); const auto& op = graph.ops[i];
       const auto& binding = plan.operations[i];
       const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
-      if (op.life != ValueLife::kLive || evaluation.operations[i].kind == EvaluationKind::kClassProjection || evaluation.operations[i].kind == EvaluationKind::kForOfEvent ||
+      if (op.life != ValueLife::kLive || evaluation.operations[i].kind == EvaluationKind::kMemberProjection || evaluation.operations[i].kind == EvaluationKind::kForOfEvent ||
           (!invoke && !std::holds_alternative<ValueConstruct>(op.operation) &&
            !std::holds_alternative<ValueConstructApply>(op.operation))) {
         Require(std::holds_alternative<NoCall>(binding), Error::kBinding); continue;
@@ -390,7 +390,7 @@ bool NeedsMemberReference(const analysis::ValueProgram& graph, const EvaluationP
   const auto& op = graph.ops[call.value];
   const auto kind = plan.operations[call.value].kind;
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&op.operation);
-  return op.life == analysis::ValueLife::kLive && kind != EvaluationKind::kClassProjection &&
+  return op.life == analysis::ValueLife::kLive && kind != EvaluationKind::kMemberProjection &&
       kind != EvaluationKind::kForOfEvent && invoke && invoke->receiver == analysis::InvokeReceiver::kExplicit &&
       !(invoke->form == analysis::CallArgumentForm::kApplyArray && UndefinedReceiver(graph, plan, op));
 }

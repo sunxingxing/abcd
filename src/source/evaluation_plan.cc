@@ -3,6 +3,7 @@
 #include "numeric_update.h"
 #include "effect_order.h"
 #include "evaluation_plan.h"
+#include "evaluation_members.h"
 
 #include <bit>
 #include <limits>
@@ -35,6 +36,7 @@ void Require(bool condition, Error error) { if (!condition) throw error; }
 struct EffectInterval { std::uint32_t count = 0; std::uint32_t end = 0; };
 std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const analysis::ValueProgram& graph, std::span<const DeferredCellInitialization> declarations,
+    std::span<const MemberDefinitionSite> object_definitions,
     analysis::SemanticBudget budget, IncomingCells incoming, std::span<const FunctionBinding> functions,
     std::span<const ModuleEvaluation> modules, EvaluationFlow flow,
     std::span<const CellDemand> demands,
@@ -194,6 +196,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     plan.class_projection = std::get<ClassProjection>(std::move(projected));
     admit(plan.class_projection.allocated_bytes, 1); step(plan.class_projection.work);
+    auto members = ProjectEvaluationMembers(graph, plan.class_projection.owners, object_definitions, {bytes, work});
+    if (const auto* error = std::get_if<MemberDefinitionError>(&members))
+      return *error == MemberDefinitionError::kResourceLimit ? Error::kResourceLimit :
+          *error == MemberDefinitionError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+    auto merged = std::get<MemberDefinitionProjection>(std::move(members));
+    admit(merged.allocated_bytes, 1); step(merged.work);
+    plan.member_owners = std::move(merged.owners);
+    admit(object_definitions.size(), sizeof(MemberDefinitionSite));
+    plan.object_definitions.assign(object_definitions.begin(), object_definitions.end());
+    admit(plan.object_definitions.capacity() - object_definitions.size(), sizeof(MemberDefinitionSite));
     admit(initializers.size(), sizeof(ClassInitializerCall));
     plan.class_initializers.assign(initializers.begin(), initializers.end());
     admit(definitions.size(), sizeof(ClassDefinitionSite));
@@ -204,7 +216,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.class_prototype_reads.assign(prototype_reads.begin(), prototype_reads.end());
     admit(plan.class_prototype_reads.capacity() - prototype_reads.size(), sizeof(ClassPrototypeRead));
     const auto projected_op = [&](std::size_t i) {
-      return !plan.class_projection.owners.empty() && plan.class_projection.owners[i].has_value();
+      const auto owners = EvaluationMemberOwners(plan);
+      return !owners.empty() && owners[i].has_value();
     };
     Require(functions.size() <= graph.ops.size(), Error::kOwnership);
     admit(functions.size(), sizeof(FunctionBinding));
@@ -252,7 +265,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       step(); has_definitions |= !projected_op(i) && op.life == analysis::ValueLife::kLive &&
           (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation));
       has_cells |= op.life == analysis::ValueLife::kLive && NeedsCellEvaluation(op.operation);
-      if (op.life == analysis::ValueLife::kLive && !projected_op(i) && std::holds_alternative<analysis::ValueFunctionCreation>(op.operation)) {
+      if (op.life == analysis::ValueLife::kLive &&
+          (plan.class_projection.owners.empty() || !plan.class_projection.owners[i]) && std::holds_alternative<analysis::ValueFunctionCreation>(op.operation)) {
         Require(next_function < functions.size() && functions[next_function].property == analysis::kNoLiteralProperty &&
             functions[next_function++].creation.value == i, Error::kOwnership);
       } else if (const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
@@ -386,13 +400,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     admit(alias_cost.bytes, 1); step(alias_cost.work);
     std::optional<ArrayInitializationPlan> arrays;
     std::vector<std::optional<analysis::OpId>> literal_projection;
-    auto projected_literals = std::span<const std::optional<analysis::OpId>>(plan.class_projection.owners);
+    auto projected_literals = EvaluationMemberOwners(plan);
     if(has_template) {
       TreeCheckBudget tpl_budget({bytes,work});
       auto proof=std::allocate_shared<TemplateConstructions>(RecoveryAllocator<TemplateConstructions>{tpl_budget},BuildTemplateConstructions(graph,plan.aliases,array_source.contract,tpl_budget));
       plan.templates=std::move(proof);admit(tpl_budget.Bytes(),1);step(tpl_budget.Work());
       admit(graph.ops.size(),sizeof(std::optional<analysis::OpId>));literal_projection.resize(graph.ops.size());
-      for(std::size_t i=0;i<graph.ops.size();++i){step();literal_projection[i]=plan.templates->owners[i]?plan.templates->owners[i]:(plan.class_projection.owners.empty()?std::nullopt:plan.class_projection.owners[i]);}
+      for(std::size_t i=0;i<graph.ops.size();++i){step();literal_projection[i]=plan.templates->owners[i]?plan.templates->owners[i]:(EvaluationMemberOwners(plan).empty()?std::nullopt:EvaluationMemberOwners(plan)[i]);}
       projected_literals=literal_projection;
     }
     if (has_spread) {
@@ -407,7 +421,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       admit(graph.ops.size(), sizeof(std::optional<analysis::OpId>)); literal_projection.resize(graph.ops.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         step(); literal_projection[i] = arrays->owners[i] ? arrays->owners[i] :
-            (TemplateOwned(plan,{static_cast<std::uint32_t>(i)}) ? plan.templates->owners[i] : (plan.class_projection.owners.empty() ? std::nullopt : plan.class_projection.owners[i]));
+            (TemplateOwned(plan,{static_cast<std::uint32_t>(i)}) ? plan.templates->owners[i] : (EvaluationMemberOwners(plan).empty() ? std::nullopt : EvaluationMemberOwners(plan)[i]));
       }
       projected_literals = literal_projection;
     }
@@ -585,7 +599,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (postfix_marked) *postfix_marked = true;
       }
     }
-    visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,plan.class_projection.owners,
+    visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
     admit(use_budget.Bytes(),1); step(use_budget.Work());
     TreeCheckBudget sequence_budget({bytes, work});
@@ -649,7 +663,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           plan.operations[index].kind = EvaluationKind::kModuleGuard;
           continue;
         }
-        if (projected_op(index)) { plan.operations[index].kind = EvaluationKind::kClassProjection; continue; }
+        if (projected_op(index)) { plan.operations[index].kind = EvaluationKind::kMemberProjection; continue; }
         const auto shape = DescribeEvaluation(op.operation);
         if (const auto error = CheckArgumentSnapshot(graph, op)) return *error;
         if (!shape) {
@@ -936,6 +950,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.modules.capacity() * sizeof(ModuleEvaluation) +
         plan.class_initializers.capacity() * sizeof(ClassInitializerCall) +
         plan.class_projection.allocated_bytes +
+        plan.member_owners.capacity() * sizeof(std::optional<analysis::OpId>) +
+        plan.object_definitions.capacity() * sizeof(MemberDefinitionSite) +
         plan.class_definitions.capacity() * sizeof(ClassDefinitionSite) +
         plan.class_prototype_reads.capacity() * sizeof(ClassPrototypeRead) +
         plan.receiver_guards.capacity() * sizeof(analysis::OpId) +
@@ -993,6 +1009,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
 }
 std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     const analysis::ValueProgram& graph, std::span<const DeferredCellInitialization> declarations,
+    std::span<const MemberDefinitionSite> object_definitions,
     analysis::SemanticBudget budget, IncomingCells incoming, std::span<const FunctionBinding> functions,
     std::span<const ModuleEvaluation> modules, EvaluationFlow flow,
     std::span<const CellDemand> demands,
@@ -1042,7 +1059,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   bool precise = false;
   std::vector<analysis::OpId> unplaced;
   auto result = BuildEvaluationAttempt(
-      graph, declarations, {budget.bytes, allowance}, incoming, functions, modules, flow,
+      graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, self_order, prototype_reads, array_source, attempt,
       &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise, postfix, &marked, {}, &unplaced);
@@ -1064,7 +1081,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     std::sort(unplaced.begin(), unplaced.end(), [](analysis::OpId a, analysis::OpId b) { return a.value < b.value; });
     skip = retry;
     result = BuildEvaluationAttempt(
-        graph, declarations, {budget.bytes, allowance}, incoming, functions, modules, flow,
+        graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
         demands, initializers, closure_writes, definitions, receiver_guards,
         entry_demands, self_order, prototype_reads, array_source, attempt,
         &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise,
@@ -1085,7 +1102,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   if (!proposed || error == Error::kResourceLimit || error == Error::kWorkLimit) return result;
   const auto rejected_work = precise ? cost : allowance;
   auto fallback = BuildEvaluationAttempt(
-      graph, declarations, {budget.bytes, allowance}, incoming, functions, modules, flow,
+      graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, staging, &cost, &precise);
@@ -1162,9 +1179,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationPlan(
     const ClassSelfOrder* self_order,
     std::span<const ClassPrototypeRead> prototype_reads,
     ArraySourceInput arrays, const DerivedNativeProtocol* derived,
-    std::span<const DeferredCellInitialization> declarations) {
+    std::span<const DeferredCellInitialization> declarations,
+    std::span<const MemberDefinitionSite> object_definitions) {
   return BuildEvaluation(
-      graph, declarations, budget, incoming, functions, modules, EvaluationFlow::kNormal,
+      graph, declarations, object_definitions, budget, incoming, functions, modules, EvaluationFlow::kNormal,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, self_order, prototype_reads, arrays, {}, nullptr, derived);
 }
@@ -1173,10 +1191,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     std::span<const FunctionBinding> functions, std::span<const ModuleEvaluation> modules, std::span<const CellDemand> demands,
     std::span<const ClassInitializerCall> initializers, analysis::ClosureWrites closure_writes, ArraySourceInput arrays, std::span<const analysis::GuardedRead> guarded, const ForOfEvaluationInput* for_of,
     const ClassSelfOrder* self_order, std::span<const ClassDefinitionSite> definitions,
-    std::span<const DeferredCellInitialization> declarations) {
+    std::span<const DeferredCellInitialization> declarations,
+    std::span<const MemberDefinitionSite> object_definitions) {
   auto remaining = budget;
   {
-    auto original = BuildEvaluation(graph, declarations, remaining, incoming, functions, modules,
+    auto original = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
         EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, {}, {},
         self_order, {}, arrays, guarded, for_of);
     auto* plan = std::get_if<EvaluationPlan>(&original);
@@ -1201,7 +1220,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     // its arenas before retrying once from immutable inputs; charge all known
     // work and never reuse a failed attempt's unreported work allowance.
   }
-  auto expanded = BuildEvaluation(graph, declarations, remaining, incoming, functions, modules,
+  auto expanded = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
       EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, {}, {},
       self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection);
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
@@ -1236,7 +1255,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   const auto allowance = remaining.work / 2;
   std::uint64_t stage_work = 0;
   bool exact_stage_cost = false;
-  auto staged = BuildEvaluation(graph, declarations, {remaining.bytes - prior->allocated_bytes, allowance},
+  auto staged = BuildEvaluation(graph, declarations, object_definitions, {remaining.bytes - prior->allocated_bytes, allowance},
       incoming, functions, modules, EvaluationFlow::kPhased, demands, initializers,
       closure_writes, definitions, {}, {}, self_order, {}, arrays, guarded, for_of, nullptr,
       PhasePrefixDomain::kSelection, ExceptionStageDomain::kUniform, &stage_work, &exact_stage_cost);

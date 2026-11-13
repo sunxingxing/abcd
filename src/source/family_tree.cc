@@ -407,6 +407,9 @@ class FamilyTrees {
           Step(1); return !HasClassPrototypeKey(site, syntax.View(), syntax.syntax.names, syntax.syntax.texts);
         });
       }
+      const auto object_definitions = member.object_descriptors ?
+          std::span<const MemberDefinitionSite>(member.object_descriptors->sites) :
+          std::span<const MemberDefinitionSite>{};
       auto for_of=phase?phase->Phases().ForOfInput():std::optional<ForOfEvaluationInput>{};
       auto evaluated =
           phase
@@ -420,7 +423,7 @@ class FamilyTrees {
                                           array_source, guarded,
                                           for_of ? &*for_of : nullptr,
                                           phase->SelfOrder(),
-                                          phase->Phases().Classes().definitions, deferred[i])
+                                          phase->Phases().Classes().definitions, deferred[i], object_definitions)
               : BuildEvaluationPlan(
                     graph, left_,
                     i == 0 && !family.root_capture
@@ -437,7 +440,7 @@ class FamilyTrees {
                                            named_prototypes->reads)
                                      : std::span<const ClassPrototypeRead>{},
                     array_source,
-                    derived && derived->native ? &*derived->native : nullptr, deferred[i]);
+                    derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions);
       if (array_error) Fail(*array_error);
       if(auto* error=std::get_if<EvaluationFailure>(&evaluated);error&&error->evaluation.concurrent&&context.Concurrent()) {
         const auto detail=*error->evaluation.concurrent;auto located=context.Concurrent()->location;

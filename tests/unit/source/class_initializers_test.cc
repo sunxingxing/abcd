@@ -2,6 +2,7 @@
 #include "../../../src/source/class_self.h"
 #include "../../../src/source/class_definitions.h"
 #include "../../../src/source/evaluation_plan.h"
+#include "../../../src/source/evaluation_members.h"
 #include "../../../src/analysis/value_edits.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
@@ -13,7 +14,52 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 enum class AccessorCase { kValid, kWrongHome, kEscape, kNameFlag, kClassEscape, kPrototypeEscape, kBarrier, kUsedResult, kLaterClassUse, kLaterPrototypeUse, kPair, kEnvironment, kLaterBlock, kLaterPhi, kLaterLoop, kSplitInstall, kPureDiamond, kEffectDiamond, kPureLoop, kRepeatedInstall, kConditionalInstall, kBalancedEffects };
 enum class StaticTail { kNone, kValid, kSplit, kBarrier, kEscape, kWrongReceiver };
-void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool setter, AccessorCase kind = AccessorCase::kValid, bool ordinary = false, StaticTail tail = StaticTail::kNone, bool object = false, bool buffered = false) {
+void MixedMembers() {
+  std::vector<std::uint8_t> bytes;
+  const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
+  const auto word = [&](std::uint16_t n) { bytes.push_back(n); bytes.push_back(n >> 8); };
+  const auto save = [&](std::uint8_t r) { op(abc::Opcode::kSTA_V8); bytes.push_back(r); };
+  const auto load = [&](std::uint8_t r) { op(abc::Opcode::kLDA_V8); bytes.push_back(r); };
+  op(abc::Opcode::kLDHOLE); save(0);
+  for (const bool object : {false, true}) {
+    if (object) op(abc::Opcode::kCREATEEMPTYOBJECT);
+    else {
+      op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8);
+      bytes.push_back(0); word(7); word(9); word(0); bytes.push_back(0);
+    }
+    save(1);
+    op(abc::Opcode::kLDA_STR_ID16); word(15); save(2);
+    load(1); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8);
+    bytes.push_back(0); word(11); bytes.push_back(0); save(3);
+    op(abc::Opcode::kLDUNDEFINED); save(4);
+    op(abc::Opcode::kLDFALSE); op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
+    bytes.insert(bytes.end(), {1, 2, 3, 4});
+  }
+  load(1); op(abc::Opcode::kRETURN);
+  const auto body = test::Body(bytes);
+  const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 5));
+  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, 5, 0));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5, 0, {}));
+  auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
+  test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
+  const auto classes = std::get<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kClass));
+  const auto objects = std::get<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject));
+  test::Check(classes.sites.size() == 1 && objects.sites.size() == 1);
+  const std::array functions{FunctionBinding{*objects.sites.front().Method(abc::ClassMethodKind::kGetter), {1}}};
+  const auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, functions, {}, {}, {},
+      ClosureWrites::kUnknown, classes.sites, {}, {}, nullptr, {}, {}, nullptr, {}, objects.sites);
+  test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
+  const auto& plan = std::get<EvaluationPlan>(evaluated);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
+  for (const auto* sites : {&classes, &objects}) {
+    const auto& site = sites->sites.front();
+    test::Check(plan.member_owners[site.definition.value] == site.creation);
+    auto damaged = plan; damaged.member_owners[site.definition.value].reset();
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, damaged)));
+  }
+}
+
+void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool setter, AccessorCase kind = AccessorCase::kValid, bool ordinary = false, StaticTail tail = StaticTail::kNone, bool object = false, bool buffered = false, std::uint64_t* evaluation_work = nullptr) {
   std::vector<std::uint8_t> bytes;
   const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
   const auto word = [&](std::uint16_t n) { bytes.push_back(n); bytes.push_back(n >> 8); };
@@ -120,10 +166,19 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
     test::Check(std::get<MemberDefinitionError>(FindMemberDefinitions(graph, DefinitionReceiver::kObject, exact)) == MemberDefinitionError::kResourceLimit);
     if (candidate) {
       const auto projected = ProjectObjectDefinitions(graph, result.sites);
+      std::vector<FunctionBinding> functions;
+      for (std::size_t i = 0; i < graph.ops.size(); ++i)
+        if (graph.ops[i].life == ValueLife::kLive && std::holds_alternative<ValueFunctionCreation>(graph.ops[i].operation))
+          functions.push_back({{static_cast<std::uint32_t>(i)}, {static_cast<std::uint32_t>(functions.size() + 1)}});
+      const auto evaluate = [&](std::span<const MemberDefinitionSite> sites) {
+        return BuildEvaluationPlan(graph, {}, IncomingCells::kReject, functions, {}, {}, {},
+            ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {}, nullptr, {}, sites);
+      };
       if (kind == AccessorCase::kClassEscape || kind == AccessorCase::kBarrier || kind == AccessorCase::kUsedResult ||
           kind == AccessorCase::kConditionalInstall || kind == AccessorCase::kRepeatedInstall ||
           kind == AccessorCase::kEffectDiamond || kind == AccessorCase::kBalancedEffects) {
         test::Check(std::holds_alternative<MemberDefinitionError>(projected));
+        test::Check(std::holds_alternative<EvaluationFailure>(evaluate(result.sites)));
       } else {
         test::Check(std::holds_alternative<MemberDefinitionProjection>(projected));
         const auto& proof = std::get<MemberDefinitionProjection>(projected);
@@ -136,6 +191,35 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         test::Check(std::get<MemberDefinitionError>(ProjectObjectDefinitions(graph, result.sites, exact_projection)) == MemberDefinitionError::kResourceLimit);
         auto changed = result.sites; ++changed.front().order.value;
         test::Check(std::holds_alternative<MemberDefinitionError>(ProjectObjectDefinitions(graph, changed)));
+        auto evaluated = evaluate(result.sites);
+        test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
+        const auto& evaluation = std::get<EvaluationPlan>(evaluated);
+        if (evaluation_work) *evaluation_work = evaluation.work;
+        test::Check(evaluation.functions.size() == functions.size());
+        const auto verified = VerifyEvaluationPlan(graph, evaluation);
+        test::Check(std::holds_alternative<std::uint64_t>(verified));
+        if (count == 1) {
+          SemanticBudget exact_verify;
+          exact_verify.work = std::get<std::uint64_t>(verified);
+          test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, evaluation, exact_verify)));
+          --exact_verify.work;
+          test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(graph, evaluation, exact_verify)) == EvaluationError::kWorkLimit);
+        }
+        auto damaged = evaluation;
+        damaged.member_owners[result.sites.front().definition.value].reset();
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, damaged)));
+        damaged = evaluation; ++damaged.object_definitions.front().key.value;
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, damaged)));
+        damaged = evaluation; damaged.functions.pop_back();
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, damaged)));
+        damaged = evaluation;
+        damaged.operations[result.sites.front().definition.value].kind = EvaluationKind::kElidedPure;
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, damaged)));
+        test::Check(std::holds_alternative<EvaluationFailure>(evaluate({})));
+        // Cross-domain collision must not be accepted even with the same owner.
+        test::Check(std::get<MemberDefinitionError>(ProjectEvaluationMembers(
+            graph, proof.owners, result.sites, {})) == MemberDefinitionError::kInput);
+        std::cout << "object evaluation=" << count << " work=" << evaluation.work << '\n';
         std::cout << "object projection=" << count << " work=" << proof.work << '\n';
       }
     }
@@ -464,18 +548,25 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
 }
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--object-definitions") {
+    MixedMembers();
     for (const bool buffered : {false, true})
       for (const auto kind : {AccessorCase::kPureDiamond, AccessorCase::kPureLoop,
           AccessorCase::kConditionalInstall, AccessorCase::kRepeatedInstall,
           AccessorCase::kEffectDiamond, AccessorCase::kBalancedEffects,
           AccessorCase::kLaterClassUse, AccessorCase::kLaterBlock})
         Accessors(abc::ProfileId::kDynamic1206, 1, false, false, kind, false, StaticTail::kNone, true, buffered);
-    for (const auto count : {1U, 200U, 201U, 400U, 800U})
+    std::array<std::uint64_t, 5> previous{};
+    for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+      std::size_t index = 0;
       for (const auto kind : {AccessorCase::kValid, AccessorCase::kPair, AccessorCase::kSplitInstall})
         for (const bool setter : {false, true}) {
           if (setter && kind == AccessorCase::kPair) continue;
-          Accessors(abc::ProfileId::kDynamic1206, count, false, setter, kind, false, StaticTail::kNone, true);
+          std::uint64_t work = 0;
+          Accessors(abc::ProfileId::kDynamic1206, count, false, setter, kind, false, StaticTail::kNone, true, false, &work);
+          if (count >= 201) test::Check(work < 3 * previous[index]);
+          previous[index++] = work;
         }
+    }
     for (const auto kind : {AccessorCase::kWrongHome, AccessorCase::kEscape, AccessorCase::kNameFlag,
         AccessorCase::kClassEscape, AccessorCase::kBarrier, AccessorCase::kUsedResult})
       Accessors(abc::ProfileId::kDynamic1206, 1, false, false, kind, false, StaticTail::kNone, true);

@@ -57,6 +57,9 @@ class ForestBuilder {
   }
 
   ExpressionForest Build() {
+    // Object installation scheduling is not yet descriptor/source correspondence.
+    // Do not discard projected method events into a data-only literal forest.
+    Require(evaluation_.object_definitions.empty(), Error::kUnsupportedOperation);
     std::vector<std::uint8_t> predicates;
     std::vector<std::uint8_t> selected_edges;
     std::vector<std::optional<std::size_t>> logical_joins;
@@ -418,7 +421,7 @@ class ForestBuilder {
         if (evaluation_.operations[i].kind == EvaluationKind::kInitializer ||
             evaluation_.operations[i].kind == EvaluationKind::kNestedLiteral) return;
         if (evaluation_.operations[i].kind == EvaluationKind::kConcurrentNotification || evaluation_.operations[i].kind == EvaluationKind::kEnvironment ||
-            evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kClassProjection ||
+            evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kMemberProjection ||
             evaluation_.operations[i].kind == EvaluationKind::kArrayCursor) return;
         if(const auto* site=TemplateSite(evaluation_,{static_cast<std::uint32_t>(i)})) {
           TreeCheckBudget tpl_budget({bytes_,work_});auto quasis=std::allocate_shared<std::vector<TemplateQuasi>>(RecoveryAllocator<std::vector<TemplateQuasi>>{tpl_budget});tpl_budget.Array(*quasis,site->quasis.size());

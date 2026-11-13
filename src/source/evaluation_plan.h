@@ -198,6 +198,11 @@ struct EvaluationPlan {
   std::optional<HoleProtocol> holes;
   std::vector<ClassInitializerCall> class_initializers;
   ClassProjection class_projection;
+  // Separate inventories retain their receiver-domain proof. The merged owner
+  // index exists only when object definitions are requested; class-only plans
+  // reuse the class index. A projected event is not an ordinary function value.
+  std::vector<MemberDefinitionSite> object_definitions;
+  std::vector<std::optional<analysis::OpId>> member_owners;
   std::vector<ClassDefinitionSite> class_definitions;
   std::vector<ClassPrototypeRead> class_prototype_reads;
   analysis::ClosureWrites closure_writes = analysis::ClosureWrites::kUnknown;
@@ -435,6 +440,12 @@ struct EvaluationShape {
     return {};
   }
 };
+// Common consumer view of independently verified member ownership.
+[[nodiscard]] inline std::span<const std::optional<analysis::OpId>>
+EvaluationMemberOwners(const EvaluationPlan& plan) {
+  return plan.object_definitions.empty() ? std::span<const std::optional<analysis::OpId>>(plan.class_projection.owners)
+      : std::span<const std::optional<analysis::OpId>>(plan.member_owners);
+}
 // Scalar JS order or staged invocation inputs (callee, raw receiver, args).
 // Call syntax must separately prove reference binding and avoid direct eval;
 // this forest alone does not authorize a member call or extra receiver read.
@@ -615,7 +626,8 @@ BuildEvaluationPlan(
     std::span<const ClassPrototypeRead> prototype_reads = {},
     ArraySourceInput arrays = {},
     const DerivedNativeProtocol* derived = nullptr,
-    std::span<const DeferredCellInitialization> declarations = {});
+    std::span<const DeferredCellInitialization> declarations = {},
+    std::span<const MemberDefinitionSite> object_definitions = {});
 // Iteratively expands the proposed forest in the declared input order, checking
 // exact ordered occurrences and availability. Cross-phase expressions require
 // contiguous effect intervals and equal catch snapshots at their final roots.
@@ -637,7 +649,8 @@ BuildEvaluationPlan(
     analysis::ClosureWrites closure_writes = analysis::ClosureWrites::kUnknown, ArraySourceInput arrays = {},
     std::span<const analysis::GuardedRead> guarded = {}, const ForOfEvaluationInput* for_of = nullptr,
     const ClassSelfOrder* self_order = nullptr, std::span<const ClassDefinitionSite> definitions = {},
-    std::span<const DeferredCellInitialization> declarations = {});
+    std::span<const DeferredCellInitialization> declarations = {},
+    std::span<const MemberDefinitionSite> object_definitions = {});
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* for_of = nullptr);

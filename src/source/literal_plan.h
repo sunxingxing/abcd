@@ -99,8 +99,9 @@ inline bool IsStagedLiteral(const LiteralPlan* plan, analysis::OpId id) {
 // every assigned key already denotes a writable own buffer data property.
 // module_guards must be the unchanged IndexModuleEvaluations peer index;
 // standalone calls without it cannot fold late guarded module reads.
-// class_projection must be independently proved by ProjectClassMembers; it
-// excludes class member installations from ordinary object-literal ownership.
+// Projected member owners come from independently checked class/object
+// installation proofs (ProjectClassMembers / ProjectEvaluationMembers). They
+// exclude those member events from ordinary data-property literal ownership.
 // receiver_guards is the unchanged derived/captured receiver protocol proof.
 // Only its initialized checks can lie inside a native initializer interval;
 // the caller independently discharges their receiver origins and keeps PC anchors.
