@@ -24,11 +24,7 @@
           },
           {
             "domain": "abcd::source::TreeSemanticError",
-            "value": 0
-          },
-          {
-            "domain": "abcd::source::TreeFlowError",
-            "value": 4
+            "value": 5
           },
           {
             "domain": "abcd::source::TreeObligation",
@@ -189,6 +185,36 @@
         "class": "unproved",
         "method": 448,
         "reason": "tree_stage"
+      },
+      "prior_flow_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 9
+          },
+          {
+            "domain": "abcd::source::TreeSemanticError",
+            "value": 0
+          },
+          {
+            "domain": "abcd::source::TreeFlowError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::TreeObligation",
+            "value": 10
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 448,
+        "reason": "tree_stage",
+        "tree": {
+          "location": {
+            "method": 448
+          },
+          "obligation": 10
+        }
       }
     },
     {
@@ -215,11 +241,7 @@
           },
           {
             "domain": "abcd::source::TreeSemanticError",
-            "value": 0
-          },
-          {
-            "domain": "abcd::source::TreeFlowError",
-            "value": 4
+            "value": 5
           },
           {
             "domain": "abcd::source::TreeObligation",
@@ -380,6 +402,36 @@
         "class": "unproved",
         "method": 448,
         "reason": "tree_stage"
+      },
+      "prior_flow_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 9
+          },
+          {
+            "domain": "abcd::source::TreeSemanticError",
+            "value": 0
+          },
+          {
+            "domain": "abcd::source::TreeFlowError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::TreeObligation",
+            "value": 10
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 448,
+        "reason": "tree_stage",
+        "tree": {
+          "location": {
+            "method": 448
+          },
+          "obligation": 10
+        }
       }
     }
   ]

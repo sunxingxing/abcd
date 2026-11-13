@@ -4,6 +4,7 @@
 
 #include "../../../src/source/expression_forest.h"
 #include "../../../src/source/family_file.h"
+#include "../../../src/source/object_member_placements.h"
 #include "../../../src/source/runtime_name.h"
 #include "../../../src/source/syntax_resolution.h"
 #include "analysis/ssa_fixture.h"
@@ -119,6 +120,79 @@ void Run(const std::filesystem::path& path,
                     forest.bindings.cells[found->captures[c].value]);
     }
     test::Check(functions_seen == (scale ? 2U * *scale : 3U));
+    FunctionTree tree;
+    tree.owner = {};
+    tree.expressions = forest.expressions;
+    tree.properties = forest.properties;
+    tree.closure_captures = forest.closure_captures;
+    tree.names = syntax.syntax.names;
+    const auto placements = [&](const FunctionTree& input,
+                                analysis::SemanticBudget limit = {}) {
+      TreeFlow flow;
+      flow.expressions = forest.operations;
+      for (const auto& site : plan.sites)
+        for (const auto& method : site.Methods())
+          if (method.operation)
+            flow.expressions[method.operation->value].reset();
+      flow.initializers.resize(graph.ops.size());
+      flow.defined_properties.resize(input.properties.size());
+      for (auto cell : forest.bindings.cells) flow.cells.push_back(cell);
+      std::vector<std::uint8_t> allocations;
+      TreeCheckBudget budget(limit);
+      const auto count = IndexObjectMemberPlacements(graph, evaluation, input,
+                                                     flow, allocations, budget);
+      test::Check(count == input.properties.size() &&
+                  allocations[allocation.value]);
+      for (const auto& site : plan.sites) {
+        test::Check(flow.initializers[site.definition.value].has_value());
+        for (const auto& method : site.Methods())
+          if (method.operation)
+            test::Check(flow.expressions[method.operation->value] ==
+                        forest.operations[method.operation->value]);
+      }
+      return analysis::SemanticBudget{budget.Bytes(), budget.Work()};
+    };
+    const auto checked = placements(tree);
+    placements(tree, checked);
+    const auto refused = [&](const FunctionTree& input,
+                             analysis::SemanticBudget limit = {}) {
+      try {
+        placements(input, limit);
+        return false;
+      } catch (TreeFlowError) {
+        return true;
+      } catch (TreeStructureError) {
+        return true;
+      }
+    };
+    auto short_work = checked;
+    --short_work.work;
+    test::Check(refused(tree, short_work));
+    auto short_bytes = checked;
+    --short_bytes.bytes;
+    test::Check(refused(tree, short_bytes));
+    if (scale) std::cout << "placement_work=" << checked.work << '\n';
+    const auto getter = std::find_if(
+        tree.properties.begin(), tree.properties.end(),
+        [](const auto& p) { return p.kind == ObjectPropertyKind::kGetter; });
+    const auto getter_index =
+        static_cast<std::size_t>(getter - tree.properties.begin());
+    auto damaged = tree;
+    damaged.properties[getter_index].kind = ObjectPropertyKind::kSetter;
+    test::Check(refused(damaged));
+    damaged = tree;
+    std::get<FunctionExpr>(damaged.expressions[getter->value.value].expression)
+        .child = tree.owner;
+    test::Check(refused(damaged));
+    damaged = tree;
+    damaged.expressions[getter->value.value].origin =
+        tree.expressions[forest.operations[allocation.value]->value].origin;
+    test::Check(refused(damaged));
+    if (!tree.closure_captures.empty()) {
+      damaged = tree;
+      damaged.closure_captures.front() = SymbolId{UINT32_MAX};
+      test::Check(refused(damaged));
+    }
     auto missing = constants;
     missing.object_descriptors = nullptr;
     test::Check(std::holds_alternative<ExpressionFailure>(build(missing)));
