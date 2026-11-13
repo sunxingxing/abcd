@@ -4073,3 +4073,15 @@ compiled function/arrow/nested-arm cases cover retained TDZ closures and failed
 initializers. Early outer closure creation is still rejected if the proposed
 scope excludes its demand. No source-name, opcode or fixed CFG shape branch is
 added, and no original allocation event is erased.
+
+## Numeric conversion/update pair identity
+
+PostfixSource no longer derives a pair from equal blocks and a local operation
+scan. It reads a separately verified table backed by common def-use, successful
+availability and must-reach effect equations. The conversion and update remain
+distinct original events, including their exception ports. This removes only
+the pair-identity layout restriction; the existing normal consumer constraints
+and the phased-emission gap are not disguised as solved. A valid pair is not
+permission to duplicate ToNumeric, change old/new values, move a catch snapshot
+or ignore an intervening ordered event. Native tests exercise phase splitting,
+copies, register renaming and a real intervening debugger event.

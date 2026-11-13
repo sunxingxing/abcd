@@ -5,6 +5,7 @@
 #include "../analysis/value_edits.h"
 #include "abcd/analysis/exception_throw_domain.h"
 #include "assignment_values.h"
+#include "numeric_update.h"
 #include "derived_native_protocol.h"
 #include "environment_renewal_binding.h"
 #include "evaluation_aliases.h"
@@ -428,6 +429,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto module_copies = VerifyModuleCatchCopies(graph, plan, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&module_copies)) return *error;
     step(std::get<std::uint64_t>(module_copies));
+    { TreeCheckBudget numeric({bytes,work});VerifyNumericUpdates(graph,plan,numeric);admit(numeric.Bytes(),1);step(numeric.Work()); }
     { TreeCheckBudget members({bytes,work});VerifyMemberUpdates(graph,plan,members);admit(members.Bytes(),1);step(members.Work()); }
     {
       TreeCheckBudget stages({bytes, work});

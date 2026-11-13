@@ -5552,3 +5552,33 @@ bytes and work, and 200/201/400/800 geometric work. Four pinned compiler modes i
 `normal_deferred_scope` verify TDZ, escaped closures, failed initialization and
 independent activations at runtime. Broader same-scope lifting remains a gap:
 an outside closure demand is not made safe merely by dominance of the store.
+
+### Numeric conversion/update correspondence
+
+`numeric_update.cc` derives the ToNumeric producer of an increment/decrement
+from typed value operands and verified alias identities. One shared EffectOrder
+index, with required anchors for candidate conversion and update events, proves
+successful availability and mutual must-reach predecessor/successor equations.
+Pure copies/control splits do not need a new rule. An intervening ordered event,
+bypass or repeated execution cannot be hidden by matching physical OpId/PC or
+block order. Both original exceptional/commit events remain present; this is
+not a proof that numeric increment cannot throw.
+
+The normal postfix path now reads this indexed relation instead of scanning the
+operations between conversion and update for every query. Fresh verification
+rederives each supplied relation from original def-use and the common effect
+index. The existing old-value observation, new-value availability, inline-owner,
+source correspondence and exception checks remain separate. Phased tests can
+prove this relation, but phased postfix emission is still unsupported; the
+relation alone cannot replace its two original ports or catch snapshots.
+
+For I operations the extra census, anchor construction and table verification
+are O(I), with O(I) storage, plus the existing EffectOrder bound
+O((B+E) log B + U log U + I+V) time and O(B+E+I+U+V) storage. There is no per-update
+CFG walk or interval scan. All capacities and effect-index work are budgeted;
+normal plans without a postfix proposal allocate no relation table. This reuses
+the repository's must-reach/SCC and dominance implementation and license, with
+no added dependency. `numeric_update_tree_test` covers normal/phased graphs,
+copy/register/control-split variations, intervening debugger rejection, forged
+source IDs, exact/short budgets and 200/201/400 scaling alongside its existing
+old/new value, mutation and source-flow checks.
