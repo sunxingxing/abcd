@@ -204,7 +204,7 @@ class CompiledSources(unittest.TestCase):
      subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
      records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
      self.assertEqual(len(records),1);record=records[0]
-     if record['source_status']==3:
+     if record['source_status']==3 and 'expected_refusal' in fixture:
       self.assertEqual(record['source_failure'],fixture['expected_refusal'])
       self.assertFalse(record['source_complete']);self.assertNotIn('source',record)
       continue
