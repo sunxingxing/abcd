@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：整数回退的构造依赖定位（2026-11-14）
+
+- 对4bc2cf1a的独立default样例增加隔离诊断。ConstructionDependencies
+  的root17覆盖6个事件，原始支配区间也是6个；唯一bad节点为slot15，
+  Role::kOperation/EvaluationKind::kRoot，即提前保存的整数副本。
+  非遗漏字段、非效果事件数量不足，也不是optional predicate发现失败。
+- 公共PropagateLiterals在src/analysis/value_simplify.cc明确保留phi输入
+  的SSA身份。隔离实验放开该边界后，样例在transform_stage得到
+  ValueSimplifyError::kInvalidGraph；value_verify要求phi operand为ValueId。
+  因而不能直接把整数写入phi输入，不能绕过这一IR合同。
+- 下一实现方向需要保留ValueId及原始发生点：证明纯常量重新物化，或让
+  构造前缀显式拥有保留的定义。当前SelectionSnapshot只消费已保存值，
+  本身不消除构造作用域内的定义，也不能作为放宽Native检查的理由。
+  新变换必须核验原始rewrite/来源、可用性、使用次数及效果/异常顺序；
+  非常量getter、mutable phi与内部sentinel不得套用纯常量结论。
+- 本次没有生产/测试代码变更，未新增完整记录。隔离构建与执行均完成，
+  证据在`build/review/codex-big-next-selection/`的dependency-probe.log、
+  ready-probe.log、literal-probe.log及literal-probed/manifest.json；
+  未重复全套回归或恢复全量big/RSS。整体目标仍未完成。
+
 ## 当前推进：条件构造的提前保存整数回退（2026-11-14）
 
 - 当前14da37c9构建复查原12个定向记录，6个完整生成、6个仍拒绝；
