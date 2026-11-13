@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：定位成员 callee 与选择参数之间的 catch 保存冲突（2026-11-13，Codex）
+
+- 接续 `0ef9d0fe`，本轮是下一处实际阻塞的定位和独立复现，**没有新增引擎
+  修复或完整记录**。当前 CLI SHA-256 仍为
+  `f22758fcdd49ddaec5874bb6fba83bb3470cf17a0e0ff5fd6d16e158b0fdfa0c`。
+- record **9288461**、method **9289285** 的 TreePrintError:0 来自
+  PrepareClassNames → PrepareSourceVariables → PlanBindingInitializers →
+  CurrentProjection → VerifyExceptionStageRecovery。实际首次失败在到达定义
+  核验，非打印 token：point780/binding26 预期 definition47，实际为48。
+- draft stmt58/59 分别是保存 expr288/290，stmt60 才是调用结果赋值 expr313。
+  两个保存均读取私有 symbol14，原始 ValueId120 相同，但 entry 分别为
+  op274 和279。root164 是 member callee，root172 是调用；调用参数为
+  logical-or expr171，含原生保存前缀。后一个参数入口保存先于 callee 求值
+  发出，遮蔽前一个快照；不能直接删除 reaching-definition 核验来接受它。
+- 新的固定 `selection_catch_snapshot/unresolved-call.js` / default ABC
+  以 `o.target.m(o.arg || '')` 独立复现同一检查失败：point112/binding9
+  预期 definition12、实际13。编译器、源码、ABC hash 和命令已写入 manifest
+  的 unresolved_probes；它不是通过夹具，未增加 89 组/221 ABC 的通过计数。
+  scratch 的成员 &&、成员 || 非空 RHS 同样拒绝；普通嵌套调用/成员读取通过。
+  flag 条件参数在更早 census 阶段拒绝，不能混称为同一个根因。
+- 下一步需将共享保存的原始 entry、当前求值入口与 callee/参数的 reference
+  语义统一建模，或提供公共的动态快照等价证明。直接给整个 callee 加逗号
+  会失去 receiver，给整个 call 加前缀会提前参数保存；相同原始 ValueId
+  也不能独立证明循环动态实例、生命周期、可用性和异常时可见值相同。
+- 证据根 `build/review/codex-big-selected-print/`：trace-all、reaching-actual、
+  original、tree-values、argument、entry、probes、member-probes、pinned-before、
+  pinned-debug、identities。单文件 O0 调试对象链接当前库；最终 CLI、原始
+  big.abc 未修改。最近整包仍为完整12,210、拒绝1,709、非执行55；无引擎
+  变化故未重跑整包/固定回归，广域 full-corpus/RSS 继续暂停。目标保持进行中。
+
 ## big.abc：在选择表达式内部保留共享 catch 保存（2026-11-13，Codex）
 
 - 接续 `82060a92`。生成器用带去重的公共表达式归属遍历标记 selected operands，

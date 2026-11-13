@@ -66,5 +66,22 @@
       ]
     }
   ],
-  "unresolved_probes": []
+  "unresolved_probes": [
+    {
+      "path": "tests/fixtures/isa/selection_catch_snapshot/unresolved-call-default.abc",
+      "sha256": "ce52d4f993cdf85dc72d34513b341d27b20d039825f5972455dbedf5c11a278d",
+      "source": "tests/fixtures/isa/selection_catch_snapshot/unresolved-call.js",
+      "source_sha256": "487ba4f4ff744d79b70a0a3ca513651ff340442ef3029d73a5843bf6d7c3b4a5",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=selection_catch_snapshot/unresolved-call",
+        "--source-file=unresolved-call.js",
+        "--output=tests/fixtures/isa/selection_catch_snapshot/unresolved-call-default.abc",
+        "tests/fixtures/isa/selection_catch_snapshot/unresolved-call.js"
+      ],
+      "gap": "Member callee followed by a selected argument: sequential catch saves precede callee evaluation; fresh stage recovery observes a later save instead of the original expected definition. Still refused; not a passing fixture."
+    }
+  ]
 }
