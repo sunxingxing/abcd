@@ -5,6 +5,22 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：正常结果赋值节点构造（2026-11-14）
+
+- 新增内部ResultStageExpressions构造器，消费已验证的物理保存索引，将原始结果
+  RHS包入私有catch槽赋值，并返回按物理写入索引的唯一ExprId。原RHS不复制，
+  多槽按内到外构造；构造容量由调用方预先准入。
+- Reference消费位置不能替换成赋值的普通值，明确拒绝；缺失/重复生产者、错误
+  catch绑定身份及容量不足均拒绝。无保存的Reference保持原表达式。
+- 这是表达式节点构造组件，还没有接入默认ForestBuilder/TreeEdgeFlow；接下来须
+  同时剥离对应旧throw前保存、建立正常结果的原始定义及每个throw覆盖关系，才能
+  运行实际恢复。不能把该构造器的原生测试当成big反编译完成或源码运行差分。
+- 已重新编译/链接使用新增头的原生测试，3/3定向回归1.289秒通过；正反编号、多槽、
+  空保存、重复/遗漏/Reference/错绑定/容量反例及200/201/400/800、exact/少一预算通过。
+  git diff --check通过。
+- 本轮证据目录：`build/review/codex-big-result-stage-expressions/`。完整记录数尚无增加，
+  未执行全量big导出、全量构建或RSS复测，暂停广泛语料未恢复。
+
 ## 当前推进：正常保存到原始copy的对应索引（2026-11-14）
 
 - IndexExceptionResultStages先独立重证给定方案，再按producer/slot产生确定顺序的

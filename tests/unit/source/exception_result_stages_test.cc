@@ -2,6 +2,7 @@
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/flow_definition_index.h"
 #include "../../../src/source/flow_definitions.h"
+#include "../../../src/source/result_stage_expressions.h"
 #include "analysis/ssa_fixture.h"
 
 namespace {
@@ -9,7 +10,76 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 enum class Repeat { kNone, kReinitialize, kStale };
-struct StageWork { std::uint64_t build, index; };
+void EmitStages(const ExceptionResultStageIndex& index, std::uint32_t slots, TreeCheckBudget& budget,
+    bool mutations = false) {
+  ExpressionForest forest;
+  forest.origins.push_back(EntryOrigin{});
+  for (std::uint32_t i = 0; i < slots; ++i) {
+    forest.bindings.catch_slots.push_back(SymbolId{i});
+    forest.bindings.symbols.push_back(CatchSlotBinding{CatchSlotId{i}});
+  }
+  forest.bindings.symbols.push_back(ParameterBinding{0});
+  // Caller admits raw syntax and all additional normal-save nodes before
+  // construction; no vector growth is hidden in the emitting operation.
+  forest.expressions.reserve(1 + index.producers.size() + index.writes.size());
+  forest.expressions.push_back({SymbolExpr{SymbolId{slots}}, TreeOriginId{0}});
+  for (std::size_t i = 0; i < index.producers.size(); ++i)
+    forest.expressions.push_back({CallExpr{ExprId{0}, {0, 0}, CallReference::kValue}, TreeOriginId{0}});
+  ResultStageExpressions emitter(index, forest, budget);
+  if (mutations && !index.writes.empty()) {
+    const auto producer = index.writes.front().producer;
+    const auto before = forest.expressions.size();
+    bool rejected = false;
+    try { (void)emitter.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kReference); }
+    catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+    test::Check(rejected && forest.expressions.size() == before);
+    rejected = false;
+    try { (void)emitter.Finish(); }
+    catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+    test::Check(rejected);
+    const auto symbol = forest.bindings.catch_slots[index.writes.front().slot.value];
+    const auto saved = forest.bindings.symbols[symbol.value];
+    forest.bindings.symbols[symbol.value] = ParameterBinding{0};
+    rejected = false;
+    try { (void)emitter.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kValue); }
+    catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+    test::Check(rejected && forest.expressions.size() == before);
+    forest.bindings.symbols[symbol.value] = saved;
+    ExpressionForest cramped = forest;
+    // Fill every already admitted slot; Emit must not grow this vector.
+    cramped.expressions.resize(cramped.expressions.capacity(), cramped.expressions.front());
+    ResultStageExpressions no_capacity(index, cramped, budget);
+    rejected = false;
+    try { (void)no_capacity.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kValue); }
+    catch (TreeStructureError error) { rejected = error == TreeStructureError::kResourceLimit; }
+    test::Check(rejected);
+  }
+  for (std::size_t i = 0; i < index.producers.size(); ++i) {
+    const OpId producer{static_cast<std::uint32_t>(i)};
+    const ExprId raw{producer.value + 1}; const auto range = index.producers[i];
+    auto result = emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kValue);
+    for (std::size_t j = range.count; j; --j) {
+      const auto& assignment = std::get<AssignmentExpr>(forest.expressions[result.value].expression);
+      test::Check(std::get<SymbolTarget>(assignment.target).symbol ==
+          forest.bindings.catch_slots[index.writes[range.first + j - 1].slot.value]);
+      result = assignment.value;
+    }
+    test::Check(result == raw && std::holds_alternative<CallExpr>(forest.expressions[raw.value].expression));
+    if (range.count && mutations) {
+      bool rejected = false;
+      try { (void)emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kValue); }
+      catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+      test::Check(rejected);
+    } else if (!range.count) test::Check(emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kReference) == raw);
+  }
+  const auto assignments = emitter.Finish();
+  test::Check(assignments.size() == index.writes.size());
+  for (std::size_t i = 0; i < assignments.size(); ++i) {
+    const auto& assignment = std::get<AssignmentExpr>(forest.expressions[assignments[i].value].expression);
+    test::Check(std::get<SymbolTarget>(assignment.target).symbol == forest.bindings.catch_slots[index.writes[i].slot.value]);
+  }
+}
+struct StageWork { std::uint64_t build, index, emit; };
 StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat repeat = Repeat::kNone) {
   // Two result commits followed by two calls. A later demand for the new
   // result does not justify overwriting an earlier demand for the old result.
@@ -61,6 +131,22 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
   }
   TreeCheckBudget index_budget({});
   const auto index = IndexExceptionResultStages(graph, plan, block(0), stages, index_budget);
+  TreeCheckBudget emission_budget({}); EmitStages(index, slots, emission_budget);
+  TreeCheckBudget exact_emission({emission_budget.Bytes(), emission_budget.Work()}); EmitStages(index, slots, exact_emission);
+  TreeCheckBudget mutations({}); EmitStages(index, slots, mutations, true);
+  for (bool work : {false, true}) {
+    if (!emission_budget.Bytes() && !work) continue;
+    bool rejected = false;
+    try {
+      TreeCheckBudget short_budget({emission_budget.Bytes() - !work, emission_budget.Work() - work});
+      EmitStages(index, slots, short_budget);
+    } catch (TreeStructureError error) {
+      rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
+    }
+    test::Check(rejected);
+  }
+  if (!reverse && !competing && repeat == Repeat::kNone)
+    std::cout << "emit " << slots << " work " << emission_budget.Work() << " bytes " << emission_budget.Bytes() << '\n';
   test::Check(index.producers.size() == graph.ops.size() && index.copies.size() == plan.phis->copies.size());
   test::Check(index.writes.size() == stages.writes.size());
   std::size_t owned = 0;
@@ -195,7 +281,7 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
   test::Check(absent.slots[0] == ExceptionResultStageStatus::kNoDemand);
   const auto absent_index = IndexExceptionResultStages(graph, plan, block(0), absent, absent_budget);
   for (std::size_t i = 0; i < absent_index.copies.size(); i += slots) test::Check(!absent_index.copies[i]);
-  return {budget.Work(), index_budget.Work()};
+  return {budget.Work(), index_budget.Work(), emission_budget.Work()};
 }
 void BatchDefinitions() {
   RecoveryFlow flow;
@@ -245,7 +331,8 @@ int main() {
     for (const std::uint32_t count : {1U, 200U, 201U, 400U, 800U}) {
       const auto work = ResultStages(count, reverse, competing);
       std::cout << "stages " << count << " reverse " << reverse << " competing " << competing << " work " << work.build << "\n";
-      if (count >= 400) test::Check(work.build < previous.build * 3 && work.index < previous.index * 3);
+      if (count >= 400) test::Check(work.build < previous.build * 3 && work.index < previous.index * 3 &&
+          work.emit < previous.emit * 3);
       previous = work;
     }
   }
