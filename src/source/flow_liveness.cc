@@ -1,4 +1,5 @@
 #include "flow_liveness.h"
+#include "flow_definition_index.h"
 #include "recovery_scratch.h"
 #include <algorithm>
 #include <set>
@@ -8,7 +9,7 @@ namespace {
 enum class Roots { kAllReads, kObservable };
 struct LivenessResult { FlowLiveness liveness; std::vector<std::uint8_t> retained; };
 std::variant<LivenessResult,TreeStructureError> Solve(
-    const RecoveryFlow& flow,Roots roots,analysis::SemanticBudget allowance, std::span<const LiveBinding> queries = {}) {
+    const RecoveryFlow& flow,Roots roots,analysis::SemanticBudget allowance, std::span<const LiveBinding> queries = {}, const FlowDefinitionIndex* batches = nullptr) {
   using Error=TreeStructureError;
   try {
     TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);LivenessResult result;
@@ -117,7 +118,8 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       const auto fact=pending.back();pending.pop_back();budget.Step();
       for(auto edge=flow.events[fact.point.value].incoming;edge;edge=flow.edges[*edge].incoming) {
         budget.Step();const auto predecessor=flow.edges[*edge].from;
-        const auto& event=flow.events[predecessor.value];const auto definition=event.definition;
+        const auto& event=flow.events[predecessor.value];
+        const auto definition=batches?batches->Find(predecessor,fact.binding,budget):event.definition;
         const auto transfer=flow.TransferBinding(fact.binding,flow.edges[*edge]);
         if(transfer!=FlowUnitTransfer::kPreserved&&roots==Roots::kAllReads)unavailable.insert(fact);
         if(transfer==FlowUnitTransfer::kEnded) {
@@ -148,6 +150,13 @@ std::variant<LivenessResult,TreeStructureError> Solve(
 std::variant<FlowLiveness,TreeStructureError> AnalyzeFlowLiveness(
     const RecoveryFlow& flow,analysis::SemanticBudget allowance, std::span<const LiveBinding> queries) {
   auto solved=Solve(flow,Roots::kAllReads,allowance,queries);
+  if(const auto* error=std::get_if<TreeStructureError>(&solved))return *error;
+  return std::move(std::get<LivenessResult>(solved).liveness);
+}
+std::variant<FlowLiveness,TreeStructureError> AnalyzeFlowLiveness(
+    const RecoveryFlow& flow,const FlowDefinitionIndex& batches,analysis::SemanticBudget allowance,
+    std::span<const LiveBinding> queries) {
+  auto solved=Solve(flow,Roots::kAllReads,allowance,queries,&batches);
   if(const auto* error=std::get_if<TreeStructureError>(&solved))return *error;
   return std::move(std::get<LivenessResult>(solved).liveness);
 }

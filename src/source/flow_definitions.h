@@ -39,5 +39,8 @@ struct FlowReadCoverage {
 [[nodiscard]] std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
     const RecoveryFlow&,const FlowLiveness&,analysis::SemanticBudget = {},
     std::span<const LiveBinding> queries = {});
+[[nodiscard]] std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
+    const RecoveryFlow&, const FlowLiveness&, const FlowDefinitionIndex&,
+    analysis::SemanticBudget = {}, std::span<const LiveBinding> queries = {});
 }
 #endif

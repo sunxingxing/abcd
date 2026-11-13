@@ -1,0 +1,138 @@
+#include "../../../src/source/exception_result_stages.h"
+#include "../../../src/source/evaluation_plan.h"
+#include "../../../src/source/flow_definition_index.h"
+#include "../../../src/source/flow_definitions.h"
+#include "analysis/ssa_fixture.h"
+
+namespace {
+using namespace abcd;
+using namespace abcd::analysis;
+using namespace abcd::source;
+enum class Repeat { kNone, kReinitialize, kStale };
+std::uint64_t ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat repeat = Repeat::kNone) {
+  // Two result commits followed by two calls. A later demand for the new
+  // result does not justify overwriting an earlier demand for the old result.
+  constexpr std::uint32_t kBlocks = 9, kOperations = 4;
+  const auto block = [&](std::uint32_t id) { return WorkBlockId{reverse ? kBlocks - id - 1 : id}; };
+  ValueProgram graph;
+  graph.blocks.resize(kBlocks); graph.phases.resize(kBlocks); graph.ops.resize(kOperations);
+  for (std::uint32_t i = 0; i < kOperations; ++i) {
+    graph.ops[i].block = block(i * 2);
+    graph.phases[block(i * 2).value].phase = ExceptionPhase::kBefore;
+    graph.phases[block(i * 2).value].operation = OpId{i};
+    graph.phases[block(i * 2 + 1).value].phase = ExceptionPhase::kCommit;
+    graph.phases[block(i * 2 + 1).value].operation = OpId{i};
+  }
+  graph.phases[block(8).value].phase = ExceptionPhase::kCatch;
+  for (std::uint32_t i = 0; i < 2; ++i) {
+    graph.values.push_back({OpResult{OpId{i}, block(i * 2 + 1)}, ValueKinds::Language(), {}});
+    graph.ops[i].result = ValueId{i};
+  }
+  for (std::uint32_t i = 0; i < 7; ++i)
+    graph.edges.push_back({block(i), block(i + 1), FlowEdgeKind::kFallthrough, 0});
+  if (repeat != Repeat::kNone)
+    graph.edges.push_back({block(7), block(repeat == Repeat::kReinitialize ? 0 : 2), FlowEdgeKind::kFallthrough, 0});
+  EvaluationPlan plan; plan.phis.emplace(); plan.exceptions.emplace();
+  plan.exceptions->slots.resize(slots);
+  for (std::uint32_t i = 1; i < kOperations; ++i) {
+    const EdgeId edge{static_cast<std::uint32_t>(graph.edges.size())};
+    graph.edges.push_back({block(i * 2), block(8), FlowEdgeKind::kException, 0});
+    graph.exceptional_exits.push_back({OpId{i}, {}, LanguageEffect::kNone, {}});
+    plan.phis->bundles.push_back({edge, (i - 1) * slots, slots, {}, {}});
+    plan.exceptions->placements.push_back(ThrowCopies{edge, OpId{i}, block(8)});
+    for (std::uint32_t slot = 0; slot < slots; ++slot) {
+      const bool old = i == 1 || (competing && slot == 0 && i == 2);
+      plan.phis->copies.push_back({ValueId{slot}, ValueId{old ? 0U : 1U}});
+      plan.exceptions->staging.push_back(CatchSlotId{slot});
+    }
+  }
+  TreeCheckBudget budget({});
+  const auto stages = BuildExceptionResultStages(graph, plan, block(0), budget);
+  test::Check(stages.slots.size() == slots);
+  test::Check(stages.writes.size() == (repeat == Repeat::kStale ? 0 : 2 * (slots - competing)));
+  for (std::uint32_t slot = 0; slot < slots; ++slot)
+    test::Check(stages.slots[slot] == ((competing && slot == 0) || repeat == Repeat::kStale ?
+        ExceptionResultStageStatus::kUnproven : ExceptionResultStageStatus::kProven));
+  for (const auto& write : stages.writes) {
+    test::Check(write.producer == OpId{write.value.value});
+    test::Check(write.commit == block(write.value.value * 2 + 1));
+  }
+  TreeCheckBudget exact({budget.Bytes(), budget.Work()});
+  (void)BuildExceptionResultStages(graph, plan, block(0), exact);
+  for (const bool work : {false, true}) {
+    bool rejected = false;
+    try {
+      TreeCheckBudget short_budget({budget.Bytes() - !work, budget.Work() - work});
+      (void)BuildExceptionResultStages(graph, plan, block(0), short_budget);
+    } catch (TreeStructureError error) {
+      rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
+    }
+    test::Check(rejected);
+  }
+  // A value demanded before its first successful commit is never initialized
+  // by the exceptional path of that producer.
+  plan.phis->copies[0].source = ValueId{1};
+  TreeCheckBudget missing_budget({});
+  const auto missing = BuildExceptionResultStages(graph, plan, block(0), missing_budget);
+  test::Check(missing.slots[0] == ExceptionResultStageStatus::kUnproven);
+  plan.phis->copies[0].source = SpecialValue::kUndefined;
+  TreeCheckBudget literal_budget({});
+  const auto literal = BuildExceptionResultStages(graph, plan, block(0), literal_budget);
+  test::Check(literal.slots[0] == ExceptionResultStageStatus::kUnproven);
+  return budget.Work();
+}
+void BatchDefinitions() {
+  RecoveryFlow flow;
+  flow.events.resize(5); flow.bindings.resize(2);
+  for (auto& binding : flow.bindings) {
+    binding.kind = BindingKind::kCompilerTemporary; binding.exposure = FlowBindingExposure::kPrivate;
+  }
+  for (const auto point : {FlowPoint{0}, FlowPoint{2}})
+    for (const auto binding : {SymbolId{0}, SymbolId{1}})
+      flow.definitions.push_back({point, binding, FlowDefinitionKind::kAssignment});
+  const auto edge = [&](std::uint32_t from, std::uint32_t to, FlowCompletion completion) {
+    const auto id = flow.edges.size();
+    flow.edges.push_back({FlowPoint{from}, FlowPoint{to}, completion,
+        flow.events[to].incoming, flow.events[from].outgoing});
+    flow.events[to].incoming = id; flow.events[from].outgoing = id;
+  };
+  edge(0, 1, FlowCompletion::kNormal); edge(1, 2, FlowCompletion::kNormal);
+  edge(2, 3, FlowCompletion::kNormal); edge(1, 4, FlowCompletion::kThrow);
+  std::vector<LiveBinding> queries;
+  for (const auto point : {FlowPoint{2}, FlowPoint{3}, FlowPoint{4}})
+    for (const auto binding : {SymbolId{0}, SymbolId{1}}) queries.push_back({point, binding});
+  TreeCheckBudget budget({}); const FlowDefinitionIndex batches(flow, budget);
+  const auto live = AnalyzeFlowLiveness(flow, batches, {}, queries);
+  test::Check(std::holds_alternative<FlowLiveness>(live));
+  const auto built = AnalyzeFlowDefinitions(flow, std::get<FlowLiveness>(live), batches, {}, queries);
+  test::Check(std::holds_alternative<FlowDefinitions>(built));
+  const auto& facts = std::get<FlowDefinitions>(built).reads;
+  test::Check(facts.size() == queries.size());
+  for (std::size_t i = 0; i < queries.size(); ++i) {
+    // Queries at the committing point still see INCOMING values. Its outgoing
+    // normal route sees both new values; the bypassing throw sees both old ones.
+    const auto expected = queries[i].binding.value + (queries[i].point == FlowPoint{3} ? 2 : 0);
+    test::Check(facts[i] == ReachingDefinition{queries[i].point, FlowDefinitionId{expected}});
+  }
+  // Two definitions of one binding at the same point have no defined order.
+  flow.definitions.push_back(flow.definitions.front());
+  bool rejected = false;
+  try { const FlowDefinitionIndex duplicate(flow, budget); }
+  catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+  test::Check(rejected);
+}
+}  // namespace
+int main() {
+  BatchDefinitions();
+  for (bool reverse : {false, true}) for (bool competing : {false, true}) {
+    std::uint64_t previous = 0;
+    for (const std::uint32_t count : {1U, 200U, 201U, 400U, 800U}) {
+      const auto work = ResultStages(count, reverse, competing);
+      std::cout << "stages " << count << " reverse " << reverse << " competing " << competing << " work " << work << "\n";
+      if (count >= 400) test::Check(work < previous * 3);
+      previous = work;
+    }
+  }
+  for (bool reverse : {false, true}) for (auto repeat : {Repeat::kReinitialize, Repeat::kStale})
+    for (auto count : {1U, 201U}) (void)ResultStages(count, reverse, false, repeat);
+}

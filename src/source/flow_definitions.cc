@@ -1,4 +1,5 @@
 #include "flow_definitions.h"
+#include "flow_definition_index.h"
 #include "recovery_scratch.h"
 #include <algorithm>
 #include <set>
@@ -32,9 +33,9 @@ std::variant<FlowReadCoverage,TreeStructureError> AnalyzeFlowReadCoverage(
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
 }
-std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
+static std::variant<FlowDefinitions,TreeStructureError> SolveDefinitions(
     const RecoveryFlow& flow,const FlowLiveness& live,analysis::SemanticBudget allowance,
-    std::span<const LiveBinding> queries) {
+    std::span<const LiveBinding> queries, const FlowDefinitionIndex* batches) {
   using Error=TreeStructureError;
   try {
     TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);
@@ -68,7 +69,8 @@ std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
       const auto binding=flow.definitions[fact.definition.value].binding;
       const auto& event=flow.events[fact.point.value];
       if(event.read==binding || std::binary_search(observed.begin(), observed.end(), LiveBinding{fact.point,binding}, query_less))reads.insert(fact);
-      if(event.definition&&flow.definitions[event.definition->value].binding==binding)continue;
+      const auto definition=batches?batches->Find(fact.point,binding,budget):event.definition;
+      if(definition&&flow.definitions[definition->value].binding==binding)continue;
       for(auto edge=event.outgoing;edge;edge=flow.edges[*edge].outgoing) {
         budget.Step();if(flow.TransferBinding(binding,flow.edges[*edge])!=FlowUnitTransfer::kEnded)
           add({flow.edges[*edge].to,fact.definition});
@@ -80,4 +82,15 @@ std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
   } catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}
 }
+std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
+    const RecoveryFlow& flow,const FlowLiveness& live,analysis::SemanticBudget allowance,
+    std::span<const LiveBinding> queries) {
+  return SolveDefinitions(flow,live,allowance,queries,nullptr);
+}
+std::variant<FlowDefinitions,TreeStructureError> AnalyzeFlowDefinitions(
+    const RecoveryFlow& flow,const FlowLiveness& live,const FlowDefinitionIndex& batches,
+    analysis::SemanticBudget allowance,std::span<const LiveBinding> queries) {
+  return SolveDefinitions(flow,live,allowance,queries,&batches);
+}
+
 }
