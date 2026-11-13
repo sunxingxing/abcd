@@ -209,6 +209,9 @@ class CompiledSources(unittest.TestCase):
  def test_normal_nullish_conditional_argument_boundary(self):
   self.check_optional_call_fixture('normal_nullish_conditional_argument')
 
+ def test_module_guarded_literal_arm(self):
+  self.check_optional_call_fixture('module_guarded_literal_arm')
+
  def test_conditional_numeric_fallback_boundary(self):
   self.check_optional_call_fixture('conditional_numeric_fallback')
 
@@ -218,6 +221,9 @@ class CompiledSources(unittest.TestCase):
  def check_optional_call_fixture(self,name):
   manifest=json.loads((ROOT/'tests/fixtures/isa'/name/'manifest.json').read_text())
   harness=ROOT/'tests/integration'/(name+'.mjs')
+  dependencies=[ROOT/item['path'] for item in manifest.get('oracle_dependencies',[])]
+  for item in manifest.get('oracle_dependencies',[]):
+   self.assertEqual(sha(ROOT/item['path']),item['sha256'])
   with tempfile.TemporaryDirectory() as temporary:
    for i,fixture in enumerate(manifest['fixtures']):
     with self.subTest(fixture=fixture['path']):
@@ -236,7 +242,7 @@ class CompiledSources(unittest.TestCase):
      emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      observed=json.loads(subprocess.check_output(['node',harness,source,emitted],text=True,timeout=60))
      self.assertTrue(observed['decompiled'])
-     record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[harness])
+     record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[harness,*dependencies])
 
  def test_optional_tail_control_boundary(self):
   # Forward regions solve ownership, but guarded member calls still require

@@ -2,6 +2,7 @@
 #include "assignment_values.h"
 #include "evaluation_aliases.h"
 #include "cell_evaluation.h"
+#include "module_evaluation.h"
 #include "tree_checks.h"
 namespace abcd::source {
 namespace {
@@ -36,6 +37,15 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
   budget.Array(incoming_, graph.blocks.size());
   const auto retained = budget.ActiveBytes();
   {
+    const auto indexed = IndexModuleEvaluations(graph, plan.modules, budget.Remaining());
+    const auto* modules = std::get_if<ModuleEvaluationIndex>(&indexed);
+    if (!modules) {
+      const auto error = std::get<EvaluationFailure>(indexed);
+      if (error == EvaluationError::kWorkLimit) throw TreeStructureError::kWorkLimit;
+      if (error == EvaluationError::kResourceLimit) throw TreeStructureError::kResourceLimit;
+      throw TreeStructureError::kOwnership;
+    }
+    budget.Admit(modules->allocated_bytes, 1); budget.Step(modules->work);
     // Op and phi nodes are distinct identities. Original incoming uses connect
     // to the phi, never directly to the op that eventually consumes its value.
     using Node = std::variant<OpId, ValueId>;
@@ -66,6 +76,12 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
         const auto point = dominators_.nodes[op.block.value].begin;
         totals[i] = {1, point, point, false}; ++prefix_[point + 1];
       }
+      // A module guard remains an event owned by its verified read. Counting
+      // it as an unrelated root loses an otherwise closed operand forest;
+      // dropping it would lose the guard's exceptional obligation. The common
+      // module index validates the original pair before this ownership edge.
+      if (placement.kind == EvaluationKind::kModuleGuard && !modules->peers.empty() && modules->peers[i])
+        parents[i] = *modules->peers[i];
       // Any verified expression yielding this phi input can own an arm.
       // Coverage counts its full native operand forest against the dominated
       // region; the producer's operation kind is not a syntax admission list.
