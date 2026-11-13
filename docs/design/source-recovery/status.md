@@ -5,6 +5,21 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 访问器部分描述符语义核验（2026-11-14）
+
+- 从锁定的ets_runtime f04900cf提交核验ExtractObjectDatas和
+  RuntimeDefineGetterSetterByValue；本机checkout的HEAD不同，未用其
+  作为版本依据。ACCESSOR是AccessorData；undefined getter/setter在
+  更新描述符中表示缺席，保留已有另一半，不是清空。普通对象与类的
+  enumerable也不同。证据及恢复义务见docs/reference/object-accessors.md。
+- 扩展buffered_object_accessors，重复getter跨setter安装保留setter与
+  首次插入键顺序。默认/O0重新编译、更新hash及拒绝位置；独立模型
+  80场景/4负例通过，定向测试1/1通过（0.060s）。证据
+  build/review/codex-big-object-accessors/descriptor-merge/test.log。
+- 当前缺口横跨常量描述符、私有构造及family绑定；kMethodBody可复用
+  分析入口，但不能把类owner/非枚举投影直接用于对象。生产接受范围
+  未扩大，无新增完整记录；全量big/RSS及暂停语料未恢复。
+
 ## 对象缓冲区访问器缺口样例（2026-11-14）
 
 - ThemeManager的4377434 pc9常量池含Accessor占位，随后安装getter。

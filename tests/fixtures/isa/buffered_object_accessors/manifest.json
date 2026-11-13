@@ -4,8 +4,8 @@
     {
       "path": "tests/fixtures/isa/buffered_object_accessors/default.abc",
       "source": "tests/fixtures/isa/buffered_object_accessors/source.js",
-      "sha256": "78d5a3d41857040f1fd3b027ddfe425a6e03f3af7ff45a7ebcdb6ef502debc6b",
-      "source_sha256": "7f5f434887042ef4269cb71c60321204cc52b3838a37f3a52186fc5417f7e588",
+      "sha256": "c59da03e949c164baaa69a5bcdfb779d2ca07c151b412896a7103640589077cf",
+      "source_sha256": "8d8e7531ca0819926a2ac8d095c33b00a8649eb36c28f3a8d5ed9974deaf0aa3",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
@@ -29,9 +29,9 @@
         ],
         "causes_truncated": false,
         "class": "unproved",
-        "creation_method": 420,
+        "creation_method": 448,
         "creation_pc": 10,
-        "method": 420,
+        "method": 448,
         "pc": 10,
         "reason": "tree_stage"
       }
@@ -39,8 +39,8 @@
     {
       "path": "tests/fixtures/isa/buffered_object_accessors/O0.abc",
       "source": "tests/fixtures/isa/buffered_object_accessors/source.js",
-      "sha256": "79275abcde4a6d2399fc10a7f0b3e0b74e6bc19de7810e29b0449e53e6849e44",
-      "source_sha256": "7f5f434887042ef4269cb71c60321204cc52b3838a37f3a52186fc5417f7e588",
+      "sha256": "f655e991855e4052d761d9e97cb273505fceadc7d56a66aeb66ab6b9bd9992a0",
+      "source_sha256": "8d8e7531ca0819926a2ac8d095c33b00a8649eb36c28f3a8d5ed9974deaf0aa3",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
@@ -65,9 +65,9 @@
         ],
         "causes_truncated": false,
         "class": "unproved",
-        "creation_method": 420,
+        "creation_method": 448,
         "creation_pc": 16,
-        "method": 420,
+        "method": 448,
         "pc": 16,
         "reason": "tree_stage"
       }

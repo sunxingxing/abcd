@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 const load = async path => import('data:text/javascript;base64,' + readFileSync(path).toString('base64'));
 const original = await load(process.argv[2]);
 const candidate = process.argv[3] ? await load(process.argv[3]) : undefined;
-function model(read, write) {
+function model(read, write, replaced = false) {
   const object = {};
   Object.defineProperties(object, {
     head: {value: 1, writable: true, enumerable: true, configurable: true},
@@ -11,6 +11,18 @@ function model(read, write) {
     readonly: {get() { return Reflect.apply(read, this, []); }, enumerable: true, configurable: true},
     tail: {value: 2, writable: true, enumerable: true, configurable: true}
   });
+  if (replaced) {
+    // Reorder the model's creation independently of literal source syntax.
+    // Updating one descriptor component must retain the other component.
+    const reordered = {};
+    const descriptors = Object.getOwnPropertyDescriptors(object);
+    for (const key of ['head', 'value', 'tail', 'readonly'])
+      Object.defineProperty(reordered, key, descriptors[key]);
+    const get = descriptors.value.get;
+    Object.defineProperty(reordered, 'value', {get: function() { throw new Error('replaced getter'); }});
+    Object.defineProperty(reordered, 'value', {get});
+    return reordered;
+  }
   return object;
 }
 function observe(fn) {
@@ -41,6 +53,9 @@ function observe(fn) {
   return rows;
 }
 const expected = observe(model);
+const replacement = observe((read, write) => model(read, write, true));
+assert.deepEqual(observe(original.replace), replacement);
+if (candidate) assert.deepEqual(observe(candidate.replace), replacement);
 assert.deepEqual(observe(original.create), expected);
 if (candidate) assert.deepEqual(observe(candidate.create), expected);
 assert.notDeepEqual(observe((read, write) => ({head: 1, value: read(), readonly: read(), tail: 2})), expected);
@@ -50,4 +65,9 @@ assert.notDeepEqual(observe((read, write) => {
   Object.defineProperty(object, 'value', {enumerable: false});
   return object;
 }), expected);
-console.log(JSON.stringify({cases: expected.length, mutants: 3, decompiled: !!candidate}));
+assert.notDeepEqual(observe((read, write) => {
+  const object = model(read, write, true);
+  Object.defineProperty(object, 'value', {set: undefined});
+  return object;
+}), replacement);
+console.log(JSON.stringify({cases: expected.length + replacement.length, mutants: 4, decompiled: !!candidate}));
