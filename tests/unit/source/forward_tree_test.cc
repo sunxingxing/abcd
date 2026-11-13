@@ -10,14 +10,17 @@ using namespace abcd;
 using namespace abcd::source;
 int main() {
   using namespace analysis;
-  for(unsigned copies:{0u,1u,200u,201u})for(bool split:{false,true})for(bool phi:{false,true}) {
+  for(unsigned copies:{0u,1u,200u,201u})for(bool split:{false,true})for(bool phi:{false,true})for(bool cell:{false,true}) {
     const auto op=[](abc::Opcode code){return static_cast<std::uint8_t>(code);};
     std::vector<std::uint8_t> bytes{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kCALLARG0_IMM8),0,op(abc::Opcode::kSTA_V8),0};
+    if(cell){bytes.insert(bytes.begin(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});bytes.insert(bytes.end(),{op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),0});}
     for(unsigned i=0;i<copies;++i)bytes.insert(bytes.end(),{op(abc::Opcode::kMOV_V8_V8),1,0,op(abc::Opcode::kMOV_V8_V8),0,1});
     if(split)bytes.insert(bytes.end(),{op(abc::Opcode::kJMP_IMM8),2});
-    bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),4,op(abc::Opcode::kJEQZ_IMM8),static_cast<std::uint8_t>(phi?8:7)});
+    bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),4,op(abc::Opcode::kJEQZ_IMM8),static_cast<std::uint8_t>(phi?(cell?10:8):7)});
     if(phi)bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kCALLARG0_IMM8),0,op(abc::Opcode::kSTA_V8),0});
     else bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),3,op(abc::Opcode::kCALLARG1_IMM8_V8),0,0});
+    if(cell&&phi)bytes.insert(bytes.end(),{op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),0});
+    if(cell)bytes.insert(bytes.end(),{op(abc::Opcode::kLDLEXVAR_IMM4_IMM4),0,op(abc::Opcode::kSTA_V8),0});
     bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),3,op(abc::Opcode::kCALLARG1_IMM8_V8),0,0});
     bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});
     const auto body=test::Body(bytes);
@@ -41,7 +44,7 @@ int main() {
       bad=tree;bad.statements[i].origin=tree.statements[tree.body.value].origin;test::Check(!valid(bad));mutated=true;
     }
     test::Check(mutated);
-    if(phi) {
+    if(phi&&!cell) {
       bool reordered=false;
       for(const auto& statement:tree.statements)if(const auto* block=std::get_if<BlockStmt>(&statement.statement))
         for(std::uint32_t i=1;i<block->child_count;++i) {
@@ -55,6 +58,6 @@ int main() {
       test::Check(reordered);
     }
     std::ostringstream output;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
-    std::cout<<nlohmann::json{{"source",output.str()},{"copies",copies},{"split",split},{"phi",phi}}<<'\n';
+    std::cout<<nlohmann::json{{"source",output.str()},{"copies",copies},{"split",split},{"phi",phi},{"cell",cell}}<<'\n';
   }
 }

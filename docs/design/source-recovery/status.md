@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 前向区域入口前缀与声明作用域（2026-11-13，Codex）
+
+- 接续 `8e89a472`。隔离诊断确认3916919的`$binding0`和10136395的`$local9`
+  在标签包装内声明、在共享后续区域读取，触发TreeStructureError::kScope。
+  原始入口环境分配先于控制转移，不应被附加标签块缩短声明可见范围。
+- 新增正常基本块线性前缀分段：在该块起始的标签包装之前发表原前缀，在包装内
+  发表控制转移及原边赋值。每块只发表一次，不跨原操作、控制边、异常或循环，
+  不提升有条件初始化。TreeFlow独立消费前缀和余下操作；原有单元身份、TDZ、
+  capture/lifetime检查保留。这不是任意作用域之间移动声明的通用授权。
+- 源码测试扩展为32变体（复制0/1/200/201、拆块、phi、跨标签读取词法单元），
+  **2,304场景/32删除break变异**通过，错误目标/来源/phi赋值顺序拒绝保持。
+  针对性CTest **10/10，6.04秒**；编译样例差分 **3组全部通过，50.287秒**。
+  证据：`build/review/codex-big-control-owner/prefix-final-test.log`、
+  `prefix-runtime.json`、`prefix-compiled.log`及`prefix-final-build.log`。
+- **正式回退仍未启用，已验收big.abc计数不变**。实验9条记录中，完整输出为
+  4827216、8403699、10136149；仅将ArkTS import lazy转为普通import后语法通过。
+  3916677越过原失败方法，停在后续3917087的调用引用义务；其他拒绝见
+  `actual-prefix-v1/manifest.json`。实验输出不替代全量零回退及实际方法语义验收。
+- 生产CLI SHA256 `bfe2543c264c12f36a7e7eb37716c4b5b042f0612efb61b560dca9d7f2ecf704`；
+  实验CLI `fce954ee1fe3cf58a6a016d6bd7ca0c06b852d4992b54b056e64a58d504fc5d2`。
+  初次归档因ENOSPC失败；清理本任务10个可重建诊断二进制/对象共216,363,328字节
+  后重建成功，清理路径/哈希记录在`diagnostic-cleanup.json`。日志、输入和已验收
+  输出保留。未运行暂停的全语料/RSS任务。
+
 ## 共享后续区域：源码树及流对应接入（2026-11-13，Codex）
 
 - 接续 `e67b8f5f`。FunctionTree将RegionControl生成标签块，将RegionTransfer
