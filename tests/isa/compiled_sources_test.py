@@ -209,6 +209,9 @@ class CompiledSources(unittest.TestCase):
  def test_normal_nullish_conditional_argument_boundary(self):
   self.check_optional_call_fixture('normal_nullish_conditional_argument')
 
+ def test_nested_arithmetic_argument_boundary(self):
+  self.check_optional_call_fixture('nested_arithmetic_argument')
+
  def check_optional_call_fixture(self,name):
   manifest=json.loads((ROOT/'tests/fixtures/isa'/name/'manifest.json').read_text())
   harness=ROOT/'tests/integration'/(name+'.mjs')
