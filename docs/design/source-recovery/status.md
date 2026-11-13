@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：正常保存下的剩余前缀状态（2026-11-14）
+
+- BuildExceptionPrefixSnapshots先重证给定正常保存方案，再通过原有规范快照算法
+  建立剩余throw前保存表；与完整异常状态使用不同的类型，未证明槽不被移除。
+- PhaseCorridors新增显式正常保存构造入口：同handler及剩余前缀比较仍严格，
+  HasCatchCopies/NeedsLocalStage仅表示剩余本地保存。原有默认入口与多用值/
+  Reference/效果顺序检查未放宽；失败的方案证明成本也计入调用预算。
+- 实际big方法3958840的ops145/150/153/157均无剩余前缀并兼容同一handler；
+  producer145/150可进入顺序证明，producer153在use151仍因共享结果被拒绝。
+  默认优化最小样例producer11/use17同样仍拒绝；另一handler的op19保持不兼容。
+  因而下一步必须实现经共同可用性/顺序证明的首次用值保存，而非再删catch检查。
+- 正反编号、循环、部分未证明槽、不同handler、原始快照仍不同、200/201/400/800、
+  exact/少一预算、无效方案及失败成本检查覆盖。默认恢复尚未消费该新入口；
+  没有新增完整big记录，也没有全量big导出或RSS复测，暂停广泛语料未恢复。
+- CMake相关目标构建通过；3/3定向原生回归4.546秒、默认/O0编译边界0.768秒、
+  1,440场景Node差分及git diff --check通过。证据目录：
+  `build/review/codex-big-result-prefixes/`。
+
 ## 当前推进：正常保存的完整树对应与运行差分（2026-11-14）
 
 - ExceptionTreeInput现在可显式携带正常保存方案和真实entry。FunctionTree构造消费

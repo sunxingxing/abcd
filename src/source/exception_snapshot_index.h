@@ -18,6 +18,13 @@ struct ExceptionSnapshotIndex {
   std::vector<ExceptionSnapshotRange> snapshots;
   std::vector<StageAssignment> cells;
 };
+struct ExceptionResultStages;
+// Prefix obligations only. Equality is NOT equality of full catch state: the
+// excluded slots retain the separately verified normal-result write schedule.
+struct ExceptionPrefixSnapshots { ExceptionSnapshotIndex remaining; };
+ExceptionPrefixSnapshots BuildExceptionPrefixSnapshots(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::WorkBlockId entry, const ExceptionResultStages&,
+    TreeCheckBudget&);
 // Requires the same validated copies/aliases as IndexExceptionSnapshots.
 // O((P+B) log(B+1) + sum(P_b log(P_b+1)) + I) work, O(P+B+I) space,
 // for P phi copies, B bundles, I operations and P_b staged cells per bundle.

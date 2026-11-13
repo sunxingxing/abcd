@@ -1,4 +1,6 @@
 #include "phase_corridor.h"
+#include "exception_snapshot_index.h"
+#include "exception_result_stages.h"
 #include "checked_read_event.h"
 #include "assignment_values.h"
 #include "evaluation_liveness.h"
@@ -242,6 +244,28 @@ std::size_t PhaseCorridors::EffectCount(OpId op) const {
   }
   return 1;
 }
+PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan,
+    PhaseBudget& budget, const ExceptionResultStages& normal, WorkBlockId entry,
+    PhaseLiteralIntervals literals, CheckedReadFusion checked)
+    : PhaseCorridors(graph, plan, budget, literals, checked) {
+  TreeCheckBudget proof(budget.Remaining());
+  try {
+    const auto prefixes = BuildExceptionPrefixSnapshots(graph, plan, entry, normal, proof);
+    budget.Charge(proof.Bytes(), proof.Work());
+    budget.Array(result_prefix_counts_, graph.ops.size());
+    if (snapshots_.empty()) budget.Array(snapshots_, graph.ops.size());
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step(); const auto id = prefixes.remaining.operations[i];
+      snapshots_[i] = id ? std::optional{id->value} : std::nullopt;
+      if (id) result_prefix_counts_[i] = prefixes.remaining.snapshots[id->value].count;
+    }
+  } catch (TreeStructureError error) {
+    budget.Charge(proof.Bytes(), proof.Work());
+    if (error == TreeStructureError::kWorkLimit) throw EvaluationError::kWorkLimit;
+    if (error == TreeStructureError::kResourceLimit) throw EvaluationError::kResourceLimit;
+    throw EvaluationError::kCatchState;
+  }
+}
 bool PhaseCorridors::PhiRoot(OpId operation) const {
   const auto& op = graph_.ops[operation.value];
   if (!op.result) return false;
@@ -295,6 +319,7 @@ bool PhaseCorridors::SameCatch(OpId producer, OpId consumer) {
   return true;
 }
 bool PhaseCorridors::HasCatchCopies(OpId operation) const {
+  if (!result_prefix_counts_.empty()) return result_prefix_counts_[EvaluationThrowSite(plan_, operation).value] != 0;
   const auto bundle = throws_[EvaluationThrowSite(plan_, operation).value];
   return bundle && StagedCopyCount(*plan_.exceptions, *plan_.phis, *bundle) != 0;
 }
