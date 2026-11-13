@@ -17,6 +17,9 @@ class PhaseSnapshotReads {
   [[nodiscard]] bool Matches(const analysis::ValueProgram& graph, const EvaluationPlan& plan) const {
     return &graph == &graph_ && &plan == &plan_;
   }
+  // A later external observation must follow normal completion of the entire
+  // proposed enclosure, through all normal and exceptional paths.
+  [[nodiscard]] bool CompletedBefore(analysis::OpId enclosure, analysis::UseId read) const;
   [[nodiscard]] bool Available(analysis::OpId producer, analysis::UseId save) const;
  private:
   struct Position {
@@ -32,6 +35,7 @@ class PhaseSnapshotReads {
   const EvaluationPlan& plan_;
   analysis::DominatorTree order_;
   std::vector<Demand> demands_;
+  std::vector<std::optional<analysis::WorkBlockId>> completions_;
 };
 }
 #endif

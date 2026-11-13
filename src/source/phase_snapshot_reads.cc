@@ -12,6 +12,13 @@ PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const Evaluati
   Need(graph.phases.size() == graph.blocks.size() && plan.operations.size() == graph.ops.size());
   Need(plan.aliases.empty() || plan.aliases.size() == graph.values.size());
   RequireTree(graph.edges.size() < std::numeric_limits<std::uint32_t>::max(), TreeStructureError::kResourceLimit);
+  budget.Array(completions_, graph.ops.size());
+  for (std::size_t i = 0; i < graph.phases.size(); ++i) {
+    budget.Step(); const auto& phase = graph.phases[i];
+    if (phase.phase != ExceptionPhase::kCommit || !phase.operation) continue;
+    Need(phase.operation->value < graph.ops.size() && !completions_[phase.operation->value]);
+    completions_[phase.operation->value] = WorkBlockId{static_cast<std::uint32_t>(i)};
+  }
   std::vector<std::uint32_t> offsets, cursors;
   std::vector<BlockId> successors;
   budget.Array(offsets, graph.blocks.size() + 1);
@@ -76,6 +83,22 @@ PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const Evaluati
     else if (begin == demand.first && position < demand.earliest) demand.earliest = position;
     demand.last = std::max(demand.last, begin);
   }
+}
+bool PhaseSnapshotReads::CompletedBefore(OpId enclosure, UseId read) const {
+  if (enclosure.value >= graph_.ops.size() || read.value >= graph_.uses.size()) return false;
+  const auto completion = completions_[enclosure.value];
+  if (!completion) return false;
+  const auto& use = graph_.uses[read.value];
+  if (use.life != ValueLife::kLive) return false;
+  std::optional<WorkBlockId> at;
+  if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+    if (owner->value >= graph_.ops.size() || *owner == enclosure) return false;
+    at = graph_.ops[owner->value].block;
+  } else if (use.incoming) {
+    if (const auto* edge = std::get_if<EdgeId>(&*use.incoming); edge && edge->value < graph_.edges.size())
+      at = graph_.edges[edge->value].source;
+  }
+  return at && order_.Dominates(BlockId{completion->value}, BlockId{at->value});
 }
 bool PhaseSnapshotReads::Available(OpId producer, UseId save) const {
   if (producer.value >= graph_.ops.size() || save.value >= graph_.uses.size()) return false;

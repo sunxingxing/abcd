@@ -72,6 +72,17 @@ std::uint64_t Check(std::uint32_t count, bool reverse, Route route, bool alias) 
       test::Check(!reads.Available(fixture.Op(i * Fixture::kOperations), UseId{first.value + 1}));
       test::Check(!reads.Available(fixture.Op(i * Fixture::kOperations), later));
       test::Check(!reads.Available(fixture.Op(i * Fixture::kOperations + 2), first));
+      const auto enclosure = fixture.Op(i * Fixture::kOperations + 2);
+      // The enclosure has no retained result: its real Commit still owns
+      // completion. Include exception bypasses and incoming-edge phi reads.
+      test::Check(reads.CompletedBefore(enclosure, later) ==
+          (route != Route::kBypass && route != Route::kThrowBypass));
+      test::Check(!reads.CompletedBefore(enclosure, first));
+      test::Check(!reads.CompletedBefore(fixture.Op(i * Fixture::kOperations + 3), first));
+      if (route == Route::kPhi || route == Route::kEarlyPhi) {
+        test::Check(!reads.CompletedBefore(enclosure, UseId{later.value + 2}));
+        test::Check(reads.CompletedBefore(fixture.Op(i * Fixture::kOperations), UseId{later.value + 2}));
+      }
     }
   };
   TreeCheckBudget budget({}); run(budget);
