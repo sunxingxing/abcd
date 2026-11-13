@@ -1,0 +1,84 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_shared_optional_key/default.abc",
+      "source": "tests/fixtures/isa/phased_shared_optional_key/source.js",
+      "sha256": "76c628db0f152dbda551c41583be9e6930a79aa719a88ddbacee1b9803a5572f",
+      "source_sha256": "af04801205bf037d9a1fe1748ad766318258b81eb2cbac8460dcce4a4209ac1f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=shared_key",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/phased_shared_optional_key/default.abc",
+        "tests/fixtures/isa/phased_shared_optional_key/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_shared_optional_key/O0.abc",
+      "source": "tests/fixtures/isa/phased_shared_optional_key/source.js",
+      "sha256": "503f1085530bf2dfe7dcf4e97b0dd805a37566ea475e65e426c46ced0eaa3ed1",
+      "source_sha256": "af04801205bf037d9a1fe1748ad766318258b81eb2cbac8460dcce4a4209ac1f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=shared_key",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_shared_optional_key/O0.abc",
+        "tests/fixtures/isa/phased_shared_optional_key/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 90,
+          "kind": 1,
+          "placement": 1,
+          "property": 11,
+          "route": {
+            "at": 32,
+            "at_kind": 1,
+            "gate": 9
+          },
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 397,
+        "pc": 199,
+        "reason": "tree_stage",
+        "working_pc": 199
+      }
+    }
+  ]
+}

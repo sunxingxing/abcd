@@ -11,18 +11,22 @@ struct SelectionScopeTree {
   std::vector<std::uint32_t> indices;
   std::vector<std::pair<std::size_t, std::size_t>> intervals;
   SelectionScopeTree(std::size_t operations, std::span<const SelectionRegion> regions,
-                     TreeCheckBudget& budget) {
+                     TreeCheckBudget& budget, std::span<const std::optional<analysis::OpId>> parents = {}) {
     const auto Need=[](bool value){RequireTree(value,TreeStructureError::kOwnership);};
+    Need(parents.empty() || parents.size() == regions.size());
+    const auto parent_of = [&](std::size_t i) { return parents.empty() ? regions[i].parent : parents[i]; };
     budget.Array(indices, operations);
     budget.Array(intervals, regions.size());
     std::vector<std::optional<std::size_t>> children, siblings;
     budget.Array(children, regions.size()); budget.Array(siblings, regions.size());
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget.Step(); indices[regions[i].branch.value] = i + 1;
+      budget.Step(); Need(regions[i].branch.value < indices.size() && !indices[regions[i].branch.value]);
+      indices[regions[i].branch.value] = i + 1;
     }
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget.Step(); if (!regions[i].parent) continue;
-      const auto parent = indices[regions[i].parent->value];
+      budget.Step(); if (!parent_of(i)) continue;
+      Need(parent_of(i)->value < indices.size());
+      const auto parent = indices[parent_of(i)->value];
       // Discovery may retain a child whose parent is outside this candidate
       // view. It starts a local root; no ownership is inferred across the gap.
       if (!parent) continue;
@@ -32,7 +36,7 @@ struct SelectionScopeTree {
     std::vector<Frame> stack; budget.Array(stack, regions.size());
     std::size_t ordinal = 0;
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget.Step(); if (regions[i].parent && indices[regions[i].parent->value]) continue;
+      budget.Step(); if (parent_of(i) && indices[parent_of(i)->value]) continue;
       std::size_t depth = 1; stack[0] = {i, children[i]};
       intervals[i].first = ordinal++;
       while (depth) {

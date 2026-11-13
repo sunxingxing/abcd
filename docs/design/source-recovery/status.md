@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：选择依赖组作用域接入（2026-11-14）
+
+- CheckAll先完成候选依赖组，再一次索引共同源码拥有者。跨phi的纯测试消费
+  通过实际consumer/root关系建立父边；局部顺序/异常证明保持，作用域失败
+  撤回依赖父组及其子组。SelectionScopeTree支持显式父视图，不改写发现结果；
+  反向编号/arena、明确父视图、循环拒绝及200/201规模测试通过。
+- 对完整eager表达式，接入CompletedBefore证明后续外部读取；原始control
+  binding只有入口branch，不能使用此完成证明。内外读取均继续由最终源码流
+  检查，不按键值0、操作名称、寄存器或样本位置恢复。
+- 新独立shared_optional_key默认ABC完整输出，并通过896场景Node差分；
+  first的nullish值、各层getter、调用/后续读取异常、接收者和callee变更覆盖。
+  错误提前读取及truthy回退负例被检测。O0仍保留复制phi/nullish精确拒绝。
+- big方法4047196已越过CallPlan/kScope，进入最终TreeCensusError:1拒绝，
+  expression303/origin379；记录4045966仍不完整，没有新增全库完成数。
+  此计数拒绝未放宽，下一步检查实际源码树的来源对应。
+- CMake构建通过；4/4相关回归最终10.72秒；既有5/5编译源码回归50.940秒；
+  新共享键及三级可选链测试2/2复测0.893秒；git diff --check通过。
+  证据`build/review/codex-big-call-next/groups-*`。未运行全量big/RSS或暂停语料。
+
 ## 当前推进：后续读取与依赖组边界（2026-11-14）
 
 - big方法4047196的kScope证据进一步定位：prefix128是被保留的键值，其读取
