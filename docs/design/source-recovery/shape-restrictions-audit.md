@@ -1,5 +1,12 @@
 # 按用户要求进行的恢复条件审计
 
+2026-11-14 对象安装属性动作清单：按方法ExprId建立属性反向索引，从真实
+MemberDefinitionSite逐项核对所属allocation、安装/创建origin和属性种类。
+保留全部属性ID并按源码顺序排序，不假定getter/setter相邻，不以首属性
+代替配对安装。清单只是操作数来源证据，不能授权跨动作异常或完成端口；
+原始流暂存它后仍拒绝发布。O(expressions + properties + sites + methods)。
+
+
 2026-11-14 对象方法操作数：函数绑定消费改为creation/ordinal索引加seen
 清单，对象方法按原创建身份核对child/capture，缓冲方法通过child索引
 找回原ordinal，避免新属性位置成为绑定语义。验证每个绑定恰好一次；

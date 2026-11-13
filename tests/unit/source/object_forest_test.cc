@@ -5,6 +5,7 @@
 #include "../../../src/source/expression_forest.h"
 #include "../../../src/source/family_file.h"
 #include "../../../src/source/object_member_placements.h"
+#include "../../../src/source/object_installation_ports.h"
 #include "../../../src/source/object_property_constants.h"
 #include "../../../src/source/runtime_name.h"
 #include "../../../src/source/syntax_resolution.h"
@@ -150,6 +151,47 @@ void Run(const std::filesystem::path& path,
           if (method.operation)
             test::Check(flow.expressions[method.operation->value] ==
                         forest.operations[method.operation->value]);
+      }
+      const auto port_work = budget.Work();
+      const auto ports = IndexObjectInstallationPorts(graph, evaluation, input, flow, budget);
+      if (scale && limit.work == analysis::SemanticBudget{}.work)
+        std::cout << "installation_work=" << budget.Work() - port_work << '\n';
+      test::Check(ports.installations.size() == plan.sites.size());
+      test::Check(ports.properties.size() == functions_seen);
+      for (std::size_t i = 0; i < ports.installations.size(); ++i) {
+        const auto& port = ports.installations[i];
+        test::Check(port.definition == plan.sites[i].definition && port.allocation == allocation);
+        unsigned expected = 0;
+        for (const auto& member : plan.sites[i].Methods()) expected += member.operation.has_value();
+        test::Check(port.count == expected && port.count > 0);
+        for (std::uint32_t j = 1; j < port.count; ++j)
+          test::Check(ports.properties[port.first + j - 1] < ports.properties[port.first + j]);
+      }
+      if (!scale && limit.work == analysis::SemanticBudget{}.work) {
+        auto absent = flow;
+        std::optional<analysis::OpId> method;
+        for (const auto& member : plan.sites.front().Methods()) if (member.operation) method = member.operation;
+        test::Check(method.has_value());
+        absent.expressions[method->value].reset();
+        TreeCheckBudget mutation_budget({});
+        bool rejected = false;
+        try { (void)IndexObjectInstallationPorts(graph, evaluation, input, absent, mutation_budget); }
+        catch (TreeSemanticError) { rejected = true; }
+        test::Check(rejected);
+      }
+      if (scale == 200 && limit.work == analysis::SemanticBudget{}.work) {
+        const auto paired = std::find_if(ports.installations.begin(), ports.installations.end(),
+            [](const auto& port) { return port.count > 1; });
+        test::Check(paired != ports.installations.end());
+        const auto second = ports.properties[paired->first + 1].value;
+        test::Check(second + 1 < input.properties.size());
+        auto interleaved = input;
+        std::swap(interleaved.properties[second], interleaved.properties[second + 1]);
+        TreeCheckBudget interleaved_budget({});
+        const auto actual = IndexObjectInstallationPorts(graph, evaluation, interleaved, flow, interleaved_budget);
+        const auto index = static_cast<std::size_t>(paired - ports.installations.begin());
+        const auto& retained = actual.installations[index];
+        test::Check(actual.properties[retained.first + 1].value > actual.properties[retained.first].value + 1);
       }
       const auto placement_work = budget.Work();
       VerifyObjectPropertyConstants(graph, evaluation, input, flow, constants, budget);
