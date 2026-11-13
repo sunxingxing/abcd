@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象安装的当前恢复流端口（2026-11-14）
+
+- 新ResolveObjectInstallationActions在每次RecoveryFlow重建中重新解析
+  原安装清单，核对每个属性的当前定义动作、值完成点、下一key/value入口
+  或对象完成点，以及与所属aggregate一致的异常上下文。任一端口缺失、
+  被交换或上下文改变都会撤销整组结果；旧缓存先清空。
+- 当前结果仅是每组的异常上下文一致性，不写original_actions，不合并
+  Before/Commit，不借此省略中间动作。下一步仍需共同执行次数/效果顺序
+  证明。ThemeManager在更早发布关卡拒绝，因此本轮不能声称它已经执行
+  或通过新的恢复流阶段。
+- 原生端口模型覆盖缺失动作、交换动作、错误normal、finalizer变化、
+  prototype替换、修复后重新证明和配对动作交错；精确/少一bytes/work，
+  200/201/400/800工作量1202/1208/2402/4802。
+- 构建通过，恢复流与对象原生4/4（5.13s）；交错属性测试完善后单项
+  重跑1/1（0.79s）。固定编译23/23（59.047s）。
+  targeted第二批仍7/12，七份源码逐字节不变、五项拒绝不变。
+  全量big/RSS及暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/installation-flow-{build,
+  native,compiled}.log、installation-flow-final-native.log、
+  installation-flow-batch/comparison.json。
+
 ## 对象安装动作清单（2026-11-14）
 
 - 新IndexObjectInstallationPorts以ExprId反向索引实际属性，逐项核对每次

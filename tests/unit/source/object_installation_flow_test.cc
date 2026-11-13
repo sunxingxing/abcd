@@ -1,0 +1,134 @@
+#include "../../../src/source/object_installation_flow.h"
+
+#include <cstdlib>
+#include <iostream>
+#include <source_location>
+using namespace abcd;
+using namespace abcd::source;
+namespace {
+void Check(bool value,
+           std::source_location at = std::source_location::current()) {
+  if (!value) {
+    std::cerr << at.line() << '\n';
+    std::abort();
+  }
+}
+struct Fixture {
+  FunctionTree tree;
+  RecoveryFlow flow;
+  std::shared_ptr<OriginalFlow> original = std::make_shared<OriginalFlow>();
+  Fixture(std::uint32_t count) {
+    const auto properties = count * 2;
+    tree.expressions.push_back(
+        {ObjectExpr{{0, properties}, AggregateKind::kObject, 0}, {0}});
+    original->operations.resize(count + 1);
+    original->operations[0].intrinsic_expression = ExprId{0};
+    flow.original = original.get();
+    flow.expressions.resize(properties + 1);
+    flow.normal_exits.resize(properties + 1);
+    flow.events.resize(properties * 3 + 1);
+    flow.property_initializers.resize(properties);
+    const FlowExceptionContext exceptions{FlowPoint{properties * 3}, {}};
+    flow.aggregates.push_back(
+        {ExprId{0}, {0}, {0}, {properties * 3}, {0, properties}, exceptions});
+    for (std::uint32_t p = 0; p < properties; ++p) {
+      const ExprId expression{p + 1};
+      tree.expressions.push_back(
+          {FunctionExpr{FunctionOwnerId{p + 1}, {}}, {p + 1}});
+      DataProperty property{NameId{p / 2}, expression, {p + 1}};
+      property.kind =
+          p % 2 ? ObjectPropertyKind::kSetter : ObjectPropertyKind::kGetter;
+      tree.properties.push_back(property);
+      flow.expressions[expression.value] = {3 * p};
+      flow.normal_exits[expression.value] = FlowPoint{3 * p + 1};
+      flow.events[3 * p + 1].kind = FlowEventKind::kAggregateDefinition;
+      flow.events[3 * p + 1].expression = ExprId{0};
+      flow.property_initializers[p] =
+          FlowAction{{3 * p + 1}, {3 * p + 3}, exceptions};
+      original->object_installations.properties.push_back({p});
+    }
+    for (std::uint32_t i = 0; i < count; ++i)
+      original->object_installations.installations.push_back(
+          {{i + 1}, {0}, 2 * i, 2});
+  }
+  analysis::SemanticBudget Run(analysis::SemanticBudget limit = {}) {
+    TreeCheckBudget budget(limit);
+    ResolveObjectInstallationActions(tree, flow, budget);
+    return {budget.Bytes(), budget.Work()};
+  }
+};
+std::uint64_t Run(std::uint32_t count) {
+  Fixture fixture(count);
+  const auto cost = fixture.Run();
+  Check(fixture.flow.object_installation_contexts.size() == count);
+  for (auto context : fixture.flow.object_installation_contexts)
+    Check(context.has_value());
+  fixture.Run(cost);
+  auto short_work = cost;
+  --short_work.work;
+  bool refused = false;
+  try {
+    fixture.Run(short_work);
+  } catch (TreeStructureError e) {
+    refused = e == TreeStructureError::kWorkLimit;
+  }
+  Check(refused);
+  auto short_bytes = cost;
+  --short_bytes.bytes;
+  refused = false;
+  try {
+    fixture.Run(short_bytes);
+  } catch (TreeStructureError e) {
+    refused = e == TreeStructureError::kResourceLimit;
+  }
+  Check(refused);
+  std::cout << count << " work=" << cost.work << '\n';
+  if (count != 1) return cost.work;
+  const auto action = *fixture.flow.property_initializers[1];
+  fixture.flow.property_initializers[1].reset();
+  fixture.Run();
+  Check(!fixture.flow.object_installation_contexts[0]);
+  fixture.flow.property_initializers[1] = action;
+  fixture.flow.property_initializers[1]->exceptions.finalizer = FlowPoint{0};
+  fixture.Run();
+  Check(!fixture.flow.object_installation_contexts[0]);
+  fixture.flow.property_initializers[1] = action;
+  fixture.flow.property_initializers[1]->normal = FlowPoint{0};
+  fixture.Run();
+  Check(!fixture.flow.object_installation_contexts[0]);
+  fixture.flow.property_initializers[1] = action;
+  std::swap(fixture.flow.property_initializers[0],
+            fixture.flow.property_initializers[1]);
+  fixture.Run();
+  Check(!fixture.flow.object_installation_contexts[0]);
+  std::swap(fixture.flow.property_initializers[0],
+            fixture.flow.property_initializers[1]);
+  fixture.tree.properties[1].effect = ObjectPropertyEffect::kSetPrototype;
+  fixture.Run();
+  Check(!fixture.flow.object_installation_contexts[0]);
+  fixture.tree.properties[1].effect = ObjectPropertyEffect::kDefine;
+  fixture.Run();
+  Check(fixture.flow.object_installation_contexts[0].has_value());
+  return cost.work;
+}
+}  // namespace
+int main() {
+  std::uint64_t previous = 0;
+  for (auto count : {1U, 200U, 201U, 400U, 800U}) {
+    const auto work = Run(count);
+    if (count >= 201) Check(work < previous * 3);
+    previous = work;
+  }
+  Fixture interleaved(2);
+  std::swap(interleaved.tree.properties[1], interleaved.tree.properties[2]);
+  for (std::uint32_t p = 0; p < interleaved.tree.properties.size(); ++p) {
+    const auto value = interleaved.tree.properties[p].value;
+    interleaved.flow.expressions[value.value] = FlowPoint{3 * p};
+    interleaved.flow.normal_exits[value.value] = FlowPoint{3 * p + 1};
+  }
+  std::swap(interleaved.original->object_installations.properties[1],
+            interleaved.original->object_installations.properties[2]);
+  interleaved.Run();
+  Check(interleaved.flow.object_installation_contexts[0].has_value());
+  Check(interleaved.flow.object_installation_contexts[1].has_value());
+}
