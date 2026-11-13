@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：字段归属查询索引化（2026-11-13，Codex）
+
+- 接续 `b45aff0b`，消除下述 ReferenceObject 逐字段扫描风险。复用按
+  OpId 升序填充的 CSR owner 范围，改为二分成员查询；该部分从
+  O(owners + fields × owners) 改为 O(owners + fields log(owners+1))，
+  无额外分配，每次比较计入工作预算。恢复条件和语义检查没有放宽。
+- 原生测试新增200/201/400/800字段，包含复制、寄存器偏移、拆块，
+  独立验证路由；精确工作预算通过、少一步拒绝，外来副作用仍拒绝合并。
+  四个规模的完整规划工作量为5,427,318 / 5,454,116 / 10,943,537 /
+  22,079,994；不是孤立查询计时，也不宣称整个算法只具有该复杂度。
+- 固定回归 **67/67（85.34秒）**；编译执行差分 **94组/241 ABC（61.118秒）**。
+  完整 big.abc **13,974条**：完整 **12,238**、拒绝 **1,681**、非执行55。
+  相对 `b45aff0b` 新增0、回退0、已有完整源码字节变化0，所有输出语法通过。
+  导出/合并/语法 **442.4秒**，两进程峰值 RSS 保守合计 **516,718,592字节**。
+  不以单次运行宣称整包提速；输入身份未变。
+- 当前/冻结 CLI SHA-256：
+  `aec6cc21fbc170b0144cea851958df63aa9468157c2103cb78f26fc259bddae4`。
+  正式证据根：`build/review/codex-big-reference-index/final-validation/`。
+- 下一处已缩减为捕获初始化 const 的 `try { await o.m(flag ? a : b) }`。
+  entity11097629 / method11098305 的正式输出仍为 CallReference 拒绝。
+  原因是 phased phi 输入尚未消费已验证 cell guard 的投影；局部实验可让
+  独立样本和真实记录通过，但未并入生产，仍需异常/初始化反例、规模及
+  全量验证，不能算作新增完成。实验和日志位于同一证据根的父目录。
+  big.abc 整体目标未完成，广域 corpus/RSS 仍暂停。
+
 ## big.abc：成员调用参数中的字面量字段归属（2026-11-13，Codex）
 
 - 接续 `0d113fb2`，定位 Axios entity3909044 / method3909193。
@@ -32,7 +57,7 @@
   剩余首因中 CallPlanError:4 仍有304条；整体目标未完成，广域 corpus/RSS 暂停。
 - 具体性能风险：ReferenceObject 既有逐字段 std::find 所有者查询为
   O(fields × owners)，大字段集合须改为索引并验证200/201及几何规模。
-  本次只新增常量归属查询，没有增加该扫描；此风险尚未消除。
+  本次只新增常量归属查询，没有增加该扫描；该风险已由上方后续修复消除。
 - 证据根：`build/review/codex-big-reference-literal/`，包含 red/debug/green、
   四配置执行结果、Axios 实际输出与执行检查，以及完整导出和比较。
 

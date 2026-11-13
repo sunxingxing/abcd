@@ -703,6 +703,9 @@ bool LiteralAllocation(const ValueProgram& graph, const EvaluationPlan& plan, co
 // belong to the route's consumer tree. Planner and verifier derive it alike.
 std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const EvaluationPlan& plan,
     const SelectionIndex& index, std::span<const OpId> owners, TreeCheckBudget& budget) {
+  // ReferenceRouteIndex fills each owner range in increasing OpId order.
+  // Membership is logarithmic per field, with every comparison charged; do
+  // not restore a full owner scan inside the field loop.
   std::optional<SelectedObject> found;
   for (const auto owner : owners) {
     budget.Step(); if (!LiteralAllocation(graph, plan, index, owner)) continue;
@@ -718,7 +721,9 @@ std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const E
       const bool indexed = index.objects[base.value] && plan.literals->objects[*index.objects[base.value]].indexed_first &&
           std::holds_alternative<ValueIndexedWrite>(op.operation);
       if (index.ambiguous_fields[field.value] || op.use_count != 2 || (!std::holds_alternative<ValueOwnWrite>(op.operation) && !indexed) ||
-          std::find(owners.begin(), owners.end(), field) == owners.end()) return {};
+          !std::binary_search(owners.begin(), owners.end(), field, [&](OpId left, OpId right) {
+            budget.Step(); return left < right;
+          })) return {};
     }
     found = SelectedObject{owner, std::span(index.group_objects).subspan(group.first_object, group.object_count),
         definitions, *index.object_consumers[owner.value], std::get<OpId>(graph.uses[index.object_consumers[owner.value]->value].owner)};
