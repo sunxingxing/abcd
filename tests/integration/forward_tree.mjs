@@ -13,11 +13,25 @@ function observe(fn){
  }
  return results;
 }
+function observeLoop(fn){
+ const results=[];
+ for(const limit of [0,1,2,5])for(let point=0;point<16;++point)for(const undef of [false,true]) {
+  const trace=[];let count=0,seeds=0,checks=0;
+  const touch=event=>{trace.push(event);if(++count===point)throw undef?undefined:failure;};
+  const seed=()=>{touch('seed');return tokens[(seeds++)%tokens.length];};
+  const report=value=>{touch(['report',tokens.indexOf(value)]);};
+  const condition=()=>{touch('condition');return checks++<limit;};
+  let result;try{result=['return',tokens.indexOf(fn(seed,report,condition))];}catch(error){result=['throw',error===failure?'failure':error===undefined?'undefined':String(error)];}
+  results.push([trace,result]);
+ }
+ return results;
+}
 let cases=0;
 for(const row of rows){
- const expected=observe((seed,report,flag)=>{let saved=seed();if(flag!==false&&flag!==0){if(row.phi)saved=seed();else report(saved);}report(saved);return saved;});cases+=expected.length;
- const generated=Function('return ('+row.source+');')();assert.deepEqual(observe(generated),expected);
+ const observeCase=row.loop?observeLoop:observe;
+ const expected=observeCase((seed,report,flag)=>{let saved=seed();if(row.loop){while(flag()){if(row.phi)saved=seed();else report(saved);report(saved);}return saved;}if(flag!==false&&flag!==0){if(row.phi)saved=seed();else report(saved);}report(saved);return saved;});cases+=expected.length;
+ const generated=Function('return ('+row.source+');')();assert.deepEqual(observeCase(generated),expected);
  const mutant=row.source.replace(/break\s+[$\w]+\s*;/,';');assert.notEqual(mutant,row.source);
- assert.notDeepEqual(observe(Function('return ('+mutant+');')()),expected);
+ assert.notDeepEqual(observeCase(Function('return ('+mutant+');')()),expected);
 }
 console.log(JSON.stringify({graphs:rows.length,cases,mutants:rows.length}));

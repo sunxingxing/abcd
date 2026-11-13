@@ -4310,3 +4310,15 @@ number or adjacency admission. Each component's topological order may differ
 from arena order. Independent verification rejects cross-root edges and labels;
 200/201/geometric and reverse-numbered variants exercise the same implementation.
 Loop/source integration is still required before this layout enables recovery.
+
+## Forward regions within natural loops (2026-11-13)
+
+The new normal-graph fallback composes the common natural-loop projection and
+multi-entry forward layout. No opcode sequence, register/PC layout, sample name,
+fixed number of loops or block adjacency selects it. Original edge identity,
+loop parent/exit ownership and declaration activation remain proof obligations.
+A nested wrapper continuation is a LoopId, not a fabricated original EdgeId.
+Normal phased-exception integration is still an explicit representation gap;
+no exception check is removed to admit these plans. Native nested/no-exit and
+200/201/geometric cases, decoded copy/split/phi/cell variants, fresh verification
+mutations and Node effect/throw oracles exercise these conditions.

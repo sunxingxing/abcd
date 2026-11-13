@@ -1,5 +1,7 @@
 #include "control_skeleton.h"
+#include "forward_control.h"
 
+#include <algorithm>
 #include <bit>
 #include <limits>
 
@@ -15,11 +17,15 @@ class LoopControlBuilder {
   LoopControlBuilder(ControlGraphView graph, std::span<const ScopedControlEntry> roots,
       ControlLoopLayout forest, ControlQuota& quota)
       : graph_(graph), roots_(roots), forest_(std::move(forest)), quota_(quota) {}
-  ControlPlan Build() {
+  ControlPlan Build(bool forward=false) {
     IndexLoops();
     Exits();
-    Units();
+    Units(forward);
     auto plan = [&] {
+      if(forward) {
+        const auto roots=ForwardEntries();
+        return BuildForwardControlView(View(),roots,quota_);
+      }
       try { return BuildControlSkeleton(ControlGraphView{ControlProjection{
           graph_.Revision(), graph_.CfgRevision(), vertices_, links_}}, entries_, quota_); }
       catch (ControlFailure failure) {
@@ -34,34 +40,125 @@ class LoopControlBuilder {
         throw failure;
       }
     }();
-    // The skeleton's synthetic adjacency is projected, but its published plan
-    // indexes this builder's input view, with original arcs as the prefix.
-    plan.view = graph_.Kind();
-    for (std::size_t i = 0; i < plan.nodes.size(); ++i) {
-      quota_.Work();
-      plan.nodes[i].synthetic = synthetic_[i];
-      if (const auto* wrapper = std::get_if<LoopControl>(&synthetic_[i]))
-        plan.nodes[i].block = {forest_.loops[wrapper->loop.value].header.value};
-      else if (const auto* transfer = std::get_if<LoopTransfer>(&synthetic_[i])) {
-        if (const auto* edge = std::get_if<analysis::EdgeId>(&transfer->source))
-          plan.nodes[i].block = {graph_.Arc({edge->value}).source.value};
-        else plan.nodes[i].block = {forest_.loops[std::get<LoopId>(transfer->source).value].header.value};
-      }
-    }
-    // Original blocks precede wrappers/transfer units, so their edge ranges
-    // remain the exact original EdgeId prefix. Synthetic arcs are not ABC edges.
-    plan.edges.resize(graph_.ArcCount());
-    quota_.Size(plan.loops, forest_.loops.size());
-    for (std::size_t i = 0; i < forest_.loops.size(); ++i) {
-      quota_.Work();
-      const auto& loop = forest_.loops[i];
-      const auto exit = exits_[i] ? std::optional<analysis::WorkBlockId>{{exits_[i]->value}} : std::nullopt;
-      plan.loops[i] = {{loop.header.value}, loop.parent, {loop.header.value}, Wrapper({static_cast<std::uint32_t>(i)}), exit};
-    }
+    Publish(plan);
     plan.allocated_bytes += plan.loops.capacity() * sizeof(ControlLoop);
     return plan;
   }
+  // Re-derive projection semantics from immutable CFG/loop analyses, then
+  // check the published mapping before independent lexical/arc verification.
+  // Never certify a candidate by rerunning its layout builder.
+  void Verify(const ControlPlan& plan) {
+    IndexLoops();Exits();Units(true);
+    Require(plan.view==graph_.Kind() && plan.forward_regions && plan.forwarding.empty() && !plan.switches,Error::kInvalidGraph);
+    const auto roots=ForwardEntries();
+    VerifyForwardComponents(View(),roots,plan.forward_regions->layout,plan.forward_regions->components,quota_);
+    Require(plan.loops.size()==forest_.loops.size(),Error::kInvalidGraph);
+    for(std::uint32_t i=0;i<plan.loops.size();++i){quota_.Work();Require(plan.loops[i]==Loop(i,plan),Error::kInvalidGraph);}
+    ControlPlan shadow;shadow.view=ControlViewKind::kProjection;shadow.revision=plan.revision;
+    shadow.cfg_revision=plan.cfg_revision;shadow.entry=plan.entry;
+    const auto copy=[&](auto& out,const auto& in){quota_.Size(out,in.size());quota_.Work(in.size());std::copy(in.begin(),in.end(),out.begin());};
+    copy(shadow.nodes,plan.nodes);quota_.Size(shadow.edges,links_.size());
+    Require(plan.edges.size()==graph_.ArcCount(),Error::kInvalidGraph);
+    quota_.Work(plan.edges.size());std::copy(plan.edges.begin(),plan.edges.end(),shadow.edges.begin());
+    quota_.Admit(1,sizeof(ForwardRegions)+sizeof(std::shared_ptr<const ForwardRegions>)+alignof(std::max_align_t));
+    auto regions=std::make_shared<ForwardRegions>();const auto& original=*plan.forward_regions;
+    copy(regions->layout.order,original.layout.order);copy(regions->layout.scopes,original.layout.scopes);
+    copy(regions->layout.targets,original.layout.targets);copy(regions->layout.openings,original.layout.openings);
+    copy(regions->layout.next_opening,original.layout.next_opening);copy(regions->components,original.components);
+    copy(regions->entries,original.entries);copy(regions->regions,original.regions);regions->outer=original.outer;
+    shadow.forward_regions=regions;
+    MapForward(shadow,*regions,true);
+    Require(shadow.nodes.size()>=synthetic_.size(),Error::kInvalidGraph);
+    for(std::uint32_t i=0;i<synthetic_.size();++i) {
+      quota_.Work();auto& node=shadow.nodes[i];Require(node.synthetic==synthetic_[i] && node.block==Anchor(i),Error::kInvalidGraph);
+      node.synthetic={};node.block={i};
+    }
+    // Only loop-wrapper continuation arcs are synthetic. Their placements
+    // follow the actual published wrapper, not an invented original EdgeId.
+    for(std::uint32_t e=graph_.ArcCount();e<links_.size();++e) {
+      quota_.Work();const auto& link=links_[e];const auto& node=shadow.nodes[link.source.value];
+      shadow.edges[e]={{e},{link.source.value},node.next?EdgePlacement::kNext:EdgePlacement::kJoin};
+    }
+    VerifyForwardControlView(View(),roots,shadow,quota_);
+  }
  private:
+  ControlGraphView View() const {return ControlGraphView(ControlProjection{graph_.Revision(),graph_.CfgRevision(),vertices_,links_});}
+  std::vector<ControlNodeId> ForwardEntries() {
+    std::vector<ControlNodeId> result;quota_.Size(result,entries_.size());
+    for(std::uint32_t i=0;i<entries_.size();++i){quota_.Work();result[i]={entries_[i].value};}return result;
+  }
+  analysis::WorkBlockId Anchor(std::uint32_t id) const {
+    Require(id<synthetic_.size(),Error::kInvalidGraph);
+    if(const auto* wrapper=std::get_if<LoopControl>(&synthetic_[id]))return {forest_.loops[wrapper->loop.value].header.value};
+    if(const auto* transfer=std::get_if<LoopTransfer>(&synthetic_[id])) {
+      if(const auto* edge=std::get_if<analysis::EdgeId>(&transfer->source))return {graph_.Arc({edge->value}).source.value};
+      return {forest_.loops[std::get<LoopId>(transfer->source).value].header.value};
+    }
+    return {id};
+  }
+  ControlLoop Loop(std::uint32_t i,const ControlPlan& plan) const {
+    const auto& loop=forest_.loops[i];ControlId body{loop.header.value};
+    if(plan.forward_regions) {
+      Require(roots_.size()+i<plan.forward_regions->entries.size(),Error::kInvalidGraph);
+      body=plan.forward_regions->entries[roots_.size()+i];
+    }
+    return {{loop.header.value},loop.parent,body,Wrapper({i}),exits_[i]?std::optional<analysis::WorkBlockId>{{exits_[i]->value}}:std::nullopt};
+  }
+  // Projected loop links have no ABC EdgeId. A wrapper continuation becomes
+  // LoopId provenance; only real block entries may move a declaration prefix
+  // ahead of a label. Inverse checking must prove this mapping before mutation.
+  void MapForward(ControlPlan& plan,ForwardRegions& regions,bool restore) {
+    const auto scopes=regions.layout.scopes.size();
+    Require(regions.regions.size()==scopes+regions.components.size(),Error::kInvalidGraph);
+    for(std::uint32_t s=0;s<regions.regions.size();++s) {
+      quota_.Work();auto& region=regions.regions[s];
+      const auto first=s<scopes?regions.layout.scopes[s].first:regions.components[s-scopes].first;
+      Require(first<regions.layout.order.size() && region.wrapper.value<plan.nodes.size(),Error::kInvalidGraph);
+      const auto id=regions.layout.order[first].value;const auto anchor=Anchor(id);
+      const auto target=s<scopes?std::optional<analysis::WorkBlockId>{{regions.layout.scopes[s].target.value}}:std::nullopt;
+      const auto mapped=target?std::optional{Anchor(target->value)}:std::nullopt;
+      const auto prefix=id<graph_.NodeCount()?std::optional{anchor}:std::nullopt;
+      auto& node=plan.nodes[region.wrapper.value];
+      if(restore)Require(node.block==anchor && region.target==mapped && region.prefix==prefix,Error::kInvalidGraph);
+      node.block=restore?analysis::WorkBlockId{id}:anchor;region.target=restore?target:mapped;
+      region.prefix=restore?std::optional{analysis::WorkBlockId{id}}:prefix;
+    }
+    for(std::uint32_t n=synthetic_.size();n<plan.nodes.size();++n) {
+      quota_.Work();auto& node=plan.nodes[n];auto* transfer=std::get_if<RegionTransfer>(&node.synthetic);
+      if(!transfer){Require(std::holds_alternative<RegionControl>(node.synthetic),Error::kInvalidGraph);continue;}
+      RegionTransferSource projected=transfer->source;
+      if(restore) {
+        if(const auto* loop=std::get_if<LoopId>(&transfer->source)) {
+          Require(loop->value<forest_.loops.size() && vertices_[Wrapper(*loop).value].arc_count==1,Error::kInvalidGraph);
+          projected=analysis::EdgeId{vertices_[Wrapper(*loop).value].first_arc.value};
+        }
+      }
+      RegionTransferSource mapped=projected;std::uint32_t source=0;
+      if(const auto* edge=std::get_if<analysis::EdgeId>(&projected)) {
+        Require(edge->value<links_.size(),Error::kInvalidGraph);source=links_[edge->value].source.value;
+        if(edge->value>=graph_.ArcCount()) {
+          const auto* wrapper=std::get_if<LoopControl>(&synthetic_[source]);Require(wrapper,Error::kInvalidGraph);mapped=wrapper->loop;
+        }
+      }else {
+        const auto* block=std::get_if<analysis::WorkBlockId>(&projected);
+        Require(block && block->value<graph_.NodeCount(),Error::kInvalidGraph);source=block->value;
+      }
+      const auto anchor=Anchor(source);
+      if(restore)Require(node.block==anchor && transfer->source==mapped,Error::kInvalidGraph);
+      node.block=restore?analysis::WorkBlockId{source}:anchor;transfer->source=restore?projected:mapped;
+    }
+  }
+  void Publish(ControlPlan& plan) {
+    if(plan.forward_regions) {
+      // Still exclusively builder-owned: no published immutable reader exists.
+      Require(plan.forward_regions.use_count()==1,Error::kInvalidGraph);
+      MapForward(plan,*std::const_pointer_cast<ForwardRegions>(plan.forward_regions),false);
+    }
+    plan.view=graph_.Kind();
+    for(std::uint32_t i=0;i<synthetic_.size();++i){quota_.Work();plan.nodes[i].synthetic=synthetic_[i];plan.nodes[i].block=Anchor(i);}
+    plan.edges.resize(graph_.ArcCount());quota_.Size(plan.loops,forest_.loops.size());
+    for(std::uint32_t i=0;i<forest_.loops.size();++i){quota_.Work();plan.loops[i]=Loop(i,plan);}
+  }
   void IndexLoops() {
     const auto count = forest_.loops.size();
     Require(count != 0, Error::kCycle);
@@ -170,7 +267,7 @@ class LoopControlBuilder {
     Require(loop && forest_.loops[loop->value].parent == scope, Error::kCrossEntry);
     return Wrapper(*loop);
   }
-  void Units() {
+  void Units(bool forward=false) {
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     Require(forest_.loops.size() <= (kMaxId - graph_.NodeCount()) / 2 &&
         graph_.ArcCount() <= kMaxId - graph_.NodeCount() - forest_.loops.size() * 2,
@@ -209,6 +306,7 @@ class LoopControlBuilder {
         links_[edge_count++] = {{id.value}, {target.value}, analysis::FlowEdgeKind::kTaken, 0};
         block.arc_count = 1;
       }
+      if(forward && !exits_[i])block.termination=ControlTermination::kExitless;
       entries_[i + roots_.size()] = {forest_.loops[i].header.value};
     }
     for (std::size_t i = graph_.NodeCount() + forest_.loops.size(); i < unit_count_; ++i) {
@@ -242,6 +340,17 @@ class LoopControlBuilder {
   std::vector<ControlId> entries_;
   std::uint32_t unit_count_ = 0;
 };
+ControlLoopLayout ForwardLoops(ControlGraphView graph,ControlQuota& quota) {
+  const ControlNodeId entry{0};auto found=BuildLoopForest(graph,{&entry,1},quota.Remaining());
+  if(const auto* error=std::get_if<LoopError>(&found)) {
+    if(*error==LoopError::kResourceLimit)throw Error::kResourceLimit;
+    if(*error==LoopError::kWorkLimit)throw Error::kWorkLimit;
+    throw Error::kInvalidGraph;
+  }
+  auto forest=std::get<LoopForest>(std::move(found));quota.Work(forest.work);quota.Admit(forest.allocated_bytes,1);
+  ControlLoopLayout layout{std::move(forest.loops),std::move(forest.owners)};
+  ExtendLoopExitCorridors(graph,{&entry,1},layout,quota);return layout;
+}
 }  // namespace
 
 ControlPlan BuildLoopControl(const analysis::ValueProgram& graph, ControlQuota& quota) {
@@ -276,5 +385,15 @@ ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedContr
   Require(loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
   quota.Admit(1, sizeof(LoopControlBuilder));
   return LoopControlBuilder(graph, entries, std::move(loops), quota).Build();
+}
+ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph,ControlQuota& quota) {
+  Require(graph.phases.empty(),Error::kInvalidGraph);const ControlGraphView view(graph);
+  const ScopedControlEntry entry{{0},{}};auto loops=ForwardLoops(view,quota);
+  quota.Admit(1,sizeof(LoopControlBuilder));return LoopControlBuilder(view,{&entry,1},std::move(loops),quota).Build(true);
+}
+void VerifyLoopForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan,ControlQuota& quota) {
+  Require(graph.phases.empty(),Error::kInvalidGraph);const ControlGraphView view(graph);
+  const ScopedControlEntry entry{{0},{}};auto loops=ForwardLoops(view,quota);
+  quota.Admit(1,sizeof(LoopControlBuilder));LoopControlBuilder(view,{&entry,1},std::move(loops),quota).Verify(plan);
 }
 }  // namespace abcd::source

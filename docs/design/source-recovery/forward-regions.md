@@ -1,9 +1,10 @@
 # Forward control regions
 
-Status: normal single-entry DAG fallback **enabled**, after existing structured,
-forwarding and switch recovery. Source/flow and full big.abc regression accepted:
-12,312 complete records (+17/-0), with all previous 12,295 complete source files
-byte-identical. This does not complete big.abc or loop/exception integration.
+Status: normal DAG and natural-loop forward fallbacks **enabled** after existing
+structured, forwarding and switch recovery. Latest full big.abc acceptance is
+12,327 complete records (+2/-0 versus the preceding12,325); all previous complete
+sources are byte-identical. Initial normal-DAG acceptance recovered17 records.
+This does not complete big.abc or phased-exception integration.
 
 ## Problem and representation
 
@@ -144,8 +145,8 @@ the same runtime oracle; they do not count these inputs as recovered.
 
 ## Remaining integration
 
-- Extend beyond normal DAGs only with distinct, verified loop and exception
-  projection identities. Their original typed refusal is currently preserved.
+- Natural-loop integration is accepted below. Extend phased-exception regions
+  only with distinct verified identities; their existing typed refusals remain.
 - Broaden decoded/source tests to shared-effect suffixes and retain exact phi
   transfer boundaries, including edges sharing targets or operands.
 - Resolve guarded-member projection and the separately diagnosed remaining
@@ -270,6 +271,58 @@ projection plan, not a recovered function or whole-record acceptance.
 Next, the loop owner must install original loop wrapper/transfer identities,
 map synthetic continuation arcs explicitly, choose each loop's new body entry,
 and supply an independent original-CFG/loop check before source publication.
-`LoopControlBuilder` is not yet changed to enable this fallback. Normal source
-APIs have the common implementation, but the failing bytebuffer method remains
-refused until loop/source integration and end-to-end validation are complete.
+At that prerequisite checkpoint, `LoopControlBuilder` had not enabled the
+fallback. The loop/source integration and acceptance below supersede that gap.
+
+### Loop identity adapter (current integration)
+
+After the existing structured/forwarding/switch attempts refuse a normal graph,
+the forward fallback can now recover its natural-loop projection. Loop discovery
+and exit-corridor ownership remain the existing common analyses. Each original
+loop body enters its own outer forward region; original blocks/arcs remain the
+prefix, and additional label nodes do not index the loop synthetic-unit array.
+Published loop headers, parents, wrappers, bodies and exits retain explicit
+identities. This path is currently for normal ValueIR; phased exception views
+retain their existing adapters and typed refusals.
+
+A forward break records either an original edge, an original normal block exit,
+or a typed LoopId for a nested loop wrapper's continuation. The last alternative
+must never be exposed as an ABC EdgeId. Source emission and TreeFlow retain the
+corresponding LoopOrigin and emit no duplicate phi copies. Projected wrappers
+without a continuation use exitless termination; they cannot invent a normal
+completion. Region anchors/targets are mapped for provenance, while an optional
+prefix identifies only an original executable block. A label before a loop
+wrapper cannot hoist the loop header's declarations outside its activation.
+
+Verification derives a fresh loop forest/projection from immutable original CFG,
+checks every published loop identity, then reconstructs a bounded projected
+shadow. It validates anchor, target, prefix, original/synthetic transfer identity
+before restoring the borrowed view. The independent forward-plan verifier checks
+all projected arcs, unique ownership and lexical target boundaries; it does not
+run the layout builder. Mapping and shadow checks add linear work/storage;
+existing loop discovery and indexed ancestor/exit-corridor costs are unchanged.
+All temporary shadow vectors and metadata are charged before allocation.
+
+Native cases cover sequential/nested/no-normal-exit loops, wrong loop bodies,
+wrapper anchors, original edge owners, nested-loop continuation identities and
+prefix hoisting. Construction and verification exact budgets and1/200/201/400/800
+scaling are checked. Decoded source tests force the new plan through register
+copies, split blocks, phi results and lexical cells; Node tests observe zero/many
+iterations, condition/call throws (including undefined), effect order and result
+identity, and detect deletion of a required break. This is not Ark/device proof.
+
+The actual bytebuffer record now advances past method3958728 to method3958840,
+PC385, CallReferenceError1. The record remains refused. Focused evidence is
+`build/review/codex-big-bytebuffer-next/loop-forward-focused/`; full acceptance
+is tracked separately under`build/review/codex-big-loop-forward/final-validation/`.
+
+The loop integration passed full big.abc acceptance:12,327 complete /1,592 refused /
+55 nonexecuting records, +2/-0, with all preceding12,325 complete sources and all
+13,974 metadata/declaration pairs byte-identical. Published syntax passes. Export,
+merge and syntax took368.7 seconds; conservative aggregate peak RSS was841,515,008
+bytes. Fixed regression passed81/81 (187.49 seconds), compiled-source differential
+passed3 groups (54.570 seconds), and decoded Node tests passed64 graph variants /
+6,400 scenarios /64 negative mutations. Final reverse-numbered loop/budget checks
+passed1.01 seconds. Full evidence lives in the acceptance directory above.
+No Ark/device or whole-application execution is claimed; the next bytebuffer
+CallReferenceError1 at3958840/PC385 and phased-exception integration remain open.

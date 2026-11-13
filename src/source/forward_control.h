@@ -6,6 +6,8 @@ struct ForwardRegion {
   ControlId wrapper,body;
   // Absent for each component's outer normal-completion boundary.
   std::optional<analysis::WorkBlockId> target;
+  // Only an original executable block can supply a declaration prefix.
+  std::optional<analysis::WorkBlockId> prefix;
 };
 struct ForwardRegions {
   ForwardLayout layout;
@@ -21,6 +23,8 @@ struct ForwardRegions {
     std::span<const ControlNodeId> entries,ControlQuota& quota);
 void VerifyForwardControlView(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ControlPlan& plan,ControlQuota& quota);
+[[nodiscard]] ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph,ControlQuota& quota);
+void VerifyLoopForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan,ControlQuota& quota);
 // Normal single-entry DAG only. Does not alter original blocks, operations,
 // edges or phi inputs. Source/flow consumers independently verify this plan.
 [[nodiscard]] ControlPlan BuildForwardControl(const analysis::ValueProgram& graph,ControlQuota& quota);

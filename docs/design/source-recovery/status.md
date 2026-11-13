@@ -5,23 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
-## 当前推进：循环投影的多入口控制计划（2026-11-13，共同构建/校验通过）
+## 循环内共享后缀的标签区域（2026-11-13，Codex，已验收）
 
-- 共享ForwardForestLayout已接入BuildForwardControlView/VerifyForwardControlView，
-  每个分量有独立外层标签和入口。普通单入口构建/校验走同一路径，投影计划保留
-  view身份；发布前必须由循环适配器显式映射合成节点和弧。
-- 方法3958728捕获的122节点/166弧投影可生成并独立校验375节点的控制计划，
-  保留166条投影弧和两个入口；构建4341工作、校验3619工作。
-  这不是原始ABC边的执行验收，也尚未生成新的可发布源码。
-- 原生布局/源码树及Node源码回归 **4/4，1.20秒**。多入口计划按每入口64种
-  分支选择对照原CFG节点/边轨迹；覆盖1/200/201/400/800分量、反向编号、
-  普通退出/return/throw、错误入口/端口/锚点/view身份以及精确预算。
-  证据：`build/review/codex-big-bytebuffer-next/forest-control-final.log`、
-  `forest-control-projection.log`。本步未运行整包/RSS和暂停的广泛语料测试。
-- **LoopControlBuilder尚未启用该回退**，仍需映射循环控制身份、各body入口和
-  合成出口，补齐原CFG/循环独立校验及源码流验证。方法3958728仍未修复。
-  当前已验收big.abc总数仍为12,325完整 / 1,594拒绝 / 55非执行。
-  设计与剩余契约见[forward-regions.md](forward-regions.md)。
+- 正常ValueIR的结构化/转发/switch尝试拒绝后，可使用共同自然循环投影与多入口
+  标签布局。循环body分别进入自己的区域，原始边保留前缀身份；嵌套循环合成出口
+  使用LoopId，不能冒充ABC EdgeId。循环头声明不会因标签锚点而移到循环外。
+  新鲜原CFG派生投影、身份映射检查及独立标签计划校验共同验证；源码和TreeFlow
+  保留相应循环来源与一次phi传递。异常投影没有绕过原有检查。
+- bytebuffer记录3956114越过方法3958728的控制归属错误，推进到方法
+  **3958840 / PC385，CallReferenceError1**。该记录仍拒绝完整输出。
+- 全量big.abc **13,974记录：12,327完整 / 1,592拒绝 / 55非执行**。
+  相对上一已验收1a3149d8输出 **+2 / -0**：3841110 gesture/context/instance、
+  12531197 NfcLandingUtils。**旧12,325份完整源码逐字节一致**，全部13,974条
+  结构元数据和声明逐字节一致，所有发布源码语法通过。
+- 当前验收目录：`build/review/codex-big-loop-forward/final-validation/`。
+  导出/合并/语法 **368.7秒**；仍未达到整轮开发五分钟目标。
+  三导出进程峰值RSS之和713,736,192字节，编排127,778,816字节，
+  保守上界 **841,515,008字节**，低于1,000,000,000字节。
+  Input SHA256 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`；
+  CLI SHA256 `8e4b259bb30d36f9cb5141d707fe19f08f05dc7781d55fbb98dfb029d713f3d8`。
+- 固定回归 **81/81，187.49秒**；编译源码差分 **3组，54.570秒**。
+  解码源码差分64图变体、6,400场景及64负向变异通过；覆盖零/多次循环、条件及
+  调用抛错（包括undefined）、复制/拆块、phi结果和词法单元。原生覆盖嵌套、无正常
+  出口循环、真实循环投影反向编号、错误body/锚点/合成出口、前缀越界、精确构建/
+  校验预算及1/200/201/400/800规模；最终补充原生检查通过1.01秒。
+  这些Node/结构验证不等于Ark/device或整应用执行验收。
+- comparison.json、big-final-summary.json、test-evidence.json记录验收；分片文件
+  与最终输出核对同inode后清理，可重建静态库已恢复。暂停的广泛语料测试未恢复。
+  设计与条件审查见[forward-regions.md](forward-regions.md)及
+  [shape-restrictions-audit.md](shape-restrictions-audit.md)。后续继续处理bytebuffer
+  下一处调用引用失败；big.abc及当前端到端恢复门禁尚未完成。
 
 ## 调用参数中的词法赋值结果（2026-11-13，Codex，已验收）
 
