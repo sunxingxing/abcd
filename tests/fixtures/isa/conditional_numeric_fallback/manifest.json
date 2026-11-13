@@ -1,0 +1,79 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/conditional_numeric_fallback/default.abc",
+      "source": "tests/fixtures/isa/conditional_numeric_fallback/source.js",
+      "sha256": "c22479fec097931092b3c55194850fbf4a30579b54188e9cf33b1d89dacb2633",
+      "source_sha256": "7bb97d152ba02292952f8de2ec5643133c9f77f498005724f7d579ff1a5f4a38",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_numeric_fallback",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/conditional_numeric_fallback/default.abc",
+        "tests/fixtures/isa/conditional_numeric_fallback/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 35,
+          "kind": 1,
+          "placement": 1,
+          "property": 1,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 411,
+        "pc": 83,
+        "reason": "tree_stage",
+        "working_pc": 83
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/conditional_numeric_fallback/O0.abc",
+      "source": "tests/fixtures/isa/conditional_numeric_fallback/source.js",
+      "sha256": "a0323020d5660f5d2d52eb9d19bed7624653705a4a66d3d2879a11fe7359d866",
+      "source_sha256": "7bb97d152ba02292952f8de2ec5643133c9f77f498005724f7d579ff1a5f4a38",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_numeric_fallback",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/conditional_numeric_fallback/O0.abc",
+        "tests/fixtures/isa/conditional_numeric_fallback/source.js"
+      ]
+    }
+  ]
+}
