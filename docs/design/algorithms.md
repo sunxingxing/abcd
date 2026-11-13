@@ -5582,3 +5582,21 @@ no added dependency. `numeric_update_tree_test` covers normal/phased graphs,
 copy/register/control-split variations, intervening debugger rejection, forged
 source IDs, exact/short budgets and 200/201/400 scaling alongside its existing
 old/new value, mutation and source-flow checks.
+
+`RecoveryFlow::numeric_updates` exposes the native scalar update's captured
+read, conversion, arithmetic and lexical-write boundaries (ECMA-262 13.4).
+The existing whole-expression action still ends after writeback. Conversion
+failure branches before arithmetic and cannot publish the definition; its
+successful boundary is a separate inert control point. Number/BigInt +/- one
+has no callback or language exception under `kSourceResourceFailures`; this
+does not change the raw ISA effect table. The write keeps its captured input
+even if conversion calls user code that mutates the current binding.
+
+Building these ports costs one event/edge and one bounded record per emitted
+UpdateExpr: O(N) time/storage, charged by the common flow budget and retained
+capacity census. Rebuilding clears old ports. There is no per-update graph
+walk, opcode-layout test or source-name dispatch. The current kind/effect
+refinement retains the distinct boundaries for both normal and phased source
+flows. Native port presence is not original correspondence: phased postfix
+emission still needs independently verified old/new result ownership and raw
+conversion/update exception mappings.

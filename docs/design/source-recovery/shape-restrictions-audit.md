@@ -4085,3 +4085,12 @@ and the phased-emission gap are not disguised as solved. A valid pair is not
 permission to duplicate ToNumeric, change old/new values, move a catch snapshot
 or ignore an intervening ordered event. Native tests exercise phase splitting,
 copies, register renaming and a real intervening debugger event.
+
+Native scalar UpdateExpr flow now exposes conversion completion before the
+inert Number/BigInt arithmetic step and successful lexical writeback. This is
+the language's evaluation order, independent of any compiler block layout.
+Whole-expression actions retain their prior boundaries; conversion callbacks
+still consume the captured pre-conversion value and exceptions bypass the
+definition. These source ports alone do not establish either original result
+identity or a raw phased exception correspondence. No emission admission rule
+is relaxed by their presence.

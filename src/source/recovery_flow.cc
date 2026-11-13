@@ -162,6 +162,7 @@ class FlowBuilder {
       decltype(result_.original_handlers){}.swap(result_.original_handlers);
     }
     result_.member_updates.clear();
+    result_.numeric_updates.clear();
     Resize(result_.actions,projection_.original?tree_.expressions.size():0);
     Resize(result_.original_actions,projection_.original?projection_.original->operations.size():0);
     for(auto& action:result_.original_actions){budget_.Step();action.reset();}
@@ -492,6 +493,7 @@ class FlowBuilder {
     add(flow.derived_constructions);
     add(flow.derived_bindings);
     add(flow.member_updates);
+    add(flow.numeric_updates);
     add(flow.normal_kinds);add(flow.normal_truths);add(flow.normal_exits);
     add(flow.actions);add(flow.aggregates);add(flow.argument_carriers);
     add(flow.snapshot_slots);add(flow.property_initializers);add(flow.original_actions);
@@ -1565,8 +1567,15 @@ class FlowBuilder {
         required=!inert;
       }
     }
+    std::optional<FlowPoint> numeric_calculation;
     if(const auto* update=std::get_if<UpdateExpr>(&node)) {
       normal=Define(update->symbol,FlowDefinitionKind::kUpdate,{},at.id,{},at.id,FlowWriteEffect::kObservable,context.discarded,context.Exceptions(),context.owner);Link(normal,context.next);
+      // Source resource failures are excluded. Once ToNumeric succeeds, adding
+      // or subtracting one has no callback or language exception. Keep its
+      // boundary separate from the success-only binding definition nonetheless.
+      numeric_calculation=New();
+      events_[numeric_calculation->value].effects=SourceEffects{};
+      Link(*numeric_calculation,normal);
     }
     // Region effects are composed from semantic operations, independently of
     // whether their result is later used. Inert private writes can be dropped;
@@ -1579,13 +1588,13 @@ class FlowBuilder {
         parameter_guards_[at.id.value]) {
       const auto guard = New();
       Link(effect, guard);
-      Link(guard, normal);
+      Link(guard, numeric_calculation.value_or(normal));
       Link(guard, context.thrown, FlowCompletion::kThrow);
       Append(result_.parameter_guards,
              FlowParameterGuard{at.id, *parameter_guards_[at.id.value], guard,
                                 normal});
     } else
-      Link(effect, normal,
+      Link(effect, numeric_calculation.value_or(normal),
            suspension ? FlowCompletion::kResumeNext : FlowCompletion::kNormal);
     if(NormalValueEvaluation(node,result_.normal_kinds,kSourceResourceFailures)==ExpressionEvaluation::kRequired &&
         projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert &&
@@ -1704,6 +1713,11 @@ class FlowBuilder {
       events_[read.value].effects=NormalValueEffects(SymbolExpr{update->symbol},{},kSourceResourceFailures);
       Reference(read,Resolve(update->symbol),FlowReferenceKind::kRead,at.id,context.Exceptions(),context.owner);
       Link(read,context.thrown,FlowCompletion::kThrow);next=read;
+      RequireTree(numeric_calculation.has_value(),Error::kOwnership);
+      Append(result_.numeric_updates,FlowNumericUpdate{at.id,*update,read,
+          {effect,*numeric_calculation,context.Exceptions()},
+          {*numeric_calculation,normal,context.Exceptions()},
+          {normal,context.next,context.Exceptions()}});
     }
     for(auto i=children.rbegin();i!=children.rend();++i) {
       // Comma does not observe its left result; only its right transports the
