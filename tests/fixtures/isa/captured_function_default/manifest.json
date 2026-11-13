@@ -1,0 +1,96 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/captured_function_default/default.abc",
+      "source": "tests/fixtures/isa/captured_function_default/source.js",
+      "sha256": "76c3731084a3e94a29b3ab19c3c0f593f024e3655037946cc2e3611962543c21",
+      "source_sha256": "40afd34bd397c8ff0d92f291d3e632323420066f5b9a50d2ff62403aba9541cb",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=captured_function_default",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/captured_function_default/default.abc",
+        "tests/fixtures/isa/captured_function_default/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionAbiError",
+            "value": 7
+          }
+        ],
+        "causes_truncated": false,
+        "cell_parameter_default": {
+          "count": 0,
+          "local": {
+            "allocation": 0,
+            "slot": 1
+          },
+          "location": {
+            "block": 0,
+            "method": 456,
+            "operation": 13,
+            "pc": 26,
+            "working_pc": 26
+          },
+          "parameter": 3,
+          "reason": 2,
+          "verified": false
+        },
+        "class": "unproved",
+        "method": 456,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/captured_function_default/O0.abc",
+      "source": "tests/fixtures/isa/captured_function_default/source.js",
+      "sha256": "7219f5395b63223e6b1dc7a3c75293ca70563b9f540ff3512cebe1459317af12",
+      "source_sha256": "40afd34bd397c8ff0d92f291d3e632323420066f5b9a50d2ff62403aba9541cb",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=captured_function_default",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/captured_function_default/O0.abc",
+        "tests/fixtures/isa/captured_function_default/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionAbiError",
+            "value": 7
+          }
+        ],
+        "causes_truncated": false,
+        "cell_parameter_default": {
+          "count": 0,
+          "local": {
+            "allocation": 0,
+            "slot": 1
+          },
+          "location": {
+            "block": 0,
+            "method": 456,
+            "operation": 16,
+            "pc": 32,
+            "working_pc": 32
+          },
+          "parameter": 3,
+          "reason": 2,
+          "verified": false
+        },
+        "class": "unproved",
+        "method": 456,
+        "reason": "tree_stage"
+      }
+    }
+  ]
+}
