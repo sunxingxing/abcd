@@ -50,3 +50,20 @@ require emitted-source runtime differential checks automatically when complete.
 Their independent model covers 80 cases, including replacement of a getter while
 retaining an existing setter, and four semantic mutants. This is not a claim
 that object accessor recovery is implemented or that the full big.abc passes.
+
+## Shared occurrence discovery
+
+FindMemberDefinitions now selects a typed class or fresh-object receiver domain.
+The class wrapper continues to select only classes. Object candidates reuse the
+same actual function/home/consumer checks and do not inherit the class instance
+initializer home-use exception. The candidate result is deliberately not a
+construction projection; observations and barriers may still exist around it.
+ProjectClassDefinitions freshly discovers only class candidates, preventing an
+object candidate from acquiring class descriptor semantics through this API.
+
+The initial shared discovery retains existing limitations: constant string keys,
+false name flag, direct/copy-root owners and getter/setter runtime lengths 0/1.
+These are admission gaps, not JavaScript invariants: in particular a setter with
+a defaulted parameter can have length zero. Full object recovery must connect
+signature proof and general identity/key/name analysis before broadening those
+cases. No production output acceptance is changed by discovery alone.

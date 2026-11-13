@@ -1,0 +1,66 @@
+#ifndef ABCD_SOURCE_MEMBER_DEFINITIONS_H_
+#define ABCD_SOURCE_MEMBER_DEFINITIONS_H_
+#include "abcd/analysis/value_ir.h"
+#include "abcd/abc/class_buffer.h"
+#include <array>
+namespace abcd::source {
+struct AccessorDefinition {
+  std::optional<analysis::OpId> getter;
+  std::optional<analysis::OpId> setter;
+  bool operator==(const AccessorDefinition&) const = default;
+};
+struct MethodDefinition {
+  analysis::OpId method;
+  bool operator==(const MethodDefinition&) const = default;
+};
+struct DefinitionMethod {
+  std::optional<analysis::OpId> operation;
+  abc::ClassMethodKind kind;
+};
+struct DefinitionOrder {
+  std::uint32_t value = 0;
+  auto operator<=>(const DefinitionOrder&) const = default;
+};
+struct MemberDefinitionSite {
+  analysis::OpId creation;
+  analysis::OpId definition;
+  analysis::ValueId home;
+  std::optional<analysis::OpId> prototype;
+  abc::PoolIndex key;
+  std::variant<AccessorDefinition, MethodDefinition> members;
+  // CFG reverse-postorder position, not bytecode/operation-ID order. It only
+  // orders syntax after the common effect/dominance projection succeeds.
+  DefinitionOrder order;
+  std::array<DefinitionMethod, 2> Methods() const {
+    if (const auto* accessor = std::get_if<AccessorDefinition>(&members))
+      return {{{accessor->getter, abc::ClassMethodKind::kGetter}, {accessor->setter, abc::ClassMethodKind::kSetter}}};
+    return {{{std::get<MethodDefinition>(members).method, abc::ClassMethodKind::kOrdinary}, {{}, abc::ClassMethodKind::kOrdinary}}};
+  }
+  std::optional<analysis::OpId> Method(abc::ClassMethodKind kind) const {
+    for (const auto& method : Methods()) if (method.kind == kind && method.operation) return method.operation;
+    return {};
+  }
+  bool operator==(const MemberDefinitionSite&) const = default;
+};
+struct MemberDefinitionSites {
+  analysis::IrRevision revision;
+  std::vector<MemberDefinitionSite> sites;
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
+};
+// Retain the serialized diagnostic domain used by existing class callers.
+enum class ClassDefinitionError : std::uint8_t { kInput, kFlow, kResourceLimit, kWorkLimit };
+
+using MemberDefinitionError = ClassDefinitionError;
+
+enum class DefinitionReceiver : std::uint8_t { kClass, kObject };
+// Discover member/function/home occurrences; this is not descriptor merging or
+// permission to move effects. Object sites have a direct fresh object owner;
+// class sites may additionally name a prototype read. Neither route proves
+// absence of observation, property order, capture correctness or source syntax.
+// Name-setting and computed non-string keys remain representation gaps here.
+[[nodiscard]] std::variant<MemberDefinitionSites, MemberDefinitionError>
+FindMemberDefinitions(const analysis::ValueProgram&, DefinitionReceiver,
+                      analysis::SemanticBudget = {});
+}  // namespace abcd::source
+#endif

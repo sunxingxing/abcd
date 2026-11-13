@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象/类成员共享候选发现（2026-11-14）
+
+- 新MemberDefinitionSite/FindMemberDefinitions以typed receiver区分新建
+  普通对象与类，复用函数身份、home输入、getter/setter配对及唯一消费
+  检查。FindClassDefinitions保留类入口，诊断enum名称保持兼容；对象
+  不继承类实例初始化的额外home消费例外。类投影重新发现类候选，新增
+  负例证明对象候选不能经类投影获得错误的非枚举描述符。
+- 这是生产候选发现层，尚未接入对象缓冲区/描述符合并/构造投影与源码
+  发布；不等于访问器反编译完成。候选允许周围存在对象观察或屏障，
+  后续构造证明必须拒绝不安全移动。键、命名标志及arity限制记录为
+  表示缺口；未添加同块或相邻条件。
+- abc_structure/class_initializers_test构建通过；对象/类原生4/4通过
+  （2.82s），固定编译样例22/22通过（56.240s）。对象候选覆盖
+  1/200/201/400/800、getter/setter/配对/拆块、错误home、函数逃逸、
+  精确与少一预算。单访问器200/400/800工作量44941/89741/179341，
+  拆块58159/116159/232159；几何倍率检查通过，git diff --check通过。
+- 证据build/review/codex-big-object-accessors/member-build.log、
+  member-native.log、member-compiled.log、member-scaling.log。
+  本轮无新增完整big记录，全量big/RSS及暂停语料未恢复。
+
 ## 访问器部分描述符语义核验（2026-11-14）
 
 - 从锁定的ets_runtime f04900cf提交核验ExtractObjectDatas和
