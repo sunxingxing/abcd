@@ -1,0 +1,72 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/captured_rest/default.abc",
+      "source": "tests/fixtures/isa/captured_rest/source.js",
+      "sha256": "7dc5ed2ad437cdaa1c3b00bf1cbdc19aec72e46eef64255231fac92ba6afe54a",
+      "source_sha256": "dc2ade2a916d59790564d318ecfc748984211485fd920190351cadd6296e45b2",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=captured_rest",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/captured_rest/default.abc",
+        "tests/fixtures/isa/captured_rest/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::SyntaxResolutionError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::RestOwnershipError",
+            "value": 2
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 412,
+        "pc": 8,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/captured_rest/O0.abc",
+      "source": "tests/fixtures/isa/captured_rest/source.js",
+      "sha256": "85ba3a9ab23316a61ac650f578e3819d48aff8daa144a24ca915893b2c6a7e59",
+      "source_sha256": "dc2ade2a916d59790564d318ecfc748984211485fd920190351cadd6296e45b2",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=captured_rest",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/captured_rest/O0.abc",
+        "tests/fixtures/isa/captured_rest/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::SyntaxResolutionError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::RestOwnershipError",
+            "value": 2
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 412,
+        "pc": 14,
+        "reason": "tree_stage"
+      }
+    }
+  ]
+}
