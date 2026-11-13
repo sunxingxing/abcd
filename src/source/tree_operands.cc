@@ -1,4 +1,5 @@
 #include "../analysis/value_edits.h"
+#include "../analysis/value_phi.h"
 #include "iterator_continuation.h"
 #include <algorithm>
 #include <bit>
@@ -1464,29 +1465,34 @@ class OperandCheck {
     // Fresh evaluation owns availability/order. The native Reference evaluates
     // its base once at the property occurrence; its suppressed receiver is that
     // same identity, including a retained assignment at this exact occurrence.
-    // Phased graphs keep pure register copies: the read's base may be an
-    // inline copy chain of the receiver identity. Verify that actual base
-    // subtree; the suppressed receiver is the chain's root value.
+    // Independently derive equality from SSA equations, without rewriting
+    // either source binding. Validate the actual base subtree; retain the raw
+    // suppressed receiver occurrence for final source-flow correspondence.
     const auto& base_operand = graph_.uses[property.first_use.value].operand;
-    const auto same = [](const analysis::ValueOperand& a, const analysis::ValueOperand& b) {
-      const auto* x = std::get_if<analysis::ValueId>(&a); const auto* y = std::get_if<analysis::ValueId>(&b);
-      return x && y && x->value == y->value;
-    };
-    auto root = ResolveEvaluationOperand(evaluation_, base_operand);
-    bool via_copy = false;
-    for (std::size_t hops = 0; hops < graph_.ops.size() && !same(root, resolved_receiver); ++hops) {
-      budget_.Step();
-      const auto* id = std::get_if<analysis::ValueId>(&root);
-      const auto* origin = id ? std::get_if<analysis::OpResult>(&graph_.values[id->value].origin) : nullptr;
-      if (!origin) break;
-      const auto& copy = graph_.ops[origin->op.value];
-      if (!std::holds_alternative<analysis::ValueCopy>(copy.operation) || !analysis::CanErasePureOp(copy) ||
-          copy.use_count != 1 || evaluation_.operations[origin->op.value].kind != EvaluationKind::kInline) break;
-      root = ResolveEvaluationOperand(evaluation_, graph_.uses[copy.first_use.value].operand);
-      via_copy = true;
+    const auto base = ResolveEvaluationOperand(evaluation_, base_operand);
+    if (const auto* a = std::get_if<analysis::ValueId>(&base)) {
+      const auto* b = std::get_if<analysis::ValueId>(&resolved_receiver);
+      RequireMeaning(b != nullptr, Error::kOperand);
+      if (*a != *b) {
+        if (!receiver_identities_) {
+          auto analyzed = analysis::AnalyzeValueIdentities(graph_, budget_.Remaining());
+          if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&analyzed)) {
+            if (*error == analysis::ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
+            if (*error == analysis::ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
+            throw Error::kOperand;
+          }
+          receiver_identities_ = std::get<analysis::ValueIdentities>(std::move(analyzed));
+          budget_.Admit(receiver_identities_->allocated_bytes, 1);
+          budget_.Step(receiver_identities_->work);
+        }
+        RequireMeaning(receiver_identities_->canonical[a->value] ==
+            receiver_identities_->canonical[b->value], Error::kOperand);
+      }
+      Input(base_operand, member.base, property.first_use);
+    } else {
+      // Literal receiver correspondence is checked against the actual subtree.
+      Input(receiver, member.base, property.first_use);
     }
-    via_copy = via_copy && same(root, resolved_receiver);
-    Input(via_copy ? base_operand : receiver, member.base, property.first_use);
     // A member Reference retains this single evaluated base as its receiver.
     // Preserve the suppressed raw receiver occurrence too; it is not a second
     // source read and must not borrow the invocation's later Before point.
@@ -1899,6 +1905,7 @@ class OperandCheck {
   analysis::OpId current_;
   TreeOriginId origin_;
   bool edge_input_ = false;
+  std::optional<analysis::ValueIdentities> receiver_identities_;
 };
 }  // namespace
 
