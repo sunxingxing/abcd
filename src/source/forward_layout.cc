@@ -91,8 +91,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   result.scopes.resize(count);result.next_opening.resize(count);
   return forest;
 }
-namespace {
-void VerifyLayout(ControlGraphView graph,std::span<const ControlNodeId> entries,
+void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ForwardLayout& layout,std::span<const ForwardComponent> components,ControlQuota& quota) {
   const auto size=graph.NodeCount();
   Require(size && size<std::numeric_limits<std::uint32_t>::max() && !entries.empty() && entries.size()==components.size() && layout.order.size()==size &&
@@ -154,7 +153,6 @@ void VerifyLayout(ControlGraphView graph,std::span<const ControlNodeId> entries,
   Require(!depth && arcs==graph.ArcCount());
   for(const auto used:opened){quota.Work();Require(used);}
 }
-} // namespace
 ForwardLayout BuildForwardLayout(ControlGraphView graph,ControlNodeId entry,ControlQuota& quota) {
   return BuildForwardForestLayout(graph,{&entry,1},quota).layout;
 }
@@ -162,10 +160,10 @@ void VerifyForwardLayout(ControlGraphView graph,ControlNodeId entry,
     const ForwardLayout& layout,ControlQuota& quota) {
   Require(graph.NodeCount()<std::numeric_limits<std::uint32_t>::max());
   const ForwardComponent component{entry,0,static_cast<std::uint32_t>(graph.NodeCount())};
-  VerifyLayout(graph,{&entry,1},layout,{&component,1},quota);
+  VerifyForwardComponents(graph,{&entry,1},layout,{&component,1},quota);
 }
 void VerifyForwardForestLayout(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ForwardForestLayout& forest,ControlQuota& quota) {
-  VerifyLayout(graph,entries,forest.layout,forest.components,quota);
+  VerifyForwardComponents(graph,entries,forest.layout,forest.components,quota);
 }
 }

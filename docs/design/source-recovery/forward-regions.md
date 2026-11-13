@@ -238,3 +238,38 @@ source emission and flow verification integration remain outstanding. No new
 big.abc record is claimed complete, and no full-corpus/RSS run was performed for
 this prerequisite-only change. Evidence: `forest-projection-layout.log`,
 `forest-final-build.log`, `forest-final.log` under the diagnostic directory above.
+
+### Projected forward control plans
+
+`BuildForwardControlView` now consumes the shared forest layout and creates one
+outer region/entry per component. All original view vertices and arcs retain
+their IDs; generated region wrappers and transfer ports follow the original
+vertex prefix. `ControlPlan::view` preserves the borrowed identity domain. A
+projection owner must map its synthetic units and links before publishing a
+normal source plan; this API does not turn projected links into ABC edges.
+The existing normal single-entry builder and verifier wrap this common path.
+
+`VerifyForwardControlView` independently checks component boundaries, each outer
+entry, wrapper/port ownership, exact arc-source identity, branch placement and
+terminal behavior. A normal terminal leaves only its own component's outer
+region; return/throw remains abrupt. The verifier does not invoke the builder.
+Storage and work remain linear in vertices, arcs, components and generated
+regions/ports; per-entry full-graph copying and discovery are absent.
+
+The native forest regression now interprets all component plans and compares
+visited original vertices/arcs with direct CFG execution,64 branch schedules per
+entry, for1/200/201/400/800 components in both physical numbering orders. It
+mixes normal, return and throw sinks; mutates roots, port targets, anchor blocks
+and view identity; and checks exact build/verify budgets. Native layout/tree and
+Node source regressions pass4/4 in1.20 seconds (`forest-control-final.log`).
+The captured bytebuffer projection independently verifies as a375-node control
+plan with166 retained projected arcs and2 outer entries; construction work4341,
+verification work3619 (`forest-control-projection.log`). This is still a borrowed
+projection plan, not a recovered function or whole-record acceptance.
+
+Next, the loop owner must install original loop wrapper/transfer identities,
+map synthetic continuation arcs explicitly, choose each loop's new body entry,
+and supply an independent original-CFG/loop check before source publication.
+`LoopControlBuilder` is not yet changed to enable this fallback. Normal source
+APIs have the common implementation, but the failing bytebuffer method remains
+refused until loop/source integration and end-to-end validation are complete.
