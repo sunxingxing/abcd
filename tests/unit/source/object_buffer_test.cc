@@ -7,6 +7,8 @@
 
 #include "abcd/abc/literal_array.h"
 #include "object_buffer.h"
+#include "object_descriptor_file.h"
+#include "abcd/analysis/value_simplify.h"
 #include "abcd/source/method_context.h"
 #include "analysis/ssa_fixture.h"
 #include "source/allocation_actions.h"
@@ -52,6 +54,8 @@ int main() {
       bytes[cursor++] = 0;
     }
   }
+  constexpr std::uint32_t kAliasKeySlot = 16;
+  word(kPool + kAliasKeySlot * sizeof(std::uint32_t), kKey);
   word(kPool, kLiteral);
   word(kPool + 4, 320);
   word(kPool + 8, 360);
@@ -149,9 +153,142 @@ int main() {
   header.file_size = bytes.size();
   header.layout = abc::DynamicLayout{};
   abc::MetadataIndex index;
-  index.regions.push_back({200, 300, {}, {16, kPool}, {}, {}});
+  index.regions.push_back({200, 300, {}, {17, kPool}, {}, {}});
   const source::MethodConstants constants{file, header, index, {kMethod},
                                           {1024}};
+  const auto member_graph = [&](std::uint32_t slot, unsigned installations,
+                                bool wrong_key, bool escape,
+                                bool aliases = false) {
+    std::vector<std::uint8_t> code;
+    const auto op = [&](abc::Opcode opcode) {
+      code.push_back(static_cast<std::uint8_t>(opcode));
+    };
+    const auto word = [&](std::uint16_t n) {
+      code.push_back(n);
+      code.push_back(n >> 8);
+    };
+    const auto load = [&](std::uint8_t r) {
+      op(abc::Opcode::kLDA_V8);
+      code.push_back(r);
+    };
+    const auto save = [&](std::uint8_t r) {
+      op(abc::Opcode::kSTA_V8);
+      code.push_back(r);
+    };
+    op(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);
+    code.push_back(0);
+    word(slot);
+    save(0);
+    if (escape) {
+      op(abc::Opcode::kSTMODULEVAR_IMM8);
+      code.push_back(0);
+    }
+    op(abc::Opcode::kLDA_STR_ID16);
+    word(wrong_key ? 9 : 10);
+    save(1);
+    for (unsigned i = 0; i < installations; ++i) {
+      const bool setter = i % 2;
+      if (aliases) {
+        op(abc::Opcode::kLDA_STR_ID16);
+        word(setter ? kAliasKeySlot : 10);
+        save(1);
+      }
+      load(0);
+      op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8);
+      code.push_back(0);
+      word(0);
+      code.push_back(setter ? 1 : 0);
+      save(setter ? 3 : 2);
+      op(abc::Opcode::kLDUNDEFINED);
+      save(setter ? 2 : 3);
+      op(abc::Opcode::kLDFALSE);
+      op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
+      code.insert(code.end(), {0, 1, 2, 3});
+    }
+    load(0);
+    op(abc::Opcode::kRETURN);
+    const auto body = test::Body(code);
+    const auto method = std::get<analysis::SemanticMethod>(
+        analysis::BuildSemanticMethod(body, header.profile, 4));
+    const auto proof = std::get<analysis::SemanticProof>(
+        analysis::VerifySemanticSource(body, method, 4, 0));
+    const auto frame =
+        std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 0, {}));
+    auto graph = std::get<analysis::ValueProgram>(
+        analysis::ImportNormalValues(body, method, proof, frame));
+    test::Check(!std::holds_alternative<analysis::ValueSimplifyError>(
+        analysis::SimplifyValues(graph, graph.revision)));
+    return graph;
+  };
+  std::uint64_t previous_adapter_work = 0;
+  for (const auto slot : {0U, kAccessorSlot})
+    for (const auto installations : {1U, 2U, 3U, 200U, 201U, 400U, 800U}) {
+      const auto graph = member_graph(slot, installations, false, false);
+      auto read = source::ReadObjectDescriptors(graph, constants);
+      const auto& plan = std::get<source::ObjectDescriptorPlan>(read);
+      test::Check(plan.buffers.size() == 1 &&
+                  plan.sites.size() == installations &&
+                  plan.state.properties.size() == 1);
+      const auto& property = plan.state.properties.front();
+      test::Check(property.key == u"text");
+      const auto& value = std::get<source::AccessorDefinition>(property.value);
+      const auto getter_site =
+          installations % 2 ? installations - 1 : installations - 2;
+      test::Check(value.getter == plan.sites[getter_site].Method(
+                                      abc::ClassMethodKind::kGetter));
+      if (installations > 1) {
+        const auto setter_site =
+            installations % 2 ? installations - 2 : installations - 1;
+        test::Check(value.setter == plan.sites[setter_site].Method(
+                                        abc::ClassMethodKind::kSetter));
+      } else
+        test::Check(!value.setter);
+      analysis::SemanticBudget exact{plan.allocated_bytes, plan.work};
+      test::Check(std::holds_alternative<source::ObjectDescriptorPlan>(
+          source::ReadObjectDescriptors(graph, constants, exact)));
+      --exact.work;
+      test::Check(
+          std::get<source::ObjectDescriptorError>(
+              std::get<source::ObjectDescriptorReadFailure>(
+                  source::ReadObjectDescriptors(graph, constants, exact))
+                  .cause) == source::ObjectDescriptorError::kWorkLimit);
+      ++exact.work;
+      --exact.bytes;
+      test::Check(
+          std::get<source::ObjectDescriptorError>(
+              std::get<source::ObjectDescriptorReadFailure>(
+                  source::ReadObjectDescriptors(graph, constants, exact))
+                  .cause) == source::ObjectDescriptorError::kResourceLimit);
+      if (installations > 200)
+        test::Check(plan.work < 3 * previous_adapter_work);
+      previous_adapter_work = plan.work;
+      std::cout << "adapter installations=" << installations
+                << " work=" << plan.work << '\n';
+    }
+  test::Check(std::holds_alternative<source::ObjectDescriptorReadFailure>(
+      source::ReadObjectDescriptors(member_graph(kAccessorSlot, 1, true, false),
+                                    constants)));
+  test::Check(std::holds_alternative<source::ObjectDescriptorReadFailure>(
+      source::ReadObjectDescriptors(member_graph(kAccessorSlot, 1, false, true),
+                                    constants)));
+  const auto alias_graph = member_graph(kAccessorSlot, 3, false, false, true);
+  const auto alias_plan = std::get<source::ObjectDescriptorPlan>(
+      source::ReadObjectDescriptors(alias_graph, constants));
+  test::Check(alias_plan.sites[0].key != alias_plan.sites[1].key &&
+              alias_plan.state.properties.size() == 1);
+  const auto alias_pair = std::get<source::AccessorDefinition>(
+      alias_plan.state.properties[0].value);
+  test::Check(alias_pair.getter ==
+                  alias_plan.sites[2].Method(abc::ClassMethodKind::kGetter) &&
+              alias_pair.setter ==
+                  alias_plan.sites[1].Method(abc::ClassMethodKind::kSetter));
+  const auto pinned_profile = header.profile;
+  header.profile = abc::ProfileId::kUnknown;
+  test::Check(std::get<source::ObjectDescriptorError>(
+                  std::get<source::ObjectDescriptorReadFailure>(
+                      source::ReadObjectDescriptors(alias_graph, constants))
+                      .cause) == source::ObjectDescriptorError::kInput);
+  header.profile = pinned_profile;
   std::uint64_t previous_work = 0;
   for (std::uint32_t slot = kAccessorSlot; slot < kAccessorSlot + 1 + kAccessorCounts.size(); ++slot) {
     const analysis::BufferedObjectCreation creation{{slot}};

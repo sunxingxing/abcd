@@ -1,0 +1,186 @@
+#include "object_descriptor_file.h"
+
+#include <algorithm>
+#include <bit>
+#include <limits>
+#include <new>
+#include <stdexcept>
+
+#include "abcd/abc/pool_reference.h"
+#include "abcd/abc/profile_capabilities.h"
+namespace abcd::source {
+namespace {
+using Error = ObjectDescriptorError;
+class Reader {
+ public:
+  explicit Reader(analysis::SemanticBudget budget)
+      : initial_(budget), left_(budget) {}
+  void Step(std::uint64_t n = 1) {
+    if (n > left_.work) Fail(Error::kWorkLimit);
+    left_.work -= n;
+  }
+  void Admit(std::size_t n, std::size_t width = 1) {
+    if (n > left_.bytes / width) Fail(Error::kResourceLimit);
+    left_.bytes -= n * width;
+  }
+  template <class T>
+  void Reserve(std::vector<T>& values, std::size_t n) {
+    Admit(n, sizeof(T));
+    values.reserve(n);
+    Admit(values.capacity() - n, sizeof(T));
+  }
+  template <class E>
+  [[noreturn]] static void Fail(E error) {
+    throw ObjectDescriptorReadFailure{error};
+  }
+  template <class T, class... E>
+  T Take(std::variant<T, E...>&& value) {
+    return std::visit(
+        [](auto&& item) -> T {
+          using V = std::decay_t<decltype(item)>;
+          if constexpr (std::is_same_v<V, T>)
+            return std::move(item);
+          else
+            Fail(item);
+        },
+        std::move(value));
+  }
+  ObjectDescriptorPlan Run(const analysis::ValueProgram& graph,
+                           const MethodConstants& constants) {
+    if (!abc::HasPinnedRuntimeSemantics(constants.header.profile))
+      Fail(Error::kInput);
+    ObjectDescriptorPlan result{graph.revision};
+    auto found =
+        Take(FindMemberDefinitions(graph, DefinitionReceiver::kObject, left_));
+    Admit(found.allocated_bytes);
+    Step(found.work);
+    result.sites = std::move(found.sites);
+    result.projection =
+        Take(ProjectObjectDefinitions(graph, result.sites, left_));
+    Admit(result.projection.allocated_bytes);
+    Step(result.projection.work);
+    std::vector<analysis::OpId> allocations;
+    std::vector<abc::PoolIndex> slots;
+    Reserve(allocations, result.sites.size());
+    Reserve(slots, result.sites.size());
+    for (const auto& site : result.sites) {
+      Step();
+      allocations.push_back(site.creation);
+      slots.push_back(site.key);
+    }
+    const auto unique = [&]<class T>(std::vector<T>& ids) {
+      std::sort(ids.begin(), ids.end(), [&](auto a, auto b) {
+        Step();
+        return a < b;
+      });
+      ids.erase(std::unique(ids.begin(), ids.end(),
+                            [&](auto a, auto b) {
+                              Step();
+                              return a == b;
+                            }),
+                ids.end());
+    };
+    unique(allocations);
+    unique(slots);
+    struct Key {
+      abc::PoolIndex slot;
+      std::u16string name;
+    };
+    std::vector<Key> keys;
+    Reserve(keys, slots.size());
+    for (auto slot : slots) {
+      Step(1 + std::bit_width(constants.index.regions.size()));
+      const auto reference = Take(abc::ResolvePoolReference(
+          constants.file, constants.header, constants.index, constants.method,
+          slot, abc::PoolEntityKind::kString));
+      auto name = Take(abc::ReadStringEntity(
+          constants.file, constants.header, reference.offset,
+          {std::min(left_.bytes, constants.string_budget.bytes)}));
+      Step(name.size());
+      Admit(name.capacity() + 1, sizeof(char16_t));
+      keys.push_back({slot, std::move(name)});
+    }
+    Reserve(result.buffers, allocations.size());
+    std::size_t count = result.sites.size();
+    for (auto allocation : allocations) {
+      Step();
+      const auto& op = graph.ops[allocation.value];
+      const auto* object =
+          std::get_if<analysis::ValueObjectAllocation>(&op.operation);
+      if (!object || op.origin.value >= graph.origins.size())
+        Fail(Error::kInput);
+      ObjectDescriptorBuffer entry{allocation, {}};
+      if (object->literal) {
+        entry.buffer = Take(ReadObjectBuffer(
+            {*object->literal}, graph.origins[op.origin.value].pc, constants,
+            {left_.bytes, left_.work}, ObjectBufferMode::kDescriptors));
+        Admit(entry.buffer->allocated_bytes);
+        Step(entry.buffer->work);
+        if (entry.buffer->keys.size() >
+            std::numeric_limits<std::size_t>::max() - count)
+          Fail(Error::kResourceLimit);
+        count += entry.buffer->keys.size();
+      }
+      result.buffers.push_back(std::move(entry));
+    }
+    std::vector<ObjectDescriptorUpdate> updates;
+    Reserve(updates, count);
+    for (const auto& object : result.buffers) {
+      Step();
+      if (!object.buffer) continue;
+      const auto& buffer = *object.buffer;
+      for (std::size_t key = 0; key < buffer.keys.size(); ++key) {
+        Step();
+        if (key > UINT32_MAX) Fail(Error::kResourceLimit);
+        const BufferPropertyIndex index{static_cast<std::uint32_t>(key)};
+        ObjectDescriptorValue value = index;
+        if (IsBufferAccessor(buffer, key)) value = AccessorDefinition{};
+        updates.push_back({object.allocation, buffer.keys[key], index, value});
+      }
+    }
+    for (const auto& site : result.sites) {
+      Step();
+      const auto key = std::lower_bound(keys.begin(), keys.end(), site.key,
+                                        [&](const auto& key, auto slot) {
+                                          Step();
+                                          return key.slot < slot;
+                                        });
+      if (key == keys.end() || key->slot != site.key) Fail(Error::kInput);
+      const auto value = std::visit(
+          [](const auto& member) -> ObjectDescriptorValue { return member; },
+          site.members);
+      updates.push_back({site.creation, key->name, site.order, value});
+    }
+    result.state = Take(FoldObjectDescriptors(updates, left_));
+    Admit(result.state.allocated_bytes);
+    Step(result.state.work);
+    for (const auto& property : result.state.properties) {
+      Step();
+      const auto* accessor = std::get_if<AccessorDefinition>(&property.value);
+      if (accessor && !accessor->getter && !accessor->setter)
+        Fail(Error::kInput);
+    }
+    result.allocated_bytes = initial_.bytes - left_.bytes;
+    result.work = initial_.work - left_.work;
+    return result;
+  }
+
+ private:
+  analysis::SemanticBudget initial_, left_;
+};
+}  // namespace
+std::variant<ObjectDescriptorPlan, ObjectDescriptorReadFailure>
+ReadObjectDescriptors(const analysis::ValueProgram& graph,
+                      const MethodConstants& constants,
+                      analysis::SemanticBudget budget) {
+  try {
+    return Reader(budget).Run(graph, constants);
+  } catch (const ObjectDescriptorReadFailure& failure) {
+    return failure;
+  } catch (const std::bad_alloc&) {
+    return ObjectDescriptorReadFailure{Error::kResourceLimit};
+  } catch (const std::length_error&) {
+    return ObjectDescriptorReadFailure{Error::kResourceLimit};
+  }
+}
+}  // namespace abcd::source
