@@ -312,6 +312,20 @@ class FamilyReader {
       const auto occurrence = literal_method ? literal_method : sites_.FindOccurrence(*method_, *parent_, *pc_);
       Require(occurrence.has_value(), Error::kOccurrence);
       const auto resolve = [&]() -> CreationTreeContext {
+        if (object_method) {
+          auto& contexts = *member.object_contexts;
+          const auto& graph = parent.Graph();
+          Require(contexts.revision == graph.revision && site.value < graph.input.sites.size() &&
+              graph.input.sites[site.value], Error::kOccurrence);
+          const auto current = *graph.input.sites[site.value];
+          auto found = std::lower_bound(contexts.members.begin(), contexts.members.end(), current,
+              [&](const auto& item, auto id) { Step(); return item.creation < id; });
+          Require(found != contexts.members.end() && found->creation == current && found->context, Error::kOccurrence);
+          auto context = std::move(*found->context); found->context.reset();
+          Require(context.Site().target == *method_ && context.Site().creator == *parent_ &&
+              context.Site().pc == *pc_, Error::kOccurrence);
+          return context;
+        }
         if (phase_creation) return std::move(phase_creation->context);
         auto result = CreationTreeContext::Resolve(file_, header_, index_, lookup_, roles_, sites_, *occurrence, identity_, Remaining(),
             literal_method ? CreationContextMode::kObjectMethod :
@@ -673,7 +687,8 @@ class FamilyReader {
   void ObjectDescriptors(FileFamilyMember& member) {
     const auto& graph = member.function.Graph();
     if (member.object_descriptors) {
-      Require(member.object_descriptors->revision == graph.revision, Error::kOccurrence);
+      Require(member.object_descriptors->revision == graph.revision && member.object_contexts &&
+          member.object_contexts->revision == graph.revision, Error::kOccurrence);
       return;
     }
     const MethodConstants constants(file_, header_, index_, member.function.Method(), {bytes_});
@@ -681,6 +696,12 @@ class FamilyReader {
     if (const auto* error = std::get_if<ObjectDescriptorReadFailure>(&read)) Fail(*error);
     member.object_descriptors.emplace(std::get<ObjectDescriptorPlan>(std::move(read)));
     Admit(member.object_descriptors->allocated_bytes, 1); Step(member.object_descriptors->work);
+    const auto creator = member.function.Phase() ? ClassCreator{*member.function.Phase()} : ClassCreator{member.function.Normal()};
+    auto contexts = CreationTreeContext::ResolveObjectMembers(file_, header_, index_, lookup_, roles_, sites_,
+        creator, member.object_descriptors->sites, identity_, Remaining());
+    if (const auto* error = std::get_if<CreationContextFailure>(&contexts)) Fail(*error);
+    member.object_contexts.emplace(std::get<ObjectCreationContexts>(std::move(contexts)));
+    Admit(member.object_contexts->allocated_bytes, 1); Step(member.object_contexts->work);
   }
   void Add(FamilyFunction function, std::optional<FunctionContext> context,
       std::optional<FamilyCreation> incoming, abc::MethodPosition method) {

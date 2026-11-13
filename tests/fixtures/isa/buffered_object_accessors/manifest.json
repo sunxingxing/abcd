@@ -62,20 +62,39 @@
             1,
             1
           ],
-          "events": 7
+          "events": 7,
+          "names": [
+            "get value",
+            "set value",
+            "get readonly"
+          ],
+          "kinds": [
+            1,
+            2,
+            1
+          ]
         },
         {
           "method": 476,
-          "members": 5,
-          "sites": 4,
+          "members": 4,
+          "sites": 3,
           "properties": 4,
           "captures": [
-            0,
             1,
             1,
             1
           ],
-          "events": 8
+          "events": 7,
+          "names": [
+            "set value",
+            "get readonly",
+            "get value"
+          ],
+          "kinds": [
+            2,
+            1,
+            1
+          ]
         }
       ],
       "prior_constant_refusal": {
@@ -190,20 +209,39 @@
             1,
             1
           ],
-          "events": 7
+          "events": 7,
+          "names": [
+            "get value",
+            "set value",
+            "get readonly"
+          ],
+          "kinds": [
+            1,
+            2,
+            1
+          ]
         },
         {
           "method": 476,
-          "members": 5,
-          "sites": 4,
+          "members": 4,
+          "sites": 3,
           "properties": 4,
           "captures": [
-            0,
             1,
             1,
             1
           ],
-          "events": 8
+          "events": 7,
+          "names": [
+            "set value",
+            "get readonly",
+            "get value"
+          ],
+          "kinds": [
+            2,
+            1,
+            1
+          ]
         }
       ],
       "prior_constant_refusal": {

@@ -1,5 +1,13 @@
 # 按用户要求进行的恢复条件审计
 
+2026-11-14 对象安装上下文：批量重验共同投影、原始creation occurrence、
+pool键及元数据/frame。getter零/setter一参数是签名义务；未新增块布局、
+邻接、类专属键或setter length条件。安装后的kind/name按锁定运行时推导，
+空基础名保持空，不能套用普通JS访问器名称。family按实际creation一次消费，
+捕获/super与源码发布关卡仍独立；空名源码等价、非ASCII元数据和true命名
+标志仍是表示缺口。
+
+
 2026-11-14 对象方法family准备：buffer/方法创建按真实OpId归属匹配缓存的
 对象描述符计划；普通流方法使用kMethodBody，保留occurrence/home/capture
 验证，未按函数名或指令邻接分派。CaptureEvaluation只映射已经VerifyCaptureCells

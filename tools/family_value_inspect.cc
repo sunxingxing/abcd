@@ -237,6 +237,11 @@ nlohmann::json InspectFamilyValues(const abcd::corpus::AbcFile& file,
     }
     entry["primitive_arrays"] = member.arrays.size();
     if (member.context) entry["callable"] = static_cast<unsigned>(member.context->Callable());
+    if (member.context && member.context->ObjectDefinition()) {
+      const auto name = member.context->Name();
+      entry["object_runtime_name_utf16"] = std::vector<std::uint16_t>(name.begin(), name.end());
+      entry["object_member_kind"] = static_cast<unsigned>(member.context->ObjectDefinition()->kind);
+    }
     if (member.incoming) {
       entry["parent"] = member.incoming->parent.value;
       const auto* occurrence = member.context ? member.context->CreationSite() : nullptr;

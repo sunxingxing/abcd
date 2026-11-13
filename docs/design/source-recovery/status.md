@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象安装后的名称与签名上下文（2026-11-14）
+
+- 新ResolveObjectMembers批量重验对象投影、唯一pool键、原始方法
+  occurrence及元数据/frame，记录typed安装证据。family按creation索引
+  一次消费并复用预算；syntax/family核对安装后的推断名称，捕获与super
+  义务保持独立。按锁定NameGetter规则，非空名加get/set前缀，空名保持
+  空；未新增类专属键、布局或setter length准入条件。
+- abc_structure/abc_semantic/新原生目标构建通过。定向原生2/2（1.07s），
+  包含错误键名/签名/安装顺序、精确/少一work及不足bytes拒绝。
+  200/201/400/800 work为165762/167352/333650/671026。bytes报告为
+  累计计入的存储，底层元数据读取还需临时预算，未宣称此数是最小可运行
+  bytes阈值或实测RSS；全量big/RSS及暂停语料未恢复。
+- 修复compiled_sources测试入口：此前family断言落在另一测试中未执行。
+  实际default/O0的create/replace均4成员、3安装、7事件、4属性，每个
+  子方法捕获1单元；replace首个被覆盖getter已被编译器消除。更正先前
+  4/5成员、7/8事件的证据描述；覆盖事件保留仍由原生构造测试证明。
+- 修复入口后的固定编译样例22/22（56.589s）通过。
+- 第二批big仍7/12，七份源码逐字节不变，五项拒绝不变。ThemeManager
+  仍在FunctionTreeError1/ExpressionError4，尚无新增完整记录。下一步
+  是将描述符事件接入源码属性及original/recovered flow对应，证明创建、
+  捕获、安装和键顺序；上下文准备不代替源码验收。
+- 证据build/review/codex-big-object-accessors/contexts-build.log、
+  contexts-test-build.log、contexts-native-final.log、contexts-scaling.log、
+  contexts-compiled-final.log及contexts-batch/comparison.json。
+
 ## 描述符更新事件保留（2026-11-14）
 
 - ObjectDescriptorState同时保留最终属性与全部buffer/install事件，包含
@@ -15,8 +40,9 @@
   固定编译样例22/22（56.701s）。覆盖明确的旧getter保留、输入倒序、
   同名键、多对象、空输入及work/bytes精确/少一预算。200/400/800
   work53407/126382/271976，200/201与几何增长检查通过。
-- default/O0的create/replace实际family分别检查7/8个更新事件，原有
-  方法和capture检查保留。第二批big仍7/12，七份源码与五项拒绝全部
+- 更正：当时family断言放错测试入口，7/8事件预期未执行；本轮安装
+  上下文测试已修复入口，实测两者均7事件、3子方法。第二批big仍
+  7/12，七份源码与五项拒绝全部
   不变，无新增完整记录。全量big/RSS及暂停语料未恢复。
 - 证据build/review/codex-big-object-accessors/events-build.log、
   events-native.log、events-scaling.log、events-compiled.log及
@@ -99,8 +125,9 @@
   捕获映射通过，错误home与少一预算拒绝，逃逸方法仍不能进入普通
   EvaluationPlan。此变化不授予方法的普通function表达式语义。
 - abc_structure/abc_semantic及相关测试构建通过，原生4/4（3.02s），
-  固定编译样例22/22（56.072s）。default/O0各验证create/replace的
-  4/5个family成员、3/4安装、4属性及捕获数；当前拒绝更新为
+  固定编译样例22/22（56.072s）。更正：当时family断言未执行，
+  4/5成员与3/4安装不是实测证据；现已修复入口，均4成员、3安装、
+  4属性。该阶段当前拒绝更新为
   TreeConstantError::3并保留先前buffer拒绝。git diff --check通过。
 - 第二批big复验7/12，原七份完整源码逐字节不变。ThemeManager越过
   buffer解析与捕获阶段，当前报TreeConstantError::kObjectLiteral，

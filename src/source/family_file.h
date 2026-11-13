@@ -61,6 +61,7 @@ struct FileFamilyMember {
   // One method-local object installation/descriptor plan. It prepares method
   // occurrences only; source constants and barrier publication remain checked.
   std::optional<ObjectDescriptorPlan> object_descriptors;
+  std::optional<ObjectCreationContexts> object_contexts;
 };
 struct FileFamily {
   // Preorder, root at kRoot. FamilyId indexes occurrences; syntax owners live
