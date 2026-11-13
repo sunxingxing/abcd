@@ -1,3 +1,4 @@
+#include "selection_scope_meet.h"
 #include "phase_predicate_prefix.h"
 #include "phase_corridor.h"
 #include "evaluation_aliases.h"
@@ -149,8 +150,11 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     edges[edge_count] = {source, heads[target->value]}; heads[target->value] = edge_count++;
     ++pending[source.value];
   }
+  std::optional<SelectionScopeMeet> scopes;
+  if (!regions.empty()) scopes.emplace(graph.ops.size(), regions, budget);
   // Reverse-use Kahn equations: every external consumer must resolve to the
-  // same terminal owner. Multiple observations inside that owner are allowed;
+  // same terminal enclosure, joining nested consumers at their common owner.
+  // Multiple observations inside that owner are allowed;
   // unresolved cycles and competing owners do not acquire source ownership.
   std::size_t begin = 0, end = 0;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -166,7 +170,8 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
       Require(pending[source.value]);
       auto& destination = destinations[source.value];
       if (!destination) destination = destinations[target.value];
-      else if (destination != destinations[target.value]) destination = source;
+      else if (destination != destinations[target.value])
+        destination = scopes ? scopes->Meet(*destination, *destinations[target.value]).value_or(source) : source;
       if (!--pending[source.value]) queue[end++] = source;
     }
   }

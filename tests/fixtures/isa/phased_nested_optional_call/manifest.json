@@ -16,7 +16,7 @@
         "--output=tests/fixtures/isa/phased_nested_optional_call/default.abc",
         "tests/fixtures/isa/phased_nested_optional_call/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "call_reference": {
           "call": 52,
           "kind": 1,

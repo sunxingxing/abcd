@@ -1,4 +1,5 @@
 #include "../../../src/source/selection_scope.h"
+#include "../../../src/source/selection_scope_meet.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/call_plan.h"
@@ -32,6 +33,48 @@ enum class Variant {
   kChain,     // A chain of Binaries over the selection, each split by a foreign getter.
   kPureChain  // A run of pure (non-event) typeof wrappers over the selection's Binary.
 };
+void SelectionMeets() {
+  for (bool reverse : {false, true}) {
+    std::uint64_t previous = 0;
+    for (std::uint32_t count : {31U, 200U, 201U, 400U, 800U}) {
+      std::vector<SelectionRegion> regions(count + 1);
+      const auto id = [&](std::uint32_t i) { return OpId{reverse ? count - i : i}; };
+      for (std::uint32_t i = 0; i <= count; ++i) {
+        regions[i].branch = id(i);
+        if (i && i < count) regions[i].parent = id((i - 1) / 2);
+      }
+      if (reverse) std::reverse(regions.begin(), regions.end());
+      const auto check = [&](TreeCheckBudget& budget) {
+        SelectionScopeMeet tree(count + 2, regions, budget);
+        for (std::uint32_t a = 0; a < count; ++a) {
+          // Small independent ancestor-list oracle; production uses lifting.
+          const auto b = count - a - 1;
+          std::vector<std::uint32_t> ancestors;
+          for (auto at = a;; at = (at - 1) / 2) {
+            ancestors.push_back(at); if (!at) break;
+          }
+          auto expected = b;
+          while (std::find(ancestors.begin(), ancestors.end(), expected) == ancestors.end())
+            expected = (expected - 1) / 2;
+          test::Check(tree.Meet(id(a), id(b)) == id(expected));
+          test::Check(tree.Meet(id(b), id(a)) == id(expected));
+          test::Check(!tree.Meet(id(a), id(count)));
+          test::Check(!tree.Meet(id(a), OpId{count + 1}));
+        }
+      };
+      TreeCheckBudget budget({}); check(budget);
+      TreeCheckBudget exact({budget.Bytes(), budget.Work()}); check(exact);
+      for (bool work : {false, true}) {
+        bool refused = false;
+        try { TreeCheckBudget short_budget({budget.Bytes() - !work, budget.Work() - work}); check(short_budget); }
+        catch (TreeStructureError e) { refused = e == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit); }
+        test::Check(refused);
+      }
+      if (count >= 400) test::Check(budget.Work() < previous * 3);
+      previous = budget.Work();
+    }
+  }
+}
 void SelectionScopeDomains() {
   {
     std::vector<SelectionRegion> view(2);view[0].branch={0};view[0].parent=OpId{2};
@@ -673,6 +716,7 @@ int main() {
     early_work = work;
   }
   SelectionScopeDomains();
+  SelectionMeets();
   PredicateAncestry();
   BoundaryCounts();
   StageCounts();
