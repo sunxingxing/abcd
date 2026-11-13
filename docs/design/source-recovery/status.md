@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：模块保护事件的选择分支归属（2026-11-14）
+
+- SelectionArmCoverage此前把ModuleGuard计为孤立根，导入绑定调用与嵌套
+  字面量组合时无法证明整个arm闭合，外层选择因此丢失。现复用公共
+  IndexModuleEvaluations核验原始read/guard配对，再把guard事件归入read
+  的原始操作数森林。保留事件计数、异常及最终Domain/源码流证明，没有
+  忽略保护操作或放宽相邻/阶段配对合同。
+- 新module_guarded_literal_arm默认/O0完整反编译，各通过3072场景Node
+  差分及2负例，覆盖条件执行、getter/调用/故障顺序、两个receiver、callee
+  改写及导入live binding在参数求值中变化。初始化后值为undefined的绑定
+  测试是TypeError证据，不冒充未初始化模块TDZ测试。oracle依赖hash纳入
+  测试检查和receipt，依赖源码不进入engine。
+- 当前12个定向记录9个完整、3个拒绝。本次新增4290256/FeedbackMenu.ets
+  （194方法）及4295815/FloatMenu.ets（104方法），均官方es2abc语法解析
+  通过。剩余4305606、4312434、4324636仍拒绝，未刷新全库计数。
+- 构建通过；4/4原生模块/覆盖回归9.46秒；13/13编译源码53.218秒；
+  git diff --check通过。证据`build/review/codex-big-feedback/`的build.log、
+  tests-build.log、tests.log、compiled-final.log、big-fixed/syntax.log、
+  remaining-fixed/manifest.json及4295815-syntax.log。全量big/RSS和暂停
+  语料未恢复，整体目标未完成。
+
 ## 当前推进：正式接入phi边纯常量重新物化（2026-11-14）
 
 - SimplifyValues在原有identity-rewrite证明和pure-tail专化之后，批量给

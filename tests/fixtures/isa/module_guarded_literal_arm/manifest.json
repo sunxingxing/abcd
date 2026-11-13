@@ -1,0 +1,44 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "oracle_dependencies": [
+    {
+      "path": "tests/fixtures/isa/module_guarded_literal_arm/dependency.js",
+      "sha256": "596df2d4e9ba9c23dc15bd334f18ed28ef4e5eb90facaa11b0833f4fe96d97c1"
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/module_guarded_literal_arm/default.abc",
+      "source": "tests/fixtures/isa/module_guarded_literal_arm/source.js",
+      "sha256": "886684110cf4dad4f7408b451fbabc0f6bb08c5ac504eed83d88f186b882dbbf",
+      "source_sha256": "396406f7c946f0ea99773d457610b6c40cb2e4d4b4bd510ae401fc88d1215875",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=module_guarded_literal_arm",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/module_guarded_literal_arm/default.abc",
+        "tests/fixtures/isa/module_guarded_literal_arm/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/module_guarded_literal_arm/O0.abc",
+      "source": "tests/fixtures/isa/module_guarded_literal_arm/source.js",
+      "sha256": "cc49f16a3cd0c26f2ae637bfd9ca545813988e5ff6efca70ed9607a7452bb25f",
+      "source_sha256": "396406f7c946f0ea99773d457610b6c40cb2e4d4b4bd510ae401fc88d1215875",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=module_guarded_literal_arm",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/module_guarded_literal_arm/O0.abc",
+        "tests/fixtures/isa/module_guarded_literal_arm/source.js"
+      ]
+    }
+  ]
+}
