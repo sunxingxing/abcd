@@ -5,6 +5,21 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象缓冲区访问器缺口样例（2026-11-14）
+
+- ThemeManager的4377434 pc9常量池含Accessor占位，随后安装getter。
+  当前ReadObjectBuffer只支持数据值与显式启用的方法条目；对象常量、
+  创建上下文及DataProperty打印模型尚无完整访问器链路。不能把占位
+  当成undefined数据属性或伪造getter后宣称恢复。
+- 新buffered_object_accessors默认/O0保留源码、ABC、编译器hash及
+  精确拒绝；独立描述符模型40场景、3个负例覆盖延迟执行、接收者、
+  getter/setter描述符与arity、键顺序、异常及新对象/访问器身份。
+  编译样例测试1/1通过（0.058s），两种产物均验证当前拒绝；尚无
+  反编译产物运行差分。本轮未修改生产接受范围、无新增完整记录。
+- 证据build/review/codex-big-object-accessors/fixture.log和default、O0
+  导出目录。后续必须共同证明访问器创建/home绑定、私有构造安装顺序、
+  捕获与异常以及源码对应；全量big/RSS与暂停语料未恢复。
+
 ## 当前修复：类原型上被后续方法覆盖的定义（2026-11-14）
 
 - ThemeManager/4375799在4376724的类创建pc155后，访问器安装与方法

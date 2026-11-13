@@ -1,0 +1,76 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/buffered_object_accessors/default.abc",
+      "source": "tests/fixtures/isa/buffered_object_accessors/source.js",
+      "sha256": "78d5a3d41857040f1fd3b027ddfe425a6e03f3af7ff45a7ebcdb6ef502debc6b",
+      "source_sha256": "7f5f434887042ef4269cb71c60321204cc52b3838a37f3a52186fc5417f7e588",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=buffered_object_accessors",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/buffered_object_accessors/default.abc",
+        "tests/fixtures/isa/buffered_object_accessors/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::BodyEmitError",
+            "value": 7
+          },
+          {
+            "domain": "abcd::source::ObjectBufferError",
+            "value": 2
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "creation_method": 420,
+        "creation_pc": 10,
+        "method": 420,
+        "pc": 10,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/buffered_object_accessors/O0.abc",
+      "source": "tests/fixtures/isa/buffered_object_accessors/source.js",
+      "sha256": "79275abcde4a6d2399fc10a7f0b3e0b74e6bc19de7810e29b0449e53e6849e44",
+      "source_sha256": "7f5f434887042ef4269cb71c60321204cc52b3838a37f3a52186fc5417f7e588",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=buffered_object_accessors",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/buffered_object_accessors/O0.abc",
+        "tests/fixtures/isa/buffered_object_accessors/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::BodyEmitError",
+            "value": 7
+          },
+          {
+            "domain": "abcd::source::ObjectBufferError",
+            "value": 2
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "creation_method": 420,
+        "creation_pc": 16,
+        "method": 420,
+        "pc": 16,
+        "reason": "tree_stage"
+      }
+    }
+  ]
+}
