@@ -1,4 +1,6 @@
 #include "../../../src/source/exception_copies.h"
+#include "../../../src/source/exception_snapshot_index.h"
+#include "../../../src/source/tree_checks.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/exception_plan.h"
@@ -69,6 +71,72 @@ ValueProgram ReadAndCatch(std::uint32_t count) {
     Append(graph, {ValueId{i + 3}, OperandRole::kPhiInput, ReadPurpose::kOperand,
         ValueId{0}, IncomingKey{EdgeId{1}}, {}, {}, {}});
   return graph;
+}
+// Index-level fixture: only validated-copy inputs consumed by this index are
+// populated. Full graph/copy validation is exercised separately by Staging.
+std::uint64_t SnapshotContents(std::uint32_t count) {
+  ValueProgram graph;
+  graph.ops.resize(count + 2);
+  EvaluationPlan plan;
+  plan.phis.emplace(); plan.exceptions.emplace();
+  for (std::uint32_t i = 0; i <= count; ++i)
+    graph.exceptional_exits.push_back({OpId{i}, {}, LanguageEffect::kNone, {}});
+  constexpr std::uint32_t kVariants = 4, kCopies = 3;
+  plan.aliases = {ValueId{0}, ValueId{0}};
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const ValueOperand input = i % kVariants == 0 ? ValueOperand{SpecialValue::kNull} :
+        i % kVariants == 1 ? ValueOperand{analysis::IntegerLiteral{0}} :
+        i % kVariants == 2 ? ValueOperand{Float64Bits{0}} : ValueOperand{ValueId{(i / kVariants) % 2}};
+    plan.phis->bundles.push_back({EdgeId{i}, i * kCopies, kCopies, {}, {}});
+    plan.exceptions->placements.push_back(ThrowCopies{EdgeId{i}, OpId{i}, WorkBlockId{0}});
+    // Permuting copy order must not change a snapshot. An unstaged copy must
+    // not appear in it; integer zero and double zero remain distinct inputs.
+    for (std::uint32_t j = 0; j < kCopies; ++j) {
+      const auto slot = i % 2 ? kCopies - j - 1 : j;
+      plan.phis->copies.push_back({ValueId{slot}, slot == 0 ? input : ValueOperand{SpecialValue::kUndefined}});
+      plan.exceptions->staging.push_back(slot == 2 ? std::nullopt : std::optional{CatchSlotId{slot}});
+    }
+  }
+  TreeCheckBudget budget({});
+  const auto index = BuildExceptionSnapshotIndex(graph, plan, budget);
+  test::Check(index.operations.size() == graph.ops.size());
+  test::Check(index.operations[count].has_value() && !index.operations[count + 1]);
+  test::Check(index.snapshots[index.operations[count]->value].count == 0);
+  test::Check(index.snapshots.size() == 1 + std::min(count, kVariants));
+  test::Check(index.cells.size() == 2 * std::min(count, kVariants));
+  TreeCheckBudget legacy_budget({});
+  const auto legacy = IndexExceptionSnapshots(graph, plan, legacy_budget);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const auto range = index.snapshots[index.operations[i]->value];
+    test::Check(range.count == 2 && legacy[i] == index.operations[i]->value);
+    test::Check(index.cells[range.first].slot == CatchSlotId{0});
+    test::Check(index.cells[range.first + 1].slot == CatchSlotId{1});
+    const auto first = i * kCopies + (i % 2 ? 2 : 0);
+    test::Check(SameStageOperand(index.cells[range.first].source, ResolveEvaluationOperand(plan, plan.phis->copies[first].source)));
+    // Small exhaustive oracle is intentionally independent of interning order.
+    for (std::uint32_t j = 0; j < count; ++j)
+      test::Check((index.operations[i] == index.operations[j]) == (i % kVariants == j % kVariants));
+  }
+  TreeCheckBudget exact({budget.Bytes(), budget.Work()});
+  (void)BuildExceptionSnapshotIndex(graph, plan, exact);
+  for (const bool work : {false, true}) {
+    bool rejected = false;
+    try {
+      TreeCheckBudget short_budget({budget.Bytes() - !work, budget.Work() - work});
+      (void)BuildExceptionSnapshotIndex(graph, plan, short_budget);
+    } catch (TreeStructureError error) {
+      rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
+    }
+    test::Check(rejected);
+  }
+  plan.exceptions.reset();
+  TreeCheckBudget empty_budget({});
+  const auto empty = BuildExceptionSnapshotIndex(graph, plan, empty_budget);
+  test::Check(empty.snapshots.size() == 1 && empty.cells.empty());
+  for (std::uint32_t i = 0; i <= count; ++i)
+    test::Check(empty.operations[i] == ExceptionSnapshotId{0});
+  test::Check(!empty.operations[count + 1]);
+  return budget.Work();
 }
 void Staging(std::uint32_t count) {
   auto graph = ReadAndCatch(count);
@@ -510,5 +578,11 @@ int main(int argc, char** argv) {
     Decoded(profile, ThrowingSite::kCall, emit ? &std::cout : nullptr);
   }
   MixedPlacements();
+  std::uint64_t prior = 0;
+  for (const std::uint32_t count : {0U, 1U, 200U, 201U, 400U, 800U}) {
+    const auto work = SnapshotContents(count);
+    if (count >= 400) test::Check(work < prior * 3);
+    prior = work;
+  }
   if (emit) std::cout << "];\n";
 }

@@ -1,4 +1,5 @@
 #include "exception_copy_emission.h"
+#include "exception_snapshot_index.h"
 
 #include <algorithm>
 
@@ -113,12 +114,27 @@ std::size_t ExceptionCopyEmission::AllocatedBytes() const {
       coverage.capacity() * sizeof(StageCoverage) +
       (bundles.capacity() + entries.capacity()) * sizeof(std::optional<std::uint32_t>);
 }
-std::vector<std::optional<std::uint32_t>> IndexExceptionSnapshots(
-    const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
-  std::vector<std::optional<std::uint32_t>> result;
-  budget.Array(result, graph.ops.size());
-  for (const auto& exit : graph.exceptional_exits) { budget.Step(); result[exit.op.value] = kEmptySnapshot; }
-  if (!plan.exceptions) return result;
+namespace {
+template<bool Contents>
+auto SnapshotIndex(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  using Id = std::conditional_t<Contents, ExceptionSnapshotId, std::uint32_t>;
+  using Result = std::conditional_t<Contents, ExceptionSnapshotIndex, std::vector<std::optional<Id>>>;
+  Result result;
+  auto& operations = [&]() -> auto& {
+    if constexpr (Contents) return result.operations;
+    else return result;
+  }();
+  budget.Array(operations, graph.ops.size());
+  for (const auto& exit : graph.exceptional_exits) {
+    budget.Step(); operations[exit.op.value] = Id{kEmptySnapshot};
+  }
+  if (!plan.exceptions) {
+    if constexpr (Contents) {
+      Reserve(result.snapshots, 1, budget);
+      result.snapshots.push_back({0, 0});
+    }
+    return result;
+  }
   struct Row { std::uint32_t bundle, first, count; };
   std::vector<Row> rows;
   std::vector<StageAssignment> cells;
@@ -159,12 +175,46 @@ std::vector<std::optional<std::uint32_t>> IndexExceptionSnapshots(
     return false;
   };
   std::sort(rows.begin(), rows.end(), less);
+  if constexpr (Contents) {
+    // Count distinct storage before reserving: repeated snapshots must not
+    // retain a copy of every throw's cells in the published index.
+    std::size_t snapshot_count = 1, cell_count = 0;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      budget.Step();
+      if (rows[i].count && (!i || !rows[i - 1].count || less(rows[i - 1], rows[i]))) {
+        ++snapshot_count; cell_count += rows[i].count;
+      }
+    }
+    Reserve(result.snapshots, snapshot_count, budget);
+    result.snapshots.push_back({0, 0});
+    Reserve(result.cells, cell_count, budget);
+  }
   std::uint32_t signature = kEmptySnapshot;
   for (std::size_t i = 0; i < rows.size(); ++i) {
-    budget.Step(); if (rows[i].count && (!i || !rows[i - 1].count || less(rows[i - 1], rows[i]))) ++signature;
-    result[std::get<ThrowCopies>(plan.exceptions->placements[rows[i].bundle]).operation.value] = signature;
+    budget.Step();
+    if (rows[i].count && (!i || !rows[i - 1].count || less(rows[i - 1], rows[i]))) {
+      ++signature;
+      if constexpr (Contents) {
+        const auto& row = rows[i];
+        result.snapshots.push_back({static_cast<std::uint32_t>(result.cells.size()), row.count});
+        for (std::uint32_t j = 0; j < row.count; ++j) {
+          budget.Step(); result.cells.push_back(cells[row.first + j]);
+        }
+      }
+    }
+    operations[std::get<ThrowCopies>(plan.exceptions->placements[rows[i].bundle]).operation.value] = Id{signature};
   }
   return result;
+}
+}  // namespace
+ExceptionSnapshotIndex BuildExceptionSnapshotIndex(
+    const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  return SnapshotIndex<true>(graph, plan, budget);
+}
+std::vector<std::optional<std::uint32_t>> IndexExceptionSnapshots(
+    const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  // Equality-only callers retain their original allocation/work profile.
+  return SnapshotIndex<false>(graph, plan, budget);
 }
 ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget) {

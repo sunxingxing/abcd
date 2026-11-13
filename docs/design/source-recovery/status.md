@@ -5,6 +5,22 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：可查询异常快照与正常完成更新边界（2026-11-13）
+
+- 已实现类型化 `ExceptionSnapshotIndex`，保留去重后的槽/规范操作数内容；既有
+  编号比较入口共用原算法，未放宽融合条件，也不为旧入口新增内容表分配。
+- 实际bytebuffer方法3958840确认同一个slot0由value16（producer6）变为
+  value44（producer153）。更新须发生在内层调用正常返回之后、外层调用之前；
+  内层调用抛出必须保留旧状态。公共索引本身不构成移动或源码发布证明。
+- 重新编译生产exception_copy_emission及两个定向原生测试，重建静态库并重新
+  链接abc_structure。exception_copies 0.015秒、phase_composition 2.517秒、
+  编译共享调用边界0.103秒全部通过。前两者包含槽置换/别名/类型区分、精确预算
+  与0/1/200/201/400/800规模检查；详见call-references.md末节。
+- 本轮没有全量big导出、全量构建或RSS复测，当前完整恢复计数仍以下方74997b03
+  验收为准（12,327/1,592/55）。暂停的广泛语料未恢复。下一步仍是保存赋值的
+  表达式内集成与逐throw到达状态证明。证据：
+  `build/review/codex-big-catch-snapshot-index/{tests.json,catch-values.log}`。
+
 ## 当前推进：共享调用参数与异常保存状态（2026-11-13，复现与语义测试已建立）
 
 - 在74997b03上复现3958840/PC385：嵌套调用结果既作参数又在正常/异常后续使用。
