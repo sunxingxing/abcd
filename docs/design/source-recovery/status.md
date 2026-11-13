@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象成员求值调度接入（2026-11-14）
+
+- kMemberProjection沿用旧class projection的序列化ordinal。类与对象
+  inventory分别重验后合并owner索引，交叠即拒绝，不共享类private-cell/
+  prototype例外。普通使用计数、literal/logical与调度消费合并索引；
+  没有对象成员时复用原class索引，不增加第二份索引分配。
+- 对象FunctionBindings及captures仍按原creation保留并计数，不能因
+  投影而变成普通函数表达式。normal/phased family传入实际object sites；
+  forest/operand对应仍明确拒绝，等待descriptor-backed源码及事件对应。
+- abc_structure/abc_semantic/class_initializers构建通过；原生4/4
+  （3.40s），含混合class/object、绑定缺失、site/owner/placement篡改、
+  域冲突和验证work精确/少一预算；固定编译样例22/22（56.650s）。
+  单getter 200/400/800求值work604006/1206206/2410606；
+  split为705268/1408468/2814868，200/201及几何增长检查通过。
+- 真实default/O0与ThemeManager均越过求值规划，当前拒绝
+  FunctionTreeError::1 / ExpressionError::kUnsupportedOperation；
+  ThemeManager method4377434。第二批big仍7/12，七份源码逐字节不变，
+  另四项拒绝不变，无新增完整记录。全量big/RSS及暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/evaluation-build.log、
+  evaluation-native-final.log、evaluation-ctest-details.log、
+  evaluation-scaling.log、evaluation-compiled.log、evaluation-default/、
+  evaluation-O0/及evaluation-batch/comparison.json。下一步须完成
+  descriptor属性、方法occurrence/捕获、覆盖安装及source/barrier对应。
+
 ## 对象访问器原生源码表示（2026-11-14）
 
 - ObjectPropertyKind区分data/method/getter/setter。访问器打印要求同步

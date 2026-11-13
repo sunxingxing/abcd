@@ -1,3 +1,4 @@
+#include "evaluation_members.h"
 #include "evaluation_liveness.h"
 #include <bit>
 #include <new>
@@ -211,7 +212,17 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     admit(projection.allocated_bytes, 1); step(projection.work);
     Require(projection.owners == plan.class_projection.owners && projection.prototypes == plan.class_projection.prototypes,
         Error::kOwnership);
-    const auto projected_op = [&](std::size_t i) { return !projection.owners.empty() && projection.owners[i].has_value(); };
+    auto members = ProjectEvaluationMembers(graph, projection.owners, plan.object_definitions, {bytes, work});
+    if (const auto* error = std::get_if<MemberDefinitionError>(&members))
+      return *error == MemberDefinitionError::kResourceLimit ? Error::kResourceLimit :
+          *error == MemberDefinitionError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+    const auto& merged = std::get<MemberDefinitionProjection>(members);
+    admit(merged.allocated_bytes, 1); step(merged.work);
+    Require(merged.owners == plan.member_owners, Error::kOwnership);
+    const auto projected_op = [&](std::size_t i) {
+      const auto owners = EvaluationMemberOwners(plan);
+      return !owners.empty() && owners[i].has_value();
+    };
     bool has_definitions = false, has_spread = false;
     bool has_cells = plan.cells && (!plan.cells->cells.demands.empty() || !plan.cells->cells.entry_demands.empty());
     bool has_arguments = false, has_object_rest=false;
@@ -233,7 +244,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       step(); has_definitions |= !projected_op(i) && op.life == analysis::ValueLife::kLive &&
           (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation));
       has_cells |= op.life == analysis::ValueLife::kLive && NeedsCellEvaluation(op.operation);
-      if (op.life == analysis::ValueLife::kLive && !projected_op(i) && std::holds_alternative<analysis::ValueFunctionCreation>(op.operation)) {
+      if (op.life == analysis::ValueLife::kLive &&
+          (projection.owners.empty() || !projection.owners[i]) && std::holds_alternative<analysis::ValueFunctionCreation>(op.operation)) {
         Require(next_function < plan.functions.size() && plan.functions[next_function].property == analysis::kNoLiteralProperty &&
             plan.functions[next_function++].creation.value == i, Error::kOwnership);
       } else if (const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
@@ -287,11 +299,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     Require(has_spread == (ArrayInitializations(plan) != nullptr), Error::kOwnership);
     std::vector<std::optional<analysis::OpId>> literal_projection;
-    auto projected_literals = std::span<const std::optional<analysis::OpId>>(plan.class_projection.owners);
+    auto projected_literals = EvaluationMemberOwners(plan);
     Require(has_template==bool(plan.templates),Error::kOwnership);
     if(plan.templates){TreeCheckBudget tpl_budget({bytes,work});Require(VerifyTemplateConstructions(graph,plan.aliases,plan.call_spread_contract,*plan.templates,tpl_budget),Error::kOwnership);admit(tpl_budget.Bytes(),1);step(tpl_budget.Work());
       admit(graph.ops.size(),sizeof(std::optional<analysis::OpId>));literal_projection.resize(graph.ops.size());
-      for(std::size_t i=0;i<graph.ops.size();++i){step();literal_projection[i]=plan.templates->owners[i]?plan.templates->owners[i]:(plan.class_projection.owners.empty()?std::nullopt:plan.class_projection.owners[i]);}projected_literals=literal_projection;
+      for(std::size_t i=0;i<graph.ops.size();++i){step();literal_projection[i]=plan.templates->owners[i]?plan.templates->owners[i]:(EvaluationMemberOwners(plan).empty()?std::nullopt:EvaluationMemberOwners(plan)[i]);}projected_literals=literal_projection;
     }
     if (const auto* arrays = ArrayInitializations(plan)) {
       const auto proof = VerifyArrayInitializationStructure(graph, *arrays, {bytes, work}, &plan);
@@ -302,7 +314,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       admit(graph.ops.size(), sizeof(std::optional<analysis::OpId>)); literal_projection.resize(graph.ops.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         step(); literal_projection[i] = arrays->owners[i] ? arrays->owners[i] :
-            (TemplateOwned(plan,{static_cast<std::uint32_t>(i)}) ? plan.templates->owners[i] : (plan.class_projection.owners.empty() ? std::nullopt : plan.class_projection.owners[i]));
+            (TemplateOwned(plan,{static_cast<std::uint32_t>(i)}) ? plan.templates->owners[i] : (EvaluationMemberOwners(plan).empty() ? std::nullopt : EvaluationMemberOwners(plan)[i]));
       }
       projected_literals = literal_projection;
       for (const auto& array : arrays->arrays) {
@@ -366,7 +378,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     VerifyAssignmentValues(graph, plan, use_budget);
     Require(plan.object_rest==has_object_rest,Error::kOwnership);
     if(has_object_rest) { TreeCheckBudget rest_budget({bytes,work}); PinObjectRests(graph,plan,pinned,rest_budget); admit(rest_budget.Bytes(),1);step(rest_budget.Work()); }
-    visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,projection.owners,
+    visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
     admit(use_budget.Bytes(),1); step(use_budget.Work());
 
@@ -535,10 +547,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         visits[i] = EvaluationVisit::kDone; continue;
       }
       if (projected_op(i)) {
-        Require(placement.kind == EvaluationKind::kClassProjection && !placement.consumer && !placement.temporary, Error::kOwnership);
+        Require(placement.kind == EvaluationKind::kMemberProjection && !placement.consumer && !placement.temporary, Error::kOwnership);
         visits[i] = EvaluationVisit::kDone; continue;
       }
-      Require(placement.kind != EvaluationKind::kClassProjection, Error::kOwnership);
+      Require(placement.kind != EvaluationKind::kMemberProjection, Error::kOwnership);
       if (placement.kind == EvaluationKind::kCellUpdate) {
         // Re-derived: the conversion's native `x++` reads, converts and stores.
         const auto cell = CellPostfixOwning(graph, plan, analysis::OpId{static_cast<std::uint32_t>(i)});
@@ -699,7 +711,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                                   BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kCellUpdate ||
                                   ForInOperation(plan, {expected_op()}) || ForOfOperation(plan,{expected_op()}) ||
                                   BeforeLogicalFusion(graph,plan,expected_op()).kind == EvaluationKind::kConcurrentNotification ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kClassProjection ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kMemberProjection ||
                                   BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kReceiverGuard ||
                                   BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kCellGuard ||
                                   BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kGuardedCellRead ||

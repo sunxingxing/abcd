@@ -19,39 +19,18 @@
       "expected_refusal": {
         "causes": [
           {
-            "domain": "abcd::source::EvaluationError",
-            "value": 2
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
           },
           {
-            "domain": "abcd::source::EvaluationObligation",
-            "value": 0
-          },
-          {
-            "domain": "abcd::source::EvaluationShapeError",
-            "value": 0
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
           }
         ],
         "causes_truncated": false,
         "class": "unproved",
-        "evaluation": {
-          "location": {
-            "block": 0,
-            "method": 448,
-            "operation": 12,
-            "pc": 26,
-            "working_pc": 26
-          },
-          "obligation": 0,
-          "placement": 0,
-          "plan_cause": {
-            "domain": "EvaluationShapeError",
-            "value": 0
-          }
-        },
         "method": 448,
-        "pc": 26,
-        "reason": "tree_stage",
-        "working_pc": 26
+        "reason": "tree_stage"
       },
       "prior_buffer_refusal": {
         "causes": [
@@ -108,6 +87,43 @@
         "class": "unproved",
         "method": 448,
         "reason": "tree_stage"
+      },
+      "prior_evaluation_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::EvaluationError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationObligation",
+            "value": 0
+          },
+          {
+            "domain": "abcd::source::EvaluationShapeError",
+            "value": 0
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "evaluation": {
+          "location": {
+            "block": 0,
+            "method": 448,
+            "operation": 12,
+            "pc": 26,
+            "working_pc": 26
+          },
+          "obligation": 0,
+          "placement": 0,
+          "plan_cause": {
+            "domain": "EvaluationShapeError",
+            "value": 0
+          }
+        },
+        "method": 448,
+        "pc": 26,
+        "reason": "tree_stage",
+        "working_pc": 26
       }
     },
     {
@@ -129,39 +145,18 @@
       "expected_refusal": {
         "causes": [
           {
-            "domain": "abcd::source::EvaluationError",
-            "value": 2
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
           },
           {
-            "domain": "abcd::source::EvaluationObligation",
-            "value": 0
-          },
-          {
-            "domain": "abcd::source::EvaluationShapeError",
-            "value": 0
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
           }
         ],
         "causes_truncated": false,
         "class": "unproved",
-        "evaluation": {
-          "location": {
-            "block": 0,
-            "method": 448,
-            "operation": 15,
-            "pc": 32,
-            "working_pc": 32
-          },
-          "obligation": 0,
-          "placement": 0,
-          "plan_cause": {
-            "domain": "EvaluationShapeError",
-            "value": 0
-          }
-        },
         "method": 448,
-        "pc": 32,
-        "reason": "tree_stage",
-        "working_pc": 32
+        "reason": "tree_stage"
       },
       "prior_buffer_refusal": {
         "causes": [
@@ -218,6 +213,43 @@
         "class": "unproved",
         "method": 448,
         "reason": "tree_stage"
+      },
+      "prior_evaluation_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::EvaluationError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationObligation",
+            "value": 0
+          },
+          {
+            "domain": "abcd::source::EvaluationShapeError",
+            "value": 0
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "evaluation": {
+          "location": {
+            "block": 0,
+            "method": 448,
+            "operation": 15,
+            "pc": 32,
+            "working_pc": 32
+          },
+          "obligation": 0,
+          "placement": 0,
+          "plan_cause": {
+            "domain": "EvaluationShapeError",
+            "value": 0
+          }
+        },
+        "method": 448,
+        "pc": 32,
+        "reason": "tree_stage",
+        "working_pc": 32
       }
     }
   ]

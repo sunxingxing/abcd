@@ -39,6 +39,8 @@ class OperandCheck {
       : graph_(graph), evaluation_(evaluation), tree_(tree), flow_(flow),
         constants_(constants), budget_(budget), original_(original) {}
   void Run() {
+    // Syntax support alone cannot discharge original object installation events.
+    RequireMeaning(evaluation_.object_definitions.empty(), Error::kUnsupportedOperation);
     VerifyRenewalInput(graph_, budget_);
     RequireMeaning(original_.environment_renewal == graph_.environment_renewal,
                    Error::kOperand);
@@ -227,7 +229,7 @@ class OperandCheck {
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step();
       if (graph_.ops[i].life != analysis::ValueLife::kLive ||
-          evaluation_.operations[i].kind == EvaluationKind::kClassProjection ||
+          evaluation_.operations[i].kind == EvaluationKind::kMemberProjection ||
           !std::holds_alternative<analysis::ValueSuperSpread>(graph_.ops[i].operation)) continue;
       RequireMeaning(constants_.derived_constructor &&
           &constants_.derived_constructor->values.graph == &graph_ &&
@@ -304,7 +306,7 @@ class OperandCheck {
       if (original_.iterations && original_.iterations->operations[i]) continue;
       if ((!original_.enumeration_operations.empty() && original_.enumeration_operations[i]) ||
           (!original_.forwarded_operations.empty() && original_.forwarded_operations[i])) continue;
-      if (evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kArrayCursor || evaluation_.operations[i].kind == EvaluationKind::kClassProjection || IsAbsentHeritageTransport(graph_, evaluation_, op) || op.life != analysis::ValueLife::kLive ||
+      if (evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kArrayCursor || evaluation_.operations[i].kind == EvaluationKind::kMemberProjection || IsAbsentHeritageTransport(graph_, evaluation_, op) || op.life != analysis::ValueLife::kLive ||
           evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[i].kind == EvaluationKind::kCellUpdate ||
           evaluation_.operations[i].kind == EvaluationKind::kAlias) continue;
       current_ = {static_cast<std::uint32_t>(i)};

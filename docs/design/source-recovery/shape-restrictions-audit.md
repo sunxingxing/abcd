@@ -4583,3 +4583,20 @@ Creation-proven get/set runtime names are required, independently of body syntax
 Data-write and buffer-method correspondence cannot accept accessor kinds. This
 change supplies syntax only; object installation evaluation/source correspondence
 remains incomplete, and no layout-based recovery gate has been introduced.
+
+
+## Shared member evaluation ownership (2026-11-14)
+
+Evaluation combines independently rederived class and ordinary-object member
+owners. Receiver domains stay separate; overlap refuses even for equal owner
+IDs. No opcode sequence, register, adjacency, block or selection-count condition
+was added. The existing private effect/availability/escape corridor remains the
+proof of member placement. Object function bindings, including captures and
+replaced methods, remain explicit and cannot become ordinary FunctionExpr values
+merely because their effects were projected. Native mixed-domain and tampering
+checks supplement copy/block/branch/loop and 200/201/400/800 cases.
+
+The current forest/operand refusal for object member inventories is explicitly an
+implementation gap: descriptor-backed syntax must account for every original
+installation and function occurrence. It is not an additional VM invariant or
+permission to emit an object while silently dropping its accessors.

@@ -1134,7 +1134,7 @@ struct ReferenceRouteIndex {
     const auto* modules = std::get_if<ModuleEvaluationIndex>(&module_result);
     if (!modules) throw std::get<EvaluationFailure>(module_result);
     budget.Admit(modules->allocated_bytes, 1); budget.Step(modules->work);
-    const auto uses = IndexEvaluationUses(graph, plan, *modules, allocations, plan.class_projection.owners,
+    const auto uses = IndexEvaluationUses(graph, plan, *modules, allocations, EvaluationMemberOwners(plan),
         plan.cells ? &*plan.cells : nullptr, plan.receiver_guards, budget);
     std::vector<std::optional<OpId>> parents;
     std::vector<std::uint8_t> bases;

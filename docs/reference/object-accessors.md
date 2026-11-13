@@ -163,7 +163,7 @@ fixture and big.abc ThemeManager. It only called this adapter for diagnostics;
 it retained the normal buffer refusal and did not replace the production binary.
 The ThemeManager method 4377434 yielded six sites, two objects and 69 properties.
 After family integration, production export remains incomplete at the source
-evaluation stage (EvaluationShapeError::0).
+source-expression stage (ExpressionError::kUnsupportedOperation).
 
 ## Family preparation and capture correspondence
 
@@ -185,9 +185,9 @@ Family write accounting explicitly refuses accessor buffers until a source and
 barrier witness is available, rather than counting them as primitive objects.
 Diagnostic family inspection reports their separate counts and descriptor-plan
 size. Default/O0 fixtures verify complete family preparation for both functions;
-their exported source remains refused at method evaluation planning.
-The current ThemeManager batch failure is EvaluationShapeError::0 at
-method 4377434, pc 25. Connecting descriptor-backed source properties and
+their exported source remains refused at descriptor-backed source construction.
+The current ThemeManager batch failure is ExpressionError::kUnsupportedOperation
+at method 4377434. Connecting descriptor-backed source properties and
 method expressions is the next required stage.
 
 Object constants now carry a variant of TreeLiteral, BufferedMethodConstant and
@@ -225,4 +225,34 @@ ordinary/default setter), including names, arity, descriptor flags, fresh
 function identities, nonconstructibility and `__proto__` prototype preservation.
 Invalid names, arity, rest, async/generator and property forms refuse. Existing
 object-method and fixed compiled-source regressions remain separate evidence.
-The real default/O0 accessor fixtures still refuse in evaluation planning.
+The real default/O0 accessor fixtures now pass evaluation planning and refuse
+at descriptor-backed source construction.
+
+
+## Member evaluation scheduling
+
+EvaluationKind::kMemberProjection replaces the class-specific name at the same
+serialized ordinal. Class and object inventories remain separate. The builder
+and independent verifier each rerun their respective proofs, merge disjoint
+owner indexes and reject a collision even when it names the same owner. Empty
+object inventories reuse the existing class index without a second allocation.
+The common visible-use, literal, logical and scheduling passes consume this
+combined index. Neither receiver domain inherits the other's private-cell or
+prototype exceptions.
+
+Object method FunctionBindings remain at their original creation IDs, including
+captures and methods later overwritten by other definitions. They are counted
+and checked even though their installation events use enclosing-member placement;
+they are not admitted as ordinary function expressions. Original effect/scope
+and exception corridor obligations remain in ProjectObjectDefinitions. Budgeted
+merging is linear after the existing discovery/projection proofs, and retained
+owner/site vector capacity is included in the evaluation plan's byte count.
+
+Normal and phased family calls carry the actual per-method object sites. The
+expression forest and operand correspondence explicitly refuse nonempty object
+inventories until descriptor-backed syntax and event correspondence are connected.
+This is a publication gap, not a claim that the projected events are ignorable.
+Native tests check isolated and mixed class/object plans, missing bindings,
+changed sites/owners/placements, domain collisions, exact/one-below verifier work,
+200/201/400/800 scaling and the existing adverse effect/escape cases. Actual
+compiled default/O0 captured accessors reach the explicit source-stage refusal.

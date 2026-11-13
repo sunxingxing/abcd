@@ -3,7 +3,7 @@
 #include <cstdint>
 namespace abcd::source {
 enum class EvaluationKind : std::uint8_t {
-  kRemoved, kRoot, kInline, kInitializer, kEnvironment, kModuleGuard, kElidedPure, kAlias, kNestedLiteral, kClassProjection, kReceiverGuard, kCellGuard, kPhiInput, kLogicalLeft, kLogicalValue, kPredicateSnapshot, kArrayCursor, kGuardedCellRead, kForInEvent, kConcurrentNotification, kForOfEvent, kTemplateConstruction,
+  kRemoved, kRoot, kInline, kInitializer, kEnvironment, kModuleGuard, kElidedPure, kAlias, kNestedLiteral, kMemberProjection, kReceiverGuard, kCellGuard, kPhiInput, kLogicalLeft, kLogicalValue, kPredicateSnapshot, kArrayCursor, kGuardedCellRead, kForInEvent, kConcurrentNotification, kForOfEvent, kTemplateConstruction,
   // `o.m(i++)`: an increment/decrement whose input is a postfix ToNumeric's
   // scratch. That scratch holds this result after the ToNumeric expression.
   kPostfixUpdate,
