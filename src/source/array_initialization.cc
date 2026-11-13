@@ -103,61 +103,10 @@ class Construction {
       throw *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
           *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kCorrespondence;
     identity_ = std::get<ValueIdentities>(std::move(identities)); b_.Admit(identity_.allocated_bytes); b_.Step(identity_.work);
+    auto storage = DiscoverStorage();
     ArrayInitializationPlan result{g_.revision, g_.cfg_revision, contract_};
-    b_.Array(result.metadata.buffers, g_.ops.size()); b_.Array(result.metadata.length_reads, g_.ops.size());
-    std::copy(metadata_.buffers.begin(), metadata_.buffers.end(), result.metadata.buffers.begin());
-    std::copy(metadata_.length_reads.begin(), metadata_.length_reads.end(), result.metadata.length_reads.begin());
-    b_.Array(result.owners, g_.ops.size());
-    b_.Array(arrays_, g_.ops.size()); b_.Array(cursor_owners_, g_.values.size());
-    b_.Array(cursors_, g_.values.size()); b_.Array(finals_, g_.ops.size());
-    // Identify only arrays that actually contain spread. Ordinary literals keep
-    // their existing plan and exact spelling. No sample/profile dispatch here.
-    for (std::size_t i = 0; i < g_.ops.size(); ++i) {
-      b_.Step(); const auto& op = g_.ops[i];
-      if (op.life != ValueLife::kLive || !std::holds_alternative<ValueArraySpread>(op.operation)) continue;
-      Require(op.use_count == 3 && op.result.has_value(), Error::kDefinition);
-      Role(op, 0, OperandRole::kDestination); Role(op, 1, OperandRole::kIndex); Role(op, 2, OperandRole::kSource);
-      const auto allocation = Destination(Input(op, 0)); arrays_[allocation.value] = 1;
-    }
-    std::vector<OpId> pending; b_.Array(pending, g_.ops.size()); std::size_t count = 0;
-    for (std::size_t i = 0; i < g_.ops.size(); ++i) {
-      b_.Step(); const auto& op = g_.ops[i]; if (op.life != ValueLife::kLive) continue;
-      const OpId id{static_cast<std::uint32_t>(i)};
-      const bool spread = std::holds_alternative<ValueArraySpread>(op.operation);
-      const bool indexed = std::holds_alternative<ValueIndexedWrite>(op.operation);
-      const bool computed = std::holds_alternative<ValueComputedOwnWrite>(op.operation);
-      const bool length = Length(id);
-      if (spread || indexed || computed || length) {
-        const auto owner = Allocation(Input(op, 0));
-        if (owner && arrays_[owner->value]) {
-          result.owners[i] = *owner;
-          if (spread || length) {
-            Require(op.result.has_value(), Error::kDefinition);
-            cursor_owners_[Canonical(*op.result).value] = *owner; pending[count++] = id;
-          }
-        } else if (spread) throw Error::kDestination;
-      }
-    }
-    // Index unary cursor dependencies once. Multiple advances are retained in
-    // a use adjacency list below; no per-cell or per-array scans.
-    std::vector<std::optional<OpId>> head, next;
-    b_.Array(head, g_.values.size()); b_.Array(next, g_.ops.size());
-    for (std::size_t i = 0; i < g_.ops.size(); ++i) {
-      b_.Step(); const auto& op = g_.ops[i]; const auto* unary = std::get_if<ValueUnary>(&op.operation);
-      if (op.life != ValueLife::kLive || !unary || unary->op != UnaryOperator::kIncrement || op.use_count != 1 || !op.result) continue;
-      if (const auto* input = std::get_if<ValueId>(&Input(op, 0))) {
-        const auto value = Canonical(*input); next[i] = head[value.value]; head[value.value] = OpId{static_cast<std::uint32_t>(i)};
-      }
-    }
-    for (std::size_t at = 0; at < count; ++at) {
-      b_.Step(); const auto producer = pending[at]; const auto value = Canonical(*g_.ops[producer.value].result);
-      for (auto child = head[value.value]; child; child = next[child->value]) {
-        b_.Step(); Require(!result.owners[child->value], Error::kCursor);
-        result.owners[child->value] = cursor_owners_[value.value];
-        cursor_owners_[Canonical(*g_.ops[child->value].result).value] = cursor_owners_[value.value];
-        Require(count < pending.size(), Error::kCursor); pending[count++] = *child;
-      }
-    }
+    result.metadata = std::move(storage.metadata);
+    result.owners = std::move(storage.owners);
     Operands(result);
     std::vector<ExecutionAnchor> anchors; b_.Array(anchors, g_.ops.size());
     std::size_t steps = 0, arrays = 0;
@@ -262,6 +211,72 @@ class Construction {
     result.peak_bytes = b_.Bytes(); result.work = b_.Work(); return result;
   }
  private:
+  // Discovery owns storage/cursor identity only. In particular, a phi iterable
+  // is neither rejected nor authorized here. Operand execution, event order,
+  // catch state and the final escape census remain mandatory in Run before an
+  // ArrayInitializationPlan can leave this builder.
+  struct StorageCandidates {
+    ArrayInitializationMetadata metadata;
+    std::vector<std::optional<OpId>> owners;
+  };
+  StorageCandidates DiscoverStorage() {
+    StorageCandidates result;
+    b_.Array(result.metadata.buffers, g_.ops.size()); b_.Array(result.metadata.length_reads, g_.ops.size());
+    std::copy(metadata_.buffers.begin(), metadata_.buffers.end(), result.metadata.buffers.begin());
+    std::copy(metadata_.length_reads.begin(), metadata_.length_reads.end(), result.metadata.length_reads.begin());
+    b_.Array(result.owners, g_.ops.size());
+    b_.Array(arrays_, g_.ops.size()); b_.Array(cursor_owners_, g_.values.size());
+    b_.Array(cursors_, g_.values.size()); b_.Array(finals_, g_.ops.size());
+    // Identify only arrays that actually contain spread. Ordinary literals keep
+    // their existing plan and exact spelling. No sample/profile dispatch here.
+    for (std::size_t i = 0; i < g_.ops.size(); ++i) {
+      b_.Step(); const auto& op = g_.ops[i];
+      if (op.life != ValueLife::kLive || !std::holds_alternative<ValueArraySpread>(op.operation)) continue;
+      Require(op.use_count == 3 && op.result.has_value(), Error::kDefinition);
+      Role(op, 0, OperandRole::kDestination); Role(op, 1, OperandRole::kIndex); Role(op, 2, OperandRole::kSource);
+      const auto allocation = Destination(Input(op, 0)); arrays_[allocation.value] = 1;
+    }
+    std::vector<OpId> pending; b_.Array(pending, g_.ops.size()); std::size_t count = 0;
+    for (std::size_t i = 0; i < g_.ops.size(); ++i) {
+      b_.Step(); const auto& op = g_.ops[i]; if (op.life != ValueLife::kLive) continue;
+      const OpId id{static_cast<std::uint32_t>(i)};
+      const bool spread = std::holds_alternative<ValueArraySpread>(op.operation);
+      const bool indexed = std::holds_alternative<ValueIndexedWrite>(op.operation);
+      const bool computed = std::holds_alternative<ValueComputedOwnWrite>(op.operation);
+      const bool length = Length(id);
+      if (spread || indexed || computed || length) {
+        const auto owner = Allocation(Input(op, 0));
+        if (owner && arrays_[owner->value]) {
+          result.owners[i] = *owner;
+          if (spread || length) {
+            Require(op.result.has_value(), Error::kDefinition);
+            cursor_owners_[Canonical(*op.result).value] = *owner; pending[count++] = id;
+          }
+        } else if (spread) throw Error::kDestination;
+      }
+    }
+    // Index unary cursor dependencies once. Multiple advances are retained in
+    // a use adjacency list below; no per-cell or per-array scans.
+    std::vector<std::optional<OpId>> head, next;
+    b_.Array(head, g_.values.size()); b_.Array(next, g_.ops.size());
+    for (std::size_t i = 0; i < g_.ops.size(); ++i) {
+      b_.Step(); const auto& op = g_.ops[i]; const auto* unary = std::get_if<ValueUnary>(&op.operation);
+      if (op.life != ValueLife::kLive || !unary || unary->op != UnaryOperator::kIncrement || op.use_count != 1 || !op.result) continue;
+      if (const auto* input = std::get_if<ValueId>(&Input(op, 0))) {
+        const auto value = Canonical(*input); next[i] = head[value.value]; head[value.value] = OpId{static_cast<std::uint32_t>(i)};
+      }
+    }
+    for (std::size_t at = 0; at < count; ++at) {
+      b_.Step(); const auto producer = pending[at]; const auto value = Canonical(*g_.ops[producer.value].result);
+      for (auto child = head[value.value]; child; child = next[child->value]) {
+        b_.Step(); Require(!result.owners[child->value], Error::kCursor);
+        result.owners[child->value] = cursor_owners_[value.value];
+        cursor_owners_[Canonical(*g_.ops[child->value].result).value] = cursor_owners_[value.value];
+        Require(count < pending.size(), Error::kCursor); pending[count++] = *child;
+      }
+    }
+    return result;
+  }
   ValueId Canonical(ValueId value) const { return evaluation_ ? ResolveEvaluationValue(*evaluation_, value) : identity_.canonical[value.value]; }
   const ValueOperand& Input(const ValueOp& op, std::uint32_t i) const {
     Require(i < op.use_count && std::size_t(op.first_use.value) + i < g_.uses.size(), Error::kDefinition);
