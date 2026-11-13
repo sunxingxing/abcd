@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：普通函数延迟声明使用公共生命周期证明（2026-11-13，Codex）
+
+- 接续 `b918659a`。record14214432/method14215009 的 op52 在 draft1 首次
+  写入 cell1，而原始 allocation op2 在 draft0。普通路径要求声明与分配位于
+  同一生成块，这是表示限制；并非缺少写入或可以丢弃的绑定检查。
+- 现在普通 BuildCellLifetimes 接受已有 deferred 表，由同一个 Planner 建立
+  私有作用域证明；TreeFlow 独立调用并验证实际声明归属。所有访问和闭包
+  demand 必须被声明作用域包围，声明须是原分配的后代，且不能增加循环
+  激活（已有环境 renewal 证书例外）。原分配事件、TDZ 首次写入验证保留。
+  未新增样本名/布局/opcode 分支，未放宽外部捕获、身份或动态实例约束。
+- 独立 function/arrow/nested 源码四种 SDK/API12 default/O0 旧 CLI 全拒绝、
+  新 CLI 全完整；每配置 **24,000** 个差分通过。覆盖初始化前调用、初始化
+  抛错后保留闭包、任意抛出值、getter/receiver 顺序和两次独立调用。
+  七种语法合法错误变体检出；源码仅用作外部 oracle。
+- 原生 cell_plan 新增普通路径窄作用域、外部捕获拒绝、循环新实例拒绝和
+  精确/少一 bytes/work；200/201/400/800 的工作量为
+  **42,658 / 42,871 / 85,258 / 170,458**。沿用已有作用域区间和 demand
+  索引，无按变量图遍历；新增分析和 retained 映射计预算。
+- 最终核心 **3/3（0.24秒）**、固定回归 **67/67（83.52秒）**、编译回归
+  **92组/233 ABC（49.372秒）**通过。目标 record14214432 已完整；外层
+  提前创建闭包的 early-return 独立探针仍被 enclosure 检查拒绝，不冒充恢复。
+  实例字段/完整签名/函数体门禁与整体 big.abc 目标仍未完成。
+- 最终整包 **13,974** 条：完整 **12,232（+17）**、拒绝 **1,687**、非执行55。
+  原有完整记录回退0，原有完整源码字节变化0。新增完整包括14214432，完整
+  entity/源码路径集合见 comparison.json；所有发布源码语法通过。没有用语法
+  检查替代设备执行等价或整体目标验收。
+- 导出、合并和语法检查 **449.0秒**，两个 CLI 峰值 RSS 保守合计
+  **525,467,648字节**，小于1,000,000,000。冻结/当前 CLI SHA-256 一致：
+  `ed5181e2e5f15cb4a5b11be00e3454e08d103628f15b1e9d6a496378221bdc9a`。
+  原始 big.abc 哈希仍为
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-binding-next/`：trace/detail、single-probes、
+  after-probes、target-after、fixture-comparison、mutations、native-scaling、
+  native-final-tests、fixed-tests-final、compiled-final；final-validation 保存
+  big-final、comparison、identities、big-final-summary、failure-changes 和
+  duplicate-cleanup。只清理已核验相同的重复输出与已核验 hash 的输入副本；
+  原始 ABC/sample.tar.gz 未改。广域 full-corpus/RSS 继续暂停，目标保持进行中。
+
 ## big.abc：选择表达式内的局部 catch 保存（2026-11-13，Codex）
 
 - 接续 `2e86c11c`。record14214432/method14215096 在选中分支外提前发出

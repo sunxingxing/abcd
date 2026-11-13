@@ -1,0 +1,70 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/normal_deferred_scope/closures-default.abc",
+      "sha256": "8f7705ad9ef2ca4190cde1444fc7c2ad2a092ef392b3f6b28e9444840b138b64",
+      "source": "tests/fixtures/isa/normal_deferred_scope/closures.js",
+      "source_sha256": "9ff566146882a6c14283f8e4ce865db70433f1152a56a193012a07a3c48b7fec",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=normal_deferred_scope/closures",
+        "--source-file=closures.js",
+        "--output=tests/fixtures/isa/normal_deferred_scope/closures-default.abc",
+        "tests/fixtures/isa/normal_deferred_scope/closures.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/normal_deferred_scope/closures-o0.abc",
+      "sha256": "c559ae397ec3adf6ac38bdc76c385db6120d2189a6518c39124554d7456e0727",
+      "source": "tests/fixtures/isa/normal_deferred_scope/closures.js",
+      "source_sha256": "9ff566146882a6c14283f8e4ce865db70433f1152a56a193012a07a3c48b7fec",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=normal_deferred_scope/closures",
+        "--source-file=closures.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/normal_deferred_scope/closures-o0.abc",
+        "tests/fixtures/isa/normal_deferred_scope/closures.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/normal_deferred_scope/closures-api12-default.abc",
+      "sha256": "2cc41e8bbc5911c08fcd459adbf141e0dc23cdf320b9f3c6758324e989b3ea4b",
+      "source": "tests/fixtures/isa/normal_deferred_scope/closures.js",
+      "source_sha256": "9ff566146882a6c14283f8e4ce865db70433f1152a56a193012a07a3c48b7fec",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=normal_deferred_scope/closures",
+        "--source-file=closures.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/normal_deferred_scope/closures-api12-default.abc",
+        "tests/fixtures/isa/normal_deferred_scope/closures.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/normal_deferred_scope/closures-api12-o0.abc",
+      "sha256": "390f1b7541e02c141c8b426aeaf7840c472feb8d26fa7866be213e15adb4b3fb",
+      "source": "tests/fixtures/isa/normal_deferred_scope/closures.js",
+      "source_sha256": "9ff566146882a6c14283f8e4ce865db70433f1152a56a193012a07a3c48b7fec",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=normal_deferred_scope/closures",
+        "--source-file=closures.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/normal_deferred_scope/closures-api12-o0.abc",
+        "tests/fixtures/isa/normal_deferred_scope/closures.js"
+      ]
+    }
+  ],
+  "unresolved_probes": []
+}

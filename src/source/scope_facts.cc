@@ -111,8 +111,8 @@ std::variant<CaptureCell, ScopeError> NormalScopeFacts::Rebase(
     // order there, other blocks run after it), or the cell's only store lies in
     // another block. Children observe the Hole only through their own guards
     // until then; the owner's native declaration at that store reproduces it,
-    // and the owner tree independently requires that store to sit directly in
-    // the allocation's own block statement.
+    // and the owner tree independently proves private scope enclosure and
+    // unchanged activation count at that store.
     const auto first = std::lower_bound(locals_.stores.begin(), locals_.stores.end(), std::tuple(id, 0U),
         [](auto item, auto target) { return std::tuple(item.cell.value, item.instruction.value) < target; });
     const auto end = std::size_t(block->first_instruction) + block->instruction_count;
@@ -133,7 +133,7 @@ std::variant<CaptureCell, ScopeError> NormalScopeFacts::Rebase(
       // Language-writes premise excludes Hole from direct/transitive writes.
       // Original dominance certifies the same allocation reaches creation and
       // store. It does NOT authorize a new lexical scope: working-IR and tree
-      // verification still require the declaration in the allocation's scope.
+      // verification still require a private, nonrepeating declaration scope.
       const auto block_of = [&](analysis::InstructionId site) -> std::optional<std::size_t> {
         const auto end = std::upper_bound(blocks.begin(), blocks.end(), site.value,
             [](auto target, const auto& item) { return target < item.first_instruction; });

@@ -46,7 +46,8 @@ enum class CellLifetimeError : std::uint8_t {
 // source-tree checks before publication; no block/SSA rewrite occurs here.
 [[nodiscard]] std::variant<CellLifetimes, CellLifetimeError> BuildCellLifetimes(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
-    const CellPlan& cells, const ControlPlan& control, analysis::SemanticBudget budget = {});
+    const CellPlan& cells, const ControlPlan& control, analysis::SemanticBudget budget = {},
+    std::span<const std::optional<analysis::OpId>> deferred = {});
 struct ExceptionTreeInput;
 struct ForOfEvaluationPlan;
 struct ForOfEmissionView;

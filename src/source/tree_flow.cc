@@ -215,12 +215,14 @@ class FlowCheck {
         }
       }
     }
-    if (exceptions_ && evaluation_.cells && !evaluation_.cells->deferred.empty()) {
+    if (evaluation_.cells && !evaluation_.cells->deferred.empty()) {
       Require(evaluation_.cells->environments != nullptr, Error::kEvaluation);
-      auto scopes = BuildPhasedCellLifetimes(graph_, *evaluation_.cells->environments,
+      auto scopes = exceptions_ ? BuildPhasedCellLifetimes(graph_, *evaluation_.cells->environments,
           evaluation_.cells->cells, *exceptions_, budget_.Remaining(), evaluation_.for_of ? &*evaluation_.for_of : nullptr,
           iteration_ ? &*iteration_ : nullptr,
-          evaluation_.cells->deferred);
+          evaluation_.cells->deferred)
+          : BuildCellLifetimes(graph_, *evaluation_.cells->environments, evaluation_.cells->cells,
+              control_, budget_.Remaining(), evaluation_.cells->deferred);
       if (const auto* error = std::get_if<CellLifetimeError>(&scopes)) {
         if (*error == CellLifetimeError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == CellLifetimeError::kWorkLimit) throw Error::kWorkLimit;
@@ -1541,12 +1543,11 @@ class FlowCheck {
     if (!cell || cell->value >= deferred.size() || deferred[cell->value] != id) return {};
     return cell;
   }
-  // `let x = value` at the original first store. A smaller phased source
+  // `let x = value` at the original first store. A smaller source
   // scope needs the independent private activation/enclosure proof.
   void DeferredDeclaration(analysis::OpId id, CellId cell, StmtId site, const BlockStmt& block, StmtId owner) {
     Require(cell.value < deferred_blocks_.size() && deferred_blocks_[cell.value].has_value(), Error::kPlacement);
-    if (!exceptions_) Require(deferred_blocks_[cell.value] == owner, Error::kPlacement);
-    else {
+    {
       Require(deferred_scopes_ && id.value < graph_.ops.size(), Error::kPlacement);
       const auto expected = std::get<CellScopeId>(deferred_scopes_->cells[cell.value]);
       const auto at = deferred_scopes_->blocks[graph_.ops[id.value].block.value];
@@ -2454,8 +2455,8 @@ class FlowCheck {
   std::optional<ForInEmissionView> enumeration_;
   std::vector<std::optional<StmtId>> enumeration_statements_;
   std::vector<std::optional<ScopeId>> enumeration_scopes_;
-  // Per deferred cell: original allocation block. Normal deferral keeps it;
-  // phased narrowing additionally checks the independently derived scope.
+  // Per deferred cell: original allocation block. Narrowing additionally
+  // checks the independently derived private scope on either route.
   std::vector<std::optional<StmtId>> deferred_blocks_;
   std::optional<CellLifetimes> deferred_scopes_;
   std::vector<std::optional<StmtId>> deferred_scope_blocks_;
