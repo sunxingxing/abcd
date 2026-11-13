@@ -154,3 +154,56 @@ the same runtime oracle; they do not count these inputs as recovered.
   exit, loop transfer or return into an ordinary fallthrough.
 - Keep O0 source/ABC, fixed/source and full big.abc zero-regression/RSS acceptance
   for further recovery changes; current remaining refusals are not completion.
+
+## Live loop-projection evidence (2026-11-13)
+
+The accepted engine at `1a3149d8` still refuses record3956114, method3958728.
+A diagnostic-only rebuild of `control_plan.cc` captures the final failed borrowed
+projection: 122 vertices, 166 arcs, entries0/1, duplicate vertex79 on arc108.
+The competing regions are79..97 and78..97. Locally,75 reaches79 or76;
+76 reaches78 or77;78 reaches79;77 and79 reach97. Bounding both arms by97
+cannot own79 twice. Omitting79, cloning it, or treating77 as an unconditional
+loop exit is not an admissible fix. These numbers locate evidence only; no
+production recovery may dispatch on them.
+
+A reachability census assigns every projected vertex to exactly one root:
+entry0 owns18 vertices/22 arcs and entry1 owns104 vertices/144 arcs. No vertex
+or arc crosses these components. Dense local IDs retain an explicit original-ID
+map; the isolated probe copies vertex termination/statement facts and original
+successor ordering. Both components pass `BuildForwardLayout` and the separate
+`VerifyForwardLayout`: respectively9/97 scopes,332/2078 build work and148/1052
+verification work. This establishes layout feasibility for this input, **not**
+source recovery, loop semantics, phi-transfer fidelity or end-to-end acceptance.
+
+Evidence is under `build/review/codex-big-bytebuffer-next/`:
+`control-values2.log`, `control-projection.json`, `projection-layout.cc`, and
+`projection-layout.log`. The diagnostic exporter has no production changes;
+its output retains the same refusal. The probe is not part of the engine and
+its local numeric mapping is not a proposed semantic adapter.
+
+The next implementation must compose forward regions inside the existing
+loop projection, retaining separate projection and original CFG identities.
+The current integration boundaries are concrete:
+
+- `LoopControlBuilder` currently assigns synthetic loop units across the entire
+  skeleton node array and publishes original arcs as a prefix. Added region
+  nodes must not index its old synthetic array or masquerade as original blocks.
+- `ControlLoop::body`, top-level entry and each scoped root need their own
+  region entry. A single global outer label cannot join distinct loop bodies.
+- `VerifyForwardControl` currently rejects loops; `ControlCheck` understands
+  loop wrappers/transfers but not region wrappers/transfers. Verification must
+  prove both lexical label targets and the original loop transfer ownership.
+- `RegionOrigin`/`RegionTransferSource`, source emission and TreeFlow currently
+  use original block/edge identities. Projected links are not implicitly real
+  EdgeIds. Original phi copies must execute exactly once before region breaks;
+  loop transfer units keep their explicit break/continue owner.
+- Lexical declaration prefixes may precede labels only within their original
+  activation scope. Loop entry, condition/latch effects, return/throw and
+  exception routing cannot become ordinary fallthrough.
+
+Use a single bounded component census and compact per-component adjacency;
+repeated full-graph allocations/scans for every loop would be quadratic.
+Acceptance still requires decoded loop/phi/capture/exception adversaries,
+register/copy/block variations,200/201 and geometric scaling, independent source
+flow checking, and full big.abc zero-regression/RSS validation. No recovery
+increase is claimed by this diagnostic result.
