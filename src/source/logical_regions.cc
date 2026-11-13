@@ -308,6 +308,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     budget.Step(); value_uses[joint.value.value]={joint.keep,false}; joint_values[joint.value.value]=i;
   }
   const auto predicate_roots = IndexPredicateRoots(graph, evaluation, budget);
+  const auto candidate_roots = IndexPredicateRoots(graph, evaluation, budget,
+      PredicateCopies::kRetained, PredicateEffects::kCandidate);
   // The sole branch consumer owns the selected value regardless of whether
   // the condition is a statement or an enclosing expression's predicate.
   // Regional-prefix and consumer proofs retain the original effect order;
@@ -319,10 +321,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (references.Contains(sole)) return true;
     const auto* decider = std::get_if<OpId>(&sole.owner);
     if (!decider) return false;
-    // Pure uniquely owned consumer ancestry, not a unary opcode pattern,
+    // Original uniquely owned consumer ancestry, not a unary opcode pattern,
     // establishes the predicate owner. The enclosing domain still proves
     // effects, availability and execution count before publishing movement.
-    return predicate_roots[decider->value].has_value();
+    return candidate_roots[decider->value].has_value();
   };
   const auto retained = [&](std::optional<WorkBlockId> block, const ValueOperand& input) {
     const auto* value = std::get_if<ValueId>(&input);
