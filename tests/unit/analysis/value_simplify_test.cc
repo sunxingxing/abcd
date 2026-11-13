@@ -1,6 +1,7 @@
 #include "abcd/analysis/value_simplify.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_rewrite.h"
+#include "../../../src/analysis/value_phi_literals.h"
 
 #include <array>
 #include <cstdlib>
@@ -58,6 +59,162 @@ void ChainsAndRevision() {
     stats = std::get_if<ValueSimplifyStats>(&result);
     Check(stats && stats->removed_ops == 0 && stats->replaced_uses == 0);
     Check(graph.revision == IrRevision{1});
+  }
+}
+
+// Two original incoming edges share each literal; a third incoming value
+// prevents phi identity collapse. All phis remain live through a pure chain.
+ValueProgram SharedPhiLiterals(std::uint32_t count, ValueOperand literal) {
+  ValueProgram graph;
+  graph.blocks = {{{0}, count + 1, {0}, 2},
+                  {{count + 1}, 1, {2}, 2},
+                  {{count + 2}, 1, {4}, 1},
+                  {{count + 3}, count + 1, {5}, 0}};
+  graph.edges = {{{0}, {1}, FlowEdgeKind::kTaken, 0},
+                 {{0}, {3}, FlowEdgeKind::kFallthrough, 1},
+                 {{1}, {2}, FlowEdgeKind::kTaken, 0},
+                 {{1}, {3}, FlowEdgeKind::kFallthrough, 1},
+                 {{2}, {3}, FlowEdgeKind::kTaken, 0}};
+  graph.values.push_back(
+      {EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+  for (std::uint32_t i = 0; i < count; ++i)
+    graph.values.push_back({OpResult{OpId{i}, {}}, ValueKinds::Language(), {}});
+  for (std::uint32_t i = 0; i < count; ++i)
+    graph.values.push_back({PhiDefinition{{3}}, ValueKinds::Language(), {}});
+  for (std::uint32_t i = 0; i < count; ++i)
+    graph.values.push_back(
+        {OpResult{OpId{count + 3 + i}, {}}, ValueKinds::Language(), {}});
+  const auto add_use = [&](OperandUse use) {
+    const UseId id{static_cast<std::uint32_t>(graph.uses.size())};
+    if (const auto* value = std::get_if<ValueId>(&use.operand)) {
+      auto& def = graph.values[value->value];
+      use.next = def.first_use;
+      if (use.next) graph.uses[use.next->value].previous = id;
+      def.first_use = id;
+    }
+    graph.uses.push_back(use);
+  };
+  const auto add_op = [&](ValueOperation operation, WorkBlockId block,
+                          std::uint32_t order, std::optional<ValueId> result,
+                          std::initializer_list<ValueOperand> inputs,
+                          OperandRole role) {
+    const OpId id{static_cast<std::uint32_t>(graph.ops.size())};
+    graph.ops.push_back({operation, block, order,
+                         UseId{static_cast<std::uint32_t>(graph.uses.size())},
+                         static_cast<std::uint32_t>(inputs.size()), result,
+                         LanguageEffect::kNone, LanguageEffect::kNone,
+                         ExceptionalCompletion::kImpossible,
+                         OriginId{id.value}});
+    graph.origins.push_back({InputSiteId{id.value}, {id.value}, {}});
+    for (const auto& input : inputs)
+      add_use({id, role, ReadPurpose::kOperand, input, {}, {}, {}, {}});
+  };
+  for (std::uint32_t i = 0; i < count; ++i)
+    add_op(ValueCopy{}, {0}, i, ValueId{i + 1}, {literal}, OperandRole::kInput);
+  add_op(ValueBranch{UnaryOperator::kToBoolean}, {0}, count, {}, {ValueId{0}},
+         OperandRole::kCondition);
+  add_op(ValueBranch{UnaryOperator::kToBoolean}, {1}, 0, {}, {ValueId{0}},
+         OperandRole::kCondition);
+  add_op(ValueJump{}, {2}, 0, {}, {}, OperandRole::kInput);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    add_op(ValueBinary{BinaryOperator::kStrictEqual}, {3}, i,
+           ValueId{2 * count + 1 + i},
+           {ValueId{count + 1 + i}, i ? ValueOperand{ValueId{2 * count + i}}
+                                      : ValueOperand{ValueId{0}}},
+           OperandRole::kLeft);
+    graph.uses.back().role = OperandRole::kRight;
+  }
+  add_op(ValueReturn{}, {3}, count, {}, {ValueId{3 * count}},
+         OperandRole::kReturnValue);
+  for (std::uint32_t i = 0; i < count; ++i)
+    for (const auto edge : {1U, 3U, 4U})
+      add_use({ValueId{count + 1 + i},
+               OperandRole::kPhiInput,
+               ReadPurpose::kOperand,
+               ValueId{edge == 4 ? 0 : i + 1},
+               EdgeId{edge},
+               {},
+               {},
+               {}});
+  return graph;
+}
+void PhiLiteralOccurrences() {
+  const std::array<ValueOperand, 3> literals{
+      IntegerLiteral{7}, Float64Bits{UINT64_C(0x8000000000000000)},
+      Float64Bits{UINT64_C(0x7ff8000000000042)}};
+  for (const auto count : {1U, 200U, 201U, 400U, 800U})
+    for (const auto& literal : literals) {
+      auto graph = SharedPhiLiterals(count, literal);
+      Check(!VerifyValueUses(graph, graph.uses.size()));
+      const auto result = MaterializePhiLiterals(graph, graph.revision);
+      const auto* stats = std::get_if<ValueSimplifyStats>(&result);
+      Check(stats && stats->specialized_edges == 2 && graph.blocks.size() == 6);
+      Check(graph.cfg_revision == CfgRevision{1});
+      for (std::size_t i = graph.ops.size() - 2 * count - 2;
+           i < graph.ops.size(); ++i) {
+        const auto& op = graph.ops[i];
+        if (!std::holds_alternative<ValueCopy>(op.operation)) continue;
+        const auto& actual = graph.uses[op.first_use.value].operand;
+        std::visit(
+            [&](const auto& expected) {
+              using T = std::decay_t<decltype(expected)>;
+              const auto* got = std::get_if<T>(&actual);
+              Check(got);
+              if constexpr (std::is_same_v<T, SpecialValue>)
+                Check(*got == expected);
+              else
+                Check(got->value == expected.value);
+            },
+            literal);
+      }
+      const auto second = MaterializePhiLiterals(graph, graph.revision);
+      const auto* again = std::get_if<ValueSimplifyStats>(&second);
+      Check(again && !again->specialized_edges && !again->replaced_uses &&
+            !again->removed_ops);
+    }
+  for (const auto effect :
+       {LanguageEffect::kHeapRead, LanguageEffect::kHeapWrite}) {
+    auto graph = SharedPhiLiterals(1, IntegerLiteral{7});
+    graph.ops[0].normal = effect;
+    const auto result = MaterializePhiLiterals(graph, graph.revision);
+    const auto* stats = std::get_if<ValueSimplifyStats>(&result);
+    Check(stats && !stats->specialized_edges &&
+          graph.ops[0].life == ValueLife::kLive);
+  }
+  auto before = SharedPhiLiterals(201, IntegerLiteral{7});
+  auto limited = before;
+  SemanticBudget budget;
+  budget.work = 1;
+  Check(std::get<ValueSimplifyError>(
+            MaterializePhiLiterals(limited, limited.revision, budget)) ==
+        ValueSimplifyError::kWorkLimit);
+  Check(limited.blocks.size() == before.blocks.size() &&
+        limited.revision == before.revision);
+}
+
+void PhiLiteralBudgets() {
+  std::uint64_t previous = 0;
+  for (const auto count : {200U, 201U, 400U, 800U}) {
+    const auto before = SharedPhiLiterals(count, IntegerLiteral{7});
+    std::uint64_t low = 0, high = SemanticBudget{}.work;
+    while (low < high) {
+      auto graph = before; SemanticBudget budget; budget.work = low + (high-low)/2;
+      const auto result = MaterializePhiLiterals(graph, graph.revision, budget);
+      if (std::holds_alternative<ValueSimplifyStats>(result)) high = budget.work;
+      else {
+        Check(std::get<ValueSimplifyError>(result) == ValueSimplifyError::kWorkLimit);
+        Check(graph.blocks.size() == before.blocks.size() && graph.revision == before.revision);
+        low = budget.work + 1;
+      }
+    }
+    Check(low && (!previous || low < 3*previous)); previous = low;
+    auto graph = before; SemanticBudget exact; exact.work = low;
+    Check(std::holds_alternative<ValueSimplifyStats>(MaterializePhiLiterals(graph, graph.revision, exact)));
+    graph = before; --exact.work;
+    Check(std::get<ValueSimplifyError>(MaterializePhiLiterals(graph, graph.revision, exact)) == ValueSimplifyError::kWorkLimit);
+    graph = before; SemanticBudget empty; empty.bytes=0;
+    Check(std::get<ValueSimplifyError>(MaterializePhiLiterals(graph, graph.revision, empty)) == ValueSimplifyError::kResourceLimit);
+    Check(graph.blocks.size()==before.blocks.size() && graph.revision==before.revision);
   }
 }
 
@@ -228,6 +385,8 @@ void RewriteCertificate() {
 }  // namespace
 
 int main() {
+  PhiLiteralOccurrences();
+  PhiLiteralBudgets();
   JumpCycles();
   LiteralRoots();
   ChainsAndRevision();

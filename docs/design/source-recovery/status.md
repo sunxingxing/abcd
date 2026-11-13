@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：正式接入phi边纯常量重新物化（2026-11-14）
+
+- SimplifyValues在原有identity-rewrite证明和pure-tail专化之后，批量给
+  共享/跨边的语言域纯字面量建立独立phi输入定义。保留ValueId；按原始
+  edge/use索引分裂边，同边所有phi incoming共同转移，旧无用纯副本删除。
+  重建核验原始发生点、精确整数/浮点位模式、domain、origin及边对应，
+  最后再次VerifyValueUses/VerifyValueFlow。失败不提交候选图。
+- 最初全局实验出现29个ExpressionError::kOrigin回归：新增jump继承了
+  末尾墓碑指令的kElidedPure。现仅复制位置并显式标记新增活跃transfer为
+  kRetained，验证阶段也核验该标记；29个回归全部消除，未豁免来源验证。
+- 正式构建对4267527/DragLoading.ets（42方法）完整输出，官方es2abc
+  --module --extension=ts --parse-only通过。配对default/O0均完整，
+  各通过3072场景及2负例；default旧拒绝移为历史证据。
+- 原生新增共享多phi输入、精确负零/NaN、拒绝效果producer、幂等、
+  200/201/400/800、最小工作预算/少一、资源不足事务回滚。4/4相关
+  native为11.16秒；12/12编译源码54.008秒；最终定向fixture再次通过。
+  构建和git diff --check通过。当前未刷新全库完成数。
+- 证据`build/review/codex-big-next-selection/`的final-build.log、
+  final-tests.log、final-compiled.log、production-big及其syntax.log。
+  独立MaterializePhiLiterals入口复用同一变换，供组合/验证调用；未引入
+  测试专用生产API。全量big/RSS及暂停语料未恢复，整个目标未完成。
+
 ## 当前推进：phi边纯常量重新物化原型（2026-11-14）
 
 - 隔离原型在每个需要的原始phi入边上分裂边，建立语言域、无效果/异常的
