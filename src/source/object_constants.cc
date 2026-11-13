@@ -63,7 +63,7 @@ class Resolver {
       ObjectBuffer object_buffer;
       abc::LiteralArray array_buffer;
       if (kind == AggregateKind::kObject) {
-        auto read = ReadObjectBuffer({uses[first].slot}, graph.origins[origin.value].pc, context, {left_.bytes, left_.work}, ObjectBufferMode::kMethods);
+        auto read = ReadObjectBuffer({uses[first].slot}, graph.origins[origin.value].pc, context, {left_.bytes, left_.work}, ObjectBufferMode::kDescriptors);
         const auto* buffer = std::get_if<ObjectBuffer>(&read);
         if (!buffer) {
           const auto& failure = std::get<BodyEmitFailure>(read);
@@ -112,7 +112,11 @@ class Resolver {
         const auto& entry = kind == AggregateKind::kObject ? object_buffer.literal.entries[object_buffer.values[i]] : array_buffer.entries[i];
         TreeLiteral value;
         if (kind == AggregateKind::kObject && IsBufferMethod(object_buffer, i)) {
-          out_.properties.push_back({key, NullLiteral{}, true});
+          out_.properties.push_back({key, BufferedMethodConstant{}});
+          continue;
+        }
+        if (kind == AggregateKind::kObject && IsBufferAccessor(object_buffer, i)) {
+          out_.properties.push_back({key, BufferedAccessorConstant{}});
           continue;
         }
         if (entry.tag == abc::LiteralTag::kString) {

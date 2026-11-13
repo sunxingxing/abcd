@@ -888,7 +888,9 @@ class ForestBuilder {
   DataProperty BufferedProperty(analysis::OpId allocation, std::uint32_t ordinal,
                                 const ConstantProperty& property, TreeOriginId origin) {
     Require(property.key.value < constants_.name_count, Error::kConstant);
-    if (!property.method) return {property.key, Add(property.value, origin), origin};
+    if (const auto* value = std::get_if<TreeLiteral>(&property.value))
+      return {property.key, Add(*value, origin), origin};
+    Require(std::holds_alternative<BufferedMethodConstant>(property.value), Error::kConstant);
     const std::pair key{allocation, ordinal};
     const auto found = std::lower_bound(evaluation_.functions.begin(), evaluation_.functions.end(), key,
         [&](const FunctionBinding& binding, const auto& sought) { Step(); return binding.Key() < sought; });
@@ -910,7 +912,7 @@ class ForestBuilder {
     const PropertyRange properties{static_cast<std::uint32_t>(forest_.properties.size()), object->count};
     for (std::uint32_t i = 0; i < object->count; ++i) {
       Step(); const auto& property = constants_.properties[object->first + i];
-      Require(!property.method || object->kind == AggregateKind::kObject, Error::kConstant);
+      Require(std::holds_alternative<TreeLiteral>(property.value) || object->kind == AggregateKind::kObject, Error::kConstant);
       forest_.properties.push_back(BufferedProperty(allocation, i, property, origin));
     }
     return properties;
@@ -985,7 +987,7 @@ class ForestBuilder {
       }
       // A later own definition replacing a buffered method would drop that
       // method child from the literal; keep the original refusal instead.
-      Require(i >= prefix || !constants_.properties[buffer->first + i].method, Error::kOwnership);
+      Require(i >= prefix || std::holds_alternative<TreeLiteral>(constants_.properties[buffer->first + i].value), Error::kOwnership);
       const auto id = *writes[i]; const auto& op = graph_.ops[id.value];
       const bool spread=std::holds_alternative<analysis::ValueCopyProperties>(op.operation);
       const bool computed=std::holds_alternative<analysis::ValueComputedOwnWrite>(op.operation);
@@ -1029,7 +1031,9 @@ class ForestBuilder {
       Require(buffer && buffer->kind == AggregateKind::kArray && buffer->count == array.buffered,
           Error::kConstant);
       for (std::uint32_t i = 0; i < array.buffered; ++i) {
-        Step(); const auto value = Literal(constants_.properties[buffer->first + i].value, origin);
+        Step(); const auto* literal = std::get_if<TreeLiteral>(&constants_.properties[buffer->first + i].value);
+        Require(literal != nullptr, Error::kConstant);
+        const auto value = Literal(*literal, origin);
         elements.push_back(Add(ArrayElement{ArrayValueElement{value}}, origin));
       }
     }

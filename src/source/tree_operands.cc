@@ -1031,8 +1031,10 @@ class OperandCheck {
               const auto& actual_name = tree_.names[actual.key->value];
               budget_.Step(source_name.size()); budget_.Step(actual_name.size());
               RequireMeaning(actual_name == source_name, Error::kConstant);
-              RequireMeaning(actual.method == source.method, Error::kConstant);
-              if (source.method) {
+              RequireMeaning(!std::holds_alternative<BufferedAccessorConstant>(source.value), Error::kConstant);
+              const bool method = std::holds_alternative<BufferedMethodConstant>(source.value);
+              RequireMeaning(actual.method == method, Error::kConstant);
+              if (method) {
                 // The next verified binding is this allocation's key ordinal.
                 RequireMeaning(!flow_.defined_properties[object.properties.first + p] &&
                     next_function < evaluation_.functions.size(), Error::kOperand);
@@ -1734,6 +1736,11 @@ class OperandCheck {
       }
     }, resolved);
     RecordOriginalInput(original_,operand,resolved,expression,occurrence,budget_);
+  }
+  void BufferedLiteral(const ConstantPropertyValue& value, ExprId actual) {
+    const auto* literal = std::get_if<TreeLiteral>(&value);
+    RequireMeaning(literal != nullptr, Error::kConstant);
+    BufferedLiteral(*literal, actual);
   }
   void BufferedLiteral(const TreeLiteral& expected, ExprId expression) {
     LeafOrigin(expression);

@@ -8,6 +8,7 @@
 #include "abcd/abc/literal_array.h"
 #include "object_buffer.h"
 #include "object_descriptor_file.h"
+#include "staged_literal_names.h"
 #include "abcd/analysis/value_simplify.h"
 #include "abcd/source/method_context.h"
 #include "analysis/ssa_fixture.h"
@@ -311,6 +312,33 @@ int main() {
     std::ostringstream rejected;
     test::Check(std::holds_alternative<source::BodyEmitFailure>(source::WriteObjectBuffer(creation, {}, constants, rejected, {}, {})));
     test::Check(rejected.str().empty());
+    const auto body = test::Body({static_cast<std::uint8_t>(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16),
+        0, static_cast<std::uint8_t>(slot), 0, static_cast<std::uint8_t>(abc::Opcode::kRETURN)});
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 0, {}));
+    const auto semantic = std::get<analysis::SemanticMethod>(analysis::BuildSemanticMethod(body, header.profile, 0));
+    const auto proof = std::get<analysis::SemanticProof>(analysis::VerifySemanticSource(body, semantic, 0, 0));
+    const auto graph = std::get<analysis::ValueProgram>(analysis::ImportNormalValues(body, semantic, proof, frame));
+    const auto resolved = std::get<source::TreeConstants>(source::ResolveTreeConstants(file, header, index, {kMethod}, graph));
+    for (const auto& property : resolved.properties)
+      test::Check(std::holds_alternative<source::BufferedAccessorConstant>(property.value));
+    source::FunctionSyntax syntax{}; syntax.method = {kMethod}; syntax.callable = source::CallableKind::kFunction;
+    syntax.strictness = source::Strictness::kStrict; syntax.names = resolved.names; syntax.texts = resolved.texts;
+    const auto control = std::get<source::ControlPlan>(source::BuildControlPlan(graph));
+    const auto evaluation = std::get<source::EvaluationPlan>(source::BuildEvaluationPlan(graph));
+    test::Check(std::holds_alternative<source::FunctionTreeFailure>(source::BuildFunctionTree(graph,
+        control, evaluation, syntax, resolved.View())));
+    source::LiteralPlan staged;
+    staged.objects.push_back({{0}, 0, 0, source::LiteralForm::kStatements});
+    test::Check(!source::CheckStagedLiteralNames(staged, resolved.View(), resolved.names,
+        [](std::uint64_t) {}, [](std::size_t, std::size_t) {}));
+    auto data_control = resolved;
+    for (auto& property : data_control.properties) property.value = source::TreeLiteral{source::NullLiteral{}};
+    test::Check(source::CheckStagedLiteralNames(staged, data_control.View(), data_control.names,
+        [](std::uint64_t) {}, [](std::size_t, std::size_t) {}));
+    for (auto& property : data_control.properties) property.value = source::BufferedMethodConstant{};
+    test::Check(source::CheckStagedLiteralNames(staged, data_control.View(), data_control.names,
+        [](std::uint64_t) {}, [](std::size_t, std::size_t) {}));
+
     if (slot > kAccessorSlot + 1) test::Check(buffer.work < previous_work * 3);
     previous_work = buffer.work;
     std::cout << "accessors=" << buffer.keys.size() << " work=" << buffer.work << '\n';
@@ -336,10 +364,10 @@ int main() {
     if (slot >= 4 && slot <= 6) test::Check(first.count == kScaleCounts[slot - 4]);
     if (slot == 3) test::Check(resolved.names[resolved.properties[0].key.value] == u"__proto__");
     if (slot == 7) {
-      test::Check(first.count == 4 && std::get<source::BooleanLiteral>(resolved.properties[0].value).value);
-      test::Check(std::bit_cast<double>(std::get<source::NumberLiteral>(resolved.properties[1].value).bits) == UINT32_MAX);
-      test::Check(std::get<source::NumberLiteral>(resolved.properties[2].value).bits == real);
-      test::Check(resolved.texts[std::get<source::TextId>(resolved.properties[3].value).value] == u"hello");
+      test::Check(first.count == 4 && std::get<source::BooleanLiteral>(std::get<source::TreeLiteral>(resolved.properties[0].value)).value);
+      test::Check(std::bit_cast<double>(std::get<source::NumberLiteral>(std::get<source::TreeLiteral>(resolved.properties[1].value)).bits) == UINT32_MAX);
+      test::Check(std::get<source::NumberLiteral>(std::get<source::TreeLiteral>(resolved.properties[2].value)).bits == real);
+      test::Check(resolved.texts[std::get<source::TextId>(std::get<source::TreeLiteral>(resolved.properties[3].value)).value] == u"hello");
     }
     analysis::SemanticBudget work_limit; work_limit.work = resolved.work - 1;
     test::Check(std::get<source::TreeConstantError>(source::ResolveTreeConstants(

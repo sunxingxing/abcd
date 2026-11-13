@@ -3,7 +3,8 @@
 Default and O0 compiler outputs retain accessor placeholders in the object
 constant pool and install getter/setter functions through subsequent instructions.
 The manifest pins compiler, source and ABC hashes and exact current refusals.
-Both now pass buffer/family preparation and fail with TreeConstantError; this fixture is a
+Both now pass buffer/family and typed-constant preparation and fail in method
+evaluation planning; this fixture is a
 recovery boundary, not evidence of successful decompilation.
 
 The independent descriptor model checks 80 scenarios and four mutants. It
@@ -26,8 +27,9 @@ clears the setter. See docs/reference/object-accessors.md for the pinned VM
 partial-descriptor update semantics that make this distinction necessary.
 
 The manifest retains the earlier buffer refusal and now checks the source
-constant-stage refusal. It also invokes conditional family inspection for both
+constant-stage refusal as history and checks the evaluation-stage refusal. It also invokes conditional family inspection for both
 `create` and `replace` in each compiler mode: four/five family members,
 three/four installation sites, four final properties and the expected capture
-counts. Preparation is not source publication; object constants and the accessor
-source/barrier correspondence are still incomplete.
+counts. Constants distinguish literal values, methods and accessor placeholders;
+none of the latter can enter a primitive fallback. Preparation is not source
+publication; accessor evaluation and source/barrier correspondence remain incomplete.
