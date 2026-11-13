@@ -111,3 +111,29 @@ Native object_buffer_test covers 1/200/201/400/800 accessor properties, original
 primitive buffers, nonzero ignored payload, strict-mode rejection, empty output
 on rejection, and exact/one-below work and byte budgets. Duplicate-key and
 non-string-key limitations of the existing buffer reader remain unchanged.
+
+## Descriptor value reduction
+
+FoldObjectDescriptors reduces a batch of typed buffer seeds and installation
+updates. It compares decoded key spelling, groups by actual allocation, orders
+updates by the supplied buffer ordinal/effect position, and retains each key's
+first-definition position. A getter update preserves the existing setter and
+vice versa. A data or ordinary-method definition replaces the accessor pair;
+a subsequent accessor starts with the other component absent. Input enumeration
+order and constant-string storage identity do not determine the result.
+
+The reducer is not a proof object. Its caller must validate buffer identity,
+actual property descriptors/attributes, complete installation events, execution
+order and the private corridor before using the resulting values. Empty accessor
+seeds retain an unresolved placeholder; no fake body is synthesized. An install
+with both components absent is outside this reducer's update contract and
+refuses (the existing member discovery also requires an actual component).
+Such an instruction must not be casually interpreted as a no-op accessor update.
+
+Duplicate definition positions on the same allocation refuse. The batch uses
+bounded sorts/indexes rather than a per-property graph walk, with O(N log N)
+comparisons plus key-comparison work and O(N + retained key bytes) storage.
+Native tests cover duplicate positions, reversed input order, distinct storage
+for equal keys, multiple allocations, data/method/accessor transitions, first
+insertion order, 200/201/400/800 scaling and exact/one-below work/byte budgets.
+The graph/file adapter and source publication are still pending.

@@ -1,0 +1,53 @@
+#ifndef ABCD_SOURCE_OBJECT_DESCRIPTORS_H_
+#define ABCD_SOURCE_OBJECT_DESCRIPTORS_H_
+#include <string>
+#include <string_view>
+
+#include "member_definitions.h"
+namespace abcd::source {
+struct BufferPropertyIndex {
+  std::uint32_t value;
+  auto operator<=>(const BufferPropertyIndex&) const = default;
+};
+using ObjectDescriptorValue =
+    std::variant<BufferPropertyIndex, MethodDefinition, AccessorDefinition>;
+using ObjectDefinitionPosition =
+    std::variant<BufferPropertyIndex, DefinitionOrder>;
+struct ObjectDescriptorUpdate {
+  analysis::OpId allocation;
+  std::u16string_view key;
+  // Buffer ordinals precede all installation positions. Installation positions
+  // come from the independently proved effect order, never numeric OpId order.
+  ObjectDefinitionPosition position;
+  ObjectDescriptorValue value;
+};
+struct ObjectDescriptor {
+  analysis::OpId allocation;
+  std::u16string key;
+  ObjectDefinitionPosition first;
+  ObjectDescriptorValue value;
+};
+struct ObjectDescriptorState {
+  // Allocation then first-definition order; replacing a component never moves
+  // the property's slot. Integer-key enumeration is left to native objects.
+  std::vector<ObjectDescriptor> properties;
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
+};
+enum class ObjectDescriptorError : std::uint8_t {
+  kInput,
+  kOrder,
+  kResourceLimit,
+  kWorkLimit
+};
+// Pure descriptor reduction, NOT a recovery proof. The caller must establish
+// buffer/key identity, complete updates and their execution order, private
+// construction and source correspondence. Empty accessor components remain
+// absent, not fabricated function bodies. Pinned DefineGetterSetterByValue
+// updates only provided components; a data definition resets both components.
+// O(N log N * key-comparison cost), O(N + retained key bytes) memory, bounded.
+[[nodiscard]] std::variant<ObjectDescriptorState, ObjectDescriptorError>
+    FoldObjectDescriptors(std::span<const ObjectDescriptorUpdate>,
+                          analysis::SemanticBudget = {});
+}  // namespace abcd::source
+#endif

@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象描述符值的批量合并（2026-11-14）
+
+- 新FoldObjectDescriptors接收typed buffer seed/installation update，
+  按allocation与解码键文本归组、按buffer序号/effect位置排序，保留
+  首次定义位置。替换getter保留setter，数据/普通方法覆盖清空访问器对；
+  之后安装访问器不会复活旧另一半。空seed保留未解决占位，不生成函数。
+- 合并器只是值状态计算，非恢复证明；调用者仍须验证真实buffer/键、
+  属性attributes、完整事件及其执行顺序、私有构造和源码对应。无分量
+  installation不在当前输入契约，不能把它假设成访问器no-op。相同
+  allocation的重复定义位置拒绝；按批量排序计费，无逐属性图遍历。
+- abc_structure/新增原生构建通过；object_descriptors_test 1/1通过
+  （0.48s），访问器固定样例1/1通过（0.696s，仍为默认/O0精确拒绝与
+  源码模型验证）。覆盖输入倒序、同名不同存储、多对象、descriptor
+  转换、首次键顺序、200/201/400/800及精确/少一预算。200/400/800
+  work44970/108899/234285；git diff --check通过。
+- 证据build/review/codex-big-object-accessors/descriptors-build.log、
+  descriptors-native.log、descriptors-tests.log、descriptors-fixture.log。
+  尚未接真实文件/图adapter及源码发布，无新增完整big记录；全量big/RSS
+  及暂停语料未恢复。
+
 ## 对象缓冲访问器的显式描述符读取（2026-11-14）
 
 - ObjectBufferMode替代布尔methods参数，Data/Methods保持原契约；新
