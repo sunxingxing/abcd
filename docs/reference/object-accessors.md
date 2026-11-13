@@ -163,7 +163,7 @@ fixture and big.abc ThemeManager. It only called this adapter for diagnostics;
 it retained the normal buffer refusal and did not replace the production binary.
 The ThemeManager method 4377434 yielded six sites, two objects and 69 properties.
 After family integration, production export remains incomplete at the source
-constant stage (TreeConstantError::kObjectLiteral).
+evaluation stage (EvaluationShapeError::0).
 
 ## Family preparation and capture correspondence
 
@@ -185,7 +185,16 @@ Family write accounting explicitly refuses accessor buffers until a source and
 barrier witness is available, rather than counting them as primitive objects.
 Diagnostic family inspection reports their separate counts and descriptor-plan
 size. Default/O0 fixtures verify complete family preparation for both functions;
-their exported source remains refused by the unchanged object-constant reader.
-The current ThemeManager batch failure is TreeConstantError::kObjectLiteral at
-reported method 4376724. Connecting descriptor-backed source properties and
+their exported source remains refused at method evaluation planning.
+The current ThemeManager batch failure is EvaluationShapeError::0 at
+method 4377434, pc 25. Connecting descriptor-backed source properties and
 method expressions is the next required stage.
+
+Object constants now carry a variant of TreeLiteral, BufferedMethodConstant and
+BufferedAccessorConstant. Buffer-cache reuse contains no allocation-specific
+method identity. The forest, operand verifier and staged-name checks reject
+accessor markers where a primitive/data property is required; method markers
+retain their existing verified-child path. Native accessor cases at 200/201/400/800
+resolve typed constants but refuse source trees, with positive primitive/method
+controls for staged names. This is representation support, not an accessor
+publication proof.

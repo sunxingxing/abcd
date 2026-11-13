@@ -19,14 +19,39 @@
       "expected_refusal": {
         "causes": [
           {
-            "domain": "abcd::source::TreeConstantError",
-            "value": 3
+            "domain": "abcd::source::EvaluationError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationObligation",
+            "value": 0
+          },
+          {
+            "domain": "abcd::source::EvaluationShapeError",
+            "value": 0
           }
         ],
         "causes_truncated": false,
         "class": "unproved",
+        "evaluation": {
+          "location": {
+            "block": 0,
+            "method": 448,
+            "operation": 12,
+            "pc": 26,
+            "working_pc": 26
+          },
+          "obligation": 0,
+          "placement": 0,
+          "plan_cause": {
+            "domain": "EvaluationShapeError",
+            "value": 0
+          }
+        },
         "method": 448,
-        "reason": "tree_stage"
+        "pc": 26,
+        "reason": "tree_stage",
+        "working_pc": 26
       },
       "prior_buffer_refusal": {
         "causes": [
@@ -71,7 +96,19 @@
             1
           ]
         }
-      ]
+      ],
+      "prior_constant_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::TreeConstantError",
+            "value": 3
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 448,
+        "reason": "tree_stage"
+      }
     },
     {
       "path": "tests/fixtures/isa/buffered_object_accessors/O0.abc",
@@ -92,14 +129,39 @@
       "expected_refusal": {
         "causes": [
           {
-            "domain": "abcd::source::TreeConstantError",
-            "value": 3
+            "domain": "abcd::source::EvaluationError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationObligation",
+            "value": 0
+          },
+          {
+            "domain": "abcd::source::EvaluationShapeError",
+            "value": 0
           }
         ],
         "causes_truncated": false,
         "class": "unproved",
+        "evaluation": {
+          "location": {
+            "block": 0,
+            "method": 448,
+            "operation": 15,
+            "pc": 32,
+            "working_pc": 32
+          },
+          "obligation": 0,
+          "placement": 0,
+          "plan_cause": {
+            "domain": "EvaluationShapeError",
+            "value": 0
+          }
+        },
         "method": 448,
-        "reason": "tree_stage"
+        "pc": 32,
+        "reason": "tree_stage",
+        "working_pc": 32
       },
       "prior_buffer_refusal": {
         "causes": [
@@ -144,7 +206,19 @@
             1
           ]
         }
-      ]
+      ],
+      "prior_constant_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::TreeConstantError",
+            "value": 3
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 448,
+        "reason": "tree_stage"
+      }
     }
   ]
 }

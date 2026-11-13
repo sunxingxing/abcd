@@ -4557,3 +4557,15 @@ exact/one-below budgets, prototype aliases, existing keys, read/escape/wrong-key
 and insertion-order counterexamples. Default/O0 ordinary and try-contained TS
 classes pass 76 runtime differential cases and three mutants. ThemeManager moves
 to ObjectBufferError; this does not establish whole-record acceptance.
+
+
+## Typed object-buffer constants (2026-11-14)
+
+Accessor placeholders are retained as a distinct variant, never a fake literal.
+Rejection by data-property forest construction, operand correspondence and staged
+writable-name checks is a representation gap until descriptor-backed source
+properties are integrated. It is not a language restriction on accessor objects.
+No register, adjacency, block, name or selection-count condition was added.
+Existing method constants retain their verified child binding. Native tests cover
+200/201/400/800 typed markers, refused source trees and positive primitive/method
+staged-name controls; default/O0 actual fixtures now reach evaluation planning.

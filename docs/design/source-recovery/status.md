@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象常量的访问器类型保留（2026-11-14）
+
+- ConstantPropertyValue区分TreeLiteral、BufferedMethodConstant和
+  BufferedAccessorConstant；方法不再携带伪NullLiteral。常量解析读取
+  descriptors，缓存只保留buffer值类别，不混入allocation相关方法身份。
+  Forest、operand验证与staged names显式拒绝将访问器作为数据值。
+- abc_structure/abc_semantic及相关原生目标构建通过；原生4/4（1.33s），
+  固定编译样例22/22（55.919s）。200/201/400/800访问器常量可解析，
+  源码树仍拒绝；staged names有primitive/method正对照。default/O0
+  当前精确拒绝为EvaluationError::2 / EvaluationShapeError::0。
+- 第二批big复验仍7/12，原七份源码逐字节不变；ThemeManager推进至
+  method4377434 pc25的EvaluationShapeError::0。其余四项拒绝不变。
+  尚无新增完整记录；下一步须接入对象安装projection与方法求值及
+  source/barrier对应，不能将占位打印为属性值。
+- 证据build/review/codex-big-object-accessors/constants-native.log、
+  constants-compiled.log、constants-default/、constants-O0/、
+  constants-batch/manifest.json及comparison.json。全量big/RSS未恢复。
+
 ## 对象访问器family与捕获绑定接入（2026-11-14）
 
 - FileFamilyMember按需缓存ObjectDescriptorPlan并检查graph revision。

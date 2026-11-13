@@ -28,7 +28,10 @@ bool CheckStagedLiteralNames(const LiteralPlan& plan, ExpressionConstants consta
     admit(keys.capacity() - buffer->count, sizeof(std::u16string_view));
     for (std::uint32_t i = 0; i < buffer->count; ++i) {
       step(1); const auto& property = constants.properties[buffer->first + i];
-      if (property.key.value >= constants.name_count || property.key.value >= names.size() || std::holds_alternative<UndefinedLiteral>(property.value)) return false;
+      if (property.key.value >= constants.name_count || property.key.value >= names.size() ||
+          std::holds_alternative<BufferedAccessorConstant>(property.value)) return false;
+      if (const auto* value = std::get_if<TreeLiteral>(&property.value);
+          value && std::holds_alternative<UndefinedLiteral>(*value)) return false;
       keys.push_back(names[property.key.value]);
     }
     const auto less = [&](std::u16string_view a, std::u16string_view b) {

@@ -25,9 +25,14 @@ struct AggregateConstant {
   std::uint32_t count;
   AggregateKind kind = AggregateKind::kObject;
 };
-// method: an object-literal METHOD entry. Its value is no literal; the tree
-// binds that key's verified family child (FunctionBinding by op and ordinal).
-struct ConstantProperty { NameId key; TreeLiteral value; bool method = false; };
+// Buffer methods and accessor placeholders are not language literal values.
+// Method children bind by allocation/key ordinal; accessor bodies require the
+// independently proved descriptor installation plan. Neither can be printed
+// through a primitive fallback.
+struct BufferedMethodConstant {};
+struct BufferedAccessorConstant {};
+using ConstantPropertyValue = std::variant<TreeLiteral, BufferedMethodConstant, BufferedAccessorConstant>;
+struct ConstantProperty { NameId key; ConstantPropertyValue value; };
 // Language-defined keys for input-backed intrinsic records. Resolve these
 // once per method, like buffered keys; no pool ID reaches executable syntax.
 struct IterResultConstant {
