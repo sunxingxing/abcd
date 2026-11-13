@@ -159,6 +159,28 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
       if (child.first) parent.first = parent.first ? std::min(*parent.first, *child.first) : child.first;
       if (child.last) parent.last = parent.last ? std::max(*parent.last, *child.last) : child.last;
     }
+    // Euler intervals on the same ownership forest distinguish disjoint
+    // subtrees from overlapping ancestors without per-candidate parent walks.
+    // Phi nodes participate even though they have no instruction event.
+    std::vector<std::optional<std::size_t>> heads, next;
+    budget.Array(heads, count); budget.Array(next, count);
+    for (std::size_t i = 0; i < count; ++i) {
+      budget.Step(); if (!parents[i]) continue;
+      const auto parent = slot(*parents[i]); next[i] = heads[parent]; heads[parent] = i;
+    }
+    std::size_t point = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+      budget.Step(); if (parents[i]) continue;
+      std::size_t depth = 1; path[0] = i; totals[i].ownership_begin = point++;
+      while (depth) {
+        budget.Step(); const auto at = path[depth - 1];
+        if (heads[at]) {
+          const auto child = *heads[at]; heads[at] = next[child];
+          totals[child].ownership_begin = point++; path[depth++] = child;
+        } else { totals[at].ownership_end = point; --depth; }
+      }
+    }
+    RequireTree(point == count, TreeStructureError::kOwnership);
     for (std::size_t i = 0; i < events_.size(); ++i) { budget.Step(); events_[i] = totals[i]; }
   }
   budget.Release(budget.ActiveBytes() - retained);
@@ -170,11 +192,53 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
 bool SelectionArmCoverage::Covers(EdgeId entry, OpId root) const {
   budget_.Step();
   if (entry.value >= graph_.edges.size() || root.value >= events_.size() ||
+      !events_[root.value].native || incoming_[graph_.edges[entry.value].target.value] != 1) return false;
+  return CoversSequence(entry, std::span{&root, 1});
+}
+bool SelectionArmCoverage::CoversSequence(EdgeId entry, std::span<const OpId> roots) const {
+  budget_.Step();
+  if (entry.value >= graph_.edges.size() || roots.empty() ||
       graph_.edges[entry.value].kind == FlowEdgeKind::kException) return false;
   const auto start = graph_.edges[entry.value].target;
-  const auto range = dominators_.nodes[start.value]; const auto& events = events_[root.value];
-  return events.native && incoming_[start.value] == 1 && range.begin && events.first && events.last &&
-      *events.first >= range.begin && *events.last < range.end &&
-      events.count == prefix_[range.end] - prefix_[range.begin];
+  const auto range = dominators_.nodes[start.value];
+  if (!range.begin) return false;
+  // The existing native-single-root path stays allocation-free.
+  if (roots.size() == 1) {
+    budget_.Step(); const auto root = roots.front();
+    if (root.value >= events_.size()) return false;
+    const auto& events = events_[root.value];
+    return events.count && events.first && events.last &&
+        *events.first >= range.begin && *events.last < range.end &&
+        events.count == prefix_[range.end] - prefix_[range.begin];
+  }
+  const auto retained = budget_.ActiveBytes();
+  bool covered = true;
+  {
+    std::vector<OpId> ordered; budget_.Array(ordered, roots.size());
+    budget_.Step(roots.size()); std::copy(roots.begin(), roots.end(), ordered.begin());
+    for (const auto root : ordered) {
+      budget_.Step(); if (root.value >= events_.size()) covered = false;
+    }
+    if (covered) {
+      std::sort(ordered.begin(), ordered.end(), [&](OpId a, OpId b) {
+        budget_.Step(); return events_[a.value].ownership_begin < events_[b.value].ownership_begin;
+      });
+      std::size_t remaining = prefix_[range.end] - prefix_[range.begin];
+      std::size_t previous_end = 0;
+      for (const auto root : ordered) {
+        budget_.Step(); const auto& events = events_[root.value];
+        // Counts alone would accept overlap plus a missing event. Ownership
+        // intervals also reject duplicates, even through intermediate phis.
+        if (events.ownership_begin < previous_end || !events.count || !events.first || !events.last ||
+            *events.first < range.begin || *events.last >= range.end || events.count > remaining) {
+          covered = false; break;
+        }
+        previous_end = events.ownership_end; remaining -= events.count;
+      }
+      covered &= remaining == 0;
+    }
+  }
+  budget_.Release(budget_.ActiveBytes() - retained);
+  return covered;
 }
 }  // namespace abcd::source

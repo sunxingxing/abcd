@@ -654,7 +654,10 @@ void CallArguments() {
     TreeCheckBudget budget({});
     const auto logicals = FindSelectionExpressions(graph, control, evaluation, budget);
     Check(logicals.size() == 1);
-    Check(logicals.front().operation == (negate ? TreeLogical::kAnd : TreeLogical::kOr));
+    // A retained-value truth proof may supply the native logical projection
+    // over an underlying conditional region. Check the emitted operation.
+    const auto operation = logicals.front().logical ? logicals.front().logical->operation : logicals.front().operation;
+    Check(operation == (negate ? TreeLogical::kAnd : TreeLogical::kOr));
     // The native argument and the earlier callee now share a verified effect
     // interval; moving the callee alone remains an invalid plan.
     Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph, evaluation)));

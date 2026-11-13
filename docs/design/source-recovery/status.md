@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 分支内多个表达式的效果覆盖（2026-11-13，Codex）
+
+- 在既有SelectionArmCoverage中实现多根效果集覆盖，操作/phi共同所有权树的
+  Euler区间检测重复与祖先重叠，再核对原支配区域的事件数和范围；原单根查询
+  复用共同检查且不分配查询临时存储。不是按opcode、寄存器或单块布局恢复。
+- 这是集合证明，不证明顺序、单入口、输出值或可打印性。正常臂的发现、
+  有序SequenceExpr构造与独立TreeFlow消费仍待接入，不能据此放宽成员Reference。
+  实际14779665的fallback由原Op16模块检查和Op32属性写入完整覆盖，两个原入口
+  edge0/edge3均通过；诊断中的ID未进入生产语义。
+- 新测试36变体覆盖复制、拆块、反向布局、phi输出、保留结果与200/201/400/800
+  个调用/写入对；漏事件、重复根、同计数祖先重叠、外来根、越界ID和精确预算
+  均有检查。详细复杂度和证据见[selection-arm-sequences.md](selection-arm-sequences.md)。
+- 扩大相邻回归发现旧位置oracle未处理OptionalContinuationSyntax；改动前覆盖
+  算法同样在该处崩溃。测试现在显式校验续接中的原prefix、receiver和外层范围，
+  并检查实际logical投影的运算符，未删除位置/语义断言。
+- 原生/源码运行差分 **10/10通过，24.21秒**。验收日志：
+  `build/review/codex-big-call-reference/coverage-acceptance.log`；
+  构建日志`coverage-acceptance-build.log`，规模数据`coverage-final-scaling.log`。
+  macOS原归档工具磁盘不足后使用本机LLVM生成同格式库，见`archive.py`。
+- 尚未新增完整big记录；最后整包验收仍为12,312完整／1,607拒绝／55非执行。
+  本组件未进行新整包/RSS验收，也未恢复暂停的广泛语料测试。
+
 ## 调用引用拒绝的分支写入缺口（2026-11-13，Codex）
 
 - 基于`544c1033`的281条调用引用拒绝：271条跨区域保存、8条多次使用、

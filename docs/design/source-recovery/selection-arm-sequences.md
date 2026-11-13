@@ -1,6 +1,7 @@
 # Ordinary selection arms with retained effects
 
-Status: diagnosed representation gap, not implemented or accepted source recovery.
+Status: multi-root event coverage implemented; ordered native arm construction
+and end-to-end source recovery remain incomplete.
 Evidence baseline: `544c1033`, big.abc SHA256
 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`.
 
@@ -80,3 +81,52 @@ not decompiler-output validation, an Ark/device run, a whole-method oracle, or
 proof that all 271 cross-region records have this cause. Production code and
 accepted counts remain unchanged: 12,312 complete / 1,607 refused / 55
 nonexecuting records. No broad corpus/RSS run was resumed for this diagnosis.
+
+## Implemented coverage component
+
+`SelectionArmCoverage::CoversSequence` checks a proposed set of original
+expression subtrees against the dominated event census. The same ownership
+forest includes operation and phi nodes. A DFS Euler interval index makes
+ancestor overlap explicit; sorting candidate intervals rejects duplicates and
+nested subtrees before summing event counts. Each subtree's original-block
+range must stay inside the requested region. Omitting one event cannot be
+compensated by counting a descendant twice. Existing single-expression coverage
+uses this common check and retains an allocation-free single-root query.
+
+This is deliberately a set proof. Candidate order can be reversed without
+changing coverage, and multiple incoming edges do not invalidate the set fact.
+Callers must separately prove execution count, original exit/phi identity,
+representability, effect/exception order and retained output value. In particular,
+a module guard in the candidate set is not itself a printable expression.
+
+The additional ownership indexing is O(operations + values) time and storage,
+on top of the existing availability/dominator and evaluation-ownership census.
+A k-root query is O(k log k) time and O(k) temporary storage; a single-root query
+is O(1) with no allocation. Scratch is charged before allocation and released
+after destruction. Total discovery complexity must include all proposed roots;
+repeatedly materializing nested candidates could still be quadratic and is not
+authorized by this component. This uses standard DFS intervals and interval
+sorting in project-owned code, under the repository license, with no dependency.
+
+`selection_sequence_coverage_test` uses decoded and verified normal ValueIR.
+Its 36 variants cover copies, split blocks, reversed block layout, phi-output
+subtrees, retained-result writes and 200/201/400/800 repeated call/write pairs.
+Negative queries omit effects, duplicate roots, overlap ancestors with descendants
+while preserving total counts, add foreign roots or use invalid IDs. Exact and
+one-short work/memory budgets are exercised. A join query explicitly demonstrates
+that coverage alone is not a single-entry or expression certificate.
+
+The actual failing method's fallback is covered by its original module guard
+and write subtrees (Op16 and Op32), through either original entry edge (0 or 3).
+This is a review-only diagnostic, not an engine dispatch rule or published arm.
+Next connect candidate discovery, ordered expression construction and independent
+TreeFlow consumption; the coverage result cannot replace these obligations.
+
+Final targeted acceptance: 10/10 tests passed in 24.21 seconds, including native
+logical/literal/reference regressions and two Node source differential suites.
+The previously failing instruction-position oracle now explicitly handles the
+existing OptionalContinuationSyntax; it verifies prefix/base/continuation ranges
+rather than casting that alternative to NullishFallbackSyntax. A logical-region
+assertion now reads the selected native truth projection when one exists.
+The old coverage algorithm reproduced the original oracle crash at the same
+site; final reruns pass without exempting that test.

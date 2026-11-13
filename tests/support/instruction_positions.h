@@ -148,15 +148,32 @@ inline void CheckInstructionPositions(const source::FunctionTree& tree,
               const auto receiver = positions.expressions[base.value];
               const auto& projection=nullish.Projection(root);
               auto access = guard;
-              if (const auto* member = std::get_if<OptionalMemberSyntax>(&projection))
-                access = positions.expressions[member->member.value];
-              else if (const auto* call = std::get_if<OptionalCallSyntax>(&projection))
-                access = positions.expressions[call->call.value];
-              else {
-                const auto& coalesce = std::get<NullishFallbackSyntax>(projection);
-                const auto fallback = positions.expressions[coalesce.fallback.value];
-                check(receiver.end <= fallback.begin && fallback.begin < fallback.end && fallback.end <= guard.end);
-              }
+              std::visit([&](const auto& syntax) {
+                using Syntax = std::decay_t<decltype(syntax)>;
+                if constexpr (std::is_same_v<Syntax, OptionalMemberSyntax>)
+                  access = positions.expressions[syntax.member.value];
+                else if constexpr (std::is_same_v<Syntax, OptionalCallSyntax>)
+                  access = positions.expressions[syntax.call.value];
+                else if constexpr (std::is_same_v<Syntax, OptionalContinuationSyntax>) {
+                  // The continuation embeds the original optional prefix;
+                  // its getter/call and base retain their own printed spans.
+                  access = std::visit([&](const auto& prefix) {
+                    if constexpr (std::is_same_v<std::decay_t<decltype(prefix)>, OptionalMemberSyntax>)
+                      return positions.expressions[prefix.member.value];
+                    else return positions.expressions[prefix.call.value];
+                  }, syntax.prefix);
+                  const auto continuation = std::visit([&](auto id) {
+                    if constexpr (std::is_same_v<decltype(id), ExprId>) return positions.expressions[id.value];
+                    else return positions.statements[id.value];
+                  }, syntax.continuation);
+                  check(guard.begin <= continuation.begin && continuation.begin <= access.begin &&
+                      access.end <= continuation.end && continuation.end <= guard.end);
+                } else {
+                  static_assert(std::is_same_v<Syntax, NullishFallbackSyntax>);
+                  const auto fallback = positions.expressions[syntax.fallback.value];
+                  check(receiver.end <= fallback.begin && fallback.begin < fallback.end && fallback.end <= guard.end);
+                }
+              }, projection);
               check(range == GeneratedRange{receiver.end, receiver.end} &&
                   owner.begin <= guard.begin && guard.begin <= access.begin &&
                   access.begin <= receiver.begin && receiver.begin < receiver.end &&
