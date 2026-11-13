@@ -95,13 +95,15 @@ void Shapes() {
   Check(plan && !plan->forwarding.empty());
   Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(epsilon, *plan)));
   // The identical control edges with an observable operation cannot use this
-  // proof. Keep the old refusal for genuinely shared effectful bodies.
+  // epsilon proof. Forward regions retain the effectful body exactly once.
   analysis::ValueOp observed{}; observed.block = {3};
   observed.operation = analysis::ValueNop{}; observed.normal = analysis::LanguageEffect::kHeapRead;
   epsilon.ops.insert(epsilon.ops.begin(), observed);
   epsilon.blocks[3].op_count = 1;
   epsilon.blocks[4].first_op = {1}; epsilon.blocks[5].first_op = {1};
-  Check(ControlResultError(BuildControlPlan(epsilon)) == ControlError::kCrossEntry);
+  built=BuildControlPlan(epsilon);plan=std::get_if<ControlPlan>(&built);
+  Check(plan && plan->forward_regions && plan->forwarding.empty());
+  Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(epsilon,*plan)));
   const std::array<Targets, 2> cycle{{{1, {}}, {0, {}}}};
   built = BuildControlPlan(Graph(cycle));
   plan = std::get_if<ControlPlan>(&built);

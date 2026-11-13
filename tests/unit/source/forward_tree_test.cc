@@ -1,3 +1,4 @@
+#include "../../../tools/tree_position_json.h"
 #include "../../../src/source/function_values.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/forward_control.h"
@@ -57,7 +58,14 @@ int main() {
         }
       test::Check(reordered);
     }
-    std::ostringstream output;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
+    std::ostringstream output;const auto printed=PrintFunctionTree(tree,output);test::Check(std::holds_alternative<PrintedFunction>(printed));
+    std::ostringstream positions;tools::WriteTreePositions(positions,tree,std::get<PrintedFunction>(printed));
+    const auto locations=nlohmann::json::parse(positions.str());test::Check(locations.contains("origins"));
+    bool region_origin=false;
+    for(const auto& origin:locations["origins"])if(origin["kind"]=="forward_region") {
+      test::Check(origin.contains("entry") && origin.contains("target"));region_origin=true;
+    }
+    test::Check(region_origin);
     std::cout<<nlohmann::json{{"source",output.str()},{"copies",copies},{"split",split},{"phi",phi},{"cell",cell}}<<'\n';
   }
 }

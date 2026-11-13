@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 前向区域正式启用与big.abc增量验收（2026-11-13，Codex）
+
+- 接续 `1fae4242`，BuildControlPlan在既有结构化/转发/switch路径失败后启用
+  正常单入口DAG前向区域回退。成功旧路径不变，循环/投影保留原拒绝，资源/工作
+  预算错误继续显式传播。不会复制共享效果或丢弃phi出边。
+- 全量big.abc **13,974记录：12,312完整 / 1,607拒绝 / 55非执行**。
+  对比`9504fef9`：**+17 / -0**，原有12,295份完整源码全部逐字节一致；
+  新增17条结构元数据/声明也全部一致。所有发布源码语法检查通过。
+  当前输出：`build/review/codex-big-control-owner/final-validation/big-final/`。
+- 导出/合并/语法共 **340.2秒**；三分片反编译进程峰值RSS之和
+  **718,258,176字节**，低于1,000,000,000字节。未宣称整个开发迭代已低于5分钟。
+  Input SHA256 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`；
+  CLI SHA256 `0b34fce5cf9935f7c501ff11f3f76c2594bfbe8f8664d47c322bc906a222c286`。
+- 固定回归 **81/81，186.23秒**；编译样例差分 **3组通过，58.305秒**。
+  位置JSON工具新增RegionOrigin/BlockExitOrigin显式序列化，32个前向源码变体
+  同时检查区域位置输出；初次扩大构建暴露的遗漏已修复后完整重跑。
+  控制测试改为验证合法共享区域回退；原结构化候选的不成立postdom证明及诊断
+  路由仍单独测试，不放宽epsilon转发语义。
+- 实际新增getBooleanValue（方法5987786）按原始指令CFG对照，
+  **13,248受控场景及删除break变异**通过，覆盖属性访问、接收者、值类型及
+  throw undefined。不是Ark/设备或整应用执行验收。其他新增记录的验收依靠
+  引擎独立语义校验、通用控制/源码差分及全量语法，不声称逐应用运行。
+- 8个O0可选调用边界仍无输出，当前确认为GuardedMember打印拒绝；manifest/test
+  记录准确cause/method/site，未来完整输出必须通过原运行oracle，不计为新增。
+  后续优先处理CallPlanError引用保存（当前281记录）、决策前缀与异常完成缺口。
+- 证据：`final-validation/comparison.json`、`big-final-summary.json`、
+  `gain-inventory.json`、`getBooleanValue.instructions.txt`、`actual-runtime.log`；
+  `fixed-final.log`、`enable-compiled.log`。哈希/同文件检查后清理64,884个分片链接、
+  去重64,833份相同文件，保留全部新源码和差异证据；未修改输入或暂停的广泛语料。
+
 ## 前向区域入口前缀与声明作用域（2026-11-13，Codex）
 
 - 接续 `8e89a472`。隔离诊断确认3916919的`$binding0`和10136395的`$local9`

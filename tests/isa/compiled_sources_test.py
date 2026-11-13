@@ -168,8 +168,9 @@ SUITES = {'normal_deferred_scope': 'normal_deferred_scope.mjs',
 
 class CompiledSources(unittest.TestCase):
  def test_optional_tail_control_boundary(self):
-  # These O0 inputs already fail control ownership before nullish planning.
-  # A future control fix must satisfy the same runtime oracle as the positives.
+  # Forward regions solve ownership, but guarded member calls still require
+  # optional-call projection across labels. Refusal is not recovery; future
+  # successful output must satisfy the same runtime oracle as the positives.
   manifest=json.loads((ROOT/'tests/fixtures/isa/optional_tail/control-boundaries.json').read_text())
   with tempfile.TemporaryDirectory() as temporary:
    for i,fixture in enumerate(manifest['fixtures']):
@@ -181,9 +182,11 @@ class CompiledSources(unittest.TestCase):
      record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r['source_status']!=2)
      if record['source_status']==3:
       self.assertFalse(record['source_complete']);self.assertNotIn('source',record)
-      self.assertEqual(record['source_failure']['causes'],[
-       {'domain':'abcd::source::ControlError','value':3},
-       {'domain':'abcd::source::ControlOwnershipError','value':0}])
+      expected=fixture['expected_print_refusal']
+      self.assertEqual(record['source_causes'],expected['causes'])
+      self.assertEqual(record['source_method'],expected['method'])
+      self.assertEqual(record['source_printing']['kind'],expected['kind'])
+      self.assertEqual(record['source_printing']['site'],expected['site'])
      else:
       self.assertEqual(record['source_status'],0)
       emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)

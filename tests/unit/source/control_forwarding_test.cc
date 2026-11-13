@@ -37,7 +37,11 @@ analysis::ValueProgram Graph(std::uint32_t count) {
   return FromTargets(targets);
 }
 bool Pass(const analysis::ValueProgram& g, analysis::SemanticBudget b = {}) {
-  return std::holds_alternative<ControlPlan>(BuildControlPlan(g, b));
+  const auto result=BuildControlPlan(g,b);
+  const auto* plan=std::get_if<ControlPlan>(&result);
+  // These assertions concern epsilon forwarding. A general region plan is a
+  // separate valid representation and must not count as an inert bypass.
+  return plan && !plan->forward_regions;
 }
 void Check(std::uint32_t count) {
   const auto graph = Graph(count);

@@ -261,8 +261,9 @@ int main() {
     }
   }
   const auto nonadjacent = BuildControlPlan(Graph(1, false, false, 3, true));
-  Check(!std::holds_alternative<ControlPlan>(nonadjacent));
-  Check(ControlResultError(nonadjacent) == ControlError::kCrossEntry);
+  const auto* forward=std::get_if<ControlPlan>(&nonadjacent);
+  Check(forward && forward->forward_regions && !forward->switches);
+  Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(Graph(1,false,false,3,true),*forward)));
   for (bool c : {false, true})
     for (bool s : {false, true}) {
       const auto g = Graph(1, c, s);

@@ -1,3 +1,4 @@
+#include "forward_control.h"
 #include "control_plan.h"
 
 #include <algorithm>
@@ -777,7 +778,19 @@ ControlResult BuildControlPlan(
         }
       } catch (const ControlFailure& failure) {
         try { return BuildForwardingControl(graph, failure, quota); }
-        catch (const ControlFailure& remaining) { return BuildSwitchControl(graph, remaining, quota); }
+        catch (const ControlFailure& remaining) {
+          try { return BuildSwitchControl(graph, remaining, quota); }
+          catch (const ControlFailure& last) {
+            // Keep successful structured recovery unchanged. A verified normal
+            // DAG may retain shared suffixes with lexical forward exits instead
+            // of duplicating operations or discarding phi-bearing edges.
+            try { return BuildForwardControl(graph, quota); }
+            catch (Error error) {
+              if (error == Error::kResourceLimit || error == Error::kWorkLimit) throw;
+              throw last; // Cycles/projections retain the original typed refusal.
+            }
+          }
+        }
       }
     }();
     const auto checked = VerifyControlPlan(graph, plan, quota.Remaining());
