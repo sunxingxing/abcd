@@ -203,19 +203,22 @@ for (const item of syntax) {
   }
 }
 
-// Valid syntax mutations must be caught by behavior, including a wrong
-// update result and an update corrupting the still-observable old snapshot.
+// Mutate observable state, not the discarded prefix/postfix expression value.
+// Old snapshots may be propagated literals; corrupt their actual result slot.
+// Consumed prefix/postfix results are covered independently above.
 const item = cases.find(c => !c.caught && !c.decrement && c.count === 1 && c.seed === 7);
 const text = item.fn.toString();
 const ast = nodes(text);
 const update = ast.find(n => n.type === 'UpdateExpression');
 const target = update.argument.name;
-const old = ast.find(n => n.type === 'Property' && n.key.name === 'old').value.name;
+const old = ast.find(n => n.type === 'Property' && n.key.name === 'old').value;
 const replace = value => text.slice(0, update.start - 1) + value + text.slice(update.end - 1);
 const mutations = [
-  replace(`${target}++`), replace(`--${target}`), replace(`++${old}`),
+  replace(target), replace(`--${target}`),
+  text.slice(0, old.start - 1) + target + text.slice(old.end - 1),
 ];
 for (const changed of mutations) {
+  assert.notEqual(changed, text);
   const fn = Function(`return (${changed})`)();
   assert.throws(() => verifyDecoded(item, fn), assert.AssertionError);
 }
