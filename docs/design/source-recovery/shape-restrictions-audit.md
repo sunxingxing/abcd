@@ -4048,3 +4048,15 @@ This avoids prematurely competing saves without wrapping the callee (which can
 lose receiver identity) or treating matching source text/static value IDs as a
 dynamic snapshot proof. Earlier operands, nested calls and arithmetic operands
 use the same typed ownership relation, not new recognized source shapes.
+
+## Local catch saves in selected operands
+
+The former local-staging representation gap is addressed without converting
+local saves to shared groups. Both categories use the same selected-expression
+ownership walk and independent native-prefix reconstruction. A consumed local
+bundle carries its original operation/edge/handler into stage coverage; source
+flow must prove the saved reaching value and execution count as before. The
+original operation expression identity remains unchanged. No adjacency,
+selection-count, opcode-list, sample or register layout rule is added. Ordinary
+statement staging remains valid. Local singleton tests vary copies, saved
+registers and split blocks and reject hoisting, reversed order and wrong values.

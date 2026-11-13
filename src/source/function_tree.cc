@@ -686,11 +686,11 @@ class TreeBuilder {
         decision_expressions += forest_.edge_assignments.size();
       }
     }
-    // Shared saves can live in native selected operands even without a control
+    // Catch saves can live in native selected operands even without a control
     // decision node. Reserve every slot once, alongside all other tree growth.
     if (decisions || !logicals_.empty()) {
-      Require(evaluation_.exception_emission.assignments.size() <= kMaxId - decision_expressions, Error::kResourceLimit);
-      decision_expressions += evaluation_.exception_emission.assignments.size();
+      Require(forest_.throw_assignments.size() <= kMaxId - decision_expressions, Error::kResourceLimit);
+      decision_expressions += forest_.throw_assignments.size();
     }
     Require(decision_expressions <= kMaxId - symbols - tree_.expressions.size(), Error::kResourceLimit);
     const auto staging = decisions && !exceptions_ ? control_.nodes.size() : 0;
@@ -1447,7 +1447,7 @@ class TreeBuilder {
   // expression edges, not operation identities; common operand verification
   // independently recovers the value beneath each certified save prefix.
   void EmbedSelectionStages() {
-    if (!exceptions_ || evaluation_.exception_emission.groups.empty() || logicals_.empty()) return;
+    if (!exceptions_ || forest_.throw_assignments.empty() || logicals_.empty()) return;
     const auto size = tree_.expressions.size();
     std::vector<std::uint8_t> selected, expanded;
     std::vector<ExprId> pending;
@@ -1470,20 +1470,30 @@ class TreeBuilder {
     std::vector<std::optional<ExprId>> replacements;
     Grow(replacements, size); replacements.resize(size);
     Grow(embedded_stage_entries_, graph_.ops.size()); embedded_stage_entries_.resize(graph_.ops.size());
-    Grow(tree_.expressions, size + evaluation_.exception_emission.assignments.size());
-    for (const auto& group : evaluation_.exception_emission.groups) {
-      Step(); const auto root = forest_.operations[group.root.value];
-      if (!root || !selected[root->value]) continue;
-      Require(!replacements[root->value] && throw_ranges_[group.entry.value], Error::kOwnership);
-      const auto& range = forest_.throws[*throw_ranges_[group.entry.value]];
-      Require(range.count == group.count, Error::kOwnership);
+    Grow(tree_.expressions, size + forest_.throw_assignments.size());
+    const auto embed = [&](analysis::OpId operation, analysis::OpId entry) {
+      Step(); const auto root = forest_.operations[operation.value];
+      if (!root || !selected[root->value]) return;
+      Require(!replacements[root->value] && throw_ranges_[entry.value], Error::kOwnership);
+      const auto& range = forest_.throws[*throw_ranges_[entry.value]];
       auto expression = *root;
       for (auto i = range.count; i != 0; --i) {
         Step(); const ExprId next{static_cast<std::uint32_t>(tree_.expressions.size())};
         tree_.expressions.push_back({SequenceExpr{forest_.throw_assignments[range.first + i - 1], expression},
-            TreeOriginId{graph_.ops[group.root.value].origin.value}}); expression = next;
+            TreeOriginId{graph_.ops[operation.value].origin.value}}); expression = next;
       }
-      replacements[root->value] = expression; embedded_stage_entries_[group.entry.value] = 1;
+      replacements[root->value] = expression; embedded_stage_entries_[entry.value] = 1;
+    };
+    const auto& emission = evaluation_.exception_emission;
+    for (const auto& group : emission.groups) {
+      Step(); Require(throw_ranges_[group.entry.value] &&
+          forest_.throws[*throw_ranges_[group.entry.value]].count == group.count, Error::kOwnership);
+      embed(group.root, group.entry);
+    }
+    for (std::size_t i = 0; i < throw_ranges_.size(); ++i) {
+      Step(); if (!throw_ranges_[i] || (!emission.entries.empty() && emission.entries[i])) continue;
+      const analysis::OpId operation{static_cast<std::uint32_t>(i)};
+      embed(operation, operation);
     }
     for (std::size_t i = 0; i < size; ++i) {
       Step(); VisitExpressionChildren(tree_, tree_.expressions[i].expression, [&](ExprId& child) {

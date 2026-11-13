@@ -5504,3 +5504,24 @@ and its license, with no new dependency. `phase_composition_test` retains
 200/201/400/800 scaling and adverse snapshot/handler/order checks;
 `call_catch_snapshot` provides four compiler configurations and observable
 runtime equivalence for native call composition.
+
+### Local catch prefixes in selected operands
+
+A singleton throw save has the same expression-placement obligation as a shared
+save. Preserve its original exception-copy plan; emit the save as a native comma
+prefix only where the existing selected-expression ownership traversal places
+its throwing operation. An independent parent index recovers the prefix, checks
+exact copy order and source provenance, and marks the consumed local bundle.
+Original stage coverage includes these local copies so source-flow publication
+must still prove availability, handler, reaching definitions and execution count.
+Ordinary statement saves retain their previous representation. Promoting every
+singleton to a shared group is not required and would change unrelated proofs.
+
+For N expressions, E child occurrences, P operations, L selection roots and S
+saves, generation and recovery take O(N+E+P+L+S) time and O(N+P+S) space. Every
+scan/index and expression capacity is budgeted; no per-variable graph walk or
+unbounded search is introduced. This extends the existing native sequence and
+exception-copy implementation under the repository license, with no dependency.
+`local_catch_snapshot` supplies four compiler configurations and runtime oracles;
+`phased_decision_prefix_test` exercises local singleton prefixes, copy/register/
+block variations, adverse mutations, exact/short budgets and geometric scaling.

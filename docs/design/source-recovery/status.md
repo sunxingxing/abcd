@@ -5,6 +5,42 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：选择表达式内的局部 catch 保存（2026-11-13，Codex）
+
+- 接续 `2e86c11c`。record14214432/method14215096 在选中分支外提前发出
+  singleton throw save，破坏 TreeFlow 分支位置。现在共享和局部保存均按
+  实际 selected-expression 归属生成原生逗号前缀，原操作表达式 ID 不变。
+  局部保存仍使用自己的 throw plan，未推广为共享组，也未放松位置检查。
+- 独立父节点索引恢复前缀，核对 copy origin、精确顺序、私有槽和保存源；
+  新鲜验证通过后才标记 embedded local bundle。原始 stage coverage 保留
+  operation/edge/handler，源流仍验证可用性、到达定义与执行次数。普通语句
+  保存保持原路径。早期“所有 singleton 统一分组”试验触发反例，已完全撤回。
+- 工作量 O(N+E+P+L+S)，表达式、父索引和保存容量均计预算；无样本名、
+  opcode 序列、寄存器布局、固定选择次数或按变量重复图遍历。原生局部测试
+  覆盖复制/寄存器/拆块、反转/提升/错误保存、精确与少一预算；200/201/400/800
+  draft 工作量约33.93/34.11/67.91/135.82百万步。生产预算未变。
+- 新增 local_catch_snapshot 四种独立源码（optional/member/conditional/logical）
+  及四组 SDK/API12 default/O0 ABC，旧 CLI 全拒绝、新 CLI 全完整。
+  每配置 **165,888** 个差分通过；九种语法合法错误变体均检出。源码仅作为
+  外部 oracle，未输入引擎。核心 **3/3（11.98秒）**，固定回归
+  **67/67（82.34秒）**，编译回归 **91组/229 ABC（48.962秒）**均通过。
+- record14214432 仍未完整：首个诊断推进到 method14215009 的绑定检查；
+  不把诊断推进算作完整覆盖。实例字段/签名/函数体门禁与 big.abc 目标仍
+  未完成。广域 full-corpus/RSS 保持暂停。
+- 最终整包 **13,974** 条：完整 **12,215（+1）**、拒绝 **1,704**、非执行55。
+  新完整 entity **3903686**，原有完整记录回退0，原有完整源码字节变化0。
+  所有发布源码语法通过；未据此宣称设备运行等价或整体目标完成。
+- 导出、合并和语法检查 **459.5秒**，两个 CLI 峰值 RSS 保守合计
+  **507,150,336字节**，小于1,000,000,000。冻结/当前 CLI SHA-256 一致：
+  `06cc51aa47da0531a4189c7798e1f2be57909e5faeb5661b7f2666569cdf1cfc`。
+  原始 big.abc 哈希仍为
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+- 证据根 `build/review/codex-big-following-placement/`：fixture-comparison、
+  mutations、final-core-tests、fixed-tests-final、compiled-tests-final；
+  final-validation 保存 big-final、comparison、identities、big-final-summary、
+  failure-changes 和逐字节/同 inode 确认的 duplicate-cleanup。输入副本删除前
+  校验原始 hash；原始 ABC 与 sample.tar.gz 未改。目标继续进行中。
+
 ## big.abc：共享保存采用已认证的调用 Reference 归属（2026-11-13，Codex）
 
 - 接续 `5b0b8bd9`。根因并非需要放宽到达定义检查：共享保存的 Owners 从
