@@ -47,6 +47,7 @@ class ForestBuilder {
                 analysis::WorkBlockId entry, std::vector<ExprId>* assignments)
       : iteration_input_(iteration_input), iteration_view_(iteration_view), enumeration_(enumeration), graph_(graph), evaluation_(evaluation), owner_(owner), constants_(constants),
         budget_(budget), bytes_(budget.bytes), work_(budget.work), modules_(modules), recovery_(recovery), names_(names), logicals_(logicals), polarity_(polarity), callable_(callable), arithmetic_(arithmetic) {
+    Require(!evaluation.result_saved || stages, Error::kOwnership);
     result_stages_ = stages; result_entry_ = entry; result_assignments_ = assignments;
     Require(polarity.empty() || polarity.size() == graph.ops.size(), Error::kOwnership);
     Require(bindings.allocated_bytes <= bytes_, Error::kResourceLimit);

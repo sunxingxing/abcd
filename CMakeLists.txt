@@ -2951,6 +2951,8 @@ if(BUILD_TESTING)
     add_test(NAME exception_tree_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/exception_tree.mjs
       $<TARGET_FILE:exception_copies_test> $<TARGET_FILE:exception_plan_test>)
+    add_test(NAME result_saved_composition_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/result_saved_composition.mjs $<TARGET_FILE:result_saved_composition_test>)
     add_test(NAME exception_result_saves_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/exception_result_saves.mjs
       $<TARGET_FILE:exception_copies_test>)

@@ -80,10 +80,23 @@ struct Fixture {
     flow.events[to].incoming = flow.events[from].outgoing = id;
   }
 };
-void Verify(const Fixture& fixture, TreeCheckBudget& budget) {
+void Verify(Fixture& fixture, TreeCheckBudget& budget) {
   // Normal-result writes have their own count proof; no fake prefix stage is
   // returned for the old before-expression checker.
   test::Check(VerifyExceptionStageRecovery(fixture.flow, budget).empty());
+  VerifyExceptionStageCounts(fixture.flow, budget);
+}
+void ConservativeCompletion() {
+  Fixture fixture(1, false);
+  // A bootstrap assignment can still throw until the joint initialization
+  // solver proves its store. Correspondence is valid; count is not yet valid.
+  fixture.Link(1, fixture.flow.terminal.value, FlowCompletion::kThrow);
+  TreeCheckBudget correspondence({});
+  test::Check(VerifyExceptionStageRecovery(fixture.flow, correspondence).empty());
+  bool rejected = false;
+  try { TreeCheckBudget count({}); VerifyExceptionStageCounts(fixture.flow, count); }
+  catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+  test::Check(rejected);
 }
 void SharedResult() {
   Fixture fixture(2, true);
@@ -148,6 +161,7 @@ void Refusals() {
 }  // namespace
 int main() {
   Refusals();
+  ConservativeCompletion();
   SharedResult();
   RetainedWrites();
   for (bool coincident : {false, true}) for (bool loop : {false, true}) for (bool reverse : {false, true}) {

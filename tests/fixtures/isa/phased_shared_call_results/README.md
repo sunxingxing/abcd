@@ -2,10 +2,9 @@
 
 `shared.js` is evaluation-only source. The engine receives only its paired ABC.
 The manifest pins the es2abc binary, source/ABC hashes, and exact default/O0
-commands. Both variants currently refuse the outer member call with
-`CallReferenceError::kNotInline`; this fixture is an explicit recovery gap.
-The boundary test accepts future complete output only after syntax checking and
-the same runtime oracle. A passing refusal test does not count as recovery.
+commands. Both variants must produce complete source and pass syntax checking
+and the runtime oracle. The former `CallReferenceError::kNotInline` evidence is
+retained as `prior_refusal`; refusals no longer satisfy this regression.
 
 The inner `make()` result is the second call argument and the later return value.
 The catch sees `undefined` if the callee getter, `first()` or `make()` throws,

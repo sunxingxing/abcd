@@ -15,7 +15,7 @@
         "--output=tests/fixtures/isa/phased_shared_call_results/shared-default.abc",
         "tests/fixtures/isa/phased_shared_call_results/shared.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "method": 377,
         "pc": 30,
         "reason": "tree_stage",
@@ -62,7 +62,7 @@
         "--output=tests/fixtures/isa/phased_shared_call_results/shared-o0.abc",
         "tests/fixtures/isa/phased_shared_call_results/shared.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "method": 377,
         "pc": 57,
         "reason": "tree_stage",

@@ -9,7 +9,7 @@
 
 namespace abcd::source {
 namespace {
-struct ResultStageBoundary { FlowPoint point, result; bool start = false, write = false; };
+using ResultStageBoundary = FlowResultStageBoundary;
 // Result completion and its write may be the SAME flow point: queries see
 // incoming state and definitions commit on outgoing edges. Keep both roles,
 // including several independent completion groups sharing one physical point.
@@ -66,7 +66,7 @@ void VerifyResultStageCounts(const RecoveryFlow& flow, std::vector<ResultStageBo
   }
 }
 }  // namespace
-std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(const RecoveryFlow& flow, TreeCheckBudget& budget) {
+std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, TreeCheckBudget& budget) {
   using Error = TreeStructureError;
   const auto need = [](bool ok) { RequireTree(ok, Error::kOwnership); };
   if (!flow.original || flow.original->exception_stages.empty()) return {};
@@ -228,7 +228,9 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(const RecoveryFlow& 
     const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
     need(handler && action->exceptions.thrown == *handler && !action->exceptions.finalizer);
   }
-  VerifyResultStageCounts(flow, result_boundaries, budget);
+  // Correspondence precedes the joint initialization solve. Count proofs use
+  // its executable completions, just like before-expression stage counts.
+  flow.result_stage_boundaries = std::move(result_boundaries);
   state_queries.resize(state_count); expected_states.resize(state_count);
   auto live_built = AnalyzeFlowLiveness(flow, budget.Remaining(), state_queries);
   if (const auto* error = std::get_if<Error>(&live_built)) throw *error;
@@ -260,6 +262,12 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(const RecoveryFlow& 
   return result;
 }
 void VerifyExceptionStageCounts(const RecoveryFlow& flow, TreeCheckBudget& budget) {
+  std::vector<ResultStageBoundary> results;
+  budget.Array(results, flow.result_stage_boundaries.size());
+  for (std::size_t i = 0; i < results.size(); ++i) {
+    budget.Step(); results[i] = flow.result_stage_boundaries[i];
+  }
+  VerifyResultStageCounts(flow, results, budget);
   if (flow.stage_boundaries.empty()) return;
   const auto need = [](bool ok) { RequireTree(ok, TreeStructureError::kOwnership); };
   using BoundaryKind = FlowStageBoundaryKind;

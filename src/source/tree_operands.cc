@@ -1664,8 +1664,14 @@ class OperandCheck {
           }
           const auto& assignment = Node<AssignmentExpr>(expression);
           const auto* target = std::get_if<SymbolTarget>(&assignment.target);
+          // The snapshot saves the value of any independently verified normal-
+          // result checkpoint envelope. Compare its certified raw RHS; never
+          // peel arbitrary assignment syntax or discard its private-slot proof.
+          auto saved_value = assignment.value;
+          if (!flow_.staged_values.empty() && flow_.staged_values[saved_value.value])
+            saved_value = *flow_.staged_values[saved_value.value];
           RequireMeaning(target && target->symbol == *flow_.snapshots[result->op.value] &&
-              assignment.value == flow_.expressions[result->op.value], Error::kOperand);
+              saved_value == flow_.expressions[result->op.value], Error::kOperand);
           return;
         }
         if (placement.kind == EvaluationKind::kPostfixUpdate) {

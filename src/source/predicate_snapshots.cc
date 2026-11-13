@@ -1,3 +1,4 @@
+#include "phase_composition.h"
 #include "logical_evaluation.h"
 #include "evaluation_failure.h"
 #include "cell_evaluation.h"
@@ -335,13 +336,15 @@ std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
         (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner))) continue;
     const auto* value = std::get_if<ValueId>(&occurrence.operand);
     const auto* source = value ? std::get_if<OpResult>(&graph.values[ResolveEvaluationValue(plan, *value).value].origin) : nullptr;
-    if (source && plan.operations[source->op.value].kind == EvaluationKind::kPredicateSnapshot && !first[source->op.value])
+    if (source && plan.operations[source->op.value].kind == EvaluationKind::kPredicateSnapshot &&
+        (!plan.result_saved || BeforeResultComposition(plan, source->op.value).kind == EvaluationKind::kPredicateSnapshot) && !first[source->op.value])
       first[source->op.value] = use;
   }
   std::vector<OpId> rejected; budget.Array(rejected, graph.ops.size()); std::size_t count = 0;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const auto placement = plan.operations[i];
-    if (placement.kind == EvaluationKind::kPredicateSnapshot && first[i] != placement.consumer)
+    if (placement.kind == EvaluationKind::kPredicateSnapshot &&
+        (!plan.result_saved || BeforeResultComposition(plan, i).kind == EvaluationKind::kPredicateSnapshot) && first[i] != placement.consumer)
       rejected[count++] = OpId{static_cast<std::uint32_t>(i)};
   }
   rejected.resize(count); return rejected;
@@ -499,8 +502,12 @@ void CommitPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, T
 void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   EvaluationEvidence witness; witness.obligation = EvaluationObligation::kProjection;
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
+  const auto original_snapshot = [&](std::size_t i) {
+    return plan.operations[i].kind == EvaluationKind::kPredicateSnapshot &&
+        (!plan.result_saved || BeforeResultComposition(plan, i).kind == EvaluationKind::kPredicateSnapshot);
+  };
   bool any = false;
-  for (const auto& placement : plan.operations) { budget.Step(); any |= placement.kind == EvaluationKind::kPredicateSnapshot; }
+  for (std::size_t i = 0; i < plan.operations.size(); ++i) { budget.Step(); any |= original_snapshot(i); }
   if (!any) {
     for (const auto flag : plan.snapshot_operands) { budget.Step(); Require(!flag); }
     return;
@@ -512,7 +519,7 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
   Require(uninitialized.empty());
   std::vector<std::uint8_t> blocks; budget.Array(blocks, graph.blocks.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); if (plan.operations[i].kind == EvaluationKind::kPredicateSnapshot) blocks[graph.ops[i].block.value] = 1;
+    budget.Step(); if (original_snapshot(i)) blocks[graph.ops[i].block.value] = 1;
   }
   const auto candidates = Candidates(graph, plan, budget);
   std::vector<Interval> intervals; std::vector<std::uint8_t> consumed, needed;
@@ -520,7 +527,7 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
   budget.Array(needed, graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const auto actual = plan.operations[i];
-    if (actual.kind != EvaluationKind::kPredicateSnapshot) continue;
+    if (!original_snapshot(i)) continue;
     witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kSnapshotCandidate);
     witness.expected_consumer = candidates[i].consumer;
     witness.snapshot_candidate = candidates[i].evidence;
@@ -600,7 +607,7 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kLiveCoverage);
-    Require((plan.operations[i].kind == EvaluationKind::kPredicateSnapshot || Reowned(plan, {static_cast<std::uint32_t>(i)})) == (consumed[i] != 0));
+    Require((original_snapshot(i) || Reowned(plan, {static_cast<std::uint32_t>(i)})) == (consumed[i] != 0));
   }
 }
 }  // namespace abcd::source

@@ -478,8 +478,10 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   test::Check(!evaluation.phase_selections.empty() || variant == Variant::kForeignAfterJoin ||
       variant == Variant::kCatchCopies || variant == Variant::kSelectionForeign);
   test::Check(evaluation.phase_compositions.empty() != composed);
-  test::Check((evaluation.operations[callee->value].kind == EvaluationKind::kInline) == composed);
-  test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == (composed || stable));
+  const bool saved = variant == Variant::kCatchCopies;
+  test::Check(bool(evaluation.result_saved) == (saved || variant == Variant::kExtraUse));
+  test::Check((evaluation.operations[callee->value].kind == EvaluationKind::kInline) == (composed || saved));
+  test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == (composed || stable || saved));
   const auto checked = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
   test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(
       graph, evaluation, {SemanticBudget{}.bytes, checked - 1})) == EvaluationError::kWorkLimit);
@@ -503,6 +505,27 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   auto protocol = evaluation;
   protocol.operations[call->value].kind = EvaluationKind::kForOfEvent;
   test::Check(!NeedsMemberReference(graph, protocol, *call));
+  if (saved) {
+    const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+    const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
+    const ExceptionTreeInput context{body, input, regions, control};
+    std::vector<ExpressionConstant> constants(graph.ops.size());
+    for (std::size_t i = 0; i < graph.ops.size(); ++i)
+      if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{0};
+    FunctionSyntax syntax{}; syntax.callable = CallableKind::kFunction;
+    syntax.strictness = Strictness::kStrict; syntax.names = {u"field"};
+    syntax.parameters.resize(frame.parameters);
+    const auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(
+        graph, context, evaluation, syntax, {constants, 1}));
+    const auto semantics = std::get<TreeSemantics>(VerifyExceptionTreeSemantics(
+        graph, context, evaluation, draft.tree, {constants, 1}));
+    test::Check(std::holds_alternative<SourceVariables>(PrepareSourceVariables(
+        draft.tree, {}, semantics.flow.original.get())));
+    auto forged = evaluation;
+    forged.result_saved.reset();
+    rejected(forged);
+    return evaluation.work;
+  }
   if (!composed) {
     const auto failure = std::get<CallPlanFailure>(BuildPhasedCallPlan(graph, evaluation));
     test::Check(failure == CallPlanError::kReference &&

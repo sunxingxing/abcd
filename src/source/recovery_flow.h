@@ -558,6 +558,7 @@ struct FlowLoop {
   std::optional<FlowPoint> entry_allocation,repeat_allocation;
 };
 enum class FlowStageBoundaryKind : std::uint8_t { kStage, kExpression };
+struct FlowResultStageBoundary { FlowPoint point, result; bool start = false, write = false; };
 struct FlowStageBoundary { FlowPoint point; ExprId root; FlowStageBoundaryKind kind; };
 struct RecoveryFlow {
   std::vector<FlowClassInitialization> class_initializations;
@@ -684,6 +685,7 @@ struct RecoveryFlow {
   // These execution-count obligations must then pass on the same graph's
   // solved completions before a RecoveryProjection can be published.
   std::vector<FlowStageBoundary> stage_boundaries;
+  std::vector<FlowResultStageBoundary> result_stage_boundaries;
   std::vector<FlowEvent> events;
   std::vector<FlowEdge> edges;
   std::vector<FlowDefinition> definitions;

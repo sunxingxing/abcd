@@ -17,6 +17,7 @@
 #include "abcd/source/evaluation_failure.h"
 #include "exception_copies.h"
 #include "exception_copy_emission.h"
+#include "exception_result_stages.h"
 #include "literal_plan.h"
 #include "cell_evaluation.h"
 #include "module_guards.h"
@@ -47,6 +48,18 @@ struct OpEvaluation {
   std::optional<analysis::UseId> consumer;
   std::optional<TemporaryReason> temporary;
   bool operator==(const OpEvaluation&) const = default;
+};
+struct ResultSavedOperand { analysis::OpId producer; OpEvaluation placement; };
+struct ResultSavedComposition {
+  std::vector<analysis::OpId> roots;
+  std::vector<ResultSavedOperand> operands;
+};
+struct ResultSavedEvaluation {
+  ExceptionResultStages stages;
+  ResultSavedComposition composition;
+  // Original placements remain independently checked; publication also proves
+  // exact agreement between each declared replacement and the actual plan.
+  std::vector<OpEvaluation> original;
 };
 // Conditional child-body/capture/write obligation, not a validated child.
 // Sorted creation OpIds; distinct child owners are checked by AST ownership.
@@ -145,6 +158,7 @@ struct EvaluationPlan {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
   std::vector<OpEvaluation> operations;
+  std::optional<ResultSavedEvaluation> result_saved;
   // Empty functions retain no member-update arenas or per-vector headers.
   std::shared_ptr<const MemberUpdatePlan> member_updates;
   std::shared_ptr<const TemplateConstructions> templates;

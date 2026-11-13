@@ -1,3 +1,4 @@
+#include "phase_composition.h"
 #include "logical_evaluation.h"
 #include "construction_dependencies.h"
 #include "selection_dependencies.h"
@@ -1553,7 +1554,7 @@ bool CrossLogicalInline(const ValueProgram& graph, const EvaluationPlan& plan, O
   return owner && owner->value < graph.ops.size() && graph.ops[owner->value].block != graph.ops[producer.value].block;
 }
 OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan& plan, std::size_t operation) {
-  const auto placement = plan.operations[operation];
+  const auto placement = BeforeResultComposition(plan, operation);
   if (placement.kind == EvaluationKind::kPredicateSnapshot) return {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
   if (operation < plan.snapshot_operands.size() && plan.snapshot_operands[operation])
     return {EvaluationKind::kRoot, {}, TemporaryReason::kEffectSnapshot};

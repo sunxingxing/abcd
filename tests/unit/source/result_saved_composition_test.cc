@@ -1,3 +1,9 @@
+#include "../../../src/source/source_variables.h"
+#include "../../../src/source/family_print.h"
+#include <sstream>
+#include <string_view>
+#include "../../../src/source/exception_tree.h"
+#include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/phase_composition.h"
 #include "../../../src/source/exception_result_stages.h"
 #include "../../../src/source/call_plan.h"
@@ -9,13 +15,15 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-enum class Variant { kBase, kCopies, kSplit, kForeign, kOtherHandler };
-void Run(abc::ProfileId profile, Variant variant) {
+enum class Variant { kBase, kCopies, kSplit, kUndefined, kCatchRead, kForeign, kOtherHandler };
+void Run(abc::ProfileId profile, Variant variant, std::ostream* output) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr std::uint8_t kCallee = 0, kSaved = 1, kFirst = 2, kCopy = 3;
   constexpr std::uint8_t kInitialize = 8, kTarget = 9, kFirstCall = 10, kMake = 11;
   std::vector<std::uint8_t> bytes{op(abc::Opcode::kLDA_V8), kInitialize,
       op(abc::Opcode::kCALLARG0_IMM8), 0, op(abc::Opcode::kSTA_V8), kSaved};
+  if (variant == Variant::kUndefined || variant == Variant::kCatchRead)
+    bytes = {op(abc::Opcode::kLDUNDEFINED), op(abc::Opcode::kSTA_V8), kSaved};
   const auto start = static_cast<std::uint32_t>(bytes.size());
   bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kTarget,
       op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0, op(abc::Opcode::kSTA_V8), kCallee,
@@ -36,12 +44,18 @@ void Run(abc::ProfileId profile, Variant variant) {
       op(abc::Opcode::kLDA_V8), kSaved, op(abc::Opcode::kRETURN)});
   const auto handler_pc = static_cast<std::uint32_t>(bytes.size());
   bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kSaved, op(abc::Opcode::kRETURN)});
+  if (variant == Variant::kCatchRead) {
+    bytes.resize(handler_pc);
+    constexpr std::uint8_t kCaught = 4, kRead = 12;
+    bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kCaught, op(abc::Opcode::kLDA_V8), kRead,
+        op(abc::Opcode::kCALLARGS2_IMM8_V8_V8), 0, kCaught, kSaved, op(abc::Opcode::kRETURN)});
+  }
   auto body = test::Body(bytes);
   abc::TryRegion region; region.offset = {start};
   region.length = (variant == Variant::kOtherHandler ? outer : handler_pc) - start; region.handler_count = 1;
-  abc::CatchHandler handler; handler.offset = {handler_pc}; handler.length = 3;
+  abc::CatchHandler handler; handler.offset = {handler_pc}; handler.length = static_cast<std::uint32_t>(bytes.size()) - handler_pc;
   body.tries.push_back(region); body.handlers.push_back(handler);
-  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5, 7, {true, true, false, true}));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5, variant == Variant::kCatchRead ? 8 : 7, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
   IdfQuota ssa_work{kDefaultSemanticWork};
   const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
@@ -59,7 +73,13 @@ void Run(abc::ProfileId profile, Variant variant) {
   const auto inputs = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, inputs, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
-  const auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject));
+  auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject));
+  const bool expected_saved = variant != Variant::kForeign && variant != Variant::kOtherHandler;
+  test::Check(plan.result_saved.has_value() == expected_saved);
+  if (expected_saved) {
+    test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, plan)));
+    plan.operations = std::move(plan.result_saved->original); plan.result_saved.reset();
+  }
   test::Check(std::holds_alternative<CallPlanFailure>(BuildPhasedCallPlan(graph, plan)));
   TreeCheckBudget stage_budget({});
   const auto stages = BuildExceptionResultStages(graph, plan, WorkBlockId{0}, stage_budget);
@@ -68,6 +88,71 @@ void Run(abc::ProfileId profile, Variant variant) {
   test::Check(proposal.roots.size() == (accepted ? 1 : 0));
   TreeCheckBudget verification({}); VerifyResultSavedExpressions(graph, plan, stages, proposal, verification);
   if (!accepted) return;
+  auto projected = plan;
+  TreeCheckBudget application({}); ApplyResultSavedExpressions(graph, projected, stages, proposal, application);
+  const auto evaluation_check = VerifyPhasedEvaluationPlan(graph, projected);
+  if (const auto* failure = std::get_if<EvaluationFailure>(&evaluation_check))
+    std::cerr << "projected evaluation " << unsigned(failure->kind) << std::endl;
+  test::Check(std::holds_alternative<std::uint64_t>(evaluation_check));
+  test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, projected)));
+  const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+  const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
+  ExceptionTreeInput context{body, input, regions, control};
+  context.result_stages.emplace(ResultStageTreeInput{projected.result_saved->stages, WorkBlockId{0}});
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  for (std::size_t i = 0; i < graph.ops.size(); ++i)
+    if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{0};
+  FunctionSyntax syntax{}; syntax.callable = CallableKind::kFunction;
+  syntax.strictness = Strictness::kStrict; syntax.names = {u"field"}; syntax.parameters.resize(frame.parameters);
+  auto generated = BuildExceptionFunctionDraft(graph, context, projected, syntax, {constants, 1});
+  if (const auto* failure = std::get_if<FunctionTreeFailure>(&generated))
+    {std::cerr << "draft " << unsigned(failure->kind) << " cause " << failure->cause.index();
+     if(const auto* semantic=std::get_if<TreeSemanticFailure>(&failure->cause))
+       std::cerr << " semantic " << unsigned(semantic->kind) << " op " << (semantic->location.operation ? int(semantic->location.operation->value) : -1) << " expr " << (semantic->location.expression ? int(semantic->location.expression->value) : -1);
+     std::cerr << std::endl;}
+  test::Check(std::holds_alternative<ExceptionFunctionDraft>(generated));
+  const auto& draft = std::get<ExceptionFunctionDraft>(generated);
+  test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(
+      graph, context, projected, draft.tree, {constants, 1})));
+  auto untracked = projected;
+  untracked.operations[proposal.operands.back().producer.value] = plan.operations[proposal.operands.back().producer.value];
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, untracked)));
+  auto incomplete = projected;
+  incomplete.result_saved->composition.operands.pop_back();
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, incomplete)));
+  auto normal = projected; normal.flow = EvaluationFlow::kNormal;
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, normal)));
+  auto missing = stages;
+  missing.writes.clear();
+  for (auto& slot : missing.slots) if (slot == ExceptionResultStageStatus::kProven) slot = ExceptionResultStageStatus::kUnproven;
+  auto wrong_context = context;
+  wrong_context.result_stages.emplace(ResultStageTreeInput{missing, WorkBlockId{0}});
+  test::Check(std::holds_alternative<TreeFlowError>(VerifyExceptionTreeFlow(graph, wrong_context, projected, draft.tree)));
+  auto absent_context = context; absent_context.result_stages.reset();
+  test::Check(std::holds_alternative<TreeFlow>(VerifyExceptionTreeFlow(graph, absent_context, projected, draft.tree)));
+  const auto fresh = VerifyExceptionTreeFlow(graph, context, projected, draft.tree);
+  test::Check(std::holds_alternative<TreeFlow>(fresh));
+  const auto& fresh_flow = std::get<TreeFlow>(fresh);
+  for (const auto& operand : proposal.operands) if (operand.placement.kind == EvaluationKind::kPredicateSnapshot) {
+    test::Check(fresh_flow.snapshots[operand.producer.value].has_value());
+    const auto symbol = *fresh_flow.snapshots[operand.producer.value];
+    auto changed = draft.tree; bool found = false;
+    for (auto& node : changed.expressions) if (auto* assignment = std::get_if<AssignmentExpr>(&node.expression)) {
+      if (const auto* target = std::get_if<SymbolTarget>(&assignment->target); target && target->symbol == symbol) {
+        assignment->target = SymbolTarget{changed.parameters[0].symbol}; found = true; break;
+      }
+    }
+    test::Check(found && std::holds_alternative<TreeFlowError>(VerifyExceptionTreeFlow(graph, context, projected, changed)));
+  }
+  const auto variables = PrepareSourceVariables(draft.tree, {}, fresh_flow.original.get());
+  if(const auto* error=std::get_if<TreeStructureError>(&variables))std::cerr << "variables " << unsigned(*error) << std::endl;
+  test::Check(std::holds_alternative<SourceVariables>(variables));
+  if (output && variant != Variant::kUndefined && variant != Variant::kCatchRead) {
+    const auto family = std::get<ConstructedFamily>(BuildFunctionFamily({{draft.tree, fresh_flow, {}}}, draft.tree.owner));
+    std::ostringstream printed;
+    test::Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, printed)));
+    *output << printed.str() << ",\n";
+  }
   std::size_t saved = 0;
   for (const auto& operand : proposal.operands) saved += operand.placement.kind == EvaluationKind::kPredicateSnapshot;
   test::Check(saved == 1 && proposal.operands.size() == 3);
@@ -108,8 +193,12 @@ void Run(abc::ProfileId profile, Variant variant) {
   mutant = proposal; mutant.operands.pop_back(); reject(mutant);
 }
 }
-int main() {
+int main(int argc, char** argv) {
+  const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
+  test::Check(argc == 1 || emit);
+  if (emit) std::cout << "export default [\n";
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
-    for (auto variant : {Variant::kBase, Variant::kCopies, Variant::kSplit, Variant::kForeign, Variant::kOtherHandler})
-      Run(profile, variant);
+    for (auto variant : {Variant::kBase, Variant::kCopies, Variant::kSplit, Variant::kUndefined, Variant::kCatchRead, Variant::kForeign, Variant::kOtherHandler})
+      Run(profile, variant, emit ? &std::cout : nullptr);
+  if (emit) std::cout << "];\n";
 }

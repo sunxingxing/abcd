@@ -49,6 +49,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     Require((plan.exception_stage_domain == ExceptionStageDomain::kOriginal ||
         (flow == EvaluationFlow::kPhased && plan.exception_stage_domain == ExceptionStageDomain::kUniform)), Error::kOwnership);
     Require(flow == EvaluationFlow::kPhased || (plan.checked_compositions.empty() && plan.checked_failures.empty()), Error::kOwnership);
+    Require(!plan.result_saved || flow == EvaluationFlow::kPhased, Error::kOwnership);
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(plan.operations.size() == graph.ops.size(), Error::kInvalidGraph);
     Require(plan.logical_objects.empty() || plan.logical_objects.size() == graph.ops.size(), Error::kOwnership);
