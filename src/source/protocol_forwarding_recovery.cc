@@ -109,7 +109,8 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
         Need(input->expression.value<flow.actions.size() && flow.actions[input->expression.value]);
         const auto& action=*flow.actions[input->expression.value];
         Need(action.exceptions.thrown==*targets[r.value] && !action.exceptions.finalizer);
-        flow.original_exceptions[e]=FlowExcludedGuardFailure{input->expression,input->entry,*targets[r.value]};continue;
+        flow.original_exceptions[e]=FlowExcludedGuardFailure{input->expression,input->entry,*targets[r.value]};
+        flow.original_exception_evaluations[e]=action.before;continue;
       }
       FlowPoint before;
       if (flow.original_actions[exit.op.value]) {
@@ -129,6 +130,7 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
         Need(ports.thrown==*targets[r.value]);before=ports.acquire_before;
       }
       flow.original_exceptions[e]=FlowForwardedException{before,*targets[r.value],ForInExceptionExitId{e},exit.handler->entry,f.regions[r.value]->payload};
+      flow.original_exception_evaluations[e]=before;
     }
   }
 }

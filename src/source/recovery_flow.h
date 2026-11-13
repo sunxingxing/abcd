@@ -665,6 +665,10 @@ struct RecoveryFlow {
   // native completion contexts. Catch caps consume this closure in O(1), not
   // a per-definition walk through the original graph or a layout predicate.
   std::vector<std::optional<FlowOriginalFailure>> original_exceptions; // Exceptional exit indexed.
+  // Physical occurrence obligations published by correspondence verifiers.
+  // Conditional exclusion alone does not require a retained evaluation; only
+  // a proof that explicitly consumes its actual action publishes a root here.
+  std::vector<std::optional<FlowPoint>> original_exception_evaluations;
   std::vector<FlowOriginalRouteCoverage> original_handlers; // WorkBlockId indexed.
   std::vector<std::optional<FlowOriginalResult>> original_results; // OpId indexed.
   std::vector<std::optional<FlowOriginalControl>> original_controls; // OpId indexed.

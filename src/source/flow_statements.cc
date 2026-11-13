@@ -1,4 +1,5 @@
 #include "flow_statements.h"
+#include "flow_liveness.h"
 #include "tree_checks.h"
 #include <stdexcept>
 namespace abcd::source {
@@ -36,10 +37,14 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
     }
     for(std::size_t i=0;i<size;++i) {budget.Step();RequireTree(bool(flow.statement_semantics[i])==bool(seen[i]),TreeStructureError::kOwnership);}
     budget.Step(size);result.residuals=result.observations;
+    auto analyzed=AnalyzeFlowDemand(flow,budget.Remaining());
+    if(const auto* error=std::get_if<TreeStructureError>(&analyzed))return *error;
+    const auto& demand=std::get<FlowDemand>(analyzed);
+    budget.Admit(demand.allocated_bytes,1);budget.Step(demand.work);
     const auto merge=[](StatementObservations& to,const StatementObservations& from) {
       if(from.evaluation==ExpressionEvaluation::kRequired)to.evaluation=ExpressionEvaluation::kRequired;
       to.definitions|=from.definitions;to.abrupt|=from.abrupt;to.cleanup|=from.cleanup;
-      to.repetition|=from.repetition;to.suspension|=from.suspension;
+      to.repetition|=from.repetition;to.suspension|=from.suspension;to.demanded|=from.demanded;
     };
     for(const auto& event:flow.events) {
       budget.Step();if(!event.owner)continue;
@@ -47,11 +52,15 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
       RequireTree(!event.entry_evaluation||flow.statement_semantics[event.owner->value]->entry_value.has_value(),TreeStructureError::kOwnership);
       auto& observation=result.observations[event.owner->value];
       if(event.effect==ExpressionEvaluation::kRequired)observation.evaluation=ExpressionEvaluation::kRequired;
+      // Effect freedom does not retire a live exception correspondence.
+      // Keep demanded evaluation at its owner, including inert guarded reads.
+      const bool demanded=event.discarded&&demand.retained[event.discarded->value];
+      observation.demanded|=demanded;
       observation.definitions|=event.definition.has_value();
       observation.suspension|=event.kind==FlowEventKind::kSuspend;
       if(!event.entry_evaluation) {
         StatementObservations local;local.evaluation=event.effect;local.definitions=event.definition.has_value();
-        local.suspension=event.kind==FlowEventKind::kSuspend;merge(result.residuals[event.owner->value],local);
+        local.demanded=demanded;local.suspension=event.kind==FlowEventKind::kSuspend;merge(result.residuals[event.owner->value],local);
       }
     }
     // Resolve all local jump consumers through indexed semantic boundaries.

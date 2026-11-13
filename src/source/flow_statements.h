@@ -5,8 +5,9 @@ namespace abcd::source {
 struct StatementObservations {
   ExpressionEvaluation evaluation=ExpressionEvaluation::kInert;
   bool definitions=false,abrupt=false,cleanup=false,repetition=false,suspension=false;
+  bool demanded=false;
   [[nodiscard]] bool Inert() const {
-    return evaluation==ExpressionEvaluation::kInert&&!definitions&&!abrupt&&!cleanup&&!repetition&&!suspension;
+    return evaluation==ExpressionEvaluation::kInert&&!definitions&&!abrupt&&!cleanup&&!repetition&&!suspension&&!demanded;
   }
 };
 struct FlowStatements {
