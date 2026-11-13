@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：phi边纯常量重新物化原型（2026-11-14）
+
+- 隔离原型在每个需要的原始phi入边上分裂边，建立语言域、无效果/异常的
+  ValueCopy字面量定义，并把该边全部phi incoming同步重定向到新边。
+  phi operand仍是ValueId；无剩余读取的旧常量副本删除。预算计入新增
+  block/edge/op/value/use/origin与索引，原型未接入生产源码。
+- 多读取常量的两个phi发生点都必须物化，包括与旧定义同块的一条边；
+  仅处理跨块边仍保留共享旧副本，构造Native义务无法成立。已经独占且
+  位于原始输入边source的副本不重复拆边，后续需验证幂等与任意编号。
+- 最终原型通过VerifyValueUses/VerifyValueFlow，默认配对样例完整输出，
+  3072场景Node差分与2负例通过。big记录4267527/DragLoading.ets的
+  42个方法完整生成，官方es2abc --module --extension=ts --parse-only
+  返回0。均为隔离原型结果，不能计为当前生产引擎已修复或更新全库计数。
+- 原型代码`build/review/codex-big-next-selection/phi-rematerialize.inc`，
+  构建脚本rematerialize-probe.py，样例rematerialize-probed4，big输出
+  rematerialize-big及其中syntax.log。尚缺独立变换证明（新节点/边、
+  phi对应、精确位模式、非恒定效果不变）、资源预算/200/201/几何规模、
+  幂等和有害变异测试。下一步将原型整理为有证书的通用变换并跑相关回归。
+  生产工作树未改，全量big/RSS和暂停语料未恢复，整体目标未完成。
+
 ## 当前推进：整数回退的多phi发生点（2026-11-14）
 
 - 隔离IndexPhiExpressionInputs诊断进一步确认：常量op15有两个真实输入
