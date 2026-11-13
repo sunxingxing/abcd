@@ -1,0 +1,176 @@
+#include "../../../src/source/exception_stage_recovery.h"
+#include "../../../src/source/tree_checks.h"
+#include "../../../src/source/definition_elision.h"
+#include "analysis/ssa_fixture.h"
+
+namespace {
+using namespace abcd;
+using namespace abcd::source;
+struct Fixture {
+  OriginalFlow original;
+  RecoveryFlow flow;
+  Fixture(std::uint32_t count, bool coincident) {
+    flow.original = &original;
+    flow.events.resize(count * 6 + 1); flow.terminal = FlowPoint{count * 6};
+    flow.expressions.resize(count * 2); flow.bindings.resize(count);
+    flow.original_results.resize(count * 2); flow.original_actions.resize(count * 2);
+    flow.original_phases.resize(count * 3 + 1); flow.original_exceptions.resize(count);
+    original.operations.resize(count * 2); original.values.resize(count);
+    original.phases.resize(count * 3 + 1); original.definitions.resize(count * 2);
+    const analysis::WorkBlockId handler{count * 3};
+    original.phases[handler.value].phase = analysis::ExceptionPhase::kCatch;
+    flow.original_phases[handler.value] = flow.terminal;
+    for (std::uint32_t i = 0; i < count * 6; ++i) Link(i, i + 1);
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const analysis::OpId producer{i * 2}, call{i * 2 + 1};
+      const analysis::WorkBlockId before{i * 3}, commit{i * 3 + 1}, invoke{i * 3 + 2};
+      const FlowPoint entry{i * 6}, normal{i * 6 + 1}, write{i * 6 + (coincident ? 1U : 2U)}, query{i * 6 + 3};
+      const ExprId input{i}, assignment{count + i};
+      original.operations[producer.value].result = analysis::ValueId{i};
+      original.operations[producer.value].result_expression = input;
+      original.operations[producer.value].life = analysis::ValueLife::kLive;
+      original.operations[call.value].life = analysis::ValueLife::kLive;
+      original.values[i] = {analysis::OpResult{producer, commit}, analysis::ValueKinds::Language(), {}};
+      original.phases[before.value].phase = analysis::ExceptionPhase::kBefore;
+      original.phases[before.value].operation = producer;
+      original.phases[commit.value].phase = analysis::ExceptionPhase::kCommit;
+      original.phases[commit.value].operation = producer;
+      original.phases[invoke.value].phase = analysis::ExceptionPhase::kBefore;
+      original.phases[invoke.value].operation = call;
+      flow.original_phases[before.value] = entry; flow.original_phases[commit.value] = normal;
+      flow.original_phases[invoke.value] = query;
+      flow.original_results[producer.value] = FlowOriginalResult{input, entry, normal};
+      flow.original_actions[call.value] = FlowOriginalAction{query, FlowPoint{query.value + 1}, {flow.terminal, {}}};
+      original.edges.push_back({invoke, handler, analysis::FlowEdgeKind::kException, 0});
+      original.exceptional_exits.push_back({call, {}, analysis::LanguageEffect::kNone, {}});
+      original.definitions[assignment.value] = OriginalSourceDefinition{
+          OriginalResultDefinition{producer, analysis::ValueId{i}}, SymbolId{i}, input};
+      original.exception_stages.push_back({assignment, input, producer, call, analysis::EdgeId{i}, handler});
+      flow.expressions[input.value] = flow.expressions[assignment.value] = entry;
+      flow.bindings[i].kind = BindingKind::kCompilerTemporary;
+      flow.bindings[i].exposure = FlowBindingExposure::kPrivate;
+      FlowDefinition definition{write, SymbolId{i}, FlowDefinitionKind::kAssignment};
+      definition.value = input; definition.write = assignment; definition.effect = FlowWriteEffect::kInert;
+      definition.original = &*original.definitions[assignment.value];
+      flow.definitions.push_back(definition);
+      flow.events[write.value].kind = FlowEventKind::kDefinition;
+      flow.events[write.value].definition = FlowDefinitionId{i};
+      Link(entry.value, flow.terminal.value, FlowCompletion::kThrow);
+      Link(query.value, flow.terminal.value, FlowCompletion::kThrow);
+    }
+  }
+  void ReversePoints() {
+    const auto point = [&](FlowPoint& at) { at.value = static_cast<std::uint32_t>(flow.events.size() - 1 - at.value); };
+    point(flow.entry); point(flow.terminal);
+    for (auto& edge : flow.edges) { point(edge.from); point(edge.to); }
+    for (auto& definition : flow.definitions) point(definition.point);
+    for (auto& expression : flow.expressions) point(expression);
+    for (auto& result : flow.original_results) if (result) { point(result->entry); point(result->normal); }
+    for (auto& action : flow.original_actions) if (action) {
+      point(action->before); if (action->normal) point(*action->normal); point(action->exceptions.thrown);
+      if (action->exceptions.finalizer) point(*action->exceptions.finalizer);
+    }
+    for (auto& phase : flow.original_phases) if (phase) point(std::get<FlowPoint>(*phase));
+    std::reverse(flow.events.begin(), flow.events.end());
+  }
+  void Link(std::uint32_t from, std::uint32_t to, FlowCompletion completion = FlowCompletion::kNormal) {
+    const auto id = flow.edges.size();
+    flow.edges.push_back({FlowPoint{from}, FlowPoint{to}, completion,
+        flow.events[to].incoming, flow.events[from].outgoing});
+    flow.events[to].incoming = flow.events[from].outgoing = id;
+  }
+};
+void Verify(const Fixture& fixture, TreeCheckBudget& budget) {
+  // Normal-result writes have their own count proof; no fake prefix stage is
+  // returned for the old before-expression checker.
+  test::Check(VerifyExceptionStageRecovery(fixture.flow, budget).empty());
+}
+void SharedResult() {
+  Fixture fixture(2, true);
+  // Two nested private assignments consume one normally completed value.
+  // The enclosing assignment's current RHS is the inner assignment, while
+  // the original operand proof identifies their common result expression.
+  fixture.original.definitions[3] = OriginalSourceDefinition{
+      OriginalResultDefinition{analysis::OpId{0}, analysis::ValueId{0}}, SymbolId{1}, ExprId{0}};
+  fixture.original.exception_stages[1].root = ExprId{0};
+  fixture.original.exception_stages[1].entry = analysis::OpId{0};
+  fixture.flow.events[7].definition.reset();
+  fixture.flow.events[2].definition = FlowDefinitionId{1};
+  fixture.flow.definitions[1].point = FlowPoint{2};
+  fixture.flow.definitions[1].value = ExprId{2};
+  fixture.flow.expressions[3] = FlowPoint{0};
+  TreeCheckBudget budget({}); Verify(fixture, budget);
+  // Declaration recovery may retain the same original result with a statement
+  // write site. Resolve it by checked input/binding, not the old expression ID.
+  fixture.flow.definitions[1].write.reset();
+  fixture.flow.definitions[1].declaration = StmtId{0};
+  fixture.flow.definitions[1].kind = FlowDefinitionKind::kInitializer;
+  TreeCheckBudget declaration({}); Verify(fixture, declaration);
+}
+void RetainedWrites() {
+  Fixture fixture(2, false);
+  FlowDemand demand; demand.definitions.resize(2);
+  auto built = PlanDefinitionElisions(fixture.flow, demand);
+  test::Check(std::holds_alternative<DefinitionElisions>(built));
+  test::Check(std::get<DefinitionElisions>(built).writes.empty());
+  fixture.original.exception_stages.clear();
+  built = PlanDefinitionElisions(fixture.flow, demand);
+  test::Check(std::holds_alternative<DefinitionElisions>(built));
+  test::Check(std::get<DefinitionElisions>(built).writes.size() == 2);
+}
+void Refusals() {
+  for (unsigned mutation = 0; mutation < 9; ++mutation) {
+    Fixture fixture(1, false);
+    switch (mutation) {
+      case 0: fixture.flow.original_results[0].reset(); break;
+      case 1: fixture.Link(1, 3); break; // Skip the write.
+      case 2: fixture.Link(2, 2); break; // Repeat only the write.
+      case 3: fixture.Link(1, 1); break; // May never reach the write.
+      case 4: fixture.flow.bindings[0].exposure = FlowBindingExposure::kObservable; break;
+      case 5: std::get<OriginalResultDefinition>(fixture.original.definitions[1]->origin).value = analysis::ValueId{1}; break;
+      case 6: fixture.flow.original_actions[1]->exceptions.thrown = FlowPoint{4}; break;
+      case 7: fixture.flow.definitions[0].point = FlowPoint{0}; break;
+      case 8: std::get<analysis::OpResult>(fixture.original.values[0].origin).commit.reset(); break;
+    }
+    bool rejected = false;
+    try { TreeCheckBudget budget({}); Verify(fixture, budget); }
+    catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+    test::Check(rejected);
+  }
+  Fixture overwritten(1, true);
+  overwritten.flow.definitions.push_back({FlowPoint{2}, SymbolId{0}, FlowDefinitionKind::kAssignment});
+  overwritten.flow.events[2].definition = FlowDefinitionId{1};
+  bool rejected = false;
+  try { TreeCheckBudget budget({}); Verify(overwritten, budget); }
+  catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+  test::Check(rejected);
+}
+}  // namespace
+int main() {
+  Refusals();
+  SharedResult();
+  RetainedWrites();
+  for (bool coincident : {false, true}) for (bool loop : {false, true}) for (bool reverse : {false, true}) {
+    std::uint64_t previous = 0;
+    for (auto count : {1U, 200U, 201U, 400U, 800U}) {
+      Fixture fixture(count, coincident);
+      if (loop) fixture.Link(count * 6 - 1, 0);
+      if (reverse) fixture.ReversePoints();
+      TreeCheckBudget budget({}); Verify(fixture, budget);
+      TreeCheckBudget exact({budget.Bytes(), budget.Work()}); Verify(fixture, exact);
+      for (bool work : {false, true}) {
+        bool rejected = false;
+        try {
+          TreeCheckBudget short_budget({budget.Bytes() - !work, budget.Work() - work}); Verify(fixture, short_budget);
+        } catch (TreeStructureError error) {
+          rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
+        }
+        test::Check(rejected);
+      }
+      if (count >= 400) test::Check(budget.Work() < previous * 3);
+      previous = budget.Work();
+      std::cout << "result-recovery " << count << " coincident " << coincident << " loop " << loop
+                << " reverse " << reverse << " work " << budget.Work() << " bytes " << budget.Bytes() << '\n';
+    }
+  }
+}
