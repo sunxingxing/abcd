@@ -1195,6 +1195,7 @@ class OperandCheck {
         original_.action_regions[owner->value].commit=analysis::WorkBlockId{static_cast<std::uint32_t>(i)};
     }
     CopyInputs();
+    original_.object_installations = IndexObjectInstallationPorts(graph_, evaluation_, tree_, flow_, budget_);
     // Method/constant correspondence does not yet map installation actions
     // (including paired getter/setter definitions) to original completion ports.
     RequireMeaning(evaluation_.object_definitions.empty(), Error::kUnsupportedOperation);

@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_ORIGINAL_FLOW_H_
 #define ABCD_SOURCE_ORIGINAL_FLOW_H_
 #include "tree_checks.h"
+#include "object_installation_ports.h"
 #include "object_rest_surface.h"
 #include "abcd/analysis/value_ir.h"
 #include "truth_domains.h"
@@ -306,6 +307,7 @@ struct OriginalFlow {
   std::vector<analysis::OperandUse> uses;
   std::vector<OriginalOperation> operations;
   std::vector<OriginalActionRegion> action_regions;
+  ObjectInstallationPorts object_installations;
   // Allocated only when compositions exist. Missing membership withdraws the
   // certificate; it cannot fall back to an individual member's effect bound.
   std::vector<std::optional<OriginalActionRegionId>> action_region_members;

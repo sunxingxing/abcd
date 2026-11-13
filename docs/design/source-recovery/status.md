@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象安装动作清单（2026-11-14）
+
+- 新IndexObjectInstallationPorts以ExprId反向索引实际属性，逐项核对每次
+  原安装的方法、allocation归属、创建/安装origin、属性种类和唯一消费。
+  原始流暂存完整PropertyId清单及每个安装的范围，按源码顺序排列；
+  不再只有代表属性可供后续完成端口适配使用。
+- 原生default/O0及规模测试2/2（1.46s），覆盖精确动作数、缺失方法
+  映射、错误种类/来源、资源边界。200规模额外把配对getter/setter
+  分开插入另一键的属性，清单仍通过且保留非相邻动作。新增工作量
+  200/201/400/800为4001/4021/8001/16001，单独检查几何增长率。
+- 构建通过，固定编译测试23/23（58.722s）。
+- 该清单只证明操作数来源。RecoveryFlow尚未消费它来建立真实Before/
+  Commit及异常边界，发布关卡保持；不把首属性代表当成完整安装完成。
+  targeted第二批仍7/12，七份源码逐字节不变、五项拒绝不变。
+  全量big/RSS及暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/installation-ports-build.log、
+  installation-ports-native.log、installation-ports-compiled.log、
+  installation-ports-batch/comparison.json。
+
 ## 对象方法操作数消费（2026-11-14）
 
 - 操作数验证以creation/ordinal索引消费函数绑定，seen清单验证恰好一次；
