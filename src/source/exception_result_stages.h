@@ -17,6 +17,19 @@ struct ExceptionResultStages {
   std::vector<ExceptionResultStageStatus> slots;
   std::vector<ExceptionResultStage> writes;
 };
+struct ExceptionResultWriteId {
+  std::size_t value;
+  auto operator<=>(const ExceptionResultWriteId&) const = default;
+};
+struct ExceptionResultWriteRange { std::size_t first = 0, count = 0; };
+struct ExceptionResultStageIndex {
+  // Canonical producer/slot order; ranges index this array, not the proposal.
+  std::vector<ExceptionResultStage> writes;
+  std::vector<ExceptionResultWriteRange> producers;
+  // Original ParallelCopy index. Absence retains the existing copy placement;
+  // a present entry names the single physical normal-result assignment.
+  std::vector<std::optional<ExceptionResultWriteId>> copies;
+};
 // Requires validated phased SSA, copies, aliases, and the actual invocation
 // entry. Candidate private writes occur at original normal result commits.
 // Shared sparse liveness/reaching definitions must prove the exact operand at
@@ -31,5 +44,13 @@ ExceptionResultStages BuildExceptionResultStages(const analysis::ValueProgram&,
 // all original throw queries. Writes have unique physical ownership.
 void VerifyExceptionResultStages(const analysis::ValueProgram&, const EvaluationPlan&,
     analysis::WorkBlockId entry, const ExceptionResultStages&, TreeCheckBudget&);
+// Re-proves the supplied schedule before connecting original copy occurrences
+// to physical writes. Source construction and original-flow correspondence can
+// independently rebuild the same index; neither searches by printed syntax.
+// O(I + P log(W+1) + W log(W+1)) indexing beyond schedule verification,
+// O(I + P + W) storage; I operations, P copies, W proposed writes.
+ExceptionResultStageIndex IndexExceptionResultStages(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::WorkBlockId entry, const ExceptionResultStages&,
+    TreeCheckBudget&);
 }  // namespace abcd::source
 #endif

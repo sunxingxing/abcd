@@ -178,4 +178,47 @@ void VerifyExceptionResultStages(const ValueProgram& graph, const EvaluationPlan
     }
   }
 }
+ExceptionResultStageIndex IndexExceptionResultStages(const ValueProgram& graph,
+    const EvaluationPlan& plan, WorkBlockId entry, const ExceptionResultStages& proposal,
+    TreeCheckBudget& budget) {
+  VerifyExceptionResultStages(graph, plan, entry, proposal, budget);
+  ExceptionResultStageIndex result;
+  budget.Array(result.producers, graph.ops.size());
+  budget.Array(result.writes, proposal.writes.size());
+  for (std::size_t i = 0; i < proposal.writes.size(); ++i) {
+    budget.Step(); result.writes[i] = proposal.writes[i];
+  }
+  const auto key = [](const auto& write) { return std::pair{write.producer, write.slot}; };
+  std::sort(result.writes.begin(), result.writes.end(), [&](const auto& a, const auto& b) {
+    budget.Step(); return key(a) < key(b);
+  });
+  for (std::size_t i = 0; i < result.writes.size(); ++i) {
+    budget.Step(); const auto& write = result.writes[i];
+    Need(!i || key(result.writes[i - 1]) != key(write));
+    auto& range = result.producers[write.producer.value];
+    if (!range.count) range.first = i;
+    ++range.count;
+  }
+  if (!plan.phis) { Need(result.writes.empty()); return result; }
+  budget.Array(result.copies, plan.phis->copies.size());
+  if (!plan.exceptions) return result;
+  Need(plan.exceptions->staging.size() == result.copies.size());
+  for (std::size_t i = 0; i < result.copies.size(); ++i) {
+    budget.Step(); const auto slot = plan.exceptions->staging[i];
+    if (!slot) continue;
+    Need(slot->value < proposal.slots.size());
+    if (proposal.slots[slot->value] != ExceptionResultStageStatus::kProven) continue;
+    const auto operand = ResolveEvaluationOperand(plan, plan.phis->copies[i].source);
+    const auto* value = std::get_if<ValueId>(&operand);
+    Need(value && value->value < graph.values.size());
+    const auto* origin = std::get_if<OpResult>(&graph.values[value->value].origin);
+    Need(origin && origin->commit);
+    const auto wanted = std::pair{origin->op, *slot};
+    const auto at = std::lower_bound(result.writes.begin(), result.writes.end(), wanted,
+        [&](const auto& write, const auto& target) { budget.Step(); return key(write) < target; });
+    Need(at != result.writes.end() && key(*at) == wanted && at->value == *value && at->commit == *origin->commit);
+    result.copies[i] = ExceptionResultWriteId{static_cast<std::size_t>(at - result.writes.begin())};
+  }
+  return result;
+}
 }  // namespace abcd::source
