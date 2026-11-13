@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：嵌套选择前缀的参数归属（2026-11-14）
+
+- FindConditionalExpressions复用ReferenceArguments与已有唯一use索引，
+  允许拥有原始参数发生点的cross-region值成为嵌套选择前缀候选。保留
+  Domain反向构造、独立正向效果区间、Reference及最终源码流核验；
+  不新增索引或逐候选图遍历，不按算术操作枚举或样本身份分派。
+- 直接删除header放置检查的实验导致debugger/header及构造arm回归，
+  已丢弃。最终规则要求原始独占参数归属；无归属语句和字面量构造组
+  仍遵守各自合同。相关负例和既有构造配对回归均通过。
+- big记录4211843（CustomDialog.ets，304方法）现在完整生成，官方
+  es2abc --module --extension=ts --parse-only返回0。此为单记录结构/
+  源码生成与语法证据，未声称真实应用或设备运行，也未刷新全库计数。
+- nested_arithmetic_argument默认/O0均完整输出并通过3072场景运行差分
+  及2负例；旧精确拒绝移为历史证据。构建通过，5/5原生回归30.38秒，
+  编译源码11/11为54.803秒，git diff --check通过。
+- 证据在`build/review/codex-big-nested-arithmetic/`的big-owned、
+  big-owned-syntax.log、owned-build.log、owned-tests.log与
+  owned-compiled.log。全量big/RSS及暂停语料未恢复，整体目标未完成。
+
 ## 当前推进：跨嵌套选择的算术参数回归（2026-11-14）
 
 - big记录4211843/方法4212641的call106/property60拒绝已缩小到普通流
