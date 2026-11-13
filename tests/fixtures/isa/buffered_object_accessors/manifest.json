@@ -20,17 +20,31 @@
         "causes": [
           {
             "domain": "abcd::source::FunctionTreeError",
-            "value": 1
+            "value": 9
           },
           {
-            "domain": "abcd::source::ExpressionError",
+            "domain": "abcd::source::TreeSemanticError",
+            "value": 0
+          },
+          {
+            "domain": "abcd::source::TreeFlowError",
             "value": 4
+          },
+          {
+            "domain": "abcd::source::TreeObligation",
+            "value": 10
           }
         ],
         "causes_truncated": false,
         "class": "unproved",
         "method": 448,
-        "reason": "tree_stage"
+        "reason": "tree_stage",
+        "tree": {
+          "location": {
+            "method": 448
+          },
+          "obligation": 10
+        }
       },
       "prior_buffer_refusal": {
         "causes": [
@@ -159,6 +173,22 @@
         "pc": 26,
         "reason": "tree_stage",
         "working_pc": 26
+      },
+      "prior_forest_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 448,
+        "reason": "tree_stage"
       }
     },
     {
@@ -181,17 +211,31 @@
         "causes": [
           {
             "domain": "abcd::source::FunctionTreeError",
-            "value": 1
+            "value": 9
           },
           {
-            "domain": "abcd::source::ExpressionError",
+            "domain": "abcd::source::TreeSemanticError",
+            "value": 0
+          },
+          {
+            "domain": "abcd::source::TreeFlowError",
             "value": 4
+          },
+          {
+            "domain": "abcd::source::TreeObligation",
+            "value": 10
           }
         ],
         "causes_truncated": false,
         "class": "unproved",
         "method": 448,
-        "reason": "tree_stage"
+        "reason": "tree_stage",
+        "tree": {
+          "location": {
+            "method": 448
+          },
+          "obligation": 10
+        }
       },
       "prior_buffer_refusal": {
         "causes": [
@@ -320,6 +364,22 @@
         "pc": 32,
         "reason": "tree_stage",
         "working_pc": 32
+      },
+      "prior_forest_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 448,
+        "reason": "tree_stage"
       }
     }
   ]

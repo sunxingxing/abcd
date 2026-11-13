@@ -1,3 +1,4 @@
+#include "object_descriptor_file.h"
 #include "assignment_values.h"
 #include "for_in_emission.h"
 #include "integer_nan.h"
@@ -57,9 +58,7 @@ class ForestBuilder {
   }
 
   ExpressionForest Build() {
-    // Object installation scheduling is not yet descriptor/source correspondence.
-    // Do not discard projected method events into a data-only literal forest.
-    Require(evaluation_.object_definitions.empty(), Error::kUnsupportedOperation);
+    PrepareObjectDescriptors();
     std::vector<std::uint8_t> predicates;
     std::vector<std::uint8_t> selected_edges;
     std::vector<std::optional<std::size_t>> logical_joins;
@@ -285,7 +284,9 @@ class ForestBuilder {
     forest_.initializers.resize(graph_.ops.size()); objects_.resize(graph_.ops.size());
     const auto defined_properties = evaluation_.literals ? evaluation_.literals->definitions.size() : 0;
     Require(defined_properties <= kMaxId - buffered_properties, Error::kResourceLimit);
-    Reserve(forest_.properties, defined_properties + buffered_properties);
+    constexpr auto kPropertiesPerMemberDefinition = std::tuple_size_v<decltype(MemberDefinitionSite{}.Methods())>;
+    Require(evaluation_.object_definitions.size() <= (kMaxId - defined_properties - buffered_properties) / kPropertiesPerMemberDefinition, Error::kResourceLimit);
+    Reserve(forest_.properties, defined_properties + buffered_properties + kPropertiesPerMemberDefinition * evaluation_.object_definitions.size());
     if (evaluation_.literals) {
       for (std::size_t i = 0; i < evaluation_.literals->objects.size(); ++i) {
         Step(); if (evaluation_.literals->objects[i].form == LiteralForm::kExpression ||
@@ -886,6 +887,98 @@ class ForestBuilder {
     }
     Require(ready.size() == count, Error::kOwnership);
   }
+  void PrepareObjectDescriptors() {
+    if (evaluation_.object_definitions.empty()) return;
+    const auto* plan = constants_.object_descriptors;
+    Require(plan && plan->revision == graph_.revision &&
+        plan->sites.size() == evaluation_.object_definitions.size() &&
+        constants_.object_keys.size() == plan->state.properties.size(), Error::kOwnership);
+    for (std::size_t i = 0; i < plan->sites.size(); ++i) {
+      Step(); Require(plan->sites[i] == evaluation_.object_definitions[i], Error::kOwnership);
+    }
+    auto verified = VerifyObjectPropertyOrder(plan->state, plan->property_order.events, {bytes_, work_});
+    if (const auto* error = std::get_if<ObjectDescriptorError>(&verified)) {
+      if (*error == ObjectDescriptorError::kResourceLimit) throw Error::kResourceLimit;
+      if (*error == ObjectDescriptorError::kWorkLimit) throw Error::kWorkLimit;
+      throw Error::kOwnership;
+    }
+    const auto& check = std::get<ObjectPropertyOrderCheck>(verified);
+    Admit(check.allocated_bytes, 1); Step(check.work);
+    for (std::size_t i = 0; i < plan->state.properties.size(); ++i) {
+      Step(); const auto name = constants_.object_keys[i];
+      Require(name.value < names_.size(), Error::kConstant);
+      Step(names_[name.value].size());
+      Require(names_[name.value] == plan->state.properties[i].key, Error::kConstant);
+    }
+    Reserve(object_sites_, plan->sites.size());
+    for (std::size_t i = 0; i < plan->sites.size(); ++i) { Step(); object_sites_.push_back(i); }
+    std::sort(object_sites_.begin(), object_sites_.end(), [&](auto a, auto b) {
+      Step(); const auto& x = plan->sites[a]; const auto& y = plan->sites[b];
+      return std::pair(x.creation, x.order) < std::pair(y.creation, y.order);
+    });
+  }
+  const ObjectDescriptorBuffer* DescriptorBuffer(analysis::OpId allocation) {
+    const auto* plan = constants_.object_descriptors;
+    if (!plan || evaluation_.object_definitions.empty()) return nullptr;
+    const auto found = std::lower_bound(plan->buffers.begin(), plan->buffers.end(), allocation,
+        [&](const auto& buffer, auto id) { Step(); return buffer.allocation < id; });
+    return found != plan->buffers.end() && found->allocation == allocation ? &*found : nullptr;
+  }
+  ExprId DescriptorObject(analysis::OpId allocation, TreeOriginId origin) {
+    const auto& plan = *constants_.object_descriptors;
+    const auto& state = plan.state;
+    const auto& order = plan.property_order.events;
+    const auto first = std::lower_bound(order.begin(), order.end(), allocation,
+        [&](auto id, auto sought) { Step(); return state.properties[state.events[id.value].property.value].allocation < sought; });
+    const PropertyRange range{static_cast<std::uint32_t>(forest_.properties.size()), 0};
+    for (auto at = first; at != order.end(); ++at) {
+      Step(); const auto& event = state.events[at->value];
+      const auto& descriptor = state.properties[event.property.value];
+      if (descriptor.allocation != allocation) break;
+      const auto name = constants_.object_keys[event.property.value];
+      if (const auto* buffered = std::get_if<BufferPropertyIndex>(&event.value)) {
+        const auto* buffer = std::get_if<AggregateConstant>(&constants_.operations[allocation.value]);
+        Require(buffer && buffered->value < buffer->count, Error::kConstant);
+        auto property = BufferedProperty(allocation, buffered->value,
+            constants_.properties[buffer->first + buffered->value], origin);
+        Step(descriptor.key.size());
+        Require(property.key && property.key->value < names_.size() && names_[property.key->value] == descriptor.key, Error::kConstant);
+        forest_.properties.push_back(std::move(property)); continue;
+      }
+      const auto* position = std::get_if<DefinitionOrder>(&event.position);
+      Require(position, Error::kOwnership);
+      const auto key = std::pair(allocation, *position);
+      const auto found = std::lower_bound(object_sites_.begin(), object_sites_.end(), key,
+          [&](auto index, auto sought) { Step(); const auto& site = plan.sites[index]; return std::pair(site.creation, site.order) < sought; });
+      Require(found != object_sites_.end(), Error::kOwnership);
+      const auto& site = plan.sites[*found];
+      Require(std::pair(site.creation, site.order) == key, Error::kOwnership);
+      const auto expected = std::visit([](const auto& value) -> ObjectDescriptorValue { return value; }, site.members);
+      Require(expected == event.value, Error::kOwnership);
+      const TreeOriginId installed{graph_.ops[site.definition.value].origin.value};
+      forest_.initializers[site.definition.value] = PropertyId{static_cast<std::uint32_t>(forest_.properties.size())};
+      for (const auto& method : site.Methods()) {
+        Step(); if (!method.operation) continue;
+        const auto id = *method.operation; const auto& op = graph_.ops[id.value];
+        Require(!forest_.operations[id.value], Error::kOwnership);
+        const auto value = Lower(id, op, {}, {op.origin.value}, constants_.operations[id.value]);
+        Require(value.has_value(), Error::kOwnership); forest_.operations[id.value] = value;
+        DataProperty property{name, *value, installed};
+        switch (method.kind) {
+          case abc::ClassMethodKind::kOrdinary: property.kind = ObjectPropertyKind::kMethod; break;
+          case abc::ClassMethodKind::kGetter: property.kind = ObjectPropertyKind::kGetter; break;
+          case abc::ClassMethodKind::kSetter: property.kind = ObjectPropertyKind::kSetter; break;
+          case abc::ClassMethodKind::kGenerator:
+          case abc::ClassMethodKind::kAsyncGenerator: throw Error::kUnsupportedOperation;
+        }
+        forest_.properties.push_back(std::move(property));
+      }
+    }
+    const auto count = static_cast<std::uint32_t>(forest_.properties.size()) - range.first;
+    // Descriptor events are represented explicitly. The old buffered-prefix
+    // verifier cannot certify this mapping; operand correspondence stays gated.
+    return Add(ObjectExpr{{range.first, count}, AggregateKind::kObject, 0}, origin);
+  }
   // A buffered key's value: its literal, or the FunctionExpr of the verified
   // child bound to this allocation and key ordinal (object-literal method).
   DataProperty BufferedProperty(analysis::OpId allocation, std::uint32_t ordinal,
@@ -921,6 +1014,7 @@ class ForestBuilder {
     return properties;
   }
   ExprId Object(const ObjectInit& object, TreeOriginId origin) {
+    if (DescriptorBuffer(object.allocation)) return DescriptorObject(object.allocation, origin);
     const auto* allocation = std::get_if<analysis::ValueObjectAllocation>(&graph_.ops[object.allocation.value].operation);
     const auto kind = allocation ? AggregateKind::kObject : AggregateKind::kArray;
     const AggregateConstant* buffer = nullptr;
@@ -1505,6 +1599,7 @@ class ForestBuilder {
       else if constexpr (std::is_same_v<T, analysis::ValueSymbolConstructor>)
         return Add(SymbolConstructorExpr{}, origin);
       else if constexpr (std::is_same_v<T, analysis::ValueObjectAllocation>) {
+        if (DescriptorBuffer(id)) return DescriptorObject(id, origin);
         if (operation.literal) {
           const auto properties = BufferedProperties(id, constant, origin);
           return Add(ObjectExpr{properties, AggregateKind::kObject, properties.count}, origin);
@@ -1574,6 +1669,7 @@ class ForestBuilder {
   ExpressionForest forest_;
   std::vector<std::optional<std::size_t>> objects_;
   std::size_t built_functions_ = 0;
+  std::vector<std::size_t> object_sites_;
   std::span<const ModuleSymbol> modules_;
   std::vector<std::size_t> module_order_;
   std::size_t next_module_ = 0;

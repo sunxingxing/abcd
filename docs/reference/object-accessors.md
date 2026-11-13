@@ -335,3 +335,30 @@ FamilyWrites must consume and independently check the event mapping. In
 particular descriptor equality plus occurrence conservation does not alone
 prove moving a function allocation across another operation is safe. Existing
 forest/operand publication refusals remain until those obligations are closed.
+
+## Expression forest nodes
+
+ResolvedSyntax owns name IDs for descriptor keys and borrows the same-revision
+ObjectDescriptorPlan only through synchronous construction/verification. The
+forest rechecks the event order and actual key spellings, matches installation
+positions to the evaluation inventory, and lowers each concrete method creation
+through the existing FunctionBinding/capture path. Native getter/setter nodes
+reference those original child identities; a paired installation produces two
+property nodes, and the installation's initializer anchor names the first.
+Buffered values and buffered methods retain their existing constant/binding
+lowering. Empty accessor seeds never become literal values.
+
+Object allocation nodes consume the verified descriptor event permutation;
+method operation mappings retain their actual FunctionExpr IDs even when that
+method is overwritten later. Names are resolved in a batch, and site lookup uses
+one sorted index, with no per-member scan of the graph. Additional property/node
+storage and name capacities are admitted before construction.
+
+These are mutable draft nodes. The former forest-level blanket refusal is
+replaced by descriptor-backed construction, while operand correspondence still
+explicitly refuses object installations. The draft's buffered prefix is zero:
+all proposed property actions are explicit and the old primitive-prefix proof
+cannot certify them. Independent TreeFlow/original operand/barrier mapping must
+prove native home, capture/scope placement, installation actions and execution
+order before any source is published. Producing these nodes is not a complete
+function or record recovery result.

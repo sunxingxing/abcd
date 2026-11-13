@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象访问器表达式树接入（2026-11-14）
+
+- ResolvedSyntax批量拥有描述符键NameId，借用同revision计划；forest
+  重验事件顺序、键名、求值inventory，按allocation/安装position索引
+  构建原生method/getter/setter属性。真实FunctionBinding及捕获映射
+  复用原创建路径，operations保留原方法ExprId；不把空seed变成普通值。
+- 原forest的一概拒绝改为描述符支持的草稿构造。原始/源码operand发布
+  关卡仍保留；buffer prefix为0，明确不能套用旧primitive前缀证明。
+  default/O0样例已越过forest，当前拒绝TreeFlowError::kPlacement
+  （FunctionTreeError9/TreeSemanticError0/TreeFlowError4/obligation10）。
+- abc_structure/abc_semantic/相关原生目标构建通过。定向4/4（2.89s），
+  直接检查真实样例的属性键/种类、子方法身份、原始操作ExprId及捕获符号，
+  缺计划/错误键/改事件顺序拒绝。forest 200/201/400/800 work为
+  1413371/1420433/2826348/5653901，几何增长通过。
+- 固定编译样例22/22（56.574s）通过；default/O0严格记录新的placement
+  拒绝，保留此前forest拒绝证据，未放宽为任意失败。
+- 第二批big仍7/12，七份源码逐字节不变，另四项拒绝不变。ThemeManager
+  method4377434已越过forest入口，当前暴露PC324的CallPlanError4 /
+  CallReferenceError1（call113/property92，root temporary1）；尚未构建
+  完整ThemeManager源码。接下来完成TreeFlow对象成员位置对应，并处理
+  此真实接收者调用阻塞。全量big/RSS及暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/forest-build.log、
+  forest-native.log、forest-scaling.log、forest-compiled-final.log、
+  forest-default/、forest-O0/及forest-batch/comparison.json。
+
 ## 描述符到源码属性事件顺序（2026-11-14）
 
 - ObjectPropertyOrder以原始event ID表达源码候选顺序，将空accessor seed

@@ -9,6 +9,7 @@
 
 namespace abcd::source {
 struct FileFunction;
+struct ObjectDescriptorPlan;
 class FunctionContext;
 struct DerivedCaptureInput;
 // Constants are resolved by the ABC adapter before syntax construction. Pool
@@ -73,6 +74,10 @@ struct ExpressionConstants {
   // Borrowed naming-only index; actual scope/capture checks remain independent.
   const NameReservations* name_reservations = nullptr;
   ClassCreator class_creator;
+  // Borrowed through synchronous draft/verification only; key IDs address
+  // descriptor properties, not metadata slots or source variables.
+  const ObjectDescriptorPlan* object_descriptors = nullptr;
+  std::span<const NameId> object_keys;
 };
 }  // namespace abcd::source
 #endif
