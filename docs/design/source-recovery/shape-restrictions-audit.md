@@ -4258,3 +4258,26 @@ optimization/profile variants, setters, identity and exception order. Cross-fiel
 locals must either refuse without publishing source or pass the runtime oracle.
 Native planning retains reordered arena IDs, 200/201/geometric scales and exact
 resource bounds. General cross-field value representation remains unfinished.
+
+## Common values after optional effects
+
+Nullish statement meanings distinguish the guarded operation from a value read
+and declarative store that occur after normal completion in every domain. The
+existing value-reference equivalence proof establishes the common continuation;
+it does not snapshot the value before the call. Original completion, formation,
+receiver identity and effect-order proofs still apply. Persistent effect summaries
+retain their final occurrence and preceding program with constant-time append
+and concatenation, avoiding repeated walks over growing prefixes.
+
+The printer evaluates the optional operation before the retained value/store.
+An exception prevents the continuation. A suffix with an independent execution
+domain cannot become part of a postfix spine under an enclosing optional guard;
+that outer statement guard remains explicit. This is a representation boundary,
+not a restriction on legal source. Effectful common-expression equivalence and
+arbitrary shared continuation programs remain governed by existing analyses;
+no sample names, opcode sequences, adjacency or fixed effect counts grant access.
+
+Native tests cover 0/1/200/201/400/800 prefix effects, block splitting, exact
+budgets and geometric work. Compiled cases preserve zero-argument calls, nested
+guards, later calls, captured mutations and observable stores. O0 control-owner
+failures occur before this analysis and are retained as explicit unfinished cases.

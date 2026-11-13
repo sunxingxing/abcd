@@ -1,0 +1,137 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/optional_tail/branch-o0.abc",
+      "sha256": "d9b9adbc69a5a55df5d1ef7c85577cfa5066bd4db9a536c7f3eb927c9b949a48",
+      "source": "tests/fixtures/isa/optional_tail/branch.js",
+      "source_sha256": "c78d51c989fbcbce029a596c613eee849510bab38c0bcb43fdca6496c771507b",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_tail/branch",
+        "--source-file=branch.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_tail/branch-o0.abc",
+        "tests/fixtures/isa/optional_tail/branch.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_tail/branch-api12-o0.abc",
+      "sha256": "856853a71362788082f55af4f0b5effc64bc367ebc822b0d04c5fbce6c33610a",
+      "source": "tests/fixtures/isa/optional_tail/branch.js",
+      "source_sha256": "c78d51c989fbcbce029a596c613eee849510bab38c0bcb43fdca6496c771507b",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_tail/branch",
+        "--source-file=branch.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_tail/branch-api12-o0.abc",
+        "tests/fixtures/isa/optional_tail/branch.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_tail/zero-o0.abc",
+      "sha256": "88645d8014db01b30701fc1464789915b822b58bb2e361d6b54bbff7621b05e1",
+      "source": "tests/fixtures/isa/optional_tail/zero.js",
+      "source_sha256": "c65821d60d674358eeac26044a94781dfcaf712c5f973c6d58dd8141150f45dc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_tail/zero",
+        "--source-file=zero.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_tail/zero-o0.abc",
+        "tests/fixtures/isa/optional_tail/zero.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_tail/zero-api12-o0.abc",
+      "sha256": "92878e5a5325625fad6b0c7ff1639c3e6fd4dfe1159043714f09f1c4abb0d9f7",
+      "source": "tests/fixtures/isa/optional_tail/zero.js",
+      "source_sha256": "c65821d60d674358eeac26044a94781dfcaf712c5f973c6d58dd8141150f45dc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_tail/zero",
+        "--source-file=zero.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_tail/zero-api12-o0.abc",
+        "tests/fixtures/isa/optional_tail/zero.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_tail/constant-o0.abc",
+      "sha256": "cda4c6dca15bf1a22d482c3dbe7c91be8e9ce5539f080419b9cbb597313714e2",
+      "source": "tests/fixtures/isa/optional_tail/constant.js",
+      "source_sha256": "d1eb897dc62c3befb82129d6a45dce3372f5ca433b4b61713d2ca4f200a8149b",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_tail/constant",
+        "--source-file=constant.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_tail/constant-o0.abc",
+        "tests/fixtures/isa/optional_tail/constant.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_tail/constant-api12-o0.abc",
+      "sha256": "651318e235bf26f3b289030d2da9e83154bf099ced99a02fd9c6c903c72ce0fb",
+      "source": "tests/fixtures/isa/optional_tail/constant.js",
+      "source_sha256": "d1eb897dc62c3befb82129d6a45dce3372f5ca433b4b61713d2ca4f200a8149b",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_tail/constant",
+        "--source-file=constant.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_tail/constant-api12-o0.abc",
+        "tests/fixtures/isa/optional_tail/constant.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_tail/nested-o0.abc",
+      "sha256": "da14932aeca315ed9ad9df16fb1181b08bdfbbec70696c62564c7fd1df1bfdfb",
+      "source": "tests/fixtures/isa/optional_tail/nested.js",
+      "source_sha256": "7d622b6c6b5d5184098e4d5d96eb12000263a85d49174a9456ec67c69b0e247d",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_tail/nested",
+        "--source-file=nested.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_tail/nested-o0.abc",
+        "tests/fixtures/isa/optional_tail/nested.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_tail/nested-api12-o0.abc",
+      "sha256": "e77e98fcbd544c589a11912a85b97e1bf12daa43fb9d473b6842fa2426ca9242",
+      "source": "tests/fixtures/isa/optional_tail/nested.js",
+      "source_sha256": "7d622b6c6b5d5184098e4d5d96eb12000263a85d49174a9456ec67c69b0e247d",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_tail/nested",
+        "--source-file=nested.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_tail/nested-api12-o0.abc",
+        "tests/fixtures/isa/optional_tail/nested.js"
+      ]
+    }
+  ]
+}

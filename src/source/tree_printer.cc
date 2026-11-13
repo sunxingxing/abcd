@@ -1731,7 +1731,7 @@ class TreePrinter {
     }
   }
   void Run(NullishValue value) {
-    PrintNullish(Nullish().Projection(NullishRoot{value.root}),value.observation);
+    PrintNullishStatementResult(value.root,value.observation);
   }
   void PrintNullish(const NullishProjection& projection,ExpressionObservation observation) {
       std::visit([&](const auto& syntax) {
@@ -2047,6 +2047,15 @@ class TreePrinter {
     }
     BeginExpression(retained);
   }
+  void PrintNullishStatementResult(StmtId id,ExpressionObservation observation) {
+    if(const auto value=Nullish().statement_continuations[id.value]) {
+      Append("(");Push(std::string_view(")"));
+      Push(ExpressionOperand{*value,{ExpressionGrammar::kAssignmentValue},{},observation});
+      Push(std::string_view(", "));
+      observation=ExpressionObservation::kDiscarded;
+    }
+    PrintNullish(*Nullish().statement_projections[id.value],observation);
+  }
   void PrintNullishStatementValue(StmtId id) {
       const auto assignment=Nullish().statement_assignments[id.value];
       if (assignment) {
@@ -2054,7 +2063,7 @@ class TreePrinter {
         const auto& store=std::get<AssignmentExpr>(Tree().expressions[assignment->value].expression);
         Name(std::get<SymbolTarget>(store.target).symbol);Append(" = ");
       }
-      PrintNullish(*Nullish().statement_projections[id.value],assignment ? ExpressionObservation::kValue : ExpressionObservation::kDiscarded);
+      PrintNullishStatementResult(id,assignment ? ExpressionObservation::kValue : ExpressionObservation::kDiscarded);
   }
   void StatementNode(const IfStmt& node, Statement at) {
     if(!Nullish().statement_projections.empty() && Nullish().statement_projections[at.id.value]) {
