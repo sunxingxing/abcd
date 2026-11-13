@@ -200,6 +200,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_selection_stage_boundary(self):
   self.check_optional_call_fixture('phased_selection_stage')
 
+ def test_phased_receiver_copy_boundary(self):
+  self.check_optional_call_fixture('phased_receiver_copy')
+
  def check_optional_call_fixture(self,name):
   manifest=json.loads((ROOT/'tests/fixtures/isa'/name/'manifest.json').read_text())
   harness=ROOT/'tests/integration'/(name+'.mjs')

@@ -5,6 +5,22 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：保留接收者副本缺口定位（2026-11-14）
+
+- 当前构建复查既有12个CallPlan定向记录：3956114与4045966完整，另外10个
+  仍拒绝；这是选定集合，不是全库完成数。证据为
+  `build/review/codex-big-call-next/stage-remaining/manifest.json`。
+- 4094282记录的方法4094543现在明确为kReceiver：property1830的内联base
+  copy1829读phi73，call1836的receiver是保留copy1831（同读phi73）。
+  属性基值与接收者源码身份不一致，不能放宽为无条件SSA等价。
+- 独立phased_receiver_copy配对样例稳定复现默认编译的同类kReceiver；
+  try/catch合流后四参数调用会产生保留receiver副本，少参数变体通过。
+  这是编译布局暴露的公共复制身份问题，参数数目不能作为生产恢复规则。
+  O0版本完整输出且通过96场景Node差分与2负例；默认精确拒绝仍计为未恢复。
+- 新配对测试通过（0.101秒），输入/编译器哈希、命令和独立顺序oracle已固定。
+  没有改变生产准入；下一步需统一接收者副本与基值的身份、可用性和可变phi
+  生命周期证明，并由最终源码流验证。全量big/RSS及暂停语料未恢复。
+
 ## 当前推进：选择分支入口的异常保存（2026-11-14）
 
 - 修复EmitBlock先走branch快捷返回、漏发Before入口已认证异常保存的问题。
