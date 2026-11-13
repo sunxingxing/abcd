@@ -784,10 +784,13 @@ ControlResult BuildControlPlan(
             // Keep successful structured recovery unchanged. A verified normal
             // DAG may retain shared suffixes with lexical forward exits instead
             // of duplicating operations or discarding phi-bearing edges.
-            try { return BuildForwardControl(graph, quota); }
+            try {
+              try { return BuildForwardControl(graph, quota); }
+              catch(Error error) {if(error!=Error::kCycle)throw;return BuildLoopForwardControl(graph,quota);}
+            }
             catch (Error error) {
               if (error == Error::kResourceLimit || error == Error::kWorkLimit) throw;
-              throw last; // Cycles/projections retain the original typed refusal.
+              throw last; // Unsupported projections retain the original typed refusal.
             }
           }
         }

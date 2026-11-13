@@ -37,7 +37,8 @@ struct ForwardScopeId { std::uint32_t value; bool operator==(const ForwardScopeI
 struct RegionControl { ForwardScopeId scope; bool operator==(const RegionControl&) const = default; };
 // An edge exit executes that original edge's transfers before leaving. A block
 // exit is a normal terminal port, never a replacement for return or throw.
-using RegionTransferSource=std::variant<analysis::EdgeId,analysis::WorkBlockId>;
+// LoopId identifies a nested wrapper continuation, never an original edge.
+using RegionTransferSource=std::variant<analysis::EdgeId,analysis::WorkBlockId,LoopId>;
 struct RegionTransfer {
   ForwardScopeId scope;
   RegionTransferSource source;
@@ -75,6 +76,7 @@ struct ControlLoop {
   ControlId body;
   ControlId wrapper;
   std::optional<analysis::WorkBlockId> exit;
+  bool operator==(const ControlLoop&) const = default;
 };
 enum class EdgePlacement : std::uint8_t { kNext, kTaken, kFallthrough, kJoin };
 struct PlacedEdge {

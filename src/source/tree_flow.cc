@@ -1958,7 +1958,8 @@ class FlowCheck {
   void Region(ControlId id,StmtId parent,std::uint32_t& child,std::size_t& pending) {
     const auto& block=sequences_.Block(parent);const auto& control=control_.nodes[id.value];
     Require(!exceptions_ && control_.forward_regions,Error::kControl);
-    if(std::holds_alternative<RegionControl>(control.synthetic) && !forward_prefixes_[control.block.value]) {
+    if(const auto* wrapper=std::get_if<RegionControl>(&control.synthetic); wrapper &&
+        control_.forward_regions->regions[wrapper->scope.value].prefix && !forward_prefixes_[control.block.value]) {
       const auto& source=graph_.blocks[control.block.value];budget_.Step(source.op_count);
       const auto count=ForwardPrefixLength(graph_,control.block);forward_prefixes_[control.block.value]=count;
       bool switched=false;std::optional<ControlId> follow;const ControlId original{control.block.value};
@@ -1985,9 +1986,12 @@ class FlowCheck {
     Require(jump && regions_[transfer.scope.value] && jump->target==*regions_[transfer.scope.value],Error::kControl);
     if(const auto* edge=std::get_if<analysis::EdgeId>(&transfer.source)) {
       const auto* source=std::get_if<EdgeOrigin>(&origin);Require(source && source->edge==*edge,Error::kPlacement);
-    }else {
+    }else if(const auto* original=std::get_if<analysis::WorkBlockId>(&transfer.source)) {
       const auto* source=std::get_if<BlockExitOrigin>(&origin);
-      Require(source && source->block==std::get<analysis::WorkBlockId>(transfer.source),Error::kPlacement);
+      Require(source && source->block==*original,Error::kPlacement);
+    }else {
+      const auto* source=std::get_if<LoopOrigin>(&origin);
+      Require(source && source->header==control_.loops[std::get<LoopId>(transfer.source).value].header,Error::kPlacement);
     }
   }
   void Loop(ControlId id, const BlockStmt& block, std::uint32_t& child,

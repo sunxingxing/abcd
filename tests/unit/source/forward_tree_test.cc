@@ -11,25 +11,32 @@ using namespace abcd;
 using namespace abcd::source;
 int main() {
   using namespace analysis;
-  for(unsigned copies:{0u,1u,200u,201u})for(bool split:{false,true})for(bool phi:{false,true})for(bool cell:{false,true}) {
+  for(unsigned copies:{0u,1u,200u,201u})for(bool split:{false,true})for(bool phi:{false,true})for(bool cell:{false,true})for(bool loop:{false,true}) {
     const auto op=[](abc::Opcode code){return static_cast<std::uint8_t>(code);};
     std::vector<std::uint8_t> bytes{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kCALLARG0_IMM8),0,op(abc::Opcode::kSTA_V8),0};
     if(cell){bytes.insert(bytes.begin(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});bytes.insert(bytes.end(),{op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),0});}
     for(unsigned i=0;i<copies;++i)bytes.insert(bytes.end(),{op(abc::Opcode::kMOV_V8_V8),1,0,op(abc::Opcode::kMOV_V8_V8),0,1});
     if(split)bytes.insert(bytes.end(),{op(abc::Opcode::kJMP_IMM8),2});
+    const auto header=bytes.size();
+    if(loop)bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),4,op(abc::Opcode::kCALLARG0_IMM8),0,op(abc::Opcode::kJEQZ_IMM8),0});
     bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),4,op(abc::Opcode::kJEQZ_IMM8),static_cast<std::uint8_t>(phi?(cell?10:8):7)});
     if(phi)bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kCALLARG0_IMM8),0,op(abc::Opcode::kSTA_V8),0});
     else bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),3,op(abc::Opcode::kCALLARG1_IMM8_V8),0,0});
     if(cell&&phi)bytes.insert(bytes.end(),{op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),0});
     if(cell)bytes.insert(bytes.end(),{op(abc::Opcode::kLDLEXVAR_IMM4_IMM4),0,op(abc::Opcode::kSTA_V8),0});
     bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),3,op(abc::Opcode::kCALLARG1_IMM8_V8),0,0});
+    if(loop) {
+      const auto back=bytes.size();bytes.insert(bytes.end(),{op(abc::Opcode::kJMP_IMM8),static_cast<std::uint8_t>(header-back)});
+      test::Check(bytes.size()-(header+4)<128 && back-header<128);
+      bytes[header+5]=static_cast<std::uint8_t>(bytes.size()-(header+4));
+    }
     bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});
     const auto body=test::Body(bytes);
     const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(2,3,{}));
     RouteInputIdentity identity;identity.profile=abc::ProfileId::kDynamic1206;
     const auto input=std::get<FunctionInput>(FunctionInput::Build(identity,{200},{100},body,frame,InputCaptureMode::kConditional));
     const auto graph=std::get<FunctionValues>(BuildFunctionValues(input,body,frame)).graph;
-    ControlQuota quota({});const auto control=BuildForwardControl(graph,quota);
+    ControlQuota quota({});const auto control=loop?BuildLoopForwardControl(graph,quota):BuildForwardControl(graph,quota);
     test::Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
     const auto evaluation=std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
     FunctionSyntax syntax{};syntax.identity=identity;syntax.method={200};syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;
@@ -66,6 +73,6 @@ int main() {
       test::Check(origin.contains("entry") && origin.contains("target"));region_origin=true;
     }
     test::Check(region_origin);
-    std::cout<<nlohmann::json{{"source",output.str()},{"copies",copies},{"split",split},{"phi",phi},{"cell",cell}}<<'\n';
+    std::cout<<nlohmann::json{{"source",output.str()},{"copies",copies},{"split",split},{"phi",phi},{"cell",cell},{"loop",loop}}<<'\n';
   }
 }

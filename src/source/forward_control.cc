@@ -25,6 +25,7 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
     regions.regions[s].wrapper=wrapper;
     if(s<scopes)regions.regions[s].target=analysis::WorkBlockId{regions.layout.scopes[s].target.value};
     plan.nodes[wrapper.value].block={regions.layout.order[first].value};
+    regions.regions[s].prefix=plan.nodes[wrapper.value].block;
     plan.nodes[wrapper.value].synthetic=RegionControl{{s}};
   }
   for(std::uint32_t c=0;c<roots;++c){quota.Work();regions.entries[c]=regions.regions[scopes+c].wrapper;}
@@ -64,7 +65,7 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
         else append(port);
       }
     }
-    if(!original.arc_count && original.termination!=ControlTermination::kAbrupt)
+    if(!original.arc_count && original.termination==ControlTermination::kNormal)
       append(transfer(active[0],analysis::WorkBlockId{id.value},{id.value}));
   }
   Require(depth==1);plan.nodes.resize(count);
@@ -125,7 +126,7 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
         const auto& region=regions.regions[s];
         Require(id.value>=size && region.wrapper==id && !node.arms && !node.decision &&
             rank<size && rank==(s>=scopes?regions.components[s-scopes].first:layout.scopes[s].first) &&
-            node.block.value==layout.order[rank].value &&
+            node.block.value==layout.order[rank].value && region.prefix==std::optional{node.block} &&
             (s>=scopes?!region.target:region.target==std::optional{analysis::WorkBlockId{layout.scopes[s].target.value}}));
         if(s>=scopes){Require(!node.next);active_root=wrapper->scope;}
         Require(count+3<=pending.size());pending[count++]={node.next,{}};
@@ -148,7 +149,7 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
         }else if(node.arms)Require(!arm);
       }
       if(!original.arc_count) {
-        if(original.termination==ControlTermination::kAbrupt)Require(!node.next);
+        if(original.termination!=ControlTermination::kNormal)Require(!node.next);
         else {
           Require(node.next.has_value());
           // Components are contiguous in the verified order; the active root

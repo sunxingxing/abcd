@@ -2153,7 +2153,8 @@ class TreeBuilder {
   }
   void EmitRegion(const ControlNode& node,std::size_t draft) {
     Require(control_.forward_regions && !exceptions_,Error::kControl);
-    if(std::holds_alternative<RegionControl>(node.synthetic) && !forward_prefixes_[node.block.value]) {
+    if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic); wrapper &&
+        control_.forward_regions->regions[wrapper->scope.value].prefix && !forward_prefixes_[node.block.value]) {
       Step(graph_.blocks[node.block.value].op_count);
       const auto count=ForwardPrefixLength(graph_,node.block);forward_prefixes_[node.block.value]=count;
       EmitBlock(control_.nodes[node.block.value],draft,false,0,count);
@@ -2175,7 +2176,8 @@ class TreeBuilder {
     // EmitBlock/Arm already emitted the exact source edge's assignments. This
     // statement only leaves the lexical region; it must not repeat those copies.
     if(const auto* edge=std::get_if<analysis::EdgeId>(&transfer.source))tree_.origins.emplace_back(EdgeOrigin{*edge});
-    else tree_.origins.emplace_back(BlockExitOrigin{std::get<analysis::WorkBlockId>(transfer.source)});
+    else if(const auto* block=std::get_if<analysis::WorkBlockId>(&transfer.source))tree_.origins.emplace_back(BlockExitOrigin{*block});
+    else tree_.origins.emplace_back(LoopOrigin{control_.loops[std::get<LoopId>(transfer.source).value].header});
     Append(draft,Statement(BreakStmt{*regions_[transfer.scope.value]},origin));
   }
   void EmitLoop(const ControlNode& region, std::size_t draft) {
