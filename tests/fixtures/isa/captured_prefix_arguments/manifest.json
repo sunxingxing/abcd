@@ -16,7 +16,7 @@
         "--output=tests/fixtures/isa/captured_prefix_arguments/default.abc",
         "tests/fixtures/isa/captured_prefix_arguments/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "call_reference": {
           "call": 23,
           "kind": 1,
@@ -74,7 +74,7 @@
         "--output=tests/fixtures/isa/captured_prefix_arguments/O0.abc",
         "tests/fixtures/isa/captured_prefix_arguments/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "call_reference": {
           "call": 28,
           "kind": 1,
@@ -132,7 +132,7 @@
         "--output=tests/fixtures/isa/captured_prefix_arguments/api12.abc",
         "tests/fixtures/isa/captured_prefix_arguments/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "call_reference": {
           "call": 23,
           "kind": 1,
@@ -191,7 +191,7 @@
         "--output=tests/fixtures/isa/captured_prefix_arguments/api12-O0.abc",
         "tests/fixtures/isa/captured_prefix_arguments/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "call_reference": {
           "call": 28,
           "kind": 1,

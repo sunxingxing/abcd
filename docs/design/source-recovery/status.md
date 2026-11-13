@@ -15,12 +15,18 @@
   copy/block/phi/catch、200/201/400/800和资源边界测试继续通过。
   assignment_values_test 1/1（0.69s）；abc_structure/abc_semantic构建通过；
   固定编译样例23/23（57.798s）。
-- captured_prefix_arguments四个profile的精确拒绝仍保持，说明消费者
-  白名单不是全部阻塞原因。未声称ThemeManager或新增big记录完成；
-  全量big/RSS及暂停语料未恢复。下一步继续共同cell读取/guard/commit
-  与赋值调度关系，不能以此测试成功解除调用身份检查。
-- 证据build/review/codex-big-object-accessors/prefix-assignment-{build,
-  native-build,native,compiled}.log。
+- 更正上轮证据解读：23/23测试允许“精确拒绝或成功源码差分”，不能据此
+  断定拒绝未变。四个profile实际已经全部完整输出，并各通过108场景、
+  8项变异检查（decompiled:true）；manifest将旧拒绝归档为prior_refusal，
+  现在四个回归必须成功；收紧后固定编译测试23/23（56.775s）。
+  未宣称Ark执行等价。
+- targeted第二批仍7/12完整，七份源码逐字节不变，其他四项拒绝不变；
+  ThemeManager已越过PC324调用阻塞，到达对象访问器operand发布关卡：
+  FunctionTreeError9/TreeSemanticError5/obligation10。下一步完成该独立
+  键/值、buffer ordinal、异常及效果对应。全量big/RSS及暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/prefix-success.json、
+  prefix-success-{default,O0,api12,api12-O0}/、prefix-assignment-batch/comparison.json、
+  prefix-required-compiled.log及prefix-clean-build.log。临时跟踪代码已移除。
 
 ## ThemeManager捕获变量前置更新定位（2026-11-14）
 

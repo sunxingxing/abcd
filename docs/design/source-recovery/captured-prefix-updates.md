@@ -1,8 +1,8 @@
 # Captured prefix updates in call arguments
 
-## Current evidence
+## Original refusal evidence
 
-ThemeManager record 4375799 in `samples/big.abc` currently refuses method
+ThemeManager record 4375799 in `samples/big.abc` originally refused method
 4377434, PC 324: CallPlanError4 / CallReferenceError::kNotInline, property Op92,
 call Op113, root placement with TemporaryReason::kEffectSnapshot. Its original
 instructions show the member read at PC272 followed by a lexical-cell load and
@@ -13,7 +13,7 @@ locate the issue; no production rule may dispatch on those PCs or names.
 Standalone conditional-values/family inspection of this method fails earlier
 at PC202 because it lacks the actual enclosing occurrence context. Those probe
 failures are not evidence that record-context preparation regressed. The
-record route's refusal remains authoritative. Evidence is retained under
+record route is authoritative; the original refusal below has since advanced. Evidence is retained under
 `build/review/codex-big-object-accessors/call324-*` and `flow-batch/`.
 
 A small independent program now reproduces the same typed receiver refusal:
@@ -25,8 +25,8 @@ initializers are needed to reproduce the call-planning gap.
 The manifest pins compiler SHA, commands, source/ABC hashes and exact refusal
 for default/O0 ABC24 and API12/default/O0 ABC12.0.2. They are distinct explicit
 profiles, not a claim of byte-for-byte equivalence to big.abc's 12.0.6 profile.
-All four records currently refuse the first affected method, so source-oracle
-success for both exported functions is not successful ABC decompilation.
+The original four refusals are archived as prior_refusal. Current regressions
+require successful emitted source for all four profiles.
 
 ## Required semantic proof
 
@@ -72,7 +72,20 @@ The existing single-store/single-consumer representation and fresh scheduling
 proof remain in force. Work remains linear in graph uses; existing geometric
 and budget tests pass. No new prefix opcode sequence was introduced.
 
-All four paired prefix fixtures retain their exact refusal after this change
-(fixed suite 23/23, 57.798s). Thus this removes an unrelated composition barrier
-but does not yet prove the captured prefix cell/guard/commit schedule or resolve
-ThemeManager. Full big/RSS validation remains paused.
+All four paired prefix fixtures now emit source and pass the independent
+108-case/8-mutation oracle with decompiled:true. The earlier claim that the
+23/23 suite proved unchanged refusals was incorrect: its shared helper accepts
+either the exact known refusal or successful source plus differential execution.
+The manifest now archives prior_refusal, removing the allowed refusal branch,
+so any future refusal fails the regression. Explicit retained outputs and oracle
+results are in prefix-success-{default,O0,api12,api12-O0}/ and prefix-success.json.
+
+The emitted update uses a private temporary for ToNumeric and prefix update,
+then assigns its result back to the captured binding within the call argument.
+This preserves getter-before-read, conversion callbacks, commit visibility and
+Number/BigInt behavior in the oracle. It does not assert Ark execution equivalence.
+
+The targeted big record now advances past PC324 to FunctionTreeError9 /
+TreeSemanticError5 / obligation10: the explicit descriptor-object operand gate.
+The second twelve records remain 7 complete, with those seven sources byte equal
+to flow-batch and the other four refusals unchanged. Full big/RSS remains paused.
