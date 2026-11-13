@@ -5,6 +5,23 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：定位下一处嵌套可选参数缺口（2026-11-14）
+
+- 当前CLI定向复查12个历史CallPlan拒绝记录：bytebuffer完整，其余11个仍拒绝；
+  没有重跑全量或更新全库计数。证据`build/review/codex-big-call-next/current/`。
+- 下一目标记录4045966、方法4046951：外层member callee在164，调用在214；
+  中间168/180/192组成可选访问族。当前FindPhasedPhiSelections的探测结果保留
+  192且parent=180，却未返回168/180；这定位到选择族发现/闭包问题，尚不是
+  允许移动callee的证明。探测代码仅在build目录，未进入生产逻辑。
+- 独立最小源码`target.method(first, source?.items?.[key]?.name ?? "", tail.field)`
+  在default/O0均复现；去掉??仍失败。两跳命名/计算访问通过，三跳纯命名及
+  四跳仍拒绝，不能通过增加固定深度或样本图形分支修复。
+- 新配对fixture phased_nested_optional_call及784场景独立Node模型通过，
+  错序callee getter与错误truthy回退负例被检测。新边界测试和已恢复的共享
+  参数测试2/2通过；新fixture仍明确是拒绝证据，未计为反编译完成。
+- 下一步追踪共同选择族发现与父子依赖闭包，恢复任意深度的真实所有权；保留
+  getter、Reference、短路、异常及最终源码流证明。尚无新的生产修复。
+
 ## 当前推进：共享结果默认源码恢复（2026-11-14）
 
 - ResultSavedEvaluation将原始placement、正常保存和组合替换接入默认求值规划；
