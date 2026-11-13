@@ -1,0 +1,111 @@
+#include "../../../src/source/selection_arm_coverage.h"
+#include "../../../src/source/function_values.h"
+#include "../../../src/source/tree_checks.h"
+#include "../../support/analysis/ssa_fixture.h"
+#include <algorithm>
+using namespace abcd;
+using namespace abcd::analysis;
+using namespace abcd::source;
+namespace {
+ValueProgram Graph(unsigned count, unsigned copies, bool split, bool backwards, bool final_write) {
+  const auto op=[](abc::Opcode value){return static_cast<std::uint8_t>(value);};
+  std::vector<std::uint8_t> bytes;
+  const auto emit=[&](std::initializer_list<std::uint8_t> b){bytes.insert(bytes.end(),b);};
+  const auto jump=[&](abc::Opcode kind){auto at=bytes.size();emit({op(kind),0,0,0,0});return at;};
+  const auto patch=[&](std::size_t at,std::size_t target){
+    const auto delta=static_cast<std::uint32_t>(static_cast<std::int64_t>(target)-static_cast<std::int64_t>(at));
+    for(unsigned i=0;i<4;++i)bytes[at+1+i]=static_cast<std::uint8_t>(delta>>(8*i));
+  };
+  emit({op(abc::Opcode::kLDA_V8),3,op(abc::Opcode::kCALLARG0_IMM8),0,
+        op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kSTA_V8),0,
+        op(abc::Opcode::kLDA_V8),4});
+  const auto branch=jump(abc::Opcode::kJEQZ_IMM32);
+  std::optional<std::size_t> enter;
+  std::size_t join=0;
+  if(backwards){enter=jump(abc::Opcode::kJMP_IMM32);join=bytes.size();emit({op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});}
+  const auto arm=bytes.size();
+  for(unsigned i=0;i<count;++i){
+    emit({op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kCALLARG0_IMM8),0,op(abc::Opcode::kSTA_V8),0});
+    for(unsigned c=0;c<copies;++c)emit({op(abc::Opcode::kMOV_V8_V8),1,0,op(abc::Opcode::kMOV_V8_V8),0,1});
+    if(split){const auto at=jump(abc::Opcode::kJMP_IMM32);patch(at,bytes.size());}
+    if(final_write||i+1<count)emit({op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kSTOBJBYNAME_IMM8_ID16_V8),0,0,0,3});
+    if(split){const auto at=jump(abc::Opcode::kJMP_IMM32);patch(at,bytes.size());}
+  }
+  if(backwards){const auto leave=jump(abc::Opcode::kJMP_IMM32);patch(leave,join);patch(*enter,arm);}
+  else {join=bytes.size();emit({op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});}
+  patch(branch,join);
+  const auto body=test::Body(bytes);
+  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(2,3,{}));
+  RouteInputIdentity identity;identity.profile=abc::ProfileId::kDynamic1206;
+  const auto input=std::get<FunctionInput>(FunctionInput::Build(identity,{200},{100},body,frame,InputCaptureMode::kConditional));
+  return std::get<FunctionValues>(BuildFunctionValues(input,body,frame)).graph;
+}
+void Check(unsigned count,unsigned copies,bool split,bool backwards,bool final_write=true){
+  const auto graph=Graph(count,copies,split,backwards,final_write);
+  const auto plan=std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+  test::Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,plan)));
+  std::vector<OpId> roots,children;std::optional<OpId> outside,child,returned;std::optional<EdgeId> entry,join_entry;
+  for(std::size_t i=0;i<graph.ops.size();++i){
+    const auto& operation=graph.ops[i];if(operation.life!=ValueLife::kLive)continue;
+    const OpId id{static_cast<std::uint32_t>(i)};
+    if(std::holds_alternative<ValueReturn>(operation.operation))returned=id;
+    if(std::holds_alternative<ValueNamedWrite>(operation.operation))roots.push_back(id);
+    if(std::holds_alternative<ValueInvoke>(operation.operation)){
+      if(!outside)outside=id;else {
+        child=id;children.push_back(id);
+        const auto kind=plan.operations[i].kind;
+        if(kind==EvaluationKind::kRoot||kind==EvaluationKind::kPhiInput)roots.push_back(id);
+      }
+    }
+  }
+  // The branch's fallthrough enters the selected arm, including a jump-only
+  // entry in reverse-layout variants. Neither block/operation ID orders it.
+  for(std::size_t i=0;i<graph.ops.size();++i)if(std::holds_alternative<ValueBranch>(graph.ops[i].operation)){
+    const auto& block=graph.blocks[graph.ops[i].block.value];entry=EdgeId{block.first_edge.value+1};join_entry=block.first_edge;break;
+  }
+  test::Check(roots.size()>=count&&roots.size()<=2*count&&entry&&outside&&child);
+  TreeCheckBudget budget({});SelectionArmCoverage coverage(graph,plan,{},budget);
+  test::Check(coverage.CoversSequence(*entry,roots));
+  const auto first_work=budget.Work();const auto first_bytes=budget.Bytes();const auto first_roots=roots;
+  // Coverage is a set fact even at a join with competing entries. It cannot
+  // be used as a single-entry or expression-representability certificate.
+  test::Check(returned&&join_entry);
+  const OpId join_roots[]{*returned};
+  test::Check(coverage.CoversSequence(*join_entry,join_roots));
+  std::reverse(roots.begin(),roots.end());
+  test::Check(coverage.CoversSequence(*entry,roots)); // coverage never claims order
+  auto bad=roots;bad.pop_back();test::Check(!coverage.CoversSequence(*entry,bad));
+  bad=roots;bad.push_back(roots.front());test::Check(!coverage.CoversSequence(*entry,bad));
+  bad=roots;bad.push_back(*child);test::Check(!coverage.CoversSequence(*entry,bad));
+  if(count>1&&final_write&&!split){
+    // Equal counts are insufficient: one missing write balanced by an
+    // overlapping descendant must still be rejected.
+    bad=roots;bad.pop_back();bad.push_back(children.front());bad.push_back(children.back());
+    test::Check(!coverage.CoversSequence(*entry,bad));
+  }
+  bad=roots;bad.back()=*outside;test::Check(!coverage.CoversSequence(*entry,bad));
+  bad=roots;bad.back()=OpId{static_cast<std::uint32_t>(graph.ops.size())};test::Check(!coverage.CoversSequence(*entry,bad));
+  test::Check(coverage.CoversSequence(*entry,roots)); // rejection retains no candidate state
+  const auto before=budget.Work();test::Check(coverage.CoversSequence(*entry,roots));
+  test::Check(budget.Work()-before<=1+40*roots.size());
+  // Exact construction/query budgets remain observable typed failures.
+  TreeCheckBudget exact({first_bytes,first_work});
+  SelectionArmCoverage exact_coverage(graph,plan,{},exact);
+  test::Check(exact_coverage.CoversSequence(*entry,first_roots));
+  TreeCheckBudget limited({first_bytes,first_work-1});
+  bool rejected=false;
+  try{SelectionArmCoverage bounded(graph,plan,{},limited);(void)bounded.CoversSequence(*entry,first_roots);}
+  catch(TreeStructureError error){test::Check(error==TreeStructureError::kWorkLimit);rejected=true;}
+  test::Check(rejected);
+  TreeCheckBudget memory({first_bytes-1,first_work});rejected=false;
+  try{SelectionArmCoverage bounded(graph,plan,{},memory);(void)bounded.CoversSequence(*entry,first_roots);}
+  catch(TreeStructureError error){test::Check(error==TreeStructureError::kResourceLimit);rejected=true;}
+  test::Check(rejected);
+  std::cout<<"roots="<<count<<" copies="<<copies<<" split="<<split<<" reverse="<<backwards<<" final_write="<<final_write<<" work="<<budget.Work()<<" bytes="<<budget.Bytes()<<'\n';
+}
+}
+int main(){
+  for(bool split:{false,true})for(bool reverse:{false,true})Check(2,1,split,reverse,false);
+  for(unsigned count:{1u,200u,201u,400u,800u})for(bool split:{false,true})for(bool reverse:{false,true})Check(count,0,split,reverse);
+  for(unsigned copies:{1u,200u,201u})for(bool split:{false,true})for(bool reverse:{false,true})Check(2,copies,split,reverse);
+}

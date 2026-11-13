@@ -19,11 +19,18 @@ class SelectionArmCoverage {
   SelectionArmCoverage(SelectionArmCoverage&&) = delete;
   SelectionArmCoverage& operator=(SelectionArmCoverage&&) = delete;
   [[nodiscard]] bool Covers(analysis::EdgeId entry, analysis::OpId root) const;
+  // Set coverage only: disjoint evaluation subtrees must
+  // cover every arm event exactly once. Does NOT prove order, expression
+  // representability, output identity, single entry/exit or effect relocation.
+  // O(roots log roots), using the same precomputed ownership forest as Covers().
+  [[nodiscard]] bool CoversSequence(analysis::EdgeId entry,
+      std::span<const analysis::OpId> roots) const;
  private:
   struct Events {
     std::size_t count = 0;
     std::optional<std::size_t> first, last;
     bool native = false;
+    std::size_t ownership_begin = 0, ownership_end = 0;
   };
   const analysis::ValueProgram& graph_;
   TreeCheckBudget& budget_;
