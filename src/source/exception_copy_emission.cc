@@ -1,5 +1,6 @@
 #include "exception_copy_emission.h"
 #include "exception_snapshot_index.h"
+#include "exception_result_stages.h"
 
 #include <algorithm>
 
@@ -116,7 +117,8 @@ std::size_t ExceptionCopyEmission::AllocatedBytes() const {
 }
 namespace {
 template<bool Contents>
-auto SnapshotIndex(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+auto SnapshotIndex(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
+    std::span<const ExceptionResultStageStatus> normal = {}) {
   using Id = std::conditional_t<Contents, ExceptionSnapshotId, std::uint32_t>;
   using Result = std::conditional_t<Contents, ExceptionSnapshotIndex, std::vector<std::optional<Id>>>;
   Result result;
@@ -146,7 +148,8 @@ auto SnapshotIndex(const ValueProgram& graph, const EvaluationPlan& plan, TreeCh
     const auto first = static_cast<std::uint32_t>(cells.size());
     for (std::uint32_t j = 0; j < bundle.count; ++j) {
       budget.Step(); const auto copy = bundle.first + j;
-      if (Ordinary(plan, copy)) cells.push_back({*plan.exceptions->staging[copy],
+      if (Ordinary(plan, copy) && (normal.empty() ||
+          normal[plan.exceptions->staging[copy]->value] != ExceptionResultStageStatus::kProven)) cells.push_back({*plan.exceptions->staging[copy],
           ResolveEvaluationOperand(plan, plan.phis->copies[copy].source)});
     }
     std::sort(cells.begin() + first, cells.end(), [&](const auto& a, const auto& b) {
@@ -210,6 +213,12 @@ auto SnapshotIndex(const ValueProgram& graph, const EvaluationPlan& plan, TreeCh
 ExceptionSnapshotIndex BuildExceptionSnapshotIndex(
     const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   return SnapshotIndex<true>(graph, plan, budget);
+}
+ExceptionPrefixSnapshots BuildExceptionPrefixSnapshots(const ValueProgram& graph,
+    const EvaluationPlan& plan, WorkBlockId entry, const ExceptionResultStages& normal,
+    TreeCheckBudget& budget) {
+  VerifyExceptionResultStages(graph, plan, entry, normal, budget);
+  return {SnapshotIndex<true>(graph, plan, budget, normal.slots)};
 }
 std::vector<std::optional<std::uint32_t>> IndexExceptionSnapshots(
     const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {

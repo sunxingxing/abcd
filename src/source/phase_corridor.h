@@ -6,6 +6,7 @@
 #include <optional>
 
 namespace abcd::source {
+struct ExceptionResultStages;
 class PhaseBudget {
  public:
   explicit PhaseBudget(analysis::SemanticBudget budget) : initial_(budget), remaining_(budget) {}
@@ -37,11 +38,19 @@ enum class CheckedReadFusion : std::uint8_t { kStandalone, kCompose };
 enum class PhaseLiteralIntervals : std::uint8_t { kExclude, kInclude };
 // O(B+E+I+V+U+P+S) indexing. Slot comparisons are charged to uniquely consumed
 // producers; never perform a fresh graph walk per expression or operand.
+// The explicit normal-save overload additionally charges its joint reaching-
+// definition proof (including dense facts) and canonical prefix snapshot sort.
 class PhaseCorridors {
  public:
   PhaseCorridors(const analysis::ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
       PhaseLiteralIntervals literals = PhaseLiteralIntervals::kInclude,
       CheckedReadFusion checked = CheckedReadFusion::kStandalone);
+  // Explicit normal-save mode. Dispatch remains exact; only independently
+  // proven normal-result slots leave the before-throw prefix obligation.
+  PhaseCorridors(const analysis::ValueProgram&, const EvaluationPlan&, PhaseBudget&,
+      const ExceptionResultStages&, analysis::WorkBlockId entry,
+      PhaseLiteralIntervals = PhaseLiteralIntervals::kInclude,
+      CheckedReadFusion = CheckedReadFusion::kStandalone);
   bool CanFuse(analysis::OpId producer, analysis::OpId consumer, analysis::UseId use) const;
   // The coordinate-free part of CanFuse: nullopt rejects; true means an
   // invariant pure value needing no corridor; false needs an ordering proof
@@ -79,6 +88,7 @@ class PhaseCorridors {
   std::vector<PhaseUse> uses_;
   std::vector<std::optional<std::size_t>> exits_, throws_, staged_;
   std::vector<std::optional<std::uint32_t>> snapshots_;
+  std::vector<std::uint32_t> result_prefix_counts_;
   std::vector<std::optional<analysis::OpId>> module_peers_;
   std::vector<std::optional<analysis::OpId>> literal_ends_;
 };
