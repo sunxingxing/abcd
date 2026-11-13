@@ -5,6 +5,23 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：普通流嵌套选择参数缺口（2026-11-14）
+
+- 当前构建复查原12个CallPlan定向记录，4个完整生成、8个仍拒绝；证据
+  `build/review/codex-big-literal-call/remaining/manifest.json`，非全库计数。
+- 下一记录4211843的方法4212753为普通流而非phased：property35的callee
+  在nullish选择及后续条件选择之前读取，call63仍拒绝跨区间引用恢复。
+  独立源码`target.method((source.field ?? fallback.field) === other.field
+  ? '' : alternate.field)`稳定复现默认编译的同类拒绝；去掉外层条件选择
+  的两个控制样例通过。不能套用phased字段/接收者修复。
+- 新normal_nullish_conditional_argument配对样例固定默认精确拒绝；O0完整
+  输出，语法及896场景Node差分通过，2个负例分别改变callee顺序与nullish
+  语义。默认拒绝不计恢复。临时移除joint候选空集早退未解决问题，已撤回；
+  生产规则保持。后续需追踪普通流选择发现及Reference域的组合边界。
+- 已恢复构建并通过新配对回归；证据`build/review/codex-big-normal-reference/`
+  和`build/review/codex-big-call-next/third-reference.log`。没有全量big/RSS或
+  暂停语料运行。整个big.abc目标仍未完成。
+
 ## 当前推进：懒加载模块的ArkTS导出语法（2026-11-14）
 
 - record_tree在选择模块名称语法时纳入ModuleEnclosure::HasLazy；懒加载

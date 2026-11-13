@@ -1,0 +1,79 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/normal_nullish_conditional_argument/default.abc",
+      "source": "tests/fixtures/isa/normal_nullish_conditional_argument/source.js",
+      "sha256": "5c86a27d14a0394665dace9b4fba3c7b524d36e9c34c3d840f82a59036db531f",
+      "source_sha256": "65e0a9de6a5a9a6b0d34514b8c00a7d72a075567c674f08d19b24649516fad60",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nullish_conditional",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/normal_nullish_conditional_argument/default.abc",
+        "tests/fixtures/isa/normal_nullish_conditional_argument/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 26,
+          "kind": 1,
+          "placement": 1,
+          "property": 1,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 398,
+        "pc": 64,
+        "reason": "tree_stage",
+        "working_pc": 64
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/normal_nullish_conditional_argument/O0.abc",
+      "source": "tests/fixtures/isa/normal_nullish_conditional_argument/source.js",
+      "sha256": "49de1871576157fbbe0bca22e2681b3cd2755a1f5dabf5cbe0ea38ff67d6590e",
+      "source_sha256": "65e0a9de6a5a9a6b0d34514b8c00a7d72a075567c674f08d19b24649516fad60",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nullish_conditional",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/normal_nullish_conditional_argument/O0.abc",
+        "tests/fixtures/isa/normal_nullish_conditional_argument/source.js"
+      ]
+    }
+  ]
+}

@@ -206,6 +206,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_literal_call_chain_boundary(self):
   self.check_optional_call_fixture('phased_literal_call_chain')
 
+ def test_normal_nullish_conditional_argument_boundary(self):
+  self.check_optional_call_fixture('normal_nullish_conditional_argument')
+
  def check_optional_call_fixture(self,name):
   manifest=json.loads((ROOT/'tests/fixtures/isa'/name/'manifest.json').read_text())
   harness=ROOT/'tests/integration'/(name+'.mjs')
