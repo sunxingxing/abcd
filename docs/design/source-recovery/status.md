@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：共享保存采用已认证的调用 Reference 归属（2026-11-13，Codex）
+
+- 接续 `5b0b8bd9`。根因并非需要放宽到达定义检查：共享保存的 Owners 从
+  pre-fusion inline forest 起步，却漏掉已认证的 phase_references 当前
+  consumer 边，把同一原生调用拆成了相互覆盖的保存组。现在先加入这些
+  typed use 归属再统一解析 forest，涵盖 callee、较早参数和嵌套调用祖先。
+  未包裹 callee、未改变 AST 接收者、未修改快照验证或增加样本/布局分支。
+- 快照一致性、源值可用性、支配、handler、独立到达定义和执行次数仍必须
+  通过。新增遍历 O(R)，R 不超过操作数，逐项计工作，无新增 retained 存储；
+  consumer 范围和表大小校验保留。实例字段/签名/函数体门禁未因此宣告完成。
+- 真实 record **9288461** 已完整且语法通过；固定的 unresolved-call 原始 ABC
+  从拒绝变完整。新增 call_catch_snapshot 五种源码，四种 SDK/API12 default/O0
+  配置旧 CLI 均拒绝、新 CLI 均完整；每配置 **21,600** 个差分用例通过。
+  覆盖 ||/&& 参数、较早参数副作用、嵌套调用、算术组合、await/thenable、
+  getter/coercion、receiver、任意抛出值与 catch 可见快照。
+- 八种语法合法错误变体全部检出：receiver 丢失、参数调序、多余 fallback、
+  错误 logical、提前参数读取、错误快照、遗漏 await、重复 callee。
+  原生 phase_composition/phased_decision_prefix **2/2（7.50 秒）**通过，
+  包括原有 200/201/400/800 和错误 snapshot/slot/entry/coverage/order 检查。
+- 最终固定回归 **67/67（85.31 秒）**，编译回归 **90 组/225 ABC（54.077 秒）**
+  通过。之前的较早固定/编译日志不代替最终验收；全部相关测试目标及 CLI
+  已针对最终生产库重新链接。广域 full-corpus/RSS 继续暂停。
+- 最终整包 **13,974** 条：完整 **12,214（+4）**、拒绝 **1,705**、非执行 **55**。
+  新完整 entity 为 5288674、9288461、11312171、14849099，完整记录回退 **0**。
+  两份已有完整源码变化（8891484、14360470）逐字节核对：仅分别删去6/2条
+  紧邻相同私有快照赋值，保留前一次成功读取，期间无求值/回调，其余源码
+  字节完全相同。所有发布源码语法通过；未以语法通过代替运行时语义验证。
+- 导出、合并和语法检查 **448.2 秒**，两个 CLI 峰值 RSS 保守合计
+  **507,969,536 字节**。冻结与当前 CLI SHA-256 一致：
+  `a68b9b866c0b92dc62c91759e5efb93baabc03e15c5a09e53aef7d67f7d484ce`；
+  输入仍为 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+  另有8228984、14214432的拒绝诊断进入后续检查，仍未完整，不计为覆盖增量。
+- 证据根 `build/review/codex-big-call-stage-owners/`：pinned-after、target-after、
+  fixture-comparison、mutations、native、fixed-tests-final、compiled-tests-final；
+  final-validation 保存 big-final、comparison、source-changes.diff、text-review、
+  failure-changes、big-final-summary、identities 和 duplicate-cleanup。仅清理
+  同 inode 或逐字节核验相同的重复输出，输入副本哈希确认后移除，原始 ABC
+  和 sample.tar.gz 未改。**big.abc 目标仍未完成，保持进行中。**
+
 ## big.abc：定位成员 callee 与选择参数之间的 catch 保存冲突（2026-11-13，Codex）
 
 - 接续 `0ef9d0fe`，本轮是下一处实际阻塞的定位和独立复现，**没有新增引擎

@@ -81,7 +81,7 @@
         "--output=tests/fixtures/isa/selection_catch_snapshot/unresolved-call-default.abc",
         "tests/fixtures/isa/selection_catch_snapshot/unresolved-call.js"
       ],
-      "gap": "Member callee followed by a selected argument: sequential catch saves precede callee evaluation; fresh stage recovery observes a later save instead of the original expected definition. Still refused; not a passing fixture."
+      "gap": "Historical member-callee/selected-argument snapshot conflict; now covered by call_catch_snapshot with four compiler configurations and runtime differential tests."
     }
   ]
 }

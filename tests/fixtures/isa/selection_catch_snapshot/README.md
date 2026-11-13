@@ -21,15 +21,8 @@ A save hoisted ahead of the lazy selection is not accepted by skipping a stateme
 The prior nested probe remains pinned under decision_catch_snapshot; this suite
 supplies four passing compiler profiles and a runtime harness for that gap.
 
-`unresolved-call.js` is a separate pinned failing probe, not one of the four
-passing fixtures. A member callee is evaluated before a logical argument. The
-current draft emits two catch saves before that call statement; the argument's
-save then reaches a callee exception that expects the earlier save. Fresh
-`VerifyExceptionStageRecovery` rejects the definition mismatch, reported by the
-outer route as `TreePrintError::kUnsupportedContext`. The original saved operand
-is the same in this probe, but that fact alone is not a dynamic value-equivalence
-or effect-motion proof. Wrapping the whole callee in a comma can lose its member
-receiver; wrapping the whole call moves the argument save before the callee.
-A fix must model the actual evaluation entry and independently prove the saved
-value, lifetime, exception coverage and execution count. The probe is listed in
-`unresolved_probes` and does not increase the accepted fixture count.
+`unresolved-call.js` remains pinned as the historical member-callee/selected-
+argument probe. It is now covered by `call_catch_snapshot` in four compiler
+configurations. Its original ABC is unchanged. The fix joins already-certified
+Reference ownership before forming shared snapshots; it does not relax reaching
+definitions or wrap a callee in a comma that would lose its receiver.
