@@ -294,7 +294,8 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   for (const auto& region : regions) {
     budget.Step(); if (region.parent || !region.complete_phi) continue;
     const auto next = index.headers[region.join.value];
-    const auto* logical_left = next && !regions[*next].consequent && regions[*next].left == region.merged ? &regions[*next] : nullptr;
+    const auto* logical_left = next && ((!regions[*next].consequent && regions[*next].left == region.merged) ||
+        (regions[*next].logical && regions[*next].logical->value == region.merged && !regions[*next].logical->shared_owner)) ? &regions[*next] : nullptr;
     index.consumers[region.branch.value] = FindSelectionConsumer(graph, region, budget, logical_left, &corridors);
     auto& consumer=index.consumers[region.branch.value];
     if(consumer.reason==SelectionExitReason::kCrossBlock && consumer.witness && !consumer.use) {

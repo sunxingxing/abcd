@@ -1,6 +1,7 @@
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/selection_arm_coverage.h"
+#include "../../../src/source/reference_arguments.h"
 #include "../../../src/source/construction_dependencies.h"
 #include "../../../src/source/selection_dependencies.h"
 #include "../../../src/source/logical_evaluation.h"
@@ -327,6 +328,97 @@ void CoverageBudgets() {
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
   }
 }
+ValueProgram ExpressionGraph(unsigned count, bool copies=false, bool split=false,
+    unsigned shift=0, bool foreign=false) {
+  std::vector<std::uint8_t> bytes;
+  const auto reg=[&](unsigned n){return static_cast<std::uint8_t>(n+shift);};
+  const auto emit=[&](abc::Opcode op){const auto n=static_cast<unsigned>(op);bytes.push_back(n);if(n>UINT8_MAX)bytes.push_back(n>>8);};
+  const auto load=[&](unsigned n){emit(abc::Opcode::kLDA_V8);bytes.push_back(reg(n));};
+  const auto save=[&](unsigned n){emit(abc::Opcode::kSTA_V8);bytes.push_back(reg(n));};
+  const auto jump=[&](abc::Opcode op){const auto at=bytes.size();emit(op);bytes.insert(bytes.end(),{0,0});return at;};
+  const auto bind=[&](std::size_t at){const auto d=bytes.size()-at;test::Check(d<INT16_MAX);bytes[at+1]=d;bytes[at+2]=d>>8;};
+  const auto corridor=[&]{if(split){emit(abc::Opcode::kJMP_IMM8);bytes.push_back(2);}};
+  const auto read=[&](unsigned object,std::uint8_t name){load(object);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,name,0});};
+  for(unsigned i=0;i<count;++i) {
+    read(4,0);save(0);load(6);emit(abc::Opcode::kISTRUE);
+    const auto alternate=jump(abc::Opcode::kJEQZ_IMM16);
+    corridor();read(5,1);save(2);load(2);emit(abc::Opcode::kISTRUE);
+    const auto fallback=jump(abc::Opcode::kJEQZ_IMM16);
+    load(2);const auto joined=jump(abc::Opcode::kJMP_IMM16);
+    bind(fallback);corridor();if(foreign)emit(abc::Opcode::kDEBUGGER);read(5,2);
+    bind(joined);save(1);
+    if(copies){emit(abc::Opcode::kMOV_V8_V8);bytes.insert(bytes.end(),{reg(3),reg(1)});load(3);}
+    else load(1);
+    const auto outer=jump(abc::Opcode::kJMP_IMM16);
+    bind(alternate);corridor();read(5,3);bind(outer);save(1);
+    load(0);emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8);bytes.insert(bytes.end(),{0,reg(4),reg(1)});
+  }
+  emit(abc::Opcode::kRETURN);
+  const auto body=test::Body(bytes);
+  const auto semantic=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,shift+7));
+  const auto proof=VerifySemanticSource(body,semantic,shift+7,shift+4,{},CapturedValues::kReject,
+      {},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
+  test::Check(std::holds_alternative<SemanticProof>(proof));
+  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(shift+4,3,{false,false,false,false}));
+  auto imported=ImportNormalValues(body,semantic,std::get<SemanticProof>(proof),frame);
+  test::Check(std::holds_alternative<ValueProgram>(imported));
+  auto graph=std::get<ValueProgram>(std::move(imported));
+  test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph,graph.revision)));
+  return graph;
+}
+void ExpressionArms() {
+  const auto run=[&](unsigned count,bool copies=false,bool split=false,unsigned shift=0,bool foreign=false) {
+    const auto graph=ExpressionGraph(count,copies,split,shift,foreign);
+    const auto result=BuildEvaluationPlan(graph,kBudget);
+    test::Check(std::holds_alternative<EvaluationPlan>(result));
+    const auto& plan=std::get<EvaluationPlan>(result);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kBudget)));
+    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget))==!foreign);
+    TreeCheckBudget ownership(kBudget);
+    const ReferenceArguments references(graph,plan,ownership);
+    std::size_t forwarded=0;
+    for(const auto& use:graph.uses) {
+      const auto* value=std::get_if<ValueId>(&use.operand);
+      if(use.life==ValueLife::kLive && std::holds_alternative<ValueId>(use.owner) && value &&
+          std::holds_alternative<PhiDefinition>(graph.values[value->value].origin) && references.Contains(use)) ++forwarded;
+    }
+    if(!foreign)test::Check(forwarded>=count);
+    TreeCheckBudget owner_exact({ownership.Bytes(),ownership.Work()});
+    const ReferenceArguments repeated(graph,plan,owner_exact);
+    test::Check(references.value_roots==repeated.value_roots);
+    for(const bool bytes:{false,true}) {
+      TreeCheckBudget short_budget({ownership.Bytes()-(bytes?1:0),ownership.Work()-(bytes?0:1)});
+      bool denied=false;
+      try {const ReferenceArguments refused(graph,plan,short_budget);}
+      catch(TreeStructureError e){denied=e==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
+      test::Check(denied);
+    }
+    TreeCheckBudget measured(kBudget);
+    {const SelectionArmCoverage coverage(graph,plan,{},measured);}
+    const SemanticBudget exact{measured.Bytes(),measured.Work()};
+    TreeCheckBudget admitted(exact);
+    {const SelectionArmCoverage coverage(graph,plan,{},admitted);}
+    for(const bool bytes:{false,true}) {
+      auto limit=exact;if(bytes)--limit.bytes;else --limit.work;
+      bool denied=false;TreeCheckBudget short_budget(limit);
+      try {const SelectionArmCoverage coverage(graph,plan,{},short_budget);}
+      catch(TreeStructureError e){denied=e==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
+      test::Check(denied);
+    }
+    test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{kBudget.bytes,plan.work})));
+    test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{kBudget.bytes,plan.work-1}))==EvaluationError::kWorkLimit);
+    std::cout<<"expression arms "<<count<<" work="<<plan.work<<" coverage="<<measured.Work()<<'\n';
+    return std::pair{plan.work,measured.Work()};
+  };
+  run(1);run(1,true);run(1,true,true,11);run(1,true,true,0,true);
+  std::pair<std::uint64_t,std::uint64_t> prior{};
+  for(unsigned n:{200,201,400,800}) {
+    const auto cost=run(n);
+    if(prior.first)test::Check(cost.first<prior.first*3 && cost.second<prior.second*3);
+    prior=cost;
+  }
+}
+
 void Scale() {
   std::uint64_t previous=0,previous_coverage=0,previous_dependencies=0;
   for(unsigned count:{200,201,400,800}) {
@@ -343,4 +435,4 @@ void Scale() {
   }
 }
 }
-int main(){PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CoverageBudgets();Scale();}
+int main(){ExpressionArms();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CoverageBudgets();Scale();}

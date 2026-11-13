@@ -265,6 +265,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   }
   const ReferenceArguments references(graph, evaluation, budget);
   std::optional<LiteralArmIndex> literal_arms;
+  std::optional<SelectionArmCoverage> expression_arms;
   std::optional<ConstructorEventView> constructors;
 
   const auto literal_ends = evaluation.literals ? IndexPhiLiteralEnds(graph, *evaluation.literals, budget) :
@@ -760,7 +761,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       // The legacy logical owner requires an arm-local RHS expression. A
       // retained fallback has no such producer. For an unmet Reference only,
       // keep the conditional and the predicate's existing snapshot. The old
-      // two-snapshot path stays unchanged; a literal arm requires its own
+      // two-snapshot path stays unchanged; an evaluated arm requires its own
       // complete event-forest proof below. The interval/tree/flow checkers own
       // movement, truth/phi correspondence and single evaluation. This does
       // not widen the deferred joint predicate/keep-edge consumer admission.
@@ -774,23 +775,30 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           return std::holds_alternative<SelectionSnapshot>(value) || std::holds_alternative<SelectionChild>(value);
         };
         // A statement's condition reads the value once, and operand() proved
-        // each arm closed; only a Reference argument needs the literal proof.
+        // each arm closed; a Reference argument also needs full event coverage.
         if ((!self_proved(*consequent) || !self_proved(*alternate)) && references.Contains(graph.uses[used.use->value])) {
           // The saved member read, not the argument allocation, is the unmet
           // Reference. Preserve the predicate snapshot and BOTH original phi
-          // edges. Each non-retained arm must own its entire literal forest;
+          // edges. Each non-retained arm must own its entire expression forest;
           // the normal interval proof then composes the saved callee, this
           // conditional event and the invocation. No joint keep-edge admission.
-          if (!evaluation.literals) continue;
-          if (!literal_arms) {
+          if (evaluation.literals && !literal_arms) {
             try { literal_arms.emplace(graph, evaluation, budget); }
             catch (LiteralEventError) { throw EvaluationError::kOwnership; }
           }
           const auto proven = [&](const Path& arm, const SelectionOperand& value) {
             if (self_proved(value)) return true;
-            return arm.incoming && edge_inputs[arm.incoming->value] &&
-                std::holds_alternative<LiteralArmView>(literal_arms->Prove(
-                    arm.entry, *edge_inputs[arm.incoming->value]));
+            if (!arm.incoming || !edge_inputs[arm.incoming->value]) return false;
+            const auto input = *edge_inputs[arm.incoming->value];
+            if (literal_arms && std::holds_alternative<LiteralArmView>(literal_arms->Prove(arm.entry, input))) return true;
+            // The ordinary operand forest is indexed once, independently of
+            // discovery order. Candidate child selections retain their own
+            // proofs above; this census never invents an unsealed phi owner.
+            if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
+            const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[input.value].operand);
+            const auto* id = std::get_if<ValueId>(&operand);
+            const auto* origin = id ? std::get_if<OpResult>(&graph.values[id->value].origin) : nullptr;
+            return origin && expression_arms->Covers(arm.entry, origin->op);
           };
           if (!proven(yes, *consequent) || !proven(no, *alternate)) continue;
         }

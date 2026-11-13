@@ -4154,3 +4154,20 @@ conditional binding reads the saved symbol rather than sharing an AST node or
 repeating an effectful expression. Preserve the transport's original typed
 placement; its independent use census remains authoritative. Existing
 exception, effect-order and identity obligations remain unchanged.
+
+
+## Ordinary expression RHS under a retained Reference
+
+The retained-test/keep-edge conditional path no longer requires a literal
+allocation for every non-snapshot RHS. A verified phi-input root can use the
+common dominated-event census: the entire arm must equal that native expression
+forest, while control, original exits, evaluation order and exception proofs
+remain required. This is a root ownership proof rather than a scalar opcode
+whitelist. The prior literal fast path remains without additional patterns.
+Phi edges now query the already-solved ReferenceArguments value ancestry,
+removing the loss of ownership solely caused by an extra register/phi join.
+The same truth/keep-edge consumer proof now covers the projected conditional
+representation in staged arrays. It does not depend on the presence of a final
+member call. Additional observations still refuse, and indexed construction
+still requires its original initializer/storage proof. Embedded native values
+and saved phased snapshots are distinguished by expression and consumer identity.

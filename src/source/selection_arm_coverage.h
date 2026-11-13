@@ -6,7 +6,7 @@
 namespace abcd::source {
 // A census of already native evaluation ownership, not relocation permission.
 // Requires verified normal SSA, evaluation and selection correspondence. The
-// dominated arm must contain exactly the allocation's native expression events;
+// dominated arm must contain exactly the root's native expression events;
 // the consumer still proves original exit, order, scope and exception behavior.
 // One indexed forest serves all arms, including nested constructions. No query
 // walks an expression, CFG range or dominator chain.
@@ -18,7 +18,7 @@ class SelectionArmCoverage {
   SelectionArmCoverage& operator=(const SelectionArmCoverage&) = delete;
   SelectionArmCoverage(SelectionArmCoverage&&) = delete;
   SelectionArmCoverage& operator=(SelectionArmCoverage&&) = delete;
-  [[nodiscard]] bool Covers(analysis::EdgeId entry, analysis::OpId allocation) const;
+  [[nodiscard]] bool Covers(analysis::EdgeId entry, analysis::OpId root) const;
  private:
   struct Events {
     std::size_t count = 0;
