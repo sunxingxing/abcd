@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：成员参数中的构造森林（2026-11-13，Codex）
+
+- 接续 `b69c6dc0`。一次成员调用的参数可能包含通过普通调用或构造器连接的
+  多个字面量组，例如 `{params: new Map([[key, selected]])}`。原实现遇到第二个
+  组即拒绝；现收集同一 eager consumer tree 内全部独立组，保留每组真实的
+  唯一外部消费和所有字段归属，再由同一个区间证明逐一消费分配、字段与选择。
+  不按构造器名称、opcode片段、固定选择数量或样例形状恢复。
+- route-local ConstructionMembers 持有借用视图所需缓冲；持久计划不保存这些
+  span。原始字段排序后合并，域内构造位图支持O(1)成员查询和计费清理。
+  收集O(O+F log(O+1))，合并O(F log(F+1))，新增O(A+F)存储；原有所有权、
+  副作用、异常顺序及索引DefineOwnProperty义务不变。
+- 新增 `reference_construction_forest` 四种 pinned 编译配置；旧构建四种均
+  CallPlanError:4拒绝，新构建全部完整，各 **1,728场景 / 3变异**。检查普通调用、
+  构造器、多个兄弟组、可选base、receiver、抛出身份、构造期间callee/条件变化。
+  原生单参数200/201/400/800组工作量 **2,593,201 / 2,605,879 / 5,214,436 /
+  10,494,912**，并覆盖复制、寄存器偏移、拆块、外来副作用、缺失证明反例及
+  规划精确/不足的字节与工作预算。
+- 最终编译执行差分 **97组 / 253 ABC（55.893秒）**；固定回归 **67/67
+  （78.04秒）**；专项原生 **2/2（3.35秒）**。
+- 最终 big.abc **13,974条**：完整源码 **12,257**、拒绝 **1,662**、非执行55。
+  相对上一提交 **新增3、回退0、已有完整源码字节变化0**；新增 Refresh、
+  CardStrategySmallRefreshComponent 和 FoldTabItemVM，全部发布源码语法通过。
+  最终 FoldTabItemVM 实际 `buildModel` 捕获回调 **3,744场景 / 3变异**通过，
+  使用受控依赖；不是整个应用运行验收。
+- 三分片导出/合并/语法 **315.0秒**，三进程峰值 RSS 保守合计
+  **711,163,904字节**，低于1,000,000,000上限。仍未达到完整开发迭代五分钟目标。
+  CLI SHA-256 `3037547e8cb23e3f1f4ca59f6be70d09df8b36f28c569b21c770bf277259ef12`；
+  输入SHA-256仍为 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+  正式证据根 `build/review/codex-big-nested-construction/final-validation/`。
+- CallPlanError:4首因288→277，但并非11条都完成：目标 WidgetRightRecommendVM
+  的失败推进到 TreePrintError:0。独立 `o.get?.()?.m(1)` 在旧/新构建均打印拒绝，
+  已证实是独立的嵌套可选调用投影组合缺口：内层guarded call缺少完整可选投影。
+  原打印保护保留；下一步补共同投影组合，不能直接删除receiver/guard检查。
+  big.abc整体目标仍未完成，广域corpus/RSS继续暂停。
+
 ## big.abc：普通表达式选择臂与投影逻辑消费者（2026-11-13，Codex）
 
 - 接续 `69757402`。成员参数中保留值与普通 getter/调用/拼接 RHS 的选择，

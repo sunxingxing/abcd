@@ -700,17 +700,20 @@ bool LiteralAllocation(const ValueProgram& graph, const EvaluationPlan& plan, co
   return (object && object->literal) ||
          (index.objects[id.value] && plan.literals->objects[*index.objects[id.value]].indexed_first);
 }
-// The literal argument of a reference route: one aggregate whose fields all
-// belong to the route's consumer tree. Planner and verifier derive it alike.
+// Own the disjoint aggregate groups in one reference operand forest. The
+// selected view borrows these buffers only during this route's interval proof.
+struct ConstructionMembers { std::vector<OpId> allocations, definitions; };
+// Every aggregate field must belong to the same eager consumer tree. Calls and
+// constructors may connect groups without turning their definitions into Set.
 std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const EvaluationPlan& plan,
-    const SelectionIndex& index, std::span<const OpId> owners, TreeCheckBudget& budget) {
+    const SelectionIndex& index, std::span<const OpId> owners, ConstructionMembers& members, TreeCheckBudget& budget) {
   // ReferenceRouteIndex fills each owner range in increasing OpId order.
   // Membership is logarithmic per field, with every comparison charged; do
   // not restore a full owner scan inside the field loop.
   std::optional<SelectedObject> found;
+  std::size_t object_count=0, field_count=0;
   for (const auto owner : owners) {
     budget.Step(); if (!LiteralAllocation(graph, plan, index, owner)) continue;
-    if (found) return {};
     const auto& group = index.groups[owner.value];
     const auto definitions = std::span(index.group_fields).subspan(group.first_field, group.field_count);
     for (const auto field : definitions) {
@@ -726,13 +729,31 @@ std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const E
             budget.Step(); return left < right;
           })) return {};
     }
-    found = SelectedObject{owner, std::span(index.group_objects).subspan(group.first_object, group.object_count),
+    object_count += group.object_count; field_count += group.field_count;
+    if (!found) found = SelectedObject{owner, std::span(index.group_objects).subspan(group.first_object, group.object_count),
         definitions, *index.object_consumers[owner.value], std::get<OpId>(graph.uses[index.object_consumers[owner.value]->value].owner)};
   }
+  if (!found) return {};
+  budget.Array(members.allocations,object_count);budget.Array(members.definitions,field_count);
+  std::size_t objects=0,fields=0;
+  for(const auto owner:owners) {
+    budget.Step();if(!LiteralAllocation(graph,plan,index,owner))continue;
+    const auto& group=index.groups[owner.value];
+    for(const auto allocation:std::span(index.group_objects).subspan(group.first_object,group.object_count)) {
+      budget.Step();members.allocations[objects++]=allocation;
+    }
+    for(const auto field:std::span(index.group_fields).subspan(group.first_field,group.field_count)) {
+      budget.Step();members.definitions[fields++]=field;
+    }
+  }
+  // Groups may interleave through constructors; preserve original event order.
+  budget.Step(field_count*std::bit_width(field_count));
+  std::sort(members.definitions.begin(),members.definitions.end());
+  found->allocations=members.allocations;found->definitions=members.definitions;
   return found;
 }
 struct DomainIndex : SelectionCorridors {
-  std::vector<std::uint8_t> blocks, owners, needed;
+  std::vector<std::uint8_t> blocks, owners, needed, constructed;
   std::vector<OpId> needed_ops;
   std::vector<WorkBlockId> order;
   std::vector<std::uint32_t> starts;
@@ -741,7 +762,7 @@ struct DomainIndex : SelectionCorridors {
   DomainIndex(const ValueProgram& graph, TreeCheckBudget& budget) : SelectionCorridors(graph,budget) {
     budget.Array(blocks, graph.blocks.size()); budget.Array(owners, graph.ops.size());
     budget.Array(values, graph.values.size()); budget.Array(branches, graph.ops.size());
-    budget.Array(needed, graph.ops.size()); budget.Array(needed_ops, graph.ops.size()); needed_ops.clear();
+    budget.Array(needed, graph.ops.size()); budget.Array(constructed, graph.ops.size()); budget.Array(needed_ops, graph.ops.size()); needed_ops.clear();
     budget.Array(order, graph.blocks.size()); order.clear();
     budget.Array(starts, graph.blocks.size());
 
@@ -875,6 +896,7 @@ class Domain {
     if (object_) {
       index_.owners[last_owner_.value] = 1;
       for (const auto field : object_->definitions) index_.owners[field.value] = 1;
+      for(const auto allocation:object_->allocations) {budget_.Step(2);Require(!index_.constructed[allocation.value]);index_.constructed[allocation.value]=1;}
     }
     for (const auto owner : chain_) { budget_.Step(); index_.owners[owner.value] = 1; }
     Dependencies();
@@ -892,6 +914,7 @@ class Domain {
     if (object_) {
       index_.owners[last_owner_.value] = 0;
       for (const auto field : object_->definitions) index_.owners[field.value] = 0;
+      for(const auto allocation:object_->allocations) index_.constructed[allocation.value]=0;
     }
     for (const auto owner : chain_) index_.owners[owner.value] = 0;
   }
@@ -1082,7 +1105,7 @@ class Domain {
         (op.block != graph_.ops[last_owner_.value].block || op.order <= graph_.ops[last_owner_.value].order);
   }
   bool Object(OpId id) const {
-    return object_ && selections_.object_roots[id.value] == object_->allocation;
+    return index_.constructed[id.value];
   }
   const ValueProgram& graph_; const EvaluationPlan& plan_;
   const SelectionIndex& selections_;
@@ -1412,13 +1435,14 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
     budget.Step();const OpId call{static_cast<std::uint32_t>(i)};
     const auto property=MemberProperty(graph,plan,call);
     if(!property || MemberReferenceInline(graph,plan,call,*property))continue;
+    ConstructionMembers construction;
     std::optional<SelectedObject> object; bool literal=false; bool found=false;
     for(const bool through:{false,true}) {
       const auto& references=through?literal_references:plain_references;
       if(references.roots[i]!=call || !ReferenceRoute(graph,regions,references,domain_index,call,route,budget))continue;
       if (!std::all_of(route.begin(), route.end(), [&](const auto* region) { return ready(*region); })) continue;
       selected.clear();
-      object=through?ReferenceObject(graph,plan,index,references.Owners(call),budget):std::nullopt;
+      object=through?ReferenceObject(graph,plan,index,references.Owners(call),construction,budget):std::nullopt;
       if(through && !object)continue;
       if(!Domain(graph,plan,index,route,intervals,domain_index,used,budget,object,references.Owners(call),call).Build(selected))continue;
       if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;}))continue;
@@ -1736,13 +1760,14 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
         (!pending_joint_calls.empty() && pending_joint_calls[i])) continue;
     // The plain consumer tree keeps every earlier decision; only when it fails
     // is the tree through a literal argument's fields tried.
+    ConstructionMembers construction;
     std::optional<SelectedObject> object; bool literal=false; bool found=false;
     for (const bool through : {false, true}) {
       const auto& references = through ? literal_references : plain_references;
       if(references.roots[i]!=call || !ReferenceRoute(graph,regions,references,domain_index,call,route,budget)) continue;
       if (!std::all_of(route.begin(), route.end(), [&](const auto* region) { return construction_ready(*region); })) continue;
       selected.clear();
-      object = through ? ReferenceObject(graph,plan,index,references.Owners(call),budget) : std::nullopt;
+      object = through ? ReferenceObject(graph,plan,index,references.Owners(call),construction,budget) : std::nullopt;
       if (through && !object) continue;
       if(!Domain(graph,plan,index,route,intervals,domain_index,empty_used,budget,object,references.Owners(call),call).Build(selected)) continue;
       if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;})) continue;
@@ -1846,7 +1871,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
         const auto& placement=plan.operations[region.branch.value];
         Require(placement.kind==EvaluationKind::kLogicalValue && placement.consumer==index.consumers[region.branch.value].InlineUse() && !placement.temporary);
       }
-      const auto object=proof.literal?ReferenceObject(graph,plan,index,references.Owners(proof.call),budget):std::nullopt;
+      ConstructionMembers construction;
+      const auto object=proof.literal?ReferenceObject(graph,plan,index,references.Owners(proof.call),construction,budget):std::nullopt;
       Require(!proof.literal || object.has_value());
       if (object) for (const auto allocation : object->allocations) {
         budget.Step(); objects[allocation.value] = 1;

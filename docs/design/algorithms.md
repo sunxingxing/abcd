@@ -5809,3 +5809,28 @@ phased values retain the snapshot verification path. Consumer tests cover wrong
 edges, foreign observations and exact/one-short byte/work budgets. The four pinned
 fixtures also exercise 1,537 array scenarios each: optional receivers, getter and
 setter ordering, thrown identity, fresh arrays/objects and own-property descriptors.
+
+## Reference construction forests
+
+A single member-call argument may contain disjoint literal groups linked by
+ordinary calls or constructors, e.g. `{params: new Map([[key, selected]])}`.
+Reference recovery collects all groups whose unique external uses and every
+original field belong to the same indexed eager consumer tree. It no longer
+requires exactly one group. The interval proof still consumes each allocation,
+field and selection exactly once in original effect/exception order; indexed
+writes retain their own-definition semantics. No constructor name is special.
+
+The borrowed SelectedObject view uses route-local ConstructionMembers buffers;
+the buffers outlive each route interval check and publication copies no spans into
+the persistent plan. Groups are disjoint. Collection costs O(O + F log(O+1)),
+merging original field order O(F log(F+1)), and storage O(A+F), where O is the
+owner range, A allocations and F fields. A shared per-operation domain bitmap
+makes construction membership O(1), with charged marking/cleanup and no repeated
+ancestor walks. This retains the existing interval/value-flow complexity.
+
+Tests exercise ordinary calls, constructors, siblings, optional bases, receiver
+and exception identity, mutations during construction and own-property order.
+Native graphs have 200/201/400/800 groups in one argument, copies, shifted
+registers, split corridors and foreign effects; an omitted construction proof
+fails independent verification. Exact/one-short planner work and byte budgets
+are checked. No dependency, provenance or license change.
