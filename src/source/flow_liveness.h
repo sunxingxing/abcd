@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_FLOW_LIVENESS_H_
 #include "recovery_flow.h"
 namespace abcd::source {
+class FlowDefinitionIndex;
 struct LiveBinding {
   FlowPoint point;
   SymbolId binding;
@@ -43,5 +44,9 @@ struct FlowDemand {
 // Extra incoming-value queries are proof roots, never observable demand.
 [[nodiscard]] std::variant<FlowLiveness,TreeStructureError> AnalyzeFlowLiveness(
     const RecoveryFlow&,analysis::SemanticBudget = {}, std::span<const LiveBinding> queries = {});
+// Explicit batch mode; the index belongs to this exact unchanged flow.
+[[nodiscard]] std::variant<FlowLiveness,TreeStructureError> AnalyzeFlowLiveness(
+    const RecoveryFlow&, const FlowDefinitionIndex&, analysis::SemanticBudget = {},
+    std::span<const LiveBinding> queries = {});
 }
 #endif

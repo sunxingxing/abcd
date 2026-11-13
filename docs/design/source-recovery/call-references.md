@@ -694,3 +694,38 @@ live big.abc 方法3958840中，op145/150/153的快照均为slot0 <- value16
 及短一个单位的拒绝；规模为0/1/200/201/400/800。独立小型两两测试 oracle
 检验等价类，生产没有两两快照比较。定向 exception_copies、phase_composition
 和编译共享调用边界测试通过，日志见上述 review 目录的 tests.json。
+
+
+### 正常结果保存规划与原始图证明（2026-11-13）
+
+`BuildExceptionResultStages` 消费已验证的 phased SSA、异常副本和别名，以及调用者
+提供的真实 invocation entry。对每个规范 OpResult/保存槽组合提出私有写入，放在
+该结果的真实 Commit；随后把全部槽的 throw 查询同时交给公共稀疏活跃性与到达
+定义分析。入口未初始化、缺失观察或任何竞争值使该槽标记 Unproven；只发布
+所有 throw 查询均相符的槽的写入。不是逐槽遍历CFG，也不按样例、PC、操作编号
+或寄存器顺序恢复。只依赖原始 Before/Commit 的语义身份。
+
+当前候选覆盖有正常 Commit 的 OpResult。直接字面量、入口值、phi 等其他来源
+没有初始化/写入放置方案时明确 Unproven，这是规划表示缺口，不能称为语言限制。
+结果仅证明原始图中的私有槽状态；没有证明表达式搬移、共享结果的所有后续使用、
+源语句执行次数或可见绑定生命周期。尚未接入 EvaluationPlan/源码生成，不能据此
+放宽 SameCatch 或多个 use 的融合条件。
+
+`FlowDefinitionIndex` 为公共活跃性/到达定义分析提供显式批量定义模式。同一点的
+不同绑定在 outgoing edges 一起可用；该点的查询仍读 incoming state。一个点上
+同一绑定的重复定义拒绝，因为没有可解释的提交顺序。旧入口继续使用单 event
+定义，签名和行为保持；索引必须与求解的不可变 flow 一致。
+
+初版把多个槽写入展开为控制节点链，200/400规模测试揭示人为的二次活跃性增长，
+已移除这种表示。现在原始B个块仍是B个流节点，所有定义以(point,binding)索引。
+1/200/201/400/800正常顺序工作量为264/120379/121572/264684/577481；反向编号和
+竞争值变体亦通过小于三倍的倍增检查。循环重初始化可证明，绕过初始化造成的旧
+状态需求拒绝；精确预算及少一个单位、字面量缺口、正常/异常分叉和同点incoming
+查询都有原生测试。见exception_result_stages_test。
+
+最终本地诊断：big.abc方法3958840的slot0为Proven，两个写入分别为
+value16/producer6/Commit13及value44/producer153/Commit307；分析预算91,554字节、
+14,415工作单位（不是进程RSS）。默认优化最小样例亦证明slot0，两写入在Commit3
+和Commit23。6项定向原生回归18.68秒通过，默认/O0编译边界0.725秒通过；记录
+仍拒绝完整输出。证据见`build/review/codex-big-result-stages/`，该诊断不是源码执行
+差分或Ark/device验收，没有增加完整记录数。

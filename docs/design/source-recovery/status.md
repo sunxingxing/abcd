@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：正常结果保存规划及批量定义证明（2026-11-13）
+
+- 新增ExceptionResultStages：使用原始Commit放置私有槽写入，用共同稀疏活跃性/
+  到达定义同时检查所有throw状态。缺失、竞争或无放置方案的槽明确Unproven。
+- big.abc方法3958840的slot0在原图上证明通过：value16在Commit13保存，
+  value44在Commit307保存；默认优化最小样例也通过同类原图证明。尚未接入
+  表达式归属和源码生成，仍拒绝完整输出，不能视为新增完整恢复。
+- FlowDefinitionIndex支持同一点多个定义，incoming查询保持旧值，outgoing
+  获得新值；消除了初版串联槽写入造成的二次活跃性增长。200/201/400/800
+  正序工作量120379/121572/264684/577481；反向编号、竞争来源、循环、精确
+  预算与少一预算检查通过。直接字面量/入口/phi来源仍是明确的规划表示缺口。
+- 重新配置CMake，编译新增规划及公共flow_liveness/flow_definitions，重建静态库，
+  重新链接6项原生测试与abc_structure。6/6定向原生回归18.68秒通过；默认/O0
+  共享调用边界0.725秒通过。未作全量构建、big导出或RSS复测，暂停广泛语料未恢复。
+- 证据：`build/review/codex-big-result-stages/{tests.json,native.log,metrics.log,catch-values.log}`。
+  当前完整计数仍以74997b03验收为准：12,327完整/1,592拒绝/55非执行。下一步
+  将这些已证明的正常提交与共享结果赋值接入源表达式，再做独立源流验证。
+
 ## 当前推进：可查询异常快照与正常完成更新边界（2026-11-13）
 
 - 已实现类型化 `ExceptionSnapshotIndex`，保留去重后的槽/规范操作数内容；既有
