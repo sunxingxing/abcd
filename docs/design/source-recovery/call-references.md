@@ -667,3 +667,30 @@ Diagnostic evidence:`build/review/codex-big-call-after-loop/` contains the origi
 instructions, typed operation/use/placement trace, corridor snapshot results,
 paired minimal reproduction and boundary-test log. No production change or
 new complete record is claimed by this investigation.
+
+
+### 可查询的异常快照索引（2026-11-13）
+
+`BuildExceptionSnapshotIndex` 与既有 `IndexExceptionSnapshots` 共用同一精确
+驻留算法。新索引使用 `ExceptionSnapshotId`，保留每个操作的快照编号，以及每个
+不同快照按 CatchSlotId 排序的规范操作数。空快照有编号；没有异常出口的操作没有
+编号。别名解析、未 staging 的副本排除和操作数类型区分均保持原有契约。
+重复快照只保留一份内容；内容存储先计数再分配，结果和临时空间都计入预算。
+只比较编号的现有调用者不分配内容表，保持原有预算计费和比较行为。
+
+这是原始异常状态的公共查询表示，不是移动赋值的证明，也没有放宽 SameCatch。
+下一步可用它建立“正常完成后更新保存槽”的候选，再由原始可用性、源表达式
+执行顺序、逐 throw 到达定义及执行次数证明验证；不得把结果产生位置本身当成
+赋值可移动的充分条件。
+
+live big.abc 方法3958840中，op145/150/153的快照均为slot0 <- value16
+（producer6），op157为slot0 <- value44（producer153）。这确认差异是同一个
+槽的正常完成更新，不是缺失 handler 或额外槽。诊断工具的ID过滤仅存在于
+`build/review/codex-big-catch-snapshot-index/probe.py`，没有进入生产恢复逻辑。
+该记录仍拒绝；不是新增完整恢复。
+
+原生测试覆盖副本顺序置换、槽排序、别名、未 staging 副本、同位但不同类型的
+整数/浮点常量、空快照与无出口、无异常副本计划、重复驻留、精确工作/内存预算
+及短一个单位的拒绝；规模为0/1/200/201/400/800。独立小型两两测试 oracle
+检验等价类，生产没有两两快照比较。定向 exception_copies、phase_composition
+和编译共享调用边界测试通过，日志见上述 review 目录的 tests.json。
