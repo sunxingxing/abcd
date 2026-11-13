@@ -6,6 +6,13 @@
 #include "abcd/analysis/function_creation_sites.h"
 
 namespace abcd::source {
+struct ObjectCreationContexts;
+struct ObjectDefinedMember {
+  analysis::IrRevision revision;
+  analysis::OpId allocation, creation, definition;
+  abc::PoolIndex key;
+  abc::ClassMethodKind kind;
+};
 enum class CreationContextError : std::uint8_t {
   kSite, kProfile, kRole, kKind, kName, kSignature, kResourceLimit, kWorkLimit
 };
@@ -28,6 +35,15 @@ class CreationTreeContext {
       const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites& sites,
       analysis::FunctionSiteId site, RouteInputIdentity identity, analysis::SemanticBudget budget = {},
       CreationContextMode mode = CreationContextMode::kFunction);
+  // Batch: original creation and the separately proved object installation.
+  // The resulting name is the post-install runtime name, not a guessed key.
+  [[nodiscard]] static std::variant<ObjectCreationContexts, CreationContextFailure> ResolveObjectMembers(
+      const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+      const abc::MethodLookup&, const analysis::MethodRoleIndex&,
+      const analysis::FunctionCreationSites&, ClassCreator,
+      std::span<const MemberDefinitionSite>, RouteInputIdentity,
+      analysis::SemanticBudget = {});
+  const ObjectDefinedMember* ObjectDefinition() const { return object_ ? &*object_ : nullptr; }
   const RouteInputIdentity& Identity() const { return identity_; }
   const analysis::FunctionCreationSite& Site() const { return site_; }
   abc::MethodPosition Position() const { return site_.resolved.position; }
@@ -47,6 +63,17 @@ class CreationTreeContext {
   CallableKind callable_ = CallableKind::kFunction;
   std::uint64_t work_ = 0;
   std::optional<ConcurrentMetadata> concurrent_;
+  std::optional<ObjectDefinedMember> object_;
+};
+struct ObjectCreationMember {
+  analysis::OpId creation;
+  std::optional<CreationTreeContext> context;
+};
+struct ObjectCreationContexts {
+  analysis::IrRevision revision;
+  std::vector<ObjectCreationMember> members;  // Sorted by original working creation.
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
 };
 }  // namespace abcd::source
 #endif

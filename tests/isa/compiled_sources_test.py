@@ -181,18 +181,6 @@ class CompiledSources(unittest.TestCase):
      abc,source=ROOT/fixture['path'],ROOT/fixture['source']
      self.assertEqual(sha(abc),fixture['sha256']);self.assertEqual(sha(source),fixture['source_sha256'])
      subprocess.run(['node',harness,source],check=True,capture_output=True)
-     for expected in fixture.get('family_roots',[]):
-      inspected=subprocess.run([BUILD/'abc_semantic',abc,str(expected['method']),'--conditional-family'],text=True,capture_output=True)
-      self.assertIn(inspected.returncode,(0,1))
-      family=json.loads(inspected.stdout)
-      self.assertTrue(family['family_prepared'])
-      members=family['family_members'];self.assertEqual(len(members),expected['members'])
-      root=members[0];self.assertEqual(root['method'],expected['method'])
-      self.assertEqual(root['object_descriptor_sites'],expected['sites'])
-      self.assertEqual(root['object_descriptor_properties'],expected['properties'])
-      self.assertEqual(root['object_descriptor_events'],expected['events'])
-      self.assertEqual(root['accessor_objects'],1);self.assertEqual(root['primitive_objects'],0)
-      self.assertEqual([edge['captures'] for edge in root['children']],expected['captures'])
      out=Path(temporary)/str(i)
      subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
      records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
@@ -269,6 +257,20 @@ class CompiledSources(unittest.TestCase):
      abc,source=ROOT/fixture['path'],ROOT/fixture['source']
      self.assertEqual(sha(abc),fixture['sha256']);self.assertEqual(sha(source),fixture['source_sha256'])
      subprocess.run(['node',harness,source],check=True,capture_output=True)
+     for expected in fixture.get('family_roots',[]):
+      inspected=subprocess.run([BUILD/'abc_semantic',abc,str(expected['method']),'--conditional-family'],text=True,capture_output=True)
+      self.assertIn(inspected.returncode,(0,1))
+      family=json.loads(inspected.stdout)
+      self.assertTrue(family['family_prepared'])
+      members=family['family_members'];self.assertEqual(len(members),expected['members'])
+      root=members[0];self.assertEqual(root['method'],expected['method'])
+      self.assertEqual(root['object_descriptor_sites'],expected['sites'])
+      self.assertEqual(root['object_descriptor_properties'],expected['properties'])
+      self.assertEqual(root['object_descriptor_events'],expected['events'])
+      self.assertEqual(root['accessor_objects'],1);self.assertEqual(root['primitive_objects'],0)
+      self.assertEqual([edge['captures'] for edge in root['children']],expected['captures'])
+      self.assertEqual([''.join(chr(c) for c in child['object_runtime_name_utf16']) for child in members[1:]],expected['names'])
+      self.assertEqual([child['object_member_kind'] for child in members[1:]],expected['kinds'])
      out=Path(temporary)/str(i)
      subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
      records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]

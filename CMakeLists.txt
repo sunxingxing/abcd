@@ -230,7 +230,7 @@ target_sources(abcd_source PRIVATE src/source/tree_constants.cc src/source/cell_
 target_sources(abcd_source PRIVATE src/source/syntax_resolution.cc)
 target_sources(abcd_source PRIVATE src/source/derived_value_states.cc src/source/implicit_constructor.cc src/source/constructor_forwarding.cc)
 target_sources(abcd_source PRIVATE src/source/effect_order.cc src/source/caller_exit.cc src/source/class_definitions.cc src/source/class_definition_projection.cc src/source/defined_member_context.cc src/source/class_initializers.cc src/source/class_initializer_projection.cc src/source/class_prototype.cc src/source/class_initializer_file.cc src/source/class_tree_context.cc src/source/constructor_tree_context.cc src/source/derived_projection.cc src/source/class_tree.cc)
-target_sources(abcd_source PRIVATE src/source/creation_tree_context.cc src/source/concurrent_context.cc src/source/sendable_metadata.cc src/source/sendable_class.cc src/source/sendable_types.cc src/source/shared_module.cc src/source/concurrent_completion.cc src/source/concurrent_async.cc src/source/concurrent_directive.cc src/source/concurrent_tree.cc src/source/concurrent_references.cc src/source/concurrent_boundary.cc)
+target_sources(abcd_source PRIVATE src/source/creation_tree_context.cc src/source/object_creation_context.cc src/source/concurrent_context.cc src/source/sendable_metadata.cc src/source/sendable_class.cc src/source/sendable_types.cc src/source/shared_module.cc src/source/concurrent_completion.cc src/source/concurrent_async.cc src/source/concurrent_directive.cc src/source/concurrent_tree.cc src/source/concurrent_references.cc src/source/concurrent_boundary.cc)
 target_sources(abcd_source PRIVATE src/source/rest_ownership.cc)
 target_sources(abcd_source PRIVATE src/source/function_input.cc)
 target_sources(abcd_source PRIVATE src/source/function_values.cc)
@@ -2160,6 +2160,17 @@ if(BUILD_TESTING)
     add_test(NAME isa_object_accessor_syntax_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_accessor_syntax_test.py
       $<TARGET_FILE:object_accessor_syntax_test>)
+  endif()
+  add_executable(object_creation_context_test tests/unit/source/object_creation_context_test.cc)
+  target_include_directories(object_creation_context_test PRIVATE tests/support)
+  target_link_libraries(object_creation_context_test PRIVATE abcd_source)
+  add_test(NAME object_creation_context_test COMMAND object_creation_context_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/buffered_object_accessors)
+  if(Python3_Interpreter_FOUND AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    add_test(NAME object_creation_context_scale_test COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_creation_context_scale_test.py
+      $<TARGET_FILE:object_creation_context_test>
+      /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc)
   endif()
   add_executable(object_descriptors_test tests/unit/source/object_descriptors_test.cc)
   target_include_directories(object_descriptors_test PRIVATE tests/support)

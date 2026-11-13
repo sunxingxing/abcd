@@ -35,6 +35,10 @@ class FunctionContext {
   explicit FunctionContext(ClassTreeContext value) : context_(std::move(value)) {}
   explicit FunctionContext(CreationTreeContext value) : context_(std::move(value)) {}
   explicit FunctionContext(EntryTreeContext value) : context_(std::move(value)) {}
+  const ObjectDefinedMember* ObjectDefinition() const {
+    const auto* context = std::get_if<CreationTreeContext>(&context_);
+    return context ? context->ObjectDefinition() : nullptr;
+  }
   const EntryTreeContext* EntryContext() const { return std::get_if<EntryTreeContext>(&context_); }
   const ClassTreeContext* ClassContext() const { return std::get_if<ClassTreeContext>(&context_); }
   const analysis::ClassMethodSite* ClassSite() const {

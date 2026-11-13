@@ -277,10 +277,35 @@ check explicit overwritten-method events, input permutations, key aliases,
 multiple allocations, empty input and 200/201/400/800 growth.
 
 The file adapter already owns the reduced state, so its actual family plans now
-retain these events. Default/O0 create/replace checks require seven/eight events
-respectively, alongside the existing method/capture checks. Their source remains
+retain these events. Corrected default/O0 create/replace checks require seven events each, alongside
+three child methods and their captures. The compiler removes the overwritten
+first getter in replace; this fixture does not exercise a retained overwritten
+creation. Earlier assertions were misplaced in another test and did not run. Their source remains
 refused. Final descriptor equality alone cannot authorize dropping an overwritten
 method, relocating a creation, replacing a seed with a primitive, or changing
 its runtime name. Source property mapping must additionally account for every
 original creation, capture and installation, including the accessor kind/name
 established by installation rather than creation metadata alone.
+
+## Installed member contexts
+
+CreationTreeContext::ResolveObjectMembers rederives the shared object projection
+once, resolves unique pool keys once, then checks every actual method occurrence
+against its original instruction and metadata/frame context. It retains a typed
+ObjectDefinedMember (revision, allocation, creation, definition, key, kind).
+Family preparation consumes each context once by creation ID; captures and super
+home requirements still use their original proofs. The batch includes temporary
+and retained capacities and work, with sorted indexes rather than per-child graph
+walks. It does not authorize source relocation or descriptor publication.
+
+For the currently supported false name-setting flag, the pinned runtime changes
+GETTER/SETTER kind at installation. JSFunction::NameGetter returns an empty parsed
+metadata name immediately; otherwise it prepends `get ` or `set `. See
+[js_function.cpp at the pinned runtime revision](https://github.com/openharmony/arkcompiler_ets_runtime/blob/f04900cf951c66c2ea18b2bab5b591d5336c34b9/ecmascript/js_function.cpp#L361).
+The context verifies the parsed base name against the resolved key and getter
+zero/setter one frame parameter, and records the resulting runtime name. It does
+not inherit class-only key restrictions or require setter length beyond existing
+candidate discovery. Empty-name native source equivalence remains a gap: native
+JavaScript syntax would produce a prefixed name, so no output is authorized by
+this context alone. Non-ASCII metadata parsing and true name-setting flags remain
+existing representation gaps.
