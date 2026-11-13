@@ -23,3 +23,13 @@ Recovery needs a shared selection/construction proof or a separately justified
 private-allocation scheduling projection, with original control, effect order,
 iterator exceptions and result freshness retained. No source/name/layout dispatch
 or unconditional removal of the operand check is justified by this fixture.
+
+
+The `early.js` control computes the selected iterable before the destination
+array allocation. Both default/O0 produce complete source and pass the same 129
+case differential oracle. `late_available.js` allocates the empty fallback before
+the destination array, but leaves the selection itself after that allocation;
+both modes still refuse. Thus the missing obligation is late selected-value
+ownership, even when every arm value is already available; it is not specific to
+an allocating fallback. The successful controls are mandatory complete outputs,
+not optional refusals, and do not imply the original late-selection case works.
