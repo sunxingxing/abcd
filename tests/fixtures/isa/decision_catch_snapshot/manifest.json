@@ -81,7 +81,7 @@
         "--output=tests/fixtures/isa/decision_catch_snapshot/unresolved-default.abc",
         "tests/fixtures/isa/decision_catch_snapshot/unresolved.js"
       ],
-      "gap": "Nested mixed predicate branch ownership remains refused by independent TreeFlow."
+      "gap": "Historical nested-selection refusal, now covered by selection_catch_snapshot."
     },
     {
       "path": "tests/fixtures/isa/decision_catch_snapshot/multiple-default.abc",
@@ -97,7 +97,7 @@
         "--output=tests/fixtures/isa/decision_catch_snapshot/multiple-default.abc",
         "tests/fixtures/isa/decision_catch_snapshot/multiple.js"
       ],
-      "gap": "Two catch-visible await results reach a source-variable projection refusal."
+      "gap": "Historical multiple-await refusal, now covered by multiple_catch_snapshot."
     }
   ]
 }

@@ -5441,3 +5441,38 @@ there is no new dependency or license. Native 200/201/400/800 tests cover scalin
 exact/short budgets, multiple saves, repetition, bypass, true throw and cycles.
 The compiler-paired `multiple_catch_snapshot` suite covers actual source output
 and runtime ordering, independently of the native execution-count unit tests.
+
+### Shared catch saves in selected expression subtrees
+
+Native logical/conditional values can contain a shared catch snapshot whose
+entry is inside one selected operand. Ordinary statement scheduling of a
+selection's path previously appended that save to the outer draft. Independent
+TreeFlow correctly rejected the resulting extra statement; relaxing that
+ownership check would preserve an incorrectly placed save.
+
+The builder marks selected expression descendants with one memoized ownership
+walk. For a certified shared group's root in that domain, it creates native
+comma prefixes and rewrites parent expression edges. The original operation
+expression remains the same ID. Already embedded entries no longer emit a
+second statement or decision prefix. The common child visitor preserves
+constness and supplies mutable slots only to this explicit rewrite.
+
+Fresh TreeEdgeFlow builds its own parent index and recovers prefixes from actual
+syntax, checked original copy origins and the group's exact assignment order.
+It checks unique ownership, private bindings and unchanged value identity;
+ordinary local saves are not reclassified as shared. A typed expression-indexed
+value map lets selection and operand consumers verify the value beneath a
+checked prefix. It grants no effect-motion permission. Existing original
+correspondence, source-flow availability, handler, reaching-definition and
+bidirectional execution-count checks remain mandatory.
+
+For N expressions, E child occurrences, L selection roots and S shared saves,
+marking, rewriting and independent indexing take O(N+E+L+S) work and O(N+S)
+space. Each expression's children are expanded once even when selection roots
+share identity. The old and expanded expression arena capacities, all indexes
+and retained value map are budgeted. No dependency, license or opcode-layout
+rule is added; this uses the existing native sequence and shared-stage proof.
+Native tests cover copies, register choices, split control paths, nested lazy
+selection, invalid comma order/hoisting, exact/short budgets and 200/201/400/800.
+The larger nested 800-group fixture verifies refusal at 128 MiB, then measures
+scaling with a separate 256 MiB test budget; production budgets are unchanged.

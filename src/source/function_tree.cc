@@ -1,3 +1,4 @@
+#include "expression_children.h"
 #include "function_tree.h"
 #include "native_arguments.h"
 #include "class_inner_scope.h"
@@ -319,6 +320,7 @@ class TreeBuilder {
     tree_.origins = std::move(forest_.origins);
     tree_.origin_parts = std::move(forest_.origin_parts);
     Reserve();
+    EmbedSelectionStages();
     if (enumeration_) { Grow(enumeration_drafts_, enumeration_->loops.size()); enumeration_drafts_.resize(enumeration_->loops.size()); Grow(enumeration_parents_, enumeration_->loops.size()); enumeration_parents_.resize(enumeration_->loops.size()); }
     if(iteration_) {
       Grow(iteration_drafts_,iteration_->loops.size());iteration_drafts_.resize(iteration_->loops.size());
@@ -677,18 +679,20 @@ class TreeBuilder {
       Require(graph_.ops.size() <= kMaxId - control_.nodes.size(), Error::kResourceLimit);
       Require(control_.nodes.size() <= (kMaxId - graph_.ops.size()) / kDecisionExpressionSlots, Error::kResourceLimit);
       decision_expressions = graph_.ops.size() + kDecisionExpressionSlots * control_.nodes.size();
-      // A shared snapshot can save several catch bindings at one operation.
-      // Account for every possible RHS comma once, not one per operation.
-      Require(evaluation_.exception_emission.assignments.size() <= kMaxId - decision_expressions, Error::kResourceLimit);
-      decision_expressions += evaluation_.exception_emission.assignments.size();
       if (decision_copies_) {
         Require(control_.nodes.size() <= (kMaxId - decision_expressions) / kDecisionCopyExpressionSlots, Error::kResourceLimit);
         decision_expressions += kDecisionCopyExpressionSlots * control_.nodes.size();
         Require(forest_.edge_assignments.size() <= kMaxId - decision_expressions, Error::kResourceLimit);
         decision_expressions += forest_.edge_assignments.size();
       }
-      Require(decision_expressions <= kMaxId - symbols - tree_.expressions.size(), Error::kResourceLimit);
     }
+    // Shared saves can live in native selected operands even without a control
+    // decision node. Reserve every slot once, alongside all other tree growth.
+    if (decisions || !logicals_.empty()) {
+      Require(evaluation_.exception_emission.assignments.size() <= kMaxId - decision_expressions, Error::kResourceLimit);
+      decision_expressions += evaluation_.exception_emission.assignments.size();
+    }
+    Require(decision_expressions <= kMaxId - symbols - tree_.expressions.size(), Error::kResourceLimit);
     const auto staging = decisions && !exceptions_ ? control_.nodes.size() : 0;
     Require(staging <= kMaxId - symbols && tree_.names.size() <= kMaxId - symbols - staging &&
         tree_.origins.size() <= kMaxId - symbols - synthetic - staging &&
@@ -1217,7 +1221,8 @@ class TreeBuilder {
         Require(BranchCommitAdmissible(evaluation.kind, block.edge_count, block.first_edge), Error::kControl);
         continue;
       }
-      if (exceptions_ && throw_ranges_[id.value]) {
+      if (exceptions_ && throw_ranges_[id.value] &&
+          (embedded_stage_entries_.empty() || !embedded_stage_entries_[id.value])) {
         const auto& range = forest_.throws[*throw_ranges_[id.value]];
         EmitAssignments(forest_.throw_assignments, range.first, range.count, draft);
       }
@@ -1380,7 +1385,7 @@ class TreeBuilder {
         // A certified shared save executes at its original entry inside this
         // lazy RHS. Sequence prefixes preserve the selected execution domain;
         // local saves still need an expression-boundary proof before admission.
-        if (throw_ranges_[id.value]) {
+        if (throw_ranges_[id.value] && (embedded_stage_entries_.empty() || !embedded_stage_entries_[id.value])) {
           const auto& range = forest_.throws[*throw_ranges_[id.value]];
           if (range.count) {
             const auto& emission = evaluation_.exception_emission;
@@ -1436,6 +1441,54 @@ class TreeBuilder {
         decision_roots_.push_back(RootExpression(id, *expression));
       }
       tree_.operations.push_back({id, *expression});
+    }
+  }
+  // Native selected operands keep their own execution domain. Rewrite owned
+  // expression edges, not operation identities; common operand verification
+  // independently recovers the value beneath each certified save prefix.
+  void EmbedSelectionStages() {
+    if (!exceptions_ || evaluation_.exception_emission.groups.empty() || logicals_.empty()) return;
+    const auto size = tree_.expressions.size();
+    std::vector<std::uint8_t> selected, expanded;
+    std::vector<ExprId> pending;
+    Grow(selected, size); selected.resize(size);
+    Grow(expanded, size); expanded.resize(size);
+    Grow(pending, size);
+    const auto admit = [&](ExprId id) { Step(); Require(id.value < size, Error::kOwnership);
+      if (!selected[id.value]) { selected[id.value] = 1; pending.push_back(id); } };
+    for (const auto& region : logicals_) {
+      Step(); if (const auto expression = forest_.operations[region.branch.value]; expression && !expanded[expression->value]) {
+        expanded[expression->value] = 1;
+        VisitExpressionChildren(tree_, tree_.expressions[expression->value].expression, admit);
+      }
+    }
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      Step(); const auto expression = pending[i]; if (expanded[expression.value]) continue;
+      expanded[expression.value] = 1;
+      VisitExpressionChildren(tree_, tree_.expressions[expression.value].expression, admit);
+    }
+    std::vector<std::optional<ExprId>> replacements;
+    Grow(replacements, size); replacements.resize(size);
+    Grow(embedded_stage_entries_, graph_.ops.size()); embedded_stage_entries_.resize(graph_.ops.size());
+    Grow(tree_.expressions, size + evaluation_.exception_emission.assignments.size());
+    for (const auto& group : evaluation_.exception_emission.groups) {
+      Step(); const auto root = forest_.operations[group.root.value];
+      if (!root || !selected[root->value]) continue;
+      Require(!replacements[root->value] && throw_ranges_[group.entry.value], Error::kOwnership);
+      const auto& range = forest_.throws[*throw_ranges_[group.entry.value]];
+      Require(range.count == group.count, Error::kOwnership);
+      auto expression = *root;
+      for (auto i = range.count; i != 0; --i) {
+        Step(); const ExprId next{static_cast<std::uint32_t>(tree_.expressions.size())};
+        tree_.expressions.push_back({SequenceExpr{forest_.throw_assignments[range.first + i - 1], expression},
+            TreeOriginId{graph_.ops[group.root.value].origin.value}}); expression = next;
+      }
+      replacements[root->value] = expression; embedded_stage_entries_[group.entry.value] = 1;
+    }
+    for (std::size_t i = 0; i < size; ++i) {
+      Step(); VisitExpressionChildren(tree_, tree_.expressions[i].expression, [&](ExprId& child) {
+        Step(); if (child.value < size && replacements[child.value]) child = *replacements[child.value];
+      });
     }
   }
   void EmitAssignments(const std::vector<ExprId>& roots, std::uint32_t first,
@@ -2308,6 +2361,7 @@ class TreeBuilder {
   const IncomingCaptureTree* incoming_;
   const ExceptionTreeInput* exceptions_;
   std::vector<std::optional<SymbolId>> catch_symbols_;
+  std::vector<std::uint8_t> embedded_stage_entries_;
   std::vector<std::optional<std::size_t>> catch_ranges_, throw_ranges_;
   RecoveryMode recovery_;
   const ClassInitializerTreeInput* class_input_ = nullptr;

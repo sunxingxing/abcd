@@ -70,7 +70,7 @@ abc::MethodBody Body(unsigned count, bool copies, bool split, bool reverse, unsi
   abc::CatchHandler handler; handler.offset={handler_pc}; handler.length=1;
   body.tries.push_back(region); body.handlers.push_back(handler); return body;
 }
-std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned saved, bool multiple = false) {
+std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned saved, bool multiple = false, bool nested = false) {
   std::vector<std::uint8_t> bytes;
   const auto emit=[&](abc::Opcode op){bytes.push_back(static_cast<std::uint8_t>(op));};
   const auto load=[&](unsigned r){emit(abc::Opcode::kLDA_V8);bytes.push_back(r);};
@@ -87,7 +87,14 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
     if(split){emit(abc::Opcode::kJMP_IMM8);bytes.push_back(2);}
     load(3);read(2);
     if(copies){store(2);load(2);}
-    read(3);emit(abc::Opcode::kISTRUE);
+    read(3);
+    if(nested) {
+      store(2); emit(abc::Opcode::kISTRUE);
+      const auto selected=bytes.size();emit(abc::Opcode::kJNEZ_IMM8);bytes.push_back(0);
+      load(3);read(6);read(3);store(2);
+      bytes[selected+1]=bytes.size()-selected;load(2);
+    }
+    emit(abc::Opcode::kISTRUE);
     const auto second=bytes.size();emit(abc::Opcode::kJEQZ_IMM8);bytes.push_back(0);
     load(3);read(4);
     const auto end=bytes.size();emit(abc::Opcode::kJMP_IMM8);bytes.push_back(0);
@@ -133,7 +140,13 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
   std::vector<ExpressionConstant> constants(graph.ops.size());
   for(std::size_t i=0;i<graph.ops.size();++i)if(const auto* read=std::get_if<ValueNamedRead>(&graph.ops[i].operation))constants[i]=NameId{read->name.value};
   const ExpressionConstants resolved{constants,syntax.names.size(),0};
-  const SemanticBudget allowance{128 * 1024 * 1024}; // Same cap as the surrounding scaling fixtures.
+  constexpr std::size_t kBaseFixtureBytes = 128 * 1024 * 1024;
+  constexpr std::size_t kNestedFixtureBytes = 2 * kBaseFixtureBytes;
+  // Nested cases retain both decision and selection paths. Keep the production
+  // refusal at the smaller budget, then measure the larger synthetic graph.
+  if(nested && count==800)Check(std::get<FunctionTreeFailure>(BuildExceptionFunctionDraft(
+      graph,exceptions,evaluation,syntax,resolved,{kBaseFixtureBytes})).kind==FunctionTreeError::kResourceLimit);
+  const SemanticBudget allowance{nested?kNestedFixtureBytes:kBaseFixtureBytes};
   const auto draft=Take<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved,allowance));
   const auto semantics=Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,draft.tree,resolved,allowance));
   // This fixture constructs the evaluation proof directly to isolate fresh
@@ -147,6 +160,12 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
     if(count==1) {
       auto wrong=draft.tree;auto& comma=std::get<SequenceExpr>(wrong.expressions[i].expression);std::swap(comma.left,comma.right);
       Check(!std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,wrong,resolved)));
+      if(nested && !semantics.flow.staged_values.empty() && semantics.flow.staged_values[i]) {
+        wrong=draft.tree;
+        const auto saved_value=std::get<AssignmentExpr>(wrong.expressions[sequence->left.value].expression).value;
+        wrong.expressions[saved_value.value].expression=SymbolExpr{wrong.parameters.front().symbol};
+        Check(!std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,wrong,resolved)));
+      }
       // Preserve every occurrence but execute the save before the short circuit.
       bool hoisted=false;
       for(std::size_t j=0;j<draft.tree.expressions.size();++j) {
@@ -160,7 +179,10 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
       hoisted_count+=hoisted;
     }
   }
-  Check(prefixes==count*(multiple?2U:1U));
+  if(nested) {
+    Check(prefixes>count*(multiple?2U:1U));
+    Check(std::count_if(semantics.flow.staged_values.begin(),semantics.flow.staged_values.end(),[](const auto& value){return value.has_value();})>=count);
+  } else Check(prefixes==count*(multiple?2U:1U));
   if(count==1)Check(hoisted_count!=0);
   if(count==1 && (multiple || (!copies && !split && saved==0))) {
     const auto build=[&](SemanticBudget budget){return BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved,budget);};
@@ -282,6 +304,14 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
 }
 }
 int main(int argc,char**) {
+  for(bool copies:{false,true})for(bool split:{false,true})for(unsigned saved:{0U,1U})StagedDecision(1,copies,split,saved,false,true);
+  for(unsigned count:{1U,200U,201U})StagedDecision(count,true,true,1,true,true);
+  std::uint64_t nested_work=0;
+  for(unsigned count:{200U,201U,400U,800U}) {
+    const auto work=StagedDecision(count,false,false,0,false,true);
+    if(count>=400)Check(work<3*nested_work);nested_work=work;
+    std::cout<<count<<" nested stage work="<<work<<'\n';
+  }
   for(bool copies:{false,true})for(bool split:{false,true})for(unsigned saved:{0U,1U})StagedDecision(1,copies,split,saved);
   for(unsigned count:{1U,200U,201U})StagedDecision(count,true,true,1,true);
   std::uint64_t previous_stage_work=0;

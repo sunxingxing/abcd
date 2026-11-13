@@ -1,0 +1,70 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/selection_catch_snapshot/calls-default.abc",
+      "sha256": "5396cddd2db522bb5211c13f379a92d73db216c470a44907cbb01a1b2610ee7d",
+      "source": "tests/fixtures/isa/selection_catch_snapshot/calls.js",
+      "source_sha256": "0a8c44422aa6b04e9e733326ccd24d88f9e2f6e51beb18e431ca4c653dc2eb9f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=selection_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--output=tests/fixtures/isa/selection_catch_snapshot/calls-default.abc",
+        "tests/fixtures/isa/selection_catch_snapshot/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/selection_catch_snapshot/calls-o0.abc",
+      "sha256": "77226e9f0a9cf94a4e83be99ccd6447ed6c0cc4474d21a2821700915837021f1",
+      "source": "tests/fixtures/isa/selection_catch_snapshot/calls.js",
+      "source_sha256": "0a8c44422aa6b04e9e733326ccd24d88f9e2f6e51beb18e431ca4c653dc2eb9f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=selection_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/selection_catch_snapshot/calls-o0.abc",
+        "tests/fixtures/isa/selection_catch_snapshot/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/selection_catch_snapshot/calls-api12-default.abc",
+      "sha256": "392a2ebc866041807a091c43365776e203571af26f1d5c695ed8d5708b2a9ea5",
+      "source": "tests/fixtures/isa/selection_catch_snapshot/calls.js",
+      "source_sha256": "0a8c44422aa6b04e9e733326ccd24d88f9e2f6e51beb18e431ca4c653dc2eb9f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=selection_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/selection_catch_snapshot/calls-api12-default.abc",
+        "tests/fixtures/isa/selection_catch_snapshot/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/selection_catch_snapshot/calls-api12-o0.abc",
+      "sha256": "ac5d7e52c6156f399d1f477a59b07c81abb25a64aa34aafd11b30776c84be162",
+      "source": "tests/fixtures/isa/selection_catch_snapshot/calls.js",
+      "source_sha256": "0a8c44422aa6b04e9e733326ccd24d88f9e2f6e51beb18e431ca4c653dc2eb9f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=selection_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/selection_catch_snapshot/calls-api12-o0.abc",
+        "tests/fixtures/isa/selection_catch_snapshot/calls.js"
+      ]
+    }
+  ],
+  "unresolved_probes": []
+}

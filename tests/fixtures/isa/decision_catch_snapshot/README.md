@@ -11,8 +11,8 @@ throws at every observable boundary, getter counts, receiver and catch values.
 Seven syntax-valid mutants are detected, including late/missing saves, eager or
 duplicate RHS evaluation, incorrect logical operator and lost receiver.
 
-The mixed nested predicate in unresolved.js remains refused at independent
-TreeFlow branch ownership. It is pinned separately, never counted as passing.
+The mixed nested predicate in unresolved.js is now covered by the four-profile
+selection_catch_snapshot suite. Its original probe bytes remain pinned here.
 The additional multiple.js probe with two catch-visible await results is now
 covered as a passing four-profile suite in ../multiple_catch_snapshot. Its original
 probe bytes remain pinned here. Ordinary local catch saves without a shared expression-entry proof also remain
