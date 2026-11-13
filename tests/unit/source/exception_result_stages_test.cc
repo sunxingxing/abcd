@@ -13,20 +13,21 @@ std::uint64_t ResultStages(std::uint32_t slots, bool reverse, bool competing, Re
   // Two result commits followed by two calls. A later demand for the new
   // result does not justify overwriting an earlier demand for the old result.
   constexpr std::uint32_t kBlocks = 9, kOperations = 4;
+  const auto op = [&](std::uint32_t id) { return OpId{reverse ? kOperations - id - 1 : id}; };
   const auto block = [&](std::uint32_t id) { return WorkBlockId{reverse ? kBlocks - id - 1 : id}; };
   ValueProgram graph;
   graph.blocks.resize(kBlocks); graph.phases.resize(kBlocks); graph.ops.resize(kOperations);
   for (std::uint32_t i = 0; i < kOperations; ++i) {
-    graph.ops[i].block = block(i * 2);
+    graph.ops[op(i).value].block = block(i * 2);
     graph.phases[block(i * 2).value].phase = ExceptionPhase::kBefore;
-    graph.phases[block(i * 2).value].operation = OpId{i};
+    graph.phases[block(i * 2).value].operation = op(i);
     graph.phases[block(i * 2 + 1).value].phase = ExceptionPhase::kCommit;
-    graph.phases[block(i * 2 + 1).value].operation = OpId{i};
+    graph.phases[block(i * 2 + 1).value].operation = op(i);
   }
   graph.phases[block(8).value].phase = ExceptionPhase::kCatch;
   for (std::uint32_t i = 0; i < 2; ++i) {
-    graph.values.push_back({OpResult{OpId{i}, block(i * 2 + 1)}, ValueKinds::Language(), {}});
-    graph.ops[i].result = ValueId{i};
+    graph.values.push_back({OpResult{op(i), block(i * 2 + 1)}, ValueKinds::Language(), {}});
+    graph.ops[op(i).value].result = ValueId{i};
   }
   for (std::uint32_t i = 0; i < 7; ++i)
     graph.edges.push_back({block(i), block(i + 1), FlowEdgeKind::kFallthrough, 0});
@@ -37,9 +38,9 @@ std::uint64_t ResultStages(std::uint32_t slots, bool reverse, bool competing, Re
   for (std::uint32_t i = 1; i < kOperations; ++i) {
     const EdgeId edge{static_cast<std::uint32_t>(graph.edges.size())};
     graph.edges.push_back({block(i * 2), block(8), FlowEdgeKind::kException, 0});
-    graph.exceptional_exits.push_back({OpId{i}, {}, LanguageEffect::kNone, {}});
+    graph.exceptional_exits.push_back({op(i), {}, LanguageEffect::kNone, {}});
     plan.phis->bundles.push_back({edge, (i - 1) * slots, slots, {}, {}});
-    plan.exceptions->placements.push_back(ThrowCopies{edge, OpId{i}, block(8)});
+    plan.exceptions->placements.push_back(ThrowCopies{edge, op(i), block(8)});
     for (std::uint32_t slot = 0; slot < slots; ++slot) {
       const bool old = i == 1 || (competing && slot == 0 && i == 2);
       plan.phis->copies.push_back({ValueId{slot}, ValueId{old ? 0U : 1U}});
@@ -54,9 +55,53 @@ std::uint64_t ResultStages(std::uint32_t slots, bool reverse, bool competing, Re
     test::Check(stages.slots[slot] == ((competing && slot == 0) || repeat == Repeat::kStale ?
         ExceptionResultStageStatus::kUnproven : ExceptionResultStageStatus::kProven));
   for (const auto& write : stages.writes) {
-    test::Check(write.producer == OpId{write.value.value});
+    test::Check(write.producer == op(write.value.value));
     test::Check(write.commit == block(write.value.value * 2 + 1));
   }
+  TreeCheckBudget verification({});
+  VerifyExceptionResultStages(graph, plan, block(0), stages, verification);
+  TreeCheckBudget exact_verification({verification.Bytes(), verification.Work()});
+  VerifyExceptionResultStages(graph, plan, block(0), stages, exact_verification);
+  for (const bool work : {false, true}) {
+    bool rejected = false;
+    try {
+      TreeCheckBudget short_budget({verification.Bytes() - !work, verification.Work() - work});
+      VerifyExceptionResultStages(graph, plan, block(0), stages, short_budget);
+    } catch (TreeStructureError error) {
+      rejected = error == (work ? TreeStructureError::kWorkLimit : TreeStructureError::kResourceLimit);
+    }
+    test::Check(rejected);
+  }
+  const auto reject = [&](const ExceptionResultStages& changed) {
+    bool rejected = false;
+    try {
+      TreeCheckBudget checks({}); VerifyExceptionResultStages(graph, plan, block(0), changed, checks);
+    } catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+    test::Check(rejected);
+  };
+  auto changed = stages; ++changed.revision.value; reject(changed);
+  changed = stages; ++changed.cfg_revision.value; reject(changed);
+  changed = stages; changed.entry = block(1); reject(changed);
+  changed = stages; changed.slots.pop_back(); reject(changed);
+  if (!stages.writes.empty()) {
+    changed = stages; changed.writes.clear(); reject(changed);
+    changed = stages; changed.writes.erase(changed.writes.begin()); reject(changed);
+    changed = stages; changed.writes.push_back(changed.writes.front()); reject(changed);
+    changed = stages; changed.writes.front().commit = graph.ops[changed.writes.front().producer.value].block; reject(changed);
+    changed = stages; changed.writes.front().value = ValueId{1 - changed.writes.front().value.value}; reject(changed);
+    changed = stages; changed.writes.front().slot = CatchSlotId{slots}; reject(changed);
+    changed = stages; changed.slots[changed.writes.front().slot.value] = ExceptionResultStageStatus::kUnproven; reject(changed);
+    // Omitting all writes for a slot is safe only when its proof is withdrawn.
+    const auto withdrawn = changed.writes.front().slot;
+    std::erase_if(changed.writes, [&](const auto& write) { return write.slot == withdrawn; });
+    TreeCheckBudget conservative({}); VerifyExceptionResultStages(graph, plan, block(0), changed, conservative);
+    changed = stages; std::reverse(changed.writes.begin(), changed.writes.end());
+    TreeCheckBudget reordered({}); VerifyExceptionResultStages(graph, plan, block(0), changed, reordered);
+  } else {
+    changed = stages; changed.slots[0] = ExceptionResultStageStatus::kProven; reject(changed);
+  }
+  if (!reverse && !competing && repeat == Repeat::kNone)
+    std::cout << "verify " << slots << " work " << verification.Work() << " bytes " << verification.Bytes() << "\n";
   TreeCheckBudget exact({budget.Bytes(), budget.Work()});
   (void)BuildExceptionResultStages(graph, plan, block(0), exact);
   for (const bool work : {false, true}) {
