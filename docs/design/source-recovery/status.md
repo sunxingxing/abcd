@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：成员调用参数中的字面量字段归属（2026-11-13，Codex）
+
+- 接续 `0d113fb2`，定位 Axios entity3909044 / method3909193。
+  最小复现为 `o.request(merge(config || {}, {method, url,
+  data: (config || {}).data}))`，原定向导出稳定拒绝于 CallReference。
+- 字段 RHS 已被 SelectionIndex 归属于对象，但 ReferenceRouteIndex
+  丢失了初始 EffectSnapshot 的父边，使第二个条件区域脱离外层调用。
+  现在复用已有字段归属，新增检查为每操作 O(1)、无额外分配；唯一用途、
+  接收者、快照约束和完整 Domain 副作用区间验证均保留，未新增局部形状规则。
+- 新增 reference_literal_arguments 四种 pinned 编译配置，覆盖直接调用
+  与捕获闭包；各 **1,728场景、2个合法错误变异**，检查 early getter、原接收者、
+  参数期间修改成员、配置 getter、合并调用及异常身份；原型 getter 验证两次
+  fallback 对象分配身份不同。最终样本定向全部通过。
+- 固定回归 **67/67（83.21秒）**；编译执行差分 **94组/241 ABC（52.699秒）**。
+  Axios 定向记录已完整恢复；从实际输出 AST 提取的目标闭包也通过同一组
+  **1,728场景**。该执行检查只覆盖目标闭包，不等同整个 Axios 应用运行验收。
+- 完整 big.abc **13,974条**：完整 **12,238**、拒绝 **1,681**、非执行55。
+  相对 `0d113fb2` **新增完整6、回退0、已有完整源码字节变化0**；新增包括
+  Axios、GroupMemberSettingPage、LongPressSpmView、SettingMetaDataComponent、
+  O2oIntlPaymentDetails、BkCertGuidePage。所有发布源码语法通过。
+  导出/合并/语法 **441.0秒**，两进程峰值 RSS 保守合计 **517,750,784字节**。
+- 最终当前/冻结 CLI SHA-256 一致：
+  `676140c79007154859ff5d8265cbba1433c0fb4e34f0403c7add6de9031f71bd`；
+  输入仍为 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+  剩余首因中 CallPlanError:4 仍有304条；整体目标未完成，广域 corpus/RSS 暂停。
+- 具体性能风险：ReferenceObject 既有逐字段 std::find 所有者查询为
+  O(fields × owners)，大字段集合须改为索引并验证200/201及几何规模。
+  本次只新增常量归属查询，没有增加该扫描；此风险尚未消除。
+- 证据根：`build/review/codex-big-reference-literal/`，包含 red/debug/green、
+  四配置执行结果、Axios 实际输出与执行检查，以及完整导出和比较。
+
 ## big.abc：异常阶段的标量后缀参数恢复（2026-11-13，Codex）
 
 - 接续 `1c67ed3f`。phased 候选使用公共 EffectOrder 的成功可用性；

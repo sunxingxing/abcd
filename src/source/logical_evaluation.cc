@@ -1128,9 +1128,15 @@ struct ReferenceRouteIndex {
       // surrounding saved member invocation. Its result has one real use;
       // keep following that eager ancestry so ONE interval checks both
       // references, rather than committing only the innermost callee.
+      // Literal RHS ownership was already indexed for the shared object
+      // domain. Preserve that edge in the reference ancestry too: a saved
+      // field value is not an unrelated statement between two arguments.
+      // Discovery grants no fusion; Domain rechecks the complete effect suffix.
+      const bool field_value = literals && index.expressions[i].has_value();
       if (!use || uses[i].multiple ||
           (original.kind != EvaluationKind::kInline &&
-           !(original.kind == EvaluationKind::kRoot && original.temporary == TemporaryReason::kCrossRegionValue))) continue;
+           !(original.kind == EvaluationKind::kRoot &&
+             (original.temporary == TemporaryReason::kCrossRegionValue || field_value)))) continue;
       const auto& occurrence = graph.uses[use->value];
       const auto* owner = std::get_if<OpId>(&occurrence.owner);
       const auto shape = owner ? DescribeEvaluation(graph.ops[owner->value].operation) : std::nullopt;
