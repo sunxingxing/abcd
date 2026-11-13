@@ -133,6 +133,7 @@ void SelectionScopeDomains() {
 }
 void PredicateAncestry() {
   enum class Boundary { kBranch, kCycle, kRetained, kEffect, kThrow, kSnapshot };
+  for (const auto flow : {EvaluationFlow::kNormal, EvaluationFlow::kPhased})
   for (const bool reverse : {false, true}) {
     std::uint64_t previous = 0;
     for (const std::uint32_t count : {200U, 201U, 400U, 800U}) {
@@ -140,11 +141,13 @@ void PredicateAncestry() {
                                   Boundary::kEffect, Boundary::kThrow, Boundary::kSnapshot}) {
         ValueProgram graph; EvaluationPlan plan;
         graph.ops.resize(count); graph.uses.resize(count); plan.operations.resize(count);
-        plan.flow = EvaluationFlow::kPhased;
+        plan.flow = flow;
         const auto id = [&](std::uint32_t ordinal) { return reverse ? count - 1 - ordinal : ordinal; };
         for (std::uint32_t i = 0; i < count; ++i) {
           const auto index = id(i);
-          auto& op = graph.ops[index]; op.operation = ValueUnary{UnaryOperator::kToBoolean};
+          auto& op = graph.ops[index];
+          op.operation = i % 2 ? ValueOperation{ValueBinary{BinaryOperator::kStrictEqual}} :
+              ValueOperation{ValueUnary{UnaryOperator::kToBoolean}};
           op.normal = op.before_throw = LanguageEffect::kNone;
           op.exceptional = ExceptionalCompletion::kImpossible;
           graph.uses[index].owner = OpId{id((i + 1) % count)};

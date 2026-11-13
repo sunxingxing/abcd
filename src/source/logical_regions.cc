@@ -307,6 +307,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto& joint=joints[i];
     budget.Step(); value_uses[joint.value.value]={joint.keep,false}; joint_values[joint.value.value]=i;
   }
+  const auto predicate_roots = IndexPredicateRoots(graph, evaluation, budget);
   // The sole branch consumer owns the selected value regardless of whether
   // the condition is a statement or an enclosing expression's predicate.
   // Regional-prefix and consumer proofs retain the original effect order;
@@ -318,14 +319,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (references.Contains(sole)) return true;
     const auto* decider = std::get_if<OpId>(&sole.owner);
     if (!decider) return false;
-    if (std::holds_alternative<ValueBranch>(graph.ops[decider->value].operation)) return true;
-    // `callruntime.isfalse` / `istrue`: the conversion read only by the branch.
-    const auto* unary = std::get_if<ValueUnary>(&graph.ops[decider->value].operation);
-    if (!unary || (unary->op != UnaryOperator::kToBoolean && unary->op != UnaryOperator::kLogicalNot)) return false;
-    const auto placement = BeforeLogicalFusion(graph, evaluation, decider->value);
-    const auto* branch = placement.consumer ? std::get_if<OpId>(&graph.uses[placement.consumer->value].owner) : nullptr;
-    return placement.kind == EvaluationKind::kInline && branch &&
-        std::holds_alternative<ValueBranch>(graph.ops[branch->value].operation);
+    // Pure uniquely owned consumer ancestry, not a unary opcode pattern,
+    // establishes the predicate owner. The enclosing domain still proves
+    // effects, availability and execution count before publishing movement.
+    return predicate_roots[decider->value].has_value();
   };
   const auto retained = [&](std::optional<WorkBlockId> block, const ValueOperand& input) {
     const auto* value = std::get_if<ValueId>(&input);
@@ -463,7 +460,6 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     if(empty)terminals[id.value]=terminals[node.next->value];
   }
-  const auto predicate_roots = IndexPredicateRoots(graph, evaluation, budget);
   std::vector<std::optional<OpId>> condition_owners; if(!joints.empty()) budget.Array(condition_owners, graph.ops.size());
   const auto condition_owner=[&](OpId input)->std::optional<OpId> {
     if(!condition_owners[input.value])return {};

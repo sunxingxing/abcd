@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：普通流纯谓词归属接入（2026-11-14）
+
+- FindConditionalExpressions的expression_owned此前只准入直接branch或
+  单层ToBoolean/LogicalNot，漏掉nullish结果经纯比较进入外层条件的拥有者。
+  现复用本函数原有IndexPredicateRoots，按唯一纯内联祖先到原始branch
+  发现候选；不扩张操作枚举、不新增索引。保留/快照、效果、异常及循环边界
+  仍由公共分析拒绝，Reference域及最终源码流继续证明实际执行顺序。
+- normal_nullish_conditional_argument默认ABC现在完整输出，默认/O0均通过
+  896场景Node差分及2负例，默认旧拒绝移为历史证据而非测试成功替代物。
+  IndexPredicateRoots测试扩展为normal/phased和混合unary/binary，覆盖
+  反向编号、200/201/400/800、exact/少一预算和边界拒绝。
+- big记录4211843仍不完整；当前首个报告变为方法4212641的call106/
+  property60引用拒绝，不能计为新增完整记录。未更新全库完成数。
+- 构建通过，6/6相关回归32.11秒；编译源码10/10为51.757秒；
+  git diff --check通过。证据`build/review/codex-big-normal-reference/`
+  的predicate-fixed、big、required-tests.log和compiled.log。
+  全量big/RSS及暂停语料未恢复，整个目标仍未完成。
+
 ## 当前推进：普通流嵌套选择参数缺口（2026-11-14）
 
 - 当前构建复查原12个CallPlan定向记录，4个完整生成、8个仍拒绝；证据
