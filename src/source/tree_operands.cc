@@ -27,6 +27,7 @@
 #include "super_store.h"
 #include "template_tree.h"
 #include "tree_correspondence.h"
+#include "object_property_constants.h"
 
 namespace abcd::source {
 namespace {
@@ -39,6 +40,7 @@ class OperandCheck {
       : graph_(graph), evaluation_(evaluation), tree_(tree), flow_(flow),
         constants_(constants), budget_(budget), original_(original) {}
   void Run() {
+    VerifyObjectPropertyConstants(graph_, evaluation_, tree_, flow_, constants_, budget_);
     // Syntax support alone cannot discharge original object installation events.
     RequireMeaning(evaluation_.object_definitions.empty(), Error::kUnsupportedOperation);
     VerifyRenewalInput(graph_, budget_);

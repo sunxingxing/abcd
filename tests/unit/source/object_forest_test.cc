@@ -5,6 +5,7 @@
 #include "../../../src/source/expression_forest.h"
 #include "../../../src/source/family_file.h"
 #include "../../../src/source/object_member_placements.h"
+#include "../../../src/source/object_property_constants.h"
 #include "../../../src/source/runtime_name.h"
 #include "../../../src/source/syntax_resolution.h"
 #include "analysis/ssa_fixture.h"
@@ -150,6 +151,10 @@ void Run(const std::filesystem::path& path,
             test::Check(flow.expressions[method.operation->value] ==
                         forest.operations[method.operation->value]);
       }
+      const auto placement_work = budget.Work();
+      VerifyObjectPropertyConstants(graph, evaluation, input, flow, constants, budget);
+      if (scale && limit.work == analysis::SemanticBudget{}.work)
+        std::cout << "constant_work=" << budget.Work() - placement_work << '\n';
       return analysis::SemanticBudget{budget.Bytes(), budget.Work()};
     };
     const auto checked = placements(tree);
@@ -159,6 +164,8 @@ void Run(const std::filesystem::path& path,
       try {
         placements(input, limit);
         return false;
+      } catch (TreeSemanticError) {
+        return true;
       } catch (TreeFlowError) {
         return true;
       } catch (TreeStructureError) {
@@ -192,6 +199,33 @@ void Run(const std::filesystem::path& path,
       damaged = tree;
       damaged.closure_captures.front() = SymbolId{UINT32_MAX};
       test::Check(refused(damaged));
+    }
+    damaged = tree;
+    damaged.properties.front().key = NameId{UINT32_MAX};
+    test::Check(refused(damaged));
+    damaged = tree;
+    damaged.properties.front().value = tree.properties.back().value;
+    test::Check(refused(damaged));
+    damaged = tree;
+    damaged.names[getter->key->value] += u"changed";
+    test::Check(refused(damaged));
+    if (!scale) {
+      damaged = tree;
+      const auto value = damaged.properties.front().value;
+      damaged.expressions[value.value].expression = TreeLiteral{NumberLiteral{0}};
+      test::Check(refused(damaged));
+    }
+    if (!scale && name == "create") {
+      // A different cross-key order is valid when descriptor replay proves it.
+      auto alternate = plan;
+      std::swap(alternate.property_order.events[3], alternate.property_order.events[4]);
+      damaged = tree;
+      std::swap(damaged.properties[object.properties.first + 3],
+                damaged.properties[object.properties.first + 4]);
+      constants.object_descriptors = &alternate;
+      placements(damaged);
+      constants.object_descriptors = &plan;
+      test::Check(refused(damaged)); // The declared correspondence must match.
     }
     auto missing = constants;
     missing.object_descriptors = nullptr;

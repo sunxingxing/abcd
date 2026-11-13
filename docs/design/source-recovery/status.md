@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象属性常量对应（2026-11-14）
+
+- 新VerifyObjectPropertyConstants在operand发布关卡前独立核对实际树属性：
+  同revision/site清单、描述符事件重放、键名内容、缓冲ordinal、literal值、
+  原方法表达式映射、缓冲方法child/capture及每个对象属性完整消费。
+  复用TreeFlow的方法身份/安装来源证明；不信任forest初始化映射。
+- 每allocation一个cursor，方法绑定二分索引；不按样例/PC/相邻布局分派。
+  原生测试覆盖有效NameId的错误文字、错误literal值、属性值替换、资源
+  边界及另一种经描述符重放证明的跨键顺序，后者不要求默认唯一排列。
+- 构建通过，原生2/2（1.08s），固定编译23/23（57.008s）。新增常量校验
+  200/201/400/800工作量15972/16054/32372/65172，单独检查增长率。
+  targeted第二批保持7/12，七份源码逐字节不变、五项拒绝不变。
+- ThemeManager通过该新增校验，仍在保留的TreeSemanticError5/obligation10
+  发布关卡。原始安装事件与源码属性的效果、异常和捕获作用域对应仍需
+  完成，不能以常量对应替代它们。全量big/RSS及暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/property-constants-native.log、
+  constants-compiled.log、property-constants-batch/comparison.json。
+
 ## 赋值结果的一般操作数组合（2026-11-14）
 
 - AssignmentValues取消“消费者必须是调用参数”的限制，以共同
