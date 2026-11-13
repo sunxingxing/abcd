@@ -1,3 +1,4 @@
+#include "phase_snapshot_reads.h"
 #include "selection_scope.h"
 #include <algorithm>
 #include <bit>
@@ -402,9 +403,6 @@ class OperandSelections {
           }
         }
       }
-      if (complete && !ClosedScope(std::span(selected).subspan(base))) {
-        Refuse(operands[first].consumer, CallRouteGate::kScope, selected[base].branch); complete = false;
-      }
       if (complete) complete = Inert(*previous, graph_.ops[operands[first].consumer.value].block, true) ||
           LaterOperands(*previous, operands[first].consumer, operands[end - 1].input);
       if (!complete) { selected.resize(base); publication_groups.resize(base); }
@@ -421,6 +419,34 @@ class OperandSelections {
     // retain the original snapshots and let the existing fallback try its domain.
     std::vector<std::uint8_t> closed; budget_.Array(closed, groups.size());
     for (std::size_t i = 0; i < groups.size(); ++i) { budget_.Step(); closed[i] = groups[i].execution.has_value(); }
+    // All candidate dependency groups are now known. A child selection used
+    // by a parent's predicate belongs to that source enclosure, even though
+    // its phi has a different identity. Never infer this from block layout.
+    std::vector<std::optional<OpId>> parents, owners;
+    std::vector<std::uint8_t> failures;
+    budget_.Array(parents, regions.size()); budget_.Array(owners, graph_.ops.size());
+    budget_.Array(failures, graph_.ops.size());
+    for (std::size_t i = 0; i < regions.size(); ++i) { budget_.Step(); parents[i] = regions[i].parent; }
+    for (const auto& entry : selected) {
+      budget_.Step(); owners[entry.branch.value] = entry.branch;
+      for (const auto& condition : regions[*region_indices[entry.branch.value]].conditions) {
+        budget_.Step(); owners[condition.branch.value] = entry.branch;
+      }
+    }
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+      budget_.Step(); const auto& entry = selected[i]; const auto group = publication_groups[i];
+      if (!groups[group].parent || regions[*region_indices[entry.branch.value]].parent) continue;
+      const auto consumer = operands[groups[group].first].consumer;
+      const auto parent = owners[roots_[consumer.value].value];
+      if (!parent) { closed[group] = 0; continue; }
+      parents[*region_indices[entry.branch.value]] = parent;
+    }
+    (void)ClosedScope(selected, parents, failures);
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+      budget_.Step(); if (!failures[selected[i].branch.value]) continue;
+      const auto group = publication_groups[i]; closed[group] = 0;
+      Refuse(operands[groups[group].first].consumer, CallRouteGate::kScope, selected[i].branch);
+    }
     for (const auto& region : regions) {
       budget_.Step(); if (!region.prefix_parent) continue;
       const auto parent = branches[region.prefix_parent->value], child = branches[region.branch.value];
@@ -429,6 +455,7 @@ class OperandSelections {
     for (std::size_t q = finish; q-- > 0;) {
       const auto index = queue[q]; budget_.Step();
       if (closed[index]) continue;
+      if (groups[index].parent) closed[*groups[index].parent] = 0;
       for (auto i = groups[index].first; i < groups[index].end; ++i) {
         budget_.Step(); const auto parent = regions[operands[i].region].prefix_parent;
         if (parent && branches[parent->value]) closed[*branches[parent->value]] = 0;
@@ -575,17 +602,22 @@ class OperandSelections {
     }
     return true;
   }
-  bool ClosedScope(std::span<const PhaseSelectionOperand> selected) {
+  bool ClosedScope(std::span<const PhaseSelectionOperand> selected,
+      std::span<const std::optional<OpId>> parents = {}, std::span<std::uint8_t> failures = {}) {
     if (!scope_tree_) scope_tree_.emplace(graph_.ops.size(), regions_, budget_);
-    // Only proved, publishable records own an operation. In particular a
-    // descendant predicate prefix may consume the enclosing saved value;
-    // an uncomposed/retained prefix or an earlier outer operand may not.
+    std::optional<SelectionScopeTree> projected;
+    if (!parents.empty()) projected.emplace(graph_.ops.size(), regions_, budget_, parents);
+    const auto& scope = projected ? *projected : *scope_tree_;
+    bool valid = true;
+    // Index locally checked candidates together. Publication rejects the
+    // dependent family if any scope proof fails. A descendant predicate may
+    // consume the saved value; unowned prefixes and early outer reads may not.
     // Euler intervals express descendant membership without ancestor walks.
     using Owned = SelectionScopeOwner;
     std::vector<Owned> owned;
     std::size_t capacity = 0;
     for (const auto& entry : selected) {
-      budget_.Step(); const auto& region = regions_[scope_tree_->indices[entry.branch.value] - 1];
+      budget_.Step(); const auto& region = regions_[scope.indices[entry.branch.value] - 1];
       capacity += 1 + region.conditions.size() + entry.prefix.size() + entry.condition_prefixes.size();
       for (const auto* arm : {&region.right, &*region.consequent}) {
         budget_.Step(); if (std::holds_alternative<ValueId>(*arm)) ++capacity;
@@ -593,8 +625,8 @@ class OperandSelections {
     }
     budget_.Array(owned, capacity); std::size_t count = 0;
     for (const auto& entry : selected) {
-      budget_.Step(); const auto index = scope_tree_->indices[entry.branch.value] - 1;
-      const auto& region = regions_[index]; const auto ordinal = scope_tree_->intervals[index].first;
+      budget_.Step(); const auto index = scope.indices[entry.branch.value] - 1;
+      const auto& region = regions_[index]; const auto ordinal = scope.intervals[index].first;
       const auto add = [&](OpId operation) { budget_.Step(); owned[count++] = {operation, ordinal}; };
       add(entry.branch);
       for (const auto& condition : region.conditions) add(condition.branch);
@@ -610,8 +642,8 @@ class OperandSelections {
     Require(count == capacity);
     std::sort(owned.begin(), owned.end(), [&](const Owned& a, const Owned& b) { budget_.Step(); return a < b; });
     for (const auto& entry : selected) {
-      const auto index = scope_tree_->indices[entry.branch.value] - 1;
-      const auto& region = regions_[index]; const auto interval = scope_tree_->intervals[index];
+      const auto index = scope.indices[entry.branch.value] - 1;
+      const auto& region = regions_[index]; const auto interval = scope.intervals[index];
       for (const auto prefix : entry.prefix) {
         budget_.Step(); const auto value = *graph_.ops[prefix.value].result;
         for (auto at = heads_[value.value]; at; at = next_[at->value]) {
@@ -620,17 +652,26 @@ class OperandSelections {
             const auto root = roots_[owner->value];
             if (SelectionOwns(owned, root, interval, budget_)) continue;
           }
+          // Only eager groups name the completed enclosing expression here.
+          // Original-control bindings name an entry branch, not completion.
+          if (!parents.empty()) {
+            if (!snapshot_reads_) snapshot_reads_.emplace(graph_, plan_, WorkBlockId{}, budget_);
+            if (snapshot_reads_->CompletedBefore(entry.execution, *at)) continue;
+          }
           // Retain the original selected phi observation, never another phi
           // or an enclosing consumer's earlier input.
           const auto* merged = std::get_if<ValueId>(&use.owner);
           const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
           if (!merged || *merged != region.merged || use.role != OperandRole::kPhiInput ||
               !edge || (*edge != region.keep_input && *edge != region.evaluate_input &&
-                        graph_.edges[edge->value].target != region.join)) return false;
+                        graph_.edges[edge->value].target != region.join)) {
+            if (failures.empty()) return false;
+            failures[entry.branch.value] = 1; valid = false; break;
+          }
         }
       }
     }
-    return true;
+    return valid;
   }
   bool CertifiedLiteralCondition(const SelectionRegion& region) const {
     if (plan_.literal_arm_inputs.empty() || !region.consequent) return false;
@@ -1027,6 +1068,7 @@ class OperandSelections {
   std::vector<std::optional<UseId>> heads_, next_;
   std::vector<std::optional<OpId>> transport_owners_;
   std::optional<SelectionScopeTree> scope_tree_;
+  std::optional<PhaseSnapshotReads> snapshot_reads_;
   PhasePredicatePrefixes predicates_;
   std::vector<std::optional<CallRouteRefusal>>* refusals_ = nullptr;
   std::vector<std::uint8_t> selection_branches_, chain_prefix_;

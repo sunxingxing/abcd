@@ -98,6 +98,21 @@ void SelectionScopeDomains() {
       const auto work=cost.Work(); const auto bytes=cost.Bytes();
       TreeCheckBudget exact({bytes,work});const SelectionScopeTree repeated(count+1,regions,exact);
       test::Check(tree.indices==repeated.indices && tree.intervals==repeated.intervals);
+      // The actual eager dependency graph may connect distinct phi families.
+      // Its explicit parent view must preserve the same arena-independent
+      // enclosure semantics; it does not mutate the discovered regions.
+      auto independent = regions;
+      std::vector<std::optional<OpId>> parents;
+      for (auto& region : independent) { parents.push_back(region.parent); region.parent.reset(); }
+      TreeCheckBudget projected_budget({bytes,work});
+      const SelectionScopeTree projected(count+1, independent, projected_budget, parents);
+      test::Check(tree.indices==projected.indices && tree.intervals==projected.intervals);
+      parents[tree.indices[branch(0).value]-1]=branch(count-1);
+      bool bad_parent=false;
+      try { TreeCheckBudget denied({}); SelectionScopeTree invalid(count+1, independent, denied, parents); }
+      catch(TreeStructureError e){bad_parent=e==TreeStructureError::kOwnership;}
+      test::Check(bad_parent);
+
       for(const auto limit:{SemanticBudget{bytes-1,work},SemanticBudget{bytes,work-1}}) {
         bool exhausted=false;try{TreeCheckBudget short_budget(limit);SelectionScopeTree denied(count+1,regions,short_budget);}
         catch(TreeStructureError e){exhausted=e==TreeStructureError::kWorkLimit||e==TreeStructureError::kResourceLimit;}test::Check(exhausted);

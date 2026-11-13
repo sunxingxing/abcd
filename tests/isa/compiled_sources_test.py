@@ -192,8 +192,14 @@ class CompiledSources(unittest.TestCase):
      record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[harness])
 
  def test_phased_nested_optional_call_boundary(self):
-  manifest=json.loads((ROOT/'tests/fixtures/isa/phased_nested_optional_call/manifest.json').read_text())
-  harness=ROOT/'tests/integration/phased_nested_optional_call.mjs'
+  self.check_optional_call_fixture('phased_nested_optional_call')
+
+ def test_phased_shared_optional_key_boundary(self):
+  self.check_optional_call_fixture('phased_shared_optional_key')
+
+ def check_optional_call_fixture(self,name):
+  manifest=json.loads((ROOT/'tests/fixtures/isa'/name/'manifest.json').read_text())
+  harness=ROOT/'tests/integration'/(name+'.mjs')
   with tempfile.TemporaryDirectory() as temporary:
    for i,fixture in enumerate(manifest['fixtures']):
     with self.subTest(fixture=fixture['path']):
