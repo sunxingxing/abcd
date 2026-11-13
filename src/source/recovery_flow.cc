@@ -1,3 +1,4 @@
+#include "object_installation_flow.h"
 #include "recovery_flow.h"
 
 #include <algorithm>
@@ -464,6 +465,7 @@ class FlowBuilder {
     budget_.Admit(names.allocated_bytes,1);budget_.Step(names.work);
     result.source_shadows=std::move(names.shadows);result.binding_presence=std::move(names.presence);
     result.source_names=std::move(names.index);
+    ResolveObjectInstallationActions(tree_, result, budget_);
     ProjectOriginal();
     result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_);
     VerifyForInRecovery(tree_, result, budget_);
@@ -497,7 +499,7 @@ class FlowBuilder {
     add(flow.numeric_updates);
     add(flow.normal_kinds);add(flow.normal_truths);add(flow.normal_exits);
     add(flow.actions);add(flow.aggregates);add(flow.argument_carriers);
-    add(flow.snapshot_slots);add(flow.property_initializers);add(flow.original_actions);
+    add(flow.snapshot_slots);add(flow.property_initializers);add(flow.object_installation_contexts);add(flow.original_actions);
     add(flow.invocation_values);add(flow.original_invocations);add(flow.original_regions);
     add(flow.original_phases);add(flow.original_exceptions);add(flow.original_handlers);
     add(flow.original_results);add(flow.original_controls);add(flow.original_cell_references);
