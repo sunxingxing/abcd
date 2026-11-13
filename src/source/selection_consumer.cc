@@ -1,5 +1,7 @@
 #include "selection_consumer.h"
 #include "tree_checks.h"
+#include <algorithm>
+#include <bit>
 namespace abcd::source {
 using namespace analysis;
 SelectionCorridors::SelectionCorridors(const ValueProgram& graph,TreeCheckBudget& budget) {
@@ -45,6 +47,14 @@ bool SelectionCorridors::Follows(WorkBlockId start,WorkBlockId end) const {
 SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const SelectionRegion& region,
     TreeCheckBudget& budget, const SelectionRegion* logical_left, const SelectionCorridors* corridors) {
   SelectionConsumer result;
+  const auto* projection = logical_left && logical_left->logical ? &*logical_left->logical : nullptr;
+  std::vector<analysis::OpId> predicates;
+  if (projection) {
+    budget.Array(predicates, projection->truths.size());
+    std::copy(projection->truths.begin(), projection->truths.end(), predicates.begin());
+    budget.Step(predicates.size() * std::bit_width(predicates.size()));
+    std::sort(predicates.begin(), predicates.end());
+  }
   const auto refuse = [&](SelectionExitReason reason, UseId witness) {
     result.kind = reason == SelectionExitReason::kSnapshot ? SelectionExitKind::kSnapshot : SelectionExitKind::kMaterialized;
     result.reason = reason; result.witness = witness;
@@ -57,12 +67,20 @@ SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const Selecti
     if (occurrence.life != ValueLife::kLive) continue;
     if (logical_left && occurrence.owner == decltype(occurrence.owner){logical_left->merged}) {
       const auto* edge = occurrence.incoming ? std::get_if<EdgeId>(&*occurrence.incoming) : nullptr;
-      if (result.keep || !edge || logical_left->keep_input != *edge || occurrence.role != OperandRole::kPhiInput)
+      if (result.keep || !edge || (projection && !projection->keep_consequent ? logical_left->evaluate_input : logical_left->keep_input) != *edge || occurrence.role != OperandRole::kPhiInput)
         return refuse(SelectionExitReason::kKeepEdge, *use);
       result.keep = use; result.edge = *edge; continue;
     }
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
     if (!owner) return refuse(SelectionExitReason::kPhiUse, *use);
+    if (projection) {
+      // The truth projection proves these original observations are pure tests
+      // of the same retained value; every other observation still refuses.
+      budget.Step(std::bit_width(predicates.size()));
+      if (!std::binary_search(predicates.begin(), predicates.end(), *owner)) return refuse(SelectionExitReason::kProtocolRole, *use);
+      if (*use == projection->input) result.use = use;
+      continue;
+    }
     if (result.use) return refuse(SelectionExitReason::kMultipleUses, *use);
     if (graph.ops[owner->value].block != region.join &&
         (!corridors || !corridors->Follows(region.join,graph.ops[owner->value].block)))

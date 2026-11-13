@@ -1,5 +1,6 @@
 #include "selection_arm_coverage.h"
 #include "evaluation_aliases.h"
+#include "cell_evaluation.h"
 #include "tree_checks.h"
 namespace abcd::source {
 namespace {
@@ -57,10 +58,18 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
       budget.Step(); const auto& op = graph.ops[i]; const auto& placement = plan.operations[i];
       if (op.life != ValueLife::kLive || placement.kind == EvaluationKind::kAlias ||
           placement.kind == EvaluationKind::kElidedPure) continue;
+      // Initialization discharges this guard, not its ordered lexical read.
+      // The caller still owes the enclosing capture/activation proof.
+      if (plan.cells && IsInitializedCellGuard(graph, *plan.cells, OpId{static_cast<std::uint32_t>(i)})) continue;
       if (!ControlOnly(op)) {
         const auto point = dominators_.nodes[op.block.value].begin;
         totals[i] = {1, point, point, false}; ++prefix_[point + 1];
       }
+      // Any verified expression yielding this phi input can own an arm.
+      // Coverage counts its full native operand forest against the dominated
+      // region; the producer's operation kind is not a syntax admission list.
+      totals[i].native = placement.kind == EvaluationKind::kPhiInput &&
+          op.result && graph.values[op.result->value].domain.IsLanguage();
       switch (placement.kind) {
         case EvaluationKind::kInline: case EvaluationKind::kPhiInput:
         case EvaluationKind::kPredicateSnapshot: case EvaluationKind::kLogicalLeft:
@@ -158,12 +167,12 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
     budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming_[edge.target.value];
   }
 }
-bool SelectionArmCoverage::Covers(EdgeId entry, OpId allocation) const {
+bool SelectionArmCoverage::Covers(EdgeId entry, OpId root) const {
   budget_.Step();
-  if (entry.value >= graph_.edges.size() || allocation.value >= events_.size() ||
+  if (entry.value >= graph_.edges.size() || root.value >= events_.size() ||
       graph_.edges[entry.value].kind == FlowEdgeKind::kException) return false;
   const auto start = graph_.edges[entry.value].target;
-  const auto range = dominators_.nodes[start.value]; const auto& events = events_[allocation.value];
+  const auto range = dominators_.nodes[start.value]; const auto& events = events_[root.value];
   return events.native && incoming_[start.value] == 1 && range.begin && events.first && events.last &&
       *events.first >= range.begin && *events.last < range.end &&
       events.count == prefix_[range.end] - prefix_[range.begin];

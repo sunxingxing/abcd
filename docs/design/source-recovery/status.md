@@ -5,6 +5,46 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：普通表达式选择臂与投影逻辑消费者（2026-11-13，Codex）
+
+- 接续 `69757402`。成员参数中保留值与普通 getter/调用/拼接 RHS 的选择，
+  复用共同 operand forest 与 dominated-event census，不再额外要求 RHS
+  必须是字面量分配。原生 phi 输入须覆盖整个臂的事件；控制、原始 phi 边、
+  副作用/异常顺序仍独立验证。已初始化 guard 不重复计为事件，读取仍计入。
+- ReferenceArguments 保留已经求解的 phi 根，O(1) 查询 phi 输入的真实归属，
+  不因 O0 额外寄存器连接丢失成员参数或分阶段数组元素的所有权。
+  新增 O(V) 保留空间，精确字节/工作预算及少一步拒绝均覆盖。
+- 第一轮全量候选发现 EmbedWebViewComponent 回退：内层可选调用结果被外层
+  投影逻辑测试并保留，却因 conditional 表示没有消费者证明。现复用真值
+  投影的全部纯谓词和确切 keep 边；额外观察仍拒绝。源码验证同时核对内嵌
+  子树身份与 consumer，已保存 phased 值继续走 SnapshotValue。过程中三种
+  phased 测试回退亦已修复；暂存索引数组的存储/initializer 校验未放宽。
+- `reference_expression_arms` 四种 pinned 编译配置，各 **32,257 场景、6个
+  合法错误变异**：30,720 成员调用场景与1,537数组场景。覆盖 getter、receiver、
+  coercion、抛出身份、callee替换、重复读取、setter顺序、构造身份和自有属性。
+  原生测试包含复制、寄存器偏移、拆块、外来副作用、错误 keep 边、额外观察、
+  200/201/400/800，以及 coverage/ancestry/规划的精确与不足预算。
+- 最终编译执行差分 **96组 / 249 ABC（46.126秒）**；固定回归 **67/67
+  （72.04秒）**；专项原生 **2/2（3.86秒）**。先前失败日志保留，未改为跳过。
+- 最终完整 big.abc **13,974条**：完整源码 **12,254**、拒绝 **1,665**、
+  非执行55。相对上一提交 **新增4、回退0**：CSTitleBar、CardContainerComponent、
+  InteractContainerComponent、MYTinyMenuCustomDialog。已有完整源码变化478条，
+  调用/成员/更新/字符串 AST 清单均一致；该清单不是整个应用语义等价证明。
+  全部发布源码语法检查通过。
+- 三分片导出/合并/语法 **315.3秒**，三进程峰值 RSS 保守合计
+  **726,843,392字节**，低于1,000,000,000上限。仍未达到整个开发迭代五分钟目标。
+  最终实际输出菜单 Text.create 表达式 **16,640场景 / 3变异**；WebView scripts
+  数组赋值 **768场景**，均通过。范围仅为提取表达式，不是整个方法或应用验收。
+- 当前/冻结 CLI SHA-256：
+  `b96e2d641ecb028af5f42d057bfcc0899c6533049b8da99fcb66c5a96bb0036a`。
+  输入 SHA-256 仍为 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+  正式证据根 `build/review/codex-big-expression-arms/verified-validation/`；
+  `final-validation/` 为发生一条回退的失败候选，不是验收结果。重复输出仅在
+  字节相同/文件同一性与输入hash验证后清理，变化源码和失败日志均保留。
+- CallPlanError:4 首因仍288条。已确认下一候选 entity7389464 / method7389826
+  WidgetRightRecommendVM（131字节方法）仍拒绝，待继续独立缩减并修复共同模型。
+  big.abc 整体目标未完成，广域 corpus/RSS 继续暂停。
+
 ## big.abc：初始化单元与保留选择值的阶段参数恢复（2026-11-13，Codex）
 
 - 接续 `d9f7a980`。phased phi 输入和选择分支复用已经验证的 cell 初始化证明，

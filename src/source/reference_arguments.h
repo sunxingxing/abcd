@@ -14,10 +14,14 @@ struct ReferenceArguments {
   // the element tree of a staged indexed array that has no consuming call.
   static constexpr std::uint32_t kUnowned = std::numeric_limits<std::uint32_t>::max();
   std::vector<std::uint32_t> arguments;
+  // Phi edges are argument occurrences too. Retain the same solved forest
+  // roots rather than discarding value ownership at a register/phi boundary.
+  std::vector<std::uint32_t> value_roots;
   ReferenceArguments(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
       TreeCheckBudget& budget) {
     using namespace analysis;
     budget.Array(calls, graph.ops.size()); budget.Array(arguments, graph.ops.size());
+    budget.Array(value_roots, graph.values.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step();
       const auto property = MemberProperty(graph, evaluation, OpId{static_cast<std::uint32_t>(i)});
@@ -35,14 +39,14 @@ struct ReferenceArguments {
       std::vector<std::optional<UseId>> sole;
       std::vector<std::optional<ValueId>> keep;
       std::vector<std::uint8_t> multiple, multiple_keeps, literals, indexed;
-      std::vector<std::uint32_t> value_roots, op_seeds, value_seeds;
+      std::vector<std::uint32_t> op_seeds, value_seeds;
       std::vector<Visit> op_state, value_state;
       std::vector<Node> path;
       budget.Array(op_parents,graph.ops.size()); budget.Array(value_parents,graph.values.size());
       budget.Array(fields,graph.ops.size()); budget.Array(sole,graph.values.size());
       budget.Array(keep,graph.values.size()); budget.Array(multiple,graph.values.size());
       budget.Array(multiple_keeps,graph.values.size()); budget.Array(literals,graph.ops.size());
-      budget.Array(indexed,graph.ops.size()); budget.Array(value_roots,graph.values.size());
+      budget.Array(indexed,graph.ops.size());
       budget.Array(op_seeds,graph.ops.size()); budget.Array(value_seeds,graph.values.size());
       budget.Array(op_state,graph.ops.size()); budget.Array(value_state,graph.values.size());
       budget.Array(path,graph.ops.size()+graph.values.size());
@@ -159,7 +163,7 @@ struct ReferenceArguments {
  private:
   std::uint32_t Owning(const analysis::OperandUse& use) const {
     const auto* owner = std::get_if<analysis::OpId>(&use.owner);
-    if (!owner) return 0;
+    if (!owner) return value_roots[std::get<analysis::ValueId>(use.owner).value];
     if (arguments[owner->value]) return arguments[owner->value];
     return calls[owner->value] && use.role == analysis::OperandRole::kArgument ? owner->value + 1 : 0;
   }

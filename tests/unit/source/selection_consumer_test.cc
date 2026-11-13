@@ -54,6 +54,31 @@ void KeepEdge() {
   graph.uses[1].life=ValueLife::kLive;
 
 }
+void ProjectedKeep() {
+  auto graph=Graph();graph.ops[0].operation=ValueUnary{UnaryOperator::kToBoolean};
+  graph.uses[0].role=OperandRole::kInput;graph.uses[0].next=UseId{1};
+  graph.uses.push_back({ValueId{1},OperandRole::kPhiInput,ReadPurpose::kOperand,ValueId{0},EdgeId{4},{},UseId{0},{}});
+  SelectionRegion next{};next.merged={1};next.evaluate_input=EdgeId{4};
+  next.logical=SelectionLogical{TreeLogical::kOr,ValueId{0},UseId{0},false,{OpId{0}}};
+  const auto exit=Find(graph,&next);
+  Check(exit.kind==SelectionExitKind::kPredicateKeep && exit.keep==UseId{1} && exit.InlineUse()==UseId{0});
+  TreeCheckBudget measured({});(void)FindSelectionConsumer(graph,Region(),measured,&next);
+  TreeCheckBudget exact({measured.Bytes(),measured.Work()});
+  Check(FindSelectionConsumer(graph,Region(),exact,&next).InlineUse()==UseId{0});
+  for(const bool bytes:{false,true}) {
+    TreeCheckBudget short_budget({measured.Bytes()-(bytes?1:0),measured.Work()-(bytes?0:1)});
+    bool refused=false;
+    try {(void)FindSelectionConsumer(graph,Region(),short_budget,&next);}
+    catch(TreeStructureError error){refused=error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
+    Check(refused);
+  }
+  next.logical->keep_consequent=true;Check(Find(graph,&next).reason==SelectionExitReason::kKeepEdge);
+  next.logical->keep_consequent=false;next.logical->truths.clear();
+  Check(Find(graph,&next).reason==SelectionExitReason::kProtocolRole);
+  next.logical->truths={OpId{0}};graph.uses[1].next=UseId{2};
+  graph.uses.push_back({OpId{1},OperandRole::kReturnValue,ReadPurpose::kOperand,ValueId{0},{},{},UseId{1},{}});
+  Check(!Find(graph,&next).InlineUse());
+}
 void Scale() {
   for (const std::uint32_t count : {200,201,400,800}) {
     auto graph=Graph();graph.uses.resize(count);
@@ -104,7 +129,11 @@ void Routes() {
     bool tested=false;
     for(const auto& region:regions) {
       if(region.parent||!region.complete_phi)continue;
-      const auto exit=FindSelectionConsumer(graph,region,budget);
+      const SelectionRegion* next=nullptr;
+      for(const auto& candidate:regions)
+        if(candidate.header==region.join && candidate.logical && candidate.logical->value==region.merged)
+          next=&candidate;
+      const auto exit=FindSelectionConsumer(graph,region,budget,next);
       if(exit.InlineUse())continue;
       auto forged=plan;
       forged.logical_values.resize(graph.values.size());forged.logical_values[region.merged.value]=region.branch;
@@ -152,4 +181,4 @@ void Json() {
   }
 }
 }
-int main() {Classification();KeepEdge();Scale();Routes();Json();}
+int main() {Classification();KeepEdge();ProjectedKeep();Scale();Routes();Json();}

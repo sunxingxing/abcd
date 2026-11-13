@@ -5765,3 +5765,47 @@ rather than a separate symbol-read node. Semantic checking ties that edge to
 the exact verified logical LHS and first saving occurrence; it never admits
 a fresh evaluation of the save. Existing predicate-selection-span and chained
 logical differential suites cover this distinction.
+
+
+## Native expression arms inside member References
+
+SelectionArmCoverage now admits a verified phi-input expression root, not only a
+literal allocation. Its existing functional operand/phi forest accumulates each
+operation's event count and dominance range once. A query requires one original
+arm entry, all owned events inside its dominated interval, and equality with the
+complete arm event census. Initialized cell guards contribute no observation;
+the lexical read and enclosing activation obligation remain. Literal-specific
+native-form checks still override the generic root eligibility. Control-path
+and original phi-exit checks precede this census; it does not infer termination
+from event equality. A foreign getter/debugger, escape or unowned event cannot
+be hidden by the selected expression.
+
+Ordinary closed forests share one lazy census per discovery pass. Candidate
+child selections retain their separate region proofs; this index is built
+without a partial, discovery-order-dependent list of unsealed selections.
+Unsealed composed phi subtrees are not implicitly credited as native events.
+Existing literal-arm proofs remain a compatibility path, without new shapes.
+Costs retain the shared value-flow/dominator bounds plus O(P+V+U+B+E) forest work
+and storage; each coverage query is O(1), with charged allocations and visits.
+
+ReferenceArguments already solved both operation and phi ancestry. It now keeps
+and queries the phi roots too, so an original phi edge does not lose the same
+member-argument ownership at an O0 register join. This adds O(V) retained bytes
+and constant-time phi queries, with no per-value graph walks or new opcode rule.
+Native tests cover copies, register shifts, split corridors, foreign effects,
+200/201/400/800 arms and exact/one-short coverage and planning budgets. Four
+pinned reference_expression_arms configurations independently test 30,720
+scenarios each, including getter/coercion/receiver/throw identities, callee
+replacement and repeated-read mutants. No dependency or license changes.
+
+A projected truth selection retains its exact original predicate occurrences and
+keep edge even when represented as a two-arm conditional. Consumer classification
+uses that same proof for native inner selections in staged aggregates, not only
+for member-call arguments. Per-selection sorted truth-owner indexes cost
+O(T log(T+1) + U log(T+1)) work and O(T) bytes; truth ownership is disjoint.
+Any additional observation or wrong keep edge refuses fusion. Tree flow checks
+both the embedded subtree identity and its exact consumer; independently saved
+phased values retain the snapshot verification path. Consumer tests cover wrong
+edges, foreign observations and exact/one-short byte/work budgets. The four pinned
+fixtures also exercise 1,537 array scenarios each: optional receivers, getter and
+setter ordering, thrown identity, fresh arrays/objects and own-property descriptors.
