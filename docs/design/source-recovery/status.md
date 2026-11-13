@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前修复：被捕获rest参数的私有覆盖证明（2026-11-14）
+
+- RestOwnership新增按需私有覆盖证明：公共CellPlan解析真实分配单元，
+  copy/phi身份索引确认rest数组，正常/分阶段值流支配证明覆盖早于所有
+  后续潜在观察。仅允许已验证私有声明前缀中的原始scalar store；不依赖
+  指令相邻、固定寄存器或同块。ABI census保留真实scalar读取计数，并用
+  原始body/frame/environment独立重推同一所有权证明。
+- captured_rest默认/O0现均完整；加入try/catch变体后，两个导出共114
+  Node运行时差分场景及4个语义负例通过，历史拒绝转为prior_refusal。
+  原生覆盖copy/寄存器/分块、1/200/201/400/800规模、精确与one-below
+  预算；读/逃逸早于覆盖、错误cell/value、缺失store和分支绕过均拒绝。
+  分块200/400/800工作量81849/163049/325449，近似线性。
+- 构建通过；固定编译样例19/19（53.038s），rest/参数绑定原生3/3
+  （1.32s），git diff --check通过。观察前沿仍保守包含无关效果，属于
+  alias精度缺口；未把CellInitialization当作reaching-value证明。
+- LazyArray已越过rest/ABI拒绝，当前停在4381330方法的
+  ArrayInitializationError::kOperand。第二批12记录复验仍7/12完整，
+  其余四类拒绝不变。本次没有新增完整big记录，整体目标仍未完成。
+- 证据build/review/codex-big-rest/：build-abi.log、build-tests.log、
+  native-fixed.log、phased-fixture.log、compiled.log、ctest.log、
+  fixed-target/manifest.json、batch-final/manifest.json。全量big/RSS与
+  暂停语料未恢复。下一步定位LazyArray的数组operand所有权。
+
 ## 当前定位：被捕获rest参数的初始化覆盖（2026-11-14）
 
 - 第二批4380458/LazyArray在rest所有权检查拒绝：生成rest数组前，原始

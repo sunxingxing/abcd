@@ -1,5 +1,6 @@
 #include "phased_parameter_defaults.h"
 #include "function_abi.h"
+#include "rest_ownership.h"
 
 #include <limits>
 #include <new>
@@ -20,8 +21,8 @@ class AbiBuilder {
  public:
   AbiBuilder(const analysis::ValueProgram& graph, const FunctionTree& tree,
              const abc::FrameLayout& frame, analysis::SemanticBudget budget,
-             const EvaluationPlan* evaluation = nullptr,const ForOfEvaluationInput* for_of=nullptr)
-      : graph_(graph), tree_(tree), frame_(frame), initial_(budget), remaining_(budget), evaluation_(evaluation),for_of_(for_of) {}
+             const EvaluationPlan* evaluation = nullptr,const ForOfEvaluationInput* for_of=nullptr, const RestAbiInput* rest=nullptr)
+      : graph_(graph), tree_(tree), frame_(frame), initial_(budget), remaining_(budget), evaluation_(evaluation),for_of_(for_of), rest_(rest) {}
   ConstructedAbi Build(std::uint32_t length) {
     Require(graph_.revision == tree_.value_revision && graph_.cfg_revision == tree_.cfg_revision, Error::kRevision);
     if (evaluation_) {
@@ -229,7 +230,23 @@ class AbiBuilder {
         // an array. Only the single checked allocation introduces this symbol.
         // Correspondence also permits its SSA consumers to read that native
         // binding directly; their count is not an ABI admission condition.
-        Require(parameter.reads.operands == 0 && parameter.writes == 0, Error::kParameter);
+        Require(parameter.writes == 0, Error::kParameter);
+        if (parameter.reads.operands != 0) {
+          Require(!invocation_rest && rest_ && i <= std::numeric_limits<std::uint16_t>::max(),
+                  Error::kParameter);
+          // The census retains the real scalar reads. Only the common ownership
+          // proof may establish that they initialize private cells overwritten
+          // before observation; source reference counts alone cannot do so.
+          auto checked = ProveRestOwnership(graph_, rest_->body, frame_,
+              static_cast<std::uint16_t>(i), remaining_, nullptr, rest_->environments);
+          if (const auto* error = std::get_if<RestOwnershipError>(&checked)) {
+            if (*error == RestOwnershipError::kWorkLimit) throw Error::kWorkLimit;
+            if (*error == RestOwnershipError::kResourceLimit) throw Error::kResourceLimit;
+            throw Error::kParameter;
+          }
+          const auto& proof = std::get<RestOwnership>(checked);
+          Admit(proof.allocated_bytes, 1); Step(proof.work);
+        }
         if (invocation_rest)
           Require(rest_reads == 0 && forwarding_calls != 0 &&
               parameter.reads.references == forwarding_calls, Error::kParameter);
@@ -355,6 +372,7 @@ class AbiBuilder {
   analysis::SemanticBudget remaining_;
   const EvaluationPlan* evaluation_;
   const ForOfEvaluationInput* for_of_;
+  const RestAbiInput* rest_;
   FunctionAbi result_;
   bool snapshot_ = false;
   std::vector<std::optional<std::uint32_t>> formals_;
@@ -364,8 +382,8 @@ class AbiBuilder {
 std::variant<ConstructedAbi, FunctionAbiError> BuildFunctionAbi(
     const analysis::ValueProgram& graph, const FunctionTree& tree,
     const abc::FrameLayout& frame, std::uint32_t length,
-    analysis::SemanticBudget budget) {
-  try { return AbiBuilder(graph, tree, frame, budget).Build(length);
+    analysis::SemanticBudget budget, const RestAbiInput* rest) {
+  try { return AbiBuilder(graph, tree, frame, budget, nullptr, nullptr, rest).Build(length);
   } catch (TreeStructureError e) {
     return e == TreeStructureError::kWorkLimit       ? Error::kWorkLimit
            : e == TreeStructureError::kResourceLimit ? Error::kResourceLimit
@@ -380,8 +398,8 @@ std::variant<ConstructedAbi, FunctionAbiError> BuildFunctionAbi(
 }
 std::variant<ConstructedAbi, FunctionAbiError> BuildPhasedFunctionAbi(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, const FunctionTree& tree,
-    const abc::FrameLayout& frame, std::uint32_t length, analysis::SemanticBudget budget,const ForOfEvaluationInput* for_of) {
-  try { return AbiBuilder(graph, tree, frame, budget, &evaluation,for_of).Build(length);
+    const abc::FrameLayout& frame, std::uint32_t length, analysis::SemanticBudget budget,const ForOfEvaluationInput* for_of, const RestAbiInput* rest) {
+  try { return AbiBuilder(graph, tree, frame, budget, &evaluation,for_of,rest).Build(length);
   } catch (TreeStructureError e) {
     return e == TreeStructureError::kWorkLimit       ? Error::kWorkLimit
            : e == TreeStructureError::kResourceLimit ? Error::kResourceLimit

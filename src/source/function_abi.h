@@ -2,8 +2,15 @@
 #define ABCD_SOURCE_FUNCTION_ABI_BUILD_H_
 
 #include "abcd/source/function_abi.h"
+#include "abcd/analysis/value_environment.h"
 
 namespace abcd::source {
+// Original frame input and verified environment topology for re-deriving native
+// rest ownership when a private, overwritten scalar initialization remains.
+struct RestAbiInput {
+  const abc::MethodBody& body;
+  const analysis::ValueEnvironments* environments;
+};
 struct EvaluationPlan;
 struct ForOfEvaluationInput;
 enum class FunctionAbiError : std::uint8_t {
@@ -30,13 +37,13 @@ struct ConstructedAbi {
 [[nodiscard]] std::variant<ConstructedAbi, FunctionAbiError> BuildFunctionAbi(
     const analysis::ValueProgram& graph, const FunctionTree& tree,
     const abc::FrameLayout& frame, std::uint32_t length,
-    analysis::SemanticBudget budget = {});
+    analysis::SemanticBudget budget = {}, const RestAbiInput* rest = nullptr);
 // Same census with a freshly checked phased source projection. Elisions/aliases
 // suppress their own reads; retained uses count their canonical entry identity.
 // Phi/catch inputs are retained, not inferred from generated names or text.
 [[nodiscard]] std::variant<ConstructedAbi, FunctionAbiError> BuildPhasedFunctionAbi(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, const FunctionTree& tree,
     const abc::FrameLayout& frame, std::uint32_t length,
-    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* = nullptr);
+    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* = nullptr, const RestAbiInput* rest = nullptr);
 }  // namespace abcd::source
 #endif

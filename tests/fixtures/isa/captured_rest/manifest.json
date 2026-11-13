@@ -4,8 +4,8 @@
     {
       "path": "tests/fixtures/isa/captured_rest/default.abc",
       "source": "tests/fixtures/isa/captured_rest/source.js",
-      "sha256": "7dc5ed2ad437cdaa1c3b00bf1cbdc19aec72e46eef64255231fac92ba6afe54a",
-      "source_sha256": "dc2ade2a916d59790564d318ecfc748984211485fd920190351cadd6296e45b2",
+      "sha256": "4bcfc8e23f8a8be94ac60a23554fabd893161320343aa3c564e84a98f4abac29",
+      "source_sha256": "795d6db883e34ac26224c8e634de21035d762dbd5e47d3a1bf926c18bd975aa5",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
@@ -16,7 +16,7 @@
         "--output=tests/fixtures/isa/captured_rest/default.abc",
         "tests/fixtures/isa/captured_rest/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "causes": [
           {
             "domain": "abcd::source::SyntaxResolutionError",
@@ -37,8 +37,8 @@
     {
       "path": "tests/fixtures/isa/captured_rest/O0.abc",
       "source": "tests/fixtures/isa/captured_rest/source.js",
-      "sha256": "85ba3a9ab23316a61ac650f578e3819d48aff8daa144a24ca915893b2c6a7e59",
-      "source_sha256": "dc2ade2a916d59790564d318ecfc748984211485fd920190351cadd6296e45b2",
+      "sha256": "87cff4ced02a874bcf19284cb739a7419a8671d0fd478322c03f90d6b7f6be17",
+      "source_sha256": "795d6db883e34ac26224c8e634de21035d762dbd5e47d3a1bf926c18bd975aa5",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
@@ -50,7 +50,7 @@
         "--output=tests/fixtures/isa/captured_rest/O0.abc",
         "tests/fixtures/isa/captured_rest/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "causes": [
           {
             "domain": "abcd::source::SyntaxResolutionError",

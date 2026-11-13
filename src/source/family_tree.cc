@@ -615,8 +615,11 @@ class FamilyTrees {
       auto flow = std::move(*constructed.flow);
       if (aliases) Step(Take<std::uint64_t, ModuleAliasTreeError>(
           VerifyModuleAliasTree(*aliases, evaluation, constructed.tree, left_)));
+      const RestAbiInput rest_input{phase ? phase->OriginalBody() : function.Body(),
+          phase ? phase->Phases().CellEnvironments() :
+          (function.Normal().values.environments ? &*function.Normal().values.environments : nullptr)};
       auto abi_result = phase ? BuildPhasedFunctionAbi(graph, evaluation, constructed.tree,
-          context.Frame(), context.Length(), left_,for_of?&*for_of:nullptr) : BuildFunctionAbi(graph, constructed.tree, context.Frame(), context.Length(), left_);
+          context.Frame(), context.Length(), left_,for_of?&*for_of:nullptr, &rest_input) : BuildFunctionAbi(graph, constructed.tree, context.Frame(), context.Length(), left_, &rest_input);
       // Evidence only, after the original refusal. Never spend analysis budget
       // or change the plan of a successful function; never replace its first cause.
       if (const auto* error = std::get_if<FunctionAbiError>(&abi_result);

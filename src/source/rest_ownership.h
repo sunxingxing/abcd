@@ -27,7 +27,8 @@ struct RestOwnership {
 // Verified normal or phased IR and its original body/frame. Native rest hoists
 // one array allocation only across unobservable argument transport or verified
 // private declaration instantiation. Residual declaration/capture order is
-// unchanged. Original argument scalar uses, slot overwrites, snapshots and
+// unchanged. Private scalar stores require same-cell rest overwrite before
+// observation. Other original scalar uses, slot overwrites, snapshots and
 // repeated allocation stay distinct. The optional environment owner is already
 // verified for this graph and remains alive/charged through the call. It is
 // required only for declaration prefixes. No register numbering, prologue

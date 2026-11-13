@@ -135,8 +135,69 @@ void Declarations(std::size_t count, Change change = Change::kNone, bool split =
           values.graph, body, frame, 1, {cost.allocated_bytes, cost.work - 1},
           nullptr, &*values.environments)) == RestOwnershipError::kWorkLimit);
 }
+enum class OverwriteChange { kNone, kRead, kEscape, kWrongCell, kWrongValue, kMissing, kBypass };
+void Overwrites(std::size_t count, bool split = false,
+                OverwriteChange change = OverwriteChange::kNone) {
+  const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
+  const auto frame = std::get<abc::FrameLayout>(
+      abc::BuildFrameLayout(2, 5, {true, true, true, true}));
+  const std::uint8_t saved = split ? 1 : 0;
+  std::vector<std::uint8_t> bytes{op(abc::Opcode::kNEWLEXENV_IMM8), 2};
+  for (std::size_t i = 0; i < count; ++i) {
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), 6,
+        op(abc::Opcode::kSTA_V8), saved, op(abc::Opcode::kLDA_V8), saved,
+        op(abc::Opcode::kSTLEXVAR_IMM8_IMM8), 0, 0});
+    if (split) bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
+  }
+  bytes.insert(bytes.end(), {op(abc::Opcode::kCOPYRESTARGS_IMM8), 1,
+                             op(abc::Opcode::kSTA_V8), saved});
+  if (change == OverwriteChange::kRead)
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDLEXVAR_IMM8_IMM8), 0, 0});
+  if (change == OverwriteChange::kEscape)
+    bytes.insert(bytes.end(), {op(abc::Opcode::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 0, 0, 0,
+                               op(abc::Opcode::kSTLEXVAR_IMM8_IMM8), 1, 0});
+  if (split) bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
+  bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8),
+      static_cast<std::uint8_t>(change == OverwriteChange::kWrongValue ? 5 : saved)});
+  if (change == OverwriteChange::kBypass)
+    bytes.insert(bytes.end(), {op(abc::Opcode::kJEQZ_IMM8), 5});
+  if (change != OverwriteChange::kMissing)
+    bytes.insert(bytes.end(), {op(abc::Opcode::kSTLEXVAR_IMM8_IMM8), 0,
+      static_cast<std::uint8_t>(change == OverwriteChange::kWrongCell ? 1 : 0)});
+  bytes.insert(bytes.end(), {op(abc::Opcode::kLDLEXVAR_IMM8_IMM8), 0, 0,
+                             op(abc::Opcode::kRETURN)});
+  const auto body = test::Body(bytes);
+  RouteInputIdentity identity{}; identity.profile = abc::ProfileId::kDynamic1206;
+  const auto input = std::get<FunctionInput>(FunctionInput::Build(
+      identity, {}, {}, body, frame, InputCaptureMode::kConditional));
+  const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
+  const auto prove = [&](SemanticBudget budget = {}) {
+    return ProveRestOwnership(values.graph, body, frame, 1, budget, nullptr, &*values.environments);
+  };
+  const auto result = prove();
+  if (change != OverwriteChange::kNone) {
+    test::Check(std::holds_alternative<RestOwnershipError>(result));
+    return;
+  }
+  test::Check(std::holds_alternative<RestOwnership>(result));
+  const auto& cost = std::get<RestOwnership>(result);
+  std::cout << "overwrites=" << count << " split=" << split << " bytes="
+            << cost.allocated_bytes << " work=" << cost.work << '\n';
+  test::Check(std::holds_alternative<RestOwnership>(prove({cost.allocated_bytes, cost.work})));
+  test::Check(std::get<RestOwnershipError>(prove({cost.allocated_bytes - 1, cost.work})) == RestOwnershipError::kResourceLimit);
+  test::Check(std::get<RestOwnershipError>(prove({cost.allocated_bytes, cost.work - 1})) == RestOwnershipError::kWorkLimit);
+  test::Check(std::holds_alternative<RestOwnership>(VerifyRestOwnership(
+      values.graph, body, frame, 1, cost, {}, &*values.environments)));
+}
 }  // namespace
 int main() {
+  for (auto count : {1U, 200U, 201U, 400U, 800U}) {
+    Overwrites(count);
+    Overwrites(count, true);
+  }
+  for (auto change : {OverwriteChange::kRead, OverwriteChange::kEscape,
+      OverwriteChange::kWrongCell, OverwriteChange::kWrongValue,
+      OverwriteChange::kMissing, OverwriteChange::kBypass}) Overwrites(1, false, change);
   for (auto gap : {0U, 1U, 200U, 201U, 400U, 800U}) Run(gap);
   Run(1, true);
   Run(1, false, true);
