@@ -1,4 +1,5 @@
 #include "phase_corridor.h"
+#include "phase_snapshot_reads.h"
 #include "exception_snapshot_index.h"
 #include "exception_result_stages.h"
 #include "checked_read_event.h"
@@ -324,6 +325,15 @@ bool PhaseCorridors::HasCatchCopies(OpId operation) const {
   return bundle && StagedCopyCount(*plan_.exceptions, *plan_.phis, *bundle) != 0;
 }
 std::optional<bool> PhaseCorridors::FuseSemantics(OpId producer, OpId consumer, UseId use) const {
+  return FusionSemantics(producer, consumer, use, false);
+}
+std::optional<bool> PhaseCorridors::SavedSemantics(OpId producer, OpId consumer, UseId use,
+    const PhaseSnapshotReads& reads) const {
+  if (!reads.Matches(graph_, plan_) || !reads.Available(producer, use) ||
+      graph_.uses[use.value].owner != decltype(graph_.uses[use.value].owner){consumer}) return {};
+  return FusionSemantics(producer, consumer, use, true);
+}
+std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer, UseId use, bool saved) const {
   if (GuardedPeer(plan_, consumer)) return {};
   if (GuardedPeer(plan_, producer) &&
       (checked_ != CheckedReadFusion::kCompose || !GuardedInput(plan_, producer))) return {};
@@ -354,10 +364,13 @@ std::optional<bool> PhaseCorridors::FuseSemantics(OpId producer, OpId consumer, 
   const bool assignment = AssignmentProducer(plan_, use) == producer &&
       (MemberUpdateAt(plan_,producer) || (shape && shape->assignment_result &&
       producer.value < plan_.assignment_consumers.size() && plan_.assignment_consumers[producer.value] == use));
-  if (producer.value >= consumer.value || child.life != ValueLife::kLive ||
+  // Operation IDs are storage identities. CanFuse checks CFG coordinates;
+  // composition checks the original ordered events. Neither proof needs an
+  // additional numeric-ID ordering condition here.
+  if (child.life != ValueLife::kLive ||
       (!child.result && !assignment) || (!Expression(child.operation) && !closed && !assignment && !await_operand) ||
       (!Expression(parent.operation) && !ConsumesOperands(parent.operation))) return std::nullopt;
-  if (!assignment) {
+  if (!assignment && !saved) {
     const auto& uses = uses_[child.result->value];
     if (uses.multiple || uses.first != use) return std::nullopt;
   }

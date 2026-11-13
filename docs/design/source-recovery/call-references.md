@@ -924,3 +924,27 @@ PhaseSnapshotReads在包含全部异常边的原始CFG上复用LT支配分析。
 big的153/use151与最小样例11/use17通过；big的receiver143/use149存在更早需求
 而拒绝。反向编号、真实copy、两类绕过、phi边、循环和几何预算回归通过。
 证据见`build/review/codex-big-snapshot-reads/`；这不是新增完整记录验收。
+
+### 正常保存与共享结果的组合方案（2026-11-14）
+
+PlanResultSavedExpressions现在在原有Composition中使用显式正常保存方案及
+PhaseSnapshotReads。普通FuseSemantics仍要求单次规范消费；SavedSemantics仅
+在同一graph/plan的读取可用性证明通过时允许共享结果，并要求该边以
+kPredicateSnapshot表示。其余观察保留绑定读取，不能再次吸收该producer。
+
+组合仍按原始事件逆序匹配、必须到达路径、真实handler及剩余异常前缀证明。
+纯粹的正常控制跳转没有语言效果，显式模式沿用checked模式的共有操作语义
+分类。FuseSemantics移除了数值OpId比较；原有CanFuse坐标及Composition事件
+顺序才是次序证明。Build仍有既存的编号遍历实现限制，本轮未声称所有编号
+重排均能生成方案；新verifier按提议树后序独立验证，不把编号当语言条件。
+
+结果是只读原计划的ResultSavedComposition（roots及typed operand placements）。
+VerifyResultSavedExpressions从同一原图重证正常槽与读取可用性，加载给定边而
+不重新生成遗漏边，再检查完整树及每条提议边覆盖。根删除、边重复、共享值改
+成普通inline、遗漏保存边均拒绝。它尚未替代最终投影后的源码读取/次数验证，
+也尚未接入默认恢复；不能将规划证书当作可发布源码。
+
+三种profile的实际字节码导入覆盖基础、copy与纯跳转拆块；额外getter以及不同
+handler仍无可用修复。big方法3958840现在形成145/use148、150/use150的inline边，
+153/use151的保存边，1个根、3条边并通过独立方案复核。最小默认样例5/8/11
+得到对应方案。证据：`build/review/codex-big-saved-composition/`。

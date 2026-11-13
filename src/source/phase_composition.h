@@ -5,6 +5,22 @@
 #include "tree_checks.h"
 
 namespace abcd::source {
+struct ExceptionResultStages;
+struct ResultSavedOperand { analysis::OpId producer; OpEvaluation placement; };
+struct ResultSavedComposition {
+  std::vector<analysis::OpId> roots;
+  std::vector<ResultSavedOperand> operands;
+};
+// Explicit proposal, not publication. Shared values own one eager assignment;
+// subsequent uses retain the binding. Reuses the normal composition event and
+// catch proof with independently proved normal-result exception checkpoints.
+// Final projected read availability and source-flow correspondence remain
+// obligations of the consumer; this entry never changes the supplied plan.
+ResultSavedComposition PlanResultSavedExpressions(const analysis::ValueProgram&,
+    const EvaluationPlan&, const ExceptionResultStages&, TreeCheckBudget&);
+void VerifyResultSavedExpressions(const analysis::ValueProgram&, const EvaluationPlan&,
+    const ExceptionResultStages&, const ResultSavedComposition&, TreeCheckBudget&);
+
 // Phased expression composition across committed selections
 // (docs/design/source-recovery/call-references.md §5.4). A committed top-level
 // selection is one atomic event of its consumer's tree; its predicate, prefix

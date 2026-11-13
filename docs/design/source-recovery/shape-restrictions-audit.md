@@ -4329,3 +4329,14 @@ Normal phased-exception integration is still an explicit representation gap;
 no exception check is removed to admit these plans. Native nested/no-exit and
 200/201/geometric cases, decoded copy/split/phi/cell variants, fresh verification
 mutations and Node effect/throw oracles exercise these conditions.
+
+### 2026-11-14：共享结果组合的显式保存边
+
+共享值不能直接替换为重复表达式。新的SavedSemantics用同一graph/plan的原始
+读取支配索引允许提议一次kPredicateSnapshot边；普通单用值入口未放宽。公共
+Composition负责事件次序、执行路径、Reference和残余异常前缀。复制寄存器及
+无效果跳转拆块无需新增匹配分支；foreign getter和handler变化仍被语义证明拒绝。
+移除FuseSemantics的数值OpId次序检查，因为调用者已有CFG坐标或事件顺序证明。
+当前Build的编号遍历仍属已知构造限制；最终投影读取和源码流尚未接通，方案
+不能直接发布。相关测试：result_saved_composition_test，三个ISA profile及四类
+篡改；实际big和最小fixture方案复核在build/review/codex-big-saved-composition。
