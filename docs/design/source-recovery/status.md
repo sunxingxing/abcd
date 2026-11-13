@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象方法操作数消费（2026-11-14）
+
+- 操作数验证以creation/ordinal索引消费函数绑定，seen清单验证恰好一次；
+  对象投影方法核对实际child/capture，并保留原方法到源码表达式的
+  intrinsic/result对应。缓冲方法通过排序child索引找回原ordinal，
+  不把新属性位置当成原缓冲序号，不做逐属性全函数扫描。
+- 描述符对象采用已验证的显式属性常量路径；普通对象/数组继续原路径。
+  发布关卡移至CopyInputs之后，当前对象能够完成其余操作数检查。
+  仍缺安装操作到源码属性动作的完成端口：一个paired getter/setter
+  安装对应两个定义动作，不能把第一个属性代表当作完整效果/异常证明。
+- 构建通过；原生4/4（2.25s）、固定编译23/23（59.445s）。旧
+  FreshAggregates快照断言在本轮修改前重建也失败，原因是赋值结果可
+  直接返回；测试现核对分配唯一性及结果身份，不限制临时变量布局。
+- targeted第二批保持7/12，七份源码逐字节不变，五项拒绝不变。
+  ThemeManager仍在TreeSemanticError5/obligation10安装发布关卡；
+  全量big/RSS及暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/member-operands-final-native.log、
+  member-operands-compiled.log、member-operands-batch/comparison.json；
+  member-operands-baseline-native.log保留旧断言的基线复现。
+
 ## 对象属性常量对应（2026-11-14）
 
 - 新VerifyObjectPropertyConstants在operand发布关卡前独立核对实际树属性：
