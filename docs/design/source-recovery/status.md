@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前定位：默认函数存入被捕获参数单元（2026-11-14）
+
+- 4372490/Decorators的4373794方法在第3参数默认值恢复时拒绝，字节码
+  在missing分支创建函数后存回本地参数cell。独立`f = () => a`样例在
+  f被返回闭包捕获时复现kOuterBinding；直接在当前函数调用f的对照完整。
+  默认函数改为返回常量仍拒绝，说明限制在目的参数单元而非捕获a本身。
+- CellParameterDefaultProof只有incoming read/guard模型；Residual固定搬走
+  read/guard，BuildCellParameter及VerifyCellParameterSource又固定读取
+  ValueLexicalLoad并要求每个默认值有SignatureCapture和guard exception。
+  因而不能仅放宽Discover，需要初始化表达式的typed证明、参数环境/函数
+  family绑定和残余图/签名的独立对应验证，避免把可更新参数cell冻结成entry。
+- 新captured_function_default默认/O0及编译身份/hash/精确typed拒绝纳入
+  测试；源码模型1536场景、2负例、length/undefined-only默认、可更新捕获、
+  receiver和异常时机通过；定向1/1通过。尚无反编译差分成功，本轮未改
+  engine、未新增完整记录；当前第二批仍7/12完整。
+- 证据`build/review/codex-big-decorators/`的instructions.jsonl、case0/1/2
+  与各独立源码/ABC、fixture-default/fixture-O0和fixture.log。
+  git diff --check通过。全量big/RSS及暂停语料未恢复，整体目标未完成。
+
 ## 当前推进：无独立guard的模块读取进入字面量（2026-11-14）
 
 - 从历史全量结果选取4324636之后12个拒绝记录，当前版本定向复验已有
