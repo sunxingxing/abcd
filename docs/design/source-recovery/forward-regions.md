@@ -1,9 +1,9 @@
 # Forward control regions
 
-Status: layout, normal-DAG control plans, FunctionTree and TreeFlow integration
-implemented; **production control fallback remains disabled**.
-This does not resolve the current control ownership refusals or authorize source
-publication. The accepted big.abc output remains the `9504fef9` baseline.
+Status: normal single-entry DAG fallback **enabled**, after existing structured,
+forwarding and switch recovery. Source/flow and full big.abc regression accepted:
+12,312 complete records (+17/-0), with all previous 12,295 complete source files
+byte-identical. This does not complete big.abc or loop/exception integration.
 
 ## Problem and representation
 
@@ -125,27 +125,32 @@ The Node oracle executes printed source with normal and throwing dependencies;
 removing the break must change observations. This is source-level acceptance of
 these fixtures, not general Ark execution or big.abc acceptance.
 
-The latest experimental fallback exported records 4827216, 8403699 and 10136149
-completely. Syntax checked after removing only ArkTS `import lazy` modifiers
-(9, 10 and 8). The earlier scope failures in methods 3916919 and 10136395 are
-resolved; record 3916677 now refuses a call reference in later method 3917087.
-Other tested records still refuse at separate loop, call-reference, structure or
-decision obligations. The eight optional-tail O0 cases now reach a guarded-member
-call print refusal: flat labelled control does not let the current optional-call
-projection combine the retained function reference with its receiver. Relaxing
-that refusal would permit repeated property reads or an incorrect receiver.
-The production fallback is still disabled while these boundaries and regression
-acceptance are resolved. Experimental artifacts are not accepted record gains.
+The full export and syntax check completed in 340.2 seconds. Sum of three
+exporter peak RSS values was 718,258,176 bytes. Fixed regression passed 81/81;
+compiled-source tests passed all three groups. All 17 newly complete records have
+unchanged structural metadata/declarations. The emitted getBooleanValue method
+5987786 additionally matched an original-instruction-CFG oracle in 13,248
+controlled-dependency cases, including thrown undefined; deleting a break was
+detected. This is not Ark/device or whole-application execution. Evidence lives
+under `build/review/codex-big-control-owner/final-validation/`.
 
-## Required integration, still incomplete
+The eight optional-tail O0 cases now reach a guarded-member call print refusal:
+flat labelled control does not let the current optional-call projection combine
+the retained function reference with its receiver. Relaxing that refusal would
+permit repeated property reads or an incorrect receiver. Their fixture manifest
+now records the exact print cause/method/site instead of the historical ownership
+failure. Tests require that refusal with no source or successful output passing
+the same runtime oracle; they do not count these inputs as recovered.
 
-- Enable the fallback after integration regression and explicit refusal checks.
-  Keep normal, loop and exception projection identities distinct.
+## Remaining integration
+
+- Extend beyond normal DAGs only with distinct, verified loop and exception
+  projection identities. Their original typed refusal is currently preserved.
 - Broaden decoded/source tests to shared-effect suffixes and retain exact phi
   transfer boundaries, including edges sharing targets or operands.
 - Resolve guarded-member projection and the separately diagnosed remaining
   structure/decision refusals without cloning effects or re-reading callees.
 - Retain terminal completion and lexical binding activation; never make a try
   exit, loop transfer or return into an ordinary fallthrough.
-- Re-run the O0 source/ABC cases and affected actual methods, then fixed/source
-  and full big.abc zero-regression/RSS acceptance before claiming any recovery.
+- Keep O0 source/ABC, fixed/source and full big.abc zero-regression/RSS acceptance
+  for further recovery changes; current remaining refusals are not completion.

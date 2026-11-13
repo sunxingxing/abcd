@@ -13,7 +13,7 @@ struct ForwardRegions {
   ForwardScopeId outer;
 };
 // Normal single-entry DAG only. Does not alter original blocks, operations,
-// edges or phi inputs. Not enabled as a fallback until source/flow integration.
+// edges or phi inputs. Source/flow consumers independently verify this plan.
 [[nodiscard]] ControlPlan BuildForwardControl(const analysis::ValueProgram& graph,ControlQuota& quota);
 void VerifyForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan,ControlQuota& quota);
 }

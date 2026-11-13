@@ -15,7 +15,18 @@
         "--opt-level=0",
         "--output=tests/fixtures/isa/optional_tail/branch-o0.abc",
         "tests/fixtures/isa/optional_tail/branch.js"
-      ]
+      ],
+      "expected_print_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::TreePrintError",
+            "value": 0
+          }
+        ],
+        "method": 391,
+        "kind": 0,
+        "site": 6
+      }
     },
     {
       "path": "tests/fixtures/isa/optional_tail/branch-api12-o0.abc",
@@ -32,7 +43,18 @@
         "--opt-level=0",
         "--output=tests/fixtures/isa/optional_tail/branch-api12-o0.abc",
         "tests/fixtures/isa/optional_tail/branch.js"
-      ]
+      ],
+      "expected_print_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::TreePrintError",
+            "value": 0
+          }
+        ],
+        "method": 327,
+        "kind": 0,
+        "site": 6
+      }
     },
     {
       "path": "tests/fixtures/isa/optional_tail/zero-o0.abc",
@@ -48,7 +70,18 @@
         "--opt-level=0",
         "--output=tests/fixtures/isa/optional_tail/zero-o0.abc",
         "tests/fixtures/isa/optional_tail/zero.js"
-      ]
+      ],
+      "expected_print_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::TreePrintError",
+            "value": 0
+          }
+        ],
+        "method": 389,
+        "kind": 0,
+        "site": 6
+      }
     },
     {
       "path": "tests/fixtures/isa/optional_tail/zero-api12-o0.abc",
@@ -65,7 +98,18 @@
         "--opt-level=0",
         "--output=tests/fixtures/isa/optional_tail/zero-api12-o0.abc",
         "tests/fixtures/isa/optional_tail/zero.js"
-      ]
+      ],
+      "expected_print_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::TreePrintError",
+            "value": 0
+          }
+        ],
+        "method": 325,
+        "kind": 0,
+        "site": 6
+      }
     },
     {
       "path": "tests/fixtures/isa/optional_tail/constant-o0.abc",
@@ -81,7 +125,18 @@
         "--opt-level=0",
         "--output=tests/fixtures/isa/optional_tail/constant-o0.abc",
         "tests/fixtures/isa/optional_tail/constant.js"
-      ]
+      ],
+      "expected_print_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::TreePrintError",
+            "value": 0
+          }
+        ],
+        "method": 393,
+        "kind": 0,
+        "site": 6
+      }
     },
     {
       "path": "tests/fixtures/isa/optional_tail/constant-api12-o0.abc",
@@ -98,7 +153,18 @@
         "--opt-level=0",
         "--output=tests/fixtures/isa/optional_tail/constant-api12-o0.abc",
         "tests/fixtures/isa/optional_tail/constant.js"
-      ]
+      ],
+      "expected_print_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::TreePrintError",
+            "value": 0
+          }
+        ],
+        "method": 329,
+        "kind": 0,
+        "site": 6
+      }
     },
     {
       "path": "tests/fixtures/isa/optional_tail/nested-o0.abc",
@@ -114,7 +180,18 @@
         "--opt-level=0",
         "--output=tests/fixtures/isa/optional_tail/nested-o0.abc",
         "tests/fixtures/isa/optional_tail/nested.js"
-      ]
+      ],
+      "expected_print_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::TreePrintError",
+            "value": 0
+          }
+        ],
+        "method": 391,
+        "kind": 0,
+        "site": 6
+      }
     },
     {
       "path": "tests/fixtures/isa/optional_tail/nested-api12-o0.abc",
@@ -131,7 +208,18 @@
         "--opt-level=0",
         "--output=tests/fixtures/isa/optional_tail/nested-api12-o0.abc",
         "tests/fixtures/isa/optional_tail/nested.js"
-      ]
+      ],
+      "expected_print_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::TreePrintError",
+            "value": 0
+          }
+        ],
+        "method": 327,
+        "kind": 0,
+        "site": 6
+      }
     }
   ]
 }

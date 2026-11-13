@@ -1,4 +1,5 @@
 #include "../../../src/source/control_skeleton.h"
+#include "../../../src/source/control_skeleton.h"
 #include "../../../src/source/control_failure_json.h"
 #include "../../../src/source/family_route_failure.h"
 
@@ -135,14 +136,28 @@ void Negative() {
   assert(std::holds_alternative<std::uint64_t>(VerifyControlPlan(continues, continuing_plan)));
 
   // Some continuing paths return before T. Lexical follow reaches T, but real
-  // postdominance does not. This increment refuses rather than trusting follow.
+  // postdominance does not. The structured candidate still refuses that proof;
+  // the general DAG fallback retains all paths through explicit region exits.
   auto bypass = Graph({{{6,1}}, {{4,2}}, {{4,3}}, {}, {{7,5}}, {}, {}, {{6,{}}}});
   for (std::uint32_t i = 0; i < bypass.ops.size(); ++i) {
     bypass.ops[i].origin = {i}; bypass.origins.push_back({{i}, {i + 20}, abc::CodeOffset{i + 120}});
   }
-  const auto refused = BuildControlPlan(bypass);
-  assert(std::holds_alternative<ControlFailure>(refused));
-  const auto& failure = std::get<ControlFailure>(refused);
+  const auto recovered=std::get<ControlPlan>(BuildControlPlan(bypass));
+  assert(recovered.forward_regions && std::holds_alternative<std::uint64_t>(VerifyControlPlan(bypass,recovered)));
+  const auto failure=[&]() -> ControlFailure {
+    ControlQuota quota({});const ControlId entry{0};
+    try {(void)BuildControlSkeleton(bypass,{&entry,1},quota);}
+    catch(ControlFailure failure) {
+      MapControlLocations(failure.control,[&](ControlLocation& location) {
+        if(location.origin!=ControlOriginKind::kBlock || location.source>=bypass.blocks.size())return;
+        const auto& block=bypass.blocks[location.source];if(!block.op_count)return;
+        const auto& origin=bypass.origins[bypass.ops[block.first_op.value].origin.value];
+        location.working_pc=origin.pc;location.pc=origin.original.value_or(origin.pc);
+      });
+      return failure;
+    }
+    std::abort();
+  }();
   assert(std::get<DecisionContinuationError>(failure.cause) == DecisionContinuationError::kPostdominator);
   assert(failure.control.decision && failure.control.decision->entry.node == 1 &&
       failure.control.decision->predicate.node == 2 && failure.control.decision->shared.node == 4 &&

@@ -113,8 +113,8 @@ inline ControlError ControlResultError(const ControlResult& result) {
 // Requires the verified normal ValueProgram, not old SemanticRegionTree/AST.
 // Single-entry regions and natural loops with at most one normal exit target.
 // Early function exits and single-entry shared-arm decision chains are allowed.
-// Irreducible/genuine cross-entry regions and multiple
-// loop exit targets are typed refusals, never duplicated source subgraphs.
+// Acyclic shared suffixes can use labelled forward regions. Irreducible loops
+// and unsupported loop exits remain typed refusals, never duplicated subgraphs.
 [[nodiscard]] ControlResult BuildControlPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {});
 // Independent original-edge/region ownership check. Does not rerun discovery
