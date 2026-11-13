@@ -202,10 +202,11 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     budget.Step();
     const auto& allocation = graph.ops[candidate.allocation.value];
     const auto& call = graph.ops[candidate.call.value];
-    if (order.after[candidate.callee.value] != candidate.allocation ||
-        order.before[candidate.allocation.value] !=
-            EffectPredecessor{candidate.callee} ||
-        !order.Before(graph, candidate.allocation, call.block, call.order))
+    // This certificate owns the construction interval only. Earlier call
+    // arguments may execute after the callee and before allocation. The
+    // composition verifier independently consumes every argument interval in
+    // source order before it can restore the saved member Reference.
+    if (!order.Before(graph, candidate.allocation, call.block, call.order))
       continue;
     Require(object_indices[candidate.allocation.value].has_value());
     const auto* object =

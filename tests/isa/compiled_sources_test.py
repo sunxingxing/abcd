@@ -206,6 +206,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_literal_call_chain_boundary(self):
   self.check_optional_call_fixture('phased_literal_call_chain')
 
+ def test_phased_literal_argument_prefix(self):
+  self.check_optional_call_fixture('phased_literal_argument_prefix')
+
  def test_coercing_nullish_conditional_argument(self):
   self.check_optional_call_fixture('coercing_nullish_conditional_argument')
 
