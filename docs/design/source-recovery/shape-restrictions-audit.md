@@ -1,5 +1,12 @@
 # 按用户要求进行的恢复条件审计
 
+2026-11-14 嵌套调用的对象字段边界：LiteralFieldForest保留真实consumer call
+作为顺序投影边界，即使其返回值内联到后续表达式。重验使用已记录的
+allocation/callee/call/argument身份及完整字段顺序，不再要求内层call
+必须单独出现在顶层phase_compositions。没有放宽效果、异常或执行次数义务。
+同一functional forest索引仍按节点一次解析；链式调用、复制、寄存器重命名、
+拆块及200/201/400/800规模验证覆盖；错误call/字段/参数/catch及逃逸仍拒绝。
+
 2026-11-14 接收者复制身份：移除CallPlan/TreeOperands的单向内联复制链
 表示限制，分别复用有预算的AnalyzeValueIdentities共同SSA方程分析。
 这是候选身份，不是源码别名许可；StableReceiver、实际base子树、原始

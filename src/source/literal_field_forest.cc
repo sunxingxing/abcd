@@ -89,6 +89,10 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
     budget.Step();
     parent[object.allocation.value].reset();
     parent[object.callee.value].reset();
+    // The consuming invocation closes this field forest even when its result
+    // is an operand of a later expression. Retain that semantic boundary in
+    // the projected order; outer ownership must not hide its execution point.
+    parent[object.call.value].reset();
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
@@ -489,12 +493,13 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     const auto callee = MemberProperty(graph, plan, *call);
     if (!callee) continue;
     const auto saved = plan.operations[callee->value];
+    // The recorded forest may belong to a call nested in a composed parent.
+    // Rederive its full order below; top-level composition membership is not
+    // an additional identity or execution-count obligation.
     const bool proposed =
         represented[a.value] == *call &&
         saved.kind == EvaluationKind::kInline &&
-        saved.consumer == graph.ops[call->value].first_use &&
-        std::binary_search(plan.phase_compositions.begin(),
-                           plan.phase_compositions.end(), *call);
+        saved.consumer == graph.ops[call->value].first_use;
     if (!proposed && (saved.kind != EvaluationKind::kRoot ||
                       saved.temporary != TemporaryReason::kCrossRegionValue))
       continue;
