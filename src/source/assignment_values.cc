@@ -35,9 +35,15 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
       declaration = !cell || (cell->value < plan.cells->deferred.size() &&
           plan.cells->deferred[cell->value] == *owner);
     }
-    if (!declaration && shape && shape->assignment_result == use.role && !op.result &&
-        use.purpose == ReadPurpose::kOperand) item.store = UseId{static_cast<std::uint32_t>(u)};
-    if (use.role == OperandRole::kArgument && std::holds_alternative<ValueInvoke>(op.operation))
+    const bool stored = !declaration && shape && shape->assignment_result == use.role && !op.result &&
+        use.purpose == ReadPurpose::kOperand;
+    if (stored) item.store = UseId{static_cast<std::uint32_t>(u)};
+    else if (shape && use.purpose == ReadPurpose::kOperand && u >= op.first_use.value &&
+        u - op.first_use.value < op.use_count &&
+        !CheckEvaluationUse(graph, use, *shape, static_cast<std::uint32_t>(u - op.first_use.value)))
+      // A stored value may feed any ordinary expression operand. Candidate
+      // identity is independent of its composition (e.g. arithmetic, a key or
+      // a call argument); fresh scheduling still proves write-before-consumer.
       item.consumer = UseId{static_cast<std::uint32_t>(u)};
   }
   return counts;
