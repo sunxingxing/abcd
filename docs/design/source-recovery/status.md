@@ -5,6 +5,53 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：在选择表达式内部保留共享 catch 保存（2026-11-13，Codex）
+
+- 接续 `82060a92`。生成器用带去重的公共表达式归属遍历标记 selected operands，
+  将认证共享保存放到实际子表达式入口的原生逗号前缀；只重写父表达式边，
+  保留原操作表达式 ID，取消对应的外层重复语句。普通 local-stage 不冒充共享组。
+  新鲜 TreeEdgeFlow 独立索引实际父节点，核对 copy origin、精确槽顺序、私有
+  binding 和返回值身份；原始输入、handler、到达值、支配及执行次数证明仍执行。
+- 统一预留全部共享槽的逗号容量，包括没有 control decision 的逻辑选择，避免
+  与后续 symbol/decision 节点抢用容量。构建和验证为 O(N+E+L+S)，所有容量和
+  retained 值映射计入预算；未新增样本、寄存器、opcode 序列或固定布局分支。
+- 实际目标 record **8891484** 已完整。新增四种 SDK/API12 default/O0 夹具
+  旧 CLI 全拒绝、新 CLI 全完整，各 **414,720** 个差分通过；嵌套 &&/||、
+  算术组合、可选调用及后续 observer、await/thenable、getter/coercion、任意
+  抛出值、receiver 与 catch 可见值均覆盖。九种语法合法错误变体检出。
+- 原生嵌套夹具包含复制、寄存器选择、拆块、双槽保存，拒绝反转逗号、移出
+  惰性 RHS 和错误保存来源；精确/少一 bytes/work 验证保留。200/201/400/800
+  的 draft 工作量约 35.51/35.71/71.08/142.18 百万步。800 组在原 128 MiB
+  测试预算下正确资源拒绝，再以独立 256 MiB 测试预算验证缩放；生产预算未改。
+  旧生成器与当前检查链接运行新嵌套回归会失败（exit -6），不是仅检查新输出。
+- 最终固定回归 **67/67（179.90 秒）**，编译回归 **89 组、221 个 ABC
+  （36.398 秒）**通过。核心 3/3 通过。早期整包预检在容量复查前运行，不能
+  当作最终二进制验收；最终导出另存于 `accepted-validation`。
+- 最终双分片首轮 shard0 在 entity12332277 以 ExportError::kOutput（8）退出，
+  当时磁盘仅剩约 438 MiB；失败日志保留。对预检输出逐字节核验后去重、删除
+  同 inode 的分片链接及哈希一致的输入副本，释放空间。保留已成功 shard1，
+  仅重跑 shard0；不把首轮失败或预检耗时算作最终通过证据。
+- 最终 **13,974** 条：完整 **12,210（+6）**、拒绝 **1,709**、非执行 **55**。
+  新完整 entity 为 8286011、8891484、9037444、9813522、10535578、14360470；
+  完整记录回退 **0**、已有完整源码变化 **0**，全部发布源码语法检查通过。
+  两个成功 CLI 峰值 RSS 保守合计 **501,121,024 字节**；补跑 shard0、合并及
+  语法检查共 **417.5 秒**，此值不含此前 shard1 和失败尝试，不能作完整冷跑耗时。
+- 冻结和当前 CLI SHA-256 均为
+  `f22758fcdd49ddaec5874bb6fba83bb3470cf17a0e0ff5fd6d16e158b0fdfa0c`；
+  输入仍为 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+  拒绝诊断变化另外核对：9288461 进入 TreePrintError:0，13137462 从
+  TreeFlowError:4 进入 :5，6232240 保持 FamilyEnclosureError:3 内存拒绝但
+  首个报告方法改变；三者均未计为完整，不能宣称对应缺口已解决。
+- 证据根 `build/review/codex-big-selection-stages/`：fixture-comparison、mutations、
+  native-before、native-accepted、fixed-tests-final、compiled-tests-accepted；
+  `accepted-validation/` 保存最终 big-final、comparison、failure-changes、
+  big-final-summary、identities、失败日志及 resume-export。预检保留在
+  `final-validation/`，与最终二进制验收明确分开。重复输出仅在 inode 或
+  逐字节相同核验后清理，输入副本须哈希一致；原始 ABC 和 sample.tar.gz 未改。
+- **big.abc 目标仍未完成**。剩余调用计划、结构/初始化、completion、表达式
+  归属与打印等拒绝继续保留 typed 证据；实例字段、全局变量、完整签名及
+  函数体端到端门禁仍需持续验收。广域 full-corpus/RSS 继续暂停。
+
 ## big.abc：定位逻辑选择内 catch 保存的错误语句位置（2026-11-13，Codex）
 
 - 接续 `bde5119b`，本轮为实际 big.abc 定位，**尚无引擎修复或覆盖增量**。

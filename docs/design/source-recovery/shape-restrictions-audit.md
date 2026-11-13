@@ -4022,3 +4022,16 @@ accept a missing count proof, or use a per-slot graph walk. Point identity is
 preserved across edge compaction. Multiple slots, transparent events, repeated
 execution, bypass, real throws and infinite paths have explicit native coverage;
 four pinned compiler configurations independently exercise two await snapshots.
+
+## Selection-owned catch-save expressions
+
+A shared save in a selection's operand subtree is emitted at that expression's
+certified entry using native commas. Selection descendants and actual parent
+edges are indexed once; copies, register choices, split blocks and independent
+arithmetic composition do not require producer-list branches. Fresh verification
+recovers the prefix from syntax and copy provenance, binds the exact private
+slot and exposes only its value identity to operand consumers. The original
+operation expression is unchanged; origin, effect order, source availability,
+handler and count checks remain independently enforced. Uncertified local
+staging remains a representation gap. Removing the branch-placement check or
+unconditionally hoisting the save is explicitly not the recovery mechanism.

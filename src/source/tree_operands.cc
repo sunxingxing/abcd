@@ -1457,6 +1457,7 @@ class OperandCheck {
   }
   void Input(const analysis::ValueOperand& operand, ExprId expression, std::optional<analysis::UseId> occurrence = {}) {
     budget_.Step();
+    if (!flow_.staged_values.empty() && flow_.staged_values[expression.value]) expression = *flow_.staged_values[expression.value];
     if (occurrence) if (const auto assignment = AssignmentProducer(evaluation_, *occurrence)) {
       RequireMeaning(!edge_input_ && flow_.expressions[assignment->value] == expression, Error::kOperand);
       // The store's own operand check independently verifies this expression's

@@ -97,6 +97,7 @@ struct TreeFlow {
   // targets, never copied from the builder's BindingPlan.
   std::vector<std::optional<SymbolId>> catch_parameters; // ValueId indexed.
   std::vector<std::optional<SymbolId>> catch_slots; // CatchSlotId indexed.
+  std::vector<std::optional<ExprId>> staged_values; // Checked comma-prefix value identity, ExprId indexed.
   std::vector<ExprId> shared_stages; // ExceptionCopyEmission assignment order.
   std::vector<std::vector<ExprId>> catch_commits; // ExceptionCopies commit order.
   std::vector<OriginalExceptionRegion> exception_regions;

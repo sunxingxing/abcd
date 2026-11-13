@@ -21,6 +21,7 @@ class TreeEdgeFlow {
   void Select(analysis::EdgeId incoming, analysis::ValueId phi, std::optional<SymbolId> target, ExprId value);
   void Stage(analysis::OpId operation, const BlockStmt& block, std::uint32_t& child,
       ExprId* sequence = nullptr);
+  void EmbeddedStages();
   void Catch(analysis::WorkBlockId handler, const BlockStmt& block, std::uint32_t& child);
   [[nodiscard]] bool HasCopies(analysis::EdgeId edge) const;
   void Forwarded(const ForInEmissionView&);
@@ -44,7 +45,7 @@ class TreeEdgeFlow {
   std::vector<std::uint8_t> visited_;
   std::optional<std::size_t> entry_;
   std::vector<std::optional<std::size_t>> throws_, catches_;
-  std::vector<std::uint8_t> committed_, shared_staged_;
+  std::vector<std::uint8_t> committed_, shared_staged_, embedded_staged_;
 };
 }  // namespace abcd::source
 #endif

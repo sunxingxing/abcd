@@ -5,15 +5,15 @@
 namespace abcd::source {
 // Visit immediate expression ownership on an already structurally checked tree.
 // Variadic slots stream once; function captures are bindings, not evaluated children.
-template <class Visit>
-void VisitExpressionChildren(const FunctionTree& tree, const TreeExpression& expression, Visit visit) {
-  const auto key = [&](const MemberKey& member) {
-    if (const auto* computed = std::get_if<ComputedKey>(&member)) visit(computed->expression);
+template <class Tree, class Expression, class Visit>
+void VisitExpressionChildren(Tree& tree, Expression& expression, Visit visit) {
+  const auto key = [&](auto& member) {
+    if (auto* computed = std::get_if<ComputedKey>(&member)) visit(computed->expression);
   };
   const auto arguments = [&](ArgumentRange range) {
     for (std::uint32_t i = 0; i < range.count; ++i) visit(tree.arguments[range.first + i]);
   };
-  std::visit([&](const auto& node) {
+  std::visit([&](auto& node) {
     using T = std::decay_t<decltype(node)>;
     if constexpr (std::is_same_v<T, GlobalNameExpr>) { if (node.value) visit(*node.value); }
     else if constexpr (std::is_same_v<T, MemberExpr> || std::is_same_v<T, DeleteExpr>) { visit(node.base); key(node.key); }
@@ -23,18 +23,18 @@ void VisitExpressionChildren(const FunctionTree& tree, const TreeExpression& exp
     } else if constexpr (std::is_same_v<T, ConditionalExpr>) {
       visit(node.condition); visit(node.consequent); visit(node.alternate);
     } else if constexpr (std::is_same_v<T, MemberMutationExpr>) {
-      visit(node.target.base); key(node.target.key); if(const auto* compound=std::get_if<MemberCompound>(&node.operation))visit(compound->rhs);
+      visit(node.target.base); key(node.target.key); if(auto* compound=std::get_if<MemberCompound>(&node.operation))visit(compound->rhs);
     } else if constexpr (std::is_same_v<T, AssignmentExpr>) {
-      if (const auto* member = std::get_if<MemberTarget>(&node.target)) { visit(member->base); key(member->key); }
+      if (auto* member = std::get_if<MemberTarget>(&node.target)) { visit(member->base); key(member->key); }
       visit(node.value);
     } else if constexpr (std::is_same_v<T, FieldDefinitionExpr>) { visit(node.receiver); visit(node.value); }
     else if constexpr (std::is_same_v<T, CallExpr>) { visit(node.callee); if (node.array_arguments) visit(*node.array_arguments); else arguments(node.arguments); }
     else if constexpr (std::is_same_v<T, ConstructExpr>) {
       visit(node.constructor);
-      if (const auto* range = std::get_if<ArgumentRange>(&node.arguments)) arguments(*range);
+      if (auto* range = std::get_if<ArgumentRange>(&node.arguments)) arguments(*range);
       else visit(std::get<ArrayArguments>(node.arguments).array);
     } else if constexpr (std::is_same_v<T, SuperCallExpr>) {
-      if (const auto* range = std::get_if<ArgumentRange>(&node.arguments)) arguments(*range);
+      if (auto* range = std::get_if<ArgumentRange>(&node.arguments)) arguments(*range);
       else visit(std::get<SpreadArguments>(node.arguments).iterable);
     }
     else if constexpr (std::is_same_v<T, DynamicImportExpr>) visit(node.specifier);
@@ -43,12 +43,12 @@ void VisitExpressionChildren(const FunctionTree& tree, const TreeExpression& exp
     else if constexpr (std::is_same_v<T, ArgumentSnapshotExpr>) arguments(node.slots);
     else if constexpr (std::is_same_v<T, ArrayExpr>) arguments(node.elements);
     else if constexpr (std::is_same_v<T, ArrayElement>) {
-      if (const auto* value = std::get_if<ArrayValueElement>(&node.element)) visit(value->value);
-      else if (const auto* spread = std::get_if<ArraySpreadElement>(&node.element)) visit(spread->iterable);
+      if (auto* value = std::get_if<ArrayValueElement>(&node.element)) visit(value->value);
+      else if (auto* spread = std::get_if<ArraySpreadElement>(&node.element)) visit(spread->iterable);
     }
     else if constexpr (std::is_same_v<T, ObjectExpr>) {
       for (std::uint32_t i = 0; i < node.properties.count; ++i) {
-        const auto& property = tree.properties[node.properties.first+i];
+        auto& property = tree.properties[node.properties.first+i];
         if (property.computed_key) visit(*property.computed_key);
         visit(property.value);
       }

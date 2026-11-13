@@ -274,6 +274,7 @@ class FlowCheck {
     auto first_child = Declarations();
     SavedSelections();
     PredicateSnapshots();
+    edges_->EmbeddedStages();
     edges_->Consume(analysis::MethodEntryKey{},
         sequences_.Block(tree_.body), first_child);
     std::size_t pending = 1;
@@ -1089,6 +1090,9 @@ class FlowCheck {
         Error::kPlacement);
     LogicalAssignment(region, root, parent, child);
   }
+  ExprId StageValue(ExprId expression) const {
+    return flow_.staged_values.empty() ? expression : flow_.staged_values[expression.value].value_or(expression);
+  }
   void LogicalAssignment(const SelectionRegion& region, ExprId root, StmtId parent, std::uint32_t child) {
     const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[root.value].expression);
     Require(assignment != nullptr, Error::kPlacement);
@@ -1104,11 +1108,11 @@ class FlowCheck {
         tree_.expressions[root.value].origin.value == graph_.ops[region.branch.value].origin.value, Error::kPlacement);
     const auto rhs = std::get<analysis::ValueId>(region.right);
     const auto producer = std::get<analysis::OpResult>(graph_.values[rhs.value].origin).op;
-    Require(flow_.expressions[producer.value] == logical->right, Error::kPlacement);
+    Require(flow_.expressions[producer.value] == StageValue(logical->right), Error::kPlacement);
     flow_.expressions[region.branch.value] = assignment->value;
     flow_.logical_operations[region.boolean.value] = flow_.logical_operations[region.branch.value] = region.operation;
     LogicalTruths(region,logical->left);
-    LogicalEdges(region, target->symbol, logical->left, logical->right, parent, child);
+    LogicalEdges(region, target->symbol, StageValue(logical->left), StageValue(logical->right), parent, child);
     LogicalPrefixes(region, parent, child);
   }
   bool SelectionOrigin(const SelectionRegion& region, ExprId expression) const {
@@ -1135,7 +1139,7 @@ class FlowCheck {
       const auto* logical = std::get_if<LogicalExpr>(&tree_.expressions[task.expression.value].expression);
       Require((current.logical ? logical && logical->operation == current.logical->operation : conditional != nullptr) &&
           SelectionOrigin(current, task.expression), Error::kPlacement);
-      auto selected_condition = current.logical ? logical->left : conditional->condition;
+      auto selected_condition = StageValue(current.logical ? logical->left : conditional->condition);
       const auto* call = FindPhaseSelectionOperand(graph_, evaluation_, current.branch);
       const auto* prefixes = current.original_prefix ? &*current.original_prefix : call ? &call->prefix : nullptr;
       if (prefixes) {
@@ -1218,6 +1222,7 @@ class FlowCheck {
         }
       }
       const auto arm = [&](const SelectionOperand& input, ExprId actual) {
+        actual = StageValue(actual);
         if (current.logical && current.logical->shared_right) {
           if (const auto* nested = std::get_if<SelectionChild>(&input)) {
             Require(logical_branches_[nested->branch.value].has_value(), Error::kPlacement);
@@ -1327,7 +1332,7 @@ class FlowCheck {
         };
         consequent = leaf(*current.consequent); alternate = leaf(current.right);
       }
-      LogicalEdges(current, task.target, consequent, alternate, parent, child);
+      LogicalEdges(current, task.target, StageValue(consequent), StageValue(alternate), parent, child);
     }
   }
 
@@ -1341,10 +1346,10 @@ class FlowCheck {
     const auto* logical = std::get_if<LogicalExpr>(&tree_.expressions[root->value].expression);
     const auto rhs = std::get<analysis::ValueId>(region.right);
     const auto producer = std::get<analysis::OpResult>(graph_.values[rhs.value].origin).op;
-    Require(logical && logical->operation == region.operation && flow_.expressions[producer.value] == logical->right, Error::kPlacement);
+    Require(logical && logical->operation == region.operation && flow_.expressions[producer.value] == StageValue(logical->right), Error::kPlacement);
     flow_.logical_operations[region.boolean.value] = flow_.logical_operations[region.branch.value] = region.operation;
     LogicalTruths(region,logical->left);
-    LogicalEdges(region, {}, logical->left, logical->right, parent, child);
+    LogicalEdges(region, {}, StageValue(logical->left), StageValue(logical->right), parent, child);
     LogicalPrefixes(region, parent, child);
   }
   void LogicalTruths(const SelectionRegion& region,ExprId input) {
