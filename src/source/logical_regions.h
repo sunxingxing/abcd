@@ -47,12 +47,12 @@ inline SelectionOperand SelectionLeaf(const analysis::ValueOperand& value) {
   return std::visit([](const auto& input) -> SelectionOperand { return input; }, value);
 }
 enum class ConstructionArmDiscovery : std::uint8_t { kExisting, kCandidates, kPublished };
-// An original construction output, not a native-expression certificate.
+// An original expression output, not a native-expression certificate.
 // Candidate discovery is private to evaluation planning. Existing source
 // consumers see only explicitly published, independently checked proposals.
 struct SelectionConstructionArm {
   ControlId control;
-  analysis::OpId allocation;
+  analysis::OpId producer;
   analysis::UseId input;
   analysis::EdgeId entry, exit;
 };

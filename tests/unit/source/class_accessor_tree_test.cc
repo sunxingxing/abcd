@@ -389,6 +389,12 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     if (const auto* failure = std::get_if<ClassTreeFailure>(&prepared)) {
       std::cerr << "initializer tree failure " << failure->index();
       if (const auto* error = std::get_if<EvaluationFailure>(failure)) std::cerr << " evaluation " << static_cast<unsigned>(error->kind);
+      if (const auto* error = std::get_if<FunctionTreeFailure>(failure)) {
+        std::cerr << " function " << static_cast<unsigned>(error->kind) << " cause " << error->cause.index();
+        if (const auto* expression = std::get_if<ExpressionFailure>(&error->cause)) std::cerr << " expression " << static_cast<unsigned>(expression->kind);
+        if (const auto* tree = std::get_if<TreeStructureError>(&error->cause)) std::cerr << " structure " << static_cast<unsigned>(*tree);
+        if (const auto* flow = std::get_if<TreeFlowError>(&error->cause)) std::cerr << " flow " << static_cast<unsigned>(*flow);
+      }
       std::cerr << '\n';
     }
     Check(std::holds_alternative<ClassTree>(prepared)); *layout = std::get<ClassTree>(std::move(prepared));

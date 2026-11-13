@@ -259,8 +259,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         (evaluation.logical_objects.empty() || evaluation.logical_objects.size() == graph.ops.size()), TreeStructureError::kOwnership);
     budget.Array(published, graph.ops.size());
     for (const auto branch : evaluation.construction_branches) {
-      budget.Step(); RequireTree(branch.value < graph.ops.size() && !published[branch.value] &&
-          evaluation.operations[branch.value].kind == EvaluationKind::kLogicalValue, TreeStructureError::kOwnership);
+      budget.Step(); RequireTree(branch.value < graph.ops.size() && !published[branch.value], TreeStructureError::kOwnership);
       published[branch.value] = 1;
     }
   }
@@ -336,7 +335,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         producer && graph.ops[producer->op.value].block == block) return false;
     return HasRetainedEvaluationValue(graph, evaluation, *value);
   };
-  const auto closed = [&](std::optional<WorkBlockId> block, const ValueOperand& input, std::optional<UseId> occurrence = {}) {
+  const auto closed = [&](std::optional<WorkBlockId> block, const ValueOperand& input,
+                          std::optional<UseId> occurrence = {}, std::optional<EdgeId> entry = {}) {
     const auto assignment = occurrence ? AssignmentProducer(evaluation, *occurrence) : std::nullopt;
     if (!assignment && retained(block,input)) {
       // Availability is already proved by the input flow. An empty arm may
@@ -354,6 +354,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto* value = std::get_if<ValueId>(&input);
     const auto* producer = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
     const auto selected = assignment ? assignment : producer ? std::optional{producer->op} : std::nullopt;
+    // A phi producer may own literal definitions through its operand forest.
+    // Prove the whole original arm, independently of block layout. PhiTails
+    // separately proves the original result occurrence and exit.
+    if (selected && entry && evaluation.operations[selected->value].kind == EvaluationKind::kPhiInput) {
+      if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
+      if (expression_arms->Covers(*entry, *selected)) return true;
+    }
     if (!block || !selected || graph.ops[selected->value].block != *block ||
         evaluation.operations[selected->value].kind != EvaluationKind::kPhiInput) return false;
     const auto literal = literal_ends.empty() ? std::nullopt : literal_ends[selected->value];
@@ -472,13 +479,17 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   budget.Array(chained_prefixes,control.nodes.size());
   budget.Array(predicate_prefixes,control.nodes.size());
   std::vector<ControlId> construction_tails;
-  std::vector<std::uint8_t> construction_allocations, construction_control;
+  std::vector<std::uint8_t> construction_control, construction_literals;
   const auto construction = [&](std::optional<ControlId> at, EdgeId entry)
       -> std::optional<SelectionConstructionArm> {
-    if (!at || !evaluation.literals) return {};
+    if (!at) return {};
     if (construction_tails.empty()) {
       construction_tails = ArmTails(control, &budget);
       budget.Array(construction_control, control.nodes.size());
+      budget.Array(construction_literals, graph.ops.size());
+      if (evaluation.literals) for (const auto& object : evaluation.literals->objects) {
+        budget.Step(); construction_literals[object.allocation.value] = 1;
+      }
       // A native expression cannot absorb an unrepresented loop/transfer.
       // Event equality alone says nothing about divergence. The verified
       // control forest supplies containment; summarize every subtree once.
@@ -492,10 +503,6 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         if (part.decision) include(part.decision->evaluate);
         construction_control[id.value] = covered;
       }
-      budget.Array(construction_allocations, graph.ops.size());
-      for (const auto& object : evaluation.literals->objects) {
-        budget.Step(); construction_allocations[object.allocation.value] = 1;
-      }
     }
     if (!construction_control[at->value]) return {};
     const auto& tail = control.nodes[construction_tails[at->value].value];
@@ -507,7 +514,16 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[input.value].operand);
     const auto* value = std::get_if<ValueId>(&operand);
     const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-    if (!origin || !construction_allocations[origin->op.value]) return {};
+    if (!origin || !graph.values[value->value].domain.IsLanguage()) return {};
+    // Deferred construction currently has a LiteralPlan staging contract.
+    // Other outputs must already own their complete ordinary operand forest;
+    // an unresolved call over a nested selection is not such a certificate.
+    // Do not let that unproved proposal replace existing conditional/logical
+    // discovery. General deferred expression staging remains a coverage gap.
+    if (!construction_literals[origin->op.value]) {
+      if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
+      if (!expression_arms->Covers(entry, origin->op)) return {};
+    }
     return SelectionConstructionArm{*at, origin->op, input, entry, exit};
   };
   struct Path { std::optional<WorkBlockId> block; WorkBlockId join; std::optional<EdgeId> incoming; std::optional<std::size_t> child; bool suffix = false; EdgeId entry; std::optional<std::size_t> prefixes; std::optional<SelectionConstructionArm> construction; };
@@ -752,7 +768,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (!arm.incoming || !edge_inputs[arm.incoming->value]) return {};
       const auto& value = graph.uses[edge_inputs[arm.incoming->value]->value].operand;
       const auto input = *edge_inputs[arm.incoming->value];
-      if (!closed(arm.block, value, input)) return {};
+      if (!closed(arm.block, value, input, arm.entry)) return {};
       if (AssignmentProducer(evaluation, input)) return SelectionAssignment{input};
       if (retained(arm.block,value)) return SelectionSnapshot{std::get<ValueId>(value)};
       return SelectionLeaf(value);
@@ -1000,12 +1016,23 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
   BindConstructionPrefixes(graph, control, regions, budget);
   if (constructions == ConstructionArmDiscovery::kPublished && !evaluation.construction_branches.empty()) {
     const SelectionArmCoverage coverage(graph, evaluation, regions, budget);
+    // A structured same-phi child has no independent value-map entry. Derive
+    // its actual native owner before trusting any construction registration.
+    std::vector<std::optional<ValueId>> owned; budget.Array(owned, graph.ops.size());
+    for (std::size_t i = regions.size(); i-- > 0;) {
+      budget.Step(); const auto& region = regions[i];
+      const bool direct = evaluation.logical_values[region.merged.value] == region.branch &&
+          evaluation.operations[region.branch.value].kind == EvaluationKind::kLogicalValue;
+      if (direct || (region.parent && owned[region.parent->value] == region.merged))
+        owned[region.branch.value] = region.merged;
+    }
     std::size_t found = 0;
     for (const auto& region : regions) {
       budget.Step(); if (region.constructions.empty()) continue;
       ++found;
+      RequireTree(owned[region.branch.value] == region.merged, TreeStructureError::kOwnership);
       for (const auto& arm : region.constructions) {
-        budget.Step(); RequireTree(coverage.Covers(arm.entry, arm.allocation), TreeStructureError::kOwnership);
+        budget.Step(); RequireTree(coverage.Covers(arm.entry, arm.producer), TreeStructureError::kOwnership);
       }
     }
     RequireTree(found == evaluation.construction_branches.size(), TreeStructureError::kOwnership);

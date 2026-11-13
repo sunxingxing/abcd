@@ -137,7 +137,7 @@ struct ConstructionDependencies::Impl {
         }
       }
       for (const auto& region : regions) for (const auto& arm : region.constructions) {
-        budget.Step(); scopes[arm.allocation.value] = graph.edges[arm.entry.value].target;
+        budget.Step(); scopes[arm.producer.value] = graph.edges[arm.entry.value].target;
       }
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
         budget.Step(); const auto& use = graph.uses[i];
@@ -245,13 +245,13 @@ struct ConstructionDependencies::Impl {
   }
   bool Ready(const SelectionConstructionArm& arm) const {
     budget.Step();
-    if (arm.entry.value >= graph.edges.size() || arm.allocation.value >= graph.ops.size()) return false;
+    if (arm.entry.value >= graph.edges.size() || arm.producer.value >= graph.ops.size()) return false;
     const auto start = graph.edges[arm.entry.value].target;
-    const auto range = dominators.nodes[start.value]; const auto& owned = events[arm.allocation.value];
+    const auto range = dominators.nodes[start.value]; const auto& owned = events[arm.producer.value];
     return incoming[start.value] == 1 && range.begin && owned.first && owned.last &&
         *owned.first >= range.begin && *owned.last < range.end &&
         owned.count == prefix[range.end] - prefix[range.begin] &&
-        Sum(end[arm.allocation.value]) == Sum(begin[arm.allocation.value]);
+        Sum(end[arm.producer.value]) == Sum(begin[arm.producer.value]);
   }
 };
 ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, const EvaluationPlan& plan,

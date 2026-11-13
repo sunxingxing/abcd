@@ -14,6 +14,7 @@
 #include "evaluation_aliases.h"
 #include "evaluation_failure.h"
 #include "evaluation_flow.h"
+#include "evaluation_sequence.h"
 #include "evaluation_liveness.h"
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
@@ -567,19 +568,18 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,plan.class_projection.owners,
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
     admit(use_budget.Bytes(),1); step(use_budget.Work());
+    TreeCheckBudget sequence_budget({bytes, work});
+    const EvaluationSequence sequence(graph, plan, sequence_budget);
+    admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
     std::size_t next_op = 0;
-    for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
+    for (const auto end : sequence.ends) {
       step();
-      const auto& block = graph.blocks[b];
-      Require(block.first_op.value == next_op && block.op_count <= graph.ops.size() - next_op,
-              Error::kInvalidGraph);
       std::uint32_t serial = 0;
-      for (std::uint32_t order = 0; order < block.op_count; ++order) {
+      for (auto cursor = next_op; cursor < end; ++cursor) {
         step();
-        const auto index = next_op + order;
-        witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(index)}, EvaluationObligation::kPlan);
+        const auto index = sequence.operations[cursor].value;
+        witness = EvaluationAt(graph, plan, {index}, EvaluationObligation::kPlan);
         const auto& op = graph.ops[index];
-        Require(op.block.value == b && op.order == order, Error::kInvalidGraph);
         if(op.life==analysis::ValueLife::kLive&&std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation)) {
           Require(plan.concurrent&&plan.concurrent->members[index],Error::kOwnership);
           plan.operations[index]={EvaluationKind::kConcurrentNotification,{},{}};++serial;continue;
@@ -681,8 +681,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           if (shape->NeedsSnapshot(occurrence.role)) continue;
           if (PredicateSnapshot(graph, op, occurrence.operand)) continue;
           const auto& producer = graph.ops[result->value];
-          if (producer.block != op.block) continue;
-          Require(producer.order < order, Error::kUnavailableValue);
+          if (!sequence.Before(*result, {index})) continue;
           const auto interval = groups[result->value];
           if (interval.count != 0 && interval.end != expected) continue;
           Require(interval.count <= expected, Error::kInvalidGraph);
@@ -693,8 +692,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           witness.expected_consumer = use; witness.expected_owner = OperationLocation(graph, {static_cast<std::uint32_t>(index)});
           Require(child.kind == EvaluationKind::kRoot, Error::kOwnership);
           child = {EvaluationKind::kInline, use, {}};
+          if (producer.block != op.block) {
+            if (plan.normal_expressions.empty()) {
+              admit(graph.ops.size(), sizeof(std::optional<analysis::UseId>)); step(graph.ops.size());
+              plan.normal_expressions.resize(graph.ops.size());
+              admit(plan.normal_expressions.capacity() - graph.ops.size(), sizeof(std::optional<analysis::UseId>));
+            }
+            plan.normal_expressions[result->value] = use;
+          }
         }
-        if (OrderedEvaluation(op)) {
+        if (sequence.Ordered(op)) {
           ++serial; ++effects;
           // Only a paired read owns the second original guard event. An
           // initialized read remains one effect; no synthetic guard epoch.
@@ -703,7 +710,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         }
         groups[index] = {effects, effects ? serial : 0};
       }
-      next_op += block.op_count;
+      next_op = end;
     }
     witness = {};
     Require(next_op == graph.ops.size(), Error::kInvalidGraph);
@@ -881,6 +888,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.assignment_consumers.capacity() *
             sizeof(std::optional<analysis::UseId>) +
         plan.phase_children.capacity() * sizeof(std::optional<analysis::OpId>) +
+        plan.normal_expressions.capacity() * sizeof(std::optional<analysis::UseId>) +
         plan.closed_expressions.capacity() *
             sizeof(std::optional<analysis::UseId>) +
         plan.phase_references.capacity() *

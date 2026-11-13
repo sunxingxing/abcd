@@ -1501,6 +1501,7 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
     budget.Step();const auto& region=regions[i];
     if(!region.parent || !owned_branches[region.parent->value])continue;
     owned_branches[region.branch.value]=1;
+    publish(region);
     if(region.forwarded) {
       plan.logical_values[region.merged.value]=region.branch;
       plan.operations[region.branch.value]={EvaluationKind::kLogicalValue,region.forwarded,{}};
@@ -1540,6 +1541,7 @@ bool CrossLogicalInline(const ValueProgram& graph, const EvaluationPlan& plan, O
   const auto& placement = plan.operations[producer.value];
   if (placement.kind != EvaluationKind::kInline || !placement.consumer ||
       placement.consumer->value >= graph.uses.size()) return false;
+  if (producer.value < plan.normal_expressions.size() && plan.normal_expressions[producer.value]) return false;
   if (producer.value < plan.closed_expressions.size() && plan.closed_expressions[producer.value]) return false;
   if (plan.flow == EvaluationFlow::kPhased) {
     return (producer.value < plan.phase_transports.size() && plan.phase_transports[producer.value]) ||
@@ -1800,6 +1802,22 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     plan.logical_reference_routes.push_back(std::move(proof));
     for(const auto& [producer,use]:selected) {budget.Step();plan.operations[producer.value]={EvaluationKind::kInline,use,{}};}
     refresh(object, route, selected);
+  }
+  if (construction_count && !plan.logical_values.empty()) {
+    // Discovery is child-before-parent. A same-phi structured child belongs
+    // to the parent's already sealed expression, even when it has no separate
+    // value-map entry. Retain its original construction census so fresh
+    // discovery and arm coverage can verify that exact child, not lose it.
+    std::vector<std::optional<ValueId>> owned;
+    budget.Array(owned, graph.ops.size());
+    for (std::size_t i = regions.size(); i-- > 0;) {
+      budget.Step(); const auto& region = regions[i];
+      const bool direct = plan.logical_values[region.merged.value] == region.branch &&
+          plan.operations[region.branch.value].kind == EvaluationKind::kLogicalValue;
+      if (!direct && (!region.parent || owned[region.parent->value] != region.merged)) continue;
+      owned[region.branch.value] = region.merged;
+      publish_construction(region);
+    }
   }
   construction_dependencies.reset();
   BuildJointReferences(graph,plan,budget,local_domains);

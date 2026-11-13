@@ -211,6 +211,9 @@ struct EvaluationPlan {
   // Exact owned occurrences of normal-flow closed pure expressions. Separate
   // from logical selection and phased event/catch certificates.
   std::vector<std::optional<analysis::UseId>> closed_expressions;
+  // Original cross-block occurrences owned by the ordinary corridor forest.
+  // Verification reconstructs execution coordinates and the full event order.
+  std::vector<std::optional<analysis::UseId>> normal_expressions;
   std::vector<std::optional<analysis::UseId>> phase_transports;
   std::vector<std::optional<analysis::OpId>> phase_prefixes;
   // Ascending execution roots whose final-ownership trees were composed across
