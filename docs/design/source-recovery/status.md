@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：正常保存的完整树对应与运行差分（2026-11-14）
+
+- ExceptionTreeInput现在可显式携带正常保存方案和真实entry。FunctionTree构造消费
+  新森林入口，TreeFlow独立重证方案并从实际操作placement剥开赋值链，恢复原始
+  RHS；不信任森林返回的节点列表。私有catch槽绑定与普通结果临时绑定分别登记。
+- 原始操作数/来源校验适配正常保存，每个原始throw覆盖到正确的物理赋值，源流
+  继续验证OriginalResultDefinition、正常完成次数和准确到达值。部分/整组旧保存
+  只消费剩余前缀；正常值包装与原有前缀共用已验证的value对应。
+- 三种profile的getter/call例均通过完整函数树构造、fresh TreeFlow、语义检查及
+  实际打印。Node对6个生成函数的1,440场景全部通过；延迟保存、提前覆盖旧值、
+  错误捕获初始化异常三个反例分别被168/288/720场景检出。参数槽替换、错误RHS
+  交换和给定方案缺少写入均拒绝。
+- 这是显式路径的端到端证据；默认调用入口仍未选择正常保存。big目标的共享结果
+  多用值/成员Reference求值归属尚未接通，不能计为新增完整记录。下一步应在求值
+  规划中使用已证明的保存状态，保持普通用值可用性和receiver后再启用默认fallback。
+- CMake重建相关生产依赖、8项原生测试及abc_structure目标通过。8/8原生回归
+  20.441秒、4/4固定编译源码回归51.126秒、Node差分及生成模块语法检查通过，
+  新增CTest已注册，git diff --check通过。
+  证据：`build/review/codex-big-result-stage-tree/`。暂停广泛语料未恢复，没有全量big
+  导出或RSS复测，不能替代最近74997b03的完整记录验收。
+
 ## 当前推进：正常保存接入表达式森林（2026-11-14）
 
 - 新增显式BuildResultStagedExpressionForest草稿入口：先重证结果保存方案，在各类

@@ -409,6 +409,46 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
     test::Check(std::holds_alternative<ResultStagedExpressionForest>(retained));
     const auto& old = std::get<ResultStagedExpressionForest>(retained);
     test::Check(old.assignments.empty() && old.forest.throw_assignments.size() == 2);
+    const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+    const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
+    ExceptionTreeInput context{body, input, regions, control};
+    context.result_stages.emplace(ResultStageTreeInput{stages, WorkBlockId{0}});
+    FunctionSyntax syntax{};
+    syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
+    syntax.names = {u"field"}; syntax.parameters.resize(frame.parameters);
+    const auto constructed = BuildExceptionFunctionDraft(graph, context, evaluation, syntax, {constants, 1});
+    if (const auto* error = std::get_if<FunctionTreeFailure>(&constructed))
+      std::cerr << "normal result tree failure " << static_cast<unsigned>(error->kind) << '\n';
+    test::Check(std::holds_alternative<ExceptionFunctionDraft>(constructed));
+    const auto& tree = std::get<ExceptionFunctionDraft>(constructed).tree;
+    const auto fresh = VerifyExceptionTreeFlow(graph, context, evaluation, tree);
+    test::Check(std::holds_alternative<TreeFlow>(fresh));
+    const auto semantics = VerifyExceptionTreeSemantics(graph, context, evaluation, tree, {constants, 1});
+    if (const auto* error = std::get_if<TreeSemanticError>(&semantics))
+      std::cerr << "normal result semantics failure " << static_cast<unsigned>(*error) << '\n';
+    test::Check(std::holds_alternative<TreeSemantics>(semantics));
+    const auto& recovered = std::get<TreeFlow>(fresh);
+    test::Check(recovered.result_assignments.size() == stages.writes.size());
+    for (const auto expression : recovered.result_assignments) {
+      auto changed = tree;
+      std::get<AssignmentExpr>(changed.expressions[expression.value].expression).target =
+          SymbolTarget{changed.parameters[0].symbol};
+      test::Check(std::holds_alternative<TreeFlowError>(VerifyExceptionTreeFlow(graph, context, evaluation, changed)));
+    }
+    auto swapped = tree;
+    std::swap(std::get<AssignmentExpr>(swapped.expressions[recovered.result_assignments[0].value].expression).value,
+        std::get<AssignmentExpr>(swapped.expressions[recovered.result_assignments[1].value].expression).value);
+    test::Check(std::holds_alternative<TreeSemanticError>(
+        VerifyExceptionTreeSemantics(graph, context, evaluation, swapped, {constants, 1})));
+    auto invalid_context = context;
+    invalid_context.result_stages.emplace(ResultStageTreeInput{missing, WorkBlockId{0}});
+    test::Check(std::get<TreeFlowError>(VerifyExceptionTreeFlow(graph, invalid_context, evaluation, tree)) == TreeFlowError::kSnapshot);
+    if (output) {
+      const auto family = std::get<ConstructedFamily>(BuildFunctionFamily({{tree, {}, {}}}, tree.owner));
+      std::ostringstream text;
+      test::Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, text)));
+      *output << text.str() << ",\n";
+    }
     // The uniform-prefix policy must also retain normal-result ownership.
     evaluation.exception_stage_domain = ExceptionStageDomain::kUniform;
     evaluation.exception_emission = BuildExceptionCopyEmission(graph, evaluation, budget);
@@ -628,14 +668,15 @@ void MixedPlacements() {
 }  // namespace
 int main(int argc, char** argv) {
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
-  if (emit) std::cout << "export const functions = [\n";
+  const bool emit_results = argc == 2 && std::string_view(argv[1]) == "--emit-results";
+  if (emit || emit_results) std::cout << "export const functions = [\n";
   for (const std::uint32_t count : {0U, 1U, 2U, 200U, 201U, 402U}) Staging(count);
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                             abc::ProfileId::kDynamic1301}) {
     Decoded(profile, ThrowingSite::kGetter, emit ? &std::cout : nullptr);
     Decoded(profile, ThrowingSite::kCall, emit ? &std::cout : nullptr);
-    Decoded(profile, ThrowingSite::kGetter, nullptr, true);
-    Decoded(profile, ThrowingSite::kCall, nullptr, true);
+    Decoded(profile, ThrowingSite::kGetter, emit_results ? &std::cout : nullptr, true);
+    Decoded(profile, ThrowingSite::kCall, emit_results ? &std::cout : nullptr, true);
   }
   MixedPlacements();
   std::uint64_t prior = 0;
@@ -644,5 +685,5 @@ int main(int argc, char** argv) {
     if (count >= 400) test::Check(work < prior * 3);
     prior = work;
   }
-  if (emit) std::cout << "];\n";
+  if (emit || emit_results) std::cout << "];\n";
 }

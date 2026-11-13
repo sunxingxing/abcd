@@ -137,7 +137,9 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
     const auto& group = evaluation.exception_emission.groups[g];
     const auto& placement = std::get<ThrowCopies>(evaluation.exceptions->placements[group.bundle]);
     for (std::uint32_t j = 0; j < group.count; ++j) {
-      budget.Step(); const auto root = flow.shared_stages[group.first + j];
+      budget.Step();
+      if (flow.result_stages && flow.result_stages->saved_slots[evaluation.exception_emission.assignments[group.first + j].slot.value]) continue;
+      const auto root = flow.shared_stages[group.first + j];
       const auto* origin = std::get_if<EdgeOrigin>(&tree.origins[tree.expressions[root.value].origin.value]);
       RequireMeaning(origin && origin->edge == placement.edge, Error::kOrigin);
       mark_copy(root);

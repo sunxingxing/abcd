@@ -22,6 +22,8 @@ class TreeEdgeFlow {
   void Stage(analysis::OpId operation, const BlockStmt& block, std::uint32_t& child,
       ExprId* sequence = nullptr);
   void EmbeddedStages();
+  void IndexResults();
+  void BindResults();
   void Catch(analysis::WorkBlockId handler, const BlockStmt& block, std::uint32_t& child);
   [[nodiscard]] bool HasCopies(analysis::EdgeId edge) const;
   void Forwarded(const ForInEmissionView&);
@@ -29,6 +31,10 @@ class TreeEdgeFlow {
   void Finish();
   void Bind(std::optional<SymbolId>& binding, SymbolId symbol, TemporaryReason reason);
  private:
+  bool ResultCopy(std::size_t copy) const;
+  bool ResultSlot(CatchSlotId slot) const;
+  std::size_t PrefixCount(std::size_t bundle) const;
+  std::size_t SharedCount(const StageGroup&) const;
   void ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& block, std::uint32_t& child, std::optional<ExprId>* sequence);
   void CheckAssignment(analysis::IncomingKey incoming, ExprId expression, bool allow_phi_expression);
   ExprId Assignment(analysis::IncomingKey incoming, const BlockStmt& block, std::uint32_t& child,

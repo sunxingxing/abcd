@@ -230,11 +230,22 @@ class TreeBuilder {
     Grow(modules, syntax_.modules.size());
     for (const auto& alias : syntax_.modules) { Step(); modules.push_back(alias.target); }
     const auto build_forest = exceptions_ ? BuildPhasedExpressionForest : BuildExpressionForest;
-    auto expressions = build_forest(graph_, evaluation_,
+    std::variant<ExpressionForest, ExpressionFailure> expressions;
+    if (exceptions_ && exceptions_->result_stages) {
+      auto staged = BuildResultStagedExpressionForest(graph_, evaluation_, exceptions_->result_stages->stages, exceptions_->result_stages->entry,
         static_cast<std::uint32_t>(syntax_.parameters.size()), syntax_.owner,
         constants_, {bytes_, work_}, modules,
         (incoming_ && !incoming_->cells.targets.empty()) || exceptions_ || !syntax_.captures.empty()
             ? RecoveryMode::kCompleteOnly : recovery_, syntax_.names, logicals_, branch_polarity_, syntax_.callable, kSourceArithmetic, syntax_.parameter_form, enumeration_ ? &*enumeration_ : nullptr, exceptions_ && exceptions_->for_of?&*exceptions_->for_of:nullptr, iteration_?&*iteration_:nullptr);
+      if (const auto* failure = std::get_if<ExpressionFailure>(&staged)) expressions = *failure;
+      else expressions = std::move(std::get<ResultStagedExpressionForest>(staged).forest);
+    } else {
+      expressions = build_forest(graph_, evaluation_,
+        static_cast<std::uint32_t>(syntax_.parameters.size()), syntax_.owner,
+        constants_, {bytes_, work_}, modules,
+        (incoming_ && !incoming_->cells.targets.empty()) || exceptions_ || !syntax_.captures.empty()
+            ? RecoveryMode::kCompleteOnly : recovery_, syntax_.names, logicals_, branch_polarity_, syntax_.callable, kSourceArithmetic, syntax_.parameter_form, enumeration_ ? &*enumeration_ : nullptr, exceptions_ && exceptions_->for_of?&*exceptions_->for_of:nullptr, iteration_?&*iteration_:nullptr);
+    }
     if (const auto* error = std::get_if<ExpressionFailure>(&expressions)) {
       if (*error == ExpressionError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == ExpressionError::kWorkLimit) throw Error::kWorkLimit;

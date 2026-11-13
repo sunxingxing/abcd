@@ -55,16 +55,16 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
       if (const auto* stage = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[i])) {
         bool ordinary=false;
         for(std::size_t p=bundle.first;p<std::size_t(bundle.first)+bundle.count;++p) {
-          budget.Step();ordinary|=!ProtocolConsumedCopy(*evaluation.exceptions,*evaluation.phis,p);
+          budget.Step();ordinary|=!ProtocolConsumedCopy(*evaluation.exceptions,*evaluation.phis,p) && !ResultCopy(p);
         }
-        if(ordinary) {
+        if(ordinary || (!evaluation.exception_emission.bundles.empty() && evaluation.exception_emission.bundles[i])) {
           if (!evaluation.exception_emission.bundles.empty() && evaluation.exception_emission.bundles[i]) {
             copies.stage_group = evaluation.exception_emission.bundles[i];
             visited_[i] = 1;  // Relation coverage, not a second physical statement.
           } else {
             Require(!throws_[stage->operation.value], TreeFlowError::kControl);
             throws_[stage->operation.value] = i;
-            budget.Array(copies.expressions, StagedCopyCount(*evaluation.exceptions, *evaluation.phis, i));
+            budget.Array(copies.expressions, PrefixCount(i));
           }
         } else visited_[i]=1;  // Every copy is consumed: nothing to stage at this throw.
         continue;
@@ -72,6 +72,71 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
     }
     budget.Array(copies.expressions, bundle.schedule.steps.size());
     budget.Array(copies.temporaries, bundle.schedule.temporaries);
+  }
+}
+
+bool TreeEdgeFlow::ResultCopy(std::size_t copy) const {
+  return flow_.result_stages && flow_.result_stages->copies[copy].has_value();
+}
+bool TreeEdgeFlow::ResultSlot(CatchSlotId slot) const {
+  return flow_.result_stages && flow_.result_stages->saved_slots[slot.value];
+}
+std::size_t TreeEdgeFlow::PrefixCount(std::size_t bundle) const {
+  if (!flow_.result_stages) return StagedCopyCount(*evaluation_.exceptions, *evaluation_.phis, bundle);
+  const auto& b = evaluation_.phis->bundles[bundle]; std::size_t count = 0;
+  for (std::size_t i = b.first; i < std::size_t(b.first) + b.count; ++i) {
+    budget_.Step(); count += !ProtocolConsumedCopy(*evaluation_.exceptions, *evaluation_.phis, i) && !ResultCopy(i);
+  }
+  return count;
+}
+std::size_t TreeEdgeFlow::SharedCount(const StageGroup& group) const {
+  if (!flow_.result_stages) return group.count;
+  std::size_t count = 0;
+  for (std::size_t i = group.first; i < std::size_t(group.first) + group.count; ++i) {
+    budget_.Step(); count += !ResultSlot(evaluation_.exception_emission.assignments[i].slot);
+  }
+  return count;
+}
+void TreeEdgeFlow::IndexResults() {
+  if (!flow_.result_stages) return;
+  const auto& index = *flow_.result_stages;
+  budget_.Array(flow_.result_assignments, index.writes.size());
+  budget_.Array(flow_.staged_values, tree_.expressions.size());
+  for (std::size_t p = 0; p < index.producers.size(); ++p) {
+    budget_.Step(); const auto range = index.producers[p]; if (!range.count) continue;
+    Require(flow_.expressions[p].has_value(), TreeFlowError::kPlacement);
+    auto value = *flow_.expressions[p];
+    // Recover the actual enclosure from operation placement, not the builder's
+    // output vector. Reverse walk follows outer-to-inner assignment evaluation.
+    for (std::size_t j = range.count; j; --j) {
+      budget_.Step(); const auto i = range.first + j - 1;
+      Require(value.value < tree_.expressions.size(), TreeFlowError::kPlacement);
+      const auto& node = tree_.expressions[value.value];
+      const auto* assignment = std::get_if<AssignmentExpr>(&node.expression);
+      Require(assignment && std::holds_alternative<SymbolTarget>(assignment->target) &&
+          node.origin.value == graph_.ops[p].origin.value && !flow_.staged_values[value.value], TreeFlowError::kSnapshot);
+      flow_.result_assignments[i] = value;
+      flow_.staged_values[value.value] = assignment->value; // Claimed below exactly once.
+      value = assignment->value;
+    }
+    Require(value.value < tree_.expressions.size(), TreeFlowError::kPlacement);
+    flow_.expressions[p] = value;
+    for (std::size_t j = 0; j < range.count; ++j) {
+      budget_.Step(); flow_.staged_values[flow_.result_assignments[range.first + j].value] = value;
+    }
+  }
+}
+void TreeEdgeFlow::BindResults() {
+  if (!flow_.result_stages) return;
+  for (std::size_t i = 0; i < flow_.result_assignments.size(); ++i) {
+    budget_.Step(); const auto& write = flow_.result_stages->writes[i];
+    const auto expression = flow_.result_assignments[i];
+    const auto& assignment = std::get<AssignmentExpr>(tree_.expressions[expression.value].expression);
+    const auto symbol = std::get<SymbolTarget>(assignment.target).symbol;
+    Bind(flow_.catch_slots[write.slot.value], symbol, TemporaryReason::kExceptionSnapshot);
+    Require(!flow_.definitions[expression.value], TreeFlowError::kSnapshot);
+    flow_.definitions[expression.value] = OriginalSourceDefinition{
+        OriginalResultDefinition{write.producer, write.value}, symbol, *flow_.expressions[write.producer.value]};
   }
 }
 
@@ -231,6 +296,7 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
     for (std::uint32_t j = 0; j < group.count; ++j) {
       budget_.Step(); const auto a = group.first + j;
       const auto& expected = emission.assignments[a];
+      if (ResultSlot(expected.slot)) continue;
       const auto expression = next(incoming);
       const auto& assignment = std::get<AssignmentExpr>(tree_.expressions[expression.value].expression);
       const auto symbol = std::get<SymbolTarget>(assignment.target).symbol;
@@ -249,7 +315,7 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
   std::size_t placed = 0;
   for (std::uint32_t i = 0; i < bundle.count; ++i) {
     budget_.Step();
-    if(ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,bundle.first+i))continue;
+    if(ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,bundle.first+i) || ResultCopy(bundle.first+i))continue;
     const auto slot = evaluation_.exceptions->staging[bundle.first + i];
     Require(slot.has_value(), TreeFlowError::kSnapshot);
     const auto expression = next(bundle.incoming);
@@ -271,7 +337,7 @@ void TreeEdgeFlow::EmbeddedStages() {
   std::vector<std::optional<ExprId>> parents;
   std::vector<std::uint8_t> repeated;
   budget_.Array(parents, tree_.expressions.size()); budget_.Array(repeated, tree_.expressions.size());
-  budget_.Array(flow_.staged_values, tree_.expressions.size());
+  if (flow_.staged_values.empty()) budget_.Array(flow_.staged_values, tree_.expressions.size());
   for (std::uint32_t i = 0; i < tree_.expressions.size(); ++i) {
     budget_.Step(); VisitExpressionChildren(tree_, tree_.expressions[i].expression, [&](ExprId child) {
       budget_.Step(); Require(child.value < parents.size(), TreeFlowError::kPlacement);
@@ -307,7 +373,7 @@ void TreeEdgeFlow::EmbeddedStages() {
   };
   for (std::size_t g = 0; g < emission.groups.size(); ++g) {
     budget_.Step(); const auto& group = emission.groups[g];
-    if (recover(group.root, group.entry, group.bundle, group.count)) embedded_staged_[g] = 1;
+    if (recover(group.root, group.entry, group.bundle, SharedCount(group))) embedded_staged_[g] = 1;
   }
   for (std::size_t i = 0; i < throws_.size(); ++i) {
     budget_.Step(); if (!throws_[i]) continue;
