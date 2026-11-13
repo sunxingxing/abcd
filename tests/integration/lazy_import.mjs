@@ -19,6 +19,9 @@ try {
   for(const item of [main,dep])assert.equal(item.record.source_status,0,JSON.stringify(item.record));
   assert.equal(main.record.source_language,'arkts');assert.match(main.record.source,/\.ets$/);
   const text=readFileSync(join(main.out,main.record.source),'utf8');
+  // ArkTS accepts IdentifierName exports, not JS string-named aliases.
+  assert.doesNotMatch(text, /export \{[^}]*\bas\s+["']/);
+  assert.match(text, /export \{[^}]*\bas\s+read\s*\}/);
   const lazy=(s)=>assert.match(s,/import lazy \{/);
   lazy(text);assert.throws(()=>lazy(text.replaceAll('import lazy ','import ')));
   const meta=JSON.parse(readFileSync(join(main.out,main.record.metadata),'utf8'));

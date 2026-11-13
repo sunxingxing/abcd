@@ -923,7 +923,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           case ModuleImportError::kString: throw fail_with(Error::kModule, import_error);
         }
       }
-      bool incomplete = false;bool arkts=enclosure->Shared();
+      // Lazy module declarations also require the ArkTS frontend. Choose its
+      // module-name grammar before emitting exports, not only the file suffix.
+      bool incomplete = false;bool arkts=enclosure->Shared() || enclosure->HasLazy();
       std::size_t peak=0;std::uint64_t work=0;
       auto printed = [&]() -> std::variant<std::size_t, TreePrintFailure> {
         if (!module_family) {
