@@ -13,16 +13,16 @@ template<class T> void Reserve(std::vector<T>& rows, std::size_t count, TreeChec
   budget.Admit(count, sizeof(T)); rows.reserve(count);
   budget.Admit(rows.capacity() - count, sizeof(T));
 }
-}  // namespace
-ExceptionResultStages BuildExceptionResultStages(const ValueProgram& graph,
-    const EvaluationPlan& plan, WorkBlockId entry, TreeCheckBudget& budget) {
-  ExceptionResultStages result;
+ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
+    const EvaluationPlan& plan, WorkBlockId entry, TreeCheckBudget& budget,
+    const ExceptionResultStages* proposal) {
+  ExceptionResultStages result{graph.revision, graph.cfg_revision, entry};
   if (!plan.exceptions) return result;
   Need(graph.phases.size() == graph.blocks.size() && entry.value < graph.blocks.size());
   const auto snapshots = BuildExceptionSnapshotIndex(graph, plan, budget);
   budget.Array(result.slots, plan.exceptions->slots.size());
   std::vector<ExceptionResultStage> writes;
-  Reserve(writes, snapshots.cells.size(), budget);
+  Reserve(writes, proposal ? proposal->writes.size() : snapshots.cells.size(), budget);
   for (const auto& cell : snapshots.cells) {
     budget.Step(); Need(cell.slot.value < result.slots.size());
     auto& status = result.slots[cell.slot.value];
@@ -38,16 +38,32 @@ ExceptionResultStages BuildExceptionResultStages(const ValueProgram& graph,
     Need(graph.ops[origin->op.value].result == *value &&
         graph.phases[origin->commit->value].phase == ExceptionPhase::kCommit &&
         graph.phases[origin->commit->value].operation == origin->op);
-    writes.push_back({cell.slot, *value, origin->op, *origin->commit});
+    if (!proposal) writes.push_back({cell.slot, *value, origin->op, *origin->commit});
+  }
+  if (proposal) for (const auto& write : proposal->writes) {
+    budget.Step(); Need(write.slot.value < result.slots.size() && write.value.value < graph.values.size());
+    Need(write.producer.value < graph.ops.size() && write.commit.value < graph.blocks.size());
+    const auto* origin = std::get_if<OpResult>(&graph.values[write.value.value].origin);
+    Need(origin && origin->op == write.producer && origin->commit == write.commit &&
+        graph.ops[write.producer.value].result == write.value &&
+        graph.phases[write.commit.value].phase == ExceptionPhase::kCommit &&
+        graph.phases[write.commit.value].operation == write.producer &&
+        ResolveEvaluationValue(plan, write.value) == write.value);
+    writes.push_back(write);
   }
   const auto key = [](const ExceptionResultStage& write) { return std::pair{write.commit, write.slot}; };
   std::sort(writes.begin(), writes.end(), [&](const auto& a, const auto& b) { budget.Step(); return key(a) < key(b); });
   const auto last = std::unique(writes.begin(), writes.end(), [&](const auto& a, const auto& b) {
     budget.Step(); if (key(a) != key(b)) return false;
-    Need(a.value == b.value && a.producer == b.producer); return true;
+    Need(!proposal && a.value == b.value && a.producer == b.producer); return true;
   });
   writes.erase(last, writes.end());
-  if (writes.empty()) return result;
+  if (writes.empty()) {
+    for (auto& status : result.slots) {
+      budget.Step(); if (status == ExceptionResultStageStatus::kProven) status = ExceptionResultStageStatus::kUnproven;
+    }
+    return result;
+  }
 
   // One completion-only graph for all private slots, with simultaneous writes
   // at each successful Commit. No synthetic per-slot control chain: queries
@@ -135,5 +151,31 @@ ExceptionResultStages BuildExceptionResultStages(const ValueProgram& graph,
     budget.Step(); if (result.slots[write.slot.value] == ExceptionResultStageStatus::kProven) result.writes.push_back(write);
   }
   return result;
+}
+}  // namespace
+ExceptionResultStages BuildExceptionResultStages(const ValueProgram& graph,
+    const EvaluationPlan& plan, WorkBlockId entry, TreeCheckBudget& budget) {
+  return AnalyzeStages(graph, plan, entry, budget, nullptr);
+}
+void VerifyExceptionResultStages(const ValueProgram& graph, const EvaluationPlan& plan,
+    WorkBlockId entry, const ExceptionResultStages& proposal, TreeCheckBudget& budget) {
+  Need(proposal.revision == graph.revision && proposal.cfg_revision == graph.cfg_revision && proposal.entry == entry);
+  Need(proposal.slots.size() == (plan.exceptions ? plan.exceptions->slots.size() : 0));
+  for (const auto& write : proposal.writes) {
+    budget.Step(); Need(write.slot.value < proposal.slots.size() &&
+        proposal.slots[write.slot.value] == ExceptionResultStageStatus::kProven);
+  }
+  const auto proof = AnalyzeStages(graph, plan, entry, budget, &proposal);
+  for (std::size_t i = 0; i < proposal.slots.size(); ++i) {
+    budget.Step();
+    switch (proposal.slots[i]) {
+      case ExceptionResultStageStatus::kNoDemand:
+        Need(proof.slots[i] == ExceptionResultStageStatus::kNoDemand); break;
+      case ExceptionResultStageStatus::kUnproven: break;
+      case ExceptionResultStageStatus::kProven:
+        Need(proof.slots[i] == ExceptionResultStageStatus::kProven); break;
+      default: throw TreeStructureError::kOwnership;
+    }
+  }
 }
 }  // namespace abcd::source

@@ -729,3 +729,28 @@ value16/producer6/Commit13及value44/producer153/Commit307；分析预算91,554�
 和Commit23。6项定向原生回归18.68秒通过，默认/O0编译边界0.725秒通过；记录
 仍拒绝完整输出。证据见`build/review/codex-big-result-stages/`，该诊断不是源码执行
 差分或Ark/device验收，没有增加完整记录数。
+
+
+### 给定正常提交方案的独立校验（2026-11-14）
+
+`VerifyExceptionResultStages` 在当前图/CFG revision及真实entry下检查调用者给定的
+writes；它不会重新生成缺失候选。每条写入必须引用规范结果及其真实Commit，
+同一点同槽只能有一个物理定义。共享求解器使用给定写入重新计算所有原始throw
+查询。只有实际证明的槽可标记Proven；保守撤回为Unproven可以，但必须同时撤回
+该槽的发布写入。NoDemand不能冒充一个仍有throw需求的槽。
+
+原生覆盖图/CFG/entry身份错误、删除全部或一条写入、重复定义、错误值、提前到
+Before、越界槽、撤证但保留写入及合法撤证；写入列表重排可通过，块和操作ID同时
+反向仍通过。构建和校验各自都有exact及少一个单位的工作/内存测试。200/201/400/
+800校验工作量121379/122577/266684/581481，构建预算保持原值。
+
+实际big.abc方法3958840的方案校验通过（91,554预算字节、14,420工作单位），删除
+新值写入正确拒绝；默认优化最小样例亦通过并拒绝同一变异。以上均为原图证明，
+不是源码生成成功。3项定向原生回归6.682秒通过，默认/O0编译边界3.929秒通过。
+证据见`build/review/codex-big-result-stage-verification/`。
+
+后续源树衔接仍需独立完成：当前OriginalSavedDefinition的OpId表示Before保存，
+不能借用它冒充正常完成；ExpressionForest/TreeEdgeFlow需要表示正常结果赋值，
+源流再证明其输入身份、每次正常完成的写入次数和各throw到达状态。尤其不能把
+保持成员Reference的callee位置直接包成普通赋值表达式而丢失receiver。该规划和
+校验仍未接入默认源码恢复，不增加完整记录数。
