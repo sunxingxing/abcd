@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## ThemeManager捕获变量前置更新定位（2026-11-14）
+
+- PC324调用拒绝已缩小为独立问题：成员callee读取后，捕获lexical变量
+  前置INC、guard/store与字符串参数组合使callee留在EffectSnapshot。
+  最小paired样例无需对象访问器即可复现相同CallReferenceError::kNotInline。
+  因此不能把该拒绝当成访问器operand对应已失败的证据，也不能放宽调用
+  身份/顺序检查来绕过它。
+- 新captured_prefix_arguments保留default/O0的ABC24及API12的ABC12.0.2，
+  固定编译器、源码/ABC哈希和精确拒绝。独立Node oracle 108场景、8个
+  方向/语义变异检查通过，涵盖getter/valueOf修改捕获值、异常、BigInt、
+  Number与receiver。该结果是source oracle，不是ABC执行或成功反编译。
+- 固定编译样例23/23（54.296s）通过，包含四个新profile的精确拒绝。
+- 现有CellPostfixAt只覆盖后置旧值；下一步以共同cell reference、def-use、
+  初始化与效果模型恢复前置新值和commit，不增加样例opcode序列模式。
+  详见[captured-prefix-updates.md](captured-prefix-updates.md)。本轮未改生产
+  代码，未声称新增完整记录；全量big/RSS及暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/prefix-compiled.log、
+  prefix-default/O0/api12/api12-O0/及call324-instructions.json。
+
 ## 对象成员TreeFlow位置对应（2026-11-14）
 
 - 新IndexObjectMemberPlacements从实际FunctionExpr child身份回查原始
