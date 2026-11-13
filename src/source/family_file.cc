@@ -203,7 +203,7 @@ class FamilyReader {
         // file's indexed literal occurrences exactly, then each is read below.
         // Keep the original barrier intact and retain its discharge evidence.
         const MethodConstants constants(file_, header_, index_, *parent_, {bytes_});
-        auto parsed = ReadObjectBuffer(*buffered, *pc_, constants, {bytes_, work_}, true);
+        auto parsed = ReadObjectBuffer(*buffered, *pc_, constants, {bytes_, work_}, ObjectBufferMode::kMethods);
         if (const auto* error = std::get_if<BodyEmitFailure>(&parsed)) Fail(*error);
         auto buffer = std::get<ObjectBuffer>(std::move(parsed));
         Admit(buffer.allocated_bytes, 1); Step(buffer.work);

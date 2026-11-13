@@ -63,7 +63,7 @@ class Resolver {
       ObjectBuffer object_buffer;
       abc::LiteralArray array_buffer;
       if (kind == AggregateKind::kObject) {
-        auto read = ReadObjectBuffer({uses[first].slot}, graph.origins[origin.value].pc, context, {left_.bytes, left_.work}, true);
+        auto read = ReadObjectBuffer({uses[first].slot}, graph.origins[origin.value].pc, context, {left_.bytes, left_.work}, ObjectBufferMode::kMethods);
         const auto* buffer = std::get_if<ObjectBuffer>(&read);
         if (!buffer) {
           const auto& failure = std::get<BodyEmitFailure>(read);

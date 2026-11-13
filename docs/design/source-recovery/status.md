@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象缓冲访问器的显式描述符读取（2026-11-14）
+
+- ObjectBufferMode替代布尔methods参数，Data/Methods保持原契约；新
+  Descriptors模式保留Accessor类型与payload，并提供IsBufferAccessor。
+  锁定ExtractObjectDatas忽略payload，故不要求其等于零、不猜测函数身份。
+  现有family/constants/class-self消费者仍用Methods，普通writer仍在
+  写出任何文本前拒绝访问器；本轮不扩大源码发布范围。
+- 原生object_buffer_test 1/1通过（0.02s），包含原primitive样例及
+  1/200/201/400/800访问器、非零payload、严格模式拒绝、空输出和
+  work/bytes精确/少一预算。200/400/800工作量8713/21732/49973，
+  保持现有按键排序的增长。构建通过，固定编译样例22/22（56.006s），
+  git diff --check通过。
+- 证据build/review/codex-big-object-accessors/buffer-build.log、
+  buffer-tests.log、buffer-native.log、buffer-compiled.log。
+  后续仍须将buffer键/描述符与已证明安装序列关联，合并getter/setter，
+  核对属性顺序并完成family与源码对应。无新增完整big记录；全量big/RSS
+  及暂停语料未恢复。
+
 ## 对象访问器共享私有安装投影（2026-11-14）
 
 - 新ProjectObjectDefinitions重新发现对象成员候选，复用共同效果前驱、

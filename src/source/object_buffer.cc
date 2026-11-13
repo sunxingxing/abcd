@@ -165,7 +165,8 @@ class ObjectWriter {
 ObjectBufferResult ReadObjectBuffer(const analysis::BufferedObjectCreation& creation,
                                  abc::CodeOffset offset,
                                  const MethodConstants& constants,
-                                 ObjectBufferBudget scratch_budget, bool methods) {
+                                 ObjectBufferBudget scratch_budget, ObjectBufferMode mode) {
+  const bool methods = mode != ObjectBufferMode::kData;
   const auto fail = [&](ObjectBufferError error) -> ObjectBufferResult {
     BodyEmitFailure failure{
         error == ObjectBufferError::kResourceLimit
@@ -261,6 +262,12 @@ ObjectBufferResult ReadObjectBuffer(const analysis::BufferedObjectCreation& crea
         return fail(ObjectBufferError::kKey);
       if (method) {
         if (!std::holds_alternative<abc::EntityOffset>(literal.entries[value_at - 1].value) ||
+            !std::holds_alternative<abc::LiteralBits>(value.value))
+          return fail(ObjectBufferError::kValue);
+      } else if (value.tag == abc::LiteralTag::kAccessor) {
+        // Pinned ExtractObjectDatas allocates AccessorData and ignores the
+        // byte payload. Do not infer getter/setter identity from these bits.
+        if (mode != ObjectBufferMode::kDescriptors ||
             !std::holds_alternative<abc::LiteralBits>(value.value))
           return fail(ObjectBufferError::kValue);
       } else if (!DataValue(value)) return fail(ObjectBufferError::kValue);

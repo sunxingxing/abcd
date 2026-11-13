@@ -24,7 +24,7 @@ order and subsequent overwrites also need independent accounting.
 
 ## Recovery obligations and existing integration points
 
-ReadObjectBuffer currently refuses ACCESSOR. Object constants and DataProperty
+ReadObjectBuffer data/method modes refuse ACCESSOR. Object constants and DataProperty
 cannot represent its descriptor state. Relaxing that read alone is unsafe:
 primitive fallback output would change observable descriptors and invocation.
 
@@ -91,3 +91,23 @@ Other late data definitions need composition with the ordinary literal proof;
 they cannot be skipped to connect the accessor effect chain. Buffered accessor
 parsing, descriptor state, prepared method families and source correspondence
 remain required before this projection can participate in source publication.
+
+## Typed buffer descriptor read
+
+ObjectBufferMode replaces the former method-enabling boolean. Data and method
+modes keep their existing contracts. The explicit descriptors mode additionally
+retains ACCESSOR entries, with IsBufferAccessor distinguishing them from data and
+method entries. The original literal tag and byte payload remain available;
+pinned ExtractObjectDatas ignores that payload and allocates AccessorData, so no
+payload value is treated as a function identity or used as an admission pattern.
+
+Source consumers still request data/method mode. WriteObjectBuffer refuses an
+accessor buffer before writing text, and object constants/family preparation do
+not yet opt into descriptors. Descriptor parsing therefore cannot silently
+publish fabricated data properties or getter/setter bodies. It supplies the
+validated keys and typed entries needed for the pending descriptor merge proof.
+
+Native object_buffer_test covers 1/200/201/400/800 accessor properties, original
+primitive buffers, nonzero ignored payload, strict-mode rejection, empty output
+on rejection, and exact/one-below work and byte budgets. Duplicate-key and
+non-string-key limitations of the existing buffer reader remain unchanged.
