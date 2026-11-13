@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前定位：条件合流值作为数组展开操作数（2026-11-14）
+
+- LazyArray/4381330的ArrayInitializationError::kOperand定位到Operands
+  的OpResult来源检查：外层数组11的use26使用phi值8。数组分配后，
+  条件分支选择输入或空数组，再执行spread；不是单一操作结果。
+- 独立selected_array_spread源码`[...(value ?? [])]`默认/O0均复现同类
+  精确拒绝。源码模型129场景、3个负例检验nullish默认、数组/对象身份、
+  迭代器getter/receiver/next/done/value顺序、异常与return观察。
+  定向1/1通过；尚无反编译运行时差分成功，本轮未修改engine。
+- 带spread时BuildArrayInitializations先于LiteralPlan运行；普通数组
+  元素选择恢复不覆盖这条路径。除OpResult限制外，Consume/Event还要求
+  线性效果链，单独放行phi不足以证明条件分配、效果和异常的所有权。
+  后续需共享selection/construction证明或有独立语义证明的私有分配调度。
+- 证据build/review/codex-big-array/：隔离probe.cc/probe.log（非生产
+  构建）、output/manifest.json、fixture-default/fixture-O0、fixture.log；
+  字节码见build/review/codex-big-rest/array-instructions.jsonl。
+  第二批仍7/12完整；全量big/RSS及暂停语料未恢复，整体目标未完成。
+
 ## 当前修复：被捕获rest参数的私有覆盖证明（2026-11-14）
 
 - RestOwnership新增按需私有覆盖证明：公共CellPlan解析真实分配单元，

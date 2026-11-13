@@ -206,6 +206,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_literal_call_chain_boundary(self):
   self.check_optional_call_fixture('phased_literal_call_chain')
 
+ def test_selected_array_spread(self):
+  self.check_optional_call_fixture('selected_array_spread')
+
  def test_captured_rest(self):
   self.check_optional_call_fixture('captured_rest')
 
