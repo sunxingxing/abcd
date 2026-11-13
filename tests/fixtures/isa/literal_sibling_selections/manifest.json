@@ -1,0 +1,120 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/literal_sibling_selections/default.abc",
+      "source": "tests/fixtures/isa/literal_sibling_selections/source.js",
+      "sha256": "5bec848dab7e34a7c3e32001f96ed670ef86ce5a2255f63ef0295b4c7f27584a",
+      "source_sha256": "4aa7195c64ab6dccbebc311d8af72c6cea0cd477c9d3e72f20b199582585e0b6",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=literal_siblings",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/literal_sibling_selections/default.abc",
+        "tests/fixtures/isa/literal_sibling_selections/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 62,
+          "kind": 1,
+          "placement": 1,
+          "property": 1,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 407,
+        "pc": 147,
+        "reason": "tree_stage",
+        "working_pc": 147
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/literal_sibling_selections/O0.abc",
+      "source": "tests/fixtures/isa/literal_sibling_selections/source.js",
+      "sha256": "82668cbc2c6bc12effeeb7680fdbff61573b07e77ebfb1148e97f6549850d28e",
+      "source_sha256": "4aa7195c64ab6dccbebc311d8af72c6cea0cd477c9d3e72f20b199582585e0b6",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=literal_siblings",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/literal_sibling_selections/O0.abc",
+        "tests/fixtures/isa/literal_sibling_selections/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 87,
+          "kind": 1,
+          "placement": 1,
+          "property": 8,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 407,
+        "pc": 204,
+        "reason": "tree_stage",
+        "working_pc": 204
+      }
+    }
+  ]
+}

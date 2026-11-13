@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前定位：同一字段中的并列选择结果（2026-11-14）
+
+- 当前HEAD下4324636/DateTimePicker仍在4325688方法的call77/property8
+  拒绝。独立复现`target.method({value: (a?.read() ?? 0) -
+  (b?.read() ?? 0) + 1})`；去掉对象包装、直接作为参数的对照完整输出。
+  问题位于多选择结果的字段组合，不能归因于可选调用或算术本身不支持。
+- IndexSelections标记同字段多个region为ambiguous_fields，ObjectRoute和
+  ReferenceObject据此拒绝。仅解除这两处数量限制的实验仍失败：复杂
+  样例及big进入VerifyJointSelectionUses重建不一致，普通双nullish字段
+  进入EvaluationObligation::kTemporaryReason拒绝。实验已撤回，生产未改。
+- 新literal_sibling_selections默认/O0配对及hash/命令/精确typed拒绝纳入
+  测试；独立源码模型3072场景、2负例通过，定向测试1/1通过。明确这是
+  源码oracle及拒绝锁定，不是反编译差分通过。下一步需要同步修复字段
+  domain的联合选择归属重建与求值计划校验，而非删除校验。
+- 证据`build/review/codex-big-date-picker/`：next-detail.log、case0/1/2、
+  case0-multi/case2-multi、throw.log、big-multi、restored-build.log、
+  fixture-default/fixture-O0及fixture.log。当前定向完成仍11/12；全量big、
+  RSS及暂停语料未恢复，整体目标未完成。
+
 ## 当前推进：字面量参数之前的独立求值（2026-11-14）
 
 - LiteralFieldForests只证明allocation到最后definition的完整构造区间，
