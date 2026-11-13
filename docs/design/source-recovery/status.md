@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 条件展开：隔离放行实验发现对应义务（2026-11-14）
+
+- 在build/review/codex-big-array/probe-retained.cc中仅作诊断地绕过
+  Operands的非OpResult拒绝，未修改生产源码。原始分支分配样例转为
+  kOrder；late_available样例却被后续管线标为完整，输出
+  `[]; return [...void 0];`，独立Node差分抛TypeError，确认错误。
+- 这是破坏前置证明后得到的反例，不是当前生产可达的错误输出。生产
+  保留kOperand拒绝；不能把后续验证当作提前放行候选的安全兜底。
+  扩展必须同时证明选择值的来源、分支保留、数组操作数绑定及执行顺序。
+- 原始phi在多次数组证明调用中仍为canonical4、use17，故不能将此实验
+  描述为已恢复的选择或合法undefined常量折叠。ExpressionForest::Array
+  通过Use构造元素，TreeOperands::Input又依赖logical_values/flow映射；
+  后续需追踪选择映射及构造依赖，而非只放宽数组拓扑检查。
+- 证据retained-default/manifest.json、retained-late_available-default/
+  的manifest/source、retained-oracle.log、retained-trace.log均位于上述
+  build目录；诊断可执行文件未替换build/regression/abc_structure。
+  本轮生产实现未变，第二批仍7/12完整，整体目标未完成。
+
 ## 条件展开的可用性边界对照（2026-11-14）
 
 - 对照确认缺口是“晚于目标数组分配的选择合流”，不只是在分支中分配
