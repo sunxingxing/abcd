@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_OBJECT_DESCRIPTOR_FILE_H_
 #include "object_buffer.h"
 #include "object_descriptors.h"
+#include "object_property_order.h"
 namespace abcd::source {
 struct ObjectDescriptorBuffer {
   analysis::OpId allocation;
@@ -13,6 +14,7 @@ struct ObjectDescriptorPlan {
   MemberDefinitionProjection projection;
   std::vector<ObjectDescriptorBuffer> buffers;
   ObjectDescriptorState state;
+  ObjectPropertyOrder property_order;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };

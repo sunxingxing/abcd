@@ -160,6 +160,9 @@ class Reader {
       if (accessor && !accessor->getter && !accessor->setter)
         Fail(Error::kInput);
     }
+    result.property_order = Take(OrderObjectProperties(result.state, left_));
+    Admit(result.property_order.allocated_bytes);
+    Step(result.property_order.work);
     result.allocated_bytes = initial_.bytes - left_.bytes;
     result.work = initial_.work - left_.work;
     return result;

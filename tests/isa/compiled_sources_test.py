@@ -267,6 +267,7 @@ class CompiledSources(unittest.TestCase):
       self.assertEqual(root['object_descriptor_sites'],expected['sites'])
       self.assertEqual(root['object_descriptor_properties'],expected['properties'])
       self.assertEqual(root['object_descriptor_events'],expected['events'])
+      self.assertEqual(root['object_property_events'],expected['property_events'])
       self.assertEqual(root['accessor_objects'],1);self.assertEqual(root['primitive_objects'],0)
       self.assertEqual([edge['captures'] for edge in root['children']],expected['captures'])
       self.assertEqual([''.join(chr(c) for c in child['object_runtime_name_utf16']) for child in members[1:]],expected['names'])
