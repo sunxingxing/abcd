@@ -129,6 +129,21 @@ struct Syntax {
     if(capture)tree.closure_captures.push_back(receiver);
     return branch;
   }
+  StmtId ArgumentProgram(unsigned count,bool split=false,bool empty=false,bool mutate=false,bool abrupt=false) {
+    const auto callee=Temporary(),argument=Temporary();std::vector<StmtId> body;
+    for(unsigned i=0;i<count;++i) {
+      const auto yes=Add(ExpressionStmt{Store(mutate ? callee : argument,Add(TreeLiteral{IntegerLiteral{std::int32_t(i)}}))});
+      const auto no=abrupt ? Add(ThrowStmt{Undefined()}) : Add(ExpressionStmt{Store(argument,Read({0}))});
+      auto choice=Add(IfStmt{Add(MemberExpr{Read({0}),NameId{1}}),Block({yes}),Block({no})});
+      if(split)choice=Block({choice});body.push_back(choice);
+    }
+    const auto first=static_cast<std::uint32_t>(tree.arguments.size());
+    if(!empty)tree.arguments.push_back(Read(argument));
+    body.push_back(Add(ExpressionStmt{Add(CallExpr{Read(callee),{first,empty?0u:1u},CallReference::kGuardedMember})}));
+    const auto branch=Add(IfStmt{Guard(callee,Store(callee,Add(MemberExpr{Read({0}),NameId{2}}))),Block({}),Block(body)});
+    Body({branch});return branch;
+  }
+
 };
 NullishSyntax Plan(const FunctionTree& tree){auto result=PlanNullishSyntax(tree);Check(std::holds_alternative<NullishSyntax>(result));return std::get<NullishSyntax>(std::move(result));}
 void Budgets(const FunctionTree& tree,const NullishSyntax& plan) {
@@ -156,6 +171,18 @@ int main() {
     if(count==400 || count==800){Check(plan.work<3*previous_chain);Check(projected.work<3*previous_effects);Check(statement_plan.work<3*previous_statements);}
     previous_chain=plan.work;previous_effects=projected.work;previous_statements=statement_plan.work;
     std::cout<<nlohmann::json{{"count",count},{"chain_work",plan.work},{"statement_work",statement_plan.work},{"effect_work",projected.work}}<<'\n';
+  }
+  std::uint64_t previous_program=0;
+  for(const auto count:{1u,200u,201u,400u,800u})for(const bool split:{false,true}) {
+    Syntax syntax;const auto root=syntax.ArgumentProgram(count,split);const auto plan=Plan(syntax.tree);
+    Check(plan.statement_projections[root.value].has_value());Budgets(syntax.tree,plan);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    std::ostringstream printed;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(syntax.tree,printed)));
+    if(!split){if(count==400 || count==800)Check(plan.work<3*previous_program);previous_program=plan.work;}
+  }
+  for(unsigned barrier=0;barrier<3;++barrier) {
+    Syntax syntax;const auto root=syntax.ArgumentProgram(2,false,barrier==0,barrier==1,barrier==2);
+    Check(!Plan(syntax.tree).statement_projections[root.value]);
   }
   for(const bool captured:{false,true}) {
     Syntax syntax;const auto root=syntax.Chain(2,!captured,captured);const auto plan=Plan(syntax.tree);

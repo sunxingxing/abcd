@@ -1,0 +1,101 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/optional_argument_programs/arguments-default.abc",
+      "sha256": "a75b7bdb0564aa5a4ff965710315fde330cb4dc5c6c6d996a2efe25db964aa82",
+      "source": "tests/fixtures/isa/optional_argument_programs/arguments.js",
+      "source_sha256": "616f59fc81a21ff4776c2d4d4edfcb419f44007d533697139f8cf27f397e7c24",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_argument_programs/arguments",
+        "--source-file=arguments.js",
+        "--output=tests/fixtures/isa/optional_argument_programs/arguments-default.abc",
+        "tests/fixtures/isa/optional_argument_programs/arguments.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_argument_programs/guarded-default.abc",
+      "sha256": "a8eae579346ebf2ca12df42f28d1a6a9ad20a074aee9db49518bf210efdfc606",
+      "source": "tests/fixtures/isa/optional_argument_programs/guarded.js",
+      "source_sha256": "91f427f380e6417dab347718183301220b28e099258f2510a967879e8b2eb5e0",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_argument_programs/guarded",
+        "--source-file=guarded.js",
+        "--output=tests/fixtures/isa/optional_argument_programs/guarded-default.abc",
+        "tests/fixtures/isa/optional_argument_programs/guarded.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_argument_programs/arguments-o0.abc",
+      "sha256": "ab626bc09275270bae59b65fd11d171fbfd12a0e6ad4be08ac0509fa2cab4120",
+      "source": "tests/fixtures/isa/optional_argument_programs/arguments.js",
+      "source_sha256": "616f59fc81a21ff4776c2d4d4edfcb419f44007d533697139f8cf27f397e7c24",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_argument_programs/arguments",
+        "--source-file=arguments.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_argument_programs/arguments-o0.abc",
+        "tests/fixtures/isa/optional_argument_programs/arguments.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_argument_programs/arguments-api12.abc",
+      "sha256": "921f29b8fa739b3a60dbf1f618bd3fb687293173659862e6306b9fe047b0725c",
+      "source": "tests/fixtures/isa/optional_argument_programs/arguments.js",
+      "source_sha256": "616f59fc81a21ff4776c2d4d4edfcb419f44007d533697139f8cf27f397e7c24",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_argument_programs/arguments",
+        "--source-file=arguments.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/optional_argument_programs/arguments-api12.abc",
+        "tests/fixtures/isa/optional_argument_programs/arguments.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_argument_programs/guarded-api12.abc",
+      "sha256": "32f7832d96bd9d5a60cb68ca233fdc45c7a7ea9936d8bdf2027e7a32850347f7",
+      "source": "tests/fixtures/isa/optional_argument_programs/guarded.js",
+      "source_sha256": "91f427f380e6417dab347718183301220b28e099258f2510a967879e8b2eb5e0",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_argument_programs/guarded",
+        "--source-file=guarded.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/optional_argument_programs/guarded-api12.abc",
+        "tests/fixtures/isa/optional_argument_programs/guarded.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_argument_programs/arguments-api12-o0.abc",
+      "sha256": "766a2ae27f2e38041f5da3dd31cb324b1251848283c7aeecfff2926bed57be64",
+      "source": "tests/fixtures/isa/optional_argument_programs/arguments.js",
+      "source_sha256": "616f59fc81a21ff4776c2d4d4edfcb419f44007d533697139f8cf27f397e7c24",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_argument_programs/arguments",
+        "--source-file=arguments.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_argument_programs/arguments-api12-o0.abc",
+        "tests/fixtures/isa/optional_argument_programs/arguments.js"
+      ]
+    }
+  ],
+  "coverage_gap": "Unoptimized guarded try function is refused upstream by CallPlanError:4 / CallReferenceError:1; retained default/API12 optimized pairs do not establish that path."
+}

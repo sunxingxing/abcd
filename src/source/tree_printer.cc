@@ -110,6 +110,7 @@ struct SymbolName { SymbolId id; };
 struct ObjectRestCursor { const ObjectRestSurface* pattern; std::uint32_t index; };
 struct TemplateChunk { ExprId object; std::uint32_t index; };
 struct TemplateStart { ExprId object; };
+struct GuardedArguments { ArgumentRange range; NullishEffectId effects; };
 struct ArgumentCursor { ArgumentRange range; std::uint32_t index; };
 struct ArrayArgumentCursor { ExprId array; };
 struct SnapshotCursor { ArgumentRange range; std::uint32_t index; };
@@ -127,7 +128,7 @@ struct EndFunction { bool grouped = true; bool method = false; };
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, NullishValue, NullishEffects, QuotedKey,
-    Statement, EndStatement, BlockCursor, Indent, PropertyKey, SymbolName, ArgumentCursor,
+    Statement, EndStatement, BlockCursor, Indent, PropertyKey, SymbolName, ArgumentCursor, GuardedArguments,
     ObjectCursor, ObjectRestCursor, EndProperty, BeginFunction, EndFunction, ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
 struct OwnedAction { std::size_t owner; std::size_t depth; PrintAction action; };
 struct LocatedAnchor { BlockBoundary boundary; AnchorId id; };
@@ -1512,6 +1513,12 @@ class TreePrinter {
     }
   }
   void Run(EndProperty property) { Result().properties[property.id.value].end = written_; }
+  void Run(GuardedArguments arguments) {
+    Append("(");
+    Push(ArgumentCursor{arguments.range, 1});Push(std::string_view(")"));
+    Push(ExpressionOperand{Tree().arguments[arguments.range.first], {ExpressionGrammar::kAssignmentValue}});
+    Push(NullishEffects{arguments.effects});
+  }
   void Run(ArgumentCursor cursor) {
     if (cursor.index == cursor.range.count) return;
     if (cursor.index != 0) Append(", ");
@@ -1665,7 +1672,9 @@ class TreePrinter {
       // Keep each original argument occurrence and callee-before-arguments
       // order. Only the first guarded invocation is optional/indirect; later
       // value calls consume a call's value, while member calls keep Reference.
-      Push(std::string_view(")")); Push(ArgumentCursor{call.arguments,0});
+      Push(std::string_view(")"));
+      if(spine.expression==spine.access && spine.effects)Push(GuardedArguments{call.arguments,*spine.effects});
+      else Push(ArgumentCursor{call.arguments,0});
       Push(std::string_view(spine.expression == spine.access ? "?.(" : "("));
       if (spine.expression == spine.access) Push(ExpressionOperand{spine.base,{PostfixContext::kCallCallee}});
       else Push(PostfixSpine{call.callee,spine.access,spine.base,spine.effects});
@@ -1703,6 +1712,8 @@ class TreePrinter {
     if(const auto* expression=std::get_if<ExprId>(&effect)) {
       Push(std::string_view(", "));
       Push(ExpressionOperand{*expression,{ExpressionGrammar::kAssignmentValue},{},ExpressionObservation::kDiscarded});
+    } else if(const auto* statement=std::get_if<StmtId>(&effect)) {
+      Push(std::string_view(", "));Push(LoopHeader{*statement,{},true,false});
     } else {
       const auto pair=std::get<NullishEffectSequence>(effect);
       Push(NullishEffects{pair.second});Push(NullishEffects{pair.first});
@@ -1719,7 +1730,9 @@ class TreePrinter {
         } else if constexpr (std::is_same_v<T, OptionalCallSyntax>) {
           const auto& call = std::get<CallExpr>(Tree().expressions[syntax.call.value].expression);
           BeginExpression(syntax.call);
-          Push(std::string_view(")")); Push(ArgumentCursor{call.arguments, 0});
+          Push(std::string_view(")"));
+          if(!syntax.prefix && syntax.effects)Push(GuardedArguments{call.arguments,*syntax.effects});
+          else Push(ArgumentCursor{call.arguments, 0});
           Push(std::string_view(syntax.prefix ? "(" : "?.("));
           if (syntax.prefix) {
             Push(PostfixSpine{*syntax.prefix, *syntax.access, syntax.base,syntax.effects});

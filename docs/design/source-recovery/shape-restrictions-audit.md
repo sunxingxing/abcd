@@ -4192,3 +4192,21 @@ same indexed Reference tree. The common interval proof owns each group and
 selection exactly once and preserves ordering across intervening calls.
 The group count is no longer an admission condition. Foreign events and missing
 initializer/storage proofs still refuse; constructor names have no role.
+
+
+## Conditional evaluation programs in optional call arguments
+
+Nullish statement summaries now retain an independent normal-completion program
+for expression statements, blocks and decisions. Foreign nullish domains can
+consume that program without collapsing its conditions into the outer domain.
+The native first actual argument is a guarded evaluation slot after callee
+formation and before the original arguments; member keys retain their existing
+slot. The original receiver, guard formation, exception order and closed-binding
+write proof remain required. Zero-argument calls and array-argument carriers
+remain representation gaps: no invented argument or iterator supplies a slot.
+Declarations and abrupt completion are not expression programs. Selected nested
+projections and raw statement roots share a bounded ownership worklist, rather
+than replaying projected guards or rescanning each operand's statement subtree.
+Tests retain block-split variants, 200/201/geometric sizes, exact resource budgets,
+callee writes and abrupt/zero-argument barriers; compiled independent argument
+programs cover getters, constructors, receiver identity and throwing branches.
