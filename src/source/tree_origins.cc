@@ -29,7 +29,8 @@ void CheckTreeOrigins(const FunctionTree& tree, TreeCheckBudget& budget) {
         static_assert(std::is_same_v<T, OriginalSite> ||
                       std::is_same_v<T, ElidedOrigin> || std::is_same_v<T, EdgeOrigin> ||
                       std::is_same_v<T, LoopOrigin> || std::is_same_v<T, EntryOrigin> ||
-                      std::is_same_v<T, TryOrigin>);
+                      std::is_same_v<T, TryOrigin> || std::is_same_v<T, RegionOrigin> ||
+                      std::is_same_v<T, BlockExitOrigin>);
         // Input instruction/edge identities are checked against the admitted IR
         // by semantic verification, not guessed from the syntax arena size.
       }

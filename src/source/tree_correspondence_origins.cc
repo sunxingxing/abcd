@@ -87,7 +87,9 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
     RequireMeaning(origin.value >= graph.origins.size() && origin.value < tree.origins.size() &&
         ((!visited[origin.value] &&
           (std::holds_alternative<LoopOrigin>(tree.origins[origin.value]) ||
-           std::holds_alternative<TryOrigin>(tree.origins[origin.value]))) ||
+           std::holds_alternative<TryOrigin>(tree.origins[origin.value]) ||
+           std::holds_alternative<RegionOrigin>(tree.origins[origin.value]) ||
+           std::holds_alternative<BlockExitOrigin>(tree.origins[origin.value]))) ||
          std::holds_alternative<EdgeOrigin>(tree.origins[origin.value])), Error::kOrigin);
     visited[origin.value] = 1;
   }
@@ -285,6 +287,8 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
                                   std::holds_alternative<EdgeOrigin>(tree.origins[i]) ||
                                   std::holds_alternative<LoopOrigin>(tree.origins[i]) ||
                                   std::holds_alternative<TryOrigin>(tree.origins[i]) ||
+                                  std::holds_alternative<RegionOrigin>(tree.origins[i]) ||
+                                  std::holds_alternative<BlockExitOrigin>(tree.origins[i]) ||
                                   std::holds_alternative<EntryOrigin>(tree.origins[i])), Error::kOrigin);
   }
 }

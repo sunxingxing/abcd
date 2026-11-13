@@ -3,6 +3,7 @@
 #include "native_arguments.h"
 #include "class_inner_scope.h"
 #include "switch_region.h"
+#include "forward_control.h"
 
 #include <algorithm>
 #include <array>
@@ -335,6 +336,9 @@ class TreeBuilder {
       for(std::uint32_t r=0;r<control_.switches->regions.size();++r){Step();switch_entries_[control_.switches->regions[r].entry.value]=r;}
       for(std::uint32_t c=0;c<control_.switches->clauses.size();++c){Step();if(control_.switches->clauses[c].test)switch_tests_[control_.switches->clauses[c].test->block.value]=c;}
     }
+    if(control_.forward_regions) {
+      Grow(regions_,control_.forward_regions->regions.size());regions_.resize(control_.forward_regions->regions.size());
+    }
     ReservedNames();
     Bindings();
     Require(control_.entry.value < control_.nodes.size(), Error::kControl);
@@ -397,7 +401,8 @@ class TreeBuilder {
           next=region.next;continue;
         }
         if (std::holds_alternative<ControlForward>(region.synthetic)) { next = region.next; continue; }
-        if (!std::holds_alternative<std::monostate>(region.synthetic)) EmitLoop(region, task.draft);
+        if (std::holds_alternative<RegionControl>(region.synthetic) || std::holds_alternative<RegionTransfer>(region.synthetic)) EmitRegion(region,task.draft);
+        else if (!std::holds_alternative<std::monostate>(region.synthetic)) EmitLoop(region, task.draft);
         else if (exceptions_) EmitExceptionUnit(*next, task.draft);
         else EmitBlock(region, task.draft);
         if (enumeration_ && next->value < exceptions_->control.units.size()) {
@@ -1100,6 +1105,9 @@ class TreeBuilder {
         Require(std::holds_alternative<PhaseControlUnit>(unit), Error::kOrigin);
       }
       if (std::holds_alternative<ControlForward>(node.synthetic)) { cursor = node.next; continue; }
+      if (const auto* region = std::get_if<RegionControl>(&node.synthetic)) {
+        cursor=control_.forward_regions->regions[region->scope.value].body;continue;
+      }
       if (const auto* loop = std::get_if<LoopControl>(&node.synthetic)) {
         cursor = control_.loops[loop->loop.value].body;
         continue;
@@ -2140,6 +2148,28 @@ class TreeBuilder {
     Require(loops_[loop.value].has_value(), Error::kControl);
     tree_.operations.push_back({op, *loops_[loop.value]});
   }
+  void EmitRegion(const ControlNode& node,std::size_t draft) {
+    Require(control_.forward_regions && !exceptions_,Error::kControl);
+    Require(tree_.origins.size()<tree_.origins.capacity(),Error::kResourceLimit);
+    const TreeOriginId origin{static_cast<std::uint32_t>(tree_.origins.size())};
+    if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic)) {
+      const auto& region=control_.forward_regions->regions[wrapper->scope.value];
+      tree_.origins.emplace_back(RegionOrigin{node.block,region.target});
+      const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
+      tree_.scopes.push_back({ScopeKind::kBlock,drafts_[draft].scope});
+      const auto body=Block(scope,origin);
+      Require(!regions_[wrapper->scope.value],Error::kControl);
+      regions_[wrapper->scope.value]=drafts_[body].statement;
+      Append(draft,drafts_[body].statement);tasks_.push_back({region.body,body});return;
+    }
+    const auto& transfer=std::get<RegionTransfer>(node.synthetic);
+    Require(regions_[transfer.scope.value].has_value(),Error::kControl);
+    // EmitBlock/Arm already emitted the exact source edge's assignments. This
+    // statement only leaves the lexical region; it must not repeat those copies.
+    if(const auto* edge=std::get_if<analysis::EdgeId>(&transfer.source))tree_.origins.emplace_back(EdgeOrigin{*edge});
+    else tree_.origins.emplace_back(BlockExitOrigin{std::get<analysis::WorkBlockId>(transfer.source)});
+    Append(draft,Statement(BreakStmt{*regions_[transfer.scope.value]},origin));
+  }
   void EmitLoop(const ControlNode& region, std::size_t draft) {
     const TreeOriginId origin{static_cast<std::uint32_t>(tree_.origins.size())};
     Require(tree_.origins.size() < tree_.origins.capacity(), Error::kResourceLimit);
@@ -2363,7 +2393,7 @@ class TreeBuilder {
   std::vector<NameId> reserved_names_;
   std::size_t next_binding_name_ = 0;
   std::vector<std::optional<std::size_t>> edge_ranges_;
-  std::vector<std::optional<StmtId>> loops_;
+  std::vector<std::optional<StmtId>> loops_, regions_;
   std::optional<std::size_t> entry_range_;
   const IncomingCaptureTree* incoming_;
   const ExceptionTreeInput* exceptions_;

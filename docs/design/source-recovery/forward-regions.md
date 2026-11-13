@@ -1,7 +1,7 @@
 # Forward control regions
 
-Status: layout and normal-DAG control-plan construction/verification implemented;
-**not connected to decompilation**.
+Status: layout, normal-DAG control plans, FunctionTree and TreeFlow integration
+implemented; **production control fallback remains disabled**.
 This does not resolve the current control ownership refusals or authorize source
 publication. The accepted big.abc output remains the `9504fef9` baseline.
 
@@ -86,15 +86,42 @@ compare original node/edge event sequences against direct CFG execution
 corrupt entry, target, source, continuation and edge ownership are checked.
 These tests establish control-plan traversal, not emitted phi-copy semantics.
 
+## Source-tree integration
+
+Region wrappers emit BlockStmt with RegionOrigin (entry and optional target).
+Edge exits emit BreakStmt with the exact EdgeOrigin; normal terminal exits use
+BlockExitOrigin. Existing EmitBlock/Arm owns the edge assignments preceding the
+break. AssignTreeLabels supplies labels from actual ancestry; brace planning
+retains these scope boundaries. TreeFlow independently matches wrapper origins,
+block bodies, exit targets and exact source identities, and independently walks
+through wrappers to check the function-body origin. Correspondence accounts for
+these synthetic origins explicitly; they are never epsilon ControlForward ports.
+
+`forward_tree_test` forces this plan on decoded v7 bytecode, with register-copy
+and block-split variations, optional effects and phi-selected results. It checks
+fresh semantics, bad break targets/origins and reordered phi assignment/break.
+The Node oracle executes printed source with normal and throwing dependencies;
+removing the break must change observations. This is source-level acceptance of
+these fixtures, not general Ark execution or big.abc acceptance.
+
+The experimental fallback exported records 4827216 and 8403699 completely.
+Syntax checked after removing only ArkTS `import lazy` modifiers (9 and 10).
+Other tested records still refuse at separate loop, call-reference, structure or
+decision obligations. The eight optional-tail O0 cases now reach a guarded-member
+call print refusal: flat labelled control does not let the current optional-call
+projection combine the retained function reference with its receiver. Relaxing
+that refusal would permit repeated property reads or an incorrect receiver.
+The production fallback is still disabled while these boundaries and regression
+acceptance are resolved. Experimental artifacts are not accepted record gains.
+
 ## Required integration, still incomplete
 
-- Enable the fallback only after FunctionTree and TreeFlow integration below.
+- Enable the fallback after integration regression and explicit refusal checks.
   Keep normal, loop and exception projection identities distinct.
-- Emit labelled BlockStmt/BreakStmt with original edge origins. Emit each edge's
-  phi transfer at that exact boundary before the break, including edges that
-  share a target or have identical operands.
-- Extend FunctionTree and TreeFlow correspondence for these wrappers/exits;
-  ControlForward remains epsilon-only and cannot carry this meaning.
+- Broaden decoded/source tests to shared-effect suffixes and retain exact phi
+  transfer boundaries, including edges sharing targets or operands.
+- Resolve guarded-member projection and the separately diagnosed remaining
+  structure/decision refusals without cloning effects or re-reading callees.
 - Retain terminal completion and lexical binding activation; never make a try
   exit, loop transfer or return into an ordinary fallthrough.
 - Re-run the O0 source/ABC cases and affected actual methods, then fixed/source
