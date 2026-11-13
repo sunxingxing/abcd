@@ -5834,3 +5834,65 @@ Native graphs have 200/201/400/800 groups in one argument, copies, shifted
 registers, split corridors and foreign effects; an omitted construction proof
 fails independent verification. Exact/one-short planner work and byte budgets
 are checked. No dependency, provenance or license change.
+
+## Native optional-domain composition and guarded effects (2026-11-13)
+
+`nullish_syntax.cc` composes independently proved null/undefined/other domains.
+The typed continuation retains its original expression or statement projection,
+feeds a preceding optional member/call into its base, and preserves every later
+mandatory postfix link. Same-domain statement parents continue to consume the
+original partition; only foreign domains consume the separately proved opaque
+projection. This is abstract interpretation over the existing language domains,
+not a compiler-sequence or register-layout recognizer.
+
+A single full syntax-ownership preorder index supplies subtree intervals and
+symbol-read extrema. It includes variadic expression operands, statement roots,
+updates and closure observations. Removing a private result assignment requires
+all reads inside the continuation and no capture; removing it does not extend its
+execution onto formerly short-circuited paths. Sorted `(SymbolId, preorder)` write
+occurrences answer interval counts by binary search. A guarded member's base can
+be evaluated before retained key effects only when the reference is immutable
+`this`, or a closed compiler binding has no writes in the selected region other
+than its original guard formation. This proves receiver identity across those
+effects; property mutation does not invalidate object identity, and the getter
+still executes after the effects.
+
+Preceding expression statements remain an immutable concatenation arena. Native
+computed-key sequencing prints them after the nullish check and before the
+original key/getter, preserving order, thrown identity and call receiver.
+Candidate arena nodes are appended in topological order with geometrically
+charged storage; only selected chains are traversed. Optional value calls lack
+an equivalent native slot before argument evaluation, so preceding effects for
+that case remain an explicit representation gap. Declarations, abrupt completion
+and effects crossing a new predicate/reference formation retain their statements.
+A missing final store on a nil path cannot be replaced with an unconditional
+assignment or silently deleted.
+
+Both statement bodies and loop-header expression programs consume the same
+committed projection. Replaying old loop guards after activating a continuation
+prefix would duplicate its getter/call; a captured real-record regression and a
+native guarded-call loop cover this ownership boundary. Omitted origins remain
+anchored to the selected outer projection; retained effects keep their original
+expression identities. `NullishSyntax::Storage()` counts retained vector capacity
+so destroyed analysis indexes are released before subsequent printing stages,
+without erasing peak admission or increasing budgets.
+
+For E expressions, S statements, B bindings, W writes and P projection queries,
+additional analysis is O(E + S + B + W log(W+1) + P log(W+1)) work and
+O(E + S + B) storage. Selected chain/effect traversal is linear in retained
+occurrences; no per-symbol graph walks or per-candidate full arena clearing.
+Provenance is local C++ implementation of DFS interval indexing, binary-search
+range counting and persistent concatenation, extending the existing nullish
+partition interpreter. There is no new dependency, imported implementation or
+license change. The language evaluation order is exercised by independent Node
+oracles, separately from bytecode recovery and full-record completion.
+
+Tests: `optional_composition_test` covers expression and statement chains,
+200/201/400/800 scaling, reversed expression arenas, split statement blocks,
+private-read/capture/receiver-write/missing-store counterexamples and exact/short
+byte/work budgets. `optional_composition_effects.mjs` observes effect/key/getter/
+call order and exception identity in bodies and loop headers. Four pinned
+compiler configurations in `optional_composition` cover nested member/value
+calls, mandatory links and constructed arguments with independent execution
+oracles and mutants. Existing `optional_statement_test` retains its same-domain
+root/position/scale assertions; these were not relaxed for the new composition.

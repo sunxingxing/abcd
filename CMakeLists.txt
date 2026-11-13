@@ -1213,6 +1213,9 @@ if(BUILD_TESTING)
   add_executable(optional_continuation_test tests/unit/source/optional_continuation_test.cc)
   target_link_libraries(optional_continuation_test PRIVATE abcd_source abcd_json)
   add_test(NAME optional_continuation_test COMMAND optional_continuation_test)
+  add_executable(optional_composition_test tests/unit/source/optional_composition_test.cc)
+  target_link_libraries(optional_composition_test PRIVATE abcd_source abcd_json)
+  add_test(NAME optional_composition_test COMMAND optional_composition_test)
   add_executable(nullish_fallback_test tests/unit/source/nullish_fallback_test.cc tools/tree_position_json.cc)
   target_link_libraries(nullish_fallback_test PRIVATE abcd_source abcd_json)
   add_test(NAME nullish_fallback_test COMMAND nullish_fallback_test)
@@ -2749,6 +2752,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_optional_calls.mjs --tree $<TARGET_FILE:optional_continuation_test>)
     add_test(NAME optional_statement_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_statement.mjs $<TARGET_FILE:optional_statement_test>)
+    add_test(NAME optional_composition_effects_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_composition_effects.mjs $<TARGET_FILE:optional_composition_test>)
     add_test(NAME nullish_fallback_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nullish_fallback.mjs $<TARGET_FILE:nullish_fallback_test>)
     add_test(NAME snapshot_syntax_source_test COMMAND ${ABCD_NODE_EXECUTABLE}

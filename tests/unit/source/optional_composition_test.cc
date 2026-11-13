@@ -1,0 +1,188 @@
+#include "../../../src/source/nullish_syntax.h"
+#include "abcd/source/tree_printer.h"
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
+#include <source_location>
+#include <sstream>
+#include <nlohmann/json.hpp>
+using namespace abcd;
+using namespace abcd::source;
+namespace {
+void Check(bool value,std::source_location at=std::source_location::current()) {
+  if(!value){std::cerr<<"failed "<<at.line()<<'\n';std::abort();}
+}
+struct Syntax {
+  FunctionTree tree{};
+  Syntax() {
+    tree.owner={0};tree.callable=CallableKind::kFunction;tree.strictness=Strictness::kStrict;
+    tree.parameter_scope={0};tree.body_scope={1};
+    tree.scopes={{ScopeKind::kParameters,{}},{ScopeKind::kFunctionBody,ScopeId{0}}};
+    tree.origins={OriginalSite{{0},{0}}};tree.names={u"input",u"next",u"m"};
+    tree.symbols={{{0},{0},BindingKind::kParameter,DeclarationKind::kParameter,NameEvidence::kSynthesized,{}}};
+    tree.parameters={{{0},{},false}};
+  }
+  ExprId Add(TreeExpression node){ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};tree.expressions.push_back({std::move(node),{0}});return id;}
+  StmtId Add(TreeStatement node){StmtId id{static_cast<std::uint32_t>(tree.statements.size())};tree.statements.push_back({std::move(node),{0}});return id;}
+  SymbolId Temporary(){SymbolId id{static_cast<std::uint32_t>(tree.symbols.size())};NameId name{static_cast<std::uint32_t>(tree.names.size())};const auto number=std::to_string(id.value);tree.names.push_back(u"t"+std::u16string(number.begin(),number.end()));tree.symbols.push_back({{1},name,BindingKind::kCompilerTemporary,DeclarationKind::kLet,NameEvidence::kSynthesized,TemporaryReason::kMultipleUses});return id;}
+  ExprId Read(SymbolId id){return Add(SymbolExpr{id});}
+  ExprId Undefined(){return Add(TreeLiteral{UndefinedLiteral{}});}
+  ExprId Store(SymbolId id,ExprId value){return Add(AssignmentExpr{SymbolTarget{id},value});}
+  ExprId Guard(SymbolId id,std::optional<ExprId> formed={}) {
+    const auto first=formed ? *formed : Read(id);
+    const auto nil=Add(BinaryExpr{analysis::BinaryOperator::kStrictEqual,first,Add(TreeLiteral{NullLiteral{}})});
+    const auto absent=Add(BinaryExpr{analysis::BinaryOperator::kStrictEqual,Read(id),Undefined()});
+    return Add(LogicalExpr{TreeLogical::kOr,nil,absent});
+  }
+  StmtId Block(const std::vector<StmtId>& statements,bool root=false) {
+    ScopeId scope{1};if(!root){scope={static_cast<std::uint32_t>(tree.scopes.size())};tree.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});}
+    const auto start=static_cast<std::uint32_t>(tree.children.size());tree.children.insert(tree.children.end(),statements.begin(),statements.end());
+    return Add(BlockStmt{scope,start,static_cast<std::uint32_t>(statements.size())});
+  }
+  void Body(std::vector<StmtId> statements) {
+    std::vector<StmtId> body;
+    for(std::uint32_t i=1;i<tree.symbols.size();++i)body.push_back(Add(DeclarationStmt{{i},{}}));
+    body.insert(body.end(),statements.begin(),statements.end());tree.body=Block(body,true);
+    Reparent();
+  }
+  void Reparent() {
+    std::vector<std::pair<StmtId,ScopeId>> queue{{tree.body,{0}}};
+    for(std::size_t i=0;i<queue.size();++i){const auto [id,parent]=queue[i];const auto& node=tree.statements[id.value].statement;
+      if(const auto* block=std::get_if<BlockStmt>(&node)){tree.scopes[block->scope.value].parent=parent;for(std::uint32_t j=0;j<block->child_count;++j)queue.emplace_back(tree.children[block->first_child+j],block->scope);}
+      else if(const auto* branch=std::get_if<IfStmt>(&node)){queue.emplace_back(branch->consequent,parent);if(branch->alternate)queue.emplace_back(*branch->alternate,parent);}
+      else if(const auto* loop=std::get_if<LoopStmt>(&node))queue.emplace_back(loop->body,parent);
+    }
+  }
+  void WrapLoop(StmtId statement) {
+    const auto loop=Add(LoopStmt{});
+    const auto body=Block({statement,Add(BreakStmt{loop,{}})});
+    std::get<LoopStmt>(tree.statements[loop.value].statement).body=body;
+    const auto root=std::get<BlockStmt>(tree.statements[tree.body.value].statement);
+    for(std::uint32_t i=0;i<root.child_count;++i)if(tree.children[root.first_child+i]==statement)tree.children[root.first_child+i]=loop;
+    Reparent();
+  }
+  ExprId Chain(unsigned count,bool observed=false,bool capture=false) {
+    std::vector<SymbolId> symbols{{0}};std::vector<ExprId> guards;
+    for(unsigned i=0;i<count;++i){const auto next=Temporary();guards.push_back(Guard(next,Store(next,Add(MemberExpr{Read(symbols.back()),NameId{1}}))));symbols.push_back(next);}
+    auto value=Add(MemberExpr{Read(symbols.back()),NameId{2}});
+    for(unsigned i=count;i-->0;)value=Add(ConditionalExpr{guards[i],Undefined(),value});
+    value=Add(ConditionalExpr{Guard({0}),Undefined(),value});
+    std::vector<StmtId> body{Add(ReturnStmt{value})};
+    if(observed)body.insert(body.begin(),Add(ExpressionStmt{Read(symbols[1])}));
+    if(capture)tree.closure_captures.push_back(symbols[1]);
+    Body(body);return value;
+  }
+  StmtId StatementChain(unsigned count,bool guarded=false) {
+    const auto result=Temporary();std::vector<SymbolId> symbols{{0}};std::vector<ExprId> guards;
+    std::optional<ExprId> formed;
+    if(guarded) {
+      symbols[0]=Temporary();const NameId name{static_cast<std::uint32_t>(tree.names.size())};tree.names.push_back(u"get");
+      formed=Store(symbols[0],Add(MemberExpr{Read({0}),name}));
+    }
+    for(unsigned i=0;i<count;++i){const auto next=Temporary();const auto value=guarded && i==0 ?
+        Add(CallExpr{Read(symbols.back()),{},CallReference::kGuardedMember}) : Add(MemberExpr{Read(symbols.back()),NameId{1}});
+      guards.push_back(Guard(next,Store(next,value)));symbols.push_back(next);}
+    auto body=Add(ExpressionStmt{Store(result,Add(MemberExpr{Read(symbols.back()),NameId{2}}))});
+    const auto branch=[&](ExprId guard,StmtId other){return Add(IfStmt{guard,Block({Add(ExpressionStmt{Store(result,Undefined())})}),Block({other})});};
+    for(unsigned i=count;i-->0;)body=branch(guards[i],body);
+    body=branch(Guard(symbols[0],formed),body);Body({body,Add(ReturnStmt{Read(result)})});return body;
+  }
+  ExprId Reverse(ExprId root) {
+    const auto remap=[&](ExprId id){return ExprId{static_cast<std::uint32_t>(tree.expressions.size()-1-id.value)};};
+    std::reverse(tree.expressions.begin(),tree.expressions.end());
+    for(auto& entry:tree.expressions)std::visit([&](auto& node){using T=std::decay_t<decltype(node)>;
+      if constexpr(std::is_same_v<T,ConditionalExpr>){node.condition=remap(node.condition);node.consequent=remap(node.consequent);node.alternate=remap(node.alternate);}
+      else if constexpr(std::is_same_v<T,BinaryExpr>||std::is_same_v<T,LogicalExpr>){node.left=remap(node.left);node.right=remap(node.right);}
+      else if constexpr(std::is_same_v<T,MemberExpr>)node.base=remap(node.base);
+      else if constexpr(std::is_same_v<T,AssignmentExpr>)node.value=remap(node.value);
+    },entry.expression);
+    for(auto& entry:tree.statements)std::visit([&](auto& node){using T=std::decay_t<decltype(node)>;
+      if constexpr(std::is_same_v<T,ReturnStmt>){if(node.value)node.value=remap(*node.value);}
+      else if constexpr(std::is_same_v<T,ExpressionStmt>)node.expression=remap(node.expression);
+    },entry.statement);
+    return remap(root);
+  }
+  StmtId Effects(unsigned count,bool mutate=false,bool capture=false,bool split=false,bool hooks=false,bool computed=false,bool missing=false) {
+    const auto receiver=Temporary(),result=Temporary(),scratch=Temporary();
+    std::vector<StmtId> body;
+    for(unsigned i=0;i<count;++i) {
+      auto value=Add(TreeLiteral{IntegerLiteral{std::int32_t(i)}});
+      if(hooks) {
+        const auto first=static_cast<std::uint32_t>(tree.arguments.size());tree.arguments.push_back(value);
+        const NameId key{static_cast<std::uint32_t>(tree.names.size())};tree.names.push_back(u"tick");
+        value=Add(CallExpr{Add(MemberExpr{Read({0}),key}),{first,1},CallReference::kMember});
+      }
+      const auto store=Store(mutate && i==0 ? receiver : scratch,value);
+      auto statement=Add(ExpressionStmt{store});if(split)statement=Block({statement});body.push_back(statement);
+    }
+    MemberKey key=NameId{2};
+    if(computed) {
+      const NameId name{static_cast<std::uint32_t>(tree.names.size())};tree.names.push_back(u"key");
+      key=ComputedKey{Add(MemberExpr{Read({0}),name})};
+    }
+    const auto call=Add(CallExpr{Add(MemberExpr{Read(receiver),key}),{},CallReference::kMember});
+    body.push_back(Add(ExpressionStmt{Store(result,call)}));
+    const auto nil=missing ? Block({}) : Block({Add(ExpressionStmt{Store(result,Undefined())})});
+    const auto other=Block(body);
+    const auto branch=Add(IfStmt{Guard(receiver,Store(receiver,Read({0}))),nil,other});
+    Body({branch,Add(ReturnStmt{Read(result)})});
+    if(capture)tree.closure_captures.push_back(receiver);
+    return branch;
+  }
+};
+NullishSyntax Plan(const FunctionTree& tree){auto result=PlanNullishSyntax(tree);Check(std::holds_alternative<NullishSyntax>(result));return std::get<NullishSyntax>(std::move(result));}
+void Budgets(const FunctionTree& tree,const NullishSyntax& plan) {
+  analysis::SemanticBudget exact;exact.bytes=plan.allocated_bytes;exact.work=plan.work;
+  Check(std::holds_alternative<NullishSyntax>(PlanNullishSyntax(tree,exact)));
+  auto short_bytes=exact;--short_bytes.bytes;
+  Check(std::get<TreeStructureError>(PlanNullishSyntax(tree,short_bytes))==TreeStructureError::kResourceLimit);
+  auto short_work=exact;--short_work.work;
+  Check(std::get<TreeStructureError>(PlanNullishSyntax(tree,short_work))==TreeStructureError::kWorkLimit);
+}
+}
+int main() {
+  std::uint64_t previous_chain=0,previous_effects=0,previous_statements=0;
+  for(const auto count:{1u,200u,201u,400u,800u}) {
+    Syntax chain;const auto root=chain.Chain(count);const auto plan=Plan(chain.tree);
+    Check(plan.projections[root.value] && std::holds_alternative<OptionalContinuationSyntax>(*plan.projections[root.value]));
+    Budgets(chain.tree,plan);
+    const auto reversed=chain.Reverse(root);const auto reverse_plan=Plan(chain.tree);
+    Check(reverse_plan.projections[reversed.value] && std::holds_alternative<OptionalContinuationSyntax>(*reverse_plan.projections[reversed.value]));
+    Syntax statements;const auto statement_root=statements.StatementChain(count);const auto statement_plan=Plan(statements.tree);
+    Check(statement_plan.statement_projections[statement_root.value] && std::holds_alternative<OptionalContinuationSyntax>(*statement_plan.statement_projections[statement_root.value]));
+    Budgets(statements.tree,statement_plan);
+    Syntax effects;const auto branch=effects.Effects(count);const auto projected=Plan(effects.tree);
+    Check(projected.statement_projections[branch.value].has_value());Budgets(effects.tree,projected);
+    if(count==400 || count==800){Check(plan.work<3*previous_chain);Check(projected.work<3*previous_effects);Check(statement_plan.work<3*previous_statements);}
+    previous_chain=plan.work;previous_effects=projected.work;previous_statements=statement_plan.work;
+    std::cout<<nlohmann::json{{"count",count},{"chain_work",plan.work},{"statement_work",statement_plan.work},{"effect_work",projected.work}}<<'\n';
+  }
+  for(const bool captured:{false,true}) {
+    Syntax syntax;const auto root=syntax.Chain(2,!captured,captured);const auto plan=Plan(syntax.tree);
+    Check(!plan.projections[root.value]);
+  }
+  for(const bool captured:{false,true}) {
+    Syntax syntax;const auto root=syntax.Effects(3,!captured,captured);const auto plan=Plan(syntax.tree);
+    Check(!plan.statement_projections[root.value]);
+  }
+  {
+    Syntax missing;const auto root=missing.Effects(3,false,false,false,false,false,true);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(missing.tree)));
+    Check(!Plan(missing.tree).statement_projections[root.value]);
+  }
+  for(const bool guarded:{false,true}) {
+    Syntax loop;const auto root=loop.StatementChain(2,guarded);loop.WrapLoop(root);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(loop.tree)));
+    std::ostringstream source;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(loop.tree,source)));
+    std::cout<<nlohmann::json{{"mode",guarded ? "guarded-loop-chain" : "loop-chain"},{"source",source.str()}}<<'\n';
+  }
+  for(const bool computed:{false,true}) for(const bool loop:{false,true}) {
+    Syntax split;const auto root=split.Effects(3,false,false,true,true,computed);const auto plan=Plan(split.tree);
+    Check(plan.statement_projections[root.value].has_value());
+    if(loop)split.WrapLoop(root);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(split.tree)));
+    std::ostringstream printed;const auto result=PrintFunctionTree(split.tree,printed);
+    Check(std::holds_alternative<PrintedFunction>(result));
+    std::cout<<nlohmann::json{{"computed",computed},{"loop",loop},{"source",printed.str()}}<<'\n';
+  }
+}

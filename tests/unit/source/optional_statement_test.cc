@@ -7,10 +7,11 @@
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <sstream>
+#include <source_location>
 using namespace abcd;
 using namespace abcd::source;
 namespace {
-void Check(bool value) {if (!value) std::abort();}
+void Check(bool value,std::source_location at=std::source_location::current()) {if (!value) {std::cerr<<"check failed at "<<at.line()<<'\n';std::abort();}}
 struct Syntax {
   FunctionTree tree{};
   StmtId root;

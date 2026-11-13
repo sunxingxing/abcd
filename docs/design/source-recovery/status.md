@@ -5,6 +5,51 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：嵌套可选求值的表达式/语句组合（2026-11-13，Codex）
+
+- 接续 `99bce396`。内层独立空值域保留自己的投影，外层把原有 optional
+  member/call 结果送入其 base；同域父节点继续合并原始判断。私有结果赋值
+  只有在所有读取都位于 continuation 内且无捕获时才消除，不扩大其执行路径。
+  全语法所有权区间索引包含变长参数、语句根和 update；写入排序索引用于证明
+  接收者在前置效果之间保持身份。没有增加样例名称、寄存器布局或层数条件。
+- 非空分支的前置表达式保留在计算成员键中，先于原 key/getter/参数执行；
+  getter/call receiver、异常身份及强制 postfix 链保持。value call 尚无等价的
+  前置效果槽，仍作为表示缺口拒绝。缺少 nil 域最终写入也不能删除或变成无条件写入。
+  普通语句和循环头共用同一已提交投影；规划临时索引销毁后按实际保留容量释放
+  预算，保留峰值证据，没有提高资源上限。
+- 新增 `optional_composition` 四种 pinned 编译配置，旧构建全部
+  TreePrintError:0拒绝，新构建全部完整；各 **4,224场景 / 3变异**。
+  原生表达式链200/201/400/800工作量 **71,171 / 71,524 / 141,981 / 283,581**；
+  语句链 **117,843 / 118,442 / 234,939 / 472,197**；前置效果
+  **26,341 / 26,458 / 51,793 / 102,693**。覆盖反向arena、拆块、捕获、外部读取、
+  receiver改写、缺失写入及精确/不足预算。原生执行差分 **376场景 / 6变异**，
+  包括计算键、getter、抛出身份和 guarded-call 循环；专项CTest **2/2**。
+- 最终编译差分 **98组 / 257 ABC（48.491秒）**；最终固定集串行
+  **67/67（149.32秒）**。中间曾有富文本worker无详情退出；单独复测
+  **1/1（13.39秒）**及上述最终整组均通过，未改断言或测试超时，原因未确认。
+  既有 optional_statement 的同域根、位置和规模断言全部保留并通过。
+- 最终 big.abc **13,974条**：完整源码 **12,272**、拒绝 **1,647**、非执行55。
+  相对上一提交 **新增15、回退0**。新增包括 WidgetRightRecommendVM、
+  WidgetRightCollectVM、WidgetRightPlayletChaseVM、WidgetRightPraiseVM、
+  WidgetRightShareVM、CardVideoPlayerV2Component、SelectedResolutionManager。
+  全部发布源码语法通过；**832条已有完整源码变化**已做AST调用/构造器参数数、
+  函数种类/参数数、成员、update、字符串清单核对。831条一致；余下1条仅多出
+  两个 discarded 空字符串字面量，已核对没有额外调用、读取或转换。这是差异
+  检查，不冒充所有记录的执行等价证明。
+- 第一版差异检查发现实际 onPlayerStateChanged 循环头重复执行 deref；已修复
+  为消费同一投影。实际方法 **576场景**与上一验收源码一致，同一harness能拒绝
+  有重复调用的候选。最终 WidgetRightRecommendVM 实际 spm 回调
+  **4,000场景 / 3变异**通过，验证可选callee、返回值空值、receiver、参数构造和
+  异常身份；使用受控依赖，不是整个应用运行验收。
+- 最终三分片导出/合并/语法 **309.7秒**，进程峰值RSS保守合计
+  **720,568,320字节**。完整开发迭代仍未达到五分钟目标。
+  CLI SHA-256 `bcdc647ef8043963203695bc290b3ab8e39ee9e49f16f2fb51372bb4c841e689`；
+  输入SHA-256仍为 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+  正式证据根 `build/review/codex-big-optional-composition/verified-validation/`；
+  `candidate/`、`final-validation/`仅保留中间调查，不能代替最终验收。
+- big.abc目标仍未完成。剩余 CallPlanError:4首因277条；普通 TreePrintError:0
+  尚有23条，下一步按真实方法定位剩余投影/打印缺口；广域corpus/RSS继续暂停。
+
 ## big.abc：成员参数中的构造森林（2026-11-13，Codex）
 
 - 接续 `b69c6dc0`。一次成员调用的参数可能包含通过普通调用或构造器连接的

@@ -83,7 +83,10 @@ struct ExpressionOperand {
 // Composition of language Boolean results, not a bytecode recovery pattern.
 // Keep the original parent grammar until a remaining conversion is emitted.
 struct BooleanOperand { ExpressionOperand expression; bool inverted; };
-struct PostfixSpine { ExprId expression; ExprId access; ExprId base; };
+struct NullishValue { StmtId root; ExpressionObservation observation; };
+struct NullishEffects { NullishEffectId id; };
+struct QuotedKey { NameId name; };
+struct PostfixSpine { ExprId expression; ExprId access; ExprId base; std::optional<NullishEffectId> effects; };
 enum class BlockForm : std::uint8_t { kBraced, kList, kElseIf };
 struct Statement { StmtId id; std::size_t depth; BlockForm block = BlockForm::kBraced; };
 struct EndStatement { StmtId id; };
@@ -123,7 +126,7 @@ struct BeginFunction { bool grouped = true; std::optional<std::u16string_view> d
 struct EndFunction { bool grouped = true; bool method = false; };
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
-using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine,
+using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, NullishValue, NullishEffects, QuotedKey,
     Statement, EndStatement, BlockCursor, Indent, PropertyKey, SymbolName, ArgumentCursor,
     ObjectCursor, ObjectRestCursor, EndProperty, BeginFunction, EndFunction, ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
 struct OwnedAction { std::size_t owner; std::size_t depth; PrintAction action; };
@@ -1642,12 +1645,20 @@ class TreePrinter {
     BeginExpression(spine.expression);
     const auto& expression = Tree().expressions[spine.expression.value].expression;
     if (const auto* member = std::get_if<MemberExpr>(&expression)) {
-      if (spine.expression == spine.access) Member(spine.base, member->key, PostfixContext::kMemberBase, true);
+      if (spine.expression == spine.access) {
+        if(spine.effects) {
+          Push(std::string_view(")]"));
+          if(const auto* name=std::get_if<NameId>(&member->key))Push(QuotedKey{*name});
+          else Push(ExpressionOperand{std::get<ComputedKey>(member->key).expression,{ExpressionGrammar::kAssignmentValue}});
+          Push(NullishEffects{*spine.effects});Push(std::string_view("?.[("));
+          Push(ExpressionOperand{spine.base,{PostfixContext::kMemberBase}});
+        } else Member(spine.base, member->key, PostfixContext::kMemberBase, true);
+      }
       else {
       // Keep later members in this same native chain. Grouping between links
       // would end short-circuiting; making every link optional would hide the
       // original exception. Every node retains its own begin/end event.
-        PrintMemberKey(member->key, false); Push(PostfixSpine{member->base, spine.access, spine.base});
+        PrintMemberKey(member->key, false); Push(PostfixSpine{member->base, spine.access, spine.base,spine.effects});
       }
     } else {
       const auto& call = std::get<CallExpr>(expression);
@@ -1657,7 +1668,7 @@ class TreePrinter {
       Push(std::string_view(")")); Push(ArgumentCursor{call.arguments,0});
       Push(std::string_view(spine.expression == spine.access ? "?.(" : "("));
       if (spine.expression == spine.access) Push(ExpressionOperand{spine.base,{PostfixContext::kCallCallee}});
-      else Push(PostfixSpine{call.callee,spine.access,spine.base});
+      else Push(PostfixSpine{call.callee,spine.access,spine.base,spine.effects});
     }
   }
   void Run(ExpressionOperand operand) {
@@ -1673,6 +1684,7 @@ class TreePrinter {
           return LogicalExpr{TreeLogical::kNullish,part.value,part.fallback};
         else if constexpr(std::is_same_v<T,OptionalMemberSyntax>)
           return Tree().expressions[part.member.value].expression;
+        else if constexpr(std::is_same_v<T,OptionalContinuationSyntax>) return Tree().expressions[part.result.value].expression;
         else return Tree().expressions[part.call.value].expression;
       },projection);
       const bool boundary=operand.statement_start ||
@@ -1685,19 +1697,38 @@ class TreePrinter {
     }
     PrintOriginalExpression(operand);
   }
+  void Run(QuotedKey key) {Quoted(Tree().names[key.name.value]);}
+  void Run(NullishEffects effects) {
+    const auto& effect=Nullish().effects[effects.id.value];
+    if(const auto* expression=std::get_if<ExprId>(&effect)) {
+      Push(std::string_view(", "));
+      Push(ExpressionOperand{*expression,{ExpressionGrammar::kAssignmentValue},{},ExpressionObservation::kDiscarded});
+    } else {
+      const auto pair=std::get<NullishEffectSequence>(effect);
+      Push(NullishEffects{pair.second});Push(NullishEffects{pair.first});
+    }
+  }
+  void Run(NullishValue value) {
+    PrintNullish(Nullish().Projection(NullishRoot{value.root}),value.observation);
+  }
   void PrintNullish(const NullishProjection& projection,ExpressionObservation observation) {
       std::visit([&](const auto& syntax) {
         using T = std::decay_t<decltype(syntax)>;
         if constexpr (std::is_same_v<T, OptionalMemberSyntax>) {
-          Push(PostfixSpine{syntax.member, syntax.access, syntax.base});
+          Push(PostfixSpine{syntax.member, syntax.access, syntax.base,syntax.effects});
         } else if constexpr (std::is_same_v<T, OptionalCallSyntax>) {
           const auto& call = std::get<CallExpr>(Tree().expressions[syntax.call.value].expression);
           BeginExpression(syntax.call);
           Push(std::string_view(")")); Push(ArgumentCursor{call.arguments, 0});
           Push(std::string_view(syntax.prefix ? "(" : "?.("));
           if (syntax.prefix) {
-            Push(PostfixSpine{*syntax.prefix, *syntax.access, syntax.base});
+            Push(PostfixSpine{*syntax.prefix, *syntax.access, syntax.base,syntax.effects});
           } else Push(ExpressionOperand{syntax.base, {PostfixContext::kCallCallee}});
+        } else if constexpr(std::is_same_v<T,OptionalContinuationSyntax>) {
+          std::visit([&](auto root) {
+            if constexpr(std::is_same_v<decltype(root),ExprId>)Push(ExpressionOperand{root,{}, {},observation});
+            else Push(NullishValue{root,observation});
+          },syntax.continuation);
         } else {
           static_assert(std::is_same_v<T, NullishFallbackSyntax>);
           Expression(LogicalExpr{TreeLogical::kNullish, syntax.value, syntax.fallback}, observation);
@@ -1992,6 +2023,15 @@ class TreePrinter {
     }
     BeginExpression(retained);
   }
+  void PrintNullishStatementValue(StmtId id) {
+      const auto assignment=Nullish().statement_assignments[id.value];
+      if (assignment) {
+        BeginExpression(*assignment);
+        const auto& store=std::get<AssignmentExpr>(Tree().expressions[assignment->value].expression);
+        Name(std::get<SymbolTarget>(store.target).symbol);Append(" = ");
+      }
+      PrintNullish(*Nullish().statement_projections[id.value],assignment ? ExpressionObservation::kValue : ExpressionObservation::kDiscarded);
+  }
   void StatementNode(const IfStmt& node, Statement at) {
     if(!Nullish().statement_projections.empty() && Nullish().statement_projections[at.id.value]) {
       const bool program=Nullish().statement_forms[at.id.value]==NullishStatementForm::kProgram;
@@ -2002,13 +2042,7 @@ class TreePrinter {
         }
       }
       Push(std::string_view(program ? ";\n" : ";"));
-      const auto assignment=Nullish().statement_assignments[at.id.value];
-      if (assignment) {
-        BeginExpression(*assignment);
-        const auto& store=std::get<AssignmentExpr>(Tree().expressions[assignment->value].expression);
-        Name(std::get<SymbolTarget>(store.target).symbol);Append(" = ");
-      }
-      PrintNullish(*Nullish().statement_projections[at.id.value],assignment ? ExpressionObservation::kValue : ExpressionObservation::kDiscarded);
+      PrintNullishStatementValue(at.id);
       return;
     }
     const auto rewrite=Variables().readable.branches[at.id.value];
@@ -2184,6 +2218,15 @@ class TreePrinter {
     if (at.retained == at.id) { Append("true"); return; }
     Result().statements[at.id.value].begin = written_; Push(EndStatement{at.id});
     const auto& node = Tree().statements[at.id.value].statement;
+    if(!Nullish().statement_projections.empty() && Nullish().statement_projections[at.id.value]) {
+      // Loop headers consume the same committed statement projection as the
+      // body printer. Replaying the old guards would evaluate an activated
+      // continuation prefix twice. A normal projection's completion is true.
+      if(Nullish().statement_forms[at.id.value]!=NullishStatementForm::kExpression)throw Error::kUnsupportedContext;
+      if(at.top){if(!at.discarded)Push(std::string_view(", true"));}
+      else {Append("(");Push(std::string_view(at.discarded ? ")" : ", true)"));}
+      PrintNullishStatementValue(at.id);return;
+    }
     if(const auto value=Initializers().statement_values[at.id.value]) {
       StatementChildren(Tree(),at.id,[&](StmtId child){Push(ElideStatement{child});});
       ProjectDeclarationOrigins(at.id,value);

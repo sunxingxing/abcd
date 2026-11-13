@@ -2,22 +2,38 @@
 #define ABCD_SOURCE_NULLISH_SYNTAX_H_
 #include "tree_structure.h"
 namespace abcd::source {
+struct NullishEffectId {std::uint32_t value;bool operator==(const NullishEffectId&)const=default;};
+struct NullishEffectSequence {NullishEffectId first,second;};
+using NullishEffect=std::variant<ExprId,NullishEffectSequence>;
 // Keep the whole original postfix spine, including calls. Only access begins
 // optional evaluation; later links remain mandatory (x?.f().a must throw when
 // f returns nullish). Access may be a member or an indirect value invocation.
-struct OptionalMemberSyntax { ExprId member; ExprId base; ExprId access; };
+struct OptionalMemberSyntax { ExprId member; ExprId base; ExprId access; std::optional<NullishEffectId> effects; };
 // Retain the original call/arguments. A member call guards its receiver and
 // keeps its reference; a value call guards the stored callable and stays indirect.
-struct OptionalCallSyntax { ExprId call; ExprId base; std::optional<ExprId> prefix; std::optional<ExprId> access; };
+struct OptionalCallSyntax { ExprId call; ExprId base; std::optional<ExprId> prefix; std::optional<ExprId> access; std::optional<NullishEffectId> effects; };
 struct NullishFallbackSyntax { ExprId value; ExprId fallback; };
-using NullishProjection = std::variant<OptionalMemberSyntax, OptionalCallSyntax, NullishFallbackSyntax>;
-using NullishRoot = std::variant<ExprId, StmtId>;
-enum class NullishStatementForm : std::uint8_t { kExpression, kProgram };
 enum class NullishForm : std::uint8_t { kOptionalMember, kOptionalCall, kFallback };
+using NullishRoot = std::variant<ExprId, StmtId>;
+using OptionalPrefix = std::variant<OptionalMemberSyntax, OptionalCallSyntax>;
+// Compose independent nullish domains through a private result binding. The
+// continuation keeps its own projection; input receives the preceding guard.
+struct OptionalContinuationSyntax {
+  ExprId result;
+  NullishRoot continuation;
+  ExprId input, base;
+  std::optional<ExprId> formation;
+  NullishForm form;
+  OptionalPrefix prefix;
+};
+using NullishProjection = std::variant<OptionalMemberSyntax, OptionalCallSyntax, NullishFallbackSyntax, OptionalContinuationSyntax>;
+enum class NullishStatementForm : std::uint8_t { kExpression, kProgram };
+
 // Native nullish syntax over an unchanged verified expression/statement tree.
 // Tests refer to one binding/receiver domain. An ordered reference-forming
 // expression is retained as the base; keys/getters/calls keep their ownership.
 struct NullishSyntax {
+  std::vector<NullishEffect> effects;
   std::vector<std::optional<NullishProjection>> projections;
   std::vector<std::optional<ExprId>> omitted_by;
   std::vector<std::optional<ExprId>> omitted_properties_by;
@@ -28,9 +44,11 @@ struct NullishSyntax {
   std::vector<NullishStatementForm> statement_forms;
   std::vector<std::optional<StmtId>> statement_omitted_by;
   std::vector<std::optional<StmtId>> statement_expressions_by;
+  std::vector<std::optional<StmtId>> statement_retained_by;
   std::vector<std::optional<StmtId>> statement_properties_by;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  [[nodiscard]] std::size_t Storage() const;
   [[nodiscard]] bool Retains(ExprId root, ExprId child) const;
   [[nodiscard]] ExprId Base(const FunctionTree& tree, ExprId root) const;
   [[nodiscard]] NullishForm Form(ExprId root) const;
