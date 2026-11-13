@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：同字段多个选择的完整归属（2026-11-14）
+
+- 删除ObjectRoute/ReferenceObject的每字段单选择限制及其冗余索引。
+  原始field owner及完整Domain共同拥有所有选择；保留反向构建、独立
+  正向区间、联合选择发生点和最终源码流检查，不跳过效果或异常证明。
+- 修复重建差异：融合后的字段RHS由BeforeLogicalFusion还原为
+  EffectSnapshot。ReferenceArguments及FindJointSelectionUses现在沿该
+  快照的唯一原始consumer继续候选归属，与CrossRegionValue一致；候选
+  不授权移动。此前proofs=2/fresh=0和后续keep重建失败均已消除。
+- literal_sibling_selections默认/O0均完整，各通过3072场景Node差分及
+  2负例，旧typed拒绝移为prior_refusal。普通双nullish算术字段对照也完整。
+  Native新增单字段200/201/400/800选择、copy/改名/块分割、exact/少一
+  工作预算、删除route成员及无关debugger效果反例；增长小于3倍。
+- 4324636/DateTimePicker.ets的91方法完整输出，官方es2abc语法解析通过。
+  12个定向记录全部完整。16/16编译源码56.665秒；原有3/3相关原生16.75秒；
+  扩充后的logical_reference_routes_test复验7.30秒通过；新样例最终定向
+  复验通过。构建及git diff --check通过。合成native没有提供字面量常量池，
+  完整AST/源码差分由编译样例覆盖，不把缺常量池的Tree调用当引擎回归。
+- 证据`build/review/codex-big-date-picker/`：joint-diff.log、keep.log、
+  final-build.log、compiled-fixed.log、native-fixed.log、siblings-native-final.log、
+  fixture-final.log、fixed-default/fixed-O0、big-ancestry/syntax.log及
+  targets-final/manifest.json。全量big/RSS及暂停语料未恢复，整体目标未完成；
+  定向12/12不能替代全库验收。数值fallback的分期森林重建缺口仍单独待修。
+
 ## 当前定位：同一字段中的并列选择结果（2026-11-14）
 
 - 当前HEAD下4324636/DateTimePicker仍在4325688方法的call77/property8

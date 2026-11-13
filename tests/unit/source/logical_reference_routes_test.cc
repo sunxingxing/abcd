@@ -15,7 +15,7 @@ constexpr SemanticBudget kTestBudget{256ULL * 1024 * 1024, 100000000};
 // intervening coercions. Copies, register permutations and split corridors are
 // generated independently of the production def/use and interval proof.
 ValueProgram Graph(unsigned width, unsigned calls = 1, bool copies = false,
-                   bool split = false, unsigned shift = 0, bool barrier = false, bool fields = false) {
+                   bool split = false, unsigned shift = 0, bool barrier = false, bool fields = false, bool siblings = false) {
   std::vector<std::uint8_t> code;
   const auto reg = [&](unsigned n) { return static_cast<std::uint8_t>(n + shift); };
   const auto emit = [&](abc::Opcode op) {
@@ -30,6 +30,10 @@ ValueProgram Graph(unsigned width, unsigned calls = 1, bool copies = false,
     load(4); emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); code.insert(code.end(), {0,0,0}); save(0);
     if (fields) { emit(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16); code.insert(code.end(), {0,0,0}); }
     else { emit(abc::Opcode::kLDAI_IMM32); code.insert(code.end(), {1,0,0,0}); }
+    if (siblings) {
+      save(6);
+      emit(abc::Opcode::kLDAI_IMM32); code.insert(code.end(), {1,0,0,0});
+    }
     save(2);
     for (unsigned i = 0; i < width; ++i) {
       corridor(); load(5); emit(abc::Opcode::kCALLARG0_IMM8); code.push_back(0); save(1);
@@ -50,12 +54,16 @@ ValueProgram Graph(unsigned width, unsigned calls = 1, bool copies = false,
       bind(read);load(1);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);code.insert(code.end(),{0,0,0});
       bind(join);
       save(3); load(3);
-      if (fields) {
+      if (fields && !siblings) {
         emit(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8);
         const auto key = i + 1;
         code.insert(code.end(), {0,static_cast<std::uint8_t>(key),static_cast<std::uint8_t>(key >> 8),reg(2)});
       } else { emit(abc::Opcode::kADD2_IMM8_V8); code.insert(code.end(), {0,reg(2)}); save(2); }
       corridor();
+    }
+    if (siblings) {
+      load(2); emit(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8);
+      code.insert(code.end(), {0,1,0,reg(6)}); load(6); save(2);
     }
     if (barrier) emit(abc::Opcode::kDEBUGGER);
     load(0); emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8); code.insert(code.end(), {0,reg(4),reg(2)});
@@ -171,6 +179,16 @@ int main() {
     const auto graph=Graph(3,1,copies,split,shift);const auto plan=Plan(graph,1);
     if(!shift)Tree(graph,plan);
   }
+  for (const bool copies : {false, true}) for (const bool split : {false, true}) {
+    const auto graph = Graph(3,1,copies,split,copies?7:0,false,true,true);
+    const auto plan = Plan(graph,1);
+    test::Check(plan.logical_reference_routes.front().literal);
+    // This synthetic fixture supplies no literal constant pool to Tree().
+    // Full source/AST validation is covered by literal_sibling_selections.
+    auto changed = plan;
+    changed.logical_reference_routes.front().branches.pop_back();
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,changed,kTestBudget)));
+  }
   Mutations();Scale();
   std::uint64_t previous = 0;
   for (const unsigned count : {200U,201U,400U,800U}) {
@@ -183,7 +201,16 @@ int main() {
     previous = plan.work;
     std::cout << "literal fields " << count << " work=" << plan.work << '\n';
   }
-  const auto interrupted = Graph(201,1,true,true,7,true,true);
+  previous = 0;
+  for (const unsigned count : {200U,201U,400U,800U}) {
+    const auto graph = Graph(count,1,true,true,7,false,true,true);
+    const auto plan = Plan(graph,1);
+    test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{kTestBudget.bytes,plan.work})));
+    test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{kTestBudget.bytes,plan.work-1})) == EvaluationError::kWorkLimit);
+    if (previous) test::Check(plan.work < previous * 3);
+    previous = plan.work;
+  }
+  const auto interrupted = Graph(201,1,true,true,7,true,true,true);
   const auto blocked = std::get<EvaluationPlan>(BuildEvaluationPlan(interrupted,kTestBudget));
   test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(interrupted,blocked,kTestBudget)));
 }
