@@ -102,7 +102,12 @@ struct ReferenceArguments {
         const OpId node{static_cast<std::uint32_t>(i)};const auto& op=graph.ops[i];
         const auto placement=BeforeLogicalFusion(graph,evaluation,i);
         const auto value=op.result?std::optional{ResolveEvaluationValue(evaluation,*op.result)}:std::nullopt;
-        if(literals[i] || (placement.kind==EvaluationKind::kRoot && placement.temporary==TemporaryReason::kCrossRegionValue)) {
+        // A field RHS is restored as an effect snapshot after literal fusion.
+        // Its sole original observation still proposes the same argument owner;
+        // the consuming domain independently proves movement and effect order.
+        if(literals[i] || (placement.kind==EvaluationKind::kRoot &&
+            (placement.temporary==TemporaryReason::kCrossRegionValue ||
+             placement.temporary==TemporaryReason::kEffectSnapshot))) {
           if(value && sole[value->value] && !multiple[value->value])attach(node,*sole[value->value]);
         } else if(placement.kind==EvaluationKind::kPredicateSnapshot ||
             (placement.kind==EvaluationKind::kRoot && placement.temporary==TemporaryReason::kMultipleUses)) {

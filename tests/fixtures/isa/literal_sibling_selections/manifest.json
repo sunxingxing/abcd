@@ -16,7 +16,7 @@
         "--output=tests/fixtures/isa/literal_sibling_selections/default.abc",
         "tests/fixtures/isa/literal_sibling_selections/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "call_reference": {
           "call": 62,
           "kind": 1,
@@ -74,7 +74,7 @@
         "--output=tests/fixtures/isa/literal_sibling_selections/O0.abc",
         "tests/fixtures/isa/literal_sibling_selections/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "call_reference": {
           "call": 87,
           "kind": 1,

@@ -17,8 +17,13 @@ bool Pure(const ValueOp& op) {
 bool Kept(const OpEvaluation& placement) {
   return placement.kind==EvaluationKind::kRoot && placement.temporary==TemporaryReason::kMultipleUses;
 }
+// A fused field restores its RHS to an effect snapshot. The original sole
+// occurrence still supplies candidate ancestry, not permission to replay it.
+// Domain and joint-use verification retain the observation and order proofs.
 bool Saved(const OpEvaluation& placement) {
-  return placement.kind==EvaluationKind::kRoot && placement.temporary==TemporaryReason::kCrossRegionValue;
+  return placement.kind==EvaluationKind::kRoot &&
+      (placement.temporary==TemporaryReason::kCrossRegionValue ||
+       placement.temporary==TemporaryReason::kEffectSnapshot);
 }
 bool PredicateInput(const ValueProgram& graph,const EvaluationPlan& plan,const OperandUse& use) {
   const auto* owner=std::get_if<OpId>(&use.owner); if(!owner) return false;

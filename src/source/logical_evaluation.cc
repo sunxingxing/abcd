@@ -151,11 +151,9 @@ struct SelectionIndex {
   std::vector<std::optional<std::size_t>> headers, objects;
   std::vector<SelectionConsumer> consumers;
   std::vector<std::optional<OpId>> fields, expressions;
-  std::vector<std::optional<std::size_t>> field_regions;
   std::vector<std::optional<std::size_t>> continuations;
   std::vector<std::optional<OpId>> selection_fields;
   std::vector<std::optional<OpId>> first_selections;
-  std::vector<std::uint8_t> ambiguous_fields;
   std::vector<std::optional<UseId>> object_consumers;
   std::vector<std::optional<OpId>> object_roots;
   std::vector<ObjectRange> groups;
@@ -259,10 +257,9 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   budget.Array(index.headers, graph.blocks.size()); budget.Array(index.objects, graph.ops.size());
   budget.Array(index.consumers, graph.ops.size()); budget.Array(index.fields, graph.ops.size());
   budget.Array(index.expressions, graph.ops.size());
-  budget.Array(index.field_regions, graph.ops.size()); budget.Array(index.first_selections, graph.ops.size());
+  budget.Array(index.first_selections, graph.ops.size());
   budget.Array(index.continuations, graph.ops.size());
   budget.Array(index.selection_fields, graph.ops.size());
-  budget.Array(index.ambiguous_fields, graph.ops.size());
   for (std::size_t i = 0; i < regions.size(); ++i) {
     budget.Step(); const auto& region = regions[i];
     if (region.parent || !region.complete_phi) continue;
@@ -425,7 +422,8 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   }
   // Only the first selected field can start an object's route. Index this once
   // so ordinary prefix/suffix fields do not cause a whole-object retry at each
-  // later selection. Multiple selections within one RHS need another domain.
+  // later selection. All selections of one RHS share the same field owner;
+  // the complete domain proves their effects and execution order together.
   for (std::size_t i = 0; i < regions.size(); ++i) {
     budget.Step(); const auto& region = regions[i];
     const auto use = index.consumers[region.branch.value].InlineUse();
@@ -434,8 +432,6 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     const auto field = index.expressions[owner.value];
     if (!field || !index.fields[field->value]) continue;
     index.selection_fields[region.branch.value] = field;
-    if (index.field_regions[field->value]) index.ambiguous_fields[field->value] = 1;
-    else index.field_regions[field->value] = i;
   }
   // A selected value can feed the next selector's predicate before the field
   // receives the final value. Propagate the field owner backwards once.
@@ -638,7 +634,6 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   bool selected = false;
   for (const auto definition : definitions) {
     budget.Step();
-    if (index.ambiguous_fields[definition.value]) return {};
     const auto& field = graph.ops[definition.value];
     while (field.block != block) {
       budget.Step();
@@ -728,7 +723,7 @@ std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const E
       const auto base = index.fields[field.value].value_or(owner);
       const bool indexed = index.objects[base.value] && plan.literals->objects[*index.objects[base.value]].indexed_first &&
           std::holds_alternative<ValueIndexedWrite>(op.operation);
-      if (index.ambiguous_fields[field.value] || op.use_count != 2 || (!std::holds_alternative<ValueOwnWrite>(op.operation) && !indexed) ||
+      if (op.use_count != 2 || (!std::holds_alternative<ValueOwnWrite>(op.operation) && !indexed) ||
           !std::binary_search(owners.begin(), owners.end(), field, [&](OpId left, OpId right) {
             budget.Step(); return left < right;
           })) return {};

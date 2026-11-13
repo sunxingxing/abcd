@@ -1,17 +1,20 @@
 # Sibling selections in one literal field
 
 Two optional method results are nullish-coalesced, then used by one arithmetic
-field initializer in a saved member call. The same expression used directly as
-the call argument succeeds in the diagnostic control. The object-field form
-currently refuses both default and O0; exact typed failures are in the manifest.
+field initializer in a saved member call. Both default and O0 now decompile
+completely. Their former typed failures remain in the manifest as prior_refusal.
 
-The Node oracle checks 3072 input/fault/coercion/callee-mutation combinations,
+The Node differential checks 3072 input/fault/coercion/callee-mutation combinations,
 optional receiver identity, evaluation order and two deliberately wrong models.
-This is source-oracle evidence, not successful decompiler differential evidence
-while the expected refusals remain. The fixture source never enters the engine.
+The fixture source never enters the engine.
 
-Removing the production `ambiguous_fields` admission check alone is insufficient:
-the optional-call case reaches a failed `VerifyJointSelectionUses` reconstruction;
-a simpler pair of nullish reads reaches a plan temporary-reason check. That
-experiment was reverted. Recovery must compose and independently reconstruct the
-whole field domain, preserving all value observations, effects and exceptions.
+The field domain owns all sibling selections without a selection-count gate.
+After fusion, original field RHS placement is restored as an effect snapshot;
+reference-argument and joint-selection candidate indexes must preserve its sole
+original consumer ancestry. Discovery grants no movement permission: the existing
+reverse/forward domain proofs, joint-use reconstruction and final source-flow
+verification still check observations, effects and exceptions.
+
+Native logical_reference_routes_test exercises a single field with 200/201/400/800
+selected operands, register permutations, copies, split blocks, exact/short work
+budgets, missing route members and an unrelated debugger effect.

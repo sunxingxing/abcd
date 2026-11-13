@@ -4454,3 +4454,13 @@ PhaseComposition的原始操作数顺序/事件游标和catch状态验证独立�
 未增加opcode白名单或忽略任何事件，算法成本不增加；原生先行getter、
 copy/改名/块分割/链式调用、200/201/400/800、预算及篡改反例通过。
 数值nullish fallback暴露的独立重建差异仍严格拒绝，记录于status.md。
+
+### 2026-11-14：同字段选择数量不是语义限制
+
+移除ambiguous_fields及field_regions的计数式拒绝。原始field归属可容纳多个
+选择，现有ObjectRoute遍历和ReferenceObject成员核验交由完整Domain证明
+执行次数与效果/异常顺序。融合后RHS恢复成EffectSnapshot时，两个候选索引
+沿唯一真实consumer保留原始归属；不新增效果豁免或样例/opcode分派。
+删除两个O(I)缓冲区，既有functional-graph索引仍O(I+U+V)，无额外逐变量
+图遍历。单字段200/201/400/800、copy/块分割/改名、预算和语义反例验证通过。
+完整默认/O0源码差分通过；全量峰值RSS按暂停约束仍未复验。
