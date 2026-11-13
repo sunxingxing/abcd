@@ -1,0 +1,82 @@
+# Ordinary selection arms with retained effects
+
+Status: diagnosed representation gap, not implemented or accepted source recovery.
+Evidence baseline: `544c1033`, big.abc SHA256
+`d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`.
+
+## Observed boundary
+
+The accepted manifest contains 281 CallPlanError::kReference records: 271 have
+kNotInline/kRoot/kCrossRegionValue, eight kNotInline/kRoot/kMultipleUses, and two
+lack a property-result callee. These are placement categories, not 271 instances
+of the same semantic problem. No general relaxation follows from these counts.
+
+Record 14779240, method 14779665, first failing call PC 92 exposes one ordinary
+(non-phased) case. Its original instructions and final ValueIR agree:
+
+- Op2 reads the member function before the argument computation.
+- Op6 reads a captured object's field. The null/undefined tests choose between
+  retaining this value and evaluating the fallback.
+- In the fallback, Op30 invokes a member with two arguments; Op32 writes the
+  result to the original object. That same result reaches phi8 through edge4.
+  The other phi input retains Op6's result through edge2.
+- Op34 calls the original function with its original receiver and phi8.
+
+Op30 is already a predicate-snapshot placement at its write-value occurrence;
+Op32 remains a root statement. `SelectionArmCoverage` correctly cannot prove
+that the phi-input expression owns this write. `FindSelectionExpressions`
+therefore cannot publish a closed argument selection, and `MemberReferenceInline`
+correctly refuses to move or reread Op2. This is an expression-ownership gap,
+not a VM prohibition on assignments in selected arguments.
+
+A native assignment yields its RHS after the write completes. Therefore a
+selected assignment expression, or an ordered sequence retaining the RHS slot,
+can represent this execution. The original getter, receiver, write target,
+execution count, exceptional completion and phi edge remain obligations.
+Merely admitting the root write into a closed-arm predicate would lose it.
+
+## Required common representation
+
+The next implementation should provide typed arm-expression ownership for
+ordered effects plus a retained output value. It must connect to ordinary
+EvaluationPlan, expression construction, FunctionTree and independent TreeFlow
+verification; a discovery-only certificate does not establish recovery.
+
+Discovery should consume original control containment, def-use/alias identity,
+availability and effect order. Build indexes once, summarize arm containment
+bottom-up and account for each represented original event once. A sequence
+may contain only expressions whose existing builders preserve their semantics;
+abrupt statements, unrepresented loops and exception boundaries need their own
+representation. No opcode sequence, same-block, adjacency, fixed selection count
+or sample identity may determine admission. Checked ownership must include the
+original output edge and its phi inputs, not just event totals.
+
+A retained snapshot used by both the write and phi must be evaluated once.
+A proposed assignment-result projection must prove RHS identity and target
+formation/evaluation order; otherwise use an explicitly saved value followed
+by the write and final read. Do not duplicate an RHS, move the member getter
+past argument effects, or lower a saved receiver call through mutable `.call`.
+The existing reference verifier and exception/event checks remain authoritative.
+
+Before acceptance, exercise copied values, independently composed RHSs, split
+blocks and 200/201/geometric arm sizes, with negative cases for extra reads,
+changed write targets, RHS reuse, setter exceptions, different phi values and
+external entries. Measure total indexed work and memory; do not repeatedly walk
+an arm for each producer or enumerate paths. Exact complexity depends on the
+chosen common representation and is not yet measured.
+
+## Current evidence and limits
+
+`build/review/codex-big-call-reference/` retains original instruction JSON,
+review-only alternate-object diagnostics (`probe.py`, `values.log`) and
+`arm-sequence-oracle.mjs`. The oracle compares an independent original-CFG model
+through the first call with a candidate native expression in 1,428 scenarios:
+nullish/non-nullish inputs, fallback values, exceptions at each modeled event,
+and mutation of the member property by the setter. All agree. Four mutations
+(late callee lookup, omitted write, repeated getter, wrong receiver) are detected.
+
+This establishes representation feasibility for the modeled prefix only. It is
+not decompiler-output validation, an Ark/device run, a whole-method oracle, or
+proof that all 271 cross-region records have this cause. Production code and
+accepted counts remain unchanged: 12,312 complete / 1,607 refused / 55
+nonexecuting records. No broad corpus/RSS run was resumed for this diagnosis.

@@ -5,6 +5,19 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 调用引用拒绝的分支写入缺口（2026-11-13，Codex）
+
+- 基于`544c1033`的281条调用引用拒绝：271条跨区域保存、8条多次使用、
+  2条callee非属性结果；这是placement分类，未声称同一修复覆盖全部271条。
+- 对记录14779240／方法14779665作隔离诊断，确认参数的fallback同时产生
+  属性写入与phi值。写入仍是root语句，普通selection-arm表达式覆盖证明
+  不能包含该效果，因此前置成员Reference保留拒绝；没有放宽检查。
+- 独立原CFG前缀模型与候选原生表达式对照 **1,428场景通过，4种变异检出**。
+  仅验证表示可行性，不是反编译输出／整方法／Ark设备验收。引擎未修改，
+  完整记录数仍为12,312，本轮无新增完整记录，也未重跑暂停的广泛语料。
+- 具体义务及后续实现边界见[selection-arm-sequences.md](selection-arm-sequences.md)；
+  诊断、原指令和oracle位于`build/review/codex-big-call-reference/`。
+
 ## 前向区域正式启用与big.abc增量验收（2026-11-13，Codex）
 
 - 接续 `1fae4242`，BuildControlPlan在既有结构化/转发/switch路径失败后启用
