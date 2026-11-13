@@ -1,9 +1,13 @@
 #include "rest_ownership.h"
 
+#include <algorithm>
 #include <limits>
 #include <new>
 #include <stdexcept>
 
+#include "cell_plan.h"
+#include "../analysis/value_flow.h"
+#include "../analysis/value_phi.h"
 #include "abcd/abc/register_access.h"
 #include "abcd/analysis/argument_window.h"
 #include "abcd/analysis/value_environment.h"
@@ -210,12 +214,105 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
       const auto* parameter = entry ? std::get_if<ParameterEntry>(entry) : nullptr;
       if (parameter && parameter->index == first) mark({static_cast<std::uint32_t>(i)});
     }
+    std::optional<std::vector<std::uint8_t>> overwritten;
+    const auto private_overwrites = [&]() -> const std::vector<std::uint8_t>& {
+      if (overwritten) return *overwritten;
+      admit(graph.ops.size(), sizeof(std::uint8_t));
+      overwritten.emplace(graph.ops.size());
+      if (!environments || !rest.result) return *overwritten;
+      // Actual cells and immutable value identities, not lexical depth/slot or
+      // instruction adjacency. Every scalar store admitted below is already in
+      // the closed, private declaration prefix proved above.
+      auto cells_result = graph.phases.empty()
+          ? BuildCellPlan(graph, *environments, budget)
+          : BuildPhasedCellPlan(graph, *environments, budget);
+      if (const auto* error = std::get_if<CellError>(&cells_result)) {
+        if (*error == CellError::kResourceLimit) throw Error::kResourceLimit;
+        if (*error == CellError::kWorkLimit) throw Error::kWorkLimit;
+        throw Error::kOrder;
+      }
+      const auto& cells = std::get<CellPlan>(cells_result);
+      admit(cells.allocated_bytes, 1); step(cells.work);
+      DominatorTree dominators;
+      const auto flow = [&](auto checked) {
+        if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
+          if (*error == ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
+          if (*error == ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
+          throw Error::kOrder;
+        }
+        auto& proof = std::get<0>(checked);
+        admit(proof.allocated_bytes, 1); step(proof.work);
+        dominators = std::move(proof.dominators);
+      };
+      if (graph.phases.empty()) flow(VerifyValueFlow(graph, budget));
+      else flow(VerifyPhasedValueFlow(graph, budget));
+      auto identities_result = AnalyzeValueIdentities(graph, budget);
+      if (const auto* error = std::get_if<ValueSimplifyError>(&identities_result)) {
+        if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
+        if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
+        throw Error::kOrder;
+      }
+      const auto& identities = std::get<ValueIdentities>(identities_result);
+      admit(identities.allocated_bytes, 1); step(identities.work);
+      // Conservative observation frontier: all effects, possible throws and
+      // publication exits after the private prefix. We do not yet distinguish
+      // disjoint heap effects. Euler extrema index the whole frontier once;
+      // no per-cell graph walk or quadratic dominance scan.
+      constexpr auto absent = std::numeric_limits<std::uint32_t>::max();
+      admit(graph.blocks.size(), sizeof(std::uint32_t));
+      std::vector<std::uint32_t> earliest(graph.blocks.size(), absent);
+      std::uint32_t low = absent, high = 0;
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        step(); const auto& op = graph.ops[i];
+        if (op.life != ValueLife::kLive || prefix(op) || i == allocation->value)
+          continue;
+        if (op.normal == LanguageEffect::kNone &&
+            op.before_throw == LanguageEffect::kNone &&
+            op.exceptional == ExceptionalCompletion::kImpossible &&
+            !std::holds_alternative<ValueReturn>(op.operation) &&
+            !std::holds_alternative<ValueThrow>(op.operation)) continue;
+        const auto& node = dominators.nodes[op.block.value];
+        if (!node.begin) continue;
+        low = std::min(low, node.begin); high = std::max(high, node.begin);
+        earliest[op.block.value] = std::min(earliest[op.block.value], op.order);
+      }
+      admit(cells.cells.size(), sizeof(std::uint8_t));
+      std::vector<std::uint8_t> replaced(cells.cells.size());
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        step(); const auto& op = graph.ops[i];
+        if (op.life != ValueLife::kLive || prefix(op) ||
+            !std::holds_alternative<ValueLexicalStore>(op.operation) ||
+            op.use_count != 1 || !cells.operations[i] ||
+            op.exceptional != ExceptionalCompletion::kImpossible) continue;
+        const auto cell = *cells.operations[i];
+        const auto* local = std::get_if<AllocatedCell>(&cells.cells[cell.value].storage);
+        if (!local || !prefix(graph.ops[local->allocation.value])) continue;
+        const auto& use = graph.uses[op.first_use.value];
+        const auto* value = std::get_if<ValueId>(&use.operand);
+        if (!value || use.role != OperandRole::kStoredValue ||
+            identities.canonical[value->value] != identities.canonical[rest.result->value])
+          continue;
+        const auto& node = dominators.nodes[op.block.value];
+        if (node.begin && node.begin <= low && high < node.end &&
+            op.order <= earliest[op.block.value]) replaced[cell.value] = 1;
+      }
+      for (const auto& event : declarations) {
+        step();
+        if (event.role == RestDeclarationRole::kCellStore &&
+            cells.operations[event.operation.value] &&
+            replaced[cells.operations[event.operation.value]->value])
+          (*overwritten)[event.operation.value] = 1;
+      }
+      return *overwritten;
+    };
     for (std::size_t cursor = 0; cursor < values.size(); ++cursor) {
       for (auto use = graph.values[values[cursor].value].first_use; use; use = graph.uses[use->value].next) {
         step(); const auto& occurrence = graph.uses[use->value]; if (occurrence.life != ValueLife::kLive) continue;
         if (const auto* phi = std::get_if<ValueId>(&occurrence.owner)) {mark(*phi); continue;}
         const auto* owner = std::get_if<OpId>(&occurrence.owner); if (!owner) return Error::kArgumentUse;
         const auto& op = graph.ops[owner->value]; if (op.life != ValueLife::kLive) continue;
+        if (prefix(op) && std::holds_alternative<ValueLexicalStore>(op.operation) &&
+            private_overwrites()[owner->value]) continue;
         if (!std::holds_alternative<ValueCopy>(op.operation) || !op.result)
           refuse(Error::kArgumentUse, *owner);
         mark(*op.result);

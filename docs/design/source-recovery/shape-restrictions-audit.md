@@ -4474,3 +4474,30 @@ IndexModuleEvaluations的完整live-read census已经验证初始化local与name
 不增加单样例/opcode分支、不改变读写顺序，不增加索引或算法复杂度。
 原生验证1/200/201/400/800与缺证据/非法外部无guard读取、归属/顺序篡改；
 默认/O0 live binding差分通过。全量峰值RSS按暂停约束未复验。
+
+
+## Captured rest initialization overwrite (2026-11-14)
+
+RestOwnership no longer treats every raw rest-argument cell store as observable.
+The existing closed private declaration prefix still owns environment allocation,
+function creation and stores. A shared CellPlan resolves actual allocated storage;
+AnalyzeValueIdentities follows copy/phi equations for the rest array; fresh normal
+or phased value-flow dominance proves its nonthrowing store precedes all potential
+observations. Prefix stores into that same cell may then retain native rest reads.
+The ABI census re-derives the common proof with original body/frame/environment
+inputs rather than dropping its operand-read check or disguising the count.
+
+This imposes no adjacency, register, depth/slot, same-block or selection-count
+condition. Euler extrema and earliest block-local observation index the frontier
+once; there is no per-cell CFG walk or quadratic observer scan. Common topology,
+value identity and dominator builders retain their budgets/complexity contracts.
+All later effects/throws/publication exits currently count as potential observers,
+even disjoint effects: that conservative alias precision gap remains explicit.
+Cell initialization alone is not a reaching-value or overwrite certificate.
+
+Native positive cases vary copies, registers, block splitting and 1/200/201/400/800
+stores; exact and one-below byte/work budgets are checked. Negative cases read or
+escape before overwrite, use another cell/value, omit the store or bypass it.
+Default/O0 compiled normal and try/catch fixtures pass 114 Node differential cases
+and four semantic mutants. LazyArray advances to a separate array operand refusal;
+this component result is not whole-record or whole-big acceptance.

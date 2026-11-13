@@ -36,11 +36,13 @@ function observe(fn) {
   return rows;
 }
 const expected = observe(model);
-assert.equal(original.capture.length, 1);
-assert.deepEqual(observe(original.capture), expected);
-if (candidate) {
-  assert.equal(candidate.capture.length, 1);
-  assert.deepEqual(observe(candidate.capture), expected);
+for (const name of ['capture', 'captureTry']) {
+  assert.equal(original[name].length, 1);
+  assert.deepEqual(observe(original[name]), expected);
+  if (candidate) {
+    assert.equal(candidate[name].length, 1);
+    assert.deepEqual(observe(candidate[name]), expected);
+  }
 }
 assert.notDeepEqual(observe((head, item) => () => [head, item]), expected);
 assert.notDeepEqual(observe((head, ...items) => () => [head, items.slice()]), expected);
@@ -53,4 +55,4 @@ assert.notDeepEqual(observe(function(head) {
   const items = Array.prototype.slice.call(arguments);
   return () => [head, items];
 }), expected);
-console.log(JSON.stringify({cases: expected.length, mutants: 4, decompiled: !!candidate}));
+console.log(JSON.stringify({cases: expected.length * 2, mutants: 4, decompiled: !!candidate}));
