@@ -154,8 +154,72 @@ std::uint64_t Verify(const std::vector<Targets>& targets) {
   std::cout<<output<<'\n';
   return exact.work;
 }
+std::uint64_t Forest(std::uint32_t count,bool reverse) {
+  // Independent diamonds have shared suffixes within each activation, but no
+  // edge can borrow another activation's root, suffix or lexical label.
+  constexpr std::uint32_t width=7;
+  std::vector<Targets> targets(count*width);std::vector<ControlNodeId> roots;
+  const auto rename=[&](std::uint32_t id){return reverse?count*width-1-id:id;};
+  for(std::uint32_t c=0;c<count;++c) {
+    const auto b=c*width;roots.push_back({rename(b)});
+    const std::array<Targets,width> edges{{{b+3,b+1},{b+2,b+4},{b+3,{}},{b+5,{}},{b+5,{}},{b+6,{}},{}}};
+    for(std::uint32_t n=0;n<width;++n)for(std::uint32_t e=0;e<2;++e)
+      if(edges[n][e])targets[rename(b+n)][e]=rename(*edges[n][e]);
+  }
+  const auto graph=Graph(targets);const ControlGraphView view(graph);
+  const analysis::SemanticBudget budget{};ControlQuota build(budget),check(budget);
+  const auto forest=BuildForwardForestLayout(view,roots,build);
+  VerifyForwardForestLayout(view,roots,forest,check);
+  Check(forest.components.size()==count);
+  for(std::uint32_t c=0;c<count;++c) {
+    const auto& part=forest.components[c];Check(part.entry==roots[c] && part.first==c*width && part.count==width);
+    for(std::uint32_t i=part.first;i<part.first+part.count;++i)
+      Check(rename(forest.layout.order[i].value)/width==c);
+  }
+  auto exact=budget;exact.work-=build.RemainingWork();exact.bytes-=build.Remaining().bytes;
+  ControlQuota precise(exact);Check(BuildForwardForestLayout(view,roots,precise)==forest);
+  auto short_work=exact;--short_work.work;ControlQuota work(short_work);
+  Refuses([&]{(void)BuildForwardForestLayout(view,roots,work);},ControlError::kWorkLimit);
+  auto short_bytes=exact;--short_bytes.bytes;ControlQuota bytes(short_bytes);
+  Refuses([&]{(void)BuildForwardForestLayout(view,roots,bytes);},ControlError::kResourceLimit);
+  auto verified=budget;verified.work-=check.RemainingWork();verified.bytes-=check.Remaining().bytes;
+  ControlQuota precise_check(verified);VerifyForwardForestLayout(view,roots,forest,precise_check);
+  short_work=verified;--short_work.work;ControlQuota check_work(short_work);
+  Refuses([&]{VerifyForwardForestLayout(view,roots,forest,check_work);},ControlError::kWorkLimit);
+  short_bytes=verified;--short_bytes.bytes;ControlQuota check_bytes(short_bytes);
+  Refuses([&]{VerifyForwardForestLayout(view,roots,forest,check_bytes);},ControlError::kResourceLimit);
+  const auto reject=[&](const ForwardForestLayout& bad){ControlQuota q(budget);Refuses([&]{VerifyForwardForestLayout(view,roots,bad,q);},ControlError::kInvalidGraph);};
+  {auto bad=forest;--bad.components[0].count;reject(bad);}
+  {auto bad=forest;bad.components[0].entry={rename(1)};reject(bad);}
+  if(count>1) {
+    auto bad=forest;std::swap(bad.layout.order[1],bad.layout.order[width+1]);reject(bad);
+    bad=forest;++bad.components[0].count;++bad.components[1].first;--bad.components[1].count;reject(bad);
+    bad=forest;const auto scope=bad.layout.openings[0];Check(scope.has_value());
+    bad.layout.scopes[scope->value].target=roots[1];reject(bad);
+  }
+  return exact.work+verified.work;
+}
+void ForestFailures() {
+  const auto shared=Graph({{2,{}},{2,{}},{}});const std::array<ControlNodeId,2> roots{{{0},{1}}};
+  ControlQuota q({});Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(shared),roots,q);},ControlError::kCrossEntry);
+  const auto separate=Graph({{2,{}},{},{}});ControlQuota initial({}),fresh({});
+  const auto isolated=BuildForwardForestLayout(ControlGraphView(separate),roots,initial);
+  Refuses([&]{VerifyForwardForestLayout(ControlGraphView(shared),roots,isolated,fresh);},ControlError::kInvalidGraph);
+  const auto independent=Graph({{}, {}});ControlQuota duplicate({});
+  const std::array<ControlNodeId,2> repeated{{{0},{0}}};
+  Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(independent),repeated,duplicate);},ControlError::kInvalidGraph);
+  const auto cycle=Graph({{}, {2,{}},{1,{}}});ControlQuota cyclic({});
+  Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(cycle),roots,cyclic);},ControlError::kCycle);
+}
+
 }
 int main() {
+  ForestFailures();
+  std::uint64_t forest_previous=0;
+  for(const auto count:{1u,200u,201u,400u,800u}) {
+    const auto work=Forest(count,false);Check(Forest(count,true)==work);
+    if(count==400||count==800)Check(work<3*forest_previous);forest_previous=work;
+  }
   Verify({{7,1},{9,2},{4,3},{5,{}},{10,{}},{6,{}},{8,{}},{8,{}},{},{6,{}},{8,{}}});
   std::uint64_t previous=0;
   for(const auto count:{1u,200u,201u,400u,800u}) {

@@ -16,6 +16,22 @@ struct ForwardLayout {
   std::vector<std::optional<ForwardScopeId>> openings, next_opening;
   bool operator==(const ForwardLayout&) const = default;
 };
+// Components are disjoint reachability regions, not arbitrary graph slices.
+// IDs in the shared layout retain the borrowed projection's identity.
+struct ForwardComponent {
+  ControlNodeId entry;
+  std::uint32_t first, count;
+  bool operator==(const ForwardComponent&) const = default;
+};
+struct ForwardForestLayout {
+  ForwardLayout layout;
+  std::vector<ForwardComponent> components;
+  bool operator==(const ForwardForestLayout&) const = default;
+};
+[[nodiscard]] ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
+    std::span<const ControlNodeId> entries, ControlQuota& quota);
+void VerifyForwardForestLayout(ControlGraphView graph, std::span<const ControlNodeId> entries,
+    const ForwardForestLayout& forest, ControlQuota& quota);
 // Acyclic, single-entry control only. No operation or edge is cloned, elided,
 // or assigned a new value meaning. Consumers must emit original edge transfers
 // before breaks and retain terminal completion. This is layout, not source proof.

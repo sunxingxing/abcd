@@ -207,3 +207,34 @@ Acceptance still requires decoded loop/phi/capture/exception adversaries,
 register/copy/block variations,200/201 and geometric scaling, independent source
 flow checking, and full big.abc zero-regression/RSS validation. No recovery
 increase is claimed by this diagnostic result.
+
+### Shared multi-entry layout implementation
+
+`BuildForwardForestLayout` now lays out a disjoint acyclic entry forest directly
+in borrowed projection IDs. `ForwardComponent` records each entry and its
+contiguous interval in one global order. A single adjacency census initializes
+indegrees; a component-draining Kahn queue assigns/checks root identity on every
+arc. A target reached from another root is rejected, not silently reassigned.
+The existing monotone interval closure then creates lexical scopes without
+per-root graph copies, rescans or node renumbering. Work is O(V+E+R), auxiliary
+storage O(V+R), where R is the entry count. This retains the existing algorithm's
+provenance and licensing; no new dependency is introduced.
+
+The single-entry API wraps this shared implementation. The independent verifier
+checks complete contiguous component intervals, root identity, reachability,
+original adjacency and forward ranks, and forbids both edges and label scopes
+from crossing a component boundary. It does not rerun Kahn or trust builder root
+assignments. Disjoint roots are this adapter's representational prerequisite;
+merged-entry graphs need an explicit shared ownership model, not a new sample
+pattern or a claim that such graphs are invalid language constructs.
+
+Native tests cover1/200/201/400/800 components, reversed physical node IDs,
+exact construction/verification work and memory limits, duplicate roots, cycles,
+shared suffixes across roots, mutated component boundaries and label targets.
+The captured122-node/166-arc projection now passes as one forest with original
+IDs:106 scopes,2539 construction work,1202 verification work. Native layout/tree
+and Node source regressions pass. This is the layout prerequisite; loop plan,
+source emission and flow verification integration remain outstanding. No new
+big.abc record is claimed complete, and no full-corpus/RSS run was performed for
+this prerequisite-only change. Evidence: `forest-projection-layout.log`,
+`forest-final-build.log`, `forest-final.log` under the diagnostic directory above.

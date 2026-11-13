@@ -4299,3 +4299,14 @@ Native tests cover 0/1/200/201/400/800 prefix effects, block splitting, exact
 budgets and geometric work. Compiled cases preserve zero-argument calls, nested
 guards, later calls, captured mutations and observable stores. O0 control-owner
 failures occur before this analysis and are retained as explicit unfinished cases.
+
+## Multi-entry forward layout (2026-11-13)
+
+The forest adapter requires disjoint root reachability so each generated lexical
+region has one activation owner. This is an explicit representation boundary,
+not a language restriction. Root identity is checked on original arcs in one
+shared census, with no fixed root count, opcode/PC sequence, sample name, block
+number or adjacency admission. Each component's topological order may differ
+from arena order. Independent verification rejects cross-root edges and labels;
+200/201/geometric and reverse-numbered variants exercise the same implementation.
+Loop/source integration is still required before this layout enables recovery.
