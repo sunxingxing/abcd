@@ -5619,3 +5619,48 @@ bitmap. The existing private-scratch, input and direction/result checks remain;
 this correspondence does not enable phased postfix placement or supply a new
 original-result expression for the updated value. Those consumers must still
 prove snapshot and value availability independently.
+
+
+### Phased numeric update placement
+
+Phased scalar postfix proposals now use the existing EffectOrder successful
+availability query for the old-value consumer. The paired update is consumed
+by its conversion's expression interval, which spans both original ordered
+events; it is not traversed as an independent expression input. Canonical use
+counting excludes that verified internal dependency only. Captured-cell phased
+composition remains unsupported and is not inferred from the scalar proof.
+
+`VerifyNumericUpdateRecovery` independently checks actual emitted new-result
+reads against successful native writeback. A symbol-indexed table and one
+shared dominance analysis cover all executable normal, exceptional and cleanup
+edges after the joint flow solve. UpdateExpr's captured pre-conversion read is distinct from subsequent
+SymbolExpr reads. Unreachable syntax has no execution-order demand. Replaced
+updates have their original ports withdrawn by ProjectOriginal before this
+check. The private scratch identity and single ownership remain independently
+verified; this analysis does not authorize externally captured aliases.
+
+The added index/scan costs O(S+P+R) work/storage plus the shared LT dominance
+bound for the emitted flow, with S symbols, P pairs and R references. There is
+no per-pair graph traversal. All allocations and work use TreeCheckBudget;
+200/201/400 reads and one-short work budgets are tested. Moving a real new-value
+read before conversion is rejected. This reuses existing algorithms and license,
+with no dependency change. Earlier normal-path layout restrictions remain a
+separate migration gap; phased admission does not inherit them.
+
+Uniform exception-snapshot checks remain unchanged. Four pinned compiler modes
+of phased_postfix_updates cover direct, indexed and suspended calls, including
+arbitrary conversion callbacks and injected failures. A catch that must observe
+old i on conversion failure and new i on later call failure still requires
+heterogeneous internal snapshot checkpoints. It remains an explicit emission
+representation gap, not a JavaScript restriction or permission to equate those
+snapshots. The older unresolved probes retain that obligation.
+
+The original proof route is retained explicitly as NumericReadOrder. Normal
+candidates keep their checked original-schedule use-order proof; phased
+candidates carry the deferred source-writeback obligation. Applying ordinary
+source dominance to the old route would reject correlated selected paths that
+its existing proof already accepts (the big.abc BASE64 decode regression).
+This preserves an existing fast path rather than expanding it. The phased
+proof runs after the joint solve refines executable completions; a read before
+write or an executable exceptional bypass is still rejected. General correlated
+path reasoning for newly proposed phased updates remains a representation gap.

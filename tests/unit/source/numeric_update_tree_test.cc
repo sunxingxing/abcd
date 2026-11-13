@@ -6,6 +6,7 @@
 #include "../../../src/source/recovery_projection.h"
 #include "../../../src/source/flow_kinds.h"
 #include "../../../src/source/numeric_update.h"
+#include "../../../src/source/numeric_update_recovery.h"
 #include "../../../src/source/tree_checks.h"
 #include "abcd/source/tree_printer.h"
 #include "analysis/ssa_fixture.h"
@@ -45,6 +46,7 @@ struct Fixture {
       for (unsigned shift = 0; shift < sizeof(std::uint64_t) * kByteBits; shift += kByteBits)
         bytes.push_back(static_cast<std::uint8_t>(kSeeds[seed] >> shift));
     }
+    const auto conversion_pc = static_cast<std::uint32_t>(bytes.size());
     if (convert) { opcode(abc::Opcode::kTONUMERIC_IMM8); bytes.push_back(0); }
     store(1);
     for (unsigned i = 0; i < copies; ++i) {
@@ -54,7 +56,7 @@ struct Fixture {
     if (copies) load(1);
     if (interrupt) opcode(abc::Opcode::kDEBUGGER);
     if (split) { opcode(abc::Opcode::kJMP_IMM8); bytes.push_back(2); }
-    const auto protected_pc = static_cast<std::uint32_t>(bytes.size());
+    const auto protected_pc = postfix && phased ? conversion_pc : static_cast<std::uint32_t>(bytes.size());
     for (std::uint32_t i = 0; i < count; ++i) {
       opcode(decrement ? abc::Opcode::kDEC_IMM8 : abc::Opcode::kINC_IMM8); bytes.push_back(0);
     }
@@ -70,7 +72,11 @@ struct Fixture {
       load(0); opcode(abc::Opcode::kRETURN);
     }
     const auto handler_pc = static_cast<std::uint32_t>(bytes.size());
-    if (phased) { load(1); opcode(abc::Opcode::kRETURN); }
+    if (phased) {
+      if (postfix) { opcode(abc::Opcode::kLDAI_IMM32); bytes.insert(bytes.end(), {255,255,255,255}); }
+      else load(1);
+      opcode(abc::Opcode::kRETURN);
+    }
     auto body = test::Body(bytes);
     if (phased) {
       abc::TryRegion region; region.offset = {protected_pc};
@@ -136,7 +142,13 @@ struct Fixture {
         return std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(
             graph, context, evaluation, candidate, {constants, 2}));
       };
-      test::Check(valid(tree)); Mutations(valid); ResultStorage(); OriginalActions(count == 1, !arbitrary, !arbitrary && seed < 3);
+      test::Check(valid(tree)); Mutations(valid);
+      if (postfix) {
+        test::Check(original->numeric_updates.size() == 1);
+        test::Check(original->numeric_updates.front().reads == NumericReadOrder::kSourceWriteback);
+      }
+      else ResultStorage();
+      OriginalActions(count == 1, !arbitrary, !arbitrary && seed < 3);
       return;
     }
     const auto input = std::get<FunctionInput>(FunctionInput::Build(identity, {200}, {100},
@@ -152,7 +164,10 @@ struct Fixture {
     original = std::get<ConstructedFunction>(built).flow->original;
     tree = std::get<ConstructedFunction>(std::move(built)).tree;
     test::Check(Valid(tree)); Mutations([&](const FunctionTree& candidate) { return Valid(candidate); });
-    if (postfix) test::Check(original->numeric_updates.size() == 1);
+    if (postfix) {
+      test::Check(original->numeric_updates.size() == 1);
+      test::Check(original->numeric_updates.front().reads == NumericReadOrder::kOriginalSchedule);
+    }
     else ResultStorage();
     OriginalActions(count == 1, !arbitrary, !arbitrary && seed < 3);
   }
@@ -289,7 +304,7 @@ struct Fixture {
       if(phase.phase!=ExceptionPhase::kCommit||!result||result->commit!=block)continue;
       const bool first_commit=!commit_seen;commit_seen=true;
       const auto completed=operation.completion==OriginalCompletionBoundary::kIntrinsicAction?
-          current.flow.actions[operation.intrinsic_expression->value]->normal:
+          *current.flow.original_actions[phase.operation->value]->normal:
           current.flow.normal_exits[result->expression.value];
       test::Check(FindOriginalPhase(current.flow,block,phase.phase,phase.operation)==completed);
       if(!first_commit&&operation.intrinsic_expression!=selected)continue;
@@ -367,6 +382,54 @@ struct Fixture {
       test::Check(conversion->before == ports->conversion.before && conversion->normal == ports->conversion.normal);
       test::Check(update->before == ports->calculation.before && update->normal == ports->set.normal);
       test::Check(conversion->normal != update->normal);
+      if (pair.reads == NumericReadOrder::kSourceWriteback) {
+        // Move an actual new-result read to conversion entry. Its original
+        // expression/binding identity remains intact, but writeback no longer
+        // dominates it, including when that occurrence belongs to a handler.
+        const FlowReference* result_read = nullptr;
+        for (const auto& reference : current.flow.references) {
+          if (reference.kind != FlowReferenceKind::kRead) continue;
+          const auto* expression = std::get_if<ExprId>(&reference.site);
+          if (!expression) continue;
+          const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[expression->value].expression);
+          if (symbol && symbol->symbol == pair.syntax.symbol) { result_read = &reference; break; }
+        }
+        test::Check(result_read != nullptr);
+        auto misplaced = current.flow;
+        auto early = *result_read; early.point = conversion->before;
+        misplaced.references.push_back(early);
+        bool rejected = false;
+        try { TreeCheckBudget budget({}); VerifyNumericUpdateRecovery(tree, misplaced, budget); }
+        catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+        test::Check(rejected);
+        // A conversion exception reaching the later read must not inherit the
+        // normal path's successful-write fact. Dominance includes this edge.
+        auto bypass = current.flow;
+        const auto from = conversion->before, to = result_read->point;
+        const auto edge = bypass.edges.size();
+        bypass.edges.push_back({from, to, FlowCompletion::kThrow,
+            bypass.events[to.value].incoming, bypass.events[from.value].outgoing});
+        bypass.events[from.value].outgoing = edge;
+        bypass.events[to.value].incoming = edge;
+        rejected = false;
+        try { TreeCheckBudget budget({}); VerifyNumericUpdateRecovery(tree, bypass, budget); }
+        catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+        test::Check(rejected);
+        std::uint64_t previous_work = 0;
+        for (const auto count : {200U, 201U, 400U}) {
+          auto repeated = current.flow;
+          repeated.references.insert(repeated.references.end(), count, *result_read);
+          TreeCheckBudget budget({}); VerifyNumericUpdateRecovery(tree, repeated, budget);
+          if (previous_work) test::Check(budget.Work() < previous_work * 3);
+          previous_work = budget.Work();
+          auto allowance = analysis::SemanticBudget{};
+          allowance.work = budget.Work() - 1;
+          bool limited = false;
+          try { TreeCheckBudget short_budget(allowance); VerifyNumericUpdateRecovery(tree, repeated, short_budget); }
+          catch (TreeStructureError error) { limited = error == TreeStructureError::kWorkLimit; }
+          test::Check(limited);
+        }
+      }
       auto corrupted = *original;
       corrupted.numeric_updates.front().update = pair.conversion;
       test::Check(!std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(
@@ -536,9 +599,10 @@ int main(int argc, char** argv) {
   const bool emit = argc == 2 && std::string_view{argv[1]} == "--emit";
   if (emit) std::cout << "export const postfix = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+    for (const bool phased : {false, true})
     for (const bool decrement : {false, true}) for (const bool reverse : {false, true}) {
-      const Fixture fixture(decrement, 1, false, 0, profile, 2, false, true, true, reverse, false, true);
-      if (emit) std::cout << "{postfix:true,decrement:" << decrement << ",fn:" << fixture.Print() << "},\n";
+      const Fixture fixture(decrement, 1, phased, 0, profile, 2, false, true, true, reverse, false, true);
+      if (emit) std::cout << "{postfix:true,decrement:" << decrement << ",caught:" << phased << ",fn:" << fixture.Print() << "},\n";
     }
   if (emit) std::cout << "];\n";
   for (const bool phased : {false, true})

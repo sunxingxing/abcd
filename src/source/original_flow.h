@@ -263,10 +263,12 @@ class OriginalIteratorStorage {
 struct OriginalMemberUpdate { ExprId expression; MemberUpdate proof; MemberMutationExpr syntax; };
 // Operand verification couples the original conversion and arithmetic to one
 // private native update. Its two physical completions are not interchangeable.
+enum class NumericReadOrder : std::uint8_t { kOriginalSchedule, kSourceWriteback };
 struct OriginalNumericUpdate {
   analysis::OpId conversion, update;
   ExprId expression;
   UpdateExpr syntax;
+  NumericReadOrder reads;
 };
 struct OriginalFlow {
   std::shared_ptr<const PhasedParameterDefaults> phased_defaults;

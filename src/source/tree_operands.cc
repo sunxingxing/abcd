@@ -1779,7 +1779,9 @@ class OperandCheck {
         Save(sequence.left,target->symbol,save.value,operand);
         if (operation == U::kToNumeric)
           if (const auto postfix = PostfixUpdateOf(graph_, evaluation_, current_)) {
-            original_.numeric_updates.push_back({current_,*postfix,sequence.right,update});
+            original_.numeric_updates.push_back({current_,*postfix,sequence.right,update,
+                evaluation_.flow == EvaluationFlow::kPhased ? NumericReadOrder::kSourceWriteback :
+                    NumericReadOrder::kOriginalSchedule});
             original_.operations[current_.value].completion=OriginalCompletionBoundary::kIntrinsicAction;
             original_.operations[postfix->value].completion=OriginalCompletionBoundary::kIntrinsicAction;
           }

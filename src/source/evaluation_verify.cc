@@ -529,7 +529,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         // Re-derived: the paired ToNumeric is an inline expression whose
         // scratch holds this result; no syntax of its own.
         const auto source = PostfixSource(graph, plan, analysis::OpId{static_cast<std::uint32_t>(i)});
-        Require(flow == EvaluationFlow::kNormal && source && !placement.consumer && !placement.temporary &&
+        Require(source && !placement.consumer && !placement.temporary &&
             plan.operations[source->value].kind == EvaluationKind::kInline, Error::kOwnership);
         visits[i] = EvaluationVisit::kDone;
         continue;

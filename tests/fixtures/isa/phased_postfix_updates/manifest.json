@@ -1,0 +1,69 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_postfix_updates/updates-default.abc",
+   "sha256": "76ea9b9b4da01ae6aa5b3c960ef9b6dc6748705e48fd9699c9ccc2fa574b213d",
+   "source": "tests/fixtures/isa/phased_postfix_updates/updates.js",
+   "source_sha256": "a2e9d47c661cdf94f1ba9e52414c092f1a4a0a5a6f61005a7b7231b4121cc4ec",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_postfix_updates/updates",
+    "--source-file=updates.js",
+    "--output=tests/fixtures/isa/phased_postfix_updates/updates-default.abc",
+    "tests/fixtures/isa/phased_postfix_updates/updates.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_postfix_updates/updates-o0.abc",
+   "sha256": "b433278ed565e92d9c054fac72643c60bfda488630c97453ec66f74849addfdd",
+   "source": "tests/fixtures/isa/phased_postfix_updates/updates.js",
+   "source_sha256": "a2e9d47c661cdf94f1ba9e52414c092f1a4a0a5a6f61005a7b7231b4121cc4ec",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_postfix_updates/updates",
+    "--source-file=updates.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_postfix_updates/updates-o0.abc",
+    "tests/fixtures/isa/phased_postfix_updates/updates.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_postfix_updates/updates-api12.abc",
+   "sha256": "594219ab2e61d11d4affd8ac5ce867a160c919425a2cd824a5df43fd7ea81b48",
+   "source": "tests/fixtures/isa/phased_postfix_updates/updates.js",
+   "source_sha256": "a2e9d47c661cdf94f1ba9e52414c092f1a4a0a5a6f61005a7b7231b4121cc4ec",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_postfix_updates/updates",
+    "--source-file=updates.js",
+    "--target-api-version=12",
+    "--output=tests/fixtures/isa/phased_postfix_updates/updates-api12.abc",
+    "tests/fixtures/isa/phased_postfix_updates/updates.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_postfix_updates/updates-api12-o0.abc",
+   "sha256": "4e7964d20e9a30c963e83927f747579a8a6b7ef659071d3df8e5c5b8077313de",
+   "source": "tests/fixtures/isa/phased_postfix_updates/updates.js",
+   "source_sha256": "a2e9d47c661cdf94f1ba9e52414c092f1a4a0a5a6f61005a7b7231b4121cc4ec",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_postfix_updates/updates",
+    "--source-file=updates.js",
+    "--target-api-version=12",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_postfix_updates/updates-api12-o0.abc",
+    "tests/fixtures/isa/phased_postfix_updates/updates.js"
+   ]
+  }
+ ]
+}
