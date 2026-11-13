@@ -97,15 +97,38 @@ block bodies, exit targets and exact source identities, and independently walks
 through wrappers to check the function-body origin. Correspondence accounts for
 these synthetic origins explicitly; they are never epsilon ControlForward ports.
 
+A wrapper beginning at a basic block must not enclose that block's earlier
+linear operations unnecessarily. In particular, an entry environment allocation
+and its declarations can otherwise become invisible after an inner label ends.
+The builder now emits the original linear prefix before wrappers beginning at
+that block and the control transfer inside them. A per-block optional prefix
+length prevents replay across nested wrappers with the same entry. This only
+moves syntax across operation-free label entry; it crosses no original operation,
+branch, edge transfer, exception handler or loop. It does not hoist conditional
+initialization or replace environment allocation with source scope entry.
+
+TreeFlow consumes that original prefix independently before checking wrapper
+syntax, then checks the remaining operations and exact original edge copies.
+Existing cell identity, initialization, capture and lifetime verification remains
+active. Prefix classification uses typed ValueIR control transfers, not opcode
+sequences, register layouts, sample names or a cell-operation admission list.
+Each block prefix is scanned at most once per consumer; work is linear in original
+operations plus control nodes, with one budgeted optional index per block.
+This is not a general proof for relocating declarations across arbitrary regions;
+other inaccessible lexical bindings must still fail the independent verifier.
+
 `forward_tree_test` forces this plan on decoded v7 bytecode, with register-copy
-and block-split variations, optional effects and phi-selected results. It checks
+and block-split variations, optional effects, phi-selected results and allocated
+lexical cells read beyond a label boundary. It checks
 fresh semantics, bad break targets/origins and reordered phi assignment/break.
 The Node oracle executes printed source with normal and throwing dependencies;
 removing the break must change observations. This is source-level acceptance of
 these fixtures, not general Ark execution or big.abc acceptance.
 
-The experimental fallback exported records 4827216 and 8403699 completely.
-Syntax checked after removing only ArkTS `import lazy` modifiers (9 and 10).
+The latest experimental fallback exported records 4827216, 8403699 and 10136149
+completely. Syntax checked after removing only ArkTS `import lazy` modifiers
+(9, 10 and 8). The earlier scope failures in methods 3916919 and 10136395 are
+resolved; record 3916677 now refuses a call reference in later method 3917087.
 Other tested records still refuse at separate loop, call-reference, structure or
 decision obligations. The eight optional-tail O0 cases now reach a guarded-member
 call print refusal: flat labelled control does not let the current optional-call

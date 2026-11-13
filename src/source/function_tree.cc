@@ -4,6 +4,7 @@
 #include "class_inner_scope.h"
 #include "switch_region.h"
 #include "forward_control.h"
+#include "forward_prefix.h"
 
 #include <algorithm>
 #include <array>
@@ -338,6 +339,7 @@ class TreeBuilder {
     }
     if(control_.forward_regions) {
       Grow(regions_,control_.forward_regions->regions.size());regions_.resize(control_.forward_regions->regions.size());
+      Grow(forward_prefixes_,graph_.blocks.size());forward_prefixes_.resize(graph_.blocks.size());
     }
     ReservedNames();
     Bindings();
@@ -404,7 +406,7 @@ class TreeBuilder {
         if (std::holds_alternative<RegionControl>(region.synthetic) || std::holds_alternative<RegionTransfer>(region.synthetic)) EmitRegion(region,task.draft);
         else if (!std::holds_alternative<std::monostate>(region.synthetic)) EmitLoop(region, task.draft);
         else if (exceptions_) EmitExceptionUnit(*next, task.draft);
-        else EmitBlock(region, task.draft);
+        else EmitBlock(region, task.draft, false, forward_prefixes_.empty()?0:forward_prefixes_[region.block.value].value_or(0));
         if (enumeration_ && next->value < exceptions_->control.units.size()) {
           if (const auto* phase = std::get_if<PhaseControlUnit>(&exceptions_->control.units[next->value])) {
             const auto& identity = graph_.phases[phase->block.value];
@@ -1192,9 +1194,10 @@ class TreeBuilder {
     block.last = next;
     ++block.count;
   }
-  void EmitBlock(const ControlNode& region, std::size_t draft, bool selected_condition = false) {
+  void EmitBlock(const ControlNode& region, std::size_t draft, bool selected_condition = false,
+      std::uint32_t first = 0, std::optional<std::uint32_t> stop = {}) {
     const auto& block = graph_.blocks[SourceBlock(region).value];
-    for (std::uint32_t j = 0; j < block.op_count; ++j) {
+    for (std::uint32_t j = first; j < stop.value_or(block.op_count); ++j) {
       Step();
       const analysis::OpId id{block.first_op.value + j};
       WitnessScope witness(*this, TreeObligation::kExpressionOwnership, At(id));
@@ -1336,7 +1339,7 @@ class TreeBuilder {
     }
     // A straight edge executes after the source block's operations and before
     // its successor. Branch copies belong inside their selected arm instead.
-    if (!region.arms) {
+    if (!stop && !region.arms) {
       std::uint8_t normal = 0;
       for (std::uint8_t e = 0; e < block.edge_count; ++e) {
         Step(); const analysis::EdgeId edge{block.first_edge.value + e};
@@ -2150,6 +2153,11 @@ class TreeBuilder {
   }
   void EmitRegion(const ControlNode& node,std::size_t draft) {
     Require(control_.forward_regions && !exceptions_,Error::kControl);
+    if(std::holds_alternative<RegionControl>(node.synthetic) && !forward_prefixes_[node.block.value]) {
+      Step(graph_.blocks[node.block.value].op_count);
+      const auto count=ForwardPrefixLength(graph_,node.block);forward_prefixes_[node.block.value]=count;
+      EmitBlock(control_.nodes[node.block.value],draft,false,0,count);
+    }
     Require(tree_.origins.size()<tree_.origins.capacity(),Error::kResourceLimit);
     const TreeOriginId origin{static_cast<std::uint32_t>(tree_.origins.size())};
     if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic)) {
@@ -2394,6 +2402,7 @@ class TreeBuilder {
   std::size_t next_binding_name_ = 0;
   std::vector<std::optional<std::size_t>> edge_ranges_;
   std::vector<std::optional<StmtId>> loops_, regions_;
+  std::vector<std::optional<std::uint32_t>> forward_prefixes_;
   std::optional<std::size_t> entry_range_;
   const IncomingCaptureTree* incoming_;
   const ExceptionTreeInput* exceptions_;

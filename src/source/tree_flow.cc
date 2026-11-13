@@ -1,5 +1,6 @@
 #include "tree_flow.h"
 #include "forward_control.h"
+#include "forward_prefix.h"
 
 #include <algorithm>
 #include <new>
@@ -98,7 +99,7 @@ class FlowCheck {
     }
     budget.Array(tasks_, control.nodes.size());
     budget.Array(loops_, control.loops.size());
-    if(control.forward_regions)budget.Array(regions_,control.forward_regions->regions.size());
+    if(control.forward_regions){budget.Array(regions_,control.forward_regions->regions.size());budget.Array(forward_prefixes_,graph.blocks.size());}
     if (exceptions) {
       budget.Array(flow_.catch_parameters, graph.values.size());
       budget.Array(flow_.tries, exceptions->regions.regions.size());
@@ -356,7 +357,7 @@ class FlowCheck {
           cursor=node.next;continue;
         }
         if(std::holds_alternative<RegionControl>(node.synthetic) || std::holds_alternative<RegionTransfer>(node.synthetic)) {
-          Region(*cursor,block,child,pending);cursor=node.next;continue;
+          Region(*cursor,region.block,child,pending);cursor=node.next;continue;
         }
         if (!std::holds_alternative<std::monostate>(node.synthetic)) {
           if(const auto* scope=std::get_if<IteratorScopeControl>(&node.synthetic)) {
@@ -409,138 +410,8 @@ class FlowCheck {
         }
         bool switched=false;std::optional<ControlId> switch_follow;
         const auto count = predicate ? 1U : source.op_count;
-        for (std::uint32_t i = 0; i < count; ++i) {
-          budget_.Step();
-          const analysis::OpId id = predicate.value_or(analysis::OpId{source.first_op.value + i});
-          LocationScope witness(*this, At(id)); location_.statement = region.block;
-          const auto& op = graph_.ops[id.value];
-          if(iteration_ && evaluation_.operations[id.value].kind==EvaluationKind::kForOfEvent) {
-            Iteration(id,block,child,predicate.has_value());continue;
-          }
-          if (enumeration_ && evaluation_.operations[id.value].kind == EvaluationKind::kForInEvent) {
-            Enumeration(id, block, child, predicate.has_value()); continue;
-          }
-          if (exceptions_ && !predicate && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
-            Require((evaluation_.operations[id.value].kind == EvaluationKind::kRoot ||
-                evaluation_.operations[id.value].kind == EvaluationKind::kLogicalValue) && source.edge_count == 1 && !edges_->HasCopies(source.first_edge), Error::kControl);
-            continue;
-          }
-          if (exceptions_ && op.life == analysis::ValueLife::kLive)
-            edges_->Stage(id, block, child);
-          if (op.life != analysis::ValueLife::kLive ||
-              (LiteralFieldPrefix(evaluation_, id) && !std::holds_alternative<analysis::ValueBranch>(op.operation)) ||
-              (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
-              (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]) ||
-              evaluation_.operations[id.value].kind == EvaluationKind::kInline ||
-              evaluation_.operations[id.value].kind == EvaluationKind::kPredicateSnapshot ||
-              evaluation_.operations[id.value].kind == EvaluationKind::kPhiInput ||
-              evaluation_.operations[id.value].kind == EvaluationKind::kLogicalLeft ||
-              evaluation_.operations[id.value].kind == EvaluationKind::kNestedLiteral ||
-              evaluation_.operations[id.value].kind == EvaluationKind::kInitializer ||
-              (evaluation_.operations[id.value].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[id.value].kind == EvaluationKind::kClassProjection) ||
-              evaluation_.operations[id.value].kind == EvaluationKind::kModuleGuard || GuardedInput(evaluation_, id) ||
-              (evaluation_.operations[id.value].kind == EvaluationKind::kGuardedCellRead &&
-               evaluation_.operations[GuardedPeer(evaluation_, id)->value].kind == EvaluationKind::kInline)) continue;
-          const auto& placement = tree_.operations[*placements_[id.value]].node;
-          if (evaluation_.operations[id.value].kind == EvaluationKind::kConcurrentNotification || IsReceiverGuard(tree_, id) || evaluation_.operations[id.value].kind == EvaluationKind::kCellGuard || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
-              std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
-              evaluation_.operations[id.value].kind == EvaluationKind::kElidedPure || evaluation_.operations[id.value].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[id.value].kind == EvaluationKind::kCellUpdate ||
-              evaluation_.operations[id.value].kind == EvaluationKind::kAlias || evaluation_.operations[id.value].kind == EvaluationKind::kArrayCursor) {
-            const auto* anchor = std::get_if<AnchorId>(&placement);
-            Require(anchor != nullptr, Error::kPlacement);
-            const auto* boundary = std::get_if<BlockBoundary>(&sequences_.Anchor(*anchor));
-            Require(boundary && boundary->block == region.block && boundary->index == child, Error::kSequence);
-            if (IsEnvironmentState(op.operation)) CellDeclarations(id, block, child, region.block);
-            continue;
-          }
-          if (evaluation_.operations[id.value].kind == EvaluationKind::kLogicalValue) {
-            Require(!logical_branches_.empty() && logical_branches_[id.value], Error::kPlacement);
-            LogicalValue(logicals_[*logical_branches_[id.value]], region.block, child);
-            continue;
-          }
-          if (LiteralFieldPrefix(evaluation_,id) && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
-            Require(!logical_branches_.empty()&&logical_branches_[id.value]&&flow_.expressions[id.value],Error::kPlacement);
-            LogicalAssignment(logicals_[*logical_branches_[id.value]],*flow_.expressions[id.value],region.block,child);continue;
-          }
-          if(control_.switches && cursor->value<switch_entries_.size() && switch_entries_[cursor->value] && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
-            const auto r=*switch_entries_[cursor->value];Switch(r,region.block,child,pending);
-            switched=true;const auto follow=control_.switches->regions[r].follow;
-            switch_follow=follow?std::optional{ControlId{follow->value}}:std::nullopt;continue;
-          }
-          Require(child < block.child_count, Error::kSequence);
-          const auto statement = sequences_.Child(block.first_child + child++);
-          flow_.statements[id.value] = statement;
-          const auto& syntax = tree_.statements[statement.value].statement;
-          if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {
-            Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
-            if (!logical_branches_.empty() && logical_branches_[id.value] &&
-                std::holds_alternative<ExpressionStmt>(syntax)) {
-              LogicalBranch(logicals_[*logical_branches_[id.value]], statement, region.block, child - 1);
-              continue;
-            }
-            if (node.decision && std::holds_alternative<BlockStmt>(syntax)) {
-              StatementDecision(node, statement, pending); continue;
-            }
-            const auto* branch = std::get_if<IfStmt>(&syntax);
-            Require(branch && node.arms, Error::kControl);
-            if (node.decision) {
-              Decision(node, *branch, region.block, child - 1, pending); continue;
-            }
-            flow_.expressions[id.value] = branch->condition;
-            const TreeOriginId origin{op.origin.value};
-            if (!node.arms->taken && node.arms->fallthrough && !branch->alternate) {
-              // Derive polarity from actual arm ownership, not a builder flag.
-              // The omitted original taken edge must have no phi assignments.
-              std::uint32_t empty = 0;
-              edges_->Consume(source.first_edge, BlockStmt{}, empty);
-              flow_.branch_polarity[id.value] = BranchPolarity::kFallthrough;
-              Arm(node.arms->fallthrough, branch->consequent, origin,
-                  analysis::EdgeId{source.first_edge.value + 1}, pending);
-              continue;
-            }
-            Arm(node.arms->taken, branch->consequent, origin, source.first_edge, pending);
-            const analysis::EdgeId fallthrough{source.first_edge.value + 1};
-            if (node.arms->fallthrough || branch->alternate) {
-              Require(branch->alternate.has_value(), Error::kControl);
-              Arm(node.arms->fallthrough, *branch->alternate, origin, fallthrough, pending);
-            } else {
-              // An omitted alternate is only legal if this edge has no copy
-              // statements. Consume against an empty sequence to prove that.
-              std::uint32_t empty = 0;
-              edges_->Consume(fallthrough, BlockStmt{}, empty);
-            }
-          } else if (std::holds_alternative<analysis::ValueDebugger>(op.operation)) {
-            Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
-            Require(std::holds_alternative<DebuggerStmt>(syntax), Error::kPlacement);
-          } else if (std::holds_alternative<analysis::ValueReturn>(op.operation)) {
-            Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
-            const auto* returned = std::get_if<ReturnStmt>(&syntax);
-            Require(returned && returned->value, Error::kPlacement);
-            flow_.expressions[id.value] = *returned->value;
-          } else if (const auto deferred = DeferredStore(id); deferred && std::holds_alternative<StmtId>(placement)) {
-            Require(std::get<StmtId>(placement) == statement, Error::kPlacement);
-            DeferredDeclaration(id, *deferred, statement, block, region.block);
-          } else if (std::holds_alternative<analysis::ValueModuleWrite>(op.operation) &&
-                     std::holds_alternative<StmtId>(placement)) {
-            Require(std::get<StmtId>(placement) == statement && region.block == tree_.body, Error::kPlacement);
-            const auto* declaration = std::get_if<DeclarationStmt>(&syntax);
-            Require(declaration && declaration->initializer && !declared_[declaration->symbol.value] &&
-                tree_.symbols[declaration->symbol.value].kind == BindingKind::kLocal, Error::kPlacement);
-            declared_[declaration->symbol.value] = 1;
-            flow_.expressions[id.value] = *declaration->initializer;
-          } else if (std::holds_alternative<analysis::ValueThrow>(op.operation)) {
-            Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
-            const auto* thrown = std::get_if<ThrowStmt>(&syntax);
-            Require(thrown != nullptr, Error::kPlacement);
-            flow_.expressions[id.value] = thrown->value;
-          } else {
-            const auto* expression = std::get_if<ExpressionStmt>(&syntax);
-            Require(expression != nullptr, Error::kSequence);
-            const auto owner = evaluation_.operations[id.value].kind == EvaluationKind::kGuardedCellRead
-                ? *GuardedPeer(evaluation_, id) : id;
-            RootExpression(owner, expression->expression);
-          }
-        }
+        const auto first=forward_prefixes_.empty()?0:forward_prefixes_[node.block.value].value_or(0);
+        Operations(cursor,region,node,source,predicate,first,count,child,pending,switched,switch_follow);
         if(switched){cursor=switch_follow;continue;}
         if (!node.arms) {
           std::uint8_t normal = 0;
@@ -1938,8 +1809,155 @@ class FlowCheck {
       edges_->Consume(event.key.success, block, child);
     }
   }
-  void Region(ControlId id,const BlockStmt& block,std::uint32_t& child,std::size_t& pending) {
-    Require(!exceptions_ && control_.forward_regions && child<block.child_count,Error::kSequence);
+  void Operations(std::optional<ControlId> cursor,TreeRegion region,const ControlNode& node,
+      const analysis::WorkBlock& source,std::optional<analysis::OpId> predicate,
+      std::uint32_t first,std::uint32_t count,std::uint32_t& child,std::size_t& pending,
+      bool& switched,std::optional<ControlId>& switch_follow) {
+    const auto& block=sequences_.Block(region.block);
+        for (std::uint32_t i = first; i < count; ++i) {
+          budget_.Step();
+          const analysis::OpId id = predicate.value_or(analysis::OpId{source.first_op.value + i});
+          LocationScope witness(*this, At(id)); location_.statement = region.block;
+          const auto& op = graph_.ops[id.value];
+          if(iteration_ && evaluation_.operations[id.value].kind==EvaluationKind::kForOfEvent) {
+            Iteration(id,block,child,predicate.has_value());continue;
+          }
+          if (enumeration_ && evaluation_.operations[id.value].kind == EvaluationKind::kForInEvent) {
+            Enumeration(id, block, child, predicate.has_value()); continue;
+          }
+          if (exceptions_ && !predicate && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+            Require((evaluation_.operations[id.value].kind == EvaluationKind::kRoot ||
+                evaluation_.operations[id.value].kind == EvaluationKind::kLogicalValue) && source.edge_count == 1 && !edges_->HasCopies(source.first_edge), Error::kControl);
+            continue;
+          }
+          if (exceptions_ && op.life == analysis::ValueLife::kLive)
+            edges_->Stage(id, block, child);
+          if (op.life != analysis::ValueLife::kLive ||
+              (LiteralFieldPrefix(evaluation_, id) && !std::holds_alternative<analysis::ValueBranch>(op.operation)) ||
+              (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
+              (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]) ||
+              evaluation_.operations[id.value].kind == EvaluationKind::kInline ||
+              evaluation_.operations[id.value].kind == EvaluationKind::kPredicateSnapshot ||
+              evaluation_.operations[id.value].kind == EvaluationKind::kPhiInput ||
+              evaluation_.operations[id.value].kind == EvaluationKind::kLogicalLeft ||
+              evaluation_.operations[id.value].kind == EvaluationKind::kNestedLiteral ||
+              evaluation_.operations[id.value].kind == EvaluationKind::kInitializer ||
+              (evaluation_.operations[id.value].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[id.value].kind == EvaluationKind::kClassProjection) ||
+              evaluation_.operations[id.value].kind == EvaluationKind::kModuleGuard || GuardedInput(evaluation_, id) ||
+              (evaluation_.operations[id.value].kind == EvaluationKind::kGuardedCellRead &&
+               evaluation_.operations[GuardedPeer(evaluation_, id)->value].kind == EvaluationKind::kInline)) continue;
+          const auto& placement = tree_.operations[*placements_[id.value]].node;
+          if (evaluation_.operations[id.value].kind == EvaluationKind::kConcurrentNotification || IsReceiverGuard(tree_, id) || evaluation_.operations[id.value].kind == EvaluationKind::kCellGuard || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
+              std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
+              evaluation_.operations[id.value].kind == EvaluationKind::kElidedPure || evaluation_.operations[id.value].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[id.value].kind == EvaluationKind::kCellUpdate ||
+              evaluation_.operations[id.value].kind == EvaluationKind::kAlias || evaluation_.operations[id.value].kind == EvaluationKind::kArrayCursor) {
+            const auto* anchor = std::get_if<AnchorId>(&placement);
+            Require(anchor != nullptr, Error::kPlacement);
+            const auto* boundary = std::get_if<BlockBoundary>(&sequences_.Anchor(*anchor));
+            Require(boundary && boundary->block == region.block && boundary->index == child, Error::kSequence);
+            if (IsEnvironmentState(op.operation)) CellDeclarations(id, block, child, region.block);
+            continue;
+          }
+          if (evaluation_.operations[id.value].kind == EvaluationKind::kLogicalValue) {
+            Require(!logical_branches_.empty() && logical_branches_[id.value], Error::kPlacement);
+            LogicalValue(logicals_[*logical_branches_[id.value]], region.block, child);
+            continue;
+          }
+          if (LiteralFieldPrefix(evaluation_,id) && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+            Require(!logical_branches_.empty()&&logical_branches_[id.value]&&flow_.expressions[id.value],Error::kPlacement);
+            LogicalAssignment(logicals_[*logical_branches_[id.value]],*flow_.expressions[id.value],region.block,child);continue;
+          }
+          if(control_.switches && cursor->value<switch_entries_.size() && switch_entries_[cursor->value] && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+            const auto r=*switch_entries_[cursor->value];Switch(r,region.block,child,pending);
+            switched=true;const auto follow=control_.switches->regions[r].follow;
+            switch_follow=follow?std::optional{ControlId{follow->value}}:std::nullopt;continue;
+          }
+          Require(child < block.child_count, Error::kSequence);
+          const auto statement = sequences_.Child(block.first_child + child++);
+          flow_.statements[id.value] = statement;
+          const auto& syntax = tree_.statements[statement.value].statement;
+          if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+            Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
+            if (!logical_branches_.empty() && logical_branches_[id.value] &&
+                std::holds_alternative<ExpressionStmt>(syntax)) {
+              LogicalBranch(logicals_[*logical_branches_[id.value]], statement, region.block, child - 1);
+              continue;
+            }
+            if (node.decision && std::holds_alternative<BlockStmt>(syntax)) {
+              StatementDecision(node, statement, pending); continue;
+            }
+            const auto* branch = std::get_if<IfStmt>(&syntax);
+            Require(branch && node.arms, Error::kControl);
+            if (node.decision) {
+              Decision(node, *branch, region.block, child - 1, pending); continue;
+            }
+            flow_.expressions[id.value] = branch->condition;
+            const TreeOriginId origin{op.origin.value};
+            if (!node.arms->taken && node.arms->fallthrough && !branch->alternate) {
+              // Derive polarity from actual arm ownership, not a builder flag.
+              // The omitted original taken edge must have no phi assignments.
+              std::uint32_t empty = 0;
+              edges_->Consume(source.first_edge, BlockStmt{}, empty);
+              flow_.branch_polarity[id.value] = BranchPolarity::kFallthrough;
+              Arm(node.arms->fallthrough, branch->consequent, origin,
+                  analysis::EdgeId{source.first_edge.value + 1}, pending);
+              continue;
+            }
+            Arm(node.arms->taken, branch->consequent, origin, source.first_edge, pending);
+            const analysis::EdgeId fallthrough{source.first_edge.value + 1};
+            if (node.arms->fallthrough || branch->alternate) {
+              Require(branch->alternate.has_value(), Error::kControl);
+              Arm(node.arms->fallthrough, *branch->alternate, origin, fallthrough, pending);
+            } else {
+              // An omitted alternate is only legal if this edge has no copy
+              // statements. Consume against an empty sequence to prove that.
+              std::uint32_t empty = 0;
+              edges_->Consume(fallthrough, BlockStmt{}, empty);
+            }
+          } else if (std::holds_alternative<analysis::ValueDebugger>(op.operation)) {
+            Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
+            Require(std::holds_alternative<DebuggerStmt>(syntax), Error::kPlacement);
+          } else if (std::holds_alternative<analysis::ValueReturn>(op.operation)) {
+            Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
+            const auto* returned = std::get_if<ReturnStmt>(&syntax);
+            Require(returned && returned->value, Error::kPlacement);
+            flow_.expressions[id.value] = *returned->value;
+          } else if (const auto deferred = DeferredStore(id); deferred && std::holds_alternative<StmtId>(placement)) {
+            Require(std::get<StmtId>(placement) == statement, Error::kPlacement);
+            DeferredDeclaration(id, *deferred, statement, block, region.block);
+          } else if (std::holds_alternative<analysis::ValueModuleWrite>(op.operation) &&
+                     std::holds_alternative<StmtId>(placement)) {
+            Require(std::get<StmtId>(placement) == statement && region.block == tree_.body, Error::kPlacement);
+            const auto* declaration = std::get_if<DeclarationStmt>(&syntax);
+            Require(declaration && declaration->initializer && !declared_[declaration->symbol.value] &&
+                tree_.symbols[declaration->symbol.value].kind == BindingKind::kLocal, Error::kPlacement);
+            declared_[declaration->symbol.value] = 1;
+            flow_.expressions[id.value] = *declaration->initializer;
+          } else if (std::holds_alternative<analysis::ValueThrow>(op.operation)) {
+            Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
+            const auto* thrown = std::get_if<ThrowStmt>(&syntax);
+            Require(thrown != nullptr, Error::kPlacement);
+            flow_.expressions[id.value] = thrown->value;
+          } else {
+            const auto* expression = std::get_if<ExpressionStmt>(&syntax);
+            Require(expression != nullptr, Error::kSequence);
+            const auto owner = evaluation_.operations[id.value].kind == EvaluationKind::kGuardedCellRead
+                ? *GuardedPeer(evaluation_, id) : id;
+            RootExpression(owner, expression->expression);
+          }
+        }
+  }
+  void Region(ControlId id,StmtId parent,std::uint32_t& child,std::size_t& pending) {
+    const auto& block=sequences_.Block(parent);const auto& control=control_.nodes[id.value];
+    Require(!exceptions_ && control_.forward_regions,Error::kControl);
+    if(std::holds_alternative<RegionControl>(control.synthetic) && !forward_prefixes_[control.block.value]) {
+      const auto& source=graph_.blocks[control.block.value];budget_.Step(source.op_count);
+      const auto count=ForwardPrefixLength(graph_,control.block);forward_prefixes_[control.block.value]=count;
+      bool switched=false;std::optional<ControlId> follow;const ControlId original{control.block.value};
+      Operations(original,{original,parent,0},control_.nodes[original.value],source,{},0,count,child,pending,switched,follow);
+      Require(!switched,Error::kControl);
+    }
+    Require(child<block.child_count,Error::kSequence);
     const auto statement=sequences_.Child(block.first_child+child++);
     const auto& syntax=tree_.statements[statement.value];const auto& node=control_.nodes[id.value];
     Require(id.value>=flow_.first_control.value && syntax.origin.value<tree_.origins.size(),Error::kControl);
@@ -2507,6 +2525,7 @@ class FlowCheck {
   std::vector<std::uint8_t> written_;
   std::vector<TreeRegion> tasks_;
   std::vector<std::optional<StmtId>> loops_, regions_;
+  std::vector<std::optional<std::uint32_t>> forward_prefixes_;
   std::optional<TreeEdgeFlow> edges_;
 };
 
