@@ -12,12 +12,14 @@
 #include "class_self_order.h"
 #include "effect_order.h"
 namespace abcd::source {
-std::variant<ClassDefinitionProjection, ClassDefinitionError>
-ProjectClassDefinitions(const analysis::ValueProgram& graph,
+namespace {
+std::variant<MemberDefinitionProjection, MemberDefinitionError>
+ProjectDefinitions(const analysis::ValueProgram& graph,
                         std::span<const ClassDefinitionSite> requested,
                         analysis::SemanticBudget budget,
                         const ClassSelfOrder* self_order,
-                        std::span<const analysis::OpId> home_consumers) {
+                        std::span<const analysis::OpId> home_consumers,
+                        DefinitionReceiver receiver) {
   using namespace analysis;
   using Error = ClassDefinitionError;
   const auto initial = budget;
@@ -31,7 +33,7 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
     };
     ClassDefinitionProjection result;
     if (requested.empty()) return result;
-    auto discovered = FindClassDefinitions(graph, budget);
+    auto discovered = FindMemberDefinitions(graph, receiver, budget);
     if (const auto* error = std::get_if<Error>(&discovered)) return *error;
     const auto& candidates = std::get<ClassDefinitionSites>(discovered);
     admit(candidates.allocated_bytes, 1); step(candidates.work);
@@ -43,7 +45,7 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
     }
     const auto& order = std::get<EffectOrder>(built);
     admit(order.allocated_bytes, 1); step(order.work);
-    // Private class effects must form one identity-preserving predecessor
+    // Private member effects must form one identity-preserving predecessor
     // chain rooted at creation. Pure splits/joins/loops are transparent;
     // branch-skipped installs and intervening effects cannot join this chain.
     // Regression: class_initializers_test, class_accessor_tree_source_test.
@@ -98,7 +100,7 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
     // belongs to the installation corridor it precedes, not to the caller.
     // Same domain as the stored-instance discovery: normal graphs only. A
     // graph whose reads are not proved keeps the original chain obligation.
-    if (graph.phases.empty()) {
+    if (receiver == DefinitionReceiver::kClass && graph.phases.empty()) {
       auto reads = FindClassPrototypeReads(graph, budget);
       if (const auto* error = std::get_if<ClassPrototypeError>(&reads)) {
         if (*error == ClassPrototypeError::kResourceLimit) return Error::kResourceLimit;
@@ -154,7 +156,7 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
     // neither do the installations it may precede; their relative order is
     // unobservable. It is private to the corridor exactly like a self-order
     // store, and remains an ordinary emitted store (it is never owned here).
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    for (std::size_t i = 0; receiver == DefinitionReceiver::kClass && i < graph.ops.size(); ++i) {
       step(); const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive || !std::holds_alternative<ValueLexicalStore>(op.operation) ||
           op.use_count != 1 || op.first_use.value >= graph.uses.size()) continue;
@@ -180,7 +182,7 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
     // no surviving value/descriptor. Do not infer compiler overload syntax:
     // prove storage identity, successful overwrite, and unchanged key order.
     // The shared corridor and escape census below still own every observation.
-    if (!requested.empty()) {
+    if (receiver == DefinitionReceiver::kClass && !requested.empty()) {
       auto identified = AnalyzeValueIdentities(graph, budget);
       if (const auto* error = std::get_if<ValueSimplifyError>(&identified)) {
         if (*error == ValueSimplifyError::kResourceLimit) return Error::kResourceLimit;
@@ -404,4 +406,22 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
+}  // namespace
+std::variant<ClassDefinitionProjection, ClassDefinitionError>
+ProjectClassDefinitions(const analysis::ValueProgram& graph,
+                        std::span<const ClassDefinitionSite> requested,
+                        analysis::SemanticBudget budget,
+                        const ClassSelfOrder* self_order,
+                        std::span<const analysis::OpId> home_consumers) {
+  return ProjectDefinitions(graph, requested, budget, self_order, home_consumers,
+                            DefinitionReceiver::kClass);
+}
+std::variant<MemberDefinitionProjection, MemberDefinitionError>
+ProjectObjectDefinitions(const analysis::ValueProgram& graph,
+                         std::span<const MemberDefinitionSite> requested,
+                         analysis::SemanticBudget budget) {
+  return ProjectDefinitions(graph, requested, budget, nullptr, {},
+                            DefinitionReceiver::kObject);
+}
+
 }
