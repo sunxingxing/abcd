@@ -5703,3 +5703,65 @@ split corridors, independently verify the resulting routes, and check exact and
 one-short work budgets. A foreign effect still prevents fusion. End-to-end work
 counts include the other existing analyses; they are not an isolated timing
 measurement or a claim that the entire pipeline has this bound.
+
+### Initialized lexical guards in phased phi arms
+
+Phased phi-input discovery now consumes the same initialized-cell projection as
+PhaseCorridors: a verified CellGuard is an anchor, while its lexical read remains
+an ordered event. A single operation-indexed mask excludes only these guards
+from the phi observation census and all-path Commit-tail analysis. The phased
+arm walker consumes the same cell proof after checking original catch-copy
+staging. No guard opcode sequence, block adjacency or selected-arm count is used.
+
+VerifyPhasedEvaluationPlan verifies the complete CellEvaluation before rebuilding
+this mask. IncomingInitialization remains conditional on the real enclosing
+capture/initialization proof at publication. Unknown or Hole-valued reads are
+not initialized by this projection. Native source cell identity, read timing,
+exception scopes and catch-state staging remain separately verified; this does
+not make a lexical load pure or license moving it across another event.
+The existing normal-only native-guard correspondence is unchanged.
+
+The mask adds O(P) work and temporary bytes for P operations; all-path phi tails
+and observation indexing retain their existing O(P+U+B+E) bounds. Every scan and
+allocation is charged. This reuses the project's cell/phase analyses and standard
+containers without a dependency or license change. guarded_reference_arms_test
+covers initialized local cells in real imported phased graphs, copies, split
+corridors, foreign effects, withdrawn initialization and Hole mutations, plus
+200/201/400/800 arms and exact/one-short indexing byte/work budgets. Large synthetic
+graphs use a named test-only memory allowance; production limits are unchanged.
+Four pinned phased_initialized_arguments configurations cover captured const and
+mutable cells, getter timing, receiver identity, catch-visible mutations and
+async rejection/thenable behavior. These tests do not authorize publishing a
+child whose enclosing initialization obligation is unresolved.
+
+The full-record regression exposed a precomputed phi used as a later argument:
+its computation precedes the callee getter, while another argument is evaluated
+after that getter. Operand discovery now queries the existing shared dominance
+availability index at the callee's original read. An already available selection
+keeps its original binding instead of joining the argument-evaluation interval.
+This preserves the original evaluation order and lets the later argument keep
+its independent ownership proof; it is not an OpId/PC ordering heuristic.
+The query is O(1) per candidate. When pure predicates have no effect-prefix index,
+the common phased value-flow proof is built once lazily and charged to the same
+budget; an absent dominance index cannot be interpreted as unavailability.
+Its shared dominator/availability cost replaces no per-candidate graph walk.
+The retained fixtures test getter mutation of the captured fallback, both original
+argument identities, and the pure-predicate case without an effect-prefix index.
+
+A selected value observed both by an enclosing predicate and its retained phi
+edge is saved at the first test, including the one-predicate case. A logical
+operator can implicitly share its LHS, but a retained conditional binding cannot
+reuse one AST expression node twice. The save represents one original execution;
+later observations read its symbol. The transport certificate preserves its
+pre-composition OpEvaluation: the selection's two observations do not imply that
+the intervening register copy has multiple uses. The independent evaluation-use
+census still verifies that original placement and temporary reason. Lookup uses
+the existing sorted phase-selection index, with no graph walk per transport.
+The update fixture combines retained OR values, conditional fallback, property
+getters, constructor and member calls inside a protected loop; four compiler
+configurations check 3,968 scenarios and four deliberately incorrect mutants.
+The native logical keep edge may retain the assignment expression's result
+rather than a separate symbol-read node. Semantic checking ties that edge to
+the exact verified logical LHS and first saving occurrence; it never admits
+a fresh evaluation of the save. Existing predicate-selection-span and chained
+logical differential suites cover this distinction.

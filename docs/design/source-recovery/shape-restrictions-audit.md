@@ -1,5 +1,19 @@
 # 按用户要求进行的恢复条件审计
 
+2026-11-13 phased 初始化 guard 补充：phi 输入索引和分支臂发现消费共同
+CellEvaluation 已验证的初始化事实，仅投影 guard anchor，原词法读取仍为
+有序事件。Commit 到 phi 出口的全路径证明、唯一观察、原 catch copies 与
+完整表达式效果验证保留。无 opcode 序列、固定寄存器、相邻块或选择数量
+条件；普通路径既有 guard 对应证明未扩展。IncomingInitialization 仍须由
+真实外层捕获/初始化证明闭合，不能用此投影单独发布子函数。
+复制、拆块、200/201/400/800、外来 getter、撤证、Hole 值域和精确预算反例
+见 guarded_reference_arms_test；四种编译配置的捕获可变值、getter 修改、
+catch 状态和 async 异常身份见 phased_initialized_arguments。
+整包回退另暴露“callee 之前已算好的后置参数”与参数区间混淆：现在用已有
+共同支配可用性索引查询 callee 原读取点，已可用的选择保留原 join 绑定，
+不混入其后的参数求值区间。没有按 OpId/PC 或参数个数排序猜测执行次序；
+retained 样本覆盖 getter 修改捕获 fallback 和真实两个参数的身份。
+
 2026-11-13 可选语句结果写入补充：以同一 null/undefined/other 抽象域
 证明每条正常路径恰好向同一原始 SymbolTarget 写入一次，空值域写入
 undefined，再消费既有成员 Reference、形成顺序和 postfix 证明。
@@ -4130,3 +4144,13 @@ checks the original effect interval and the verifier rederives ownership.
 This does not add an EffectSnapshot opcode pattern or enlarge the existing
 literal ownership fast path. Direct/captured functions and SDK/API12 default/O0
 fixtures cover the same composition, with receiver/order/failure mutations.
+
+
+## Predicate and retained-edge observations of phased selections
+
+Saving a selection is determined by its distinct observations, including a
+predicate and a retained phi edge, not a minimum predicate count. A later
+conditional binding reads the saved symbol rather than sharing an AST node or
+repeating an effectful expression. Preserve the transport's original typed
+placement; its independent use census remains authoritative. Existing
+exception, effect-order and identity obligations remain unchanged.

@@ -131,6 +131,10 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
         if (op.life != ValueLife::kLive) continue;
         if (staged[id.value]) return {};
         const auto kind = evaluation.operations[id.value].kind;
+        // The shared cell proof discharges only this guard, not the ordered
+        // lexical read. Staged catch copies above still forbid moving it.
+        if (kind == EvaluationKind::kCellGuard && evaluation.cells &&
+            IsInitializedCellGuard(graph, *evaluation.cells, id)) continue;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
             std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
           if (op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||

@@ -1286,6 +1286,24 @@ class OperandCheck {
         // again. Bind the copy to the same freshly checked logical-left node.
         bool retained_left = false;
         if (const auto* value = std::get_if<analysis::ValueId>(&operand)) {
+          // A native logical LHS retains the value of its saving assignment.
+          // The phi edge observes that result; it does not execute the save a
+          // second time. Recheck the exact certified first occurrence.
+          if (SavedSelection(evaluation_, *value) && !evaluation_.logical_values.empty() &&
+              evaluation_.logical_values[value->value]) {
+            const auto branch = *evaluation_.logical_values[value->value];
+            const auto input = evaluation_.operations[branch.value].consumer;
+            const auto* owner = input ? std::get_if<analysis::OpId>(&graph_.uses[input->value].owner) : nullptr;
+            if (owner && !flow_.logical_operations.empty() && flow_.logical_operations[owner->value] &&
+                flow_.expressions[owner->value]) {
+              const auto* logical = std::get_if<LogicalExpr>(&tree_.expressions[flow_.expressions[owner->value]->value].expression);
+              if (logical && logical->left == *copies.selected) {
+                const auto previous = edge_input_; edge_input_ = false;
+                Input(operand, *copies.selected, input);
+                edge_input_ = previous; retained_left = true;
+              }
+            }
+          }
           const auto* source = std::get_if<analysis::OpResult>(&graph_.values[value->value].origin);
           if (source) {
             const auto& placement = evaluation_.operations[source->op.value];

@@ -1536,9 +1536,14 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
   if (FieldValue(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
     return {EvaluationKind::kRoot, {}, TemporaryReason::kEffectSnapshot};
   if (placement.kind == EvaluationKind::kLogicalValue) return {EvaluationKind::kRoot, {}, {}};
-  // A saved selection's register copy was a multiply read root.
-  if (graph.ops[operation].result && SavedTransport(graph, plan, *graph.ops[operation].result))
-    return {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
+  // A saved selection can have a singly read transport and a separately
+  // retained phi edge. Restore its actual placement, not an inferred use count.
+  if (graph.ops[operation].result)
+    if (const auto saved = SavedTransport(graph, plan, *graph.ops[operation].result);
+        saved && saved->value < plan.logical_values.size())
+      if (const auto branch = plan.logical_values[saved->value])
+        if (const auto* selected = FindPhaseSelectionOperand(graph, plan, *branch);
+            selected && selected->transport_origin) return *selected->transport_origin;
   if (CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
     return {EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue};
   return placement;

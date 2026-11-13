@@ -238,8 +238,11 @@ class OperandSelections {
       }
       if (count != tests + 1 || !test || !kept || (carrier && tests != 1)) return {};
       input = *test; transport = carrier;
-      // Read again by a later test and the kept edge: the first test saves it.
-      saved = tests > 1;
+      // The predicate and kept edge are distinct observations. Save at the
+      // first test even when there is only one predicate: the enclosing
+      // selection may retain a conditional binding instead of collapsing to
+      // a logical operator that implicitly shares its LHS value.
+      saved = true;
     }
     if (const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner); owner && !transport) {
       const auto& op = graph_.ops[owner->value];
@@ -266,6 +269,20 @@ class OperandSelections {
     }
     const bool member_argument = use.role == OperandRole::kArgument &&
         std::holds_alternative<ValueInvoke>(operation.operation);
+    if (member_argument) {
+      const auto callee = ResolveEvaluationOperand(plan_, graph_.uses[operation.first_use.value].operand);
+      const auto* value = std::get_if<ValueId>(&callee);
+      const auto* read = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
+      if (read) {
+        const auto& at = graph_.ops[read->op.value];
+        // A selection already computed before the callee is a retained input,
+        // not part of the call's argument-evaluation interval. Keep its binding
+        // at the original join; otherwise operand order could pull it across a
+        // getter or make it invalidate the later, independently owned arguments.
+        if (ValueAvailableAt(graph_, Availability(),
+                             region.merged, at.block, at.order)) return {};
+      }
+    }
     if (!member_argument && !PhaseCorridors::ConsumesOperands(operation.operation)) {
       Refuse(*consumer, CallRouteGate::kConsumerShape); return {};
     }
@@ -362,6 +379,14 @@ class OperandSelections {
         auto entry = Check(region, operands[i], previous, *execution);
         if (!entry) { complete = false; break; }
         entry->saved = operands[i].saved;
+        if (entry->saved && entry->transport) {
+          entry->transport_origin = BeforeLogicalFusion(graph_, plan_, entry->transport->value);
+          // Committing a cross-phase transport projects its earlier inline
+          // expression back to a cross-region root (CrossLogicalInline).
+          // Existing root reasons, including multiple observations, survive.
+          if (entry->transport_origin->kind == EvaluationKind::kInline)
+            entry->transport_origin = OpEvaluation{EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue};
+        }
         previous = region.join; selected.push_back(std::move(*entry)); publication_groups.push_back(group_index);
         std::size_t child_begin = 0, child_end = 1; nested[0] = operands[i].region;
         while (child_begin < child_end && complete) {
@@ -972,6 +997,25 @@ class OperandSelections {
   TreeCheckBudget& budget_;
   PhaseBudget phase_budget_;
   PhaseCorridors corridors_;
+  const DominatorTree& Availability() {
+    if (!predicates_.order.dominators.nodes.empty()) return predicates_.order.dominators;
+    // Pure predicates have no effect-prefix index. Build their common
+    // availability proof once, lazily; an absent index is not a negative fact.
+    if (!availability_) {
+      auto checked = VerifyPhasedValueFlow(graph_, budget_.Remaining());
+      const auto* proof = std::get_if<PhasedValueFlowProof>(&checked);
+      if (!proof) {
+        const auto error = std::get<ValueAvailabilityError>(checked);
+        if (error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
+        if (error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
+        throw EvaluationError::kInvalidGraph;
+      }
+      budget_.Admit(proof->allocated_bytes, 1); budget_.Step(proof->work);
+      availability_ = std::move(std::get<PhasedValueFlowProof>(checked).dominators);
+    }
+    return *availability_;
+  }
+  std::optional<DominatorTree> availability_;
   std::uint64_t accounted_work_ = 0;
   std::vector<PhaseUse> uses_;
   std::vector<std::uint32_t> incoming_;
@@ -1106,7 +1150,8 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     const auto& a = operands[i]; const auto& b = plan.phase_selections[i];
     budget.Step(a.prefix.size() + a.condition_prefixes.size() + a.ancestors.size() + 1);
     if (a.owner != b.owner || a.branch != b.branch || a.value != b.value || a.input != b.input ||
-        a.transport != b.transport || a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes || a.ancestors != b.ancestors) return false;
+        a.transport != b.transport || a.transport_origin != b.transport_origin ||
+        a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes || a.ancestors != b.ancestors) return false;
   }
   for (std::size_t i = 0; i < operands.size(); ++i) { budget.Step(); plan.phase_selections[i].execution = operands[i].execution; }
   return true;
@@ -1115,7 +1160,11 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
   Require(plan.logical_values.empty() || plan.logical_values.size() == graph.values.size());
   {
     std::vector<ValueId> saved;
-    for (const auto& selected : plan.phase_selections) { budget.Step(); if (selected.saved) saved.push_back(selected.value); }
+    for (const auto& selected : plan.phase_selections) {
+      budget.Step();
+      Require(selected.transport_origin.has_value() == (selected.saved && selected.transport.has_value()));
+      if (selected.saved) saved.push_back(selected.value);
+    }
     budget.Step(saved.size() * std::bit_width(saved.size()));
     std::sort(saved.begin(), saved.end());
     Require(saved == plan.saved_selections);
