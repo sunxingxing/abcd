@@ -70,7 +70,8 @@ struct ClassDefinitionProjection {
 // descriptor keys and prepared bodies remain source-level obligations. No live
 // definition-result alias or escaping prototype is silently discarded.
 // Bounded shared SSA/effect constructions, then O(ops + uses + sites) projection.
-// Total O((blocks + edges) log blocks + uses log uses + ops + values + sites),
+// Total O((blocks + edges) log blocks + uses log uses + values +
+//         (ops + sites) log(ops + sites + 1)),
 // including repeated definitions on the same class; no per-class CFG walks.
 [[nodiscard]] std::variant<ClassDefinitionProjection, ClassDefinitionError>
 ProjectClassDefinitions(const analysis::ValueProgram&,

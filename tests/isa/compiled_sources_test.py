@@ -206,6 +206,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_literal_call_chain_boundary(self):
   self.check_optional_call_fixture('phased_literal_call_chain')
 
+ def test_class_overload_writes(self):
+  self.check_optional_call_fixture('class_overload_writes')
+
  def test_selected_array_spread(self):
   self.check_optional_call_fixture('selected_array_spread')
 

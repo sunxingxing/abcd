@@ -4,6 +4,8 @@
 #include <stdexcept>
 
 #include "../analysis/value_edits.h"
+#include "../analysis/value_phi.h"
+#include <tuple>
 #include "cell_evaluation.h"
 #include "class_definitions.h"
 #include "class_prototype.h"
@@ -173,6 +175,117 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
         admit(private_stores.capacity() - private_stores.size(), sizeof(std::optional<OpId>));
       }
       if (!private_stores[i]) private_stores[i] = origin->op;
+    }
+    // A private prototype data definition overwritten by a later method has
+    // no surviving value/descriptor. Do not infer compiler overload syntax:
+    // prove storage identity, successful overwrite, and unchanged key order.
+    // The shared corridor and escape census below still own every observation.
+    if (!requested.empty()) {
+      auto identified = AnalyzeValueIdentities(graph, budget);
+      if (const auto* error = std::get_if<ValueSimplifyError>(&identified)) {
+        if (*error == ValueSimplifyError::kResourceLimit) return Error::kResourceLimit;
+        if (*error == ValueSimplifyError::kWorkLimit) return Error::kWorkLimit;
+        return Error::kFlow;
+      }
+      const auto& identities = std::get<ValueIdentities>(identified);
+      admit(identities.allocated_bytes, 1); step(identities.work);
+      struct Home { ValueId value; OpId creation; };
+      struct Definition {
+        OpId operation, creation;
+        ValueId home;
+        abc::PoolIndex key;
+        bool retained, method, removed = false;
+      };
+      struct KeyOrder {
+        OpId creation;
+        std::uint32_t original, projected;
+        std::size_t rank;
+      };
+      const auto reserve = [&]<class T>(std::vector<T>& values, std::size_t n) {
+        admit(n, sizeof(T)); values.reserve(n);
+        admit(values.capacity() - n, sizeof(T));
+      };
+      std::vector<Home> homes; reserve(homes, requested.size());
+      std::vector<Definition> entries; reserve(entries, requested.size() + graph.ops.size());
+      for (const auto& site : requested) {
+        step(); if (!site.prototype) continue;
+        const auto home = identities.canonical[site.home.value];
+        homes.push_back({home, site.creation});
+        entries.push_back({site.definition, site.creation, home, site.key, true,
+                           std::holds_alternative<ClassMethodDefinition>(site.members)});
+      }
+      std::sort(homes.begin(), homes.end(), [&](const auto& a, const auto& b) {
+        step(); return a.value < b.value;
+      });
+      homes.erase(std::unique(homes.begin(), homes.end(), [&](const auto& a, const auto& b) {
+        step(); if (a.value == b.value) require(a.creation == b.creation);
+        return a.value == b.value;
+      }), homes.end());
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        step(); const auto& op = graph.ops[i];
+        const auto* write = std::get_if<ValueOwnWrite>(&op.operation);
+        if (op.life != ValueLife::kLive || result.owners[i] || !write ||
+            write->kind != OwnWriteKind::kStore || write->name_setting != PropertyNameSetting::kNone ||
+            op.result || op.use_count != 2) continue;
+        const auto& base = graph.uses[op.first_use.value];
+        const auto& stored = graph.uses[op.first_use.value + 1];
+        const auto* value = std::get_if<ValueId>(&base.operand);
+        const auto* rhs = std::get_if<ValueId>(&stored.operand);
+        if (!value || base.role != OperandRole::kBase || stored.role != OperandRole::kStoredValue ||
+            (rhs && !graph.values[rhs->value].domain.IsLanguage())) continue;
+        const auto home = identities.canonical[value->value];
+        const auto found = std::lower_bound(homes.begin(), homes.end(), home,
+            [&](const auto& a, auto b) { step(); return a.value < b; });
+        if (found == homes.end() || found->value != home) continue;
+        entries.push_back({OpId{static_cast<std::uint32_t>(i)}, found->creation,
+                           home, write->name, false, false});
+      }
+      std::sort(entries.begin(), entries.end(), [&](const auto& a, const auto& b) {
+        step(); return std::tuple(a.creation, a.key.value, order.position[a.operation.value]) <
+                       std::tuple(b.creation, b.key.value, order.position[b.operation.value]);
+      });
+      std::vector<KeyOrder> keys; reserve(keys, entries.size());
+      for (std::size_t begin = 0; begin < entries.size();) {
+        std::size_t end = begin;
+        std::optional<OpId> overwrite;
+        while (end < entries.size() && entries[end].creation == entries[begin].creation &&
+               entries[end].key == entries[begin].key) {
+          step(); if (entries[end].method) overwrite = entries[end].operation;
+          ++end;
+        }
+        std::optional<std::uint32_t> projected;
+        for (std::size_t at = begin; at < end; ++at) {
+          step(); auto& entry = entries[at];
+          if (!entry.retained && overwrite) {
+            const auto& last = graph.ops[overwrite->value];
+            const auto& op = graph.ops[entry.operation.value];
+            // The same pinned StoreOwn descriptor operation is non-observing
+            // on this fresh, unescaped prototype. Static constructor objects
+            // have nonconfigurable builtins and are deliberately not inferred.
+            entry.removed = op.normal == last.normal && op.before_throw == last.before_throw &&
+                op.exceptional == last.exceptional &&
+                order.Before(graph, entry.operation, last.block, last.order);
+          }
+          if (!entry.removed && !projected) projected = order.position[entry.operation.value];
+        }
+        require(projected.has_value());
+        keys.push_back({entries[begin].creation, order.position[entries[begin].operation.value], *projected, 0});
+        begin = end;
+      }
+      // Compare complete first-definition orders, rather than requiring adjacent
+      // writes or a fixed number of overloads. Equality also preserves order
+      // after removing any keys already installed by the class buffer.
+      std::sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
+        step(); return std::tuple(a.creation, a.original) < std::tuple(b.creation, b.original);
+      });
+      for (std::size_t i = 0; i < keys.size(); ++i) { step(); keys[i].rank = i; }
+      std::sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
+        step(); return std::tuple(a.creation, a.projected) < std::tuple(b.creation, b.projected);
+      });
+      for (std::size_t i = 0; i < keys.size(); ++i) { step(); require(keys[i].rank == i, Error::kFlow); }
+      for (const auto& entry : entries) {
+        step(); if (entry.removed) result.owners[entry.operation.value] = entry.creation;
+      }
     }
     const auto owner = [&](std::size_t i) {
       return result.owners[i]         ? result.owners[i]

@@ -5,6 +5,32 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前修复：类原型上被后续方法覆盖的定义（2026-11-14）
+
+- ThemeManager/4375799在4376724的类创建pc155后，访问器安装与方法
+  之间有三次原型自值own store（pc745/752/759），随后同键真实方法
+  覆盖；未归属写入触发ClassDefinitionProjection的效果链拒绝。
+  独立TS重载声明样例复现相同拒绝，生产不按重载语法或名称派发。
+- ProjectClassDefinitions使用公共copy/phi身份和原始效果支配证明同一
+  私有原型的后续真实方法覆盖，并比较删除前后的完整首次定义键顺序。
+  不同原型读取按类owner合并顺序，既有键交错可接受；读/逃逸/错误键、
+  首次插入顺序变化与未证明的静态构造器写入继续拒绝。公共私有效果链、
+  catch/逃逸约束不变，描述符依据已有pinned StoreOwn语义。
+- 新class_overload_writes默认/O0均完整，普通与try内类共76场景差分，
+  3个语义负例。Node stripTypeScriptTypes只擦除oracle的类型/签名语法，
+  原TS/hash/编译命令留档；源码不进入引擎。
+- 构建通过；类初始化原生3/3（1.97s）、扩展别名原生对照通过；固定编译
+  样例21/21（53.473s）。新增覆盖1/200/201/400/800、复制/换寄存器/
+  分块、精确与one-below预算；分块200/400/800工作量253795/508358/
+  1018947。git diff --check通过。
+- ThemeManager越过类初始化错误，目前停在4377434 pc9的
+  BodyEmitError::7 / ObjectBufferError::2。本轮没有新增完整big记录。
+  第二批复验仍7/12完整，原七个完整源码逐字节不变；证据见
+  build/review/codex-big-theme/batch-final/。
+  其余证据同目录父级build-native.log、overwrites-alias.log、fixture.log、
+  native.log、compiled.log、fixed-target/manifest.json及overloads/fixed/。
+  全量big/RSS与暂停语料未恢复，数组晚选择缺口及整体目标仍未完成。
+
 ## 数组构造证明的内部阶段分离（2026-11-14）
 
 - 将Construction的数组身份/游标归属发现提取为DiscoverStorage，返回
