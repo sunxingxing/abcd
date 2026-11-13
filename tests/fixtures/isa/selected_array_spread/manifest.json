@@ -1,0 +1,62 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/selected_array_spread/default.abc",
+      "source": "tests/fixtures/isa/selected_array_spread/source.js",
+      "sha256": "10cb2d5d02ff28714aba66eb85375e10ce49f2dbae1365437d895b1d2e208f81",
+      "source_sha256": "47122cbbdda18cd05bd05c06ef75af248d9fb51cdb615cdd9c0b23cb7180053a",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_array_spread",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/selected_array_spread/default.abc",
+        "tests/fixtures/isa/selected_array_spread/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::ArrayInitializationError",
+            "value": 10
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 392,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/selected_array_spread/O0.abc",
+      "source": "tests/fixtures/isa/selected_array_spread/source.js",
+      "sha256": "b27a11436b6b28bfffc1a1418f55f94116ab963b8c67c667f84ad97798730310",
+      "source_sha256": "47122cbbdda18cd05bd05c06ef75af248d9fb51cdb615cdd9c0b23cb7180053a",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_array_spread",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/selected_array_spread/O0.abc",
+        "tests/fixtures/isa/selected_array_spread/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::ArrayInitializationError",
+            "value": 10
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 392,
+        "reason": "tree_stage"
+      }
+    }
+  ]
+}
