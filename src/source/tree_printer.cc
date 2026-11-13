@@ -453,7 +453,7 @@ class TreePrinter {
   const ClassNames& Names() const {return enclosing_names_?*enclosing_names_:class_names_;}
   bool NativeName() const { return family_ && native_names_[current_]; }
   void PrepareNativeNames() {
-    const auto set = [&](ExprId id, NameContext context) {
+    const auto set = [&](ExprId id, NameContext context, ObjectPropertyKind kind) {
       const auto* function = std::get_if<FunctionExpr>(&Tree().expressions[id.value].expression);
       if (!function) return;
       const auto child = std::lower_bound(owners_.begin(), owners_.end(), function->child,
@@ -461,6 +461,9 @@ class TreePrinter {
       if (child == owners_.end() || child->owner != function->child) throw Error::kUnsupportedContext;
       const auto& target = family_->members[child->member].tree;
       const auto expected = ContextName(context);
+      const std::u16string_view prefix = kind == ObjectPropertyKind::kGetter ? u"get " :
+          kind == ObjectPropertyKind::kSetter ? u"set " : u"";
+      Step(prefix.size());
       if (target.inferred_name)
         Step(std::min(target.names[target.inferred_name->value].size(), expected.size()) + 1);
       const bool property = std::holds_alternative<PropertyInferredName>(context) || std::holds_alternative<ComputedPropertyInferredName>(context);
@@ -469,7 +472,8 @@ class TreePrinter {
         throw Error::kUnsupportedContext;
       native_names_[child->member] = target.inferred_name && !target.self &&
           target.invocation == InvocationForm::kDeclared &&
-          (property || target.names[target.inferred_name->value] == expected);
+          (property || (std::u16string_view(target.names[target.inferred_name->value]).starts_with(prefix) &&
+              std::u16string_view(target.names[target.inferred_name->value]).substr(prefix.size()) == expected));
     };
     // ECMA IsAnonymousFunctionDefinition/NamedEvaluation belongs to the actual
     // expression destination. Identifier bindings and own data properties infer
@@ -483,12 +487,12 @@ class TreePrinter {
     // Omitted stores must never override the name at the surviving occurrence.
     for (std::size_t i = 0; i < family_->members.size(); ++i) {
       current_ = i;
-      struct Destination { ExprId expression; NameContext name; };
+      struct Destination { ExprId expression; NameContext name; ObjectPropertyKind kind; };
       std::vector<Destination> pending; Array(pending, Tree().expressions.size());
       std::size_t count = 0;
-      const auto push = [&](ExprId expression, NameContext name = {}) {
+      const auto push = [&](ExprId expression, NameContext name = {}, ObjectPropertyKind kind = ObjectPropertyKind::kData) {
         Step(); if (count >= pending.size()) throw Error::kUnsupportedContext;
-        pending[count++] = {expression, name};
+        pending[count++] = {expression, name, kind};
       };
       for (const auto& parameter : Tree().parameters) {
         Step(); if (parameter.initializer) push(*parameter.initializer, Tree().symbols[parameter.symbol.value].name);
@@ -517,13 +521,13 @@ class TreePrinter {
         if(Initializers().transports[id.value])continue;
         if (const auto replacement = Initializers().replacements[id.value]) {push(*replacement); continue;}
         const auto& expression = Tree().expressions[id.value].expression;
-        set(id, destination.name);
+        set(id, destination.name, destination.kind);
         if (const auto* object = std::get_if<ObjectExpr>(&expression)) {
           for (std::uint32_t p = 0; p < object->properties.count; ++p) {
             const auto& property = Tree().properties[object->properties.first + p];
             if (property.computed_key) push(*property.computed_key);
             push(property.value, property.computed_key ? NameContext{ComputedPropertyInferredName{}} : object->kind == AggregateKind::kObject && property.key ? (property.name_setting == analysis::PropertyNameSetting::kPropertyKey ?
-                NameContext{PropertyInferredName{*property.key}} : NameContext{*property.key}) : NameContext{});
+                NameContext{PropertyInferredName{*property.key}} : NameContext{*property.key}) : NameContext{}, property.kind);
           }
         } else VisitExpressionChildren(Tree(), expression, [&](ExprId child) {
           NameContext name;
@@ -1478,7 +1482,7 @@ class TreePrinter {
     const PropertyId id{cursor.range.first + cursor.index};
     const auto& property = Tree().properties[id.value];
     Result().properties[id.value].begin = written_;
-    if (property.method) {
+    if (property.kind != ObjectPropertyKind::kData) {
       const auto* function = std::get_if<FunctionExpr>(&Tree().expressions[property.value.value].expression);
       if (!family_ || !function || cursor.kind != AggregateKind::kObject || !property.key ||
           property.computed_key || property.effect != ObjectPropertyEffect::kDefine)
@@ -1486,10 +1490,20 @@ class TreePrinter {
       const auto child = std::lower_bound(owners_.begin(), owners_.end(), function->child,
           [&](const auto& item, FunctionOwnerId owner) { Step(); return item.owner < owner; });
       if (child == owners_.end() || child->owner != function->child) throw Error::kUnsupportedContext;
-      const auto callable = family_->members[child->member].tree.callable;
+      const auto& method = family_->members[child->member].tree;
+      const auto callable = method.callable;
+      // Native accessors are synchronous non-generator methods. Setter defaults
+      // are legal; rest parameters and getter parameters are not.
+      if (property.kind == ObjectPropertyKind::kGetter || property.kind == ObjectPropertyKind::kSetter) {
+        const auto count = property.kind == ObjectPropertyKind::kGetter ? 0U : 1U;
+        if (callable != CallableKind::kMethod || method.parameters.size() != count ||
+            (count && method.parameters.front().rest)) throw Error::kUnsupportedContext;
+      }
       Push(ObjectCursor{cursor.range, cursor.index + 1, cursor.kind, cursor.multiline});
       Push(EndProperty{id});
       BeginExpression(property.value);
+      if (property.kind == ObjectPropertyKind::kGetter) Append("get ");
+      if (property.kind == ObjectPropertyKind::kSetter) Append("set ");
       if (callable == CallableKind::kAsyncMethod) Append("async ");
       if (callable == CallableKind::kGeneratorMethod) Append("*");
       const auto& name = Tree().names[property.key->value];

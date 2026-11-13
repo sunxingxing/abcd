@@ -754,6 +754,20 @@ class StructureCheck {
           RequireTree(!frame.prototype, Error::kUnsupportedSyntax);
           frame.prototype = true;
         }
+        switch (property.kind) {
+          case ObjectPropertyKind::kData: break;
+          case ObjectPropertyKind::kMethod:
+          case ObjectPropertyKind::kGetter:
+          case ObjectPropertyKind::kSetter:
+            RequireTree(object->kind == AggregateKind::kObject && property.key &&
+                !property.computed_key && property.effect == ObjectPropertyEffect::kDefine &&
+                property.name_setting == analysis::PropertyNameSetting::kNone &&
+                property.value.value < tree_.expressions.size() &&
+                std::holds_alternative<FunctionExpr>(tree_.expressions[property.value.value].expression),
+                Error::kUnsupportedSyntax);
+            break;
+          default: RequireTree(false, Error::kUnsupportedSyntax);
+        }
         switch (property.name_setting) {
           case analysis::PropertyNameSetting::kNone: break;
           case analysis::PropertyNameSetting::kPropertyKey: {

@@ -4569,3 +4569,17 @@ No register, adjacency, block, name or selection-count condition was added.
 Existing method constants retain their verified child binding. Native tests cover
 200/201/400/800 typed markers, refused source trees and positive primitive/method
 staged-name controls; default/O0 actual fixtures now reach evaluation planning.
+
+
+## Native object accessor syntax (2026-11-14)
+
+Typed getter/setter entries now print native accessor definitions. Grammar
+requirements are distinguished from current representation gaps: getters have
+zero parameters; setters have one non-rest parameter and may use a default.
+Computed accessor keys are not yet represented by this path. No special-key
+exclusion from class members is inherited by ordinary object syntax; tests cover
+constructor, prototype, name, length, __proto__, empty and nonidentifier keys.
+Creation-proven get/set runtime names are required, independently of body syntax.
+Data-write and buffer-method correspondence cannot accept accessor kinds. This
+change supplies syntax only; object installation evaluation/source correspondence
+remains incomplete, and no layout-based recovery gate has been introduced.

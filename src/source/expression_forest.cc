@@ -903,7 +903,7 @@ class ForestBuilder {
       forest_.closure_captures.push_back(forest_.bindings.cells[cell.value]);
     }
     DataProperty result{property.key, Add(FunctionExpr{found->child, captures}, origin), origin};
-    result.method = true;
+    result.kind = ObjectPropertyKind::kMethod;
     return result;
   }
   PropertyRange BufferedProperties(analysis::OpId allocation, const ExpressionConstant& constant, TreeOriginId origin) {

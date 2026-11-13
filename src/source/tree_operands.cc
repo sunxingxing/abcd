@@ -760,6 +760,7 @@ class OperandCheck {
           RequireMeaning(operation.kind==analysis::IndexedDefinition::kOwnStore || operation.kind==analysis::IndexedDefinition::kDefineField,Error::kOperator);
           RequireMeaning(flow_.initializers[i].has_value(), Error::kOperand);
           const auto& property = tree_.properties[flow_.initializers[i]->value];
+          RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
           original_.operations[i].intrinsic_property=flow_.initializers[i];
           const auto expected = std::to_string(operation.index);
           RequireMeaning(property.key && property.key->value < tree_.names.size() &&
@@ -773,6 +774,7 @@ class OperandCheck {
           RequireMeaning((operation.kind == analysis::ObjectMutationKind::kSetPrototype ||
               ObjectSpreads(tree_.identity.contract)) && flow_.initializers[i],Error::kUnsupportedOperation);
           const auto& property=tree_.properties[flow_.initializers[i]->value];
+          RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
           RequireMeaning(!property.key && property.name_setting==analysis::PropertyNameSetting::kNone &&
               property.effect == (operation.kind == analysis::ObjectMutationKind::kSetPrototype ?
                   ObjectPropertyEffect::kSetPrototype : ObjectPropertyEffect::kDefine),Error::kOperator);
@@ -795,6 +797,7 @@ class OperandCheck {
               flow_.initializers[i], Error::kUnsupportedOperation);
           const auto property_id = *flow_.initializers[i];
           const auto& property = tree_.properties[property_id.value];
+          RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
           RequireMeaning(!property.key && property.computed_key && property.effect == ObjectPropertyEffect::kDefine &&
               property.name_setting == operation.name_setting, Error::kOperator);
           original_.operations[i].intrinsic_property = property_id;
@@ -822,6 +825,7 @@ class OperandCheck {
           }
           RequireMeaning(flow_.initializers[i].has_value(), Error::kOperand);
           const auto& property = tree_.properties[flow_.initializers[i]->value];
+          RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
           original_.operations[i].intrinsic_property=flow_.initializers[i];
           RequireMeaning(property.name_setting == operation.name_setting, Error::kOperator);
           const auto* name = std::get_if<NameId>(&constants_.operations[i]);
@@ -991,7 +995,8 @@ class OperandCheck {
               object.properties.count == IterResultConstant::kProperties && op.use_count == IterResultConstant::kProperties, Error::kConstant);
           const auto& value = tree_.properties[object.properties.first];
           const auto& done = tree_.properties[object.properties.first + 1];
-          RequireMeaning(value.key == keys->value && done.key == keys->done, Error::kConstant);
+          RequireMeaning(value.key == keys->value && done.key == keys->done &&
+              value.kind == ObjectPropertyKind::kData && done.kind == ObjectPropertyKind::kData, Error::kConstant);
           InputAt(0, value.value);
           if (BooleanEvaluation(graph_, ResolveEvaluationOperand(evaluation_, input(1)))) InputAt(1, done.value);
           else {
@@ -1033,7 +1038,7 @@ class OperandCheck {
               RequireMeaning(actual_name == source_name, Error::kConstant);
               RequireMeaning(!std::holds_alternative<BufferedAccessorConstant>(source.value), Error::kConstant);
               const bool method = std::holds_alternative<BufferedMethodConstant>(source.value);
-              RequireMeaning(actual.method == method, Error::kConstant);
+              RequireMeaning(actual.kind == (method ? ObjectPropertyKind::kMethod : ObjectPropertyKind::kData), Error::kConstant);
               if (method) {
                 // The next verified binding is this allocation's key ordinal.
                 RequireMeaning(!flow_.defined_properties[object.properties.first + p] &&
@@ -1052,7 +1057,7 @@ class OperandCheck {
                 BufferedLiteral(source.value, actual.value);
             }
             for (auto p = expected->count; p < object.properties.count; ++p) {
-              budget_.Step(); RequireMeaning(!tree_.properties[object.properties.first + p].method, Error::kConstant);
+              budget_.Step(); RequireMeaning(tree_.properties[object.properties.first + p].kind == ObjectPropertyKind::kData, Error::kConstant);
             }
             if constexpr (array) return;
             // A folded own definition may replace only the last buffered

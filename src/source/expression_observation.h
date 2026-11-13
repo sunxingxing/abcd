@@ -280,9 +280,10 @@ inline SourceEffects NormalValueEffects(const TreeExpression& expression,
       return std::holds_alternative<ArraySpreadElement>(node.element) ? CallbackEffects() : allocation;
     } else if constexpr(std::is_same_v<T,EmptyArrayExpr>||std::is_same_v<T,EmptyObjectExpr>||
         std::is_same_v<T,ObjectExpr>||std::is_same_v<T,ArrayExpr>||std::is_same_v<T,FunctionExpr>) {
-      // ObjectExpr contains static own data definitions on a fresh ordinary
-      // aggregate. Children own callback effects; neither inherited setters
-      // nor ToPropertyKey run for these already verified static keys.
+      // Static own data/method/accessor definitions target a fresh ordinary
+      // aggregate. Defining an accessor does not invoke its body. Children
+      // own callback effects; inherited setters and ToPropertyKey do not run
+      // for these already verified static keys.
       return allocation;
     }
     else if constexpr(std::is_same_v<T,AwaitExpr>||std::is_same_v<T,YieldExpr>)return CallbackEffects(L::kSuspension);

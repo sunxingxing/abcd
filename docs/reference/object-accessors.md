@@ -198,3 +198,31 @@ retain their existing verified-child path. Native accessor cases at 200/201/400/
 resolve typed constants but refuse source trees, with positive primitive/method
 controls for staged names. This is representation support, not an accessor
 publication proof.
+
+
+## Native accessor syntax representation
+
+ObjectPropertyKind distinguishes data, method, getter and setter entries. Each
+accessor component owns a FunctionExpr occurrence; combining descriptor updates
+into this ordered syntax remains an upstream proof obligation. The printer
+requires a synchronous non-generator method, zero getter parameters, exactly one
+non-rest setter parameter, and a creation-proven runtime name matching `get ` or
+`set ` plus the key. Setter defaults are legal and preserve native length zero;
+this does not remove the separate member-discovery admission gap.
+
+Structure checks reject accessors on arrays, spreads, prototype setters or
+computed-key/data-name-setting forms that this representation does not support.
+These are explicit representation gaps, not restrictions of JavaScript.
+Data-write operand correspondence requires kData, while existing buffer methods
+require kMethod. Adding syntax does not grant accessor bytecode correspondence.
+The static definition's own effect remains allocation/definition: defining a
+getter does not execute its body, and the fresh object's inherited setters do
+not run.
+
+object_accessor_syntax_test constructs syntax-only families; it is not an ABC
+or capture certificate. Its Node companion checks 20 emitted cases (ten keys,
+ordinary/default setter), including names, arity, descriptor flags, fresh
+function identities, nonconstructibility and `__proto__` prototype preservation.
+Invalid names, arity, rest, async/generator and property forms refuse. Existing
+object-method and fixed compiled-source regressions remain separate evidence.
+The real default/O0 accessor fixtures still refuse in evaluation planning.

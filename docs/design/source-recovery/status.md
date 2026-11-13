@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象访问器原生源码表示（2026-11-14）
+
+- ObjectPropertyKind区分data/method/getter/setter。访问器打印要求同步
+  非generator方法、正确get/set运行时名前缀、getter零参数、setter
+  一个非rest参数；setter默认参数可打印，不沿用成员发现层length限制。
+  Structure显式约束当前静态键表示；普通数据写入对应检查要求kData，
+  buffer普通方法要求kMethod，语法支持不授予ABC访问器恢复资格。
+- abc_structure/abc_semantic及相关原生目标构建通过。
+  新syntax-only family及Node检查20种输出（十种键×普通/默认setter），
+  覆盖名称、length、描述符、不可构造、新函数身份和__proto__原型；
+  错误名称/参数/async/generator/属性形式拒绝。定向6/6（2.17s），含
+  既有object methods、literal plan、iter result与try tree；固定编译
+  样例22/22（68.707s）通过。不是ABC/capture对应证明。
+- 证据build/review/codex-big-object-accessors/syntax-tests.log、
+  syntax-ctest-details.log、syntax-compiled.log及syntax-*-build.log。
+  第二批big复验7/12，七份源码及五项拒绝均与constants-batch一致，
+  见syntax-batch/comparison.json。无新增完整记录。
+  下一步仍需接入对象安装projection、方法求值和descriptor/source对应；
+  default/O0真实访问器样例维持EvaluationShapeError::0拒绝。
+  全量big/RSS及暂停语料未恢复。
+
 ## 对象常量的访问器类型保留（2026-11-14）
 
 - ConstantPropertyValue区分TreeLiteral、BufferedMethodConstant和
