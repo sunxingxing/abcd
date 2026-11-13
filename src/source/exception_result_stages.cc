@@ -178,7 +178,7 @@ void VerifyExceptionResultStages(const ValueProgram& graph, const EvaluationPlan
     }
   }
 }
-ExceptionResultStageIndex IndexExceptionResultStages(const ValueProgram& graph,
+static ExceptionResultStageIndex IndexResultStages(const ValueProgram& graph,
     const EvaluationPlan& plan, WorkBlockId entry, const ExceptionResultStages& proposal,
     TreeCheckBudget& budget) {
   VerifyExceptionResultStages(graph, plan, entry, proposal, budget);
@@ -222,5 +222,24 @@ ExceptionResultStageIndex IndexExceptionResultStages(const ValueProgram& graph,
     result.copies[i] = ExceptionResultWriteId{static_cast<std::size_t>(at - result.writes.begin())};
   }
   return result;
+}
+ExceptionResultStageIndex IndexExceptionResultStages(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::WorkBlockId entry, const ExceptionResultStages& stages,
+    TreeCheckBudget& budget) {
+  auto index = IndexResultStages(graph, plan, entry, stages, budget);
+  if (plan.result_saved) {
+    const auto& expected = plan.result_saved->stages;
+    Need(entry == expected.entry);
+    const auto scheduled = IndexResultStages(graph, plan, expected.entry, expected, budget);
+    Need(index.saved_slots.size() == scheduled.saved_slots.size() && index.writes.size() == scheduled.writes.size());
+    for (std::size_t i = 0; i < index.saved_slots.size(); ++i) {
+      budget.Step(); Need(index.saved_slots[i] == scheduled.saved_slots[i]);
+    }
+    for (std::size_t i = 0; i < index.writes.size(); ++i) {
+      budget.Step(); const auto& a = index.writes[i]; const auto& b = scheduled.writes[i];
+      Need(a.slot == b.slot && a.value == b.value && a.producer == b.producer && a.commit == b.commit);
+    }
+  }
+  return index;
 }
 }  // namespace abcd::source

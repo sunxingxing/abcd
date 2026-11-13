@@ -4340,3 +4340,14 @@ Composition负责事件次序、执行路径、Reference和残余异常前缀。
 当前Build的编号遍历仍属已知构造限制；最终投影读取和源码流尚未接通，方案
 不能直接发布。相关测试：result_saved_composition_test，三个ISA profile及四类
 篡改；实际big和最小fixture方案复核在build/review/codex-big-saved-composition。
+
+### 2026-11-14：共享结果默认发布与源码计数
+
+ResultSavedEvaluation保留原始placement及明确替换，独立组合验证逐项检查实际
+计划；森林、TreeFlow与源码语义共同消费相同正常保存索引。新的保存读取由
+共同支配/组合分析证明，旧predicate snapshot检查只负责其原有placement。
+源码赋值的结果身份只经已验证staged_values映射恢复，不按赋值文本剥离。
+正常保存的对应关系在保守流检查，执行次数与旧prefix保存一样在共同初始化/
+值域求解后检查；TDZ及转换异常不得由私有绑定身份直接排除。计数边界保留
+在线性、有预算的数组中，所有旁路/重复/不终止反例仍由双向边界历史拒绝。
+没有新增样本名称、固定寄存器/PC、块邻接或操作片段条件。

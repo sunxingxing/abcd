@@ -170,6 +170,7 @@ class FlowCheck {
         }
       }
     }
+    Require(!evaluation.result_saved || (exceptions_ && exceptions_->result_stages), Error::kSnapshot);
     if (exceptions_ && exceptions_->result_stages) {
       try {
         flow_.result_stages = IndexExceptionResultStages(graph, evaluation,
@@ -2661,6 +2662,7 @@ std::variant<TreeFlow, TreeFlowError> VerifyExceptionTreeFlow(
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     analysis::SemanticBudget budget, TreeControlCheck control_check, TreeLocation* failure_location, TreeCensusFailure* census) {
-  return VerifyFlow(graph, exceptions.control.skeleton, evaluation, tree, budget, &exceptions, control_check, failure_location, census);
+  const auto staged = WithResultStages(exceptions, evaluation);
+  return VerifyFlow(graph, staged.control.skeleton, evaluation, tree, budget, &staged, control_check, failure_location, census);
 }
 }  // namespace abcd::source

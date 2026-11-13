@@ -2499,8 +2499,9 @@ std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunction
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
     const EvaluationPlan& evaluation, FunctionSyntax syntax,
     ExpressionConstants constants, analysis::SemanticBudget budget, const IncomingCaptureTree* incoming, FunctionSyntax* failed_syntax) {
-  TreeBuilder builder(graph, exceptions.control.skeleton, evaluation,
-      std::move(syntax), constants, budget, incoming, &exceptions);
+  const auto staged = WithResultStages(exceptions, evaluation);
+  TreeBuilder builder(graph, staged.control.skeleton, evaluation,
+      std::move(syntax), constants, budget, incoming, &staged);
   try {
     return builder.Build();
   } catch (Error error) { return error;

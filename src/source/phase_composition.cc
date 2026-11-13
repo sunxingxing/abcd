@@ -114,7 +114,7 @@ class Composition {
     budget.Array(module_ends_, (checked_mode_ || transitive_) && !plan.modules.empty() ? graph.ops.size() : 0);
     for (const auto& module : plan.modules) {
       budget.Step();
-      const bool retained = (checked_mode_ || transitive_) && plan.operations[module.pair.read.value].kind == EvaluationKind::kInline;
+      const bool retained = (checked_mode_ || transitive_) && BeforeResultComposition(plan, module.pair.read.value).kind == EvaluationKind::kInline;
       excluded_[module.pair.read.value] = !retained;
       if (retained) module_ends_[module.pair.read.value] = module.pair.guard;
       if (module.pair.guard) excluded_[module.pair.guard->value] = 1;
@@ -466,7 +466,7 @@ class Composition {
     if ((checked_mode_ || snapshot_reads_) && shape && shape->control == ControlEvaluation::kNormal &&
         shape->Count() == 0 && !op.result && op.normal == LanguageEffect::kNone &&
         op.before_throw == LanguageEffect::kNone && !EvaluationMayThrow(graph_, plan_, id)) return false;
-    return PhaseCorridors::Event(op, plan_.operations[id.value]);
+    return PhaseCorridors::Event(op, BeforeResultComposition(plan_, id.value));
   }
   // An unregistered root keeps its original placements: walk its tree through
   // existing edges and undo every new edge met. Each child cut off this way is
@@ -508,12 +508,12 @@ class Composition {
     bool added = false;
   };
   bool Committed(OpId branch) const {
-    return plan_.operations[branch.value].kind == EvaluationKind::kLogicalValue &&
+    return BeforeResultComposition(plan_, branch.value).kind == EvaluationKind::kLogicalValue &&
         (branch.value >= plan_.phase_children.size() || !plan_.phase_children[branch.value]);
   }
   bool StatementRoot(OpId id) const {
     const auto& op = graph_.ops[id.value];
-    const auto& placement = plan_.operations[id.value];
+    const auto& placement = BeforeResultComposition(plan_, id.value);
     return op.life == ValueLife::kLive &&
         (placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kPhiInput ||
          (placement.kind == EvaluationKind::kInitializer && id.value < plan_.literal_fields.members.size() &&
@@ -531,7 +531,7 @@ class Composition {
         return {EvaluationKind::kPredicateSnapshot, overlay_[op.value], TemporaryReason::kMultipleUses};
       return {EvaluationKind::kInline, overlay_[op.value], {}};
     }
-    return plan_.operations[op.value];
+    return BeforeResultComposition(plan_, op.value);
   }
   bool Owned(OpId producer) const {
     return (producer.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[producer.value]) ||
@@ -558,7 +558,7 @@ class Composition {
                : nullptr;
   }
   bool Eligible(OpId producer, OpId consumer, UseId use) const {
-    const auto& placement = plan_.operations[producer.value];
+    const auto& placement = BeforeResultComposition(plan_, producer.value);
     if (overlay_[producer.value] && overlay_[producer.value] != use) return false;
     // Keep the repaired invocation at its original execution root. A later
     // statement/decision is a separate obligation; do not extend this repair
@@ -591,7 +591,7 @@ class Composition {
         const auto* owner = std::get_if<OpId>(&occurrence.owner);
         if (!owner) return false;
         const auto& op = graph_.ops[owner->value];
-        const auto kind = plan_.operations[owner->value].kind;
+        const auto kind = BeforeResultComposition(plan_, owner->value).kind;
         if (kind == EvaluationKind::kAlias) {
           if (!op.result || count == std::size(pending)) return false;
           pending[count++] = *op.result; continue;
@@ -607,7 +607,7 @@ class Composition {
   // producer (actual inline edge, or in kBuild a newly eligible root), or
   // external (receiver, snapshot, constant).
   Link Edge(OpId consumer, UseId use, bool build) const {
-    if (plan_.operations[consumer.value].kind == EvaluationKind::kGuardedCellRead) return {};
+    if (BeforeResultComposition(plan_, consumer.value).kind == EvaluationKind::kGuardedCellRead) return {};
     const auto& occurrence = graph_.uses[use.value];
     if (IsMemberReceiver(graph_, plan_, occurrence)) return {};
     const auto operand = ResolveEvaluationOperand(plan_, occurrence.operand);
@@ -615,7 +615,7 @@ class Composition {
     if (!value) return {};
     if (value->value < plan_.logical_values.size() && plan_.logical_values[value->value]) {
       const auto branch = *plan_.logical_values[value->value];
-      if (Committed(branch) && region_of_[branch.value] && plan_.operations[branch.value].consumer == use)
+      if (Committed(branch) && region_of_[branch.value] && BeforeResultComposition(plan_, branch.value).consumer == use)
         return {branch};
     }
     const auto result = EvaluationProducer(graph_, plan_, use);
@@ -811,9 +811,56 @@ class Composition {
   std::uint32_t stamp_ = 0;
 };
 }  // namespace
+OpEvaluation BeforeResultComposition(const EvaluationPlan& plan, std::size_t operation) {
+  if (!plan.result_saved) return plan.operations[operation];
+  Require(plan.result_saved->original.size() == plan.operations.size() && operation < plan.operations.size());
+  return plan.result_saved->original[operation];
+}
+void ApplyResultSavedExpressions(const ValueProgram& graph, EvaluationPlan& plan,
+    const ExceptionResultStages& stages, const ResultSavedComposition& proposal, TreeCheckBudget& budget) {
+  Require(!plan.result_saved && !proposal.roots.empty());
+  (void)VerifyResultSavedExpressions(graph, plan, stages, proposal, budget);
+  ResultSavedEvaluation saved;
+  saved.stages.revision = stages.revision; saved.stages.cfg_revision = stages.cfg_revision;
+  saved.stages.entry = stages.entry;
+  const auto copy = [&](auto& to, const auto& from) {
+    budget.Array(to, from.size());
+    for (std::size_t i = 0; i < from.size(); ++i) { budget.Step(); to[i] = from[i]; }
+  };
+  copy(saved.stages.slots, stages.slots); copy(saved.stages.writes, stages.writes);
+  copy(saved.composition.roots, proposal.roots); copy(saved.composition.operands, proposal.operands);
+  copy(saved.original, plan.operations);
+  const auto storage = saved.stages.slots.capacity() * sizeof(ExceptionResultStageStatus) +
+      saved.stages.writes.capacity() * sizeof(ExceptionResultStage) +
+      saved.composition.roots.capacity() * sizeof(OpId) +
+      saved.composition.operands.capacity() * sizeof(ResultSavedOperand) +
+      saved.original.capacity() * sizeof(OpEvaluation);
+  Require(storage <= std::numeric_limits<std::size_t>::max() - plan.allocated_bytes);
+  // All allocations and verification precede the atomic schedule replacement.
+  plan.result_saved.emplace(std::move(saved)); plan.allocated_bytes += storage;
+  for (const auto& operand : plan.result_saved->composition.operands)
+    plan.operations[operand.producer.value] = operand.placement;
+}
+std::vector<std::uint8_t> VerifyResultSavedEvaluation(const ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  if (!plan.result_saved) return {};
+  const auto& saved = *plan.result_saved;
+  Require(plan.flow == EvaluationFlow::kPhased && saved.original.size() == graph.ops.size() &&
+      plan.operations.size() == graph.ops.size() && !saved.composition.roots.empty());
+  std::vector<std::optional<OpEvaluation>> replacements;
+  budget.Array(replacements, graph.ops.size());
+  for (const auto& operand : saved.composition.operands) {
+    budget.Step(); Require(operand.producer.value < graph.ops.size() && !replacements[operand.producer.value]);
+    replacements[operand.producer.value] = operand.placement;
+  }
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    budget.Step(); Require(plan.operations[i] == replacements[i].value_or(saved.original[i]));
+  }
+  return VerifyResultSavedExpressions(graph, plan, saved.stages, saved.composition, budget);
+}
 ResultSavedComposition PlanResultSavedExpressions(const ValueProgram& graph, const EvaluationPlan& plan,
     const ExceptionResultStages& normal, TreeCheckBudget& budget) {
-  Require(plan.flow == EvaluationFlow::kPhased);
+  Require(plan.flow == EvaluationFlow::kPhased && !plan.result_saved);
   Composition proof(graph, plan, budget, false, true, &normal);
   std::vector<std::pair<OpId, UseId>> edges;
   budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
@@ -825,7 +872,7 @@ ResultSavedComposition PlanResultSavedExpressions(const ValueProgram& graph, con
   }
   proof.Account(); return result;
 }
-void VerifyResultSavedExpressions(const ValueProgram& graph, const EvaluationPlan& plan,
+std::vector<std::uint8_t> VerifyResultSavedExpressions(const ValueProgram& graph, const EvaluationPlan& plan,
     const ExceptionResultStages& normal, const ResultSavedComposition& proposal, TreeCheckBudget& budget) {
   Require(plan.flow == EvaluationFlow::kPhased);
   Composition proof(graph, plan, budget, false, true, &normal); proof.Load(proposal.operands);
@@ -837,7 +884,7 @@ void VerifyResultSavedExpressions(const ValueProgram& graph, const EvaluationPla
     }
   }
   for (const auto& operand : proposal.operands) { budget.Step(); Require(covered[operand.producer.value]); }
-  proof.Account();
+  proof.Account(); return covered;
 }
 static void ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget, bool transitive) {
   if (plan.flow != EvaluationFlow::kPhased || (!transitive && plan.phase_selections.empty() && MemberUpdates(plan).updates.empty() && plan.literal_fields.objects.empty())) return;
@@ -936,7 +983,8 @@ void ComposeCheckedCalls(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
 std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, const EvaluationPlan& plan,
     TreeCheckBudget& budget) {
   std::vector<std::uint8_t> mask;
-  if (plan.phase_compositions.empty() && plan.checked_compositions.empty()) return mask;
+  if (plan.phase_compositions.empty() && plan.checked_compositions.empty())
+    return VerifyResultSavedEvaluation(graph, plan, budget);
   Require(plan.flow == EvaluationFlow::kPhased);
   budget.Array(mask, graph.ops.size());
   Composition proof(graph, plan, budget, false, true);
@@ -968,6 +1016,8 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     budget.Step();
     if (plan.operations[pair.read.value].kind == EvaluationKind::kInline) Require(mask[pair.read.value] && mask[pair.guard.value]);
   }
+  const auto saved = VerifyResultSavedEvaluation(graph, plan, budget);
+  if (!saved.empty()) for (std::size_t i = 0; i < mask.size(); ++i) { budget.Step(); mask[i] |= saved[i]; }
   return mask;
 }
 }  // namespace abcd::source

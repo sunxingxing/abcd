@@ -172,7 +172,7 @@ SUITES = {'cell_assignment_values': 'cell_assignment_values.mjs',
 class CompiledSources(unittest.TestCase):
  def test_phased_shared_call_boundary(self):
   # A shared argument changes the catch snapshot only after its producer
-  # succeeds. Pin the current typed gap; never count this refusal as recovery.
+  # succeeds. Both compiler profiles must now recover executable source.
   manifest=json.loads((ROOT/'tests/fixtures/isa/phased_shared_call_results/manifest.json').read_text())
   harness=ROOT/'tests/integration/phased_shared_call_results.mjs'
   with tempfile.TemporaryDirectory() as temporary:
@@ -185,11 +185,6 @@ class CompiledSources(unittest.TestCase):
      subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
      records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
      self.assertEqual(len(records),1);record=records[0]
-     if record['source_status']==3:
-      failure=record['source_failure'];expected=fixture['expected_refusal']
-      for key in ('method','pc','reason','causes'):self.assertEqual(failure[key],expected[key])
-      self.assertFalse(record.get('source_complete'));self.assertNotIn('source',record)
-      continue
      self.assertEqual(record['source_status'],0)
      emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      observed=json.loads(subprocess.check_output(['node',harness,source,emitted],text=True,timeout=60))

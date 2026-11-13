@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：共享结果默认源码恢复（2026-11-14）
+
+- ResultSavedEvaluation将原始placement、正常保存和组合替换接入默认求值规划；
+  独立验证核对全部实际placement，森林、TreeFlow及语义检查消费相同保存索引。
+  真实源码的读取可用性、保存身份、执行次数及异常状态仍重新验证。
+- 修复变量恢复的证明时机：正常保存对应关系保留在保守流，执行次数等待共同
+  初始化/值域求解后的实际完成边。没有将私有赋值一概视为不抛出；旁路、重复、
+  不终止及少一预算反例仍保留，新增保守异常边不能提前通过计数的回归。
+- big记录3956114（bytebuffer.mjs，133个方法）现在完整生成4,101行源码，
+  source_status=0、source_complete=true，Node语法通过；原阻塞方法3958840已
+  越过调用及打印拒绝。这里只确认定向记录，不将历史全量计数直接加一。
+- 真实default/O0配对ABC均必须完整输出并通过各360场景Node差分；旧拒绝只
+  留作历史证据。三个ISA的base/copy/split生成源码通过3,888场景及三类负例；
+  原正常保存1,440场景差分继续通过。catch读取共享值的旧拒绝变体也通过完整
+  树/语义/变量恢复；callee之后再次被读取的引用缺口继续拒绝。
+- CMake目标构建通过；4/4固定编译源码回归64.557秒；相关原生/生成源码回归
+  11/11通过（15.50秒），见同目录final-ctest.log。git diff --check通过。证据目录：
+  `build/review/codex-big-saved-tree/`，目标输出为`big-solved/`。
+- 未运行全量big导出/RSS或暂停的广泛语料；全库完成数仍使用最后一次全量
+  验证基线。仍需推进其他拒绝及实例字段、全局变量、完整签名/函数体集成门槛，
+  本记录完成不等于big.abc整体完成。
+
 ## 当前推进：共享结果保存进入组合规划（2026-11-14）
 
 - 新增显式PlanResultSavedExpressions及独立VerifyResultSavedExpressions，在原有

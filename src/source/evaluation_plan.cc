@@ -1097,6 +1097,57 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   }
   return fallback;
 }
+std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
+    const analysis::ValueProgram& graph, EvaluationPlan plan, analysis::SemanticBudget allowance,
+    const ForOfEvaluationInput* for_of) {
+  if (plan.work > allowance.work) return Error::kWorkLimit;
+  if (plan.allocated_bytes > allowance.bytes) return Error::kResourceLimit;
+  const auto base_bytes = plan.allocated_bytes;
+  bool unmet = false;
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    if (plan.work == allowance.work) return Error::kWorkLimit;
+    ++plan.work; const analysis::OpId call{static_cast<std::uint32_t>(i)};
+    if (NeedsMemberReference(graph, plan, call))
+      if (const auto property = MemberProperty(graph, plan, call)) unmet |= !MemberReferenceInline(graph, plan, call, *property);
+  }
+  if (!unmet) return plan;
+  // Keep a downstream grant if a rejected sub-proof cannot report partial work.
+  // No completed schedule is retried; source publication still runs fresh flow.
+  const auto grant = (allowance.work - plan.work) / 2;
+  TreeCheckBudget checked({allowance.bytes - base_bytes, grant});
+  const auto restore = [&] {
+    if (plan.result_saved) {
+      plan.operations = std::move(plan.result_saved->original);
+      plan.result_saved.reset(); plan.allocated_bytes = base_bytes;
+    }
+  };
+  try {
+    // VerifyPhasedValueFlow's imported ABI has its invocation at block zero.
+    // Arbitrarily numbered explicit proposals supply their entry separately.
+    constexpr analysis::WorkBlockId kImportedEntry{};
+    const auto stages = BuildExceptionResultStages(graph, plan, kImportedEntry, checked);
+    const auto proposal = PlanResultSavedExpressions(graph, plan, stages, checked);
+    if (!proposal.roots.empty()) {
+      ApplyResultSavedExpressions(graph, plan, stages, proposal, checked);
+      const auto verified = VerifyPhasedEvaluationPlan(graph, plan, checked.Remaining(), for_of);
+      if (const auto* failure = std::get_if<EvaluationFailure>(&verified)) throw *failure;
+      checked.Step(std::get<std::uint64_t>(verified));
+    }
+    plan.work += checked.Work() * 2;
+    return plan;
+  } catch (const EvaluationFailure& failure) {
+    restore();
+    if (failure == Error::kResourceLimit || failure == Error::kWorkLimit) return failure;
+  } catch (Error error) {
+    restore(); if (error == Error::kResourceLimit || error == Error::kWorkLimit) return error;
+  } catch (TreeStructureError error) {
+    restore();
+    if (error == TreeStructureError::kResourceLimit) return Error::kResourceLimit;
+    if (error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
+  plan.work += grant; return plan;
+}
 }  // namespace
 std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
@@ -1170,7 +1221,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     if (const auto property = MemberProperty(graph, *prior, call))
       unmet |= !MemberReferenceInline(graph, *prior, call, *property);
   }
-  if (!unmet || !has_staging) { prior->work = budget.work - remaining.work; return expanded; }
+  if (!unmet || !has_staging) {
+    prior->work = budget.work - remaining.work;
+    if (!unmet) return expanded;
+    return FinishResultSavedEvaluation(graph, std::move(*prior), budget, for_of);
+  }
   // Keep the located legacy refusal if a uniform snapshot cannot close. Both
   // live arenas are admitted. Known failed-proof work is charged exactly;
   // failures without a complete work report consume their full reserved quota.
@@ -1187,11 +1242,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       PhasePrefixDomain::kSelection, ExceptionStageDomain::kUniform, &stage_work, &exact_stage_cost);
   if (auto* plan = std::get_if<EvaluationPlan>(&staged)) {
     plan->work = budget.work - remaining.work + plan->work * 2;
-    return staged;
+    return FinishResultSavedEvaluation(graph, std::move(*plan), {budget.bytes - prior->allocated_bytes, budget.work}, for_of);
   }
   const auto failure = std::get<EvaluationFailure>(staged);
   if (failure == Error::kResourceLimit || failure == Error::kWorkLimit) return staged;
   prior->work = budget.work - remaining.work + stage_work * (exact_stage_cost ? 2 : 1);
-  return expanded;
+  return FinishResultSavedEvaluation(graph, std::move(*prior), budget, for_of);
 }
 }  // namespace abcd::source

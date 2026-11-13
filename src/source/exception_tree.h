@@ -7,7 +7,7 @@
 namespace abcd::source {
 struct ExceptionResultStages;
 // Borrowed for this construction/verification call; fresh TreeFlow owns its
-// derived index. Explicit opt-in until shared-use scheduling is integrated.
+// derived index. Committed shared-use plans supply this view automatically.
 struct ResultStageTreeInput {
   const ExceptionResultStages& stages;
   analysis::WorkBlockId entry;
@@ -21,6 +21,15 @@ struct ExceptionTreeInput {
   std::optional<ForOfEvaluationInput> for_of;
   std::optional<ResultStageTreeInput> result_stages;
 };
+// The evaluation plan owns normal checkpoints for a committed saved-result
+// composition. Explicit caller input remains authoritative and is compared
+// canonically by IndexExceptionResultStages during construction/verification.
+inline ExceptionTreeInput WithResultStages(const ExceptionTreeInput& input, const EvaluationPlan& plan) {
+  auto result = input;
+  if (plan.result_saved && !result.result_stages)
+    result.result_stages.emplace(ResultStageTreeInput{plan.result_saved->stages, plan.result_saved->stages.entry});
+  return result;
+}
 // Resolve projection provenance at the AST boundary. A projected arc number is
 // never an original EdgeId; a try-wrapper continuation has no bytecode edge.
 inline std::optional<TreeOrigin> ExceptionArcOrigin(const ExceptionTreeInput& input,
