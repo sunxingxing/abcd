@@ -15,13 +15,18 @@ struct ResolvedSyntax {
   std::vector<ExpressionConstant> operations;
   std::optional<TextId> number_type_text;
   std::vector<ConstantProperty> properties;
+  // Caller-owned plan outlives View construction and independent checking.
+  const ObjectDescriptorPlan* object_descriptors = nullptr;
+  std::vector<NameId> object_keys;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   // Take this view before moving syntax to the tree builder; retain operation
   // and property arenas until that synchronous construction/checking finishes.
   [[nodiscard]] ExpressionConstants View() const {
-    return {operations, syntax.names.size(), syntax.texts.size(),
+    ExpressionConstants result{operations, syntax.names.size(), syntax.texts.size(),
         number_type_text, properties};
+    result.object_descriptors = object_descriptors; result.object_keys = object_keys;
+    return result;
   }
 };
 enum class SyntaxResolutionError : std::uint8_t {
@@ -51,6 +56,7 @@ ResolveFunctionSyntax(
     FunctionOwnerId owner, analysis::SemanticBudget budget = {},
     std::span<const SignatureString> signature = {},
     const CellPlan* cells = nullptr,
-    const analysis::ValueEnvironments* environments = nullptr);
+    const analysis::ValueEnvironments* environments = nullptr,
+    const ObjectDescriptorPlan* object_descriptors = nullptr);
 }  // namespace abcd::source
 #endif

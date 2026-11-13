@@ -102,7 +102,8 @@ class FamilyTrees {
               phase ? phase->Phases().CellEnvironments()
                     : (function.Normal().values.environments
                            ? &*function.Normal().values.environments
-                           : nullptr)));
+                           : nullptr),
+              member.object_descriptors ? &*member.object_descriptors : nullptr));
       if (modules_ && !modules_->ForOwner(file_, index_.methods[context.Position().value].owner_offset) &&
           modules_->Attributes(file_, index_.methods[context.Position().value].owner_offset) && GlobalScripts(context.Identity().contract))
         syntax.syntax.script_record = index_.methods[context.Position().value].owner_offset;

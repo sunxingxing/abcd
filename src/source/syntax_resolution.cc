@@ -1,3 +1,4 @@
+#include "object_descriptor_file.h"
 #include "concurrent_completion.h"
 #include "syntax_resolution.h"
 #include "rest_ownership.h"
@@ -23,7 +24,8 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
     FunctionOwnerId owner, analysis::SemanticBudget budget,
     std::span<const SignatureString> signature, const CellPlan* cells,
-    const analysis::ValueEnvironments* environments) {
+    const analysis::ValueEnvironments* environments,
+    const ObjectDescriptorPlan* object_descriptors) {
   try {
     auto bytes = budget.bytes;
     auto work = budget.work;
@@ -82,6 +84,20 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
     syntax.home_object = context.ClassContext() ? HomeObjectBinding::kClass : HomeObjectBinding::kNone;
     syntax.names = std::move(constants.names);
     syntax.texts = std::move(constants.texts);
+    if (object_descriptors) {
+      Require(object_descriptors->revision == graph.revision, Error::kContext);
+      const auto count = object_descriptors->state.properties.size();
+      Require(count <= std::numeric_limits<std::uint32_t>::max() - syntax.names.size(), Error::kResourceLimit);
+      reserve(syntax.names, syntax.names.size() + count);
+      reserve(result.object_keys, count);
+      for (const auto& property : object_descriptors->state.properties) {
+        step(1 + property.key.size()); admit(property.key.size() + 1, sizeof(char16_t));
+        result.object_keys.push_back({static_cast<std::uint32_t>(syntax.names.size())});
+        const auto& stored = syntax.names.emplace_back(property.key);
+        admit(stored.capacity() - stored.size(), sizeof(char16_t));
+      }
+      result.object_descriptors = object_descriptors;
+    }
     // Method runtime names do not introduce a named-function self binding. An
     // object-literal method keeps its runtime name only so shorthand printing
     // can require it to equal the key (no self binding is derived from it).

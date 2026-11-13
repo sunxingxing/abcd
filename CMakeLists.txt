@@ -2172,6 +2172,17 @@ if(BUILD_TESTING)
       $<TARGET_FILE:object_creation_context_test>
       /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc)
   endif()
+  add_executable(object_forest_test tests/unit/source/object_forest_test.cc)
+  target_include_directories(object_forest_test PRIVATE tests/support)
+  target_link_libraries(object_forest_test PRIVATE abcd_source)
+  add_test(NAME object_forest_test COMMAND object_forest_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/buffered_object_accessors)
+  if(Python3_Interpreter_FOUND AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    add_test(NAME object_forest_scale_test COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_creation_context_scale_test.py
+      $<TARGET_FILE:object_forest_test>
+      /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc)
+  endif()
   add_executable(object_property_order_test tests/unit/source/object_property_order_test.cc)
   target_include_directories(object_property_order_test PRIVATE tests/support)
   target_link_libraries(object_property_order_test PRIVATE abcd_source)
