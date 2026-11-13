@@ -5476,3 +5476,31 @@ Native tests cover copies, register choices, split control paths, nested lazy
 selection, invalid comma order/hoisting, exact/short budgets and 200/201/400/800.
 The larger nested 800-group fixture verifies refusal at 128 MiB, then measures
 scaling with a separate 256 MiB test budget; production budgets are unchanged.
+
+### Shared catch ownership after Reference composition
+
+`IndexPhaseInlineRoots` intentionally reconstructs pre-fusion ownership for
+selection discovery. It therefore restores callee and earlier argument roots
+that have since been certified as native operands by `phase_references`.
+Using those old roots alone in `BuildExceptionCopyEmission` splits a single
+native call into competing snapshot groups; the later group's statement save
+can overwrite the expected callee snapshot before any call operand evaluates.
+
+Before resolving the shared-stage ownership forest, include every certified
+Reference consumer edge from the typed use table. This is the same current
+operand ownership already checked by the phase verifier, including nested call
+ancestors and earlier arguments. No callee wrapper, opcode sequence, names or
+fixed graph shape is introduced. The existing forest cycle check, uniform
+snapshot interning, value availability, dominance and handler checks still gate
+formation. Independent source-flow checks retain exact saved definitions and
+execution counts; this change does not authorize effect movement or equate
+values from different dynamic executions.
+
+The additional pass costs O(R) for R Reference table entries, bounded by the
+operation count, with no new retained storage. Work is charged for every entry.
+The existing functional-forest algorithm resolves parents once; no per-callee
+or per-variable graph search is added. This extends the existing implementation
+and its license, with no new dependency. `phase_composition_test` retains
+200/201/400/800 scaling and adverse snapshot/handler/order checks;
+`call_catch_snapshot` provides four compiler configurations and observable
+runtime equivalence for native call composition.

@@ -82,6 +82,7 @@ sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
 BUILD = ROOT / 'build/regression'
 SUITES = {'selection_catch_snapshot': 'selection_catch_snapshot.mjs',
+          'call_catch_snapshot': 'call_catch_snapshot.mjs',
           'multiple_catch_snapshot': 'multiple_catch_snapshot.mjs',
           'number_catch_snapshot': 'number_catch_snapshot.mjs',
           'decision_catch_snapshot': 'decision_catch_snapshot.mjs',

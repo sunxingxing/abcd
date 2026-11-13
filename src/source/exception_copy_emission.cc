@@ -43,6 +43,19 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   std::vector<OpId> parents;
   budget.Array(parents, graph.ops.size());
   for (std::size_t i = 0; i < parents.size(); ++i) parents[i] = roots[i];
+  // The pre-fusion forest deliberately restores retained References. Their
+  // independently certified current use still owns them after composition;
+  // otherwise callee/earlier-operand snapshots compete inside one expression.
+  // Snapshot equality, availability and dominance remain checked below.
+  Require(plan.phase_references.empty() || plan.phase_references.size() == graph.ops.size());
+  for (std::size_t i = 0; i < plan.phase_references.size(); ++i) {
+    budget.Step(); if (!plan.phase_references[i]) continue;
+    const auto use = *plan.phase_references[i]; Require(use.value < graph.uses.size());
+    const auto* owner = std::get_if<OpId>(&graph.uses[use.value].owner); Require(owner != nullptr);
+    Require(owner->value < roots.size());
+    const auto child = roots[i], parent = roots[owner->value];
+    if (child != parent) parents[child.value] = parent;
+  }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
     Require(plan.cells.has_value());

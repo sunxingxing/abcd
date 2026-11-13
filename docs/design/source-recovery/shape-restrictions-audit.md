@@ -4035,3 +4035,16 @@ operation expression is unchanged; origin, effect order, source availability,
 handler and count checks remain independently enforced. Uncertified local
 staging remains a representation gap. Removing the branch-placement check or
 unconditionally hoisting the save is explicitly not the recovery mechanism.
+
+## Catch ownership of composed References
+
+Shared snapshot groups use current certified `phase_references` consumer edges
+as well as the pre-fusion inline forest. Restoring an old callee boundary is a
+representation artifact, not an independent semantic restriction on native call
+arguments. The additional parent links are resolved by the same functional
+forest and independently reconstructed by the verifier; snapshot equality,
+availability, dominance, handler, reaching definitions and counts are unchanged.
+This avoids prematurely competing saves without wrapping the callee (which can
+lose receiver identity) or treating matching source text/static value IDs as a
+dynamic snapshot proof. Earlier operands, nested calls and arithmetic operands
+use the same typed ownership relation, not new recognized source shapes.
