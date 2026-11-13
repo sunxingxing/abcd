@@ -33,8 +33,19 @@ struct ControlForward {
 };
 struct IteratorScopeControl { IteratorProtocolId protocol; auto operator<=>(const IteratorScopeControl&) const = default; };
 struct SwitchPort { std::uint32_t port; auto operator<=>(const SwitchPort&) const = default; };
-using ControlSynthetic = std::variant<std::monostate, LoopControl, LoopTransfer, ControlForward, SwitchPort, IteratorScopeControl>;
+struct ForwardScopeId { std::uint32_t value; bool operator==(const ForwardScopeId&) const = default; };
+struct RegionControl { ForwardScopeId scope; bool operator==(const RegionControl&) const = default; };
+// An edge exit executes that original edge's transfers before leaving. A block
+// exit is a normal terminal port, never a replacement for return or throw.
+using RegionTransferSource=std::variant<analysis::EdgeId,analysis::WorkBlockId>;
+struct RegionTransfer {
+  ForwardScopeId scope;
+  RegionTransferSource source;
+  bool operator==(const RegionTransfer&) const = default;
+};
+using ControlSynthetic = std::variant<std::monostate, LoopControl, LoopTransfer, ControlForward, SwitchPort, IteratorScopeControl, RegionControl, RegionTransfer>;
 struct SwitchRegions;
+struct ForwardRegions;
 // An original single-entry evaluation path and its ending condition, entered
 // only when the current test misses the shared arm. Original arcs remain in
 // PlacedEdge; a final private fallback stays in the last condition's other arm.
@@ -83,6 +94,7 @@ struct ControlPlan {
   std::vector<ControlLoop> loops;
   std::vector<ControlForward> forwarding;
   std::shared_ptr<const SwitchRegions> switches;
+  std::shared_ptr<const ForwardRegions> forward_regions;
 };
 enum class ControlError : std::uint8_t {
   kInvalidGraph, kRevision, kCycle, kCrossEntry, kUncoveredBlock, kWorkLimit, kResourceLimit,

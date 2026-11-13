@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 共享后续区域：控制计划与独立验证（2026-11-13，Codex）
+
+- 接续 `fbbd4ea3`，新增 `BuildForwardControl` / `VerifyForwardControl`。
+  `RegionControl` 标识标签区域；`RegionTransfer` 区分原边出口与普通终止块出口。
+  原节点和边保持唯一身份，return/throw不变成普通落空；构造、独立验证均为
+  O(V+E)，使用现有ControlQuota。统一VerifyControlPlan入口识别该证明。
+- **尚未启用BuildControlPlan回退，尚未接源码生成**。当前只接受正常单入口DAG，
+  不接循环/异常投影。FunctionTree标签块、精确原边phi赋值和TreeFlow对应关系
+  仍待实现；本次没有新增big.abc完整记录。
+- 111图各覆盖return、普通及混合终止，64种确定性分支分配，
+  **21,312次控制计划执行**逐节点/逐边对照原图；精确/不足预算、错误入口、
+  出口目标/来源/后续及原边所有权变异均通过。原有Node布局执行对照继续通过。
+- 新组件、8项现有控制测试及CLI构建通过；针对性CTest **10/10，10.71秒**。
+  证据：`build/review/codex-big-control-owner/control-final-build.log`、
+  `control-final-test.log`、`control-regression-build.log`。
+  当前CLI SHA256 `6875ecf23dfee436b44e00235178f4ad1dcb97a45ff99a93d1896e4f39f89556`。
+  未重跑big.abc/全语料/RSS，不能用此次组件测试替代端到端验收；
+  已验收输出仍为`9504fef9`的12,295完整/1,624拒绝/55非执行记录。
+
 ## 共享后续区域：前向布局核心（2026-11-13，Codex）
 
 - 接续 `9504fef9`。独立O0样例的共享节点只有跳转，但出边承担phi输入；

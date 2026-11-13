@@ -1,6 +1,7 @@
 #include "control_skeleton.h"
 #include "control_forwarding.h"
 #include "switch_region.h"
+#include "forward_control.h"
 
 #include <array>
 #include <limits>
@@ -369,7 +370,8 @@ std::variant<std::uint64_t, ControlError> VerifyControlPlan(
     Require(graph.phases.empty() && plan.view == ControlViewKind::kNormal, Error::kInvalidGraph);
     ControlQuota quota(budget);
     constexpr ControlNodeId root{0};
-    if (plan.switches) VerifySwitchControl(graph, plan, quota);
+    if (plan.forward_regions) VerifyForwardControl(graph, plan, quota);
+    else if (plan.switches) VerifySwitchControl(graph, plan, quota);
     else if (plan.forwarding.empty())
       VerifyControlRegions(ControlGraphView{graph}, {&root, 1}, plan, quota);
     else VerifyForwardingControl(graph, plan, quota);

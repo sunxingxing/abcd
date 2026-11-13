@@ -1,6 +1,7 @@
 # Forward control regions
 
-Status: layout core implemented and tested; **not connected to decompilation**.
+Status: layout and normal-DAG control-plan construction/verification implemented;
+**not connected to decompilation**.
 This does not resolve the current control ownership refusals or authorize source
 publication. The accepted big.abc output remains the `9504fef9` baseline.
 
@@ -65,10 +66,30 @@ harness executes the **C++ layout**, comparing every original node/edge event
 and injected abrupt completion with a direct graph interpreter. This is a
 layout test, not ABC or full-source semantic acceptance.
 
+## Control-plan construction and verification
+
+`BuildForwardControl` adds typed `RegionControl` wrappers and `RegionTransfer`
+ports without changing the original node/edge identities. An edge-origin port
+exits a forward scope; a block-origin port exits the outer normal-completion
+scope. Return/throw remain original abrupt terminals. Ordinary fallthrough,
+branch arms and lexical scope closure jointly traverse the topological layout.
+`VerifyForwardControl`, dispatched by `VerifyControlPlan`, checks that traversal
+independently: each original node, wrapper and port is owned exactly once,
+wrapper starts/ends match layout positions, and ports match the exact source
+edge or terminal block. Both construction and verification use O(V+E) work and
+storage charged to ControlQuota. Loop and exception projections are not accepted.
+
+The native layout test also builds actual plans for all 111 graphs with abrupt,
+normal and mixed terminals. For each plan, 64 deterministic branch assignments
+compare original node/edge event sequences against direct CFG execution
+(21,312 plan executions). Builder/verifier exact and insufficient budgets and
+corrupt entry, target, source, continuation and edge ownership are checked.
+These tests establish control-plan traversal, not emitted phi-copy semantics.
+
 ## Required integration, still incomplete
 
-- Add typed region wrappers and exits to ControlPlan and its independent region
-  verifier. Keep normal, loop and exception projection identities distinct.
+- Enable the fallback only after FunctionTree and TreeFlow integration below.
+  Keep normal, loop and exception projection identities distinct.
 - Emit labelled BlockStmt/BreakStmt with original edge origins. Emit each edge's
   phi transfer at that exact boundary before the break, including edges that
   share a target or have identical operands.
