@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：整数回退的多phi发生点（2026-11-14）
+
+- 隔离IndexPhiExpressionInputs诊断进一步确认：常量op15有两个真实输入
+  use43/use44，observations.multiple为true；两者都是同一值选择的原始
+  phi边。其他常量op9/op32/op37各有唯一发生点。这解释了仅证明常量
+  无效果、允许跨越PhiTails仍不能恢复的原因；不是尾部支配检查单独阻挡。
+- 试验仅给语言域纯ValueCopy常量豁免尾部可达性，保留独占use条件，
+  default样例仍为相同CallReference拒绝。没有把此试验写入生产源码。
+  删除multiple检查会让现有单consumer表示丢失另一条边，不能作为修复。
+- 下一实现应给每个原始phi边保留可验证的常量发生点。可研究通用纯常量
+  边上重新物化（保留ValueId、原始phi边对应和精确字面量位模式），或扩展
+  源码常量发生点表示。需要独立证明常量无效果/无异常、无内部sentinel、
+  不改变非恒定值的求值次数；批量建立边/使用索引，禁止逐phi遍历全图。
+  原ValueRewrite验证要求图数组尺寸相同，新增边/节点必须有单独的变换
+  证明，不能混入普通ReplaceUse后跳过验证。
+- 本次隔离构建/运行完成；证据为
+  `build/review/codex-big-next-selection/phi-observe-probe.log`与
+  `phi-constant-probed/manifest.json`。未修改生产代码或新增完整记录；
+  工作区除状态记录和原有sample.tar.gz外保持干净，整体目标未完成。
+
 ## 当前推进：整数回退的构造依赖定位（2026-11-14）
 
 - 对4bc2cf1a的独立default样例增加隔离诊断。ConstructionDependencies
