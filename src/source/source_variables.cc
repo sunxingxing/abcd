@@ -20,6 +20,9 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
       budget.Admit(facts.allocated_bytes,1);budget.Step(facts.work);return facts;
     };
     result.nullish=consume(PlanNullishSyntax(tree,budget.Remaining()));
+    const auto nullish_storage=result.nullish.Storage();
+    RequireTree(nullish_storage<=result.nullish.allocated_bytes,TreeStructureError::kOwnership);
+    budget.Release(result.nullish.allocated_bytes-nullish_storage);
     result.loops=consume(PlanLoopSyntax(tree,budget.Remaining(),&result.nullish));
     result.bindings=consume(PlanBindingInitializers(tree,result.loops,result.nullish,budget.Remaining(),original));
     // The binding planner and its revision facts have been destroyed. Keep
