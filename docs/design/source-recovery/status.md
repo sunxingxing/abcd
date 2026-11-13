@@ -5,6 +5,21 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：懒加载模块的ArkTS导出语法（2026-11-14）
+
+- record_tree在选择模块名称语法时纳入ModuleEnclosure::HasLazy；懒加载
+  模块与已有ArkTS输出共用IdentifierName导出规则，保留import lazy，不以
+  eager import替代。之前只有输出文件分类知道lazy，导出发射仍走JS字符串
+  别名路径，导致官方解析拒绝；没有改变普通JS模块拼写。
+- big记录4190413（Image.ets，105方法）重新完整生成，并通过官方es2abc
+  --module --extension=ts --parse-only，退出0。此前734行字符串导出别名
+  语法缺口已消除。这是原样输出的解析验证，不是Ark执行或全库验收。
+- 懒加载集成回归新增导出必须为标识符的检查；既有真实lazy元数据、加载
+  指令、错误phase拒绝和明确标注的Node eager适配差分继续通过。
+  CMake构建通过，lazy_import_cli_test与lazy_module_test为2/2（2.45秒）。
+  证据`build/review/codex-big-literal-call/lazy-*`及`big-lazy-syntax.log`。
+  未恢复全量big/RSS或暂停语料，全库完成数不变；其他反编译拒绝仍待处理。
+
 ## 当前推进：链式调用中的对象字段恢复（2026-11-14）
 
 - LiteralFieldForest的顺序投影保留consumer call自身边界，不再因结果被外层
