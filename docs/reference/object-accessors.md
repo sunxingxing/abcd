@@ -362,3 +362,23 @@ cannot certify them. Independent TreeFlow/original operand/barrier mapping must
 prove native home, capture/scope placement, installation actions and execution
 order before any source is published. Producing these nodes is not a complete
 function or record recovery result.
+
+## Native member placement correspondence
+
+TreeFlow now reconstructs object member placements from actual FunctionExpr
+child identities, original creation origins and installation-property origins.
+A sorted child-binding index and a method-to-installation index avoid repeated
+graph scans and do not assume unique installation origins. Every installed
+getter/setter/method must occur once with the expected kind, allocation owner,
+child binding and lexical-cell symbols. Missing/duplicate methods, wrong kind,
+wrong origins or captures are rejected. A paired installation may have separate,
+nonadjacent properties; its first property is only a representative anchor.
+
+Original projected PC anchors remain checked at their control boundaries.
+TreeFlow additionally records each native method expression and installation
+property, and counts the explicit descriptor object properties separately from
+the old primitive-buffer prefix. It does not trust the forest's initializer map
+or descriptor permutation. Buffer-owned properties remain subject to subsequent
+constant/ordinal checks. The operand publication gate remains: these placement
+facts alone do not prove descriptor key/value correspondence, scope relocation,
+exception timing, or equivalence of reordered allocation/installation effects.

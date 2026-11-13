@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象成员TreeFlow位置对应（2026-11-14）
+
+- 新IndexObjectMemberPlacements从实际FunctionExpr child身份回查原始
+  方法创建，再核对安装属性来源、种类、allocation归属及捕获符号。
+  不信任forest initializer表，不要求origin唯一或配对访问器相邻。
+  原PC锚点仍由控制流验证，额外记录各方法ExprId及安装属性代表位置。
+- TreeFlow把描述符对象的显式属性与旧primitive buffer前缀分别计数。
+  default/O0已越过TreeFlow，当前到达保留的operand发布拒绝：
+  FunctionTreeError9/TreeSemanticError::kUnsupportedOperation(5)，
+  obligation10；描述符键/值、buffer ordinal、异常与效果顺序仍未完成。
+- abc_structure/abc_semantic/object_forest_test构建通过；原生3/3（1.89s），
+  含错误属性种类、child身份、创建来源、捕获符号及精确/少一bytes/work。
+  placement 200/201/400/800 work为19107/19205/38995/79571；规模脚本
+  分别检查forest与placement指标，未拿forest计数代替新增校验的规模证据。
+- 固定编译样例22/22（57.280s）通过。第二批big仍7/12，七份源码
+  逐字节不变，五项拒绝不变。全量big/RSS及暂停语料未恢复。下一步是
+  独立operand与original/recovered效果对应，不能因位置对应成立而直接
+  解除发布关卡。ThemeManager的PC324接收者调用阻塞仍需处理。
+- 证据build/review/codex-big-object-accessors/flow-build.log、flow-native.log、
+  flow-scaling.log、flow-compiled.log、flow-default/、flow-O0/及
+  flow-batch/comparison.json。
+
 ## 对象访问器表达式树接入（2026-11-14）
 
 - ResolvedSyntax批量拥有描述符键NameId，借用同revision计划；forest

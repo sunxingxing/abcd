@@ -1,3 +1,4 @@
+#include "object_member_placements.h"
 #include "assignment_values.h"
 #include "tree_flow.h"
 #include "forward_control.h"
@@ -1651,7 +1652,8 @@ class FlowCheck {
     Require(arrays_seen == 0 && elements_seen == 0, Error::kPlacement);
   }
   void Objects() {
-    std::size_t count = 0;
+    std::vector<std::uint8_t> descriptor_objects;
+    std::size_t count = IndexObjectMemberPlacements(graph_, evaluation_, tree_, flow_, descriptor_objects, budget_);
     std::vector<std::uint8_t> grouped;
     budget_.Array(grouped, graph_.ops.size());
     if (evaluation_.literals) for (const auto& object : evaluation_.literals->objects) {
@@ -1697,11 +1699,12 @@ class FlowCheck {
           }
         }
       }
-      for (std::uint32_t p = syntax->buffered; p < syntax->properties.count; ++p) {
+      const bool descriptor = !descriptor_objects.empty() && descriptor_objects[object.allocation.value];
+      for (std::uint32_t p = syntax->buffered; !descriptor && p < syntax->properties.count; ++p) {
         budget_.Step();
         Require(flow_.defined_properties[syntax->properties.first + p], Error::kPlacement);
       }
-      count += syntax->properties.count;
+      if (!descriptor) count += syntax->properties.count;
     }
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step(); const auto& op = graph_.ops[i];
@@ -1720,6 +1723,7 @@ class FlowCheck {
         continue;
       }
       if (ArrayLiteralFor(evaluation_, {static_cast<std::uint32_t>(i)})) continue;
+      if (!descriptor_objects.empty() && descriptor_objects[i]) continue;
       const auto* allocation = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
       const auto* array = std::get_if<analysis::ValueArrayAllocation>(&op.operation);
       if (op.life != analysis::ValueLife::kLive || !((allocation && allocation->literal) || (array && array->literal))) continue;

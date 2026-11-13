@@ -26,10 +26,13 @@ def main():
                                     check=False, capture_output=True, text=True)
             assert result.returncode == 0, (result.stdout, result.stderr)
             print(result.stdout, end="", flush=True)
-            match = re.search(r"work=(\d+)", result.stdout)
-            assert match, result.stdout
-            work = int(match.group(1))
-            assert previous is None or work < previous * 3, (previous, work)
+            work = {key: int(value) for key, value in
+                    re.findall(r"\b(\w*work)=(\d+)", result.stdout)}
+            assert "work" in work, result.stdout
+            if previous is not None:
+                assert work.keys() == previous.keys(), (previous, work)
+                for key, value in work.items():
+                    assert value < previous[key] * 3, (key, previous, work)
             previous = work
 
 

@@ -1,5 +1,12 @@
 # 按用户要求进行的恢复条件审计
 
+2026-11-14 对象成员位置对应：TreeFlow按实际child owner索引回真实创建，
+再按方法到安装的typed索引核对属性种类、allocation、来源及捕获符号。
+不要求安装origin全局唯一或getter/setter相邻；原PC锚点继续核对控制边界。
+buffer值/键/ordinal及效果与捕获作用域移动仍由后续对应负责，未解除
+operand发布拒绝。方法映射恰好一次是身份义务，不是编译器布局准入。
+
+
 2026-11-14 对象访问器表达式树：forest不再一概拒绝对象成员，要求实际
 同revision描述符计划及求值inventory一致，独立重验事件顺序与键名，
 复用原FunctionBinding/capture构造方法节点。按真实安装position索引，
