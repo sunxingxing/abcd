@@ -4464,3 +4464,13 @@ copy/改名/块分割/链式调用、200/201/400/800、预算及篡改反例通�
 删除两个O(I)缓冲区，既有functional-graph索引仍O(I+U+V)，无额外逐变量
 图遍历。单字段200/201/400/800、copy/块分割/改名、预算和语义反例验证通过。
 完整默认/O0源码差分通过；全量峰值RSS按暂停约束仍未复验。
+
+### 2026-11-14：模块读取不必有独立TDZ guard
+
+LiteralExpression不再把独立guard作为所有模块读取的语言不变量。
+IndexModuleEvaluations的完整live-read census已经验证初始化local与namespace
+无guard结果的语言domain、原始定义和效果；LiteralPlan API要求传入该
+未经改动的完整索引。缺索引仍不能折叠模块读取，有guard时保留配对事件。
+不增加单样例/opcode分支、不改变读写顺序，不增加索引或算法复杂度。
+原生验证1/200/201/400/800与缺证据/非法外部无guard读取、归属/顺序篡改；
+默认/O0 live binding差分通过。全量峰值RSS按暂停约束未复验。

@@ -765,7 +765,14 @@ void ReadOrderBoundaries() {
   }
 }
 void LateModuleProperties(bool print = false) {
-  for (const std::uint32_t count : {1U, 200U, 201U}) {
+  for (const auto module : {ValueModuleRead{ModuleSpace::kExternal, ModuleSlot{0}},
+       ValueModuleRead{ModuleSpace::kLocal, ModuleSlot{0}},
+       ValueModuleRead{ModuleSpace::kExternal, ModuleSlot{0}, ModuleLoading::kOrdinary, ModuleDomain::kOrdinary, true}}) {
+  const bool guarded = module.space == ModuleSpace::kExternal && !module.request_namespace;
+  if (print && !guarded) continue;
+  std::uint64_t previous_work = 0;
+  for (const std::uint32_t count : {1U, 200U, 201U, 400U, 800U}) {
+    if (print && count > 201) continue;
     Fixture fixture;
     fixture.Add(ValueObjectAllocation{}, true, {});
     std::vector<ModuleEvaluation> modules;
@@ -773,22 +780,22 @@ void LateModuleProperties(bool print = false) {
     for (std::uint32_t i = 0; i < count; ++i) {
       const auto read = static_cast<std::uint32_t>(fixture.graph.ops.size());
       const auto value = static_cast<std::uint32_t>(fixture.graph.values.size());
-      fixture.Add(ValueModuleRead{ModuleSpace::kExternal, ModuleSlot{0}}, true, {});
-      fixture.Add(ValueGuard{abcd::abc::PoolIndex{0}}, false, {{OperandRole::kGuardValue, ValueId{value}}});
+      fixture.Add(module, true, {});
+      if (guarded) fixture.Add(ValueGuard{abcd::abc::PoolIndex{0}}, false, {{OperandRole::kGuardValue, ValueId{value}}});
       fixture.Add(ValueNamedRead{abcd::abc::PoolIndex{0}}, true, {{OperandRole::kBase, ValueId{value}}});
       fixture.Add(ValuePropertyRead{}, true, {{OperandRole::kBase, ValueId{value + 1}},
           {OperandRole::kKey, abcd::analysis::IntegerLiteral{static_cast<std::int32_t>(i)}}});
       fixture.Add(ValueOwnWrite{OwnWriteKind::kDefineField, {i}, 0}, false,
           {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, ValueId{value + 2}}});
-      modules.push_back({{OpId{read}, OpId{read + 1}}, {ModuleSpace::kExternal, ModuleSlot{0}}, {{7}, {0}}});
-      for (std::uint32_t j = 0; j < 5; ++j) {
+      modules.push_back({{OpId{read}, guarded ? std::optional{OpId{read + 1}} : std::nullopt}, module, {{7}, {0}}});
+      for (std::uint32_t j = 0; j < (guarded ? 5U : 4U); ++j) {
         auto& op = fixture.graph.ops[read + j];
-        op.normal = op.before_throw = j == 0 ? LanguageEffect::kModuleRead : j == 1 ?
-            LanguageEffect::kGuard : j == 4 ? LanguageEffect::kHeapWrite : LanguageEffect::kHeapRead | LanguageEffect::kUserCode;
+        op.normal = op.before_throw = j == 0 ? LanguageEffect::kModuleRead : guarded && j == 1 ?
+            LanguageEffect::kGuard : j == (guarded ? 4U : 3U) ? LanguageEffect::kHeapWrite : LanguageEffect::kHeapRead | LanguageEffect::kUserCode;
         op.exceptional = ExceptionalCompletion::kMayThrow;
       }
       constants.resize(fixture.graph.ops.size());
-      constants[read + 2] = NameId{0}; constants[read + 4] = NameId{i + 2};
+      constants[read + (guarded ? 2 : 1)] = NameId{0}; constants[read + (guarded ? 4 : 3)] = NameId{i + 2};
     }
     fixture.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, ValueId{0}}});
     auto& graph = fixture.graph; constants.resize(graph.ops.size());
@@ -805,6 +812,16 @@ void LateModuleProperties(bool print = false) {
     const auto planned = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, modules);
     Check(std::holds_alternative<EvaluationPlan>(planned));
     const auto& evaluation = std::get<EvaluationPlan>(planned);
+    if (count >= 400) Check(evaluation.work < previous_work * 3);
+    previous_work = evaluation.work;
+    if (count == 1 && !guarded) {
+      auto invalid_graph = graph;
+      auto invalid_modules = modules;
+      auto invalid_read = module; invalid_read.space = ModuleSpace::kExternal; invalid_read.request_namespace = false;
+      invalid_graph.ops[1].operation = invalid_read; invalid_modules[0].read = invalid_read;
+      Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(invalid_graph, {}, IncomingCells::kReject, {}, invalid_modules)));
+      Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(graph)));
+    }
     const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
     const auto built = BuildFunctionTree(graph, control, evaluation, syntax, resolved);
     Check(std::holds_alternative<ConstructedFunction>(built));
@@ -821,6 +838,7 @@ void LateModuleProperties(bool print = false) {
       std::swap(forged.literals->definitions[0], forged.literals->definitions[1]);
       Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
     }
+  }
   }
 }
 void LateStringLeaves(bool print = false) {
