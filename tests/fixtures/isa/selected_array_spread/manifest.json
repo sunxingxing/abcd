@@ -57,6 +57,96 @@
         "method": 392,
         "reason": "tree_stage"
       }
+    },
+    {
+      "path": "tests/fixtures/isa/selected_array_spread/early-default.abc",
+      "source": "tests/fixtures/isa/selected_array_spread/early.js",
+      "sha256": "b3a54fe916dcfa6f4b1d0b8d53a759d00467915cde79e81f99b9d3304951aff5",
+      "source_sha256": "d52219ca434ae041a0dfe2f0abb0e92deed9a16f3c59d67204963a676bf2e4eb",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_array_spread_early",
+        "--source-file=early.js",
+        "--output=tests/fixtures/isa/selected_array_spread/early-default.abc",
+        "tests/fixtures/isa/selected_array_spread/early.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/selected_array_spread/early-O0.abc",
+      "source": "tests/fixtures/isa/selected_array_spread/early.js",
+      "sha256": "19dad73f8e8d7d4b485a0d88aecc985abdf3efbf1b4632e2a36fc5e2e34f1148",
+      "source_sha256": "d52219ca434ae041a0dfe2f0abb0e92deed9a16f3c59d67204963a676bf2e4eb",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_array_spread_early",
+        "--source-file=early.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/selected_array_spread/early-O0.abc",
+        "tests/fixtures/isa/selected_array_spread/early.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/selected_array_spread/late_available-default.abc",
+      "source": "tests/fixtures/isa/selected_array_spread/late_available.js",
+      "sha256": "d0f8a81b14141c956e16d9e60011eb3ae57e2962fd557411575d8303fab0c757",
+      "source_sha256": "8a7aeeea7896f1a0da7a1a4ccd95339fe8a85731deaa104bad95fbf610724958",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_array_spread_late_available",
+        "--source-file=late_available.js",
+        "--output=tests/fixtures/isa/selected_array_spread/late_available-default.abc",
+        "tests/fixtures/isa/selected_array_spread/late_available.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::ArrayInitializationError",
+            "value": 10
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 407,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/selected_array_spread/late_available-O0.abc",
+      "source": "tests/fixtures/isa/selected_array_spread/late_available.js",
+      "sha256": "04c2e340540cfc2a383f82d33255aa3d4d4f640da9a2718f8f7224eea6bb4552",
+      "source_sha256": "8a7aeeea7896f1a0da7a1a4ccd95339fe8a85731deaa104bad95fbf610724958",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_array_spread_late_available",
+        "--source-file=late_available.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/selected_array_spread/late_available-O0.abc",
+        "tests/fixtures/isa/selected_array_spread/late_available.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::ArrayInitializationError",
+            "value": 10
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 407,
+        "reason": "tree_stage"
+      }
     }
   ]
 }

@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 条件展开的可用性边界对照（2026-11-14）
+
+- 对照确认缺口是“晚于目标数组分配的选择合流”，不只是在分支中分配
+  空数组。提前完成`value ?? []`再展开，默认/O0均完整并通过129场景
+  运行时差分；提前分配empty、仍在外层分配后选择`value ?? empty`，
+  默认/O0仍是ArrayInitializationError::kOperand。显式条件表达式的
+  临时对照同样表现为早选择成功、晚选择拒绝。
+- selected_array_spread新增early与late_available源码/ABC/hash/命令。
+  early两项强制完整并跑差分，late_available两项精确拒绝；连同原样例
+  六个编译配置的定向测试1/1通过。成功对照不替代原样例的恢复要求。
+- 接口调查：选择恢复依赖已验证LiteralPlan，带spread的ArrayInitialization
+  又在LiteralPlan之前要求单一OpResult与线性效果链，存在先后依赖。
+  需要分别承载数组身份/游标/提交拓扑与操作数分支/效果/异常证明，或
+  对私有分配调度提供完整对应证明。不可通过提前放行候选计划冒充已验证。
+- 证据build/review/codex-big-array/controls/results.json、early-default、
+  early-O0、late_available-default、late_available-O0与controls-test.log。
+  未修改engine；第二批仍7/12完整，全量big/RSS与暂停语料未恢复。
+
 ## 当前定位：条件合流值作为数组展开操作数（2026-11-14）
 
 - LazyArray/4381330的ArrayInitializationError::kOperand定位到Operands
