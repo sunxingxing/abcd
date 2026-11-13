@@ -1211,10 +1211,18 @@ class OperandCheck {
     for (const auto& copies : flow_.copies) {
       budget_.Step(); if (copies.embedded_stage) local_coverage += copies.expressions.size();
     }
-    budget_.Array(original_.exception_stages, emission.coverage.size() + local_coverage);
+    const auto result_copy = [&](std::size_t copy) {
+      return flow_.result_stages && flow_.result_stages->copies[copy].has_value();
+    };
+    std::size_t shared_coverage = 0, result_coverage = 0;
+    for (const auto& cover : emission.coverage) { budget_.Step(); shared_coverage += !result_copy(cover.copy); }
+    if (flow_.result_stages) for (const auto& copy : flow_.result_stages->copies) {
+      budget_.Step(); result_coverage += copy.has_value();
+    }
+    budget_.Array(original_.exception_stages, shared_coverage + local_coverage + result_coverage);
     std::size_t covered = 0;
     for (const auto& cover : emission.coverage) {
-      budget_.Step();
+      budget_.Step(); if (result_copy(cover.copy)) continue;
       const auto root = flow_.shared_stages[cover.assignment];
       origin_ = tree_.expressions[root.value].origin;
       Input(evaluation_.phis->copies[cover.copy].source, Node<AssignmentExpr>(root).value);
@@ -1229,15 +1237,27 @@ class OperandCheck {
       if (evaluation_.exceptions &&
           std::holds_alternative<ThrowCopies>(evaluation_.exceptions->placements[i])) {
         const auto& bundle = evaluation_.phis->bundles[i];
+        std::size_t prefix_count = 0;
+        for (std::size_t c = bundle.first; c < std::size_t(bundle.first) + bundle.count; ++c) {
+          budget_.Step();
+          if (result_copy(c)) {
+            const auto id = *flow_.result_stages->copies[c];
+            const auto& write = flow_.result_stages->writes[id.value];
+            const auto& stage = std::get<ThrowCopies>(evaluation_.exceptions->placements[i]);
+            RequireMeaning(flow_.expressions[write.producer.value].has_value(), Error::kOperand);
+            original_.exception_stages[covered++] = {flow_.result_assignments[id.value],
+                *flow_.expressions[write.producer.value], write.producer, stage.operation, stage.edge, stage.handler};
+          } else prefix_count += !ProtocolConsumedCopy(*evaluation_.exceptions, *evaluation_.phis, c);
+        }
         if (!emission.bundles.empty() && emission.bundles[i]) {
           RequireMeaning(copies.stage_group == emission.bundles[i] && !copies.embedded_stage && copies.expressions.empty() && copies.temporaries.empty(), Error::kOperand);
           continue;
         }
         RequireMeaning(!copies.stage_group, Error::kOperand);
         budget_.Step(bundle.count);
-        RequireMeaning(copies.expressions.size() == StagedCopyCount(*evaluation_.exceptions,*evaluation_.phis,i) && copies.temporaries.empty(), Error::kOperand);
+        RequireMeaning(copies.expressions.size() == prefix_count && copies.temporaries.empty(), Error::kOperand);
         for (std::uint32_t j = 0, placed = 0; j < bundle.count; ++j) {
-          if(ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,bundle.first+j))continue;
+          if(ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,bundle.first+j) || result_copy(bundle.first+j))continue;
           budget_.Step();
           const auto root = copies.expressions[placed++];
           origin_ = tree_.expressions[root.value].origin;

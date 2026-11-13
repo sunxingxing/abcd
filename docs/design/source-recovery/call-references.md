@@ -850,3 +850,34 @@ call验证及独立结果方案验证，然后使用同一个ForestBuilder构造
 修改单元和原生测试重新编译、静态库重建并重新链接后，5/5定向原生回归7.893秒、
 4/4固定编译源码回归50.241秒通过，git diff --check通过。证据见
 `build/review/codex-big-result-stage-forest/`；没有全量big导出、全量构建或RSS复测。
+
+
+### 正常保存的完整树对应（2026-11-14）
+
+ExceptionTreeInput借用显式ResultStageTreeInput（给定方案及实际entry）；构造/校验
+调用结束后不保留该借用，fresh TreeFlow拥有重证得到的索引。构造从正常保存森林
+取实际syntax；校验从tree.operations的placement反向剥开每个producer的赋值链，
+恢复内层原始结果，独立建立物理赋值表，完全不使用构造器返回的对应表。
+
+声明检查之后，正常保存目标通过现有Bind约束核实body私有let和ExceptionSnapshot
+身份；同槽多个producer允许复用同一绑定，不同槽/普通结果/参数不能借用它。
+每条保存登记OriginalResultDefinition，嵌套保存和普通结果临时赋值通过已验证的
+staged_values对应回同一原始结果。原有成员callee仍须以MemberExpr证明Reference。
+
+TreeEdgeFlow只消费剩余旧前缀；TreeOperands为每个原始throw建立正常覆盖并消费
+剩余旧copy，来源校验跳过已被正常保存替代的共享赋值。真正的结果定义身份仍由
+原始操作校验负责，正常状态、支配关系、handler、值及执行次数仍由公共源流证明。
+无效方案报告Snapshot错误，资源/工作预算失败保持各自类型。
+
+新增三种profile的getter/call完整构造、fresh flow/semantics检查，并打印真实函数
+供Node执行。1,440场景覆盖初始化/两处读取或调用的异常、undefined异常值、对象/
+Symbol返回身份和求值trace；三种负实现分别被168/288/720场景检出。实际树目标改
+成参数、两个保存的RHS交换、方案缺失写入均被拒绝。Node属于生成源码差分，不是
+Ark或设备验收。证据及生成的result-saves.mjs位于`build/review/codex-big-result-stage-tree/`。
+
+默认求值规划尚未选择此显式路径。big方法3958840的共享调用结果及成员Reference
+仍需要共同可用性/次数/效果顺序证明后再融合，不能仅删除SameCatch或单用值检查。
+
+CMake重建相关生产依赖、8项原生测试及abc_structure目标通过；8/8原生回归
+20.441秒、4/4固定编译源码回归51.126秒、Node差分和生成模块语法检查通过，新增
+CTest已注册。未作全量big导出或RSS复测；没有新增完整记录计数。

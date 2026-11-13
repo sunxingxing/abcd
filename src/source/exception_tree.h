@@ -5,6 +5,13 @@
 #include "function_tree.h"
 
 namespace abcd::source {
+struct ExceptionResultStages;
+// Borrowed for this construction/verification call; fresh TreeFlow owns its
+// derived index. Explicit opt-in until shared-use scheduling is integrated.
+struct ResultStageTreeInput {
+  const ExceptionResultStages& stages;
+  analysis::WorkBlockId entry;
+};
 struct ExceptionTreeInput {
   const abc::MethodBody& body;
   // Copy the small borrowed-view descriptor; its referents remain owner-held.
@@ -12,6 +19,7 @@ struct ExceptionTreeInput {
   const ExceptionPlan& regions;
   const ExceptionControl& control;
   std::optional<ForOfEvaluationInput> for_of;
+  std::optional<ResultStageTreeInput> result_stages;
 };
 // Resolve projection provenance at the AST boundary. A projected arc number is
 // never an original EdgeId; a try-wrapper continuation has no bytecode edge.

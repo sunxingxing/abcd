@@ -170,6 +170,16 @@ class FlowCheck {
         }
       }
     }
+    if (exceptions_ && exceptions_->result_stages) {
+      try {
+        flow_.result_stages = IndexExceptionResultStages(graph, evaluation,
+            exceptions_->result_stages->entry, exceptions_->result_stages->stages, budget);
+      } catch (TreeStructureError error) {
+        if (error == TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
+        if (error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
+        throw Error::kSnapshot;
+      }
+    }
     edges_.emplace(graph, evaluation, tree, flow_, declared_, assigned_, budget, sequences);
     for (const auto symbol : sequences.Symbols()) {
       Require(!declared_[symbol.value], Error::kPlacement);
@@ -273,11 +283,13 @@ class FlowCheck {
       }
     }
     IndexPlacements();
+    edges_->IndexResults();
     ModulePairs();
     CheckBodyOrigin();
     CapturedCells();
     ModuleAliases();
     auto first_child = Declarations();
+    edges_->BindResults();
     SavedSelections();
     PredicateSnapshots();
     edges_->EmbeddedStages();
@@ -2416,8 +2428,9 @@ class FlowCheck {
     for (std::size_t i = 0; i < tree_.expressions.size(); ++i) {
       budget_.Step(); const auto& expression = tree_.expressions[i];
       const auto* assignment = std::get_if<AssignmentExpr>(&expression.expression);
-      if (!assignment || !sources[assignment->value.value]) continue;
-      const auto source = *sources[assignment->value.value];
+      if (!assignment || StageValue(ExprId{static_cast<std::uint32_t>(i)}) != ExprId{static_cast<std::uint32_t>(i)} ||
+          !sources[StageValue(assignment->value).value]) continue;
+      const auto source = *sources[StageValue(assignment->value).value];
       // A receiver snapshot reuses the native receiver and has no save; an
       // assignment of that receiver (e.g. `super(...)` stored into a captured
       // cell) is an ordinary store, checked by its own flow.
@@ -2457,6 +2470,7 @@ class FlowCheck {
     return read->symbol;
   }
   void RootExpression(analysis::OpId id, ExprId expression) {
+    expression = StageValue(expression);
     Require(flow_.expressions[id.value].has_value(), Error::kPlacement);
     const auto value = *flow_.expressions[id.value];
     const auto& evaluation = evaluation_.operations[id.value];
@@ -2479,7 +2493,7 @@ class FlowCheck {
       }
     }
     const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[expression.value].expression);
-    Require(assignment && assignment->value == value &&
+    Require(assignment && StageValue(assignment->value) == value &&
         OriginIncludes(TreeOriginId{tree_.expressions[expression.value].origin.value}, graph_.ops[id.value].origin.value), Error::kSnapshot);
     const auto* target = std::get_if<SymbolTarget>(&assignment->target);
     Require(target != nullptr, Error::kSnapshot);
