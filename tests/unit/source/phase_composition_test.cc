@@ -179,6 +179,19 @@ void PredicateAncestry() {
               (boundary == Boundary::kBranch || i > count / 2);
           test::Check(roots[id(i)] == (owned ? std::optional{OpId{terminal}} : std::nullopt));
         }
+        TreeCheckBudget candidate_budget{SemanticBudget{}};
+        const auto candidates = IndexPredicateRoots(graph, plan, candidate_budget,
+            PredicateCopies::kRetained, PredicateEffects::kCandidate);
+        for (std::uint32_t i = 0; i < count; ++i) {
+          const bool owned = boundary != Boundary::kCycle &&
+              (boundary == Boundary::kBranch || boundary == Boundary::kEffect ||
+               boundary == Boundary::kThrow || i > count / 2);
+          test::Check(candidates[id(i)] == (owned ? std::optional{OpId{terminal}} : std::nullopt));
+        }
+        TreeCheckBudget candidate_exact{{candidate_budget.Bytes(), candidate_budget.Work()}};
+        test::Check(IndexPredicateRoots(graph, plan, candidate_exact,
+            PredicateCopies::kRetained, PredicateEffects::kCandidate) == candidates);
+        test::Check(candidate_budget.Work() <= budget.Work() * 2);
         TreeCheckBudget transparent_budget{SemanticBudget{}};
         const auto transparent = IndexPredicateRoots(graph, plan, transparent_budget, PredicateCopies::kTransparent);
         if (boundary == Boundary::kRetained) {

@@ -6,13 +6,17 @@
 
 namespace abcd::source {
 struct SelectionRegion;
-// Memoized pure, uniquely inline consumer ancestry ending at an original branch.
-// Cycles and effectful or retained intermediates have no predicate owner.
+// Memoized uniquely inline consumer ancestry ending at an original branch.
+// Pure mode rejects effectful intermediates. Candidate mode only proposes
+// ownership: the caller must independently prove effect and exception order.
+// Neither mode crosses cycles or retained intermediates.
 // Transparent copies additionally follow original single-reader SSA identity;
 // callers still prove availability, execution count, effects and catch scope.
+enum class PredicateEffects : std::uint8_t { kPure, kCandidate };
 enum class PredicateCopies : std::uint8_t { kRetained, kTransparent };
 std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::ValueProgram&,
-    const EvaluationPlan&, TreeCheckBudget&, PredicateCopies = PredicateCopies::kRetained);
+    const EvaluationPlan&, TreeCheckBudget&, PredicateCopies = PredicateCopies::kRetained,
+    PredicateEffects = PredicateEffects::kPure);
 // Eager expressions can assign their retained private slot at the earliest
 // eligible use. Current interval proofs are local; reference/RHS and repeated
 // input boundaries retain snapshots. No consumer opcode or predicate shape gate.

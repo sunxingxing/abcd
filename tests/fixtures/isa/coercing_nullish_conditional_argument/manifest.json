@@ -1,0 +1,38 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/coercing_nullish_conditional_argument/default.abc",
+      "source": "tests/fixtures/isa/coercing_nullish_conditional_argument/source.js",
+      "sha256": "92396badcc926790af4d659a64d8a36eea8f14d7f47b05bdee94805f2ad30055",
+      "source_sha256": "c48bdbe43d06cba9ae3aebaff6ae246454a4b13516873b03887da4f680581692",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=coercing_conditional",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/coercing_nullish_conditional_argument/default.abc",
+        "tests/fixtures/isa/coercing_nullish_conditional_argument/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/coercing_nullish_conditional_argument/O0.abc",
+      "source": "tests/fixtures/isa/coercing_nullish_conditional_argument/source.js",
+      "sha256": "65a686aa48f76bb1838b8d27ff5e1fce04e6b3e68411a78a29bd152bf8b6103d",
+      "source_sha256": "c48bdbe43d06cba9ae3aebaff6ae246454a4b13516873b03887da4f680581692",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=coercing_conditional",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/coercing_nullish_conditional_argument/O0.abc",
+        "tests/fixtures/isa/coercing_nullish_conditional_argument/source.js"
+      ]
+    }
+  ]
+}

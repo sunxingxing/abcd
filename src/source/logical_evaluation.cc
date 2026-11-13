@@ -15,7 +15,7 @@
 
 namespace abcd::source {
 std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget, PredicateCopies copies) {
+    const EvaluationPlan& plan, TreeCheckBudget& budget, PredicateCopies copies, PredicateEffects effects) {
   using namespace analysis;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<std::optional<OpId>> roots;
@@ -34,8 +34,9 @@ std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::V
         budget.Step(); state[at.value] = Visit::kActive; path[count++] = at;
         const auto original = BeforeLogicalFusion(graph, plan, at.value);
         const auto& op = graph.ops[at.value];
-        if (op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
-            op.exceptional != ExceptionalCompletion::kImpossible) break;
+        if (effects == PredicateEffects::kPure &&
+            (op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
+             op.exceptional != ExceptionalCompletion::kImpossible)) break;
         std::optional<OpId> owner;
         if (copies == PredicateCopies::kTransparent && std::holds_alternative<ValueCopy>(op.operation) &&
             op.result && op.use_count == 1) {

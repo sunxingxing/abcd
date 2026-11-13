@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：带效果谓词的候选归属（2026-11-14）
+
+- `??` 的结果进入可执行类型转换的比较时，纯谓词索引不应充当候选
+  发现的限制。IndexPredicateRoots新增显式候选模式，仅沿原始唯一inline
+  consumer寻找branch；纯模式和其余调用者保持原合同。候选不授予移动
+  权限，最终Domain及源码流仍证明效果、异常、可用性和执行次数。
+- 新coercing_nullish_conditional_argument默认/O0完整，各通过1280场景
+  Node差分和3负例；覆盖getter、Symbol.toPrimitive、故障、callee改写、
+  receiver以及nullish/falsy语义。源码仅作外部oracle。原生验证正常/分期
+  图、正逆编号、200/201/400/800、循环/保留/快照边界、效果/异常及预算。
+- 4305606/ImagePanel.ets的98方法完整输出，官方es2abc语法解析通过。
+  当前12个定向记录10个完整，4312434/PanelManager、4324636/DateTimePicker
+  仍拒绝。构建通过；3/3相关原生12.87秒；14/14编译源码61.454秒；新样例
+  最终定向复验通过；git diff --check通过。全量big/RSS及暂停语料未恢复，
+  整体目标未完成，不能据此刷新全库统计或声称全库内存合规。
+- 证据`build/review/codex-big-image-panel/`中的final-build.log、native.log、
+  compiled.log、coercing-final.log、candidate-big/syntax.log及
+  targets-final/manifest.json。
+
 ## 当前推进：模块保护事件的选择分支归属（2026-11-14）
 
 - SelectionArmCoverage此前把ModuleGuard计为孤立根，导入绑定调用与嵌套
