@@ -1229,6 +1229,14 @@ class TreeBuilder {
         EmitEnumeration(id, draft); continue;
       }
       if (op.life != analysis::ValueLife::kLive) continue;
+      // Stages belong to the certified Before entry, even when its branch
+      // expression is owned by a later selection/Commit. Emit before either
+      // branch shortcut; expression-embedded stages retain their own owner.
+      if (exceptions_ && throw_ranges_[id.value] &&
+          (embedded_stage_entries_.empty() || !embedded_stage_entries_[id.value])) {
+        const auto& range = forest_.throws[*throw_ranges_[id.value]];
+        EmitAssignments(forest_.throw_assignments, range.first, range.count, draft);
+      }
       if (selected_condition && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
         // A nested predicate selection owns its branch at Commit. Its Before
         // block remains in the condition path for edge correspondence only.
@@ -1242,11 +1250,6 @@ class TreeBuilder {
         // there only across an empty Before->Commit boundary, never phi writes.
         Require(BranchCommitAdmissible(evaluation.kind, block.edge_count, block.first_edge), Error::kControl);
         continue;
-      }
-      if (exceptions_ && throw_ranges_[id.value] &&
-          (embedded_stage_entries_.empty() || !embedded_stage_entries_[id.value])) {
-        const auto& range = forest_.throws[*throw_ranges_[id.value]];
-        EmitAssignments(forest_.throw_assignments, range.first, range.count, draft);
       }
       const TreeOriginId origin{op.origin.value};
       const auto expression = forest_.operations[id.value];

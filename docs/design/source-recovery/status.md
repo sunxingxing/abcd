@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：选择分支入口的异常保存（2026-11-14）
+
+- 修复EmitBlock先走branch快捷返回、漏发Before入口已认证异常保存的问题。
+  保存仍在原entry执行，先于两种branch返回；表达式内嵌保存保持原拥有者。
+  没有删除孤立表达式、放宽census或新增样本/图形准入，最终异常流、操作数、
+  执行次数校验保留。仅调整既有线性遍历中的发射顺序，无新索引或复杂度。
+- big记录4045966（CSStockCardView，56方法）现完整输出，Node语法检查通过；
+  原方法4047196的expression303/origin379孤立保存已解决。只是定向结果，
+  不更新全库完成数，也不代表整个big.abc完成。
+- 独立phased_selection_stage配对样例在旧实现稳定触发相同孤立表达式拒绝；
+  默认ABC修复后完整输出，通过1792场景Node差分及2个负例。覆盖嵌套catch、
+  nullish/falsy值、getter/call/setter异常、重复读取与catch保存值。
+  O0仍保留复制phi/nullish的精确CallReference拒绝，不计完成。
+- CMake构建通过，相关原生/源码回归4/4（10.65秒）；既有编译源码6/6
+  （52.161秒）；新增配对样例测试通过。最终big定向输出及syntax通过。
+  证据`build/review/codex-big-call-next/stage-*`；未恢复全量big/RSS或暂停语料。
+  剩余工作包括O0复制phi恢复及其他big拒绝；结构/函数体总门禁仍未完成。
+
 ## 当前推进：选择依赖组作用域接入（2026-11-14）
 
 - CheckAll先完成候选依赖组，再一次索引共同源码拥有者。跨phi的纯测试消费
