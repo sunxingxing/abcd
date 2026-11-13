@@ -61,3 +61,18 @@ identity. Eight direction/mutation combinations distinguish early cell reads,
 late commits, postfix results and lost receivers. Source-only execution reports
 `decompiled: false` and `abc_equivalence: false`; future emitted source is checked
 against the same oracle. This is not Ark/device execution or full-record proof.
+
+## Assignment composition step
+
+AssignmentValues now admits ordinary expression operands through the common
+EvaluationShape validator rather than requiring an invocation Argument role.
+The native arithmetic consumer succeeds; an intervening external call still
+prevents moving the store, and independently forged mappings are rejected.
+The existing single-store/single-consumer representation and fresh scheduling
+proof remain in force. Work remains linear in graph uses; existing geometric
+and budget tests pass. No new prefix opcode sequence was introduced.
+
+All four paired prefix fixtures retain their exact refusal after this change
+(fixed suite 23/23, 57.798s). Thus this removes an unrelated composition barrier
+but does not yet prove the captured prefix cell/guard/commit schedule or resolve
+ThemeManager. Full big/RSS validation remains paused.

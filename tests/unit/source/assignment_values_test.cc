@@ -119,6 +119,30 @@ std::uint64_t Assignments(std::uint32_t count) {
   }
   return plan.work;
 }
+// Assignment value identity does not depend on the consumer being a call.
+void ComposedAssignment(bool intervening) {
+  Fixture fixture;
+  const auto store = fixture.Add(ValueNamedWrite{{0}}, false,
+      {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, ValueId{1}}});
+  if (intervening)
+    fixture.Add(ValueInvoke{InvokeReceiver::kUndefined, 0}, true,
+        {{OperandRole::kCallee, ValueId{0}}});
+  const auto sum = fixture.Add(ValueBinary{BinaryOperator::kAdd}, true,
+      {{OperandRole::kLeft, ValueId{0}}, {OperandRole::kRight, ValueId{1}}});
+  const auto plan = fixture.Evaluation();
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
+  const UseId consumer{fixture.graph.ops[sum.value].first_use.value + 1};
+  if (intervening) {
+    Check(!AssignmentProducer(plan, consumer));
+    Check(plan.operations[store.value].kind == EvaluationKind::kRoot);
+  } else {
+    Check(AssignmentProducer(plan, consumer) == store);
+    Check(plan.operations[store.value].kind == EvaluationKind::kInline);
+    auto forged = plan;
+    forged.assignment_values[consumer.value].reset();
+    Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, forged)));
+  }
+}
 void ExternalEvent() {
   Fixture fixture;
   const auto read=fixture.Add(ValueNamedRead{{0}},true,{{OperandRole::kBase,ValueId{0}}});
@@ -391,6 +415,7 @@ std::uint64_t CellAssignments(std::uint32_t count, bool declaration, bool observ
 int main(int argc,char** argv) {
   if(argc==2&&std::string_view(argv[1])=="--phi-sources"){PhiAssignments(true);return 0;}
   PhiAssignments();
+  ComposedAssignment(false); ComposedAssignment(true);
   for (const bool declaration : {false, true}) {
     std::uint64_t previous = 0;
     for (const auto count : {1U, 200U, 201U, 400U, 800U}) {

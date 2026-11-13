@@ -5,6 +5,23 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 赋值结果的一般操作数组合（2026-11-14）
+
+- AssignmentValues取消“消费者必须是调用参数”的限制，以共同
+  DescribeEvaluation/CheckEvaluationUse核对普通语言操作数。仍要求同一
+  SSA值恰好一次写入及一次消费，并由fresh schedule独立证明执行/效果/
+  异常顺序；没有增加opcode序列、同块或邻接条件。
+- 原生增加加法右操作数成功、外部调用阻断以及篡改映射拒绝。已有
+  copy/block/phi/catch、200/201/400/800和资源边界测试继续通过。
+  assignment_values_test 1/1（0.69s）；abc_structure/abc_semantic构建通过；
+  固定编译样例23/23（57.798s）。
+- captured_prefix_arguments四个profile的精确拒绝仍保持，说明消费者
+  白名单不是全部阻塞原因。未声称ThemeManager或新增big记录完成；
+  全量big/RSS及暂停语料未恢复。下一步继续共同cell读取/guard/commit
+  与赋值调度关系，不能以此测试成功解除调用身份检查。
+- 证据build/review/codex-big-object-accessors/prefix-assignment-{build,
+  native-build,native,compiled}.log。
+
 ## ThemeManager捕获变量前置更新定位（2026-11-14）
 
 - PC324调用拒绝已缩小为独立问题：成员callee读取后，捕获lexical变量
