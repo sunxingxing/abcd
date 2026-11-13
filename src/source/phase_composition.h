@@ -15,10 +15,10 @@ namespace abcd::source {
 // Every moved throw point keeps the root's handler and snapshot. Nonempty
 // copies require the independently closed ExceptionCopyEmission certificate.
 //
-// Requires committed phase selections. Only adds root->inline edges for trees
-// containing a selection; a tree is committed whole or not at all, and the
-// whole composition is withdrawn unless the selection proof is unchanged
-// except for its execution owner.
+// Adds root->inline edges for committed selection trees or an unmet member
+// Reference, independent of the presence of a selection/literal. Each complete
+// tree proves its original events and final-root catch state; the selection
+// proof, when present, remains unchanged except for its execution owner.
 void ComposePhaseExpressions(const analysis::ValueProgram& graph, EvaluationPlan& plan,
     TreeCheckBudget& budget);
 // Repair only unmet member references, treating a verified capture load/guard

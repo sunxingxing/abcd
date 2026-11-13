@@ -575,3 +575,59 @@ is wholly inline in an argument before the selected input, in the same catch
 and without a local stage, it is recorded in `PhaseSelectionOperand::operands`
 and committed inline through `phase_references`, exactly like the callee read.
 The verifier recomputes the selections and checks each operand placement.
+
+## Lexical assignment values and proof observations (2026-11-13)
+
+A native lexical assignment returns its stored RHS, just as a property assignment
+returns its RHS after the write succeeds. `EvaluationShape::assignment_result`
+and the existing assignment-use census therefore cover `ValueLexicalStore`.
+The census still requires the original RHS identity and exactly the store and
+consumer observations. It does not reload the cell: a later argument/getter may
+change that cell before invocation. Common scheduling, effect order, receiver,
+exception state and operand correspondence remain independent obligations.
+
+A deferred first store is a native lexical declaration, whose TDZ may be observed
+by a child created before initialization. Family/class preparation now supplies
+those declaration requests to evaluation planning, including every phased retry.
+The common activation proof runs before assignment proposals, and independent
+verification rechecks the table. Such stores cannot supply an assignment-result
+edge. Budget exhaustion is reported as resource/work exhaustion, not an invalid
+initialization. Capture publication and source scope verification remain required.
+
+The existing backwards liveness worklist also admits initialized, nonthrowing
+lexical reads with no remaining observations. The proof uses the shared cell
+initialization facts, exact read effects, language-value domain and live use
+closure. Discharged guards do not observe their operands; retained read/check
+pairs keep their combined throwing-event ownership. The normal selection clock
+also excludes these certified omissions. The independent
+checker verifies each omitted operation and every outgoing use; it does not trust
+the builder's worklist. Incoming initialization remains conditional on the
+complete enclosing capture proof.
+
+Some consumers observe proof provenance even when no JS expression uses the
+value. Native iterator-close recovery currently requires a physical read for its
+excluded TDZ edge and close context. `GuardRecoveryReads` indexes the sealed close
+entry ports and original Before phases, includes sealed transparent cleanup
+handlers, and retains those reads as liveness roots. This is a downstream proof representation requirement, not a language
+rule or loop-shape test. The existing exception-demand cases protect it. Replacing
+this physical-read requirement needs a new independently checked provenance
+representation; suppressing the demand would be unsound for the current recovery
+pipeline.
+
+Phased expression composition now admits an unmet member Reference without
+requiring an unrelated selection or object literal. The same source-order forest
+and original-path traversal prove execution count, all effects and the final
+root's exception state, including a throwing RHS inside a nonthrowing assignment.
+A proposed tree is committed only when the member Reference is actually restored;
+the verifier reconstructs its complete event tree. Existing selection proofs,
+when present, are rechecked. No opcode sequence, register layout, sample identity
+or fixed number of operands defines admission.
+
+The assignment census and backwards liveness are O(operations + uses) with linear
+storage. Close proof observations use a bounded sorted phase index:
+O(phases log(phases + 1) + ports log(phases + 1)), linear storage. Declaration
+activation reuses the existing indexed access/dominance proof. All added storage
+and work are charged. Native tests cover copy transport, 1/200/201/400/800 cells,
+observed versus unobserved reads, altered evidence and exact budgets; the paired
+`cell_assignment_values` fixtures exercise normal/try calls, callback/getter
+mutation, receiver and RHS identity, abrupt completion and deferred TDZ.

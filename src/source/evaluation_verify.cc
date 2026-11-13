@@ -1,3 +1,4 @@
+#include "evaluation_liveness.h"
 #include <bit>
 #include <new>
 #include <stdexcept>
@@ -264,6 +265,18 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         return EvaluationFailure{Error::kUnsupportedOperation, witness};
       }
       step(std::get<std::uint64_t>(checked));
+      if (!plan.cells->deferred.empty()) {
+        CellEvaluationError failure;
+        const auto declarations = VerifyDeferredCells(graph, *plan.cells, {bytes, work}, &failure);
+        if (!declarations) throw failure == CellEvaluationError::kResourceLimit ? Error::kResourceLimit :
+            failure == CellEvaluationError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+        step(*declarations);
+      }
+    }
+    if (plan.for_of) {
+      const auto live = VerifyElidedPureEvaluations(graph, plan, {bytes, work});
+      if (const auto* error = std::get_if<EvaluationFailure>(&live)) return *error;
+      step(std::get<std::uint64_t>(live));
     }
     for (const auto& function : plan.functions) {
       step();
@@ -545,7 +558,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         continue;
       }
       if (placement.kind == EvaluationKind::kElidedPure) {
-        Require(flow == EvaluationFlow::kPhased && analysis::CanErasePureOp(op) &&
+        Require(CanElideEvaluation(graph, plan, analysis::OpId{static_cast<std::uint32_t>(i)}) &&
             !placement.consumer && !placement.temporary, Error::kOwnership);
         // Independent local closure check, not a rerun of the mark algorithm.
         // Retained consumers and every phi/snapshot must keep their producer.
@@ -557,7 +570,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             witness.use = *use;
             const bool protocol_use = owner && ForOfOperation(plan, *owner);
             Require(protocol_use || (owner &&
-                BeforeLogicalFusion(graph, plan, owner->value).kind == EvaluationKind::kElidedPure),
+                (BeforeLogicalFusion(graph, plan, owner->value).kind == EvaluationKind::kElidedPure ||
+                 (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)))),
                 Error::kOwnership);
           }
         }

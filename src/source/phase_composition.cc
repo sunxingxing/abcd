@@ -352,7 +352,8 @@ class Composition {
       // new edges below existing inline edges of its tree.
       if (Placement(id).kind == EvaluationKind::kInline) continue;
       if (valid_[i] && fresh_[i] && (!transitive_ || seed_[i]) &&
-          (checked_mode_ ? checked_tree_[i] && repaired_[i] : selection_[i]) && StatementRoot(id)) { roots.push_back(id); continue; }
+          (checked_mode_ ? checked_tree_[i] && repaired_[i] :
+           (selection_[i] || (transitive_ && RecoveredReference(id)))) && StatementRoot(id)) { roots.push_back(id); continue; }
       Withdraw(id);
     }
     // Closure: every surviving new edge is reachable from a registered root.
@@ -387,7 +388,8 @@ class Composition {
       stack_.push_back({*link.producer});
     }
     for (const auto node : nodes_) Compose(node, Mode::kVerify);
-    Require(checked_mode_ ? checked_tree_[root.value] && repaired_[root.value] : selection_[root.value] != 0);
+    Require(checked_mode_ ? checked_tree_[root.value] && repaired_[root.value] :
+        selection_[root.value] != 0 || RecoveredReference(root));
     return nodes_;
   }
   void Failures(std::vector<GuardedCallFailure>& output) {
@@ -490,6 +492,11 @@ class Composition {
          (placement.kind == EvaluationKind::kInitializer && id.value < plan_.literal_fields.members.size() &&
           plan_.literal_fields.members[id.value] && IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr,id))) &&
         (PhaseCorridors::Expression(op.operation) || PhaseCorridors::ConsumesOperands(op.operation));
+  }
+  bool RecoveredReference(OpId call) const {
+    const auto property = MemberProperty(graph_, plan_, call);
+    return property && Placement(*property).kind == EvaluationKind::kInline &&
+        Placement(*property).consumer == graph_.ops[call.value].first_use;
   }
   OpEvaluation Placement(OpId op) const {
     if (overlay_[op.value]) return {EvaluationKind::kInline, overlay_[op.value], {}};
@@ -768,7 +775,7 @@ class Composition {
 };
 }  // namespace
 static void ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget, bool transitive) {
-  if (plan.flow != EvaluationFlow::kPhased || (plan.phase_selections.empty() && MemberUpdates(plan).updates.empty() && plan.literal_fields.objects.empty())) return;
+  if (plan.flow != EvaluationFlow::kPhased || (!transitive && plan.phase_selections.empty() && MemberUpdates(plan).updates.empty() && plan.literal_fields.objects.empty())) return;
   std::vector<std::pair<OpId, UseId>> edges;
   budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
   budget.Admit(edges.capacity() - graph.ops.size(), sizeof(std::pair<OpId, UseId>));
@@ -814,9 +821,10 @@ static bool HasUnmetReference(const ValueProgram& graph, const EvaluationPlan& p
 }
 void ComposePhaseExpressions(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   ComposePhasePass(graph, plan, budget, false);
-  // Zero drift: the old proof has first refusal. Only an unmet Reference may
-  // request transport of already-verified throwing events through pure nodes.
-  if (plan.flow == EvaluationFlow::kPhased && (!plan.phase_selections.empty() || !plan.literal_fields.objects.empty()) &&
+  // A retained Reference may require a throwing RHS inside a nonthrowing
+  // assignment. The common final-root catch/order proof applies regardless
+  // of whether that expression also contains a selection or literal.
+  if (plan.flow == EvaluationFlow::kPhased &&
       HasUnmetReference(graph, plan, budget)) ComposePhasePass(graph, plan, budget, true);
 }
 static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget, bool transitive) {
@@ -865,7 +873,6 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   std::vector<std::uint8_t> mask;
   if (plan.phase_compositions.empty() && plan.checked_compositions.empty()) return mask;
   Require(plan.flow == EvaluationFlow::kPhased);
-  Require(plan.phase_compositions.empty() || !plan.phase_selections.empty() || !MemberUpdates(plan).updates.empty() || !plan.literal_fields.objects.empty());
   budget.Array(mask, graph.ops.size());
   Composition proof(graph, plan, budget, false, true);
   for (std::size_t i = 0; i < plan.phase_compositions.size(); ++i) {

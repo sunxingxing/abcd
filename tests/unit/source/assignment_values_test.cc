@@ -49,9 +49,17 @@ class Fixture {
     }
     return id;
   }
-  EvaluationPlan Evaluation() {
+  EvaluationPlan Evaluation(std::span<const DeferredCellInitialization> declarations = {}) {
     graph.blocks = {{{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0}};
-    auto result = BuildEvaluationPlan(graph);
+    auto result = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+        ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {}, nullptr, declarations);
+    if (const auto* error = std::get_if<EvaluationFailure>(&result)) {
+      std::fprintf(stderr, "evaluation kind=%u obligation=%u cause=%zu op=%u\n", unsigned(error->kind),
+          unsigned(error->evaluation.obligation), error->evaluation.plan_cause.index(),
+          error->evaluation.location.operation ? error->evaluation.location.operation->value : UINT32_MAX);
+      if (const auto* cell = std::get_if<CellEvaluationError>(&error->evaluation.plan_cause))
+        std::fprintf(stderr, "cell=%u\n", unsigned(*cell));
+    }
     Check(std::holds_alternative<EvaluationPlan>(result));
     return std::get<EvaluationPlan>(std::move(result));
   }
@@ -145,23 +153,29 @@ void MultipleArguments(bool reversed) {
     Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph,forged)));
   }
 }
-void Phased(bool snapshot, bool split, std::uint32_t copies) {
+void Phased(bool snapshot, bool split, std::uint32_t copies, bool lexical = false) {
   using namespace abcd;
   const auto op=[](abc::Opcode c){return static_cast<std::uint8_t>(c);};
   constexpr std::uint8_t callee=0, argument=1, receiver=6, rhs=5;
-  std::vector<std::uint8_t> bytes{op(abc::Opcode::kMOV_V8_V8),argument,receiver,
+  std::vector<std::uint8_t> bytes;
+  if (lexical) bytes = {op(abc::Opcode::kNEWLEXENV_IMM8), 1,
+      op(abc::Opcode::kLDUNDEFINED), op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0};
+  const auto try_start = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {op(abc::Opcode::kMOV_V8_V8),argument,receiver,
     op(abc::Opcode::kLDA_V8),receiver,op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16),0,0,0,
-    op(abc::Opcode::kSTA_V8),callee,op(abc::Opcode::kLDA_V8),rhs};
+    op(abc::Opcode::kSTA_V8),callee,op(abc::Opcode::kLDA_V8),rhs});
   for(std::uint32_t i=0;i<copies;++i) bytes.insert(bytes.end(),{op(abc::Opcode::kMOV_V8_V8),rhs,rhs});
-  bytes.insert(bytes.end(),{op(abc::Opcode::kSTOBJBYNAME_IMM8_ID16_V8),0,1,0,receiver,
-    op(abc::Opcode::kSTA_V8),argument});
+  if (lexical) bytes.insert(bytes.end(), {op(abc::Opcode::kCALLARG0_IMM8), 0,
+      op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0});
+  else bytes.insert(bytes.end(),{op(abc::Opcode::kSTOBJBYNAME_IMM8_ID16_V8),0,1,0,receiver});
+  bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8),argument});
   if(split) bytes.insert(bytes.end(),{op(abc::Opcode::kJMP_IMM8),2});
   bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),callee,op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8),0,receiver,argument,op(abc::Opcode::kRETURN)});
   const auto handler_pc=static_cast<std::uint32_t>(bytes.size());
   if(snapshot) bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),argument});
   bytes.push_back(op(abc::Opcode::kRETURN));
   auto body=test::Body(bytes);
-  abc::TryRegion region; region.offset={0};region.length=handler_pc;region.handler_count=1;
+  abc::TryRegion region; region.offset={try_start};region.length=handler_pc-try_start;region.handler_count=1;
   abc::CatchHandler handler; handler.offset={handler_pc};handler.length=snapshot?3:1;
   body.tries.push_back(region);body.handlers.push_back(handler);
   const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,4,{true,true,false,true}));
@@ -174,7 +188,7 @@ void Phased(bool snapshot, bool split, std::uint32_t copies) {
     if(reg && reg->value>=frame.locals && std::holds_alternative<MethodEntry>(v.origin)) entries.push_back({{static_cast<std::uint32_t>(i)},ValueKinds::Language()});}
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   IdfQuota value_work{kDefaultSemanticWork};
-  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,value_work,{},PendingExceptionValues::kLanguage));
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,value_work,{},PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage));
   const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values));
   const auto graph=std::get<ValueProgram>(ImportPhasedValues({flow,ssa,env,values,proof,frame}));
   const auto plan=std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
@@ -186,6 +200,7 @@ void Phased(bool snapshot, bool split, std::uint32_t copies) {
   else {
     Check(std::holds_alternative<CallPlan>(calls));
     Check(!plan.assignment_values.empty());
+    if (lexical) Check(!plan.phase_compositions.empty());
     auto forged=plan;
     for(std::size_t i=0;i<forged.assignment_consumers.size();++i) if(forged.assignment_consumers[i]){
       forged.operations[i]={EvaluationKind::kRoot,{}, {}};break;}
@@ -273,9 +288,118 @@ void PhiAssignments(bool emit = false) {
   }
 }
 
+std::uint64_t CellAssignments(std::uint32_t count, bool declaration, bool observed = false) {
+  Fixture fixture;
+  const auto allocation = fixture.Add(ValueEnvironmentPush{static_cast<std::uint16_t>(count), {}}, true, {});
+  auto& push = fixture.graph.ops[allocation.value];
+  push.normal = LanguageEffect::kEnvironmentWrite | LanguageEffect::kAllocation;
+  push.before_throw = LanguageEffect::kNone;
+  fixture.graph.values[push.result->value].domain = ValueKinds::Environment();
+  std::vector<OpId> stores;
+  std::vector<DeferredCellInitialization> declarations;
+  std::vector<OpId> reads;
+  const auto store_cell = [&](std::uint32_t slot, ValueOperand value) {
+    const auto id = fixture.Add(ValueLexicalStore{{{0}, {static_cast<std::uint16_t>(slot)}}}, false, {{OperandRole::kStoredValue, value}});
+    auto& op = fixture.graph.ops[id.value];
+    op.normal = LanguageEffect::kLexicalWrite | LanguageEffect::kEnvironmentRead;
+    op.before_throw = LanguageEffect::kNone; op.exceptional = ExceptionalCompletion::kImpossible;
+    return id;
+  };
+  for (std::uint32_t slot = 0; slot < count; ++slot) {
+    if (!declaration) store_cell(slot, SpecialValue::kUndefined);
+    const ValueId value{static_cast<std::uint32_t>(fixture.graph.values.size())};
+    fixture.graph.values.push_back({EntryDefinition{ParameterEntry{slot + 2}}, ValueKinds::Language(), {}});
+    std::optional<ValueId> read;
+    if (!declaration) {
+      const auto load = fixture.Add(ValueLexicalLoad{{{0}, {static_cast<std::uint16_t>(slot)}}}, true, {});
+      reads.push_back(load); auto& op = fixture.graph.ops[load.value];
+      op.normal = LanguageEffect::kLexicalRead | LanguageEffect::kEnvironmentRead;
+      op.before_throw = LanguageEffect::kNone; op.exceptional = ExceptionalCompletion::kImpossible;
+      read = op.result;
+      auto operand = *read;
+      for (unsigned i = 0; i < 2; ++i) {
+        const auto copy = fixture.Add(ValueCopy{}, true, {{OperandRole::kInput, operand}});
+        auto& transport = fixture.graph.ops[copy.value];
+        transport.normal = transport.before_throw = LanguageEffect::kNone;
+        transport.exceptional = ExceptionalCompletion::kImpossible;
+        operand = *transport.result;
+      }
+      const auto guard = fixture.Add(ValueGuard{abcd::abc::PoolIndex{0}}, false, {{OperandRole::kGuardValue, operand}});
+      fixture.graph.ops[guard.value].normal = fixture.graph.ops[guard.value].before_throw = LanguageEffect::kGuard;
+    }
+    const auto store = store_cell(slot, value); stores.push_back(store);
+    if (declaration) declarations.push_back({{slot}, store});
+    if (observed) fixture.Add(ValueInvoke{InvokeReceiver::kUndefined, 2}, true,
+        {{OperandRole::kCallee, ValueId{0}}, {OperandRole::kArgument, value}, {OperandRole::kArgument, *read}});
+    else fixture.Add(ValueInvoke{InvokeReceiver::kUndefined, 1}, true,
+        {{OperandRole::kCallee, ValueId{0}}, {OperandRole::kArgument, value}});
+  }
+  const auto end = fixture.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, SpecialValue::kUndefined}});
+  fixture.graph.ops[end.value].normal = LanguageEffect::kNone;
+  fixture.graph.ops[end.value].before_throw = LanguageEffect::kNone;
+  fixture.graph.ops[end.value].exceptional = ExceptionalCompletion::kImpossible;
+  for (std::uint32_t i = 0; i < fixture.graph.ops.size(); ++i) {
+    const auto& op = fixture.graph.ops[i];
+    if (op.exceptional != ExceptionalCompletion::kImpossible)
+      fixture.graph.exceptional_exits.push_back({{i}, op.origin, op.before_throw, {}});
+  }
+  const auto plan = fixture.Evaluation(declarations);
+  Check(plan.cells.has_value());
+  for (const auto store : stores) {
+    Check(plan.operations[store.value].kind == (declaration ? EvaluationKind::kRoot : EvaluationKind::kInline));
+    if (!declaration) Check(plan.assignment_consumers[store.value].has_value());
+  }
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
+  for (const auto read : reads) {
+    Check((plan.operations[read.value].kind == EvaluationKind::kElidedPure) == !observed);
+    if (observed) {
+      auto forged = plan; forged.operations[read.value] = {EvaluationKind::kElidedPure, {}, {}};
+      Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, forged)));
+      break;
+    }
+  }
+  auto changed = plan;
+  if (declaration) {
+    changed.cells->deferred.front() = allocation;
+    Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, changed)));
+  } else {
+    changed.assignment_values[changed.assignment_consumers[stores.front().value]->value].reset();
+    Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, changed)));
+  }
+  if (count == 1 && declaration) {
+    const auto build = [&](SemanticBudget budget) {
+      return BuildEvaluationPlan(fixture.graph, budget, IncomingCells::kReject, {}, {}, {}, {},
+          ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {}, nullptr, declarations);
+    };
+    SemanticBudget budget; budget.work = plan.work;
+    Check(std::holds_alternative<EvaluationPlan>(build(budget)));
+    --budget.work;
+    Check(std::get<EvaluationFailure>(build(budget)) == EvaluationError::kWorkLimit);
+    std::size_t lo = 0, hi = SemanticBudget{}.bytes;
+    while (lo < hi) {
+      const auto mid = lo + (hi - lo) / 2; SemanticBudget trial; trial.bytes = mid;
+      if (std::holds_alternative<EvaluationPlan>(build(trial))) hi = mid; else lo = mid + 1;
+    }
+    budget = {}; budget.bytes = lo;
+    Check(std::holds_alternative<EvaluationPlan>(build(budget)));
+    --budget.bytes;
+    Check(std::get<EvaluationFailure>(build(budget)) == EvaluationError::kResourceLimit);
+  }
+  return plan.work;
+}
+
 int main(int argc,char** argv) {
   if(argc==2&&std::string_view(argv[1])=="--phi-sources"){PhiAssignments(true);return 0;}
   PhiAssignments();
+  for (const bool declaration : {false, true}) {
+    std::uint64_t previous = 0;
+    for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+      const auto work = CellAssignments(count, declaration);
+      if (count >= 201) Check(work <= previous * 3);
+      previous = work;
+    }
+  }
+  CellAssignments(1, false, true); CellAssignments(201, false, true);
   std::uint64_t previous=0;
   for (auto n : {1U,200U,201U,400U,800U}) {
     const auto work=Assignments(n);
@@ -283,6 +407,8 @@ int main(int argc,char** argv) {
     previous=work;
   }
   MultipleArguments(false); MultipleArguments(true);
+  for (const auto copies : {0U, 4U, 200U, 201U, 400U, 800U}) Phased(false, false, copies, true);
+  Phased(true, false, 4, true); Phased(false, true, 4, true);
   ExternalEvent(); Phased(false,false,0); Phased(false,false,4);
   Phased(false,true,0); Phased(true,false,0);
 }

@@ -36,11 +36,11 @@ struct CellEvaluation {
 // Returns the work spent, or nothing when any entry fails these checks.
 [[nodiscard]] std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& graph,
     CellEvaluation& cells, std::span<const DeferredCellInitialization> deferred, analysis::SemanticBudget budget,
-    std::optional<std::size_t>* rejected = nullptr);
+    std::optional<std::size_t>* rejected = nullptr, CellEvaluationError* failure = nullptr);
 // Recheck entries and rebuild cross-block dominance once: O((V+E) log V),
 // plus indexed cell accesses. Scratch is charged while the table is alive.
 [[nodiscard]] std::optional<std::uint64_t> VerifyDeferredCells(const analysis::ValueProgram& graph,
-    const CellEvaluation& cells, analysis::SemanticBudget budget);
+    const CellEvaluation& cells, analysis::SemanticBudget budget, CellEvaluationError* failure = nullptr);
 [[nodiscard]] bool IsInitializedCellGuard(const analysis::ValueProgram&, const CellEvaluation&, analysis::OpId);
 [[nodiscard]] std::optional<analysis::ValueId> InitializedCellGuardInput(const analysis::ValueProgram&, const CellEvaluation&, analysis::OpId);
 [[nodiscard]] bool IsEnvironmentState(const analysis::ValueOperation& operation);

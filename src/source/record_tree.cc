@@ -460,16 +460,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // pass preparation and final verification before any record text is emitted.
     const auto closure_writes = function->values.classes.classes.empty()
         ? analysis::ClosureWrites::kUnknown : analysis::ClosureWrites::kLanguage;
-    std::optional<ArrayInitializationError> array_error;
-    auto evaluated = BuildEvaluationPlan(graph, {budget.bytes}, IncomingCells::kReject, children, bindings->evaluations, demands,
-        function->values.initializers.calls, closure_writes, function->values.definitions.sites, {}, {}, function->self_order ? &*function->self_order : nullptr, prototype_reads->reads,
-        {identity.contract, constants->View(), constants->names, &array_error});
-    auto* evaluation = std::get_if<EvaluationPlan>(&evaluated);
-    if (!evaluation) {
-      if (array_error) return fail_with(Error::kValue, *array_error);
-      return fail_from(Error::kValue, evaluated);
-    }
-    retain(evaluation->allocated_bytes);
     // First-store declarations and slot/name correspondence above establish
     // the enclosing native record bindings before preparing class descendants.
     class_scope.module_local_names = std::span<const std::u16string>(names).subspan(external);
@@ -539,6 +529,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       retain(std::get<CreatorClassCost>(prepared).allocated_bytes);
     }
     auto& pending_classes=creator_classes.tasks;
+    std::vector<DeferredCellInitialization> deferred;
     {
       // Root cells that direct children capture before their first store
       // (deferred TDZ initializations): this entry tree must declare them there.
@@ -550,7 +541,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           if (const auto* captures = prepared->RootCapture()) count += captures->deferred.size();
       if (count) {
         retain(count * sizeof(DeferredCellInitialization));
-        std::vector<DeferredCellInitialization> deferred;
         deferred.reserve(count);
         if (family) for (const auto& member : family->members)
           if (member.incoming && member.incoming->parent == FileFamily::kRoot)
@@ -559,35 +549,50 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
             if (const auto* captures = prepared->RootCapture())
               deferred.insert(deferred.end(), captures->deferred.begin(), captures->deferred.end());
-        const auto deferred_failure = [&](DeferredCellError reason, const DeferredCellInitialization* selected) {
-          auto failure = fail_with(Error::kFunction, FamilyTreeError::kDeferredCell);
-          failure.deferred = DeferredCellEvidence{reason}; failure.deferred->creator = function->input.Method();
-          // The merged storage list may contain equal cells for distinct child
-          // occurrences. Locate the request by ordinal, never by cell equality.
-          std::size_t ordinal = selected ? static_cast<std::size_t>(selected - deferred.data()) : count;
-          const auto locate = [&](const CaptureCells& captures, std::span<const CaptureUse> uses) {
-            if (failure.deferred->child) return;
-            if (ordinal < captures.deferred.size()) {
-              failure.deferred = DescribeDeferredFailure(reason, graph, function->values.cells ? &*function->values.cells : nullptr,
-                  captures, &captures.deferred[ordinal], uses);
-            } else ordinal -= captures.deferred.size();
-          };
-          if (family) for (const auto& member : family->members)
-            if (member.incoming && member.incoming->parent == FileFamily::kRoot)
-              locate(member.incoming->cells, member.function.Capture().Input().Captures());
-          for (const auto& pending : pending_classes) for (const auto& body : pending.preparation->bodies)
-            if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
-              if (const auto* captures = prepared->RootCapture()) locate(*captures, prepared->RootUses());
-          AppendFailureCause(failure.causes, reason);
-          failure.method = failure.deferred->creator;
-          return failure;
-        };
-        if (!evaluation->cells) return deferred_failure(DeferredCellError::kBinding, &deferred.front());
-        std::optional<std::size_t> rejected;
-        if (!MarkDeferredCells(graph, *evaluation->cells, deferred, {budget.bytes}, &rejected))
-          return deferred_failure(DeferredCellError::kPlacement, rejected ? &deferred[*rejected] : nullptr);
-        retain(evaluation->cells->deferred.capacity() * sizeof(std::optional<analysis::OpId>));
       }
+    }
+    std::optional<ArrayInitializationError> array_error;
+    auto evaluated = BuildEvaluationPlan(graph, {budget.bytes}, IncomingCells::kReject, children, bindings->evaluations, demands,
+        function->values.initializers.calls, closure_writes, function->values.definitions.sites, {}, {}, function->self_order ? &*function->self_order : nullptr, prototype_reads->reads,
+        {identity.contract, constants->View(), constants->names, &array_error}, nullptr, deferred);
+    auto* evaluation = std::get_if<EvaluationPlan>(&evaluated);
+    if (!evaluation) {
+      if (array_error) return fail_with(Error::kValue, *array_error);
+      return fail_from(Error::kValue, evaluated);
+    }
+    retain(evaluation->allocated_bytes);
+    if (!deferred.empty()) {
+      const auto count = deferred.size();
+      const auto deferred_failure = [&](DeferredCellError reason, const DeferredCellInitialization* selected) {
+        auto failure = fail_with(Error::kFunction, FamilyTreeError::kDeferredCell);
+        failure.deferred = DeferredCellEvidence{reason}; failure.deferred->creator = function->input.Method();
+        // The merged storage list may contain equal cells for distinct child
+        // occurrences. Locate the request by ordinal, never by cell equality.
+        std::size_t ordinal = selected ? static_cast<std::size_t>(selected - deferred.data()) : count;
+        const auto locate = [&](const CaptureCells& captures, std::span<const CaptureUse> uses) {
+          if (failure.deferred->child) return;
+          if (ordinal < captures.deferred.size()) {
+            failure.deferred = DescribeDeferredFailure(reason, graph, function->values.cells ? &*function->values.cells : nullptr,
+                captures, &captures.deferred[ordinal], uses);
+          } else ordinal -= captures.deferred.size();
+        };
+        if (family) for (const auto& member : family->members)
+          if (member.incoming && member.incoming->parent == FileFamily::kRoot)
+            locate(member.incoming->cells, member.function.Capture().Input().Captures());
+        for (const auto& pending : pending_classes) for (const auto& body : pending.preparation->bodies)
+          if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
+            if (const auto* captures = prepared->RootCapture()) locate(*captures, prepared->RootUses());
+        AppendFailureCause(failure.causes, reason);
+        failure.method = failure.deferred->creator;
+        return failure;
+      };
+      if (!evaluation->cells) return deferred_failure(DeferredCellError::kBinding, &deferred.front());
+      for (const auto& declaration : deferred)
+        if (declaration.cell.value >= evaluation->cells->deferred.size() ||
+            evaluation->cells->deferred[declaration.cell.value] != declaration.store)
+          return deferred_failure(DeferredCellError::kPlacement, &declaration);
+      if (!VerifyDeferredCells(graph, *evaluation->cells, {budget.bytes}))
+        return deferred_failure(DeferredCellError::kPlacement, &deferred.front());
     }
     const auto view = constants->View();
     syntax.names = std::move(constants->names); syntax.texts = std::move(constants->texts);

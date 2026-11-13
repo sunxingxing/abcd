@@ -95,10 +95,12 @@ std::vector<SelectionRegion> Regions(const ValueProgram& graph, const Evaluation
 }
 std::size_t Events(const ValueOp& op, const OpEvaluation& placement, OpId id, OpId branch) {
   if (id == branch) return 1; // One conditional region; RHS is independently owned/checked.
-  // Guards are no separate event, as in the main planner: a cell or module
+  // Proven liveness omissions and guards have no separate event, as in the
+  // main planner. A cell or module
   // guard belongs to its paired read, and a derived constructor's receiver
   // guard to the native `this` access it precedes.
-  if (placement.kind == EvaluationKind::kCellGuard || placement.kind == EvaluationKind::kModuleGuard ||
+  if (placement.kind == EvaluationKind::kElidedPure ||
+      placement.kind == EvaluationKind::kCellGuard || placement.kind == EvaluationKind::kModuleGuard ||
       placement.kind == EvaluationKind::kReceiverGuard) return 0;
   if (std::holds_alternative<ValueModuleRead>(op.operation)) return 2;
   const auto shape = DescribeEvaluation(op.operation);

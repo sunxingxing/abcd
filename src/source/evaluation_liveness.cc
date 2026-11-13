@@ -2,6 +2,9 @@
 #include "for_of_evaluation.h"
 
 #include <new>
+#include <algorithm>
+#include <bit>
+#include "tree_checks.h"
 #include <stdexcept>
 #include "../analysis/value_edits.h"
 
@@ -37,6 +40,81 @@ std::optional<EvaluationStorageLifetime> RetainedEvaluationLifetime(const analys
     return {};
   }, value.origin);
 }
+namespace {
+std::vector<analysis::OpId> GuardRecoveryReads(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  using namespace analysis;
+  std::vector<OpId> reads;
+  if (!plan.for_of || !plan.cells) return reads;
+  // Native close recovery consumes a physical read to prove the excluded TDZ
+  // edge's provenance and close context. These are proof observations, even
+  // when no language consumer uses the value. Index the sealed close entries;
+  // never infer a demand from loop shape or an opcode/PC sequence.
+  std::vector<std::pair<ExceptionNodeId, OpId>> phases;
+  budget.Admit(graph.phases.size(), sizeof(decltype(phases)::value_type));
+  phases.reserve(graph.phases.size());
+  budget.Admit(phases.capacity() - graph.phases.size(), sizeof(decltype(phases)::value_type));
+  for (const auto& phase : graph.phases) {
+    budget.Step();
+    if (phase.phase == ExceptionPhase::kBefore && phase.operation)
+      phases.emplace_back(phase.input, *phase.operation);
+  }
+  budget.Step(phases.size() * std::bit_width(phases.size()));
+  std::sort(phases.begin(), phases.end());
+  const auto capacity = plan.for_of->events.ports.size() + graph.exceptional_exits.size();
+  if (capacity < graph.exceptional_exits.size()) throw EvaluationError::kResourceLimit;
+  budget.Admit(capacity, sizeof(OpId));
+  reads.reserve(capacity);
+  budget.Admit(reads.capacity() - capacity, sizeof(OpId));
+  for (const auto& port : plan.for_of->events.ports) {
+    budget.Step(1 + std::bit_width(phases.size()));
+    if (port.pending.kind != PendingCompletionKind::kThrow) continue;
+    const auto found = std::lower_bound(phases.begin(), phases.end(), port.entry.source,
+        [](const auto& item, ExceptionNodeId input) { return item.first < input; });
+    if (found == phases.end() || found->first != port.entry.source) continue;
+    if (const auto value = InitializedCellGuardInput(graph, *plan.cells, found->second))
+      reads.push_back(std::get<OpResult>(graph.values[value->value].origin).op);
+  }
+  // A transparent cleanup can forward the guard failure before close entry.
+  // Its sealed operation ownership identifies the handler independently of
+  // block count, copies, jumps or the cleanup's instruction layout.
+  for (const auto& exit : graph.exceptional_exits) {
+    budget.Step();
+    if (!exit.handler) continue;
+    const auto instruction = graph.phases[exit.handler->entry.value].instruction;
+    if (instruction.value >= graph.input.sites.size() || !graph.input.sites[instruction.value]) continue;
+    const auto handler = *graph.input.sites[instruction.value];
+    const auto& owner = plan.for_of->operations[handler.value];
+    if (!owner || owner->role != ForOfRole::kForwarded) continue;
+    if (const auto value = InitializedCellGuardInput(graph, *plan.cells, exit.op))
+      reads.push_back(std::get<OpResult>(graph.values[value->value].origin).op);
+  }
+  return reads;
+}
+}  // namespace
+bool CanElideEvaluation(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::OpId id) {
+  using namespace analysis;
+  const auto& op = graph.ops[id.value];
+  // A retained read/check pair owns one throwing event; raw load effects
+  // alone cannot authorize erasing either member of that combined event.
+  if (GuardedPeer(plan, id)) return false;
+  if (CanErasePureOp(op)) return true;
+  // A lexical read invokes no user code. Its initialized-cell witness also
+  // excludes observing a TDZ/hole; enclosing capture obligations still apply.
+  if (!plan.cells || !std::holds_alternative<ValueLexicalLoad>(op.operation) ||
+      !op.result || !graph.values[op.result->value].domain.IsLanguage() ||
+      op.exceptional != ExceptionalCompletion::kImpossible ||
+      op.before_throw != LanguageEffect::kNone ||
+      op.normal != (LanguageEffect::kEnvironmentRead | LanguageEffect::kLexicalRead) ||
+      plan.cells->initialization.revision != graph.revision ||
+      plan.cells->initialization.cfg_revision != graph.cfg_revision ||
+      id.value >= plan.cells->initialization.reads.size()) return false;
+  const auto& proof = plan.cells->initialization.reads[id.value];
+  return std::holds_alternative<StoredInitialization>(proof) ||
+      (plan.cells->incoming == IncomingCells::kConditional &&
+       std::holds_alternative<IncomingInitialization>(proof));
+}
 std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget) {
   using namespace analysis;
@@ -47,15 +125,21 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
     --work;
   };
   try {
-    if (plan.flow != EvaluationFlow::kPhased || plan.operations.size() != graph.ops.size())
+    if (plan.operations.size() != graph.ops.size())
       return Error::kOwnership;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step(); const auto& placement = plan.operations[i];
       if (placement.kind != EvaluationKind::kElidedPure) continue;
       const auto& op = graph.ops[i];
-      if (op.life != ValueLife::kLive || !CanErasePureOp(op) || placement.consumer || placement.temporary)
+      if (op.life != ValueLife::kLive || !CanElideEvaluation(graph, plan, OpId{static_cast<std::uint32_t>(i)}) || placement.consumer || placement.temporary)
         return Error::kOwnership;
     }
+    TreeCheckBudget recovery({budget.bytes, work});
+    for (const auto read : GuardRecoveryReads(graph, plan, recovery)) {
+      recovery.Step();
+      if (plan.operations[read.value].kind == EvaluationKind::kElidedPure) return Error::kOwnership;
+    }
+    work -= recovery.Work();
     // Local closure certificate, O(ops + uses), independent of the builder's
     // backwards root worklist. A phi/catch copy remains a real observation.
     for (const auto& use : graph.uses) {
@@ -65,11 +149,17 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
       if (!result || plan.operations[result->op.value].kind != EvaluationKind::kElidedPure) continue;
       const auto* owner = std::get_if<OpId>(&use.owner);
       if (!owner || (plan.operations[owner->value].kind != EvaluationKind::kElidedPure &&
-          !ForOfOperation(plan,*owner)))
+          !ForOfOperation(plan,*owner) &&
+          !(!GuardedPeer(plan, *owner) && plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner))))
         return Error::kOwnership;
     }
     return budget.work - work;
-  } catch (Error error) { return error; }
+  } catch (Error error) { return error;
+  } catch (TreeStructureError error) {
+    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit :
+        error == TreeStructureError::kResourceLimit ? Error::kResourceLimit : Error::kOwnership;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 
 std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
@@ -104,12 +194,21 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
         if (const auto* result = std::get_if<OpResult>(&graph.values[id->value].origin))
           mark(result->op);
     };
+    TreeCheckBudget recovery(left);
+    for (const auto read : GuardRecoveryReads(graph, plan, recovery)) { recovery.Step(); mark(read); }
+    admit(recovery.Bytes(), 1);
+    if (recovery.Work() > left.work) throw Error::kWorkLimit;
+    left.work -= recovery.Work();
     // Classical backwards mark from observable roots, O(ops + uses). Every
     // phi input is conservatively observable to the current edge-copy plan.
-    // Never drop a getter, coercion, call, throw, environment or control event.
+    // Discharged guards do not observe their operand. Never drop a getter,
+    // coercion, call, throw, environment mutation or control event.
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step();
-      if (graph.ops[i].life == ValueLife::kLive && !CanErasePureOp(graph.ops[i]))
+      if (graph.ops[i].life == ValueLife::kLive &&
+          !(!GuardedPeer(plan, OpId{static_cast<std::uint32_t>(i)}) && plan.cells &&
+            IsInitializedCellGuard(graph, *plan.cells, OpId{static_cast<std::uint32_t>(i)})) &&
+          !CanElideEvaluation(graph, plan, OpId{static_cast<std::uint32_t>(i)}))
         mark({static_cast<std::uint32_t>(i)});
     }
     for (const auto& use : graph.uses) {
@@ -126,11 +225,15 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step();
-      if (graph.ops[i].life == ValueLife::kLive && !retained[i])
+      if (graph.ops[i].life == ValueLife::kLive && !retained[i] &&
+          CanElideEvaluation(graph, plan, OpId{static_cast<std::uint32_t>(i)}))
         plan.operations[i].kind = EvaluationKind::kElidedPure;
     }
     return EvaluationLivenessCost{budget.bytes - left.bytes, budget.work - left.work};
   } catch (Error error) { return error;
+  } catch (TreeStructureError error) {
+    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit :
+        error == TreeStructureError::kResourceLimit ? Error::kResourceLimit : Error::kOwnership;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
