@@ -26,6 +26,7 @@ struct TreeEdgeCopies {
   // A native logical/conditional expression selects this value without a copy statement.
   std::optional<ExprId> selected;
   std::optional<std::uint32_t> stage_group;
+  bool embedded_stage = false; // Independently consumed local snapshot prefix.
 };
 struct TreeSelectionTruth {
   // Owns the retained input's source origin, independently of the raw test

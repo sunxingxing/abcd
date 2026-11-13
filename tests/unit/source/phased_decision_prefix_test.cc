@@ -70,7 +70,7 @@ abc::MethodBody Body(unsigned count, bool copies, bool split, bool reverse, unsi
   abc::CatchHandler handler; handler.offset={handler_pc}; handler.length=1;
   body.tries.push_back(region); body.handlers.push_back(handler); return body;
 }
-std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned saved, bool multiple = false, bool nested = false) {
+std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned saved, bool multiple = false, bool nested = false, bool single = false) {
   std::vector<std::uint8_t> bytes;
   const auto emit=[&](abc::Opcode op){bytes.push_back(static_cast<std::uint8_t>(op));};
   const auto load=[&](unsigned r){emit(abc::Opcode::kLDA_V8);bytes.push_back(r);};
@@ -91,7 +91,7 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
     if(nested) {
       store(2); emit(abc::Opcode::kISTRUE);
       const auto selected=bytes.size();emit(abc::Opcode::kJNEZ_IMM8);bytes.push_back(0);
-      load(3);read(6);read(3);store(2);
+      load(3);read(6);if(!single)read(3);store(2);
       bytes[selected+1]=bytes.size()-selected;load(2);
     }
     emit(abc::Opcode::kISTRUE);
@@ -144,18 +144,24 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
   constexpr std::size_t kNestedFixtureBytes = 2 * kBaseFixtureBytes;
   // Nested cases retain both decision and selection paths. Keep the production
   // refusal at the smaller budget, then measure the larger synthetic graph.
-  if(nested && count==800)Check(std::get<FunctionTreeFailure>(BuildExceptionFunctionDraft(
+  if(nested && !single && count==800)Check(std::get<FunctionTreeFailure>(BuildExceptionFunctionDraft(
       graph,exceptions,evaluation,syntax,resolved,{kBaseFixtureBytes})).kind==FunctionTreeError::kResourceLimit);
   const SemanticBudget allowance{nested?kNestedFixtureBytes:kBaseFixtureBytes};
   const auto draft=Take<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved,allowance));
   const auto semantics=Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,draft.tree,resolved,allowance));
+  if(single)Check(std::any_of(semantics.flow.copies.begin(),semantics.flow.copies.end(),
+      [](const auto& copies){return copies.embedded_stage;}));
   // This fixture constructs the evaluation proof directly to isolate fresh
   // TreeFlow consumption. Full variable recovery is exercised by SDK fixtures;
   // this synthetic retained-cell schedule still exposes a downstream gap.
+  std::vector<std::uint8_t> staged(draft.tree.expressions.size());
+  for(const auto expression:semantics.flow.shared_stages)staged[expression.value]=1;
+  for(const auto& copies:semantics.flow.copies)if(copies.embedded_stage)
+    for(const auto expression:copies.expressions)staged[expression.value]=1;
   unsigned prefixes=0,hoisted_count=0;
   for(std::size_t i=0;i<draft.tree.expressions.size();++i) {
     const auto* sequence=std::get_if<SequenceExpr>(&draft.tree.expressions[i].expression);
-    if(!sequence || std::find(semantics.flow.shared_stages.begin(),semantics.flow.shared_stages.end(),sequence->left)==semantics.flow.shared_stages.end())continue;
+    if(!sequence || !staged[sequence->left.value])continue;
     ++prefixes;
     if(count==1) {
       auto wrong=draft.tree;auto& comma=std::get<SequenceExpr>(wrong.expressions[i].expression);std::swap(comma.left,comma.right);
@@ -304,6 +310,13 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
 }
 }
 int main(int argc,char**) {
+  for(bool copies:{false,true})for(bool split:{false,true})for(unsigned saved:{0U,1U})StagedDecision(1,copies,split,saved,false,true,true);
+  std::uint64_t local_work=0;
+  for(unsigned count:{200U,201U,400U,800U}) {
+    const auto work=StagedDecision(count,false,false,0,false,true,true);
+    if(count>=400)Check(work<3*local_work);local_work=work;
+    std::cout<<count<<" local stage work="<<work<<'\n';
+  }
   for(bool copies:{false,true})for(bool split:{false,true})for(unsigned saved:{0U,1U})StagedDecision(1,copies,split,saved,false,true);
   for(unsigned count:{1U,200U,201U})StagedDecision(count,true,true,1,true,true);
   std::uint64_t nested_work=0;

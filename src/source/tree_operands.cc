@@ -1200,7 +1200,11 @@ class OperandCheck {
     edge_input_ = true;
     const auto& emission = evaluation_.exception_emission;
     RequireMeaning(flow_.shared_stages.size() == emission.assignments.size(), Error::kOperand);
-    budget_.Array(original_.exception_stages, emission.coverage.size());
+    std::size_t local_coverage = 0;
+    for (const auto& copies : flow_.copies) {
+      budget_.Step(); if (copies.embedded_stage) local_coverage += copies.expressions.size();
+    }
+    budget_.Array(original_.exception_stages, emission.coverage.size() + local_coverage);
     std::size_t covered = 0;
     for (const auto& cover : emission.coverage) {
       budget_.Step();
@@ -1219,7 +1223,7 @@ class OperandCheck {
           std::holds_alternative<ThrowCopies>(evaluation_.exceptions->placements[i])) {
         const auto& bundle = evaluation_.phis->bundles[i];
         if (!emission.bundles.empty() && emission.bundles[i]) {
-          RequireMeaning(copies.stage_group == emission.bundles[i] && copies.expressions.empty() && copies.temporaries.empty(), Error::kOperand);
+          RequireMeaning(copies.stage_group == emission.bundles[i] && !copies.embedded_stage && copies.expressions.empty() && copies.temporaries.empty(), Error::kOperand);
           continue;
         }
         RequireMeaning(!copies.stage_group, Error::kOperand);
@@ -1233,9 +1237,19 @@ class OperandCheck {
           // Snapshot the pre-throw operand, not a normal result or a cycle
           // temporary from the abstract exceptional parallel-copy schedule.
           Input(evaluation_.phis->copies[bundle.first + j].source, Node<AssignmentExpr>(root).value);
+          if (copies.embedded_stage) {
+            // A local prefix keeps its own original throw port. Publication
+            // proves the same availability, reaching value and execution count
+            // as a shared group; the expression wrapper is not that proof.
+            const auto& stage = std::get<ThrowCopies>(evaluation_.exceptions->placements[i]);
+            RequireMeaning(flow_.expressions[stage.operation.value].has_value(), Error::kOperand);
+            original_.exception_stages[covered++] = {root, *flow_.expressions[stage.operation.value],
+                stage.operation, stage.operation, stage.edge, stage.handler};
+          }
         }
         continue;
       }
+      RequireMeaning(!copies.embedded_stage, Error::kOperand);
       const auto& schedule = evaluation_.phis->bundles[i].schedule;
       if (copies.selected) {
         RequireMeaning(copies.expressions.empty() && copies.temporaries.empty() && schedule.steps.size() == 1, Error::kOperand);
@@ -1301,6 +1315,7 @@ class OperandCheck {
         } else Input(std::get<analysis::ValueOperand>(source), assignment.value);
       }
     }
+    RequireMeaning(covered == original_.exception_stages.size(), Error::kOperand);
   }
   void Arguments(const analysis::ValueOp& op, ArgumentRange arguments,
       std::uint32_t prefix, std::uint32_t count) {
