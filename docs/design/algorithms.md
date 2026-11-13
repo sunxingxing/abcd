@@ -5664,3 +5664,23 @@ This preserves an existing fast path rather than expanding it. The phased
 proof runs after the joint solve refines executable completions; a read before
 write or an executable exceptional bypass is still rejected. General correlated
 path reasoning for newly proposed phased updates remains a representation gap.
+
+
+### Retained literal RHS ancestry in member arguments
+
+ReferenceRouteIndex now reuses SelectionIndex's established literal RHS owner
+when tracing an unmet member Reference through its argument expression tree.
+Previously a staged field RHS retained an EffectSnapshot placement and the
+reference forest discarded its edge, even though the shared object domain
+already owned it. The selected field then disappeared from the outer call's
+region route, separating two consecutive argument selections.
+
+The added query is O(1) per operation, with no allocation or per-field traversal.
+It is discovery only: canonical single use, operand snapshot requirements,
+receiver identity and the complete Domain effect suffix still decide fusion;
+verification rebuilds the same ownership index. No opcode, sample, adjacency
+or block restriction is added. Existing literal ownership admission limits
+remain unchanged. Four pinned compiler configurations test direct and captured
+factory calls with config selections inside and outside an object literal;
+execution checks cover early member getters, original receiver, mutation of the
+member during argument evaluation and thrown-value identity.

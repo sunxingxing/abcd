@@ -4118,3 +4118,15 @@ fixtures; four compiler configurations exercise direct/indexed/async calls.
 Catch-snapshot equality is still the existing uniform-stage representation's
 limit. Heterogeneous snapshots remain refused and require internal checkpoints,
 not a weaker equality test. No sample, name, PC or fixed sequence branch is added.
+
+
+## Literal RHS ancestry inside retained References
+
+The member argument forest now follows the literal RHS ownership that the
+shared object-domain index already proved. A saved field RHS is no longer lost
+solely because its initial placement is a temporary rather than inline syntax.
+The sole canonical use and consuming operand checks remain; Domain independently
+checks the original effect interval and the verifier rederives ownership.
+This does not add an EffectSnapshot opcode pattern or enlarge the existing
+literal ownership fast path. Direct/captured functions and SDK/API12 default/O0
+fixtures cover the same composition, with receiver/order/failure mutations.
