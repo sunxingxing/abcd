@@ -209,6 +209,9 @@ class CompiledSources(unittest.TestCase):
  def test_normal_nullish_conditional_argument_boundary(self):
   self.check_optional_call_fixture('normal_nullish_conditional_argument')
 
+ def test_conditional_numeric_fallback_boundary(self):
+  self.check_optional_call_fixture('conditional_numeric_fallback')
+
  def test_nested_arithmetic_argument_boundary(self):
   self.check_optional_call_fixture('nested_arithmetic_argument')
 

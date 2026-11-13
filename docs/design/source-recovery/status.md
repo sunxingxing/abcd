@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：条件构造的提前保存整数回退（2026-11-14）
+
+- 当前14da37c9构建复查原12个定向记录，6个完整生成、6个仍拒绝；
+  `remaining-current/manifest.json`为当前证据。ImageDialog.ets记录
+  4225411（166方法）也因上一修复完整生成，官方es2abc语法解析返回0。
+  这是定向集而非全库完成数，没有恢复全量big/RSS或暂停语料。
+- 下一记录4267527的方法4268235仍拒绝call98/property60。普通流中
+  optional predicate决定构造对象，字段nullish回退整数提前保存，随后
+  跨选择进入字段。独立conditional_numeric_fallback复现默认精确拒绝；
+  O0完整生成并通过语法及3072场景Node差分，两个错误顺序/真值负例被识别。
+- 控制实验：直接谓词而非optional仍在整数0/7回退时拒绝；字符串、
+  -0、false、null、参数回退或去掉字段nullish均完整生成。当前证据
+  指向提前保存值在条件构造中的归属，而不是常量0或属性名特判。
+  后续需跟踪构造域与回退值的原始发生点/作用域，不能解除效果证明。
+- 本次仅增加配对样例、外部oracle与回归，没有生产变更；沿用已构建的
+  14da37c9引擎。编译源码12/12通过（51.693秒），git diff --check通过。
+  证据在`build/review/codex-big-next-selection/`的next-detail.log、
+  probe.log、case0至case10、fixture-default/O0、compiled.log和
+  image-dialog-syntax.log；定向集位于
+  `build/review/codex-big-nested-arithmetic/remaining-current/`。
+  默认拒绝仍是缺口，整个big.abc目标未完成。
+
 ## 当前推进：嵌套选择前缀的参数归属（2026-11-14）
 
 - FindConditionalExpressions复用ReferenceArguments与已有唯一use索引，
