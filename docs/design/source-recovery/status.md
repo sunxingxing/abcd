@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：原生数值更新的转换/算术/写回端口（2026-11-13，Codex）
+
+- 接续 `3dd775ab`。`RecoveryFlow::numeric_updates` 现在为每个原生
+  UpdateExpr 保留捕获读取、ToNumeric 成功完成、Number/BigInt 算术和
+  成功写回的独立边界。整个表达式的既有 action 接口不变；转换异常直接
+  退出，不经过算术或定义。算术无语言异常依赖既有 source resource
+  contract，没有改变保守的原始 ISA 异常表。
+- 每个更新增加一个控制事件/边及一个 typed 端口记录，时间/空间 O(N)，
+  公共预算和 retained capacity 统计包含新缓冲区；重建会清除旧端口。
+  没有增加同块、PC、寄存器或样本形状准入。转换仍使用先前捕获的值，
+  不在回调后重新读取绑定。
+- 原生 numeric_update_tree 检查转换成功/异常分支、算术/写回顺序、原有
+  整体 action、捕获值和异常上下文。既有 normal/phased、三种 profile、
+  复制/重命名/拆块、200/201/400、old/new 差分及篡改检查继续通过。
+  recovery_flow 的原直接转换→写回断言已更新为转换→算术→写回；追加
+  重建删除更新时不残留端口检查，精确/少一预算检查仍通过。
+- 最终固定回归 **67/67（76.87秒）**，编译差分回归
+  **92组/233 ABC（55.015秒）**。首次固定回归仅旧直接边断言失败，修正后
+  已完整重跑；没有把首次失败隐藏为通过。最终构建为 build/regression。
+- 本项是 phased postfix 原始事件映射的基础，不是完整恢复增量。
+  原始两个结果、异常快照及 phased 参数所有权尚未接入；不得直接放开
+  flow 限制或将原生端口当作原始字节码对应证明。广域 corpus/RSS 继续暂停。
+- 最终 big.abc 导出 **13,974条**：完整 **12,232**、拒绝 **1,687**、
+  非执行55。相对上一版新增完整0、回退0、完整源码字节变化0；所有发布
+  源码语法通过。导出/合并/语法检查 **435.7秒**，两进程峰值 RSS 保守
+  合计 **494,190,592字节**，低于1,000,000,000。四个固定 unresolved
+  ABC 的完整拒绝证据与 pinned manifest 完全一致，未冒称通过。
+- 最终冻结和当前 CLI SHA-256 均为
+  `237aab4a788cd6a37a57b7ef380a001f1e49613f86363831864113f77ce4b636`；
+  big.abc SHA-256 仍为
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+  证据根 `build/review/codex-big-numeric-ports/` 保存最终 build、fixed、
+  compiled、still-unresolved；final-validation 保存冻结 CLI、导出清单、
+  comparison、identities、big-final-summary 及去重核验。整体目标、实例
+  字段/完整签名/函数体集成门禁仍未完成。
+
+
 ## big.abc：后缀转换/更新配对改用公共事件证明（2026-11-13，Codex）
 
 - 接续 `4e5416ae`。已实现 `numeric_update.cc`：通过 typed def-use/alias 身份

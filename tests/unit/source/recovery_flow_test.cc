@@ -1490,6 +1490,11 @@ void SourceEvents() {
   omitted[3]=0;replacements[5].reset();tree.expressions[0].expression=SymbolExpr{{0}};tree.names.pop_back();
   const auto cleared=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,{aliases,literals,replacements,omitted,evaluations,normal},{},std::move(named)));
   Check(cleared.names.empty());Check(cleared.expression_owners[0]==StmtId{3});
+  Check(cleared.numeric_updates.size()==1);
+  auto without_update=omitted;without_update[5]=1;
+  const auto removed_update=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,
+      {aliases,literals,replacements,without_update,evaluations,normal},{},cleared));
+  Check(removed_update.numeric_updates.empty());
 
   std::optional<FlowPoint> read,convert,write;
   for(const auto& definition:flow.definitions) {
@@ -1506,7 +1511,13 @@ void SourceEvents() {
   Check(read&&convert&&write);
   const auto has=[&](FlowPoint from,FlowPoint to,FlowCompletion completion){
     for(const auto& edge:flow.edges)if(edge.from==from&&edge.to==to&&edge.completion==completion)return true;return false;};
-  Check(has(*read,*convert,FlowCompletion::kNormal));Check(has(*convert,*write,FlowCompletion::kNormal));
+  Check(flow.numeric_updates.size()==1);
+  const auto& ports=flow.numeric_updates.front();
+  Check(ports.read==read&&ports.conversion.before==convert&&ports.set.before==write);
+  Check(ports.conversion.normal==ports.calculation.before&&ports.calculation.normal==write);
+  Check(has(*read,*convert,FlowCompletion::kNormal));
+  Check(has(*convert,ports.calculation.before,FlowCompletion::kNormal));
+  Check(has(ports.calculation.before,*write,FlowCompletion::kNormal));
   Check(has(*convert,flow.terminal,FlowCompletion::kThrow));Check(!has(*convert,*write,FlowCompletion::kThrow));
   // Initialization proofs are obtained before removing impossible binding
   // throws. Refinement preserves semantic occurrences and coercion exceptions.

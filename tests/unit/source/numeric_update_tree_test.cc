@@ -298,6 +298,44 @@ struct Fixture {
     const auto& captured = current.flow.captured_inputs[action(current).input->value];
     test::Check(captured.kinds.IsNumber() == numeric);
     test::Check(current.expressions.evaluations[selected->value] == ExpressionEvaluation::kRequired);
+    // Native conversion completion is before arithmetic and writeback, never
+    // the whole update's normal exit. Conversion failure must bypass the write.
+    const FlowNumericUpdate* ports = nullptr;
+    for (const auto& update : current.flow.numeric_updates)
+      if (update.expression == selected) { test::Check(!ports); ports = &update; }
+    test::Check(ports != nullptr);
+    const auto& syntax = std::get<UpdateExpr>(tree.expressions[selected->value].expression);
+    test::Check(ports->syntax.symbol == syntax.symbol && ports->syntax.direction == syntax.direction &&
+        ports->syntax.result == syntax.result);
+    const auto& whole = *current.flow.actions[selected->value];
+    test::Check(ports->conversion.before == whole.before && ports->set.normal == whole.normal);
+    test::Check(ports->conversion.normal == ports->calculation.before);
+    test::Check(ports->calculation.normal == ports->set.before);
+    test::Check(ports->conversion.exceptions == whole.exceptions &&
+        ports->calculation.exceptions == whole.exceptions && ports->set.exceptions == whole.exceptions);
+    test::Check(ports->conversion.normal != ports->set.normal);
+    test::Check(ports->read == captured.value.point);
+    const auto& calculation = current.flow.events[ports->calculation.before.value];
+    test::Check(calculation.kind == FlowEventKind::kControl && !calculation.definition);
+    test::Check(calculation.effects && calculation.effects->Evaluation() == ExpressionEvaluation::kInert);
+    test::Check(current.flow.events[ports->set.before.value].definition.has_value());
+    bool converted = false, calculated = false, failed = false;
+    for (const auto& edge : current.flow.edges) {
+      if (edge.from == ports->conversion.before) {
+        if (edge.completion == FlowCompletion::kNormal) {
+          test::Check(edge.to == ports->conversion.normal); converted = true;
+        } else {
+          test::Check(edge.completion == FlowCompletion::kThrow);
+          test::Check(edge.to != ports->calculation.before && edge.to != ports->set.before);
+          failed = true;
+        }
+      }
+      if (edge.from == ports->calculation.before) {
+        test::Check(edge.completion == FlowCompletion::kNormal && edge.to == ports->calculation.normal);
+        calculated = true;
+      }
+    }
+    test::Check(converted && calculated && failed == !numeric);
     bool read = false, commit = false;
     for (const auto& event : current.flow.events) if (event.expression == selected) {
       if (event.kind == FlowEventKind::kRead) {
