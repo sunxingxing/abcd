@@ -5684,3 +5684,22 @@ remain unchanged. Four pinned compiler configurations test direct and captured
 factory calls with config selections inside and outside an object literal;
 execution checks cover early member getters, original receiver, mutation of the
 member during argument evaluation and thrown-value identity.
+
+### Reference literal field membership
+
+ReferenceObject checks each literal field against its reference route's owner
+range with binary search. ReferenceRouteIndex constructs these CSR ranges by
+one increasing OpId census, so each range is sorted and unique without sorting
+or auxiliary allocation. Planner and verifier independently reconstruct that
+index. The change preserves exact membership and all existing literal/receiver
+obligations; it introduces no new recovery admission condition.
+
+For F fields and O owners, this part costs O(O + F log(O+1)) work and O(1)
+extra storage, replacing O(O + F*O) repeated linear searches. Every binary-search
+comparison is charged to TreeCheckBudget. This is the standard-library binary
+search over an existing random-access span, with no dependency or license change.
+Native tests exercise 200/201/400/800 fields with copies, shifted registers and
+split corridors, independently verify the resulting routes, and check exact and
+one-short work budgets. A foreign effect still prevents fusion. End-to-end work
+counts include the other existing analyses; they are not an isolated timing
+measurement or a claim that the entire pipeline has this bound.
