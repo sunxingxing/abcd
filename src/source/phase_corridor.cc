@@ -174,7 +174,8 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
       if (IsArrayInitialization(plan, *owner) && use.role != OperandRole::kSource && use.role != OperandRole::kStoredValue) continue;
       const auto kind = plan.operations[owner->value].kind;
       if (graph.ops[owner->value].life != ValueLife::kLive ||
-          kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure || kind == EvaluationKind::kCellGuard) continue;
+          kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure || kind == EvaluationKind::kCellGuard ||
+          kind == EvaluationKind::kPostfixUpdate) continue;
       // Only the independently paired guard dependency is absorbed. Catch
       // snapshots and every other canonical use still prevent duplication.
       if (kind == EvaluationKind::kModuleGuard && !module_peers_.empty() &&
@@ -220,7 +221,10 @@ std::size_t PhaseCorridors::EffectsBefore(OpId op) const {
   return positions_[graph_.ops[op.value].block.value].effects;
 }
 PhaseEffectInterval PhaseCorridors::Interval(OpId op) const {
-  const auto last = !literal_ends_.empty() && literal_ends_[op.value] ? *literal_ends_[op.value] : op;
+  auto last = !literal_ends_.empty() && literal_ends_[op.value] ? *literal_ends_[op.value] : op;
+  // A verified pair consumes both original events once. The source update
+  // remains separate in raw effect coordinates; only its native owner spans it.
+  if (const auto update = PostfixUpdateOf(graph_, plan_, op)) last = *update;
   const auto end = EffectsBefore(last) + EffectCount(last), begin = EffectsBefore(op);
   if (end < begin) throw EvaluationError::kOrder;
   return {end - begin, end};

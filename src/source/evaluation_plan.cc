@@ -1,6 +1,7 @@
 #include "object_rest_plan.h"
 #include "recovery_scratch.h"
 #include "numeric_update.h"
+#include "effect_order.h"
 #include "evaluation_plan.h"
 
 #include <bit>
@@ -474,7 +475,18 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     // Readers of each value through register copies: live uses by non-copy
     // owners, chained by the operand's alias root in use order (one pass).
     std::vector<std::optional<analysis::UseId>> readers, next_reader;
-    if (postfix && flow == EvaluationFlow::kNormal) {
+    std::optional<EffectOrder> numeric_order;
+    if (postfix && flow == EvaluationFlow::kPhased) {
+      auto built = BuildEffectOrder(graph, {bytes, work});
+      if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&built)) {
+        if (*error == analysis::ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
+        if (*error == analysis::ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
+        return Error::kInvalidGraph;
+      }
+      numeric_order = std::get<EffectOrder>(std::move(built));
+      admit(numeric_order->allocated_bytes, 1); step(numeric_order->work);
+    }
+    if (postfix) {
       admit(graph.values.size(), sizeof(std::optional<analysis::UseId>)); readers.resize(graph.values.size());
       admit(graph.uses.size(), sizeof(std::optional<analysis::UseId>)); next_reader.resize(graph.uses.size());
       for (std::size_t u = graph.uses.size(); u-- > 0;) {
@@ -487,7 +499,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         next_reader[u] = readers[root.value]; readers[root.value] = analysis::UseId{static_cast<std::uint32_t>(u)};
       }
     }
-    if (postfix && flow == EvaluationFlow::kNormal) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    if (postfix) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       // `o.m(i++)`: the old value has one later consumer in this block; the
       // new value is the scratch the postfix expression already updated.
       step(); const analysis::OpId inc{static_cast<std::uint32_t>(i)};
@@ -502,6 +514,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       if (!unset(i) || skipped(inc)) continue;
       if (const auto* unary = std::get_if<analysis::ValueUnary>(&graph.ops[i].operation);
           unary && unary->op == analysis::UnaryOperator::kToNumeric) {
+        if (flow != EvaluationFlow::kNormal) continue; // Captured-cell composition is a separate proof.
         // `o.m(x++)` on a captured binding: the conversion becomes native
         // `x++`; its old value keeps exactly one later consumer.
         const auto cell = CellPostfixAt(graph, plan, inc);
@@ -530,11 +543,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (*at == graph.ops[i].first_use) continue;
         const auto* owner = std::get_if<analysis::OpId>(&use.owner);
         ++others;
-        later &= owner && graph.ops[owner->value].block == graph.ops[i].block && graph.ops[owner->value].order > graph.ops[i].order;
+        later &= owner && (numeric_order ? numeric_order->Before(graph, inc,
+            graph.ops[owner->value].block, graph.ops[owner->value].order) :
+            graph.ops[owner->value].block == graph.ops[i].block && graph.ops[owner->value].order > graph.ops[i].order);
         if (owner) { consumer = graph.ops[owner->value].order; consumer_use = at->value; }
       }
       // Reads of the new value follow the old value's consumer, which writes it.
-      for (auto at = readers[graph.ops[i].result->value]; at && later; at = next_reader[at->value]) {
+      // Phased proposals are checked against actual native successful-write
+      // dominance by VerifyNumericUpdateRecovery, including catch saves. Raw
+      // block order cannot stand in for the resulting expression's read order.
+      for (auto at = readers[graph.ops[i].result->value]; at && later && !numeric_order; at = next_reader[at->value]) {
         step(); const auto& use = graph.uses[at->value];
         const auto* owner = std::get_if<analysis::OpId>(&use.owner);
         // The same consumer may read it as a later operand (`o.m(i++, i)`).
@@ -972,7 +990,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   // all but the one that failed), then assignment values. A failed proposal
   // is dropped and the plan rebuilt; the number of attempts is constant.
   const bool attempt = has_write && has_call;
-  const bool postfix = has_conversion && has_update && has_call && flow == EvaluationFlow::kNormal;
+  const bool postfix = has_conversion && has_update && has_call;
   const std::uint64_t shares = 1 + (attempt ? 1 : 0) + (postfix ? 2 : 0);
   const auto allowance = (budget.work - scan) / shares;
   bool proposed = false, marked = false;

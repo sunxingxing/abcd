@@ -1,3 +1,4 @@
+#include "numeric_update_recovery.h"
 #include "binding_normalization.h"
 #include "recovery_projection.h"
 #include "expression_children.h"
@@ -358,6 +359,7 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
     // Only the joint solve can retire TDZ/conversion exits. Correspondence was
     // checked before it ran; execution count consumes these same-revision
     // solved completions, never raw opcode effects or caller-supplied masks.
+    VerifyNumericUpdateRecovery(tree,result.flow,stage_budget);
     VerifyExceptionStageCounts(result.flow,stage_budget);
     charge(live,stage_budget.Bytes(),stage_budget.Work());
     result.flow.normal_truths=std::move(domains.truths);

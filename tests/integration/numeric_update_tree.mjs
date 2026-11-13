@@ -7,7 +7,7 @@ const {cases, syntax, arbitrary, postfix} = await import(`data:text/javascript,$
 assert.equal(cases.length, 120);
 assert.equal(syntax.length, 4);
 assert.equal(arbitrary.length, 48);
-assert.equal(postfix.length, 12);
+assert.equal(postfix.length, 24);
 function nodes(text) {
   const result = [], pending = [parseJavaScript(`(${text})`)];
   while (pending.length) {
@@ -78,8 +78,10 @@ for (const item of cases.filter(c => c.count === 1)) {
 function verifyArbitrary(item, fn = item.fn) {
   const reference = (callback, input) => {
     if (item.postfix) {
-      (0, callback)(item.decrement ? input-- : input++);
-      return input;
+      try {
+        (0, callback)(item.decrement ? input-- : input++);
+        return input;
+      } catch (error) { if (item.caught) return -1; throw error; }
     }
     let converted = input;
     const old = item.convert ? converted++ : input;

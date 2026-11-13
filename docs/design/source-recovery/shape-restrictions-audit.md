@@ -4103,3 +4103,18 @@ would not exercise this obligation. OriginalNumericUpdate subsequently maps
 the conversion and arithmetic to distinct native completion ports, withdrawing
 both after removal/replacement. Neither this mapping nor its bidirectional index
 relaxes the remaining phased placement, catch staging or old/new value rules.
+
+
+## Phased scalar postfix placement
+
+Phased candidates use common successful availability rather than same-block
+consumer order. Their old-value inline ownership remains singular, while actual
+new-value SymbolExpr reads must be dominated by the native successful write on
+all solved completion edges. This replaces the normal path's raw-position heuristic for
+phased proposals; it does not remove a semantic availability requirement.
+The expression interval consumes both independently paired original events.
+Copies, register renaming and three profiles are covered by emitted native
+fixtures; four compiler configurations exercise direct/indexed/async calls.
+Catch-snapshot equality is still the existing uniform-stage representation's
+limit. Heterogeneous snapshots remain refused and require internal checkpoints,
+not a weaker equality test. No sample, name, PC or fixed sequence branch is added.
