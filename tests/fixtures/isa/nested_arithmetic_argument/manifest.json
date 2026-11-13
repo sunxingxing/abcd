@@ -16,7 +16,7 @@
         "--output=tests/fixtures/isa/nested_arithmetic_argument/default.abc",
         "tests/fixtures/isa/nested_arithmetic_argument/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "call_reference": {
           "call": 41,
           "kind": 1,
@@ -74,7 +74,7 @@
         "--output=tests/fixtures/isa/nested_arithmetic_argument/O0.abc",
         "tests/fixtures/isa/nested_arithmetic_argument/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "call_reference": {
           "call": 54,
           "kind": 1,

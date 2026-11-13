@@ -586,9 +586,21 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         for (std::uint32_t i = 0; i < block.op_count; ++i) {
           budget.Step(); const auto id = block.first_op.value + i; const auto& op = graph.ops[id];
           if (op.life != ValueLife::kLive || id == result[*selected[at->value]].branch.value) continue;
-          if (evaluation.operations[id].kind != EvaluationKind::kInline &&
-              evaluation.operations[id].kind != EvaluationKind::kPredicateSnapshot &&
-              !OwnedGuard(graph, evaluation, modules, id)) return {};
+          const auto& placement = evaluation.operations[id];
+          if (placement.kind == EvaluationKind::kInline ||
+              placement.kind == EvaluationKind::kPredicateSnapshot ||
+              OwnedGuard(graph, evaluation, modules, id)) continue;
+          // An exclusive original argument occurrence supplies a deferred
+          // operand owner across this child selection. This is a proposal:
+          // Domain must cover its original effect/throw interval in both
+          // directions before publishing movement. Unowned header statements
+          // and literal construction groups retain their separate contracts.
+          const auto* use = op.result && !value_uses[op.result->value].multiple &&
+              value_uses[op.result->value].use ?
+              &graph.uses[value_uses[op.result->value].use->value] : nullptr;
+          if (placement.kind != EvaluationKind::kRoot ||
+              placement.temporary != TemporaryReason::kCrossRegionValue ||
+              !use || !references.Contains(*use)) return {};
         }
         if (!following) return Path{node.block, region.join, {}, child, false, original_entry,prefixes};
         // Distinct joins remain distinct in the CFG/SSA. Only an exclusively
