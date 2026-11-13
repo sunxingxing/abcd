@@ -1,0 +1,69 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_initialized_arguments/arguments-default.abc",
+      "sha256": "1fd19ba739df4491fa60946d55dbcba04830a03e805b0d4e39c8b6ffa24e58f3",
+      "source": "tests/fixtures/isa/phased_initialized_arguments/arguments.js",
+      "source_sha256": "f67113cd1a2a4ae594064c6cacfb721eeede0abc132bb2ee1e951b522b27b7c9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=phased_initialized_arguments/arguments",
+        "--source-file=arguments.js",
+        "--output=tests/fixtures/isa/phased_initialized_arguments/arguments-default.abc",
+        "tests/fixtures/isa/phased_initialized_arguments/arguments.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_initialized_arguments/arguments-o0.abc",
+      "sha256": "b71fd09b8842499134b9bcb5392f30d3672d12921c5f0390cfc9a241a333e229",
+      "source": "tests/fixtures/isa/phased_initialized_arguments/arguments.js",
+      "source_sha256": "f67113cd1a2a4ae594064c6cacfb721eeede0abc132bb2ee1e951b522b27b7c9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=phased_initialized_arguments/arguments",
+        "--source-file=arguments.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_initialized_arguments/arguments-o0.abc",
+        "tests/fixtures/isa/phased_initialized_arguments/arguments.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_initialized_arguments/arguments-api12.abc",
+      "sha256": "3f21ec8b008eb53a7d26bb5a77fa4ca055b325260cb8ce3188e27f22a20a4484",
+      "source": "tests/fixtures/isa/phased_initialized_arguments/arguments.js",
+      "source_sha256": "f67113cd1a2a4ae594064c6cacfb721eeede0abc132bb2ee1e951b522b27b7c9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=phased_initialized_arguments/arguments",
+        "--source-file=arguments.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/phased_initialized_arguments/arguments-api12.abc",
+        "tests/fixtures/isa/phased_initialized_arguments/arguments.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_initialized_arguments/arguments-api12-o0.abc",
+      "sha256": "db2cbd9e8412dc9a4c855f6b84a105635e149e8f541c95ec6b3f2a7c2d5b6c92",
+      "source": "tests/fixtures/isa/phased_initialized_arguments/arguments.js",
+      "source_sha256": "f67113cd1a2a4ae594064c6cacfb721eeede0abc132bb2ee1e951b522b27b7c9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=phased_initialized_arguments/arguments",
+        "--source-file=arguments.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_initialized_arguments/arguments-api12-o0.abc",
+        "tests/fixtures/isa/phased_initialized_arguments/arguments.js"
+      ]
+    }
+  ]
+}

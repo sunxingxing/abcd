@@ -3,6 +3,8 @@
 #include "../../../src/source/tree_checks.h"
 #include "analysis/ssa_fixture.h"
 #include <iostream>
+#include "../../../src/analysis/phased_value_import.h"
+#include "abcd/analysis/exception_locals.h"
 #include "abcd/analysis/value_simplify.h"
 
 namespace {
@@ -152,8 +154,126 @@ void Run(unsigned count, bool copies = false) {
       IncomingCells::kConditional)) == EvaluationError::kResourceLimit);
   std::cout << count << ' ' << plan.work << ' ' << high << '\n';
 }
+std::uint64_t Phased(unsigned count, bool copies = false, bool split = false, bool foreign = false) {
+  // Large decoded phase graphs exceed the default per-method scratch size;
+  // this test allowance measures scaling without changing production limits.
+  constexpr SemanticBudget kScaleBudget{256ULL * 1024 * 1024, 100000000};
+  constexpr std::uint8_t kCallee = 0, kArgument = 1, kCopy = 2, kObject = 7, kCondition = 8;
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](abc::Opcode op) {
+    const auto code = static_cast<std::uint16_t>(op);
+    bytes.push_back(static_cast<std::uint8_t>(code));
+    if (code > UINT8_MAX) bytes.push_back(static_cast<std::uint8_t>(code >> 8));
+  };
+  const auto load = [&](std::uint8_t reg) { emit(abc::Opcode::kLDA_V8); bytes.push_back(reg); };
+  const auto save = [&](std::uint8_t reg) { emit(abc::Opcode::kSTA_V8); bytes.push_back(reg); };
+  const auto jump = [&](abc::Opcode op) { const auto pc = bytes.size(); emit(op); bytes.push_back(0); return pc; };
+  const auto bind = [&](std::size_t pc) { test::Check(bytes.size() - pc < INT8_MAX); bytes[pc+1] = static_cast<std::uint8_t>(bytes.size()-pc); };
+  emit(abc::Opcode::kNEWLEXENV_IMM8); bytes.push_back(2);
+  for (std::uint8_t slot = 0; slot < 2; ++slot) {
+    load(slot ? kCondition : kObject); emit(abc::Opcode::kSTLEXVAR_IMM4_IMM4); bytes.push_back(slot << 4);
+  }
+  const auto begin = static_cast<std::uint32_t>(bytes.size());
+  for (unsigned n = 0; n < count; ++n) {
+    load(kObject); emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.insert(bytes.end(), {0,0,0}); save(kCallee);
+    load(kCondition); const auto no = jump(abc::Opcode::kJEQZ_IMM8);
+    const auto arm = [&](std::uint8_t slot) {
+      emit(abc::Opcode::kLDLEXVAR_IMM4_IMM4); bytes.push_back(slot << 4); save(kArgument);
+      if (copies) { emit(abc::Opcode::kMOV_V8_V8); bytes.insert(bytes.end(), {kCopy,kArgument}); load(kCopy); }
+      if (split) { const auto next = jump(abc::Opcode::kJMP_IMM8); bind(next); }
+      if (foreign) {
+        load(kObject); emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.insert(bytes.end(), {0,1,0}); load(kArgument);
+      }
+      emit(abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16); bytes.insert(bytes.end(), {0,0});
+      load(kArgument);
+    };
+    arm(0); const auto join = jump(abc::Opcode::kJMP_IMM8); bind(no); arm(1); bind(join); save(kArgument);
+    load(kCallee); emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8); bytes.insert(bytes.end(), {0,kObject,kArgument});
+  }
+  emit(abc::Opcode::kRETURN);
+  const auto catch_pc = static_cast<std::uint32_t>(bytes.size()); emit(abc::Opcode::kRETURN);
+  auto body = test::Body(bytes);
+  abc::TryRegion region; region.offset = {begin}; region.length = catch_pc-begin; region.handler_count = 1;
+  abc::CatchHandler handler; handler.offset = {catch_pc}; handler.length = 1;
+  body.tries.push_back(region); body.handlers.push_back(handler);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4,5,{true,true,false,true}));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1206,frame.registers));
+  IdfQuota sq{kDefaultSemanticWork}; const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,sq));
+  std::vector<EntryValueFact> entries;
+  for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
+    const auto& value = ssa.Values()[i];
+    const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+    if (reg && reg->value >= frame.locals && std::holds_alternative<MethodEntry>(value.origin))
+      entries.push_back({{i}, ValueKinds::Language()});
+  }
+  const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto local = std::get<ExceptionLocals>(ProveExceptionLocals(flow,env));
+  IdfQuota vq{kDefaultSemanticWork};
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,vq,{},PendingExceptionValues::kLanguage,local.loads,{},CallResultValues::kLanguage));
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values));
+  const PhasedValueInput input{flow,ssa,env,values,proof,frame};
+  const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
+  const auto build = [&](SemanticBudget budget = {}) { return BuildPhasedEvaluationPlan(graph,budget); };
+  const auto built = build(kScaleBudget); test::Check(std::holds_alternative<EvaluationPlan>(built));
+  const auto& plan = std::get<EvaluationPlan>(built);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph,plan,kScaleBudget)));
+  test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph,plan,kScaleBudget)) == !foreign);
+  if (!foreign) test::Check(plan.phase_selections.size() == count);
+  TreeCheckBudget indexing(kScaleBudget);
+  const auto indexed = IndexPhiExpressionInputs(graph,*plan.phis,{}, {},indexing,plan.aliases,&plan);
+  TreeCheckBudget exact({indexing.Bytes(),indexing.Work()});
+  test::Check(IndexPhiExpressionInputs(graph,*plan.phis,{}, {},exact,plan.aliases,&plan) == indexed);
+  for (const bool bytes : {false,true}) {
+    TreeCheckBudget limited({indexing.Bytes()-(bytes?1:0),indexing.Work()-(bytes?0:1)});
+    bool denied = false;
+    try { (void)IndexPhiExpressionInputs(graph,*plan.phis,{}, {},limited,plan.aliases,&plan); }
+    catch (TreeStructureError error) {
+      denied = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit);
+    }
+    test::Check(denied);
+  }
+  if (count == 1 && !foreign) {
+    for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+      if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
+      auto forged = plan; forged.operations[i].kind = EvaluationKind::kElidedPure;
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,forged)));
+      forged = plan; forged.cells->initialization.reads.assign(forged.cells->initialization.reads.size(), {});
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,forged)));
+      auto wrong = graph;
+      const auto value = std::get<ValueId>(wrong.uses[wrong.ops[i].first_use.value].operand);
+      wrong.values[value.value].domain = ValueKinds::Hole();
+      test::Check(!IsInitializedCellGuard(wrong,*plan.cells,OpId{i}));
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(wrong,plan)));
+    }
+  }
+  test::Check(std::holds_alternative<EvaluationPlan>(build({kScaleBudget.bytes,plan.work})));
+  test::Check(std::get<EvaluationFailure>(build({kScaleBudget.bytes,plan.work-1})) == EvaluationError::kWorkLimit);
+  std::cout << "phased " << count << ' ' << plan.work << '\n';
+  return plan.work;
+}
+
 }
 int main() {
+  {
+    // Projection precedes the full plan census. An incomplete saved-value
+    // map must remain diagnosable rather than indexing absent metadata.
+    Graph fixture; fixture.Block();
+    const auto input = fixture.Op(ValueCopy{}, {{OperandRole::kInput, SpecialValue::kUndefined}}, true);
+    const auto copy = fixture.Op(ValueCopy{}, {{OperandRole::kInput, fixture.Result(input)}}, true);
+    const auto graph = fixture.Finish();
+    EvaluationPlan incomplete; incomplete.flow = EvaluationFlow::kPhased;
+    incomplete.operations.resize(graph.ops.size());
+    incomplete.phase_transports.resize(graph.ops.size());
+    incomplete.phase_transports[copy.value] = graph.ops[copy.value].first_use;
+    incomplete.operations[copy.value] = {EvaluationKind::kInline, graph.ops[copy.value].first_use, {}};
+    incomplete.saved_selections.push_back(*graph.ops[input.value].result);
+    (void)BeforeLogicalFusion(graph, incomplete, copy.value);
+  }
+  Phased(1); Phased(1,true); Phased(1,true,true); Phased(1,true,true,true);
+  std::uint64_t prior = 0;
+  for (auto n : {200U,201U,400U,800U}) {
+    const auto work = Phased(n); if (prior) test::Check(work < prior*3); prior = work;
+  }
   const auto foreign = Build(1, false, false, true);
   test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(foreign, Plan(foreign))));
   const auto duplicate = Build(1, false, false, false, true, true);

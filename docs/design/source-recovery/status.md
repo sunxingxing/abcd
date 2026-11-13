@@ -5,6 +5,52 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：初始化单元与保留选择值的阶段参数恢复（2026-11-13，Codex）
+
+- 接续 `d9f7a980`。phased phi 输入和选择分支复用已经验证的 cell 初始化证明，
+  将不再可能抛出 TDZ 的 guard 作为透明锚点；单元读取的副作用和异常顺序仍保留。
+  未初始化、Hole、外来副作用及捕获初始化未闭合的情况仍拒绝。
+- 成员调用参数使用共同的 dominance/availability 证明区分先于 callee 计算的
+  保留值；纯谓词没有 effect-prefix 索引时，惰性建立一次共享可用性证明。
+  同时被谓词和保留 phi 边观察的选择值在首次测试处保存，后续读取复用该值。
+  传输副本保留原有类型化投影，独立用途统计仍验证临时变量原因；原生逻辑
+  keep 边核对同一个保存 LHS，不复制 AST 节点或重复执行表达式。
+- 开发中两次全量候选各暴露一条旧记录回退，已分别缩减并修复：
+  CommentSaveComponent 的早期参数被错误纳入较晚调用区间；UTTPKBiz 的
+  内层逻辑结果同时用于外层谓词和保留分支。另修复旧逻辑链的保存 LHS 验证，
+  以及完整计划 census 前缺失保存值映射的边界读取。失败日志均保留。
+- 新增 `phased_initialized_arguments` 四种 pinned 编译配置，各 **3,968场景、
+  4个合法错误变异**；检查 receiver、getter/读取顺序、参数身份、catch 可见状态、
+  async 拒绝/thenable、循环中的构造与保存值复用。原生测试覆盖真实 phased
+  导入图、复制、拆块、200/201/400/800、初始化/Hole/guard 反例和预算边界。
+- 最终编译执行差分 **95组 / 245 ABC（63.128秒）**，专项原生 **5/5（4.21秒）**。
+  语义候选固定回归 **67/67（80.55秒）**；最终边界保护版固定回归首次
+  **66/67（82.23秒）**，definition_elision_source_test 的10ms VM超时观察不同；
+  隔离复跑该项及前置测试 **2/2通过（17.47秒）**，没有隐藏首次失败或修改测试。
+- 最终完整 big.abc **13,974条**：完整源码 **12,250**、拒绝 **1,669**、非执行55。
+  相对 `d9f7a980` **新增12、回退0**；包含 APTripLaunchCommonService、
+  CommonInputViewModel、CommentTopComponent、TabLauncherModel 等。
+  已有完整源码变化252条，调用/成员/更新/字符串 AST 清单均一致；该清单是
+  补充检查，不是执行顺序或整个应用语义等价的证明。所有发布源码语法通过。
+- 最终三分片导出/合并/语法 **310.4秒**，三个进程峰值 RSS 保守合计
+  **715,440,128字节**。与边界保护前双分片候选逐条比较：13,974条状态/诊断
+  及12,250份完整源码均一致。双分片为454.8秒、517,718,016字节；不能以此
+  宣称完整构建/测试开发迭代已低于五分钟。
+- 最终实际输出的方法执行检查：getUserPageCache **2,880场景**；saveReply
+  setup/request dispatch **1,440场景**（回调保持pending）；_onTPKConfArrive
+  对比原已验收输出 **2,432场景**。均使用受控依赖，非整个应用运行验收。
+  激活早于声明的反例仍为 CaptureCellError:3 > CaptureError:1 > ScopeError:3。
+- 最终当前/冻结 CLI SHA-256：
+  `fe3339dcab77430ebb762ddaee6132be347a15ead2513d76a28932d9d7194a12`。
+  输入 SHA-256 仍为 `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+  正式证据根：`build/review/codex-big-initialized-arguments/bounded-validation/`；
+  测试与失败过程日志在其父目录。`verified-validation/` 为此前语义候选，
+  `final-validation/` 和 `accepted-validation/` 均为曾发生回退的未验收实验。
+- 剩余 CallPlanError:4 首因290条。下一处 entity14790864 / method14791700
+  已缩减为成员参数中嵌套 `||` 的普通 getter/拼接 RHS；现有恢复额外要求
+  字面量构造，需要共同表达式事件归属证明替换该限制，不能扩展形状白名单。
+  big.abc 整体目标仍未完成，广域 corpus/RSS 继续暂停。
+
 ## big.abc：字段归属查询索引化（2026-11-13，Codex）
 
 - 接续 `b45aff0b`，消除下述 ReferenceObject 逐字段扫描风险。复用按

@@ -46,6 +46,7 @@ struct OpEvaluation {
   EvaluationKind kind = EvaluationKind::kRemoved;
   std::optional<analysis::UseId> consumer;
   std::optional<TemporaryReason> temporary;
+  bool operator==(const OpEvaluation&) const = default;
 };
 // Conditional child-body/capture/write obligation, not a validated child.
 // Sorted creation OpIds; distinct child owners are checked by AST ownership.
@@ -111,6 +112,9 @@ struct PhaseSelectionOperand {
   // The selected value is also read after its first test (`($v = a || b)?.c`):
   // that test saves it and the guarded reads use the save.
   bool saved = false;
+  // Preserve the transport's pre-composition placement. Saving the selection
+  // does not imply that the register copy itself has multiple observations.
+  std::optional<OpEvaluation> transport_origin;
   [[nodiscard]] analysis::OpId Consumer() const {
     if (const auto* reference = std::get_if<PhaseCallReference>(&owner)) return reference->call;
     if (const auto* arm = std::get_if<PhaseSelectionArm>(&owner)) return arm->parent;

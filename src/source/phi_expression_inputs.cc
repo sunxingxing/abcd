@@ -270,6 +270,22 @@ std::vector<std::optional<analysis::UseId>> IndexPhiExpressionInputs(
     std::span<const std::optional<analysis::OpId>> literal_ends,
     TreeCheckBudget& budget, std::span<const analysis::ValueId> aliases,
     const EvaluationPlan* source) {
+  if (source && !graph.phases.empty() && source->cells) {
+    // Match the phased event projection: independently verified initialized
+    // guards are anchors, while their lexical reads stay ordered events.
+    // Incoming witnesses still require the real enclosing capture proof.
+    // The all-path Commit tail and original catch staging remain authoritative;
+    // this mask cannot hide an intervening read, write, call or environment.
+    std::vector<std::uint8_t> guards;
+    budget.Array(guards, graph.ops.size());
+    for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step();
+      guards[i] = BeforeLogicalFusion(graph, *source, i).kind == EvaluationKind::kCellGuard &&
+          IsInitializedCellGuard(graph, *source->cells, analysis::OpId{i});
+    }
+    return IndexPhiInputs(graph, copies, module_guards, literal_ends,
+                          budget, aliases, guards);
+  }
   auto result = IndexPhiInputs(graph, copies, module_guards, literal_ends,
                                budget, aliases);
   if (!source || !graph.phases.empty() || !source->cells) return result;
