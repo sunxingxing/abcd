@@ -397,10 +397,12 @@ bool LiteralExpression(const analysis::ValueProgram& graph, const analysis::Valu
   }
   // Expression capability never discharges module TDZ, single ownership,
   // capture environment, escape, effect/catch order or repeated-input reads.
-  // The common module proof owns this paired guard; interval/use proofs below
-  // own all other obligations, regardless of operation kind or block layout.
+  // IndexModuleEvaluations validates the complete live-read census, including
+  // initialized local and namespace reads that have no separate TDZ guard.
+  // A populated checked index admits those reads too; paired guards, when
+  // present, remain events owned by the interval/use proofs below.
   return !std::holds_alternative<analysis::ValueModuleRead>(op.operation) ||
-      (index < guards.size() && guards[index]);
+      index < guards.size();
 }
 // A native member call consumes its base through the callee Reference. The
 // duplicate wire receiver is not a second evaluation. Recognize only the exact

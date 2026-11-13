@@ -206,6 +206,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_literal_call_chain_boundary(self):
   self.check_optional_call_fixture('phased_literal_call_chain')
 
+ def test_unguarded_module_literal(self):
+  self.check_optional_call_fixture('unguarded_module_literal')
+
  def test_literal_sibling_selections(self):
   self.check_optional_call_fixture('literal_sibling_selections')
 

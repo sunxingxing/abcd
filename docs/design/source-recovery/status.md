@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：无独立guard的模块读取进入字面量（2026-11-14）
+
+- 从历史全量结果选取4324636之后12个拒绝记录，当前版本定向复验已有
+  ActionSheet、PopContainer、TipsButton、ToastManager四个完整。其余三个
+  LiteralError::kLateValue定位为模块本地读取没有独立TDZ guard。
+- LiteralExpression现在接受完整IndexModuleEvaluations索引已验证的模块
+  读取，包含初始化本地及namespace读取。仍要求索引存在、语言值domain、
+  表达式能力、单一拥有者、原始效果/异常顺序；有guard时仍计入配对事件。
+  未新增虚假guard，未放宽公共模块验证器的外部未初始化读取拒绝。
+- 新恢复4333259/Segment（130方法）、4340438/SegmentedContainer（51）、
+  4364636/Toast（116）；新批12个记录7个完整，全部7个官方es2abc语法
+  解析通过。剩余4372490默认参数、4375799类初始化、4380458 rest归属、
+  4382847类自身顺序、4385323表达式归属仍拒绝，未刷新全库统计。
+- literal_plan_test扩充本地/namespace/guarded读取1/200/201/400/800，
+  验证源码树、排序/归属篡改、缺模块证据和未初始化外部读取反例；
+  几何规模工作增长小于3倍。2/2原生1.73秒，扩充后literal复验0.78秒。
+  既有16/16编译源码53.558秒；新unguarded_module_literal默认/O0各通过
+  256场景差分和2负例（live binding替换、callee改写、getter/故障顺序），
+  其1/1独立测试通过，源码和依赖hash均纳入receipt且不进入engine。
+- 证据`build/review/codex-big-next-batch/`：targets、current/manifest.json、
+  module-fixed/manifest.json及syntax.log、module-build.log、native.log、
+  literal-build.log、literal-native.log、compiled.log和unguarded.log。
+  构建及git diff --check通过。全量big/RSS及暂停语料未恢复，整体目标未完成。
+
 ## 当前推进：同字段多个选择的完整归属（2026-11-14）
 
 - 删除ObjectRoute/ReferenceObject的每字段单选择限制及其冗余索引。
