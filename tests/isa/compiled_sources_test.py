@@ -206,6 +206,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_literal_call_chain_boundary(self):
   self.check_optional_call_fixture('phased_literal_call_chain')
 
+ def test_captured_prefix_arguments(self):
+  self.check_optional_call_fixture('captured_prefix_arguments')
+
  def test_buffered_object_accessors(self):
   self.check_optional_call_fixture('buffered_object_accessors')
 
