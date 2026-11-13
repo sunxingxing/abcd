@@ -1,5 +1,6 @@
 #include "object_rest_plan.h"
 #include "recovery_scratch.h"
+#include "numeric_update.h"
 #include "evaluation_plan.h"
 
 #include <bit>
@@ -466,6 +467,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (assignments) BuildAssignmentValues(graph, plan, use_budget);
     if (proposed) *proposed = !plan.assignment_values.empty();
     if(plan.object_rest) { TreeCheckBudget rest_budget({bytes,work}); PinObjectRests(graph,plan,pinned,rest_budget); admit(rest_budget.Bytes(),1);step(rest_budget.Work()); }
+    if (postfix) {
+      TreeCheckBudget numeric({bytes, work}); BuildNumericUpdates(graph, plan, numeric);
+      admit(numeric.Bytes(), 1); step(numeric.Work());
+    }
     // Readers of each value through register copies: live uses by non-copy
     // owners, chained by the operand's alias root in use order (one pass).
     std::vector<std::optional<analysis::UseId>> readers, next_reader;
@@ -877,6 +882,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         (ArrayInitializations(plan)
              ? ArrayInitializations(plan)->allocated_bytes
              : 0);
+    plan.allocated_bytes += plan.numeric_updates.capacity() * sizeof(std::optional<analysis::OpId>);
     for (const auto& call : plan.phase_selections) plan.allocated_bytes += call.prefix.capacity() * sizeof(analysis::OpId) + call.condition_prefixes.capacity() * sizeof(ConditionPrefix) + call.ancestors.capacity() * sizeof(PhaseCallReference);
     if (plan.derived_protocol)
       plan.allocated_bytes += plan.derived_protocol->AllocatedBytes();

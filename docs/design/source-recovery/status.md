@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：后缀转换/更新配对改用公共事件证明（2026-11-13，Codex）
+
+- 接续 `4e5416ae`。已实现 `numeric_update.cc`：通过 typed def-use/alias 身份
+  找到 ToNumeric 与 inc/dec，以共用 EffectOrder、必需执行锚点、成功可用性
+  和双向必达事件方程证明配对。普通 postfix 路径改读 O(1) 索引，替换过去
+  同块/局部扫描配对。独立验证重新核对每条提供关系；没有按 PC/opcode布局
+  新增分支，也没有把更新的异常事件抹掉。
+- 这只是配对证明：旧值用途、新值可用性、源表达式归属、异常快照和原始
+  Commit/throw 仍是各自的独立义务。原生测试验证同一分析可用于 phased IR，
+  但引擎尚未将 phased postfix 发射接入；四个固定 unresolved ABC 仍拒绝。
+  不把原生关系通过算作异常阶段调用恢复或完整覆盖增量。
+- 新表和锚点 O(I)；复用 EffectOrder 的
+  O((B+E)log B + U log U + I+V) 公共索引，所有容量/工作计预算。
+  无逐更新 CFG 遍历或局部范围扫描，无 postfix proposal 时不分配表。
+  200/201/400 普通关系工作量 **4,120 / 4,139 / 7,920**，phased 为
+  **31,840 / 31,988 / 61,440**；三种已支持 profile 的结果一致。
+- numeric_update_tree 覆盖复制、寄存器重命名、拆块、old/new 值、异常路径，
+  新增 debugger 插入拒绝、错误/越界来源及伪造跨事件配对拒绝，精确/少一
+  bytes/work。既有节点、源流、执行差分和方向变异检查保留。
+- 编译回归 **92组/233 ABC（42.191秒）**，固定回归 **67/67（81.61秒）**
+  均通过。广域 full-corpus/RSS 继续暂停；整体目标和实例字段/签名/函数体
+  门禁仍未完成。下一步须把两个原始事件的多结果关系接入 phased 参数
+  所有权与异常保存，不能直接放开 kPostfixUpdate 的 flow 限制。
+- 最终 numeric_update_tree 原生/源码执行测试 **2/2（2.10秒）**；最后的
+  伪造跨 debugger 关系反例在最终版本重跑通过。生产 CLI 未在最终导出后改动。
+- 最终整包仍 **13,974** 条：完整 **12,232**、拒绝 **1,687**、非执行55；
+  新增完整0、完整记录回退0、完整源码字节变化0。所有发布源码语法通过。
+  导出、合并和语法检查 **454.8秒**，两个 CLI 峰值 RSS 保守合计
+  **514,785,280字节**，小于1,000,000,000。
+- 冻结与当前 CLI SHA-256 一致：
+  `b50b5cdcfae6959a6f9e48629572569efb61e6ccf58eb0b38ce4c4373a5ce66c`；
+  原始 big.abc 仍为
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+  证据根 `build/review/codex-big-phased-postfix/`：inspect、native-final、
+  native-ctest-final、compiled、fixed-tests-final、still-unresolved；final-validation
+  保存 big-final、comparison、identities、big-final-summary、failure-changes 和
+  duplicate-cleanup。仅清理核验相同的重复输出/输入副本，原始输入未改。
+
 ## big.abc：定位异常阶段后缀参数的 Reference 阻塞（2026-11-13，Codex）
 
 - 接续 `f0519c80`，本轮完成根因定位和固定反例，**尚未修改引擎或新增完整

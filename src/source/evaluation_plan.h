@@ -187,6 +187,8 @@ struct EvaluationPlan {
   // edges to its preserved receiver cells. The family factory discharges this
   // against unchanged input/work pairs after default recovery, never Language alone.
   std::vector<analysis::OpId> receiver_guards;
+  // Indexed by update operation; original ToNumeric producer, independently checked.
+  std::vector<std::optional<analysis::OpId>> numeric_updates;
   std::optional<DerivedNativeProtocol> derived_protocol;
   // Phi values exclusively owned by native logical or conditional expressions, indexed by
   // ValueId. Each entry points to its original conditional branch operation.
@@ -438,32 +440,12 @@ struct EvaluationShape {
                                         const analysis::ValueOperand& operand);
 // An unproved ToNumeric input uses exclusive scratch for one conversion.
 [[nodiscard]] bool NeedsNumericScratch(const analysis::ValueProgram&, const analysis::ValueOp&);
-// `i++` as a value: `inc` reads the result of the immediately preceding
-// postfix ToNumeric in the same block. Returns that ToNumeric.
+// A proved conversion/update relation. Placement and observations of its two
+// results remain separate obligations; no block/PC adjacency is inferred.
 inline std::optional<analysis::OpId> PostfixSource(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, analysis::OpId inc) {
-  using namespace analysis;
-  const auto& op = graph.ops[inc.value];
-  const auto* unary = std::get_if<ValueUnary>(&op.operation);
-  // The VM marks inc/dec conservatively; on a ToNumeric result (a Number or
-  // BigInt) it neither calls user code nor throws.
-  if (op.life != ValueLife::kLive || !unary || !op.result || op.use_count != 1 ||
-      (unary->op != UnaryOperator::kIncrement && unary->op != UnaryOperator::kDecrement)) return {};
-  const auto* value = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
-  const auto* produced = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-  if (!produced) return {};
-  const auto& source = graph.ops[produced->op.value];
-  const auto* conversion = std::get_if<ValueUnary>(&source.operation);
-  if (!conversion || conversion->op != UnaryOperator::kToNumeric || source.block != op.block ||
-      source.order >= op.order || source.use_count != 1) return {};
-  // Only register moves lie between: the update is the conversion's own effect.
-  const auto& block = graph.blocks[op.block.value];
-  for (auto i = block.first_op.value + source.order + 1; i < block.first_op.value + op.order; ++i) {
-    const auto kind = plan.operations[i].kind;
-    if (graph.ops[i].life == ValueLife::kLive && kind != EvaluationKind::kAlias &&
-        kind != EvaluationKind::kElidedPure) return {};
-  }
-  return produced->op;
+  if (inc.value >= graph.ops.size() || inc.value >= plan.numeric_updates.size()) return {};
+  return plan.numeric_updates[inc.value];
 }
 // The postfix update whose old value this ToNumeric produces, if any.
 inline std::optional<analysis::OpId> PostfixUpdateOf(const analysis::ValueProgram& graph,

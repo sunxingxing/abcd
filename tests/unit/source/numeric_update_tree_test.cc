@@ -5,6 +5,8 @@
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/recovery_projection.h"
 #include "../../../src/source/flow_kinds.h"
+#include "../../../src/source/numeric_update.h"
+#include "../../../src/source/tree_checks.h"
 #include "abcd/source/tree_printer.h"
 #include "analysis/ssa_fixture.h"
 
@@ -23,7 +25,7 @@ constexpr std::array<std::uint64_t, 5> kSeeds{
 struct Fixture {
   Fixture(bool decrement, std::uint32_t count, bool phased = false, std::size_t seed = 0,
           abc::ProfileId profile = abc::ProfileId::kDynamic1206,
-          unsigned copies = 0, bool split = false, bool arbitrary = false, bool convert = true, bool reverse = false) {
+          unsigned copies = 0, bool split = false, bool arbitrary = false, bool convert = true, bool reverse = false, bool interrupt = false) {
     // Pinned dynamic ISA: keep the converted old value distinct from each
     // update result. Mutating the old SSA snapshot corrupts the returned pair.
     std::vector<std::uint8_t> bytes;
@@ -49,6 +51,7 @@ struct Fixture {
       opcode(abc::Opcode::kMOV_V8_V8); bytes.insert(bytes.end(), {reg(0), reg(1)});
       opcode(abc::Opcode::kMOV_V8_V8); bytes.insert(bytes.end(), {reg(1), reg(0)});
     }
+    if (interrupt) opcode(abc::Opcode::kDEBUGGER);
     if (split) { opcode(abc::Opcode::kJMP_IMM8); bytes.push_back(2); }
     const auto protected_pc = static_cast<std::uint32_t>(bytes.size());
     for (std::uint32_t i = 0; i < count; ++i) {
@@ -113,6 +116,7 @@ struct Fixture {
       const PhasedValueInput input{flow, ssa, env, values, proof, frame};
       graph = std::get<ValueProgram>(ImportPhasedValues(input));
       evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
+      Relations(convert && !interrupt, count == 1);
       prepare_constants();
       const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
       const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
@@ -134,6 +138,7 @@ struct Fixture {
     graph = std::get<FunctionValues>(BuildFunctionValues(input, body, frame)).graph;
     control = std::get<ControlPlan>(BuildControlPlan(graph));
     evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+    Relations(convert && !interrupt, count == 1);
     prepare_constants();
     auto built = BuildFunctionTree(graph, control, evaluation, std::move(syntax), {constants, 2});
     test::Check(std::holds_alternative<ConstructedFunction>(built));
@@ -141,6 +146,56 @@ struct Fixture {
     original = std::get<ConstructedFunction>(built).flow->original;
     tree = std::get<ConstructedFunction>(std::move(built)).tree;
     test::Check(Valid(tree)); Mutations([&](const FunctionTree& candidate) { return Valid(candidate); }); ResultStorage(); OriginalActions(count == 1, !arbitrary, !arbitrary && seed < 3);
+  }
+  void Relations(bool expected, bool budgets) {
+    auto trial = evaluation; trial.numeric_updates.clear();
+    TreeCheckBudget quota({}); BuildNumericUpdates(graph, trial, quota);
+    relation_work = quota.Work();
+    const auto count = std::count_if(trial.numeric_updates.begin(), trial.numeric_updates.end(),
+        [](const auto& value) { return value.has_value(); });
+    test::Check(count == (expected ? 1 : 0));
+    TreeCheckBudget verified({}); VerifyNumericUpdates(graph, trial, verified);
+    if (expected) {
+      auto bad = trial;
+      const auto index = std::find_if(bad.numeric_updates.begin(), bad.numeric_updates.end(),
+          [](const auto& value) { return value.has_value(); }) - bad.numeric_updates.begin();
+      for (const auto source : {static_cast<std::size_t>(index), graph.ops.size()}) {
+        bad.numeric_updates[index] = OpId{static_cast<std::uint32_t>(source)};
+        bool rejected = false;
+        try { TreeCheckBudget q({}); VerifyNumericUpdates(graph, bad, q); }
+        catch (EvaluationError error) { rejected = error == EvaluationError::kOwnership; }
+        test::Check(rejected);
+      }
+    }
+    if (!expected) {
+      std::optional<OpId> conversion, update;
+      for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+        const auto* unary = std::get_if<ValueUnary>(&graph.ops[i].operation);
+        if (!unary) continue;
+        if (unary->op == UnaryOperator::kToNumeric) conversion = OpId{i};
+        if (!update && (unary->op == UnaryOperator::kIncrement || unary->op == UnaryOperator::kDecrement)) update = OpId{i};
+      }
+      if (conversion && update) {
+        // The real debugger event must also defeat a forged certificate,
+        // independently of the builder's decision not to propose a pair.
+        trial.numeric_updates.resize(graph.ops.size()); trial.numeric_updates[update->value] = conversion;
+        bool rejected = false;
+        try { TreeCheckBudget q({}); VerifyNumericUpdates(graph, trial, q); }
+        catch (EvaluationError error) { rejected = error == EvaluationError::kOwnership; }
+        test::Check(rejected);
+      }
+    }
+    if (budgets && expected) {
+      const auto build = [&](SemanticBudget budget) {
+        auto fresh = evaluation; fresh.numeric_updates.clear();
+        TreeCheckBudget q(budget); BuildNumericUpdates(graph, fresh, q);
+      };
+      build({quota.Bytes(),quota.Work()});
+      bool bytes = false, work = false;
+      try { build({quota.Bytes()-1,quota.Work()}); } catch(TreeStructureError e) { bytes=e==TreeStructureError::kResourceLimit; }
+      try { build({quota.Bytes(),quota.Work()-1}); } catch(TreeStructureError e) { work=e==TreeStructureError::kWorkLimit; }
+      test::Check(bytes && work);
+    }
   }
   void OriginalActions(bool solve, bool numeric, bool finite_numeric) const {
     // The verified composite owns a saved operand and a native conversion
@@ -366,7 +421,7 @@ struct Fixture {
   std::vector<ExpressionConstant> constants;
   FunctionTree tree;
   std::shared_ptr<const OriginalFlow> original;
-  std::uint64_t work = 0;
+  std::uint64_t work = 0, relation_work = 0;
 };
 std::string PrintUpdateSyntax(bool decrement, UpdateResult result) {
   // Syntax-only native Number/BigInt/coercion coverage, not imported ABC
@@ -393,15 +448,19 @@ std::string PrintUpdateSyntax(bool decrement, UpdateResult result) {
 }
 }
 int main(int argc, char** argv) {
+  for (const bool phased : {false, true})
+    Fixture(false, 1, phased, 0, abc::ProfileId::kDynamic1206, 2, true, true, true, false, true);
   const bool emit = argc == 2 && std::string_view{argv[1]} == "--emit";
   if (emit) std::cout << "export const cases = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
     for (const bool phased : {false, true})
       for (const bool decrement : {false, true}) {
-        std::uint64_t previous = 0;
+        std::uint64_t previous = 0, previous_relation = 0;
         for (const auto count : {1U, 2U, 200U, 201U, 400U}) {
           const Fixture fixture(decrement, count, phased, 0, profile);
-          if (count == 400) test::Check(fixture.work < previous * 3);
+          if (count == 400) { test::Check(fixture.work < previous * 3); test::Check(fixture.relation_work < previous_relation * 3); }
+          if (!emit) std::cout << "relations " << phased << "/" << decrement << "/" << count << " work=" << fixture.relation_work << '\n';
+          previous_relation = fixture.relation_work;
           previous = fixture.work;
           if (emit && count <= 2) std::cout << "{count:" << count << ",decrement:" << decrement
               << ",caught:" << phased << ",seed:7,fn:" << fixture.Print() << "},\n";

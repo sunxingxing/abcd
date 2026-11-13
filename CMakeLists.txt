@@ -257,7 +257,7 @@ target_sources(abcd_source PRIVATE src/source/cell_defaults.cc src/source/cell_p
 target_sources(abcd_source PRIVATE src/source/cell_default_proof.cc)
 target_sources(abcd_source PRIVATE src/source/module_reads.cc)
 target_sources(abcd_source PRIVATE src/source/module_guards.cc src/source/module_state_flow.cc src/source/module_phase_order.cc)
-target_sources(abcd_source PRIVATE src/source/phase_evaluation.cc src/source/phase_corridor.cc src/source/phase_composition.cc src/source/literal_event_view.cc src/source/literal_arm_view.cc src/source/constructor_event_view.cc src/source/member_update.cc)
+target_sources(abcd_source PRIVATE src/source/phase_evaluation.cc src/source/phase_corridor.cc src/source/phase_composition.cc src/source/literal_event_view.cc src/source/literal_arm_view.cc src/source/constructor_event_view.cc src/source/member_update.cc src/source/numeric_update.cc)
 target_sources(abcd_source PRIVATE src/source/phased_module_guards.cc)
 target_sources(abcd_source PRIVATE src/source/module_evaluation.cc)
 target_sources(abcd_source PRIVATE src/source/record_tree.cc src/source/script_tree.cc src/source/script_scope.cc)
