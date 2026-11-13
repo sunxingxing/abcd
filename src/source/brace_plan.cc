@@ -42,7 +42,7 @@ BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bin
       if(bound.at(block->scope.value)){reason=BraceReason::kBinding;continue;}
       const auto& origin=tree.origins.at(tree.statements[i].origin.value);
       if(std::holds_alternative<LoopOrigin>(origin)||std::holds_alternative<TryOrigin>(origin)||
-          std::holds_alternative<BindingOrigin>(origin)){reason=BraceReason::kScope;continue;}
+          std::holds_alternative<BindingOrigin>(origin)||std::holds_alternative<RegionOrigin>(origin)){reason=BraceReason::kScope;continue;}
       if(Projected({static_cast<std::uint32_t>(i)},bindings,nullish)||loops.tail_starts[i]){
         reason=BraceReason::kProjection;continue;
       }

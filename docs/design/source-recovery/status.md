@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 共享后续区域：源码树及流对应接入（2026-11-13，Codex）
+
+- 接续 `e67b8f5f`。FunctionTree将RegionControl生成标签块，将RegionTransfer
+  生成为原边或普通终止块所有的break；EmitBlock/Arm继续在退出前承担原边赋值。
+  RegionOrigin/BlockExitOrigin与循环来源分开。TreeFlow独立核对块、目标、来源，
+  并穿过包装节点核对函数体来源；标签分配复用真实语法祖先，括号规划保留区域。
+- 新增解码源码测试：0/1/200/201次寄存器复制、基本块拆分、条件副作用和phi选择。
+  16个源码变体、**1,152运行场景/16个删除break变异**通过；原生验证拒绝错误目标、
+  来源及将phi赋值移至break之后的错误顺序。相关CTest **10/10，6.07秒**；
+  CLI和测试构建通过。证据位于`build/review/codex-big-control-owner/`下的
+  `tree-final-build.log`、`tree-final-test.log`、`tree-runtime.json`。
+- **正式BuildControlPlan回退仍关闭，本次尚无已验收big.abc增量**。隔离实验链接版本
+  检查9条同类记录，4827216和8403699生成完整源码；仅移除9/10个ArkTS
+  `import lazy`修饰符后Node语法检查通过。其余分别停在循环投影、调用引用、
+  源码结构或决策义务。此为实验导出，不是全量零回退或应用运行验收。
+  证据：`actual-tree-v1/manifest.json`、`actual-tree-v1/syntax.json`。
+- 8个独立O0样例越过控制和源码树校验后，仍因GuardedMember缺少可选调用投影
+  被打印器拒绝。标签布局尚不能被现有可选调用恢复器合并；禁止移除拒绝检查、
+  重读属性或改变this来获得输出。诊断`print-probe.log`定位至CallExpr打印。
+- 当前生产CLI SHA256 `f39285f3d7b04b07914b2e62332ad1695368e8eefd7171d208b8e2759afcbba4`，
+  实验CLI SHA256 `9b6bc3ec00e3f4ac18b2ed39a60b09ad4b2ea6163a6aa0d4c19f4795d93bc4cc`。
+  未重跑全量big.abc/语料/RSS；正式基线仍为`9504fef9`的12,295完整记录。
+
 ## 共享后续区域：控制计划与独立验证（2026-11-13，Codex）
 
 - 接续 `fbbd4ea3`，新增 `BuildForwardControl` / `VerifyForwardControl`。

@@ -410,9 +410,12 @@ struct EntryOrigin {};
 // Structural loop syntax has no additional instruction PC. Header identity is
 // provenance only; executable loop and transfer operands remain syntax IDs.
 struct LoopOrigin { analysis::WorkBlockId header; };
+// Lexical forward scope and normal terminal completion, distinct from loops.
+struct RegionOrigin { analysis::WorkBlockId entry; std::optional<analysis::WorkBlockId> target; };
+struct BlockExitOrigin { analysis::WorkBlockId block; };
 struct TryOrigin { analysis::TryId region; };
 struct BindingOrigin { SymbolId symbol; };
-using TreeOrigin = std::variant<OriginalSite, CombinedOrigin, ElidedOrigin, EdgeOrigin, BindingOrigin, LoopOrigin, EntryOrigin, TryOrigin>;
+using TreeOrigin = std::variant<OriginalSite, CombinedOrigin, ElidedOrigin, EdgeOrigin, BindingOrigin, LoopOrigin, EntryOrigin, TryOrigin, RegionOrigin, BlockExitOrigin>;
 struct BlockBoundary {
   StmtId block;
   // A zero-width position before child[index], or after all children at count.

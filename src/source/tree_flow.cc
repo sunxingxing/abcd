@@ -1,4 +1,5 @@
 #include "tree_flow.h"
+#include "forward_control.h"
 
 #include <algorithm>
 #include <new>
@@ -97,6 +98,7 @@ class FlowCheck {
     }
     budget.Array(tasks_, control.nodes.size());
     budget.Array(loops_, control.loops.size());
+    if(control.forward_regions)budget.Array(regions_,control.forward_regions->regions.size());
     if (exceptions) {
       budget.Array(flow_.catch_parameters, graph.values.size());
       budget.Array(flow_.tries, exceptions->regions.regions.size());
@@ -352,6 +354,9 @@ class FlowCheck {
             flow_.controls[offset]=origin;flow_.control_statements[offset]=statement;
           }else {Require(evidence.kind==SwitchPortKind::kFallThrough,Error::kControl);flow_.switch_controls[offset]=1;}
           cursor=node.next;continue;
+        }
+        if(std::holds_alternative<RegionControl>(node.synthetic) || std::holds_alternative<RegionTransfer>(node.synthetic)) {
+          Region(*cursor,block,child,pending);cursor=node.next;continue;
         }
         if (!std::holds_alternative<std::monostate>(node.synthetic)) {
           if(const auto* scope=std::get_if<IteratorScopeControl>(&node.synthetic)) {
@@ -1933,6 +1938,32 @@ class FlowCheck {
       edges_->Consume(event.key.success, block, child);
     }
   }
+  void Region(ControlId id,const BlockStmt& block,std::uint32_t& child,std::size_t& pending) {
+    Require(!exceptions_ && control_.forward_regions && child<block.child_count,Error::kSequence);
+    const auto statement=sequences_.Child(block.first_child+child++);
+    const auto& syntax=tree_.statements[statement.value];const auto& node=control_.nodes[id.value];
+    Require(id.value>=flow_.first_control.value && syntax.origin.value<tree_.origins.size(),Error::kControl);
+    const auto offset=id.value-flow_.first_control.value;
+    flow_.controls[offset]=syntax.origin;flow_.control_statements[offset]=statement;
+    const auto& origin=tree_.origins[syntax.origin.value];
+    if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic)) {
+      const auto& region=control_.forward_regions->regions[wrapper->scope.value];
+      const auto* source=std::get_if<RegionOrigin>(&origin);
+      Require(std::holds_alternative<BlockStmt>(syntax.statement) && source && source->entry==node.block &&
+          source->target==region.target && !regions_[wrapper->scope.value],Error::kPlacement);
+      regions_[wrapper->scope.value]=statement;
+      Require(pending<tasks_.size(),Error::kResourceLimit);tasks_[pending++]={region.body,statement,0};return;
+    }
+    const auto& transfer=std::get<RegionTransfer>(node.synthetic);
+    const auto* jump=std::get_if<BreakStmt>(&syntax.statement);
+    Require(jump && regions_[transfer.scope.value] && jump->target==*regions_[transfer.scope.value],Error::kControl);
+    if(const auto* edge=std::get_if<analysis::EdgeId>(&transfer.source)) {
+      const auto* source=std::get_if<EdgeOrigin>(&origin);Require(source && source->edge==*edge,Error::kPlacement);
+    }else {
+      const auto* source=std::get_if<BlockExitOrigin>(&origin);
+      Require(source && source->block==std::get<analysis::WorkBlockId>(transfer.source),Error::kPlacement);
+    }
+  }
   void Loop(ControlId id, const BlockStmt& block, std::uint32_t& child,
       std::size_t& pending) {
     Require(child < block.child_count, Error::kSequence);
@@ -2013,6 +2044,9 @@ class FlowCheck {
         Require(std::holds_alternative<PhaseControlUnit>(unit), Error::kPlacement);
       }
       if (std::holds_alternative<ControlForward>(node.synthetic)) { cursor = node.next; continue; }
+      if(const auto* region=std::get_if<RegionControl>(&node.synthetic)) {
+        cursor=control_.forward_regions->regions[region->scope.value].body;continue;
+      }
       if (const auto* loop = std::get_if<LoopControl>(&node.synthetic)) {
         cursor = control_.loops[loop->loop.value].body;
         continue;
@@ -2472,7 +2506,7 @@ class FlowCheck {
   std::vector<std::uint8_t> declared_;
   std::vector<std::uint8_t> written_;
   std::vector<TreeRegion> tasks_;
-  std::vector<std::optional<StmtId>> loops_;
+  std::vector<std::optional<StmtId>> loops_, regions_;
   std::optional<TreeEdgeFlow> edges_;
 };
 

@@ -805,6 +805,10 @@ if(BUILD_TESTING)
   add_executable(switch_region_test tests/unit/source/switch_region_test.cc)
   target_link_libraries(switch_region_test PRIVATE abcd_source)
   add_test(NAME switch_region_test COMMAND switch_region_test)
+  add_executable(forward_tree_test tests/unit/source/forward_tree_test.cc)
+  target_include_directories(forward_tree_test PRIVATE tests/support)
+  target_link_libraries(forward_tree_test PRIVATE abcd_source abcd_json)
+  add_test(NAME forward_tree_test COMMAND forward_tree_test)
   add_executable(forward_layout_test tests/unit/source/forward_layout_test.cc)
   target_link_libraries(forward_layout_test PRIVATE abcd_source abcd_json)
   add_test(NAME forward_layout_test COMMAND forward_layout_test)
@@ -2758,6 +2762,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_optional_calls.mjs --tree $<TARGET_FILE:optional_continuation_test>)
     add_test(NAME optional_statement_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_statement.mjs $<TARGET_FILE:optional_statement_test>)
+    add_test(NAME forward_tree_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/forward_tree.mjs $<TARGET_FILE:forward_tree_test>)
     add_test(NAME forward_layout_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/forward_layout.mjs $<TARGET_FILE:forward_layout_test>)
     add_test(NAME optional_composition_effects_test COMMAND ${ABCD_NODE_EXECUTABLE}

@@ -1,0 +1,60 @@
+#include "../../../src/source/function_values.h"
+#include "../../../src/source/function_tree.h"
+#include "../../../src/source/forward_control.h"
+#include "../../../src/source/tree_semantics.h"
+#include "abcd/source/tree_printer.h"
+#include "analysis/ssa_fixture.h"
+#include <sstream>
+#include <nlohmann/json.hpp>
+using namespace abcd;
+using namespace abcd::source;
+int main() {
+  using namespace analysis;
+  for(unsigned copies:{0u,1u,200u,201u})for(bool split:{false,true})for(bool phi:{false,true}) {
+    const auto op=[](abc::Opcode code){return static_cast<std::uint8_t>(code);};
+    std::vector<std::uint8_t> bytes{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kCALLARG0_IMM8),0,op(abc::Opcode::kSTA_V8),0};
+    for(unsigned i=0;i<copies;++i)bytes.insert(bytes.end(),{op(abc::Opcode::kMOV_V8_V8),1,0,op(abc::Opcode::kMOV_V8_V8),0,1});
+    if(split)bytes.insert(bytes.end(),{op(abc::Opcode::kJMP_IMM8),2});
+    bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),4,op(abc::Opcode::kJEQZ_IMM8),static_cast<std::uint8_t>(phi?8:7)});
+    if(phi)bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kCALLARG0_IMM8),0,op(abc::Opcode::kSTA_V8),0});
+    else bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),3,op(abc::Opcode::kCALLARG1_IMM8_V8),0,0});
+    bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),3,op(abc::Opcode::kCALLARG1_IMM8_V8),0,0});
+    bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),0,op(abc::Opcode::kRETURN)});
+    const auto body=test::Body(bytes);
+    const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(2,3,{}));
+    RouteInputIdentity identity;identity.profile=abc::ProfileId::kDynamic1206;
+    const auto input=std::get<FunctionInput>(FunctionInput::Build(identity,{200},{100},body,frame,InputCaptureMode::kConditional));
+    const auto graph=std::get<FunctionValues>(BuildFunctionValues(input,body,frame)).graph;
+    ControlQuota quota({});const auto control=BuildForwardControl(graph,quota);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
+    const auto evaluation=std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+    FunctionSyntax syntax{};syntax.identity=identity;syntax.method={200};syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;
+    syntax.names={u"seed",u"report",u"flag"};syntax.parameters={{NameId{0},NameEvidence::kDebugRange},{NameId{1},NameEvidence::kDebugRange},{NameId{2},NameEvidence::kDebugRange}};
+    std::vector<ExpressionConstant> constants(graph.ops.size());const ExpressionConstants resolved{constants,syntax.names.size()};
+    const auto built=BuildFunctionTree(graph,control,evaluation,syntax,resolved);
+    if(!std::holds_alternative<ConstructedFunction>(built))std::cerr<<"tree failed\n";
+    test::Check(std::holds_alternative<ConstructedFunction>(built));const auto& tree=std::get<ConstructedFunction>(built).tree;
+    const auto valid=[&](const FunctionTree& candidate){return std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph,control,evaluation,candidate,resolved));};
+    test::Check(valid(tree));bool mutated=false;
+    for(std::size_t i=0;i<tree.statements.size();++i)if(std::holds_alternative<BreakStmt>(tree.statements[i].statement)) {
+      auto bad=tree;std::get<BreakStmt>(bad.statements[i].statement).target=tree.body;test::Check(!valid(bad));
+      bad=tree;bad.statements[i].origin=tree.statements[tree.body.value].origin;test::Check(!valid(bad));mutated=true;
+    }
+    test::Check(mutated);
+    if(phi) {
+      bool reordered=false;
+      for(const auto& statement:tree.statements)if(const auto* block=std::get_if<BlockStmt>(&statement.statement))
+        for(std::uint32_t i=1;i<block->child_count;++i) {
+          const auto previous=tree.children[block->first_child+i-1],next=tree.children[block->first_child+i];
+          if(!std::holds_alternative<BreakStmt>(tree.statements[next.value].statement) ||
+             !std::holds_alternative<ExpressionStmt>(tree.statements[previous.value].statement) ||
+             !std::holds_alternative<EdgeOrigin>(tree.origins[tree.statements[previous.value].origin.value]))continue;
+          auto bad=tree;std::swap(bad.children[block->first_child+i-1],bad.children[block->first_child+i]);
+          test::Check(!valid(bad));reordered=true;
+        }
+      test::Check(reordered);
+    }
+    std::ostringstream output;test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
+    std::cout<<nlohmann::json{{"source",output.str()},{"copies",copies},{"split",split},{"phi",phi}}<<'\n';
+  }
+}
