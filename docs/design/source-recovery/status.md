@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：正常保存到原始copy的对应索引（2026-11-14）
+
+- IndexExceptionResultStages先独立重证给定方案，再按producer/slot产生确定顺序的
+  物理写入、按操作索引的范围和按原始ParallelCopy索引的保存引用。多个throw需求
+  可共用同一写入；未证明、无需求及无staging槽的copy不被替换。传送别名按已有
+  规范值解析，源码生成与原始流对应可各自重建同一个索引。
+- 实际big方法3958840的copy4至8引用producer6/Commit13，copy9引用producer153/
+  Commit307；默认优化最小样例copy0至2引用producer1/Commit3，copy3引用producer11/
+  Commit23。索引包含原图验证，仍不是实际输出或运行差分。
+- 正反编号、方案写入重排、传送别名、部分未证明槽、循环及200/201/400/800、
+  exact/少一预算均有原生检查。索引额外工作O(I+P log(W+1)+W log(W+1))，无逐槽
+  图遍历；200/201/400/800含验证工作129823/131067/284760/620021。
+- 默认生成器尚未接入该对应索引；下一步据此发出唯一的正常赋值并保留每个原始
+  throw的源流覆盖关系，之后再处理共享用值归属。没有新增完整记录，未恢复暂停
+  广泛语料，也未执行全量构建、big导出或RSS复测。
+- 编译修改单元/测试、重建静态库并重新链接测试和abc_structure；3/3定向原生回归
+  0.880秒、默认/O0编译边界0.724秒及git diff --check通过。
+  本轮证据：`build/review/codex-big-result-stage-index/`。
+
 ## 当前推进：正常结果保存的源流验证（2026-11-14）
 
 - 源流异常保存验证已支持OriginalResultDefinition，核实真实Commit、规范结果、
