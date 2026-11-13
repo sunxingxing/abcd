@@ -1,0 +1,179 @@
+#include "object_property_constants.h"
+
+#include <algorithm>
+#include <type_traits>
+
+#include "object_descriptor_file.h"
+namespace abcd::source {
+namespace {
+using Error = TreeSemanticError;
+void Require(bool ok) {
+  if (!ok) throw Error::kConstant;
+}
+void Literal(const TreeLiteral& expected, const TreeExpression& expression,
+             std::size_t texts) {
+  const auto* actual = std::get_if<TreeLiteral>(&expression);
+  Require(actual && actual->index() == expected.index());
+  std::visit(
+      [&](const auto& value) {
+        using T = std::decay_t<decltype(value)>;
+        const auto& found = std::get<T>(*actual);
+        if constexpr (std::is_same_v<T, UndefinedLiteral>)
+          Require(false);
+        else if constexpr (std::is_same_v<T, NullLiteral>)
+          return;
+        else if constexpr (std::is_same_v<T, NumberLiteral>)
+          Require(found.bits == value.bits);
+        else if constexpr (std::is_same_v<T, TextId>)
+          Require(value.value < texts && found == value);
+        else
+          Require(found.value == value.value);
+      },
+      expected);
+}
+}  // namespace
+void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
+                                   const EvaluationPlan& evaluation,
+                                   const FunctionTree& tree,
+                                   const TreeFlow& flow,
+                                   ExpressionConstants constants,
+                                   TreeCheckBudget& budget) {
+  if (evaluation.object_definitions.empty()) return;
+  const auto* plan = constants.object_descriptors;
+  Require(plan && plan->revision == graph.revision &&
+          plan->sites.size() == evaluation.object_definitions.size() &&
+          constants.object_keys.size() == plan->state.properties.size() &&
+          constants.operations.size() == graph.ops.size() &&
+          flow.expressions.size() == graph.ops.size());
+  for (std::size_t i = 0; i < plan->sites.size(); ++i) {
+    budget.Step();
+    Require(plan->sites[i] == evaluation.object_definitions[i]);
+  }
+  const auto verified = VerifyObjectPropertyOrder(
+      plan->state, plan->property_order.events, budget.Remaining());
+  if (const auto* error = std::get_if<ObjectDescriptorError>(&verified)) {
+    if (*error == ObjectDescriptorError::kResourceLimit)
+      throw Error::kResourceLimit;
+    if (*error == ObjectDescriptorError::kWorkLimit) throw Error::kWorkLimit;
+    throw Error::kConstant;
+  }
+  const auto check = std::get<ObjectPropertyOrderCheck>(verified);
+  budget.Admit(check.allocated_bytes, 1);
+  budget.Step(check.work);
+  // One cursor per allocation, not a per-property scan of objects or methods.
+  std::vector<std::uint32_t> cursors;
+  budget.Array(cursors, graph.ops.size());
+  std::vector<std::uint8_t> seen;
+  budget.Array(seen, graph.ops.size());
+  for (const auto id : plan->property_order.events) {
+    budget.Step();
+    const auto& event = plan->state.events[id.value];
+    const auto& descriptor = plan->state.properties[event.property.value];
+    const auto allocation = descriptor.allocation;
+    Require(allocation.value < graph.ops.size() &&
+            flow.expressions[allocation.value]);
+    const auto expression = *flow.expressions[allocation.value];
+    Require(expression.value < tree.expressions.size());
+    const auto* object =
+        std::get_if<ObjectExpr>(&tree.expressions[expression.value].expression);
+    Require(object && object->kind == AggregateKind::kObject &&
+            !object->buffered &&
+            object->properties.first <= tree.properties.size() &&
+            object->properties.count <=
+                tree.properties.size() - object->properties.first);
+    seen[allocation.value] = 1;
+    const auto property = [&](ObjectPropertyKind kind) -> const DataProperty& {
+      budget.Step();
+      auto& cursor = cursors[allocation.value];
+      Require(cursor < object->properties.count);
+      const auto& actual = tree.properties[object->properties.first + cursor++];
+      Require(actual.kind == kind && actual.key && !actual.computed_key &&
+              actual.effect == ObjectPropertyEffect::kDefine &&
+              actual.name_setting == analysis::PropertyNameSetting::kNone &&
+              actual.key->value < tree.names.size() &&
+              actual.value.value < tree.expressions.size());
+      const auto name = constants.object_keys[event.property.value];
+      Require(name.value < constants.name_count &&
+              name.value < tree.names.size());
+      budget.Step(tree.names[actual.key->value].size());
+      budget.Step(descriptor.key.size());
+      Require(tree.names[actual.key->value] == descriptor.key &&
+              tree.names[name.value] == descriptor.key);
+      return actual;
+    };
+    const auto method = [&](analysis::OpId op, ObjectPropertyKind kind) {
+      const auto& actual = property(kind);
+      Require(op.value < flow.expressions.size() &&
+              flow.expressions[op.value] == actual.value);
+      Require(std::holds_alternative<FunctionExpr>(
+          tree.expressions[actual.value.value].expression));
+    };
+    if (const auto* ordinal = std::get_if<BufferPropertyIndex>(&event.value)) {
+      const auto* aggregate = std::get_if<AggregateConstant>(
+          &constants.operations[allocation.value]);
+      Require(aggregate && aggregate->kind == AggregateKind::kObject &&
+              aggregate->first <= constants.properties.size() &&
+              aggregate->count <=
+                  constants.properties.size() - aggregate->first &&
+              ordinal->value < aggregate->count);
+      const auto& expected =
+          constants.properties[aggregate->first + ordinal->value];
+      Require(expected.key.value < constants.name_count &&
+              expected.key.value < tree.names.size());
+      budget.Step(tree.names[expected.key.value].size());
+      Require(tree.names[expected.key.value] == descriptor.key);
+      if (const auto* value = std::get_if<TreeLiteral>(&expected.value)) {
+        const auto& actual = property(ObjectPropertyKind::kData);
+        Require(actual.origin.value ==
+                    graph.ops[allocation.value].origin.value &&
+                tree.expressions[actual.value.value].origin == actual.origin);
+        Literal(*value, tree.expressions[actual.value.value].expression,
+                constants.text_count);
+      } else {
+        Require(std::holds_alternative<BufferedMethodConstant>(expected.value));
+        const auto& actual = property(ObjectPropertyKind::kMethod);
+        const auto key = std::pair(allocation, ordinal->value);
+        const auto binding = std::lower_bound(
+            evaluation.functions.begin(), evaluation.functions.end(), key,
+            [&](const auto& item, auto sought) {
+              budget.Step();
+              return item.Key() < sought;
+            });
+        const auto* function = std::get_if<FunctionExpr>(
+            &tree.expressions[actual.value.value].expression);
+        Require(binding != evaluation.functions.end() &&
+                binding->Key() == key && function &&
+                function->child == binding->child &&
+                function->captures.count == binding->captures.size() &&
+                function->captures.first <= tree.closure_captures.size() &&
+                function->captures.count <=
+                    tree.closure_captures.size() - function->captures.first);
+        for (std::size_t c = 0; c < binding->captures.size(); ++c) {
+          budget.Step();
+          const auto cell = binding->captures[c];
+          Require(cell.value < flow.cells.size() && flow.cells[cell.value] &&
+                  tree.closure_captures[function->captures.first + c] ==
+                      *flow.cells[cell.value]);
+        }
+      }
+    } else if (const auto* value =
+                   std::get_if<MethodDefinition>(&event.value)) {
+      method(value->method, ObjectPropertyKind::kMethod);
+    } else {
+      const auto& accessor = std::get<AccessorDefinition>(event.value);
+      if (accessor.getter)
+        method(*accessor.getter, ObjectPropertyKind::kGetter);
+      if (accessor.setter)
+        method(*accessor.setter, ObjectPropertyKind::kSetter);
+    }
+  }
+  for (std::size_t i = 0; i < seen.size(); ++i) {
+    budget.Step();
+    if (!seen[i]) continue;
+    Require(cursors[i] ==
+            std::get<ObjectExpr>(
+                tree.expressions[flow.expressions[i]->value].expression)
+                .properties.count);
+  }
+}
+}  // namespace abcd::source
