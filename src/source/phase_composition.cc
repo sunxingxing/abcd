@@ -10,6 +10,8 @@
 #include "logical_evaluation.h"
 #include "logical_regions.h"
 #include "phase_corridor.h"
+#include "phase_snapshot_reads.h"
+#include "exception_result_stages.h"
 #include "phase_predicate_prefix.h"
 
 namespace abcd::source {
@@ -39,12 +41,18 @@ struct Frame {
 enum class Mode : std::uint8_t { kBuild, kVerify };
 class Composition {
  public:
-  Composition(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, bool checked = false, bool transitive = false)
+  Composition(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, bool checked = false, bool transitive = false, const ExceptionResultStages* normal = nullptr)
       : graph_(graph), plan_(plan), budget_(budget), phase_budget_(budget.Remaining()),
-        corridors_(graph, plan, phase_budget_, PhaseLiteralIntervals::kInclude,
-            checked ? CheckedReadFusion::kCompose : CheckedReadFusion::kStandalone), checked_mode_(checked), transitive_(transitive) {
+        corridors_(normal ? PhaseCorridors(graph, plan, phase_budget_, *normal, normal->entry,
+            PhaseLiteralIntervals::kInclude, checked ? CheckedReadFusion::kCompose : CheckedReadFusion::kStandalone) :
+            PhaseCorridors(graph, plan, phase_budget_, PhaseLiteralIntervals::kInclude,
+            checked ? CheckedReadFusion::kCompose : CheckedReadFusion::kStandalone)), checked_mode_(checked), transitive_(transitive) {
     budget.Admit(phase_budget_.Cost().bytes, 1);
     accounted_work_ = phase_budget_.Cost().work; budget.Step(accounted_work_);
+    if (normal) {
+      snapshot_reads_.emplace(graph, plan, normal->entry, budget);
+      budget.Array(saved_, graph.ops.size());
+    }
     regions_ = FindPhasedPhiSelections(graph, plan, budget);
     if (!checked)
       literal_atoms_ =
@@ -304,7 +312,10 @@ class Composition {
         checked |= checked_tree_[producer.value] != 0;
         repaired |= repaired_[producer.value] != 0;
       }
-      if (link.added) { overlay_[producer.value] = use; added_[producer.value] = 1; fresh = true; }
+      if (link.added) {
+        overlay_[producer.value] = use; added_[producer.value] = 1; fresh = true;
+        if (snapshot_reads_) saved_[producer.value] = !corridors_.FuseSemantics(producer, consumer, use).has_value();
+      }
       fresh |= fresh_[producer.value] != 0; selection |= selection_[producer.value] != 0;
       if (events_[producer.value]) {
         if (!last) last = last_[producer.value];
@@ -350,7 +361,8 @@ class Composition {
       budget_.Step(); const OpId id{static_cast<std::uint32_t>(i)};
       // Every final root decides, valid or not: a failed root may still hold
       // new edges below existing inline edges of its tree.
-      if (Placement(id).kind == EvaluationKind::kInline) continue;
+      if (Placement(id).kind == EvaluationKind::kInline ||
+          (snapshot_reads_ && Placement(id).kind == EvaluationKind::kPredicateSnapshot)) continue;
       if (valid_[i] && fresh_[i] && (!transitive_ || seed_[i]) &&
           (checked_mode_ ? checked_tree_[i] && repaired_[i] :
            (selection_[i] || (transitive_ && RecoveredReference(id)))) && StatementRoot(id)) { roots.push_back(id); continue; }
@@ -427,6 +439,21 @@ class Composition {
       mask[i] = 1;
     }
   }
+  OpEvaluation Proposed(OpId producer) const { return Placement(producer); }
+  void Load(std::span<const ResultSavedOperand> operands) {
+    Require(snapshot_reads_.has_value());
+    for (const auto& operand : operands) {
+      budget_.Step(); const auto producer = operand.producer; const auto placement = operand.placement;
+      Require(producer.value < graph_.ops.size() && !overlay_[producer.value] && placement.consumer &&
+          placement.consumer->value < graph_.uses.size());
+      const auto* consumer = std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner);
+      Require(consumer && Eligible(producer, *consumer, *placement.consumer));
+      const bool saved = !corridors_.FuseSemantics(producer, *consumer, *placement.consumer).has_value();
+      Require(placement.kind == (saved ? EvaluationKind::kPredicateSnapshot : EvaluationKind::kInline) &&
+          placement.temporary == (saved ? std::optional{TemporaryReason::kMultipleUses} : std::nullopt));
+      overlay_[producer.value] = placement.consumer; saved_[producer.value] = saved;
+    }
+  }
   void Account() { budget_.Step(phase_budget_.Cost().work - accounted_work_); accounted_work_ = phase_budget_.Cost().work; }
 
  private:
@@ -436,7 +463,7 @@ class Composition {
     // Input-free normal control contributes an edge, not a source effect.
     // Entry still proves that the traversed edge is single-entry, unconditional
     // and copy-free. This is not an opcode/adjacency exception for a split block.
-    if (checked_mode_ && shape && shape->control == ControlEvaluation::kNormal &&
+    if ((checked_mode_ || snapshot_reads_) && shape && shape->control == ControlEvaluation::kNormal &&
         shape->Count() == 0 && !op.result && op.normal == LanguageEffect::kNone &&
         op.before_throw == LanguageEffect::kNone && !EvaluationMayThrow(graph_, plan_, id)) return false;
     return PhaseCorridors::Event(op, plan_.operations[id.value]);
@@ -499,7 +526,11 @@ class Composition {
         Placement(*property).consumer == graph_.ops[call.value].first_use;
   }
   OpEvaluation Placement(OpId op) const {
-    if (overlay_[op.value]) return {EvaluationKind::kInline, overlay_[op.value], {}};
+    if (overlay_[op.value]) {
+      if (!saved_.empty() && saved_[op.value])
+        return {EvaluationKind::kPredicateSnapshot, overlay_[op.value], TemporaryReason::kMultipleUses};
+      return {EvaluationKind::kInline, overlay_[op.value], {}};
+    }
     return plan_.operations[op.value];
   }
   bool Owned(OpId producer) const {
@@ -518,7 +549,8 @@ class Composition {
     const auto shape = DescribeEvaluation(parent.operation);
     return shape && !shape->NeedsSnapshot(occurrence.role) && occurrence.role != OperandRole::kReceiver &&
         !PredicateSnapshot(graph_, parent, occurrence.operand) &&
-        corridors_.FuseSemantics(producer, consumer, use).has_value();
+        (corridors_.FuseSemantics(producer, consumer, use).has_value() ||
+         (snapshot_reads_ && corridors_.SavedSemantics(producer, consumer, use, *snapshot_reads_).has_value()));
   }
   const LiteralReferenceView* LiteralAtom(OpId id) const {
     return id.value < literal_atoms_.size() && literal_atoms_[id.value]
@@ -527,6 +559,7 @@ class Composition {
   }
   bool Eligible(OpId producer, OpId consumer, UseId use) const {
     const auto& placement = plan_.operations[producer.value];
+    if (overlay_[producer.value] && overlay_[producer.value] != use) return false;
     // Keep the repaired invocation at its original execution root. A later
     // statement/decision is a separate obligation; do not extend this repair
     // into it or change unrelated selections' ownership.
@@ -537,7 +570,7 @@ class Composition {
     return placement.kind == EvaluationKind::kRoot &&
         (placement.temporary != TemporaryReason::kMultipleUses ||
          (checked_mode_ && (GuardedInput(plan_,producer) || GuardOnlyUses(producer, use))) ||
-         plan_.exception_stage_domain == ExceptionStageDomain::kUniform) &&
+         snapshot_reads_ || plan_.exception_stage_domain == ExceptionStageDomain::kUniform) &&
         placement.temporary != TemporaryReason::kPredicateSnapshot && !excluded_[producer.value] &&
         !(producer.value < plan_.literal_fields.prefix_fields.size() && plan_.literal_fields.prefix_fields[producer.value]) &&
         !region_of_[producer.value] && !Owned(producer) && !Transport(producer) && Fusable(producer, consumer, use);
@@ -589,7 +622,9 @@ class Composition {
     if (!result) return {};
     const auto producer = *result;
     const auto placement = Placement(producer);
-    if (placement.kind == EvaluationKind::kInline && placement.consumer == use) return {std::nullopt, producer};
+    if ((placement.kind == EvaluationKind::kInline ||
+         (snapshot_reads_ && placement.kind == EvaluationKind::kPredicateSnapshot)) && placement.consumer == use)
+      return {std::nullopt, producer};
     if (const auto* atom = LiteralAtom(producer);
         atom && atom->call == consumer && atom->argument == use &&
         placement.kind == EvaluationKind::kRoot && build)
@@ -744,6 +779,8 @@ class Composition {
   TreeCheckBudget& budget_;
   PhaseBudget phase_budget_;
   PhaseCorridors corridors_;
+  std::optional<PhaseSnapshotReads> snapshot_reads_;
+  std::vector<std::uint8_t> saved_;
   std::uint64_t accounted_work_ = 0;
   bool checked_mode_;
   bool transitive_;
@@ -774,6 +811,34 @@ class Composition {
   std::uint32_t stamp_ = 0;
 };
 }  // namespace
+ResultSavedComposition PlanResultSavedExpressions(const ValueProgram& graph, const EvaluationPlan& plan,
+    const ExceptionResultStages& normal, TreeCheckBudget& budget) {
+  Require(plan.flow == EvaluationFlow::kPhased);
+  Composition proof(graph, plan, budget, false, true, &normal);
+  std::vector<std::pair<OpId, UseId>> edges;
+  budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
+  budget.Admit(edges.capacity() - graph.ops.size(), sizeof(std::pair<OpId, UseId>));
+  ResultSavedComposition result; result.roots = proof.Build(edges);
+  budget.Array(result.operands, edges.size());
+  for (std::size_t i = 0; i < edges.size(); ++i) {
+    budget.Step(); result.operands[i] = {edges[i].first, proof.Proposed(edges[i].first)};
+  }
+  proof.Account(); return result;
+}
+void VerifyResultSavedExpressions(const ValueProgram& graph, const EvaluationPlan& plan,
+    const ExceptionResultStages& normal, const ResultSavedComposition& proposal, TreeCheckBudget& budget) {
+  Require(plan.flow == EvaluationFlow::kPhased);
+  Composition proof(graph, plan, budget, false, true, &normal); proof.Load(proposal.operands);
+  std::vector<std::uint8_t> covered; budget.Array(covered, graph.ops.size());
+  for (std::size_t i = 0; i < proposal.roots.size(); ++i) {
+    budget.Step(); Require(!i || proposal.roots[i - 1] < proposal.roots[i]);
+    for (const auto op : proof.Verify(proposal.roots[i])) {
+      budget.Step(); Require(!covered[op.value]); covered[op.value] = 1;
+    }
+  }
+  for (const auto& operand : proposal.operands) { budget.Step(); Require(covered[operand.producer.value]); }
+  proof.Account();
+}
 static void ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget, bool transitive) {
   if (plan.flow != EvaluationFlow::kPhased || (!transitive && plan.phase_selections.empty() && MemberUpdates(plan).updates.empty() && plan.literal_fields.objects.empty())) return;
   std::vector<std::pair<OpId, UseId>> edges;

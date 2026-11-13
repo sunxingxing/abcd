@@ -7,6 +7,7 @@
 
 namespace abcd::source {
 struct ExceptionResultStages;
+class PhaseSnapshotReads;
 class PhaseBudget {
  public:
   explicit PhaseBudget(analysis::SemanticBudget budget) : initial_(budget), remaining_(budget) {}
@@ -57,6 +58,10 @@ class PhaseCorridors {
   // (corridor coordinates here, or the composition order proof).
   [[nodiscard]] std::optional<bool> FuseSemantics(analysis::OpId producer, analysis::OpId consumer,
       analysis::UseId use) const;
+  // Explicit saved-value candidate; never grants ordinary multiple-use fusion.
+  // The caller must preserve one assignment plus all subsequent binding reads.
+  [[nodiscard]] std::optional<bool> SavedSemantics(analysis::OpId, analysis::OpId,
+      analysis::UseId, const PhaseSnapshotReads&) const;
   bool SameCatch(analysis::OpId producer, analysis::OpId root);
   bool HasCatchCopies(analysis::OpId operation) const;
   // The op's single result use is owned by a phi (a selection-arm value).
@@ -80,6 +85,7 @@ class PhaseCorridors {
   static bool ConsumesOperands(const analysis::ValueOperation& operation);
   static bool Event(const analysis::ValueOp& op, const OpEvaluation& placement);
  private:
+  std::optional<bool> FusionSemantics(analysis::OpId, analysis::OpId, analysis::UseId, bool saved) const;
   const analysis::ValueProgram& graph_;
   const EvaluationPlan& plan_;
   PhaseBudget& budget_;

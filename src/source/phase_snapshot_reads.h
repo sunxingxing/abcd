@@ -14,6 +14,9 @@ class PhaseSnapshotReads {
  public:
   PhaseSnapshotReads(const analysis::ValueProgram&, const EvaluationPlan&,
       analysis::WorkBlockId entry, TreeCheckBudget&);
+  [[nodiscard]] bool Matches(const analysis::ValueProgram& graph, const EvaluationPlan& plan) const {
+    return &graph == &graph_ && &plan == &plan_;
+  }
   [[nodiscard]] bool Available(analysis::OpId producer, analysis::UseId save) const;
  private:
   struct Position {

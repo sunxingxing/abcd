@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：共享结果保存进入组合规划（2026-11-14）
+
+- 新增显式PlanResultSavedExpressions及独立VerifyResultSavedExpressions，在原有
+  Composition中消费正常保存/残余前缀与共同读取可用性。共享结果仅拥有一次
+  kPredicateSnapshot赋值边，其余使用保持绑定读取；普通单用值融合入口未放宽。
+- 原有事件顺序、必须到达路径、真实handler和剩余前缀继续证明。复制寄存器及
+  纯跳转拆块通过；额外getter或不同handler拒绝。FuseSemantics删除数值OpId
+  次序条件，交由已有CFG坐标/事件顺序负责；Build的编号遍历仍是既存构造限制。
+- big方法3958840形成1根3边：145/use148及150/use150内联，153/use151保存。
+  最小默认样例5/8/11形成对应方案；两者均经过重新构建的独立方案验证。
+  当前只是明确的组合方案，尚未接通完整树/默认发布，没有新增完整big记录。
+- 三种ISA profile的真实字节码导入正反例通过；删除根、重复边、漏掉保存边、
+  把共享保存改为普通inline等篡改拒绝。exact/少一预算和提议边乱序覆盖。
+- CMake相关目标构建通过；5/5定向原生回归6.166秒，4/4固定编译源码回归
+  52.285秒，1,440场景正常保存Node差分及git diff --check通过。新增边乱序测试
+  单独重建复测通过。证据：`build/review/codex-big-saved-composition/`。
+- 下一步将此方案与正常结果保存一起接入求值验证和表达式森林，实际生成树
+  必须重新验证投影后的所有读取、赋值次数及异常状态；不能绕过旧验证直接
+  发布。未运行全量big导出/RSS或暂停的广泛语料。
+
 ## 当前推进：共享结果首次保存的原始读取可用性（2026-11-14）
 
 - 新增PhaseSnapshotReads：使用现有LT支配算法分析包含异常边的完整原始CFG，
