@@ -28,6 +28,7 @@
 #include "template_tree.h"
 #include "tree_correspondence.h"
 #include "object_property_constants.h"
+#include "object_descriptor_file.h"
 
 namespace abcd::source {
 namespace {
@@ -41,8 +42,6 @@ class OperandCheck {
         constants_(constants), budget_(budget), original_(original) {}
   void Run() {
     VerifyObjectPropertyConstants(graph_, evaluation_, tree_, flow_, constants_, budget_);
-    // Syntax support alone cannot discharge original object installation events.
-    RequireMeaning(evaluation_.object_definitions.empty(), Error::kUnsupportedOperation);
     VerifyRenewalInput(graph_, budget_);
     RequireMeaning(original_.environment_renewal == graph_.environment_renewal,
                    Error::kOperand);
@@ -158,7 +157,29 @@ class OperandCheck {
         }
       }
     }
-    std::size_t next_function = 0;
+    budget_.Array(functions_seen_, evaluation_.functions.size());
+    budget_.Array(function_children_, evaluation_.functions.size());
+    for (std::size_t i = 0; i < evaluation_.functions.size(); ++i) {
+      budget_.Step(); function_children_[i] = {evaluation_.functions[i].child, i};
+    }
+    std::sort(function_children_.begin(), function_children_.end(), [&](const auto& a, const auto& b) {
+      budget_.Step(); return a.first < b.first;
+    });
+    for (std::size_t i = 1; i < function_children_.size(); ++i) {
+      budget_.Step(); RequireMeaning(function_children_[i - 1].first != function_children_[i].first, Error::kOperand);
+    }
+    for (const auto& site : evaluation_.object_definitions) {
+      budget_.Step();
+      for (const auto& member : site.Methods()) {
+        budget_.Step(); if (!member.operation) continue;
+        const auto id = *member.operation;
+        RequireMeaning(id.value < flow_.expressions.size() && flow_.expressions[id.value], Error::kOperand);
+        const auto expression = *flow_.expressions[id.value];
+        ConsumeFunction(id, analysis::kNoLiteralProperty, expression);
+        original_.operations[id.value].intrinsic_expression = expression;
+        original_.operations[id.value].result_expression = expression;
+      }
+    }
     std::size_t next_module = 0;
     std::size_t next_capture = evaluation_.modules.size();
     if(!evaluation_.modules.empty() || !evaluation_.guarded_reads.empty()) {
@@ -1021,6 +1042,26 @@ class OperandCheck {
           // correspondence owns fresh identity, not an intermediate heap image.
           original_.operations[i].intrinsic_expression=expression;
           original_.operations[i].completion=OriginalCompletionBoundary::kIntrinsicAction;
+          if constexpr (!array) {
+            if (constants_.object_descriptors) {
+              const auto& buffers = constants_.object_descriptors->buffers;
+              const auto found = std::lower_bound(buffers.begin(), buffers.end(), current_,
+                  [&](const auto& buffer, auto id) { budget_.Step(); return buffer.allocation < id; });
+              if (found != buffers.end() && found->allocation == current_) {
+                // Keys/values and the complete event list were checked above.
+                // Buffer functions bind by their original ordinal, not their
+                // new position among explicit descriptor properties.
+                const auto& object = Node<ObjectExpr>(expression);
+                for (std::uint32_t p = 0; p < object.properties.count; ++p) {
+                  budget_.Step(); const auto& property = tree_.properties[object.properties.first + p];
+                  if (property.origin.value == graph_.ops[current_.value].origin.value &&
+                      property.kind == ObjectPropertyKind::kMethod)
+                    ConsumeBufferedFunction(current_, property.value);
+                }
+                return;
+              }
+            }
+          }
           if (operation.literal) {
             const auto& object = Node<ObjectExpr>(expression);
             RequireMeaning(object.kind == kind, Error::kOperator);
@@ -1045,18 +1086,8 @@ class OperandCheck {
               RequireMeaning(actual.kind == (method ? ObjectPropertyKind::kMethod : ObjectPropertyKind::kData), Error::kConstant);
               if (method) {
                 // The next verified binding is this allocation's key ordinal.
-                RequireMeaning(!flow_.defined_properties[object.properties.first + p] &&
-                    next_function < evaluation_.functions.size(), Error::kOperand);
-                const auto& function = evaluation_.functions[next_function++];
-                const auto& created = Node<FunctionExpr>(actual.value);
-                RequireMeaning(function.creation == current_ && function.property == p &&
-                    function.child != tree_.owner && created.child == function.child &&
-                    created.captures.count == function.captures.size(), Error::kOperand);
-                for (std::size_t c = 0; c < function.captures.size(); ++c) {
-                  budget_.Step(); const auto cell = function.captures[c];
-                  RequireMeaning(cell.value < flow_.cells.size() && flow_.cells[cell.value] &&
-                      tree_.closure_captures[created.captures.first + c] == *flow_.cells[cell.value], Error::kOperand);
-                }
+                RequireMeaning(!flow_.defined_properties[object.properties.first + p], Error::kOperand);
+                ConsumeFunction(current_, p, actual.value);
               } else if (!flow_.defined_properties[object.properties.first + p])
                 BufferedLiteral(source.value, actual.value);
             }
@@ -1092,17 +1123,7 @@ class OperandCheck {
         } else if constexpr (std::is_same_v<T,
                                             analysis::ValueFunctionCreation>) {
           original_.operations[i].intrinsic_expression=expression;
-          RequireMeaning(next_function < evaluation_.functions.size(), Error::kOperand);
-          const auto& function = evaluation_.functions[next_function++];
-          const auto& created = Node<FunctionExpr>(expression);
-          RequireMeaning(function.creation == current_ && function.property == analysis::kNoLiteralProperty &&
-              function.child != tree_.owner &&
-              created.child == function.child && created.captures.count == function.captures.size(), Error::kOperand);
-          for (std::size_t c = 0; c < function.captures.size(); ++c) {
-            budget_.Step(); const auto cell = function.captures[c];
-            RequireMeaning(cell.value < flow_.cells.size() && flow_.cells[cell.value] &&
-                tree_.closure_captures[created.captures.first + c] == *flow_.cells[cell.value], Error::kOperand);
-          }
+          ConsumeFunction(current_, analysis::kNoLiteralProperty, expression);
         } else if constexpr (std::is_same_v<T, analysis::ValueClassCreation>) {
           original_.operations[i].intrinsic_expression=expression;
           const auto& created = Node<ClassExpr>(expression);
@@ -1162,7 +1183,7 @@ class OperandCheck {
           (original_.action_region_members.empty()||!original_.action_region_members[i]))
         original_.operations[i].result_expression=expression;
     }
-    RequireMeaning(next_function == evaluation_.functions.size(), Error::kOperand);
+    for (const auto seen : functions_seen_) { budget_.Step(); RequireMeaning(seen, Error::kOperand); }
     RequireMeaning(next_module == evaluation_.modules.size(), Error::kOperand);
     // One indexed scatter retains successful region exits independently of
     // block numbering, storage order, or individual raw result Commit sites.
@@ -1174,9 +1195,39 @@ class OperandCheck {
         original_.action_regions[owner->value].commit=analysis::WorkBlockId{static_cast<std::uint32_t>(i)};
     }
     CopyInputs();
+    // Method/constant correspondence does not yet map installation actions
+    // (including paired getter/setter definitions) to original completion ports.
+    RequireMeaning(evaluation_.object_definitions.empty(), Error::kUnsupportedOperation);
   }
 
  private:
+  std::vector<std::uint8_t> functions_seen_;
+  void ConsumeFunction(analysis::OpId creation, std::uint32_t property, ExprId expression) {
+    const auto key = std::pair(creation, property);
+    const auto found = std::lower_bound(evaluation_.functions.begin(), evaluation_.functions.end(), key,
+        [&](const auto& binding, auto sought) { budget_.Step(); return binding.Key() < sought; });
+    RequireMeaning(found != evaluation_.functions.end() && found->Key() == key, Error::kOperand);
+    const auto index = static_cast<std::size_t>(found - evaluation_.functions.begin());
+    RequireMeaning(!functions_seen_[index], Error::kOperand); functions_seen_[index] = 1;
+    const auto& created = Node<FunctionExpr>(expression);
+    RequireMeaning(found->child != tree_.owner && created.child == found->child &&
+        created.captures.count == found->captures.size(), Error::kOperand);
+    for (std::size_t c = 0; c < found->captures.size(); ++c) {
+      budget_.Step(); const auto cell = found->captures[c];
+      RequireMeaning(cell.value < flow_.cells.size() && flow_.cells[cell.value] &&
+          tree_.closure_captures[created.captures.first + c] == *flow_.cells[cell.value], Error::kOperand);
+    }
+  }
+  std::vector<std::pair<FunctionOwnerId, std::size_t>> function_children_;
+  void ConsumeBufferedFunction(analysis::OpId allocation, ExprId expression) {
+    const auto& created = Node<FunctionExpr>(expression);
+    const auto found = std::lower_bound(function_children_.begin(), function_children_.end(), created.child,
+        [&](const auto& entry, auto child) { budget_.Step(); return entry.first < child; });
+    RequireMeaning(found != function_children_.end() && found->first == created.child, Error::kOperand);
+    const auto& binding = evaluation_.functions[found->second];
+    RequireMeaning(binding.creation == allocation && binding.property != analysis::kNoLiteralProperty, Error::kOperand);
+    ConsumeFunction(allocation, binding.property, expression);
+  }
   void CheckSuperStore(const MemberTarget& member, ExprId rhs,
       analysis::ValueOperand receiver, std::span<const std::uint8_t> safety) {
     RequireMeaning(tree_.strictness==Strictness::kStrict &&

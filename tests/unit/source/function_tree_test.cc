@@ -1924,7 +1924,13 @@ void FreshAggregates() {
     const auto control = std::get<ControlPlan>(BuildControlPlan(fixture.graph));
     const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(fixture.graph));
     const auto flow = std::get<TreeFlow>(VerifyTreeFlow(fixture.graph, control, evaluation, result->tree));
-    Check(flow.snapshots[0].has_value());
+    // One allocation can be retained in a temporary or returned through the
+    // store's value. Both preserve identity; never require a storage layout.
+    const auto return_use = fixture.graph.ops[2].first_use;
+    const bool assignment = return_use.value < evaluation.assignment_values.size() &&
+        evaluation.assignment_values[return_use.value] == OpId{1};
+    Check(flow.snapshots[0].has_value() ||
+        (assignment && evaluation.operations[0].kind == EvaluationKind::kInline));
   }
 }
 void OwnDefinitionRefusal() {
