@@ -1,4 +1,5 @@
 #include "../../../src/source/forward_layout.h"
+#include "../../../src/source/forward_control.h"
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -27,8 +28,99 @@ analysis::ValueProgram Graph(const std::vector<Targets>& targets) {
 template<class F> void Refuses(F action,ControlError expected) {
   try{action();Check(false);}catch(ControlError actual){Check(actual==expected);}
 }
+// Compare actual plan traversal with the original CFG, including both original
+// node and edge identities. Region exits must not replay or omit edge events.
+void ExecutePlan(const analysis::ValueProgram& graph,const ControlPlan& plan) {
+  for(std::uint32_t seed=0;seed<64;++seed) {
+    const auto choose=[&](std::uint32_t node,std::uint32_t count) {
+      return count==2?((node*2654435761u+seed*2246822519u)>>(seed%31))%2:0u;
+    };
+    std::vector<std::uint32_t> expected_nodes,expected_edges,actual_nodes,actual_edges;
+    std::uint32_t original=0;
+    while(true) {
+      Check(expected_nodes.size()<graph.blocks.size());expected_nodes.push_back(original);
+      const auto& block=graph.blocks[original];if(!block.edge_count)break;
+      const auto edge=block.first_edge.value+choose(original,block.edge_count);
+      expected_edges.push_back(edge);original=graph.edges[edge].target.value;
+    }
+    std::vector<ForwardScopeId> active;std::optional<ControlId> cursor=plan.entry;
+    std::size_t steps=0;
+    while(cursor || !active.empty()) {
+      Check(++steps<=plan.nodes.size()*3);
+      if(!cursor) {cursor=plan.nodes[plan.forward_regions->regions[active.back().value].wrapper.value].next;active.pop_back();continue;}
+      const auto& node=plan.nodes[cursor->value];
+      if(const auto* scope=std::get_if<RegionControl>(&node.synthetic)) {
+        active.push_back(scope->scope);cursor=plan.forward_regions->regions[scope->scope.value].body;
+      }else if(const auto* transfer=std::get_if<RegionTransfer>(&node.synthetic)) {
+        while(!active.empty() && active.back()!=transfer->scope)active.pop_back();
+        Check(!active.empty());active.pop_back();
+        cursor=plan.nodes[plan.forward_regions->regions[transfer->scope.value].wrapper.value].next;
+      }else {
+        Check(std::holds_alternative<std::monostate>(node.synthetic));actual_nodes.push_back(node.block.value);
+        const auto& block=graph.blocks[node.block.value];
+        if(!block.edge_count) {
+          const auto& terminal=graph.ops[block.first_op.value].operation;
+          if(std::holds_alternative<analysis::ValueReturn>(terminal) || std::holds_alternative<analysis::ValueThrow>(terminal))break;
+          cursor=node.next;continue;
+        }
+        const auto successor=choose(node.block.value,block.edge_count);
+        actual_edges.push_back(block.first_edge.value+successor);
+        const auto arm=node.arms?(successor?node.arms->fallthrough:node.arms->taken):std::nullopt;
+        cursor=arm?arm:node.next;
+      }
+    }
+    Check(actual_nodes==expected_nodes && actual_edges==expected_edges);
+  }
+}
+void VerifyPlan(analysis::ValueProgram graph) {
+  const analysis::SemanticBudget budget{};
+  ControlQuota built(budget);const auto plan=BuildForwardControl(graph,built);
+  Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+  ExecutePlan(graph,plan);
+  auto exact=budget;exact.bytes-=built.Remaining().bytes;exact.work-=built.RemainingWork();
+  ControlQuota precise(exact);(void)BuildForwardControl(graph,precise);
+  auto short_bytes=exact;--short_bytes.bytes;ControlQuota bytes(short_bytes);
+  Refuses([&]{(void)BuildForwardControl(graph,bytes);},ControlError::kResourceLimit);
+  auto short_work=exact;--short_work.work;ControlQuota work(short_work);
+  Refuses([&]{(void)BuildForwardControl(graph,work);},ControlError::kWorkLimit);
+  ControlQuota checked(budget);VerifyForwardControl(graph,plan,checked);
+  auto verified=budget;verified.bytes-=checked.Remaining().bytes;verified.work-=checked.RemainingWork();
+  ControlQuota verify_exact(verified);VerifyForwardControl(graph,plan,verify_exact);
+  auto verify_bytes=verified;--verify_bytes.bytes;ControlQuota insufficient_bytes(verify_bytes);
+  Refuses([&]{VerifyForwardControl(graph,plan,insufficient_bytes);},ControlError::kResourceLimit);
+  auto verify_work=verified;--verify_work.work;ControlQuota insufficient_work(verify_work);
+  Refuses([&]{VerifyForwardControl(graph,plan,insufficient_work);},ControlError::kWorkLimit);
+  const auto reject=[&](const ControlPlan& bad) {
+    const auto result=VerifyControlPlan(graph,bad);
+    Check(std::holds_alternative<ControlError>(result) && std::get<ControlError>(result)==ControlError::kInvalidGraph);
+  };
+  {auto bad=plan;bad.entry={0};reject(bad);}
+  for(std::size_t i=0;i<plan.nodes.size();++i) {
+    if(const auto* port=std::get_if<RegionTransfer>(&plan.nodes[i].synthetic)) {
+      auto bad=plan;auto& changed=std::get<RegionTransfer>(bad.nodes[i].synthetic);
+      changed.scope={static_cast<std::uint32_t>(plan.forward_regions->regions.size())};reject(bad);
+      bad=plan;std::get<RegionTransfer>(bad.nodes[i].synthetic).source=
+          std::holds_alternative<analysis::EdgeId>(port->source)?RegionTransferSource{analysis::WorkBlockId{0}}:RegionTransferSource{analysis::EdgeId{0}};
+      reject(bad);bad=plan;bad.nodes[i].next=ControlId{0};reject(bad);break;
+    }
+  }
+  if(!plan.edges.empty()){auto bad=plan;bad.edges[0].owner=plan.entry;reject(bad);}
+}
 std::uint64_t Verify(const std::vector<Targets>& targets) {
   const auto graph=Graph(targets);const ControlGraphView view(graph);
+  VerifyPlan(graph);
+  auto normal=graph;
+  for(auto& op:normal.ops)if(std::holds_alternative<analysis::ValueReturn>(op.operation))op.operation=analysis::ValueNop{};
+  VerifyPlan(std::move(normal));
+  auto mixed=graph;std::uint32_t terminal=0;
+  for(auto& op:mixed.ops)if(std::holds_alternative<analysis::ValueReturn>(op.operation)) {
+    switch(terminal++%3) {
+      case 0:op.operation=analysis::ValueNop{};break;
+      case 1:op.operation=analysis::ValueThrow{};break;
+      case 2:break;
+    }
+  }
+  VerifyPlan(std::move(mixed));
   const analysis::SemanticBudget budget{};ControlQuota quota(budget);
   const auto layout=BuildForwardLayout(view,{0},quota);
   auto exact=budget;exact.bytes-=quota.Remaining().bytes;exact.work-=quota.RemainingWork();
