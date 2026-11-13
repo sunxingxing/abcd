@@ -1,0 +1,239 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "engine_sha256": "ed5181e2e5f15cb4a5b11be00e3454e08d103628f15b1e9d6a496378221bdc9a",
+  "fixtures": [],
+  "unresolved_probes": [
+    {
+      "path": "tests/fixtures/isa/postfix_update_arguments/unresolved/phased-default.abc",
+      "source": "tests/fixtures/isa/postfix_update_arguments/unresolved/phased.js",
+      "sha256": "b127d1d8e5f73f83d9adcfcaf19b39980ead8259e80583ddbaa5eac33cad59f2",
+      "source_sha256": "96e790e7197b34e4c1534e9f347a5001a3f66a2b08a7d182b2a10fef328a3e9f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=postfix_update_arguments/phased",
+        "--source-file=phased.js",
+        "--output=tests/fixtures/isa/postfix_update_arguments/unresolved/phased-default.abc",
+        "tests/fixtures/isa/postfix_update_arguments/unresolved/phased.js"
+      ],
+      "status": 3,
+      "failure": {
+        "call_reference": {
+          "call": 12,
+          "kind": 1,
+          "placement": 1,
+          "property": 3,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 414,
+        "pc": 25,
+        "reason": "tree_stage",
+        "working_pc": 25
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/postfix_update_arguments/unresolved/phased-o0.abc",
+      "source": "tests/fixtures/isa/postfix_update_arguments/unresolved/phased.js",
+      "sha256": "3577d0a6ee4cf0f8689e1cd1cb98ac9a8e9ea194dfce4ba2a616be79ef500912",
+      "source_sha256": "96e790e7197b34e4c1534e9f347a5001a3f66a2b08a7d182b2a10fef328a3e9f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=postfix_update_arguments/phased",
+        "--source-file=phased.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/postfix_update_arguments/unresolved/phased-o0.abc",
+        "tests/fixtures/isa/postfix_update_arguments/unresolved/phased.js"
+      ],
+      "status": 3,
+      "failure": {
+        "call_reference": {
+          "call": 21,
+          "kind": 1,
+          "placement": 1,
+          "property": 8,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 414,
+        "pc": 44,
+        "reason": "tree_stage",
+        "working_pc": 44
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/postfix_update_arguments/unresolved/phased-api12-default.abc",
+      "source": "tests/fixtures/isa/postfix_update_arguments/unresolved/phased.js",
+      "sha256": "b4c8cb22c9454122833696a38393abad928a6defdcc87383f455d412a1add6c1",
+      "source_sha256": "96e790e7197b34e4c1534e9f347a5001a3f66a2b08a7d182b2a10fef328a3e9f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=postfix_update_arguments/phased",
+        "--source-file=phased.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/postfix_update_arguments/unresolved/phased-api12-default.abc",
+        "tests/fixtures/isa/postfix_update_arguments/unresolved/phased.js"
+      ],
+      "status": 3,
+      "failure": {
+        "call_reference": {
+          "call": 12,
+          "kind": 1,
+          "placement": 1,
+          "property": 3,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 350,
+        "pc": 25,
+        "reason": "tree_stage",
+        "working_pc": 25
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/postfix_update_arguments/unresolved/phased-api12-o0.abc",
+      "source": "tests/fixtures/isa/postfix_update_arguments/unresolved/phased.js",
+      "sha256": "56216f7c5588e31b03d3c2f95fb60ed5f537a88a77cad430b759d3a91a8a794b",
+      "source_sha256": "96e790e7197b34e4c1534e9f347a5001a3f66a2b08a7d182b2a10fef328a3e9f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=postfix_update_arguments/phased",
+        "--source-file=phased.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/postfix_update_arguments/unresolved/phased-api12-o0.abc",
+        "tests/fixtures/isa/postfix_update_arguments/unresolved/phased.js"
+      ],
+      "status": 3,
+      "failure": {
+        "call_reference": {
+          "call": 21,
+          "kind": 1,
+          "placement": 1,
+          "property": 8,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 350,
+        "pc": 44,
+        "reason": "tree_stage",
+        "working_pc": 44
+      }
+    }
+  ]
+}
