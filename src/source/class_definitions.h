@@ -21,12 +21,7 @@ using ClassDefinitionSites = MemberDefinitionSites;
 // member bodies still need checking before projection into native class syntax.
 [[nodiscard]] std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
     const analysis::ValueProgram&, analysis::SemanticBudget = {});
-struct ClassDefinitionProjection {
-  std::vector<std::optional<analysis::OpId>> owners;
-  std::vector<analysis::OpId> prototypes;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
-};
+using ClassDefinitionProjection = MemberDefinitionProjection;
 // Conditional movement into the class creation. Rechecks occurrences and proves
 // the entire class-to-last-definition corridor unobserved. Prototype spellings,
 // descriptor keys and prepared bodies remain source-level obligations. No live

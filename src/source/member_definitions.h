@@ -3,6 +3,7 @@
 #include "abcd/analysis/value_ir.h"
 #include "abcd/abc/class_buffer.h"
 #include <array>
+#include <span>
 namespace abcd::source {
 struct AccessorDefinition {
   std::optional<analysis::OpId> getter;
@@ -62,5 +63,19 @@ enum class DefinitionReceiver : std::uint8_t { kClass, kObject };
 [[nodiscard]] std::variant<MemberDefinitionSites, MemberDefinitionError>
 FindMemberDefinitions(const analysis::ValueProgram&, DefinitionReceiver,
                       analysis::SemanticBudget = {});
+struct MemberDefinitionProjection {
+  std::vector<std::optional<analysis::OpId>> owners;
+  std::vector<analysis::OpId> prototypes;
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
+};
+// Proves a closed, unobserved allocation-to-installation effect corridor on
+// fresh ordinary objects, rederiving supplied sites. No class private-cell,
+// prototype-read or instance-initializer exceptions apply. This does not prove
+// descriptor/key merging, buffer state, function bodies or source correspondence.
+[[nodiscard]] std::variant<MemberDefinitionProjection, MemberDefinitionError>
+ProjectObjectDefinitions(const analysis::ValueProgram&,
+                         std::span<const MemberDefinitionSite>,
+                         analysis::SemanticBudget = {});
 }  // namespace abcd::source
 #endif

@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象访问器共享私有安装投影（2026-11-14）
+
+- 新ProjectObjectDefinitions重新发现对象成员候选，复用共同效果前驱、
+  支配与观察census，证明allocation到最后安装的私有区间。类入口保持
+  原行为；对象不继承类私有store、prototype读取、实例初始化home例外，
+  不应用类原型被覆盖数据写入的删除规则。
+- 空对象与缓冲对象对照覆盖纯分支/纯循环、拆块及完成后观察；提前逃逸、
+  效果屏障、条件/重复安装和仍被使用的安装结果拒绝。改变候选order被
+  重新发现拒绝；精确/少一bytes与work预算通过。200/400/800单访问器
+  投影work85873/171473/342673，拆块112509/224709/449109，几何检查通过。
+- 构建通过，原生4/4（2.87s），固定编译样例22/22（56.360s），
+  git diff --check通过。证据build/review/codex-big-object-accessors/
+  projection-build.log、projection-tests.log、projection-native.log、
+  projection-compiled.log。
+- 这是正常图层面的安装区间证明，尚未验证buffer描述符/访问器合并、
+  property顺序、family准备及源码对应，也不是新的phased源码验收。
+  混合晚数据写入需与LiteralPlan组合，不能跳过。生产源码发布范围
+  未扩大，无新增完整big记录；全量big/RSS及暂停语料未恢复。
+
 ## 对象/类成员共享候选发现（2026-11-14）
 
 - 新MemberDefinitionSite/FindMemberDefinitions以typed receiver区分新建

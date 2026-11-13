@@ -67,3 +67,27 @@ These are admission gaps, not JavaScript invariants: in particular a setter with
 a defaulted parameter can have length zero. Full object recovery must connect
 signature proof and general identity/key/name analysis before broadening those
 cases. No production output acceptance is changed by discovery alone.
+
+## Shared private installation corridor
+
+ProjectObjectDefinitions rederives requested object sites and reuses the common
+member effect/dominance corridor and observer census. Every claimed method and
+installation must occur after its allocation and before its defining commit;
+each ordered effect has a unique claimed predecessor, and all external object
+uses must follow completion. Unproved uses of an installation result refuse.
+This route does not accept class private stores, prototype-read exceptions or
+instance-initializer home consumers. Class projection retains its prior route.
+
+Native tests cover empty and buffered object allocations, transparent branches
+and loops, split installations, and later observation. Conditional/repeated
+installations, intervening effects, early escape and a still-used installation
+result refuse. Exact/one-below budgets and 200/201/400/800 scaling are checked.
+These are graph-level normal-flow tests, not emitted-source acceptance or a new
+phased object acceptance claim.
+
+The result only owns the installation corridor. It does not validate an object's
+buffer descriptors or choose merged getter/setter values or property order.
+Other late data definitions need composition with the ordinary literal proof;
+they cannot be skipped to connect the accessor effect chain. Buffered accessor
+parsing, descriptor state, prepared method families and source correspondence
+remain required before this projection can participate in source publication.
