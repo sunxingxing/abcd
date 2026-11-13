@@ -4094,3 +4094,12 @@ still consume the captured pre-conversion value and exceptions bypass the
 definition. These source ports alone do not establish either original result
 identity or a raw phased exception correspondence. No emission admission rule
 is relaxed by their presence.
+
+The reverse postfix lookup and proposal census no longer require a direct
+one-hop producer/use chain: a copied converted operand has the same identity
+under the common alias proof. The regression now reloads the copied register
+before inc/dec; merely inserting copies while retaining the original accumulator
+would not exercise this obligation. OriginalNumericUpdate subsequently maps
+the conversion and arithmetic to distinct native completion ports, withdrawing
+both after removal/replacement. Neither this mapping nor its bidirectional index
+relaxes the remaining phased placement, catch staging or old/new value rules.

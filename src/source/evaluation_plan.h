@@ -189,6 +189,8 @@ struct EvaluationPlan {
   std::vector<analysis::OpId> receiver_guards;
   // Indexed by update operation; original ToNumeric producer, independently checked.
   std::vector<std::optional<analysis::OpId>> numeric_updates;
+  // Conversion-indexed inverse of the same relation, including copied operands.
+  std::vector<std::optional<analysis::OpId>> numeric_successors;
   std::optional<DerivedNativeProtocol> derived_protocol;
   // Phi values exclusively owned by native logical or conditional expressions, indexed by
   // ValueId. Each entry points to its original conditional branch operation.
@@ -450,15 +452,11 @@ inline std::optional<analysis::OpId> PostfixSource(const analysis::ValueProgram&
 // The postfix update whose old value this ToNumeric produces, if any.
 inline std::optional<analysis::OpId> PostfixUpdateOf(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, analysis::OpId conversion) {
-  using namespace analysis;
-  const auto& op = graph.ops[conversion.value];
-  if (!op.result) return {};
-  for (auto at = graph.values[op.result->value].first_use; at; at = graph.uses[at->value].next) {
-    const auto& use = graph.uses[at->value];
-    const auto* owner = std::get_if<OpId>(&use.owner);
-    if (use.life == ValueLife::kLive && owner && plan.operations[owner->value].kind == EvaluationKind::kPostfixUpdate &&
-        PostfixSource(graph, plan, *owner) == conversion) return *owner;
-  }
+  if (conversion.value >= plan.numeric_successors.size()) return {};
+  const auto update = plan.numeric_successors[conversion.value];
+  if (update && update->value < plan.operations.size() &&
+      plan.operations[update->value].kind == EvaluationKind::kPostfixUpdate &&
+      PostfixSource(graph, plan, *update) == conversion) return update;
   return {};
 }
 // `o.m(x++)` on a captured binding: LexicalLoad(c) -> ToNumeric -> inc/dec ->

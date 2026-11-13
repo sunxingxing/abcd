@@ -25,7 +25,7 @@ constexpr std::array<std::uint64_t, 5> kSeeds{
 struct Fixture {
   Fixture(bool decrement, std::uint32_t count, bool phased = false, std::size_t seed = 0,
           abc::ProfileId profile = abc::ProfileId::kDynamic1206,
-          unsigned copies = 0, bool split = false, bool arbitrary = false, bool convert = true, bool reverse = false, bool interrupt = false) {
+          unsigned copies = 0, bool split = false, bool arbitrary = false, bool convert = true, bool reverse = false, bool interrupt = false, bool postfix = false) {
     // Pinned dynamic ISA: keep the converted old value distinct from each
     // update result. Mutating the old SSA snapshot corrupts the returned pair.
     std::vector<std::uint8_t> bytes;
@@ -51,6 +51,7 @@ struct Fixture {
       opcode(abc::Opcode::kMOV_V8_V8); bytes.insert(bytes.end(), {reg(0), reg(1)});
       opcode(abc::Opcode::kMOV_V8_V8); bytes.insert(bytes.end(), {reg(1), reg(0)});
     }
+    if (copies) load(1);
     if (interrupt) opcode(abc::Opcode::kDEBUGGER);
     if (split) { opcode(abc::Opcode::kJMP_IMM8); bytes.push_back(2); }
     const auto protected_pc = static_cast<std::uint32_t>(bytes.size());
@@ -58,11 +59,16 @@ struct Fixture {
       opcode(decrement ? abc::Opcode::kDEC_IMM8 : abc::Opcode::kINC_IMM8); bytes.push_back(0);
     }
     store(2);
-    load(3); opcode(abc::Opcode::kCALLARGS2_IMM8_V8_V8); bytes.insert(bytes.end(), {0, reg(1), reg(2)});
-    opcode(abc::Opcode::kCREATEEMPTYOBJECT); store(0);
-    load(1); opcode(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); bytes.insert(bytes.end(), {0, 0, 0, reg(0)});
-    load(2); opcode(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); bytes.insert(bytes.end(), {0, 1, 0, reg(0)});
-    load(0); opcode(abc::Opcode::kRETURN);
+    if (postfix) {
+      load(3); opcode(abc::Opcode::kCALLARG1_IMM8_V8); bytes.insert(bytes.end(), {0, reg(1)});
+      load(2); opcode(abc::Opcode::kRETURN);
+    } else {
+      load(3); opcode(abc::Opcode::kCALLARGS2_IMM8_V8_V8); bytes.insert(bytes.end(), {0, reg(1), reg(2)});
+      opcode(abc::Opcode::kCREATEEMPTYOBJECT); store(0);
+      load(1); opcode(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); bytes.insert(bytes.end(), {0, 0, 0, reg(0)});
+      load(2); opcode(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); bytes.insert(bytes.end(), {0, 1, 0, reg(0)});
+      load(0); opcode(abc::Opcode::kRETURN);
+    }
     const auto handler_pc = static_cast<std::uint32_t>(bytes.size());
     if (phased) { load(1); opcode(abc::Opcode::kRETURN); }
     auto body = test::Body(bytes);
@@ -145,10 +151,13 @@ struct Fixture {
     work = std::get<ConstructedFunction>(built).work;
     original = std::get<ConstructedFunction>(built).flow->original;
     tree = std::get<ConstructedFunction>(std::move(built)).tree;
-    test::Check(Valid(tree)); Mutations([&](const FunctionTree& candidate) { return Valid(candidate); }); ResultStorage(); OriginalActions(count == 1, !arbitrary, !arbitrary && seed < 3);
+    test::Check(Valid(tree)); Mutations([&](const FunctionTree& candidate) { return Valid(candidate); });
+    if (postfix) test::Check(original->numeric_updates.size() == 1);
+    else ResultStorage();
+    OriginalActions(count == 1, !arbitrary, !arbitrary && seed < 3);
   }
   void Relations(bool expected, bool budgets) {
-    auto trial = evaluation; trial.numeric_updates.clear();
+    auto trial = evaluation; trial.numeric_updates.clear(); trial.numeric_successors.clear();
     TreeCheckBudget quota({}); BuildNumericUpdates(graph, trial, quota);
     relation_work = quota.Work();
     const auto count = std::count_if(trial.numeric_updates.begin(), trial.numeric_updates.end(),
@@ -159,6 +168,20 @@ struct Fixture {
       auto bad = trial;
       const auto index = std::find_if(bad.numeric_updates.begin(), bad.numeric_updates.end(),
           [](const auto& value) { return value.has_value(); }) - bad.numeric_updates.begin();
+      auto placed = trial;
+      placed.operations[index].kind = EvaluationKind::kPostfixUpdate;
+      test::Check(PostfixUpdateOf(graph, placed, *trial.numeric_updates[index]) ==
+          OpId{static_cast<std::uint32_t>(index)});
+      for (const auto successor : {std::optional<OpId>{},
+           std::optional{*trial.numeric_updates[index]},
+           std::optional{OpId{static_cast<std::uint32_t>(graph.ops.size())}}}) {
+        auto wrong = trial;
+        wrong.numeric_successors[trial.numeric_updates[index]->value] = successor;
+        bool rejected = false;
+        try { TreeCheckBudget q({}); VerifyNumericUpdates(graph, wrong, q); }
+        catch (EvaluationError error) { rejected = error == EvaluationError::kOwnership; }
+        test::Check(rejected);
+      }
       for (const auto source : {static_cast<std::size_t>(index), graph.ops.size()}) {
         bad.numeric_updates[index] = OpId{static_cast<std::uint32_t>(source)};
         bool rejected = false;
@@ -179,6 +202,7 @@ struct Fixture {
         // The real debugger event must also defeat a forged certificate,
         // independently of the builder's decision not to propose a pair.
         trial.numeric_updates.resize(graph.ops.size()); trial.numeric_updates[update->value] = conversion;
+        trial.numeric_successors.resize(graph.ops.size()); trial.numeric_successors[conversion->value] = update;
         bool rejected = false;
         try { TreeCheckBudget q({}); VerifyNumericUpdates(graph, trial, q); }
         catch (EvaluationError error) { rejected = error == EvaluationError::kOwnership; }
@@ -187,7 +211,7 @@ struct Fixture {
     }
     if (budgets && expected) {
       const auto build = [&](SemanticBudget budget) {
-        auto fresh = evaluation; fresh.numeric_updates.clear();
+        auto fresh = evaluation; fresh.numeric_updates.clear(); fresh.numeric_successors.clear();
         TreeCheckBudget q(budget); BuildNumericUpdates(graph, fresh, q);
       };
       build({quota.Bytes(),quota.Work()});
@@ -336,6 +360,29 @@ struct Fixture {
       }
     }
     test::Check(converted && calculated && failed == !numeric);
+    for (const auto& pair : original->numeric_updates) if (pair.expression == selected) {
+      const auto& conversion = current.flow.original_actions[pair.conversion.value];
+      const auto& update = current.flow.original_actions[pair.update.value];
+      test::Check(conversion && update);
+      test::Check(conversion->before == ports->conversion.before && conversion->normal == ports->conversion.normal);
+      test::Check(update->before == ports->calculation.before && update->normal == ports->set.normal);
+      test::Check(conversion->normal != update->normal);
+      auto corrupted = *original;
+      corrupted.numeric_updates.front().update = pair.conversion;
+      test::Check(!std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(
+          tree, projection, {plan, equations, order, &corrupted})));
+      auto replaced = plan;
+      replaced.primitives.push_back(BooleanLiteral{false});
+      replaced.transports[selected->value] = ExpressionTransport{*selected, PrimitiveId{0}};
+      const auto withdrawn = prepare(*original, replaced);
+      test::Check(!withdrawn.flow.original_actions[pair.conversion.value] &&
+          !withdrawn.flow.original_actions[pair.update.value]);
+      corrupted = *original;
+      corrupted.numeric_updates.front().syntax.direction = pair.syntax.direction == UpdateDirection::kIncrement ?
+          UpdateDirection::kDecrement : UpdateDirection::kIncrement;
+      test::Check(!std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(
+          tree, projection, {plan, equations, order, &corrupted})));
+    }
     bool read = false, commit = false;
     for (const auto& event : current.flow.events) if (event.expression == selected) {
       if (event.kind == FlowEventKind::kRead) {
@@ -486,9 +533,16 @@ std::string PrintUpdateSyntax(bool decrement, UpdateResult result) {
 }
 }
 int main(int argc, char** argv) {
+  const bool emit = argc == 2 && std::string_view{argv[1]} == "--emit";
+  if (emit) std::cout << "export const postfix = [\n";
+  for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+    for (const bool decrement : {false, true}) for (const bool reverse : {false, true}) {
+      const Fixture fixture(decrement, 1, false, 0, profile, 2, false, true, true, reverse, false, true);
+      if (emit) std::cout << "{postfix:true,decrement:" << decrement << ",fn:" << fixture.Print() << "},\n";
+    }
+  if (emit) std::cout << "];\n";
   for (const bool phased : {false, true})
     Fixture(false, 1, phased, 0, abc::ProfileId::kDynamic1206, 2, true, true, true, false, true);
-  const bool emit = argc == 2 && std::string_view{argv[1]} == "--emit";
   if (emit) std::cout << "export const cases = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
     for (const bool phased : {false, true})

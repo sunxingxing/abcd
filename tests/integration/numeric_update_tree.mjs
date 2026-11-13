@@ -3,10 +3,11 @@ import {execFileSync} from 'node:child_process';
 import {parseJavaScript} from './class_reference.mjs';
 
 const source = execFileSync(process.argv[2], ['--emit'], {encoding: 'utf8'});
-const {cases, syntax, arbitrary} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+const {cases, syntax, arbitrary, postfix} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
 assert.equal(cases.length, 120);
 assert.equal(syntax.length, 4);
 assert.equal(arbitrary.length, 48);
+assert.equal(postfix.length, 12);
 function nodes(text) {
   const result = [], pending = [parseJavaScript(`(${text})`)];
   while (pending.length) {
@@ -76,6 +77,10 @@ for (const item of cases.filter(c => c.count === 1)) {
 // hint, throwing identity, old value and callback receiver are observable.
 function verifyArbitrary(item, fn = item.fn) {
   const reference = (callback, input) => {
+    if (item.postfix) {
+      (0, callback)(item.decrement ? input-- : input++);
+      return input;
+    }
     let converted = input;
     const old = item.convert ? converted++ : input;
     try {
@@ -101,7 +106,7 @@ function verifyArbitrary(item, fn = item.fn) {
         try {
           value = fn(function (old, updated) {
             'use strict'; assert.equal(this, undefined);
-            assert.equal(arguments.length, 2);
+            assert.equal(arguments.length, item.postfix ? 1 : 2);
             trace.push(['call', custom && old === input ? originalInput : old, updated]);
             if (failure === 'callback') throw token;
           }, input);
@@ -129,6 +134,17 @@ function verifyArbitrary(item, fn = item.fn) {
 }
 
 for (const item of arbitrary) verifyArbitrary(item);
+for (const item of postfix) verifyArbitrary(item);
+// These decoded functions use the paired original conversion/update ports.
+// A prefix mutation must change the callback's old value, even if return-new
+// and the conversion/callback exception identities still happen to agree.
+const postfixCase = postfix[0], postfixText = postfixCase.fn.toString();
+const postfixNode = nodes(postfixText).find(node => node.type === 'UpdateExpression' && !node.prefix);
+assert.ok(postfixNode);
+const postfixArgument = postfixText.slice(postfixNode.argument.start - 1, postfixNode.argument.end - 1);
+const prefixText = postfixText.slice(0, postfixNode.start - 1) + `++${postfixArgument}` +
+  postfixText.slice(postfixNode.end - 1);
+assert.throws(() => verifyArbitrary(postfixCase, Function(`return (${prefixText})`)()), assert.AssertionError);
 // A missing conversion and a wrong converted result must be distinguished
 // before entering the protected update, including callbacks and throw identity.
 const conversionCase = arbitrary.find(item => item.convert && item.caught && !item.decrement);
@@ -201,4 +217,4 @@ for (const changed of mutations) {
   const fn = Function(`return (${changed})`)();
   assert.throws(() => verifyDecoded(item, fn), assert.AssertionError);
 }
-console.log(`numeric updates: ${scenarios} scenarios, ${mutations.length + conversionMutations.length} valid-syntax mutations`);
+console.log(`numeric updates: ${scenarios} scenarios, ${mutations.length + conversionMutations.length + 1} valid-syntax mutations`);

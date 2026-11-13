@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：后缀别名查询修复与原始双阶段对应（2026-11-13，Codex）
+
+- 接续 `79698170`。真实复制输入暴露反向查询缺陷：公共配对证明接受
+  alias 后的 inc/dec，但 PostfixUpdateOf 只扫描 ToNumeric 的直接用途，
+  无法返回同一配对。测试先读取复制后的寄存器，稳定复现 red 断言。
+  现在用两个 O(I) 双向表与独立 inverse/原始事件验证，查询均 O(1)。
+  同时将候选 census 改为保守的 conversion/update/call 类型检查，
+  实际配对仍由公共 alias、可用性和必达顺序证明决定。
+- OperandCheck 保留 OriginalNumericUpdate；源流将原始 ToNumeric 对应
+  到转换完成，将原始 inc/dec 对应到私有 scratch 写回之后。两个边界
+  不可互借，替换/移除原生更新时一并撤销，不回退使用 whole-action。
+  重复操作归属、错误更新方向、错误/缺失/越界反向索引均有拒绝测试。
+  未修改保守 ISA 异常表，也未放开 phased postfix 发射条件。
+- 原生正例验证三个 profile、增减两方向、寄存器重命名和实际复制输入；
+  normal/phased 配对关系继续覆盖拆块、200/201/400 与精确/少一预算。
+  新增12个实际解码/打印的 `f(i++); return i` 变体执行差分；完整 harness
+  **6,978场景、6个合法语法变异**，覆盖 Number/BigInt、转换回调及调用异常。
+  `f(old,new)` 加对象字段发布仍走原有 PredicateSnapshot 方案，未把它
+  冒充已合并 postfix 的正例；原旧值/新值执行检查保留。
+- 最终原生/源码定向 **2/2（2.13秒）**；固定回归 **67/67（75.30秒）**；
+  编译差分 **92组/233 ABC（54.616秒）**。当前四个 unresolved phased
+  ABC 的拒绝证据与 pinned manifest 完全一致，尚无异常阶段恢复增量。
+- 尚须将配对作为两个原始事件的一次源表达式执行接入 phased 调度，证明
+  新值结果/异常保存、数值算术不抛语言异常的当前 provenance。现有正常
+  路径消费者限制与异常阶段门禁没有被直接删除。广域 corpus/RSS 继续暂停，
+  整体 big.abc 与结构/字段/签名/函数体集成目标仍未完成。
+- 最终 big.abc **13,974条**：完整 **12,232**、拒绝 **1,687**、非执行55。
+  相对上一版新增完整0、回退0、完整源码字节变化0；所有发布源码语法通过。
+  导出/合并/语法检查 **426.9秒**，两进程峰值 RSS 保守合计
+  **492,535,808字节**，低于1,000,000,000。
+- 最终冻结和当前 CLI SHA-256 一致：
+  `04270a7b0ad6ae701ab9449a86a9bf0ff03ae839f7c0095f50dacc9098635793`；
+  big.abc SHA-256 仍为
+  `d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242`。
+  证据根 `build/review/codex-big-numeric-correspondence/`：red、alias-green、
+  native-final、fixed-final、compiled-final、still-unresolved；final-validation
+  保存最终导出、比较、输入/CLI身份、语法/峰值和重复产物清理核验。
+
+
 ## big.abc：原生数值更新的转换/算术/写回端口（2026-11-13，Codex）
 
 - 接续 `3dd775ab`。`RecoveryFlow::numeric_updates` 现在为每个原生

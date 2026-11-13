@@ -289,6 +289,13 @@ class OperandCheck {
     budget_.Admit(MemberUpdates(evaluation_).updates.size(), sizeof(OriginalMemberUpdate));
     original_.member_updates.reserve(MemberUpdates(evaluation_).updates.size());
     budget_.Admit(original_.member_updates.capacity()-MemberUpdates(evaluation_).updates.size(), sizeof(OriginalMemberUpdate));
+    std::size_t numeric_count = 0;
+    for (const auto& placement : evaluation_.operations) {
+      budget_.Step(); numeric_count += placement.kind == EvaluationKind::kPostfixUpdate;
+    }
+    budget_.Admit(numeric_count, sizeof(OriginalNumericUpdate));
+    original_.numeric_updates.reserve(numeric_count);
+    budget_.Admit(original_.numeric_updates.capacity()-numeric_count, sizeof(OriginalNumericUpdate));
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step();
       const auto& op = graph_.ops[i];
@@ -1770,6 +1777,12 @@ class OperandCheck {
         // The verified save carries the captured raw input. Conversion/update
         // effects belong to the native action, not this save or its GetValue.
         Save(sequence.left,target->symbol,save.value,operand);
+        if (operation == U::kToNumeric)
+          if (const auto postfix = PostfixUpdateOf(graph_, evaluation_, current_)) {
+            original_.numeric_updates.push_back({current_,*postfix,sequence.right,update});
+            original_.operations[current_.value].completion=OriginalCompletionBoundary::kIntrinsicAction;
+            original_.operations[postfix->value].completion=OriginalCompletionBoundary::kIntrinsicAction;
+          }
         return sequence.right;
       }
     }

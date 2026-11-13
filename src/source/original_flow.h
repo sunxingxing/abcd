@@ -261,12 +261,20 @@ class OriginalIteratorStorage {
   std::unique_ptr<OriginalIterations> value_;
 };
 struct OriginalMemberUpdate { ExprId expression; MemberUpdate proof; MemberMutationExpr syntax; };
+// Operand verification couples the original conversion and arithmetic to one
+// private native update. Its two physical completions are not interchangeable.
+struct OriginalNumericUpdate {
+  analysis::OpId conversion, update;
+  ExprId expression;
+  UpdateExpr syntax;
+};
 struct OriginalFlow {
   std::shared_ptr<const PhasedParameterDefaults> phased_defaults;
   std::vector<ExprId> derived_bindings;
   std::shared_ptr<const OriginalTemplates> templates;
   std::vector<ObjectRestSurface> object_rests;
   std::vector<OriginalMemberUpdate> member_updates;
+  std::vector<OriginalNumericUpdate> numeric_updates;
   std::vector<OriginalClassInitialization> class_initializations;
   OriginalIteratorStorage iterations;
   std::optional<OriginalParameterDefaults> parameter_defaults;
