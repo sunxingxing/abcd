@@ -4171,3 +4171,13 @@ representation in staged arrays. It does not depend on the presence of a final
 member call. Additional observations still refuse, and indexed construction
 still requires its original initializer/storage proof. Embedded native values
 and saved phased snapshots are distinguished by expression and consumer identity.
+
+## Multiple construction groups in one Reference argument
+
+ReferenceObject no longer rejects a second independent aggregate group solely
+because an ordinary call/constructor connects it to the first. All allocations
+retain unique actual external consumers; all definitions must belong to the
+same indexed Reference tree. The common interval proof owns each group and
+selection exactly once and preserves ordering across intervening calls.
+The group count is no longer an admission condition. Foreign events and missing
+initializer/storage proofs still refuse; constructor names have no role.

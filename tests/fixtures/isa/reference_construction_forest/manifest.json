@@ -1,0 +1,69 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/reference_construction_forest/forest-default.abc",
+      "sha256": "aa42764fed47c621b5aa29d6ef2b966892ba529de81ed5964912b294c81626f8",
+      "source": "tests/fixtures/isa/reference_construction_forest/forest.js",
+      "source_sha256": "a6d20db664a67401203f1f22127a6bfb29469346d1757d4e9212978769c28fca",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=reference_construction_forest/forest",
+        "--source-file=forest.js",
+        "--output=tests/fixtures/isa/reference_construction_forest/forest-default.abc",
+        "tests/fixtures/isa/reference_construction_forest/forest.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/reference_construction_forest/forest-o0.abc",
+      "sha256": "883b690e15563e51cc6c3a946e9a96ffe34391a516c56ddf95e57e6c9fba2085",
+      "source": "tests/fixtures/isa/reference_construction_forest/forest.js",
+      "source_sha256": "a6d20db664a67401203f1f22127a6bfb29469346d1757d4e9212978769c28fca",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=reference_construction_forest/forest",
+        "--source-file=forest.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/reference_construction_forest/forest-o0.abc",
+        "tests/fixtures/isa/reference_construction_forest/forest.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/reference_construction_forest/forest-api12.abc",
+      "sha256": "da7f740408088f4ed87295b90ae0115ffb62bf3f2d31a6b67f8e0a16117ec5d1",
+      "source": "tests/fixtures/isa/reference_construction_forest/forest.js",
+      "source_sha256": "a6d20db664a67401203f1f22127a6bfb29469346d1757d4e9212978769c28fca",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=reference_construction_forest/forest",
+        "--source-file=forest.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/reference_construction_forest/forest-api12.abc",
+        "tests/fixtures/isa/reference_construction_forest/forest.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/reference_construction_forest/forest-api12-o0.abc",
+      "sha256": "a8d6757cd78eb3d2668cd2c724960cd27b36811c98891c1cf6d72837453b1802",
+      "source": "tests/fixtures/isa/reference_construction_forest/forest.js",
+      "source_sha256": "a6d20db664a67401203f1f22127a6bfb29469346d1757d4e9212978769c28fca",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=reference_construction_forest/forest",
+        "--source-file=forest.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/reference_construction_forest/forest-api12-o0.abc",
+        "tests/fixtures/isa/reference_construction_forest/forest.js"
+      ]
+    }
+  ]
+}

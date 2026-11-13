@@ -419,6 +419,70 @@ void ExpressionArms() {
   }
 }
 
+// One member argument owns several construction groups connected by calls.
+// The repeated key is intentional: each own definition still executes in order.
+ValueProgram ConstructionForest(unsigned count,bool copies=false,bool split=false,unsigned shift=0,bool foreign=false) {
+  std::vector<std::uint8_t> bytes;
+  const auto reg=[&](unsigned n){return static_cast<std::uint8_t>(n+shift);};
+  const auto emit=[&](abc::Opcode op){const auto n=static_cast<unsigned>(op);bytes.push_back(n);if(n>UINT8_MAX)bytes.push_back(n>>8);};
+  const auto load=[&](unsigned n){emit(abc::Opcode::kLDA_V8);bytes.push_back(reg(n));};
+  const auto save=[&](unsigned n){emit(abc::Opcode::kSTA_V8);bytes.push_back(reg(n));};
+  const auto branch=[&](abc::Opcode op){const auto at=bytes.size();emit(op);bytes.insert(bytes.end(),{0,0});return at;};
+  const auto bind=[&](std::size_t at){const auto distance=bytes.size()-at;test::Check(distance<INT16_MAX);bytes[at+1]=distance;bytes[at+2]=distance>>8;};
+  const auto corridor=[&]{if(split){emit(abc::Opcode::kJMP_IMM8);bytes.push_back(2);}};
+  load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(0);
+  emit(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(1);
+  for(unsigned i=0;i<count;++i) {
+    emit(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(2);
+    load(7);emit(abc::Opcode::kISTRUE);const auto no=branch(abc::Opcode::kJEQZ_IMM16);
+    emit(abc::Opcode::kLDAI_IMM32);bytes.insert(bytes.end(),{1,0,0,0});const auto end=branch(abc::Opcode::kJMP_IMM16);
+    bind(no);emit(abc::Opcode::kLDAI_IMM32);bytes.insert(bytes.end(),{2,0,0,0});bind(end);
+    if(copies){save(3);load(3);}corridor();
+    emit(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8);bytes.insert(bytes.end(),{0,1,0,reg(2)});
+    if(foreign)emit(abc::Opcode::kDEBUGGER);
+    load(6);emit(abc::Opcode::kCALLARG1_IMM8_V8);bytes.insert(bytes.end(),{0,reg(2)});
+    emit(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8);bytes.insert(bytes.end(),{0,1,0,reg(1)});corridor();
+  }
+  load(0);emit(abc::Opcode::kCALLTHIS1_IMM8_V8_V8);bytes.insert(bytes.end(),{0,reg(5),reg(1)});emit(abc::Opcode::kRETURN);
+  const auto body=test::Body(bytes);
+  const auto semantic=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,shift+8));
+  const auto proof=VerifySemanticSource(body,semantic,shift+8,shift+5,{},CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
+  test::Check(std::holds_alternative<SemanticProof>(proof));
+  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(shift+5,3,{false,false,false,false}));
+  auto imported=ImportNormalValues(body,semantic,std::get<SemanticProof>(proof),frame);
+  test::Check(std::holds_alternative<ValueProgram>(imported));auto graph=std::get<ValueProgram>(std::move(imported));
+  test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph,graph.revision)));return graph;
+}
+void ConstructionForests() {
+  const auto run=[](unsigned count,bool copies=false,bool split=false,unsigned shift=0,bool foreign=false) {
+    const auto graph=ConstructionForest(count,copies,split,shift,foreign);
+    auto built=BuildEvaluationPlan(graph,kBudget);test::Check(std::holds_alternative<EvaluationPlan>(built));
+    const auto& plan=std::get<EvaluationPlan>(built);
+    test::Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,plan,kBudget)));
+    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget))!=foreign);
+    if(!foreign) {
+      test::Check(plan.logical_reference_routes.size()==1);
+      unsigned objects=0;for(const auto owner:plan.logical_objects)if(owner)++objects;
+      test::Check(objects==count+1);
+      auto missing=plan;missing.logical_objects.clear();
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
+    }
+    test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{kBudget.bytes,plan.work})));
+    test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{kBudget.bytes,plan.work-1}))==EvaluationError::kWorkLimit);
+    if(count==1 && !copies && !foreign) {
+      std::size_t lo=1,hi=kBudget.bytes;
+      while(lo<hi) {const auto mid=lo+(hi-lo)/2;const auto trial=BuildEvaluationPlan(graph,{mid,kBudget.work});
+        if(std::holds_alternative<EvaluationPlan>(trial))hi=mid;
+        else {test::Check(std::get<EvaluationFailure>(trial)==EvaluationError::kResourceLimit);lo=mid+1;}}
+      test::Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(graph,{hi,kBudget.work})));
+      test::Check(std::get<EvaluationFailure>(BuildEvaluationPlan(graph,{hi-1,kBudget.work}))==EvaluationError::kResourceLimit);
+    }
+    std::cout<<"construction forest "<<count<<" work="<<plan.work<<'\n';return plan.work;
+  };
+  run(1);run(1,true);run(1,true,true,11);run(1,true,true,0,true);
+  std::uint64_t prior=0;for(unsigned n:{200,201,400,800}){const auto work=run(n);if(prior)test::Check(work<prior*3);prior=work;}
+}
+
 void Scale() {
   std::uint64_t previous=0,previous_coverage=0,previous_dependencies=0;
   for(unsigned count:{200,201,400,800}) {
@@ -435,4 +499,4 @@ void Scale() {
   }
 }
 }
-int main(){ExpressionArms();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CoverageBudgets();Scale();}
+int main(){ConstructionForests();ExpressionArms();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CoverageBudgets();Scale();}
