@@ -242,13 +242,6 @@ class TreePrinter {
           Tree().callable != CallableKind::kMethod ||
           Tree().strictness != Strictness::kStrict)
         throw Error::kUnsupportedContext;
-      for (const auto& symbol : Tree().symbols) {
-        Step();
-        if (symbol.kind != BindingKind::kModule &&
-            !(Tree().class_scope && (symbol.kind == BindingKind::kClassInner ||
-                                     symbol.kind == BindingKind::kCapture)))
-          throw Error::kUnsupportedContext;
-      }
       for (std::uint32_t i = 0; i < body->child_count; ++i) {
         Step(); const auto id = Tree().children[body->first_child + i];
         if (DiscardedInvocationRead(Tree(), id)) continue;
@@ -265,7 +258,6 @@ class TreePrinter {
           if (!statement ||
               !std::holds_alternative<FieldDefinitionExpr>(
                   Tree().expressions[statement->expression.value].expression)) {
-            if (!Tree().class_scope) throw Error::kUnsupportedContext;
             static_block_ = true;
           }
         }
@@ -281,7 +273,6 @@ class TreePrinter {
               (!tail || s != tail->statement.value))
             throw Error::kUnsupportedContext;
         }
-        PlanStaticElements();
       }
     }
     if (module) { CheckProgramBody(); CheckDefaultExport(); }
@@ -308,9 +299,14 @@ class TreePrinter {
     Array(Result().statement_extents, Tree().statements.size());
     Array(Result().anchors, Tree().anchors.size()); PrepareAnchors();
     PrepareClassNames();
+    if(fields) {
+      Array(static_bindings_,Tree().symbols.size());
+      if(static_block_)PlanStaticElements();
+    }
     if (static_block_) {
       Run(Indent{indent});
       Append("static {\n");
+      static_scope_=Tree().body;
     }
     if (module || fields)
       Push(Statement{Tree().body, indent + (static_block_ ? 1 : 0)});
@@ -318,6 +314,7 @@ class TreePrinter {
       Push(BeginFunction{});
     Drain();
     FinalizeNullishRanges();
+    if(!static_block_&&static_scope_)StaticScope({},indent);
     if (static_block_) {
       Run(Indent{indent});
       Append("}");
@@ -803,6 +800,20 @@ class TreePrinter {
   }
   void Name(SymbolId id) {
     const auto stored=Initializers().Storage(id);
+    if(static_fields_) {
+      const auto kind=Tree().symbols[stored.value].kind;
+      const bool external=kind==BindingKind::kModule ||
+          (Tree().class_scope&&(kind==BindingKind::kClassInner||kind==BindingKind::kCapture));
+      if(!external) {
+        // Check actual projected binding identities at the emitted lexical
+        // destination. A local cannot cross distinct static blocks or escape
+        // into a native field initializer, even if its original slot existed.
+        if(!static_scope_)throw Error::kUnsupportedContext;
+        auto& scope=static_bindings_[stored.value];
+        if(scope&&scope!=static_scope_)throw Error::kUnsupportedContext;
+        scope=static_scope_;
+      }
+    }
     if(!concurrent_frames_.empty()&&concurrent_frames_.back().proof) {
       const auto& modules=family_?concurrent_modules_[current_]:direct_concurrent_modules_;
       if(stored.value<modules.size()&&modules[stored.value])
@@ -1047,7 +1058,7 @@ class TreePrinter {
     Push(ExpressionOperand{condition, {ExpressionGrammar::kConditionalTest}, {}, ExpressionObservation::kTruthiness, false, statement_start});
   }
   void Expression(const FieldDefinitionExpr& node) {
-    if (!static_fields_) throw Error::kUnsupportedContext;
+    if (!static_fields_ || static_scope_) throw Error::kUnsupportedContext;
     // Native static syntax has an implicit receiver. Retained receiver reads
     // remain representable internally, but need a separate projection proof
     // before this printer can omit their storage/event.
@@ -2478,15 +2489,21 @@ class TreePrinter {
         (!Variables().array_patterns.members.empty()&&Variables().array_patterns.members[child.value]) || Initializers().omitted[child.value] || Variables().readable.omit_snapshots[child.value] || Variables().readable.omit_continues[child.value] || Variables().readable.guards[child.value]==ReadableGuard::kRemove) {
       Push(ElideStatement{child}); return;
     }
+    if(!static_declarations_.empty()&&static_declarations_[child.value])return;
+    const bool open_static=elements&&!static_sequences_[child.value]&&static_groups_[child.value]&&static_scope_!=static_groups_[child.value];
+    if(elements&&!static_sequences_[child.value])StaticScope(static_groups_[child.value],at.depth);
     if (elements) {
       const auto* value = std::get_if<ExpressionStmt>(&Tree().statements[child.value].statement);
       const bool field = value && std::holds_alternative<FieldDefinitionExpr>(Tree().expressions[value->expression.value].expression);
       if (static_sequences_[child.value]) { Push(Statement{child, at.depth}); return; }
       Push(std::string_view("\n"));
-      if (!field) { Push(std::string_view("}")); Push(Indent{at.depth}); Push(std::string_view("\n")); }
       Push(Statement{child, at.depth + (field ? 0 : 1)});
       Push(Indent{at.depth + (field ? 0 : 1)});
-      if (!field) { Push(std::string_view("static {\n")); Push(Indent{at.depth}); }
+      if(open_static&&!static_declaration_heads_.empty()) {
+        for(auto declaration=static_declaration_heads_[static_scope_->value];declaration;declaration=static_declaration_next_[declaration->value]) {
+          Step();Push(std::string_view("\n"));Push(Statement{*declaration,at.depth+1});Push(Indent{at.depth+1});
+        }
+      }
       return;
     }
     if(at.form==BlockForm::kElseIf){Push(Statement{child,at.depth});return;}
@@ -2498,10 +2515,19 @@ class TreePrinter {
     Push(Statement{Tree().children[block.first_child + at.index], depth});
     Push(Indent{depth});
   }
+  void StaticScope(std::optional<StmtId> scope,std::size_t depth) {
+    if(scope==static_scope_)return;
+    if(static_scope_){Run(Indent{depth});Append("}\n");}
+    if(scope){Run(Indent{depth});Append("static {\n");}
+    static_scope_=scope;
+  }
   void PlanStaticElements() {
     TreeCheckBudget budget(remaining_);
     try {
-      static_sequences_ = PlanStaticElementSequences(Tree(), budget);
+      auto plan=PlanStaticElementSequences(Tree(),Initializers(),budget);
+      static_sequences_=std::move(plan.sequences);static_groups_=std::move(plan.blocks);
+      static_declarations_=std::move(plan.declaration_groups);static_declaration_heads_=std::move(plan.declaration_heads);
+      static_declaration_next_=std::move(plan.declaration_next);
     } catch (TreeStructureError error) {
       if (error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
       if (error == TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
@@ -2619,6 +2645,9 @@ class TreePrinter {
   bool static_fields_ = false;
   bool static_block_ = false;
   std::vector<std::uint8_t> static_sequences_;
+  std::vector<std::optional<StmtId>> static_groups_,static_bindings_;
+  std::optional<StmtId> static_scope_;
+  std::vector<std::optional<StmtId>> static_declarations_,static_declaration_heads_,static_declaration_next_;
   bool instance_fields_ = false;
   std::vector<LocatedAnchor> located_;
   std::vector<std::vector<LocatedAnchor>> locations_;
