@@ -1,5 +1,6 @@
 #include "assignment_values.h"
 #include "expression_copies.h"
+#include "exception_result_stages.h"
 
 #include <bit>
 #include <limits>
@@ -15,14 +16,14 @@ class CopyExpressions {
                   const EvaluationPlan& evaluation, ExpressionForest& forest,
                   FunctionOwnerId owner, CallableKind callable,
                   std::uint64_t work,
-                  std::span<const std::uint8_t> selected_edges)
+                  std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results)
       : graph_(graph),
         evaluation_(evaluation),
         forest_(forest),
         owner_(owner),
         callable_(callable),
         work_(work),
-        selected_edges_(selected_edges) {}
+        selected_edges_(selected_edges), results_(results) {}
   void Append() {
     if (!evaluation_.phis) return;
     for (std::size_t b = 0; b < evaluation_.phis->bundles.size(); ++b) {
@@ -41,7 +42,7 @@ class CopyExpressions {
           }
           bool ordinary=false;
           for(std::size_t i=bundle.first;i<std::size_t(bundle.first)+bundle.count;++i) {
-            Step();ordinary|=!ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,i);
+            Step();ordinary|=!ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,i) && !SavedResult(i);
           }
           if(ordinary) {
             const auto origin = Origin(edge ? TreeOrigin{EdgeOrigin{*edge}} : TreeOrigin{EntryOrigin{}});
@@ -82,6 +83,9 @@ class CopyExpressions {
   }
   std::uint64_t Remaining() const { return work_; }
  private:
+  bool SavedResult(std::size_t copy) const {
+    return results_ && results_->copies[copy].has_value();
+  }
   void Step() { Require(work_ != 0, Error::kWorkLimit); --work_; }
   template <typename T> void Push(std::vector<T>& items, T value) {
     Require(items.size() < items.capacity(), Error::kResourceLimit);
@@ -179,20 +183,34 @@ class CopyExpressions {
   }
   void SharedStage(const StageGroup& group) {
     const auto& original = std::get<ThrowCopies>(evaluation_.exceptions->placements[group.bundle]);
+    std::uint32_t count = group.count;
+    if (results_) {
+      count = 0;
+      for (std::uint32_t j = 0; j < group.count; ++j) {
+        Step(); const auto slot = evaluation_.exception_emission.assignments[group.first + j].slot;
+        count += !results_->saved_slots[slot.value];
+      }
+    }
+    if (!count) {
+      Push(forest_.throws, ThrowExpressions{ThrowCopies{original.edge, group.entry, group.handler},
+          static_cast<std::uint32_t>(forest_.throw_assignments.size()), 0});
+      return;
+    }
     const auto origin = Origin(EdgeOrigin{original.edge});
     const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
     for (std::uint32_t j = 0; j < group.count; ++j) {
       Step(); const auto& assignment = evaluation_.exception_emission.assignments[group.first + j];
+      if (results_ && results_->saved_slots[assignment.slot.value]) continue;
       const auto source = Operand(assignment.source, origin);
       Push(forest_.throw_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(assignment.slot)}, source}, origin));
     }
-    Push(forest_.throws, ThrowExpressions{ThrowCopies{original.edge, group.entry, group.handler}, first, group.count});
+    Push(forest_.throws, ThrowExpressions{ThrowCopies{original.edge, group.entry, group.handler}, first, count});
   }
   void Stage(const PhiBundle& bundle, ThrowCopies placement, TreeOriginId origin) {
     const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
     for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
       Step();
-      if(ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,i))continue;
+      if(ProtocolConsumedCopy(*evaluation_.exceptions,*evaluation_.phis,i) || SavedResult(i))continue;
       const auto slot = evaluation_.exceptions->staging[i];
       Require(slot.has_value(), Error::kBinding);
       const auto source = Operand(evaluation_.phis->copies[i].source, origin);
@@ -227,15 +245,16 @@ class CopyExpressions {
   CallableKind callable_;
   std::uint64_t work_;
   std::span<const std::uint8_t> selected_edges_;
+  const ExceptionResultStageIndex* results_;
 };
 }  // namespace
 std::variant<std::uint64_t, ExpressionFailure> AppendCopyExpressions(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     ExpressionForest& forest, FunctionOwnerId owner, CallableKind callable,
-    std::uint64_t work, std::span<const std::uint8_t> selected_edges) {
+    std::uint64_t work, std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results) {
   try {
     CopyExpressions builder(graph, evaluation, forest, owner, callable, work,
-                            selected_edges);
+                            selected_edges, results);
     builder.Append();
     return work - builder.Remaining();
   } catch (Error error) { return error; }

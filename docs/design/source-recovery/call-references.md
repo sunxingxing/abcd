@@ -822,3 +822,31 @@ RHS未复制、保存映射唯一，以及重复/遗漏/Reference/错绑定/容�
 800的构造工作2006/2016/4006/8006，额外对应表预算4800/4824/9600/19200字节
 （调用方已有forest和节点容量不计入这组额外数值）；exact/少一预算通过。3/3
 定向原生回归1.289秒通过，证据见`build/review/codex-big-result-stage-expressions/`。
+
+
+### 正常保存表达式森林草稿（2026-11-14）
+
+`BuildResultStagedExpressionForest`显式接收给定方案和真实entry，调用原有binding/
+call验证及独立结果方案验证，然后使用同一个ForestBuilder构造。各种专用lowering
+通过局部返回汇合到统一结果保存点，避免某类操作提前continue漏掉保存。返回的
+独立草稿包含森林和物理保存ExprId表；默认接口不启用该模式，未声称最终源码验证。
+
+普通异常copy按copy索引过滤，共享前缀组按CatchSlotId所有权过滤。保守未证明槽
+继续走旧保存；全被替代的组只保留空placement，不产生孤立EdgeOrigin。索引新增
+按槽的所有权表，空间/构建额外O(S)；无结果模式不执行这次扫描。正常保存构造器
+改为每次接受当前预算，ForestBuilder立即合并成本，避免持有过期剩余额度。
+当前MemberCall绑定指出真正需要Reference的property；这些生产者不能被值赋值
+包装。已有callee/receiver证据不因正常保存而放宽。
+
+1202/1206/1301三种profile各有getter/call真实导入测试，第一结果来自保护区外调用，
+第二结果来自受保护的getter/call。两条正常保存发出，旧throw前赋值清空，catch
+提交保留。撤回方案恢复旧赋值，缺少写入拒绝，整体森林exact/少一工作和字节通过。
+混合未证明槽和完全被替代前缀组单独检查，避免两种保存共同拥有同一槽。
+
+尚缺最终TreeEdgeFlow、原始操作数、来源与异常覆盖的对应适配。草稿operations
+指向外层赋值，而原始结果必须对应内层RHS；后续不得以外层赋值冒充原始调用。
+当前big的共享调用Reference/多用值归属问题也仍存在，不能以草稿成功增加完整数。
+
+修改单元和原生测试重新编译、静态库重建并重新链接后，5/5定向原生回归7.893秒、
+4/4固定编译源码回归50.241秒通过，git diff --check通过。证据见
+`build/review/codex-big-result-stage-forest/`；没有全量big导出、全量构建或RSS复测。

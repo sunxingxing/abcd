@@ -183,10 +183,12 @@ ExceptionResultStageIndex IndexExceptionResultStages(const ValueProgram& graph,
     TreeCheckBudget& budget) {
   VerifyExceptionResultStages(graph, plan, entry, proposal, budget);
   ExceptionResultStageIndex result;
+  budget.Array(result.saved_slots, proposal.slots.size());
   budget.Array(result.producers, graph.ops.size());
   budget.Array(result.writes, proposal.writes.size());
   for (std::size_t i = 0; i < proposal.writes.size(); ++i) {
     budget.Step(); result.writes[i] = proposal.writes[i];
+    result.saved_slots[proposal.writes[i].slot.value] = 1;
   }
   const auto key = [](const auto& write) { return std::pair{write.producer, write.slot}; };
   std::sort(result.writes.begin(), result.writes.end(), [&](const auto& a, const auto& b) {

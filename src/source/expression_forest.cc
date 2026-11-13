@@ -8,6 +8,7 @@
 #include "recovery_scratch.h"
 #include "for_of_emission.h"
 #include "expression_copies.h"
+#include "result_stage_expressions.h"
 #include "class_tree.h"
 #include "logical_evaluation.h"
 #include "literal_field_forest.h"
@@ -42,9 +43,11 @@ class ForestBuilder {
                 ExpressionConstants constants, analysis::SemanticBudget budget,
                 BindingPlan bindings, std::span<const ModuleSymbol> modules, RecoveryMode recovery,
                 std::span<const std::u16string> names, std::span<const SelectionRegion> logicals, std::span<const BranchPolarity> polarity,
-                CallableKind callable, analysis::ArithmeticSemantics arithmetic, const ForInEmissionView* enumeration, const ForOfEmissionView* iteration_view, const ForOfEvaluationInput* iteration_input)
+                CallableKind callable, analysis::ArithmeticSemantics arithmetic, const ForInEmissionView* enumeration, const ForOfEmissionView* iteration_view, const ForOfEvaluationInput* iteration_input, const ExceptionResultStages* stages,
+                analysis::WorkBlockId entry, std::vector<ExprId>* assignments)
       : iteration_input_(iteration_input), iteration_view_(iteration_view), enumeration_(enumeration), graph_(graph), evaluation_(evaluation), owner_(owner), constants_(constants),
         budget_(budget), bytes_(budget.bytes), work_(budget.work), modules_(modules), recovery_(recovery), names_(names), logicals_(logicals), polarity_(polarity), callable_(callable), arithmetic_(arithmetic) {
+    result_stages_ = stages; result_entry_ = entry; result_assignments_ = assignments;
     Require(polarity.empty() || polarity.size() == graph.ops.size(), Error::kOwnership);
     Require(bindings.allocated_bytes <= bytes_, Error::kResourceLimit);
     bytes_ -= bindings.allocated_bytes;
@@ -125,6 +128,17 @@ class ForestBuilder {
     }
     Admit(call_plan->allocated_bytes, 1); Step(call_plan->work);
     forest_.calls = std::move(*call_plan);
+    if (result_stages_) {
+      TreeCheckBudget checked({bytes_, work_});
+      result_index_ = IndexExceptionResultStages(graph_, evaluation_, result_entry_, *result_stages_, checked);
+      checked.Array(result_references_, graph_.ops.size());
+      for (const auto& call : forest_.calls.operations) {
+        checked.Step(); if (const auto* member = std::get_if<MemberCall>(&call))
+          result_references_[member->property.value] = 1;
+      }
+      result_emitter_.emplace(*result_index_, forest_, checked);
+      Admit(checked.Bytes(), 1); Step(checked.Work());
+    }
     Require(forest_.bindings.symbols.size() <= std::numeric_limits<std::uint32_t>::max() &&
         modules_.size() <= std::numeric_limits<std::uint32_t>::max() - forest_.bindings.symbols.size(), Error::kResourceLimit);
     Reserve(module_order_, modules_.size());
@@ -244,7 +258,10 @@ class ForestBuilder {
     Require(indexed_arguments <= (kMaxId - expression_nodes - buffered_properties * 2) / kNodesPerIndexedArgument &&
         indexed_arguments <= kMaxId - graph_.uses.size() &&
         buffered_properties <= kMaxId - graph_.uses.size() - indexed_arguments, Error::kResourceLimit);
-    Reserve(forest_.expressions, expression_nodes + buffered_properties * 2 + indexed_arguments * kNodesPerIndexedArgument);
+    const auto normal_saves = result_index_ ? result_index_->writes.size() : 0;
+    const auto ordinary_nodes = expression_nodes + buffered_properties * 2 + indexed_arguments * kNodesPerIndexedArgument;
+    Require(normal_saves <= kMaxId - ordinary_nodes, Error::kResourceLimit);
+    Reserve(forest_.expressions, ordinary_nodes + normal_saves);
     Reserve(forest_.arguments, graph_.uses.size() + indexed_arguments + buffered_properties);
     Reserve(forest_.origins, graph_.origins.size() + graph_.ops.size() + bundles + commits);
     Reserve(forest_.edge_assignments, normal_copies);
@@ -322,27 +339,30 @@ class ForestBuilder {
         last_consumer = std::max(last_consumer.value_or(i), static_cast<std::size_t>(target));
       }
       try {
+        // Every specialized lowering returns here before the optional normal
+        // result enclosure. It must not bypass saving by continuing the loop.
+        const auto lower = [&] {
         const auto& op = graph_.ops[i];
         if (evaluation_.operations[i].kind == EvaluationKind::kForOfEvent) {
           const auto member = evaluation_.for_of->operations[i];
           Require(member.has_value(),Error::kOwnership);
           if(member->role == ForOfRole::kAcquisition)
             forest_.operations[i]=Use(op.first_use,{op.origin.value});
-          continue;
+          return;
         }
-        if (enumeration_ && enumeration_->forwarded_operations[i]) continue;
+        if (enumeration_ && enumeration_->forwarded_operations[i]) return;
         if (enumeration_ && evaluation_.operations[i].kind == EvaluationKind::kForInEvent) {
           const auto member = *evaluation_.for_in->operations[i];
           if (evaluation_.for_in->loops[member.loop].acquisition == analysis::OpId{static_cast<std::uint32_t>(i)})
             forest_.operations[i] = Use(op.first_use, {op.origin.value});
-          continue;
+          return;
         }
-        if (!evaluation_.closed_expressions.empty() && evaluation_.closed_expressions[i]) continue;
+        if (!evaluation_.closed_expressions.empty() && evaluation_.closed_expressions[i]) return;
         // Primitive phi leaves may be built before their storage-array position
         // when a selected join needs them. They remain in the original arm.
         if (forest_.operations[i] && evaluation_.operations[i].kind == EvaluationKind::kPhiInput &&
-            IsSelectionConstant(graph_, {static_cast<std::uint32_t>(i)})) continue;
-        if (op.life != analysis::ValueLife::kLive || (!predicates.empty() && predicates[i])) continue;
+            IsSelectionConstant(graph_, {static_cast<std::uint32_t>(i)})) return;
+        if (op.life != analysis::ValueLife::kLive || (!predicates.empty() && predicates[i])) return;
         Require(op.origin.value < graph_.origins.size() &&
                     graph_.origins[op.origin.value].disposition == analysis::OriginDisposition::kRetained,
                 Error::kOrigin);
@@ -350,7 +370,7 @@ class ForestBuilder {
         if (std::binary_search(constants_.receiver_guards.begin(), constants_.receiver_guards.end(),
             analysis::OpId{static_cast<std::uint32_t>(i)})) {
           Require(std::holds_alternative<analysis::ValueSuperCheck>(op.operation) && !op.result, Error::kOwnership);
-          continue;
+          return;
         }
         if (constants_.derived_protocol &&
             std::binary_search(constants_.derived_protocol->reads.begin(),
@@ -361,25 +381,25 @@ class ForestBuilder {
                           op.operation),
                   Error::kOwnership);
           forest_.operations[i] = Add(ThisExpr{owner_}, origin);
-          continue;
+          return;
         }
-        if (IsAbsentHeritageTransport(graph_, evaluation_, op)) continue;
+        if (IsAbsentHeritageTransport(graph_, evaluation_, op)) return;
         if (evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[i].kind == EvaluationKind::kCellUpdate ||
             evaluation_.operations[i].kind == EvaluationKind::kAlias)
-          continue;
-        if (!evaluation_.logical_objects.empty() && evaluation_.logical_objects[i]) continue;
+          return;
+        if (!evaluation_.logical_objects.empty() && evaluation_.logical_objects[i]) return;
         if (evaluation_.operations[i].kind == EvaluationKind::kInitializer &&
             IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, {static_cast<std::uint32_t>(i)})) {
           const auto base = std::get<analysis::ValueId>(
               ResolveEvaluationOperand(evaluation_, graph_.uses[op.first_use.value].operand));
           const auto allocation = std::get<analysis::OpResult>(graph_.values[base.value].origin).op;
           Require(objects_[allocation.value].has_value(), Error::kOwnership);
-          if (evaluation_.logical_objects[allocation.value] != analysis::OpId{static_cast<std::uint32_t>(i)}) continue;
+          if (evaluation_.logical_objects[allocation.value] != analysis::OpId{static_cast<std::uint32_t>(i)}) return;
           forest_.operations[allocation.value] = Object(evaluation_.literals->objects[*objects_[allocation.value]],
               TreeOriginId{graph_.ops[allocation.value].origin.value});
-          continue;
+          return;
         }
-        if(MemberUpdateIntrinsic(evaluation_,{static_cast<std::uint32_t>(i)}))continue;
+        if(MemberUpdateIntrinsic(evaluation_,{static_cast<std::uint32_t>(i)}))return;
         if(const auto* update=MemberUpdateAt(evaluation_,{static_cast<std::uint32_t>(i)})) {
           const TreeOriginId get_origin{graph_.ops[update->read.value].origin.value};
           const auto base=Use(update->base,get_origin);
@@ -392,34 +412,34 @@ class ForestBuilder {
           else { Require(rhs.has_value(),Error::kOwnership); mutation.operation=MemberCompound{std::get<analysis::BinaryOperator>(update->operation),*rhs}; }
           const auto node=Add(mutation,origin);
           for(const auto& port:update->ports){Step();forest_.operations[port.operation.value]=node;if(port.operation.value!=i)Combine(node,{graph_.ops[port.operation.value].origin.value});}
-          continue;
+          return;
         }
         if (evaluation_.operations[i].kind == EvaluationKind::kInitializer ||
-            evaluation_.operations[i].kind == EvaluationKind::kNestedLiteral) continue;
+            evaluation_.operations[i].kind == EvaluationKind::kNestedLiteral) return;
         if (evaluation_.operations[i].kind == EvaluationKind::kConcurrentNotification || evaluation_.operations[i].kind == EvaluationKind::kEnvironment ||
             evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kClassProjection ||
-            evaluation_.operations[i].kind == EvaluationKind::kArrayCursor) continue;
+            evaluation_.operations[i].kind == EvaluationKind::kArrayCursor) return;
         if(const auto* site=TemplateSite(evaluation_,{static_cast<std::uint32_t>(i)})) {
           TreeCheckBudget tpl_budget({bytes_,work_});auto quasis=std::allocate_shared<std::vector<TemplateQuasi>>(RecoveryAllocator<std::vector<TemplateQuasi>>{tpl_budget});tpl_budget.Array(*quasis,site->quasis.size());
           for(std::size_t q=0;q<quasis->size();++q){tpl_budget.Step();const auto& source=site->quasis[q];const auto* raw=std::get_if<TextId>(&constants_.operations[source.raw.value]);Require(raw,Error::kConstant);std::optional<TextId> cooked;if(source.cooked){const auto* text=std::get_if<TextId>(&constants_.operations[source.cooked->value]);Require(text,Error::kConstant);cooked=*text;}(*quasis)[q]={*raw,cooked};}
-          Admit(tpl_budget.Bytes(),1);Step(tpl_budget.Work());forest_.operations[i]=Add(TemplateObjectExpr{std::move(quasis)},origin);continue;
+          Admit(tpl_budget.Bytes(),1);Step(tpl_budget.Work());forest_.operations[i]=Add(TemplateObjectExpr{std::move(quasis)},origin);return;
         }
         if (const auto* array = ArrayLiteralFor(evaluation_, {static_cast<std::uint32_t>(i)})) {
-          forest_.operations[i] = Array(*array, origin); continue;
+          forest_.operations[i] = Array(*array, origin); return;
         }
         if (GuardedInput(evaluation_, {static_cast<std::uint32_t>(i)})) {
           const auto peer = *GuardedPeer(evaluation_, {static_cast<std::uint32_t>(i)});
           const auto expression = Combine(Add(SymbolExpr{CellSymbol({static_cast<std::uint32_t>(i)})}, origin),
               {graph_.ops[peer.value].origin.value});
           forest_.operations[i] = forest_.operations[peer.value] = expression;
-          continue;
+          return;
         }
-        if (evaluation_.operations[i].kind == EvaluationKind::kGuardedCellRead) continue;
+        if (evaluation_.operations[i].kind == EvaluationKind::kGuardedCellRead) return;
         if (evaluation_.operations[i].kind == EvaluationKind::kModuleGuard ||
-            evaluation_.operations[i].kind == EvaluationKind::kCellGuard) continue;
+            evaluation_.operations[i].kind == EvaluationKind::kCellGuard) return;
         if (std::holds_alternative<analysis::ValueModuleRead>(op.operation)) {
           Module(i, op, origin);
-          continue;
+          return;
         }
         if (const auto* store = std::get_if<analysis::ValueModuleWrite>(&op.operation)) {
           const auto* binding = std::get_if<ModuleStoreConstant>(&constants_.operations[i]);
@@ -433,15 +453,15 @@ class ForestBuilder {
             forest_.initializations[i] = symbol;
             forest_.operations[i] = value;
           } else forest_.operations[i] = Add(AssignmentExpr{SymbolTarget{symbol}, value}, origin);
-          continue;
+          return;
         }
         if (objects_[i]) {
           forest_.operations[i] = Object(evaluation_.literals->objects[*objects_[i]], origin);
-          continue;
+          return;
         }
         if (!std::holds_alternative<NoCall>(forest_.calls.operations[i])) {
           forest_.operations[i] = Call(op, forest_.calls.operations[i], origin);
-          continue;
+          return;
         }
         if (const auto* call = std::get_if<analysis::ValueSuperCall>(&op.operation)) {
           Require(call->callee == analysis::SuperCalleeSource::kInvocationFunction, Error::kUnsupportedOperation);
@@ -455,7 +475,7 @@ class ForestBuilder {
             // binding, not a fabricated ValueRestArguments instruction or use.
             const auto rest = Add(SymbolExpr{SymbolId{0}}, origin);
             forest_.operations[i] = Add(SuperCallExpr{SpreadArguments{rest}, call->source}, origin);
-            continue;
+            return;
           }
           const ArgumentRange arguments{static_cast<std::uint32_t>(forest_.arguments.size()), call->arguments};
           for (std::uint32_t j = 0; j < call->arguments; ++j) {
@@ -464,10 +484,10 @@ class ForestBuilder {
             forest_.arguments.push_back(Use(analysis::UseId{op.first_use.value + j}, origin));
           }
           forest_.operations[i] = Add(SuperCallExpr{arguments, call->source}, origin);
-          continue;
+          return;
         }
         if(std::holds_alternative<analysis::ValueObjectRest>(op.operation)) {
-          forest_.operations[i]=Rest(op,origin);continue;
+          forest_.operations[i]=Rest(op,origin);return;
         }
         if (std::holds_alternative<analysis::ValueArgumentSnapshot>(op.operation)) {
           const ArgumentRange slots{static_cast<std::uint32_t>(forest_.arguments.size()), op.use_count};
@@ -477,10 +497,10 @@ class ForestBuilder {
             forest_.arguments.push_back(Operand(graph_.uses[op.first_use.value + j].operand, origin));
           }
           forest_.operations[i] = Add(ArgumentSnapshotExpr{owner_, slots}, origin);
-          continue;
+          return;
         }
         if (std::holds_alternative<analysis::ValueClassCreation>(op.operation)) {
-          Class(i, op, origin); continue;
+          Class(i, op, origin); return;
         }
         if (std::holds_alternative<analysis::ValueSuperSpread>(op.operation)) {
           // Native parent/iterator semantics are source premises; receiver,
@@ -489,7 +509,7 @@ class ForestBuilder {
               Error::kOwnership);
           const auto iterable = Use(analysis::UseId{op.first_use.value + 1}, origin);
           forest_.operations[i] = Add(SuperCallExpr{SpreadArguments{iterable}}, origin);
-          continue;
+          return;
         }
         if (const auto cell = AbsorbedCellPostfix(graph_, evaluation_, {static_cast<std::uint32_t>(i)})) {
           // Native `x++` on the captured binding performs the absorbed load,
@@ -498,7 +518,7 @@ class ForestBuilder {
               analysis::UnaryOperator::kDecrement;
           forest_.operations[i] = Add(UpdateExpr{CellSymbol(cell->load), decrement ? UpdateDirection::kDecrement :
               UpdateDirection::kIncrement, UpdateResult::kPostfix}, origin);
-          continue;
+          return;
         }
         std::array<ExprId, kFixedExpressionOperands> operands{};
         Require(op.use_count <= operands.size(), Error::kUnsupportedOperation);
@@ -508,6 +528,9 @@ class ForestBuilder {
         }
         forest_.operations[i] =
             Lower({static_cast<std::uint32_t>(i)}, op, operands, origin, constants_.operations[i]);
+        };
+        lower();
+        StageResult(operation);
       } catch (Error error) {
         if (!partial || error != Error::kUnsupportedOperation) throw;
         // Roll back the entire unfinished inline expression, not just its last
@@ -529,7 +552,8 @@ class ForestBuilder {
       Step(); if (evaluation_.operations[region.branch.value].kind != EvaluationKind::kLogicalValue) LogicalTree(region);
     }
     const auto copied = AppendCopyExpressions(
-        graph_, evaluation_, forest_, owner_, callable_, work_, selected_edges);
+        graph_, evaluation_, forest_, owner_, callable_, work_, selected_edges,
+        result_index_ ? &*result_index_ : nullptr);
     if (const auto* error = std::get_if<ExpressionFailure>(&copied)) throw error->kind;
     Step(std::get<std::uint64_t>(copied));
     if(iteration_view_) {
@@ -545,12 +569,26 @@ class ForestBuilder {
         forest_.for_of_exits[n]=Operand(payload,{origin.value});
       }
     }
+    if (result_emitter_) {
+      TreeCheckBudget checked({bytes_, work_});
+      *result_assignments_ = result_emitter_->Finish(checked);
+      Admit(checked.Bytes(), 1); Step(checked.Work());
+    }
     forest_.allocated_bytes = budget_.bytes - bytes_;
     forest_.work = budget_.work - work_;
     return std::move(forest_);
   }
 
  private:
+  void StageResult(analysis::OpId operation) {
+    if (!result_index_ || !result_index_->producers[operation.value].count) return;
+    Require(forest_.operations[operation.value].has_value(), Error::kUnavailableValue);
+    TreeCheckBudget checked({bytes_, work_});
+    forest_.operations[operation.value] = result_emitter_->Emit(operation,
+        *forest_.operations[operation.value], TreeOriginId{graph_.ops[operation.value].origin.value},
+        result_references_[operation.value] ? ResultStageUse::kReference : ResultStageUse::kValue, checked);
+    Admit(checked.Bytes(), 1); Step(checked.Work());
+  }
   void LogicalTree(const SelectionRegion& root) {
     const auto root_index = static_cast<std::size_t>(&root - logicals_.data());
     if (selection_built_[root_index]) return;
@@ -1509,6 +1547,12 @@ class ForestBuilder {
     }, op.operation);
   }
 
+  const ExceptionResultStages* result_stages_ = nullptr;
+  analysis::WorkBlockId result_entry_;
+  std::vector<ExprId>* result_assignments_ = nullptr;
+  std::optional<ExceptionResultStageIndex> result_index_;
+  std::optional<ResultStageExpressions> result_emitter_;
+  std::vector<std::uint8_t> result_references_;
   const ForOfEvaluationInput* iteration_input_;
   const ForOfEmissionView* iteration_view_;
   const ForInEmissionView* enumeration_;
@@ -1540,7 +1584,8 @@ std::variant<ExpressionForest, ExpressionFailure> BuildForest(
     std::uint32_t parameter_count, FunctionOwnerId owner,
     ExpressionConstants constants, analysis::SemanticBudget budget, std::span<const ModuleSymbol> modules,
     EvaluationFlow flow, RecoveryMode recovery, std::span<const std::u16string> names, std::span<const SelectionRegion> logicals, std::span<const BranchPolarity> polarity,
-    CallableKind callable, analysis::ArithmeticSemantics arithmetic, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration, const ForOfEmissionView* iteration_view) {
+    CallableKind callable, analysis::ArithmeticSemantics arithmetic, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration, const ForOfEmissionView* iteration_view,
+    const ExceptionResultStages* stages = nullptr, analysis::WorkBlockId entry = {}, std::vector<ExprId>* assignments = nullptr) {
   auto bindings = flow == EvaluationFlow::kNormal ? BuildBindingPlan(graph, evaluation, parameter_count, budget, parameters, enumeration, iteration)
       : BuildPhasedBindingPlan(graph, evaluation, parameter_count, budget, parameters, enumeration, iteration);
   if (const auto* error = std::get_if<BindingError>(&bindings)) {
@@ -1550,7 +1595,7 @@ std::variant<ExpressionForest, ExpressionFailure> BuildForest(
   }
   try {
     return ForestBuilder(graph, evaluation, owner, constants, budget,
-                         std::get<BindingPlan>(std::move(bindings)), modules, recovery, names, logicals, polarity, callable, arithmetic, enumeration, iteration_view, iteration).Build();
+                         std::get<BindingPlan>(std::move(bindings)), modules, recovery, names, logicals, polarity, callable, arithmetic, enumeration, iteration_view, iteration, stages, entry, assignments).Build();
   } catch (TreeStructureError error) {
     if (error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;
     if (error == TreeStructureError::kResourceLimit) return Error::kResourceLimit;
@@ -1574,5 +1619,17 @@ std::variant<ExpressionForest, ExpressionFailure> BuildPhasedExpressionForest(
     analysis::SemanticBudget budget, std::span<const ModuleSymbol> modules, RecoveryMode recovery,
     std::span<const std::u16string> names, std::span<const SelectionRegion> logicals, std::span<const BranchPolarity> polarity, CallableKind callable, analysis::ArithmeticSemantics arithmetic, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration, const ForOfEmissionView* iteration_view) {
   return BuildForest(graph, evaluation, parameter_count, owner, constants, budget, modules, EvaluationFlow::kPhased, recovery, names, logicals, polarity, callable, arithmetic, parameters, enumeration, iteration, iteration_view);
+}
+std::variant<ResultStagedExpressionForest, ExpressionFailure> BuildResultStagedExpressionForest(
+    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+    const ExceptionResultStages& stages, analysis::WorkBlockId entry,
+    std::uint32_t parameter_count, FunctionOwnerId owner, ExpressionConstants constants,
+    analysis::SemanticBudget budget, std::span<const ModuleSymbol> modules, RecoveryMode recovery,
+    std::span<const std::u16string> names, std::span<const SelectionRegion> logicals, std::span<const BranchPolarity> polarity, CallableKind callable, analysis::ArithmeticSemantics arithmetic, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration, const ForOfEmissionView* iteration_view) {
+  ResultStagedExpressionForest result;
+  auto built = BuildForest(graph, evaluation, parameter_count, owner, constants, budget, modules, EvaluationFlow::kPhased, recovery, names, logicals, polarity, callable, arithmetic, parameters, enumeration, iteration, iteration_view, &stages, entry, &result.assignments);
+  if (const auto* failure = std::get_if<ExpressionFailure>(&built)) return *failure;
+  result.forest = std::get<ExpressionForest>(std::move(built));
+  return result;
 }
 }  // namespace abcd::source

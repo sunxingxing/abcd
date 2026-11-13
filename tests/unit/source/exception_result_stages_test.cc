@@ -3,6 +3,7 @@
 #include "../../../src/source/flow_definition_index.h"
 #include "../../../src/source/flow_definitions.h"
 #include "../../../src/source/result_stage_expressions.h"
+#include "../../../src/source/expression_copies.h"
 #include "analysis/ssa_fixture.h"
 
 namespace {
@@ -30,18 +31,18 @@ void EmitStages(const ExceptionResultStageIndex& index, std::uint32_t slots, Tre
     const auto producer = index.writes.front().producer;
     const auto before = forest.expressions.size();
     bool rejected = false;
-    try { (void)emitter.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kReference); }
+    try { (void)emitter.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kReference, budget); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
     test::Check(rejected && forest.expressions.size() == before);
     rejected = false;
-    try { (void)emitter.Finish(); }
+    try { (void)emitter.Finish(budget); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
     test::Check(rejected);
     const auto symbol = forest.bindings.catch_slots[index.writes.front().slot.value];
     const auto saved = forest.bindings.symbols[symbol.value];
     forest.bindings.symbols[symbol.value] = ParameterBinding{0};
     rejected = false;
-    try { (void)emitter.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kValue); }
+    try { (void)emitter.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kValue, budget); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
     test::Check(rejected && forest.expressions.size() == before);
     forest.bindings.symbols[symbol.value] = saved;
@@ -50,14 +51,14 @@ void EmitStages(const ExceptionResultStageIndex& index, std::uint32_t slots, Tre
     cramped.expressions.resize(cramped.expressions.capacity(), cramped.expressions.front());
     ResultStageExpressions no_capacity(index, cramped, budget);
     rejected = false;
-    try { (void)no_capacity.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kValue); }
+    try { (void)no_capacity.Emit(producer, ExprId{producer.value + 1}, TreeOriginId{0}, ResultStageUse::kValue, budget); }
     catch (TreeStructureError error) { rejected = error == TreeStructureError::kResourceLimit; }
     test::Check(rejected);
   }
   for (std::size_t i = 0; i < index.producers.size(); ++i) {
     const OpId producer{static_cast<std::uint32_t>(i)};
     const ExprId raw{producer.value + 1}; const auto range = index.producers[i];
-    auto result = emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kValue);
+    auto result = emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kValue, budget);
     for (std::size_t j = range.count; j; --j) {
       const auto& assignment = std::get<AssignmentExpr>(forest.expressions[result.value].expression);
       test::Check(std::get<SymbolTarget>(assignment.target).symbol ==
@@ -67,16 +68,58 @@ void EmitStages(const ExceptionResultStageIndex& index, std::uint32_t slots, Tre
     test::Check(result == raw && std::holds_alternative<CallExpr>(forest.expressions[raw.value].expression));
     if (range.count && mutations) {
       bool rejected = false;
-      try { (void)emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kValue); }
+      try { (void)emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kValue, budget); }
       catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
       test::Check(rejected);
-    } else if (!range.count) test::Check(emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kReference) == raw);
+    } else if (!range.count) test::Check(emitter.Emit(producer, raw, TreeOriginId{0}, ResultStageUse::kReference, budget) == raw);
   }
-  const auto assignments = emitter.Finish();
+  const auto assignments = emitter.Finish(budget);
   test::Check(assignments.size() == index.writes.size());
   for (std::size_t i = 0; i < assignments.size(); ++i) {
     const auto& assignment = std::get<AssignmentExpr>(forest.expressions[assignments[i].value].expression);
     test::Check(std::get<SymbolTarget>(assignment.target).symbol == forest.bindings.catch_slots[index.writes[i].slot.value]);
+  }
+}
+void GroupedCopies(const ValueProgram& graph, EvaluationPlan plan, const ExceptionResultStageIndex& index) {
+  // Identity prefix groups are semantically the original per-throw saves. This
+  // construction test exercises mixed ownership, including an entirely empty
+  // group, without requiring the optimizing grouper to choose these groups.
+  const auto slots = index.saved_slots.size();
+  plan.exception_emission.bundles.resize(plan.phis->bundles.size());
+  for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
+    const auto& bundle = plan.phis->bundles[b];
+    const auto& placement = std::get<ThrowCopies>(plan.exceptions->placements[b]);
+    const auto first = static_cast<std::uint32_t>(plan.exception_emission.assignments.size());
+    for (std::uint32_t i = 0; i < bundle.count; ++i)
+      plan.exception_emission.assignments.push_back({*plan.exceptions->staging[bundle.first + i],
+          plan.phis->copies[bundle.first + i].source});
+    plan.exception_emission.bundles[b] = static_cast<std::uint32_t>(b);
+    plan.exception_emission.groups.push_back({placement.operation, placement.operation, placement.handler,
+        static_cast<std::uint32_t>(b), first, bundle.count});
+  }
+  ExpressionForest forest;
+  forest.expressions.reserve(plan.phis->copies.size() * 2);
+  forest.origins.reserve(plan.phis->bundles.size());
+  forest.throws.reserve(plan.phis->bundles.size());
+  forest.throw_assignments.reserve(plan.phis->copies.size());
+  for (std::size_t i = 0; i < slots; ++i) {
+    forest.bindings.catch_slots.push_back(SymbolId{static_cast<std::uint32_t>(i)});
+    forest.bindings.symbols.push_back(CatchSlotBinding{CatchSlotId{static_cast<std::uint32_t>(i)}});
+  }
+  for (std::uint32_t i = 0; i < 2; ++i) {
+    forest.bindings.values.push_back(SymbolId{static_cast<std::uint32_t>(slots) + i});
+    forest.bindings.symbols.push_back(ParameterBinding{i});
+  }
+  const auto copied = AppendCopyExpressions(graph, plan, forest, FunctionOwnerId{0}, CallableKind::kFunction,
+      kDefaultSemanticWork, {}, &index);
+  test::Check(std::holds_alternative<std::uint64_t>(copied));
+  const auto retained = std::count(index.saved_slots.begin(), index.saved_slots.end(), 0);
+  test::Check(forest.throw_assignments.size() == retained * plan.phis->bundles.size());
+  test::Check(forest.origins.size() == (retained ? plan.phis->bundles.size() : 0));
+  for (const auto root : forest.throw_assignments) {
+    const auto& assignment = std::get<AssignmentExpr>(forest.expressions[root.value].expression);
+    const auto slot = std::get<CatchSlotBinding>(forest.bindings.symbols[std::get<SymbolTarget>(assignment.target).symbol.value]).slot;
+    test::Check(!index.saved_slots[slot.value]);
   }
 }
 struct StageWork { std::uint64_t build, index, emit; };
@@ -131,6 +174,7 @@ StageWork ResultStages(std::uint32_t slots, bool reverse, bool competing, Repeat
   }
   TreeCheckBudget index_budget({});
   const auto index = IndexExceptionResultStages(graph, plan, block(0), stages, index_budget);
+  GroupedCopies(graph, plan, index);
   TreeCheckBudget emission_budget({}); EmitStages(index, slots, emission_budget);
   TreeCheckBudget exact_emission({emission_budget.Bytes(), emission_budget.Work()}); EmitStages(index, slots, exact_emission);
   TreeCheckBudget mutations({}); EmitStages(index, slots, mutations, true);

@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：正常保存接入表达式森林（2026-11-14）
+
+- 新增显式BuildResultStagedExpressionForest草稿入口：先重证结果保存方案，在各类
+  操作lowering完成后统一包入正常赋值，返回forest及物理保存ExprId对应。原有
+  默认入口不启用正常保存；最终源码发布链路尚未接通。
+- 原始copy和共享前缀组都按已证明的正常保存所有权过滤；未证明槽保留旧路径。
+  整组替代时保留空placement，不创建无主来源节点。私有槽所有权用索引表查询，
+  不逐生产者/逐copy扫描写入。MemberCall的真实property消费标记Reference并拒绝
+  值赋值包装，不能损坏receiver。
+- 新增由真实字节码导入的1202/1206/1301 getter/call例，检查两次正常保存替代
+  两处throw前保存，catch提交仍保留；缺少写入拒绝、撤回证明恢复旧保存。完整
+  森林构造的exact/少一字节和工作预算均覆盖；混合及整组过滤另有构造测试。
+- 下一步须将草稿接入TreeEdgeFlow/原始操作数对应：剥开外层正常保存识别原结果，
+  登记OriginalResultDefinition，并将每个原始throw关联到相应物理赋值。之后才可
+  接通共享用值/Reference求值归属及默认恢复。当前无新增完整big记录。
+- 编译修改单元/原生测试、重建静态库并重新链接目标后，5/5定向原生回归7.893秒、
+  4/4固定编译源码回归50.241秒和git diff --check通过。
+  本轮证据：`build/review/codex-big-result-stage-forest/`。未运行全量big导出、全量
+  构建或RSS复测；暂停广泛语料未恢复。
+
 ## 当前推进：正常结果赋值节点构造（2026-11-14）
 
 - 新增内部ResultStageExpressions构造器，消费已验证的物理保存索引，将原始结果

@@ -23,6 +23,7 @@ struct ExceptionResultWriteId {
 };
 struct ExceptionResultWriteRange { std::size_t first = 0, count = 0; };
 struct ExceptionResultStageIndex {
+  std::vector<std::uint8_t> saved_slots; // CatchSlotId indexed physical normal-save ownership.
   // Canonical producer/slot order; ranges index this array, not the proposal.
   std::vector<ExceptionResultStage> writes;
   std::vector<ExceptionResultWriteRange> producers;
