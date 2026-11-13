@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## big.abc：定位异常阶段后缀参数的 Reference 阻塞（2026-11-13，Codex）
+
+- 接续 `f0519c80`，本轮完成根因定位和固定反例，**尚未修改引擎或新增完整
+  记录**。当前整包仍完整12,232、拒绝1,687、非执行55，目标继续进行中。
+- 最新 manifest 中首个 CallPlanError:4 拒绝有308条，其中298条为成员
+  property 的 kCrossRegionValue、8条为 kEffectSnapshot、2条无 property。
+  这些是首个失败分类，不能推断308条都是相同语义缺口。
+- record3909044/method3909387：callee op450 保留为跨区域值，call op469
+  有两个参数。其间 op453/461 是 ToNumeric、455/463 是 Increment、458/466
+  是索引读取。旧数值同时供索引和更新使用，phased 调度保持这些多个用途
+  的值为 root，Reference 校验因 property 未内联而拒绝。
+- 现有 PostfixSource/CellPostfixAt 使用普通路径同块局部前提；proposal 和
+  VerifyEvaluationPlan 均显式禁止 phased postfix。不能简单删除 flow 或
+  same-block 检查：需要公共 def-use/event 模型证明旧值/新值身份、转换次数、
+  成功写入、异常快照和参数/receiver 顺序，再接入 phase effect ownership。
+- 固定 `postfix_update_arguments/unresolved/phased.js` 和四组 SDK/API12
+  default/O0 ABC，当前引擎均稳定拒绝同一 Reference 原因；manifest 存在
+  unresolved_probes，未计入92组/233 ABC通过集。三个独立源码函数涵盖
+  direct、indexed 与 suspended；没有把该源码提供给引擎。
+- 新差分 harness 自校验 **11,934** 用例，七种语法合法错误变体检出；覆盖
+  Number/BigInt/string/Symbol、valueOf、getter、任意抛出值、catch 中的 i
+  和 await。自比较仅验证 harness 能运行，**不是反编译通过证据**。
+- 证据根 `build/review/codex-big-call-reference-next/`：trace、inspect2、
+  pinned、oracle-self、oracle-mutations。当前 CLI SHA-256 仍为
+  `ed5181e2e5f15cb4a5b11be00e3454e08d103628f15b1e9d6a496378221bdc9a`。
+  无生产变化，因此未重跑整包；广域 full-corpus/RSS 仍暂停。未改原始ABC。
+
 ## big.abc：普通函数延迟声明使用公共生命周期证明（2026-11-13，Codex）
 
 - 接续 `b918659a`。record14214432/method14215009 的 op52 在 draft1 首次
