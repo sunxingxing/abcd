@@ -1,0 +1,69 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/static_scope/cross-default.abc",
+      "sha256": "e690f6ee8838ffbb8c8a23e22bf2bbbad42696d0c3743ebd6232968a9a64b131",
+      "source": "tests/fixtures/isa/static_scope/cross.js",
+      "source_sha256": "505293bb9cac700d13eef18927e191aadbc5009dc47ecf0d4867d31db428e164",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=static_scope/cross",
+        "--source-file=cross.js",
+        "--output=tests/fixtures/isa/static_scope/cross-default.abc",
+        "tests/fixtures/isa/static_scope/cross.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/static_scope/cross-o0.abc",
+      "sha256": "1b109a67bcaf405b644ab09037e502aaeb52b823ceb89d143775d7b73fab9875",
+      "source": "tests/fixtures/isa/static_scope/cross.js",
+      "source_sha256": "505293bb9cac700d13eef18927e191aadbc5009dc47ecf0d4867d31db428e164",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=static_scope/cross",
+        "--source-file=cross.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/static_scope/cross-o0.abc",
+        "tests/fixtures/isa/static_scope/cross.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/static_scope/cross-api12.abc",
+      "sha256": "548b2156c18e6bad1ad0f40905073ee2bd47f150bed3ad1554de2db6d231d4f2",
+      "source": "tests/fixtures/isa/static_scope/cross.js",
+      "source_sha256": "505293bb9cac700d13eef18927e191aadbc5009dc47ecf0d4867d31db428e164",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=static_scope/cross",
+        "--source-file=cross.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/static_scope/cross-api12.abc",
+        "tests/fixtures/isa/static_scope/cross.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/static_scope/cross-api12-o0.abc",
+      "sha256": "b063e8800b5772772e20a969b1194f448ead9f44c72ebca0b4acb583110a5bd2",
+      "source": "tests/fixtures/isa/static_scope/cross.js",
+      "source_sha256": "505293bb9cac700d13eef18927e191aadbc5009dc47ecf0d4867d31db428e164",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=static_scope/cross",
+        "--source-file=cross.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/static_scope/cross-api12-o0.abc",
+        "tests/fixtures/isa/static_scope/cross.js"
+      ]
+    }
+  ]
+}

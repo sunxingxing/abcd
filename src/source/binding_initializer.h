@@ -35,7 +35,15 @@ struct DeclarationCompletion {
 struct RecoveryCost {
   std::uint64_t attempts=0,commits=0,projections=0,nodes=0,edges=0,live_facts=0,witnesses=0;
 };
+struct BindingScopeUse {
+  // Final projected references, ordered by their statement ownership. An
+  // empty private declaration is a possible relocation, not permission yet:
+  // the destination must contain every use and follow its original activation.
+  std::optional<StmtId> declaration,first,last;
+  bool unlocated=false;
+};
 struct BindingInitializers {
+  std::vector<BindingScopeUse> scope_uses;
   RecoveryCost cost;
   std::vector<std::optional<BindingInitializer>> statements;
   std::vector<std::uint8_t> omitted;

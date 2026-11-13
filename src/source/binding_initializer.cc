@@ -272,6 +272,7 @@ class Initializers {
     if(original_&&!original_->object_rests.empty()) {
       VerifyObjectRestSurface(tree_,*original_,budget_);
       auto retained=BuildProjectedFlow(plan_,declaration_sites_);
+      PublishScopeUses(retained.flow);
       plan_.normal_stores=std::move(retained.expressions.normal_stores);
       plan_.evaluations=std::move(retained.expressions.evaluations);
       for(std::size_t i=0;i<loops_.initializer_roots.size();++i){budget_.Step();plan_.entry_counts[i+1]=plan_.entry_counts[i]+!plan_.omitted[loops_.initializer_roots[i].statement.value];}
@@ -292,7 +293,7 @@ class Initializers {
       budget_.Step(); plan_.entry_counts[i + 1] = plan_.entry_counts[i] +
           !plan_.omitted[loops_.initializer_roots[i].statement.value];
     }
-    CurrentFlow();
+    PublishScopeUses(CurrentFlow());
     AnalyzeExpressions();
     plan_.normal_stores = std::move(CurrentFacts().projection->expressions.normal_stores);
     plan_.evaluations = std::move(CurrentFacts().projection->expressions.evaluations);
@@ -1961,6 +1962,37 @@ class Initializers {
       if(selected.statement && discard_rhs[i]) {
         Edit<RecoveryField::kOmissions>(*selected.statement,1);Edit<RecoveryField::kDeclarations>(*selected.statement,std::nullopt);
       }
+    }
+  }
+  void PublishScopeUses(const RecoveryFlow& flow) {
+    budget_.Array(plan_.scope_uses,tree_.symbols.size());
+    // Container intervals intentionally omit ordinary statements; use a full
+    // semantic statement order for destination partitioning, never arena IDs.
+    std::vector<std::size_t> order;std::vector<StmtId> pending;
+    budget_.Array(order,tree_.statements.size());budget_.Array(pending,tree_.statements.size());
+    std::size_t count=1,ordinal=0;pending[0]=tree_.body;
+    while(count) {
+      budget_.Step();const auto id=pending[--count];order[id.value]=ordinal++;
+      const auto start=count;
+      StatementChildren(tree_,id,[&](StmtId child){budget_.Step();pending[count++]=child;});
+      std::reverse(pending.begin()+start,pending.begin()+count);
+    }
+    for(const auto& definition:flow.definitions) {
+      budget_.Step();if(definition.kind!=FlowDefinitionKind::kUndefined||!definition.declaration||
+          flow.bindings[definition.binding.value].exposure!=FlowBindingExposure::kPrivate)continue;
+      const auto* declaration=std::get_if<DeclarationStmt>(&tree_.statements[definition.declaration->value].statement);
+      if(!declaration||declaration->initializer)continue;
+      auto& use=plan_.scope_uses[definition.binding.value];
+      if(use.declaration)use.unlocated=true;
+      else use.declaration=definition.declaration;
+    }
+    for(const auto& reference:flow.references) {
+      budget_.Step();auto& use=plan_.scope_uses[reference.binding.value];
+      if(reference.kind==FlowReferenceKind::kWrite&&use.declaration&&reference.site==FlowReferenceSite{*use.declaration})continue;
+      if(!reference.owner){use.unlocated=true;continue;}
+      const auto owner=*reference.owner;const auto position=order[owner.value];
+      if(!use.first||position<order[use.first->value])use.first=owner;
+      if(!use.last||position>order[use.last->value])use.last=owner;
     }
   }
   BindingInitializers Finish() {

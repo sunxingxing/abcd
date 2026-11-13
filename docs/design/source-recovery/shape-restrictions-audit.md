@@ -4233,3 +4233,28 @@ budgets and 200/201/geometric scaling; compiled fixtures vary capture scope,
 discarded reads, assignments, optimization and ISA profile, including TDZ and
 iterator-return failures. This change does not claim a general retirement model
 for every expression rewrite.
+
+
+## Static initialization grammar and lexical destinations
+
+FieldDefinition belongs to ClassElement, not Expression. Loop and nullish
+expression-program summaries preserve that grammar boundary. Static ordinary
+statements share contiguous blocks while native fields retain their position;
+field-free nested blocks remain opaque, and surviving lexical declarations
+retain activation boundaries. This replaces the blanket symbol-kind rejection.
+
+Final projected flow publishes reference intervals in semantic statement order,
+not register numbers or arena order. A private undefined declaration with no RHS
+may move only to the one static block containing all references, after its old
+activation; missing owners, multiple declarations and escaping bindings prevent
+this proof. Indexed statement ownership and linked declaration lists keep the
+plan linear and budgeted. Actual emitted storage identities must stay in one
+static destination and cannot appear in a native field initializer. The latter
+is a representation gap, not a language restriction. No name, opcode sequence,
+fixed selection count or sample-specific rule grants recovery.
+
+Tests cover explicit class and this receivers, shared locals, shadowing, loops,
+optimization/profile variants, setters, identity and exception order. Cross-field
+locals must either refuse without publishing source or pass the runtime oracle.
+Native planning retains reordered arena IDs, 200/201/geometric scales and exact
+resource bounds. General cross-field value representation remains unfinished.

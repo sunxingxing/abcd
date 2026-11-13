@@ -152,6 +152,7 @@ SUITES = {'normal_deferred_scope': 'normal_deferred_scope.mjs',
           'reference_expression_arms': 'reference_expression_arms.mjs',
           'optional_argument_programs': 'optional_argument_programs.mjs',
           'exception_demand': 'exception_demand.mjs',
+          'static_scope': 'static_scope.mjs',
           'optional_composition': 'optional_composition.mjs',
           'reference_construction_forest': 'reference_construction_forest.mjs',
           'phased_initialized_arguments': 'phased_initialized_arguments.mjs',
@@ -165,6 +166,25 @@ SUITES = {'normal_deferred_scope': 'normal_deferred_scope.mjs',
           'phased_optional_chains': 'phased_optional_chains.mjs'}
 
 class CompiledSources(unittest.TestCase):
+ def test_static_scope_boundary(self):
+  # A private value used by a native field needs an initializer representation;
+  # publishing separated static blocks is not successful source recovery.
+  manifest=json.loads((ROOT/'tests/fixtures/isa/static_scope/scope-boundaries.json').read_text())
+  with tempfile.TemporaryDirectory() as temporary:
+   for i,fixture in enumerate(manifest['fixtures']):
+    with self.subTest(fixture=fixture['path']):
+     abc,source=ROOT/fixture['path'],ROOT/fixture['source']
+     self.assertEqual(sha(abc),fixture['sha256']);self.assertEqual(sha(source),fixture['source_sha256'])
+     out=Path(temporary)/str(i)
+     subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
+     record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r['source_status']!=2)
+     if record['source_status']==3:
+      self.assertFalse(record['source_complete']);self.assertNotIn('source',record)
+     else:
+      self.assertEqual(record['source_status'],0)
+      emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
+      subprocess.run(['node',ROOT/'tests/integration/static_scope_boundary.mjs',source,emitted],check=True,capture_output=True)
+
  def test_sources(self):
   with tempfile.TemporaryDirectory() as temporary:
    for suite, harness_name in SUITES.items():

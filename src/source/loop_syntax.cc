@@ -1,4 +1,5 @@
 #include "loop_syntax.h"
+#include "expression_grammar.h"
 #include "nullish_syntax.h"
 #include "statement_children.h"
 #include <new>
@@ -71,7 +72,10 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
       auto& meaning = result.meanings[id.value];
       std::visit([&](const auto& syntax) {
         using T = std::decay_t<decltype(syntax)>;
-        if constexpr (std::is_same_v<T, ExpressionStmt>) meaning = {true, true, {}, {}};
+        if constexpr (std::is_same_v<T, ExpressionStmt>) {
+          if(GrammarCategory(tree.expressions[syntax.expression.value].expression)==ExpressionGrammarCategory::kExpression)
+            meaning = {true, true, {}, {}};
+        }
         else if constexpr (std::is_same_v<T, BreakStmt> || std::is_same_v<T, ContinueStmt>) {
           const auto* transfer = &syntax;
           RequireTree(transfer->target.value < tree.statements.size(), TreeStructureError::kTarget);

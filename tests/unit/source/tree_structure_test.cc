@@ -437,11 +437,14 @@ void StaticElementSequences() {
       for(auto& child:sequence)child.value=last-child.value;
     }
     Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
-    TreeCheckBudget cost({}); const auto plan=PlanStaticElementSequences(tree,cost);
-    Check(plan[tree.body.value]); Check(std::count(plan.begin(),plan.end(),1)==1+(wrapped?count:0));
-    TreeCheckBudget exact({cost.Bytes(),cost.Work()});Check(PlanStaticElementSequences(tree,exact)==plan);
+    BindingInitializers bindings;
+    const auto resize=[&] {const auto size=tree.statements.size();bindings.omitted.resize(size);bindings.statements.resize(size);bindings.declaration_values.resize(size);bindings.declaration_completions.resize(size);};
+    resize();
+    TreeCheckBudget cost({}); const auto plan=PlanStaticElementSequences(tree,bindings,cost);
+    Check(plan.sequences[tree.body.value]); Check(std::count(plan.sequences.begin(),plan.sequences.end(),1)==1+(wrapped?count:0));
+    TreeCheckBudget exact({cost.Bytes(),cost.Work()});Check(PlanStaticElementSequences(tree,bindings,exact)==plan);
     for (const auto limit : {analysis::SemanticBudget{cost.Bytes()-1,cost.Work()},analysis::SemanticBudget{cost.Bytes(),cost.Work()-1}}) {
-      bool refused=false;try {TreeCheckBudget short_budget(limit);(void)PlanStaticElementSequences(tree,short_budget);}catch(TreeStructureError e){refused=e==TreeStructureError::kResourceLimit||e==TreeStructureError::kWorkLimit;}Check(refused);
+      bool refused=false;try {TreeCheckBudget short_budget(limit);(void)PlanStaticElementSequences(tree,bindings,short_budget);}catch(TreeStructureError e){refused=e==TreeStructureError::kResourceLimit||e==TreeStructureError::kWorkLimit;}Check(refused);
     }
     if (wrapped) {if(count==402)Check(cost.Work()<previous_work*3);previous_work=cost.Work();}
     // Conditional regions need a separate projection proof; never flatten them.
@@ -455,7 +458,7 @@ void StaticElementSequences() {
     const StmtId branch{static_cast<std::uint32_t>(tree.statements.size())};tree.statements.push_back({IfStmt{condition,consequent,{}},{0}});
     const auto first=std::get<BlockStmt>(tree.statements[tree.body.value].statement).first_child;tree.children[first]=branch;
     Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
-    bool refused=false;try {TreeCheckBudget budget({});(void)PlanStaticElementSequences(tree,budget);}catch(TreeStructureError e){refused=e==TreeStructureError::kUnsupportedSyntax;}Check(refused);
+    resize();bool refused=false;try {TreeCheckBudget budget({});(void)PlanStaticElementSequences(tree,bindings,budget);}catch(TreeStructureError e){refused=e==TreeStructureError::kUnsupportedSyntax;}Check(refused);
   }
 }
 void StaticUndefinedFields() {
