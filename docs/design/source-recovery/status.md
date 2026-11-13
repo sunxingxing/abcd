@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前定位：被捕获rest参数的初始化覆盖（2026-11-14）
+
+- 第二批4380458/LazyArray在rest所有权检查拒绝：生成rest数组前，原始
+  单个实参被存入新建词法环境。独立capture(head, ...items)返回闭包读取
+  items，在默认/O0均复现RestOwnershipError::kArgumentUse。
+  默认样例pc8与pc12写相同depth0/slot1，分别存原始实参与rest数组。
+- 新captured_rest源码/ABC/编译命令/hash及精确拒绝证据进入测试。
+  源码模型57场景、4个语义负例、200/201/400/800参数、数组/元素身份、
+  跨调用隔离、闭包读取后的持久修改与length通过；定向测试1/1通过。
+  当前仍是源码模型和拒绝回归，没有反编译运行时差分成功。
+- RestOwnership已允许私有声明store前缀，但raw argument def-use检查
+  仍拒绝store。不能直接放行：需要实际cell身份、rest值的覆盖及覆盖支配
+  所有可观察读取/调用/逃逸的公共证明，保留异常路径与效果顺序。
+  CellInitialization仅证明已初始化，不等于覆盖后的reaching value。
+- 证据build/review/codex-big-rest/的probe.log、captured/output、
+  fixture-default、fixture-O0与fixture.log。本轮未修改engine，第二批仍
+  7/12完整；全量big/RSS与暂停语料未恢复，整体目标仍未完成。
+
 ## 当前定位：默认函数存入被捕获参数单元（2026-11-14）
 
 - 4372490/Decorators的4373794方法在第3参数默认值恢复时拒绝，字节码
