@@ -42,6 +42,9 @@ struct NullishSyntax {
   std::vector<std::optional<NullishProjection>> statement_projections;
   // Representative original store; all domains write this same binding once.
   std::vector<std::optional<ExprId>> statement_assignments;
+  // A common value is evaluated after the optional operation completes. It
+  // is outside the nullish activation, but never outside an enclosing guard.
+  std::vector<std::optional<ExprId>> statement_continuations;
   std::vector<std::optional<StmtId>> statement_transfers;
   std::vector<NullishStatementForm> statement_forms;
   std::vector<std::optional<StmtId>> statement_omitted_by;

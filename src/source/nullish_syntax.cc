@@ -155,6 +155,11 @@ struct StatementResult {
   std::optional<StatementTransfer> completion;
   std::optional<StmtId> transfer_statement;
   std::optional<NullishEffectId> effects;
+  // Persistent program decomposition: appending/concatenating summaries keeps
+  // the final occurrence and its prefix in constant time, without rescanning
+  // a growing effect tree for each enclosing selection.
+  std::optional<NullishEffect> last_effect;
+  std::optional<NullishEffectId> earlier_effects;
 };
 struct StatementMeaning {
   std::optional<Reference> reference;
@@ -397,12 +402,24 @@ NullishEffect ResultEffect(const StatementResult& value) {
     else return expression.statement;
   },*value.expression);
 }
+void AppendResultEffect(StatementResult& result,NullishEffect effect,
+    NullishSyntax& plan,TreeCheckBudget& budget) {
+  result.earlier_effects=result.effects;result.last_effect=effect;
+  result.effects=FollowEffects(plan,result.effects,AppendEffect(plan,effect,budget),budget);
+}
+void FollowResultEffects(StatementResult& result,const StatementResult& next,
+    NullishSyntax& plan,TreeCheckBudget& budget) {
+  if(!next.effects)return;
+  result.earlier_effects=FollowEffects(plan,result.effects,next.earlier_effects,budget);
+  result.last_effect=next.last_effect;
+  result.effects=FollowEffects(plan,result.effects,next.effects,budget);
+}
 std::optional<StatementResult> FollowEvaluation(std::optional<StatementResult> first,
     const std::optional<StatementResult>& second,NullishSyntax& plan,TreeCheckBudget& budget) {
   if(!first || !second)return {};
   if(first->expression && second->expression)
-    first->effects=FollowEffects(plan,first->effects,AppendEffect(plan,ResultEffect(*first),budget),budget);
-  first->effects=FollowEffects(plan,first->effects,second->effects,budget);
+    AppendResultEffect(*first,ResultEffect(*first),plan,budget);
+  FollowResultEffects(*first,*second,plan,budget);
   if(second->expression){first->expression=second->expression;first->destination=second->destination;first->assignment=second->assignment;}
   return first;
 }
@@ -432,11 +449,10 @@ StatementMeaning FollowStatements(StatementMeaning result,const StatementMeaning
     current.formation=Follow(current.formation,value.formation);
     if(current.expression && value.expression) {
       if(current.valid) {
-        const auto effect=AppendEffect(plan,ResultEffect(current),budget);
-        current.effects=FollowEffects(plan,current.effects,effect,budget);
+        AppendResultEffect(current,ResultEffect(current),plan,budget);
       }
     }
-    if(current.valid)current.effects=FollowEffects(plan,current.effects,value.effects,budget);
+    if(current.valid)FollowResultEffects(current,value,plan,budget);
     if(value.expression) {
       current.expression=value.expression;current.destination=value.destination;current.assignment=value.assignment;
     }
@@ -545,6 +561,11 @@ std::optional<NullishProjection> ProjectOptional(const FunctionTree& tree, ExprI
 std::optional<NullishProjection> ComposeOptional(const FunctionTree& tree,NullishRoot continuation,
     const Reference& reference,std::optional<ExprId> formed,const std::vector<PostfixPath>& paths,
     const NullishSyntax& plan,std::optional<PrivateReads>& reads,TreeCheckBudget& budget) {
+  // A value after the optional operation has an independent execution domain.
+  // Postfix chaining cannot make it conditional on an outer optional prefix.
+  // Keep the enclosing statement guard until that conditional program is modeled.
+  if(const auto* statement=std::get_if<StmtId>(&continuation);
+      statement && plan.statement_continuations[statement->value])return {};
   const auto& tail=plan.Projection(continuation);
   if(std::holds_alternative<NullishFallbackSyntax>(tail))return {};
   const auto base=plan.Base(tree,continuation);
@@ -589,11 +610,40 @@ struct StatementChoice {
   NullishProjection syntax;
   std::optional<ExprId> assignment;
   std::optional<StmtId> transfer;
+  std::optional<ExprId> continuation;
 };
-std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const StatementMeaning& meaning,
-    const std::vector<PostfixPath>& paths,const NullishSyntax* plan=nullptr,
+std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const StatementMeaning& input,
+    const std::vector<TextId>& texts,const std::vector<PostfixPath>& paths,const NullishSyntax* plan=nullptr,
     std::optional<PrivateReads>* reads=nullptr,TreeCheckBudget* budget=nullptr,std::optional<StmtId> root={}) {
+  auto meaning=input;
+  std::optional<ExprId> continuation,continued_assignment;
   if(!meaning.reference)return {};
+  auto& common=meaning.results[static_cast<std::size_t>(NullishDomain::kOther)];
+  if(common.expression && common.last_effect) {
+    const auto* value=std::get_if<ExprId>(&*common.expression);
+    bool shared=value!=nullptr;
+    for(const auto& part:meaning.results) {
+      const auto* other=part.expression ? std::get_if<ExprId>(&*part.expression) : nullptr;
+      shared &= other && value && SameResult(tree,texts,*value,*other) && part.destination==common.destination;
+    }
+    const auto& nil=meaning.results[static_cast<std::size_t>(NullishDomain::kNull)];
+    const auto& absent=meaning.results[static_cast<std::size_t>(NullishDomain::kUndefined)];
+    if(shared && !nil.effects && !absent.effects) {
+      // Keep the common read/store after the original guarded effects. A throw
+      // from the optional operation must prevent both the read and the store.
+      // SameResult proves value-reference equivalence, not an early snapshot.
+      continuation=*value;continued_assignment=common.assignment;
+      const auto last=*common.last_effect;
+      if(const auto* expression=std::get_if<ExprId>(&last))common.expression=*expression;
+      else if(const auto* statement=std::get_if<StmtId>(&last);statement && plan && plan->statement_projections[statement->value])common.expression=ProjectedStatement{*statement};
+      else return {};
+      common.effects=common.earlier_effects;common.destination.reset();common.assignment.reset();
+      for(const auto domain:{NullishDomain::kNull,NullishDomain::kUndefined}) {
+        auto& part=meaning.results[static_cast<std::size_t>(domain)];
+        part.expression.reset();part.destination.reset();part.assignment.reset();
+      }
+    }
+  }
   const auto& nil=meaning.results[static_cast<std::size_t>(NullishDomain::kNull)];
   const auto& absent=meaning.results[static_cast<std::size_t>(NullishDomain::kUndefined)];
   const auto& other=meaning.results[static_cast<std::size_t>(NullishDomain::kOther)];
@@ -655,9 +705,9 @@ std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const St
     },*syntax);
     if(!representable)return {};
   }
-  return StatementChoice{*syntax,assignment,transfer};
+  return StatementChoice{*syntax,continued_assignment ? continued_assignment : assignment,transfer,continuation};
 }
-void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expressions,
+void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expressions,const std::vector<TextId>& texts,
     const std::vector<PostfixPath>& paths,NullishSyntax& plan,TreeCheckBudget& budget) {
   bool guarded=false,loop=false;
   for(const auto& expression:tree.expressions) {
@@ -716,11 +766,11 @@ void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expr
     // continuations. Euler extrema summarize the entire forward footprint;
     // an alternative incoming arm cannot lose its effects through this plan.
     if(!domain.begin || first[id.value]<domain.begin || last[id.value]>=domain.end)continue;
-    auto chosen=ChooseStatement(tree,discarded[id.value],paths);
-    if(!chosen)chosen=ChooseStatement(tree,assigned[id.value],paths);
+    auto chosen=ChooseStatement(tree,discarded[id.value],texts,paths);
+    if(!chosen)chosen=ChooseStatement(tree,assigned[id.value],texts,paths);
     if(!chosen)continue;
     const auto root=*node.statement;plan.statement_projections[root.value]=chosen->syntax;
-    plan.statement_assignments[root.value]=chosen->assignment;plan.statement_transfers[root.value]=chosen->transfer;
+    plan.statement_continuations[root.value]=chosen->continuation;plan.statement_assignments[root.value]=chosen->assignment;plan.statement_transfers[root.value]=chosen->transfer;
     plan.statement_forms[root.value]=NullishStatementForm::kProgram;
     std::size_t size=0;pending[size++]=id;
     while(size) {
@@ -900,7 +950,7 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
       std::vector<std::uint32_t> waits;
       std::vector<StmtId> order;
       budget.Array(statements,total);budget.Array(assigned,total);budget.Array(owners,total);budget.Array(waits,total);budget.Array(order,total);
-      budget.Array(plan.statement_projections,total);budget.Array(plan.statement_assignments,total);budget.Array(plan.statement_transfers,total);budget.Array(plan.statement_forms,total);budget.Array(plan.statement_omitted_by,total);
+      budget.Array(plan.statement_projections,total);budget.Array(plan.statement_assignments,total);budget.Array(plan.statement_continuations,total);budget.Array(plan.statement_transfers,total);budget.Array(plan.statement_forms,total);budget.Array(plan.statement_omitted_by,total);
       budget.Array(plan.statement_expressions_by,count);budget.Array(plan.statement_properties_by,tree.properties.size());
       ready=0;
       for(std::size_t i=0;i<total;++i) {
@@ -917,10 +967,10 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
         assigned[id.value]=InterpretStatement(tree,id,meanings,assigned,StatementObservation::kAssigned,plan,budget);
         if(const auto* block=std::get_if<BlockStmt>(&tree.statements[id.value].statement)) budget.Step(2 * std::uint64_t{block->child_count});
         if(std::holds_alternative<IfStmt>(tree.statements[id.value].statement)) {
-          auto chosen=ChooseStatement(tree,statements[id.value],paths,&plan,&private_reads,&budget,id);
-          if(!chosen)chosen=ChooseStatement(tree,assigned[id.value],paths,&plan,&private_reads,&budget,id);
+          auto chosen=ChooseStatement(tree,statements[id.value],texts,paths,&plan,&private_reads,&budget,id);
+          if(!chosen)chosen=ChooseStatement(tree,assigned[id.value],texts,paths,&plan,&private_reads,&budget,id);
           if(chosen) {
-            plan.statement_projections[id.value]=chosen->syntax;plan.statement_assignments[id.value]=chosen->assignment;
+            plan.statement_projections[id.value]=chosen->syntax;plan.statement_continuations[id.value]=chosen->continuation;plan.statement_assignments[id.value]=chosen->assignment;
             // A proved inner projection is an opaque value for its parent,
             // with all its own domains/effects retained by that projection.
             std::optional<SymbolId> destination;
@@ -933,7 +983,7 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
         if(owners[id.value] && !--waits[owners[id.value]->value]) order[ready++]=*owners[id.value];
       }
       RequireTree(ready==total,TreeStructureError::kOwnership);
-      PlanContinuations(tree,meanings,paths,plan,budget);
+      PlanContinuations(tree,meanings,texts,paths,plan,budget);
       std::vector<std::uint8_t> continuations;
       std::vector<std::optional<StmtId>> prefixes;
       budget.Array(continuations,total);budget.Array(prefixes,count);budget.Array(plan.statement_retained_by,count);
@@ -985,6 +1035,7 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
             RequireTree(!continuations[current.value],TreeStructureError::kOwnership);
             continuations[current.value]=1;
             auto& projection=*plan.statement_projections[current.value];
+            if(plan.statement_continuations[current.value])retain(*plan.statement_continuations[current.value]);
             std::visit([&](const auto& part){using T=std::decay_t<decltype(part)>;
               if constexpr(std::is_same_v<T,OptionalMemberSyntax>){retain(part.member);retain(part.base);}
               else if constexpr(std::is_same_v<T,OptionalCallSyntax>){retain(part.call);retain(part.base);if(part.prefix)retain(*part.prefix);}
@@ -1006,7 +1057,7 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
           }
         }
         if(plan.statement_omitted_by[id.value] && !continuations[id.value]) {
-          plan.statement_projections[id.value].reset();plan.statement_assignments[id.value].reset();plan.statement_transfers[id.value].reset();plan.statement_forms[id.value]=NullishStatementForm::kExpression;
+          plan.statement_projections[id.value].reset();plan.statement_assignments[id.value].reset();plan.statement_continuations[id.value].reset();plan.statement_transfers[id.value].reset();plan.statement_forms[id.value]=NullishStatementForm::kExpression;
         }
         if(selected) {
           const auto& node=tree.statements[id.value].statement;
@@ -1085,7 +1136,7 @@ std::size_t NullishSyntax::Storage() const {
   // but do not charge destroyed ownership/domain indexes to later stages.
   const auto bytes=[]<class T>(const std::vector<T>& values){return values.capacity()*sizeof(T);};
   return bytes(effects)+bytes(projections)+bytes(omitted_by)+bytes(omitted_properties_by)+
-      bytes(statement_projections)+bytes(statement_assignments)+bytes(statement_transfers)+bytes(statement_forms)+
+      bytes(statement_projections)+bytes(statement_assignments)+bytes(statement_continuations)+bytes(statement_transfers)+bytes(statement_forms)+
       bytes(statement_omitted_by)+bytes(statement_expressions_by)+bytes(statement_retained_by)+bytes(statement_properties_by);
 }
 bool NullishSyntax::Retains(ExprId root, ExprId child) const {

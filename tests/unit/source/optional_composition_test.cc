@@ -129,6 +129,22 @@ struct Syntax {
     if(capture)tree.closure_captures.push_back(receiver);
     return branch;
   }
+  StmtId CommonTail(unsigned count,bool split=false) {
+    const auto callee=Temporary(),result=Temporary();std::vector<StmtId> body;
+    const NameId tick{static_cast<std::uint32_t>(tree.names.size())};tree.names.push_back(u"tick");
+    for(unsigned i=0;i<count;++i) {
+      const auto first=static_cast<std::uint32_t>(tree.arguments.size());
+      tree.arguments.push_back(Add(TreeLiteral{IntegerLiteral{std::int32_t(i)}}));
+      auto effect=Add(ExpressionStmt{Add(CallExpr{Add(MemberExpr{Read({0}),tick}),{first,1},CallReference::kMember})});
+      if(split)effect=Block({effect});body.push_back(effect);
+    }
+    const auto first=static_cast<std::uint32_t>(tree.arguments.size());tree.arguments.push_back(Read({0}));
+    body.push_back(Add(ExpressionStmt{Add(CallExpr{Read(callee),{first,1},CallReference::kGuardedMember})}));
+    body.push_back(Add(ExpressionStmt{Store(result,Read({0}))}));
+    const auto nil=Block({Add(ExpressionStmt{Store(result,Read({0}))})});
+    const auto branch=Add(IfStmt{Guard(callee,Store(callee,Add(MemberExpr{Read({0}),NameId{2}}))),nil,Block(body)});
+    Body({branch,Add(ReturnStmt{Read(result)})});return branch;
+  }
   StmtId ArgumentProgram(unsigned count,bool split=false,bool empty=false,bool mutate=false,bool abrupt=false) {
     const auto callee=Temporary(),argument=Temporary();std::vector<StmtId> body;
     for(unsigned i=0;i<count;++i) {
@@ -171,6 +187,15 @@ int main() {
     if(count==400 || count==800){Check(plan.work<3*previous_chain);Check(projected.work<3*previous_effects);Check(statement_plan.work<3*previous_statements);}
     previous_chain=plan.work;previous_effects=projected.work;previous_statements=statement_plan.work;
     std::cout<<nlohmann::json{{"count",count},{"chain_work",plan.work},{"statement_work",statement_plan.work},{"effect_work",projected.work}}<<'\n';
+  }
+  std::uint64_t previous_tail=0;
+  for(const auto count:{0u,1u,200u,201u,400u,800u})for(const bool split:{false,true}) {
+    Syntax syntax;const auto root=syntax.CommonTail(count,split);const auto plan=Plan(syntax.tree);
+    Check(plan.statement_projections[root.value].has_value());
+    Check(plan.statement_continuations[root.value].has_value());Budgets(syntax.tree,plan);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    std::ostringstream printed;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(syntax.tree,printed)));
+    if(!split){if(count==400 || count==800)Check(plan.work<3*previous_tail);previous_tail=plan.work;}
   }
   std::uint64_t previous_program=0;
   for(const auto count:{1u,200u,201u,400u,800u})for(const bool split:{false,true}) {
