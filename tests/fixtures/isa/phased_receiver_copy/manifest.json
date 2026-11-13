@@ -16,7 +16,7 @@
         "--output=tests/fixtures/isa/phased_receiver_copy/default.abc",
         "tests/fixtures/isa/phased_receiver_copy/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "causes": [
           {
             "domain": "abcd::source::FunctionTreeError",

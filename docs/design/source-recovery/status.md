@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：接收者副本身份恢复（2026-11-14）
+
+- CallPlan与独立TreeOperands不再只沿属性基值的内联复制链匹配接收者。
+  两层分别按需调用现有AnalyzeValueIdentities，一次索引全部复制/phi方程，
+  查询共同身份；不改写源码别名、不删保存、不新增参数个数/寄存器/布局规则。
+  保留StableReceiver约束，核对实际member.base子树，并保留原始隐藏receiver
+  occurrence交给最终源码值流检查可用性、可变phi读取和执行位置。
+- big记录4094282（RichTextRenderer，9方法）现完整输出，Node语法通过。
+  独立phased_receiver_copy默认与O0均必须完整输出，通过各96场景Node差分
+  及2负例；默认旧拒绝移为历史证据。不是全库计数，也未完成整个big目标。
+- phi_call_test增加接收者侧1/200/201/400/800复制深度的候选身份检验、
+  命名/计算属性、错误接收者及exact/少一work预算；几何规模work小于3倍。
+  原源码基值篡改、引用种类篡改拒绝保留。正常IR复制压力用例只验证调用计划，
+  完整phased生成/值流/运行验证由配对ABC承担，不能互相替代。
+- CMake构建通过；相关6/6回归9.49秒，编译源码8/8为51.789秒；最终
+  phi/call复测2/2通过。证据`build/review/codex-big-receiver/`。
+  未运行全量big/RSS或暂停语料；其他CallReference及O0可选链缺口仍待恢复。
+
 ## 当前推进：保留接收者副本缺口定位（2026-11-14）
 
 - 当前构建复查既有12个CallPlan定向记录：3956114与4045966完整，另外10个
