@@ -1,0 +1,38 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_literal_call_chain/default.abc",
+      "source": "tests/fixtures/isa/phased_literal_call_chain/source.js",
+      "sha256": "5a2bb86d993d377c8e9f1383a214061850a560b138c28d453c3993f3d025b082",
+      "source_sha256": "d17ca08347f020b507c481372e860e3fa9c597f6ed1ebac9345fcbda069792bd",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=literal_call_chain",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/phased_literal_call_chain/default.abc",
+        "tests/fixtures/isa/phased_literal_call_chain/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_literal_call_chain/O0.abc",
+      "source": "tests/fixtures/isa/phased_literal_call_chain/source.js",
+      "sha256": "1d7091554e20a7078acd9fd47b91f28b2688176f58d646e9c1e7e10a70bc6173",
+      "source_sha256": "d17ca08347f020b507c481372e860e3fa9c597f6ed1ebac9345fcbda069792bd",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=literal_call_chain",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_literal_call_chain/O0.abc",
+        "tests/fixtures/isa/phased_literal_call_chain/source.js"
+      ]
+    }
+  ]
+}

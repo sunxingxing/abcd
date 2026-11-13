@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 当前推进：链式调用中的对象字段恢复（2026-11-14）
+
+- LiteralFieldForest的顺序投影保留consumer call自身边界，不再因结果被外层
+  表达式内联而丢失对象构造终点。重验核对已记录的call/argument/callee及
+  完整字段顺序，移除内层call必须单独登记顶层phase_compositions的表示条件。
+  未放宽异常、效果或执行次数要求，无新增形状/参数数目规则。
+- big记录4190413（Image.ets，105方法）现在manifest标记完整生成；此前
+  方法4192245的call122/property101引用拒绝已解决。但不能算最终验收通过：
+  官方es2abc --parse-only --extension=ts在734行字符串export别名处拒绝；
+  Node不能直接检查ArkTS import lazy。后续需解决ArkTS导出拼写兼容性，
+  不把manifest完整等同可编译或端到端完成。
+- 新独立phased_literal_call_chain默认/O0均完整输出，通过各384场景Node
+  差分与2个负例；覆盖callee/字段/then/catch getter及call异常、接收者、
+  可选/falsy值和callee变更。原生字段测试增加嵌套调用、复制/拆块/重命名、
+  错误call证据；200/201/400/800继续验证成本和精确预算。
+- 构建通过，3/3相关回归11.13秒；最终字段回归1/1为1.48秒，编译源码
+  9/9通过。证据`build/review/codex-big-literal-call/`，官方语法拒绝记录为
+  `big-syntax.log`。未恢复全量big/RSS或暂停语料，未更新全库完成数。
+
 ## 当前推进：接收者副本身份恢复（2026-11-14）
 
 - CallPlan与独立TreeOperands不再只沿属性基值的内联复制链匹配接收者。
