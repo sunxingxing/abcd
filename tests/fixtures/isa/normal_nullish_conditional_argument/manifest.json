@@ -16,7 +16,7 @@
         "--output=tests/fixtures/isa/normal_nullish_conditional_argument/default.abc",
         "tests/fixtures/isa/normal_nullish_conditional_argument/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "call_reference": {
           "call": 26,
           "kind": 1,

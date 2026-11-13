@@ -1,5 +1,13 @@
 # 按用户要求进行的恢复条件审计
 
+2026-11-14 普通流条件拥有者：FindConditionalExpressions移除直接branch或
+单层ToBoolean/LogicalNot的准入枚举，复用原本已构建的IndexPredicateRoots。
+唯一消费值可以经任意纯、唯一内联的表达式链到达原始branch；保留/快照、
+副作用、异常及循环边界不获得拥有者。这里只发现候选，后续Reference域及
+源码值流仍证明顺序、可用性和执行次数。复用同一O(I)索引，未新增逐值图走访。
+normal/phased、混合unary/binary、反向编号、200/201/400/800及exact/少一
+预算覆盖公共索引，default/O0配对ABC差分覆盖真实源码组合。
+
 2026-11-14 嵌套调用的对象字段边界：LiteralFieldForest保留真实consumer call
 作为顺序投影边界，即使其返回值内联到后续表达式。重验使用已记录的
 allocation/callee/call/argument身份及完整字段顺序，不再要求内层call
