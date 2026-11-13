@@ -61,7 +61,8 @@
             1,
             1,
             1
-          ]
+          ],
+          "events": 7
         },
         {
           "method": 476,
@@ -73,7 +74,8 @@
             1,
             1,
             1
-          ]
+          ],
+          "events": 8
         }
       ],
       "prior_constant_refusal": {
@@ -187,7 +189,8 @@
             1,
             1,
             1
-          ]
+          ],
+          "events": 7
         },
         {
           "method": 476,
@@ -199,7 +202,8 @@
             1,
             1,
             1
-          ]
+          ],
+          "events": 8
         }
       ],
       "prior_constant_refusal": {

@@ -256,3 +256,31 @@ Native tests check isolated and mixed class/object plans, missing bindings,
 changed sites/owners/placements, domain collisions, exact/one-below verifier work,
 200/201/400/800 scaling and the existing adverse effect/escape cases. Actual
 compiled default/O0 captured accessors reach the explicit source-stage refusal.
+
+
+## Descriptor update occurrences
+
+ObjectDescriptorState now retains both final properties and ObjectDescriptorEvent
+entries. Every input buffer/update has an event, sorted by allocation and typed
+buffer/install position, including getter/setter methods replaced later. Strong
+ObjectDescriptorId values index the insertion-ordered final property arena, so
+keys are owned once rather than copied into each event. A pair installation
+retains both actual method IDs in its AccessorDefinition. This is a descriptor
+update trace, not a replacement for the graph's method-creation/effect history.
+
+The reducer reuses its sort index, constructs a bounded property permutation,
+remaps event IDs once and sorts events. Complexity remains O(U log U plus key
+comparisons), with O(U + P + owned key bytes) peak storage; both old/new property
+arenas and event/index capacities are admitted before allocation. Exact and
+one-below resource/work tests cover the changed representation. Native cases
+check explicit overwritten-method events, input permutations, key aliases,
+multiple allocations, empty input and 200/201/400/800 growth.
+
+The file adapter already owns the reduced state, so its actual family plans now
+retain these events. Default/O0 create/replace checks require seven/eight events
+respectively, alongside the existing method/capture checks. Their source remains
+refused. Final descriptor equality alone cannot authorize dropping an overwritten
+method, relocating a creation, replacing a seed with a primitive, or changing
+its runtime name. Source property mapping must additionally account for every
+original creation, capture and installation, including the accessor kind/name
+established by installation rather than creation metadata alone.

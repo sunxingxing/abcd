@@ -190,6 +190,7 @@ class CompiledSources(unittest.TestCase):
       root=members[0];self.assertEqual(root['method'],expected['method'])
       self.assertEqual(root['object_descriptor_sites'],expected['sites'])
       self.assertEqual(root['object_descriptor_properties'],expected['properties'])
+      self.assertEqual(root['object_descriptor_events'],expected['events'])
       self.assertEqual(root['accessor_objects'],1);self.assertEqual(root['primitive_objects'],0)
       self.assertEqual([edge['captures'] for edge in root['children']],expected['captures'])
      out=Path(temporary)/str(i)

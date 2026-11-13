@@ -28,6 +28,16 @@ void Cases() {
   test::Check(result.properties[0].key == u"value" &&
               result.properties[1].key == u"tail" &&
               result.properties[2].key == u"added");
+  const std::vector<ObjectDescriptorEvent> events{
+      {{0}, BufferPropertyIndex{0}, AccessorDefinition{}},
+      {{1}, BufferPropertyIndex{1}, BufferPropertyIndex{1}},
+      {{0}, DefinitionOrder{10}, Getter(20)},
+      {{0}, DefinitionOrder{11}, Setter(21)},
+      {{0}, DefinitionOrder{12}, Getter(22)},
+      {{2}, DefinitionOrder{13}, Setter(23)},
+      {{3}, DefinitionOrder{14}, Getter(24)}};
+  test::Check(result.events ==
+              events);  // Getter 20 survives as an event, not as final state.
   const auto merged = std::get<AccessorDefinition>(result.properties[0].value);
   test::Check(merged.getter == analysis::OpId{22} &&
               merged.setter == analysis::OpId{21});
@@ -36,6 +46,7 @@ void Cases() {
               analysis::OpId{24});
   std::reverse(updates.begin(), updates.end());
   result = Fold(updates);
+  test::Check(result.events == events);
   test::Check(std::get<AccessorDefinition>(result.properties[0].value) ==
               merged);
   updates.push_back(
@@ -89,8 +100,22 @@ std::uint64_t Scale(std::uint32_t count) {
   std::reverse(updates.begin(), updates.end());
   auto result = Fold(updates);
   test::Check(result.properties.size() == count);
+  test::Check(result.events.size() == updates.size());
   for (std::uint32_t i = 0; i < count; ++i) {
     test::Check(result.properties[i].key == names[i]);
+    test::Check(result.events[i] ==
+                ObjectDescriptorEvent{
+                    {i}, BufferPropertyIndex{i}, AccessorDefinition{}});
+    const auto start = count + 3 * i;
+    test::Check(
+        result.events[start] ==
+        ObjectDescriptorEvent{{i}, DefinitionOrder{3 * i}, Getter(3 * i)});
+    test::Check(result.events[start + 1] ==
+                ObjectDescriptorEvent{
+                    {i}, DefinitionOrder{3 * i + 1}, Setter(3 * i + 1)});
+    test::Check(result.events[start + 2] ==
+                ObjectDescriptorEvent{
+                    {i}, DefinitionOrder{3 * i + 2}, Getter(3 * i + 2)});
     const auto& value =
         std::get<AccessorDefinition>(result.properties[i].value);
     test::Check(value.getter == analysis::OpId{3 * i + 2} &&
@@ -112,6 +137,8 @@ std::uint64_t Scale(std::uint32_t count) {
 }  // namespace
 int main() {
   Cases();
+  const auto empty = Fold({});
+  test::Check(empty.properties.empty() && empty.events.empty());
   std::uint64_t previous = 0;
   for (auto count : {1U, 200U, 201U, 400U, 800U}) {
     const auto work = Scale(count);

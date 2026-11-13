@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 描述符更新事件保留（2026-11-14）
+
+- ObjectDescriptorState同时保留最终属性与全部buffer/install事件，包含
+  后续被覆盖的getter/setter。ObjectDescriptorId索引最终插入顺序的
+  属性arena，事件不重复复制键名。按allocation/typed position排序，
+  批量重映射索引；临时/保留arena容量均计入预算，保持O(U log U)。
+- abc_structure/abc_semantic及相关原生目标构建通过；原生2/2（1.98s），
+  固定编译样例22/22（56.701s）。覆盖明确的旧getter保留、输入倒序、
+  同名键、多对象、空输入及work/bytes精确/少一预算。200/400/800
+  work53407/126382/271976，200/201与几何增长检查通过。
+- default/O0的create/replace实际family分别检查7/8个更新事件，原有
+  方法和capture检查保留。第二批big仍7/12，七份源码与五项拒绝全部
+  不变，无新增完整记录。全量big/RSS及暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/events-build.log、
+  events-native.log、events-scaling.log、events-compiled.log及
+  events-batch/comparison.json。下一步将事件映射为源码属性，并证明
+  原始创建/捕获/覆盖安装及安装后的accessor kind/name对应；最终
+  描述符相同不能单独授权丢弃方法或将占位替换成普通值。
+
 ## 对象成员求值调度接入（2026-11-14）
 
 - kMemberProjection沿用旧class projection的序列化ordinal。类与对象

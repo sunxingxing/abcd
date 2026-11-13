@@ -4600,3 +4600,15 @@ The current forest/operand refusal for object member inventories is explicitly a
 implementation gap: descriptor-backed syntax must account for every original
 installation and function occurrence. It is not an additional VM invariant or
 permission to emit an object while silently dropping its accessors.
+
+
+## Descriptor occurrence retention (2026-11-14)
+
+Descriptor reduction retains all typed buffer/update events, including replaced
+accessor methods. Allocation plus event position determines order; decoded key
+identity determines the property index. Input enumeration order, numeric method
+IDs and key spelling do not decide recovery. Sorting/remapping is budgeted and
+200/201/400/800-tested without per-key graph walks. This adds no admission gate
+and grants no reordering/elision or publication permission. The pending source
+mapping must prove original creation/capture/name/effect correspondence in
+addition to final descriptor equality.
