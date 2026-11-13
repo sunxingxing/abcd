@@ -16,7 +16,7 @@
         "--output=tests/fixtures/isa/conditional_numeric_fallback/default.abc",
         "tests/fixtures/isa/conditional_numeric_fallback/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "call_reference": {
           "call": 35,
           "kind": 1,

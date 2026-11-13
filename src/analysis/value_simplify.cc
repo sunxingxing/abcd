@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "value_edits.h"
+#include "value_phi_literals.h"
 #include "value_flow.h"
 #include "value_phi.h"
 #include "value_rewrite.h"
@@ -422,6 +423,283 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
   stats.specialized_edges = copies;
 }
 
+// Pure literal rematerialization on phi edges. Preserve SSA identities rather
+// than introducing literal phi operands. Each selected edge gets one block;
+// immutable language literals may be evaluated only when their edge is taken.
+// Effectful producers, refinements and VM sentinels cannot enter this pass.
+// Indexed edge/use batches are linear, including multiple phis on one edge.
+void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
+                              ValueSimplifyStats& stats) {
+  const auto edges = graph.edges.size(), uses = graph.uses.size(),
+             ops = graph.ops.size();
+  std::vector<std::optional<UseId>> heads, next;
+  std::vector<std::optional<OpId>> producers;
+  const auto size = [&](auto& a, std::size_t n) {
+    quota.Reserve(a, n);
+    quota.Work(n);
+    a.resize(n);
+  };
+  size(heads, edges);
+  size(next, uses);
+  size(producers, uses);
+  struct Occurrence {
+    UseId use;
+    ValueId owner, value;
+    EdgeId edge;
+  };
+  std::vector<Occurrence> occurrences;
+  std::vector<WorkEdge> original_edges;
+
+  const auto blocks = graph.blocks.size(), values = graph.values.size();
+  std::size_t count = 0, splits = 0;
+  for (std::size_t i = 0; i < uses; ++i) {
+    quota.Work();
+    const auto& use = graph.uses[i];
+    if (use.life != ValueLife::kLive ||
+        !std::holds_alternative<ValueId>(use.owner) || !use.incoming)
+      continue;
+    const auto* edge = std::get_if<EdgeId>(&*use.incoming);
+    if (!edge) continue;
+    next[i] = heads[edge->value];
+    heads[edge->value] = UseId{static_cast<std::uint32_t>(i)};
+    const auto value = std::get<ValueId>(use.operand);
+
+    const auto* result =
+        std::get_if<OpResult>(&graph.values[value.value].origin);
+    if (!result) continue;
+    const auto& op = graph.ops[result->op.value];
+    if ((op.block == graph.edges[edge->value].source &&
+         graph.values[value.value].first_use &&
+         !graph.uses[graph.values[value.value].first_use->value].next) ||
+        !std::holds_alternative<ValueCopy>(op.operation) ||
+        !CanErasePureOp(op) || op.use_count != 1 ||
+        !graph.values[value.value].domain.IsLanguage())
+      continue;
+    const auto& input = graph.uses[op.first_use.value];
+    if (input.role != OperandRole::kInput ||
+        input.purpose != ReadPurpose::kOperand ||
+        std::holds_alternative<ValueId>(input.operand))
+      continue;
+    producers[i] = result->op;
+    ++count;
+  }
+  for (std::size_t e = 0; e < edges; ++e) {
+    quota.Work();
+    bool found = false;
+    for (auto u = heads[e]; u; u = next[u->value]) {
+      quota.Work();
+      found |= producers[u->value].has_value();
+    }
+    splits += found;
+  }
+  if (!count) return;
+  quota.Reserve(occurrences, uses);
+  quota.Reserve(original_edges, edges);
+  quota.Work(edges);
+  original_edges.assign(graph.edges.begin(), graph.edges.end());
+  for (std::size_t e = 0; e < edges; ++e) {
+    quota.Work();
+    for (auto u = heads[e]; u; u = next[u->value]) {
+      quota.Work();
+      const auto& use = graph.uses[u->value];
+      occurrences.push_back({*u, std::get<ValueId>(use.owner),
+                             std::get<ValueId>(use.operand),
+                             EdgeId{static_cast<std::uint32_t>(e)}});
+    }
+  }
+  const auto grow = [&](auto& a, std::size_t n) {
+    Require(n <= std::numeric_limits<std::uint32_t>::max() - a.size(),
+            Error::kResourceLimit);
+    quota.Reserve(a, a.size() + n);
+  };
+  grow(graph.blocks, splits);
+  grow(graph.edges, splits);
+  grow(graph.ops, count + splits);
+  grow(graph.origins, count + splits);
+  grow(graph.values, count);
+  grow(graph.uses, count);
+  for (std::size_t e = 0; e < edges; ++e) {
+    quota.Work();
+    std::uint32_t n = 0;
+    for (auto u = heads[e]; u; u = next[u->value]) {
+      quota.Work();
+      n += producers[u->value].has_value();
+    }
+    if (!n) continue;
+    const auto old = graph.edges[e];
+    const WorkBlockId block{static_cast<std::uint32_t>(graph.blocks.size())};
+    const EdgeId edge{static_cast<std::uint32_t>(graph.edges.size())};
+    const OpId first{static_cast<std::uint32_t>(graph.ops.size())};
+    std::uint32_t order = 0;
+    for (auto u = heads[e]; u; u = next[u->value]) {
+      quota.Work();
+      graph.uses[u->value].incoming = IncomingKey{edge};
+      if (!producers[u->value]) continue;
+      const auto original = *producers[u->value];
+      auto op = graph.ops[original.value];
+      auto input = graph.uses[op.first_use.value];
+      const OpId id{static_cast<std::uint32_t>(graph.ops.size())};
+      const ValueId value{static_cast<std::uint32_t>(graph.values.size())};
+      auto definition = graph.values[op.result->value];
+      definition.origin = OpResult{id, {}};
+      definition.first_use.reset();
+      graph.values.push_back(definition);
+      input.owner = id;
+      input.previous.reset();
+      input.next.reset();
+      op.block = block;
+      op.order = order++;
+      op.result = value;
+      op.first_use = UseId{static_cast<std::uint32_t>(graph.uses.size())};
+      const auto origin = graph.origins[op.origin.value];
+      op.origin = OriginId{static_cast<std::uint32_t>(graph.origins.size())};
+      graph.origins.push_back(origin);
+      graph.uses.push_back(input);
+      graph.ops.push_back(op);
+      Require(!ReplaceUse(graph, *u, value), Error::kInvalidGraph);
+      ++stats.replaced_uses;
+    }
+    const auto& source = graph.blocks[old.source.value];
+    const auto original =
+        graph.ops[source.first_op.value + source.op_count - 1].origin;
+    const OriginId origin{static_cast<std::uint32_t>(graph.origins.size())};
+    auto jump_origin = graph.origins[original.value];
+    // A source block may end with a tombstoned copy. The inserted transfer is
+    // live; it inherits only the source location, never that copy's elision.
+    jump_origin.disposition = OriginDisposition::kRetained;
+    graph.origins.push_back(jump_origin);
+    graph.ops.push_back({ValueJump{},
+                         block,
+                         order,
+                         UseId{static_cast<std::uint32_t>(graph.uses.size())},
+                         0,
+                         {},
+                         LanguageEffect::kNone,
+                         LanguageEffect::kNone,
+                         ExceptionalCompletion::kImpossible,
+                         origin});
+    graph.blocks.push_back({first, n + 1, edge, 1});
+    auto outgoing = old;
+    outgoing.source = block;
+    outgoing.kind = FlowEdgeKind::kTaken;
+    outgoing.successor = 0;
+    graph.edges.push_back(outgoing);
+    graph.edges[e].target = block;
+  }
+  for (std::size_t i = 0; i < ops; ++i) {
+    quota.Work();
+    const auto& op = graph.ops[i];
+    if (op.life == ValueLife::kLive && op.result &&
+        !graph.values[op.result->value].first_use && CanErasePureOp(op)) {
+      Require(!ErasePureOp(graph, OpId{static_cast<std::uint32_t>(i)}),
+              Error::kInvalidGraph);
+      ++stats.removed_ops;
+    }
+  }
+  // Independently reconstruct each original phi occurrence through the new
+  // edge. Compare the exact literal payload (including NaN and signed zero
+  // bits), result domain and source origin; a value-kind match is insufficient.
+  const auto same_literal = [](const ValueOperand& a, const ValueOperand& b) {
+    return std::visit(
+        [&](const auto& x) {
+          using T = std::decay_t<decltype(x)>;
+          const auto* y = std::get_if<T>(&b);
+          if constexpr (std::is_same_v<T, SpecialValue>)
+            return y && x == *y;
+          else
+            return y && x.value == y->value;
+        },
+        a);
+  };
+  std::size_t verified = 0, verified_edges = 0;
+  for (std::size_t e = 0; e < edges; ++e) {
+    quota.Work();
+    const auto& before = original_edges[e];
+    const auto& after = graph.edges[e];
+    Require(before.source == after.source && before.kind == after.kind &&
+                before.successor == after.successor,
+            Error::kInvalidGraph);
+    if (before.target == after.target) continue;
+    Require(after.target.value >= blocks &&
+                after.target.value < graph.blocks.size(),
+            Error::kInvalidGraph);
+    const auto& block = graph.blocks[after.target.value];
+    Require(block.edge_count == 1 && block.first_edge.value >= edges &&
+                block.op_count > 1 && block.first_op.value >= ops,
+            Error::kInvalidGraph);
+    const auto& outgoing = graph.edges[block.first_edge.value];
+    Require(
+        outgoing.source == after.target && outgoing.target == before.target &&
+            outgoing.kind == FlowEdgeKind::kTaken && outgoing.successor == 0,
+        Error::kInvalidGraph);
+    const auto& jump = graph.ops[block.first_op.value + block.op_count - 1];
+    Require(graph.origins[jump.origin.value].disposition == OriginDisposition::kRetained, Error::kInvalidGraph);
+    Require(std::holds_alternative<ValueJump>(jump.operation) && !jump.result &&
+                !jump.use_count && jump.normal == LanguageEffect::kNone &&
+                jump.before_throw == LanguageEffect::kNone &&
+                jump.exceptional == ExceptionalCompletion::kImpossible,
+            Error::kInvalidGraph);
+    ++verified_edges;
+  }
+  for (const auto& occurrence : occurrences) {
+    quota.Work();
+    const auto& use = graph.uses[occurrence.use.value];
+    Require(use.owner == std::variant<OpId, ValueId>{occurrence.owner} &&
+                use.incoming.has_value(),
+            Error::kInvalidGraph);
+    const auto* incoming = std::get_if<EdgeId>(&*use.incoming);
+    Require(incoming != nullptr, Error::kInvalidGraph);
+    const auto new_block = graph.edges[occurrence.edge.value].target;
+    const auto expected = new_block.value >= blocks
+                              ? graph.blocks[new_block.value].first_edge
+                              : occurrence.edge;
+    Require(*incoming == expected, Error::kInvalidGraph);
+    const auto replacement = std::get<ValueId>(use.operand);
+    if (!producers[occurrence.use.value]) {
+      Require(replacement == occurrence.value, Error::kInvalidGraph);
+      continue;
+    }
+    Require(
+        replacement.value >= values && replacement.value < graph.values.size(),
+        Error::kInvalidGraph);
+    const auto& definition = graph.values[replacement.value];
+    const auto* result = std::get_if<OpResult>(&definition.origin);
+    Require(result && !result->commit, Error::kInvalidGraph);
+    const auto& op = graph.ops[result->op.value];
+    const auto& original = graph.ops[producers[occurrence.use.value]->value];
+    Require(
+        op.block == new_block &&
+            std::holds_alternative<ValueCopy>(op.operation) &&
+            CanErasePureOp(op) && op.result == replacement &&
+            op.use_count == 1 &&
+            definition.domain == graph.values[occurrence.value.value].domain &&
+            definition.domain.IsLanguage(),
+        Error::kInvalidGraph);
+    Require(
+        definition.first_use == occurrence.use && !use.next && !use.previous,
+        Error::kInvalidGraph);
+    Require(same_literal(graph.uses[op.first_use.value].operand,
+                         graph.uses[original.first_use.value].operand),
+            Error::kInvalidGraph);
+    const auto& origin = graph.origins[op.origin.value];
+    const auto& prior = graph.origins[original.origin.value];
+    Require(origin.site == prior.site && origin.pc == prior.pc &&
+                origin.original == prior.original,
+            Error::kInvalidGraph);
+    ++verified;
+  }
+  Require(verified == count && verified_edges == splits &&
+              graph.ops.size() == ops + count + splits &&
+              graph.values.size() == values + count &&
+              graph.blocks.size() == blocks + splits &&
+              graph.edges.size() == edges + splits &&
+              graph.uses.size() == uses + count,
+          Error::kInvalidGraph);
+  quota.CheckUses(graph);
+  quota.CheckFlow(graph);
+  stats.specialized_edges += splits;
+}
+
 }  // namespace
 
 std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
@@ -483,6 +761,7 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
     }
     quota.Work(std::get<ValueRewriteProof>(rewritten).work);
     SpecializePureTails(candidate, quota, stats);
+    RematerializePhiLiterals(candidate, quota, stats);
     if (stats.specialized_edges) {
       Require(candidate.cfg_revision.value != std::numeric_limits<std::uint64_t>::max(), Error::kRevisionLimit);
       ++candidate.cfg_revision.value;
@@ -503,5 +782,31 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
   } catch (const std::length_error&) {
     return Error::kResourceLimit;
   }
+}
+std::variant<ValueSimplifyStats, ValueSimplifyError> MaterializePhiLiterals(
+    ValueProgram& graph, IrRevision expected, SemanticBudget budget) {
+  if (graph.revision != expected) return Error::kStaleRevision;
+  if (!graph.phases.empty()) return Error::kUnsupportedFlow;
+  try {
+    BatchBudget quota{budget};
+    quota.Admit(2, sizeof(ValueProgram));
+    GraphArrays(graph, [&](const auto& items) {
+      using T = typename std::decay_t<decltype(items)>::value_type;
+      quota.Admit(items.capacity(), sizeof(T));
+    });
+    auto candidate = Clone(graph, quota);
+    quota.CheckUses(candidate); quota.CheckFlow(candidate);
+    ValueSimplifyStats stats{expected};
+    RematerializePhiLiterals(candidate, quota, stats);
+    if (!stats.specialized_edges) return stats;
+    Require(expected.value != std::numeric_limits<std::uint64_t>::max() &&
+        candidate.cfg_revision.value != std::numeric_limits<std::uint64_t>::max(), Error::kRevisionLimit);
+    ++candidate.cfg_revision.value; candidate.revision.value = expected.value + 1;
+    stats.revision = candidate.revision;
+    graph = std::move(candidate);
+    return stats;
+  } catch (Error error) { return error;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace abcd::analysis
