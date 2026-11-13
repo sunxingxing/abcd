@@ -7,17 +7,17 @@
 namespace abcd::source {
 namespace {
 std::variant<CapturedFunctionBinding, CaptureEvaluationFailure> BindVerifiedCaptures(
-    const analysis::ValueProgram& graph, const CaptureCells& cells,
+    const CaptureCells& cells,
     FunctionOwnerId child_owner, std::uint64_t verification_work, analysis::SemanticBudget budget) {
   using Error = CaptureEvaluationError;
   const auto fail = [](Error error) { return CaptureEvaluationFailure{error}; };
   try {
     if (verification_work > budget.work) return fail(Error::kWorkLimit);
     budget.work -= verification_work;
-    // The common expression model currently admits DEFINEFUNC only. Method
-    // home-object binding requires its own proof, not a function-shaped cast.
-    const auto& operation = graph.ops[cells.creation.value].operation;
-    if (!DescribeEvaluation(operation)) return fail(Error::kCreation);
+    // VerifyCaptureCells has already matched the real creation occurrence,
+    // including method/home metadata. This table maps lexical cells only;
+    // expression admission and home-object projection belong to evaluation and
+    // source verification, not to this capture correspondence step.
     if (cells.targets.size() > budget.work) return fail(Error::kWorkLimit);
     if (cells.targets.size() > budget.bytes / sizeof(CellId)) return fail(Error::kResourceLimit);
     CapturedFunctionBinding result{{cells.creation, child_owner}};
@@ -44,7 +44,7 @@ std::variant<CapturedFunctionBinding, CaptureEvaluationFailure> BindCaptureEvalu
   if (parent_owner == child_owner) return CaptureEvaluationFailure{CaptureEvaluationError::kOwner};
   const auto checked = VerifyCaptureCells(index, parent, child, site, creation, cells, budget);
   if (const auto* error = std::get_if<CaptureCellFailure>(&checked)) return CaptureEvaluationFailure{*error};
-  return BindVerifiedCaptures(parent.values.graph, cells, child_owner, std::get<std::uint64_t>(checked), budget);
+  return BindVerifiedCaptures(cells, child_owner, std::get<std::uint64_t>(checked), budget);
 }
 std::variant<CapturedFunctionBinding, CaptureEvaluationFailure> BindPhasedCaptureEvaluation(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -55,6 +55,6 @@ std::variant<CapturedFunctionBinding, CaptureEvaluationFailure> BindPhasedCaptur
   if (parent_owner == child_owner) return CaptureEvaluationFailure{CaptureEvaluationError::kOwner};
   const auto checked = VerifyPhasedCaptureCells(index, lookup, parent, body, locals, creation, child, owner, cells, budget, parent_cells);
   if (const auto* error = std::get_if<CaptureCellFailure>(&checked)) return CaptureEvaluationFailure{*error};
-  return BindVerifiedCaptures(parent.Graph(), cells, child_owner, std::get<std::uint64_t>(checked), budget);
+  return BindVerifiedCaptures(cells, child_owner, std::get<std::uint64_t>(checked), budget);
 }
 }  // namespace abcd::source

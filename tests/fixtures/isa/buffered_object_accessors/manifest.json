@@ -19,6 +19,18 @@
       "expected_refusal": {
         "causes": [
           {
+            "domain": "abcd::source::TreeConstantError",
+            "value": 3
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 448,
+        "reason": "tree_stage"
+      },
+      "prior_buffer_refusal": {
+        "causes": [
+          {
             "domain": "abcd::source::BodyEmitError",
             "value": 7
           },
@@ -34,7 +46,32 @@
         "method": 448,
         "pc": 10,
         "reason": "tree_stage"
-      }
+      },
+      "family_roots": [
+        {
+          "method": 448,
+          "members": 4,
+          "sites": 3,
+          "properties": 4,
+          "captures": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "method": 476,
+          "members": 5,
+          "sites": 4,
+          "properties": 4,
+          "captures": [
+            0,
+            1,
+            1,
+            1
+          ]
+        }
+      ]
     },
     {
       "path": "tests/fixtures/isa/buffered_object_accessors/O0.abc",
@@ -55,6 +92,18 @@
       "expected_refusal": {
         "causes": [
           {
+            "domain": "abcd::source::TreeConstantError",
+            "value": 3
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 448,
+        "reason": "tree_stage"
+      },
+      "prior_buffer_refusal": {
+        "causes": [
+          {
             "domain": "abcd::source::BodyEmitError",
             "value": 7
           },
@@ -70,7 +119,32 @@
         "method": 448,
         "pc": 16,
         "reason": "tree_stage"
-      }
+      },
+      "family_roots": [
+        {
+          "method": 448,
+          "members": 4,
+          "sites": 3,
+          "properties": 4,
+          "captures": [
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "method": 476,
+          "members": 5,
+          "sites": 4,
+          "properties": 4,
+          "captures": [
+            0,
+            1,
+            1,
+            1
+          ]
+        }
+      ]
     }
   ]
 }

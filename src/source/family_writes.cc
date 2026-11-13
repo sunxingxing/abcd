@@ -139,7 +139,13 @@ class WriteCheck {
       }
       for (const auto& object : source.objects) {
         Step(); std::uint32_t methods = 0;
-        for (std::size_t key = 0; key < object.buffer.keys.size(); ++key) { Step(); methods += IsBufferMethod(object.buffer, key); }
+        for (std::size_t key = 0; key < object.buffer.keys.size(); ++key) {
+          Step();
+          // Accessor family discovery is not yet a source/barrier witness.
+          // Never account its buffer entry as a discharged primitive value.
+          Require(!IsBufferAccessor(object.buffer, key), Error::kCoverage);
+          methods += IsBufferMethod(object.buffer, key);
+        }
         Mark(i, object.site, methods ? Barrier::kMethodObject : Barrier::kPrimitiveObject);
         methods_[offsets_[i] + object.site.value] = methods;
         const auto* actual = std::get_if<analysis::BufferedObjectCreation>(&instructions[object.site.value].operation);

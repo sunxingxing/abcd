@@ -101,9 +101,9 @@ method entries. The original literal tag and byte payload remain available;
 pinned ExtractObjectDatas ignores that payload and allocates AccessorData, so no
 payload value is treated as a function identity or used as an admission pattern.
 
-Source consumers still request data/method mode. WriteObjectBuffer refuses an
-accessor buffer before writing text, and object constants/family preparation do
-not yet opt into descriptors. Descriptor parsing therefore cannot silently
+WriteObjectBuffer refuses an accessor buffer before writing text, and object
+constants still use method mode. Family preparation now retains descriptor-mode
+buffers only with the matching object installation plan. Descriptor parsing therefore cannot silently
 publish fabricated data properties or getter/setter bodies. It supplies the
 validated keys and typed entries needed for the pending descriptor merge proof.
 
@@ -136,7 +136,7 @@ comparisons plus key-comparison work and O(N + retained key bytes) storage.
 Native tests cover duplicate positions, reversed input order, distinct storage
 for equal keys, multiple allocations, data/method/accessor transitions, first
 insertion order, 200/201/400/800 scaling and exact/one-below work/byte budgets.
-The graph/file adapter and source publication are still pending.
+The graph/file adapter is described below; source publication remains pending.
 
 ## File/value-graph adapter
 
@@ -162,4 +162,30 @@ One isolated family-reader probe also exercised the actual compiled default/O0
 fixture and big.abc ThemeManager. It only called this adapter for diagnostics;
 it retained the normal buffer refusal and did not replace the production binary.
 The ThemeManager method 4377434 yielded six sites, two objects and 69 properties.
-Its production export remains incomplete at pc 9 with ObjectBufferError::kValue.
+After family integration, production export remains incomplete at the source
+constant stage (TreeConstantError::kObjectLiteral).
+
+## Family preparation and capture correspondence
+
+The family reader now creates one method-local descriptor plan on demand and
+checks its graph revision on reuse. An accessor buffer must match a selected
+allocation; a normal-flow accumulator-home method uses kMethodBody only when the
+object projection owns its creation. The original occurrence and capture-cell
+binding paths remain in place. Object-method super lookups retain the existing
+unresolved-home refusal. This has not added source accessor publication.
+
+BindCaptureEvaluation now confines itself to its stated lexical-cell mapping
+contract after VerifyCaptureCells matches the real creation/home metadata.
+DescribeEvaluation no longer gates this cell mapping. A native regression binds
+a method's cells while proving that a forged home still fails and an escaping
+method remains inadmissible as an ordinary evaluation expression. This does not
+relax expression placement, callable-kind, body, or home-object source proofs.
+
+Family write accounting explicitly refuses accessor buffers until a source and
+barrier witness is available, rather than counting them as primitive objects.
+Diagnostic family inspection reports their separate counts and descriptor-plan
+size. Default/O0 fixtures verify complete family preparation for both functions;
+their exported source remains refused by the unchanged object-constant reader.
+The current ThemeManager batch failure is TreeConstantError::kObjectLiteral at
+reported method 4376724. Connecting descriptor-backed source properties and
+method expressions is the next required stage.

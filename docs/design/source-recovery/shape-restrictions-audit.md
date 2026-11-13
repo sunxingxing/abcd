@@ -1,5 +1,12 @@
 # 按用户要求进行的恢复条件审计
 
+2026-11-14 对象方法family准备：buffer/方法创建按真实OpId归属匹配缓存的
+对象描述符计划；普通流方法使用kMethodBody，保留occurrence/home/capture
+验证，未按函数名或指令邻接分派。CaptureEvaluation只映射已经VerifyCaptureCells
+核对的词法单元，不再以DescribeEvaluation作为第二层单元准入；原生回归证明
+错误home拒绝，逃逸method仍不能作为普通表达式求值。accessor的源码/barrier
+对应尚未完成，写入审计明确拒绝把其buffer计作primitive。
+
 2026-11-14 缓冲对象访问器：ReadObjectBuffer新增显式Descriptors模式，
 保留ISA定义的Accessor类型条目，payload按锁定运行时语义保留但不解释
 为函数身份，也不要求等于样例中的零。Data/Methods原契约和源码调用模式

@@ -203,10 +203,26 @@ class FamilyReader {
         // file's indexed literal occurrences exactly, then each is read below.
         // Keep the original barrier intact and retain its discharge evidence.
         const MethodConstants constants(file_, header_, index_, *parent_, {bytes_});
-        auto parsed = ReadObjectBuffer(*buffered, *pc_, constants, {bytes_, work_}, ObjectBufferMode::kMethods);
+        auto parsed = ReadObjectBuffer(*buffered, *pc_, constants, {bytes_, work_}, ObjectBufferMode::kDescriptors);
         if (const auto* error = std::get_if<BodyEmitFailure>(&parsed)) Fail(*error);
         auto buffer = std::get<ObjectBuffer>(std::move(parsed));
         Admit(buffer.allocated_bytes, 1); Step(buffer.work);
+        bool accessors = false;
+        for (std::size_t key = 0; key < buffer.keys.size(); ++key) {
+          Step(); accessors |= IsBufferAccessor(buffer, key);
+        }
+        if (accessors) {
+          ObjectDescriptors(member);
+          const auto& graph = parent.Graph();
+          RequireCreation(site.value < graph.input.sites.size() && graph.input.sites[site.value],
+              FamilyCreationCheck::kProjectionSite, parent, cursor.member, site);
+          const auto allocation = *graph.input.sites[site.value];
+          const auto& buffers = member.object_descriptors->buffers;
+          const auto found = std::lower_bound(buffers.begin(), buffers.end(), allocation,
+              [&](const auto& buffer, auto id) { Step(); return buffer.allocation < id; });
+          RequireCreation(found != buffers.end() && found->allocation == allocation && found->buffer,
+              FamilyCreationCheck::kProjectionOwner, parent, cursor.member, site);
+        }
         Step(std::bit_width(sites_.Size()) + 1);
         const auto methods = sites_.FindLiteral(*parent_, *pc_);
         std::size_t matched = 0;
@@ -236,6 +252,18 @@ class FamilyReader {
         auto& arrays = result_.members[cursor.member.value].arrays;
         AppendRoom(arrays); arrays.push_back({site, *array, std::move(buffer)});
         continue;
+      }
+      bool object_method = false;
+      if (const auto* creation = std::get_if<analysis::FunctionCreation>(&operation);
+          creation && creation->kind == analysis::CreationKind::kMethod &&
+          creation->home_object == analysis::HomeObjectInput::kAccumulator) {
+        ObjectDescriptors(member);
+        const auto& graph = parent.Graph();
+        RequireCreation(site.value < graph.input.sites.size() && graph.input.sites[site.value],
+            FamilyCreationCheck::kProjectionSite, parent, cursor.member, site);
+        const auto current = *graph.input.sites[site.value];
+        const auto& owners = member.object_descriptors->projection.owners;
+        object_method = current.value < owners.size() && owners[current.value].has_value();
       }
       constexpr std::size_t kMethodLookups = 2;
       Step(std::bit_width(index_.regions.size()) + kMethodLookups * std::bit_width(index_.methods.size()) + 1);
@@ -286,7 +314,8 @@ class FamilyReader {
       const auto resolve = [&]() -> CreationTreeContext {
         if (phase_creation) return std::move(phase_creation->context);
         auto result = CreationTreeContext::Resolve(file_, header_, index_, lookup_, roles_, sites_, *occurrence, identity_, Remaining(),
-            literal_method ? CreationContextMode::kObjectMethod : CreationContextMode::kFunction);
+            literal_method ? CreationContextMode::kObjectMethod :
+                object_method ? CreationContextMode::kMethodBody : CreationContextMode::kFunction);
         if (const auto* error = std::get_if<CreationContextFailure>(&result)) Fail(*error);
         auto context = std::get<CreationTreeContext>(std::move(result));
         Admit(context.AllocatedBytes(), 1); Step(context.Work()); return context;
@@ -303,7 +332,7 @@ class FamilyReader {
           module_input ? &*module_input : nullptr, inherited ? &*inherited : nullptr);
       // The literal home object has no source binding yet: super lookups in an
       // object-literal method stay a typed refusal at its creation.
-      if (literal_method)
+      if (literal_method || object_method)
         for (const auto& op : child.Graph().ops) {
           Step();
           const auto super_lookup = std::visit([](const auto& operation) {
@@ -640,6 +669,18 @@ class FamilyReader {
     auto order = std::get<ClassSelfOrder>(std::move(built));
     Admit(order.AllocatedBytes(), 1); Step(order.Work());
     phase.SetSelfOrder(std::move(order));
+  }
+  void ObjectDescriptors(FileFamilyMember& member) {
+    const auto& graph = member.function.Graph();
+    if (member.object_descriptors) {
+      Require(member.object_descriptors->revision == graph.revision, Error::kOccurrence);
+      return;
+    }
+    const MethodConstants constants(file_, header_, index_, member.function.Method(), {bytes_});
+    auto read = ReadObjectDescriptors(graph, constants, Remaining());
+    if (const auto* error = std::get_if<ObjectDescriptorReadFailure>(&read)) Fail(*error);
+    member.object_descriptors.emplace(std::get<ObjectDescriptorPlan>(std::move(read)));
+    Admit(member.object_descriptors->allocated_bytes, 1); Step(member.object_descriptors->work);
   }
   void Add(FamilyFunction function, std::optional<FunctionContext> context,
       std::optional<FamilyCreation> incoming, abc::MethodPosition method) {

@@ -211,6 +211,38 @@ void TreeBinding(const FunctionValues& parent, const FunctionValues& child,
   test::Check(std::get<CaptureTreeError>(verify(changed)) == CaptureTreeError::kCoverage);
 }
 
+void MethodCaptureCorrespondence() {
+  const auto method = static_cast<std::uint8_t>(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8);
+  const auto object = static_cast<std::uint8_t>(abc::Opcode::kCREATEEMPTYOBJECT);
+  const auto parent_body = test::Body({kPush, 1, kLoad, 0, kStoreCell, 0,
+      object, method, 0, 0, 0, 1, kReturn});
+  const auto child_body = test::Body({kReadCell, 0, kReturn});
+  const auto parent = Input(kParent, parent_body), child = Input(kChild, child_body);
+  const auto site = parent.Children().back();
+  auto creation = Creation(parent, site);
+  creation.target.attributes.kind = abc::FunctionKind::kNone;
+  const auto parent_values = std::get<FunctionValues>(BuildFunctionValues(parent, parent_body, Frame()));
+  const auto child_values = std::get<FunctionValues>(BuildFunctionValues(child, child_body, Frame()));
+  const CaptureFunction parent_work{parent, parent_values}, child_work{child, child_values};
+  const auto cells = std::get<CaptureCells>(BindCaptureCells(Index(), parent_work, child_work, site, creation));
+  const auto bound = std::get<CapturedFunctionBinding>(BindCaptureEvaluation(Index(), parent_work,
+      child_work, site, creation, cells, {0}, {1}));
+  test::Check(bound.binding.captures.size() == 1);
+  test::Check(!DescribeEvaluation(parent_values.graph.ops[cells.creation.value].operation));
+  const FunctionBinding bindings[]{bound.binding};
+  test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(parent_values.graph, {},
+      IncomingCells::kConditional, bindings)));
+  auto changed = creation; changed.creation.home_object = HomeObjectInput::kCurrentFunction;
+  test::Check(std::holds_alternative<CaptureEvaluationFailure>(BindCaptureEvaluation(Index(), parent_work,
+      child_work, site, changed, cells, {0}, {1})));
+  SemanticBudget exact; exact.work = bound.work;
+  test::Check(std::holds_alternative<CapturedFunctionBinding>(BindCaptureEvaluation(Index(), parent_work,
+      child_work, site, creation, cells, {0}, {1}, exact)));
+  --exact.work;
+  test::Check(std::holds_alternative<CaptureEvaluationFailure>(BindCaptureEvaluation(Index(), parent_work,
+      child_work, site, creation, cells, {0}, {1}, exact)));
+}
+
 void Occurrences(std::uint32_t count) {
   const auto parent_body = test::Body({kPush, 1, kLoad, 0, kStoreCell, 0,
       kFunction, 0, 0, 0, 1, kPop, kPush, 1, kLoad, 0, kStoreCell, 0,
@@ -597,7 +629,7 @@ void CreationEvaluation(bool pop) {
   }
 }
 }  // namespace
-int main() { StringCellDefault();
+int main() { StringCellDefault(); MethodCaptureCorrespondence();
   for (const auto count : {0U, 1U, 2U, 200U, 201U}) Occurrences(count);
   for (const auto count : {1U, 2U, 200U, 201U}) DistinctCells(static_cast<std::uint8_t>(count));
   ForwardingAndChildren();
