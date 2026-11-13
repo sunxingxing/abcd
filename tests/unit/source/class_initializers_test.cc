@@ -189,6 +189,67 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
   test::Check(std::get<ClassDefinitionError>(FindClassDefinitions(graph, {UINT32_MAX, 0})) == ClassDefinitionError::kWorkLimit);
 }
 enum class Case { kSingle, kRepeated, kEscape, kUsedResult, kWrongReceiver, kClassEscape, kBarrier, kPrototype, kLaterBlock, kSelfStore, kSelfOverwrite, kSelfExposed, kSplitCreation, kSplitCall, kDiamondCreation, kDiamondCall, kBypassCall, kDivergentCall, kRepeatedCall, kBranchEffects, kSelfSplitAllocation, kSelfSplitStore, kSelfDiamondAllocation, kSelfDiamondStore, kSelfSplitCall, kSelfDiamondCall, kSelfObserved, kSelfLaterRead, kSelfDivergence, kSelfBranchEffects };
+enum class OverwriteCase { kValid, kEscape, kRead, kWrongKey, kKeyOrder, kExistingKey, kStatic, kAliasedKeyOrder, kAliasedExistingKey };
+std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase change = OverwriteCase::kValid) {
+  std::vector<std::uint8_t> bytes;
+  const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
+  const auto word = [&](std::uint16_t n) { bytes.push_back(n); bytes.push_back(n >> 8); };
+  const auto load = [&](std::uint8_t r) { op(abc::Opcode::kLDA_V8); bytes.push_back(r); };
+  const auto save = [&](std::uint8_t r) { op(abc::Opcode::kSTA_V8); bytes.push_back(r); };
+  const std::uint8_t home = split ? 3 : 2;
+  op(abc::Opcode::kLDHOLE); save(0);
+  op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8);
+  bytes.push_back(0); word(7); word(9); word(0); bytes.push_back(0); save(1);
+  if (change != OverwriteCase::kStatic) { op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.push_back(0); word(13); }
+  save(home);
+  const auto store = [&](std::uint16_t key) {
+    op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); bytes.push_back(0); word(key); bytes.push_back(home);
+  };
+  const auto method = [&](std::uint16_t key) {
+    load(home); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8); bytes.push_back(0); word(11); bytes.push_back(0); store(key);
+  };
+  if (change == OverwriteCase::kExistingKey || change == OverwriteCase::kAliasedExistingKey) method(14);
+  if (change == OverwriteCase::kAliasedKeyOrder) method(12);
+  for (unsigned i = 0; i < count; ++i) {
+    const auto key = static_cast<std::uint16_t>(15 + i);
+    load(home); save(4); load(4); store(key);
+    load(home); store(key);
+    if (split) { op(abc::Opcode::kJMP_IMM8); bytes.push_back(2); }
+    if (change == OverwriteCase::kEscape) { load(home); op(abc::Opcode::kSTMODULEVAR_IMM8); bytes.push_back(0); }
+    if (change == OverwriteCase::kRead) { load(home); op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.push_back(0); word(key); }
+    if (change == OverwriteCase::kAliasedKeyOrder || change == OverwriteCase::kAliasedExistingKey) {
+      load(1); op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.push_back(0); word(13); save(home);
+    }
+    if (change == OverwriteCase::kKeyOrder || change == OverwriteCase::kExistingKey ||
+        change == OverwriteCase::kAliasedKeyOrder || change == OverwriteCase::kAliasedExistingKey) method(14);
+    method(change == OverwriteCase::kWrongKey ? key + 1 : key);
+  }
+  load(1); op(abc::Opcode::kRETURN);
+  const auto body = test::Body(bytes);
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  const auto semantic = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, 5));
+  const auto input = std::get<SemanticProof>(VerifySemanticSource(body, semantic, 5, 0));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5, 0, {false, false, false, false}));
+  auto graph = std::get<ValueProgram>(ImportNormalValues(body, semantic, input, frame));
+  test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
+  const auto sites = std::get<ClassDefinitionSites>(FindClassDefinitions(graph));
+  const auto checked = ProjectClassDefinitions(graph, sites.sites);
+  if (change != OverwriteCase::kValid && change != OverwriteCase::kExistingKey && change != OverwriteCase::kAliasedExistingKey) {
+    test::Check(std::get<ClassDefinitionError>(checked) == ClassDefinitionError::kFlow);
+    return 0;
+  }
+  test::Check(std::holds_alternative<ClassDefinitionProjection>(checked));
+  const auto& proof = std::get<ClassDefinitionProjection>(checked);
+  test::Check(std::holds_alternative<ClassDefinitionProjection>(ProjectClassDefinitions(graph, sites.sites, {proof.allocated_bytes, proof.work})));
+  test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, sites.sites, {proof.allocated_bytes - 1, proof.work})) == ClassDefinitionError::kResourceLimit);
+  test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, sites.sites, {proof.allocated_bytes, proof.work - 1})) == ClassDefinitionError::kWorkLimit);
+  std::size_t writes = 0;
+  for (std::size_t i = 0; i < graph.ops.size(); ++i)
+    if (std::holds_alternative<ValueOwnWrite>(graph.ops[i].operation)) { test::Check(proof.owners[i].has_value()); ++writes; }
+  test::Check(writes >= 3 * count);
+  std::cout << "overwrites=" << count << " split=" << split << " bytes=" << proof.allocated_bytes << " work=" << proof.work << '\n';
+  return proof.work;
+}
 void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* projection_work = nullptr) {
   const bool self = kind == Case::kSelfStore || kind == Case::kSelfOverwrite || kind == Case::kSelfExposed || kind >= Case::kSelfSplitAllocation;
   constexpr std::uint8_t kSelfSlot = 2, kSlotShift = 4;
@@ -361,6 +422,20 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
 }
 }
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--overwrites") {
+    for (const bool split : {false, true}) {
+      std::uint64_t previous = 0;
+      for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+        const auto work = Overwrites(count, split);
+        if (count >= 201) test::Check(work < 3 * previous);
+        previous = work;
+      }
+      Overwrites(1, split, OverwriteCase::kExistingKey);
+      Overwrites(1, split, OverwriteCase::kAliasedExistingKey);
+      for (auto change : {OverwriteCase::kEscape, OverwriteCase::kRead, OverwriteCase::kWrongKey, OverwriteCase::kKeyOrder, OverwriteCase::kStatic, OverwriteCase::kAliasedKeyOrder}) Overwrites(1, split, change);
+    }
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--static-installations") {
     for (const auto count : {200U, 201U, 400U, 800U})
       for (const auto tail : {StaticTail::kValid, StaticTail::kSplit})

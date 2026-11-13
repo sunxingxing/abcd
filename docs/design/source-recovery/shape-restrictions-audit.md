@@ -4501,3 +4501,30 @@ escape before overwrite, use another cell/value, omit the store or bypass it.
 Default/O0 compiled normal and try/catch fixtures pass 114 Node differential cases
 and four semantic mutants. LazyArray advances to a separate array operand refusal;
 this component result is not whole-record or whole-big acceptance.
+
+## Overwritten private prototype definitions (2026-11-14)
+
+ProjectClassDefinitions now proves dead data definitions without class names,
+TypeScript overload recognition or an opcode-adjacency template. Common value
+identity binds candidate bases to discovered prototype occurrences. The earlier write must successfully precede a later real method under the
+original dominance/effect proof. The pinned StoreOwn descriptor family must agree; the final method owns
+the surviving value and descriptor. The original private corridor/escape census
+still proves no intervening observation or unrelated effect.
+
+First-definition order is compared before and after dropping overwritten writes,
+across the entire discovered key stream. Different reads of one class's prototype
+share this stream; per-SSA-read ordering would be unsound. Equal full order remains
+equal after deleting any subset of keys already installed by the class buffer.
+Existing-key interleaving is therefore allowed; changed first-definition order is
+not. Static constructor objects require a separate nonconfigurable-builtin proof
+and remain outside this prototype proof. Pool-key order is conservative for
+numeric keys and duplicate spellings; those are explicit precision gaps.
+
+Shared SCC value identities and sorting cost O(values + uses plus the common
+identity analysis, (operations + sites) log(operations + sites + 1)); no per-key
+CFG scans or pairwise comparisons. All allocations/comparisons consume the same
+budget. Native tests cover copies, register and block variants, 200/201/400/800,
+exact/one-below budgets, prototype aliases, existing keys, read/escape/wrong-key
+and insertion-order counterexamples. Default/O0 ordinary and try-contained TS
+classes pass 76 runtime differential cases and three mutants. ThemeManager moves
+to ObjectBufferError; this does not establish whole-record acceptance.
