@@ -1,0 +1,36 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/cell_assignment_values/cells-default.abc",
+      "sha256": "9d2023feb7516b9e10854a88aa82480bfaf9569c5e6c5e5802b01675e367b5c1",
+      "source": "tests/fixtures/isa/cell_assignment_values/cells.js",
+      "source_sha256": "e4f734a0cf86e84d7c013d5b6d1c19cd22ba74020664352e0e99fe6dc8cc4487",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=cells",
+        "--source-file=cells.js",
+        "--output=tests/fixtures/isa/cell_assignment_values/cells-default.abc",
+        "tests/fixtures/isa/cell_assignment_values/cells.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/cell_assignment_values/cells-o0.abc",
+      "sha256": "c32dc93fcbad1c637d631b729b445e7625f89883b535ec69191740834401afec",
+      "source": "tests/fixtures/isa/cell_assignment_values/cells.js",
+      "source_sha256": "e4f734a0cf86e84d7c013d5b6d1c19cd22ba74020664352e0e99fe6dc8cc4487",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=cells",
+        "--source-file=cells.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/cell_assignment_values/cells-o0.abc",
+        "tests/fixtures/isa/cell_assignment_values/cells.js"
+      ]
+    }
+  ]
+}

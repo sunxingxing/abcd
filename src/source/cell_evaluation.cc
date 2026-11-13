@@ -86,26 +86,33 @@ struct DeferredActivation {
   analysis::SemanticBudget budget;
   std::optional<analysis::DominatorTree> flow;
   std::vector<std::optional<analysis::WorkBlockId>> commits;
+  Error failure = Error::kInitialization;
+  bool Fail(Error error) { failure = error; return false; }
+  template<class T> bool FlowFailure(const T& checked) {
+    const auto* error = std::get_if<analysis::ValueAvailabilityError>(&checked);
+    return Fail(error && *error == analysis::ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit :
+        error && *error == analysis::ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kInitialization);
+  }
   bool Before(const analysis::ValueProgram& graph, analysis::OpId allocation,
       analysis::OpId store, std::uint64_t& work) {
     if (!flow) {
-      if (work > budget.work) return false;
+      if (work > budget.work) return Fail(Error::kWorkLimit);
       if (graph.phases.empty()) {
         auto checked = analysis::VerifyValueFlow(graph, {budget.bytes, budget.work - work});
         auto* proof = std::get_if<analysis::ValueFlowProof>(&checked);
-        if (!proof) return false;
+        if (!proof) return FlowFailure(checked);
         work += proof->work; flow.emplace(std::move(proof->dominators));
       } else {
-        if (graph.ops.size() > budget.bytes / sizeof(decltype(commits)::value_type)) return false;
+        if (graph.ops.size() > budget.bytes / sizeof(decltype(commits)::value_type)) return Fail(Error::kResourceLimit);
         commits.resize(graph.ops.size());
         const auto bytes = commits.capacity() * sizeof(decltype(commits)::value_type);
-        if (bytes > budget.bytes) return false;
+        if (bytes > budget.bytes) return Fail(Error::kResourceLimit);
         auto checked = analysis::VerifyPhasedValueFlow(graph, {budget.bytes - bytes, budget.work - work});
         auto* proof = std::get_if<analysis::PhasedValueFlowProof>(&checked);
-        if (!proof) return false;
+        if (!proof) return FlowFailure(checked);
         work += proof->work;
         for (std::size_t b = 0; b < graph.phases.size(); ++b) {
-          if (work == budget.work) return false;
+          if (work == budget.work) return Fail(Error::kWorkLimit);
           ++work;
           const auto& phase = graph.phases[b];
           if (phase.phase != analysis::ExceptionPhase::kCommit) continue;
@@ -163,42 +170,47 @@ bool DeferredStore(const analysis::ValueProgram& graph, const CellPlan& plan, Ce
 }  // namespace
 std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& graph,
     CellEvaluation& cells, std::span<const DeferredCellInitialization> deferred, analysis::SemanticBudget budget,
-    std::optional<std::size_t>* rejected) {
+    std::optional<std::size_t>* rejected, CellEvaluationError* failure) {
+  if (failure) *failure = Error::kInitialization;
+  const auto fail = [&](Error error) -> std::optional<std::uint64_t> { if (failure) *failure = error; return {}; };
   if (rejected) rejected->reset();
   std::uint64_t work = cells.cells.cells.size() + 1;
-  if (cells.cells.revision != graph.revision || cells.cells.cfg_revision != graph.cfg_revision ||
-      cells.cells.cells.size() > budget.bytes / sizeof(std::optional<analysis::OpId>)) return {};
+  if (cells.cells.revision != graph.revision || cells.cells.cfg_revision != graph.cfg_revision) return {};
+  if (cells.cells.cells.size() > budget.bytes / sizeof(std::optional<analysis::OpId>)) return fail(Error::kResourceLimit);
   cells.deferred.assign(cells.cells.cells.size(), std::nullopt);
-  if (cells.deferred.capacity() > budget.bytes / sizeof(std::optional<analysis::OpId>)) return {};
+  if (cells.deferred.capacity() > budget.bytes / sizeof(std::optional<analysis::OpId>)) return fail(Error::kResourceLimit);
   DeferredActivation activation{{budget.bytes - cells.deferred.capacity() * sizeof(std::optional<analysis::OpId>), budget.work}, {}};
   for (const auto& entry : deferred) {
     if (rejected) *rejected = static_cast<std::size_t>(&entry - deferred.data());
-    if (work > budget.work || entry.cell.value >= cells.deferred.size()) return {};
+    if (work > budget.work) return fail(Error::kWorkLimit);
+    if (entry.cell.value >= cells.deferred.size()) return {};
     ++work;
     // Several creations may defer the same cell; check each cell once.
     auto& slot = cells.deferred[entry.cell.value];
     if (slot) { if (*slot != entry.store) return {}; continue; }
-    if (!DeferredStore(graph, cells.cells, entry.cell, entry.store, work, activation)) return {};
+    if (!DeferredStore(graph, cells.cells, entry.cell, entry.store, work, activation)) return fail(activation.failure);
     slot = entry.store;
   }
   if (rejected) rejected->reset();
   cells.allocated_bytes += cells.deferred.capacity() * sizeof(std::optional<analysis::OpId>);
-  if (work > budget.work) return {};
+  if (work > budget.work) return fail(Error::kWorkLimit);
   return work;
 }
 std::optional<std::uint64_t> VerifyDeferredCells(const analysis::ValueProgram& graph,
-    const CellEvaluation& cells, analysis::SemanticBudget budget) {
+    const CellEvaluation& cells, analysis::SemanticBudget budget, CellEvaluationError* failure) {
+  if (failure) *failure = Error::kInitialization;
+  const auto fail = [&](Error error) -> std::optional<std::uint64_t> { if (failure) *failure = error; return {}; };
   std::uint64_t work = cells.deferred.size() + 1;
   if (cells.deferred.empty()) return work;
   if (cells.deferred.size() != cells.cells.cells.size() || cells.cells.revision != graph.revision ||
       cells.cells.cfg_revision != graph.cfg_revision) return {};
   DeferredActivation activation{budget, {}};
   for (std::size_t i = 0; i < cells.deferred.size(); ++i) {
-    if (work > budget.work) return {};
+    if (work > budget.work) return fail(Error::kWorkLimit);
     if (cells.deferred[i] && !DeferredStore(graph, cells.cells, CellId{static_cast<std::uint32_t>(i)},
-        *cells.deferred[i], work, activation)) return {};
+        *cells.deferred[i], work, activation)) return fail(activation.failure);
   }
-  if (work > budget.work) return {};
+  if (work > budget.work) return fail(Error::kWorkLimit);
   return work;
 }
 bool IsInitializedCellGuard(const analysis::ValueProgram& graph, const CellEvaluation& cells, analysis::OpId id) {

@@ -81,7 +81,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
 BUILD = ROOT / 'build/regression'
-SUITES = {'shared_call_arguments': 'shared_call_arguments.mjs',
+SUITES = {'cell_assignment_values': 'cell_assignment_values.mjs',
+          'shared_call_arguments': 'shared_call_arguments.mjs',
           'call_literal_arms': 'call_literal_arms.mjs',
           'normal_deferred_scope': 'normal_deferred_scope.mjs',
           'local_catch_snapshot': 'local_catch_snapshot.mjs',

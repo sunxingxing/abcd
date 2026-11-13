@@ -600,7 +600,8 @@ BuildEvaluationPlan(
     const ClassSelfOrder* self_order = nullptr,
     std::span<const ClassPrototypeRead> prototype_reads = {},
     ArraySourceInput arrays = {},
-    const DerivedNativeProtocol* derived = nullptr);
+    const DerivedNativeProtocol* derived = nullptr,
+    std::span<const DeferredCellInitialization> declarations = {});
 // Iteratively expands the proposed forest in the declared input order, checking
 // exact ordered occurrences and availability. Cross-phase expressions require
 // contiguous effect intervals and equal catch snapshots at their final roots.
@@ -621,7 +622,8 @@ BuildEvaluationPlan(
     std::span<const ClassInitializerCall> initializers = {},
     analysis::ClosureWrites closure_writes = analysis::ClosureWrites::kUnknown, ArraySourceInput arrays = {},
     std::span<const analysis::GuardedRead> guarded = {}, const ForOfEvaluationInput* for_of = nullptr,
-    const ClassSelfOrder* self_order = nullptr, std::span<const ClassDefinitionSite> definitions = {});
+    const ClassSelfOrder* self_order = nullptr, std::span<const ClassDefinitionSite> definitions = {},
+    std::span<const DeferredCellInitialization> declarations = {});
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* for_of = nullptr);

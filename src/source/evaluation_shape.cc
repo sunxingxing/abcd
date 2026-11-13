@@ -69,7 +69,9 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
     else if constexpr (std::is_same_v<T, analysis::ValueLexicalLoad>) return EvaluationShape{kNoOperands, true};
     else if constexpr (std::is_same_v<T, analysis::ValueModuleRead>) return EvaluationShape{kNoOperands, true};
     else if constexpr (std::is_same_v<T, analysis::ValueModuleWrite> || std::is_same_v<T, analysis::ValueGlobalWrite>) return EvaluationShape{kCellStore, false};
-    else if constexpr (std::is_same_v<T, analysis::ValueLexicalStore>) return EvaluationShape{kCellStore, false};
+    else if constexpr (std::is_same_v<T, analysis::ValueLexicalStore>) {
+      EvaluationShape shape{kCellStore, false}; shape.assignment_result = Role::kStoredValue; return shape;
+    }
     else if constexpr (std::is_same_v<T, analysis::ValuePropertyRead> || std::is_same_v<T, analysis::ValuePropertyDelete>) return EvaluationShape{kPropertyRead, true};
     else if constexpr (std::is_same_v<T, analysis::ValuePropertyWrite>) {
       EvaluationShape shape{kPropertyWrite, false};

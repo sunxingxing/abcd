@@ -15,6 +15,10 @@ namespace abcd::source {
 enum class EvaluationStorageLifetime : std::uint8_t { kInvocation, kHandler, kIteration };
 [[nodiscard]] std::optional<EvaluationStorageLifetime> RetainedEvaluationLifetime(
     const analysis::ValueProgram&, const EvaluationPlan&, analysis::ValueId);
+// No language event when unobserved: pure computation, or a nonthrowing
+// initialized lexical read with fresh cell/owner proof. Does not prove liveness.
+[[nodiscard]] bool CanElideEvaluation(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::OpId);
 struct EvaluationLivenessCost {
   std::size_t bytes;
   std::uint64_t work;

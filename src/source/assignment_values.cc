@@ -28,7 +28,14 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
       continue;
     }
     const auto& op = graph.ops[owner->value]; const auto shape = DescribeEvaluation(op.operation);
-    if (shape && shape->assignment_result == use.role && !op.result &&
+    bool declaration = false;
+    if (std::holds_alternative<ValueLexicalStore>(op.operation)) {
+      const auto cell = plan.cells && owner->value < plan.cells->cells.operations.size()
+          ? plan.cells->cells.operations[owner->value] : std::nullopt;
+      declaration = !cell || (cell->value < plan.cells->deferred.size() &&
+          plan.cells->deferred[cell->value] == *owner);
+    }
+    if (!declaration && shape && shape->assignment_result == use.role && !op.result &&
         use.purpose == ReadPurpose::kOperand) item.store = UseId{static_cast<std::uint32_t>(u)};
     if (use.role == OperandRole::kArgument && std::holds_alternative<ValueInvoke>(op.operation))
       item.consumer = UseId{static_cast<std::uint32_t>(u)};

@@ -420,7 +420,7 @@ class FamilyTrees {
                                           array_source, guarded,
                                           for_of ? &*for_of : nullptr,
                                           phase->SelfOrder(),
-                                          phase->Phases().Classes().definitions)
+                                          phase->Phases().Classes().definitions, deferred[i])
               : BuildEvaluationPlan(
                     graph, left_,
                     i == 0 && !family.root_capture
@@ -437,7 +437,7 @@ class FamilyTrees {
                                            named_prototypes->reads)
                                      : std::span<const ClassPrototypeRead>{},
                     array_source,
-                    derived && derived->native ? &*derived->native : nullptr);
+                    derived && derived->native ? &*derived->native : nullptr, deferred[i]);
       if (array_error) Fail(*array_error);
       if(auto* error=std::get_if<EvaluationFailure>(&evaluated);error&&error->evaluation.concurrent&&context.Concurrent()) {
         const auto detail=*error->evaluation.concurrent;auto located=context.Concurrent()->location;
@@ -446,21 +446,22 @@ class FamilyTrees {
       }
       auto evaluation = Take<EvaluationPlan, EvaluationFailure>(std::move(evaluated));
       Account(evaluation);
-      const auto mark_deferred = [&] {
-      if (!deferred[i].empty()) {
-        if (!evaluation.cells)
-          DeferredFailure(family, i, DeferredCellError::kBinding, &deferred[i].front());
-        std::optional<std::size_t> rejected;
-        const auto marked = MarkDeferredCells(graph, *evaluation.cells, deferred[i], left_, &rejected);
-        if (!marked) DeferredFailure(family, i, DeferredCellError::kPlacement,
-            rejected ? &deferred[i][*rejected] : nullptr);
-        Step(*marked);
-        // Mark admitted the allocation against this remaining budget; retain
-        // its charge while the new deferred table stays alive with evaluation.
-        Admit(evaluation.cells->deferred.capacity(), sizeof(std::optional<analysis::OpId>));
-      }
+      const auto verify_deferred = [&] {
+        if (!deferred[i].empty()) {
+          if (!evaluation.cells)
+            DeferredFailure(family, i, DeferredCellError::kBinding, &deferred[i].front());
+          for (const auto& declaration : deferred[i]) {
+            Step(1);
+            if (declaration.cell.value >= evaluation.cells->deferred.size() ||
+                evaluation.cells->deferred[declaration.cell.value] != declaration.store)
+              DeferredFailure(family, i, DeferredCellError::kPlacement, &declaration);
+          }
+          const auto verified = VerifyDeferredCells(graph, *evaluation.cells, left_);
+          if (!verified) DeferredFailure(family, i, DeferredCellError::kPlacement, &deferred[i].front());
+          Step(*verified);
+        }
       };
-      mark_deferred();
+      verify_deferred();
       std::optional<IncomingCaptureTree> incoming;
       if (member.incoming) {
         const auto parent = member.incoming->parent.value;
@@ -529,9 +530,9 @@ class FamilyTrees {
               auto rebuilt = BuildPhasedEvaluationPlan(graph,left_,
                   i == 0 && !family.root_capture ? IncomingCells::kReject : IncomingCells::kConditional,
                   member.children,module_evaluations,demands,{},phase->Locals().writes,array_source,guarded,
-                  for_of ? &*for_of : nullptr);
+                  for_of ? &*for_of : nullptr, nullptr, {}, deferred[i]);
               evaluation = Take<EvaluationPlan,EvaluationFailure>(std::move(rebuilt)); Account(evaluation);
-              mark_deferred();
+              verify_deferred();
               // The semantic constant owner is unchanged; names/captures were
               // moved back from the failed builder rather than copied eagerly.
               result = BuildExceptionFunctionDraft(graph,phase->Phases().TreeInput(phase->Body()),
