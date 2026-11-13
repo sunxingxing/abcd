@@ -289,6 +289,7 @@ struct ObjectExpr {
 // Array aggregates reuse the ordered property arena with canonical decimal keys;
 // keys must equal element ordinals and are implicit in native array syntax.
 enum class ObjectPropertyEffect : std::uint8_t { kDefine, kSetPrototype };
+enum class ObjectPropertyKind : std::uint8_t { kData, kMethod, kGetter, kSetter };
 struct DataProperty {
   std::optional<NameId> key; ExprId value; TreeOriginId origin;
   // An ordered own definition with native anonymous NamedEvaluation; verified
@@ -297,10 +298,11 @@ struct DataProperty {
   ObjectPropertyEffect effect = ObjectPropertyEffect::kDefine;
   // Evaluated exactly once before the anonymous value and own definition.
   std::optional<ExprId> computed_key;
-  // Object-literal method definition: value is the FunctionExpr of a
-  // non-constructor method child with this literal as home object. Prints as
-  // native method shorthand only; never as a data property.
-  bool method = false;
+  // Native object member: value is the FunctionExpr of a non-constructor
+  // method child with this literal as home object. Getter/setter components
+  // occupy separate ordered syntax entries; descriptor merging is upstream.
+  // Kind never grants capture, name, effect-order or source correspondence.
+  ObjectPropertyKind kind = ObjectPropertyKind::kData;
 };
 // This operation is not [[Set]]. Only a field-definition destination may
 // print it; ordinary function expression output must refuse it.

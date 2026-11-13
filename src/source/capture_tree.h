@@ -33,7 +33,7 @@ struct CaptureTree {
   for (std::uint32_t p = 0; p < object->properties.count; ++p) {
     ++*examined;
     const auto& property = tree.properties[object->properties.first + p];
-    if (!property.method || property.value.value >= tree.expressions.size()) continue;
+    if (property.kind == ObjectPropertyKind::kData || property.value.value >= tree.expressions.size()) continue;
     const auto* function = std::get_if<FunctionExpr>(&tree.expressions[property.value.value].expression);
     if (!function || function->child != child) continue;
     if (found) return nullptr;
