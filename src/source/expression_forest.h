@@ -110,5 +110,23 @@ BuildPhasedExpressionForest(const analysis::ValueProgram& graph,
     std::span<const BranchPolarity> polarity = {}, CallableKind callable = CallableKind::kFunction,
     analysis::ArithmeticSemantics arithmetic = analysis::ArithmeticSemantics::kPinnedRuntime,
     ParameterForm parameters = ParameterForm::kFrameFormals, const ForInEmissionView* enumeration = nullptr, const ForOfEvaluationInput* iteration = nullptr, const ForOfEmissionView* iteration_view = nullptr);
+// Internal draft only: normal-save syntax and its physical-node correspondence.
+// Final tree construction must consume this correspondence and reprove coverage.
+struct ExceptionResultStages;
+struct ResultStagedExpressionForest {
+  ExpressionForest forest;
+  std::vector<ExprId> assignments;
+};
+[[nodiscard]] std::variant<ResultStagedExpressionForest, ExpressionFailure>
+BuildResultStagedExpressionForest(const analysis::ValueProgram& graph,
+    const EvaluationPlan& evaluation,
+    const ExceptionResultStages& stages, analysis::WorkBlockId entry, std::uint32_t parameter_count,
+    FunctionOwnerId owner, ExpressionConstants constants,
+    analysis::SemanticBudget budget = {}, std::span<const ModuleSymbol> modules = {},
+    RecoveryMode recovery = RecoveryMode::kCompleteOnly,
+    std::span<const std::u16string> names = {}, std::span<const SelectionRegion> logicals = {},
+    std::span<const BranchPolarity> polarity = {}, CallableKind callable = CallableKind::kFunction,
+    analysis::ArithmeticSemantics arithmetic = analysis::ArithmeticSemantics::kPinnedRuntime,
+    ParameterForm parameters = ParameterForm::kFrameFormals, const ForInEmissionView* enumeration = nullptr, const ForOfEvaluationInput* iteration = nullptr, const ForOfEmissionView* iteration_view = nullptr);
 }  // namespace abcd::source
 #endif

@@ -1,5 +1,6 @@
 #include "../../../src/source/exception_copies.h"
 #include "../../../src/source/exception_snapshot_index.h"
+#include "../../../src/source/exception_result_stages.h"
 #include "../../../src/source/tree_checks.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/phased_value_import.h"
@@ -302,13 +303,15 @@ void Staging(std::uint32_t count) {
   }
 }
 enum class ThrowingSite : std::uint8_t { kGetter, kCall };
-void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = nullptr) {
+void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = nullptr, bool result_source = false) {
   // The first getter/call can throw with old r0. The second can throw after r0
   // was updated. Both exceptions enter the same catch, but carry different r0.
   auto body_bytes = std::vector<std::uint8_t>{
       static_cast<std::uint8_t>(abc::Opcode::kLDA_V8), 1,
       static_cast<std::uint8_t>(abc::Opcode::kSTA_V8), 0,
       static_cast<std::uint8_t>(abc::Opcode::kLDA_V8), 2};
+  if (result_source) body_bytes.insert(body_bytes.begin() + 2,
+      {static_cast<std::uint8_t>(abc::Opcode::kCALLARG0_IMM8), 0});
   const auto append_site = [&] {
     switch (site) {
       case ThrowingSite::kGetter:
@@ -360,6 +363,61 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
   auto imported = ImportPhasedValues(input);
   const auto& graph = std::get<ValueProgram>(imported);
+  if (result_source) {
+    auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
+    std::vector<ExpressionConstant> constants(graph.ops.size());
+    for (std::size_t i = 0; i < graph.ops.size(); ++i)
+      if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{0};
+    TreeCheckBudget budget({});
+    const auto stages = BuildExceptionResultStages(graph, evaluation, WorkBlockId{0}, budget);
+    test::Check(stages.writes.size() == 2);
+    const auto built = BuildResultStagedExpressionForest(graph, evaluation, stages, WorkBlockId{0},
+        3, FunctionOwnerId{0}, {constants, 1});
+    if (const auto* error = std::get_if<ExpressionFailure>(&built))
+      std::cerr << "result forest failure " << static_cast<unsigned>(error->kind) << '\n';
+    test::Check(std::holds_alternative<ResultStagedExpressionForest>(built));
+    const auto& draft = std::get<ResultStagedExpressionForest>(built);
+    test::Check(draft.assignments.size() == 2 && draft.forest.throw_assignments.empty());
+    test::Check(std::holds_alternative<ResultStagedExpressionForest>(BuildResultStagedExpressionForest(
+        graph, evaluation, stages, WorkBlockId{0}, 3, FunctionOwnerId{0}, {constants, 1},
+        {draft.forest.allocated_bytes, draft.forest.work})));
+    for (bool work : {false, true}) {
+      const auto limited = BuildResultStagedExpressionForest(graph, evaluation, stages, WorkBlockId{0},
+          3, FunctionOwnerId{0}, {constants, 1},
+          {draft.forest.allocated_bytes - !work, draft.forest.work - work});
+      test::Check(std::get<ExpressionFailure>(limited) ==
+          (work ? ExpressionError::kWorkLimit : ExpressionError::kResourceLimit));
+    }
+    test::Check(draft.forest.catches.size() == 1 && draft.forest.catch_assignments.size() == 1);
+    for (const auto& placement : draft.forest.throws) test::Check(placement.count == 0);
+    const auto indexed = IndexExceptionResultStages(graph, evaluation, WorkBlockId{0}, stages, budget);
+    for (std::size_t i = 0; i < draft.assignments.size(); ++i) {
+      const auto expression = draft.assignments[i]; const auto& write = indexed.writes[i];
+      test::Check(draft.forest.operations[write.producer.value] == expression);
+      const auto& assignment = std::get<AssignmentExpr>(draft.forest.expressions[expression.value].expression);
+      test::Check(std::get<SymbolTarget>(assignment.target).symbol == draft.forest.bindings.catch_slots[write.slot.value]);
+      test::Check(assignment.value != expression);
+    }
+    auto missing = stages; missing.writes.pop_back();
+    const auto bad = BuildResultStagedExpressionForest(graph, evaluation, missing, WorkBlockId{0},
+        3, FunctionOwnerId{0}, {constants, 1});
+    test::Check(std::get<ExpressionFailure>(bad) == ExpressionError::kOwnership);
+    auto withdrawn = stages; withdrawn.writes.clear();
+    for (auto& status : withdrawn.slots) status = ExceptionResultStageStatus::kUnproven;
+    const auto retained = BuildResultStagedExpressionForest(graph, evaluation, withdrawn, WorkBlockId{0},
+        3, FunctionOwnerId{0}, {constants, 1});
+    test::Check(std::holds_alternative<ResultStagedExpressionForest>(retained));
+    const auto& old = std::get<ResultStagedExpressionForest>(retained);
+    test::Check(old.assignments.empty() && old.forest.throw_assignments.size() == 2);
+    // The uniform-prefix policy must also retain normal-result ownership.
+    evaluation.exception_stage_domain = ExceptionStageDomain::kUniform;
+    evaluation.exception_emission = BuildExceptionCopyEmission(graph, evaluation, budget);
+    const auto grouped = BuildResultStagedExpressionForest(graph, evaluation, stages, WorkBlockId{0},
+        3, FunctionOwnerId{0}, {constants, 1});
+    test::Check(std::holds_alternative<ResultStagedExpressionForest>(grouped));
+    test::Check(std::get<ResultStagedExpressionForest>(grouped).forest.throw_assignments.empty());
+    return;
+  }
   const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
   const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
   const auto copied = BuildPhasedPhiCopies(graph);
@@ -576,6 +634,8 @@ int main(int argc, char** argv) {
                             abc::ProfileId::kDynamic1301}) {
     Decoded(profile, ThrowingSite::kGetter, emit ? &std::cout : nullptr);
     Decoded(profile, ThrowingSite::kCall, emit ? &std::cout : nullptr);
+    Decoded(profile, ThrowingSite::kGetter, nullptr, true);
+    Decoded(profile, ThrowingSite::kCall, nullptr, true);
   }
   MixedPlacements();
   std::uint64_t prior = 0;

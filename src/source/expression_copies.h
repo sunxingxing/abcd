@@ -4,6 +4,7 @@
 #include "expression_forest.h"
 
 namespace abcd::source {
+struct ExceptionResultStageIndex;
 // Internal construction step after verified evaluation/binding and capacity
 // admission. Appends exclusively owned copy expressions and synthetic origins;
 // Transfers checked phi-expression ownership; selected logical edges are
@@ -14,6 +15,7 @@ AppendCopyExpressions(const analysis::ValueProgram& graph,
                       const EvaluationPlan& evaluation,
                       ExpressionForest& forest, FunctionOwnerId owner,
                       CallableKind callable, std::uint64_t work,
-                      std::span<const std::uint8_t> selected_edges = {});
+                      std::span<const std::uint8_t> selected_edges = {},
+                      const ExceptionResultStageIndex* results = nullptr);
 }  // namespace abcd::source
 #endif
