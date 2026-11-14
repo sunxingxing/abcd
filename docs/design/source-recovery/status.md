@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 条件展开的执行位置对照（2026-11-14）
+
+- conditional_spread_operand新增early.js和四份固定编译ABC，条件值先于
+  数组分配；四者必须成功输出源码并通过同一528场景差分，没有允许拒绝。
+  原晚phi四模式继续保持具体拒绝，未计作恢复。模型增加两个提前读取
+  合流值的mutant，共六个；两种排列验证的是相同可观察行为。
+- 临时诊断放行晚phi并跳过原效果前后继，生成了[...void 0]和位于其后的
+  条件调用，独立差分立即失败。诊断已完整恢复，abc_structure重新构建；
+  必须证明源码执行位置，只有操作数身份或结构步骤顺序不足以发布。
+- 专项1/1（0.649s）；固定编译24/24（59.331s）。本轮未改生产语义，
+  未重跑big定向批次、全量/RSS或暂停语料；最近定向结果仍为8/12。
+  证据build/review/codex-big-object-accessors/conditional-spread-placement.log、
+  conditional-spread-placement-fixed.log、array-conditional-probe-oracle.log。
+  probe输出仅为被拒绝的诊断反例，不是验收产物。
+- 后续另一独立缺口：Rollbacker创建方法4383043/PC33的静态初始化器
+  4383290在PC6创建仅含布尔值的BufferedObject。ClassSelfOrder的备用
+  私有receiver路线将全部BufferedObject当作潜在闭包而拒绝；需要从
+  同文件MethodConstants读取并验证无方法的buffer，不能直接删去闭包
+  屏障。当前ClassInitializerFunction只含context/function，尚无此证据。
+  原始指令证据rollbacker-instructions.jsonl、rollbacker-initializer.jsonl；
+  此处是下一步定位，不是已完成的源码恢复。
+
 ## 数组结构步骤先于右值证明（2026-11-14）
 
 - BuildExecutionAnchorOrder复用共同EffectOrder控制流算法，仅返回所选

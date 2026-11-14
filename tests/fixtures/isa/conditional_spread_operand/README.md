@@ -15,8 +15,9 @@ The model explicitly drives the iterator protocol instead of using a spread
 literal. It checks 528 scenarios: undefined-only fallback, null/noniterables,
 arrays with holes, Unicode strings, getter/iterator/next/done/value effects,
 receiver identity, selected callbacks, suffix order and thrown-value identity.
-Four mutants detect nullish fallback, reversed selection, eager evaluation of
-both arms, and early suffix evaluation. This is Node/source-oracle evidence,
+Six mutants detect nullish fallback, reversed selection, eager evaluation of
+both arms, early suffix evaluation, and reading either merged input before
+its defining selection. This is Node/source-oracle evidence,
 not execution of the ABC in Ark.
 
 The current production gap is at ArrayInitialization::Operands: a late phi is
@@ -25,3 +26,15 @@ before BuildPhaseSelectionOperands/ComposePhaseExpressions. Recovering this
 requires composition with common conditional-region and value-availability
 proofs; treating a late phi as available at allocation, inventing an eager arm,
 or ignoring its effects/exception edges would be incorrect.
+
+`early.js` provides the equivalent observable computation with selection before
+allocation. Its four pinned compiler modes must emit complete source and pass
+the same 528-case differential; they do not have an allowed-refusal entry.
+This contrast separates conditional-value recovery from placement of a literal
+whose allocation precedes its conditional operand.
+
+A temporary diagnostic that admitted late phis and bypassed original effect
+predecessors produced `[...void 0]` before the retained condition. The independent
+oracle rejected that output. The diagnostic changes were reverted; this is
+negative evidence, not a recovery strategy. Correct support must establish the
+literal's source execution position as well as operand identity and effect order.
