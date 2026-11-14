@@ -1,4 +1,5 @@
 #include "parameter_recovery.h"
+#include "default_functions.h"
 #include "cell_parameter_default.h"
 #include "family_tree.h"
 #include "concurrent_boundary.h"
@@ -413,13 +414,23 @@ class FamilyTrees {
           std::span<const MemberDefinitionSite>(member.object_descriptors->sites) :
           std::span<const MemberDefinitionSite>{};
       auto for_of=phase?phase->Phases().ForOfInput():std::optional<ForOfEvaluationInput>{};
+      std::optional<DefaultFunctions> default_functions;
+      std::span<const FunctionBinding> body_functions = member.children;
+      if (function.Defaults() && !function.Defaults()->SignatureCreations().empty()) {
+        default_functions.emplace(Take<DefaultFunctions, DefaultSignatureError>(
+            PartitionDefaultFunctions(*function.Defaults(), member.children, left_)));
+        Account(*default_functions);
+        Step(Take<std::uint64_t, DefaultSignatureError>(VerifyDefaultFunctions(
+            *function.Defaults(), member.children, *default_functions, left_)));
+        body_functions = default_functions->body;
+      }
       auto evaluated =
           phase
               ? BuildPhasedEvaluationPlan(graph, left_,
                                           i == 0 && !family.root_capture
                                               ? IncomingCells::kReject
                                               : IncomingCells::kConditional,
-                                          member.children, module_evaluations,
+                                          body_functions, module_evaluations,
                                           demands, phase->Phases().Classes().initializers,
                                           phase->Locals().writes,
                                           array_source, guarded,
@@ -431,7 +442,7 @@ class FamilyTrees {
                     i == 0 && !family.root_capture
                         ? IncomingCells::kReject
                         : IncomingCells::kConditional,
-                    member.children, module_evaluations, demands,
+                    body_functions, module_evaluations, demands,
                     function.Normal().values.initializers.calls,
                     analysis::ClosureWrites::kLanguage,
                     function.Normal().values.definitions.sites, guards, entries,
@@ -534,7 +545,7 @@ class FamilyTrees {
               array_source.names = syntax.syntax.names;
               auto rebuilt = BuildPhasedEvaluationPlan(graph,left_,
                   i == 0 && !family.root_capture ? IncomingCells::kReject : IncomingCells::kConditional,
-                  member.children,module_evaluations,demands,{},phase->Locals().writes,array_source,guarded,
+                  body_functions,module_evaluations,demands,{},phase->Locals().writes,array_source,guarded,
                   for_of ? &*for_of : nullptr, nullptr, {}, deferred[i]);
               evaluation = Take<EvaluationPlan,EvaluationFailure>(std::move(rebuilt)); Account(evaluation);
               verify_deferred();
@@ -600,7 +611,9 @@ class FamilyTrees {
       }
       if (family.members[i].function.Defaults()) {
         const DefaultSignatureContext capture{control, evaluation, &constants,
-                                              aliases};
+                                              aliases, default_functions ?
+            std::span<const SignatureFunctionBinding>(default_functions->signature) :
+            std::span<const SignatureFunctionBinding>{}};
         auto signature = Take<DefaultSignatureProof, DefaultSignatureError>(
             BuildDefaultSignature(*family.members[i].function.Defaults(), constructed.tree, left_, &capture));
         Account(signature);
@@ -995,7 +1008,8 @@ class FamilyTrees {
             }
             // A signature-owned creation must be rebound using its original
             // environment and consumed by the signature, not a removed body op.
-            // Keep publication gated until that family binding is implemented.
+            // Keep publication gated until signature syntax and parameter scope
+            // are independently verified; storage/binding partition is not enough.
             if (const auto& pending = std::get<DefaultBody>(joint); !pending.SignatureCreations().empty()) {
               Admit(pending.AllocatedBytes(), 1); Step(pending.Work());
               goto length_marker;

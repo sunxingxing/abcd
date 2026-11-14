@@ -173,7 +173,7 @@ class SignatureCheck {
 std::variant<DefaultSignatureProof, DefaultSignatureError> VerifyDefaultSignature(
     const DefaultBody& body, const FunctionTree& tree, analysis::SemanticBudget budget, const DefaultSignatureContext* capture) {
   try {
-    Require(body.SignatureCreations().empty(), Error::kContext);
+    Require(body.SignatureCreations().empty() && (!capture || capture->functions.empty()), Error::kContext);
     Require(tree.value_revision == body.Graph().revision && tree.cfg_revision == body.Graph().cfg_revision,
             Error::kRevision);
     const auto structure = VerifyTreeStructure(tree, budget);

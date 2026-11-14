@@ -3,6 +3,7 @@
 #include "../../../src/source/parameter_recovery.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/default_signature.h"
+#include "../../../src/source/default_functions.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/cell_parameter_default_json.h"
 #include "../../../src/source/family_route_failure.h"
@@ -165,6 +166,18 @@ void FunctionDefaults() {
       Check(body.Graph().ops[creation.creation.value].life==ValueLife::kRemoved);
       Check(std::holds_alternative<ValueFunctionCreation>(body.CellParameterOriginal()->ops[creation.creation.value].operation));
     }
+    std::vector<FunctionBinding> signature_bindings;
+    for (const auto& creation : body.SignatureCreations())
+      signature_bindings.push_back({creation.creation, {creation.parameter + 1}});
+    std::sort(signature_bindings.begin(), signature_bindings.end(), [](const auto& a, const auto& b) { return a.Key() < b.Key(); });
+    const auto partition = PartitionDefaultFunctions(body, signature_bindings);
+    Check(std::holds_alternative<DefaultFunctions>(partition));
+    const auto& functions = std::get<DefaultFunctions>(partition);
+    Check(functions.body.empty() && functions.signature.size() == n);
+    Check(std::holds_alternative<std::uint64_t>(VerifyDefaultFunctions(body, signature_bindings, functions)));
+    auto wrong_owner = functions;
+    ++wrong_owner.signature.back().parameter.value;
+    Check(std::get<DefaultSignatureError>(VerifyDefaultFunctions(body, signature_bindings, wrong_owner)) == DefaultSignatureError::kPlacement);
     FunctionTree tree;
     Check(std::get<DefaultSignatureError>(BuildDefaultSignature(body,tree))==DefaultSignatureError::kContext);
     Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(body,tree))==DefaultSignatureError::kContext);

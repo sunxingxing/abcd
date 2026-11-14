@@ -1,5 +1,6 @@
 #include "../../../src/source/family_cells.h"
 #include "../../../src/source/default_body.h"
+#include "../../../src/source/default_functions.h"
 #include "../../../src/source/capture_requirement.h"
 #include "analysis/ssa_fixture.h"
 
@@ -96,7 +97,9 @@ struct Fixture {
           Op(abc::Opcode::kSTA_V8),0,Op(abc::Opcode::kLDUNDEFINED),Op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8),0,0};
       const auto branch=middle.size();middle.insert(middle.end(),{Op(abc::Opcode::kJNEZ_IMM8),0});
       CreationCode(middle,1);middle.insert(middle.end(),{Op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),0});
-      middle[branch+1]=static_cast<std::uint8_t>(middle.size()-branch);middle.push_back(Op(abc::Opcode::kRETURNUNDEFINED));
+      middle[branch+1]=static_cast<std::uint8_t>(middle.size()-branch);
+      for (unsigned i = 1; i < creations; ++i) CreationCode(middle, 1);
+      middle.push_back(Op(abc::Opcode::kRETURNUNDEFINED));
     }
     std::vector<std::uint8_t> leaf; AccessCode(leaf, child, signature_default?(signature_local?0:1):(local_environment ? 1 : 0));
     // A real throwing operation makes the handler reachable independently of
@@ -191,6 +194,18 @@ void SignatureDemand(bool local,Access access) {
   const auto binding=BindCaptureCells(fixture.index,function.NormalCapture(),child.function.Capture(),edge.site,edge.creation);
   test::Check(std::holds_alternative<CaptureCells>(binding));const auto& proof=std::get<CaptureCells>(binding);
   test::Check(proof.targets.size()==1&&std::get<ParentCell>(proof.targets[0].target).cell==cell);
+  const auto rebound = std::get<CapturedFunctionBinding>(BindCaptureEvaluation(fixture.index,
+      function.NormalCapture(), child.function.Capture(), edge.site, edge.creation,
+      proof, family.Owner({1}), family.Owner({2})));
+  const auto split = std::get<DefaultFunctions>(PartitionDefaultFunctions(*function.Defaults(), {&rebound.binding, 1}));
+  test::Check(split.body.empty() && split.signature.size() == 1);
+  test::Check(split.signature[0].binding.captures == rebound.binding.captures);
+  auto wrong_capture = split; ++wrong_capture.signature[0].binding.captures[0].value;
+  test::Check(std::get<DefaultSignatureError>(VerifyDefaultFunctions(*function.Defaults(),
+      {&rebound.binding, 1}, wrong_capture)) == DefaultSignatureError::kPlacement);
+
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyDefaultFunctions(*function.Defaults(), {&rebound.binding, 1}, split)));
+
   test::Check(std::holds_alternative<std::uint64_t>(VerifyCaptureCells(fixture.index,function.NormalCapture(),child.function.Capture(),edge.site,edge.creation,proof)));
   if(local) {
     test::Check(std::holds_alternative<AllocatedCell>(cells->binding_demands[0]));
@@ -207,6 +222,69 @@ void SignatureDemand(bool local,Access access) {
   auto saved=std::move(*function.Defaults());function.Defaults().reset();
   test::Check(std::get<CaptureCellFailure>(PlanFamilyCells(family))==CaptureCellError::kCreation);
   function.Defaults().emplace(std::move(saved));test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
+}
+std::pair<std::uint64_t, std::size_t> SignaturePartition(unsigned count) {
+  Fixture fixture(Access::kNone, Access::kNone, false, count,
+      SourceContract::kLanguageSourceV1, false, false, true);
+  auto function = fixture.Read({1}, false);
+  auto& values = function.Normal().values;
+  const auto parameters = std::get<ParameterPlan>(BuildParameterPlan(values.graph, 1));
+  const auto body = std::get<DefaultBody>(DefaultBody::BuildCellParameter(
+      values.graph, *values.environments, *values.cells, parameters, 0));
+  std::vector<FunctionBinding> bindings;
+  for (const auto site : function.Children()) {
+    // These are conditional family obligations, not invented source children.
+    // Capture correspondence is exercised with actual rebound edges separately.
+    const auto operation = values.graph.input.sites[site.value]; test::Check(operation.has_value());
+    bindings.push_back({*operation, {static_cast<std::uint32_t>(bindings.size() + 1)}});
+  }
+  test::Check(bindings.size() == count);
+  const auto built = PartitionDefaultFunctions(body, bindings);
+  test::Check(std::holds_alternative<DefaultFunctions>(built));
+  const auto& split = std::get<DefaultFunctions>(built);
+  test::Check(split.body.size() == count - 1 && split.signature.size() == 1);
+  test::Check(split.signature[0].parameter == ParameterId{0});
+  test::Check(split.signature[0].binding.Key() == bindings[0].Key());
+  const auto evaluated = BuildEvaluationPlan(body.Graph(), {}, IncomingCells::kReject, split.body);
+  test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
+  const auto& evaluation = std::get<EvaluationPlan>(evaluated);
+  test::Check(evaluation.functions.size() == split.body.size());
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(body.Graph(), evaluation)));
+  test::Check(std::holds_alternative<EvaluationFailure>(BuildEvaluationPlan(
+      body.Graph(), {}, IncomingCells::kReject, bindings)));
+
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyDefaultFunctions(body, bindings, split)));
+  SemanticBudget exact; exact.work = split.work;
+  test::Check(std::holds_alternative<DefaultFunctions>(PartitionDefaultFunctions(body, bindings, exact)));
+  --exact.work;
+  test::Check(std::get<DefaultSignatureError>(PartitionDefaultFunctions(body, bindings, exact)) == DefaultSignatureError::kWorkLimit);
+  exact = {}; exact.work = std::get<std::uint64_t>(VerifyDefaultFunctions(body, bindings, split));
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyDefaultFunctions(body, bindings, split, exact)));
+  --exact.work;
+  test::Check(std::get<DefaultSignatureError>(VerifyDefaultFunctions(body, bindings, split, exact)) == DefaultSignatureError::kWorkLimit);
+  exact = {}; exact.bytes = 0;
+  test::Check(std::get<DefaultSignatureError>(PartitionDefaultFunctions(body, bindings, exact)) == DefaultSignatureError::kResourceLimit);
+  auto buffered = bindings; buffered.front().property = 0;
+  test::Check(std::get<DefaultSignatureError>(PartitionDefaultFunctions(body, buffered)) == DefaultSignatureError::kPlacement);
+  auto missing = bindings; missing.erase(missing.begin());
+  test::Check(std::get<DefaultSignatureError>(PartitionDefaultFunctions(body, missing)) == DefaultSignatureError::kPlacement);
+  auto duplicate = bindings; duplicate.insert(duplicate.begin(), bindings.front());
+  test::Check(std::get<DefaultSignatureError>(PartitionDefaultFunctions(body, duplicate)) == DefaultSignatureError::kPlacement);
+  auto wrong = split; wrong.signature[0].parameter = {1};
+  test::Check(std::get<DefaultSignatureError>(VerifyDefaultFunctions(body, bindings, wrong)) == DefaultSignatureError::kPlacement);
+  wrong = split; ++wrong.signature[0].binding.child.value;
+  test::Check(std::get<DefaultSignatureError>(VerifyDefaultFunctions(body, bindings, wrong)) == DefaultSignatureError::kPlacement);
+  wrong = split; wrong.signature[0].binding.captures.push_back({0});
+  test::Check(std::get<DefaultSignatureError>(VerifyDefaultFunctions(body, bindings, wrong)) == DefaultSignatureError::kPlacement);
+  wrong = split; wrong.body.push_back(wrong.signature[0].binding);
+  test::Check(std::get<DefaultSignatureError>(VerifyDefaultFunctions(body, bindings, wrong)) == DefaultSignatureError::kPlacement);
+  if (count > 1) {
+    wrong = split; ++wrong.body[0].child.value;
+    test::Check(std::get<DefaultSignatureError>(VerifyDefaultFunctions(body, bindings, wrong)) == DefaultSignatureError::kPlacement);
+    std::swap(bindings[0], bindings[1]);
+    test::Check(std::get<DefaultSignatureError>(PartitionDefaultFunctions(body, bindings)) == DefaultSignatureError::kPlacement);
+  }
+  return {split.work, split.allocated_bytes};
 }
 FamilyCellCost Forwarding(bool phase, Access own, Access child, bool caught, CaptureDomain expected, unsigned creations = 1,
     SourceContract contract = SourceContract::kLanguageSourceV1, bool local_environment = false) {
@@ -333,6 +411,15 @@ void MissingMapping() {
 }
 }  // namespace
 int main() {
+  std::pair<std::uint64_t, std::size_t> previous_partition{};
+  for (auto count : {1U, 2U, 200U, 201U, 400U, 800U}) {
+    const auto cost = SignaturePartition(count);
+    if (count >= 400) {
+      test::Check(cost.first < 3 * previous_partition.first);
+      test::Check(cost.second < 3 * previous_partition.second);
+    }
+    previous_partition = cost;
+  }
   for(bool local:{false,true})for(auto access:{Access::kRead,Access::kWrite})SignatureDemand(local,access);
   RequirementLattice();
   MissingMapping();

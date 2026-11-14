@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 签名与函数体创建的唯一消费（2026-11-14）
+
+- PartitionDefaultFunctions把已重绑定的实际家庭发生点分配给函数体或
+  参数签名，SignatureFunctionBinding保留typed ParameterId、真实child
+  owner和捕获CellId顺序。默认所有者独立验证原始/残余对应；按创建OpId
+  建索引并线性合并，不假定参数顺序等于操作存储顺序。
+- VerifyDefaultFunctions独立核对输入发生点与两类输出，拒绝签名漏项、
+  重复、乱序、错误参数/子函数/捕获身份、缓冲对象属性混入和重复消费。
+  普通创建必须仍live；移交签名的removed创建不能进入函数体。原始绑定
+  本身仍是条件性的子函数/捕获义务，不是已验证源码。
+- family_tree将普通分配传给求值及重试，将签名分配交给
+  DefaultSignatureContext。原完整家庭列表保留，未删除子函数或捕获
+  证据。ProjectDefaults及签名构建/验证继续保留源码发布关卡。
+- 测试覆盖真实重绑定的本地/外部捕获读写、捕获单元篡改、混合一个签名
+  与多个函数体创建，以及多个签名、复制/拆块变体。200/201/400/800
+  验证工作/存储增长和精确/不足预算。消费端明确验证拆分后的列表通过
+  BuildEvaluationPlan/VerifyEvaluationPlan，原未拆分列表拒绝。
+- 最终构建通过；family_cells_test、cell_parameter_default_test、
+  function_input_test共3/3通过（2.11s）；固定编译回归28/28通过
+  （60.492s）。目标第二批仍10/12，十份源码逐字节不变，两项拒绝相同。
+  证据build/review/codex-big-object-accessors/signature-function-ownership-*
+  的final-build、test-final-build、native-final、fixed-final日志和
+  final-batch/comparison.json。全量big/RSS/暂停语料未恢复。
+- 后续必须构造/验证真实FunctionExpr，结合TreeFlow把捕获CellId映射到
+  参数求值作用域可见的SymbolId。仅有body-local副本不能证明默认闭包
+  与后续函数体共享可变参数；不能用空捕获白名单代替作用域义务。
+  parameter_recovery的OriginalParameterDefaults及事件验证仍仅接受
+  capture/SymbolExpr，需要typed函数来源和真实创建/异常事件对应；
+  default_signature_verify的混合来源索引也需按参数关联，不能按捕获
+  列表位置索引完整默认值列表。Decorators尚未恢复，LazyArray缺口未改动。
+
 ## 签名创建的家庭存储需求（2026-11-14）
 
 - CellPlan新增typed CellStorage binding_demands，表示签名所有者的存储
