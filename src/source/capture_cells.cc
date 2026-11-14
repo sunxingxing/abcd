@@ -186,7 +186,7 @@ CaptureParent Parent(CaptureFunction function) {
       CaptureChild(function).Cells(), function.input.Input().instructions,
       function.input.Proof().locals.allocations, ScopeFacts(function.input.Input(), function.input.Proof(),
           Prefixes(function), true),
-      function.values.initializers.instances};
+      function.values.initializers.instances, function.defaults};
 }
 void Owner(const CaptureParent& parent, Quota& quota) {
   quota.Step();
@@ -196,6 +196,11 @@ void Owner(const CaptureParent& parent, Quota& quota) {
       parent.environments->revision == parent.graph.revision && parent.environments->cfg_revision == parent.graph.cfg_revision,
       Error::kRevision);
   Require(parent.cells->operations.size() == parent.graph.ops.size(), Error::kCell);
+  if(parent.defaults && !parent.defaults->SignatureCreations().empty()) {
+    Require(parent.defaults->Graph().revision==parent.graph.revision&&parent.defaults->Graph().cfg_revision==parent.graph.cfg_revision,Error::kRevision);
+    const auto* env=parent.defaults->CreationEnvironments();const auto original=parent.defaults->CellParameterOriginal();
+    Require(env&&original&&env->revision==original->revision&&env->cfg_revision==original->cfg_revision,Error::kRevision);
+  }
 }
 analysis::OpId Operation(const analysis::ValueProgram& graph,
     std::span<const analysis::SemanticInstruction> instructions, analysis::InstructionId site, Quota& quota) {
@@ -257,29 +262,47 @@ std::optional<CellId> SignatureCell(CaptureChild child, analysis::InstructionId 
 analysis::OpId Operation(const CaptureParent& function, analysis::InstructionId site, Quota& quota) {
   return Operation(function.graph, function.instructions, site, quota);
 }
+const SignatureCreation* SignatureCreationAt(const CaptureParent& parent, analysis::InstructionId site, Quota& quota) {
+  if(!parent.defaults)return nullptr;
+  quota.Step(std::bit_width(parent.defaults->SignatureCreations().size())+1);
+  const auto* creation=parent.defaults->CreationAt(site);if(!creation)return nullptr;
+  Require(creation->creation.value<parent.graph.ops.size()&&site.value<parent.graph.input.sites.size()&&!parent.graph.input.sites[site.value],Error::kCreation);
+  const auto& removed=parent.graph.ops[creation->creation.value];
+  const auto original=parent.defaults->CellParameterOriginal();
+  Require(original&&creation->creation.value<original->ops.size()&&removed.origin==original->ops[creation->creation.value].origin&&
+      removed.life==analysis::ValueLife::kRemoved&&std::holds_alternative<analysis::ValueNop>(removed.operation)&&
+      removed.normal==analysis::LanguageEffect::kNone&&removed.before_throw==analysis::LanguageEffect::kNone&&removed.exceptional==analysis::ExceptionalCompletion::kImpossible,Error::kCreation);
+  Require(removed.origin.value<parent.graph.origins.size(),Error::kCreation);
+  const auto& origin=parent.graph.origins[removed.origin.value];const auto& input=original->origins[removed.origin.value];
+  Require(origin.site==input.site&&origin.pc==input.pc&&origin.original==input.original&&origin.disposition==input.disposition,Error::kCreation);
+  return creation;
+}
 analysis::OpId Creation(const CaptureParent& parent, analysis::InstructionId site,
     const CaptureSite& creation, Quota& quota) {
-  const auto id = Operation(parent, site, quota);
+  const auto* signature=SignatureCreationAt(parent,site,quota);
+  const auto& graph=signature?*parent.defaults->CellParameterOriginal():parent.graph;
+  const auto id = Operation(graph,parent.instructions,site,quota);
+  Require(!signature||signature->creation==id,Error::kCreation);
   if (const auto* function = std::get_if<analysis::CreationBinding>(&creation)) {
     if (function->property != analysis::kNoLiteralProperty) {
       // CloneObjectLiteral installs the creating env on each buffer method.
-      const auto* object = std::get_if<analysis::ValueObjectAllocation>(&parent.graph.ops[id.value].operation);
+      const auto* object = std::get_if<analysis::ValueObjectAllocation>(&graph.ops[id.value].operation);
       Require(object && object->literal &&
           function->creation.home_object == analysis::HomeObjectInput::kLiteralObject, Error::kCreation);
     } else {
-      const auto* operation = std::get_if<analysis::ValueFunctionCreation>(&parent.graph.ops[id.value].operation);
+      const auto* operation = std::get_if<analysis::ValueFunctionCreation>(&graph.ops[id.value].operation);
       Require(operation && operation->kind == function->creation.kind && operation->method == function->creation.method &&
           operation->length == function->creation.length.value && operation->home_object == function->creation.home_object &&
           operation->cache_slot == function->creation.cache_slot, Error::kCreation);
     }
   } else {
     const auto* expected = CaptureClassCreation(std::get<ClassCaptureSite>(creation));
-    const auto* operation = std::get_if<analysis::ValueClassCreation>(&parent.graph.ops[id.value].operation);
+    const auto* operation = std::get_if<analysis::ValueClassCreation>(&graph.ops[id.value].operation);
     Require(expected && operation && operation->constructor == expected->constructor && operation->literal == expected->literal &&
         operation->length == expected->length && operation->cache_slot == expected->cache_slot, Error::kCreation);
   }
-  Require(parent.environments && id.value < parent.environments->flow.before.size() &&
-      parent.environments->flow.before[id.value], Error::kCreation);
+  const auto* environments=signature?parent.defaults->CreationEnvironments():parent.environments;
+  Require(environments&&id.value<environments->flow.before.size()&&environments->flow.before[id.value],Error::kCreation);
   return id;
 }
 CaptureTarget Target(const CaptureParent& parent, const CellStorage& storage, Quota& quota) {
@@ -307,7 +330,9 @@ CaptureTarget Rebase(const CaptureParent& parent, analysis::OpId creation, Incom
   // EnvironmentIndex's fixed uint32-depth ancestry bound, not lexical ISA width.
   constexpr auto kAncestryWork = std::numeric_limits<decltype(analysis::CapturedDepth{}.value)>::digits;
   quota.Step(kAncestryWork);
-  const auto& flow = parent.environments->flow;
+  const auto& origin=parent.graph.origins[parent.graph.ops[creation.value].origin.value];
+  const auto* signature=SignatureCreationAt(parent,{origin.site.value},quota);
+  const auto& flow = (signature?parent.defaults->CreationEnvironments():parent.environments)->flow;
   const auto resolved = flow.environments.ResolveCapture(*flow.before[creation.value], incoming.depth, incoming.slot);
   const auto* binding = std::get_if<analysis::LexicalBinding>(&resolved);
   Require(binding != nullptr, Error::kBinding);
@@ -324,7 +349,7 @@ CaptureTarget Rebase(const CaptureParent& parent, analysis::OpId creation, Incom
   if (const auto* outer = std::get_if<analysis::CapturedDepth>(&binding->environment))
     return Target(parent, IncomingCell{*outer, binding->slot}, quota);
   const auto environment = std::get<analysis::EnvironmentId>(binding->environment);
-  const auto& allocations = parent.cells->allocations;
+  const auto allocations = signature?parent.defaults->CreationAllocations():std::span<const analysis::OpId>(parent.cells->allocations);
   Require(environment.value < allocations.size(), Error::kCell);
   return Target(parent, AllocatedCell{allocations[environment.value], binding->slot}, quota);
 }

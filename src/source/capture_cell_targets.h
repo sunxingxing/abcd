@@ -20,6 +20,7 @@ struct CaptureParent {
   // Normal creators: certified stored instance initializers. Their slot is
   // consumed by class syntax; no child may capture it (capture_cells.cc).
   std::span<const ClassInstanceInitializer> instances = {};
+  const DefaultBody* defaults = nullptr;
 };
 [[nodiscard]] std::variant<CaptureCells, CaptureCellFailure> BindCaptureTargets(
     CaptureParent parent, CaptureChild child, analysis::InstructionId site,

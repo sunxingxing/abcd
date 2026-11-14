@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 签名创建的原始环境与捕获绑定（2026-11-14）
+
+- DefaultBody为签名创建保留一次原始ValueEnvironments和环境到分配OpId
+  的索引。独立源对应验证检查该环境和索引；它们只表示原始拓扑，不是
+  源码参数作用域证明。缓存构建在两份保留图分配之前完成，避免临时
+  scratch与图存储重叠；原有精确构建预算测试保持通过。
+- CaptureParent携带可选的封闭DefaultBody。普通/分阶段创建仍用原有
+  live映射；签名创建必须匹配原始指令、方法/种类/长度/home/cache元数据、
+  retained origin、残余删除状态和修订。Rebase用原始环境解释捕获深度，
+  经真实分配OpId映射残余CellId，未混用环境或单元编号。
+- 原始CapturePlan/VerifyCapturePlan继续证明实际输入捕获，再独立将
+  原始分配映射与工作捕获目标比较；没有跳过初始化、deferred或单元身份
+  检查。每个创建的索引查找为对数成本，环境分析不按子函数重复构建。
+- 新字节码导入测试覆盖无捕获和捕获可变参数的默认函数，BindCaptureCells、
+  VerifyCaptureCells与BindCaptureEvaluation均成功，后者目标与参数的
+  残余单元相同。缺少签名证据、错误方法、过期修订、删除记录带分配效果、
+  缓存环境/分配索引篡改和预算不足均拒绝。
+- 这不是Decorators源码恢复完成：PlanFamilyCells仍需汇总签名创建的
+  descendant需求，随后区分签名与函数体FunctionBinding消费并构造/验证
+  FunctionExpr。源码签名及共享参数绑定未满足前仍拒绝发布。
+- 最终构建通过，function_input_test与cell_parameter_default_test原生
+  2/2通过（2.70s），固定编译回归28/28通过（61.193s）。第二批仍10/12，
+  十份完成源码逐字节不变，两项拒绝完全不变。全量big/RSS/暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/signature-creation-capture-*
+  的final-build、native-final、fixed-final日志与final-batch/comparison.json。
+  后续先处理family_cells.cc对graph.input.sites及CellDemand的live创建假设，
+  保留签名创建的原始环境捕获需求；不能把声明的存储需求伪装成残余访问。
+
 ## 默认函数创建的残余体与签名所有权（2026-11-14）
 
 - DefaultBody::BuildCellParameter现可为真实函数默认值构建封闭残余体，

@@ -38,7 +38,10 @@ or recovered-source acceptance.
   Independent source correspondence checks the original input map, retained
   origin, removed body event and initialized-formal store. Rebind the child using
   this original creation environment: the residual input map intentionally has
-  no live entry for an operation owned by the signature.
+  no live entry for an operation owned by the signature. Direct capture binding
+  now uses the retained original environment and allocation OpIds, while the
+  original CapturePlan still independently checks initialization and identity.
+  Family-level descendant demand aggregation remains to be connected.
 - Build and independently verify the signature's real function expression using
   the existing family binding. default_signature and parameter_recovery currently
   require a captured SymbolExpr; ParameterExpressionTree also lacks function

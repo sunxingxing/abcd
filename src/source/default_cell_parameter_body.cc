@@ -98,6 +98,20 @@ std::variant<DefaultBody,DefaultBodyError> DefaultBody::BuildCellParameter(const
     auto proof=std::get<CellParameterDefaultProof>(std::move(result));q.Cost(proof.Cost());
     const auto independent=VerifyCellParameterDefaults(g,env,cells,parameters,length,proof.Defaults(),q.left);
     if(const auto* e=std::get_if<CellParameterDefaultFailure>(&independent))CheckFailure(*e);q.Cost(std::get<CellParameterDefaultCost>(independent));
+    // Build once per owner, never once per child or captured variable. The
+    // residual's environment IDs are a different namespace after projection.
+    // Release planner scratch before the two retained graph copies are allocated.
+    std::optional<ValueEnvironments> creation_environments;std::vector<OpId> creation_allocations;
+    const bool has_creations=std::any_of(proof.Defaults().begin(),proof.Defaults().end(),[&](const auto& d){q.Step();return std::holds_alternative<CellParameterFunction>(d.source);});
+    if(has_creations) {
+      auto built=BuildValueEnvironments(g,q.left);
+      if(const auto* error=std::get_if<ValueEnvironmentError>(&built))
+        throw *error==ValueEnvironmentError::kResourceLimit?Error::kResourceLimit:*error==ValueEnvironmentError::kWorkLimit?Error::kWorkLimit:Error::kProof;
+      creation_environments.emplace(std::get<ValueEnvironments>(std::move(built)));
+      q.Admit(creation_environments->allocated_bytes,1);q.Step(creation_environments->work);
+      q.Size(creation_allocations,creation_environments->flow.environments.Size());
+      for(const auto& allocation:creation_environments->flow.allocations){q.Step();creation_allocations[allocation.environment.value]={allocation.instruction};}
+    }
     q.Admit(1,sizeof(DefaultBody));q.Admit(1,sizeof(ValueProgram));
     auto original_copy=Clone(g,q);TreeCheckBudget ownership(q.left);
     auto original=std::allocate_shared<ValueProgram>(RecoveryAllocator<ValueProgram>{ownership},std::move(original_copy));
@@ -129,6 +143,7 @@ std::variant<DefaultBody,DefaultBodyError> DefaultBody::BuildCellParameter(const
     std::sort(creation_sites.begin(),creation_sites.end(),[&](auto a,auto b){return creations[a].site.value<creations[b].site.value;});
     q.Step(sites.size()*std::bit_width(sites.size()+1));std::sort(sites.begin(),sites.end(),[&](auto a,auto b){return captures[a].site.value<captures[b].site.value;});
     DefaultBody body{std::move(residual),std::move(proof),std::move(initializers),{},budget.bytes-q.left.bytes,budget.work-q.left.work};
+    body.creation_environments_=std::move(creation_environments);body.creation_allocations_=std::move(creation_allocations);
     body.original_=std::move(original);body.joint_operations_=std::move(operations);body.captures_=std::move(captures);body.creations_=std::move(creations);body.creation_sites_=std::move(creation_sites);body.commits_=std::move(commits);body.capture_sites_=std::move(sites);body.exceptions_=std::move(exceptions);body.formal_count_=parameters.formals.size();body.length_=length;return body;
   }catch(TreeStructureError e){return e==TreeStructureError::kWorkLimit?Error::kWorkLimit:Error::kResourceLimit;}catch(Error e){return e;}catch(const std::bad_alloc&){return Error::kResourceLimit;}catch(const std::length_error&){return Error::kResourceLimit;}
 }
@@ -166,6 +181,15 @@ std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> DefaultBody::
     q.Admit(p->allocated_bytes,1);q.Step(p->work);
     auto checked=VerifyCellParameterDefaults(*original_,*e,*c,*p,length_,CellParameters()->Defaults(),q.left);
     if(const auto* f=std::get_if<CellParameterDefaultFailure>(&checked))return *f;q.Cost(std::get<CellParameterDefaultCost>(checked));
+    require(creations_.empty()==!creation_environments_,E::kCorrespondence);
+    if(creation_environments_) {
+      auto verified=VerifyValueEnvironments(*original_,*creation_environments_,q.left);
+      if(const auto* error=std::get_if<ValueEnvironmentError>(&verified))
+        fail(*error==ValueEnvironmentError::kResourceLimit?E::kResourceLimit:*error==ValueEnvironmentError::kWorkLimit?E::kWorkLimit:E::kCorrespondence);
+      q.Step(std::get<std::uint64_t>(verified));
+      require(creation_allocations_.size()==creation_environments_->flow.environments.Size(),E::kCorrespondence);
+      for(const auto& allocation:creation_environments_->flow.allocations){q.Step();require(creation_allocations_[allocation.environment.value]==OpId{allocation.instruction},E::kCorrespondence);}
+    } else require(creation_allocations_.empty(),E::kCorrespondence);
     auto residual_env=BuildValueEnvironments(graph_,q.left);const auto* re=std::get_if<ValueEnvironments>(&residual_env);
     if(!re){const auto err=std::get<ValueEnvironmentError>(residual_env);fail(err==ValueEnvironmentError::kResourceLimit?E::kResourceLimit:err==ValueEnvironmentError::kWorkLimit?E::kWorkLimit:E::kBodyState);}
     q.Admit(re->allocated_bytes,1);q.Step(re->work);
