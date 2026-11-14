@@ -209,6 +209,9 @@ class CompiledSources(unittest.TestCase):
  def test_captured_prefix_arguments(self):
   self.check_optional_call_fixture('captured_prefix_arguments')
 
+ def test_conditional_spread_operand(self):
+  self.check_optional_call_fixture('conditional_spread_operand')
+
  def test_buffered_object_accessors(self):
   self.check_optional_call_fixture('buffered_object_accessors')
 
