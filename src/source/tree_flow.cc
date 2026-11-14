@@ -626,6 +626,13 @@ class FlowCheck {
     Require(std::holds_alternative<analysis::ValueBranch>(graph_.ops[op.value].operation), Error::kControl);
     return op;
   }
+  bool OwnedExpressionPrefix(analysis::OpId id) const {
+    // Rebuilt selection/literal certificates, not the emitter's root list,
+    // identify events checked inside their owning expression.
+    return LiteralFieldPrefix(evaluation_, id) ||
+        (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
+        (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]);
+  }
   void DecisionOperation(analysis::OpId op, StmtId parent, std::uint32_t child,
       ExprId* condition = nullptr, std::optional<analysis::OpId> root = {},
       std::optional<analysis::OpId> predicate = {}) {
@@ -685,7 +692,8 @@ class FlowCheck {
       Require(flow_.expressions[source.value] == flow_.expressions[op.value], Error::kPlacement);
     // Actual expression ownership/operands are checked by the common consumers;
     // a shared decision does not give the operation another executable root.
-    if (source_kind != EvaluationKind::kRoot && std::holds_alternative<ExprId>(placement)) return;
+    if ((source_kind != EvaluationKind::kRoot || OwnedExpressionPrefix(source)) &&
+        std::holds_alternative<ExprId>(placement)) return;
     if (source_kind == EvaluationKind::kRoot && !std::holds_alternative<analysis::ValueJump>(original.operation)) {
       const auto shape = DescribeEvaluation(graph_.ops[source.value].operation);
       Require(exceptions_ && condition && shape && shape->expression &&

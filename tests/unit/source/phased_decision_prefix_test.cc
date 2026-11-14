@@ -1,3 +1,4 @@
+#include "abcd/analysis/exception_captures.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/exception_copy_emission.h"
 #include "../../../src/source/phase_evaluation.h"
@@ -24,24 +25,34 @@ template<class T, class V> T Take(V v, std::source_location at = std::source_loc
   }
   return std::get<T>(std::move(v));
 }
-abc::MethodBody Body(unsigned count, bool copies, bool split, bool reverse, unsigned saved, bool statement) {
+abc::MethodBody Body(unsigned count, bool copies, bool split, bool reverse, unsigned saved, bool statement, bool boolean_prefix=false) {
   std::vector<std::uint8_t> bytes;
-  const auto emit = [&](abc::Opcode op) { bytes.push_back(static_cast<std::uint8_t>(op)); };
+  const auto emit = [&](abc::Opcode op) {
+    if(boolean_prefix && (op==abc::Opcode::kISTRUE || op==abc::Opcode::kISFALSE)) {
+      const auto runtime=op==abc::Opcode::kISTRUE?abc::Opcode::kCALLRUNTIME_ISTRUE_PREF_IMM8:abc::Opcode::kCALLRUNTIME_ISFALSE_PREF_IMM8;
+      const auto encoded=static_cast<std::uint16_t>(runtime);
+      bytes.push_back(static_cast<std::uint8_t>(encoded));bytes.push_back(static_cast<std::uint8_t>(encoded>>8));bytes.push_back(0);
+    } else bytes.push_back(static_cast<std::uint8_t>(op));
+  };
   const auto load = [&](unsigned r) { emit(abc::Opcode::kLDA_V8); bytes.push_back(r); };
   const auto read = [&](unsigned name) { load(3); emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.insert(bytes.end(), {0, static_cast<std::uint8_t>(name), 0}); };
   const auto jump = [&](abc::Opcode op) { auto pc = bytes.size(); emit(op); bytes.push_back(0); return pc; };
   const auto patch = [&](std::size_t pc) { Check(bytes.size() - pc < 128); bytes[pc + 1] = bytes.size() - pc; };
   for (unsigned i = 0; i < count; ++i) {
-    if (count > 1) {
+    if (count > 1 || boolean_prefix) {
       // Scale the retained boolean-selection prefix itself, rather than the
       // unrelated call-reference machinery of the effect-rich unit fixture.
       load(3); emit(abc::Opcode::kISTRUE);
       const auto shared = jump(abc::Opcode::kJNEZ_IMM8);
-      read(1); emit(abc::Opcode::kISTRUE);
+      if(split){emit(abc::Opcode::kJMP_IMM8);bytes.push_back(2);}
+      if(boolean_prefix){emit(abc::Opcode::kLDLEXVAR_IMM4_IMM4);bytes.push_back(0);}else read(1);
+      if(copies){emit(abc::Opcode::kSTA_V8);bytes.push_back(saved);load(saved);}
+      emit(abc::Opcode::kISTRUE);
+      if(boolean_prefix){emit(abc::Opcode::kSTA_V8);bytes.push_back(saved);read(2);load(saved);}
       const auto no = jump(abc::Opcode::kJEQZ_IMM8);
       emit(abc::Opcode::kLDTRUE); const auto join = jump(abc::Opcode::kJMP_IMM8);
       patch(no); emit(abc::Opcode::kLDFALSE); patch(join);
-      emit(abc::Opcode::kISFALSE); const auto yes = jump(abc::Opcode::kJEQZ_IMM8);
+      emit(abc::Opcode::kISFALSE); const auto yes = jump(reverse?abc::Opcode::kJNEZ_IMM8:abc::Opcode::kJEQZ_IMM8);
       const auto end = jump(abc::Opcode::kJMP_IMM8);
       patch(shared); patch(yes); read(5); patch(end);
       continue;
@@ -201,13 +212,14 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
   }
   return draft.work;
 }
-std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, bool split = false, bool reverse = false, unsigned saved = 0, bool statement = false) {
-  const auto body = Body(count, copies, split, reverse, saved, statement);
+std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, bool split = false, bool reverse = false, unsigned saved = 0, bool statement = false, bool boolean_prefix=false) {
+  const auto body = Body(count, copies, split, reverse, saved, statement,boolean_prefix);
   const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
   RouteInputIdentity identity; identity.profile = abc::ProfileId::kDynamic1206;
   const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,identity.profile,frame.registers));
   IdfQuota quota{kDefaultSemanticWork};const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,quota));
   const auto environments=Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto captures=Take<ExceptionCaptures>(PlanExceptionCaptures(flow,environments));
   std::vector<EntryValueFact> entries;
   for(std::size_t i=0;i<ssa.Values().size();++i) {
     const auto& value=ssa.Values()[i];const auto* reg=std::get_if<abc::RegisterId>(&value.slot);
@@ -216,11 +228,11 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   }
   IdfQuota value_work{kDefaultSemanticWork};
   const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,value_work,{},
-      PendingExceptionValues::kLanguage,{}, {},CallResultValues::kLanguage));
+      PendingExceptionValues::kLanguage,captures.loads, {},CallResultValues::kLanguage));
   const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,environments,values));
   const PhasedValueInput input{flow,ssa,environments,values,proof,frame};
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input));
-  const auto evaluation=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
+  const auto evaluation=Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph,{},boolean_prefix?IncomingCells::kConditional:IncomingCells::kReject));
   const auto regions=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input));
   const auto control=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,regions));
   const ExceptionTreeInput exceptions{body,input,regions,control};
@@ -238,6 +250,7 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
   syntax.names = {u"o", u"first", u"flag", u"left", u"right", u"test", u"yes", u"no", u"later"};
   syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
+  if(boolean_prefix){syntax.names.push_back(u"captured");syntax.captures.push_back({CellId{0},{{1},{0}},{9}});}
   std::vector<ExpressionConstant> constants(graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) if (const auto* r = std::get_if<ValueNamedRead>(&graph.ops[i].operation)) constants[i] = NameId{r->name.value + 1};
   const ExpressionConstants resolved{constants, syntax.names.size(), 0};
@@ -310,6 +323,8 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
 }
 }
 int main(int argc,char**) {
+  for(bool copies:{false,true})for(bool split:{false,true})for(bool reverse:{false,true})for(unsigned saved:{0U,1U})Run(1,copies,split,reverse,saved,false,true);
+  if(argc>2)return 0;
   for(bool copies:{false,true})for(bool split:{false,true})for(unsigned saved:{0U,1U})StagedDecision(1,copies,split,saved,false,true,true);
   std::uint64_t local_work=0;
   for(unsigned count:{200U,201U,400U,800U}) {

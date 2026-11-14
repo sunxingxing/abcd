@@ -1206,6 +1206,14 @@ class TreeBuilder {
     block.last = next;
     ++block.count;
   }
+  bool OwnedExpressionPrefix(analysis::OpId id) const {
+    // Selection/literal proofs own these original events inside their native
+    // expression. Every block emitter must preserve that ownership, including
+    // a block nested in a lazy decision RHS; a second root repeats evaluation.
+    return LiteralFieldPrefix(evaluation_, id) ||
+        (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
+        (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]);
+  }
   void EmitBlock(const ControlNode& region, std::size_t draft, bool selected_condition = false,
       std::uint32_t first = 0, std::optional<std::uint32_t> stop = {}) {
     const auto& block = graph_.blocks[SourceBlock(region).value];
@@ -1335,10 +1343,7 @@ class TreeBuilder {
         tree_.operations.push_back({id, statement});
       } else {
         tree_.operations.push_back({id, *expression});
-        if (LiteralFieldPrefix(evaluation_, id) ||
-            (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
-            (id.value < evaluation_.phase_prefixes.size() &&
-             evaluation_.phase_prefixes[id.value]) ||
+        if (OwnedExpressionPrefix(id) ||
             evaluation.kind == EvaluationKind::kInline ||
             (evaluation.kind == EvaluationKind::kPredicateSnapshot &&
              !(tree_.derived_protocol && op.result &&
@@ -1462,7 +1467,7 @@ class TreeBuilder {
       // root is already scheduled in this RHS; recording the guard must not
       // evaluate the live binding twice. Scope/catch-copy checks above still
       // apply to both original throwing sites.
-      if (placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kModuleGuard) {
+      if (!OwnedExpressionPrefix(id) && placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kModuleGuard) {
         const auto shape = DescribeEvaluation(op.operation);
         Require(exceptions_ && placement.kind == EvaluationKind::kRoot && shape && shape->expression &&
             !forest_.initializations[id.value] && !IsReceiverGuard(tree_, id) &&
