@@ -30,7 +30,8 @@ enum class ClassDeclarationCase { kAbsent, kSafe, kOuterRead, kDerived, kDerived
 std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::kDynamic1206, bool inspect_prefix = false,
     DirectDefault direct = DirectDefault::kAbsent, ClassDeclarationCase class_declaration = ClassDeclarationCase::kAbsent,
     unsigned class_copies = 0, bool class_split = false,
-    std::optional<source::SourceContract> contract = {}) {
+    std::optional<source::SourceContract> contract = {}, unsigned capture_padding = 0,
+    bool capture_split = false) {
   constexpr std::uint32_t kTypes = 256, kPool = 272, kRecord = 512,
       kMethod = 600, kChild = 640, kConstructor = 680, kLiteral = 3000, kModule = 1024, kCode = 4096, kChildCode = 5000, kConstructorCode = 6000, kFileBytes = 8192;
   const bool parent_raw = mode == FixtureCase::kModuleWriterParentBranchRaw || mode == FixtureCase::kModuleWriterParentBranchRawCatch;
@@ -220,6 +221,8 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
           load(false, 1, 3); op(abc::Opcode::kCALLARG0_IMM8); body.push_back(0);
         }
         if (captured_default || mode == FixtureCase::kCapture || published_capture) {
+          for (unsigned i = 0; i < capture_padding; ++i) op(abc::Opcode::kLDUNDEFINED);
+          if (capture_split) { op(abc::Opcode::kJMP_IMM8); body.push_back(2); }
           op(abc::Opcode::kLDAI_IMM32); body.insert(body.end(), {42, 0, 0, 0});
           op(abc::Opcode::kSTLEXVAR_IMM4_IMM4); body.push_back(0);
         }
@@ -242,9 +245,20 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     const auto thrown = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
     body.insert(body.end(),{static_cast<std::uint8_t>(thrown),static_cast<std::uint8_t>(thrown >> kByteBits)});
   }
-  Check(body.size() < 128);
-  bytes[kCode - 4] = mixed ? 1 : 0;
-  bytes[kCode - 3] = 3; bytes[kCode - 2] = static_cast<std::uint8_t>(body.size());
+  Check(kCode + body.size() < kChildCode - 4);
+  std::vector<std::uint8_t> code_header{static_cast<std::uint8_t>(mixed ? 1 : 0), 3};
+  // ABC code-item lengths use unsigned LEB128, including scaling fixtures.
+  constexpr unsigned kLebBits = 7;
+  constexpr std::uint8_t kLebContinue = 1U << kLebBits;
+  for (auto length = body.size();;) {
+    const auto part = static_cast<std::uint8_t>(length & (kLebContinue - 1));
+    length >>= kLebBits;
+    code_header.push_back(part | (length ? kLebContinue : 0));
+    if (!length) break;
+  }
+  code_header.push_back(0);
+  const auto code_header_offset = kCode - static_cast<std::uint32_t>(code_header.size());
+  std::copy(code_header.begin(), code_header.end(), bytes.begin() + code_header_offset);
   std::copy(body.begin(), body.end(), bytes.begin() + kCode);
   if (cleanup_entry) {
     bytes[kCode-1] = 1;
@@ -358,7 +372,7 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
       abc::FieldValue{abc::FieldValueEncoding::kSignedLeb, kModule}});
   abc::MethodInfo entry; entry.offset = {kMethod}; entry.owner_offset = record.offset;
   entry.name = "func_main_0"; entry.name_utf16_length = entry.name.size();
-  entry.code = abc::CodeInfo{{kCode - 4}, {kCode}, mixed ? 1U : 0U, 3, static_cast<std::uint32_t>(body.size()), cleanup_entry ? 1U : 0U};
+  entry.code = abc::CodeInfo{{code_header_offset}, {kCode}, mixed ? 1U : 0U, 3, static_cast<std::uint32_t>(body.size()), cleanup_entry ? 1U : 0U};
   index.methods.push_back(entry);
   if (family) {
     auto child = entry; child.offset = {kChild}; child.name = direct == DirectDefault::kFunction ? "default" : "reader"; child.name_utf16_length = child.name.size();
@@ -394,20 +408,63 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
         [](const auto& value) { return value.has_value(); }));
     const auto count = std::count_if(locals.module_prefix_initializations.begin(),locals.module_prefix_initializations.end(),
         [](const auto& value) { return value.has_value(); });
-    Check(count == (mode != FixtureCase::kReentrantCapture ? 1 : 0));
+    Check(count == (mode != FixtureCase::kReentrantCapture && !capture_split ? 1 : 0));
     const auto& function = std::get<source::FileFunction>(loaded);
     const auto proof = source::ModuleCapturePrefix::Build(*file,header,index,lookup,index.methods[0],context,function.input,{});
     Check(std::holds_alternative<std::optional<source::ModuleCapturePrefix>>(proof));
     const auto& prefix = std::get<std::optional<source::ModuleCapturePrefix>>(proof);
     const auto has_proof = prefix && std::any_of(prefix->For(function.input).begin(),prefix->For(function.input).end(),
         [](const auto& value){ return value.has_value(); });
-    Check(has_proof == (mode == FixtureCase::kPublishedCapture || mode == FixtureCase::kPublishedCaptureV1));
+    Check(has_proof == (!capture_split && (mode == FixtureCase::kPublishedCapture || mode == FixtureCase::kPublishedCaptureV1)));
     if (has_proof) {
       const auto other = source::ReadFunctionValues(*file,header,index,{0},identity,source::InputCaptureMode::kConditional,{},&context);
       Check(prefix->For(std::get<source::FileFunction>(other).input).empty());
       analysis::SemanticBudget limited; limited.work = 0;
       Check(std::get<source::ModulePrefixError>(source::ModuleCapturePrefix::Build(
           *file,header,index,lookup,index.methods[0],context,function.input,limited)) == source::ModulePrefixError::kWorkLimit);
+    }
+    // Exercise the same real metadata through the phase owner, including an
+    // early user call and a module store outside the actual slot table.
+    auto phase_identity = identity; phase_identity.contract = source::kSourceContract;
+    const source::FunctionContext phase_owner{source::EntryTreeContext{
+        phase_identity, {0}, entry.offset, function.frame}};
+    const source::PhasedModuleBinding phase_modules{*file, header, index, context, {}};
+    auto phase_read = source::FilePhasedFunction::Read(*file, header, index, phase_owner, {},
+        &phase_modules, source::InputCaptureMode::kConditional);
+    if (mode == FixtureCase::kPublishedBadSlot) {
+      Check(std::holds_alternative<source::PhasedFileFailure>(phase_read));
+      Check(unlink(path) == 0); return {};
+    }
+    Check(std::holds_alternative<source::FilePhasedFunction>(phase_read));
+    const auto& phase = std::get<source::FilePhasedFunction>(phase_read);
+    const auto phase_proof = source::BuildPhasedModuleCaptures(*file, header, index, lookup,
+        index.methods[0], context, phase, {});
+    Check(std::holds_alternative<source::PhasedModuleCaptures>(phase_proof));
+    const auto& captured = std::get<source::PhasedModuleCaptures>(phase_proof);
+    const auto phase_has_proof = std::any_of(captured.initializations.begin(), captured.initializations.end(),
+        [](const auto& value) { return value.has_value(); });
+    Check(phase_has_proof == (mode == FixtureCase::kPublishedCapture || mode == FixtureCase::kPublishedCaptureV1));
+    if (phase_has_proof) {
+      analysis::SemanticBudget exact; exact.work = captured.work;
+      Check(std::holds_alternative<source::PhasedModuleCaptures>(source::BuildPhasedModuleCaptures(
+          *file, header, index, lookup, index.methods[0], context, phase, exact)));
+      --exact.work;
+      Check(std::get<source::ModulePrefixError>(source::BuildPhasedModuleCaptures(
+          *file, header, index, lookup, index.methods[0], context, phase, exact)) == source::ModulePrefixError::kWorkLimit);
+      analysis::SemanticBudget empty; empty.bytes = 0;
+      Check(std::holds_alternative<source::ModulePrefixError>(source::BuildPhasedModuleCaptures(
+          *file, header, index, lookup, index.methods[0], context, phase, empty)));
+      auto wrong = index.methods[0]; wrong.offset.value += 1;
+      const auto absent = source::BuildPhasedModuleCaptures(*file, header, index, lookup,
+          wrong, context, phase, {});
+      Check(std::get<source::PhasedModuleCaptures>(absent).initializations.empty());
+      wrong = index.methods[0];
+      constexpr unsigned kFunctionKindShift = 8;
+      wrong.access_flags = static_cast<std::uint32_t>(abc::FunctionKind::kConcurrent) << kFunctionKindShift;
+      Check(std::get<source::PhasedModuleCaptures>(source::BuildPhasedModuleCaptures(
+          *file, header, index, lookup, wrong, context, phase, {})).initializations.empty());
+      if (capture_padding) std::cout << "phase capture instructions=" << capture_padding
+          << " split=" << capture_split << " work=" << captured.work << " bytes=" << captured.bytes << '\n';
     }
     Check(unlink(path) == 0); return {};
   }
@@ -560,6 +617,10 @@ int main(int argc, char** argv) {
       Recover(FixtureCase::kPublishedCaptureV1,profile,true);
       Recover(FixtureCase::kPublishedBadSlot,profile,true);
     }
+    for (unsigned size : {200U, 201U, 400U, 800U})
+      for (bool split : {false, true})
+        Recover(FixtureCase::kPublishedCapture, abc::ProfileId::kDynamic1206, true,
+            DirectDefault::kAbsent, ClassDeclarationCase::kAbsent, 0, false, {}, size, split);
     return 0;
   }
   if (mode == "--cleanup-entry") {

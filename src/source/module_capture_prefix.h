@@ -4,6 +4,7 @@
 #include "abcd/source/record_module_context.h"
 #include "abcd/abc/method_target.h"
 namespace abcd::source {
+class FilePhasedFunction;
 enum class ModulePrefixError { kResourceLimit, kWorkLimit, kRead, kChanged };
 class ModuleCapturePrefix {
  public:
@@ -28,5 +29,16 @@ class ModuleCapturePrefix {
   const analysis::LocalCell* cells_ = nullptr;
   std::vector<std::optional<analysis::LocalAccessPlan::UnexposedInitialization>> prefixes_;
 };
+struct PhasedModuleCaptures {
+  std::vector<std::optional<analysis::LocalAccessPlan::UnexposedInitialization>> initializations;
+  std::uint64_t work = 0;
+  std::size_t bytes = 0;
+};
+// Qualify the original phase dominance facts against actual module/function
+// metadata. The caller retains this only in the unchanged, immutable owner.
+std::variant<PhasedModuleCaptures, ModulePrefixError> BuildPhasedModuleCaptures(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext&,
+    const FilePhasedFunction&, analysis::SemanticBudget);
 }
 #endif

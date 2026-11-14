@@ -75,14 +75,25 @@ std::variant<CaptureCell, ScopeError> ExceptionScopeFacts::Rebase(
       });
   if (!entry || scope == locals.capture_scopes.begin() || (scope - 1)->cell.value != id ||
       entry >= (scope - 1)->end) {
+    // A qualified synchronous module owner proves its initializing Commit
+    // dominates every possible observer. This does not grant a Defined value
+    // or suppress any actual read/guard at this creation.
+    const auto& facts = locals.deferred_initializations;
+    const auto found = std::lower_bound(facts.begin(), facts.end(), id,
+        [](const auto& fact, auto cell) { return fact.cell.value < cell; });
+    if (domain != analysis::CaptureDomain::kDefined && locals.writes == analysis::ClosureWrites::kLanguage &&
+        id < plan.module_prefix_initializations.size() && plan.module_prefix_initializations[id] &&
+        found != facts.end() && found->cell.value == id && entry &&
+        entry >= found->begin && entry < found->end) {
+      const auto& prefix = *plan.module_prefix_initializations[id];
+      if (prefix.allocation == *plan.allocations[environment.value] && prefix.store == found->store)
+        return CaptureCell{cell};
+    }
     // Guarded reads preserve their Hole throw; SourceAccess uses only the
     // existing approved SourceTdz contract. Language/Defined stay strict.
     const bool guarded = domain == analysis::CaptureDomain::kGuarded ||
         (domain == analysis::CaptureDomain::kSourceAccess && source_tdz);
     if (!deferred || !guarded) return Error::kInitialization;
-    const auto& facts = locals.deferred_initializations;
-    const auto found = std::lower_bound(facts.begin(), facts.end(), id,
-        [](const auto& fact, auto cell) { return fact.cell.value < cell; });
     if (found == facts.end() || found->cell.value != id || !entry ||
         entry < found->begin || entry >= found->end) return Error::kInitialization;
     *deferred = found->store;

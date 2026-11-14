@@ -73,6 +73,18 @@ class FamilyReader {
     }
     auto function = ReadMethod(root, owner, InputCaptureMode::kConditional,
                                root_modules, inherited ? &*inherited : nullptr);
+    if (function.Phase() && modules_ && classes == FamilyClassMode::kRetainRoot) {
+      const auto before = function.Phase()->AllocatedBytes();
+      auto qualified = function.Phase()->QualifyModuleCaptures(file_, header_, index_, lookup_,
+          index_.methods[root.value], *modules_, Remaining());
+      if (const auto* error = std::get_if<ModulePrefixError>(&qualified)) {
+        if (*error == ModulePrefixError::kResourceLimit) Fail(Error::kResourceLimit);
+        if (*error == ModulePrefixError::kWorkLimit) Fail(Error::kWorkLimit);
+        Fail(*error == ModulePrefixError::kChanged ? abc::MetadataError::kFileChanged : abc::MetadataError::kRead);
+      }
+      Admit(function.Phase()->AllocatedBytes() - before, 1);
+      Step(std::get<std::uint64_t>(qualified));
+    }
     if (!function.Phase() && modules_ && classes == FamilyClassMode::kRetainRoot) {
       auto qualified = ModuleCapturePrefix::Build(file_,header_,index_,lookup_,index_.methods[root.value],
           *modules_,function.Normal().input,Remaining());
