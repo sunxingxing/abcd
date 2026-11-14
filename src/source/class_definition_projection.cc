@@ -98,9 +98,10 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     // drops the result. That read is the class's own fixed internal accessor
     // (see the initializer projection's finish step): it runs no user code and
     // belongs to the installation corridor it precedes, not to the caller.
-    // Same domain as the stored-instance discovery: normal graphs only. A
-    // graph whose reads are not proved keeps the original chain obligation.
-    if (receiver == DefinitionReceiver::kClass && graph.phases.empty()) {
+    // The shared read analysis follows phased copy roots as well. Availability
+    // and the private effect chain below still prove placement; the source
+    // boundary must independently resolve the immutable prototype key.
+    if (receiver == DefinitionReceiver::kClass) {
       auto reads = FindClassPrototypeReads(graph, budget);
       if (const auto* error = std::get_if<ClassPrototypeError>(&reads)) {
         if (*error == ClassPrototypeError::kResourceLimit) return Error::kResourceLimit;
@@ -110,13 +111,14 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       const auto& prototypes = std::holds_alternative<ClassPrototypeReads>(reads)
           ? std::get<ClassPrototypeReads>(reads) : none;
       admit(prototypes.allocated_bytes, 1); step(prototypes.work);
-      // Only a read strictly inside a corridor joins it; any other unused
-      // read keeps its original position and the initializer projection's
-      // finish step remains its sole owner.
+      // Candidate reads must lie inside the construction corridor. The shared
+      // observation census below follows pure copies and either proves the
+      // value unobserved or retains a later live read. A direct first_use test
+      // would mistake retained register copies for language observations.
       const auto inside = [&](const ClassPrototypeRead& read) {
         const auto& op = graph.ops[read.read.value];
         if (read.creation.value >= corridors.size() || !corridors[read.creation.value].last ||
-            result.owners[read.read.value] || !op.result || graph.values[op.result->value].first_use) return false;
+            result.owners[read.read.value] || !op.result) return false;
         const auto& last = graph.ops[corridors[read.creation.value].last->value];
         return order.Before(graph, read.creation, op.block, op.order) &&
             order.Before(graph, read.read, last.block, last.order);
