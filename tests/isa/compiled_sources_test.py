@@ -209,6 +209,9 @@ class CompiledSources(unittest.TestCase):
  def test_captured_prefix_arguments(self):
   self.check_optional_call_fixture('captured_prefix_arguments')
 
+ def test_closed_function_default(self):
+  self.check_optional_call_fixture('closed_function_default')
+
  def test_cell_closure_default(self):
   self.check_optional_call_fixture('cell_closure_default')
 

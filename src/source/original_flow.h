@@ -219,6 +219,8 @@ struct OriginalParameterDefaults {
   std::shared_ptr<const analysis::ValueProgram> input;
   std::uint32_t formal_count = 0, length = 0;
   std::vector<OriginalParameterDefault> entries;
+  // Entry indices ordered by original creation OpId; immutable after verification.
+  std::vector<std::size_t> creation_entries;
 };
 struct OriginalIterationInput { IteratorProtocolId protocol; analysis::UseId use; ExprId expression; };
 // Immutable facts transferred only after fresh TreeFlow and operand checks.

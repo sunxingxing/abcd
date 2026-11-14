@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## Decorators完整源码与签名创建消费（2026-11-14）
+
+- 已移除函数默认值的临时ProjectDefaults门禁。Decorators记录4372490
+  （45个方法）现source_complete=true；这是现有源码发布契约的完成，
+  不是Ark设备执行或全big验收。12记录目标批次从10/12提升至11/12，
+  其余十份源码逐字节相同；剩余LazyArray的ArrayInitializationError:10
+  不变。全量big/RSS/暂停语料未恢复。
+- 原始默认值按创建OpId建立已验证的entry索引，检查完整性、唯一性与
+  顺序；FunctionCreationExpression用O(log P)查询签名创建并核对实际
+  参数身份，拒绝与body重复消费。BindCaptureAliases、VerifyCaptureTree
+  和BuildFunctionFamily共同使用此查询；未伪造removed操作的body映射。
+  构建O(P log P)、存储O(P)，索引与比较工作纳入预算。
+- 原生测试覆盖闭合/外部捕获、混合来源、200/201/400/800规模、索引
+  缺失/越界/重复/乱序、错误参数及重复body映射；保留原捕获身份与
+  作用域检查。新的closed_function_default四种固定编译样本均完整
+  反编译并执行76项观察，四个语义mutant均被检出：默认闭包身份、
+  nullish错误替代、可变默认参数更新和外部捕获更新。
+- 同次调用早期参数的可变共享仍未完成：cell_closure_default及
+  captured_function_default六个原有样本现明确在DefaultSignatureError:6
+  拒绝。预期诊断按新实际拒绝更新，未把拒绝当成功，也未放宽源码
+  differential。新增正例不覆盖这一未完成义务。
+- 构建通过；固定套件29/29通过（61.425s），随后扩展外部捕获的最终
+  四模式专项再次通过（0.331s），并保存最终76观察/4mutants结果。
+  原生最终3/3通过（2.58s），git diff --check通过。
+- 证据build/review/codex-big-object-accessors/signature-creation-location-*
+  的build、native-final、fixed-final、closed-outer日志，
+  final-batch/comparison.json及fixtures-final/results.json。当前工作
+  已跨过Decorators的完整发布边界，后续转向LazyArray条件spread输入
+  与先前求值的执行顺序，不能提前把late phi输出为undefined。
+
 ## 函数默认值的调用事件保留（2026-11-14）
 
 - OriginalParameterDefault现使用typed variant区分捕获读取和函数创建；

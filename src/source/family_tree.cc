@@ -1006,15 +1006,8 @@ class FamilyTrees {
                 throw FamilyTreeFailure{member_, *error};
               goto length_marker;
             }
-            // A signature-owned creation must be rebound using its original
-            // environment and consumed by the signature, not a removed body op.
-            // Retained invocation events are verified, but child capture
-            // verification still requires body-op placement. Keep publication gated
-            // until signature placement and shared parameter scope are proved.
-            if (const auto& pending = std::get<DefaultBody>(joint); !pending.SignatureCreations().empty()) {
-              Admit(pending.AllocatedBytes(), 1); Step(pending.Work());
-              goto length_marker;
-            }
+            // Signature and body creation ownership are checked independently;
+            // parameter scope still rejects inaccessible body-local captures.
             projected.emplace(std::get<DefaultBody>(std::move(joint)));
           } else
             attempt(DefaultBody::BuildCell(
