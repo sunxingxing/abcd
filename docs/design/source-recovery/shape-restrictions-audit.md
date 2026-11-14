@@ -4804,3 +4804,22 @@ are independently verified. The index is built at most once and charged to the
 same memory/work budget. Default/O0 assignment, retained-result and conditional
 receiver fixtures pass; native AST-base corruption remains rejected. This does
 not solve statement continuation projection through a stored optional result.
+
+
+## Module names and namespace aliases (2026-11-14)
+
+Metadata spelling is no longer a source-identifier admission condition for module
+storage. The shared bounded resolver retains valid names and generates disjoint,
+collision-free import/local names by storage slot, carrying synthesized evidence
+through enclosure and tree verification. Raw lexical guards still compare original
+metadata. No compiler-name prefix or sample dispatch is used. Existing sorting and
+budgeted decoding apply to the combined inventory; callers charge its reported work
+and memory. Resolution still scans the module inventory per invocation, so this
+change does not claim a full-corpus speed improvement.
+
+A request may have multiple namespace aliases. Pinned OH7 SourceTextModule's
+GetModuleNamespace caches one namespace object per module; choosing the first alias
+therefore preserves identity and live exports. A single indexed request pass replaces
+the previous duplicate rejection. Missing entries and loading/request constraints
+remain. Native 200/201/400/800 and exact/one-below budgets exercise scaling; four
+compiler configurations test identity, live values, readonly behavior and collisions.

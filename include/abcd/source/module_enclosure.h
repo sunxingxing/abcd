@@ -30,6 +30,7 @@ class ModuleEnclosure {
   const RouteInputIdentity& Identity() const { return identity_; }
   ModuleOwnerId Owner() const { return owner_; }
   std::span<const std::string> Names() const { return names_; }
+  std::span<const NameEvidence> Evidence() const { return evidence_; }
   bool HasLazy() const { return has_lazy_; }
   bool Shared() const { return shared_; }
   std::span<const analysis::ModuleLoading> Loadings() const { return loadings_; }
@@ -47,6 +48,7 @@ class ModuleEnclosure {
   RouteInputIdentity identity_;
   ModuleOwnerId owner_;
   std::vector<std::string> names_;
+  std::vector<NameEvidence> evidence_;
   std::vector<analysis::ModuleLoading> loadings_;
   bool has_lazy_ = false;
   bool shared_ = false;

@@ -1,0 +1,69 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/namespace_reexports/default.abc",
+      "source": "tests/fixtures/isa/namespace_reexports/source.js",
+      "sha256": "57f08e3374d57cc0d4297967c690440a735989eb454f9ca088196b99c0801c0c",
+      "source_sha256": "8d895a689a6a6d8655bd9d0fcdc33a3103cba369518ea8fce0e6e3b65ba5cb26",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=namespace_reexports",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/namespace_reexports/default.abc",
+        "tests/fixtures/isa/namespace_reexports/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/namespace_reexports/O0.abc",
+      "source": "tests/fixtures/isa/namespace_reexports/source.js",
+      "sha256": "641d88d1a407fa6b24caf28fe73bf05f7ac3681aad8afaa65fdf718ffd12d4e7",
+      "source_sha256": "8d895a689a6a6d8655bd9d0fcdc33a3103cba369518ea8fce0e6e3b65ba5cb26",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=namespace_reexports",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/namespace_reexports/O0.abc",
+        "tests/fixtures/isa/namespace_reexports/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/namespace_reexports/api12.abc",
+      "source": "tests/fixtures/isa/namespace_reexports/source.js",
+      "sha256": "d6e35ba769c6fada9a98379aa5884f16842fc51bba19f572a821e25f7e439d31",
+      "source_sha256": "8d895a689a6a6d8655bd9d0fcdc33a3103cba369518ea8fce0e6e3b65ba5cb26",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=namespace_reexports",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/namespace_reexports/api12.abc",
+        "tests/fixtures/isa/namespace_reexports/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/namespace_reexports/api12-O0.abc",
+      "source": "tests/fixtures/isa/namespace_reexports/source.js",
+      "sha256": "ab2859715ab5e2fbef3d7b17c75d2cac847eb4ac27392d6f30f9ba5a19361dd8",
+      "source_sha256": "8d895a689a6a6d8655bd9d0fcdc33a3103cba369518ea8fce0e6e3b65ba5cb26",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=namespace_reexports",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/namespace_reexports/api12-O0.abc",
+        "tests/fixtures/isa/namespace_reexports/source.js"
+      ]
+    }
+  ]
+}

@@ -101,9 +101,7 @@ class AliasBinder {
             graph.origins[graph.ops[result_.evaluations[i].pair.guard->value].origin.value].pc};
     }
     std::optional<ModuleBindingNames> local_bindings;
-    if (!result_.writes.empty() || std::any_of(reads.bindings.begin(), reads.bindings.end(), [](const auto& read) {
-        return read.read.space == analysis::ModuleSpace::kLocal;
-      })) {
+    if (!result_.writes.empty() || !reads.bindings.empty()) {
       Require(module != nullptr, Error::kCoverage);
       auto named = ResolveModuleBindingNames(file_, header_, *module, {bytes_, work_});
       if (const auto* failure = std::get_if<ModuleBindingNameFailure>(&named)) {
@@ -151,8 +149,8 @@ class AliasBinder {
       const auto slot = target.symbol.value - (local ? external : 0);
       Require(!writable || local, Error::kCoverage);
       Require(!local || (local_bindings && slot < local_bindings->locals.size()), Error::kCoverage);
-      Require(local || entries[first].read.has_value(), Error::kCoverage);
-      const auto& text = local ? local_bindings->locals[slot] : decoded_[NameIndex(local_names_[*entries[first].read])];
+      Require(local || (local_bindings && slot < local_bindings->imports.size() && entries[first].read.has_value()), Error::kCoverage);
+      const auto& text = local ? local_bindings->locals[slot] : local_bindings->imports[slot];
       const NameId name{result_.first_name.value + static_cast<std::uint32_t>(result_.names.size())};
       Step(text.size()); Admit(text.size(), sizeof(char16_t)); Admit(1, sizeof(char16_t));
       auto& copy = result_.names.emplace_back(text);
@@ -162,7 +160,7 @@ class AliasBinder {
       // to them as module bindings.
       const bool owned = local && input_.entry;
       result_.aliases.push_back({target, name, writable || owned ? ModuleAccess::kMutable : ModuleAccess::kReadOnly,
-          local ? local_bindings->evidence[slot] : NameEvidence::kMetadata, owned});
+          local ? local_bindings->evidence[slot] : local_bindings->import_evidence[slot], owned});
       first = end;
     }
     if (file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;

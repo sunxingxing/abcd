@@ -534,7 +534,7 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     Check(std::get<source::RecordProgramFailure>(result).kind == source::RecordProgramError::kInitializer);
     Check(unlink(path) == 0); return {};
   }
-  if (mode == FixtureCase::kBindingCollision || mode == FixtureCase::kExportCollision || mode == FixtureCase::kUnknownName) {
+  if (mode == FixtureCase::kBindingCollision || mode == FixtureCase::kExportCollision) {
     Check(std::get<source::RecordProgramFailure>(result).kind == source::RecordProgramError::kExport);
     Check(unlink(path) == 0); return {};
   }
@@ -675,7 +675,7 @@ int main(int argc, char** argv) {
     Recover(FixtureCase::kClassNamedCell, candidate); Recover(FixtureCase::kClassNamedShadow, candidate);
     Recover(FixtureCase::kClassCell, candidate); Recover(FixtureCase::kClassCellHole, candidate); Recover(FixtureCase::kClassCellUninitialized, candidate);
   }
-  Recover(FixtureCase::kUnknownName);
+  Check(!Recover(FixtureCase::kUnknownName).empty());
   Recover(FixtureCase::kClassCapture); Recover(FixtureCase::kClassFunction); Recover(FixtureCase::kFunction); Recover(FixtureCase::kCapture); Recover(FixtureCase::kLocalFunction);
   Recover(FixtureCase::kGlobal); Recover(FixtureCase::kGlobalShadow); Recover(FixtureCase::kGlobalLocalShadow);
   Recover(FixtureCase::kBranch); Recover(FixtureCase::kArmStore);

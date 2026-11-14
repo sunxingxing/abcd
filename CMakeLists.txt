@@ -537,6 +537,10 @@ if(BUILD_TESTING)
       ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_class_overwrites_test.py)
     set_tests_properties(big_class_overwrites_test PROPERTIES TIMEOUT 90)
+    add_test(NAME big_namespace_reexports_test COMMAND ${CMAKE_COMMAND} -E env
+      ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_namespace_reexports_test.py)
+    set_tests_properties(big_namespace_reexports_test PROPERTIES TIMEOUT 90)
     add_test(NAME isa_deprecated_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/deprecated_source_test.py)
     add_test(NAME isa_completion_ports_source_test COMMAND ${Python3_EXECUTABLE}

@@ -272,6 +272,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_module_captures(self):
   self.check_optional_call_fixture('phased_module_captures')
 
+ def test_namespace_reexports(self):
+  self.check_optional_call_fixture('namespace_reexports')
+
  def test_suspending_literals(self):
   self.check_optional_call_fixture('suspending_literals')
 
