@@ -916,6 +916,7 @@ class FlowBuilder {
         }
       }
     }
+    ProjectObjectInstallationActions(result, budget_);
     Resize(result.original_phases,result.original?result.original->phases.size():0);
     for(std::size_t i=0;i<result.original_phases.size();++i) {
       budget_.Step();auto& point=result.original_phases[i];point.reset();
@@ -2473,6 +2474,7 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
     }
     flow.edges.resize(retained);
     ResolveObjectInstallationActions(tree, flow, budget);
+    VerifyObjectInstallationActions(flow, budget);
     return FlowRefinement{budget.Bytes(),budget.Work()};
   }catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}

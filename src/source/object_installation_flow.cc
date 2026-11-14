@@ -171,4 +171,59 @@ void ResolveObjectInstallationActions(const FunctionTree& tree,
         observations[first] == observations[last + 1];
   }
 }
+namespace {
+FlowOriginalAction InstallationAction(const RecoveryFlow& flow, std::size_t i) {
+  const auto& ports = flow.original->object_installations;
+  const auto& port = ports.installations[i];
+  RequireTree(i < flow.object_installation_contexts.size() &&
+                  flow.object_installation_contexts[i] && port.count &&
+                  port.first <= ports.properties.size() &&
+                  port.count <= ports.properties.size() - port.first,
+              TreeStructureError::kOwnership);
+  const auto first = ports.properties[port.first].value;
+  const auto last = ports.properties[port.first + port.count - 1].value;
+  RequireTree(first < flow.property_initializers.size() &&
+                  last < flow.property_initializers.size() &&
+                  flow.property_initializers[first] &&
+                  flow.property_initializers[last],
+              TreeStructureError::kOwnership);
+  return {flow.property_initializers[first]->before,
+          flow.property_initializers[last]->normal,
+          *flow.object_installation_contexts[i]};
+}
+}  // namespace
+void ProjectObjectInstallationActions(RecoveryFlow& flow,
+                                      TreeCheckBudget& budget) {
+  if (!flow.original) return;
+  const auto& ports = flow.original->object_installations;
+  for (std::size_t i = 0; i < ports.installations.size(); ++i) {
+    budget.Step();
+    const auto definition = ports.installations[i].definition.value;
+    RequireTree(definition < flow.original_actions.size() &&
+                    !flow.original_actions[definition],
+                TreeStructureError::kOwnership);
+    flow.original_actions[definition] = InstallationAction(flow, i);
+  }
+}
+void VerifyObjectInstallationActions(const RecoveryFlow& flow,
+                                     TreeCheckBudget& budget) {
+  if (!flow.original) return;
+  const auto& ports = flow.original->object_installations;
+  for (std::size_t i = 0; i < ports.installations.size(); ++i) {
+    budget.Step();
+    RequireTree(i < flow.object_installation_ordered.size() &&
+                    flow.object_installation_ordered[i],
+                TreeStructureError::kOwnership);
+    const auto expected = InstallationAction(flow, i);
+    const auto definition = ports.installations[i].definition.value;
+    RequireTree(definition < flow.original_actions.size() &&
+                    flow.original_actions[definition],
+                TreeStructureError::kOwnership);
+    const auto& actual = *flow.original_actions[definition];
+    RequireTree(actual.before == expected.before &&
+                    actual.normal == expected.normal &&
+                    actual.exceptions == expected.exceptions,
+                TreeStructureError::kOwnership);
+  }
+}
 }  // namespace abcd::source

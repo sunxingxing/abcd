@@ -16,7 +16,7 @@
         "--output=tests/fixtures/isa/buffered_object_accessors/default.abc",
         "tests/fixtures/isa/buffered_object_accessors/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "causes": [
           {
             "domain": "abcd::source::FunctionTreeError",
@@ -233,7 +233,7 @@
         "--output=tests/fixtures/isa/buffered_object_accessors/O0.abc",
         "tests/fixtures/isa/buffered_object_accessors/source.js"
       ],
-      "expected_refusal": {
+      "prior_refusal": {
         "causes": [
           {
             "domain": "abcd::source::FunctionTreeError",

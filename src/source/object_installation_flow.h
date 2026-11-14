@@ -7,5 +7,10 @@ namespace abcd::source {
 // This does not merge actions or establish a raw Before/Commit correspondence.
 void ResolveObjectInstallationActions(const FunctionTree&, RecoveryFlow&,
                                       TreeCheckBudget&);
+// Structural candidate ports for the original installation. Source publication
+// must additionally pass VerifyObjectInstallationActions after common effect
+// refinement; initial conservative throw edges are not completion evidence.
+void ProjectObjectInstallationActions(RecoveryFlow&, TreeCheckBudget&);
+void VerifyObjectInstallationActions(const RecoveryFlow&, TreeCheckBudget&);
 }  // namespace abcd::source
 #endif
