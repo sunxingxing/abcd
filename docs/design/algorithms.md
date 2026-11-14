@@ -1,5 +1,42 @@
 # 反编译算法与性能约束
 
+### 箭头回调的词法 super（2026-11-14）
+
+VerifyFamilySuper 使用经典有限格上的单调包含约束求解（自有实现、项目许可，
+无新增依赖）：bottom、一个函数调用的 receiver 身份、unknown。每个节点最多
+变化两次；显式邻接表与有界工作队列传播。实际 capture 是双向存储别名，
+因此子函数写入也会使父绑定失去 receiver 身份；普通赋值/复制是单向值传递。
+语句和表达式的写入适配穷尽 typed variant，未知结果只产生 unknown，不能
+用节点名称或局部 opcode 模式建立身份。嵌套类的已准备成员和字段树也纳入
+同一 owner 索引；缺失的外部绑定或未闭合的类捕获能力不能证明 receiver。
+
+文件入口沿真实 FunctionCreationSite 的 kCurrentFunction home 输入和
+arrow callable 继承类 home，普通函数切断词法链。语法/操作数阶段只保留
+kLexicalClass 的条件义务，并继续核对原捕获读取和调用 Reference；完整
+family 构建以外层 class home 的 this 身份关闭义务，PreparedFamily 再核对
+实际根上下文和最终父子关系。独立函数发布仍拒绝无外层证据的 lexical home。
+
+初始化和身份是两项证明：共同 BuildRecoveryFlow/AnalyzeFlowInitializations
+检查捕获时当前 storage activation 已初始化，避免打印 super 时吞掉原
+捕获读取的 TDZ 异常。AnalyzeFlowLiveness 额外以全部捕获创建为查询根，
+仅当空声明的 undefined 定义对读取及捕获均不活跃时，才不把它加入身份
+格；源码声明、写入、异常边和作用域均不删除。两臂完成同一 receiver 写入
+可以通过共同 must/liveness 求解，不要求单一支配写入、同块或邻接布局。
+
+身份约束部分以 N 个符号/表达式、E 条值/别名边、F 棵函数树计，时间
+O(N+E+F log F)，空间 O(N+E+F)。每个需要初始化证明的函数只构建一次
+共同 completion flow；其额外成本沿用现有初始化/稀疏 liveness 的实际
+事件、边和 live-fact 成本及预算，不宣称稠密事实也是线性的。捕获查询统一
+批处理，没有逐变量 CFG 遍历。所有数组、队列、排序比较和分析 scratch
+计入预算，临时 flow 释放后归还其存储费用。
+
+当前精度界限：身份是整组写入的不变量，尚不使用跨调用的返回值摘要；
+创建时尚未初始化、但仅在稍后初始化后才调用的回调，仍需调用时序证明。
+只允许省略已证明等于 lexical this 的单个捕获绑定读取，带效果的任意
+receiver 表达式不能无声消失。这些是当前表示/证明能力限制，不是语言禁令。
+对 computed super key 和 store RHS 的原异常顺序条件保持不变。
+
+
 本专项设计落实根目录 [AGENTS.md](../../AGENTS.md) 的算法、类型、性能与测试规则。
 属于方案审阅内容，尚未实现或测量。
 

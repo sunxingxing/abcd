@@ -240,7 +240,7 @@ target_sources(abcd_source PRIVATE src/source/capture_cells.cc)
 target_sources(abcd_source PRIVATE src/source/capture_evaluation.cc)
 target_sources(abcd_source PRIVATE src/source/capture_tree.cc)
 target_sources(abcd_source PRIVATE src/source/capture_aliases.cc)
-target_sources(abcd_source PRIVATE src/source/function_family.cc)
+target_sources(abcd_source PRIVATE src/source/function_family.cc src/source/lexical_super.cc)
 target_sources(abcd_source PRIVATE src/source/family_enclosure.cc src/source/class_names.cc)
 target_sources(abcd_source PRIVATE src/source/family_writes.cc src/source/lexical_stores.cc)
 target_sources(abcd_source PRIVATE src/source/function_file.cc src/source/instance_initialization.cc src/source/array_pattern_normalize.cc src/source/protocol_rebase.cc)
@@ -525,6 +525,10 @@ if(BUILD_TESTING)
       ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_decision_prefix_test.py)
     set_tests_properties(big_decision_prefix_test PROPERTIES TIMEOUT 90)
+    add_test(NAME big_lexical_super_test COMMAND ${CMAKE_COMMAND} -E env
+      ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_lexical_super_test.py)
+    set_tests_properties(big_lexical_super_test PROPERTIES TIMEOUT 90)
     add_test(NAME isa_deprecated_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/deprecated_source_test.py)
     add_test(NAME isa_completion_ports_source_test COMMAND ${Python3_EXECUTABLE}
@@ -771,6 +775,9 @@ if(BUILD_TESTING)
     add_test(NAME grouping_print_node_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/grouping_print.mjs $<TARGET_FILE:grouping_print_test>)
   endif()
+  add_executable(lexical_super_test tests/unit/source/lexical_super_test.cc)
+  target_link_libraries(lexical_super_test PRIVATE abcd_source)
+  add_test(NAME lexical_super_test COMMAND lexical_super_test)
   add_executable(grouping_family_test tests/unit/source/grouping_family_test.cc)
   target_link_libraries(grouping_family_test PRIVATE abcd_source abcd_json)
   add_test(NAME grouping_family_test COMMAND grouping_family_test)
