@@ -36,12 +36,15 @@ inline bool IsReceiverOperand(const analysis::ValueProgram& graph, const analysi
 }
 // A direct initialized receiver field is an ordered definition, not a fresh
 // object-literal property. Syntax must preserve DefineOwnProperty semantics.
-inline bool IsReceiverField(const analysis::ValueProgram& graph, const analysis::ValueOp& op) {
+inline bool IsReceiverField(const analysis::ValueProgram& graph, const analysis::ValueOp& op,
+    std::span<const analysis::ValueId> aliases = {}) {
   const auto* field = std::get_if<analysis::ValueOwnWrite>(&op.operation);
   if (!graph.phases.empty() || !field || field->kind != analysis::OwnWriteKind::kDefineField ||
       op.use_count != 2 || op.first_use.value >= graph.uses.size()) return false;
   const auto& base = graph.uses[op.first_use.value];
-  return base.role == analysis::OperandRole::kBase && IsReceiverOperand(graph, base.operand);
+  if (base.role != analysis::OperandRole::kBase) return false;
+  const auto* value = std::get_if<analysis::ValueId>(&base.operand);
+  return value && IsReceiverOperand(graph, aliases.empty() ? base.operand : analysis::ValueOperand{aliases[value->value]});
 }
 enum class LiteralForm : std::uint8_t { kExpression, kStatements };
 struct ObjectInit {

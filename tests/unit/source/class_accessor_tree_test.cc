@@ -22,7 +22,7 @@ void Check(bool ok, const std::source_location& at = std::source_location::curre
   if (!ok) { std::cerr << "accessor tree check " << at.line() << '\n'; std::abort(); }
 }
 enum class ObserverFlow { kSameBlock, kSplit, kSelection, kInstallSplit, kInstallDiamond, kReverseInstall, kInitializerSplit, kInitializerDiamond, kInitializerReverse };
-enum class FieldBody { kSameBlock, kSplit, kReverse, kReverseString, kCompoundSplit, kCompoundReverse };
+enum class FieldBody { kSameBlock, kSplit, kReverse, kReverseString, kCompoundSplit, kCompoundReverse, kCellSplit, kCellReverse };
 enum class PrototypeRead { kNone, kNamed, kComputed };
 std::string Recover(bool is_static, bool return_prototype = false, int ordinary_parity = -1,
     bool async_method = false, abc::ProfileId profile = abc::ProfileId::kDynamic1206,
@@ -211,9 +211,11 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     if (field_body != FieldBody::kSameBlock) {
       const bool string_value = field_body == FieldBody::kReverseString;
       const bool compound = field_body == FieldBody::kCompoundSplit || field_body == FieldBody::kCompoundReverse;
+      const bool receiver_cell = field_body == FieldBody::kCellSplit || field_body == FieldBody::kCellReverse;
       const auto packet = [&](std::uint8_t key, std::uint8_t value) {
         std::vector<std::uint8_t> data;
-        if (frame_this) data.push_back(opcode(abc::Opcode::kLDTHIS));
+        if (receiver_cell) data = {opcode(abc::Opcode::kLDLEXVAR_IMM4_IMM4), 0};
+        else if (frame_this) data.push_back(opcode(abc::Opcode::kLDTHIS));
         else data.insert(data.end(), {opcode(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(string_value || compound ? 4 : 3)});
         data.insert(data.end(), {opcode(abc::Opcode::kSTA_V8), 0,
           opcode(abc::Opcode::kLDA_V8), 0, opcode(abc::Opcode::kSTA_V8), 0,
@@ -243,7 +245,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
         second.insert(second.begin()+at, {opcode(abc::Opcode::kLDA_V8), 1});
       }
       std::vector<std::uint8_t> data;
-      if (field_body == FieldBody::kSplit || field_body == FieldBody::kCompoundSplit) {
+      if (field_body == FieldBody::kSplit || field_body == FieldBody::kCompoundSplit || field_body == FieldBody::kCellSplit) {
         data = first; data.insert(data.end(), {opcode(abc::Opcode::kJMP_IMM8), 2});
         data.insert(data.end(), second.begin(), second.end());
       } else {
@@ -256,6 +258,14 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
         const auto to_second = data.size(); data.insert(data.end(), {opcode(abc::Opcode::kJMP_IMM8),
           static_cast<std::uint8_t>(static_cast<std::ptrdiff_t>(second_at)-static_cast<std::ptrdiff_t>(to_second))});
         data[to_return+1] = static_cast<std::uint8_t>(data.size()-to_return);
+      }
+      if (receiver_cell) {
+        const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 3,
+            {.this_slot = true, .new_target_slot = true, .function_slot = true}));
+        std::vector<std::uint8_t> prefix{opcode(abc::Opcode::kNEWLEXENV_IMM8), 1,
+            opcode(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(frame.this_value->value)};
+        prefix.insert(prefix.end(), {opcode(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0});
+        data.insert(data.begin(), prefix.begin(), prefix.end());
       }
       data.push_back(opcode(abc::Opcode::kRETURNUNDEFINED));
       index.methods[2].code = body(kInitializerCode, string_value || compound ? 2 : 1, 3, std::move(data));
@@ -936,6 +946,11 @@ int main(int argc, char** argv) {
             for (const bool self : {false, true})
               std::cout << nlohmann::json{{"self", self}, {"fields", true}, {"string_value", body == FieldBody::kReverseString}, {"source", Recover(true, false, -1, false, profile,
                   false, true, false, outer, self, frame, body)}} << '\n';
+    for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+      for (const auto outer : {ObserverFlow::kInitializerSplit, ObserverFlow::kInitializerDiamond, ObserverFlow::kInitializerReverse})
+        for (const auto body : {FieldBody::kCellSplit, FieldBody::kCellReverse})
+          std::cout << nlohmann::json{{"self", false}, {"fields", true}, {"source", Recover(true, false, -1, false, profile,
+              false, true, false, outer, false, false, body)}} << '\n';
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--frame-initializers-json") {

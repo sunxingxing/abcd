@@ -1630,7 +1630,7 @@ class ForestBuilder {
         Require(name && name->value < constants_.name_count, Error::kConstant);
         if (IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, id))
           return Add(AssignmentExpr{MemberTarget{operands[0], *name}, operands[1]}, origin);
-        Require(IsReceiverField(graph_, op), Error::kUnsupportedOperation);
+        Require(IsReceiverField(graph_, op, evaluation_.aliases), Error::kUnsupportedOperation);
         return Add(FieldDefinitionExpr{operands[0], *name, operands[1]}, origin);
       }
       else {

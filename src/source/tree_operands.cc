@@ -841,7 +841,7 @@ class OperandCheck {
             InputAt(0, member->base); InputAt(1, assignment.value);
             return;
           }
-          if (IsReceiverField(graph_, op)) {
+          if (IsReceiverField(graph_, op, evaluation_.aliases)) {
             const auto& field = Node<FieldDefinitionExpr>(expression);
             original_.operations[i].intrinsic_expression=expression;
             const auto* name = std::get_if<NameId>(&constants_.operations[i]);

@@ -17,7 +17,8 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
 // Internal, after fresh availability/use checking and liveness projection.
 // Changes only the local plan under construction; discard it on failure.
 [[nodiscard]] std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
-    const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget);
+    const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget,
+    const CellEvaluation* literal_cells = nullptr);
 // Checks local copy equations/flat roots and independently recomputes anchored
 // phi/copy SCC identities against the original graph. No layout certificates.
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
