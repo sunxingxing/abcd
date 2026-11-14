@@ -205,10 +205,15 @@ struct OriginalExceptionRegion {
 };
 // Invocation-only input is retained separately from the initialized-formal
 // residual. Raw argument and body entry are different value identities.
+struct OriginalParameterFunction {
+  FunctionOwnerId child;
+  std::vector<SymbolId> captures;
+};
 struct OriginalParameterDefault {
   CellParameterDefault proof;
   ExprId initializer;
-  SymbolId parameter, outer;
+  SymbolId parameter;
+  std::variant<SymbolId, OriginalParameterFunction> source;
 };
 struct OriginalParameterDefaults {
   std::shared_ptr<const analysis::ValueProgram> input;
