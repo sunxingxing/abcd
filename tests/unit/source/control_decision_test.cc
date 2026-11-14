@@ -213,6 +213,47 @@ void Kept() {
     assert(plan.edges[e].placement == (e == 4 ? EdgePlacement::kJoin : e % 2 ? EdgePlacement::kFallthrough : EdgePlacement::kTaken));
   }
 }
+void NormalSharedPorts() {
+  std::uint64_t previous=0;
+  for(const auto count:{2U,200U,201U,400U,800U})for(const bool reverse:{false,true})
+      for(const bool split:{false,true})for(const bool mixed:{false,true}) {
+    const auto shared=count,fallback=count+1,port=count+2,abrupt=count+3;
+    std::vector<Targets> edges(count+4);
+    for(std::uint32_t i=0;i<count;++i) {
+      edges[i]={shared,i+1==count ? fallback : i+1};
+      if(reverse)std::swap(edges[i][0],edges[i][1]);
+    }
+    edges[shared]=mixed ? Targets{port,abrupt} : Targets{port,{}};
+    if(!mixed)edges[fallback]={abrupt,{}};
+    auto graph=Graph(edges);if(split)graph=Split(graph);
+    const ControlGraphView original(graph);
+    std::vector<ControlVertex> nodes;std::vector<ControlLink> arcs;
+    for(std::uint32_t n=0;n<original.NodeCount();++n)nodes.push_back(original.Node({n}));
+    for(std::uint32_t e=0;e<original.ArcCount();++e)arcs.push_back(original.Arc({e}));
+    nodes[port].termination=ControlTermination::kNormal;
+    const ControlGraphView view(ControlProjection{graph.revision,graph.cfg_revision,nodes,arcs});
+    const ControlId root{0};const analysis::SemanticBudget limit;
+    const auto run=[&](analysis::SemanticBudget budget) {
+      ControlQuota quota(budget);const auto plan=BuildControlSkeleton(view,{&root,1},quota);
+      VerifyControlSkeleton(view,{&root,1},plan,quota);
+      const ScopedControlEntry entry{{root.value},{}};
+      VerifyControlRegions(view,{&entry,1},plan,quota);
+      return quota.Remaining();
+    };
+    const auto remaining=run(limit);
+    const analysis::SemanticBudget exact{limit.bytes-remaining.bytes,limit.work-remaining.work};
+    run(exact);
+    for(const bool bytes:{false,true}) {
+      auto short_budget=exact;if(bytes)--short_budget.bytes;else --short_budget.work;
+      bool rejected=false;try{run(short_budget);}catch(ControlError error){rejected=error==(bytes?ControlError::kResourceLimit:ControlError::kWorkLimit);}
+      assert(rejected);
+    }
+    if(!reverse && !split && !mixed) {
+      if(count==400 || count==800)assert(exact.work<3*previous);
+      previous=exact.work;
+    }
+  }
+}
 void Bytes() {
   for (const auto count : {200U,201U,400U,800U}) {
     const auto graph = Decision(count).graph; auto quota = analysis::SemanticBudget{};
@@ -228,4 +269,4 @@ void Bytes() {
   }
 }
 }
-int main() { Kept(); Negative(); Positive(); Bytes(); }
+int main() { Kept(); Negative(); Positive(); NormalSharedPorts(); Bytes(); }

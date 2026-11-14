@@ -518,11 +518,11 @@ class ControlBuilder {
           if (refined_ && private_terminal_[other] && !closed_suffix_[shared]) continue;
           const auto common = Common(shared, other);
           // With no common follow, the other arm serves as the lexical
-          // continuation. In a try projection where both arms reach a normal
-          // port (the try's normal exit), the shared arm cannot run on into the
-          // other: the decision then has no join and the other arm is its else.
-          const bool open = common == exit_ && graph_.Kind() == ControlViewKind::kProjection &&
-              normal_ports_[shared] && normal_ports_[other];
+          // continuation only if the shared arm cannot fall through. A path
+          // ending at a normal port must not execute the fallback, even when
+          // the fallback itself returns/throws. With no common follow, retain
+          // both arms as an if/else rather than inventing an early completion.
+          const bool open = common == exit_ && normal_ports_[shared];
           const auto join = tail && tail->evaluate.value == other &&
               tail->evaluate_on_taken == (c != 0) ? tail->join :
               ControlId{static_cast<std::uint32_t>(common != exit_ ? common : open ? exit_ : other)};
