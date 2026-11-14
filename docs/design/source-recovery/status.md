@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## WakeSchemeInterceptor 完整输出与正常完成路径证明（2026-11-14）
+
+- WakeSchemeInterceptor（4412411）现完整输出。28 条定向记录为
+  **26 完整 / 2 拒绝**，原有 25 份源码逐字节不变，15 份 mjs 通过
+  Node --check。WindowSizeClass、Network 的外层失败报告与基线一致。
+  WindowSizeClass 的外层 ClassSelfError 与此前调试定位到的 initializer
+  LiteralError 是不同层级的证据，不能据报告位置差异认定回退。
+- Wake 方法 4414064 PC195 的成员引用失败是后续控制流降级的连带结果：
+  共享分支存在提前 return，原检查要求所有路径仍经过 lexical stop，
+  导致整个方法使用 forward regions，较早的可选实参失去 selection 恢复。
+  不改成员调用检查，改为分别证明到达 follow 与正常完成路径的归属。
+- 保留原 all-path 后支配树，新增按正常/未知出口可达性索引的 DAG 后支配树；
+  return/throw-only 后继不参与正常完成的 LCA。共同所有权、原始边、
+  独立 verifier 均保留。开放 decision 同时检查 shared 与 fallback。
+  正常出口 follow 补全仅在原有两个布局提案发生所有权冲突后尝试，
+  已成功布局不受影响；不重试失败 verifier，不复制/删除原块。
+- 新增 abrupt_decision_call，default/O0/API12/API12-O0 全部完整输出；
+  冻结 6687c873 CLI 四配置均 CallReferenceError:kNotInline。
+  每配置 864 项 Node 观察和 3 个源码变异，覆盖 getter 顺序、实参、this、
+  提前返回和逐观察点异常。原生覆盖 2/200/201/400/800、反向边、拆分边、
+  abrupt/正常 follow、伪造正常旁路、精确及少一内存/工作预算与几何增长。
+- 重建后的控制流 CTest **4/4（2.53s）**；固定编译套件 **36/36（62.192s）**。
+  全量 big/语料/RSS 继续暂停；这些结果不是整应用运行或全量完成证明。
+  本轮证据 build/review/codex-wake-reference/：control-probe.log、before.json、
+  build-ordered.log、ctest-ordered.log、fixed-ordered.log、accepted-batch/manifest.json、
+  comparison-accepted.json。总目标仍进行中，下一项为 WindowSizeClass 的
+  initializer receiver/captured-cell 证明，再处理 Network 的 internal-value 拒绝。
+
 ## 正常 try 出口与提前返回的分支布局（2026-11-14）
 
 - WakeSchemeInterceptor 原失败并非异常区域入口发现失败：实际由

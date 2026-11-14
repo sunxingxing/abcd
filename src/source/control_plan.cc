@@ -62,14 +62,29 @@ class ControlBuilder {
     // region census may expose a shared abrupt tail hidden by the old
     // single-predecessor summary. Refine follows before final verification;
     // never retry a failed verifier or delete/duplicate an original vertex.
-    if (const auto conflict = Regions()) {
-      if (!RefineSharedTerminals(conflict->control.node.node)) throw *conflict;
+    auto conflict = Regions();
+    const auto retry = [&] {
       for (std::size_t i = 0; i < exit_; ++i) {
         quota_.Work(); owned_[i] = 0; decisions_[i].reset();
         plan_.nodes[i] = ControlNode{{static_cast<std::uint32_t>(i)}, {}, {}, {}, {}};
       }
       Postdominators(); CompleteFollows(); Decisions();
-      if (const auto refined = Regions()) throw *refined;
+      return Regions();
+    };
+    if (conflict && RefineSharedTerminals(conflict->control.node.node)) conflict = retry();
+    if (conflict) {
+      for (std::size_t i = 0; i < exit_; ++i) {
+        quota_.Work();
+        if (normal_ports_[i] && graph_.Node({static_cast<std::uint32_t>(i)}).arc_count) {
+          completion_follows_ = true; break;
+        }
+      }
+      if (completion_follows_) {
+        // Preserve both successful old passes. Completion follows are a
+        // separate proposal, not mixed with shared-abrupt layout preferences.
+        refined_ = false; conflict = retry();
+      }
+      if (conflict) throw *conflict;
     }
     plan_.allocated_bytes = plan_.nodes.capacity() * sizeof(ControlNode) +
                             plan_.edges.capacity() * sizeof(PlacedEdge);
@@ -327,6 +342,11 @@ class ControlBuilder {
         join = Common(a, b);
         if (join == exit_ && shared_continuations_[id]) join = shared_continuations_[id]->value;
       }
+      // A normal completion follow is also valid when other paths return or
+      // throw. Keep existing concrete preferences; refine only a virtual exit.
+      if (completion_follows_ && join == exit_ && normal_ports_[id] && block.arc_count) {
+        IndexNormalCompletions(); join = completion_up_[id * levels_];
+      }
       parent_[id] = join; depth_[id] = depth_[join] + 1;
       up_[static_cast<std::size_t>(id) * levels_] = join;
       for (std::size_t level = 1; level < levels_; ++level) {
@@ -535,6 +555,45 @@ class ControlBuilder {
       }
     }
   }
+  void IndexNormalCompletions() {
+    // On the verified DAG, a path avoiding stop may end abruptly, but may not
+    // escape through a normal/unknown port. Postdominate only paths reaching
+    // such ports; abrupt-only successors are the meet identity. This is a
+    // completion proof, not permission to duplicate shared effects: Regions
+    // and the independent verifier still check every original edge and owner.
+    // Build once lazily, O((V+E) log V), rather than walk a suffix per decision.
+    if (completion_up_.empty()) {
+      quota_.Size(completion_depth_, exit_ + 1);
+      quota_.Size(completion_up_, (exit_ + 1) * levels_);
+      for (std::size_t level = 0; level < levels_; ++level) {
+        quota_.Work(); completion_up_[exit_ * levels_ + level] = exit_;
+      }
+      for (std::size_t i = exit_; i-- > 0;) {
+        quota_.Work(); const auto id = order_[i];
+        if (!normal_ports_[id]) continue;
+        const auto node = graph_.Node({id});
+        std::optional<std::uint32_t> parent;
+        for (std::uint8_t e = 0; e < node.arc_count; ++e) {
+          quota_.Work(); const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
+          if (normal_ports_[target]) parent = parent ?
+              TreeCommon(*parent, target, completion_depth_, completion_up_) : target;
+        }
+        const auto next = parent.value_or(static_cast<std::uint32_t>(exit_));
+        completion_depth_[id] = completion_depth_[next] + 1;
+        completion_up_[id * levels_] = next;
+        for (std::size_t level = 1; level < levels_; ++level) {
+          quota_.Work(); completion_up_[id * levels_ + level] =
+              completion_up_[completion_up_[id * levels_ + level - 1] * levels_ + level - 1];
+        }
+      }
+    }
+  }
+  bool NormalCompletionReaches(std::uint32_t start, std::uint32_t stop) {
+    if (!normal_ports_[start]) return true;
+    if (!normal_ports_[stop]) return false;
+    IndexNormalCompletions();
+    return TreeCommon(start, stop, completion_depth_, completion_up_) == stop;
+  }
   std::uint32_t DecisionJoin(std::uint32_t id, const RegionTask& task) {
     const auto& candidate = *decisions_[id];
     const auto old = candidate.join.value;
@@ -545,8 +604,10 @@ class ControlBuilder {
     // is committed. All other decisions retain their exact old choice. Prefix
     // entry/edge evidence comes from discovery; the independent region checker
     // rechecks every edge, scope and completion, not these summary flags.
-    if (task.stop == exit_ || old != tail.fallback.value || !private_terminal_[old] ||
-        TreeCommon(old, task.stop, dom_depth_, dom_up_) == old) return old;
+    if (task.stop == exit_ || (old != exit_ &&
+        (old != tail.fallback.value || !private_terminal_[old] ||
+         TreeCommon(old, task.stop, dom_depth_, dom_up_) == old))) return old;
+    if (old == exit_ && !NormalCompletionReaches(tail.fallback.value, task.stop)) return old;
     const auto refuse = [&](DecisionContinuationError reason, std::uint32_t witness) {
       // For this typed cause, current is the proposed arm and previous is the
       // enclosing region, not a claim that either has already acquired nodes.
@@ -555,7 +616,10 @@ class ControlBuilder {
            DecisionContinuationEvidence{Location(id), Location(tail.predicate.value), Location(shared),
                Location(tail.fallback.value), Location(old), Location(task.stop), Location(witness)}}};
     };
-    if (TreeCommon(task.stop, shared, post_depth_, post_up_) == task.stop) {
+    const bool reaches = TreeCommon(task.stop, shared, post_depth_, post_up_) == task.stop;
+    const bool completes = !reaches && Common(shared, task.stop) == task.stop &&
+        NormalCompletionReaches(shared, task.stop);
+    if (reaches || completes) {
       // Recheck each discovered condition's shared edge and the chain's final
       // fallback before committing this maximal decision. Prefix ownership is
       // certified independently by VerifyControlRegions before publication.
@@ -570,7 +634,7 @@ class ControlBuilder {
             graph_.Arc({p.first_arc.value + (d.shared_on_taken ? 0U : 1U)}).target.value != shared)
           refuse(DecisionContinuationError::kPrefix, predicate);
         if (!decisions_[predicate] && (predicate != tail.predicate.value ||
-            graph_.Arc({p.first_arc.value + (d.shared_on_taken ? 1U : 0U)}).target.value != old))
+            graph_.Arc({p.first_arc.value + (d.shared_on_taken ? 1U : 0U)}).target.value != tail.fallback.value))
           refuse(DecisionContinuationError::kPrefix, predicate);
         part = predicate;
       }
@@ -578,7 +642,8 @@ class ControlBuilder {
     }
     // Follow ancestry supplies a concrete reachable-stop witness, but does not
     // prove all paths reach it. Never substitute it for actual postdominance.
-    if (Common(shared, task.stop) == task.stop) refuse(DecisionContinuationError::kPostdominator, task.stop);
+    if (old != exit_ && Common(shared, task.stop) == task.stop)
+      refuse(DecisionContinuationError::kPostdominator, task.stop);
     return old;
   }
   ControlLocation Location(std::uint32_t id) const { return {id, ControlOriginKind::kBlock, id}; }
@@ -735,6 +800,7 @@ class ControlBuilder {
     return {};
   }
   bool refined_ = false;
+  bool completion_follows_ = false;
   ControlGraphView graph_;
   std::span<const ControlId> entries_;
   ControlQuota& quota_;
@@ -743,6 +809,7 @@ class ControlBuilder {
   ControlPlan plan_;
   std::vector<std::uint32_t> indegree_, order_, parent_, depth_, up_;
   std::vector<std::uint32_t> dom_depth_, dom_up_, post_depth_, post_up_;
+  std::vector<std::uint32_t> completion_depth_, completion_up_;
   std::vector<std::uint8_t> owned_, shared_terminal_, closed_suffix_, private_terminal_, straight_terminal_, all_abrupt_;
   // Some path reaches a normal termination port (a try's normal exit) inside
   // this view; such a port only ends its region, it cannot run into a follow.

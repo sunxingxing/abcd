@@ -1,5 +1,4 @@
 #include "../../../src/source/control_skeleton.h"
-#include "../../../src/source/control_skeleton.h"
 #include "../../../src/source/control_failure_json.h"
 #include "../../../src/source/family_route_failure.h"
 
@@ -135,16 +134,19 @@ void Negative() {
   const auto continuing_plan = std::get<ControlPlan>(BuildControlPlan(continues));
   assert(std::holds_alternative<std::uint64_t>(VerifyControlPlan(continues, continuing_plan)));
 
-  // Some continuing paths return before T. Lexical follow reaches T, but real
-  // postdominance does not. The structured candidate still refuses that proof;
-  // the general DAG fallback retains all paths through explicit region exits.
+  // An abrupt bypass is legal, but replacing it with a normal/unknown port
+  // must still refuse the structured continuation proof.
   auto bypass = Graph({{{6,1}}, {{4,2}}, {{4,3}}, {}, {{7,5}}, {}, {}, {{6,{}}}});
   for (std::uint32_t i = 0; i < bypass.ops.size(); ++i) {
     bypass.ops[i].origin = {i}; bypass.origins.push_back({{i}, {i + 20}, abc::CodeOffset{i + 120}});
   }
   const auto recovered=std::get<ControlPlan>(BuildControlPlan(bypass));
-  assert(recovered.forward_regions && std::holds_alternative<std::uint64_t>(VerifyControlPlan(bypass,recovered)));
-  const auto failure=[&]() -> ControlFailure {
+  assert(!recovered.forward_regions && std::holds_alternative<std::uint64_t>(VerifyControlPlan(bypass,recovered)));
+  bypass.ops[bypass.blocks[5].first_op.value].operation = analysis::ValueNop{};
+  Rejected(bypass, recovered);
+  const auto ports=std::get<ControlPlan>(BuildControlPlan(bypass));
+  assert(ports.forward_regions && std::holds_alternative<std::uint64_t>(VerifyControlPlan(bypass,ports)));
+  const auto refusal=[&]() -> ControlFailure {
     ControlQuota quota({});const ControlId entry{0};
     try {(void)BuildControlSkeleton(bypass,{&entry,1},quota);}
     catch(ControlFailure failure) {
@@ -158,11 +160,18 @@ void Negative() {
     }
     std::abort();
   }();
-  assert(std::get<DecisionContinuationError>(failure.cause) == DecisionContinuationError::kPostdominator);
-  assert(failure.control.decision && failure.control.decision->entry.node == 1 &&
-      failure.control.decision->predicate.node == 2 && failure.control.decision->shared.node == 4 &&
-      failure.control.decision->fallback.node == 3 && failure.control.decision->old_join.node == 3 &&
-      failure.control.decision->enclosing_stop.node == 6 && failure.control.decision->witness.node == 6);
+  assert(refusal.kind == ControlError::kCrossEntry);
+  // Serialization/routing also retains the typed continuation diagnostic,
+  // independently of which earlier ownership check rejects this normal port.
+  const auto location = [](std::uint32_t id) {
+    return ControlLocation{id, ControlOriginKind::kBlock, id};
+  };
+  ControlFailure failure{ControlError::kCrossEntry, DecisionContinuationError::kPostdominator,
+      {location(6), {}, {location(4), location(3)}, {location(1), location(6)},
+       DecisionContinuationEvidence{location(1), location(2), location(4), location(3),
+           location(3), location(6), location(6)}}};
+  failure.control.node.pc = abc::CodeOffset{122};
+  failure.control.node.working_pc = abc::CodeOffset{22};
   assert(failure.control.node.pc == abc::CodeOffset{122} && failure.control.node.working_pc == abc::CodeOffset{22});
   FailureCauseChain causes; CollectFailureCauses(failure, causes);
   assert(causes.View().size() == 2 && causes.View().back().domain == FailureDomain<DecisionContinuationError>());
@@ -190,6 +199,49 @@ void Negative() {
   });
   assert(mapped.decision->predicate.pc->value == 102 && mapped.decision->enclosing_stop.working_pc->value == 16);
   assert(ParseControlJson(ControlJson(mapped)) == mapped);
+}
+void AbruptContinuations() {
+  std::uint64_t previous = 0;
+  for (const auto count : {2U, 200U, 201U, 400U, 800U}) {
+    for (const bool reverse : {false, true}) for (const bool normal_stop : {false, true}) {
+      const auto test = Decision(count, reverse);
+      std::vector<Targets> edges(test.graph.blocks.size() + 1);
+      for (const auto& edge : test.graph.edges) edges[edge.source.value][edge.successor] = edge.target.value;
+      const auto abrupt = static_cast<std::uint32_t>(edges.size() - 1);
+      edges[test.shared + 1][0] = abrupt;
+      auto graph = Graph(edges);
+      if (normal_stop) graph.ops[graph.blocks[test.stop].first_op.value].operation = analysis::ValueNop{};
+      const auto built = BuildControlPlan(graph);
+      assert(std::holds_alternative<ControlPlan>(built));
+      const auto& plan = std::get<ControlPlan>(built);
+      assert(!plan.forward_regions && plan.nodes[1].decision->join == ControlId{test.stop});
+      assert(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, plan)));
+      auto bad = graph;
+      bad.ops[bad.blocks[abrupt].first_op.value].operation = analysis::ValueNop{};
+      Rejected(bad, plan); // A normal exit cannot inherit an abrupt bypass's proof.
+      auto split = Split(graph);
+      if (normal_stop) split.ops[split.blocks[test.stop].first_op.value].operation = analysis::ValueNop{};
+      const auto split_plan = std::get<ControlPlan>(BuildControlPlan(split));
+      assert(!split_plan.forward_regions &&
+          std::holds_alternative<std::uint64_t>(VerifyControlPlan(split, split_plan)));
+      auto budget = analysis::SemanticBudget{}; budget.work = plan.work;
+      assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph, budget)));
+      --budget.work;
+      assert(ControlResultError(BuildControlPlan(graph, budget)) == ControlError::kWorkLimit);
+      if (!reverse && normal_stop) {
+        if (count >= 400) assert(plan.work < previous * 3);
+        previous = plan.work;
+        ControlQuota exact({}); const ControlId entry{0};
+        (void)BuildControlSkeleton(graph, {&entry, 1}, exact);
+        budget = {}; budget.bytes -= exact.Remaining().bytes;
+        ControlQuota enough(budget); (void)BuildControlSkeleton(graph, {&entry, 1}, enough);
+        --budget.bytes; bool refused = false;
+        try { ControlQuota short_quota(budget); (void)BuildControlSkeleton(graph, {&entry, 1}, short_quota); }
+        catch (ControlError error) { refused = error == ControlError::kResourceLimit; }
+        assert(refused);
+      }
+    }
+  }
 }
 void Kept() {
   // Exact old layout: shared body joins the common normal suffix, so nothing is
@@ -269,4 +321,4 @@ void Bytes() {
   }
 }
 }
-int main() { Kept(); Negative(); Positive(); NormalSharedPorts(); Bytes(); }
+int main() { Kept(); Negative(); Positive(); AbruptContinuations(); NormalSharedPorts(); Bytes(); }
