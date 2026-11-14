@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## LazyArray晚合流展开的复现与边界（2026-11-14）
+
+- 当前目标实体4380458/方法4381330仍拒绝ArrayInitializationError::kOperand。
+  临时只读诊断定位到数组allocation op11/PC27的输入value8，定义为phi；
+  ArrayInitialization::Operands要求晚于分配的输入有OpResult/eager树，
+  在效果顺序验证之前拒绝。不是已证明错误的opcode或寄存器特例。
+  临时诊断代码已撤回，abc_structure已重建为正常生产代码。
+- 新conditional_spread_operand源码/ABC对直接复现晚phi展开，并增加
+  选中分支回调、前缀和尾部回调。default/O0为ABC24，API12 default/O0
+  为12.0.2；四者都复现同一typed拒绝，编译器及源码/ABC SHA固定。
+- 独立Node模型手动驱动迭代器协议，528个场景覆盖undefined-only默认、
+  null/非可迭代、空洞数组、Unicode、iterator/next/done/value getter、
+  receiver、分支惰性、尾部顺序及异常身份；四个mutant均被识别。
+  当前decompiled=false，只是source oracle及明确拒绝回归，不是恢复完成。
+- 下一步需要组合共同条件区域/值可用性与数组初始化证明：当前数组证明
+  早于BuildPhaseSelectionOperands/ComposePhaseExpressions，不能把晚phi
+  谎称为allocation处已可用，也不能用eager两臂或忽略分支效果绕过。
+  详见tests/fixtures/isa/conditional_spread_operand/README.md。
+- 新专项1/1（0.180s），固定编译回归24/24（55.965s）通过；其中新专项
+  当前验证source oracle和四份拒绝记录，成功恢复后自动要求源码差分。
+- 证据build/review/codex-big-object-accessors/lazyarray-diagnostic2.log、
+  conditional-spread-baseline.json、conditional-spread-compiled.log及
+  conditional-spread-fixed.log。未恢复全量big/RSS/暂停语料，定向8/12
+  仍是上一轮结果，本轮生产语义没有改变。
+
 ## 对象安装完成对应与ThemeManager源码（2026-11-14）
 
 - 原操作数阶段的统一拒绝已替换为组合证明：保留全部属性清单，

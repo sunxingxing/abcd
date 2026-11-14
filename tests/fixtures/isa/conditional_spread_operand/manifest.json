@@ -1,0 +1,121 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/conditional_spread_operand/default.abc",
+      "source": "tests/fixtures/isa/conditional_spread_operand/source.js",
+      "sha256": "f7a82bdbd02d948ba466ed3bf81ba6831dac8e150f4ad0aeaa32b3dc65068201",
+      "source_sha256": "50eca7cfa2aa18aab2ead632a6b4b9159e58e69c0045e5307964120b2c7d42b9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_spread_operand",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/conditional_spread_operand/default.abc",
+        "tests/fixtures/isa/conditional_spread_operand/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::ArrayInitializationError",
+            "value": 10
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 405,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/conditional_spread_operand/O0.abc",
+      "source": "tests/fixtures/isa/conditional_spread_operand/source.js",
+      "sha256": "a327eb27695a093b422e1ca9e6babb6894d2feb36e4320059544686a026b404a",
+      "source_sha256": "50eca7cfa2aa18aab2ead632a6b4b9159e58e69c0045e5307964120b2c7d42b9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_spread_operand",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/conditional_spread_operand/O0.abc",
+        "tests/fixtures/isa/conditional_spread_operand/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::ArrayInitializationError",
+            "value": 10
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 405,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/conditional_spread_operand/api12-default.abc",
+      "source": "tests/fixtures/isa/conditional_spread_operand/source.js",
+      "sha256": "fdc12c48d948be84781be8b29c775b64709e34c3bf81a28bb455bba2db5f9ecc",
+      "source_sha256": "50eca7cfa2aa18aab2ead632a6b4b9159e58e69c0045e5307964120b2c7d42b9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_spread_operand",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/conditional_spread_operand/api12-default.abc",
+        "tests/fixtures/isa/conditional_spread_operand/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::ArrayInitializationError",
+            "value": 10
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 345,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/conditional_spread_operand/api12-O0.abc",
+      "source": "tests/fixtures/isa/conditional_spread_operand/source.js",
+      "sha256": "7142a5dad19a9b9d98d0f77e5674f8dfc6fd7c0ef68e939aeeb1b3032388d145",
+      "source_sha256": "50eca7cfa2aa18aab2ead632a6b4b9159e58e69c0045e5307964120b2c7d42b9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_spread_operand",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/conditional_spread_operand/api12-O0.abc",
+        "tests/fixtures/isa/conditional_spread_operand/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::ArrayInitializationError",
+            "value": 10
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 345,
+        "reason": "tree_stage"
+      }
+    }
+  ]
+}
