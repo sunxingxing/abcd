@@ -34,7 +34,7 @@ class SiteScan {
     }, result);
     Fail(Error::kMalformedCreation);
   }
-  // Visits (caller, pc, creation, literal target, property, tag). Instruction
+  // Visits (caller, pc, creation, literal target, property, tag, buffer). Instruction
   // creations carry no literal target. Unreadable or non-object-shaped literals
   // are skipped: ReadObjectBuffer independently refuses them at their creation.
   template <class Visit> void Scan(const corpus::AbcFile& file, const abc::Header& header,
@@ -60,7 +60,7 @@ class SiteScan {
           continue;
         }
         visit(method.offset, instruction.offset, *creation, std::optional<abc::EntityOffset>{},
-              kNoLiteralProperty, abc::LiteralTag::kNull);
+              kNoLiteralProperty, abc::LiteralTag::kNull, std::optional<abc::PoolIndex>{});
       }
     }
     creator_.reset(); pc_.reset();
@@ -104,7 +104,8 @@ class SiteScan {
       if (!target || !length || length->value > UINT8_MAX) continue;
       const FunctionCreation creation{CreationKind::kMethod, {}, {static_cast<std::uint8_t>(length->value)},
                                       HomeObjectInput::kLiteralObject, 0};
-      visit(caller, pc, creation, std::optional<abc::EntityOffset>{*target}, property, value.tag);
+      visit(caller, pc, creation, std::optional<abc::EntityOffset>{*target}, property, value.tag,
+            std::optional{slot});
     }
   }
   std::size_t Bytes() const { return remaining_.bytes; }
@@ -160,7 +161,7 @@ std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::
     SiteScan scan(allowance);
     scan.Admit(1, sizeof(FunctionCreationSites) + sizeof(SiteScan));
     std::size_t count = 0;
-    scan.Scan(file, header, index, [&](auto, auto, const auto&, auto, auto, auto) {
+    scan.Scan(file, header, index, [&](auto, auto, const auto&, auto, auto, auto, auto) {
       if (count >= std::numeric_limits<std::uint32_t>::max() ||
           count >= scan.Bytes() / sizeof(FunctionCreationSite)) scan.Fail(Error::kResourceLimit);
       ++count;
@@ -178,7 +179,8 @@ std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::
         kMethodLookups * std::bit_width(index.methods.size()) + 1;
     scan.Scan(file, header, index, [&](auto caller, auto pc, const auto& creation,
                                        std::optional<abc::EntityOffset> literal,
-                                       std::uint32_t property, abc::LiteralTag tag) {
+                                       std::uint32_t property, abc::LiteralTag tag,
+                                       std::optional<abc::PoolIndex> buffer) {
       if (result.sites_.size() >= count)
         throw FunctionSiteFailure{abc::MetadataError::kFileChanged, caller, pc};
       scan.Step(lookup_work);
@@ -186,7 +188,7 @@ std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::
           ? abc::ResolveLiteralMethodTarget(index, header, lookup, caller, *literal)
           : abc::ResolveMethodTarget(file, header, index, lookup, caller, creation.method));
       result.sites_.push_back({index.methods[target.position.value].offset, caller, pc, creation, target,
-                               property, tag});
+                               property, tag, buffer});
     });
     if (result.sites_.size() != count || file.CheckUnchanged())
       return FunctionSiteFailure{abc::MetadataError::kFileChanged, {}, {}};

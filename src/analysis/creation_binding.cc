@@ -58,7 +58,8 @@ CreationBindingResult BindLiteralAtEnvironment(
     return CreationBindingError::kInstructionRange;
   const auto& at = body.instructions[instruction];
   const auto lifted = LiftObjectCreation(at.decoded);
-  if (!std::holds_alternative<BufferedObjectCreation>(lifted) || at.offset != site.pc ||
+  const auto* buffer = std::get_if<BufferedObjectCreation>(&lifted);
+  if (!buffer || site.object_literal != buffer->literal || at.offset != site.pc ||
       site.property == kNoLiteralProperty ||
       site.creation.home_object != HomeObjectInput::kLiteralObject)
     return CreationError::kUnsupportedOpcode;

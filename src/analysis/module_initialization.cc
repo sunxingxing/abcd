@@ -317,7 +317,8 @@ BuildModuleInitialization(const SemanticMethod& input,
       sites[i].snapshot =
           (load && load->space == ModuleSpace::kLocal) ||
           std::holds_alternative<FunctionCreation>(instruction.operation) ||
-          std::holds_alternative<ClassCreation>(instruction.operation);
+          std::holds_alternative<ClassCreation>(instruction.operation) ||
+          std::holds_alternative<BufferedObjectCreation>(instruction.operation);
     }
     auto built =
         BuildModuleInitialization(sites, input.flow, entry, quota.left);

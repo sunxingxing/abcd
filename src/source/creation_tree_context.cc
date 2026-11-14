@@ -35,7 +35,8 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
     Require(method.code.has_value() && method.owner_offset == index.methods[caller->value].owner_offset, Error::kSite);
     const auto& creation = occurrence->creation;
     const bool literal = occurrence->property != analysis::kNoLiteralProperty;
-    Require(literal == (mode == CreationContextMode::kObjectMethod), Error::kKind);
+    Require(literal == (mode == CreationContextMode::kObjectMethod) &&
+        literal == occurrence->object_literal.has_value(), Error::kKind);
     // Shared MethodLiteral kinds can be refined by class materialization.
     // Require an unambiguous non-class role for ordinary, arrow and async targets.
     // A literal method's single recorded literal role must match its own tag:

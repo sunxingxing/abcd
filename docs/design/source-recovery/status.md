@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象字面量方法继承本地模块槽位（2026-11-14）
+
+- 正常流在对象缓冲字面量的分配点保留创建时的模块槽位集合。创建索引、
+  绑定和正常/异常流子方法验证核对同一个原始字面量池槽、创建者和 PC，
+  通过属性序号区分同一分配产生的不同方法。调用仍读取实时绑定。
+- 四种实际编译配置 default、O0、API12、API12-O0 均由基线拒绝变为
+  完整输出。每种对原始和生成源码共执行 108 项 Node 检查，包含方法
+  身份、同步/异步、重绑后的值、接收者和原异常。原生测试覆盖分支
+  漏写、分配后才写、同 PC 错误缓冲槽，及现有 staged indexed array。
+- 同一批次 29 条定向记录仍为 28 完整、1 拒绝，且 28 份源码及位置表
+  逐字节一致，17 份 mjs 通过 `node --check`。Decorators（4372490）
+  仍为完整 `.ets`，元数据包含 45 个方法。Network（4421034）已通过
+  `onSuccess`（4422701）PC366，推进到 `unifyRegisterAll`（4422919）
+  PC663 的数组分配。现有求值计划未取得从 PC699 开始的索引定义的完整
+  字面量归属。用四元素实编译复例可复现 default 拒绝、O0 完整的差异。
+  尝试只从首个字段开始遍历仍无法跨过较早的空值合并，且破坏既有数组
+  回归，已撤销该试验。下一步应把前缀选择的 SSA/效果归属和字面量消费
+  用同一份完整证据连接起来。
+- 证据在 `build/review/codex-buffer-module/`，含 `comparison.json`、
+  `native-final.log`、`native-binding.log`、`fixture-default.pa` 和
+  `array-debug4.log`。固定可执行文件重跑编译回归 37/37（204.644s），见
+  `fixed-stable.log`。全量 big/语料/RSS 与 Ark 设备验收仍暂停。
+
 ## 复用本地导出槽位索引（2026-11-14）
 
 - `ModuleExports` 保留已校验的导出名、wire row 顺序及槽位，并复用重复名

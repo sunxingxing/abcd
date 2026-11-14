@@ -48,6 +48,11 @@ class Body {
     Op(abc::Opcode::kDEFINEFUNC_IMM8_ID16_IMM8);
     bytes.insert(bytes.end(), {0, 0, 0, 0});
   }
+  void CreateObject() {
+    creations.push_back(bytes.size());
+    Op(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);
+    bytes.insert(bytes.end(), {0, 0, 0});
+  }
   void Read(std::uint16_t slot) {
     Op(abc::Opcode::kWIDE_LDLOCALMODULEVAR_PREF_IMM16);
     bytes.push_back(static_cast<std::uint8_t>(slot));
@@ -91,6 +96,24 @@ void JoinedStore() {
   body.Create();
   auto input = body.Input();
   body.Check(input, 0, 0, true);
+}
+void ObjectCreationStore(bool both) {
+  Body body;
+  body.Argument();
+  const auto branch = body.Branch();
+  body.Store(0);
+  const auto jump = body.Jump();
+  body.Target(branch, body.bytes.size());
+  if (both) body.Store(0);
+  body.Target(jump, body.bytes.size());
+  body.CreateObject();
+  body.Store(1);
+  body.CreateObject();
+  const auto input = body.Input();
+  body.Check(input, 0, 0, both);
+  body.Check(input, 0, 1, false);
+  body.Check(input, 1, 0, both);
+  body.Check(input, 1, 1, true);
 }
 void Diamond(bool both) {
   Body body;
@@ -312,6 +335,8 @@ std::uint64_t IndependentDiamonds(std::uint16_t count) {
 }  // namespace
 int main() {
   JoinedStore();
+  ObjectCreationStore(true);
+  ObjectCreationStore(false);
   Diamond(true);
   Diamond(false);
   Loop(false);
