@@ -716,6 +716,28 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       auto inputs = std::get<FileFamily>(ReadFunctionFamily(file, header, index, lookup, roles,
           functions, owner.Position(), identity, {}, nullptr, &owner));
       Check(std::holds_alternative<FamilyWrites>(VerifyFamilyWrites(index, inputs, built, {}, &lookup)));
+      if (!array_buffer) {
+        // Isolate the write-domain census from source publication: an empty
+        // accessor seed has no capture, while a METHOD still owes a child edge.
+        // Mutated inputs are never printed or used as source-semantic evidence.
+        auto objects = inputs.members[0].objects;
+        auto& buffer = objects.front().buffer;
+        Check(!buffer.values.empty());
+        auto& value = buffer.literal.entries[buffer.values.front()];
+        value = {abc::LiteralTag::kAccessor, abc::LiteralBits{UINT8_MAX}};
+        const auto& phase = *inputs.members[0].function.Phase();
+        const FamilyWriteInput descriptor{PhasedFamilyInput{phase.Phases(), phase.Body(), phase.Locals(), lookup, &phase},
+            {}, objects};
+        const auto checked = VerifyFamilyWrites(index, std::span{&descriptor, 1}, built);
+        Check(std::holds_alternative<FamilyWrites>(checked));
+        const auto& facts = std::get<FamilyWrites>(checked).facts;
+        Check(facts.descriptor_objects == 1 && facts.primitive_objects == 0);
+        value = {abc::LiteralTag::kMethod, index.methods[2].offset};
+        buffer.literal.entries.push_back({abc::LiteralTag::kMethodAffiliate, abc::LiteralBits{0}});
+        buffer.values.front() = static_cast<std::uint32_t>(buffer.literal.entries.size() - 1);
+        Check(std::get<FamilyWriteFailure>(VerifyFamilyWrites(index, std::span{&descriptor, 1}, built)).kind ==
+            FamilyWriteError::kCoverage);
+      }
       auto locals = inputs.members[0].function.Phase()->Locals(); locals.writes = analysis::ClosureWrites::kUnknown;
       const auto& phase = *inputs.members[0].function.Phase();
       const FamilyWriteInput forged{PhasedFamilyInput{phase.Phases(), phase.Body(), locals, lookup, &phase},

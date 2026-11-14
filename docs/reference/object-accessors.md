@@ -22,6 +22,23 @@ update of only the other component. It is incorrect to replace the entire
 accessor pair each time an instruction installs one component. First insertion
 order and subsequent overwrites also need independent accounting.
 
+## Empty accessor seed and closure write-domain census
+
+The pinned [ObjectFactory::NewAccessorData and CloneObjectLiteral](https://github.com/openharmony/arkcompiler_ets_runtime/blob/f04900cf951c66c2ea18b2bab5b591d5336c34b9/ecmascript/object_factory.cpp)
+initialize an accessor seed with undefined getter/setter slots; cloning recreates
+that empty seed. It carries no hidden function or captured lexical environment.
+FamilyWrites can therefore discharge this allocation's closure census under the
+pinned semantic profile. It records descriptor_objects separately from primitive
+objects. METHOD entries still require exact child capture edges, including in a
+buffer that also contains accessor seeds; explicit installations retain their
+separate function creations. Missing method edges still fail coverage.
+
+This is only a transitive Language-write proof. It neither proves the actual
+installations nor authorizes source publication, removes the allocation, or
+changes its exception semantics. Native barrier tests isolate this distinction
+with deliberately changed borrowed buffer evidence that is never printed; the
+normal descriptor source route remains gated on installation correspondence.
+
 ## Recovery obligations and existing integration points
 
 ReadObjectBuffer data/method modes refuse ACCESSOR. Object constants and DataProperty

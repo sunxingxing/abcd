@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 访问器占位对象的闭包写域（2026-11-14）
+
+- FamilyWrites按锁定运行时NewAccessorData的空getter/setter语义核对闭包
+  屏障：占位项不隐藏闭包，单独计入descriptor_objects；METHOD项仍逐个
+  消耗子闭包边，显式getter/setter创建继续独立验证捕获。非锁定profile
+  不获此证明。保持原有一次线性扫描，不新增按对象/变量遍历图。
+- 原生隔离检查接受空占位项、拒绝缺失METHOD子边，并保持原有未知写域/
+  缺失屏障反例。改动的借用常量只用于写域测试，不作可发布源码证据。
+- 之前临时移除操作数发布关卡的局部探测在FamilyWriteError::kCoverage
+  停止，没有可执行源码；探测改动已撤回，当前abc_structure已重建并保留
+  原发布关卡。本次没有移除安装完成/异常对应要求，也没有新增完整记录。
+- class_tree_context_test通过1/1（0.67s）；固定编译23/23（60.026s），
+  最终abc_semantic重建后的访问器专项1/1（0.694s）。没有恢复全量big、
+  RSS或暂停语料；此前targeted第二批7/12仍为历史结果，本轮未重跑该批。
+- 证据build/review/codex-big-object-accessors/descriptor-write-native.log、
+  descriptor-write-compiled.log、descriptor-write-final-accessors.log、
+  descriptor-write-build.log。运行时依据见../../reference/object-accessors.md。
+
 ## 属性动作间的必达顺序（2026-11-14）
 
 - 新AnalyzeFlowNextAnchors用逆向拓扑依赖消去求当前图所有路径的首锚点，
