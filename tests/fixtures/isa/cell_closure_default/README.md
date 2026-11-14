@@ -1,0 +1,43 @@
+# Captured parameter initialized by a closure
+
+This reproduces Decorators method 4373794: its fourth formal is stored in a
+local environment, tested for undefined, and initialized by a genuine function
+creation. The original default closure 4372964 returns false. The failure is
+currently labeled OuterBinding because CellParameterDefaultProof assumes that
+every fallback producer is an incoming lexical load followed by a TDZ guard.
+The fixture does not ask the engine to use the paired source.
+
+`bind` tests a closed default closure, with its parameter also read and updated
+by a returned closure. `captured` adds a default closure that captures an earlier
+formal. Four pinned compiler modes all retain the exact current refusal. A
+future successful output automatically must pass the same source differential;
+refusal is not decompilation success.
+
+The independent model uses explicit body initialization and rest arguments,
+not native default syntax. Seventy observations cover function length, omitted
+versus undefined/null/false/zero input, fresh default closure identity per call,
+provided callback identity, argument and receiver binding, thrown identity,
+mutable parameter sharing and capture of earlier values. Four mutants substitute
+a nullish default, share one closure across calls, lose parameter updates, or
+lose the earlier-formal capture. Current decompiled=false means source-oracle
+coverage only, not ABC execution or recovered-source acceptance.
+
+## Integration obligations still open
+
+- Separate initializer value provenance from the incoming-cell/guard pair in
+  CellParameterDefault. A typed alternative must retain the actual function
+  creation and its family occurrence; never infer a lambda from the child body.
+- Preserve raw entry, initialized formal and body cell identities. A closure may
+  capture an earlier formal and a returned closure may mutate the defaulted
+  formal. Moving the default cannot create a second independent mutable cell.
+- Generalize residualization and exception event retention in
+  default_cell_parameter_body.cc. Its current captures/defaults/exits one-to-one
+  invariant is specific to a guarded outer read, not closure construction.
+- Build and independently verify the signature's real function expression using
+  the existing family binding. default_signature and parameter_recovery currently
+  require a captured SymbolExpr; ParameterExpressionTree also lacks function
+  creation. Merely accepting the producer in discovery is insufficient.
+- Keep missing-only evaluation, per-invocation identity, initializer order,
+  parameter scope, capture lifetime, ABI length and body/source flow checks.
+  No guard fabrication, fake callback body, shared hoisted closure, or dummy
+  `= undefined` signature may stand in for the real initializer.
