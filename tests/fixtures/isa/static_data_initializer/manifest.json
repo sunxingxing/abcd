@@ -1,0 +1,99 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/static_data_initializer/source-default.abc",
+      "source": "tests/fixtures/isa/static_data_initializer/source.js",
+      "sha256": "0b865f6c9ae570eb1206fed19ba76a6e5214f6f23a356f3c79b7b21ed8145dcc",
+      "source_sha256": "4e1f89e63bce13a381fa6c01408215f6eb5d883dc7b5c9416fa6454fb9adaa59",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=static_data_initializer",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/static_data_initializer/source-default.abc",
+        "tests/fixtures/isa/static_data_initializer/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/static_data_initializer/source-O0.abc",
+      "source": "tests/fixtures/isa/static_data_initializer/source.js",
+      "sha256": "4e3058ec7052638bca1f9781c75d623e249af4efb108d446def1540f3c476d5f",
+      "source_sha256": "4e1f89e63bce13a381fa6c01408215f6eb5d883dc7b5c9416fa6454fb9adaa59",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=static_data_initializer",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/static_data_initializer/source-O0.abc",
+        "tests/fixtures/isa/static_data_initializer/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/static_data_initializer/phased-default.abc",
+      "source": "tests/fixtures/isa/static_data_initializer/phased.js",
+      "sha256": "991b96a35eb7391e69897348dfdafab7048aa5d36e0de6d6ca065b3c9b217dd8",
+      "source_sha256": "60b149aaa4f6215bd63a5bdcdcfe79aa77e88a90c73066f91dc34077c3341e6d",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=static_data_initializer",
+        "--source-file=phased.js",
+        "--output=tests/fixtures/isa/static_data_initializer/phased-default.abc",
+        "tests/fixtures/isa/static_data_initializer/phased.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/static_data_initializer/phased-O0.abc",
+      "source": "tests/fixtures/isa/static_data_initializer/phased.js",
+      "sha256": "5d56326a7abc6883c8c77282beab632f73ee0014a885f03892cd706e63a51b10",
+      "source_sha256": "60b149aaa4f6215bd63a5bdcdcfe79aa77e88a90c73066f91dc34077c3341e6d",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=static_data_initializer",
+        "--source-file=phased.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/static_data_initializer/phased-O0.abc",
+        "tests/fixtures/isa/static_data_initializer/phased.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/static_data_initializer/method-default.abc",
+      "source": "tests/fixtures/isa/static_data_initializer/method.js",
+      "sha256": "596807526832ac52c3fc7ec884f790ae86f0298431a102be2e69566ff4205a5b",
+      "source_sha256": "9dd72d388f9ee02f16afd18cf41527955f47307145fa11fb5f07dda534a40a59",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=static_data_initializer_method",
+        "--source-file=method.js",
+        "--output=tests/fixtures/isa/static_data_initializer/method-default.abc",
+        "tests/fixtures/isa/static_data_initializer/method.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::ClassSelfOrderError",
+            "value": 2
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 476,
+        "reason": "tree_stage"
+      }
+    }
+  ]
+}

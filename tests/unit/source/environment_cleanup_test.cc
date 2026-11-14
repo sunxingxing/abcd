@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include "abcd/abc/call_type.h"
+#include "abcd/source/method_context.h"
 #include <algorithm>
 #include <limits>
 #include <string>
@@ -61,7 +62,7 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone) {
 }
 }
 int main(int argc, char** argv) {
-  if (argc == 3) {
+  if (argc == 3 || argc == 4) {
     auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
     const auto fingerprint = std::get<corpus::FileFingerprint>(file->Fingerprint());
     const auto header = std::get<abc::Header>(abc::ParseHeader(std::span(fingerprint.prefix).first(fingerprint.prefix_size),fingerprint.size));
@@ -109,6 +110,25 @@ int main(int argc, char** argv) {
     test::Check(std::holds_alternative<ClassInitializerFunction>(loaded));
     const auto& initializer = std::get<ClassInitializerFunction>(loaded).function;
     test::Check(initializer.input.Captures().empty());
+    if (argc == 4) {
+      const auto& loaded_initializer = std::get<ClassInitializerFunction>(loaded);
+      MethodConstants constants(*file, header, index, initializer.input.Method(), {});
+      const ClassInitializerWitness unresolved{parent.values.initializers.calls[0], loaded_initializer};
+      test::Check(std::get<ClassSelfOrderError>(ClassSelfOrder::Build(parent, {&unresolved, 1})) == ClassSelfOrderError::kObservation);
+      const ClassInitializerWitness resolved{parent.values.initializers.calls[0], loaded_initializer, &constants};
+      const auto checked = ClassSelfOrder::Build(parent, {&resolved, 1});
+      test::Check(std::holds_alternative<ClassSelfOrder>(checked));
+      const auto& ordered = std::get<ClassSelfOrder>(checked);
+      test::Check(ordered.Stores(parent.values.graph).size() == 1);
+      analysis::SemanticBudget exact;
+      exact.work = ordered.Work();
+      test::Check(std::holds_alternative<ClassSelfOrder>(ClassSelfOrder::Build(parent, {&resolved, 1}, exact)));
+      --exact.work;
+      test::Check(std::get<ClassSelfOrderError>(ClassSelfOrder::Build(parent, {&resolved, 1}, exact)) == ClassSelfOrderError::kWorkLimit);
+      ++constants.method.value;
+      test::Check(std::get<ClassSelfOrderError>(ClassSelfOrder::Build(parent, {&resolved, 1})) == ClassSelfOrderError::kOwner);
+      return 0;
+    }
     const auto fields = ClosedClassFields::Build(initializer.values.graph);
     test::Check(std::holds_alternative<ClosedClassFields>(fields));
     test::Check(std::get<ClosedClassFields>(fields).Fields().size() == 1);

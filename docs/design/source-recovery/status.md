@@ -5,6 +5,35 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 静态初始化器纯数据缓冲对象（2026-11-14）
+
+- ClassSelfOrder的私有receiver备用路线现在通过共享ReadObjectBuffer的
+  data-only模式验证对象内容。FamilyReader为每个真实initializer传递
+  同文件/同方法常量上下文，存储预留一次并计入预算；缺失上下文、错误
+  方法、方法/访问器项仍拒绝。原Closed输入、receiver私有性、效果/异常
+  以及类安装顺序证明全部保留。失败的Closed字段尝试成本先计入预算，
+  buffer工作及存储逐个累计，未以结构识别代替语义证明。
+- 新static_data_initializer普通/用户try分阶段各default/O0四份固定ABC
+  必须完整输出，Node检查每份11项字段值、键序、描述符、self身份以及
+  每次创建的类/对象独立性。修复前最小样本method525为观察拒绝。
+  含buffer方法的Held反例仍精确拒绝ClassSelfOrderError::kObservation，
+  若未来恢复成功则必须通过其源码差分；不将该拒绝计作成功恢复。
+- class_self_data_buffer_test验证缺失常量、错误方法、精确/少一工作预算；
+  environment_cleanup和共享object_buffer（含200/201/400/800规模及预算）
+  共3/3通过（1.19s）。固定编译25/25通过（60.344s）。首次原生测试构建
+  缺失MethodConstants完整定义include，补齐后最终构建及上述检查通过。
+- 第二批定向仍8/12，八份源码逐字节不变。Rollbacker实体4382847的拒绝
+  从ClassSelfOrderError:2推进为ClassInitializerError:1(kFlow)，位置仍为
+  创建方法4383043/PC33；其余三份拒绝不变。没有新增big完整记录，未
+  恢复全量big/RSS/暂停语料，也无Ark/device执行证明。
+- 证据build/review/codex-big-object-accessors/static-data-final-build.log、
+  static-data-recheck-build.log、static-data-native.log、static-data-fixed.log、
+  static-data-batch/comparison.json及static-data-self-before/manifest.json。
+  下一步定位class_initializer_projection的真实安装/访问器流义务。
+- 顺路发现既有性能风险：PhasedSelfOrder按每个store对calls做find_if，
+  却只按bit_width计工作；多类时可能二次扫描。本提交没有扩大该循环，
+  后续应改为共同索引并补几何规模/预算检查。
+
 ## 条件展开的执行位置对照（2026-11-14）
 
 - conditional_spread_operand新增early.js和四份固定编译ABC，条件值先于

@@ -1452,6 +1452,8 @@ if(BUILD_TESTING)
   target_include_directories(environment_cleanup_test PRIVATE tests/support)
   target_link_libraries(environment_cleanup_test PRIVATE abcd_source abcd_json)
   add_test(NAME environment_cleanup_test COMMAND environment_cleanup_test)
+  add_test(NAME class_self_data_buffer_test COMMAND environment_cleanup_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/static_data_initializer/source-default.abc" 525 buffer)
   if(EXISTS "${ABCD_PAIRED_CORPUS_ROOT}/push-kit-sample-code-clientdemo-arkts/modules.abc")
     add_test(NAME environment_cleanup_entry_test COMMAND environment_cleanup_test
       "${ABCD_PAIRED_CORPUS_ROOT}/push-kit-sample-code-clientdemo-arkts/modules.abc" 12208)

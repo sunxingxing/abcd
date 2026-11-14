@@ -8,6 +8,7 @@
 #include "../analysis/value_edits.h"
 #include "closed_class_fields.h"
 #include "private_class_receiver.h"
+#include "object_buffer.h"
 
 namespace abcd::source {
 std::span<const ClassSelfStore> ClassSelfOrder::Stores(const analysis::ValueProgram& graph) const {
@@ -92,19 +93,29 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(const Cl
         if (*error == ClosedClassFieldError::kResourceLimit) return Error::kResourceLimit;
         if (*error == ClosedClassFieldError::kWorkLimit) return Error::kWorkLimit;
         if (*error != ClosedClassFieldError::kUnsupported) return Error::kObservation;
-        // Capture barriers include buffered literals with unresolved methods,
-        // not just explicit function creation. A child may export this self
-        // environment without a receiver operand. This route has no child
-        // family/literal capture certificate; retain that obligation.
-        // A buffered array literal creates no function and cannot export
-        // this environment; object literals (possible methods) and functions can.
+        admit(attempt.bytes, 1); step(attempt.work);
+        // A literal is a capture barrier only until its contents prove that
+        // it creates no closures. Read data-only buffers through the shared
+        // pinned decoder; methods and descriptors retain their own obligation.
+        // This proves no environment export, not permission to move effects.
         for (const auto child : body.input.Children()) {
           step();
           require(child.value < body.input.Input().instructions.size(), Error::kInput);
-          if (!std::holds_alternative<analysis::BufferedArrayCreation>(
-                  body.input.Input().instructions[child.value].operation)) return Error::kObservation;
+          const auto& instruction = body.input.Input().instructions[child.value];
+          if (std::holds_alternative<analysis::BufferedArrayCreation>(instruction.operation)) continue;
+          const auto* object = std::get_if<analysis::BufferedObjectCreation>(&instruction.operation);
+          if (!object || !witness.constants) return Error::kObservation;
+          require(witness.constants->method == body.input.Method(), Error::kOwner);
+          auto parsed = ReadObjectBuffer(*object, instruction.pc, *witness.constants,
+                                        {budget.bytes, budget.work});
+          if (const auto* failure = std::get_if<BodyEmitFailure>(&parsed)) {
+            if (failure->kind == BodyEmitError::kResourceLimit) return Error::kResourceLimit;
+            if (failure->kind == BodyEmitError::kWorkLimit) return Error::kWorkLimit;
+            return Error::kObservation;
+          }
+          const auto& buffer = std::get<ObjectBuffer>(parsed);
+          admit(buffer.allocated_bytes, 1); step(buffer.work);
         }
-        admit(attempt.bytes, 1); step(attempt.work);
         // The Closed reader proved this initializer has no incoming captures.
         // Its RHS may still run user code while the fresh class remains private.
         // Do not move those effects: prove its receiver cannot be observed, then
