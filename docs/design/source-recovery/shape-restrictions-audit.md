@@ -1,5 +1,15 @@
 # 按用户要求进行的恢复条件审计
 
+2026-11-14 lexical super：home 来自实际函数创建和 arrow 词法父链，
+receiver 来自完整 family 的存储别名/所有写入身份约束，不使用方法名、PC、
+寄存器、固定块形状或 selection 数量。捕获时初始化与无效初始 undefined
+分别由共同 reset-aware must 和 all-read liveness 证明，捕获创建统一作为
+查询根；两臂初始化均可通过，没有追加单写入/同块准入条件。原操作数、
+Reference、computed key、store RHS、异常和整组写入对应继续负责各自义务。
+尚不证明延迟调用与初始化之间的跨函数时序，也不消除带效果的 receiver
+表达式；这些覆盖限制明确记录在 algorithms.md，不把其描述为 VM 不变量。
+
+
 2026-11-14 短路条件前缀：EmitBlock与EmitDecisionBlock共同消费已有
 selection/literal/phase prefix所有权索引；TreeFlow从自身重建的证书核对，
 不为同一原始事件要求第二个源码根。没有样例/PC/寄存器或图形状分支，

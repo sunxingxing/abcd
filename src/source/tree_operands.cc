@@ -1,3 +1,4 @@
+#include "lexical_super.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_phi.h"
 #include "iterator_continuation.h"
@@ -707,11 +708,11 @@ class OperandCheck {
           Named(member.key, constants_.operations[i]);
           RequireMeaning(member.lookup == operation.lookup, Error::kOperator);
           if (operation.lookup == analysis::PropertyLookup::kSuper) {
-            RequireMeaning(tree_.home_object == HomeObjectBinding::kClass, Error::kSuperHomeObject);
+            RequireMeaning((tree_.home_object == HomeObjectBinding::kClass || tree_.home_object == HomeObjectBinding::kLexicalClass), Error::kSuperHomeObject);
             const auto receiver = ResolveEvaluationOperand(evaluation_, input(0));
-            RequireMeaning((IsReceiverOperand(graph_, receiver) || ReceiverCellValue(receiver)) &&
+            RequireMeaning(LexicalSuperReceiver(tree_, member.base) || ((IsReceiverOperand(graph_, receiver) || ReceiverCellValue(receiver)) &&
                 std::holds_alternative<ThisExpr>(tree_.expressions[member.base.value].expression) &&
-                std::get<ThisExpr>(tree_.expressions[member.base.value].expression).owner == tree_.owner,
+                std::get<ThisExpr>(tree_.expressions[member.base.value].expression).owner == tree_.owner),
                 Error::kSuperReceiver);
           } else RequireMeaning(operation.lookup == analysis::PropertyLookup::kObject, Error::kOperator);
           InputAt(0, member.base);
@@ -730,7 +731,7 @@ class OperandCheck {
           const auto& member = Node<MemberExpr>(expression);
           RequireMeaning(member.lookup == operation.lookup, Error::kOperator);
           if (operation.lookup == analysis::PropertyLookup::kSuper) {
-            RequireMeaning(tree_.home_object == HomeObjectBinding::kClass, Error::kSuperHomeObject);
+            RequireMeaning((tree_.home_object == HomeObjectBinding::kClass || tree_.home_object == HomeObjectBinding::kLexicalClass), Error::kSuperHomeObject);
             // Pinned RuntimeLdSuperByValue rejects a null super base before
             // ToPropertyKey; native GetValue rejects it after key conversion.
             // Primitive keys make that ordering unobservable. Unknown object
@@ -744,9 +745,9 @@ class OperandCheck {
             }, key_operand);
             RequireMeaning(primitive, Error::kSuperKeyDomain);
             const auto receiver = ResolveEvaluationOperand(evaluation_, input(0));
-            RequireMeaning((IsReceiverOperand(graph_, receiver) || ReceiverCellValue(receiver)) &&
+            RequireMeaning(LexicalSuperReceiver(tree_, member.base) || ((IsReceiverOperand(graph_, receiver) || ReceiverCellValue(receiver)) &&
                 std::holds_alternative<ThisExpr>(tree_.expressions[member.base.value].expression) &&
-                std::get<ThisExpr>(tree_.expressions[member.base.value].expression).owner == tree_.owner,
+                std::get<ThisExpr>(tree_.expressions[member.base.value].expression).owner == tree_.owner),
                 Error::kSuperReceiver);
           }
           const auto* key = std::get_if<ComputedKey>(&member.key);
@@ -1232,11 +1233,11 @@ class OperandCheck {
   void CheckSuperStore(const MemberTarget& member, ExprId rhs,
       analysis::ValueOperand receiver, std::span<const std::uint8_t> safety) {
     RequireMeaning(tree_.strictness==Strictness::kStrict &&
-        tree_.home_object==HomeObjectBinding::kClass, Error::kSuperHomeObject);
-    RequireMeaning(IsReceiverOperand(graph_,ResolveEvaluationOperand(evaluation_,receiver)) &&
+        (tree_.home_object==HomeObjectBinding::kClass || tree_.home_object==HomeObjectBinding::kLexicalClass), Error::kSuperHomeObject);
+    RequireMeaning(LexicalSuperReceiver(tree_, member.base) || (IsReceiverOperand(graph_,ResolveEvaluationOperand(evaluation_,receiver)) &&
         member.base.value<tree_.expressions.size() &&
         std::holds_alternative<ThisExpr>(tree_.expressions[member.base.value].expression) &&
-        std::get<ThisExpr>(tree_.expressions[member.base.value].expression).owner==tree_.owner,
+        std::get<ThisExpr>(tree_.expressions[member.base.value].expression).owner==tree_.owner),
         Error::kSuperReceiver);
     RequireMeaning(rhs.value<safety.size() && safety[rhs.value],Error::kSuperStoreOrder);
   }

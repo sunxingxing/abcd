@@ -49,7 +49,7 @@ struct ConstructedFamily {
 };
 enum class FamilyError : std::uint8_t {
   kRoot, kOwner, kMissingChild, kMultipleParents, kCycle, kCapture,
-  kResourceLimit, kWorkLimit
+  kResourceLimit, kWorkLimit, kHomeObject, kSuperReceiver
 };
 // Takes ownership of unchanged common tree/flow and checked capture products.
 // Caller admits their full storage (including moved vector capacity) alongside

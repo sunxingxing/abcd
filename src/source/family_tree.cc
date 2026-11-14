@@ -333,6 +333,20 @@ class FamilyTrees {
       const auto& graph = function.Graph();
       Require(context.Identity() == function.Identity() && context.Target() == function.Method(), FamilyTreeError::kContext);
       auto syntax = std::move(syntaxes_[i]);
+      // Pinned DEFINEFUNC copies the current function's home. Only an actual
+      // arrow inherits it in source; the family checker proves receiver identity.
+      if (member.incoming && IsArrowCallable(context.Callable())) {
+        const auto parent = member.incoming->parent.value;
+        Require(parent < trees.size(), FamilyTreeError::kParent);
+        const auto* creation = context.CreationSite();
+        Require(creation && creation->creator == trees[parent].tree.method &&
+            creation->target == function.Method() &&
+            creation->creation.home_object == analysis::HomeObjectInput::kCurrentFunction,
+            FamilyTreeError::kContext);
+        if (trees[parent].tree.home_object == HomeObjectBinding::kClass ||
+            trees[parent].tree.home_object == HomeObjectBinding::kLexicalClass)
+          syntax.syntax.home_object = HomeObjectBinding::kLexicalClass;
+      }
       const ModuleAliases* aliases = phase ? phase->Phases().Modules() :
           (normal_aliases_[i] ? &*normal_aliases_[i] : nullptr);
       std::optional<DerivedProjection> derived;

@@ -5,6 +5,52 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 登录回调 lexical super 完整输出（2026-11-14）
+
+- 同一项通用修复使六条登录记录完整发布：4507795 LoginAccountViewModel、
+  4519528 TrustDeviceLoginViewModel、4539206 LoginInputAccountViewModel、
+  4542884 LoginInputPageViewModel、4563000 LoginLaunchViewModel、
+  4585510 LoginVerifyViewModel。28 条定向目标从 14 完整提升至 20 完整，
+  原有 14 份源码逐字节不变，包含 Decorators/LazyArray/EasyRpc。余下
+  8 条仍拒绝，不是全 big 统计；全量 big/RSS 和暂停语料均未恢复。
+- 从实际 CreationTreeContext 的 kCurrentFunction home 输入与 arrow
+  callable 建立 kLexicalClass 条件义务，普通函数切断词法继承。
+  VerifyFamilySuper 独立从最终树、捕获别名和所有写入推导 receiver
+  身份，并对应到外层类 home 的 this；最终 PreparedFamily 从实际根
+  上下文和构造后的父子关系再次核对 home，单函数入口未获无证据授权。
+  原捕获/操作数/调用 Reference、computed key 与 store RHS 顺序保持校验。
+- 初始化证明单独闭合：共同 reset-aware must 检查捕获创建时本次作用域
+  的绑定初始化，避免省去 TDZ 读取异常；all-read liveness 以全部捕获
+  创建为额外查询，只忽略没有任何读取/捕获观察的空声明 undefined 值。
+  不删除源码声明或写入，不要求单一写入支配、固定寄存器、同块或邻接。
+  双分支初始化、初始化前捕获、遗漏一臂初始化和非空 TDZ 声明均有原生用例。
+- 新增 lexical_super 编译对：default/O0/API12/API12-O0 四配置完整输出，
+  每配置与独立源码执行对比 21 个观察项；覆盖嵌套/异步/try-catch 箭头、
+  getter/setter、借用方法和强制错误 call receiver、动态修改/清空 prototype。
+  三个源码语义变异（错误 receiver、固定 Base.prototype、this 属性查找）
+  均被 oracle 区分。变异用于校准 oracle；实际反编译输出另行执行对比。
+- 新增 big_lexical_super_test，仅以固定 hash 的 big.abc 为引擎输入，
+  定向输出上述六条并逐一 Node 语法检查。冻结 d5d18206 CLI 六条均因
+  原 TreeFlowError:1 拒绝；最终 CLI 六条均通过。实际业务依赖与 Ark 运行
+  未执行，完整发布/Node 语法不等同这些业务路径的设备执行证明。
+- 最终构建通过；固定编译套件 30/30（60.430s）；相关 CTest 6/6
+  （15.53s，含 lexical_super、super_read/store、capture_tree、
+  family_enclosure 和六记录回归）；定向 28 条最终复测仍为 20/28。
+  批次中的 10 份 mjs 均经 Node --check；其余 10 份 ets 与既有产物相同，
+  不将 Node 不支持的 ets 扩展名声称为本轮语法验收。
+- 原生深链 200/201/400/800 的 work 为 9869/9921/20555/42729；
+  共享根捕获、包含共同初始化/liveness 的宽族为 75928/76334/158166/329632，
+  对应预算字节 707348/708274/1412696/2823436。另测精确/不足 work、
+  零字节、错误 home/捕获来源、普通函数隔断、子函数改写及未准备类的拒绝。
+  未准备类负例不是已准备类的写入变异测试，不能混称覆盖。
+- 证据：build/review/codex-lexical-super/ 的 record-before.log、
+  init-records.log、ctest-final.log、fixed-final.log、scaling.log、
+  final-batch/manifest.json 与 final-batch/comparison.json。无诊断插桩。
+- 下一组仍是 WindowManager/WindowSizeClass 的类初始化与 self、
+  context/ReportActive 的捕获 scope、XRiver/Network 的语义证明、
+  WakeSchemeInterceptor 的异常控制和 antuser_platform/Index 的发布失败。
+  本轮未把这些不同根因视为完成；继续按共同根因成组推进。
+
 ## EasyRpc短路条件前缀完整输出（2026-11-14）
 
 - 新选16条历史失败记录，当前基线仅DisplayAnimationView已完整；此次

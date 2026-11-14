@@ -1,3 +1,4 @@
+#include "lexical_super.h"
 #include "function_family.h"
 
 #include <algorithm>
@@ -131,6 +132,9 @@ std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(
         visits[id.value] = Visit::kDone; result.order.push_back(id);
       }
     }
+    const auto super = VerifyFamilySuper(result, quota.Remaining());
+    if (const auto* error = std::get_if<FamilyError>(&super)) return *error;
+    quota.Step(std::get<analysis::SemanticBudget>(super).work);
     result.allocated_bytes = result.parents.capacity() * sizeof(std::optional<FamilyParent>) +
         result.order.capacity() * sizeof(FamilyId);
     result.work = budget.work - quota.Remaining().work;

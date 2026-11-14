@@ -322,9 +322,15 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
           (&member == &family.members[family.root.value] && root.ClassContext() &&
            (IsMethodCallable(member.tree.callable) || member.tree.callable == CallableKind::kBaseConstructor ||
             member.tree.callable == CallableKind::kDerivedConstructor)), Error::kCallable);
+      const auto member_index = static_cast<std::size_t>(&member - family.members.data());
+      const auto parent = family.parents[member_index];
+      const bool lexical = parent && IsArrowCallable(member.tree.callable) &&
+          (family.members[parent->function.value].tree.home_object == HomeObjectBinding::kClass ||
+           family.members[parent->function.value].tree.home_object == HomeObjectBinding::kLexicalClass);
       Require(member.tree.home_object ==
           ((&member == &family.members[family.root.value] && root.ClassContext()) ?
-              HomeObjectBinding::kClass : HomeObjectBinding::kNone), Error::kCallable);
+              HomeObjectBinding::kClass : lexical ? HomeObjectBinding::kLexicalClass :
+              HomeObjectBinding::kNone), Error::kCallable);
       if (member.tree.recovery_issues.empty()) {
         Require(member.abi.has_value(), Error::kAbi);
         Require(member.sources.has_value(), Error::kSources);

@@ -1,3 +1,4 @@
+#include "lexical_super.h"
 #include "member_update.h"
 #include "tree_structure.h"
 #include "bigint_literal.h"
@@ -451,11 +452,11 @@ class StructureCheck {
           RequireTree(expression.lookup == analysis::PropertyLookup::kObject ||
               expression.lookup == analysis::PropertyLookup::kSuper, Error::kUnsupportedSyntax);
           if (expression.lookup == analysis::PropertyLookup::kSuper)
-            RequireTree(tree_.home_object == HomeObjectBinding::kClass &&
+            RequireTree(LexicalSuperReceiver(tree_, expression.base) || (tree_.home_object == HomeObjectBinding::kClass &&
                 (IsMethodCallable(tree_.callable) || tree_.callable == CallableKind::kBaseConstructor ||
                  tree_.callable == CallableKind::kDerivedConstructor) &&
                 expression.base.value < tree_.expressions.size() &&
-                std::holds_alternative<ThisExpr>(tree_.expressions[expression.base.value].expression), Error::kUnsupportedSyntax);
+                std::holds_alternative<ThisExpr>(tree_.expressions[expression.base.value].expression)), Error::kUnsupportedSyntax);
         }
         if constexpr(std::is_same_v<T,DeleteExpr>)RequireTree(tree_.strictness==Strictness::kStrict,Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, UnaryExpr>) {
@@ -585,9 +586,9 @@ class StructureCheck {
           Key(member.key);
           RequireTree(expression.lookup==analysis::PropertyLookup::kObject || expression.lookup==analysis::PropertyLookup::kSuper,Error::kUnsupportedSyntax);
           if(expression.lookup==analysis::PropertyLookup::kSuper)
-            RequireTree(tree_.strictness==Strictness::kStrict && tree_.home_object==HomeObjectBinding::kClass &&
+            RequireTree(tree_.strictness==Strictness::kStrict && (LexicalSuperReceiver(tree_, member.base) || (tree_.home_object==HomeObjectBinding::kClass &&
                 (IsMethodCallable(tree_.callable)||tree_.callable==CallableKind::kBaseConstructor||tree_.callable==CallableKind::kDerivedConstructor) &&
-                member.base.value<tree_.expressions.size() && std::holds_alternative<ThisExpr>(tree_.expressions[member.base.value].expression),Error::kUnsupportedSyntax);
+                member.base.value<tree_.expressions.size() && std::holds_alternative<ThisExpr>(tree_.expressions[member.base.value].expression))),Error::kUnsupportedSyntax);
         }
       }
     }, node.expression);
