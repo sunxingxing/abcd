@@ -272,6 +272,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_module_captures(self):
   self.check_optional_call_fixture('phased_module_captures')
 
+ def test_normal_shared_exit(self):
+  self.check_optional_call_fixture('normal_shared_exit')
+
  def test_optional_result_transport(self):
   self.check_optional_call_fixture('optional_result_transport')
 

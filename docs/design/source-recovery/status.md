@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 正常 try 出口与提前返回的分支布局（2026-11-14）
+
+- WakeSchemeInterceptor 原失败并非异常区域入口发现失败：实际由
+  ControlCheck::Run 在普通 try-exit port（813）仍带 lexical stop（296）时拒绝。
+  控制流布局将共享正常出口错误地置于 fallback 前，独立校验正确阻止了输出。
+- Decisions 在没有共同 follow 且共享臂存在正常出口时保留开放 if/else，
+  不再要求 fallback 也存在正常出口。fallback 自身 return/throw 不能证明
+  共享臂会提前终止。通用正常出口摘要、所有原始边与独立校验均保留，
+  无样本名、opcode 序列、块形状或寄存器补丁；没有放宽 verifier。
+- normal_shared_exit 四种编译配置全部完整输出；冻结旧 CLI 四配置均拒绝。
+  每配置 1,056 项 Node 观察、2 个源码变异，覆盖短路守卫、return、循环、
+  getter/receiver、catch 及各观察点异常。原生增加 2/200/201/400/800、
+  分支交换、边拆分、共享臂混合正常/abrupt 出口、精确及少一工作/内存预算。
+  固定编译 35/35（62.542s），重建后的相关 CTest 4/4（1.99s）。
+- Wake 仍未完整：现推进到普通流方法 4414064 PC195 的
+  CallReferenceError:kNotInline，callee property op65（PC155，block7）、
+  call op82；属性读取保留为 kRoot/kCrossRegionValue。独立
+  o.method(v?.field,0) 的 default/O0 都通过，不能据此放宽所有跨区域引用。
+  下一步检查该真实方法的 normal reference route 的依赖、使用与效果顺序。
+- 28 条定向目标仍 25 完整 / 3 拒绝，原有 25 份源码逐字节不变，14 mjs
+  Node --check。全量 big/语料/RSS 继续暂停，总目标未完成。
+  证据 build/review/codex-wake-control/：typed-location2.log、ownership.log、
+  ports.log、fixture-before.json、fixture-final.log、fixed-final.log、ctest-final.log、
+  final-batch/comparison.json、call-location.log、call-instructions.jsonl、argument-*。
+
 ## XRiver 可选结果跨语句传递完整输出（2026-11-14）
 
 - XRiverExtension4AccountBase（4409713）已完整输出。28 条定向记录现为

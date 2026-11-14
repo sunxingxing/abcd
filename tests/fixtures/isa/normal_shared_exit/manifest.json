@@ -1,0 +1,69 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/normal_shared_exit/default.abc",
+      "source": "tests/fixtures/isa/normal_shared_exit/source.js",
+      "sha256": "4552650a6fc6a8a8c647b7287d4c6663b7a12c4c5c7a813958ba5579001cc7a7",
+      "source_sha256": "eed87aef8597f9267648be885078fc7dcac9f8017c0a218e6b13f9166be56f75",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=normal_shared_exit",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/normal_shared_exit/default.abc",
+        "tests/fixtures/isa/normal_shared_exit/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/normal_shared_exit/O0.abc",
+      "source": "tests/fixtures/isa/normal_shared_exit/source.js",
+      "sha256": "f3b112f115c89addc96b87739cbf6f14954d41a2e09542b44e48bab29ac5c3c5",
+      "source_sha256": "eed87aef8597f9267648be885078fc7dcac9f8017c0a218e6b13f9166be56f75",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=normal_shared_exit",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/normal_shared_exit/O0.abc",
+        "tests/fixtures/isa/normal_shared_exit/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/normal_shared_exit/api12.abc",
+      "source": "tests/fixtures/isa/normal_shared_exit/source.js",
+      "sha256": "ab655b8ab8321aee6d70dae09e8b0238b180ba7055a8c26c0dcae6176b393e06",
+      "source_sha256": "eed87aef8597f9267648be885078fc7dcac9f8017c0a218e6b13f9166be56f75",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=normal_shared_exit",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/normal_shared_exit/api12.abc",
+        "tests/fixtures/isa/normal_shared_exit/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/normal_shared_exit/api12-O0.abc",
+      "source": "tests/fixtures/isa/normal_shared_exit/source.js",
+      "sha256": "0fb60cf5fb86e242297b41f1dc9e8983cecb82eebf6f6f6f859c66354e6133d3",
+      "source_sha256": "eed87aef8597f9267648be885078fc7dcac9f8017c0a218e6b13f9166be56f75",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=normal_shared_exit",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/normal_shared_exit/api12-O0.abc",
+        "tests/fixtures/isa/normal_shared_exit/source.js"
+      ]
+    }
+  ]
+}

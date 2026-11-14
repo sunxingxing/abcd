@@ -4845,3 +4845,17 @@ discarded results and surviving argument/key counterexamples. The current summar
 cannot transfer arbitrary earlier effect programs into a composed continuation;
 that remains a representation gap, not a language restriction. O0 call-reference
 admission is a separate unsolved gate, explicitly recorded in the fixture manifest.
+
+
+## Shared normal ports with abrupt fallbacks (2026-11-14)
+
+Decision factoring at a virtual exit now uses the shared arm's normal-port reachability
+alone to decide whether its fallback must remain an else arm. A fallback return does
+not terminate the shared path. Requiring both arms to reach normal ports was an
+incorrect admission restriction; the common reverse-topological summary already
+proves the relevant completion fact. No edge, effect or independent ownership check
+is removed. The same condition applies to any control view; there is no shape or
+application dispatch and no added scan/allocation. Native tests exercise swapped
+successors, split edges, mixed terminal kinds, exact/one-below budgets and geometric
+growth through 800 guards. Four compiler configurations compare real output against
+an imperative runtime oracle, including exception routing and side-effect order.
