@@ -4859,3 +4859,29 @@ application dispatch and no added scan/allocation. Native tests exercise swapped
 successors, split edges, mixed terminal kinds, exact/one-below budgets and geometric
 growth through 800 guards. Four compiler configurations compare real output against
 an imperative runtime oracle, including exception routing and side-effect order.
+
+
+## Decision follows with abrupt bypasses (2026-11-14)
+
+All-path postdominance was stronger than the continuation obligation: a path
+already completed by return/throw need not visit the enclosing lexical follow.
+The planner retains the existing reachable-follow witness and independently
+proves every normally completing path visits the stop. A lazily built DAG
+postdominator tree over paths reaching normal/unknown ports excludes abrupt-only
+successors from its LCA meet; all-abrupt suffixes satisfy completion vacuously.
+Virtual follows may use this same tree only after both existing ownership-layout
+passes conflict; successful old plans and concrete preferences stay unchanged.
+The completion proposal is separate from shared-abrupt layout preferences, with
+one additional bounded pass and no retry of the independent verifier.
+An open decision checks its fallback as well as its shared arm. The original
+all-path tree remains intact for proofs that actually require all-path reachability.
+
+This reuses the existing reverse-topological successor-LCA algorithm and binary
+lifting, O((V+E) log V) work/storage, under ControlQuota; no dependency is added.
+No source names, opcode sequences, register layouts, fixed arm counts beyond the
+CFG successor contract, or per-candidate graph walks are used. Independent region
+ownership and edge/completion verification remain mandatory and unchanged.
+The native suite covers 2/200/201/400/800 guards, reversed edges, split edges,
+abrupt/normal follow ports, forged normal bypasses, exact/one-below work and byte
+budgets, and geometric growth. Fixed compiler tests exercise the resulting member
+call/optional-argument interaction with real emitted-source runtime comparisons.

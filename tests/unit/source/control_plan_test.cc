@@ -303,6 +303,11 @@ void EarlyExitSequences() {
   const auto port_built = BuildControlPlan(port_graph);
   const auto* port_plan = std::get_if<ControlPlan>(&port_built);
   Check(port_plan && !port_plan->nodes[0].next && port_plan->nodes[0].arms->taken == ControlId{1});
+  Check(port_plan && std::holds_alternative<std::uint64_t>(VerifyControlPlan(port_graph, *port_plan)));
+  // The normal port may be the follow after an all-abrupt opposite arm. It
+  // must never become an early exit followed by that opposite arm's effects.
+  auto wrong_port = *port_plan; wrong_port.nodes[0].next = ControlId{2};
+  Check(std::holds_alternative<ControlError>(VerifyControlPlan(port_graph, wrong_port)));
   // Nesting each continuing arm makes indentation/output quadratic even
   // though these guards have a single sequential continuation.
   for (const std::uint32_t count : {2U, 200U, 201U, 402U}) {

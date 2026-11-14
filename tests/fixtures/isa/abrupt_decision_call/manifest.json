@@ -1,0 +1,69 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/abrupt_decision_call/default.abc",
+      "source": "tests/fixtures/isa/abrupt_decision_call/source.js",
+      "sha256": "5c71ff58a1027220924db21341312e921157bafc69ed18352e1ec67df77b4209",
+      "source_sha256": "c4a990b588acb0ffd46e04d3b4a0e878800eb61bdc1a6712f972912df7335319",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=abrupt_decision_call",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/abrupt_decision_call/default.abc",
+        "tests/fixtures/isa/abrupt_decision_call/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/abrupt_decision_call/O0.abc",
+      "source": "tests/fixtures/isa/abrupt_decision_call/source.js",
+      "sha256": "aa1995e1f73f93840cd597efcf925d51b97a0424cdb0710163689ddd4f148322",
+      "source_sha256": "c4a990b588acb0ffd46e04d3b4a0e878800eb61bdc1a6712f972912df7335319",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=abrupt_decision_call",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/abrupt_decision_call/O0.abc",
+        "tests/fixtures/isa/abrupt_decision_call/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/abrupt_decision_call/api12.abc",
+      "source": "tests/fixtures/isa/abrupt_decision_call/source.js",
+      "sha256": "6f5bf36cd19b3109b54f2177c14bf5e00fd2af00ba78c6ba194e5114b47a07de",
+      "source_sha256": "c4a990b588acb0ffd46e04d3b4a0e878800eb61bdc1a6712f972912df7335319",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=abrupt_decision_call",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/abrupt_decision_call/api12.abc",
+        "tests/fixtures/isa/abrupt_decision_call/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/abrupt_decision_call/api12-O0.abc",
+      "source": "tests/fixtures/isa/abrupt_decision_call/source.js",
+      "sha256": "d274a9afd41320f39c5000d42820dac5c061c7813b0c6e3ea4a66846252c0b39",
+      "source_sha256": "c4a990b588acb0ffd46e04d3b4a0e878800eb61bdc1a6712f972912df7335319",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=abrupt_decision_call",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/abrupt_decision_call/api12-O0.abc",
+        "tests/fixtures/isa/abrupt_decision_call/source.js"
+      ]
+    }
+  ]
+}

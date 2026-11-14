@@ -274,6 +274,8 @@ class CompiledSources(unittest.TestCase):
 
  def test_normal_shared_exit(self):
   self.check_optional_call_fixture('normal_shared_exit')
+ def test_abrupt_decision_call(self):
+  self.check_optional_call_fixture('abrupt_decision_call')
 
  def test_optional_result_transport(self):
   self.check_optional_call_fixture('optional_result_transport')
