@@ -25,6 +25,13 @@ bool Supported(abc::ProfileId profile) {
 }
 }  // namespace
 
+const ModuleExports::Alias* ModuleExports::Find(std::u16string_view exported) const {
+  const auto found = std::lower_bound(by_name_.begin(), by_name_.end(), exported,
+      [&](std::size_t row, std::u16string_view name) { return aliases_[row].exported < name; });
+  if (found == by_name_.end() || aliases_[*found].exported != exported) return nullptr;
+  return &aliases_[*found];
+}
+
 ModuleExportResult BuildModuleExports(const corpus::AbcFile& file,
                                       const abc::Header& header,
                                       const abc::ModuleInfo& module,
@@ -43,7 +50,8 @@ ModuleExportResult BuildModuleExports(const corpus::AbcFile& file,
     budget.bytes -= alias_bytes;
     if (count > budget.bytes / sizeof(std::size_t))
       return ModuleExportError::kResourceLimit;
-    std::vector<std::size_t> order(count);
+    auto& order = result.by_name_;
+    order.resize(count);
     if (order.capacity() > budget.bytes / sizeof(std::size_t))
       return ModuleExportError::kResourceLimit;
     budget.bytes -= order.capacity() * sizeof(std::size_t);

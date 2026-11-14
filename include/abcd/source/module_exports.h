@@ -1,9 +1,9 @@
 #ifndef ABCD_SOURCE_MODULE_EXPORTS_H_
 #define ABCD_SOURCE_MODULE_EXPORTS_H_
 
-#include <iosfwd>
-#include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -30,17 +30,22 @@ struct ModuleExportBudget {
 // validation. Printing exports belongs to the value-tree record printer.
 class ModuleExports {
  public:
+  struct Alias {
+    analysis::ModuleSlot slot;
+    std::u16string exported;
+  };
   [[nodiscard]] std::size_t slot_count() const { return slot_count_; }
+  // Preserve wire row order for publication. The owned name has already been
+  // decoded and checked for duplicate local-export names.
+  [[nodiscard]] std::span<const Alias> Aliases() const { return aliases_; }
+  [[nodiscard]] const Alias* Find(std::u16string_view exported) const;
 
  private:
   friend std::variant<ModuleExports, ModuleExportError, abc::MetadataError>
   BuildModuleExports(const corpus::AbcFile&, const abc::Header&,
                      const abc::ModuleInfo&, ModuleExportBudget);
-  struct Alias {
-    analysis::ModuleSlot slot;
-    std::u16string exported;
-  };
   std::vector<Alias> aliases_;
+  std::vector<std::size_t> by_name_;
   std::size_t slot_count_ = 0;
 };
 using ModuleExportResult =

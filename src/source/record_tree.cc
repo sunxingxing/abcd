@@ -116,7 +116,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // below are metadata-derived (including anonymous binding synthesis),
     // never names obtained from a paired source file.
     retain(budget.export_bytes);
-    auto exports = BuildModuleExports(file, header, *module, {budget.export_bytes, budget.strings});
+    const auto exports = BuildModuleExports(file, header, *module, {budget.export_bytes, budget.strings});
     const auto* slots = std::get_if<ModuleExports>(&exports);
     if (!slots) return fail_from(Error::kExport, exports);
     auto named = ResolveModuleBindingNames(file, header, *module, {budget.bytes});
@@ -133,7 +133,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       return fail_with(Error::kExport, error);
     }, std::get<ModuleBindingNameFailure>(named));
     retain(local_names->allocated_bytes);
-    if (local_names->locals.size() != slots->slot_count()) return fail(Error::kExport);
+    if (local_names->locals.size() != slots->slot_count() ||
+        local_names->rows.size() != slots->Aliases().size()) return fail(Error::kExport);
+    for (std::size_t row = 0; row < local_names->rows.size(); ++row)
+      if (local_names->rows[row] != slots->Aliases()[row].slot.value) return fail(Error::kExport);
     // Entries whose exception regions are not all environment-cleanup handlers
     // (real top-level try/catch) are built as a phased family root, like any
     // phased creator. The route is chosen from the handler shapes, not from a
@@ -202,17 +205,15 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     }
     std::vector<EnvironmentCleanupSite> cleanup_sites;
     std::vector<std::u16string> names;
-    std::vector<std::u16string> aliases;
-    std::vector<std::size_t> alias_slots;
+    const auto aliases = slots->Aliases();
     // Reserve vector arenas and their possible growth allocation together;
     // payloads are charged separately. Name uniqueness uses sorted indices.
     constexpr std::size_t kEntryStorage = 2 * (3 * sizeof(std::u16string) +
         sizeof(ModuleSyntax) + 2 * sizeof(std::size_t));
-    const auto entries = external + module->local_exports.size() + module->indirect_exports.size();
+    const auto entries = external + aliases.size() + module->indirect_exports.size();
     if (entries > budget.bytes / kEntryStorage) return fail(Error::kRecordBudget);
     retain(entries * kEntryStorage);
-    names.reserve(external + slots->slot_count()); aliases.reserve(module->local_exports.size());
-    alias_slots.reserve(module->local_exports.size());
+    names.reserve(external + slots->slot_count());
     for (const auto& name : enclosure->Names()) {
       retain(4 * (name.size() + 1) * sizeof(char16_t));
       names.emplace_back(name.begin(), name.end());
@@ -221,14 +222,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       const auto& name = local_names->locals[slot];
       retain(4 * (name.size() + 1) * sizeof(char16_t));
       names.push_back(name);
-    }
-    for (std::size_t row = 0; row < module->local_exports.size(); ++row) {
-      const auto& item = module->local_exports[row];
-      auto exported = abc::ReadStringEntity(file, header, item.exported, budget.strings);
-      auto* alias = std::get_if<std::u16string>(&exported);
-      if (!alias) return fail(Error::kRead);
-      retain(alias->capacity() * sizeof(char16_t) + sizeof(std::u16string) + sizeof(std::size_t));
-      aliases.push_back(std::move(*alias)); alias_slots.push_back(external + local_names->rows[row]);
     }
     if (names.size() != external + slots->slot_count()) return fail(Error::kExport);
     std::vector<std::size_t> order(names.size());
@@ -242,7 +235,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     indirect_names.reserve(module->indirect_exports.size());
     std::vector<std::u16string_view> export_order;
     export_order.reserve(aliases.size() + module->indirect_exports.size());
-    for (const auto& name : aliases) export_order.push_back(name);
+    for (const auto& alias : aliases) export_order.push_back(alias.exported);
     for (const auto& item : module->indirect_exports) {
       auto read = abc::ReadStringEntity(file, header, item.exported, budget.strings);
       auto* name = std::get_if<std::u16string>(&read);
@@ -757,16 +750,15 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     }
     std::optional<ModuleDefaultExport> default_export;
-    std::optional<std::size_t> default_alias;
     // Metadata owns alias selection; the syntax check never dispatches on a
     // printed name. Keep live/read/shared bindings and incomplete trees intact.
-    for (std::size_t i = 0; i < aliases.size(); ++i)
-      if (aliases[i] == u"default") default_alias = i;
+    const auto* default_alias = slots->Find(u"default");
     if (default_alias) {
-      const auto slot = alias_slots[*default_alias];
-      std::size_t users = 0;
-      for (const auto target : alias_slots) users += target == slot;
-      if (slot >= external && local_names->evidence[slot - external] == NameEvidence::kSynthesized && users == 1) {
+      const auto local = default_alias->slot;
+      const auto slot = external + local.value;
+      const auto users = std::count_if(aliases.begin(), aliases.end(),
+          [&](const auto& alias) { return alias.slot == local; });
+      if (local_names->evidence[local.value] == NameEvidence::kSynthesized && users == 1) {
         const auto& root = module_family ? module_family->members[module_family->root.value].tree : result->tree;
         const ModuleSymbol target{owner, {static_cast<std::uint32_t>(slot)}};
         std::optional<SymbolId> symbol;
@@ -987,24 +979,24 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         if (text.size() > remaining) throw fail(Error::kOutputLimit);
         output << text; remaining -= text.size();
       };
-      for (std::size_t i = 0; i < aliases.size(); ++i) {
-        if (default_export && i == *default_alias) continue;
+      for (const auto& alias : aliases) {
+        if (default_export && &alias == default_alias) continue;
         append("export { ");
-        for (const auto unit : names[alias_slots[i]]) append(std::string(1, static_cast<char>(unit)));
+        for (const auto unit : names[external + alias.slot.value]) append(std::string(1, static_cast<char>(unit)));
         append(" as ");
         if(output_syntax.Method() || arkts) {
           // Formatting of newly emitted Ark modules only; arbitrary
           // string names cannot be round-tripped by the pinned frontend.
-          if(ClassifyMemberKey(aliases[i])!=MemberKeySyntax::kIdentifier) {
+          if(ClassifyMemberKey(alias.exported)!=MemberKeySyntax::kIdentifier) {
             if(arkts)throw arkts_binding_failure();
             ConcurrentFailure failure;failure.kind=ConcurrentError::kModuleSyntax;
             failure.method=*output_syntax.Method();failure.record=record.offset;
             TreePrintFailure error{TreePrintError::kUnsupportedContext};error.concurrent=failure;
             throw RouteRefusal{FamilyRouteFailure(FamilyEmitFailure{error})};
           }
-          for(const auto unit:aliases[i]){const char c=static_cast<char>(unit);append({&c,1});}
+          for(const auto unit:alias.exported){const char c=static_cast<char>(unit);append({&c,1});}
         }else {
-          const auto literal = WriteStringLiteral(aliases[i], output, {remaining});
+          const auto literal = WriteStringLiteral(alias.exported, output, {remaining});
           if (!std::holds_alternative<std::size_t>(literal)) throw fail(Error::kOutputLimit);
           remaining -= std::get<std::size_t>(literal);
         }
