@@ -1,0 +1,73 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_static_accessors/default.abc",
+      "source": "tests/fixtures/isa/phased_static_accessors/source.js",
+      "sha256": "75230eb3c1307929ddae42d477c3dbb6357d2c05875e85b11120693755419d10",
+      "source_sha256": "83136460b6c68eb887f024e4129ab25b75f902a34ede8b6d982e141c6e0290a6",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_static_accessors",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/phased_static_accessors/default.abc",
+        "tests/fixtures/isa/phased_static_accessors/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_static_accessors/O0.abc",
+      "source": "tests/fixtures/isa/phased_static_accessors/source.js",
+      "sha256": "33976f9012b074da923113349e962220ce3711af8705d95055e5d6cf511406e0",
+      "source_sha256": "83136460b6c68eb887f024e4129ab25b75f902a34ede8b6d982e141c6e0290a6",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_static_accessors",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_static_accessors/O0.abc",
+        "tests/fixtures/isa/phased_static_accessors/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_static_accessors/api12-default.abc",
+      "source": "tests/fixtures/isa/phased_static_accessors/source.js",
+      "sha256": "65cc25d7618c5a635c7bfa8770bc99ab3756ed1feb10fbd167ea87c7ee25d4b7",
+      "source_sha256": "83136460b6c68eb887f024e4129ab25b75f902a34ede8b6d982e141c6e0290a6",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_static_accessors",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/phased_static_accessors/api12-default.abc",
+        "tests/fixtures/isa/phased_static_accessors/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_static_accessors/api12-O0.abc",
+      "source": "tests/fixtures/isa/phased_static_accessors/source.js",
+      "sha256": "a4f9e863dfa7941cf598fffbaa16fbc829ceb192052aa01d0ba9312364e1c2bf",
+      "source_sha256": "83136460b6c68eb887f024e4129ab25b75f902a34ede8b6d982e141c6e0290a6",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_static_accessors",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_static_accessors/api12-O0.abc",
+        "tests/fixtures/isa/phased_static_accessors/source.js"
+      ]
+    }
+  ]
+}

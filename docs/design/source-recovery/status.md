@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## Rollbacker分阶段访问器恢复（2026-11-14）
+
+- 定向实体4382847现在source_status=0/source_complete=true，第二批由
+  8/12提升为9/12；原八份源码逐字节不变，其余三份拒绝不变。输出为
+  class-prototype-phase-batch下的Rollbacker.ets，保持真实导入、访问器、
+  静态字段及async方法。没有Ark/device运行证明，不能外推全量big完成。
+- 拒绝定位：类创建PC33后的prototype读取PC48未归属，导致PC62方法
+  创建的效果前驱检查失败。ProjectClassDefinitions原本只在normal图上
+  调用已支持phased copy-root的共同prototype分析；解除该域限制后，
+  原始支配/效果链以及源码prototype键验证仍独立执行。
+- O0还保留读取值的纯复制，原first_use检查将复制误判为观察。现在候选
+  使用既有完整使用census：沿纯复制核对真实消费者，早期观察拒绝，
+  后期活值保留。没有新增opcode布局、相邻、固定分支或样例名条件。
+- phased_static_accessors四份固定ABC（default/O0及API12两模式）全部
+  必须成功，每份10项独立Node检查覆盖getter/setter、字段描述符、
+  prototype、自引用而非动态receiver，以及新类对象独立性。
+  以3ddadad7投影实现覆盖链接的对照中default/O0均拒绝；仅去掉normal
+  限制时default成功、O0仍拒绝。此为单实现覆盖比较，不是完整旧版构建。
+- 专项1/1（0.977s），class_initializers/class_prototype原生2/2（3.10s，
+  含已有逃逸、效果屏障、错误键、复制/分块与规模/预算检查），固定编译
+  26/26（60.329s）。临时诊断均撤回，最终工具已重建；未恢复全量big、
+  RSS或暂停语料。
+- 证据build/review/codex-big-object-accessors/class-flow-gap.log、
+  class-prototype-baselines/comparison.json与evidence.json、
+  class-prototype-final-build.log、class-prototype-phase-native.log、
+  class-prototype-phase-final-compiled.log、class-prototype-phase-fixed.log、
+  class-prototype-phase-batch/comparison.json。
+- 剩余定向记录：Decorators的外部绑定默认参数，LazyArray的晚phi数组
+  展开执行位置，以及Utils的条件表达式拥有权。整个big目标仍进行中。
+
 ## 静态初始化器纯数据缓冲对象（2026-11-14）
 
 - ClassSelfOrder的私有receiver备用路线现在通过共享ReadObjectBuffer的
