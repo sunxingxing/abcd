@@ -13,14 +13,26 @@ struct CellParameterCapture {
   analysis::OpId read, guard;
   bool operator==(const CellParameterCapture&) const = default;
 };
+struct CellParameterFunction {
+  analysis::OpId creation;
+  bool operator==(const CellParameterFunction&) const = default;
+};
+using CellParameterSource = std::variant<CellParameterCapture, CellParameterFunction>;
 // Four identities: raw entry, initialized source formal (parameter ordinal),
-// allocated body cell, and incoming default source. No source symbol is allocated.
+// allocated body cell, and initializer occurrence. No source symbol is allocated.
 struct CellParameterDefault {
   std::uint32_t parameter = 0;
   analysis::ValueId entry;
   CellId local;
   ParameterCellIdentity destination;
-  CellParameterCapture capture;
+  CellParameterSource source;
+  analysis::OpId Initializer() const {
+    return std::visit([](const auto& value) {
+      using T = std::decay_t<decltype(value)>;
+      if constexpr (std::is_same_v<T, CellParameterCapture>) return value.read;
+      else { static_assert(std::is_same_v<T, CellParameterFunction>); return value.creation; }
+    }, source);
+  }
   analysis::OpId initial_store, test, comparison, branch, fallback_store;
   analysis::EdgeId missing, provided;
   analysis::WorkBlockId join;

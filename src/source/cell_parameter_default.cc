@@ -26,7 +26,7 @@ class Analysis {
   void Require(bool ok,Error error) const { if(!ok){auto f=failure_;f.kind=error;throw f;} }
   void At(OpId id) { failure_.location=OperationLocation(g_,id); }
   void Context(const CellParameterDefault& d) {
-    failure_={};failure_.parameter=d.parameter;failure_.local=d.destination;failure_.outer=d.capture.identity;At(d.branch);
+    failure_={};failure_.parameter=d.parameter;failure_.local=d.destination;if(const auto* capture=std::get_if<CellParameterCapture>(&d.source))failure_.outer=capture->identity;At(d.branch);
   }
   void Index() {
     Require(g_.phases.empty(),Error::kCatchState);
@@ -132,10 +132,16 @@ class Analysis {
           Require(!fallback,Error::kBodyState);fallback=a.operation;
         }}
       Require(fallback.has_value(),Error::kBodyState);d.fallback_store=*fallback;
-      const auto read=Producer(Operand(*fallback,OperandRole::kStoredValue));Require(read.has_value(),Error::kOuterBinding);d.capture.read=*read;
-      Require(c_.operations[d.capture.read.value].has_value(),Error::kOuterBinding);d.capture.cell=*c_.operations[d.capture.read.value];
-      const auto* incoming=std::get_if<IncomingCell>(&c_.cells[d.capture.cell.value].storage);Require(incoming,Error::kOuterBinding);d.capture.identity={incoming->depth,incoming->slot};failure_.outer=d.capture.identity;
-      Require(g_.ops[d.capture.read.value].result&&guards_[g_.ops[d.capture.read.value].result->value],Error::kGuard);d.capture.guard=*guards_[g_.ops[d.capture.read.value].result->value];
+      const auto producer=Producer(Operand(*fallback,OperandRole::kStoredValue));Require(producer.has_value(),Error::kOuterBinding);
+      if(std::holds_alternative<ValueFunctionCreation>(Op(*producer).operation)) {
+        d.source=CellParameterFunction{*producer};
+      } else {
+        CellParameterCapture capture;capture.read=*producer;
+        Require(c_.operations[capture.read.value].has_value(),Error::kOuterBinding);capture.cell=*c_.operations[capture.read.value];
+        const auto* incoming=std::get_if<IncomingCell>(&c_.cells[capture.cell.value].storage);Require(incoming,Error::kOuterBinding);capture.identity={incoming->depth,incoming->slot};failure_.outer=capture.identity;
+        Require(Op(capture.read).result&&guards_[Op(capture.read).result->value],Error::kGuard);capture.guard=*guards_[Op(capture.read).result->value];
+        d.source=capture;
+      }
       Require(out.size()<out.capacity(),Error::kParameterIdentity);out.push_back(d);
     }
     Step(out.size()*std::bit_width(out.size()+1));std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.parameter<b.parameter;});
@@ -149,16 +155,20 @@ class Analysis {
       Require(d.entry.value<g_.values.size(),Error::kParameterIdentity);
       const auto* entry=std::get_if<EntryDefinition>(&g_.values[d.entry.value].origin);
       Require(entry&&std::holds_alternative<ParameterEntry>(*entry)&&std::get<ParameterEntry>(*entry).index==d.parameter,Error::kParameterIdentity);
-      Require(d.local.value<c_.cells.size()&&d.capture.cell.value<c_.cells.size(),Error::kCorrespondence);
-      Require(d.local!=d.capture.cell,Error::kAlias);
+      Require(d.local.value<c_.cells.size(),Error::kCorrespondence);
       const auto* local=std::get_if<AllocatedCell>(&c_.cells[d.local.value].storage);
-      const auto* outer=std::get_if<IncomingCell>(&c_.cells[d.capture.cell.value].storage);
       Require(local&&local->allocation==d.destination.allocation&&local->slot.value==d.destination.slot.value,Error::kLocalCell);
-      Require(outer&&outer->depth==d.capture.identity.depth&&outer->slot.value==d.capture.identity.slot.value,Error::kOuterBinding);
+      const auto* capture=std::get_if<CellParameterCapture>(&d.source);
+      if(capture) {
+        Require(capture->cell.value<c_.cells.size(),Error::kCorrespondence);
+        Require(d.local!=capture->cell,Error::kAlias);
+        const auto* outer=std::get_if<IncomingCell>(&c_.cells[capture->cell.value].storage);
+        Require(outer&&outer->depth==capture->identity.depth&&outer->slot.value==capture->identity.slot.value,Error::kOuterBinding);
+      }
       if(i)Require(defaults[i-1].parameter<d.parameter&&dom_.Dominates({defaults[i-1].join.value},{Op(d.branch).block.value}),Error::kParameterOrder);
       Require(d.join.value<g_.blocks.size()&&post_.nodes[Op(d.branch).block.value].parent==BlockId{d.join.value}&&
           dom_.Dominates({Op(d.branch).block.value},{d.join.value}),Error::kBodyState);
-      const auto& init=Op(d.initial_store);const auto& test=Op(d.test);const auto& read=Op(d.capture.read);const auto& store=Op(d.fallback_store);const auto& guard=Op(d.capture.guard);
+      const auto& init=Op(d.initial_store);const auto& test=Op(d.test);const auto& read=Op(d.Initializer());const auto& store=Op(d.fallback_store);
       Require(std::holds_alternative<ValueEnvironmentPush>(Op(d.destination.allocation).operation),Error::kLocalCell);
       Require(init.exceptional==ExceptionalCompletion::kImpossible&&init.before_throw==LanguageEffect::kNone&&
           init.normal==(LanguageEffect::kLexicalWrite|LanguageEffect::kEnvironmentRead)&&
@@ -169,15 +179,35 @@ class Analysis {
       Require(std::holds_alternative<ValueLexicalStore>(init.operation)&&c_.operations[d.initial_store.value]==d.local&&
           Same(Operand(d.initial_store,OperandRole::kStoredValue),d.entry)&&Before(d.destination.allocation,d.initial_store)&&Before(d.initial_store,d.test),Error::kLocalCell);
       Require(std::holds_alternative<ValueLexicalLoad>(test.operation)&&test.result&&c_.operations[d.test.value]==d.local,Error::kLocalCell);
-      Require(std::holds_alternative<ValueLexicalLoad>(read.operation)&&read.result&&c_.operations[d.capture.read.value]==d.capture.cell&&
-          read.normal==(LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead)&&read.before_throw==LanguageEffect::kNone&&read.exceptional==ExceptionalCompletion::kImpossible,Error::kOuterBinding);
-      Require(guard_counts_[read.result->value]==1,Error::kGuard);
-      const auto* check=std::get_if<ValueGuard>(&guard.operation);
-      Require(check&&check->name&&guard.normal==LanguageEffect::kGuard&&guard.before_throw==LanguageEffect::kGuard&&
-          guard.exceptional==ExceptionalCompletion::kMayThrow&&Same(Operand(d.capture.guard,OperandRole::kGuardValue),*read.result)&&Before(d.capture.read,d.capture.guard)&&Before(d.capture.guard,d.fallback_store),Error::kGuard);
-      At(d.capture.guard);Require(exit_[d.capture.guard.value].has_value(),Error::kCatchState);
-      const auto& exit=g_.exceptional_exits[*exit_[d.capture.guard.value]];
-      Require(!exit.handler&&exit.origin==guard.origin&&exit.before_throw==guard.before_throw,Error::kCatchState);
+      Require(read.result.has_value()&&Before(d.Initializer(),d.fallback_store),Error::kBodyState);
+      if(capture) {
+        const auto& guard=Op(capture->guard);
+        Require(std::holds_alternative<ValueLexicalLoad>(read.operation)&&read.result&&c_.operations[capture->read.value]==capture->cell&&
+            read.normal==(LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead)&&read.before_throw==LanguageEffect::kNone&&read.exceptional==ExceptionalCompletion::kImpossible,Error::kOuterBinding);
+        Require(guard_counts_[read.result->value]==1,Error::kGuard);
+        const auto* check=std::get_if<ValueGuard>(&guard.operation);
+        Require(check&&check->name&&guard.normal==LanguageEffect::kGuard&&guard.before_throw==LanguageEffect::kGuard&&
+            guard.exceptional==ExceptionalCompletion::kMayThrow&&Same(Operand(capture->guard,OperandRole::kGuardValue),*read.result)&&Before(capture->read,capture->guard)&&Before(capture->guard,d.fallback_store),Error::kGuard);
+        At(capture->guard);Require(exit_[capture->guard.value].has_value(),Error::kCatchState);
+        const auto& exit=g_.exceptional_exits[*exit_[capture->guard.value]];
+        Require(!exit.handler&&exit.origin==guard.origin&&exit.before_throw==guard.before_throw,Error::kCatchState);
+      } else {
+        Require(std::holds_alternative<ValueFunctionCreation>(read.operation),Error::kCorrespondence);
+        // Preserve the original creation and its exception event. This relation
+        // grants no permission to move it or discharge its closure captures.
+        switch(read.exceptional) {
+        case ExceptionalCompletion::kMayThrow: {
+          Require(exit_[d.Initializer().value].has_value(),Error::kCatchState);
+          const auto& exit=g_.exceptional_exits[*exit_[d.Initializer().value]];
+          Require(!exit.handler&&exit.origin==read.origin&&exit.before_throw==read.before_throw,Error::kCatchState);
+          break;
+        }
+        case ExceptionalCompletion::kImpossible:
+          Require(!exit_[d.Initializer().value],Error::kCatchState);break;
+        case ExceptionalCompletion::kAlwaysThrow:
+          Require(false,Error::kBodyState);break;
+        }
+      }
       Require(std::holds_alternative<ValueLexicalStore>(store.operation)&&c_.operations[d.fallback_store.value]==d.local&&
           Same(Operand(d.fallback_store,OperandRole::kStoredValue),*read.result),Error::kBodyState);
       const auto& binary=Op(d.comparison);const auto* comparison=std::get_if<ValueBinary>(&binary.operation);
@@ -197,10 +227,14 @@ class Analysis {
           Require(!region_[block.value],Error::kParameterOrder);region_[block.value]=static_cast<std::uint32_t>(2*i+(missing?1:2));
         });
       }
-      for(const auto id:{d.capture.read,d.capture.guard,d.fallback_store})Require(region_[Op(id).block.value]==2*i+1,Error::kBodyState);
-      Require(post_.Dominates({Op(d.capture.read).block.value},{g_.edges[d.missing.value].target.value})&&
+      for(const auto id:{d.Initializer(),d.fallback_store})Require(region_[Op(id).block.value]==2*i+1,Error::kBodyState);
+      Require(post_.Dominates({Op(d.Initializer()).block.value},{g_.edges[d.missing.value].target.value})&&
           post_.Dominates({store.block.value},{g_.edges[d.missing.value].target.value}),Error::kBodyState);
-      for(const auto id:{d.initial_store,d.test,d.comparison,d.branch,d.capture.read,d.capture.guard,d.fallback_store}) {
+      if(capture) {
+        Require(region_[Op(capture->guard).block.value]==2*i+1&&!role_[capture->guard.value],Error::kBodyState);
+        role_[capture->guard.value]=static_cast<std::uint32_t>(i+1);
+      }
+      for(const auto id:{d.initial_store,d.test,d.comparison,d.branch,d.Initializer(),d.fallback_store}) {
         Require(!role_[id.value],Error::kCorrespondence);role_[id.value]=static_cast<std::uint32_t>(i+1);
       }
     }
@@ -232,7 +266,7 @@ class Analysis {
     // phi users. Copies preserve identity but cannot hide an extra observation.
     std::vector<std::optional<std::uint32_t>> restricted;Size(restricted,g_.values.size());
     for(std::uint32_t i=0;i<defaults.size();++i){const auto& d=defaults[i];
-      for(const auto v:{d.entry,*Op(d.test).result,*Op(d.capture.read).result,*Op(d.comparison).result}) {
+      for(const auto v:{d.entry,*Op(d.test).result,*Op(d.Initializer()).result,*Op(d.comparison).result}) {
         Require(!restricted[v.value],Error::kAlias);restricted[v.value]=i;
       }}
     for(std::uint32_t i=0;i<g_.uses.size();++i) {
@@ -245,7 +279,10 @@ class Analysis {
       if(*v==d.entry)allowed=*owner==d.initial_store&&u.role==OperandRole::kStoredValue;
       else if(*v==*Op(d.test).result)allowed=*owner==d.comparison;
       else if(*v==*Op(d.comparison).result)allowed=*owner==d.branch&&u.role==OperandRole::kCondition;
-      else allowed=(*owner==d.capture.guard&&u.role==OperandRole::kGuardValue)||(*owner==d.fallback_store&&u.role==OperandRole::kStoredValue);
+      else {
+        const auto* capture=std::get_if<CellParameterCapture>(&d.source);
+        allowed=(capture&&*owner==capture->guard&&u.role==OperandRole::kGuardValue)||(*owner==d.fallback_store&&u.role==OperandRole::kStoredValue);
+      }
       Require(allowed&&u.purpose==ReadPurpose::kOperand,Error::kPrefixObservation);
     }
     for(const auto& d:defaults) {
@@ -328,9 +365,12 @@ CellParameterDefaultDiagnostic DiagnoseCellParameterDefaults(const analysis::Val
     const auto checked=VerifyCellParameterDefaults(g,e,c,p,length,proof.Defaults(),budget);
     if(const auto* f=std::get_if<CellParameterDefaultFailure>(&checked))d.evidence=*f;
     else {d.verified=true;d.count=static_cast<std::uint32_t>(proof.Defaults().size());const auto& item=proof.Defaults().front();
-      d.evidence.parameter=item.parameter;d.evidence.local=item.destination;d.evidence.outer=item.capture.identity;d.evidence.location=OperationLocation(g,item.branch,method);
+      d.evidence.parameter=item.parameter;d.evidence.local=item.destination;d.evidence.location=OperationLocation(g,item.branch,method);
       d.initial_store=OperationLocation(g,item.initial_store,method);d.test=OperationLocation(g,item.test,method);
-      d.read=OperationLocation(g,item.capture.read,method);d.guard=OperationLocation(g,item.capture.guard,method);d.fallback_store=OperationLocation(g,item.fallback_store,method);d.body=item.join;
+      if(const auto* capture=std::get_if<CellParameterCapture>(&item.source)) {
+        d.evidence.outer=capture->identity;d.read=OperationLocation(g,capture->read,method);d.guard=OperationLocation(g,capture->guard,method);
+      } else d.creation=OperationLocation(g,item.Initializer(),method);
+      d.fallback_store=OperationLocation(g,item.fallback_store,method);d.body=item.join;
     }
   }
   d.evidence.location.method=method;return d;

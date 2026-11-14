@@ -28,6 +28,7 @@ void VerifyParameterDefaultInput(const FunctionTree& tree,
   std::optional<std::uint32_t> previous;
   for(std::size_t i=0;i<proofs.size();++i) {
     budget.Step();const auto& item=source.entries[i];proofs[i]=item.proof;
+    Require(std::holds_alternative<CellParameterCapture>(item.proof.source));
     const auto ordinal=item.proof.parameter;
     Require(ordinal<tree.parameters.size()&&(!previous||*previous<ordinal));previous=ordinal;
     const auto& p=tree.parameters[ordinal];
@@ -111,7 +112,8 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
     Require(input.outer.value<binding_cells.size()&&binding_cells[input.outer.value]);
     const auto& storage=binding_cells[input.outer.value]->storage;
     const auto* depth=std::get_if<analysis::CapturedDepth>(&storage.environment);
-    Require(depth&&*depth==input.proof.capture.identity.depth&&storage.slot.value==input.proof.capture.identity.slot.value);
+    const auto* capture=std::get_if<CellParameterCapture>(&input.proof.source);
+    Require(capture&&depth&&*depth==capture->identity.depth&&storage.slot.value==capture->identity.slot.value);
     const FlowPoint points[]{port.argument,port.decision,port.provided,port.missing,port.initialized,port.caller_exception};
     for(std::size_t a=0;a<6;++a)for(std::size_t b=0;b<a;++b)Require(points[a]!=points[b]);
     Require(port.parameter.value==input.proof.parameter&&port.initializer==input.initializer&&port.caller_exception==flow.terminal);

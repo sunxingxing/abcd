@@ -11,7 +11,9 @@ inline nlohmann::json CellParameterDefaultJson(const CellParameterDefaultDiagnos
   if(d.evidence.outer)j["outer"]={{"depth",d.evidence.outer->depth.value},{"slot",d.evidence.outer->slot.value}};
   if(d.evidence.use)j["use"]=d.evidence.use->value;
   if(d.verified){j["initial_store"]=TreeLocationJson(d.initial_store);j["test"]=TreeLocationJson(d.test);
-    j["read"]=TreeLocationJson(d.read);j["guard"]=TreeLocationJson(d.guard);j["fallback_store"]=TreeLocationJson(d.fallback_store);
+    if(d.creation)j["creation"]=TreeLocationJson(*d.creation);
+    else {j["read"]=TreeLocationJson(d.read);j["guard"]=TreeLocationJson(d.guard);}
+    j["fallback_store"]=TreeLocationJson(d.fallback_store);
     if(d.body)j["body"]=d.body->value;}
   return j;
 }
@@ -26,9 +28,18 @@ inline std::optional<CellParameterDefaultDiagnostic> ParseCellParameterDefault(c
   if(j.contains("outer")){std::uint32_t a,s;if(!FailureNumber(j["outer"],"depth",a)||!FailureNumber(j["outer"],"slot",s)||s>UINT16_MAX)return {};d.evidence.outer=DefaultCaptureIdentity{{a},{static_cast<std::uint16_t>(s)}};}
   if(!FailureOptionalId(j,"use",d.evidence.use)||!FailureOptionalId(j,"body",d.body))return {};
   if(d.verified){
-    if(!d.count||!d.evidence.parameter||!d.evidence.local||!d.evidence.outer||!d.body)return {};
-    for(auto [name,out]:{std::pair{"initial_store",&d.initial_store},{"test",&d.test},{"read",&d.read},{"guard",&d.guard},{"fallback_store",&d.fallback_store}}) {
+    if(!d.count||!d.evidence.parameter||!d.evidence.local||!d.body)return {};
+    for(auto [name,out]:{std::pair{"initial_store",&d.initial_store},{"test",&d.test},{"fallback_store",&d.fallback_store}}) {
       if(!j.contains(name))return {};auto v=ParseTreeLocation(j[name]);if(!v)return {};*out=*v;
+    }
+    if(j.contains("creation")) {
+      if(d.evidence.outer||j.contains("read")||j.contains("guard"))return {};
+      auto v=ParseTreeLocation(j["creation"]);if(!v||!v->operation)return {};d.creation=*v;
+    } else {
+      if(!d.evidence.outer)return {};
+      for(auto [name,out]:{std::pair{"read",&d.read},{"guard",&d.guard}}) {
+        if(!j.contains(name))return {};auto v=ParseTreeLocation(j[name]);if(!v)return {};*out=*v;
+      }
     }
   }
   return d;
