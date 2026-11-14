@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## XRiver 值传递实验与尚缺证明（2026-11-14）
+
+- 在 b6a18580 上试验 statement summary 携带已完成的私有赋值，由后续
+  optional projection 消费其 RHS。独立 guardedField 的 default ABC 从拒绝
+  变为完整输出；11 个 Node 差分场景覆盖 null/undefined、getter/调用/字段异常、
+  不可调用值、返回 nullish 与 this 身份，全部通过。仅为实验，不是生产验收。
+- XRiver（4409713）仍拒绝于方法 4410177 的 TreePrintError:kUnsupportedContext，
+  写出位置由 577 推进到 1313 字节；不能把越过原拒绝点算作记录完成。
+- 审查发现 PrivateReads::Within 只证明读取都在 continuation 内，不能证明
+  这些读取都被语法投影消除。若保留的实参或计算属性读取临时值，直接删除
+  赋值会丢失其值。下一步需要基于最终保留/省略 ownership 的使用证明，或
+  保留赋值并证明扩展写入域与 storage coloring 的兼容性；不能加局部模式绕过。
+  现有嵌套 AssignmentExpr 的 ComposeOptional 路径也需用此反例检验。
+- 实验生产修改已撤回，正式 CLI 已重新构建，当前仍为 24/28 定向完整。
+  build/review/codex-window-size/ 保存 transport-experiment.patch、transport-probe、
+  transport-runtime.mjs/log、transport-xriver/manifest.json、transport-restored-build.log。
+  全量 big、语料及 RSS 暂停状态不变。
+
 ## 模块绑定命名与命名空间重导出（2026-11-14）
 
 - antuser_platform/Index（4414852）已完整输出。28 条目标为 24 完整 / 4 拒绝，
