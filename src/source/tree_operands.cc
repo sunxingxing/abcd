@@ -1441,6 +1441,22 @@ class OperandCheck {
     for (std::uint32_t i = 0; i < count; ++i)
       Input(graph_.uses[op.first_use.value + prefix + i].operand, tree_.arguments[arguments.first + i], analysis::UseId{op.first_use.value + prefix + i});
   }
+  void SameReceiver(analysis::ValueId a, analysis::ValueId b) {
+    if (a == b) return;
+    if (!receiver_identities_) {
+      auto analyzed = analysis::AnalyzeValueIdentities(graph_, budget_.Remaining());
+      if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&analyzed)) {
+        if (*error == analysis::ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
+        if (*error == analysis::ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
+        throw Error::kOperand;
+      }
+      receiver_identities_ = std::get<analysis::ValueIdentities>(std::move(analyzed));
+      budget_.Admit(receiver_identities_->allocated_bytes, 1);
+      budget_.Step(receiver_identities_->work);
+    }
+    RequireMeaning(receiver_identities_->canonical[a.value] ==
+        receiver_identities_->canonical[b.value], Error::kOperand);
+  }
   // `o.m?.(...)`: the callee is the predicate snapshot of a member read whose
   // base is the receiver (same SSA identity, evaluated once by that read).
   // The callee symbol was checked by InputAt; the suppressed receiver occurrence
@@ -1462,15 +1478,8 @@ class OperandCheck {
     const auto base = ResolveEvaluationOperand(evaluation_, graph_.uses[property.first_use.value].operand);
     RequireMeaning(base.index() == resolved_receiver.index(), Error::kOperand);
     if (const auto* id = std::get_if<analysis::ValueId>(&resolved_receiver)) {
-      RequireMeaning(std::get<analysis::ValueId>(base).value == id->value, Error::kOperand);
-      const auto& definition = graph_.values[id->value];
-      if (const auto* producer = std::get_if<analysis::OpResult>(&definition.origin)) {
-        const auto& placement = evaluation_.operations[producer->op.value];
-        RequireMeaning(((placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kPredicateSnapshot) &&
-                (flow_.snapshots[producer->op.value].has_value() || flow_.receivers[producer->op.value] != ReceiverValue::kNone)) ||
-            ((placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral) &&
-                placement.consumer == property.first_use), Error::kOperand);
-      } else RequireMeaning(std::holds_alternative<analysis::EntryDefinition>(definition.origin), Error::kOperand);
+      const auto base_id = std::get<analysis::ValueId>(base);
+      SameReceiver(base_id, *id);
     } else {
       const auto* left = std::get_if<analysis::SpecialValue>(&base);
       const auto* right = std::get_if<analysis::SpecialValue>(&resolved_receiver);
@@ -1482,6 +1491,14 @@ class OperandCheck {
     if (const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[member_id.value].expression))
       member_id = assignment->value;
     const auto& member = Node<MemberExpr>(member_id);
+    // Verify the actual member-base subtree using the same operand proof as
+    // ordinary references. SSA identity closes the suppressed receiver wire;
+    // a producer-kind whitelist would reject already-proved copies and phis.
+    const auto saved_origin = origin_;
+    const auto saved_current = current_;
+    origin_ = {property.origin.value}; current_ = result->op;
+    Input(graph_.uses[property.first_use.value].operand, member.base, property.first_use);
+    origin_ = saved_origin; current_ = saved_current;
     RecordOriginalInput(original_, receiver, resolved_receiver, member.base,
                         analysis::UseId{op.first_use.value + 1}, budget_);
   }
@@ -1537,21 +1554,7 @@ class OperandCheck {
     if (const auto* a = std::get_if<analysis::ValueId>(&base)) {
       const auto* b = std::get_if<analysis::ValueId>(&resolved_receiver);
       RequireMeaning(b != nullptr, Error::kOperand);
-      if (*a != *b) {
-        if (!receiver_identities_) {
-          auto analyzed = analysis::AnalyzeValueIdentities(graph_, budget_.Remaining());
-          if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&analyzed)) {
-            if (*error == analysis::ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
-            if (*error == analysis::ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
-            throw Error::kOperand;
-          }
-          receiver_identities_ = std::get<analysis::ValueIdentities>(std::move(analyzed));
-          budget_.Admit(receiver_identities_->allocated_bytes, 1);
-          budget_.Step(receiver_identities_->work);
-        }
-        RequireMeaning(receiver_identities_->canonical[a->value] ==
-            receiver_identities_->canonical[b->value], Error::kOperand);
-      }
+      SameReceiver(*a, *b);
       Input(base_operand, member.base, property.first_use);
     } else {
       // Literal receiver correspondence is checked against the actual subtree.

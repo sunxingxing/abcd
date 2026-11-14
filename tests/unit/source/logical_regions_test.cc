@@ -251,6 +251,17 @@ analysis::ValueProgram OptionalCall(bool method_first) {
   bytes.insert(bytes.end(), {0x60, 0, static_cast<std::uint8_t>(abc::Opcode::kCALLTHIS1_IMM8_V8_V8), 0, 3, 1, 0x64});
   return Import(bytes, 3);
 }
+analysis::ValueProgram GuardedMemberCall() {
+  // The member is read once, then its saved value is tested for nullishness.
+  // Its successful invocation still uses the original parameter as receiver.
+  const std::vector<std::uint8_t> bytes{
+      0x60, 1, 0x42, 0, 0, 0, 0x61, 0,
+      0x01, 0x27, 0, 0, 0x4f, 10,
+      0x00, 0x27, 0, 0, 0x4f, 4, 0x4d, 5,
+      0x00, 0x4d, 7, 0x60, 0,
+      static_cast<std::uint8_t>(abc::Opcode::kCALLTHIS0_IMM8_V8), 0, 1, 0x64};
+  return Import(bytes, 1);
+}
 enum class BufferedBarrier { kNone, kBeforeAllocation, kAfterAllocation, kBeforeCall };
 analysis::ValueProgram BufferedOptionalAccess(bool call = false, bool method_first = false,
     BufferedBarrier barrier = BufferedBarrier::kNone, bool shared = false) {
@@ -492,6 +503,26 @@ std::string Source(const analysis::ValueProgram& graph, bool compose = true, con
   Check(std::holds_alternative<ConstructedFunction>(built));
   const auto& tree = std::get<ConstructedFunction>(built).tree;
   Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, tree, view)));
+  // Keep ownership and origin unchanged while corrupting only the native
+  // reference's base. A printable optional call must still reject this tree.
+  for (const auto& node : tree.expressions) {
+    const auto* call = std::get_if<CallExpr>(&node.expression);
+    if (!call || call->reference != CallReference::kGuardedMember) continue;
+    const auto callee = std::get<SymbolExpr>(tree.expressions[call->callee.value].expression).symbol;
+    bool checked = false;
+    for (const auto& candidate : tree.expressions) {
+      const auto* store = std::get_if<AssignmentExpr>(&candidate.expression);
+      const auto* target = store ? std::get_if<SymbolTarget>(&store->target) : nullptr;
+      if (!target || target->symbol != callee) continue;
+      const auto* member = std::get_if<MemberExpr>(&tree.expressions[store->value.value].expression);
+      if (!member || !std::holds_alternative<SymbolExpr>(tree.expressions[member->base.value].expression)) continue;
+      auto wrong = tree;
+      wrong.expressions[member->base.value].expression = TreeLiteral{UndefinedLiteral{}};
+      Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, evaluation, wrong, view)));
+      checked = true; break;
+    }
+    Check(checked);
+  }
   bool combined_checked = false;
   for (const auto& node : tree.expressions) {
     if (!std::holds_alternative<ConditionalExpr>(node.expression)) continue;
@@ -1347,6 +1378,7 @@ int main(int argc, char** argv) {
   Check(optional.cfg_revision.value == 1);
   Check(Source(optional).find("?.") != std::string::npos);
   Check(Source(optional).find("if (") == std::string::npos);
+  Check(!Source(GuardedMemberCall()).empty());
   Check(Source(OptionalCall(true)).find("$phi") == std::string::npos);
   Check(!Source(OptionalCall(false)).empty());
   const auto optional_control = std::get<ControlPlan>(BuildControlPlan(optional));

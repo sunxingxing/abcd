@@ -14,3 +14,9 @@ export class Derived extends Base {
   viaSuper(a) { return super.n?.(a); }
   viaThis(a) { return this.n?.(a); }
 }
+
+// The optional call keeps the identity produced by the assignment/copy, even
+// though its member base and suppressed receiver have different SSA results.
+export function assigned(o, a) { return (o = o.p).m?.(a); }
+export function retained(o, a) { const result = (o = o.p).m?.(a); return [o, result]; }
+export function selected(o, a) { return (o = a.v ? o.p : o).m?.(a); }
