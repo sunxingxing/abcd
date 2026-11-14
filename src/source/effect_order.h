@@ -31,6 +31,16 @@ struct EffectOrder {
   [[nodiscard]] bool Before(const analysis::ValueProgram&, analysis::OpId,
       analysis::WorkBlockId, std::uint32_t) const;
 };
+// Structural execution order only: selected events, not a language-effect
+// projection. Ignored calls/reads remain real and require a separate proof.
+struct ExecutionAnchorOrder {
+  std::vector<std::optional<analysis::OpId>> next;
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
+};
+[[nodiscard]] std::variant<ExecutionAnchorOrder, analysis::ValueAvailabilityError>
+BuildExecutionAnchorOrder(const analysis::ValueProgram&,
+    std::span<const ExecutionAnchor>, analysis::SemanticBudget = {});
 [[nodiscard]] bool HasOrderedEffect(const analysis::ValueOp&);
 // Normal and phased SSA. The original full-flow dominators prove successful
 // availability; effect equations use ordinary edges, while catch dispatch and

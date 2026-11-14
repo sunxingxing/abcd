@@ -107,48 +107,33 @@ class Construction {
     ArrayInitializationPlan result{g_.revision, g_.cfg_revision, contract_};
     result.metadata = std::move(storage.metadata);
     result.owners = std::move(storage.owners);
-    Operands(result);
     std::vector<ExecutionAnchor> anchors; b_.Array(anchors, g_.ops.size());
     std::size_t steps = 0, arrays = 0;
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
       b_.Step(); if (arrays_[i]) { ++arrays; anchors[i] = ExecutionAnchor::kRequired; }
       if (result.owners[i]) { ++steps; anchors[i] = ExecutionAnchor::kRequired; }
-      if (result.nested[i] || guard_reads_[i]) anchors[i] = ExecutionAnchor::kRequired;
     }
-    // Required anchors prove pure cursor calculations also execute once. Loops
-    // and conditional omissions fail these same must-reach equations.
-    auto ordered = BuildEffectOrder(g_, b_.Remaining(), {}, anchors);
-    if (const auto* error = std::get_if<ValueAvailabilityError>(&ordered))
+    // First recover storage/cursor order independently of RHS syntax. This
+    // graph ignores unrelated effects only for structural discovery: the full
+    // effect/catch proof below remains mandatory before publication.
+    auto selected = BuildExecutionAnchorOrder(g_, anchors, b_.Remaining());
+    if (const auto* error = std::get_if<ValueAvailabilityError>(&selected))
       throw *error == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit :
           *error == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kOrder;
-    b_.Admit(std::get<EffectOrder>(ordered).allocated_bytes); b_.Step(std::get<EffectOrder>(ordered).work);
-    effects_ = std::get<EffectOrder>(std::move(ordered));
+    const auto& order = std::get<ExecutionAnchorOrder>(selected);
+    b_.Admit(order.allocated_bytes); b_.Step(order.work);
     std::vector<std::uint32_t> counts; b_.Array(counts, g_.ops.size());
     for (const auto owner : result.owners) { b_.Step(); if (owner) ++counts[owner->value]; }
     b_.Array(result.arrays, arrays); b_.Array(result.steps, steps);
     std::size_t group = 0, step = 0;
-    std::optional<PhaseBudget> phase_budget;
-    std::optional<PhaseCorridors> corridors;
-    if (!g_.phases.empty()) {
-      Require(evaluation_ != nullptr, Error::kCatch); phase_budget.emplace(b_.Remaining());
-      corridors.emplace(g_, *evaluation_, *phase_budget, PhaseLiteralIntervals::kExclude);
-    }
     for (std::size_t i = 0; i < arrays_.size(); ++i) {
       b_.Step(); if (!arrays_[i]) continue;
       const OpId allocation{static_cast<std::uint32_t>(i)};
       const auto prefix = Prefix(allocation);
       result.arrays[group++] = {allocation, static_cast<std::uint32_t>(step), counts[i], prefix};
       ArrayCursor current{{}, prefix}; auto previous = allocation;
-      std::optional<OpId> throwing;
       for (std::uint32_t n = 0; n < counts[i]; ++n) {
-        b_.Step(); auto next = effects_.after[previous.value];
-        // Skip only independently owned RHS events to locate the next commit.
-        // Consume() below checks their exact expression postorder, including guards.
-        while (next && (result.nested[next->value] || guard_reads_[next->value])) {
-          b_.Step(); Require(operand_arrays_[next->value] == allocation, Error::kOrder);
-          next = effects_.after[next->value];
-          Require(++walked_ <= g_.ops.size(), Error::kOrder);
-        }
+        b_.Step(); const auto next = order.next[previous.value];
         Require(next && result.owners[next->value] == allocation, Error::kOrder);
         const auto& op = g_.ops[next->value];
         ArrayInitializationStep item{*next, ArrayStepKind::kElement, current, current, {}};
@@ -188,11 +173,36 @@ class Construction {
           }
         }
         item.after = current;
-        if (item.value) Consume(*item.value, result, previous, throwing, corridors ? &*corridors : nullptr);
-        Event(*next, previous, throwing, corridors ? &*corridors : nullptr);
         result.steps[step++] = item; previous = *next;
       }
       finals_[i] = previous;
+    }
+    Operands(result);
+    for (std::size_t i = 0; i < g_.ops.size(); ++i) {
+      b_.Step();
+      if (result.nested[i] || guard_reads_[i]) anchors[i] = ExecutionAnchor::kRequired;
+    }
+    auto ordered = BuildEffectOrder(g_, b_.Remaining(), {}, anchors);
+    if (const auto* error = std::get_if<ValueAvailabilityError>(&ordered))
+      throw *error == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit :
+          *error == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kOrder;
+    b_.Admit(std::get<EffectOrder>(ordered).allocated_bytes);
+    b_.Step(std::get<EffectOrder>(ordered).work);
+    effects_ = std::get<EffectOrder>(std::move(ordered));
+    std::optional<PhaseBudget> phase_budget;
+    std::optional<PhaseCorridors> corridors;
+    if (!g_.phases.empty()) {
+      Require(evaluation_ != nullptr, Error::kCatch); phase_budget.emplace(b_.Remaining());
+      corridors.emplace(g_, *evaluation_, *phase_budget, PhaseLiteralIntervals::kExclude);
+    }
+    for (const auto& array : result.arrays) {
+      auto previous = array.allocation;
+      std::optional<OpId> throwing;
+      for (std::uint32_t n = 0; n < array.count; ++n) {
+        b_.Step(); const auto& item = result.steps[array.first + n];
+        if (item.value) Consume(*item.value, result, previous, throwing, corridors ? &*corridors : nullptr);
+        Event(item.operation, previous, throwing, corridors ? &*corridors : nullptr);
+      }
     }
     if (phase_budget) { b_.Admit(phase_budget->Cost().bytes); b_.Step(phase_budget->Cost().work); }
     Census(result);
@@ -506,7 +516,6 @@ class Construction {
   struct Visit { OpId operation; bool finish; };
   std::vector<Visit> stack_;
   std::vector<std::optional<OpId>> guard_reads_, operand_arrays_;
-  std::size_t walked_ = 0;
   std::vector<std::uint8_t> arrays_;
   std::vector<std::optional<OpId>> cursor_owners_, finals_;
   std::vector<std::optional<ArrayCursor>> cursors_;
