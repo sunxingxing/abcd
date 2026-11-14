@@ -5,6 +5,38 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## EasyRpc短路条件前缀完整输出（2026-11-14）
+
+- 新选16条历史失败记录，当前基线仅DisplayAnimationView已完整；此次
+  EasyRpc记录4419798新增完整源码。与上一批12条合并，28条目标从
+  13完整提升到14完整，原13份源码逐字节相同；剩余14条仍拒绝。
+  这不是全big计数，全量big/RSS及暂停语料仍未运行。
+- executeAsync方法4420440原TreeFlowError:1由表达式重复拥有引起：
+  原PC212的布尔快照同时被已验证selection prefix和decision RHS
+  生成独立根。普通块已有prefix所有权处理，EmitDecisionBlock漏用。
+  两种生成位置现共用OwnedExpressionPrefix查询；TreeFlow从独立
+  重建的selection/literal证书核对同一归属，不再要求第二个逗号前缀。
+  删除/复制事件、顺序、scope/catch、SSA与操作数验证均未放宽。
+- 添加big_decision_prefix_test，按内容hash验证本地样本，只导出该
+  记录并要求完整源码和Node语法通过；缺本地样本明确skip。07734738
+  基线CLI稳定失败于原所有权错误，当前通过，记录级回归已接入CTest。
+  这是发布/语法验证，不是实际EasyRpc业务或Ark执行证明。
+- 原生phased_decision_prefix新增16种捕获布尔前缀变体：runtime truth
+  指令、复制、拆块、正反分支、不同保存寄存器，以及求值与分支之间的
+  可观察读取。复用顺序/异常边/缺失与重复位置的负例、精确/不足预算。
+  这些补充覆盖本身在基线也通过，实际bug的红绿证据来自真实记录，
+  不能把补充覆盖声称为最小复现；已有200/201/400/800规模测试保留。
+- 构建通过；相关原生3/3（13.91s），固定编译套件29/29（61.631s），
+  CTest记录回归1/1（8.38s），git diff --check通过。诊断插桩均撤销。
+  证据build/review/codex-big-next-records/的prefix-final-build、
+  prefix-native-final、prefix-fixed-final、record-regression-before、
+  registered-test日志与final-batch/comparison.json。
+- 登录组进一步定位了4508114：TreeStructure在super MemberExpr的
+  home-object/方法身份条件拒绝；FunctionContext仅给类上下文根保存
+  home object，DEFINEFUNC子创建未证明继承。后续须沿真实创建链证明
+  lexical home与receiver，再贯通syntax/operand/family publication。
+  尚不能把所有相同错误编号都归为同一个根因，也不能仅放宽语法门禁。
+
 ## LazyArray完整源码与数组分配位置（2026-11-14）
 
 - 12记录目标批次现12/12 source_complete=true；LazyArray记录4380458
