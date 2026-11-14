@@ -136,7 +136,7 @@ add_library(abcd_source src/source/string_literal.cc src/source/scalar_expressio
 target_sources(abcd_source PRIVATE src/source/global_reference.cc)
 target_sources(abcd_source PRIVATE src/source/parameter_names.cc src/source/parameter_cell_names.cc)
 target_sources(abcd_source PRIVATE src/source/parameter_bindings.cc src/source/parameter_origins.cc)
-target_sources(abcd_source PRIVATE src/source/object_buffer.cc src/source/object_descriptors.cc src/source/object_property_order.cc src/source/object_member_placements.cc src/source/object_property_constants.cc src/source/object_installation_ports.cc src/source/object_installation_flow.cc src/source/object_descriptor_file.cc)
+target_sources(abcd_source PRIVATE src/source/object_buffer.cc src/source/object_descriptors.cc src/source/object_property_order.cc src/source/object_member_placements.cc src/source/object_property_constants.cc src/source/object_installation_ports.cc src/source/object_installation_flow.cc src/source/flow_next_anchors.cc src/source/object_descriptor_file.cc)
 target_sources(abcd_source PRIVATE src/source/module_imports.cc)
 target_sources(abcd_source PRIVATE src/source/module_exports.cc)
 target_sources(abcd_source PRIVATE src/source/record_program.cc src/source/record_source.cc)

@@ -499,7 +499,7 @@ class FlowBuilder {
     add(flow.numeric_updates);
     add(flow.normal_kinds);add(flow.normal_truths);add(flow.normal_exits);
     add(flow.actions);add(flow.aggregates);add(flow.argument_carriers);
-    add(flow.snapshot_slots);add(flow.property_initializers);add(flow.object_installation_contexts);add(flow.original_actions);
+    add(flow.snapshot_slots);add(flow.property_initializers);add(flow.object_installation_contexts);add(flow.object_installation_ordered);add(flow.original_actions);
     add(flow.invocation_values);add(flow.original_invocations);add(flow.original_regions);
     add(flow.original_phases);add(flow.original_exceptions);add(flow.original_handlers);
     add(flow.original_results);add(flow.original_controls);add(flow.original_cell_references);
@@ -2471,7 +2471,9 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
       flow.edges[retained]=edge;flow.events[edge.to.value].incoming=retained;
       flow.events[edge.from.value].outgoing=retained;++retained;
     }
-    flow.edges.resize(retained);return FlowRefinement{budget.Bytes(),budget.Work()};
+    flow.edges.resize(retained);
+    ResolveObjectInstallationActions(tree, flow, budget);
+    return FlowRefinement{budget.Bytes(),budget.Work()};
   }catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}
 }

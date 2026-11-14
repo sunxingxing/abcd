@@ -1,9 +1,20 @@
 #include "object_installation_flow.h"
+
+#include "flow_next_anchors.h"
 namespace abcd::source {
+namespace {
+bool OrderingBarrier(const FlowEvent& event) {
+  const auto ordering =
+      event.effects ? event.effects->Ordering() : event.effect;
+  return ordering == ExpressionEvaluation::kRequired || event.read ||
+         event.definition || event.ResetsScopeUnit() || event.ResetsLoopUnit();
+}
+}  // namespace
 void ResolveObjectInstallationActions(const FunctionTree& tree,
                                       RecoveryFlow& flow,
                                       TreeCheckBudget& budget) {
   flow.object_installation_contexts.clear();
+  flow.object_installation_ordered.clear();
   if (!flow.original ||
       flow.original->object_installations.installations.empty())
     return;
@@ -59,6 +70,7 @@ void ResolveObjectInstallationActions(const FunctionTree& tree,
           property.effect != ObjectPropertyEffect::kDefine ||
           action.exceptions != aggregate.exceptions ||
           action.before.value >= flow.events.size() ||
+          action.normal.value >= flow.events.size() ||
           flow.events[action.before.value].kind !=
               FlowEventKind::kAggregateDefinition ||
           flow.events[action.before.value].expression != expression ||
@@ -84,6 +96,79 @@ void ResolveObjectInstallationActions(const FunctionTree& tree,
       if (action.normal != next) complete = false;
     }
     if (complete) flow.object_installation_contexts[i] = aggregate.exceptions;
+  }
+  budget.Array(flow.object_installation_ordered, ports.installations.size());
+  std::vector<ExecutionAnchor> anchors;
+  budget.Array(anchors, flow.events.size());
+  for (std::size_t i = 0; i < flow.events.size(); ++i) {
+    budget.Step();
+    const auto& event = flow.events[i];
+    if (OrderingBarrier(event)) anchors[i] = ExecutionAnchor::kRequired;
+  }
+  for (const auto& action : flow.property_initializers) {
+    budget.Step();
+    if (action) {
+      RequireTree(action->before.value < anchors.size(),
+                  TreeStructureError::kTarget);
+      anchors[action->before.value] = ExecutionAnchor::kRequired;
+    }
+  }
+  auto analyzed = AnalyzeFlowNextAnchors(flow, anchors, budget.Remaining());
+  if (const auto* error = std::get_if<TreeStructureError>(&analyzed))
+    throw *error;
+  const auto& next = std::get<FlowNextAnchors>(analyzed);
+  budget.Admit(next.allocated_bytes, 1);
+  budget.Step(next.work);
+  // One prefix census across properties answers every installation span;
+  // overlapping/interleaved groups never trigger repeated graph walks.
+  std::vector<std::size_t> failures, observations;
+  budget.Array(failures, tree.properties.size() + 1);
+  budget.Array(observations, tree.properties.size() + 1);
+  for (std::size_t p = 0; p < tree.properties.size(); ++p) {
+    budget.Step();
+    bool observable = true;
+    if (p < flow.property_initializers.size() &&
+        flow.property_initializers[p]) {
+      const auto before = flow.property_initializers[p]->before;
+      if (before.value < flow.events.size()) {
+        const auto& event = flow.events[before.value];
+        observable = OrderingBarrier(event);
+      }
+    }
+    observations[p + 1] = observations[p] + observable;
+  }
+  for (const auto& aggregate : flow.aggregates) {
+    for (std::uint32_t p = 0; p + 1 < aggregate.properties.count; ++p) {
+      budget.Step();
+      const auto id = std::size_t(aggregate.properties.first) + p;
+      RequireTree(id + 1 < tree.properties.size(), TreeStructureError::kTarget);
+      bool ordered = id + 1 < flow.property_initializers.size() &&
+                     flow.property_initializers[id] &&
+                     flow.property_initializers[id + 1];
+      if (ordered) {
+        const auto& before = *flow.property_initializers[id];
+        const auto& after = *flow.property_initializers[id + 1];
+        ordered = before.normal.value < next.first.size() &&
+                  next.first[before.normal.value] == after.before;
+      }
+      failures[id + 1] = !ordered;
+    }
+  }
+  for (std::size_t i = 1; i < failures.size(); ++i) {
+    budget.Step();
+    failures[i] += failures[i - 1];
+  }
+  for (std::size_t i = 0; i < ports.installations.size(); ++i) {
+    budget.Step();
+    if (!flow.object_installation_contexts[i]) continue;
+    const auto& port = ports.installations[i];
+    const auto first = ports.properties[port.first].value;
+    const auto last = ports.properties[port.first + port.count - 1].value;
+    RequireTree(first <= last && last < tree.properties.size(),
+                TreeStructureError::kTarget);
+    flow.object_installation_ordered[i] =
+        failures[first] == failures[last] &&
+        observations[first] == observations[last + 1];
   }
 }
 }  // namespace abcd::source
