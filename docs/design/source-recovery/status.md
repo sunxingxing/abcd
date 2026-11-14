@@ -5,11 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 复用本地导出槽位索引（2026-11-14）
+
+- `ModuleExports` 保留已校验的导出名、wire row 顺序及槽位，并复用重复名
+  检查时的排序索引查询默认导出。记录打印使用相同的槽位和名称，逐行核对
+  源码局部命名表，省去第二次导出名解码和复制。查询 O(log E)，额外保留的
+  E 项下标已计入原导出预算。
+- 13 项原生和模块集成测试、36 项固定编译回归通过。29 条定向记录中
+  28 完整、1 拒绝，17 份 mjs 通过 `node --check`。原 28 条 manifest
+  项及已发布源码和位置表一致；加入定向集合的 ConfigUtils 已能完整输出，
+  与变更前的单条基线相同。证据在 `build/review/codex-module-exports/`。
+- 原先对 Network PC364 的导入定位已由固定 ISA 表纠正。Opcode 125 是
+  `ldlocalmodulevar`，此处读取 Network local slot 6 `getExtParamsByKey`。
+  模块入口 4422047 PC81 写入该槽，onSuccess 4422701 由方法 4422919
+  PC1602 的对象字面量创建。剩余修复围绕同一模块的创建时槽位状态。
+
 ## WindowSizeClass 完整输出（2026-11-14）
 
 - 定向 big.abc **27 完整 / 1 拒绝**。新增 WindowSizeClass（4388169），
   既有 26 份结果逐字节一致，16 份 mjs 均通过 `node --check`。
-  Network（4421034）仍缺 method 4422701 PC366 的跨模块 live binding 证明。
+  Network（4421034）仍缺 method 4422701 PC366 的模块槽位证明，
+  PC364 的正确槽位空间见上节。
 - 共同 selection 发现区分候选和已提交的求值所有者。短路表达式发布时，
   只有计划已拥有的子 selection 才能进入外层求值树。其他分支保留原有
   控制流，由共同 operand、flow 和效果核对验证。此前错误的提升会把
@@ -41,7 +57,7 @@
   default 和 O0 均复现。跟踪显示主 selection 已登记两条 scoped
   `arm_prefixes`，这些前缀的表达式没有被实际选中树消费。应在共同
   selection 计划中核对惰性位置、可用性、getter 次序和异常边。
-  Network（4421034）仍在 4422701 PC366，待跨模块 live binding 证明。
+  Network（4421034）仍在 4422701 PC366，待本模块槽位证明。
 - 构建通过，固定编译套件 36/36（68.878s），相关 CTest 22/23。
   `nested_members_800` 在族 enclosure 达内存额度，
   冻结旧 CLI 对同一 ABC 也报 `FamilyEnclosureError:kResourceLimit`。
@@ -64,12 +80,9 @@
   当前实际拒绝到 initializer 4388742 PC168，`kInitializerFamily`，即字段
   RHS 创建闭包，尚欠初始化器及其子函数的完整捕获、语法所有者和打印接入。
   继续从这个边界处理，不能把子函数省略或只改诊断门槛。
-- Network（4421034）PC366 的混合值来自 PC364 的 external slot 6。
-  同一 ABC 的发布元数据解析到 ConfigUtils（4742640）的 local slot 1，
-  模块入口 4743067 PC12 写入 `undefined`，PC270 写入后续值。基于相同
-  SHA 的历史元数据，从导出方遍历 225 条应用记录、597 条请求，应用边
-  未回到 Network。外部宿主请求仍需分类，模块求值顺序和成功路径写入
-  还未形成源码校验证书。读取必须保留 live binding，不能折为第一次存储值。
+- Network（4421034）PC366 的混合值来自 PC364。后续按固定 ISA 表复核为
+  Network local slot 6 `getExtParamsByKey`。曾把它与 import slot 6
+  `ConfigUtils` 对应的依赖图结果混用，此结论已更正。
 - `cell_plan_test` 和 `class_accessor_tree_test` 通过。原生覆盖 200/201/400/800、
   CFG 拆分、复制、再写与闭包暴露反例、伪造别名拒绝、精确及少一预算。
   实际生成源码新增 270 项 Node 字段语义对照，覆盖三种 ISA profile、

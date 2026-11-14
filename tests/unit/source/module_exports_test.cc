@@ -48,12 +48,21 @@ int main() {
   header.file_size = bytes.size();
   header.layout = abc::DynamicLayout{};
   abc::ModuleInfo module;
-  module.local_exports = {{a, x}, {a, y}, {b, z}};
+  module.local_exports = {{a, y}, {a, x}, {b, z}};
   auto built = source::BuildModuleExports(file, header, module);
   Check(std::holds_alternative<source::ModuleExports>(built));
   auto exports = std::get<source::ModuleExports>(std::move(built));
   // Adjacent equal local names share one wire slot; x and y alias slot 0.
   Check(exports.slot_count() == 2);
+  const auto aliases = exports.Aliases();
+  Check(aliases.size() == 3);
+  Check(aliases[0].slot.value == 0 && aliases[0].exported == u"y");
+  Check(aliases[1].slot.value == 0 && aliases[1].exported == u"x");
+  Check(aliases[2].slot.value == 1 && aliases[2].exported == u"z");
+  Check(exports.Find(u"x") == &aliases[1]);
+  Check(exports.Find(u"y") == &aliases[0]);
+  Check(exports.Find(u"z") == &aliases[2]);
+  Check(!exports.Find(u"missing"));
   module.local_exports[2].exported = x;
   Check(std::get<source::ModuleExportError>(
             source::BuildModuleExports(file, header, module)) ==
@@ -76,7 +85,10 @@ int main() {
     for (std::size_t i = 0; i < count; ++i)
       module.local_exports.push_back({a, scale_names[i]});
     const auto scaled = source::BuildModuleExports(file, header, module);
-    Check(std::get<source::ModuleExports>(scaled).slot_count() == 1);
+    const auto& names = std::get<source::ModuleExports>(scaled);
+    Check(names.slot_count() == 1);
+    Check(names.Find(u"alias199") == &names.Aliases()[199]);
+    Check(!names.Find(u"missing"));
   }
   Check(unlink(path) == 0);
 }
