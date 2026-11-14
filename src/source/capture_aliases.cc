@@ -37,10 +37,10 @@ std::variant<CaptureAliases, CaptureTreeError> BindCaptureAliases(
       if (const auto* error = std::get_if<Error>(&checked)) throw *error;
       step(std::get<std::uint64_t>(checked));
     } else {
-      Require(cells.creation.value < flow.expressions.size() && flow.expressions[cells.creation.value], Error::kCreation);
-      const auto expression = *flow.expressions[cells.creation.value];
       std::uint64_t examined = 0;
-      const auto* creation = CreationFunctionExpr(tree, expression, child, &examined);
+      const auto expression = FunctionCreationExpression(parent, cells.creation, &examined);
+      step(examined); Require(expression.has_value(), Error::kCreation); examined = 0;
+      const auto* creation = CreationFunctionExpr(tree, *expression, child, &examined);
       step(examined); Require(creation != nullptr, Error::kCreation);
       range = creation->captures;
       Require(range.first <= tree.closure_captures.size() && range.count <= tree.closure_captures.size() - range.first &&

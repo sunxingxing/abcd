@@ -83,9 +83,10 @@ std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(
       Require(member.incoming.has_value(), Error::kCapture);
       const auto& outer = result.members[parent->function.value];
       const auto creation = member.incoming->creation;
-      Require(creation.value < outer.flow.expressions.size() && outer.flow.expressions[creation.value], Error::kCapture);
       std::uint64_t examined = 0;
-      const auto* created = CreationFunctionExpr(outer.tree, *outer.flow.expressions[creation.value],
+      const auto expression = FunctionCreationExpression({outer.tree, outer.flow}, creation, &examined);
+      quota.Step(examined); Require(expression.has_value(), Error::kCapture); examined = 0;
+      const auto* created = CreationFunctionExpr(outer.tree, *expression,
           member.tree.owner, &examined);
       quota.Step(examined);
       Require(created && created == std::get_if<FunctionExpr>(

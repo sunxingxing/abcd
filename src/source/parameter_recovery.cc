@@ -57,6 +57,20 @@ void VerifyParameterDefaultInput(const FunctionTree& tree,
       }
     }, item.source);
   }
+  std::size_t functions = 0;
+  for (const auto& entry : source.entries) {
+    budget.Step(); functions += std::holds_alternative<OriginalParameterFunction>(entry.source);
+  }
+  Require(functions == source.creation_entries.size());
+  std::optional<analysis::OpId> previous_creation;
+  for (const auto index : source.creation_entries) {
+    budget.Step(); Require(index < source.entries.size());
+    const auto& entry = source.entries[index];
+    const auto* function = std::get_if<CellParameterFunction>(&entry.proof.source);
+    Require(function && std::holds_alternative<OriginalParameterFunction>(entry.source) &&
+        (!previous_creation || *previous_creation < function->creation));
+    previous_creation = function->creation;
+  }
   auto checked=VerifyCellParameterDefaults(g,*environments,*cell,*parameter,source.length,proofs,budget.Remaining());
   if(const auto* error=std::get_if<CellParameterDefaultFailure>(&checked))Failure(error->kind,CellParameterDefaultError::kResourceLimit,CellParameterDefaultError::kWorkLimit);
   const auto cost=std::get<CellParameterDefaultCost>(checked);budget.Admit(cost.allocated_bytes,1);budget.Step(cost.work);
@@ -96,6 +110,18 @@ std::variant<DefaultSignatureProof,DefaultSignatureError> RetainParameterDefault
         }
       }, d.source);
     }
+    std::size_t count = 0;
+    for (const auto& entry : source.entries) {
+      budget.Step(); count += std::holds_alternative<OriginalParameterFunction>(entry.source);
+    }
+    budget.Array(source.creation_entries, count); std::size_t next = 0;
+    for (std::size_t i = 0; i < source.entries.size(); ++i) {
+      budget.Step(); if (std::holds_alternative<OriginalParameterFunction>(source.entries[i].source))
+        source.creation_entries[next++] = i;
+    }
+    std::sort(source.creation_entries.begin(), source.creation_entries.end(), [&](auto a, auto b) {
+      budget.Step(); return source.entries[a].proof.Initializer() < source.entries[b].proof.Initializer();
+    });
     VerifyParameterDefaultInput(tree,source,budget);
     // This owner was freshly made mutable by VerifyTreeSemantics and has not
     // escaped. Freeze it again before handing it to recovery projections.

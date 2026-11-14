@@ -15,6 +15,11 @@ struct CaptureTree {
   const FunctionTree& tree;
   const TreeFlow& flow;
 };
+// Resolve a creation in a verified parent without treating moved signature
+// operations as body evaluations. O(log(defaults)), constant scratch; adds work
+// to examined. Sealed original defaults own the sorted occurrence index.
+[[nodiscard]] std::optional<ExprId> FunctionCreationExpression(
+    CaptureTree, analysis::OpId, std::uint64_t* examined);
 // The FunctionExpr creating child at a creation operation's own expression:
 // that expression itself, or one method property of its object literal (the
 // literal evaluates its methods at the same position). Adds the properties

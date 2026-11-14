@@ -22,6 +22,31 @@ SymbolId CellSymbol(CaptureTree function, CellId cell) {
 }
 }  // namespace
 
+std::optional<ExprId> FunctionCreationExpression(CaptureTree parent,
+    analysis::OpId operation, std::uint64_t* examined) {
+  ++*examined;
+  const auto& flow = parent.flow;
+  const auto body = operation.value < flow.expressions.size() ? flow.expressions[operation.value] : std::nullopt;
+  if (!flow.original || !flow.original->parameter_defaults) return body;
+  const auto& source = *flow.original->parameter_defaults;
+  const auto at = std::lower_bound(source.creation_entries.begin(), source.creation_entries.end(), operation,
+      [&](std::size_t index, analysis::OpId wanted) {
+        ++*examined;
+        return index < source.entries.size() && source.entries[index].proof.Initializer() < wanted;
+      });
+  if (at == source.creation_entries.end()) return body;
+  if (*at >= source.entries.size()) return std::nullopt;
+  const auto& entry = source.entries[*at];
+  if (entry.proof.Initializer() != operation) return body;
+  const auto* function = std::get_if<CellParameterFunction>(&entry.proof.source);
+  if (body || !function || !std::holds_alternative<OriginalParameterFunction>(entry.source) ||
+      entry.proof.parameter >= parent.tree.parameters.size()) return std::nullopt;
+  const auto& parameter = parent.tree.parameters[entry.proof.parameter];
+  if (parameter.symbol != entry.parameter || parameter.initializer != entry.initializer || parameter.rest)
+    return std::nullopt;
+  return entry.initializer;
+}
+
 static std::span<const OriginalCellBinding> CellBindings(const TreeFlow& flow) {
   if (flow.original && flow.original->cells) return flow.original->cells->bindings;
   return flow.cell_bindings;
@@ -98,11 +123,10 @@ std::variant<std::uint64_t, CaptureTreeError> VerifyCaptureTree(
       if (const auto* error = std::get_if<Error>(&deferred)) throw *error;
       step(std::get<std::uint64_t>(deferred));
     } else {
-      Require(cells.creation.value < parent.flow.expressions.size() &&
-          parent.flow.expressions[cells.creation.value], Error::kCreation);
-      const auto expression = *parent.flow.expressions[cells.creation.value];
       std::uint64_t examined = 0;
-      const auto* creation = CreationFunctionExpr(outer, expression, inner.owner, &examined);
+      const auto expression = FunctionCreationExpression(parent, cells.creation, &examined);
+      step(examined); Require(expression.has_value(), Error::kCreation); examined = 0;
+      const auto* creation = CreationFunctionExpr(outer, *expression, inner.owner, &examined);
       step(examined); Require(creation != nullptr, Error::kCreation);
       range = creation->captures;
       Require(range.first <= outer.closure_captures.size() &&

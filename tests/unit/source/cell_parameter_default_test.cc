@@ -6,11 +6,13 @@
 #include "../../../src/source/default_functions.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/function_abi.h"
+#include "../../../src/source/capture_aliases.h"
 #include "../../../src/source/cell_parameter_default_json.h"
 #include "../../../src/source/family_route_failure.h"
 #include "../../../tools/record_failure_json.h"
 #include "../../../src/analysis/value_flow.h"
 #include <algorithm>
+#include <bit>
 #include <iostream>
 #include <source_location>
 #include <cstdlib>
@@ -456,6 +458,39 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool
   Check(std::holds_alternative<TreeSemantics>(semantics));
   auto flow = std::move(std::get<TreeSemantics>(semantics).flow);
   Check(std::holds_alternative<DefaultSignatureProof>(RetainParameterDefaults(body, tree, flow, context, {})));
+  for (const auto& binding : partition.signature) {
+    std::uint64_t examined = 0;
+    const auto located = FunctionCreationExpression({tree, flow}, binding.binding.creation, &examined);
+    Check(located == tree.parameters[binding.parameter.value].initializer);
+    Check(examined <= 2 + std::bit_width(partition.signature.size()));
+    CaptureCells cells{}; cells.identity = tree.identity; cells.parent = tree.method;
+    cells.parent_revision = tree.value_revision; cells.parent_cfg = tree.cfg_revision;
+    cells.creation = binding.binding.creation;
+    for (std::size_t i = 0; i < binding.binding.captures.size(); ++i)
+      cells.targets.push_back({CellId{static_cast<std::uint32_t>(i)}, ParentCell{binding.binding.captures[i]}});
+    const auto aliases = BindCaptureAliases(cells, {tree, flow}, binding.binding.child);
+    Check(std::holds_alternative<CaptureAliases>(aliases));
+    Check(std::get<CaptureAliases>(aliases).aliases.size() == binding.binding.captures.size());
+  }
+  auto duplicated_flow = flow; duplicated_flow.expressions[first.binding.creation.value] = expression;
+  std::uint64_t examined = 0;
+  Check(!FunctionCreationExpression({tree, duplicated_flow}, first.binding.creation, &examined));
+  auto wrong_signature = tree; wrong_signature.parameters[first.parameter.value].initializer.reset();
+  Check(!FunctionCreationExpression({wrong_signature, flow}, first.binding.creation, &examined));
+  const auto invalid_index = [&](const OriginalParameterDefaults& defaults) {
+    try { TreeCheckBudget budget({}); VerifyParameterDefaultInput(tree, defaults, budget); }
+    catch (TreeStructureError) { return true; } return false;
+  };
+  auto defaults = *flow.original->parameter_defaults;
+  defaults.creation_entries.pop_back(); Check(invalid_index(defaults));
+  defaults = *flow.original->parameter_defaults;
+  defaults.creation_entries.front() = defaults.entries.size(); Check(invalid_index(defaults));
+  if (defaults.creation_entries.size() > 1) {
+    defaults = *flow.original->parameter_defaults;
+    defaults.creation_entries[1] = defaults.creation_entries[0]; Check(invalid_index(defaults));
+    defaults = *flow.original->parameter_defaults;
+    std::swap(defaults.creation_entries.front(), defaults.creation_entries.back()); Check(invalid_index(defaults));
+  }
   std::vector<std::optional<SymbolId>> aliases(tree.symbols.size());
   std::vector<std::optional<PrimitiveId>> literals(tree.symbols.size());
   std::vector<std::optional<ExprId>> replacements(tree.expressions.size());
