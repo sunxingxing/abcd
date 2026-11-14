@@ -13,6 +13,8 @@ inline constexpr std::string_view kLocalModulePrefix = "$local";
 // This is a validated wire boundary, never an emitted identifier or semantic tag.
 inline constexpr std::u16string_view kAnonymousDefaultLocal = u"*default*";
 struct ModuleBindingNames {
+  std::vector<std::u16string> imports; // Regular, then namespace VM slots.
+  std::vector<NameEvidence> import_evidence;
   std::vector<std::u16string> locals; // Original adjacent-name VM slot order.
   std::vector<NameEvidence> evidence;
   std::vector<std::size_t> rows; // local-export row -> local VM slot.
@@ -22,7 +24,8 @@ struct ModuleBindingNames {
 enum class ModuleBindingNameError : std::uint8_t { kName, kResourceLimit, kWorkLimit };
 using ModuleBindingNameFailure = std::variant<ModuleBindingNameError, abc::MetadataError>;
 // Derive the same slot spelling for record stores and nested reads from the
-// complete metadata inventory. Imported/user names are never renamed. Guards
+// complete metadata inventory. Valid binding identifiers retain their spelling;
+// non-source metadata names receive disjoint, slot-based aliases. Guards
 // still compare original wire names before this adapter is consulted.
 [[nodiscard]] std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingNames(
     const corpus::AbcFile& file, const abc::Header& header, const abc::ModuleInfo& module,

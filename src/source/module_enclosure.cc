@@ -1,6 +1,7 @@
 #include "tree_print_trace.h"
 #include "abcd/source/module_enclosure.h"
 #include "shared_module.h"
+#include "module_binding_name.h"
 
 #include <algorithm>
 #include <new>
@@ -82,27 +83,31 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
       const auto kind=loading(entry.request);Require(kind==analysis::ModuleLoading::kOrdinary,Error::kModuleKind);
       result.loadings_.push_back(kind);
     }
-    const auto add = [&](abc::EntityOffset offset) {
-      budget.Step();
-      auto decoded = abc::ReadStringEntity(file, header, offset, {budget.remaining.bytes});
-      const auto* name = std::get_if<std::u16string>(&decoded);
-      if (!name) {
-        const auto error = std::get<abc::MetadataError>(decoded);
-        if (error == abc::MetadataError::kResourceLimit) throw Error::kResourceLimit;
-        if (error == abc::MetadataError::kFileChanged) throw Error::kFileChanged;
-        throw Error::kMetadata;
-      }
-      // Charge decoded scratch while the narrowed owned ASCII string coexists.
-      const auto scratch = (name->capacity() + 1) * sizeof(char16_t);
-      budget.Admit(scratch, 1); budget.Step(name->size());
-      Require(IsSourceIdentifier(std::u16string_view{*name}), Error::kName);
-      budget.Admit(name->size() + 1, 1);
-      result.names_.emplace_back(name->begin(), name->end());
-      budget.Admit(result.names_.back().capacity() - name->size(), 1);
-      budget.remaining.bytes += scratch;
-    };
-    for (const auto& entry : module->imports) add(entry.local);
-    for (const auto& entry : module->namespace_imports) add(entry.local);
+    auto named = ResolveModuleBindingNames(file, header, *module, budget.remaining);
+    const auto* bindings = std::get_if<ModuleBindingNames>(&named);
+    if (!bindings) {
+      std::visit([&](auto error) {
+        using T = decltype(error);
+        if (error == T::kResourceLimit) throw Error::kResourceLimit;
+        if constexpr (std::is_same_v<T, abc::MetadataError>) {
+          if (error == T::kFileChanged) throw Error::kFileChanged;
+          throw Error::kMetadata;
+        } else {
+          if (error == T::kWorkLimit) throw Error::kWorkLimit;
+          throw Error::kName;
+        }
+      }, std::get<ModuleBindingNameFailure>(named));
+    }
+    budget.Admit(bindings->allocated_bytes, 1); budget.Step(bindings->work);
+    Require(bindings->imports.size() == count && bindings->import_evidence.size() == count, Error::kBinding);
+    budget.Reserve(result.evidence_, count);
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto& name = bindings->imports[i];
+      budget.Step(name.size() + 1); budget.Admit(name.size() + 1, 1);
+      result.names_.emplace_back(name.begin(), name.end());
+      budget.Admit(result.names_.back().capacity() - name.size(), 1);
+      result.evidence_.push_back(bindings->import_evidence[i]);
+    }
     for (const auto& name : result.names_) { budget.Step(); result.sorted_.push_back(name); }
     std::sort(result.sorted_.begin(), result.sorted_.end(), [&](auto a, auto b) { return budget.Less(a, b); });
     for (std::size_t i = 1; i < result.sorted_.size(); ++i)
@@ -170,7 +175,8 @@ std::variant<ModuleDestination, ModuleEnclosureError> VerifyModuleDestination(
       // agreement), which es2panda re-emits for the same local reference.
       if(!local && enclosure.HasLazy()) {Require(slot<enclosure.Loadings().size(),Error::kBinding);loadings[alias.symbol.value]=enclosure.Loadings()[slot];}
       const auto evidence = local && !scope->module_local_evidence.empty()
-          ? scope->module_local_evidence[slot - enclosure.Names().size()] : NameEvidence::kMetadata;
+          ? scope->module_local_evidence[slot - enclosure.Names().size()] :
+          local ? NameEvidence::kMetadata : enclosure.Evidence()[slot];
       Require(symbol.evidence == evidence && symbol.name.value < tree.names.size(), Error::kBinding);
       if (alias.local) {
         Require(role == ModuleRole::kInitializer && alias.access == ModuleAccess::kMutable &&

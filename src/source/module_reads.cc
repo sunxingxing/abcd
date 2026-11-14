@@ -123,16 +123,16 @@ class ReadResolver {
     if (lazy != (read.loading == analysis::ModuleLoading::kLazy)) throw Error::kBinding;
     if (!IsSourceContract(contract_)) throw Error::kContract;
   }
-  // GETMODULENAMESPACE names a module request. Map it once to the unique
-  // namespace import entry for that request; an absent or repeated entry has
-  // no single source binding. The canonical read is the appended external
-  // slot that ModuleDataAccessor::EnumerateImportEntry assigns to the entry.
+  // GETMODULENAMESPACE names a request, not an import-binding slot. Every
+  // namespace alias of that request has the same module Namespace identity
+  // (OH7 SourceTextModule::GetModuleNamespace, js_module_source_text.cpp).
+  // Choose its first source alias once; retain every import declaration and
+  // ordinary slot read. Missing namespace entries still have no binding.
   void NamespaceRequests() {
     if (namespace_ready_) return;
     namespace_ready_ = true;
-    constexpr std::uint32_t kAbsent = std::numeric_limits<std::uint32_t>::max(),
-                            kRepeated = kAbsent - 1;
-    if (module_->namespace_imports.size() >= kRepeated) throw Error::kResourceLimit;
+    constexpr std::uint32_t kAbsent = std::numeric_limits<std::uint32_t>::max();
+    if (module_->namespace_imports.size() >= kAbsent) throw Error::kResourceLimit;
     Admit(module_->requests.size(), sizeof(std::uint32_t));
     namespace_by_request_.assign(module_->requests.size(), kAbsent);
     for (std::size_t i = 0; i < module_->namespace_imports.size(); ++i) {
@@ -140,7 +140,7 @@ class ReadResolver {
       const auto request = module_->namespace_imports[i].request.value;
       if (request >= namespace_by_request_.size()) throw Error::kRequest;
       auto& entry = namespace_by_request_[request];
-      entry = entry == kAbsent ? static_cast<std::uint32_t>(i) : kRepeated;
+      if (entry == kAbsent) entry = static_cast<std::uint32_t>(i);
     }
   }
   ModuleReadTarget Target(analysis::ValueModuleRead& read) {

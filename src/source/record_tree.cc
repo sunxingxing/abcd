@@ -350,7 +350,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       syntax.modules.push_back({{owner, {static_cast<std::uint32_t>(symbol)}},
           {static_cast<std::uint32_t>(constants->names.size())},
           local ? ModuleAccess::kMutable : ModuleAccess::kReadOnly,
-          local ? local_names->evidence[symbol - external] : NameEvidence::kMetadata, local});
+          local ? local_names->evidence[symbol - external] : enclosure->Evidence()[symbol], local});
       constants->names.push_back(names[symbol]);
     }
     auto bound = BindModuleAliases(file, header, index, function->input, function->values,
@@ -616,7 +616,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       const auto& symbol = result->tree.symbols[alias.symbol.value];
       if (alias.local != local || alias.access != (local ? ModuleAccess::kMutable : ModuleAccess::kReadOnly) ||
           symbol.kind != (local ? BindingKind::kLocal : BindingKind::kModule) ||
-          symbol.evidence != (local ? local_names->evidence[slot - external] : NameEvidence::kMetadata) ||
+          symbol.evidence != (local ? local_names->evidence[slot - external] : enclosure->Evidence()[slot]) ||
           symbol.name.value >= result->tree.names.size() ||
           result->tree.names[symbol.name.value] != names[slot]) return fail_with(Error::kModule, RecordModuleProofError::kSymbolBinding);
     }

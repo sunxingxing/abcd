@@ -96,8 +96,23 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
       }
       classes[order[i]] = group;
     }
-    std::optional<std::size_t> previous;
     bool anonymous = false;
+    reserve(result.imports, external); reserve(result.import_evidence, external);
+    const auto imported = [&](abc::EntityOffset entity) {
+      const auto found = std::lower_bound(entities.begin(), entities.end(), entity,
+          [&](auto a, auto b) { step(); return a < b; });
+      const auto& text = decoded[found - entities.begin()];
+      step(text.size() + 1);
+      const bool generated = !IsSourceIdentifier(std::u16string_view(text));
+      anonymous |= generated;
+      result.import_evidence.push_back(generated ? NameEvidence::kSynthesized : NameEvidence::kMetadata);
+      admit(text.size() + 1, sizeof(char16_t));
+      auto& copy = result.imports.emplace_back(text);
+      admit(copy.capacity() - text.size(), sizeof(char16_t));
+    };
+    for (const auto& entry : module.imports) imported(entry.local);
+    for (const auto& entry : module.namespace_imports) imported(entry.local);
+    std::optional<std::size_t> previous;
     for (const auto& entry : module.local_exports) {
       const auto found = std::lower_bound(entities.begin(), entities.end(), entry.local,
           [&](auto a, auto b) { step(); return a < b; });
@@ -105,9 +120,8 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
       const auto& text = decoded[id];
       const bool equal = previous && classes[*previous] == classes[id];
       if (!equal) {
-        const bool generated = text == kAnonymousDefaultLocal;
+        const bool generated = !IsSourceIdentifier(std::u16string_view(text));
         step(text.size() + 1);
-        if (!generated && !IsSourceIdentifier(std::u16string_view(text))) throw Error::kName;
         result.evidence.push_back(generated ? NameEvidence::kSynthesized : NameEvidence::kMetadata);
         anonymous |= generated;
         admit(text.size() + 1, sizeof(char16_t));
@@ -127,19 +141,24 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
       admit(prefix.capacity() - prefix_size, sizeof(char16_t));
       prefix.append(kAnonymousPrefix);
       prefix.append(dollars + 1, u'$');
-      for (std::size_t i = 0; i < result.locals.size(); ++i) {
-        step();
-        if (result.evidence[i] != NameEvidence::kSynthesized) continue;
-        const auto number = std::to_string(i);
-        const auto size = prefix.size() + number.size();
-        admit(size + 1, sizeof(char16_t));
-        std::u16string name;
-        name.reserve(size);
-        admit(name.capacity() - size, sizeof(char16_t));
-        name.append(prefix);
-        name.append(number.begin(), number.end());
-        step(name.size()); result.locals[i] = std::move(name);
-      }
+      const auto synthesize = [&](auto& names, const auto& evidence, std::u16string_view space) {
+        for (std::size_t i = 0; i < names.size(); ++i) {
+          step();
+          if (evidence[i] != NameEvidence::kSynthesized) continue;
+          const auto number = std::to_string(i);
+          const auto size = prefix.size() + space.size() + number.size();
+          admit(size + 1, sizeof(char16_t));
+          std::u16string name; name.reserve(size);
+          admit(name.capacity() - size, sizeof(char16_t));
+          name.append(prefix); name.append(space); name.append(number.begin(), number.end());
+          step(name.size()); names[i] = std::move(name);
+        }
+      };
+      // Imports and local exports are distinct VM storage, even when their
+      // metadata names coincide. Digits vs 'import' keep both generated sets
+      // disjoint while retaining historical anonymous-default spellings.
+      synthesize(result.locals, result.evidence, u"");
+      synthesize(result.imports, result.import_evidence, u"import");
     }
     if (file.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
     result.allocated_bytes = budget.bytes - bytes;

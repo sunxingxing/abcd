@@ -74,8 +74,8 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
     return ModuleEnclosure::Build(file, header, context, identity, {1}, budget);
   };
   auto built = build();
-  if (duplicate || invalid) {
-    Check(std::get<Error>(built) == (invalid ? Error::kName : Error::kDuplicate));
+  if (duplicate) {
+    Check(std::get<Error>(built) == Error::kDuplicate);
     Check(unlink(path) == 0); return 0;
   }
   auto enclosure = std::get<ModuleEnclosure>(std::move(built));
@@ -105,6 +105,16 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   const auto verify = [&](const FunctionTree& candidate, const GlobalScope* destination) {
     return VerifyModuleDestination(candidate, record.offset, destination);
   };
+  if (invalid) {
+    auto renamed = tree;
+    renamed.modules[0].target.symbol.value = 0;
+    renamed.names[0].assign(enclosure.Names()[0].begin(), enclosure.Names()[0].end());
+    renamed.symbols[0].evidence = NameEvidence::kSynthesized;
+    Check(enclosure.Evidence()[0] == NameEvidence::kSynthesized);
+    Check(std::holds_alternative<ModuleDestination>(verify(renamed, &scope)));
+    renamed.symbols[0].evidence = NameEvidence::kMetadata;
+    Check(std::get<Error>(verify(renamed, &scope)) == Error::kBinding);
+  }
   const auto checked = std::get<ModuleDestination>(verify(tree, &scope));
   Check(std::holds_alternative<ModuleDestination>(VerifyModuleDestination(tree, record.offset, &scope,
       {0, checked.work})));

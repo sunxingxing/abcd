@@ -33,6 +33,11 @@ std::uint64_t Run(std::size_t count, bool invalid = false) {
   const auto sentinel = text(invalid ? "*unknown*" : "*default*");
   const auto sentinel_equal = text(invalid ? "*unknown*" : "*default*");
   abc::ModuleInfo module;
+  const auto private_import = text("not a binding");
+  const auto reserved_import = text("class");
+  for (std::size_t i = 0; i < count; ++i) module.imports.push_back({private_import, named, {}});
+  module.namespace_imports.push_back({reserved_import, {}});
+  module.namespace_imports.push_back({collision, {}});
   for (std::size_t i = 0; i < count; ++i) module.local_exports.push_back({i % 2 ? named_equal : named, {}});
   module.local_exports.push_back({collision, {}});
   module.local_exports.push_back({sentinel, {}});
@@ -47,11 +52,12 @@ std::uint64_t Run(std::size_t count, bool invalid = false) {
   abc::Header header; header.kind = abc::AbcKind::kDynamic;
   header.profile = abc::ProfileId::kDynamic1206; header.file_size = bytes.size();
   auto built = ResolveModuleBindingNames(*file, header, module);
-  if (invalid) {
-    Check(std::get<ModuleBindingNameError>(std::get<ModuleBindingNameFailure>(built)) == ModuleBindingNameError::kName);
-    Check(unlink(path) == 0); return 0;
-  }
   const auto& result = std::get<ModuleBindingNames>(built);
+  Check(result.imports.size() == count + 2 && result.import_evidence.size() == count + 2);
+  Check(result.imports.front() == u"$default$$$$$import0");
+  Check(result.imports.back() == u"$default$$$$user");
+  Check(result.import_evidence.front() == NameEvidence::kSynthesized && result.import_evidence.back() == NameEvidence::kMetadata);
+  Check(result.imports[count] != result.locals[2]);
   Check(result.locals.size() == 5 && result.evidence.size() == 5);
   Check(result.locals[0] == result.locals[3] && result.locals[1] == u"$default$$$$user");
   Check(result.locals[2] == u"$default$$$$$2" && result.locals[4] == u"$default$$$$$4");
@@ -60,7 +66,7 @@ std::uint64_t Run(std::size_t count, bool invalid = false) {
   Check(result.rows[count + 1] == 2 && result.rows[count + 2] == 2 && result.rows.back() == 4);
   Check(std::holds_alternative<ModuleBindingNames>(ResolveModuleBindingNames(*file, header, module, {result.allocated_bytes, result.work})));
   Check(std::get<ModuleBindingNameError>(std::get<ModuleBindingNameFailure>(
-      ResolveModuleBindingNames(*file, header, module, {0}))) == ModuleBindingNameError::kResourceLimit);
+      ResolveModuleBindingNames(*file, header, module, {result.allocated_bytes - 1, result.work}))) == ModuleBindingNameError::kResourceLimit);
   Check(std::get<ModuleBindingNameError>(std::get<ModuleBindingNameFailure>(
       ResolveModuleBindingNames(*file, header, module, {result.allocated_bytes, result.work - 1}))) == ModuleBindingNameError::kWorkLimit);
   Check(unlink(path) == 0); return result.work;
@@ -68,7 +74,7 @@ std::uint64_t Run(std::size_t count, bool invalid = false) {
 }
 int main() {
   Run(1); Run(1, true);
-  const auto a = Run(200), b = Run(201), c = Run(400);
+  const auto a = Run(200), b = Run(201), c = Run(400), d = Run(800);
   std::cout << "work " << a << ' ' << b << ' ' << c << '\n';
-  Check(b < a * 2 && c < b * 3);
+  Check(b < a * 2 && c < b * 3 && d < c * 3);
 }

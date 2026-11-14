@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 模块绑定命名与命名空间重导出（2026-11-14）
+
+- antuser_platform/Index（4414852）已完整输出。28 条目标为 24 完整 / 4 拒绝，
+  原有 23 份源码逐字节不变，13 份 mjs 经 Node --check。剩余 WindowSizeClass、
+  XRiver、WakeSchemeInterceptor、Network；没有恢复全量 big、全语料或 RSS。
+- 共用模块绑定命名器为不能直接作为源码标识符的元数据名生成无碰撞名称，
+  覆盖普通导入、命名空间导入和本地导出。导入与本地存储分开编号；有效名称
+  保留，原始 guard 仍与原元数据比较，NameEvidence 在 enclosure/tree 中一致验证。
+  不依据 =ens0 等编译器名字模式恢复语义。
+- GETMODULENAMESPACE 按请求选择第一个命名空间别名，保留所有导入声明及
+  普通槽位读取。依据固定 OH7 SourceTextModule::GetModuleNamespace 的缓存身份；
+  缺失别名、非法请求、加载方式与绑定证据错误仍拒绝。
+- namespace_reexports 四种编译配置，每配置 15 项运行观察及 3 个源码变异，
+  检查命名空间身份、实时值、只读性和名称碰撞；冻结旧 CLI 四配置均拒绝。
+  原生覆盖 200/201/400/800 别名、精确及少一预算和伪造名称证据。
+- 固定编译套件 33/33（61.129s）。相关原生与真实记录 CTest 9/9（10.40s），结果见
+  build/review/codex-module-bindings/ctest-final.log；真实记录固定输入 hash，
+  不将 Node 差分或语法检查冒称应用运行验收。其他证据在同目录的
+  fixed-final.log、fixture-final.log、record-before.log、final-batch/comparison.json。
+
 ## 可选成员调用接收者身份统一（2026-11-14）
 
 - GuardedReceiver 与普通 Receiver 共用 AnalyzeValueIdentities 的惰性索引；

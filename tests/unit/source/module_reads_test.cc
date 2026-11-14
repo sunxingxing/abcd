@@ -92,6 +92,26 @@ int main() {
   const auto& target = std::get<NamespaceModuleBinding>(std::get<ModuleReads>(ns).bindings[0].target);
   Check(target.request == abc::ModuleRequestId{0} && target.specifier == kOther && target.local == kOther);
 
+  auto request = Reads(analysis::ModuleSpace::kExternal, 0);
+  std::get<analysis::ValueModuleRead>(request.ops[0].operation).request_namespace = true;
+  for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+    module.namespace_imports.resize(count, {kFirst, {0}});
+    const auto resolved = ResolveModuleReads(file, header, &module, request);
+    const auto& reads = std::get<ModuleReads>(resolved);
+    Check(reads.bindings[0].binding_slot.value == module.imports.size());
+    Check(std::get<NamespaceModuleBinding>(reads.bindings[0].target).local == kOther);
+    Check(std::holds_alternative<ModuleReads>(ResolveModuleReads(file, header, &module, request,
+        {reads.allocated_bytes, reads.work})));
+    Expect(ResolveModuleReads(file, header, &module, request,
+        {reads.allocated_bytes, reads.work - 1}), ModuleReadError::kWorkLimit);
+    Expect(ResolveModuleReads(file, header, &module, request,
+        {reads.allocated_bytes - 1, reads.work}), ModuleReadError::kResourceLimit);
+  }
+  module.namespace_imports.resize(1);
+  auto absent_namespace = request;
+  std::get<analysis::ValueModuleRead>(absent_namespace.ops[0].operation).slot.value = 1;
+  Expect(ResolveModuleReads(file, header, &module, absent_namespace), ModuleReadError::kBinding);
+
   module.request_phases={abc::ModuleRequestPhase::kEager,abc::ModuleRequestPhase::kLazy};
   auto lazy=Reads(analysis::ModuleSpace::kExternal,0);
   std::get<analysis::ValueModuleRead>(lazy.ops[0].operation).loading=analysis::ModuleLoading::kLazy;
