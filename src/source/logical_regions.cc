@@ -983,6 +983,14 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
         const auto& child = conditional[*selected[branch->value]];
         if (!child.complete_phi || child.parent || child.prefix_parent ||
             child.join != control.nodes[node.next->value].block) { closed = false; break; }
+        if (constructions == ConstructionArmDiscovery::kPublished &&
+            evaluation.operations[branch->value].kind != EvaluationKind::kLogicalValue) {
+          // This arm may contain a separate selection statement. Until its
+          // value is owned by the expression forest, it cannot be consumed by
+          // this logical expression. Ordinary control retains its evaluation.
+          closed = false;
+          break;
+        }
         prefix_branches[prefix_count++] = *branch;
       }
       for (std::uint32_t i = 0; i < range.op_count; ++i) {
