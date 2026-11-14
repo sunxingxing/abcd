@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## XRiver 可选结果跨语句传递完整输出（2026-11-14）
+
+- XRiverExtension4AccountBase（4409713）已完整输出。28 条定向记录现为
+  25 完整 / 3 拒绝：WindowSizeClass、WakeSchemeInterceptor、Network。
+  原有 24 条均保持完整，其中 23 份源码逐字节不变；ReportActive 两段条件
+  语句进一步合并为可选链。14 份 mjs 经 Node --check。全量 big/语料/RSS 未恢复。
+- statement summary 携带已完成私有赋值及投影值，跨透明块保留该信息，
+  支持有返回值及丢弃结果两种观察。共同 ownership 索引证明读取范围、无捕获、
+  continuation 无改写；最终投影完成后统一扫描所有被删绑定的剩余读取，
+  复用 guarded callee 的省略证明，补齐前轮实验缺失的实参/计算属性检查。
+  嵌套赋值的旧组合路径也受同一最终证明约束。后续值覆盖摘要时保留原始
+  store 效果，不能丢失其 RHS。没有增加样本名或固定图形/寄存器匹配。
+- 原生覆盖 1/200/201/400/800、前置/嵌套赋值、分块、丢弃结果、精确与少一
+  内存/工作预算；保留实参或计算属性读取的反例拒绝。固定编译套件 34/34
+  （60.446s），相关 CTest 6/6（22.10s），包含固定 big hash 的单记录回归。
+- optional_result_transport 的 default/API12 每配置 76 项独立运行观察、
+  3 个源码变异；冻结旧 CLI 均 TreePrintError 拒绝。O0/API12-O0 仍在更早的
+  CallReferenceError:kNotInline 阶段拒绝，manifest 明确保留其未完成状态。
+  ReportActive 实际 async 回调从前后输出中提取，对独立命令式模型比较
+  16 项 getter、this、异常、Promise/thenable 场景通过；不是整应用运行验收。
+- 证据 build/review/codex-optional-transport/：build-native-final.log、
+  fixed-final.log、ctest-final.log、record-before.log、default-before、api12-before、
+  report-callback-check.mjs/log、final-batch/comparison.json。临时 printer 诊断
+  已撤回并重建正式工具。big.abc 总目标仍进行中。
+
 ## XRiver 值传递实验与尚缺证明（2026-11-14）
 
 - 在 b6a18580 上试验 statement summary 携带已完成的私有赋值，由后续

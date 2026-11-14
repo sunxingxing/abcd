@@ -72,8 +72,8 @@ struct Syntax {
     if(capture)tree.closure_captures.push_back(symbols[1]);
     Body(body);return value;
   }
-  StmtId StatementChain(unsigned count,bool guarded=false) {
-    const auto result=Temporary();std::vector<SymbolId> symbols{{0}};std::vector<ExprId> guards;
+  StmtId StatementChain(unsigned count,bool guarded=false,bool separated=false,bool residual=false,bool split=false,bool discarded=false,bool argument=false) {
+    const auto result=Temporary();std::vector<SymbolId> symbols{{0}};std::vector<ExprId> guards,stores;
     std::optional<ExprId> formed;
     if(guarded) {
       symbols[0]=Temporary();const NameId name{static_cast<std::uint32_t>(tree.names.size())};tree.names.push_back(u"get");
@@ -81,11 +81,15 @@ struct Syntax {
     }
     for(unsigned i=0;i<count;++i){const auto next=Temporary();const auto value=guarded && i==0 ?
         Add(CallExpr{Read(symbols.back()),{},CallReference::kGuardedMember}) : Add(MemberExpr{Read(symbols.back()),NameId{1}});
-      guards.push_back(Guard(next,Store(next,value)));symbols.push_back(next);}
-    auto body=Add(ExpressionStmt{Store(result,Add(MemberExpr{Read(symbols.back()),NameId{2}}))});
-    const auto branch=[&](ExprId guard,StmtId other){return Add(IfStmt{guard,Block({Add(ExpressionStmt{Store(result,Undefined())})}),Block({other})});};
-    for(unsigned i=count;i-->0;)body=branch(guards[i],body);
-    body=branch(Guard(symbols[0],formed),body);Body({body,Add(ReturnStmt{Read(result)})});return body;
+      const auto store=Store(next,value);stores.push_back(store);
+      guards.push_back(Guard(next,separated ? std::nullopt : std::optional{store}));symbols.push_back(next);}
+    const MemberKey key=residual && !argument ? MemberKey{ComputedKey{Read(symbols.back())}} : MemberKey{NameId{2}};
+    auto access=Add(MemberExpr{Read(symbols.back()),key});
+    if(residual && argument){const auto first=static_cast<std::uint32_t>(tree.arguments.size());tree.arguments.push_back(Read(symbols.back()));access=Add(CallExpr{access,{first,1},CallReference::kMember});}
+    auto body=Add(ExpressionStmt{discarded ? access : Store(result,access)});
+    const auto branch=[&](ExprId guard,StmtId other){return Add(IfStmt{guard,discarded ? Block({}) : Block({Add(ExpressionStmt{Store(result,Undefined())})}),Block({other})});};
+    for(unsigned i=count;i-->0;){body=branch(guards[i],body);if(separated){auto store=Add(ExpressionStmt{stores[i]});if(split)store=Block({store});body=Block({store,body});}}
+    body=branch(Guard(symbols[0],formed),body);if(discarded)Body({body});else Body({body,Add(ReturnStmt{Read(result)})});return body;
   }
   ExprId Reverse(ExprId root) {
     const auto remap=[&](ExprId id){return ExprId{static_cast<std::uint32_t>(tree.expressions.size()-1-id.value)};};
@@ -187,6 +191,25 @@ int main() {
     if(count==400 || count==800){Check(plan.work<3*previous_chain);Check(projected.work<3*previous_effects);Check(statement_plan.work<3*previous_statements);}
     previous_chain=plan.work;previous_effects=projected.work;previous_statements=statement_plan.work;
     std::cout<<nlohmann::json{{"count",count},{"chain_work",plan.work},{"statement_work",statement_plan.work},{"effect_work",projected.work}}<<'\n';
+  }
+  std::uint64_t previous_transport=0;
+  for(const auto count:{1u,200u,201u,400u,800u})for(const bool split:{false,true})for(const bool discarded:{false,true}) {
+    Syntax syntax;const auto root=syntax.StatementChain(count,true,true,false,split,discarded);
+    const auto plan=Plan(syntax.tree);
+    if(!plan.statement_projections[root.value])std::cerr<<"transport count="<<count<<" split="<<split<<"\n";
+    Check(plan.statement_projections[root.value].has_value());Budgets(syntax.tree,plan);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    std::ostringstream printed;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(syntax.tree,printed)));
+    if(!split && !discarded){if(count==400 || count==800)Check(plan.work<3*previous_transport);previous_transport=plan.work;}
+  }
+  // Containment in the continuation is insufficient: this computed key still
+  // reads the erased binding. Exercise both embedded and preceding stores.
+  for(const bool separated:{false,true})for(const bool argument:{false,true}) {
+    Syntax syntax;syntax.StatementChain(2,true,separated,true,false,false,argument);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    const auto rejected=PlanNullishSyntax(syntax.tree);
+    Check(std::holds_alternative<TreeStructureError>(rejected));
+    Check(std::get<TreeStructureError>(rejected)==TreeStructureError::kOwnership);
   }
   std::uint64_t previous_tail=0;
   for(const auto count:{0u,1u,200u,201u,400u,800u})for(const bool split:{false,true}) {
