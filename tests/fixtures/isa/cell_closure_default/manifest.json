@@ -1,0 +1,189 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/cell_closure_default/default.abc",
+      "source": "tests/fixtures/isa/cell_closure_default/source.js",
+      "sha256": "5fa3d0d0d769a1cc786f6676e507f1b5155bacf273fa4fe92d765b1c2d126f8a",
+      "source_sha256": "f96a9f95ac7593c2c409abf4feda750b6b48a0561aefce8421d6e111b73d1bc8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=cell_closure_default",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/cell_closure_default/default.abc",
+        "tests/fixtures/isa/cell_closure_default/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionAbiError",
+            "value": 7
+          }
+        ],
+        "causes_truncated": false,
+        "cell_parameter_default": {
+          "count": 0,
+          "local": {
+            "allocation": 0,
+            "slot": 0
+          },
+          "location": {
+            "block": 0,
+            "method": 471,
+            "operation": 13,
+            "pc": 26,
+            "working_pc": 26
+          },
+          "parameter": 3,
+          "reason": 2,
+          "verified": false
+        },
+        "class": "unproved",
+        "method": 471,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/cell_closure_default/O0.abc",
+      "source": "tests/fixtures/isa/cell_closure_default/source.js",
+      "sha256": "cab44ce22dfea47d13122f928a5e8bf424b283574ff3fe6b295f35d0f0bb428c",
+      "source_sha256": "f96a9f95ac7593c2c409abf4feda750b6b48a0561aefce8421d6e111b73d1bc8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=cell_closure_default",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/cell_closure_default/O0.abc",
+        "tests/fixtures/isa/cell_closure_default/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionAbiError",
+            "value": 7
+          }
+        ],
+        "causes_truncated": false,
+        "cell_parameter_default": {
+          "count": 0,
+          "local": {
+            "allocation": 0,
+            "slot": 0
+          },
+          "location": {
+            "block": 0,
+            "method": 471,
+            "operation": 16,
+            "pc": 32,
+            "working_pc": 32
+          },
+          "parameter": 3,
+          "reason": 2,
+          "verified": false
+        },
+        "class": "unproved",
+        "method": 471,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/cell_closure_default/api12-default.abc",
+      "source": "tests/fixtures/isa/cell_closure_default/source.js",
+      "sha256": "d364802557f4d93cd2a3d1d22967780f685a683041c590edc2c7677e9949d0d1",
+      "source_sha256": "f96a9f95ac7593c2c409abf4feda750b6b48a0561aefce8421d6e111b73d1bc8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=cell_closure_default",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/cell_closure_default/api12-default.abc",
+        "tests/fixtures/isa/cell_closure_default/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionAbiError",
+            "value": 7
+          }
+        ],
+        "causes_truncated": false,
+        "cell_parameter_default": {
+          "count": 0,
+          "local": {
+            "allocation": 0,
+            "slot": 0
+          },
+          "location": {
+            "block": 0,
+            "method": 351,
+            "operation": 13,
+            "pc": 26,
+            "working_pc": 26
+          },
+          "parameter": 3,
+          "reason": 2,
+          "verified": false
+        },
+        "class": "unproved",
+        "method": 351,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/cell_closure_default/api12-O0.abc",
+      "source": "tests/fixtures/isa/cell_closure_default/source.js",
+      "sha256": "2dc2d6d96555743ed1dbc0a1150677a9a4cb34e2daa3a8ba9d3f9ec98c88baf9",
+      "source_sha256": "f96a9f95ac7593c2c409abf4feda750b6b48a0561aefce8421d6e111b73d1bc8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=cell_closure_default",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/cell_closure_default/api12-O0.abc",
+        "tests/fixtures/isa/cell_closure_default/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionAbiError",
+            "value": 7
+          }
+        ],
+        "causes_truncated": false,
+        "cell_parameter_default": {
+          "count": 0,
+          "local": {
+            "allocation": 0,
+            "slot": 0
+          },
+          "location": {
+            "block": 0,
+            "method": 351,
+            "operation": 16,
+            "pc": 32,
+            "working_pc": 32
+          },
+          "parameter": 3,
+          "reason": 2,
+          "verified": false
+        },
+        "class": "unproved",
+        "method": 351,
+        "reason": "tree_stage"
+      }
+    }
+  ]
+}

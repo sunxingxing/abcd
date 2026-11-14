@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## Decorators默认函数的真实缺口（2026-11-14）
+
+- 目标方法4373794的参数3/单元0，缺失值分支PC36实际创建方法4372964；
+  子函数由LDFALSE/RETURN返回false。当前OuterBinding拒绝不表示外部
+  变量已经被发现：CellParameterDefault::Discover把所有fallback producer
+  当成IncomingCell load+guard，在函数创建上失败。没有解除该检查。
+- 新cell_closure_default四模式default/O0及API12源码/ABC固定哈希，
+  均复现FunctionAbiError:7及参数3的OuterBinding拒绝。bind覆盖闭合
+  默认函数和返回闭包对默认参数的读写；captured覆盖默认函数捕获先前
+  参数。源码不进入引擎，仅供独立oracle；成功输出后自动要求源码差分。
+- 独立模型以函数体显式初始化和rest参数模拟，不使用默认参数语法。
+  70项观察和4个mutant检查length、遗漏/undefined/null区别、每次调用
+  新函数身份、回调实参/receiver、异常身份、可变参数共享及前参数捕获。
+  当前decompiled=false，是source oracle+拒绝回归，未恢复Decorators。
+- 需要贯通的现有假设已记录在夹具README：CellParameterDefault强制
+  outer/read/guard，DefaultBody要求每个default恰有capture及guard exit，
+  DefaultSignature/ParameterRecovery只接受SymbolExpr。ParameterExpression
+  原有路径也没有函数创建。仅允许FunctionCreation会在后续失去真实
+  family occurrence、参数scope/cell身份或异常对应，不能作为修复。
+- 专项1/1（0.122s），固定编译28/28（58.468s）通过。生产代码与工具
+  未改，本轮未重跑big定向批次；最近结果仍10/12。未恢复全量big/RSS/
+  暂停语料，无Ark/device证明。下一步实现typed默认来源及真实函数
+  signature/family绑定，不以虚构函数体或dummy undefined签名替代。
+- 证据build/review/codex-big-object-accessors/decorators-default-instructions.jsonl、
+  decorators-default-closure.jsonl、cell-closure-default-*/manifest.json、
+  cell-closure-default-compiled.log及cell-closure-default-fixed.log。
+
 ## Utils惰性条件中的for-in键（2026-11-14）
 
 - Utils实体4385323已source_status=0/source_complete=true，第二批由
