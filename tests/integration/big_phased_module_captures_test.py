@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded regression for phased module capture initialization.
+"""Bounded regressions for phased module captures and nested await literals.
 
 The real bytecode is the engine's sole input. This test is optional when the
 local application sample is absent; it never runs a full application sweep.
@@ -15,7 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 INPUT = ROOT / 'samples/big.abc'
 CLI = Path(os.environ.get('ABCD_SOURCE_TOOL', ROOT / 'build/regression/abc_structure'))
-RECORDS = (4389355,)
+RECORDS = (4389355, 4424195)
 INPUT_SHA256 = 'd22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242'
 
 

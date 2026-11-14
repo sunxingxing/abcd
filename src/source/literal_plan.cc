@@ -391,8 +391,12 @@ bool LiteralExpression(const analysis::ValueProgram& graph, const analysis::Valu
     case SourceEvaluation::kPure:
       if (!analysis::CanErasePureOp(op)) return false;
       break;
-    case SourceEvaluation::kDirect: case SourceEvaluation::kSnapshotInputs: break;
-    case SourceEvaluation::kSuspending: case SourceEvaluation::kInvocation:
+    // Normalized suspension already has a native expression and owned resume
+    // protocol. Literal nesting must still prove its unique use, effect order,
+    // catch snapshots and original lexical scope; it cannot move the suspension.
+    case SourceEvaluation::kDirect: case SourceEvaluation::kSnapshotInputs:
+    case SourceEvaluation::kSuspending: break;
+    case SourceEvaluation::kInvocation:
     case SourceEvaluation::kUnsupported: return false;
   }
   // Expression capability never discharges module TDZ, single ownership,

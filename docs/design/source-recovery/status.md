@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## ReportActive 的 await 字面量完整输出（2026-11-14）
+
+- ReportActive（4424195）完整输出，28 条定向记录现 22 完整 / 6 拒绝，
+  原有 21 份源码逐字节不变。当前 12 份 mjs 均 Node --check 通过；
+  10 份 ets 未变。全量 big/RSS 与暂停语料未恢复，不外推全量完成数。
+- LiteralExpression 原先直接排除 kSuspending，导致已经规范化的 await
+  结果在对象字段中被当成需要提前存在的 RHS，报 LiteralError:5。
+  现复用既有 native AwaitExpr/YieldExpr 能力；实际 normalized coroutine
+  协议、单一使用、原始效果顺序、catch snapshot、操作数和最终 AST 作用域
+  验证全部保留。没有移动 await、添加局部 opcode 模板或取消可用性证明。
+- 新 suspending_literals 四配置 default/O0/API12/API12-O0 均完整输出，
+  每配置对比独立源码 14 项运行观察：普通值/Promise/thenable、then getter
+  抛错、同步抛错、首/次 await 拒绝、resolve 后抛错、重复 settle、微任务
+  顺序、对象身份、恢复后的 own 字段与继承 setter、无显式 catch 的 await。
+  两个源码变异校准 oracle；最终旧 CLI 对四份样本均拒绝于原 LiteralError:5。
+  原型 setter 测试清理使用 finally，不留下 Node 进程全局变更。
+- 把 ReportActive 加入已有 big_phased_module_captures_test，与 context
+  一起要求完整输出及 Node 语法通过。最终相关 CTest 2/2（18.90s），
+  包括完整 phased_literal_test；固定编译套件 32/32（62.763s）。
+- phased_literal_test 的固定 selection 数量断言在 b231b411 原代码亦失败，
+  证据 native-baseline.log。删除这个表示数量断言，仍执行完整 evaluation/
+  tree 事件覆盖、顺序、篡改和运行 oracle 检查；不是放宽 production 门禁。
+- 生成器探针 pairs 仍被既有 FunctionEmitError:kKind 拒绝。通用 normalized
+  suspension 表达式能力不替代 generator owner/protocol 验证，本轮不声明
+  该生成器记录已支持；探针及失败保存在 build 下，未混入通过的编译样本。
+- 证据 build/review/codex-suspending-literals/：before.json、fixture-final.log、
+  build-final.log、fixed.log、ctest-final.log、record-before.log、
+  final-batch/comparison.json。剩余六条为 WindowManager/WindowSizeClass、
+  XRiver、WakeSchemeInterceptor、antuser_platform/Index 与 Network。
+
 ## 异常模块捕获初始化完整输出（2026-11-14）
 
 - 定向 28 条目标现为 21 完整 / 7 拒绝，新增 context（4389355）完整源码。
