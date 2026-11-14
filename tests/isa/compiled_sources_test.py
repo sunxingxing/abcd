@@ -209,6 +209,9 @@ class CompiledSources(unittest.TestCase):
  def test_captured_prefix_arguments(self):
   self.check_optional_call_fixture('captured_prefix_arguments')
 
+ def test_for_in_lazy_key(self):
+  self.check_optional_call_fixture('for_in_lazy_key')
+
  def test_phased_static_accessors(self):
   self.check_optional_call_fixture('phased_static_accessors')
 

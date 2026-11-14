@@ -1,0 +1,73 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/for_in_lazy_key/default.abc",
+      "source": "tests/fixtures/isa/for_in_lazy_key/source.js",
+      "sha256": "1e9dfa06c7926d875a37e7e33f284d2a2738216f1b5f73124c66f5a9e5adacfc",
+      "source_sha256": "e5136b6687092d796498907307aaac50a75fe703e79cca6fa07d8961862573e4",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=for_in_lazy_key",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/for_in_lazy_key/default.abc",
+        "tests/fixtures/isa/for_in_lazy_key/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/for_in_lazy_key/O0.abc",
+      "source": "tests/fixtures/isa/for_in_lazy_key/source.js",
+      "sha256": "62002273f1a7403cee8bcbdefe72801d6fc0624dcf64f36188340c61425f0e9d",
+      "source_sha256": "e5136b6687092d796498907307aaac50a75fe703e79cca6fa07d8961862573e4",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=for_in_lazy_key",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/for_in_lazy_key/O0.abc",
+        "tests/fixtures/isa/for_in_lazy_key/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/for_in_lazy_key/api12-default.abc",
+      "source": "tests/fixtures/isa/for_in_lazy_key/source.js",
+      "sha256": "ff23526fb854a7583d5ddfc49b9f11bad12339b35f94cb22cd7bf2b310934065",
+      "source_sha256": "e5136b6687092d796498907307aaac50a75fe703e79cca6fa07d8961862573e4",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=for_in_lazy_key",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/for_in_lazy_key/api12-default.abc",
+        "tests/fixtures/isa/for_in_lazy_key/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/for_in_lazy_key/api12-O0.abc",
+      "source": "tests/fixtures/isa/for_in_lazy_key/source.js",
+      "sha256": "6aaf1b1608303d9594630df7321a1bfb6f7fcc0de67293b7221669bc41225cc9",
+      "source_sha256": "e5136b6687092d796498907307aaac50a75fe703e79cca6fa07d8961862573e4",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=for_in_lazy_key",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/for_in_lazy_key/api12-O0.abc",
+        "tests/fixtures/isa/for_in_lazy_key/source.js"
+      ]
+    }
+  ]
+}

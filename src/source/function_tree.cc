@@ -1,3 +1,4 @@
+#include "../analysis/value_edits.h"
 #include "expression_children.h"
 #include "function_tree.h"
 #include "native_arguments.h"
@@ -1423,6 +1424,13 @@ class TreeBuilder {
           Require(BranchCommitAdmissible(placement.kind, path.edge_count, path.first_edge), Error::kControl);
           continue;
         }
+      }
+      if (enumeration_ && placement.kind == EvaluationKind::kForInEvent) {
+        // Verified key/enumerator transport belongs to the native loop even
+        // inside a lazy condition. Keep its original occurrence mapping; it
+        // does not acquire an independent eager expression at this boundary.
+        Require(analysis::CanErasePureOp(op), Error::kOwnership);
+        EmitEnumeration(id, draft); continue;
       }
       // An initialized guard owns only its original boundary. The checked,
       // possibly-throwing read disposition deliberately cannot enter this path.

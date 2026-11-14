@@ -1,3 +1,4 @@
+#include "../analysis/value_edits.h"
 #include "object_member_placements.h"
 #include "assignment_values.h"
 #include "tree_flow.h"
@@ -663,6 +664,15 @@ class FlowCheck {
           flow_.initializers[op.value] == *property &&
           tree_.properties[property->value].origin.value == original.origin.value,
           Error::kPlacement);
+      return;
+    }
+    if (enumeration_ && kind == EvaluationKind::kForInEvent) {
+      // IndexPlacements bound this occurrence to the verified native loop.
+      // A lazy expression may carry pure protocol transport, never a second
+      // acquisition/advance event or an effectful statement in that position.
+      Require(analysis::CanErasePureOp(original) &&
+          std::holds_alternative<StmtId>(placement) &&
+          flow_.statements[op.value] == std::get<StmtId>(placement), Error::kPlacement);
       return;
     }
     // Reconstruct the load/guard boundary independently: the checked native
