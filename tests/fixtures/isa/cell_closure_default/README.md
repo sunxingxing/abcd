@@ -2,9 +2,9 @@
 
 This reproduces Decorators method 4373794: its fourth formal is stored in a
 local environment, tested for undefined, and initialized by a genuine function
-creation. The original default closure 4372964 returns false. The failure is
-currently labeled OuterBinding because CellParameterDefaultProof assumes that
-every fallback producer is an incoming lexical load followed by a TDZ guard.
+creation. The original default closure 4372964 returns false. CellParameterDefaultProof now distinguishes the actual function creation from
+an incoming lexical load followed by a TDZ guard. Its certificate proves only
+the raw private initialization relation, not a source signature or family binding.
 The fixture does not ask the engine to use the paired source.
 
 `bind` tests a closed default closure, with its parameter also read and updated
@@ -25,9 +25,10 @@ or recovered-source acceptance.
 
 ## Integration obligations still open
 
-- The existing incoming-cell/read/guard evidence is now grouped in
-  CellParameterCapture. Separate initializer value provenance from this payload.
-  A typed alternative must retain the actual function creation and its family occurrence; never infer a lambda from the child body.
+- CellParameterSource now distinguishes CellParameterCapture from
+  CellParameterFunction, retaining the actual creation OpId. The diagnostic
+  reports creation rather than a fictitious outer cell/read/guard. Connect this
+  occurrence to the verified family binding; never infer a lambda from the child body.
 - Preserve raw entry, initialized formal and body cell identities. A closure may
   capture an earlier formal and a returned closure may mutate the defaulted
   formal. Moving the default cannot create a second independent mutable cell.

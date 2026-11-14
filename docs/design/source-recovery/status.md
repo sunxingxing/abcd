@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 默认函数创建的原始初始化证明（2026-11-14）
+
+- CellParameterSource用variant区分CellParameterCapture与
+  CellParameterFunction。后者记录真实creation OpId；复用复制身份、
+  def-use、支配/后支配及缺省分支区域证明，不依赖函数名、PC或相邻
+  指令形状。独立验证检查存储身份、执行次数、额外观察与异常出口。
+- 这只证明原始IR初始化关系，不证明函数体、捕获、签名作用域或移动
+  合法性。DefaultBody与保留恢复验证明确拒绝函数来源发布；没有生成
+  假回调或用占位默认值替代真实函数。源码关卡仍待完成。
+- 诊断用creation位置替代不存在的outer/read/guard，序列化边界拒绝
+  混合两种来源。原生测试覆盖复制、拆块、provided路径拆块、
+  200/201/400/800规模、精确预算和不足预算、错误来源/边/异常以及
+  额外观察，且检查原始证明成功仍不能发布DefaultBody。
+- 构建通过；原生cell_parameter_default_test通过1/1（0.84s）。
+  第二批仍10/12，十份源码逐字节不变，LazyArray拒绝不变；Decorators
+  原始初始化证明通过，诊断记录真实creation，源码仍FunctionAbiError:7。
+  cell_closure_default四模式和captured_function_default两模式同步更新
+  诊断金样，仅此证据变化，拒绝类别/原因/方法保持不变。
+- 证据build/review/codex-big-object-accessors/function-default-proof-*
+  的final-build、test-build、native、targets日志及batch/comparison.json。
+  固定回归初跑仅两份captured_function_default诊断金样过时，已更新；
+  最终固定回归28/28通过（60.234s），见fixed-final.log。
+  全量big、RSS及暂停语料仍未恢复；目标批次结果不是全量验收。
+- 下一步接通signature中的真实FunctionBinding/FunctionExpr及对应
+  消费归属、异常事件，证明默认子闭包与body闭包共享可变参数绑定。
+  当前签名SymbolExpr和逐项guard假设仍是明确的实现缺口。
+
 ## 参数初始化关系与捕获证据分离（2026-11-14）
 
 - CellParameterDefault中的incoming cell、地址、读取和TDZ guard收拢为

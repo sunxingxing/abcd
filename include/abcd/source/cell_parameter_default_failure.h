@@ -33,6 +33,7 @@ struct CellParameterDefaultDiagnostic {
   std::uint32_t count = 0;
   CellParameterDefaultFailure evidence;
   TreeLocation initial_store, test, read, guard, fallback_store;
+  std::optional<TreeLocation> creation;
   std::optional<analysis::WorkBlockId> body;
 };
 }

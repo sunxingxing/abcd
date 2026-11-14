@@ -25,7 +25,29 @@
         ],
         "causes_truncated": false,
         "cell_parameter_default": {
-          "count": 0,
+          "body": 2,
+          "count": 1,
+          "creation": {
+            "block": 1,
+            "method": 456,
+            "operation": 14,
+            "pc": 28,
+            "working_pc": 28
+          },
+          "fallback_store": {
+            "block": 1,
+            "method": 456,
+            "operation": 15,
+            "pc": 33,
+            "working_pc": 33
+          },
+          "initial_store": {
+            "block": 0,
+            "method": 456,
+            "operation": 8,
+            "pc": 16,
+            "working_pc": 16
+          },
           "local": {
             "allocation": 0,
             "slot": 1
@@ -38,8 +60,14 @@
             "working_pc": 26
           },
           "parameter": 3,
-          "reason": 2,
-          "verified": false
+          "test": {
+            "block": 0,
+            "method": 456,
+            "operation": 9,
+            "pc": 18,
+            "working_pc": 18
+          },
+          "verified": true
         },
         "class": "unproved",
         "method": 456,
@@ -71,7 +99,29 @@
         ],
         "causes_truncated": false,
         "cell_parameter_default": {
-          "count": 0,
+          "body": 2,
+          "count": 1,
+          "creation": {
+            "block": 1,
+            "method": 456,
+            "operation": 17,
+            "pc": 34,
+            "working_pc": 34
+          },
+          "fallback_store": {
+            "block": 1,
+            "method": 456,
+            "operation": 20,
+            "pc": 43,
+            "working_pc": 43
+          },
+          "initial_store": {
+            "block": 0,
+            "method": 456,
+            "operation": 11,
+            "pc": 22,
+            "working_pc": 22
+          },
           "local": {
             "allocation": 0,
             "slot": 1
@@ -84,8 +134,14 @@
             "working_pc": 32
           },
           "parameter": 3,
-          "reason": 2,
-          "verified": false
+          "test": {
+            "block": 0,
+            "method": 456,
+            "operation": 12,
+            "pc": 24,
+            "working_pc": 24
+          },
+          "verified": true
         },
         "class": "unproved",
         "method": 456,
