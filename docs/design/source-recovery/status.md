@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 对象安装完成对应与ThemeManager源码（2026-11-14）
+
+- 原操作数阶段的统一拒绝已替换为组合证明：保留全部属性清单，
+  RecoveryFlow映射整组首动作Before/末动作Commit及共同异常上下文，
+  效果/异常共同细化后强制重验必达顺序和精确端口。候选映射不等于
+  完成证明；回调、缺失动作、上下文/端口变化都会拒绝。原始私有身份、
+  效果链、方法绑定以及描述符事件重放仍独立且重新验证。
+- buffered_object_accessors default/O0都生成完整源码，分别通过Node语法
+  检查和80个独立差分用例、4个语义mutant检测。manifest将expected_refusal
+  改为prior_refusal，今后必须成功；不是仅接受原拒绝的绿色测试。
+- big.abc第二批12个定向记录由7/12变为8/12。ThemeManager实体4375799
+  的80个方法记录现在source_status=0/source_complete=true。原七份源码
+  逐字节相同，四个拒绝及其详细原因不变。ThemeManager没有Ark/device
+  运行证明；不将定向源码完成外推为整个big.abc完成。全量/RSS/暂停语料
+  未恢复。
+- 原生相关4/4（3.45s）；固定编译23/23（55.438s）；最终诊断工具
+  重建后的访问器专项1/1（0.784s）。首/末端口测试包括配对、交错、
+  错误早完成、变成可观察动作、缺失映射，200/201/400/800附加映射+
+  核对工作400/402/800/1600，零额外分配、精确/少一工作预算。
+- 扩大原生检查时发现object_forest_scale_test假定200项编译产物必有
+  配对安装，实际本次编译为分开安装；将非相邻配对索引检查移为每次
+  必跑的独立原生夹具，不依赖编译器分组。完整规模/预算检查随后通过。
+- 证据build/review/codex-big-object-accessors/installation-completion-success.json、
+  installation-completion-batch/comparison.json、installation-completion-compiled.log、
+  installation-completion-final-related-native.log、installation-completion-final-accessors.log。
+  早期completion-probe-*只为未验证诊断构建，不是最终验收产物。
+
 ## 访问器占位对象的闭包写域（2026-11-14）
 
 - FamilyWrites按锁定运行时NewAccessorData的空getter/setter语义核对闭包

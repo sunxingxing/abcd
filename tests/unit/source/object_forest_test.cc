@@ -179,20 +179,6 @@ void Run(const std::filesystem::path& path,
         catch (TreeSemanticError) { rejected = true; }
         test::Check(rejected);
       }
-      if (scale == 200 && limit.work == analysis::SemanticBudget{}.work) {
-        const auto paired = std::find_if(ports.installations.begin(), ports.installations.end(),
-            [](const auto& port) { return port.count > 1; });
-        test::Check(paired != ports.installations.end());
-        const auto second = ports.properties[paired->first + 1].value;
-        test::Check(second + 1 < input.properties.size());
-        auto interleaved = input;
-        std::swap(interleaved.properties[second], interleaved.properties[second + 1]);
-        TreeCheckBudget interleaved_budget({});
-        const auto actual = IndexObjectInstallationPorts(graph, evaluation, interleaved, flow, interleaved_budget);
-        const auto index = static_cast<std::size_t>(paired - ports.installations.begin());
-        const auto& retained = actual.installations[index];
-        test::Check(actual.properties[retained.first + 1].value > actual.properties[retained.first].value + 1);
-      }
       const auto placement_work = budget.Work();
       VerifyObjectPropertyConstants(graph, evaluation, input, flow, constants, budget);
       if (scale && limit.work == analysis::SemanticBudget{}.work)
@@ -286,9 +272,37 @@ void Run(const std::filesystem::path& path,
   }
   test::Check(roots == (scale ? 1U : 2U));
 }
+// Test the port index independently of the compiler's choice to emit paired
+// or separate installations. This fixture supplies correspondence inputs only;
+// it is not a source-semantic or original-ISA proof.
+void InterleavedInstallationPorts() {
+  analysis::ValueProgram graph;
+  graph.ops.resize(4);
+  for (unsigned i = 0; i < graph.ops.size(); ++i) graph.ops[i].origin = {i};
+  FunctionTree tree;
+  tree.expressions.push_back({ObjectExpr{{0, 3}, AggregateKind::kObject, 0}, {0}});
+  tree.expressions.push_back({FunctionExpr{FunctionOwnerId{1}, {}}, {1}});
+  tree.expressions.push_back({FunctionExpr{FunctionOwnerId{2}, {}}, {2}});
+  tree.expressions.push_back({FunctionExpr{FunctionOwnerId{3}, {}}, {3}});
+  DataProperty getter{NameId{0}, ExprId{1}, {3}};
+  getter.kind = ObjectPropertyKind::kGetter;
+  DataProperty setter{NameId{0}, ExprId{2}, {3}};
+  setter.kind = ObjectPropertyKind::kSetter;
+  tree.properties = {getter, DataProperty{NameId{1}, ExprId{3}, {3}}, setter};
+  EvaluationPlan evaluation;
+  evaluation.object_definitions.push_back({{0}, {3}, {0}, {}, {0},
+      AccessorDefinition{analysis::OpId{1}, analysis::OpId{2}}, {}});
+  TreeFlow flow;
+  flow.expressions = {ExprId{0}, ExprId{1}, ExprId{2}, {}};
+  TreeCheckBudget budget({});
+  const auto ports = IndexObjectInstallationPorts(graph, evaluation, tree, flow, budget);
+  test::Check(ports.installations.size() == 1 && ports.installations[0].count == 2);
+  test::Check(ports.properties == std::vector<PropertyId>{{0}, {2}});
+}
 }  // namespace
 int main(int argc, char** argv) {
   test::Check(argc == 2 || argc == 3);
+  InterleavedInstallationPorts();
   if (argc == 3) {
     Run(argv[1], static_cast<unsigned>(std::stoul(argv[2])));
     return 0;

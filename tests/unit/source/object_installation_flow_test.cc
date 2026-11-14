@@ -203,7 +203,58 @@ void AnchorGraphs() {
                .first[0]);
   }
 }
+void InstallationCompletionPorts() {
+  for (auto count : {1U, 200U, 201U, 400U, 800U}) {
+    Fixture fixture(count);
+    fixture.flow.original_actions.resize(count + 1);
+    fixture.Run();
+    TreeCheckBudget budget({});
+    ProjectObjectInstallationActions(fixture.flow, budget);
+    VerifyObjectInstallationActions(fixture.flow, budget);
+    Check(budget.Work() == 2 * count && budget.Bytes() == 0);
+    fixture.flow.original_actions.assign(count + 1, {});
+    TreeCheckBudget exact({0, 2 * count});
+    ProjectObjectInstallationActions(fixture.flow, exact);
+    VerifyObjectInstallationActions(fixture.flow, exact);
+    fixture.flow.original_actions.assign(count + 1, {});
+    TreeCheckBudget short_work({0, 2 * count - 1});
+    bool exhausted = false;
+    try {
+      ProjectObjectInstallationActions(fixture.flow, short_work);
+      VerifyObjectInstallationActions(fixture.flow, short_work);
+    } catch (TreeStructureError e) {
+      exhausted = e == TreeStructureError::kWorkLimit;
+    }
+    Check(exhausted);
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const auto& action = *fixture.flow.original_actions[i + 1];
+      Check(action.before == FlowPoint{6 * i + 1});
+      Check(action.normal == FlowPoint{6 * i + 6});
+    }
+    const auto reject = [&] {
+      TreeCheckBudget checked({});
+      try { VerifyObjectInstallationActions(fixture.flow, checked); }
+      catch (TreeStructureError e) {
+        Check(e == TreeStructureError::kOwnership); return;
+      }
+      Check(false);
+    };
+    auto& action = *fixture.flow.original_actions[1];
+    action.normal = fixture.flow.property_initializers[0]->normal;
+    reject(); // A getter's completion cannot stand for a paired installation.
+    action.normal = fixture.flow.property_initializers[1]->normal;
+    fixture.flow.events[4].effects = CallbackEffects();
+    fixture.Run();
+    reject(); // Fresh effects withdraw the previously valid group witness.
+    fixture.flow.events[4].effects = SourceEffects{};
+    fixture.Run();
+    fixture.flow.original_actions[1].reset();
+    reject();
+    std::cout << count << " completion_work=" << budget.Work() << '\n';
+  }
+}
 int main() {
+  InstallationCompletionPorts();
   PathVariants();
   AnchorGraphs();
   std::uint64_t previous = 0;
@@ -226,6 +277,12 @@ int main() {
   Check(interleaved.flow.object_installation_contexts[1].has_value());
   Check(interleaved.flow.object_installation_ordered[0]);
   Check(interleaved.flow.object_installation_ordered[1]);
+  interleaved.flow.original_actions.resize(3);
+  TreeCheckBudget completed({});
+  ProjectObjectInstallationActions(interleaved.flow, completed);
+  VerifyObjectInstallationActions(interleaved.flow, completed);
+  Check(interleaved.flow.original_actions[1]->normal == FlowPoint{9});
+  Check(interleaved.flow.original_actions[2]->normal == FlowPoint{12});
   interleaved.flow.events[4].effects = CallbackEffects();
   interleaved.Run();
   Check(!interleaved.flow.object_installation_ordered[0]);

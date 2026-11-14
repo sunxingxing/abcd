@@ -62,8 +62,8 @@ selection. Only a proved private construction can move these installations into
 native getter/setter syntax. Private corridor and source correspondence proofs
 must cover the accessor installations and function creations together.
 
-The default/O0 buffered_object_accessors fixtures pin the current refusal and
-require emitted-source runtime differential checks automatically when complete.
+The default/O0 buffered_object_accessors fixtures now require complete source
+and emitted-source runtime differential checks; prior refusals are historical.
 Their independent model covers 80 cases, including replacement of a getter while
 retaining an existing setter, and four semantic mutants. This is not a claim
 that object accessor recovery is implemented or that the full big.abc passes.
@@ -399,3 +399,28 @@ or descriptor permutation. Buffer-owned properties remain subject to subsequent
 constant/ordinal checks. The operand publication gate remains: these placement
 facts alone do not prove descriptor key/value correspondence, scope relocation,
 exception timing, or equivalence of reordered allocation/installation effects.
+
+## Installation completion correspondence
+
+Operand verification retains every source property for each freshly rederived
+private original installation. RecoveryFlow projects its Before to the first
+property action and its normal Commit to the last property's normal completion,
+not to the getter's completion for a paired getter/setter. All component actions
+must belong to the same original allocation and native exception context.
+These are candidate ports until the common effect/exception refinement finishes:
+VerifyObjectInstallationActions then requires the freshly computed inevitable
+property order and exact retained endpoints/context. A missing member, changed
+context, observable intermediate action or stale completion rejects the proposal.
+The pre-refinement conservative throw edges cannot prove completion.
+
+The original projection separately proves private object/function identity,
+non-observation and effect order; constants and descriptor-event replay prove
+key content, property order and overwrites. Existing phased discovery still
+requires caller/forwarded exception exits for projected creations/installations.
+This integration does not broaden that admission domain or infer arbitrary key
+conversion/name-setting safety. Publication no longer has the blanket operand
+refusal: it must pass these combined fresh proofs.
+
+Default/O0 each pass 80 independent source differential cases and four mutants;
+ThemeManager (record 4375799) now emits complete source in the targeted big.abc
+batch. That record's Ark/device behavior is not independently executed here.
