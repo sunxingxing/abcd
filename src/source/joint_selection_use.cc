@@ -60,13 +60,14 @@ namespace {
 // The allocation of a literal aggregate whose own field definitions store into
 // it; those base uses are the aggregate's construction, not observations.
 // A staged indexed array (`[x, y]`) stores its elements the same way.
-std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph, analysis::OpId owner,
-    const std::vector<std::uint8_t>& indexed) {
+std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+    analysis::OpId owner, const std::vector<std::uint8_t>& indexed) {
   using namespace analysis;
   const auto& op = graph.ops[owner.value];
   const bool element = std::holds_alternative<ValueIndexedWrite>(op.operation);
   if ((!std::holds_alternative<ValueOwnWrite>(op.operation) && !element) || op.use_count != 2) return {};
-  const auto* base = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
+  const auto operand = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value].operand);
+  const auto* base = std::get_if<ValueId>(&operand);
   const auto* result = base ? std::get_if<OpResult>(&graph.values[base->value].origin) : nullptr;
   if (!result) return {};
   if (element) return indexed[result->op.value] ? std::optional{*base} : std::nullopt;
@@ -81,7 +82,7 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
   struct Uses {std::optional<UseId> only,keep,base,receiver_use;std::size_t predicates=0;bool other=false,invalid=false,receiver=false,repeated_receiver=false;};
   std::vector<Uses> uses;
   std::vector<std::optional<ValueId>> parents;
-  std::vector<std::optional<OpId>> roots;
+  std::vector<std::optional<decltype(JointSelectionUse::owner)>> roots;
   std::vector<ValueId> path;
   enum class Visit : std::uint8_t {kUnseen,kActive,kDone};
   std::vector<Visit> visited;
@@ -101,7 +102,7 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     const auto input=ResolveEvaluationOperand(plan,use.operand);const auto* value=std::get_if<ValueId>(&input);if(!value)continue;
     // A literal's own field definitions store into it: not a separate use.
     if(const auto* owner=std::get_if<OpId>(&use.owner); owner && i==graph.ops[owner->value].first_use.value &&
-        LiteralBase(graph,*owner,indexed)==*value)continue;
+        LiteralBase(graph,plan,*owner,indexed)==*value)continue;
     auto& set=uses[value->value];if(set.only)set.other=true;else set.only=UseId{static_cast<std::uint32_t>(i)};
     if(std::holds_alternative<ValueId>(use.owner) && use.role==OperandRole::kPhiInput && use.incoming && std::holds_alternative<EdgeId>(*use.incoming)) {
       if(set.keep)set.invalid=true;else set.keep=UseId{static_cast<std::uint32_t>(i)};
@@ -139,13 +140,16 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     if(const auto* phi=std::get_if<ValueId>(&occurrence.owner)) parents[i]=*phi;
     else {
       const auto owner=std::get<OpId>(occurrence.owner);
-      if(const auto property=MemberProperty(graph,plan,owner);property && BeforeLogicalFusion(graph,plan,property->value).kind==EvaluationKind::kRoot && BeforeLogicalFusion(graph,plan,property->value).temporary==TemporaryReason::kCrossRegionValue) roots[i]=owner;
+      if(const auto property=MemberProperty(graph,plan,owner);property && BeforeLogicalFusion(graph,plan,property->value).kind==EvaluationKind::kRoot && BeforeLogicalFusion(graph,plan,property->value).temporary==TemporaryReason::kCrossRegionValue) roots[i]=JointReferenceOwner{owner};
       const auto placement=BeforeLogicalFusion(graph,plan,owner.value);
       if(graph.ops[owner.value].result && (placement.kind==EvaluationKind::kInline || placement.kind==EvaluationKind::kPhiInput || Kept(placement) || Saved(placement)))
         parents[i]=graph.ops[owner.value].result;
       // A value stored by a literal field belongs to that literal.
-      else if(const auto base=LiteralBase(graph,owner,indexed); base && use->value==graph.ops[owner.value].first_use.value+1)
+      else if(const auto base=LiteralBase(graph,plan,owner,indexed); base && occurrence.role==OperandRole::kStoredValue) {
         parents[i]=*base;
+        const auto allocation=std::get<OpResult>(graph.values[base->value].origin).op;
+        if (indexed[allocation.value]) roots[i]=JointLiteralOwner{allocation};
+      }
       // A tested value belongs to the selection its branch decides
       // (`!(a || b)?.c`, `(a || b)?.c ? x : y`); resolved below.
       else if(std::holds_alternative<ValueBranch>(graph.ops[owner.value].operation)) {
@@ -169,8 +173,9 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
       }
     }
   }
-  // Compress the actual value-use forest, including phi keep edges. Cycles do
-  // not prove a call owner. Every edge is visited at most once.
+  // Compress the actual value-use forest, including phi keep edges. An outer
+  // owner takes precedence over a literal seed on its operand path. Cycles
+  // prove no owner. Every edge is visited at most once.
   for(std::size_t i=0;i<parents.size();++i) {
     budget.Step();if(visited[i]==Visit::kDone)continue;
     ValueId at{static_cast<std::uint32_t>(i)};std::size_t count=0;

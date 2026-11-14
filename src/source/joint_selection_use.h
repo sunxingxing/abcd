@@ -5,12 +5,14 @@ namespace abcd::source {
 class TreeCheckBudget;
 struct EvaluationPlan;
 struct SelectionRegion;
+struct JointReferenceOwner { analysis::OpId call; bool operator==(const JointReferenceOwner&) const = default; };
+struct JointLiteralOwner { analysis::OpId allocation; bool operator==(const JointLiteralOwner&) const = default; };
 // One evaluated phi, its pure decision occurrences, and its unchanged keep
-// edge. Discovery is a proposal; region truth and the call interval seal it.
+// edge. Discovery is a proposal; region truth and the consuming interval seal it.
 struct JointSelectionUse {
   analysis::ValueId value;
   analysis::UseId keep;
-  analysis::OpId call;
+  std::variant<JointReferenceOwner, JointLiteralOwner> owner;
   std::vector<analysis::UseId> predicates;
   // No keep edge: the first test or native member base saves the selection.
   // `keep` names that occurrence; later tests/receiver reads use the save.
