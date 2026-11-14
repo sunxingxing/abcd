@@ -54,7 +54,8 @@ struct CellEvaluation {
     IncomingCells incoming = IncomingCells::kReject,
     analysis::ClosureWrites writes = analysis::ClosureWrites::kUnknown,
     std::span<const CellDemand> demands = {},
-    std::span<const IncomingCell> entry_demands = {}, EvaluationInputSite* failure = nullptr);
+    std::span<const IncomingCell> entry_demands = {}, EvaluationInputSite* failure = nullptr,
+    std::span<const CellStorage> binding_demands = {});
 [[nodiscard]] std::variant<std::uint64_t, CellEvaluationError> VerifyCellEvaluation(
     const analysis::ValueProgram& graph, const CellEvaluation& plan, analysis::SemanticBudget budget = {}, EvaluationInputSite* failure = nullptr);
 // Phase-aware storage and completed-store witnesses, not source lifetimes.

@@ -366,6 +366,7 @@ class FamilyTrees {
         normal_control.emplace(std::get<ControlPlan>(std::move(built))); Account(*normal_control); }
       const auto& control = phase ? phase->Phases().Control() : *normal_control;
       const auto module_evaluations = aliases ? std::span<const ModuleEvaluation>(aliases->evaluations) : std::span<const ModuleEvaluation>{};
+      const auto bindings = member.function.Cells() ? std::span<const CellStorage>(member.function.Cells()->binding_demands) : std::span<const CellStorage>{};
       const auto entries = member.function.Cells() ? std::span<const IncomingCell>(member.function.Cells()->entry_demands) : std::span<const IncomingCell>{};
       const auto demands = member.function.Cells() ? std::span<const CellDemand>(member.function.Cells()->demands) : std::span<const CellDemand>{};
       // Preserve the phased file input's conditional write domain. The complete
@@ -441,7 +442,7 @@ class FamilyTrees {
                                            named_prototypes->reads)
                                      : std::span<const ClassPrototypeRead>{},
                     array_source,
-                    derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions);
+                    derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings);
       if (array_error) Fail(*array_error);
       if(auto* error=std::get_if<EvaluationFailure>(&evaluated);error&&error->evaluation.concurrent&&context.Concurrent()) {
         const auto detail=*error->evaluation.concurrent;auto located=context.Concurrent()->location;

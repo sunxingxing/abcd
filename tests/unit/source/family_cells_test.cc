@@ -1,4 +1,5 @@
 #include "../../../src/source/family_cells.h"
+#include "../../../src/source/default_body.h"
 #include "../../../src/source/capture_requirement.h"
 #include "analysis/ssa_fixture.h"
 
@@ -63,7 +64,7 @@ struct Fixture {
   RouteInputIdentity identity;
 
   Fixture(Access own, Access child, bool caught, unsigned creations = 1,
-      SourceContract contract = SourceContract::kLanguageSourceV1, bool entry = false, bool local_environment = false) {
+      SourceContract contract = SourceContract::kLanguageSourceV1, bool entry = false, bool local_environment = false, bool signature_default = false, bool signature_local = false) {
     std::vector<std::uint8_t> bytes(kCode);
     const auto word = [&](std::size_t at, std::uint32_t value) {
       for (unsigned i = 0; i < sizeof(value); ++i) bytes[at + i] = static_cast<std::uint8_t>(value >> (kByteBits * i));
@@ -89,12 +90,20 @@ struct Fixture {
     for (unsigned i = 0; i < creations; ++i) CreationCode(middle, 1);
     if (entry) middle.insert(middle.end(), {Op(abc::Opcode::kLDA_V8), kFirstParameter, Op(abc::Opcode::kRETURN)});
     else middle.push_back(Op(abc::Opcode::kRETURNUNDEFINED));
-    std::vector<std::uint8_t> leaf; AccessCode(leaf, child, local_environment ? 1 : 0);
+    if(signature_default) {
+      middle={Op(abc::Opcode::kNEWLEXENV_IMM8),1,Op(abc::Opcode::kLDA_V8),kFirstParameter,
+          Op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),0,Op(abc::Opcode::kLDLEXVAR_IMM4_IMM4),0,
+          Op(abc::Opcode::kSTA_V8),0,Op(abc::Opcode::kLDUNDEFINED),Op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8),0,0};
+      const auto branch=middle.size();middle.insert(middle.end(),{Op(abc::Opcode::kJNEZ_IMM8),0});
+      CreationCode(middle,1);middle.insert(middle.end(),{Op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),0});
+      middle[branch+1]=static_cast<std::uint8_t>(middle.size()-branch);middle.push_back(Op(abc::Opcode::kRETURNUNDEFINED));
+    }
+    std::vector<std::uint8_t> leaf; AccessCode(leaf, child, signature_default?(signature_local?0:1):(local_environment ? 1 : 0));
     // A real throwing operation makes the handler reachable independently of
     // the lexical access (which Round B will project as an extra throw point).
     if (caught) leaf.insert(leaf.end(), {Op(abc::Opcode::kLDA_V8), 1, Op(abc::Opcode::kCALLARG0_IMM8), 0});
     leaf.push_back(Op(abc::Opcode::kRETURNUNDEFINED));
-    const abc::CodeInfo codes[]{Append(bytes, parent, false), Append(bytes, middle, false, entry ? 1 : 0), Append(bytes, leaf, caught)};
+    const abc::CodeInfo codes[]{Append(bytes, parent, false), Append(bytes, middle, false, (entry||signature_default) ? 1 : 0), Append(bytes, leaf, caught)};
     const auto fd = mkstemp(path); test::Check(fd >= 0);
     test::Check(write(fd, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size()) && close(fd) == 0);
     file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
@@ -157,6 +166,48 @@ struct Fixture {
     return family;
   }
 };
+void SignatureDemand(bool local,Access access) {
+  Fixture fixture(Access::kNone,access,false,1,SourceContract::kLanguageSourceV1,false,false,true,local);
+  auto family=fixture.Family(false,false);auto& function=family.members[1].function;
+  auto& values=function.Normal().values;const auto parameters=std::get<ParameterPlan>(BuildParameterPlan(values.graph,1));
+  auto projected=DefaultBody::BuildCellParameter(values.graph,*values.environments,*values.cells,parameters,0);
+  test::Check(std::holds_alternative<DefaultBody>(projected));
+  function.Defaults().emplace(std::get<DefaultBody>(std::move(projected)));values.graph=function.Defaults()->Graph();
+  values.environments=std::get<ValueEnvironments>(BuildValueEnvironments(values.graph));
+  values.cells=std::get<CellPlan>(BuildCellPlan(values.graph,*values.environments));
+  const auto result=PlanFamilyCells(family);test::Check(std::holds_alternative<FamilyCellCost>(result));
+  const auto* cells=function.Cells();test::Check(cells&&cells->binding_demands.size()==1&&cells->demands.empty());
+  const auto cell=FindCell(*cells,cells->binding_demands[0]);test::Check(cell.has_value());
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyCellPlan(values.graph,*values.environments,*cells)));
+  const auto evaluated = BuildEvaluationPlan(values.graph, {}, IncomingCells::kConditional,
+      {}, {}, {}, {}, ClosureWrites::kLanguage, {}, {}, {}, nullptr, {}, {}, nullptr, {}, {}, cells->binding_demands);
+  test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
+  const auto& evaluation = std::get<EvaluationPlan>(evaluated);
+  test::Check(evaluation.cells && evaluation.cells->cells.binding_demands.size() == cells->binding_demands.size());
+  test::Check(FindCell(evaluation.cells->cells, cells->binding_demands[0]) == cell);
+  test::Check(FindCell(*cells, evaluation.cells->cells.binding_demands[0]) == cell);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(values.graph, evaluation)));
+  const auto& child=family.members[2];const auto& edge=*child.incoming;
+  const auto binding=BindCaptureCells(fixture.index,function.NormalCapture(),child.function.Capture(),edge.site,edge.creation);
+  test::Check(std::holds_alternative<CaptureCells>(binding));const auto& proof=std::get<CaptureCells>(binding);
+  test::Check(proof.targets.size()==1&&std::get<ParentCell>(proof.targets[0].target).cell==cell);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyCaptureCells(fixture.index,function.NormalCapture(),child.function.Capture(),edge.site,edge.creation,proof)));
+  if(local) {
+    test::Check(std::holds_alternative<AllocatedCell>(cells->binding_demands[0]));
+    test::Check(function.Capture().Input().Captures().empty()&&cells->cells[cell->value].count==1);
+  } else {
+    test::Check(std::get<IncomingCell>(cells->binding_demands[0]).depth==CapturedDepth{0});
+    test::Check(cells->cells[cell->value].count==0&&function.Capture().Input().Captures().size()==1);
+    const auto& parent_edge=*family.members[1].incoming;
+    test::Check(std::holds_alternative<CaptureCells>(BindCaptureCells(fixture.index,family.members[0].function.NormalCapture(),function.Capture(),parent_edge.site,parent_edge.creation)));
+  }
+  SemanticBudget exact;exact.work=std::get<FamilyCellCost>(result).work;
+  test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family,exact)));
+  --exact.work;test::Check(std::get<CaptureCellFailure>(PlanFamilyCells(family,exact))==CaptureCellError::kWorkLimit);
+  auto saved=std::move(*function.Defaults());function.Defaults().reset();
+  test::Check(std::get<CaptureCellFailure>(PlanFamilyCells(family))==CaptureCellError::kCreation);
+  function.Defaults().emplace(std::move(saved));test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
+}
 FamilyCellCost Forwarding(bool phase, Access own, Access child, bool caught, CaptureDomain expected, unsigned creations = 1,
     SourceContract contract = SourceContract::kLanguageSourceV1, bool local_environment = false) {
   Fixture fixture(own, child, caught, creations, contract, false, local_environment);
@@ -282,6 +333,7 @@ void MissingMapping() {
 }
 }  // namespace
 int main() {
+  for(bool local:{false,true})for(auto access:{Access::kRead,Access::kWrite})SignatureDemand(local,access);
   RequirementLattice();
   MissingMapping();
   for (const auto own : {Access::kNone, Access::kGuarded, Access::kRead}) EntryDemand(own);

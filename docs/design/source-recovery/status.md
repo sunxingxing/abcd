@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 签名创建的家庭存储需求（2026-11-14）
+
+- CellPlan新增typed CellStorage binding_demands，表示签名所有者的存储
+  义务，不伪造残余体读取、初始化或源码作用域。AllocatedCell必须对应
+  当前有效环境分配和合法槽位；零访问单元仍必须有明确需求，独立验证
+  拒绝缺失需求、错误分配/槽位及不足预算。
+- PlanFamilyCells每个签名所有者只验证一次封闭投影，再按真实创建的
+  原始环境解析子函数需求，通过稳定allocation OpId映射残余单元；
+  向外捕获继续逐层转发。捕获domain和来源证据按原有规则合并，实际
+  CapturePlan、初始化与源码作用域义务未被存储拓扑替代。
+- 普通求值构建、重试及独立验证保留这些需求；family_tree从家庭单元
+  计划传入。分阶段接口未新增签名创建支持。源码发布关卡仍保留，下一步
+  区分签名/函数体FunctionBinding消费，构造验证真实FunctionExpr，并
+  证明默认闭包与函数体共享的可变参数绑定。
+- 字节码测试覆盖本地参数/跨层转发的读写四种组合，并验证家庭汇总、
+  CaptureCells、求值重建和独立验证保持同一单元。覆盖缺少DefaultBody、
+  精确/不足工作预算和200/201/400/800存储规模。修正旧cell_plan_test
+  对已省略读取的空optional解引用：只允许已证明的kElidedPure读取缺少
+  表达式，仍调用独立求值验证；没有修改生产省略规则。
+- 最终构建通过；原生family_cells_test、cell_plan_test、function_input_test、
+  cell_parameter_default_test共4/4通过（2.70s）；固定编译回归28/28通过
+  （62.843s）。目标第二批仍10/12，十份完成源码逐字节相同，两项拒绝
+  不变。全量big/RSS/暂停语料未恢复，不能把本轮视为Decorators完成。
+- 证据build/review/codex-big-object-accessors/signature-family-demands-*
+  的final-build、test-final-build、native-final、fixed-final日志以及
+  final-batch/comparison.json。早期测试断言修正的中间失败不计作最终通过；
+  old-binary.json只是历史可执行文件对照，不是HEAD基线验证。
+
 ## 签名创建的原始环境与捕获绑定（2026-11-14）
 
 - DefaultBody为签名创建保留一次原始ValueEnvironments和环境到分配OpId

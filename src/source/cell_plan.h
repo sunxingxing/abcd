@@ -51,6 +51,9 @@ struct CellPlan {
   // initializer). These are binding obligations, never fabricated body reads
   // or evidence of initialization. The signature owner must prove each demand.
   std::vector<IncomingCell> entry_demands;
+  // Storage used outside this body, resolved by its signature owner. These
+  // declarations establish topology only, never reads, initialization or scope.
+  std::vector<CellStorage> binding_demands;
 };
 // A local cell whose first store must be its native lexical declaration:
 // a child may run before that store and observe the binding's TDZ.
@@ -77,7 +80,8 @@ enum class CellError : std::uint8_t {
 [[nodiscard]] std::variant<CellPlan, CellError> BuildDemandedCellPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     std::span<const CellDemand> demands, analysis::SemanticBudget budget = {},
-    std::span<const IncomingCell> entry_demands = {});
+    std::span<const IncomingCell> entry_demands = {},
+    std::span<const CellStorage> binding_demands = {});
 [[nodiscard]] std::variant<std::uint64_t, CellError> VerifyCellPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     const CellPlan& plan, analysis::SemanticBudget budget = {});

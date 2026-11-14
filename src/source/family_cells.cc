@@ -1,4 +1,5 @@
 #include "family_cells.h"
+#include "default_body.h"
 #include "function_object.h"
 #include "capture_requirement.h"
 
@@ -9,6 +10,11 @@
 
 namespace abcd::source {
 namespace {
+struct BindingRequirement {
+  CellStorage storage;
+  analysis::CaptureDomain domain;
+  std::optional<CaptureOrigin> source;
+};
 struct Requirement {
   std::optional<analysis::CaptureDomain> domain;
   std::optional<CaptureOrigin> source;
@@ -34,6 +40,16 @@ std::variant<FamilyCellCost, CaptureCellFailure> PlanFamilyCells(
   try {
     admit(family.members.size(), sizeof(std::vector<CellDemand>));
     std::vector<std::vector<CellDemand>> demands(family.members.size());
+    admit(family.members.size(),sizeof(std::vector<BindingRequirement>));
+    std::vector<std::vector<BindingRequirement>> bindings(family.members.size());
+    const auto append=[&]<class T>(std::vector<T>& destination,T value) {
+      if(destination.size()==destination.capacity()) {
+        const auto capacity=destination.empty()?1:destination.size()*2;
+        require(capacity>destination.size(),Error::kResourceLimit);admit(capacity,sizeof(T));destination.reserve(capacity);
+        admit(destination.capacity()-capacity,sizeof(T));
+      }
+      destination.push_back(std::move(value));
+    };
     // Count once by occurrence, then allocate before copying. No per-creator
     // scan of all external requirements and no lookup by method entity.
     if (!external.empty()) {
@@ -54,7 +70,16 @@ std::variant<FamilyCellCost, CaptureCellFailure> PlanFamilyCells(
       }
       for (const auto& entry : external) {step();demands[entry.creator.value].push_back(entry.demand);}
     }
-    for (auto& member : family.members) { step(); member.function.ClearStorage(); }
+    for (auto& member : family.members) {
+      step();member.function.ClearStorage();const auto& defaults=member.function.Defaults();
+      if(defaults&&!defaults->SignatureCreations().empty()) {
+        require(defaults->Graph().revision==member.function.Graph().revision&&defaults->Graph().cfg_revision==member.function.Graph().cfg_revision,Error::kRevision);
+        const auto checked=defaults->VerifyCellParameterSource(left);
+        if(const auto* error=std::get_if<CellParameterDefaultFailure>(&checked))
+          throw error->kind==CellParameterDefaultError::kResourceLimit?Error::kResourceLimit:error->kind==CellParameterDefaultError::kWorkLimit?Error::kWorkLimit:Error::kCreation;
+        const auto cost=std::get<CellParameterDefaultCost>(checked);admit(cost.allocated_bytes,1);step(cost.work);
+      }
+    }
     for (std::size_t i = family.members.size(); i-- > 0;) {
       step(); auto& member = family.members[i]; auto& function = member.function;
       const auto* capture = function.Defaults() ? function.Defaults()->Capture() : nullptr;
@@ -68,12 +93,16 @@ std::variant<FamilyCellCost, CaptureCellFailure> PlanFamilyCells(
         for(const auto& item:signature){step();entry_storage.push_back(item.storage);}
         entries=entry_storage;
       }
-      if (!demands[i].empty() || !entries.empty()) {
+      std::vector<CellStorage> binding_storage;admit(bindings[i].size(),sizeof(CellStorage));binding_storage.reserve(bindings[i].size());
+      admit(binding_storage.capacity()-bindings[i].size(),sizeof(CellStorage));
+      for(const auto& binding:bindings[i]){step();binding_storage.push_back(binding.storage);}
+      if (!demands[i].empty() || !entries.empty() || !binding_storage.empty()) {
         const auto base = function.Capture();
         require(base.Environments() != nullptr, Error::kCell);
+        require(!function.Phase()||binding_storage.empty(),Error::kCreation);
         auto result = function.Phase() ?
             BuildDemandedPhasedCellPlan(function.Graph(), *base.Environments(), demands[i], left) :
-            BuildDemandedCellPlan(function.Graph(), *base.Environments(), demands[i], left, entries);
+            BuildDemandedCellPlan(function.Graph(), *base.Environments(), demands[i], left, entries,binding_storage);
         if (const auto* error = std::get_if<CellError>(&result)) {
           if (*error == CellError::kResourceLimit) throw Error::kResourceLimit;
           if (*error == CellError::kWorkLimit) throw Error::kWorkLimit;
@@ -104,6 +133,10 @@ std::variant<FamilyCellCost, CaptureCellFailure> PlanFamilyCells(
             source.pc=location.pc;source.working_pc=location.working_pc;
           }
           Combine(requirements[cell->value], capture ? analysis::CaptureDomain::kLanguage : analysis::CaptureDomain::kGuarded,source);
+        }
+        for(const auto& binding:bindings[i]) {
+          step(std::bit_width(cells.cells.size())+1);const auto cell=FindCell(cells,binding.storage);
+          require(cell.has_value(),Error::kCell);Combine(requirements[cell->value],binding.domain,binding.source);
         }
         const auto original = base.Input().Captures();
         std::size_t forwarded = 0;
@@ -144,14 +177,18 @@ std::variant<FamilyCellCost, CaptureCellFailure> PlanFamilyCells(
       const auto& edge = *member.incoming;
       const auto& parent = family.members[edge.parent.value].function;
       const auto& graph = parent.Graph();
-      auto creation = edge.phase_operation;
+      const auto* parent_defaults=parent.Defaults()?&*parent.Defaults():nullptr;
+      step(parent_defaults?std::bit_width(parent_defaults->SignatureCreations().size())+1:1);
+      const auto* signature_creation=parent_defaults?parent_defaults->CreationAt(edge.site):nullptr;
+      require(!signature_creation||!edge.phase_operation,Error::kCreation);
+      auto creation = signature_creation?std::optional{signature_creation->creation}:edge.phase_operation;
       if (!creation) {
         require(edge.site.value < graph.input.sites.size(), Error::kCreation);
         creation = graph.input.sites[edge.site.value];
       }
       require(creation.has_value(), Error::kCreation);
       if (const auto* cells = function.Cells()) {
-        auto& destination = demands[edge.parent.value];
+
         // This child's weakest use of each incoming cell, over its own accesses
         // and its already forwarded descendant obligations.
         admit(cells->cells.size(), sizeof(Requirement));
@@ -167,15 +204,20 @@ std::variant<FamilyCellCost, CaptureCellFailure> PlanFamilyCells(
           step(); const auto& cell = cells->cells[c];
           const auto* incoming = std::get_if<IncomingCell>(&cell.storage);
           if (!incoming) continue;
-          if (destination.size() == destination.capacity()) {
-            // Geometric growth; cost proportional to retained transitive demand,
-            // not one graph walk per child or per captured variable.
-            const auto capacity = destination.empty() ? 1 : destination.size() * 2;
-            require(capacity > destination.size(), Error::kResourceLimit);
-            admit(capacity, sizeof(CellDemand)); destination.reserve(capacity);
-          }
-          destination.push_back({*creation, {incoming->depth, incoming->slot},
-              requirements[c].value_or(analysis::CaptureDomain::kLanguage), requirements[c].source});
+          const auto domain=requirements[c].value_or(analysis::CaptureDomain::kLanguage);
+          if(signature_creation) {
+            step(std::numeric_limits<std::uint32_t>::digits);
+            const auto* env=parent_defaults->CreationEnvironments();
+            require(env&&creation->value<env->flow.before.size()&&env->flow.before[creation->value],Error::kCreation);
+            const auto resolved=env->flow.environments.ResolveCapture(*env->flow.before[creation->value],incoming->depth,incoming->slot);
+            const auto* binding=std::get_if<analysis::LexicalBinding>(&resolved);require(binding,Error::kBinding);
+            CellStorage storage;
+            if(const auto* local=std::get_if<analysis::EnvironmentId>(&binding->environment)) {
+              const auto allocations=parent_defaults->CreationAllocations();require(local->value<allocations.size(),Error::kCell);
+              storage=AllocatedCell{allocations[local->value],binding->slot};
+            } else storage=IncomingCell{std::get<analysis::CapturedDepth>(binding->environment),binding->slot};
+            append(bindings[edge.parent.value],BindingRequirement{storage,domain,requirements[c].source});
+          } else append(demands[edge.parent.value],CellDemand{*creation,{incoming->depth,incoming->slot},domain,requirements[c].source});
         }
       }
     }
