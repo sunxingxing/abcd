@@ -272,6 +272,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_module_captures(self):
   self.check_optional_call_fixture('phased_module_captures')
 
+ def test_suspending_literals(self):
+  self.check_optional_call_fixture('suspending_literals')
+
  def check_optional_call_fixture(self,name):
   manifest=json.loads((ROOT/'tests/fixtures/isa'/name/'manifest.json').read_text())
   harness=ROOT/'tests/integration'/(name+'.mjs')

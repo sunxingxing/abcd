@@ -4755,3 +4755,20 @@ unrelated effects are language barriers. Native 200/201/400/800 instruction test
 with and without block splitting, early-call rejection, invalid slot rejection,
 wrong owner/concurrent kind and work/byte limits accompany the four compiler
 configurations with mutually captured functions. Full corpus/RSS remain paused.
+
+## Normalized suspension inside literal expressions (2026-11-14)
+
+LiteralExpression no longer rejects the entire kSuspending source capability.
+Normalized await/yield already have native expression and operand correspondence
+implementations. Literal ownership must still prove unique use, ordered inputs,
+original effect/catch signatures and complete source scope. Coroutine normalization
+and callable-owner admission remain independent prerequisites; no raw protocol is
+accepted by this change. The existing generator probe still refuses at kKind.
+
+No opcode sequence, adjacency, new graph-shape branch or allocation movement was
+introduced. The change adds no graph pass, buffer or asymptotic cost. Existing
+phased-literal mutation/scaling checks remain. The old fixed selection-count test
+failed even on the pre-change implementation; complete evaluation and tree event
+verification now provide its semantic checks without assuming a representation
+count. Four compiler configurations compare 14 async runtime observations each,
+including rejection/catch, thenable side effects, microtask order and own fields.

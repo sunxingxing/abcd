@@ -1,0 +1,69 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/suspending_literals/default.abc",
+      "sha256": "69bef4c1aecb3fff131c95044447e9ef214bd215351050854cc159328b9753d3",
+      "source": "tests/fixtures/isa/suspending_literals/source.js",
+      "source_sha256": "66c5af4332cc6b7570445114577e90d34b52c1232aeb82b81fb59f38ce4578a5",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=suspendingLiterals",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/suspending_literals/default.abc",
+        "tests/fixtures/isa/suspending_literals/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/suspending_literals/o0.abc",
+      "sha256": "a9a65a0b6d57c3c131d41d69cccb7d5b79890f6ffe0ebb6d6e5c97b4742735ea",
+      "source": "tests/fixtures/isa/suspending_literals/source.js",
+      "source_sha256": "66c5af4332cc6b7570445114577e90d34b52c1232aeb82b81fb59f38ce4578a5",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=suspendingLiterals",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/suspending_literals/o0.abc",
+        "tests/fixtures/isa/suspending_literals/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/suspending_literals/api12.abc",
+      "sha256": "dcb22b657c96fbfa4bc83e7ec48c5b358081b0fb1ebc07144a529eb14e1cdffc",
+      "source": "tests/fixtures/isa/suspending_literals/source.js",
+      "source_sha256": "66c5af4332cc6b7570445114577e90d34b52c1232aeb82b81fb59f38ce4578a5",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=suspendingLiterals",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/suspending_literals/api12.abc",
+        "tests/fixtures/isa/suspending_literals/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/suspending_literals/api12-o0.abc",
+      "sha256": "e587972a2a23c3c9f369ed68714c80a9a509984de3f8035c892788b983c78388",
+      "source": "tests/fixtures/isa/suspending_literals/source.js",
+      "source_sha256": "66c5af4332cc6b7570445114577e90d34b52c1232aeb82b81fb59f38ce4578a5",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=suspendingLiterals",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/suspending_literals/api12-o0.abc",
+        "tests/fixtures/isa/suspending_literals/source.js"
+      ]
+    }
+  ]
+}
