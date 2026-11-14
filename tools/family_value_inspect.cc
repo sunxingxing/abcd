@@ -272,6 +272,7 @@ nlohmann::json InspectFamilyValues(const abcd::corpus::AbcFile& file,
     if (tree->writes) report["family_writes"] = {
         {"stores", tree->writes->stores}, {"captured_stores", tree->writes->captured_stores},
         {"signature_stores", tree->writes->signature_stores}, {"creations", tree->writes->creations},
+        {"descriptor_objects", tree->writes->descriptor_objects},
         {"primitive_objects", tree->writes->primitive_objects}, {"primitive_arrays", tree->writes->primitive_arrays}};
     report["family_tree_expressions"] = nlohmann::json::array();
     report["family_tree_signatures"] = nlohmann::json::array();

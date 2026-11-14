@@ -26,8 +26,9 @@ struct FamilyObject {
   analysis::InstructionId site;
   analysis::BufferedObjectCreation creation;
   // Typed literal evidence, not permission to erase allocation or its input
-  // barrier. Accessors additionally require the member's descriptor plan and
-  // later source/barrier correspondence; they are never primitive data.
+  // barrier. Accessor seeds hide no closures under the pinned runtime, but
+  // still require the descriptor plan and later source/action correspondence;
+  // their write-domain census never treats them as primitive source data.
   ObjectBuffer buffer;
 };
 struct FamilyArray {

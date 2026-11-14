@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "abcd/abc/profile_capabilities.h"
 #include "class_tree.h"
 #include "environment_renewal_binding.h"
 #include "lexical_stores.h"
@@ -18,7 +19,7 @@ namespace {
 using Error = FamilyWriteError;
 // kMethodObject: a literal object site whose METHOD entries are each one
 // child edge; methods_ counts the edges still owed at that site.
-enum class Barrier : std::uint8_t { kMissing, kFunction, kPrimitiveObject, kPrimitiveArray, kClass, kConsumed, kMethodObject };
+enum class Barrier : std::uint8_t { kMissing, kFunction, kPrimitiveObject, kPrimitiveArray, kClass, kConsumed, kMethodObject, kDescriptorObject };
 using Inputs = std::variant<const FileFamily*, std::span<const FamilyWriteInput>>;
 class WriteCheck {
  public:
@@ -138,22 +139,26 @@ class WriteCheck {
         Step(std::get<std::uint64_t>(captured)); ++facts_.creations;
       }
       for (const auto& object : source.objects) {
-        Step(); std::uint32_t methods = 0;
+        Step(); std::uint32_t methods = 0; bool descriptors = false;
         for (std::size_t key = 0; key < object.buffer.keys.size(); ++key) {
           Step();
-          // Accessor family discovery is not yet a source/barrier witness.
-          // Never account its buffer entry as a discharged primitive value.
-          Require(!IsBufferAccessor(object.buffer, key), Error::kCoverage);
+          descriptors |= IsBufferAccessor(object.buffer, key);
           methods += IsBufferMethod(object.buffer, key);
         }
-        Mark(i, object.site, methods ? Barrier::kMethodObject : Barrier::kPrimitiveObject);
+        // Pinned NewAccessorData initializes both slots to undefined: the seed
+        // hides no closure. Installed functions still owe their own capture
+        // edges; this census does not prove descriptor/source correspondence.
+        Require(!descriptors || abc::HasPinnedRuntimeSemantics(target.tree.identity.profile), Error::kCoverage);
+        Mark(i, object.site, methods ? Barrier::kMethodObject :
+            descriptors ? Barrier::kDescriptorObject : Barrier::kPrimitiveObject);
         methods_[offsets_[i] + object.site.value] = methods;
         const auto* actual = std::get_if<analysis::BufferedObjectCreation>(&instructions[object.site.value].operation);
         Require(actual && actual->literal == object.creation.literal, Error::kCoverage);
         // The retained ReadObjectBuffer result validated every data value; each
         // method entry must be discharged by exactly one child creation edge.
         // It is consumed unchanged, not permission to erase this allocation.
-        ++facts_.primitive_objects;
+        if (descriptors) ++facts_.descriptor_objects;
+        else ++facts_.primitive_objects;
       }
       for (const auto& array : source.arrays) {
         Step(); Mark(i, array.site, Barrier::kPrimitiveArray);
@@ -460,7 +465,7 @@ class WriteCheck {
     Require(site.value < instructions.size(), Error::kCoverage); pc_ = instructions[site.value].pc;
     auto& barrier = barriers_[offsets_[owner] + site.value];
     Require(barrier == Barrier::kFunction || barrier == Barrier::kPrimitiveObject ||
-        barrier == Barrier::kPrimitiveArray || barrier == Barrier::kClass ||
+        barrier == Barrier::kPrimitiveArray || barrier == Barrier::kClass || barrier == Barrier::kDescriptorObject ||
         (barrier == Barrier::kMethodObject && methods_[offsets_[owner] + site.value] == 0), Error::kCoverage);
     barrier = Barrier::kConsumed;
   }
