@@ -241,11 +241,10 @@ class StructureCheck {
     RequireTree(root && root->scope == tree_.body_scope && !root->label, Error::kScope);
     if (self_scope) scopes_.Enter(*self_scope);
     scopes_.Enter(tree_.parameter_scope);
-    // Literal and outer-capture defaults cannot read body bindings or later
-    // formals. Captures must also pass active-scope shadowing checks. These
-    // are separate expression occurrences in parameter scope,
-    // never borrowed body nodes. General default expressions need an ordered
-    // parameter-initialization proof before expanding this admission rule.
+    // Native defaults execute before body scope. Closure creation records
+    // references rather than eagerly reading them; its regular scope walk still
+    // rejects body-local captures. Initializers own separate occurrences here;
+    // input correspondence and ordered initialization remain semantic checks.
     for (const auto& parameter : tree_.parameters) {
       budget_.Step();
       if (!parameter.initializer) continue;
@@ -256,6 +255,9 @@ class StructureCheck {
       RequireTree(
           tree_.parameter_expressions ||
               std::holds_alternative<TreeLiteral>(expression) ||
+              // Creation captures are references, not eager reads. The normal
+              // closure scope/ownership walk below still checks every edge.
+              std::holds_alternative<FunctionExpr>(expression) ||
               // Fresh empty literals proved by the phased certificate.
               (tree_.phased_defaults &&
                (std::holds_alternative<EmptyObjectExpr>(expression) ||

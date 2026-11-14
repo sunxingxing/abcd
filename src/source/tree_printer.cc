@@ -48,13 +48,14 @@
 namespace abcd::source {
 namespace {
 // Signature initializers printable without a parameter-expression owner:
-// literals, captured symbols and (phased certificate) fresh empty literals.
+// literals, captured symbols, closures and certified fresh empty literals.
 // The structure and ABI censuses own the admission; this is syntax only.
 bool NativeInitializer(const TreeExpression& expression) {
   return std::holds_alternative<TreeLiteral>(expression) ||
          std::holds_alternative<SymbolExpr>(expression) ||
          std::holds_alternative<EmptyObjectExpr>(expression) ||
-         std::holds_alternative<EmptyArrayExpr>(expression);
+         std::holds_alternative<EmptyArrayExpr>(expression) ||
+         std::holds_alternative<FunctionExpr>(expression);
 }
 using Error = TreePrintError;
 enum class ClassPrintForm { kExpression, kInferredExpression, kNamedExpression, kBareNamedExpression, kDeclaration, kDerivedBody };

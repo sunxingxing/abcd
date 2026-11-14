@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 函数默认值的真实签名表达式（2026-11-14）
+
+- BuildDefaultSignature现按真实SignatureFunctionBinding构造FunctionExpr，
+  使用已有child owner和捕获CellId，不构造或猜测子函数体。参数索引
+  独立检查发生点、参数归属、排序与唯一性；TreeFlow把捕获映射到同一
+  源码SymbolId，VerifyDefaultSignature独立检查实际节点/范围/身份。
+- 参数初值的结构/打印语法支持闭包创建，并复用正常闭包作用域和所有权
+  遍历。外部捕获可以通过；body-local副本在参数作用域不可见，仍拒绝。
+  尚未解决默认闭包与函数体共享的原生可变参数绑定。混合函数/捕获来源
+  的验证改为按parameter查找默认值证据，修正原来捕获列表位置索引全体
+  默认值的错误假设。
+- 测试包含无捕获、纯签名外部捕获(binding_demands)、混合来源、局部
+  不可见捕获，200/201/400/800规模，以及错误child/creation/parameter、
+  缺失/额外绑定、捕获身份篡改、构建与验证精确/不足工作预算和零内存。
+  验证签名与残余语义成功后，RetainParameterDefaults仍必须拒绝函数
+  来源：调用期事件保留尚未实现，不能把签名证明当作最终源码验收。
+- 对真实Decorators做了临时集成探测：移除ProjectDefaults门禁后方法
+  4373794已通过签名构建，随后返回DefaultSignatureError:9
+  (kCellParameterRecovery)。probe/manifest.json及probe-build/probe日志
+  是诊断证据，不是完成结果；探测后恢复门禁并重新构建。
+- 最终原生8/8通过（2.64s）：cell_parameter_default、family_cells、
+  function_input、default_candidates、parameter_expression、string_defaults、
+  function_expression、tree_structure。固定编译回归28/28通过（59.490s）。
+  恢复后的目标第二批仍10/12，十份完成源码逐字节相同，两项拒绝不变。
+  全量big/RSS/暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/signature-function-syntax-*
+  的restored-build、test-final-build、native-final、fixed-final日志、
+  final-batch/comparison.json和probe/manifest.json。下一步扩展
+  OriginalParameterDefault的typed来源，保留真实函数owner/捕获身份，
+  使VerifyParameterDefaultInput及VerifyParameterDefaultFlow分别检查
+  创建与读取事件、正常提交和实际异常出口。恢复完成后再重试真实家庭
+  发布及child/name/ABI验证；不能跳过这些后续关卡。
+
 ## 签名与函数体创建的唯一消费（2026-11-14）
 
 - PartitionDefaultFunctions把已重绑定的实际家庭发生点分配给函数体或
