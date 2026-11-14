@@ -272,7 +272,7 @@ target_sources(abcd_source PRIVATE src/source/default_candidates.cc src/source/p
 target_sources(abcd_source PRIVATE src/source/default_value_proof.cc)
 target_sources(abcd_source PRIVATE src/source/default_body.cc src/source/default_cell_parameter_body.cc src/source/parameter_recovery.cc)
 target_sources(abcd_source PRIVATE src/source/call_plan.cc)
-target_sources(abcd_source PRIVATE src/source/default_signature.cc src/source/default_signature_verify.cc)
+target_sources(abcd_source PRIVATE src/source/default_signature.cc src/source/default_signature_verify.cc src/source/default_functions.cc)
 target_sources(abcd_source PRIVATE src/source/tree_printer.cc src/source/tree_print_tokens.cc src/source/grouping_plan.cc
   src/source/brace_plan.cc src/source/readable_statements.cc src/source/nullish_syntax.cc src/source/statement_program.cc src/source/loop_syntax.cc src/source/loop_transition.cc src/source/loop_initializer.cc)
 target_sources(abcd_source PRIVATE src/source/super_store.cc src/source/template_construction.cc src/source/template_literal.cc src/source/template_tree.cc)

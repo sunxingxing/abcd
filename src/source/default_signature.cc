@@ -46,7 +46,7 @@ void Grow(std::vector<T>& items, std::size_t extra, TreeCheckBudget& budget) {
 std::variant<DefaultSignatureProof, DefaultSignatureError> BuildDefaultSignature(
     const DefaultBody& body, FunctionTree& tree, analysis::SemanticBudget budget, const DefaultSignatureContext* capture) {
   try {
-    Require(body.SignatureCreations().empty(), Error::kContext);
+    Require(body.SignatureCreations().empty() && (!capture || capture->functions.empty()), Error::kContext);
     const auto& graph = body.Graph();
     Require(tree.value_revision == graph.revision && tree.cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(tree.signature.empty(), Error::kPlacement);

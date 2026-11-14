@@ -8,11 +8,16 @@
 namespace abcd::source {
 struct ControlPlan;
 struct ModuleAliases;
+struct SignatureFunctionBinding {
+  ParameterId parameter;
+  FunctionBinding binding;
+};
 struct DefaultSignatureContext {
   const ControlPlan& control;
   const EvaluationPlan& evaluation;
   const ExpressionConstants* constants = nullptr;
   const ModuleAliases* modules = nullptr;
+  std::span<const SignatureFunctionBinding> functions = {};
 };
 enum class DefaultSignatureError : std::uint8_t {
   kRevision, kContext, kParameter, kLiteral, kPlacement, kOrigin, kStructure,
