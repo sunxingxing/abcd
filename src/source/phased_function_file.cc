@@ -23,7 +23,8 @@ struct PhasedOwner {
   abc::FrameLayout frame;
   std::uint32_t length;
   // monostate: the record's module entry, which has no creation site.
-  std::variant<std::monostate, analysis::FunctionCreation, analysis::ClassCreation> creation;
+  std::variant<std::monostate, analysis::FunctionCreation, analysis::ClassCreation,
+               analysis::BufferedObjectCreation> creation;
   bool operator==(const PhasedOwner&) const = default;
 };
 PhasedOwner DescribeOwner(const FunctionContext& context) {
@@ -34,6 +35,9 @@ PhasedOwner DescribeOwner(const FunctionContext& context) {
   if (const auto* entry = context.EntryContext())
     return {entry->Target(), {}, {}, context.Callable(), context.Mode(), context.Frame(), 0, std::monostate{}};
   const auto* site = context.CreationSite();
+  if (site->object_literal)
+    return {site->creator, site->pc, site->property, context.Callable(), context.Mode(), context.Frame(),
+            context.Length(), analysis::BufferedObjectCreation{*site->object_literal}};
   return {site->creator, site->pc, {}, context.Callable(), context.Mode(), context.Frame(), context.Length(), site->creation};
 }
 }  // namespace

@@ -26,6 +26,7 @@ struct FunctionCreationSite {
   // length and no pool slot. kNoLiteralProperty for DEFINEFUNC/DEFINEMETHOD.
   std::uint32_t property = kNoLiteralProperty;
   abc::LiteralTag tag = abc::LiteralTag::kNull;
+  std::optional<abc::PoolIndex> object_literal;
 };
 enum class FunctionSiteError : std::uint8_t {
   kMalformedCreation, kResourceLimit, kWorkLimit

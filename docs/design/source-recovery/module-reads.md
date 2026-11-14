@@ -94,6 +94,16 @@ Legacy direct-entry store backlinks remain optional provenance; their absence
 no longer blocks a proved initialized slot beyond the entry block. Transparent
 normal ancestors can pass the same persistent premise to their actual children.
 
+An object-buffer method receives the snapshot at its `CREATEOBJECTWITHBUFFER`
+allocation. The creation index retains the caller's literal pool slot and the
+method property ordinal. Binding and the independent module-edge checks match
+the exact allocation and owner. The normal and async children share the same
+proof. The pinned interpreter resolves the buffer with the current module,
+and `ObjectFactory::CloneJSFunction` preserves that module when cloning the
+method. The snapshot is the set of initialized slots, so later writes remain
+visible. A write after allocation or a write on only one incoming arm cannot
+establish that slot for the method.
+
 `ModuleReadSite` has an optional guard. Absence means an initialized local read
 with an actual input premise, not permission to delete a guard. Alias binding
 resolves its record slot without inventing a diagnostic-name pool reference.

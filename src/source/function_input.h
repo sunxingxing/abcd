@@ -98,7 +98,8 @@ class FunctionInput {
     CallableKind callable;
     Strictness strictness;
     abc::FrameLayout frame;
-    std::variant<analysis::FunctionCreation, analysis::ClassCreation> creation;
+    std::variant<analysis::FunctionCreation, analysis::ClassCreation,
+                 analysis::BufferedObjectCreation> creation;
     bool operator==(const Owner&) const = default;
   };
   static Owner DescribeOwner(const FunctionContext& owner);

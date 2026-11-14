@@ -55,7 +55,8 @@ std::optional<analysis::InstructionId> FunctionInput::ModuleStoreBefore(
     analysis::ModuleSlot slot, analysis::InstructionId creation) const {
   if (creation.value >= input_.instructions.size() ||
       (!std::holds_alternative<analysis::FunctionCreation>(input_.instructions[creation.value].operation) &&
-       !std::holds_alternative<analysis::ClassCreation>(input_.instructions[creation.value].operation)))
+       !std::holds_alternative<analysis::ClassCreation>(input_.instructions[creation.value].operation) &&
+       !std::holds_alternative<analysis::BufferedObjectCreation>(input_.instructions[creation.value].operation)))
     return {};
   const auto found = std::lower_bound(module_stores_.begin(), module_stores_.end(), slot,
       [](const auto& store, auto sought) { return store.slot < sought; });
@@ -63,9 +64,7 @@ std::optional<analysis::InstructionId> FunctionInput::ModuleStoreBefore(
   return found->instruction;
 }
 ModuleSlotSet FunctionInput::InitializedModulesBefore(analysis::InstructionId creation) const {
-  if (creation.value >= input_.instructions.size() ||
-      (!std::holds_alternative<analysis::FunctionCreation>(input_.instructions[creation.value].operation) &&
-       !std::holds_alternative<analysis::ClassCreation>(input_.instructions[creation.value].operation))) return {};
+  // The retained table indexes only reachable callable and class allocations.
   const auto found = std::lower_bound(module_creations_.begin(), module_creations_.end(), creation,
       [](const auto& state, auto site) { return state.instruction < site; });
   return found != module_creations_.end() && found->instruction == creation ? found->slots : ModuleSlotSet{};
@@ -91,11 +90,6 @@ bool FunctionInput::IsCreatorOf(const FunctionContext& child, abc::EntityOffset 
       !proof_.environments.before[creation.value]) return false;
   const auto& instruction = input_.instructions[creation.value];
   if (instruction.pc != owner.pc) return false;
-  // An object-literal method is created by its CREATEOBJECTWITHBUFFER.
-  if (const auto* function = std::get_if<analysis::FunctionCreation>(&owner.creation);
-      function && function->home_object == analysis::HomeObjectInput::kLiteralObject)
-    return owner.property.has_value() &&
-        std::holds_alternative<analysis::BufferedObjectCreation>(instruction.operation);
   return std::visit([&](const auto& expected) {
     const auto* actual = std::get_if<std::decay_t<decltype(expected)>>(&instruction.operation);
     return actual && *actual == expected;
@@ -110,6 +104,9 @@ FunctionInput::Owner FunctionInput::DescribeOwner(const FunctionContext& owner) 
   const auto* site = owner.CreationSite();
   const auto property = site->property == analysis::kNoLiteralProperty
       ? std::nullopt : std::optional<std::uint32_t>{site->property};
+  if (site->object_literal)
+    return {site->creator, site->pc, property, owner.Callable(), owner.Mode(), owner.Frame(),
+            analysis::BufferedObjectCreation{*site->object_literal}};
   return {site->creator, site->pc, property, owner.Callable(), owner.Mode(), owner.Frame(), site->creation};
 }
 bool FunctionInput::MatchesOwner(const FunctionContext& owner) const {
@@ -305,7 +302,8 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
     std::erase_if(states.states, [&](const auto& state) {
       quota.Step(); const auto& operation=input->instructions[state.instruction.value].operation;
       return !std::holds_alternative<analysis::FunctionCreation>(operation) &&
-          !std::holds_alternative<analysis::ClassCreation>(operation);
+          !std::holds_alternative<analysis::ClassCreation>(operation) &&
+          !std::holds_alternative<analysis::BufferedObjectCreation>(operation);
     });
     std::vector<CaptureUse> uses;
     std::vector<InputCaptureAccess> accesses;

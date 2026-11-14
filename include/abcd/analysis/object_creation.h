@@ -8,6 +8,7 @@ namespace abcd::analysis {
 struct EmptyObjectCreation {};
 struct BufferedObjectCreation {
   abc::PoolIndex literal;
+  bool operator==(const BufferedObjectCreation&) const = default;
 };
 enum class ObjectCreationError { kUnsupportedOpcode, kMalformedInstruction };
 

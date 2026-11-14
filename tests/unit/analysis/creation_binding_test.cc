@@ -68,6 +68,32 @@ int main() {
         EnvironmentRef{EnvironmentId{0}});
   Check(std::get<OrdinaryCapture>(captured.capture).environment ==
         EnvironmentRef{CapturedDepth{0}});
+  // A literal's own buffer, not merely the opcode and PC, identifies its
+  // member. A different pool slot at the same instruction must be refused.
+  constexpr std::uint16_t kBufferSlot = 1;
+  const std::uint8_t object_code[]{static_cast<std::uint8_t>(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16),
+      0, kBufferSlot, 0, static_cast<std::uint8_t>(abc::Opcode::kRETURN)};
+  abc::MethodBody object;
+  for (std::size_t pc = 0; pc < std::size(object_code);) {
+    const auto decoded = std::get<abc::DecodedInstruction>(
+        abc::DecodeInstruction(std::span(object_code).subspan(pc), header.profile));
+    object.instructions.push_back({{static_cast<std::uint32_t>(pc)}, decoded, {}});
+    pc += decoded.size;
+  }
+  const auto object_cfg = std::get<NormalFlow>(BuildNormalFlow(object));
+  const auto object_env = std::get<EnvironmentFlow>(AnalyzeEnvironments(object, object_cfg, 1));
+  const auto object_phases = std::get<ExceptionFlow>(BuildExceptionFlow(object, header.profile, 1));
+  const auto object_phase_env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(object_phases));
+  FunctionCreationSite member{{kTarget}, {200}, {},
+      {CreationKind::kMethod, {}, {1}, HomeObjectInput::kLiteralObject}, captured.target,
+      0, abc::LiteralTag::kMethod, abc::PoolIndex{kBufferSlot}};
+  const auto normal_member = [&] { return BindLiteralCreation(object, object_env, 0, member); };
+  const auto phased_member = [&] { return BindExceptionLiteralCreation(object, object_phases, object_phase_env, {0}, member); };
+  Check(std::holds_alternative<CreationBinding>(normal_member()));
+  Check(std::holds_alternative<CreationBinding>(phased_member()));
+  member.object_literal = abc::PoolIndex{kBufferSlot + 1};
+  Check(std::get<CreationError>(normal_member()) == CreationError::kUnsupportedOpcode);
+  Check(std::get<CreationError>(phased_member()) == CreationError::kUnsupportedOpcode);
   // A creation in catch inherits the throwing Before environment, not the
   // later normal POPLEXENV state. Phase node indices are not instruction IDs.
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
