@@ -118,8 +118,8 @@ class OperandCheck {
       const auto& fields = *(*definition)->initializer;
       const auto* site = fields.context.CreationSite();
       const auto* method = std::get_if<analysis::ValueFunctionCreation>(&graph_.ops[call.method.value].operation);
-      RequireMeaning(site && method && fields.tree.identity == tree_.identity &&
-          fields.tree.method == site->target && site->creator == tree_.method &&
+      RequireMeaning(site && method && fields.Tree().identity == tree_.identity &&
+          fields.Tree().method == site->target && site->creator == tree_.method &&
           site->pc == graph_.origins[graph_.ops[call.method.value].origin.value].pc &&
           site->creation.method == method->method, Error::kConstant);
     }

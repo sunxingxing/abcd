@@ -9,8 +9,9 @@ import tempfile
 engine, fixtures, output = sys.argv[1:]
 fixtures, output = Path(fixtures).resolve(), Path(output).resolve()
 output.mkdir(parents=True, exist_ok=True)
-published = ("self", "outer", "branches", "constructor_throw", "reentry", "accessors", "member_nested", "member_throwing")
-refused = {"copies": 10, "throwing": 10, "outer_tdz": 0}
+published = ("self", "outer", "branches", "constructor_throw", "reentry", "accessors",
+             "copies", "throwing", "initializer_nested", "member_nested", "member_throwing")
+refused = {"outer_tdz": 0}
 runner = r'''
 import {pathToFileURL} from 'node:url';
 globalThis.select = process.argv[2] === 'true';
@@ -29,6 +30,9 @@ try {
   if ('value' in C.prototype) {
     const instance = new C(); instance.value = 4;
     value.accessor = [instance.value === C, instance.stored, C.current === C];
+  }
+  if (typeof C.x === 'function' && C.x !== C) {
+    value.callback = [C.x.name, C.x.length, C.x(), C.x()];
   }
 } catch(e) { value = {error:e.constructor.name}; }
 console.log(JSON.stringify({value,log:globalThis.log}));
@@ -56,13 +60,16 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
                             for source in (original, printed)]
                 assert outcomes[0] == outcomes[1], (name, outcomes)
                 result = json.loads(outcomes[0])
-                if name in ("constructor_throw", "member_throwing"):
-                    assert result == {"value":{"error":"RangeError"},"log":["constructor" if name == "constructor_throw" else "member-throw"]}
+                if name in ("constructor_throw", "member_throwing", "throwing"):
+                    logs = {"constructor_throw": ["constructor"], "member_throwing": ["member-throw"], "throwing": []}
+                    assert result == {"value":{"error":"RangeError"},"log":logs[name]}
                 elif prototype == "plain":
                     assert result["value"]["name"] == "C"
-                    assert result["value"]["value"] == (7 if name == "outer" else name not in ("reentry", "member_nested"))
-                    if name in ("reentry", "member_nested"):
+                    assert result["value"]["value"] == (7 if name == "outer" else name not in ("reentry", "member_nested", "copies", "initializer_nested"))
+                    if name in ("reentry", "member_nested", "copies"):
                         assert result["value"]["self"] is True
+                    if name == "initializer_nested":
+                        assert result["value"]["callback"] == ["", 0, True, True]
                 elif name == "outer":
                     assert result["log"] == ["prototype-set:C"] and not result["value"]["own"]
                 else:
@@ -75,18 +82,4 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
         assert evidence["recovery"]["kind"] == 13
         assert evidence["recovery"]["projection"] == refused[name]
         assert not record["source_complete"] and not record["executable"]
-        if name in ("copies", "throwing"):
-            assert evidence["recovery"]["location"]["method"] == failure["method"]
-            assert "expression" in evidence["recovery"]["location"]
-            # Refused engine output has no executable class. Record the source
-            # oracle without labelling it an engine-output differential.
-            original = Path(scratch) / f"{name}.mjs"
-            original.write_text((fixtures / f"{name}.js").read_text())
-            observed = subprocess.run(["node", "--input-type=module", "-e", runner,
-                                       str(original), "false", "plain"], check=True,
-                                      capture_output=True,text=True)
-            value = json.loads(observed.stdout)
-            assert value == ({"value":{"error":"RangeError"},"log":[]} if name=="throwing" else
-                             {"value":{"self":True,"name":"C","length":0,"value":False,
-                                       "own":True,"writable":True,"configurable":True,"enumerable":True},"log":[]})
         print(name, "kRecoveryGate", refused[name], flush=True)

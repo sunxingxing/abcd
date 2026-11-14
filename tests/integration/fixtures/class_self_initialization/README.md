@@ -132,3 +132,15 @@ New fixture SHA-256:
 927accde72dc8d60463b9d3f66829348ba44d185dae277e0e68eddc075e72a78  member_nested.abc
 51b8dcdab61b9e0abc2e4cadcae296bf62aedabcf2a26acfc26f857a5690b872  member_throwing.abc
 ```
+
+Initializer family checkpoint (2026-11-14): `copies` and `throwing` now
+publish. `initializer_nested` checks an initializer that creates an arrow
+returning a second arrow. The returned arrow compares the native class-inner
+binding with the first arrow's captured argument. The exporter output is run
+alongside the original in four configurations, including an inherited setter.
+Compile with the command above and NAME=`initializer_nested`.
+
+```
+6eea2a531292115115c3eca86487922785ab8ed734966e63478996e321a4c00e  initializer_nested.abc
+7ac7e72243ebf898956611f763a17e83a56ed4c25c36945d5797056939fa9ad0  initializer_nested.js
+```

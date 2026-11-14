@@ -140,7 +140,10 @@ std::variant<DefaultExportCheck, TreePrintFailure> CheckModuleDefaultExport(
           for (const auto& site : definition.definitions) for (const auto& member : site.bodies) {
             step(); if (member) add_family(member->Family());
           }
-          if (definition.initializer) add_tree(definition.initializer->tree);
+          if (definition.initializer) {
+            if (const auto* family = definition.initializer->Family()) add_family(*family);
+            else add_tree(definition.initializer->Tree());
+          }
         }
       }
     }

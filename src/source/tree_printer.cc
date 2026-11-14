@@ -234,48 +234,7 @@ class TreePrinter {
         Tree().callable != CallableKind::kAsyncFunction && Tree().callable != CallableKind::kGenerator &&
         Tree().callable != CallableKind::kAsyncGenerator && !(fields && Tree().callable == CallableKind::kMethod))
       throw Error::kUnsupportedContext;
-    if (fields) {
-      const auto* body = std::get_if<BlockStmt>(&Tree().statements[Tree().body.value].statement);
-      if (!body || !body->child_count || !Tree().parameters.empty() ||
-          (!Tree().captures.empty() && !Tree().class_scope) ||
-          Tree().inferred_name || Tree().self ||
-          !Tree().recovery_issues.empty() ||
-          Tree().callable != CallableKind::kMethod ||
-          Tree().strictness != Strictness::kStrict)
-        throw Error::kUnsupportedContext;
-      for (std::uint32_t i = 0; i < body->child_count; ++i) {
-        Step(); const auto id = Tree().children[body->first_child + i];
-        if (DiscardedInvocationRead(Tree(), id)) continue;
-        const auto& node = Tree().statements[id.value].statement;
-        if (i + 1 == body->child_count) {
-          const auto* returned = std::get_if<ReturnStmt>(&node);
-          if (!returned) throw Error::kUnsupportedContext;
-          if (returned->value) {
-            const auto* literal = std::get_if<TreeLiteral>(&Tree().expressions[returned->value->value].expression);
-            if (!literal || !std::holds_alternative<UndefinedLiteral>(*literal)) throw Error::kUnsupportedContext;
-          }
-        } else {
-          const auto* statement = std::get_if<ExpressionStmt>(&node);
-          if (!statement ||
-              !std::holds_alternative<FieldDefinitionExpr>(
-                  Tree().expressions[statement->expression.value].expression)) {
-            static_block_ = true;
-          }
-        }
-      }
-      // Instance initializers have no block form: every statement is a field.
-      if (static_block_ && instance_fields_) throw Error::kUnsupportedContext;
-      if (static_block_) {
-        const auto tail = ImplicitTailCompletion(Tree());
-        for (std::size_t s = 0; s < Tree().statements.size(); ++s) {
-          Step();
-          if (std::holds_alternative<ReturnStmt>(
-                  Tree().statements[s].statement) &&
-              (!tail || s != tail->statement.value))
-            throw Error::kUnsupportedContext;
-        }
-      }
-    }
+    if (fields) CheckStaticBody();
     if (module) { CheckProgramBody(); CheckDefaultExport(); }
     for (const auto& node : Tree().expressions) {
       Step();
@@ -300,38 +259,86 @@ class TreePrinter {
     Array(Result().statement_extents, Tree().statements.size());
     Array(Result().anchors, Tree().anchors.size()); PrepareAnchors();
     PrepareClassNames();
-    if(fields) {
-      Array(static_bindings_,Tree().symbols.size());
-      if(static_block_)PlanStaticElements();
-    }
-    if (static_block_) {
-      Run(Indent{indent});
-      Append("static {\n");
-      static_scope_=Tree().body;
-    }
-    if (module || fields)
-      Push(Statement{Tree().body, indent + (static_block_ ? 1 : 0)});
-    else
-      Push(BeginFunction{});
+    if (fields) PushStaticBody(indent);
+    else if (module) Push(Statement{Tree().body, indent});
+    else Push(BeginFunction{});
     Drain();
     FinalizeNullishRanges();
-    if(!static_block_&&static_scope_)StaticScope({},indent);
-    if (static_block_) {
-      Run(Indent{indent});
-      Append("}");
-    }
+    if (fields) EndStaticBody(indent);
     Append("\n");
     Result().bytes = written_;
     Result().allocated_bytes = peak_bytes_;
     Result().work = initial_.work - remaining_.work;
     return std::move(result_);
   }
+  void CheckStaticBody() {
+    const auto* body = std::get_if<BlockStmt>(&Tree().statements[Tree().body.value].statement);
+    if (!body || !body->child_count || !Tree().parameters.empty() ||
+        (!Tree().captures.empty() && !Tree().class_scope) ||
+        Tree().inferred_name || Tree().self ||
+        !Tree().recovery_issues.empty() ||
+        Tree().callable != CallableKind::kMethod ||
+        Tree().strictness != Strictness::kStrict)
+      throw Error::kUnsupportedContext;
+    for (std::uint32_t i = 0; i < body->child_count; ++i) {
+      Step(); const auto id = Tree().children[body->first_child + i];
+      if (DiscardedInvocationRead(Tree(), id)) continue;
+      const auto& node = Tree().statements[id.value].statement;
+      if (i + 1 == body->child_count) {
+        const auto* returned = std::get_if<ReturnStmt>(&node);
+        if (!returned) throw Error::kUnsupportedContext;
+        if (returned->value) {
+          const auto* literal = std::get_if<TreeLiteral>(&Tree().expressions[returned->value->value].expression);
+          if (!literal || !std::holds_alternative<UndefinedLiteral>(*literal)) throw Error::kUnsupportedContext;
+        }
+      } else {
+        const auto* statement = std::get_if<ExpressionStmt>(&node);
+        if (!statement ||
+            !std::holds_alternative<FieldDefinitionExpr>(
+                Tree().expressions[statement->expression.value].expression)) {
+          static_block_ = true;
+        }
+      }
+    }
+    // Instance initializers have no block form: every statement is a field.
+    if (static_block_ && instance_fields_) throw Error::kUnsupportedContext;
+    if (static_block_) {
+      const auto tail = ImplicitTailCompletion(Tree());
+      for (std::size_t s = 0; s < Tree().statements.size(); ++s) {
+        Step();
+        if (std::holds_alternative<ReturnStmt>(
+                Tree().statements[s].statement) &&
+            (!tail || s != tail->statement.value))
+          throw Error::kUnsupportedContext;
+      }
+    }
+  }
+  bool StaticBody() const { return static_fields_ && (!family_ || current_ == family_->root.value); }
+  void PushStaticBody(std::size_t indent) {
+    Array(static_bindings_, Tree().symbols.size());
+    if (static_block_) PlanStaticElements();
+    if (static_block_) {
+      Run(Indent{indent}); Append("static {\n"); static_scope_ = Tree().body;
+    }
+    Push(Statement{Tree().body, indent + (static_block_ ? 1 : 0)});
+  }
+  void EndStaticBody(std::size_t indent) {
+    if (!static_block_ && static_scope_) StaticScope({}, indent);
+    if (static_block_) { Run(Indent{indent}); Append("}"); }
+    for (std::size_t i = 0; i < Tree().anchors.size(); ++i) {
+      Step();
+      if (std::holds_alternative<FunctionExit>(Tree().anchors[i].position))
+        Result().anchors[i] = written_;
+    }
+  }
   PrintedFamilyDraft Draft(std::size_t indent = 0, bool module = false,
-      std::optional<ModuleDefaultExport> default_export = {}, bool script = false) {
+      std::optional<ModuleDefaultExport> default_export = {}, bool script = false, bool fields = false) {
     default_export_ = default_export;
     script_body_ = script;
-    module_body_ = module || script;
-    if (family_->root.value >= family_->members.size()) throw Error::kUnsupportedContext;
+    static_fields_ = fields;
+    module_body_ = module || script || fields;
+    if (family_->root.value >= family_->members.size() ||
+        (fields && family_->parents.size() != family_->members.size())) throw Error::kUnsupportedContext;
     if (class_root_) {
       const auto& root = family_->members[family_->root.value].tree;
       if ((!IsMethodCallable(root.callable) && root.callable != CallableKind::kBaseConstructor && root.callable != CallableKind::kDerivedConstructor) ||
@@ -364,8 +371,9 @@ class TreePrinter {
       owners_[i] = {Tree().owner, i};
       Result().identity = Tree().identity; Result().method = Tree().method;
       Result().value_revision = Tree().value_revision; Result().cfg_revision = Tree().cfg_revision;
-      if (ProgramBody()) { if(script_body_)CheckScriptBody();else { CheckProgramBody(); CheckDefaultExport(); } }
-      Result().fragment = Tree().ImplicitConstructor() ? FunctionFragment::kImplicitConstructor : ProgramBody() ? (script_body_ ? FunctionFragment::kScriptBody : FunctionFragment::kModuleBody) :
+      if (StaticBody()) CheckStaticBody();
+      else if (ProgramBody()) { if(script_body_)CheckScriptBody();else { CheckProgramBody(); CheckDefaultExport(); } }
+      Result().fragment = StaticBody() ? FunctionFragment::kStaticFields : Tree().ImplicitConstructor() ? FunctionFragment::kImplicitConstructor : ProgramBody() ? (script_body_ ? FunctionFragment::kScriptBody : FunctionFragment::kModuleBody) :
           ClassRoot() ? FunctionFragment::kClassMember : FunctionFragment::kConditionalExpression;
       Result().incomplete = !Tree().recovery_issues.empty();
       if (!Tree().modules.empty() && scope_ && scope_->module_enclosure) {
@@ -385,13 +393,16 @@ class TreePrinter {
         Step();
         if (std::holds_alternative<RealmObjectExpr>(node.expression)) RecordRealm();
         if (std::holds_alternative<SymbolConstructorExpr>(node.expression)) RecordSymbol();
-        if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression)) RecordArgumentSnapshot(snapshot->form);
+        if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression)) {
+          if (StaticBody()) throw Error::kUnsupportedContext;
+          RecordArgumentSnapshot(snapshot->form);
+        }
       }
     }
     if (has_external_binding_) {
       Site(TreePrintSite::kDestinationVerification);
       const auto check = VerifyFamilyDestination(*family_, scope_, remaining_,
-          module_body_ ? ModuleRole::kInitializer : ModuleRole::kReader);
+          module_body_ && !fields ? ModuleRole::kInitializer : ModuleRole::kReader);
       const auto* enclosure = std::get_if<FamilyEnclosure>(&check);
       if (!enclosure) {
         switch (std::get<FamilyEnclosureFailure>(check).kind) {
@@ -410,8 +421,16 @@ class TreePrinter {
     PrepareNativeNames();
     PrepareClassNames();
     current_ = family_->root.value; depth_ = indent;
-    Push(BeginFunction{}); Drain();
+    if (fields) { printed_[current_] = 1; PushStaticBody(indent); }
+    else Push(BeginFunction{});
+    Drain();
     for (std::size_t i = 0; i < family_->members.size(); ++i) { current_ = i; FinalizeNullishRanges(); }
+    if (fields) {
+      current_ = family_->root.value;
+      EndStaticBody(indent);
+      draft_.functions[current_].end = written_;
+      Result().bytes = written_;
+    }
     Append("\n");
     for (const auto emitted : printed_) { Step(); if (!emitted) throw Error::kUnsupportedContext; }
     draft_.bytes = written_; draft_.allocated_bytes = peak_bytes_;
@@ -803,22 +822,20 @@ class TreePrinter {
     if (IsSourceIdentifier(name)) Identifier(name);
     else Quoted(name);
   }
+  void CheckStaticBinding(SymbolId stored) {
+    const auto kind = Tree().symbols[stored.value].kind;
+    if (kind == BindingKind::kModule ||
+        (Tree().class_scope && (kind == BindingKind::kClassInner || kind == BindingKind::kCapture))) return;
+    // Reads, declarations and closures must share the projected static block
+    // of a local binding. Native fields have no access to its storage.
+    if (!static_scope_) throw Error::kUnsupportedContext;
+    auto& scope = static_bindings_[stored.value];
+    if (scope && scope != static_scope_) throw Error::kUnsupportedContext;
+    scope = static_scope_;
+  }
   void Name(SymbolId id) {
     const auto stored=Initializers().Storage(id);
-    if(static_fields_) {
-      const auto kind=Tree().symbols[stored.value].kind;
-      const bool external=kind==BindingKind::kModule ||
-          (Tree().class_scope&&(kind==BindingKind::kClassInner||kind==BindingKind::kCapture));
-      if(!external) {
-        // Check actual projected binding identities at the emitted lexical
-        // destination. A local cannot cross distinct static blocks or escape
-        // into a native field initializer, even if its original slot existed.
-        if(!static_scope_)throw Error::kUnsupportedContext;
-        auto& scope=static_bindings_[stored.value];
-        if(scope&&scope!=static_scope_)throw Error::kUnsupportedContext;
-        scope=static_scope_;
-      }
-    }
+    if (StaticBody()) CheckStaticBinding(stored);
     if(!concurrent_frames_.empty()&&concurrent_frames_.back().proof) {
       const auto& modules=family_?concurrent_modules_[current_]:direct_concurrent_modules_;
       if(stored.value<modules.size()&&modules[stored.value])
@@ -1063,7 +1080,7 @@ class TreePrinter {
     Push(ExpressionOperand{condition, {ExpressionGrammar::kConditionalTest}, {}, ExpressionObservation::kTruthiness, false, statement_start});
   }
   void Expression(const FieldDefinitionExpr& node) {
-    if (!static_fields_ || static_scope_) throw Error::kUnsupportedContext;
+    if (!StaticBody() || static_scope_) throw Error::kUnsupportedContext;
     // Native static syntax has an implicit receiver. Retained receiver reads
     // remain representable internally, but need a separate projection proof
     // before this printer can omit their storage/event.
@@ -1296,6 +1313,21 @@ class TreePrinter {
     Push(BeginFunction{grouped,declaration}); current_ = parent;
   }
   void Run(BeginFunction start) {
+    if (static_fields_ && family_ && family_->parents[current_] &&
+        family_->parents[current_]->function == family_->root) {
+      const auto child = current_;
+      const auto parent = *family_->parents[child];
+      current_ = parent.function.value;
+      if (parent.expression.value >= Tree().expressions.size()) throw Error::kUnsupportedContext;
+      const auto* creation = std::get_if<FunctionExpr>(&Tree().expressions[parent.expression.value].expression);
+      if (!creation || creation->child != family_->members[child].tree.owner) throw Error::kUnsupportedContext;
+      const auto captures = creation->captures;
+      for (std::uint32_t i = 0; i < captures.count; ++i) {
+        Step();
+        CheckStaticBinding(Initializers().Storage(Tree().closure_captures[captures.first + i]));
+      }
+      current_ = child;
+    }
     if(Tree().sendable) {
       const auto* site=ClassRoot()?class_root_->Constructor():nullptr;
       if(!site || site->creation.kind!=abc::ClassKind::kSendable ||
@@ -1939,7 +1971,7 @@ class TreePrinter {
     }else Push(value.value);
   }
   void StatementNode(const BlockStmt& node, Statement at) {
-    if (!static_sequences_.empty() && static_sequences_[at.id.value]) {
+    if (StaticBody() && !static_sequences_.empty() && static_sequences_[at.id.value]) {
       Push(BlockCursor{at.id, 0, at.depth}); return;
     }
     if(at.block!=BlockForm::kBraced){Push(BlockCursor{at.id,0,at.depth,at.block});return;}
@@ -2156,7 +2188,7 @@ class TreePrinter {
     Append("case ");
   }
   void StatementNode(ReturnStmt node, Statement at) {
-    if (static_fields_) return;
+    if (StaticBody()) return;
     if (!ProgramBody()) if (const auto value = ElidedUndefinedReturn(Tree(), at.id)) {
       Append("return");
       Result().expressions[value->value] = {written_, written_};
@@ -2479,7 +2511,7 @@ class TreePrinter {
     };
     const bool relocated = at.index < end && moved(at.index);
     if ((!tail || at.index < end) && !relocated && !(at.index && moved(at.index - 1))) Boundary({at.id, at.index});
-    const bool elements = !static_sequences_.empty() && static_sequences_[at.id.value];
+    const bool elements = StaticBody() && !static_sequences_.empty() && static_sequences_[at.id.value];
     const bool root = elements || (ProgramBody() && at.id == Tree().body) || at.form!=BlockForm::kBraced;
     if (at.index == end) { if (!root) { Run(Indent{at.depth}); Append("}"); } return; }
     Push(BlockCursor{at.id, at.index + 1, at.depth, at.form});
@@ -2513,7 +2545,7 @@ class TreePrinter {
         (!Variables().array_patterns.members.empty()&&Variables().array_patterns.members[child.value]) || Initializers().omitted[child.value] || Variables().readable.omit_snapshots[child.value] || Variables().readable.omit_continues[child.value] || Variables().readable.guards[child.value]==ReadableGuard::kRemove) {
       Push(ElideStatement{child}); return;
     }
-    if(!static_declarations_.empty()&&static_declarations_[child.value])return;
+    if (StaticBody() && !static_declarations_.empty() && static_declarations_[child.value]) return;
     const bool open_static=elements&&!static_sequences_[child.value]&&static_groups_[child.value]&&static_scope_!=static_groups_[child.value];
     if(elements&&!static_sequences_[child.value])StaticScope(static_groups_[child.value],at.depth);
     if (elements) {
@@ -2846,7 +2878,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
          form == ClassPrintForm::kInferredExpression))
       return Failure::kUnsupportedContext;
     if (!parent) {
-      if (tree.initializer && !tree.initializer->tree.captures.empty())
+      if (tree.initializer && !tree.initializer->Tree().captures.empty())
         return Failure::kUnsupportedContext;
       if (tree.constructor->Family().root_capture) return Failure::kUnsupportedContext;
       for (const auto& member : tree.members) if (member && member->Family().root_capture) return Failure::kUnsupportedContext;
@@ -2857,6 +2889,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     PrintedClassTree result;
     bool member_gaps = !tree.omissions.empty();
     auto count = tree.members.size() + 1;
+    if (tree.initializer && tree.initializer->Family()) ++count;
     for (const auto& accessor : tree.definitions) {
       if (!budget.work) {PrintCharge(TreePrintBudgetKind::kWork,1,budget.work,initial.work);return trace.Capture(Failure::kWorkLimit);}
       --budget.work; count += accessor.bodies[0].has_value() + accessor.bodies[1].has_value();
@@ -3054,10 +3087,10 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     if (tree.initializer) {
       const auto& initializer = *tree.initializer;
       const auto* site = initializer.context.CreationSite();
-      if (!site || initializer.tree.identity != tree.identity || initializer.tree.method != site->target ||
+      if (!site || initializer.Tree().identity != tree.identity || initializer.Tree().method != site->target ||
           site->creator != tree.creation.creator || initializer.context.Callable() != CallableKind::kMethod)
         throw Failure::kUnsupportedContext;
-      const auto globals_check = VerifyTreeGlobals(initializer.tree, globals, budget);
+      const auto globals_check = VerifyTreeGlobals(initializer.Tree(), globals, budget);
       const auto* checked = std::get_if<TreeGlobals>(&globals_check);
       if (!checked) {
         const auto error = std::get<TreeGlobalError>(globals_check);
@@ -3068,14 +3101,31 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (checked->allocated_bytes > budget.bytes) {PrintByteCharge(checked->allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
       if (checked->work > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,checked->work,budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
       budget.bytes -= checked->allocated_bytes; budget.work -= checked->work;
-      auto printed = PrintStaticFields(initializer.tree, output, {limit.bytes - result.bytes}, budget, indent + 1, globals, initializer.record,initializer.flow.original.get());
-      if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
-      auto positions = std::get<PrintedFunction>(std::move(printed));
-      if (positions.allocated_bytes > budget.bytes) {PrintByteCharge(positions.allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
-      if (positions.work > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,positions.work,budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
-      budget.bytes -= positions.allocated_bytes; budget.work -= positions.work;
-      positions.enclosing_offset = result.bytes; result.bytes += positions.bytes;
-      result.initializer = std::move(positions);
+      if (const auto* family = initializer.Family()) {
+        auto positions = TreePrinter(*family, output, {limit.bytes - result.bytes}, budget,
+            nullptr, globals, prepared).Draft(indent + 1, false, {}, false, true);
+        if (positions.allocated_bytes > budget.bytes) throw Failure::kResourceLimit;
+        if (positions.work > budget.work) throw Failure::kWorkLimit;
+        budget.bytes -= positions.allocated_bytes;
+        budget.work -= positions.work;
+        const auto offset = result.bytes;
+        result.bytes += positions.bytes;
+        for (const auto& member : positions.members) {
+          result.incomplete |= member.incomplete;
+          result.arkts |= member.arkts;
+        }
+        result.members.push_back({offset, std::move(positions)});
+      } else {
+        const auto& body = std::get<ClassStaticFields::Body>(initializer.source);
+        auto printed = PrintStaticFields(body.tree, output, {limit.bytes - result.bytes}, budget, indent + 1, globals, body.record, body.flow.original.get());
+        if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
+        auto positions = std::get<PrintedFunction>(std::move(printed));
+        if (positions.allocated_bytes > budget.bytes) {PrintByteCharge(positions.allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
+        if (positions.work > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,positions.work,budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
+        budget.bytes -= positions.allocated_bytes; budget.work -= positions.work;
+        positions.enclosing_offset = result.bytes; result.bytes += positions.bytes;
+        result.initializer = std::move(positions);
+      }
     }
     if (tree.instance_fields) {
       const auto& fields = *tree.instance_fields;

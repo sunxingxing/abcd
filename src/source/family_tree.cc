@@ -53,7 +53,8 @@ class FamilyTrees {
     return {initial_.bytes - left_.bytes, initial_.work - left_.work};
   }
   ConstructedFamily Build(FileFamily& family, const FunctionContext* root, std::optional<FamilyMember> entry = {},
-      const ExternalFamilyCapture* external = nullptr, const GlobalScope* globals = nullptr, DescendantClasses* prepared_classes = nullptr) {
+      const ExternalFamilyCapture* external = nullptr, const GlobalScope* globals = nullptr,
+      DescendantClasses* prepared_classes = nullptr, const ClassInitializerFamilyRoot* initializer = nullptr) {
     Require(!family.members.empty() && (root != nullptr) != entry.has_value(), FamilyTreeError::kContext);
     Require(!family.root_capture || (external && root && root->ClassContext() && lookup_), FamilyTreeError::kContext);
     Require(family.members.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
@@ -501,17 +502,18 @@ class FamilyTrees {
         incoming.emplace(IncomingCaptureTree{*family.root_capture, external->source.tree,
             ClassCaptureAnchor{external->source.creation, *root}});
       }
-      if (incoming && external && external->class_inner && function.Cells()) {
+      if (incoming && ((external && external->class_inner) || initializer) && function.Cells()) {
         TreeCheckBudget q(left_);
-        auto selected = ClassInnerScopeProof::Select(external->class_inner,
-            external->class_family, static_cast<std::uint32_t>(i), graph, q);
+        auto selected = ClassInnerScopeProof::Select(
+            initializer ? trees.front().tree.class_scope : external->class_inner,
+            initializer ? 0 : external->class_family, static_cast<std::uint32_t>(i), graph, q, &evaluation);
         if (const auto* error = std::get_if<TreeStructureError>(&selected)) {
           if (*error == TreeStructureError::kResourceLimit) Fail(FamilyTreeError::kResourceLimit);
           if (*error == TreeStructureError::kWorkLimit) Fail(FamilyTreeError::kWorkLimit);
           Fail(FamilyTreeError::kContext);
         }
         incoming->class_inner = std::get<std::shared_ptr<const ClassInnerScopeProof>>(std::move(selected));
-        incoming->class_name = external->creator.Self()->members.layout.name;
+        incoming->class_name = initializer ? initializer->name : external->creator.Self()->members.layout.name;
         Admit(q.Bytes(), 1); Step(q.Work());
       }
       auto constants = syntax.View();
@@ -716,7 +718,7 @@ class FamilyTrees {
     std::optional<ClassRootWriteInput> root_writes;
     if (result.root_capture) root_writes.emplace(ClassRootWriteInput{
         file_, header_, *lookup_, external->creator, *root, external->source, external->storage});
-    const auto writes = VerifyFamilyWrites(index_, family, result, left_, lookup_, root_writes ? &*root_writes : nullptr);
+    const auto writes = VerifyFamilyWrites(index_, family, result, left_, lookup_, root_writes ? &*root_writes : nullptr, initializer);
     if (const auto* failure = std::get_if<FamilyWriteFailure>(&writes)) {
       member_ = failure->member; Fail(*failure);
     }
@@ -1308,5 +1310,60 @@ std::variant<ConstructedFamily, FamilyTreeFailure> BuildRecordFamilyTrees(
     return located;
   } catch (const std::bad_alloc&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit};
   } catch (const std::length_error&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
+}
+std::variant<ConstructedFamily, FamilyTreeFailure> BuildClassInitializerFamilyTrees(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    FileFamily& family, FamilyMember entry, const ClassInitializerFamilyRoot& initializer,
+    analysis::SemanticBudget budget, const RecordModuleContext* modules, ModuleOwnerId owner,
+    const abc::MethodLookup& lookup, const GlobalScope* globals) {
+  // The creator may have moved since discovery. Rebind its borrowed module
+  // input for this build and preserve the original analysis owner range.
+  struct RestoreInput {
+    FileFamily& family;
+    FunctionOwnerId first;
+    std::uint64_t next;
+    ~RestoreInput() {
+      family.first_owner = first;
+      family.next_class_owner = next;
+      family.root_modules.reset();
+    }
+  } restore{family, family.first_owner, family.next_class_owner};
+  family.first_owner = entry.tree.owner;
+  family.next_class_owner = std::uint64_t{entry.tree.owner.value} + family.members.size();
+  if (const auto* creator = initializer.creator.Normal()) {
+    const auto site = initializer.creator.Site(initializer.context);
+    if (!site) return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kContext};
+    family.root_modules.emplace(ParentModuleInput{creator->input, *site});
+  }
+  try {
+    // The root AST has already moved into the reserved range. Move each
+    // descendant's outgoing creation IDs into that same namespace before
+    // building its AST. The capture/operand witnesses remain graph-local.
+    auto& work = budget.work;
+    const auto step = [&] {
+      if (!work) throw FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kWorkLimit};
+      --work;
+    };
+    const auto work_before = work;
+    for (std::size_t i = 0; i < family.members.size(); ++i) {
+      step();
+      for (auto& child : family.members[i].children) {
+        step();
+        const auto offset = std::uint64_t{child.child.value} - restore.first.value;
+        if (offset <= i || offset >= family.members.size() || offset > UINT32_MAX - family.first_owner.value)
+          throw FamilyTreeFailure{{static_cast<std::uint32_t>(i)}, FamilyTreeError::kParent};
+        child.child = family.Owner({static_cast<std::uint32_t>(offset)});
+      }
+    }
+    FamilyTrees builder(file, header, index, budget, modules, owner, &lookup, RecoveryMode::kCompleteOnly);
+    auto built = builder.Build(family, nullptr, std::move(entry), nullptr, globals, nullptr, &initializer);
+    built.work += work_before - work;
+    return built;
+  } catch (FamilyTreeFailure failure) {
+    if (!failure.method && failure.member.value < family.members.size())
+      failure.method = family.members[failure.member.value].function.Method();
+    return failure;
+  } catch (const std::bad_alloc&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
+    catch (const std::length_error&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
 }
 }  // namespace abcd::source

@@ -5,6 +5,7 @@
 
 namespace abcd::source {
 struct TreeFlow;
+struct EvaluationPlan;
 // A sealed lexical scope, not permission to publish a class. Creation/cleanup
 // and public publication still require the creator's joint port relation.
 class ClassInnerScopeProof {
@@ -22,7 +23,8 @@ class ClassInnerScopeProof {
   }
   static std::variant<std::shared_ptr<const ClassInnerScopeProof>, TreeStructureError>
   Select(std::shared_ptr<const ClassInnerScopeProof>, std::uint32_t family,
-         std::uint32_t member, const analysis::ValueProgram&, TreeCheckBudget&);
+         std::uint32_t member, const analysis::ValueProgram&, TreeCheckBudget&,
+         const EvaluationPlan* evaluation = nullptr);
   bool SelfStorage(IncomingCell) const;
   bool SameClass(const ClassInnerScopeProof&) const;
   void Project(FunctionTree&, const analysis::ValueProgram&, const CellPlan&,
@@ -40,7 +42,8 @@ class ClassInnerScopeProof {
 
  private:
   struct Read {
-    analysis::InstructionId read, guard;
+    analysis::InputSiteId read, guard;
+    std::optional<std::pair<analysis::OpId, analysis::OpId>> elided;
   };
   explicit ClassInnerScopeProof(ClassSelfScopeProof proof)
       : scope_(std::move(proof)) {}
