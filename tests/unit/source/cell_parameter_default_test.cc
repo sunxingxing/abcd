@@ -5,6 +5,7 @@
 #include "../../../src/source/default_signature.h"
 #include "../../../src/source/default_functions.h"
 #include "../../../src/source/function_tree.h"
+#include "../../../src/source/function_abi.h"
 #include "../../../src/source/cell_parameter_default_json.h"
 #include "../../../src/source/family_route_failure.h"
 #include "../../../tools/record_failure_json.h"
@@ -360,8 +361,16 @@ void Signature(unsigned count=2) {
   Check(std::holds_alternative<CellParameterDefaultFailure>(body.VerifyCellParameterSource({})));
 }
 enum class DefaultCapture { kNone, kOuter, kBodyLocal };
-void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured) {
+void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured, bool creation_throws = true) {
   auto g = Chain(count, true, true, Adverse::kNone, true, true, mixed);
+  if (!creation_throws) {
+    for (auto& op : g.ops) if (std::holds_alternative<ValueFunctionCreation>(op.operation)) {
+      op.exceptional = ExceptionalCompletion::kImpossible; op.before_throw = LanguageEffect::kNone;
+    }
+    std::erase_if(g.exceptional_exits, [&](const auto& exit) {
+      return std::holds_alternative<ValueFunctionCreation>(g.ops[exit.op.value].operation);
+    });
+  }
   Input input(g, count);
   const auto body = std::get<DefaultBody>(DefaultBody::BuildCellParameter(
       g, input.environments, input.cells, input.parameters, 0));
@@ -411,6 +420,11 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured) {
   if (const auto* error = std::get_if<DefaultSignatureError>(&signature)) std::cerr << "function signature " << static_cast<unsigned>(*error) << '\n';
   Check(std::holds_alternative<DefaultSignatureProof>(signature));
   Check(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body, tree, {}, &context)));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, count + 3, abc::DecodeCallFlags({})));
+  const auto abi = BuildFunctionAbi(body.Graph(), tree, frame, 0);
+  Check(std::holds_alternative<ConstructedAbi>(abi));
+  Check(std::get<ConstructedAbi>(abi).abi.length == 0);
+  Check(std::get<FunctionAbiError>(BuildFunctionAbi(body.Graph(), tree, frame, 1)) == FunctionAbiError::kLength);
   const auto& first = partition.signature.front();
   const auto expression = *tree.parameters[first.parameter.value].initializer;
   const auto& function = std::get<FunctionExpr>(tree.expressions[expression.value].expression);
@@ -441,8 +455,52 @@ void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured) {
   auto semantics = VerifyTreeSemantics(body.Graph(), control, evaluation, tree, {constants, name_count});
   Check(std::holds_alternative<TreeSemantics>(semantics));
   auto flow = std::move(std::get<TreeSemantics>(semantics).flow);
-  // Signature syntax does not grant the still-unimplemented retained event proof.
-  Check(std::holds_alternative<DefaultSignatureError>(RetainParameterDefaults(body, tree, flow, context, {})));
+  Check(std::holds_alternative<DefaultSignatureProof>(RetainParameterDefaults(body, tree, flow, context, {})));
+  std::vector<std::optional<SymbolId>> aliases(tree.symbols.size());
+  std::vector<std::optional<PrimitiveId>> literals(tree.symbols.size());
+  std::vector<std::optional<ExprId>> replacements(tree.expressions.size());
+  std::vector<std::uint8_t> omitted(tree.statements.size()), normal(tree.expressions.size());
+  std::vector<ExpressionEvaluation> evaluations(tree.expressions.size(), ExpressionEvaluation::kRequired);
+  LegacyFlowProjection projection{aliases, literals, replacements, omitted, evaluations, normal};
+  projection.original = flow.original.get();
+  auto recovered = BuildRecoveryFlow(tree, projection);
+  if (const auto* error = std::get_if<TreeStructureError>(&recovered)) std::cerr << "function recovery " << static_cast<unsigned>(*error) << '\n';
+  Check(std::holds_alternative<RecoveryFlow>(recovered));
+  const auto& recovery = std::get<RecoveryFlow>(recovered);
+  Check(recovery.parameter_defaults.size() == count);
+  const auto action = *recovery.actions[expression.value];
+  Check(recovery.events[action.before.value].kind == FlowEventKind::kEvaluation);
+  Check(recovery.events[action.before.value].effects->normal == LanguageEffect::kAllocation);
+  Check(recovery.events[action.before.value].effects->exceptional == ExceptionalCompletion::kImpossible);
+  const auto rejected = [&](const RecoveryFlow& changed) {
+    try { TreeCheckBudget budget({}); VerifyParameterDefaultFlow(tree, changed, budget); }
+    catch (TreeStructureError) { return true; } return false;
+  };
+  auto incomplete_elsewhere = recovery; incomplete_elsewhere.unit_captures_complete = false;
+  Check(!rejected(incomplete_elsewhere));
+  auto mutation = recovery; mutation.events[action.before.value].effects->normal = LanguageEffect::kNone;
+  Check(rejected(mutation));
+  mutation = recovery; mutation.events[action.before.value].read = tree.parameters[0].symbol;
+  Check(rejected(mutation));
+  mutation = recovery; mutation.actions[expression.value]->normal = recovery.parameter_defaults[first.parameter.value].provided;
+  Check(rejected(mutation));
+  mutation = recovery; mutation.events[action.before.value].effects->exceptional = ExceptionalCompletion::kMayThrow;
+  Check(rejected(mutation));
+  if (captured == DefaultCapture::kOuter) {
+    mutation = recovery; Check(!mutation.unit_captures.empty()); mutation.unit_captures.pop_back();
+    Check(rejected(mutation));
+    mutation = recovery; mutation.unit_captures[0].binding = tree.parameters[0].symbol;
+    Check(rejected(mutation));
+  }
+  auto wrong_input = tree; ++std::get<FunctionExpr>(wrong_input.expressions[expression.value].expression).child.value;
+  bool invalid = false;
+  try { TreeCheckBudget budget({}); VerifyParameterDefaultInput(wrong_input, *flow.original->parameter_defaults, budget); }
+  catch (TreeStructureError) { invalid = true; }
+  Check(invalid);
+  SemanticBudget recovery_budget; recovery_budget.work = recovery.work;
+  Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(tree, projection, recovery_budget)));
+  --recovery_budget.work;
+  Check(std::get<TreeStructureError>(BuildRecoveryFlow(tree, projection, recovery_budget)) == TreeStructureError::kWorkLimit);
   auto exact_tree = residual_tree;
   SemanticBudget exact; exact.work = std::get<DefaultSignatureProof>(signature).work;
   Check(std::holds_alternative<DefaultSignatureProof>(BuildDefaultSignature(body, exact_tree, exact, &context)));
@@ -501,5 +559,6 @@ int main(){
   FunctionSignature(2, true, DefaultCapture::kNone);
   FunctionSignature(2, true, DefaultCapture::kOuter);
   FunctionSignature(2, false, DefaultCapture::kOuter);
+  FunctionSignature(2, true, DefaultCapture::kOuter, false);
   FunctionSignature(2, false, DefaultCapture::kBodyLocal);
 static_assert(!std::is_default_constructible_v<CellParameterDefaultProof>);Scale();Variants();FunctionDefaults();CreationResidualMutations();Mutations();Residual();Signature();for(unsigned n:{200U,201U,400U,800U})Signature(n);Json();}

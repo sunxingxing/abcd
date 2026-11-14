@@ -92,6 +92,7 @@ class AbiBuilder {
         Require(
             tree_.parameter_expressions ||
                 std::holds_alternative<TreeLiteral>(initializer) ||
+                std::holds_alternative<FunctionExpr>(initializer) ||
                 (tree_.phased_defaults &&
                  (std::holds_alternative<EmptyObjectExpr>(initializer) ||
                   std::holds_alternative<EmptyArrayExpr>(initializer))) ||

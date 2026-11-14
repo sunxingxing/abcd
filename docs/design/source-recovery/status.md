@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 函数默认值的调用事件保留（2026-11-14）
+
+- OriginalParameterDefault现使用typed variant区分捕获读取和函数创建；
+  后者保留真实child owner和有序捕获SymbolId。RetainParameterDefaults
+  在独立签名验证后保存原始输入；VerifyParameterDefaultInput重验原始
+  参数控制/异常证明及实际签名节点、子函数和捕获身份。
+- VerifyParameterDefaultFlow验证缺参路径上的真实创建事件、正常提交、
+  调用者异常出口和精确捕获事件集合，拒绝错位提交、漏项/额外项及身份
+  篡改。FunctionExpr捕获范围自身完整，不额外要求无关类体的全局捕获
+  capability完整。共同适配器保留Required动作的保守throw边；事件
+  effect仍按源码契约将分配资源失败排除，不能把该边称为语言异常。
+- ABI默认值语法允许FunctionExpr，继续核对原生length及正式参数读写。
+  测试覆盖闭包/混合捕获、外部捕获、原始创建可抛/不可抛、200/201/
+  400/800、精确/不足工作预算及身份/effect/控制事件篡改。
+- 临时移除ProjectDefaults门禁的真实探测：Decorators父方法4373794
+  通过本轮保留及ABI验证，下一失败在子方法4372964的
+  FunctionTreeError:10 / TreeObligation:12(kCapture)。capture_tree.cc
+  VerifyCaptureTree仍通过parent.flow.expressions[cells.creation]找
+  创建，而签名来源的原操作已从body移除；需要独立的、可索引且核对
+  原始发生点的签名创建定位，不能伪造残余body操作。
+- 探测时12记录仍10份完成源码逐字节不变；六个固定样本仅因预期拒绝
+  诊断变化失败（28项测试中的两个case组）。未修改预期或放宽断言。
+  已恢复发布门禁，保留本轮通过的内部能力；共享可变参数绑定仍是
+  后续门槛，不能把父函数通过当作完整记录验收。
+- 最终构建通过；原生cell_parameter_default/family_cells/function_input
+  3/3通过（3.52s），固定编译回归28/28通过（58.963s）。恢复后的
+  12记录仍10/12，十份源码逐字节不变，两项拒绝不变。git diff --check
+  通过。全量big/RSS/暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/signature-function-recovery-*
+  的restored-build、native-restored、fixed-final日志，以及
+  restored-batch/comparison.json。abi-probe/manifest.json和
+  final-batch/comparison.json是移除门禁的诊断证据，不是最终发布状态。
+
 ## 函数默认值的真实签名表达式（2026-11-14）
 
 - BuildDefaultSignature现按真实SignatureFunctionBinding构造FunctionExpr，
