@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## WindowSizeClass 完整输出（2026-11-14）
+
+- 定向 big.abc **27 完整 / 1 拒绝**。新增 WindowSizeClass（4388169），
+  既有 26 份结果逐字节一致，16 份 mjs 均通过 `node --check`。
+  Network（4421034）仍缺 method 4422701 PC366 的跨模块 live binding 证明。
+- 共同 selection 发现区分候选和已提交的求值所有者。短路表达式发布时，
+  只有计划已拥有的子 selection 才能进入外层求值树。其他分支保留原有
+  控制流，由共同 operand、flow 和效果核对验证。此前错误的提升会把
+  getter 和嵌套可选链留在语法树之外。
+- 配对 `optional_comparison` 的 default、O0、API12、API12-O0 都从
+  旧 CLI 的孤立表达式拒绝变为完整输出。每种配置通过 3,300 项 Node
+  观察和两项行为变异对照，检查短路、重复 getter、null/undefined 和
+  原异常对象。对实际 WindowSizeClass 源码在模拟宿主模块下加载，比较
+  `changed` 的 3,675 项行为，检查两个静态回调及其热更钩子分支。
+- 固定编译套件 36/36（63.224s），相关 selection CTest 3/3。证据目录
+  `build/review/codex-initializer-family/` 内有 `selection-comparison.json`、
+  `selection-fixed-final.log`、`selection-native.log` 和 `window-runtime.log`。
+  全量 big/语料/RSS 仍暂停，尚无 Ark 或设备验收。
+
 ## 静态初始化器闭包与类名读取（2026-11-14）
 
 - 静态初始化器按真实函数族保留语法所有者。根节点沿用类初始化端口、原图
