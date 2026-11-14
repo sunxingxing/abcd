@@ -9,24 +9,25 @@ The fixture does not ask the engine to use the paired source.
 
 `bind` tests a closed default closure, with its parameter also read and updated
 by a returned closure. `captured` adds a default closure that captures an earlier
-formal. Four pinned compiler modes all retain the exact current refusal. A
+formal, then checks that a later body assignment is visible to that closure. Four pinned compiler modes all retain the exact current refusal. A
 future successful output automatically must pass the same source differential;
 refusal is not decompilation success.
 
 The independent model uses explicit body initialization and rest arguments,
-not native default syntax. Seventy observations cover function length, omitted
+not native default syntax. Seventy-six observations cover function length, omitted
 versus undefined/null/false/zero input, fresh default closure identity per call,
 provided callback identity, argument and receiver binding, thrown identity,
-mutable parameter sharing and capture of earlier values. Four mutants substitute
-a nullish default, share one closure across calls, lose parameter updates, or
-lose the earlier-formal capture. Current decompiled=false means source-oracle
-coverage only, not ABC execution or recovered-source acceptance.
+mutable parameter sharing and capture of earlier values. Five mutants substitute
+a nullish default, share one closure across calls, lose parameter updates, lose
+the earlier-formal capture, or disconnect it from a later body assignment.
+Current decompiled=false means source-oracle coverage only, not ABC execution
+or recovered-source acceptance.
 
 ## Integration obligations still open
 
-- Separate initializer value provenance from the incoming-cell/guard pair in
-  CellParameterDefault. A typed alternative must retain the actual function
-  creation and its family occurrence; never infer a lambda from the child body.
+- The existing incoming-cell/read/guard evidence is now grouped in
+  CellParameterCapture. Separate initializer value provenance from this payload.
+  A typed alternative must retain the actual function creation and its family occurrence; never infer a lambda from the child body.
 - Preserve raw entry, initialized formal and body cell identities. A closure may
   capture an earlier formal and a returned closure may mutate the defaulted
   formal. Moving the default cannot create a second independent mutable cell.

@@ -18,7 +18,10 @@ const model = {
   captured(value, ...provided) {
     let callback = provided[0];
     if (callback === undefined) callback = function() { return value; };
-    return function(mode) { return mode ? callback() : callback; };
+    return function(mode, replacement) {
+      if (mode === 'write') { value = replacement; return callback(); }
+      return mode ? callback() : callback;
+    };
   }
 };
 function observe(api) {
@@ -51,6 +54,9 @@ function observe(api) {
     const first = api.captured(value), second = api.captured(value);
     rows.push([first(true) === value, first(false) === first(false),
       first(false) !== second(false), first(false).length]);
+    const replacement = {};
+    rows.push([first('write', replacement) === replacement, first(true) === replacement,
+      second(true) === value]);
   }
   return rows;
 }
@@ -62,7 +68,8 @@ const mutants = [
   {...model, bind(a,b,c,...provided) { return model.bind(a,b,c,provided[0] == null ? undefined : provided[0]); }},
   {...model, bind(a,b,c,...provided) { return model.bind(a,b,c,provided[0] === undefined ? shared : provided[0]); }},
   {...model, bind(a,b,c,...provided) { const dispatch = model.bind(a,b,c,...provided); const original = dispatch('read'); return (mode, replacement) => mode === 'write' ? replacement : mode === 'read' ? original : original(a,b,c); }},
-  {...model, captured(value,...provided) { return model.captured(undefined,...provided); }}
+  {...model, captured(value,...provided) { return model.captured(undefined,...provided); }},
+  {...model, captured(value,...provided) { const saved = model.captured(value,...provided); return (mode, replacement) => mode === 'write' ? saved(true) : saved(mode, replacement); }}
 ];
 for (const mutant of mutants) assert.notDeepEqual(observe(mutant), expected);
 console.log(JSON.stringify({cases: expected.length, mutants: mutants.length, decompiled: !!candidate}));

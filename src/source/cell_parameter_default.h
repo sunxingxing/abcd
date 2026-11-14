@@ -4,15 +4,24 @@
 #include "parameter_plan.h"
 #include "abcd/source/cell_parameter_default_failure.h"
 namespace abcd::source {
+// Evidence specific to a guarded read of an incoming cell. Keep this separate
+// from the parameter's private initialization relation: a function-creation
+// initializer cannot supply a fictitious incoming cell or TDZ guard.
+struct CellParameterCapture {
+  CellId cell;
+  DefaultCaptureIdentity identity;
+  analysis::OpId read, guard;
+  bool operator==(const CellParameterCapture&) const = default;
+};
 // Four identities: raw entry, initialized source formal (parameter ordinal),
 // allocated body cell, and incoming default source. No source symbol is allocated.
 struct CellParameterDefault {
   std::uint32_t parameter = 0;
   analysis::ValueId entry;
-  CellId local, outer;
+  CellId local;
   ParameterCellIdentity destination;
-  DefaultCaptureIdentity source;
-  analysis::OpId initial_store, test, comparison, branch, read, guard, fallback_store;
+  CellParameterCapture capture;
+  analysis::OpId initial_store, test, comparison, branch, fallback_store;
   analysis::EdgeId missing, provided;
   analysis::WorkBlockId join;
   bool operator==(const CellParameterDefault&) const = default;
