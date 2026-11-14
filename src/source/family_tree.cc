@@ -992,6 +992,13 @@ class FamilyTrees {
                 throw FamilyTreeFailure{member_, *error};
               goto length_marker;
             }
+            // A signature-owned creation must be rebound using its original
+            // environment and consumed by the signature, not a removed body op.
+            // Keep publication gated until that family binding is implemented.
+            if (const auto& pending = std::get<DefaultBody>(joint); !pending.SignatureCreations().empty()) {
+              Admit(pending.AllocatedBytes(), 1); Step(pending.Work());
+              goto length_marker;
+            }
             projected.emplace(std::get<DefaultBody>(std::move(joint)));
           } else
             attempt(DefaultBody::BuildCell(

@@ -32,9 +32,13 @@ or recovered-source acceptance.
 - Preserve raw entry, initialized formal and body cell identities. A closure may
   capture an earlier formal and a returned closure may mutate the defaulted
   formal. Moving the default cannot create a second independent mutable cell.
-- Generalize residualization and exception event retention in
-  default_cell_parameter_body.cc. Its current captures/defaults/exits one-to-one
-  invariant is specific to a guarded outer read, not closure construction.
+- Residualization now separates signature captures and signature creations,
+  keeps original creation/site/parameter identities, and retains each real
+  exception event (including the absence of an event for a nonthrowing creation).
+  Independent source correspondence checks the original input map, retained
+  origin, removed body event and initialized-formal store. Rebind the child using
+  this original creation environment: the residual input map intentionally has
+  no live entry for an operation owned by the signature.
 - Build and independently verify the signature's real function expression using
   the existing family binding. default_signature and parameter_recovery currently
   require a captured SymbolExpr; ParameterExpressionTree also lacks function

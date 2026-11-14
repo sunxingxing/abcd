@@ -42,8 +42,8 @@ ValueProgram Residual(const ValueProgram& g,const CellParameterDefaultProof& pro
   q.Size(moved,g.ops.size());q.Size(selected,g.blocks.size());q.Reserve(queue,g.ops.size());
   const auto mark=[&](OpId op,std::uint32_t p){Require(op.value<moved.size());if(!moved[op.value]){moved[op.value]=p;queue.push_back(op);}else Require(*moved[op.value]==p);};
   for(const auto& d:proof.Defaults()){
-    const auto& source=std::get<CellParameterCapture>(d.source);
-    q.Step();for(auto op:{d.test,d.comparison,d.branch,source.read,source.guard,d.fallback_store})mark(op,d.parameter);
+    q.Step();for(auto op:{d.test,d.comparison,d.branch,d.Initializer(),d.fallback_store})mark(op,d.parameter);
+    if(const auto* source=std::get_if<CellParameterCapture>(&d.source))mark(source->guard,d.parameter);
     selected[g.ops[d.branch.value].block.value]=d.missing;
   }
   for(std::size_t i=0;i<queue.size();++i){q.Step();const auto id=queue[i];const auto& op=g.ops[id.value];if(!op.result)continue;
@@ -98,31 +98,43 @@ std::variant<DefaultBody,DefaultBodyError> DefaultBody::BuildCellParameter(const
     auto proof=std::get<CellParameterDefaultProof>(std::move(result));q.Cost(proof.Cost());
     const auto independent=VerifyCellParameterDefaults(g,env,cells,parameters,length,proof.Defaults(),q.left);
     if(const auto* e=std::get_if<CellParameterDefaultFailure>(&independent))CheckFailure(*e);q.Cost(std::get<CellParameterDefaultCost>(independent));
-    // Function defaults need signature-owned family binding and a shared formal
-    // cell with body closures. Raw initialization evidence does not prove either.
-    for (const auto& d : proof.Defaults()) {
-      q.Step();Require(std::holds_alternative<CellParameterCapture>(d.source),Error::kProof);
-    }
     q.Admit(1,sizeof(DefaultBody));q.Admit(1,sizeof(ValueProgram));
     auto original_copy=Clone(g,q);TreeCheckBudget ownership(q.left);
     auto original=std::allocate_shared<ValueProgram>(RecoveryAllocator<ValueProgram>{ownership},std::move(original_copy));
     q.Admit(ownership.Bytes(),1);std::vector<DefaultOpPlacement> operations;
     auto residual=Residual(g,proof,operations,q);
     std::vector<DefaultInitializer> initializers;std::vector<SignatureCapture> captures;std::vector<InitializedParameterCommit> commits;std::vector<std::uint32_t> sites;
+    std::vector<SignatureCreation> creations;std::vector<std::uint32_t> creation_sites;
+    q.Reserve(creations,proof.Defaults().size());q.Reserve(creation_sites,proof.Defaults().size());
     std::vector<ValueExceptionalExit> exceptions;std::vector<std::optional<std::uint32_t>> exits;
     q.Reserve(commits,proof.Defaults().size());q.Reserve(initializers,proof.Defaults().size());q.Reserve(captures,proof.Defaults().size());q.Reserve(sites,proof.Defaults().size());q.Reserve(exceptions,proof.Defaults().size());q.Size(exits,g.ops.size());
     for(std::uint32_t i=0;i<g.exceptional_exits.size();++i){q.Step();exits[g.exceptional_exits[i].op.value]=i;}
     for(const auto& d:proof.Defaults()){
-      const auto& source=std::get<CellParameterCapture>(d.source);
-      q.Step();const auto& read=g.ops[source.read.value];const auto& origin=g.origins[read.origin.value];const auto& load=std::get<ValueLexicalLoad>(read.operation);
+      q.Step();const auto initializer=d.Initializer();const auto& op=g.ops[initializer.value];const auto& origin=g.origins[op.origin.value];
       commits.push_back({d.parameter,d.entry,d.initial_store,d.destination});
-      initializers.push_back({d.parameter,*read.result,source.read,{}});captures.push_back({d.parameter,source.read,source.guard,{origin.site.value},load.address,{source.identity.depth,source.identity.slot}});sites.push_back(static_cast<std::uint32_t>(sites.size()));
-      Require(exits[source.guard.value].has_value());exceptions.push_back(g.exceptional_exits[*exits[source.guard.value]]);
+      initializers.push_back({d.parameter,*op.result,initializer,{}});
+      OpId exceptional=initializer;
+      if(const auto* source=std::get_if<CellParameterCapture>(&d.source)) {
+        const auto& load=std::get<ValueLexicalLoad>(op.operation);
+        captures.push_back({d.parameter,source->read,source->guard,{origin.site.value},load.address,{source->identity.depth,source->identity.slot}});
+        sites.push_back(static_cast<std::uint32_t>(sites.size()));exceptional=source->guard;
+      } else {
+        Require(origin.disposition==OriginDisposition::kRetained&&origin.site.value<g.input.sites.size()&&g.input.sites[origin.site.value]==initializer,Error::kOrigin);
+        creations.push_back({d.parameter,initializer,{origin.site.value}});
+        creation_sites.push_back(static_cast<std::uint32_t>(creation_sites.size()));
+      }
+      if(exits[exceptional.value])exceptions.push_back(g.exceptional_exits[*exits[exceptional.value]]);
     }
+    q.Step(creation_sites.size()*std::bit_width(creation_sites.size()+1));
+    std::sort(creation_sites.begin(),creation_sites.end(),[&](auto a,auto b){return creations[a].site.value<creations[b].site.value;});
     q.Step(sites.size()*std::bit_width(sites.size()+1));std::sort(sites.begin(),sites.end(),[&](auto a,auto b){return captures[a].site.value<captures[b].site.value;});
     DefaultBody body{std::move(residual),std::move(proof),std::move(initializers),{},budget.bytes-q.left.bytes,budget.work-q.left.work};
-    body.original_=std::move(original);body.joint_operations_=std::move(operations);body.captures_=std::move(captures);body.commits_=std::move(commits);body.capture_sites_=std::move(sites);body.exceptions_=std::move(exceptions);body.formal_count_=parameters.formals.size();body.length_=length;return body;
+    body.original_=std::move(original);body.joint_operations_=std::move(operations);body.captures_=std::move(captures);body.creations_=std::move(creations);body.creation_sites_=std::move(creation_sites);body.commits_=std::move(commits);body.capture_sites_=std::move(sites);body.exceptions_=std::move(exceptions);body.formal_count_=parameters.formals.size();body.length_=length;return body;
   }catch(TreeStructureError e){return e==TreeStructureError::kWorkLimit?Error::kWorkLimit:Error::kResourceLimit;}catch(Error e){return e;}catch(const std::bad_alloc&){return Error::kResourceLimit;}catch(const std::length_error&){return Error::kResourceLimit;}
+}
+const SignatureCreation* DefaultBody::CreationAt(analysis::InstructionId site) const {
+  const auto it=std::lower_bound(creation_sites_.begin(),creation_sites_.end(),site.value,[&](auto i,auto s){return creations_[i].site.value<s;});
+  return it!=creation_sites_.end()&&creations_[*it].site==site?&creations_[*it]:nullptr;
 }
 const SignatureCapture* DefaultBody::CaptureAt(analysis::InstructionId site) const {
   const auto it=std::lower_bound(capture_sites_.begin(),capture_sites_.end(),site.value,[&](auto i,auto s){return captures_[i].site.value<s;});
@@ -171,22 +183,53 @@ std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> DefaultBody::
       }
       for(auto id:path){q.Step();entry[id.value]=root;colors[id.value]=2;}
     }
-    const auto defaults=CellParameters()->Defaults();require(commits_.size()==defaults.size()&&captures_.size()==defaults.size()&&exceptions_.size()==defaults.size(),E::kCorrespondence);
+    const auto defaults=CellParameters()->Defaults();require(commits_.size()==defaults.size()&&captures_.size()+creations_.size()==defaults.size()&&initializers_.size()==defaults.size(),E::kCorrespondence);
     std::vector<std::uint8_t> exits;q.Size(exits,graph_.ops.size());for(const auto& x:graph_.exceptional_exits){q.Step();exits[x.op.value]=1;}
-    for(std::size_t i=0;i<defaults.size();++i){q.Step();const auto& d=defaults[i];const auto& commit=commits_[i];const auto& capture=captures_[i];const auto& x=exceptions_[i];
-      require(std::holds_alternative<CellParameterCapture>(d.source),E::kCorrespondence);
-      const auto& source=std::get<CellParameterCapture>(d.source);
+    std::size_t capture_index=0,creation_index=0,exception_index=0;
+    std::vector<std::optional<std::uint32_t>> original_exits;q.Size(original_exits,original_->ops.size());
+    for(std::uint32_t i=0;i<original_->exceptional_exits.size();++i){q.Step();original_exits[original_->exceptional_exits[i].op.value]=i;}
+    const auto removed=[&](OpId op) {
+      q.Step();require(op.value<graph_.ops.size(),E::kCorrespondence);
+      const auto& residual=graph_.ops[op.value];const auto& input=original_->ops[op.value];
+      require(residual.life==ValueLife::kRemoved&&std::holds_alternative<ValueNop>(residual.operation)&&residual.origin==input.origin&&
+          residual.normal==LanguageEffect::kNone&&residual.before_throw==LanguageEffect::kNone&&residual.exceptional==ExceptionalCompletion::kImpossible,E::kCorrespondence);
+      const auto& after=graph_.origins[residual.origin.value];const auto& before=original_->origins[input.origin.value];
+      require(after.site==before.site&&after.pc==before.pc&&after.original==before.original&&after.disposition==before.disposition,E::kCorrespondence);
+      if(input.result)require(graph_.values[input.result->value].life==ValueLife::kRemoved,E::kCorrespondence);
+    };
+    for(std::size_t i=0;i<defaults.size();++i){q.Step();const auto& d=defaults[i];const auto& commit=commits_[i];
       require(commit.parameter==d.parameter&&commit.initialized_entry==d.entry&&commit.store==d.initial_store&&commit.destination==d.destination,E::kCorrespondence);
       const auto& store=graph_.ops[commit.store.value];const auto* store_op=std::get_if<ValueLexicalStore>(&store.operation);
       q.Step(std::bit_width(rc->cells.size())+1);const auto local=FindCell(*rc,AllocatedCell{d.destination.allocation,d.destination.slot});
       require(local&&store.life==ValueLife::kLive&&store_op&&rc->operations[commit.store.value]==local,E::kBodyState);
       require(store.use_count==1,E::kBodyState);const auto* value=std::get_if<ValueId>(&graph_.uses[store.first_use.value].operand);
       require(value&&entry[value->value]==d.entry,E::kParameterIdentity);
-      const auto& read=original_->ops[source.read.value];const auto& load=std::get<ValueLexicalLoad>(read.operation);const auto& origin=original_->origins[read.origin.value];
-      require(capture.parameter==d.parameter&&capture.read==source.read&&capture.guard==source.guard&&capture.site.value==origin.site.value&&capture.address.depth.value==load.address.depth.value&&capture.address.slot.value==load.address.slot.value&&capture.storage.depth==source.identity.depth&&capture.storage.slot.value==source.identity.slot.value,E::kOuterBinding);
-      const auto& guard=original_->ops[source.guard.value];require(x.op==source.guard&&x.origin==guard.origin&&x.before_throw==guard.before_throw&&!x.handler&&!exits[source.guard.value],E::kCatchState);
-      for(auto op:{source.read,source.guard,d.fallback_store})require(graph_.ops[op.value].life==ValueLife::kRemoved&&std::holds_alternative<ValueNop>(graph_.ops[op.value].operation)&&graph_.ops[op.value].origin==original_->ops[op.value].origin,E::kCorrespondence);
+      const auto initializer=d.Initializer();const auto& op=original_->ops[initializer.value];const auto& origin=original_->origins[op.origin.value];
+      const auto& emitted=initializers_[i];
+      require(emitted.parameter==d.parameter&&emitted.initializer==initializer&&!emitted.text&&
+          std::get_if<ValueId>(&emitted.fallback)&&std::get<ValueId>(emitted.fallback)==*op.result,E::kCorrespondence);
+      OpId exceptional=initializer;
+      if(const auto* source=std::get_if<CellParameterCapture>(&d.source)) {
+        require(capture_index<captures_.size(),E::kCorrespondence);const auto& capture=captures_[capture_index++];
+        const auto& load=std::get<ValueLexicalLoad>(op.operation);
+        require(capture.parameter==d.parameter&&capture.read==source->read&&capture.guard==source->guard&&capture.site.value==origin.site.value&&capture.address.depth.value==load.address.depth.value&&capture.address.slot.value==load.address.slot.value&&capture.storage.depth==source->identity.depth&&capture.storage.slot.value==source->identity.slot.value,E::kOuterBinding);
+        exceptional=source->guard;removed(source->guard);
+      } else {
+        require(creation_index<creations_.size(),E::kCorrespondence);const auto& creation=creations_[creation_index++];
+        require(creation.parameter==d.parameter&&creation.creation==initializer&&creation.site.value==origin.site.value&&
+            origin.disposition==OriginDisposition::kRetained&&creation.site.value<original_->input.sites.size()&&original_->input.sites[creation.site.value]==initializer,E::kCorrespondence);
+        q.Step(std::bit_width(creation_sites_.size())+1);
+        require(CreationAt(creation.site)==&creation,E::kCorrespondence);
+        require(creation.site.value<graph_.input.sites.size()&&!graph_.input.sites[creation.site.value],E::kCorrespondence);
+      }
+      if(original_exits[exceptional.value]) {
+        require(exception_index<exceptions_.size(),E::kCatchState);const auto& x=exceptions_[exception_index++];
+        const auto& input=original_->exceptional_exits[*original_exits[exceptional.value]];
+        require(x.op==input.op&&x.origin==input.origin&&x.before_throw==input.before_throw&&!x.handler&&!exits[exceptional.value],E::kCatchState);
+      }
+      for(auto id:{d.test,d.comparison,d.branch,initializer,d.fallback_store})removed(id);
     }
+    require(capture_index==captures_.size()&&creation_index==creations_.size()&&exception_index==exceptions_.size(),E::kCorrespondence);
     return CellParameterDefaultCost{budget.bytes-q.left.bytes,budget.work-q.left.work};
   }catch(const CellParameterDefaultFailure& f){return f;}catch(Error e){return CellParameterDefaultFailure{e==Error::kWorkLimit?E::kWorkLimit:e==Error::kResourceLimit?E::kResourceLimit:E::kCorrespondence};}
   catch(const std::bad_alloc&){return CellParameterDefaultFailure{E::kResourceLimit};}catch(const std::length_error&){return CellParameterDefaultFailure{E::kResourceLimit};}

@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 默认函数创建的残余体与签名所有权（2026-11-14）
+
+- DefaultBody::BuildCellParameter现可为真实函数默认值构建封闭残余体，
+  分开保存SignatureCreation与SignatureCapture；创建保留参数、OpId和
+  原始指令site，真实方法/环境/效果由共享不可变原始图持有。按site排序
+  索引查询，未添加按名字、PC或固定序列的生产分支。
+- 残余体把创建及相应初始化操作移交签名，移除工作输入映射，保留真实
+  异常事件；非抛出创建没有伪造guard/exit。独立验证重建原始证明与两套
+  存储，检查原始site映射、origin、删除状态/效果、初始化formal到本地
+  单元的提交，以及混合来源的事件数量和身份。
+- 尚未发布函数默认值：家庭重绑定仍以残余图live creation为入口，
+  必须用SignatureCreation定位原始环境后再证明捕获映射。家庭入口和
+  签名构建/验证保留显式关卡，拒绝的已构建投影也计费；没有把残余体
+  对应证明当作完整函数签名或共享参数作用域证明。
+- 原生测试增加函数/捕获来源混用、抛出/非抛出创建、错误参数/创建/site、
+  原始映射错误、异常事件替换、origin及删除效果篡改；复制/拆块与
+  200/201/400/800规模覆盖继续执行。嵌套分析的临时scratch不等于返回
+  的存储计费量，测试不把该量当作最低峰值预算或RSS证明。
+- 构建通过；cell_parameter_default_test通过1/1（0.96s），固定编译
+  回归28/28通过（60.522s）。第二批仍10/12，十份完成源码逐字节不变，
+  两项拒绝也完全不变。全量big/RSS/暂停语料仍未恢复。
+- 证据build/review/codex-big-object-accessors/function-default-residual-*
+  的final-build、test-final-build、native-final、fixed-final日志和
+  final-batch/comparison.json。下一步处理PlanFamilyCells/BindCaptureCells
+  对残余live creation的假设，按原始创建环境解析捕获并映射回残余单元，
+  然后区分签名与函数体的FunctionBinding消费，最终验证实际FunctionExpr
+  和默认闭包/函数体共享的参数绑定。
+
 ## 默认函数创建的原始初始化证明（2026-11-14）
 
 - CellParameterSource用variant区分CellParameterCapture与

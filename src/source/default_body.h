@@ -27,6 +27,13 @@ struct SignatureCapture {
   analysis::LexicalAddress address;
   IncomingCell storage;
 };
+// A real creation transferred out of the residual body. The immutable original
+// owns its effects, environment and method identity; this is not a child binding.
+struct SignatureCreation {
+  std::uint32_t parameter;
+  analysis::OpId creation;
+  analysis::InstructionId site;
+};
 struct DefaultInitializer {
   std::uint32_t parameter;
   analysis::ValueOperand fallback;
@@ -101,6 +108,8 @@ class DefaultBody {
   std::span<const InitializedParameterCommit> ParameterCommits() const { return commits_; }
   std::span<const SignatureCapture> SignatureCaptures() const { return captures_; }
   std::span<const analysis::ValueExceptionalExit> SignatureExceptions() const { return exceptions_; }
+  std::span<const SignatureCreation> SignatureCreations() const { return creations_; }
+  const SignatureCreation* CreationAt(analysis::InstructionId) const;
   const SignatureCapture* CaptureAt(analysis::InstructionId) const;
   const SignatureCapture* CaptureParameter(std::uint32_t) const;
   std::variant<CellParameterDefaultCost, CellParameterDefaultFailure> VerifyCellParameterSource(analysis::SemanticBudget) const;
@@ -143,6 +152,8 @@ class DefaultBody {
   std::shared_ptr<const ParameterExpressionInput> expression_input_;
   std::vector<DefaultOpPlacement> joint_operations_;
   std::vector<SignatureCapture> captures_;
+  std::vector<SignatureCreation> creations_;
+  std::vector<std::uint32_t> creation_sites_;
   std::vector<InitializedParameterCommit> commits_;
   std::vector<std::uint32_t> capture_sites_;
   std::vector<analysis::ValueExceptionalExit> exceptions_;
