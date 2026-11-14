@@ -1,0 +1,151 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/optional_result_transport/default.abc",
+      "source": "tests/fixtures/isa/optional_result_transport/source.js",
+      "sha256": "9017dc9b2adfb065107386db739aed0b7696912cf50590ea18b04639362f5803",
+      "source_sha256": "ae2190524086266992c03ab1d7042faa9e3e4da5034e181b75f71983fa8376a7",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_result_transport",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/optional_result_transport/default.abc",
+        "tests/fixtures/isa/optional_result_transport/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_result_transport/O0.abc",
+      "source": "tests/fixtures/isa/optional_result_transport/source.js",
+      "sha256": "6e85a71ed549f8a5b87ee6cc7411ed01e71885a29f47362e12bf2bab3caf36c0",
+      "source_sha256": "ae2190524086266992c03ab1d7042faa9e3e4da5034e181b75f71983fa8376a7",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_result_transport",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_result_transport/O0.abc",
+        "tests/fixtures/isa/optional_result_transport/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 33,
+          "kind": 1,
+          "placement": 1,
+          "property": 18,
+          "temporary": 0
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 0
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 488,
+        "pc": 66,
+        "reason": "tree_stage",
+        "working_pc": 66
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/optional_result_transport/api12.abc",
+      "source": "tests/fixtures/isa/optional_result_transport/source.js",
+      "sha256": "a6159b6bf1f5d8cffb9d71c7beea39480224fba506cd9e5d1f8db791314b5faf",
+      "source_sha256": "ae2190524086266992c03ab1d7042faa9e3e4da5034e181b75f71983fa8376a7",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_result_transport",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/optional_result_transport/api12.abc",
+        "tests/fixtures/isa/optional_result_transport/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_result_transport/api12-O0.abc",
+      "source": "tests/fixtures/isa/optional_result_transport/source.js",
+      "sha256": "b05910c1a698dab31fc1d20088e44025c57a4b18c35e576cb64d1dc9c4a9bc8a",
+      "source_sha256": "ae2190524086266992c03ab1d7042faa9e3e4da5034e181b75f71983fa8376a7",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_result_transport",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/optional_result_transport/api12-O0.abc",
+        "tests/fixtures/isa/optional_result_transport/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 33,
+          "kind": 1,
+          "placement": 1,
+          "property": 18,
+          "temporary": 0
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 0
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 424,
+        "pc": 66,
+        "reason": "tree_stage",
+        "working_pc": 66
+      }
+    }
+  ]
+}

@@ -4823,3 +4823,25 @@ therefore preserves identity and live exports. A single indexed request pass rep
 the previous duplicate rejection. Missing entries and loading/request constraints
 remain. Native 200/201/400/800 and exact/one-below budgets exercise scaling; four
 compiler configurations test identity, live values, readonly behavior and collisions.
+
+
+## Completed optional result transport (2026-11-14)
+
+A statement summary can carry a completed private store into a separately proved
+optional projection. Identity, full read containment, capture exclusion and indexed
+write counts establish availability without adjacency, same-block or opcode-shape
+conditions. Summaries preserve this fact through transparent blocks and both value
+and discarded observations; joins compare the transported occurrence. Superseding
+values preserve the original store as an effect instead of silently dropping its RHS.
+
+Containment is not sufficient to erase the store: a surviving argument or computed
+key may still read it. After final projection activation, one symbol-indexed census
+requires every read of every erased cell to be omitted. This extends the existing
+guarded-callee publication check to both preceding and embedded assignments, including
+update reads. It avoids rescanning each candidate subtree: the existing bounded
+ownership/write index is shared, with one additional linear census and symbol bitmap.
+Native tests cover 200/201/400/800 growth, block splitting, exact/one-below budgets,
+discarded results and surviving argument/key counterexamples. The current summary
+cannot transfer arbitrary earlier effect programs into a composed continuation;
+that remains a representation gap, not a language restriction. O0 call-reference
+admission is a separate unsolved gate, explicitly recorded in the fixture manifest.
