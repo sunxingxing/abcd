@@ -1,5 +1,6 @@
 #include "function_values.h"
 #include "function_captures.h"
+#include "array_allocation_motion.h"
 
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
@@ -107,7 +108,15 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
       !admit(graph->input.sites.capacity(), sizeof(std::optional<analysis::OpId>)) ||
       !admit(graph->input.values.capacity(), sizeof(analysis::ValueId)))
     return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kTransformStage);
-  auto guarded = BuildModuleGuards(owner, *graph, {remaining, budget.work - graph->ops.size()});
+  auto motion = SinkArrayAllocations(*graph, owner.Identity().contract,
+      {remaining, budget.work - graph->ops.size()});
+  if (const auto* error = std::get_if<ArrayMotionError>(&motion))
+    return fail(*error == ArrayMotionError::kWorkLimit ? RouteFailureClass::kWorkLimit :
+        *error == ArrayMotionError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
+        RouteFailureClass::kInvariantViolation, ValueRouteError::kTransformStage);
+  const auto motion_work = std::get<ArrayAllocationMotion>(motion).work;
+  revision = graph->revision.value;
+  auto guarded = BuildModuleGuards(owner, *graph, {remaining, budget.work - graph->ops.size() - motion_work});
   if (const auto* error = std::get_if<ModuleGuardError>(&guarded)) {
     const auto kind = *error == ModuleGuardError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
         *error == ModuleGuardError::kWorkLimit ? RouteFailureClass::kWorkLimit :
@@ -117,7 +126,7 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
   auto modules = std::get<ModuleGuards>(std::move(guarded));
   if (!admit(modules.allocated_bytes, 1))
     return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kTransformStage);
-  auto work = budget.work - graph->ops.size() - modules.work;
+  auto work = budget.work - graph->ops.size() - motion_work - modules.work;
   auto heritage = analysis::AnalyzeValueHeritage(*graph, {remaining, work});
   if (const auto* error = std::get_if<analysis::ValueHeritageError>(&heritage)) {
     const auto kind = *error == analysis::ValueHeritageError::kResourceLimit ? RouteFailureClass::kMemoryLimit :

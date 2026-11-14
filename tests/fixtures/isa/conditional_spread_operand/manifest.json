@@ -184,6 +184,74 @@
         "--output=tests/fixtures/isa/conditional_spread_operand/early-api12-O0.abc",
         "tests/fixtures/isa/conditional_spread_operand/early.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/conditional_spread_operand/late-default.abc",
+      "source": "tests/fixtures/isa/conditional_spread_operand/late.js",
+      "sha256": "06338b7cb5df77249ee931477744bdf2ba172b91f023bc5203551f65707e6199",
+      "source_sha256": "929ca6e16b07631ce6d7de231712fd17350a129e6b2299ad5beb770a9fa61854",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_spread_operand",
+        "--source-file=late.js",
+        "--output=tests/fixtures/isa/conditional_spread_operand/late-default.abc",
+        "tests/fixtures/isa/conditional_spread_operand/late.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/conditional_spread_operand/late-O0.abc",
+      "source": "tests/fixtures/isa/conditional_spread_operand/late.js",
+      "sha256": "14a49538730ee8bc0e592161c3d15bcb7adf5f2bda3f650a27a319633e26f338",
+      "source_sha256": "929ca6e16b07631ce6d7de231712fd17350a129e6b2299ad5beb770a9fa61854",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_spread_operand",
+        "--source-file=late.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/conditional_spread_operand/late-O0.abc",
+        "tests/fixtures/isa/conditional_spread_operand/late.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/conditional_spread_operand/late-api12.abc",
+      "source": "tests/fixtures/isa/conditional_spread_operand/late.js",
+      "sha256": "92047481f27c7c8a27d14202a9c6ce01c4ecfc662c1df9ebd9e0c693a3f6fadb",
+      "source_sha256": "929ca6e16b07631ce6d7de231712fd17350a129e6b2299ad5beb770a9fa61854",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_spread_operand",
+        "--source-file=late.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/conditional_spread_operand/late-api12.abc",
+        "tests/fixtures/isa/conditional_spread_operand/late.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/conditional_spread_operand/late-api12-O0.abc",
+      "source": "tests/fixtures/isa/conditional_spread_operand/late.js",
+      "sha256": "8d7dc53aefd936f34ca55b130954c28fadc76121664a94474ea4172cc872cc4b",
+      "source_sha256": "929ca6e16b07631ce6d7de231712fd17350a129e6b2299ad5beb770a9fa61854",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_spread_operand",
+        "--source-file=late.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/conditional_spread_operand/late-api12-O0.abc",
+        "tests/fixtures/isa/conditional_spread_operand/late.js"
+      ]
     }
   ]
 }

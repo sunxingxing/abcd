@@ -5,6 +5,31 @@
 
 ## 输入规模与成本
 
+### 普通 SSA 数组分配位置（2026-11-14）
+
+SinkArrayAllocations复用VerifyValueFlow的支配树和AnalyzeValueIdentities，
+以binary lifting求全部实际消费者及构造输入依赖的最近共同支配块。
+SCC沿用flow_cycles.cc的迭代Kosaraju方法；自有实现、沿用项目许可，
+没有引入外部依赖。操作数依赖森林全图最多展开一次；跨数组共享的森林
+暂保留原分配位置，避免逐数组重复追踪。这是实现覆盖限制，不是语言规则。
+
+只移动源码资源失败契约排除的、不可语言抛出的fresh array allocation。
+分配必须支配新位置及所有原始使用；复制/phi输入仍按实际读取约束位置。
+原位置和目标都必须不在循环内，以保留每次调用的身份/次数；phased图、
+catch和环境renewal证明暂不重写。这些域限制需要后续专门的生命周期与
+异常证明，不能称为语义不可能。数组初始化、getter、callback、spread及
+异常出口均不移动，后续完整数组/效果/call-reference证明继续独立执行。
+
+输入维度B/E/O/V/U分别为块、边、操作、值和使用数。在共同SSA证明成本
+之外，位置与依赖查询O((B+U)log B+E+O+V)，空间O(B log B+E+O+V+U)。
+共享依赖发生冲突时保留原位置，不丢弃输入语义。事务式构造新图并重映射
+OpResult/use owner/异常出口/input sites，再独立核对uses与SSA可用性；
+预算或验证失败不修改原图。分配、遍历和证明scratch计入预算。
+
+原生验证含200/201/400/800、单块/逐操作拆块、真实条件phi、live copy、
+循环目标身份、精确/不足工作及零字节预算。执行证据及工作量见status.md。
+全量进程RSS仍暂停；局部成本与目标批次不替代全量内存验收。
+
 ### 数组结构步骤与效果证明分离（2026-11-14）
 
 BuildExecutionAnchorOrder复用EffectOrder的普通控制边/SCC依赖消去实现，
