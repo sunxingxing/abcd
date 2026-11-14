@@ -4,8 +4,8 @@
     {
       "path": "tests/fixtures/isa/class_overload_writes/default.abc",
       "source": "tests/fixtures/isa/class_overload_writes/source.ts",
-      "sha256": "62095ce672e9aa3518467dd85318c3f882990e705df3210f0660d6f97c06d2ba",
-      "source_sha256": "d20cd330744dd3ae710f89ccc7871cc4c8353b284f715536e311ec7e3088d430",
+      "sha256": "1afd1ee4b5fb5bf1c11354867a8cdc19ec3f29e7b574ae47b9261414d113f6aa",
+      "source_sha256": "75c3c53dd637ac9d820e01fb0d883c9f90b91c01c50f110ac205e7d00f22be5e",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
@@ -20,8 +20,8 @@
     {
       "path": "tests/fixtures/isa/class_overload_writes/O0.abc",
       "source": "tests/fixtures/isa/class_overload_writes/source.ts",
-      "sha256": "8d1e6cbb30fc39edc4d392684ed2cff77f15f1524c02ee3b381a322158abf68a",
-      "source_sha256": "d20cd330744dd3ae710f89ccc7871cc4c8353b284f715536e311ec7e3088d430",
+      "sha256": "afdd2004b06209360baf5b4c65d720cbf432144dfc1e1dbe1f6a9878c8fbbdba",
+      "source_sha256": "75c3c53dd637ac9d820e01fb0d883c9f90b91c01c50f110ac205e7d00f22be5e",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",

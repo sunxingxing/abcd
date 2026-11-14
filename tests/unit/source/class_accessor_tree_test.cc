@@ -28,7 +28,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     bool async_method = false, abc::ProfileId profile = abc::ProfileId::kDynamic1206,
     bool capture_cells = false, bool initialized = true, bool input_gap = false,
     ObserverFlow observers = ObserverFlow::kSameBlock, bool self_initializer = false, bool frame_this = false,
-    FieldBody field_body = FieldBody::kSameBlock, PrototypeRead prototype_read = PrototypeRead::kNone, bool name_checks = false) {
+    FieldBody field_body = FieldBody::kSameBlock, PrototypeRead prototype_read = PrototypeRead::kNone, bool name_checks = false, std::string_view member_name = "value") {
   constexpr std::uint32_t kPool = 64, kOwner = 128, kLiteral = 160,
       kCreator = 256, kConstructor = 300, kGetter = 340, kSetter = 380,
       kBufferMethod = 420, kBufferCode = 864, kNestedMethod = 460, kNestedCode = 1000,
@@ -45,7 +45,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
     bytes[at++] = static_cast<std::uint8_t>(value.size() * 2 + 1);
     std::copy(value.begin(), value.end(), bytes.begin() + at);
   };
-  text(kKey, "value"); text(kPrototype, "prototype"); text(kField, "_value");
+  text(kKey, member_name); text(kPrototype, "prototype"); text(kField, "_value");
   text(kCaptureKey, "shared");
   text(kOtherField, "_other");
   word(kLiteral, 2); bytes[kLiteral + 4] = static_cast<std::uint8_t>(abc::LiteralTag::kInteger);
@@ -185,7 +185,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   abc::MetadataIndex index; index.regions.push_back({kCreator, kCreatorCode, {}, {std::size(pool), kPool}, {}, {}});
   index.methods.resize(capture_cells ? 6 : 4);
   const std::uint32_t offsets[] = {kCreator, kConstructor, kGetter, kSetter, kBufferMethod, kNestedMethod};
-  const std::string names[] = {"factory", "Accessors", "value", "value", "value", "nested"};
+  const std::string names[] = {"factory", "Accessors", std::string(member_name), std::string(member_name), std::string(member_name), "nested"};
   for (std::size_t i = 0; i < index.methods.size(); ++i) {
     index.methods[i].offset = {offsets[i]}; index.methods[i].owner_offset = {kOwner};
     index.methods[i].name = names[i]; index.methods[i].name_utf16_length = names[i].size();
@@ -349,6 +349,13 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       roles, functions, {0}, identity, {}, nullptr, nullptr, {}, FamilyClassMode::kRetainRoot)));
   const auto& creator = self_family ? self_family->members[0].function.Normal() : std::get<FileFunction>(loaded);
   const auto& graph = creator.values.graph; const auto& definitions = creator.values.definitions.sites;
+  if (member_name != "value") {
+    const auto context = ClassTreeContext::ResolveDefinedMember(file, header, index, lookup,
+        roles, functions, creator, definitions.front().definition, abc::ClassMethodKind::kGetter, identity);
+    if (member_name == "safe") Check(std::holds_alternative<ClassTreeContext>(context));
+    else Check(std::get<ClassContextError>(std::get<ClassContextFailure>(context).error) == ClassContextError::kName);
+    return {};
+  }
   if (initializer) {
     Check(definitions.empty() && creator.values.initializers.calls.size() == 1);
     const auto& call = creator.values.initializers.calls.front();
@@ -898,6 +905,9 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
 }
 }
 int main(int argc, char** argv) {
+  for (const auto key : {"prototype", "name", "length", "constructor", "safe"})
+    Recover(true, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,
+        ObserverFlow::kSameBlock, false, false, FieldBody::kSameBlock, PrototypeRead::kNone, false, key);
   if (argc == 2 && std::string_view(argv[1]) == "--class-names") {
     Recover(false, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,
         ObserverFlow::kSameBlock, false, false, FieldBody::kSameBlock, PrototypeRead::kNone, true);
