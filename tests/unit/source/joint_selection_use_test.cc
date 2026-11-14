@@ -128,12 +128,12 @@ void Mutations(bool nullish=false) {
   wrong=plan;wrong.joint_selection_uses.front().keep={UINT32_MAX};reject(wrong);
   wrong=plan;wrong.joint_selection_uses.front().value={UINT32_MAX};reject(wrong);
   wrong=plan;wrong.joint_selection_uses.front().predicates.clear();reject(wrong);
-  wrong=plan;++wrong.joint_selection_uses.front().call.value;reject(wrong);
+  wrong=plan;++std::get<JointReferenceOwner>(wrong.joint_selection_uses.front().owner).call.value;reject(wrong);
   wrong=plan;++wrong.joint_selection_uses.front().predicates.front().value;reject(wrong);
   auto different=graph;const auto& proof=plan.joint_selection_uses.front();
   test::Check(!ReplaceUse(different,proof.keep,ValueId{0}));
   auto observed=graph;
-  const auto call=proof.call;
+  const auto call=std::get<JointReferenceOwner>(proof.owner).call;
   test::Check(!ReplaceUse(observed,UseId{graph.ops[call.value].first_use.value+1},proof.value));
   TreeCheckBudget observed_budget(kBudget);bool observed_rejected=false;
   try{VerifyJointSelectionUses(observed,plan,plan.joint_selection_uses,observed_budget);}catch(TreeStructureError){observed_rejected=true;}test::Check(observed_rejected);
