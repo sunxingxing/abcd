@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "family_file.h"
+#include "evaluation_liveness.h"
 #include <algorithm>
 #include <bit>
 #include <tuple>
@@ -94,7 +95,8 @@ bool ClassInnerScopeProof::SameClass(const ClassInnerScopeProof& other) const {
 std::variant<std::shared_ptr<const ClassInnerScopeProof>, TreeStructureError>
 ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
     std::uint32_t family, std::uint32_t member,
-    const analysis::ValueProgram& graph, TreeCheckBudget& q) {
+    const analysis::ValueProgram& graph, TreeCheckBudget& q,
+    const EvaluationPlan* evaluation) {
   const auto need = [](bool ok) { RequireTree(ok, TreeStructureError::kBinding); };
   try {
     need(bool(root));
@@ -147,8 +149,21 @@ ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
       need(exit && exit->handler == ref->exception &&
            exit->origin == guard.origin && exit->before_throw == guard.before_throw &&
            guard.exceptional == analysis::ExceptionalCompletion::kMayThrow);
+      // Tree semantics independently checks the plan against this graph,
+      // including the dead use and initialized-cell proofs. Preserve both
+      // input events as boundary anchors when the discarded read has no AST.
+      std::optional<std::pair<analysis::OpId, analysis::OpId>> elided;
+      if (evaluation) {
+        need(evaluation->operations.size() == graph.ops.size());
+        if (evaluation->operations[ref->read.value].kind == EvaluationKind::kElidedPure &&
+            evaluation->operations[ref->guard.value].kind == EvaluationKind::kCellGuard) {
+          need(evaluation->cells && CanElideEvaluation(graph, *evaluation, ref->read) &&
+              IsInitializedCellGuard(graph, *evaluation->cells, ref->guard));
+          elided.emplace(ref->read, ref->guard);
+        }
+      }
       view.reads_[n++] = {{graph.origins[read.origin.value].site.value},
-                         {graph.origins[guard.origin.value].site.value}};
+                         {graph.origins[guard.origin.value].site.value}, elided};
     }
     auto sealed = std::allocate_shared<ClassInnerScopeProof>(
         RecoveryAllocator<ClassInnerScopeProof>{q}, std::move(view));
@@ -244,7 +259,9 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
   q.Array(origins, tree.origins.size());
   std::vector<std::uint32_t> seen;
   q.Array(seen, reads_.size());
+  bool has_elided = false;
   for (std::size_t r = 0; r < reads_.size(); ++r) {
+    has_elided |= reads_[r].elided.has_value();
     for (const auto site : {reads_[r].read, reads_[r].guard}) {
       q.Step();
       need(site.value < sites.size() &&
@@ -304,9 +321,32 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
       need(update->symbol.value < tree.symbols.size() &&
            tree.symbols[update->symbol.value].kind != BindingKind::kClassInner);
   }
-  for (const auto count : seen) {
+  std::vector<std::optional<analysis::OpId>> anchored;
+  if (has_elided) {
+    q.Array(anchored, site_count_);
+    for (const auto& placement : tree.operations) {
+      q.Step();
+      const auto* id = std::get_if<AnchorId>(&placement.node);
+      if (!id) continue;
+      need(id->value < tree.anchors.size());
+      const auto origin = tree.anchors[id->value].origin;
+      need(origin.value < tree.origins.size());
+      const auto* raw = std::get_if<OriginalSite>(&tree.origins[origin.value]);
+      if (!raw || raw->site.value >= sites.size()) continue;
+      const auto read = sites[raw->site.value].read;
+      if (!read || !reads_[*read].elided) continue;
+      auto& operation = anchored[raw->site.value];
+      need(!operation);
+      operation = placement.operation;
+    }
+  }
+  for (std::size_t i = 0; i < seen.size(); ++i) {
     q.Step();
-    need(count == 1);
+    const auto& ref = reads_[i];
+    if (ref.elided)
+      need(seen[i] == 0 && anchored[ref.read.value] == ref.elided->first &&
+          anchored[ref.guard.value] == ref.elided->second);
+    else need(seen[i] == 1);
   }
 }
 void VerifyClassInnerScope(const FunctionTree& tree, TreeCheckBudget& q) {

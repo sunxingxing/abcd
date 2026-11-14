@@ -360,7 +360,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClassOwners(
       for(const auto& body:prepared.bodies) {
         q.Step();if(const auto* family=std::get_if<FamilyPreparation>(&body)) next+=family->OwnerCount();
       }
-      next+=task.initializer!=nullptr;
+      q.Require((prepared.initializer_owners != 0) == (task.initializer != nullptr), Error::kCreation);
+      next += prepared.initializer_owners;
       q.Require(next==task.owners->end && next==prepared.next_owner,Error::kCreation);
     }
     return q.Cost();
@@ -398,7 +399,11 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyFinishedClassOwners(
         };
         for(const auto& gap:tree.omissions)omitted(gap);
         for(const auto& site:tree.definitions)for(const auto& gap:site.omissions)if(gap)omitted(*gap);
-        if(tree.initializer)add_tree(tree.initializer->tree);
+        if (tree.initializer) {
+          if (const auto* members = tree.initializer->Family())
+            for (const auto& member : members->members) add_tree(member.tree);
+          else add_tree(tree.initializer->Tree());
+        }
       };
       add_class(*task.tree);
       while(!stack.empty()){
@@ -437,14 +442,16 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
       if (parent && input.creator.Self() &&
           input.creator.Self()->initialization.Evidence().call.creation ==
               task.operation) {
+        auto& retained = *input.creator.Self();
+        q.Require(task.preparation->initializer_owners == retained.initializer_family.members.size() &&
+                      task.preparation->initializer_owners > 0, Error::kCreation);
         auto diagnostic = BindDeferredClassSelf(
             input.file, input.header, input.index, input.lookup, input.roles,
-            input.classes, input.creator, *input.creator.Self(),
-            *task.tree, {static_cast<std::uint32_t>(task.owners->end - 1)},
+            input.classes, input.creator, retained,
+            *task.tree, {static_cast<std::uint32_t>(task.owners->end - task.preparation->initializer_owners)},
             *parent, input.storage, q.Left(),
-            globals ? globals->module_enclosure : nullptr);
-        auto& retained = *input.creator.Self();
-        if (retained.flow && retained.initializer.tree.class_scope &&
+            globals ? globals->module_enclosure : nullptr, globals);
+        if ((retained.family || (retained.flow && retained.initializer.tree.class_scope)) &&
             diagnostic.recovery &&
             diagnostic.recovery->kind ==
                 ClassSelfInitializationError::kRecoveryGate &&
@@ -453,11 +460,13 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
                     kClassInitializationPorts) {
           q.Admit(retained.enclosure_cost.bytes);
           q.Step(retained.enclosure_cost.work);
-          certified_initializer.emplace(ClassStaticFields{
-              retained.initialization.Evidence().call,
-              std::move(retained.context), std::move(retained.initializer.tree),
-              retained.initializer_family.members.front().function.Record(),
-              std::move(*retained.flow)});
+          if (retained.family)
+            certified_initializer.emplace(retained.initialization.Evidence().call,
+                std::move(retained.context), std::move(*retained.family));
+          else
+            certified_initializer.emplace(retained.initialization.Evidence().call,
+                std::move(retained.context), std::move(retained.initializer.tree),
+                retained.initializer_family.members.front().function.Record(), std::move(*retained.flow));
           task.preparation->layout.class_self =
               std::move(task.tree->class_self);
           class_diagnostic = diagnostic;
@@ -525,7 +534,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
       for(const auto& gap:definition.omissions)if(gap.later_body)next+=gap.later_body->reserved_owners;
       for(const auto& site:definition.definitions)for(const auto& gap:site.omissions)
         if(gap && gap->later_body)next+=gap->later_body->reserved_owners;
-      next+=definition.initializer.has_value();
+      if (definition.initializer) next += definition.initializer->OwnerCount();
       q.Require(next==task.owners->end,Error::kCreation);
       *task.tree=std::move(definition);
     }

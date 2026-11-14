@@ -122,5 +122,12 @@ class FamilyTreeInput {
     const abc::MetadataIndex& index, FileFamily family, FamilyMember entry,
     analysis::SemanticBudget budget = {}, const RecordModuleContext* modules = nullptr,
     ModuleOwnerId module_owner = {}, const abc::MethodLookup* lookup = nullptr, const GlobalScope* globals = nullptr);
+// Consumes the verified root and its input's descendant capture edges. Raw
+// graphs stay at their sealed revisions; no further signature rewriting runs.
+[[nodiscard]] std::variant<ConstructedFamily, FamilyTreeFailure> BuildClassInitializerFamilyTrees(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    FileFamily&, FamilyMember, const ClassInitializerFamilyRoot&,
+    analysis::SemanticBudget, const RecordModuleContext*, ModuleOwnerId,
+    const abc::MethodLookup&, const GlobalScope*);
 }  // namespace abcd::source
 #endif

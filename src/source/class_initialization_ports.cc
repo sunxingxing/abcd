@@ -139,14 +139,14 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
          scope.initializer_exception == init.exception &&
          c->definition->operation == scope.binding.creation);
     Need(c->definition->initializer &&
-         c->definition->initializer->tree.class_scope == init.certificate);
+         c->definition->initializer->Tree().class_scope == init.certificate);
     const auto& fields = *c->definition->initializer;
     Need(fields.context.Target() == proof.Initializer() &&
-         fields.tree.method == proof.Initializer() && fields.tree.class_inner &&
-         fields.tree.class_inner->name.value < fields.tree.names.size() &&
+         fields.Tree().method == proof.Initializer() && fields.Tree().class_inner &&
+         fields.Tree().class_inner->name.value < fields.Tree().names.size() &&
          c->definition->name ==
-             fields.tree.names[fields.tree.class_inner->name.value]);
-    VerifyClassInnerScope(c->definition->initializer->tree, q);
+             fields.Tree().names[fields.Tree().class_inner->name.value]);
+    VerifyClassInnerScope(c->definition->initializer->Tree(), q);
     // The raw class allocation succeeds before static initialization. Its
     // intrinsic action cannot borrow the later whole-ClassExpr completion.
     Need(scope.binding.creation.value < original.operations.size());

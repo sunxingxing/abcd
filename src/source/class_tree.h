@@ -17,9 +17,23 @@ struct ClassTree;
 struct ClassStaticFields {
   ClassInitializerCall call;
   FunctionContext context;
-  FunctionTree tree;
-  abc::EntityOffset record;
-  TreeFlow flow;
+  struct Body { FunctionTree tree; abc::EntityOffset record; TreeFlow flow; };
+  std::variant<Body, ConstructedFamily> source;
+  ClassStaticFields(ClassInitializerCall call, FunctionContext context, FunctionTree tree,
+      abc::EntityOffset record, TreeFlow flow = {})
+      : call(call), context(std::move(context)), source(Body{std::move(tree), record, std::move(flow)}) {}
+  ClassStaticFields(ClassInitializerCall call, FunctionContext context, ConstructedFamily family)
+      : call(call), context(std::move(context)), source(std::move(family)) {}
+  const ConstructedFamily* Family() const { return std::get_if<ConstructedFamily>(&source); }
+  const FunctionTree& Tree() const {
+    if (const auto* family = Family()) return family->members[family->root.value].tree;
+    return std::get<Body>(source).tree;
+  }
+  const TreeFlow& Flow() const {
+    if (const auto* family = Family()) return family->members[family->root.value].flow;
+    return std::get<Body>(source).flow;
+  }
+  std::size_t OwnerCount() const { const auto* family = Family(); return family ? family->OwnerCount() : 1; }
 };
 // Native instance fields from a certified stored instance initializer. Its
 // constructor event is consumed by the constructor's entry projection.
@@ -189,6 +203,7 @@ struct ClassPreparation {
   std::uint64_t next_owner = 0;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  std::size_t initializer_owners = 0;
 };
 [[nodiscard]] std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,

@@ -1,4 +1,5 @@
 #include "abcd/analysis/module_initialization.h"
+#include "class_inner_scope.h"
 #include "family_writes.h"
 
 #include <algorithm>
@@ -25,8 +26,8 @@ class WriteCheck {
  public:
   WriteCheck(const abc::MetadataIndex& index, Inputs inputs,
       const ConstructedFamily& trees, analysis::SemanticBudget budget, const abc::MethodLookup* lookup = nullptr,
-      const ClassRootWriteInput* external = nullptr)
-      : index_(index), inputs_(inputs), trees_(trees), initial_(budget), left_(budget), lookup_(lookup), external_(external) {}
+      const ClassRootWriteInput* external = nullptr, const ClassInitializerFamilyRoot* initializer = nullptr)
+      : index_(index), inputs_(inputs), trees_(trees), initial_(budget), left_(budget), lookup_(lookup), external_(external), initializer_(initializer) {}
   FamilyWrites Run() {
     Admit(1, sizeof(WriteCheck));
     const auto count = std::visit([](auto input) -> std::size_t {
@@ -252,8 +253,8 @@ class WriteCheck {
             site->creation.kind == method->kind && site->creation.method == method->method &&
             site->creation.length.value == method->length && site->creation.home_object == method->home_object &&
             site->creation.cache_slot == method->cache_slot &&
-            initializer.context.Identity() == target.tree.identity && initializer.tree.identity == target.tree.identity &&
-            initializer.tree.method == initializer.context.Target(), Error::kCoverage);
+            initializer.context.Identity() == target.tree.identity && initializer.Tree().identity == target.tree.identity &&
+            initializer.Tree().method == initializer.context.Target(), Error::kCoverage);
         owners[call.method.value] = creation;
       }
       // The stored instance initializer is printed as native fields of this
@@ -381,7 +382,16 @@ class WriteCheck {
     Step(std::get<std::uint64_t>(checked));
   }
   void ClosedRoot(CaptureFunction source) {
-    Require(trees_.root_capture || CaptureChild(source).Input().Captures().empty(), Error::kCapture);
+    if (initializer_) {
+      const auto& root = trees_.members.front().tree;
+      Require(root.class_scope.get() == &initializer_->scope &&
+          initializer_->scope.Owner().family == 0 && initializer_->scope.Owner().member == 0 &&
+          initializer_->context.Target() == source.input.Method() &&
+          initializer_->scope.Creator() == initializer_->creator.Method(), Error::kCapture);
+      TreeCheckBudget check(left_);
+      VerifyClassInnerScope(root, check);
+      Admit(check.Bytes(), 1); Step(check.Work());
+    } else Require(trees_.root_capture || CaptureChild(source).Input().Captures().empty(), Error::kCapture);
     if (const auto* family = std::get_if<const FileFamily*>(&inputs_); family && (*family)->root_modules) {
       const auto& parent = *(*family)->root_modules;
       const auto check = VerifyInitializedModuleReads(parent.parent, parent.creation, source.input, left_);
@@ -391,6 +401,17 @@ class WriteCheck {
     } else if (external_ && external_->creator.Phase()) {
       ExternalModules(source.input.EntryModules(),
                       source.input.InitializedModuleReads());
+    } else if (initializer_ && initializer_->creator.Phase()) {
+      const auto site = initializer_->creator.Site(initializer_->context);
+      Require(site.has_value(), Error::kOwner);
+      const auto [method, pc] = InheritedModuleInput::Origin(initializer_->context);
+      Require(method == initializer_->creator.Method(), Error::kOwner);
+      const auto checked = VerifyInheritedModuleReads(
+          initializer_->creator.Phase()->InitializedModulesBefore(*site), method, pc,
+          source.input.EntryModules(), source.input.InitializedModuleReads(), left_);
+      if (const auto* error = std::get_if<FunctionInputError>(&checked))
+        Fail(*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit : Error::kOwner);
+      Step(std::get<std::uint64_t>(checked));
     } else
       Require(source.input.InitializedModuleReads().empty() &&
                   !source.input.HasInheritedModules(),
@@ -550,6 +571,7 @@ class WriteCheck {
   analysis::SemanticBudget initial_, left_;
   const abc::MethodLookup* lookup_;
   const ClassRootWriteInput* external_;
+  const ClassInitializerFamilyRoot* initializer_;
   FamilyId member_{0};
   std::optional<abc::CodeOffset> pc_;
   FamilyWriteFacts facts_;
@@ -563,11 +585,14 @@ class WriteCheck {
 std::variant<FamilyWrites, FamilyWriteFailure> VerifyFamilyWrites(
     const abc::MetadataIndex& index, const FileFamily& inputs,
     const ConstructedFamily& trees, analysis::SemanticBudget budget, const abc::MethodLookup* lookup,
-    const ClassRootWriteInput* external) {
+    const ClassRootWriteInput* external, const ClassInitializerFamilyRoot* initializer) {
   try {
     if (inputs.root_capture && !trees.root_capture) return FamilyWriteFailure{Error::kCapture, FileFamily::kRoot, {}};
-    return WriteCheck(index, &inputs, trees, budget, lookup, external).Run();
+    return WriteCheck(index, &inputs, trees, budget, lookup, external, initializer).Run();
   } catch (const FamilyWriteFailure& failure) { return failure;
+  } catch (TreeStructureError error) {
+    return FamilyWriteFailure{error == TreeStructureError::kResourceLimit ? Error::kResourceLimit :
+        error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kCapture, FileFamily::kRoot, {}};
   } catch (const std::bad_alloc&) { return FamilyWriteFailure{Error::kResourceLimit, {0}, {}};
   } catch (const std::length_error&) { return FamilyWriteFailure{Error::kResourceLimit, {0}, {}}; }
 }

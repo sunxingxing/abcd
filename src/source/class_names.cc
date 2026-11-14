@@ -203,7 +203,10 @@ class NamePlan {
     for (const auto& member : tree.members) { budget_.Step(); if (member) AddFamily(member->Family(), &tree); }
     for (const auto& definition : tree.definitions)
       for (const auto& member : definition.bodies) { budget_.Step(); if (member) AddFamily(member->Family(), &tree); }
-    if (tree.initializer) Grow(trees_, TreeView{&tree.initializer->tree,tree.initializer->flow.original.get()});
+    if (tree.initializer) {
+      if (const auto* family = tree.initializer->Family()) AddFamily(*family, &tree);
+      else Grow(trees_, TreeView{&tree.initializer->Tree(),tree.initializer->Flow().original.get()});
+    }
   }
   bool Less(std::u16string_view a, std::u16string_view b) {
     budget_.Step(std::min(a.size(), b.size()) + 1); return a < b;
@@ -340,7 +343,7 @@ class NamePlan {
     Push(LeaveClass{at.candidate});
     const auto& tree = *candidate.definition;
     if (!tree.BodiesPrepared()) Unknown();
-    if (tree.initializer) Push(EnterTree{Find(tree.initializer->tree.owner)});
+    if (tree.initializer) Push(EnterTree{Find(tree.initializer->Tree().owner)});
     for (const auto& definition : tree.definitions)
       for (const auto& member : definition.bodies) if (member) Push(EnterTree{Find(member->Family().members[member->Family().root.value].tree.owner)});
     for (const auto& member : tree.members) if (member) Push(EnterTree{Find(member->Family().members[member->Family().root.value].tree.owner)});

@@ -262,7 +262,7 @@ void CheckClassNames(const std::function<std::shared_ptr<abcd::source::ClassTree
     previous_work = dense.work;
     std::cout << "class names " << count << " work " << dense.work << '\n';
     // No conflicting use: all nested classes retain their own native names.
-    classes.back()->initializer->tree.expressions[0].expression = TreeLiteral{IntegerLiteral{1}};
+    std::get<ClassStaticFields::Body>(classes.back()->initializer->source).tree.expressions[0].expression = TreeLiteral{IntegerLiteral{1}};
     const auto safe = Names(root);
     for (const auto& value : classes) Check(safe.Lookup(*value).named);
   }

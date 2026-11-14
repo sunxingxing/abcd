@@ -1,5 +1,6 @@
 #include "class_self_enclosure_checks.h"
 
+#include <algorithm>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -7,6 +8,7 @@
 #include "../../../src/source/class_initialization_ports.h"
 #include "../../../src/source/class_inner_scope.h"
 #include "../../../src/source/class_self_initialization_json.h"
+#include "../../../src/source/family_enclosure.h"
 #include "../../../src/source/recovery_flow.h"
 #include "../../../src/source/tree_constants.h"
 #include "../../../tools/record_failure_json.h"
@@ -112,34 +114,39 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
     std::cout << "unfulfilled native TDZ declaration stays kCaptureEnclosure\n";
     return;
   }
-  if (result.recovery &&
-      result.recovery->projection ==
-          ClassSelfInitializationFailure::Projection::kInitializerFamily) {
-    bool missing = false;
-    for (const auto& r : p.scope.Evidence().references)
-      missing |= bool(r.owner.family || r.owner.member);
-    for (const auto& e : p.initializer.tree.expressions)
-      missing |= std::holds_alternative<FunctionExpr>(e.expression);
-    Check(missing && !p.flow && !p.initializer.tree.class_scope);
-    const auto json=ClassSelfInitializationJson(result);
-    const auto restored=ParseClassSelfInitialization(json);
-    Check(restored && ClassSelfInitializationJson(*restored)==json);
-    Check(result.recovery->location.method && result.recovery->location.expression);
-    std::cout << "initializer child requires kInitializerFamily\n";
-    return;
-  }
-  if (p.diagnostic.scope_view->outer && !result.bound_outer)
+  const auto root_outer = std::count_if(p.scope.Evidence().requirements.begin(),
+      p.scope.Evidence().requirements.end(), [](const auto& requirement) {
+        return !requirement.owner.family && !requirement.owner.member &&
+            requirement.kind == ClassSelfRequirementKind::kOuter;
+      });
+  if (root_outer && !result.bound_outer)
     std::cerr << "enclosure did not bind; cause "
               << static_cast<unsigned>(result.recovery->kind) << '\n';
-  Check(result.bound_outer == p.diagnostic.scope_view->outer);
-  Check(bool(p.initializer.tree.class_scope));
-  std::cout << "common initializer flow " << p.flow.has_value() << '\n';
-  Check(p.flow.has_value());
+  Check(result.bound_outer == root_outer);
   Check(result.recovery &&
         result.recovery->kind == ClassSelfInitializationError::kRecoveryGate &&
         result.recovery->projection ==
             ClassSelfInitializationFailure::Projection::
                 kClassInitializationPorts);
+  if (p.initializer_family.members.size() > 1) {
+    Check(p.family && p.family->writes && !p.flow);
+    const auto& family = *p.family;
+    Check(family.OwnerCount() == p.initializer_family.members.size());
+    const auto& root = family.members[family.root.value];
+    Check(root.tree.owner == owner && root.tree.class_scope && root.flow.original);
+    Check(root.tree.class_scope == layout->class_self->certificate);
+    for (std::size_t i = 1; i < family.members.size(); ++i) {
+      Check(family.members[i].tree.owner.value == owner.value + i && family.parents[i]);
+      Check(family.members[i].abi && family.members[i].sources);
+    }
+    Take<FamilyEnclosure>(VerifyFamilyEnclosure(family));
+    const auto json = ClassSelfInitializationJson(result);
+    const auto restored = ParseClassSelfInitialization(json);
+    Check(restored && ClassSelfInitializationJson(*restored) == json);
+    std::cout << "verified initializer family " << family.OwnerCount() << '\n';
+    return;
+  }
+  Check(p.initializer.tree.class_scope && p.flow);
   const auto json = ClassSelfInitializationJson(result);
   const auto parsed = ParseClassSelfInitialization(json);
   Check(parsed && ClassSelfInitializationJson(*parsed) == json);
@@ -357,6 +364,25 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
       const auto& original = stamp.family ? std::get<FamilyPreparation>(p.members.bodies[stamp.family-1]).Input()
                                           : p.initializer_family;
       const auto& g = original.members[stamp.member].function.Graph();
+      const auto& references = tree.class_scope->Scope().references;
+      const auto first = std::lower_bound(references.begin(), references.end(),
+          std::pair{stamp.family, stamp.member}, [](const auto& ref, const auto& key) {
+            return std::pair{ref.owner.family, ref.owner.member} < key;
+          });
+      for (auto at = first; at != references.end() && at->owner == stamp; ++at) {
+        const auto& ref = *at;
+        const auto placement = std::find_if(tree.operations.begin(), tree.operations.end(),
+            [&](const auto& item) { return item.operation == ref.guard; });
+        if (placement == tree.operations.end()) continue;
+        const auto* anchor = std::get_if<AnchorId>(&placement->node);
+        if (!anchor || member.flow.expressions[ref.read.value]) continue;
+        auto& elided = tree.anchors[anchor->value];
+        const auto origin = elided.origin;
+        elided.origin = {static_cast<std::uint32_t>(tree.origins.size())};
+        reject();
+        elided.origin = origin;
+        break;
+      }
       TreeCheckBudget selected({});
       auto view = Take<std::shared_ptr<const ClassInnerScopeProof>>(ClassInnerScopeProof::Select(
           tree.class_scope,stamp.family,stamp.member,g,selected));
@@ -406,7 +432,7 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
     layout->class_self->certificate=certificate;
     std::cout << "member inner scopes verified/mutated " << member_scopes << '\n';
   }
-  if (!layout->initializer->tree.captures.empty()) {
+  if (!layout->initializer->Tree().captures.empty()) {
     std::ostringstream detached;
     const auto printed=PrintClassTree(*layout,detached,{}, {},&globals);
     Check(std::holds_alternative<TreePrintFailure>(printed));

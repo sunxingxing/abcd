@@ -363,7 +363,15 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
         step(1); read(Take<ClassTreeContext>(ClassTreeContext::ResolveDefinedMember(file, header, index, lookup,
             roles, functions, creator, definition.site.definition, method.kind, identity, budget)));
       }
-    if (initializer) ++result.next_owner;
+    if (initializer) {
+      const auto self = creator.Self();
+      result.initializer_owners = self && self->initialization.Evidence().call == *initializer
+          ? self->initializer_family.members.size() : 1;
+      if (!result.initializer_owners || result.next_owner > UINT32_MAX ||
+          result.initializer_owners > std::uint64_t{UINT32_MAX} + 1 - result.next_owner)
+        throw ClassTreeFailure{Error::kResourceLimit};
+      result.next_owner += result.initializer_owners;
+    }
     if (result.next_owner > std::uint64_t{UINT32_MAX} + 1) throw ClassTreeFailure{Error::kResourceLimit};
     result.allocated_bytes = initial.bytes - budget.bytes; result.work = initial.work - budget.work;
     return result;
@@ -625,14 +633,14 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       if (initializer->creation != operation) return ClassTreeFailure{Error::kCreation};
       if (certified_initializer) {
         if (!tree.class_self || !tree.class_self->certificate ||
-            certified_initializer->tree.class_scope !=
+            certified_initializer->Tree().class_scope !=
                 tree.class_self->certificate ||
             certified_initializer->call != *initializer ||
-            certified_initializer->tree.owner != destination().first_owner ||
-            !certified_initializer->flow.original)
+            certified_initializer->Tree().owner != destination().first_owner ||
+            !certified_initializer->Flow().original)
           throw ClassTreeFailure{Error::kCreation};
         fields.emplace(std::move(*certified_initializer));
-        ++next_owner;
+        next_owner += fields->OwnerCount();
       } else {
         auto body = Take<ClassInitializerFunction>(ReadClassInitializerFunction(
             file, header, index, lookup, roles, functions, creator,

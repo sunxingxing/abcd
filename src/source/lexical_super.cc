@@ -85,7 +85,13 @@ class Check {
           for (const auto& omission : definition.omissions) Require(!omission, Error::kSuperReceiver);
           for (const auto& member : definition.bodies) if (member) add(*member);
         }
-        if (cls.initializer) AddTree(cls.initializer->tree, cls.initializer->flow.original.get());
+        if (cls.initializer) {
+          if (const auto* family = cls.initializer->Family()) {
+            for (const auto& member : family->members) {
+              budget_.Step(); AddTree(member.tree, member.flow.original.get());
+            }
+          } else AddTree(cls.initializer->Tree(), cls.initializer->Flow().original.get());
+        }
         if (cls.instance_fields) AddTree(cls.instance_fields->tree, cls.instance_fields->flow.original.get());
       }
     }

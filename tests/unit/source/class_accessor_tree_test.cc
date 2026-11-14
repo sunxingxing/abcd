@@ -440,8 +440,8 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       };
       const auto initializer_site = layout->initializer_site;
       layout->initializer_site.reset(); expect_coverage(); layout->initializer_site = initializer_site;
-      const auto body_method = layout->initializer->tree.method;
-      ++layout->initializer->tree.method.value; expect_coverage(); layout->initializer->tree.method = body_method;
+      const auto body_method = std::get<ClassStaticFields::Body>(layout->initializer->source).tree.method;
+      ++std::get<ClassStaticFields::Body>(layout->initializer->source).tree.method.value; expect_coverage(); std::get<ClassStaticFields::Body>(layout->initializer->source).tree.method = body_method;
       ++layout->initializer->call.method.value; expect_coverage(); --layout->initializer->call.method.value;
       auto composed = BuildRecordFamilyTrees(file, header, index, std::move(*self_family),
           {source.tree, flow, {}, {}, {}, abc::EntityOffset{kOwner}});

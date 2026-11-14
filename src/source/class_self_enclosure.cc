@@ -6,6 +6,7 @@
 #include "class_inner_scope.h"
 #include "class_self_deferred.h"
 #include "class_self_resource.h"
+#include "family_tree.h"
 #include "module_aliases.h"
 #include "tree_constants.h"
 #include "tree_structure.h"
@@ -327,7 +328,8 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     const analysis::ClassMethodSites& classes, ClassCreator creator,
     ClassSelfDeferred& p, ClassTree& layout, FunctionOwnerId syntax_owner,
     CaptureTree parent, const CaptureStorage* storage,
-    analysis::SemanticBudget budget, const ModuleEnclosure* module_enclosure) {
+    analysis::SemanticBudget budget, const ModuleEnclosure* module_enclosure,
+    const GlobalScope* globals) {
   auto result = p.diagnostic;
   Quota q(p, budget);
   q.failure.projection.reset();
@@ -342,6 +344,9 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     auto& tree = p.initializer.tree;
     q.Require(syntax_owner != parent.tree.owner, Error::kScope);
     const auto previous_owner = tree.owner;
+    const auto count = p.initializer_family.members.size();
+    q.Require(count && count - 1 <= UINT32_MAX - syntax_owner.value &&
+                  previous_owner == p.initializer_family.first_owner, Error::kScope);
     tree.owner = syntax_owner;
     for (auto& expression : tree.expressions) {
       q.Step();
@@ -351,7 +356,17 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
       } else if (auto* target = std::get_if<NewTargetExpr>(&expression.expression)) {
         q.Require(target->owner == previous_owner, Error::kScope);
         target->owner = syntax_owner;
+      } else if (auto* function = std::get_if<FunctionExpr>(&expression.expression)) {
+        q.Require(function->child.value > previous_owner.value &&
+                      function->child.value - previous_owner.value < count, Error::kScope);
+        function->child.value = syntax_owner.value + (function->child.value - previous_owner.value);
       }
+    }
+    for (auto& function : p.evaluation.functions) {
+      q.Step();
+      q.Require(function.child.value > previous_owner.value &&
+                    function.child.value - previous_owner.value < count, Error::kScope);
+      function.child.value = syntax_owner.value + (function.child.value - previous_owner.value);
     }
     // Bind references, never values: a still-uninitialized outer declaration
     // must throw natively when this initializer reads it.
@@ -454,27 +469,6 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
         Error::kCorrespondence);
     q.Account(verified);
     result.bound_outer = static_cast<std::uint32_t>(p.bindings.size());
-    // All raw self reads must resolve to the inner binding, including methods
-    // invoked re-entrantly during static initialization. An ordinary creator
-    // cache is initialized only after native ClassDefinitionEvaluation ends.
-    // Member owners are projected individually by FamilyTrees from this seal;
-    // initializer FunctionExprs still need a complete initializer-family owner.
-    for (std::uint32_t e = 0; e < tree.expressions.size(); ++e) {
-      q.Step();
-      const auto& expression = tree.expressions[e];
-      if (std::holds_alternative<FunctionExpr>(expression.expression)) {
-        q.failure.projection = ClassSelfInitializationFailure::Projection::kInitializerFamily;
-        q.failure.location = {};
-        q.failure.location.method = tree.method;
-        q.failure.location.expression = ExprId{e};
-        q.failure.read.reset(); q.failure.guard.reset();
-        if (const auto* site = std::get_if<OriginalSite>(&tree.origins[expression.origin.value])) {
-          q.failure.location.pc = site->original.value_or(site->pc);
-          q.failure.location.working_pc = site->pc;
-        }
-        q.Require(false, Error::kScope);
-      }
-    }
     tree.class_scope = q.Take<std::shared_ptr<const ClassInnerScopeProof>>(
         ClassInnerScopeProof::Build(input, p.initialization.Evidence(), q.left),
         Error::kCorrespondence);
@@ -507,7 +501,26 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
         Error::kCorrespondence);
     q.Admit(semantics.allocated_bytes);
     q.Step(semantics.work);
-    p.flow.emplace(std::move(semantics.flow));
+    if (count == 1) {
+      p.flow.emplace(std::move(semantics.flow));
+    } else {
+      // Only syntax-owner IDs move. Keep the original work graphs, capture
+      // witnesses and module parent at the verified initialization occurrence.
+      const ClassInitializerFamilyRoot root{*tree.class_scope, creator, p.context, layout.name};
+      const auto record = p.initializer_family.members.front().function.Record();
+      auto built = BuildClassInitializerFamilyTrees(f, h, i, p.initializer_family,
+          FamilyMember{std::move(tree), std::move(semantics.flow), {}, {}, {}, record}, root,
+          q.left, module_enclosure ? &module_enclosure->Context() : nullptr,
+          module_enclosure ? module_enclosure->Owner() : ModuleOwnerId{}, l, globals);
+      q.failure.projection = ClassSelfInitializationFailure::Projection::kInitializerFamily;
+      if (const auto* refused = std::get_if<FamilyTreeFailure>(&built)) {
+        q.failure.location = {};
+        q.failure.location.method = refused->method;
+      }
+      p.family.emplace(q.Take<ConstructedFamily>(std::move(built), Error::kCorrespondence));
+      q.Admit(p.family->allocated_bytes); q.Step(p.family->work);
+      q.Require(p.family->OwnerCount() == count, Error::kScope);
+    }
     result.recovery->projection =
         ClassSelfInitializationFailure::Projection::kClassInitializationPorts;
     result.recovery->location = OperationLocation(

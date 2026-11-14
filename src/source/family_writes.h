@@ -6,6 +6,14 @@
 #include "phased_capture_cells.h"
 
 namespace abcd::source {
+// The initializer's original ports, external captures and flow were checked
+// by BindDeferredClassSelf. Descendants must still pass the family census.
+struct ClassInitializerFamilyRoot {
+  const ClassInnerScopeProof& scope;
+  ClassCreator creator;
+  const FunctionContext& context;
+  std::u16string_view name;
+};
 enum class FamilyWriteError : std::uint8_t {
   kOwner, kCoverage, kDomain, kStore, kCapture, kResourceLimit, kWorkLimit
 };
@@ -72,7 +80,8 @@ struct ClassRootWriteInput {
 [[nodiscard]] std::variant<FamilyWrites, FamilyWriteFailure> VerifyFamilyWrites(
     const abc::MetadataIndex& index, const FileFamily& inputs,
     const ConstructedFamily& trees, analysis::SemanticBudget budget = {}, const abc::MethodLookup* lookup = nullptr,
-    const ClassRootWriteInput* external = nullptr);
+    const ClassRootWriteInput* external = nullptr,
+    const ClassInitializerFamilyRoot* initializer = nullptr);
 [[nodiscard]] std::variant<FamilyWrites, FamilyWriteFailure> VerifyFamilyWrites(
     const abc::MetadataIndex& index, std::span<const FamilyWriteInput> inputs,
     const ConstructedFamily& trees, analysis::SemanticBudget budget = {});

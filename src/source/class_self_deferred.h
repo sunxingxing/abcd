@@ -6,9 +6,9 @@
 namespace abcd::source {
 // The early reader has no creator syntax. Retain its sealed ORIGINAL inputs
 // until the common class preparation has the actual CaptureTree. Retained
-// families are raw-analysis snapshots only: their early module-parent inputs
-// must not be dereferenced or passed to PreparedFamily::Finish after a creator
-// moves. Finishing still uses freshly prepared families under the real creator.
+// families retain raw evidence until enclosure. A creator can move between
+// discovery and binding, so tree construction must use the current creator
+// when rechecking borrowed module-parent evidence.
 struct ClassSelfDeferred {
   FunctionContext context;
   FileFamily initializer_family;
@@ -23,6 +23,7 @@ struct ClassSelfDeferred {
   ClassSelfInitializationCost enclosure_cost;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  std::optional<ConstructedFamily> family;
 };
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyDeferredClassSelf(const corpus::AbcFile&, const abc::Header&,
@@ -45,6 +46,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::ClassMethodSites&, ClassCreator, ClassSelfDeferred&,
     ClassTree&, FunctionOwnerId, CaptureTree, const CaptureStorage*,
-    analysis::SemanticBudget = {}, const ModuleEnclosure* = nullptr);
+    analysis::SemanticBudget = {}, const ModuleEnclosure* = nullptr,
+    const GlobalScope* = nullptr);
 }  // namespace abcd::source
 #endif

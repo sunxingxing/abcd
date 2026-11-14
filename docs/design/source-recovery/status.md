@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 静态初始化器闭包与类名读取（2026-11-14）
+
+- 静态初始化器按真实函数族保留语法所有者。根节点沿用类初始化端口、原图
+  和 native static 字段/块语法，子函数统一验证捕获、ABI、原始写入及义务。
+  跨静态字段和块的局部绑定由实际打印作用域检查。子函数的源码位置进入
+  类打印内部映射，记录导出器的 descendant method map 仍是部分覆盖。
+- `copies`、`throwing` 和新增 `initializer_nested` 完整输出。后者实际执行
+  两层箭头函数，对照类名与外层参数捕获。类成员中 `void C` 丢弃读取也恢复，
+  仅接受已有 cell/逃逸数据流证明的消除，核对原读取和 guard 的两个锚点。
+  类源码集成共 11 个完整样例、44 项 Node 执行对照，`outer_tdz` 仍拒绝。
+- 定向 big.abc 28 条仍为 **26 完整 / 2 拒绝**。既有 26 份完整源码逐字节
+  一致，15 份 mjs 通过 Node --check。WindowSizeClass 已通过 4388742
+  `kInitializerFamily`，后续方法 4388495 PC230 的成员读取仍未连到最终
+  AST。最小实编译复例为 `return a.x !== b.x || a.y?.z !== b.y?.z`，
+  default 和 O0 均复现。跟踪显示主 selection 已登记两条 scoped
+  `arm_prefixes`，这些前缀的表达式没有被实际选中树消费。应在共同
+  selection 计划中核对惰性位置、可用性、getter 次序和异常边。
+  Network（4421034）仍在 4422701 PC366，待跨模块 live binding 证明。
+- 构建通过，固定编译套件 36/36（68.878s），相关 CTest 22/23。
+  `nested_members_800` 在族 enclosure 达内存额度，
+  冻结旧 CLI 对同一 ABC 也报 `FamilyEnclosureError:kResourceLimit`。
+  新增 200/201/400/800 字段闭包探针，前三项完整并通过 Node，800 项
+  返回打印资源失败。全量 big/语料/RSS 仍暂停。
+- 证据目录 `build/review/codex-initializer-family/`，包含
+  `verified-comparison.json`、`ctest-verified.log`、`fixed-verified.log`、
+  `scaling/summary.json`、`scale-baseline/manifest.json`、
+  `member-throwing-anchors.log` 和 `window-orphan-tree.log`。
+
 ## 静态字段接收者与初始化器所有者（2026-11-14）
 
 - WindowSizeClass（4388169）的 initializer 4388742 已通过 PC15 处的

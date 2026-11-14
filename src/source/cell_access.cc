@@ -106,8 +106,8 @@ SourceCells AnalyzeSourceCells(const FunctionTree& tree,TreeCheckBudget& budget)
         for(const auto& member:definition.members)family(member,id,definition);
         for(const auto& site:definition.definitions)for(const auto& body:site.bodies)family(body,id,definition);
         if(definition.initializer){
-          complete&=definition.initializer->tree.recovery_issues.empty();
-          for(const auto& alias:definition.initializer->tree.captures){budget.Step();if(alias.target.owner==tree.owner)capture(id,alias.target.symbol);}
+          complete&=definition.initializer->Tree().recovery_issues.empty();
+          for(const auto& alias:definition.initializer->Tree().captures){budget.Step();if(alias.target.owner==tree.owner)capture(id,alias.target.symbol);}
         }
       }
     }

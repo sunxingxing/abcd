@@ -881,7 +881,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           for (const auto& gap : site.omissions) if (gap) append(*gap);
           for (const auto& member : site.bodies) if (member) queue_family(member->Family());
         }
-        if (definition.initializer) queue_tree(definition.initializer->tree);
+        if (definition.initializer) {
+          if (const auto* family = definition.initializer->Family()) queue_family(*family);
+          else queue_tree(definition.initializer->Tree());
+        }
       }
     }
     // The immutable root/family and class owners were retained above. This
