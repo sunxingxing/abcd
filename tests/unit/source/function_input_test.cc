@@ -598,6 +598,59 @@ void CellDefaultDiscovery() {
   std::get<ValueBinary>(changed.ops[candidate.comparison.value].operation).op = BinaryOperator::kStrictNotEqual;
   test::Check(std::get<CellDefaults>(FindCellDefaults(changed, *values.cells, parameters, 0)).candidates.empty());
 }
+void SignatureCreationCapture(bool captured) {
+  // Same pinned dynamic-12.0.6 instruction encoding as CellDefaultDiscovery;
+  // derive the branch displacement from the emitted fixture, not a production shape.
+  constexpr std::uint8_t kSave=0x61,kUndefined=0x00,kStrictEqual=0x28,kJumpIfFalse=0x4f;
+  std::vector<std::uint8_t> code{kPush,1,kLoad,1,kStoreCell,0,kReadCell,0,kSave,0,
+      kUndefined,kStrictEqual,0,0,kJumpIfFalse,0};
+  const auto branch=code.size()-2;
+  code.insert(code.end(),{kFunction,0,0,0,0,kStoreCell,0});
+  code[branch+1]=static_cast<std::uint8_t>(code.size()-branch);
+  code.insert(code.end(),{kReadCell,0,kReturn});
+  const auto body=test::Body(code);
+  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(1,1,{false,false,false,false}));
+  const auto parent=std::get<FunctionInput>(FunctionInput::Build(Identity(),kParent,kRecord,body,frame,InputCaptureMode::kConditional));
+  auto values=std::get<FunctionValues>(BuildFunctionValues(parent,body,frame));
+  const auto parameters=std::get<ParameterPlan>(BuildParameterPlan(values.graph,1));
+  auto projected=DefaultBody::BuildCellParameter(values.graph,*values.environments,*values.cells,parameters,0);
+  test::Check(std::holds_alternative<DefaultBody>(projected));const auto& residual=std::get<DefaultBody>(projected);
+  const auto site=parent.Children()[0];const auto creation=Creation(parent,site);
+  const auto child_body=captured?test::Body({kReadCell,0,kReturn}):test::Body({kReturnUndefined});
+  const auto child=Input(kChild,child_body);
+  const auto child_values=std::get<FunctionValues>(BuildFunctionValues(child,child_body,Frame()));
+  values.graph=residual.Graph();
+  values.environments=std::get<ValueEnvironments>(BuildValueEnvironments(values.graph));
+  values.cells=std::get<CellPlan>(BuildCellPlan(values.graph,*values.environments));
+  const CaptureFunction parent_work{parent,values,nullptr,nullptr,&residual};
+  const CaptureFunction child_work{child,child_values};
+  auto result=BindCaptureCells(Index(),parent_work,child_work,site,creation);
+  test::Check(std::holds_alternative<CaptureCells>(result));const auto& cells=std::get<CaptureCells>(result);
+  test::Check(cells.creation==residual.CreationAt(site)->creation&&cells.targets.size()==(captured?1U:0U));
+  const auto verified=VerifyCaptureCells(Index(),parent_work,child_work,site,creation,cells);
+  test::Check(std::holds_alternative<std::uint64_t>(verified));
+  SemanticBudget exact;exact.work=std::get<std::uint64_t>(verified);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyCaptureCells(Index(),parent_work,child_work,site,creation,cells,exact)));
+  --exact.work;test::Check(std::get<CaptureCellFailure>(VerifyCaptureCells(Index(),parent_work,child_work,site,creation,cells,exact))==CaptureCellError::kWorkLimit);
+  const auto binding=std::get<CapturedFunctionBinding>(BindCaptureEvaluation(Index(),parent_work,child_work,site,creation,cells,{0},{1}));
+  test::Check(binding.binding.creation==cells.creation&&binding.binding.captures.size()==cells.targets.size());
+  if(captured) {
+    const auto target=std::get<ParentCell>(cells.targets[0].target).cell;
+    const auto& destination=residual.ParameterCommits()[0].destination;
+    test::Check(FindCell(*values.cells,AllocatedCell{destination.allocation,destination.slot})==target);
+  }
+  auto missing=parent_work;missing.defaults=nullptr;
+  test::Check(std::get<CaptureCellFailure>(BindCaptureCells(Index(),missing,child_work,site,creation))==CaptureCellError::kCreation);
+  auto forged=creation;++forged.creation.method.value;
+  test::Check(std::get<CaptureCellFailure>(VerifyCaptureCells(Index(),parent_work,child_work,site,forged,cells))==CaptureCellError::kCreation);
+  auto wrong=cells;++wrong.parent_revision.value;
+  test::Check(std::get<CaptureCellFailure>(VerifyCaptureCells(Index(),parent_work,child_work,site,creation,wrong))==CaptureCellError::kRevision);
+  auto& tombstone=values.graph.ops[cells.creation.value];tombstone.normal=LanguageEffect::kAllocation;
+  test::Check(std::get<CaptureCellFailure>(VerifyCaptureCells(Index(),parent_work,child_work,site,creation,cells))==CaptureCellError::kCreation);
+  tombstone.normal=LanguageEffect::kNone;
+  ++values.graph.revision.value;
+  test::Check(std::get<CaptureCellFailure>(VerifyCaptureCells(Index(),parent_work,child_work,site,creation,cells))==CaptureCellError::kRevision);
+}
 void CreationEvaluation(bool pop) {
   std::vector<std::uint8_t> code{kPush, 1, kFunction, 0, 0, 0, 0};
   if (pop) code.push_back(kPop);
@@ -635,5 +688,6 @@ int main() { StringCellDefault(); MethodCaptureCorrespondence();
   ForwardingAndChildren();
   ClosedAdmission();
   CreationEvaluation(false); CreationEvaluation(true);
+  SignatureCreationCapture(false); SignatureCreationCapture(true);
   CellDefaultDiscovery();
 }

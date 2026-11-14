@@ -109,6 +109,10 @@ class DefaultBody {
   std::span<const SignatureCapture> SignatureCaptures() const { return captures_; }
   std::span<const analysis::ValueExceptionalExit> SignatureExceptions() const { return exceptions_; }
   std::span<const SignatureCreation> SignatureCreations() const { return creations_; }
+  // Original environment IDs belong only to this retained creation view.
+  // Resolve them through its allocation OpIds before looking up residual cells.
+  const analysis::ValueEnvironments* CreationEnvironments() const { return creation_environments_ ? &*creation_environments_ : nullptr; }
+  std::span<const analysis::OpId> CreationAllocations() const { return creation_allocations_; }
   const SignatureCreation* CreationAt(analysis::InstructionId) const;
   const SignatureCapture* CaptureAt(analysis::InstructionId) const;
   const SignatureCapture* CaptureParameter(std::uint32_t) const;
@@ -154,6 +158,8 @@ class DefaultBody {
   std::vector<SignatureCapture> captures_;
   std::vector<SignatureCreation> creations_;
   std::vector<std::uint32_t> creation_sites_;
+  std::optional<analysis::ValueEnvironments> creation_environments_;
+  std::vector<analysis::OpId> creation_allocations_;
   std::vector<InitializedParameterCommit> commits_;
   std::vector<std::uint32_t> capture_sites_;
   std::vector<analysis::ValueExceptionalExit> exceptions_;

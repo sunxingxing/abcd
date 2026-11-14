@@ -213,6 +213,10 @@ void CreationResidualMutations() {
   accept();
   auto& tombstone=graph.ops[creation.creation.value];tombstone.normal=LanguageEffect::kAllocation;reject();tombstone.normal=LanguageEffect::kNone;
   accept();Check(!body.CreationAt({static_cast<std::uint32_t>(g.input.sites.size())}));
+  auto& environment=const_cast<ValueEnvironments&>(*body.CreationEnvironments());
+  ++environment.revision.value;reject();--environment.revision.value;
+  auto& allocation=const_cast<OpId&>(body.CreationAllocations()[0]);const auto original_allocation=allocation;
+  allocation=body.ParameterCommits()[0].store;reject();allocation=original_allocation;accept();
   auto mismatched=g;mismatched.input.sites[saved.site.value]=body.ParameterCommits()[0].store;
   Input mismatched_input(mismatched,2);
   Check(std::get<DefaultBodyError>(DefaultBody::BuildCellParameter(mismatched,mismatched_input.environments,mismatched_input.cells,mismatched_input.parameters,0))==DefaultBodyError::kOrigin);
