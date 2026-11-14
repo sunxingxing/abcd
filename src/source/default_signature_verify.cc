@@ -3,6 +3,7 @@
 #include <stdexcept>
 
 #include "default_signature.h"
+#include "default_functions.h"
 #include "parameter_expression_tree.h"
 #include "tree_checks.h"
 #include "tree_flow.h"
@@ -55,6 +56,9 @@ class SignatureCheck {
       Require(expected_capture->value < tree_.symbols.size() &&
           tree_.symbols[expected_capture->value].kind == BindingKind::kCapture, Error::kContext);
     }
+    const auto functions = IndexSignatureFunctions(body_,
+        capture_ ? capture_->functions : std::span<const SignatureFunctionBinding>{}, tree_.parameters.size(), budget_);
+    std::vector<std::optional<SymbolId>> function_cells;
     std::vector<std::optional<SymbolId>> joint_symbols;
     if(body_.CellParameters()) {
       budget_.Array(joint_symbols,tree_.parameters.size());
@@ -66,8 +70,8 @@ class SignatureCheck {
       }
       const auto cost=std::get<CellParameterDefaultCost>(source);budget_.Admit(cost.allocated_bytes,1);budget_.Step(cost.work);
       Require(capture_&&capture_->evaluation.cells,Error::kContext);
-      const auto flow=VerifyTreeFlow(graph,capture_->control,capture_->evaluation,tree_,budget_.Remaining());
-      const auto* proof=std::get_if<TreeFlow>(&flow);
+      auto flow=VerifyTreeFlow(graph,capture_->control,capture_->evaluation,tree_,budget_.Remaining());
+      auto* proof=std::get_if<TreeFlow>(&flow);
       if(!proof){const auto error=std::get<TreeFlowError>(flow);throw error==TreeFlowError::kResourceLimit?Error::kResourceLimit:error==TreeFlowError::kWorkLimit?Error::kWorkLimit:Error::kContext;}
       budget_.Admit(proof->allocated_bytes,1);budget_.Step(proof->work);
       for(const auto& item:body_.SignatureCaptures()) {
@@ -77,11 +81,16 @@ class SignatureCheck {
         const auto symbol=*proof->cells[cell->value];
         Require(symbol.value<tree_.symbols.size()&&tree_.symbols[symbol.value].kind==BindingKind::kCapture,Error::kContext);
         Require(tree_.parameters[item.parameter].symbol!=symbol,Error::kContext);
-        const auto& d=body_.CellParameters()->Defaults()[&item-body_.SignatureCaptures().data()];
+        const auto defaults = body_.CellParameters()->Defaults();
+        const auto found = std::lower_bound(defaults.begin(), defaults.end(), item.parameter,
+            [&](const auto& entry, auto parameter) { budget_.Step(); return entry.parameter < parameter; });
+        Require(found != defaults.end() && found->parameter == item.parameter, Error::kContext);
+        const auto& d = *found;
         const auto local=FindCell(capture_->evaluation.cells->cells,AllocatedCell{d.destination.allocation,d.destination.slot});
         Require(local&&local->value<proof->cells.size()&&proof->cells[local->value]&&*proof->cells[local->value]!=symbol,Error::kContext);
         joint_symbols[item.parameter]=symbol;
       }
+      if (!functions.empty()) function_cells = std::move(proof->cells);
     }
     std::vector<const DefaultInitializer*> formals;
     std::vector<std::optional<ParameterId>> operations;
@@ -104,7 +113,16 @@ class SignatureCheck {
       const auto id = *parameter.initializer;
       const auto& node = tree_.expressions[id.value]; // Structure verified first.
       const auto* literal = std::get_if<TreeLiteral>(&node.expression);
-      if (formals[i]->text) {
+      if (i < functions.size() && functions[i]) {
+        const auto& binding = functions[i]->binding;
+        const auto* function = std::get_if<FunctionExpr>(&node.expression);
+        Require(function && function->child == binding.child && function->captures.count == binding.captures.size(), Error::kContext);
+        for (std::size_t c = 0; c < binding.captures.size(); ++c) {
+          budget_.Step(); const auto cell = binding.captures[c];
+          Require(cell.value < function_cells.size() && function_cells[cell.value] &&
+              tree_.closure_captures[function->captures.first + c] == *function_cells[cell.value], Error::kContext);
+        }
+      } else if (formals[i]->text) {
         Require(capture_ && capture_->constants && formals[i]->initializer.value < capture_->constants->operations.size(), Error::kLiteral);
         const auto* expected = std::get_if<TextId>(&capture_->constants->operations[formals[i]->initializer.value]);
         const auto* text = literal ? std::get_if<TextId>(literal) : nullptr;
@@ -173,7 +191,7 @@ class SignatureCheck {
 std::variant<DefaultSignatureProof, DefaultSignatureError> VerifyDefaultSignature(
     const DefaultBody& body, const FunctionTree& tree, analysis::SemanticBudget budget, const DefaultSignatureContext* capture) {
   try {
-    Require(body.SignatureCreations().empty() && (!capture || capture->functions.empty()), Error::kContext);
+    Require(body.SignatureCreations().empty() ? (!capture || capture->functions.empty()) : capture != nullptr, Error::kContext);
     Require(tree.value_revision == body.Graph().revision && tree.cfg_revision == body.Graph().cfg_revision,
             Error::kRevision);
     const auto structure = VerifyTreeStructure(tree, budget);

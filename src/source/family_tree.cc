@@ -1008,8 +1008,8 @@ class FamilyTrees {
             }
             // A signature-owned creation must be rebound using its original
             // environment and consumed by the signature, not a removed body op.
-            // Keep publication gated until signature syntax and parameter scope
-            // are independently verified; storage/binding partition is not enough.
+            // Keep publication gated until retained invocation events and shared
+            // parameter scope are verified; signature syntax alone is not enough.
             if (const auto& pending = std::get<DefaultBody>(joint); !pending.SignatureCreations().empty()) {
               Admit(pending.AllocatedBytes(), 1); Step(pending.Work());
               goto length_marker;

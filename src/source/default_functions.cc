@@ -71,6 +71,27 @@ void Equal(const FunctionBinding& source, const FunctionBinding& target, TreeChe
   }
 }
 }  // namespace
+std::vector<const SignatureFunctionBinding*> IndexSignatureFunctions(
+    const DefaultBody& owner, std::span<const SignatureFunctionBinding> functions,
+    std::size_t formal_count, TreeCheckBudget& budget) {
+  Require(functions.size() == owner.SignatureCreations().size());
+  std::vector<const SignatureFunctionBinding*> result;
+  if (functions.empty()) return result;
+  budget.Array(result, formal_count);
+  for (std::size_t i = 0; i < functions.size(); ++i) {
+    budget.Step(); const auto& function = functions[i];
+    Require(function.parameter.value < result.size() && !result[function.parameter.value]);
+    Require(function.binding.property == analysis::kNoLiteralProperty &&
+            (!i || functions[i - 1].binding.Key() < function.binding.Key()));
+    result[function.parameter.value] = &function;
+  }
+  for (const auto& creation : owner.SignatureCreations()) {
+    budget.Step(); Require(creation.parameter < result.size());
+    const auto* function = result[creation.parameter];
+    Require(function && function->binding.creation == creation.creation);
+  }
+  return result;
+}
 std::variant<DefaultFunctions, DefaultSignatureError> PartitionDefaultFunctions(
     const DefaultBody& owner, std::span<const FunctionBinding> bindings, analysis::SemanticBudget limit) {
   try {

@@ -359,6 +359,104 @@ void Signature(unsigned count=2) {
   auto exceptions=body.SignatureExceptions();auto& exit=const_cast<ValueExceptionalExit&>(exceptions[0]);exit.handler=ValueHandler{{},{0}};
   Check(std::holds_alternative<CellParameterDefaultFailure>(body.VerifyCellParameterSource({})));
 }
+enum class DefaultCapture { kNone, kOuter, kBodyLocal };
+void FunctionSignature(unsigned count, bool mixed, DefaultCapture captured) {
+  auto g = Chain(count, true, true, Adverse::kNone, true, true, mixed);
+  Input input(g, count);
+  const auto body = std::get<DefaultBody>(DefaultBody::BuildCellParameter(
+      g, input.environments, input.cells, input.parameters, 0));
+  std::vector<IncomingCell> entries;
+  for (const auto& capture : body.SignatureCaptures()) entries.push_back(capture.storage);
+  std::vector<CellStorage> demands;
+  if (captured == DefaultCapture::kOuter) demands.push_back(IncomingCell{{0}, {0}});
+  auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(body.Graph(), {},
+      IncomingCells::kConditional, {}, {}, {}, {}, ClosureWrites::kLanguage, {}, {}, entries,
+      nullptr, {}, {}, nullptr, {}, {}, demands));
+  auto control = std::get<ControlPlan>(BuildControlPlan(body.Graph()));
+  FunctionSyntax syntax{{}, {1}, {1}, CallableKind::kFunction, Strictness::kStrict};
+  for (unsigned i = 0; i < count; ++i) {
+    syntax.parameters.push_back({NameId{i}, NameEvidence::kDebugRange});
+    std::u16string name = u"p"; for (char c : std::to_string(i)) name.push_back(c);
+    syntax.names.push_back(name);
+  }
+  if (!entries.empty() || !demands.empty()) {
+    const auto cell = FindCell(evaluation.cells->cells, IncomingCell{{0}, {0}}); Check(cell.has_value());
+    syntax.captures.push_back({*cell, {{0}, {0}}, NameId{count}});
+    syntax.names.push_back(u"outer");
+  }
+  const auto name_count = static_cast<std::uint32_t>(syntax.names.size());
+  std::vector<ExpressionConstant> constants(body.Graph().ops.size());
+  auto built = BuildFunctionTree(body.Graph(), control, evaluation, std::move(syntax), {constants, name_count});
+  Check(std::holds_alternative<ConstructedFunction>(built));
+  auto tree = std::get<ConstructedFunction>(std::move(built)).tree;
+  std::vector<FunctionBinding> bindings;
+  for (const auto& creation : body.SignatureCreations()) {
+    FunctionBinding binding{creation.creation, {creation.parameter + 2}};
+    if (captured != DefaultCapture::kNone) {
+      const CellStorage storage = captured == DefaultCapture::kOuter ? CellStorage{IncomingCell{{0}, {0}}} : CellStorage{AllocatedCell{{0}, {0}}};
+      const auto cell = FindCell(evaluation.cells->cells, storage); Check(cell.has_value());
+      binding.captures.push_back(*cell);
+    }
+    bindings.push_back(std::move(binding));
+  }
+  std::sort(bindings.begin(), bindings.end(), [](const auto& a, const auto& b) { return a.Key() < b.Key(); });
+  const auto partition = std::get<DefaultFunctions>(PartitionDefaultFunctions(body, bindings));
+  DefaultSignatureContext context{control, evaluation, nullptr, nullptr, partition.signature};
+  const auto residual_tree = tree;
+  const auto signature = BuildDefaultSignature(body, tree, {}, &context);
+  if (captured == DefaultCapture::kBodyLocal) {
+    Check(std::get<DefaultSignatureError>(signature) == DefaultSignatureError::kStructure);
+    return;
+  }
+  if (const auto* error = std::get_if<DefaultSignatureError>(&signature)) std::cerr << "function signature " << static_cast<unsigned>(*error) << '\n';
+  Check(std::holds_alternative<DefaultSignatureProof>(signature));
+  Check(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body, tree, {}, &context)));
+  const auto& first = partition.signature.front();
+  const auto expression = *tree.parameters[first.parameter.value].initializer;
+  const auto& function = std::get<FunctionExpr>(tree.expressions[expression.value].expression);
+  Check(function.child == first.binding.child && function.captures.count == first.binding.captures.size());
+  auto wrong = tree; ++std::get<FunctionExpr>(wrong.expressions[expression.value].expression).child.value;
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, wrong, {}, &context)));
+  wrong = tree; wrong.expressions[expression.value].expression = TreeLiteral{UndefinedLiteral{}};
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, wrong, {}, &context)));
+  auto incorrect = partition.signature; ++incorrect[0].binding.creation.value;
+  auto wrong_context = context; wrong_context.functions = incorrect;
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &wrong_context)));
+  incorrect = partition.signature; incorrect[0].parameter = {count};
+  wrong_context.functions = incorrect;
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &wrong_context)));
+  auto missing = context; missing.functions = {};
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &missing)));
+  auto duplicate = partition.signature; duplicate.push_back(duplicate.front());
+  auto extra = context; extra.functions = duplicate;
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &extra)));
+  if (captured == DefaultCapture::kOuter) {
+    incorrect = partition.signature;
+    const auto local = FindCell(evaluation.cells->cells, AllocatedCell{{0}, {0}}); Check(local.has_value());
+    incorrect[0].binding.captures[0] = *local; wrong_context.functions = incorrect;
+    Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &wrong_context)));
+    wrong = tree; wrong.closure_captures[function.captures.first] = tree.parameters[0].symbol;
+    Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, wrong, {}, &context)));
+  }
+  auto semantics = VerifyTreeSemantics(body.Graph(), control, evaluation, tree, {constants, name_count});
+  Check(std::holds_alternative<TreeSemantics>(semantics));
+  auto flow = std::move(std::get<TreeSemantics>(semantics).flow);
+  // Signature syntax does not grant the still-unimplemented retained event proof.
+  Check(std::holds_alternative<DefaultSignatureError>(RetainParameterDefaults(body, tree, flow, context, {})));
+  auto exact_tree = residual_tree;
+  SemanticBudget exact; exact.work = std::get<DefaultSignatureProof>(signature).work;
+  Check(std::holds_alternative<DefaultSignatureProof>(BuildDefaultSignature(body, exact_tree, exact, &context)));
+  exact_tree = residual_tree; --exact.work;
+  Check(std::get<DefaultSignatureError>(BuildDefaultSignature(body, exact_tree, exact, &context)) == DefaultSignatureError::kWorkLimit);
+  const auto verified = std::get<DefaultSignatureProof>(VerifyDefaultSignature(body, tree, {}, &context));
+  exact = {}; exact.work = verified.work;
+  Check(std::holds_alternative<DefaultSignatureProof>(VerifyDefaultSignature(body, tree, exact, &context)));
+  --exact.work;
+  Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(body, tree, exact, &context)) == DefaultSignatureError::kWorkLimit);
+  exact = {}; exact.bytes = 0; exact_tree = residual_tree;
+  Check(std::get<DefaultSignatureError>(BuildDefaultSignature(body, exact_tree, exact, &context)) == DefaultSignatureError::kResourceLimit);
+  Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(body, tree, exact, &context)) == DefaultSignatureError::kResourceLimit);
+}
 void Json() {
   auto g=Chain(1);Input in(g,1);
   const auto diagnosis=DiagnoseCellParameterDefaults(g,in.environments,in.cells,in.parameters,0,{777},{});
@@ -398,4 +496,10 @@ void Json() {
   }
 }
 }
-int main(){static_assert(!std::is_default_constructible_v<CellParameterDefaultProof>);Scale();Variants();FunctionDefaults();CreationResidualMutations();Mutations();Residual();Signature();for(unsigned n:{200U,201U,400U,800U})Signature(n);Json();}
+int main(){
+  for (auto n : {2U, 200U, 201U, 400U, 800U}) FunctionSignature(n, false, DefaultCapture::kNone);
+  FunctionSignature(2, true, DefaultCapture::kNone);
+  FunctionSignature(2, true, DefaultCapture::kOuter);
+  FunctionSignature(2, false, DefaultCapture::kOuter);
+  FunctionSignature(2, false, DefaultCapture::kBodyLocal);
+static_assert(!std::is_default_constructible_v<CellParameterDefaultProof>);Scale();Variants();FunctionDefaults();CreationResidualMutations();Mutations();Residual();Signature();for(unsigned n:{200U,201U,400U,800U})Signature(n);Json();}

@@ -4,6 +4,12 @@
 #include "default_signature.h"
 
 namespace abcd::source {
+class TreeCheckBudget;
+// Exact occurrence/parameter association; capture scopes remain tree obligations.
+std::vector<const SignatureFunctionBinding*> IndexSignatureFunctions(
+    const DefaultBody&, std::span<const SignatureFunctionBinding>,
+    std::size_t formal_count, TreeCheckBudget&);
+
 struct DefaultFunctions {
   std::vector<FunctionBinding> body;
   std::vector<SignatureFunctionBinding> signature;
