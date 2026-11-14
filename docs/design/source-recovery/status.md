@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## WindowManager 静态成员覆盖完整输出（2026-11-14）
+
+- WindowManager（4387579）完整输出；28 条既定目标现 23 完整 / 5 拒绝，
+  原有 22 份完整源码逐字节不变。12 份 mjs 经 Node --check；新增输出是
+  ets，不冒称 Node 或 ArkTS 编译验证通过。全量 big/RSS 与暂停语料未恢复。
+- ProjectClassDefinitions 的私有 own 定义覆盖分析扩展到静态构造函数对象。
+  实际存储身份、支配、效果/异常顺序、逃逸检查保持原样；class + placement
+  + key 分组分别保存静态与原型的键插入顺序。后续 DefinedMemberContext
+  仍校验真实名字并拒绝静态 prototype/name/length 及 constructor；条件性
+  移动证明不能独立发布源码。没有样本名、opcode 序列或固定图形分支。
+- class_overload_writes default/O0 同时包含同名静态/原型成员与 try 内类；
+  每配置 152 项独立源码运行观察、4 个源码变异通过。冻结旧 CLI 对两配置
+  均拒绝。原生覆盖静态/原型 1/200/201/400/800、寄存器复制、块拆分、
+  精确及少一预算、提前观察/逃逸、错键和键顺序反例；另验保留键拒绝与合法
+  改名正例。未使用读取会暂被解释为条件性 prototype occurrence，负例将
+  读取结果发布到模块以证明真实可观察性；真实名字仍由源码上下文验证。
+- 固定编译套件 32/32（61.309s）；相关 CTest 3/3（8.30s），包括新增
+  big_class_overwrites_test 的固定 hash 单记录完整输出检查。样本缩进整理
+  后重编并重跑其差分测试；不将源码 oracle 与真实应用运行等同。
+- 证据 build/review/codex-class-initializer-next/：fixed-final.log、
+  fixture-final.log、fixture-before.json、ctest-final.log、record-before.log、
+  final-batch/comparison.json。剩余为 WindowSizeClass、XRiver、
+  WakeSchemeInterceptor、antuser_platform/Index、Network；总目标未完成。
+
 ## ReportActive 的 await 字面量完整输出（2026-11-14）
 
 - ReportActive（4424195）完整输出，28 条定向记录现 22 完整 / 6 拒绝，

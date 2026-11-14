@@ -12,6 +12,9 @@ class Model {
   get state() { return 1; }
   run(value) { return [this, value]; }
   other() { return 2; }
+  static get state() { return 3; }
+  static run(value) { return [this, value]; }
+  static other() { return 4; }
 }
 function observe(C) {
   const rows = [], object = {};
@@ -33,6 +36,22 @@ function observe(C) {
     first.run !== C.prototype, Reflect.ownKeys(first), C.prototype.run.prototype === undefined]);
   try { Reflect.construct(C.prototype.run, []); rows.push('constructible'); }
   catch (error) { rows.push(error.name); }
+  rows.push(Reflect.ownKeys(C));
+  for (const key of ['state', 'run', 'other']) {
+    const d = Object.getOwnPropertyDescriptor(C, key);
+    rows.push(d && [key, d.enumerable, d.configurable, d.writable, typeof d.get,
+      typeof d.set, typeof d.value, d.value?.name, d.value?.length]);
+  }
+  for (const value of [undefined, null, false, 0, -0, NaN, 'text', object])
+  for (const receiver of [undefined, null, object, C]) {
+    try {
+      const result = Reflect.apply(C.run, receiver, [value]);
+      rows.push([Array.isArray(result), result.length, result[0] === receiver, Object.is(result[1], value)]);
+    } catch (error) { rows.push(['throw', error.name]); }
+  }
+  rows.push([C.state, C.other?.(), C.run !== C.prototype.run]);
+  try { Reflect.construct(C.run, []); rows.push('constructible'); }
+  catch (error) { rows.push(error.name); }
   return rows;
 }
 const expected = observe(Model);
@@ -41,10 +60,18 @@ for (const name of ['Example', 'Wrapped']) {
   if (candidate) assert.deepEqual(observe(candidate[name]), expected);
 }
 class WrongOrder { get state() { return 1; } other() { return 2; } run(value) { return [this, value]; } }
+for (const key of ['state', 'run', 'other']) Object.defineProperty(WrongOrder, key, Object.getOwnPropertyDescriptor(Model, key));
 assert.notDeepEqual(observe(WrongOrder), expected);
 class Enumerable { get state() { return 1; } run(value) { return [this, value]; } other() { return 2; } }
+for (const key of ['state', 'run', 'other']) Object.defineProperty(Enumerable, key, Object.getOwnPropertyDescriptor(Model, key));
 Object.defineProperty(Enumerable.prototype, 'run', {enumerable: true});
 assert.notDeepEqual(observe(Enumerable), expected);
 class WrongValue { get state() { return 1; } run(value) { return value; } other() { return 2; } }
+for (const key of ['state', 'run', 'other']) Object.defineProperty(WrongValue, key, Object.getOwnPropertyDescriptor(Model, key));
 assert.notDeepEqual(observe(WrongValue), expected);
-console.log(JSON.stringify({cases: expected.length * 2, mutants: 3, decompiled: !!candidate}));
+const staticRun = Object.getOwnPropertyDescriptor(Model, 'run');
+try {
+  Object.defineProperty(Model, 'run', {...staticRun, enumerable: true});
+  assert.notDeepEqual(observe(Model), expected);
+} finally { Object.defineProperty(Model, 'run', staticRun); }
+console.log(JSON.stringify({cases: expected.length * 2, mutants: 4, decompiled: !!candidate}));

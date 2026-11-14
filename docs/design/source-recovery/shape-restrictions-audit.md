@@ -4772,3 +4772,22 @@ failed even on the pre-change implementation; complete evaluation and tree event
 verification now provide its semantic checks without assuming a representation
 count. Four compiler configurations compare 14 async runtime observations each,
 including rejection/catch, thenable side effects, microtask order and own fields.
+
+
+## Static overwritten definitions (2026-11-14)
+
+The conditional private-definition proof now includes constructor objects. Common
+value identity and dominance/effect/escape obligations are unchanged; placement
+is part of the class/key index, so static and prototype insertion order cannot
+be conflated. DefinedMemberContext remains the separate publication authority
+for actual names and forbids static prototype/name/length and constructor keys.
+Native source-context tests exercise those names plus a valid renamed control.
+This removes a prototype-only representation limit, without admitting builtin
+descriptor rewrites or introducing compiler patterns. Sorting, accounting and
+resource limits are unchanged. Both placements exercise 1/200/201/400/800,
+copies, block splits, exact and one-below budgets, premature observable reads,
+escape, wrong keys and changed insertion order. An unused constructor-property
+read is only a conditional prototype occurrence until spelling resolution; the
+negative read test publishes the read result to prove actual observation.
+Default/O0 fixtures combine same-named static/prototype members in normal and
+try-contained classes: 152 runtime observations and four source mutants.

@@ -180,7 +180,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       }
       if (!private_stores[i]) private_stores[i] = origin->op;
     }
-    // A private prototype data definition overwritten by a later method has
+    // A private own data definition overwritten by a later method has
     // no surviving value/descriptor. Do not infer compiler overload syntax:
     // prove storage identity, successful overwrite, and unchanged key order.
     // The shared corridor and escape census below still own every observation.
@@ -193,15 +193,17 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       }
       const auto& identities = std::get<ValueIdentities>(identified);
       admit(identities.allocated_bytes, 1); step(identities.work);
-      struct Home { ValueId value; OpId creation; };
+      struct Home { ValueId value; OpId creation; abc::ClassPlacement placement; };
       struct Definition {
         OpId operation, creation;
         ValueId home;
+        abc::ClassPlacement placement;
         abc::PoolIndex key;
         bool retained, method, removed = false;
       };
       struct KeyOrder {
         OpId creation;
+        abc::ClassPlacement placement;
         std::uint32_t original, projected;
         std::size_t rank;
       };
@@ -212,17 +214,18 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       std::vector<Home> homes; reserve(homes, requested.size());
       std::vector<Definition> entries; reserve(entries, requested.size() + graph.ops.size());
       for (const auto& site : requested) {
-        step(); if (!site.prototype) continue;
+        step();
         const auto home = identities.canonical[site.home.value];
-        homes.push_back({home, site.creation});
-        entries.push_back({site.definition, site.creation, home, site.key, true,
+        const auto placement = site.prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic;
+        homes.push_back({home, site.creation, placement});
+        entries.push_back({site.definition, site.creation, home, placement, site.key, true,
                            std::holds_alternative<ClassMethodDefinition>(site.members)});
       }
       std::sort(homes.begin(), homes.end(), [&](const auto& a, const auto& b) {
         step(); return a.value < b.value;
       });
       homes.erase(std::unique(homes.begin(), homes.end(), [&](const auto& a, const auto& b) {
-        step(); if (a.value == b.value) require(a.creation == b.creation);
+        step(); if (a.value == b.value) require(a.creation == b.creation && a.placement == b.placement);
         return a.value == b.value;
       }), homes.end());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -242,17 +245,18 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             [&](const auto& a, auto b) { step(); return a.value < b; });
         if (found == homes.end() || found->value != home) continue;
         entries.push_back({OpId{static_cast<std::uint32_t>(i)}, found->creation,
-                           home, write->name, false, false});
+                           home, found->placement, write->name, false, false});
       }
       std::sort(entries.begin(), entries.end(), [&](const auto& a, const auto& b) {
-        step(); return std::tuple(a.creation, a.key.value, order.position[a.operation.value]) <
-                       std::tuple(b.creation, b.key.value, order.position[b.operation.value]);
+        step(); return std::tuple(a.creation, a.placement, a.key.value, order.position[a.operation.value]) <
+                       std::tuple(b.creation, b.placement, b.key.value, order.position[b.operation.value]);
       });
       std::vector<KeyOrder> keys; reserve(keys, entries.size());
       for (std::size_t begin = 0; begin < entries.size();) {
         std::size_t end = begin;
         std::optional<OpId> overwrite;
         while (end < entries.size() && entries[end].creation == entries[begin].creation &&
+               entries[end].placement == entries[begin].placement &&
                entries[end].key == entries[begin].key) {
           step(); if (entries[end].method) overwrite = entries[end].operation;
           ++end;
@@ -264,8 +268,10 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             const auto& last = graph.ops[overwrite->value];
             const auto& op = graph.ops[entry.operation.value];
             // The same pinned StoreOwn descriptor operation is non-observing
-            // on this fresh, unescaped prototype. Static constructor objects
-            // have nonconfigurable builtins and are deliberately not inferred.
+            // on this fresh, unescaped home. This remains conditional on the
+            // independent DefinedMemberContext key proof: static prototype,
+            // name and length (and constructor) cannot publish as members.
+            // A matching pool key therefore cannot conceal a builtin overwrite.
             entry.removed = op.normal == last.normal && op.before_throw == last.before_throw &&
                 op.exceptional == last.exceptional &&
                 order.Before(graph, entry.operation, last.block, last.order);
@@ -273,18 +279,19 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
           if (!entry.removed && !projected) projected = order.position[entry.operation.value];
         }
         require(projected.has_value());
-        keys.push_back({entries[begin].creation, order.position[entries[begin].operation.value], *projected, 0});
+        keys.push_back({entries[begin].creation, entries[begin].placement,
+                       order.position[entries[begin].operation.value], *projected, 0});
         begin = end;
       }
       // Compare complete first-definition orders, rather than requiring adjacent
       // writes or a fixed number of overloads. Equality also preserves order
       // after removing any keys already installed by the class buffer.
       std::sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
-        step(); return std::tuple(a.creation, a.original) < std::tuple(b.creation, b.original);
+        step(); return std::tuple(a.creation, a.placement, a.original) < std::tuple(b.creation, b.placement, b.original);
       });
       for (std::size_t i = 0; i < keys.size(); ++i) { step(); keys[i].rank = i; }
       std::sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
-        step(); return std::tuple(a.creation, a.projected) < std::tuple(b.creation, b.projected);
+        step(); return std::tuple(a.creation, a.placement, a.projected) < std::tuple(b.creation, b.placement, b.projected);
       });
       for (std::size_t i = 0; i < keys.size(); ++i) { step(); require(keys[i].rank == i, Error::kFlow); }
       for (const auto& entry : entries) {

@@ -4,6 +4,11 @@ export class Example {
   run(value: number): unknown[];
   run(value: unknown) { return [this, value]; }
   other() { return 2; }
+  static get state() { return 3; }
+  static run(value: string): unknown[];
+  static run(value: number): unknown[];
+  static run(value: unknown) { return [this, value]; }
+  static other() { return 4; }
 }
 export let Wrapped;
 try {
@@ -13,5 +18,10 @@ try {
     run(value: number): unknown[];
     run(value: unknown) { return [this, value]; }
     other() { return 2; }
+    static get state() { return 3; }
+    static run(value: string): unknown[];
+    static run(value: number): unknown[];
+    static run(value: unknown) { return [this, value]; }
+    static other() { return 4; }
   };
 } catch (error) { throw error; }
