@@ -79,7 +79,11 @@ const mutants = [
   {...model, optional(value) { return value == null ? [] : collect(value); }},
   {...model, chosen(flag, left, right, tail) { return model.chosen(!flag, left, right, tail); }},
   {...model, chosen(flag, left, right, tail) { const a = left(), b = right(); return model.chosen(flag, () => a, () => b, tail); }},
-  {...model, chosen(flag, left, right, tail) { const last = tail(); return model.chosen(flag, left, right, () => last); }}
+  {...model, chosen(flag, left, right, tail) { const last = tail(); return model.chosen(flag, left, right, () => last); }},
+  // Reading the merged value before its defining selection models an invalid
+  // array-allocation placement, even if the later branch itself is retained.
+  {...model, optional(value) { let selected; const result = [...selected]; selected = value === undefined ? [] : value; return result; }},
+  {...model, chosen(flag, left, right, tail) { let selected; const result = [0, ...selected, tail()]; selected = flag ? left() : right(); return result; }}
 ];
 for (const mutant of mutants) assert.notDeepEqual(observe(mutant), expected);
 console.log(JSON.stringify({cases: expected.length, mutants: mutants.length, decompiled: !!candidate}));
