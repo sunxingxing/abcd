@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## LazyArray完整源码与数组分配位置（2026-11-14）
+
+- 12记录目标批次现12/12 source_complete=true；LazyArray记录4380458
+  新完成，其余11份源码（包括Decorators）逐字节不变。LazyArray.mjs
+  通过Node语法检查；这不是该真实应用在Ark/设备上的执行验收。
+  全量big/RSS与暂停语料未恢复，不能外推全big完成数量。
+- SinkArrayAllocations在normal SSA简化后、module/capture分析前使用
+  共同identity/availability、支配树LCA及非循环执行次数证明，延后无
+  语言异常的fresh array allocation。全部实际use、构造输入依赖及
+  live copy约束位置；getter/call/spread/异常出口不移动。重映射操作
+  身份和输入PC对应，事务式独立验证uses/SSA后发布；预算失败原图不变。
+- 首次广泛移动分配使已有成员调用失去表达式所有权，探测拒绝因此增加；
+  最终通过输入依赖位置约束修正，未放宽CallReference/receiver检查。
+  normal/phased域、循环生命周期与跨数组共享依赖森林的覆盖限制记录
+  于algorithms.md，保留原位置不代表相关语法已经支持。
+- 条件spread新增late.js的default/O0/API12/API12-O0四个固定正例，
+  强制完整输出；与原有四个early正例分别通过528观察/6mutants执行对照。
+  原source.js中的buffered-prefix chosen仍因汇合前cursor读取拒绝，
+  其四个明确预期拒绝保留。不能把允许拒绝的测试通过当作源码恢复。
+- 原生覆盖真实phi、循环目标身份、live copy、单块/逐操作拆块、
+  200/201/400/800、映射完整性、精确/不足work及零内存预算。
+  拆块组工作104734/105257/211736/428138；无逐数组CFG遍历。
+- 最终构建通过；原生array_initialization_test 1/1（0.37s），固定编译
+  套件29/29（58.495s），条件spread专项1/1（1.250s）；git diff --check
+  通过。以上是定向构建/验收，未宣称本次全部开发墙钟低于五分钟。
+- 证据build/review/codex-big-object-accessors/array-motion-final-*的
+  build/native/fixed/conditional日志、final-batch/manifest.json与
+  comparison.json；array-motion-verified-fixtures/results.json保留
+  八份实际反编译输出的528/6执行结果，array-motion-scaling.log保留成本。
+
 ## Decorators完整源码与签名创建消费（2026-11-14）
 
 - 已移除函数默认值的临时ProjectDefaults门禁。Decorators记录4372490

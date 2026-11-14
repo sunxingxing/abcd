@@ -6,7 +6,8 @@ validation inputs, never engine recovery hints.
 
 `optional` has an array allocation followed by a conditional join, then spread.
 `chosen` additionally has selected callbacks, a prefix and a suffix callback.
-Default/O0 and API 12 default/O0 all currently refuse with
+The combined original record still refuses at `chosen` in default/O0 and
+API 12 default/O0 with
 ArrayInitializationError::kOperand. The manifest pins exact compiler, input and
 source hashes and each typed failure. Successful recovery automatically requires
 an emitted-source differential; the current refusal is not completion.
@@ -20,7 +21,7 @@ both arms, early suffix evaluation, and reading either merged input before
 its defining selection. This is Node/source-oracle evidence,
 not execution of the ABC in Ark.
 
-The current production gap is at ArrayInitialization::Operands: a late phi is
+The remaining buffered-prefix gap is at ArrayInitialization::Operands: a late phi is
 not an OpResult and has no eager RHS tree. The raw private array proof runs
 before BuildPhaseSelectionOperands/ComposePhaseExpressions. Recovering this
 requires composition with common conditional-region and value-availability
@@ -38,3 +39,12 @@ predecessors produced `[...void 0]` before the retained condition. The independe
 oracle rejected that output. The diagnostic changes were reverted; this is
 negative evidence, not a recovery strategy. Correct support must establish the
 literal's source execution position as well as operand identity and effect order.
+
+`late.js` now requires complete emitted source in all four compiler modes. It
+retains the late conditional of `optional`, while `chosen` uses the already
+supported selection-before-allocation form. Each output runs the full 528-case,
+six-mutant oracle; none has an allowed-refusal entry. Allocation placement uses
+normal SSA dominance, actual consumers, operand dependencies and cycle identity.
+It moves only the fresh allocation; all callback and spread events stay ordered.
+The original buffered-prefix `chosen` still observes its array cursor before the
+join and cannot use this transformation. Its explicit refusal remains a gap.

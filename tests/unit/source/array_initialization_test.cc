@@ -5,6 +5,8 @@
 #include <algorithm>
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/source/array_initialization.h"
+#include "../../../src/source/array_allocation_motion.h"
+#include "../../../src/analysis/value_flow.h"
 #include "../../../src/source/effect_order.h"
 #include <iostream>
 #include <cstdlib>
@@ -327,7 +329,122 @@ void AnchorOrder() {
     std::cout << count << " anchor_work=" << proof.work << '\n';
   }
 }
+std::uint64_t AllocationMotion(unsigned count, bool split) {
+  Fixture f;
+  f.graph.values.push_back({EntryDefinition{ParameterEntry{0}},ValueKinds::Language(),{}});
+  ValueId last{};
+  for (unsigned i=0;i<count;++i) {
+    f.Add(ValueArrayAllocation{},true,{});last=*f.graph.ops.back().result;
+    f.graph.ops.back().normal=LanguageEffect::kAllocation;
+    f.Add(ValueInvoke{InvokeReceiver::kUndefined,0},true,{{OperandRole::kCallee,ValueId{0}}});
+    f.graph.ops.back().normal=f.graph.ops.back().before_throw=LanguageEffect::kUserCode;
+    f.graph.ops.back().exceptional=ExceptionalCompletion::kMayThrow;
+    const auto source=*f.graph.ops.back().result;
+    f.Add(ValueArraySpread{},true,{{OperandRole::kDestination,last},{OperandRole::kIndex,abcd::analysis::IntegerLiteral{0}},{OperandRole::kSource,source}});
+    f.graph.ops.back().normal=f.graph.ops.back().before_throw=LanguageEffect::kUserCode|LanguageEffect::kHeapWrite;
+    f.graph.ops.back().exceptional=ExceptionalCompletion::kMayThrow;
+  }
+  f.Add(ValueReturn{},false,{{OperandRole::kReturnValue,last}});
+  f.graph.blocks={{{0},static_cast<std::uint32_t>(f.graph.ops.size()),{0},0}};
+  for(std::uint32_t i=0;i<f.graph.ops.size();++i){
+    f.graph.input.sites.push_back(OpId{i});
+    const auto& op=f.graph.ops[i];
+    if(op.exceptional==ExceptionalCompletion::kMayThrow)f.graph.exceptional_exits.push_back({{i},op.origin,op.before_throw,{}});
+  }
+  if(split){
+    f.graph.blocks.clear();
+    for(std::uint32_t i=0;i<f.graph.ops.size();++i){
+      const bool end=i+1==f.graph.ops.size();f.graph.ops[i].block={i};f.graph.ops[i].order=0;
+      f.graph.blocks.push_back({{i},1,{i},static_cast<std::uint8_t>(end?0:1)});
+      if(!end)f.graph.edges.push_back({{i},{i+1},FlowEdgeKind::kFallthrough,0});
+    }
+  }
+  const auto original=f.graph;
+  const auto motion=SinkArrayAllocations(f.graph,kSourceContract);
+  Check(std::holds_alternative<ArrayAllocationMotion>(motion));
+  const auto cost=std::get<ArrayAllocationMotion>(motion);Check(cost.moved==(split?count:0));
+  Check(!VerifyValueUses(f.graph,f.graph.uses.size()));
+  Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(f.graph)));
+  for(std::size_t i=0;i<original.ops.size();++i){
+    Check(f.graph.input.sites[i].has_value());
+    const auto& after=f.graph.ops[f.graph.input.sites[i]->value];const auto& before=original.ops[i];
+    Check(after.origin==before.origin&&after.operation==before.operation&&after.normal==before.normal&&after.exceptional==before.exceptional&&after.result==before.result);
+  }
+  auto exact=original;SemanticBudget budget;budget.work=cost.work;
+  Check(std::holds_alternative<ArrayAllocationMotion>(SinkArrayAllocations(exact,kSourceContract,budget)));
+  --budget.work;auto exhausted=original;
+  Check(std::get<ArrayMotionError>(SinkArrayAllocations(exhausted,kSourceContract,budget))==ArrayMotionError::kWorkLimit);
+  Check(exhausted.revision==original.revision&&exhausted.input.sites==original.input.sites);
+  budget={};budget.bytes=0;exhausted=original;
+  Check(std::get<ArrayMotionError>(SinkArrayAllocations(exhausted,kSourceContract,budget))==ArrayMotionError::kResourceLimit);
+  Check(exhausted.revision==original.revision);
+  std::cout << count << " split=" << split << " motion_work=" << cost.work << "\n";
+  return cost.work;
+}
+
+void AllocationJoin(bool loop, bool copy) {
+  Fixture f;
+  f.graph.values.push_back({EntryDefinition{ParameterEntry{0}},ValueKinds::Language(),{}});
+  f.graph.values.push_back({EntryDefinition{ParameterEntry{1}},ValueKinds::Language(),{}});
+  f.Add(ValueArrayAllocation{},true,{});const auto array=*f.graph.ops.back().result;
+  f.graph.ops.back().normal=LanguageEffect::kAllocation;
+  auto destination=array;
+  if(copy){f.Add(ValueCopy{},true,{{OperandRole::kInput,array}});destination=*f.graph.ops.back().result;}
+  f.Add(ValueBranch{UnaryOperator::kToBoolean},false,{{OperandRole::kCondition,ValueId{0}}});
+  const auto head=static_cast<std::uint32_t>(f.graph.ops.size());
+  f.Add(ValueJump{},false,{});f.Add(ValueJump{},false,{});
+  const ValueId phi{static_cast<std::uint32_t>(f.graph.values.size())};
+  f.graph.values.push_back({PhiDefinition{{3}},ValueKinds::Language(),{}});
+  f.Add(ValueArraySpread{},true,{{OperandRole::kDestination,destination},
+    {OperandRole::kIndex,abcd::analysis::IntegerLiteral{0}},{OperandRole::kSource,phi}});
+  f.graph.ops.back().normal=f.graph.ops.back().before_throw=LanguageEffect::kUserCode|LanguageEffect::kHeapWrite;
+  f.graph.ops.back().exceptional=ExceptionalCompletion::kMayThrow;
+  if(loop)f.Add(ValueBranch{UnaryOperator::kToBoolean},false,{{OperandRole::kCondition,ValueId{0}}});
+  f.Add(ValueReturn{},false,{{OperandRole::kReturnValue,array}});
+  f.graph.blocks={{{0},head,{0},2},{{head},1,{2},1},{{head+1},1,{3},1},
+    {{head+2},static_cast<std::uint32_t>(loop?2:1),{4},static_cast<std::uint8_t>(loop?2:1)},
+    {{head+static_cast<std::uint32_t>(loop?4:3)},1,{static_cast<std::uint32_t>(loop?6:5)},0}};
+  f.graph.edges={{{0},{1},FlowEdgeKind::kTaken,0},{{0},{2},FlowEdgeKind::kFallthrough,1},
+    {{1},{3},FlowEdgeKind::kTaken,0},{{2},{3},FlowEdgeKind::kTaken,0},
+    {{3},{4},FlowEdgeKind::kFallthrough,static_cast<std::uint8_t>(loop?1:0)}};
+  if(loop){f.graph.edges[4]={{3},{1},FlowEdgeKind::kTaken,0};f.graph.edges.push_back({{3},{4},FlowEdgeKind::kFallthrough,1});}
+  for(std::uint32_t e=2;e<4;++e){
+    const UseId id{static_cast<std::uint32_t>(f.graph.uses.size())};
+    auto& value=f.graph.values[e-2];
+    OperandUse use{phi,OperandRole::kPhiInput,ReadPurpose::kOperand,ValueId{e-2},EdgeId{e},{},{},value.first_use};
+    if(use.next)f.graph.uses[use.next->value].previous=id;
+    value.first_use=id;f.graph.uses.push_back(use);
+  }
+  for(std::uint32_t b=0;b<f.graph.blocks.size();++b){const auto& block=f.graph.blocks[b];
+    for(std::uint32_t i=0;i<block.op_count;++i){auto& op=f.graph.ops[block.first_op.value+i];op.block={b};op.order=i;}
+  }
+  for(std::uint32_t i=0;i<f.graph.ops.size();++i){f.graph.input.sites.push_back(OpId{i});const auto& op=f.graph.ops[i];
+    if(op.exceptional==ExceptionalCompletion::kMayThrow)f.graph.exceptional_exits.push_back({{i},op.origin,op.before_throw,{}});
+  }
+  const auto initial=VerifyValueFlow(f.graph);
+  if(auto* error=std::get_if<ValueAvailabilityError>(&initial))std::cerr << "join " << loop << copy << " error " << unsigned(*error) << " uses " << (VerifyValueUses(f.graph,f.graph.uses.size()).has_value()) << "\n";
+  Check(std::holds_alternative<ValueFlowProof>(initial));
+  const auto original=f.graph;
+  const auto built=SinkArrayAllocations(f.graph,kSourceContract);
+  Check(std::holds_alternative<ArrayAllocationMotion>(built));
+  // A live copy is still a read of the allocation; a repeated target would
+  // change array identity across iterations. Neither licenses sinking.
+  Check(std::get<ArrayAllocationMotion>(built).moved==((loop||copy)?0:1));
+  Check(f.graph.revision.value==original.revision.value+((loop||copy)?0:1));
+  Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(f.graph)));
+}
+
 int main() {
+  for(bool loop:{false,true})for(bool copy:{false,true})AllocationJoin(loop,copy);
+  for(bool split:{false,true}) {
+    std::uint64_t previous=0;
+    for(auto count:{1U,200U,201U,400U,800U}) {
+      const auto work=AllocationMotion(count,split);
+      if(count>=201)Check(work<previous*3);
+      previous=work;
+    }
+  }
+
   AnchorBranches();
   AnchorOrder();
   LateCounterexamples();

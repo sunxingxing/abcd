@@ -216,7 +216,8 @@ target_sources(abcd_source PRIVATE src/source/close_entries.cc src/source/close_
 target_sources(abcd_source PRIVATE src/source/loop_control.cc)
 target_sources(abcd_source PRIVATE src/source/loop_exit_corridors.cc)
 target_sources(abcd_source PRIVATE src/source/literal_plan.cc
-  src/source/array_initialization.cc)
+  src/source/array_initialization.cc
+  src/source/array_allocation_motion.cc)
 target_sources(abcd_source PRIVATE src/source/phased_selections.cc
     src/source/phased_selection_paths.cc src/source/phase_selection_operands.cc src/source/phase_predicate_prefix.cc src/source/phased_object_operands.cc src/source/literal_field_forest.cc src/source/selection_truth.cc)
 target_sources(abcd_source PRIVATE src/source/scope_facts.cc src/source/exception_scope_facts.cc src/source/capture_plan.cc src/source/phased_capture_input.cc)
