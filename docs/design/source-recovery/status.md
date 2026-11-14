@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## Utils惰性条件中的for-in键（2026-11-14）
+
+- Utils实体4385323已source_status=0/source_complete=true，第二批由
+  9/12提升至10/12；原九份源码逐字节相同，Decorators/LazyArray拒绝
+  不变。输出for-in-lazy-batch下的Utils.mjs；不代表全部big完成。
+- 原失败方法4385778/PC110是native for-in键的纯复制，在PC108决策
+  右侧被当作缺失独立表达式。构造器复用EmitEnumeration映射真实循环；
+  FlowCheck独立验证原操作CanErasePureOp和IndexPlacements绑定的
+  同一ForInStmt。不是忽略kForInEvent，获取/推进等效果事件不会因此
+  进入表达式；原作用域、异常、键提交、循环消费者义务保持。
+  新处理每操作O(1)，无新图遍历、索引或分配。
+- for_in_lazy_key四份default/O0及API12固定ABC均要求完整成功，每份
+  2340场景、3个mutant通过：继承/自身键、不可枚举排除、惰性flag、
+  getter/setter顺序、fallback重复读取、写入值身份和异常身份。最初
+  无else的样本未复现；最终最小样本加入真实else写入后，冻结旧工具
+  四模式均复现相同缺失表达式拒绝，详见for-in-lazy-before.json。
+- 只增加构造器映射时Utils仍在TreeFlow placement拒绝；独立验证接入
+  后才完整成功。首次编译新增纯操作检查缺少value_edits.h，补齐后
+  最终构建通过。专项1/1（1.626s），for-in plan/evaluation/emission/
+  events/tree原生5/5（14.32s），固定编译27/27（59.862s）通过。
+- 证据build/review/codex-big-object-accessors/for-in-lazy-final-build.log、
+  for-in-lazy-final-compiled.log、for-in-lazy-native.log、for-in-lazy-fixed.log、
+  for-in-lazy-before.json、for-in-lazy-utils-final/manifest.json及
+  for-in-lazy-batch/comparison.json。旧阶段探测日志不是最终验收结果。
+  未恢复全量big/RSS/暂停语料；无Ark/device执行证明。
+- 下一步继续Decorators外部绑定默认参数和LazyArray晚phi数组展开。
+
 ## Rollbacker分阶段访问器恢复（2026-11-14）
 
 - 定向实体4382847现在source_status=0/source_complete=true，第二批由
