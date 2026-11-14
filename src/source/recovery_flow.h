@@ -656,6 +656,10 @@ struct RecoveryFlow {
   // Original installation indexed. All property ports exist in the current
   // flow and share this context; no merged raw action is implied.
   std::vector<std::optional<FlowExceptionContext>> object_installation_contexts;
+  // Each normal property completion inevitably reaches the next property
+  // action without an extra ordered event. Private identity and raw completion correspondence
+  // remain separate obligations; this is not an original-action replacement.
+  std::vector<std::uint8_t> object_installation_ordered;
   std::vector<std::optional<FlowEnumeration>> enumerations; // StmtId indexed.
   std::vector<std::optional<FlowOriginalAction>> original_actions; // OpId indexed.
   std::vector<FlowInvocationValue> invocation_values;

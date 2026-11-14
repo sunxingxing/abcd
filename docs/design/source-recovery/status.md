@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 属性动作间的必达顺序（2026-11-14）
+
+- 新AnalyzeFlowNextAnchors用逆向拓扑依赖消去求当前图所有路径的首锚点，
+  纯分支汇合可通过；终止旁路、不同效果出口和可能无限的透明循环不给
+  证明。全部现有边参与，异常/谓词可执行性仍由共同流细化决定。
+- 安装解析复用SourceEffects::Ordering和读写、scope/loop unit重置事实，
+  以一次图分析及属性前缀计数验证交错组的动作间路径。被跨越的属性定义
+  动作自身若可观察也拒绝；不只检查动作之间的空隙。流细化后重新求证。
+- 新object_installation_ordered只证明正常属性完成后必到下一属性动作且
+  期间无额外可观察效果；不合并original_actions，不断言中间异常已成功，
+  对象身份和原安装的异常/完成对应仍独立。ThemeManager仍在更早发布关卡，
+  不能把原生路径模型测试当成该记录已经通过新阶段。
+- 菱形图200/201/400/800锚点工作9812/9861/19612/39212；完整端口/顺序
+  校验22817/22931/45617/91217，均检查几何增长、精确/少一bytes/work。
+  反例覆盖回调、读、scope重置、旁路、异常边和循环，接受纯分支及交错组。
+- 固定编译23/23（57.705s）；最终观察检查及去重后补跑原生与两个对象/
+  前置更新编译测试，原生2/2（3.87s）、编译2/2（1.021s）。
+  targeted第二批保持7/12，七份源码
+  逐字节不变，五项拒绝不变。全量big/RSS及暂停语料未恢复。
+- 证据build/review/codex-big-object-accessors/installation-order-checked-native.log、
+  installation-order-final-compiled.log、installation-order-targeted-compiled.log、
+  installation-order-batch/comparison.json；算法及复杂度见../algorithms.md。
+
 ## 对象安装的当前恢复流端口（2026-11-14）
 
 - 新ResolveObjectInstallationActions在每次RecoveryFlow重建中重新解析

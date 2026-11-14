@@ -3,6 +3,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <source_location>
+
+#include "../../../src/source/flow_next_anchors.h"
 using namespace abcd;
 using namespace abcd::source;
 namespace {
@@ -43,6 +45,16 @@ struct Fixture {
       flow.normal_exits[expression.value] = FlowPoint{3 * p + 1};
       flow.events[3 * p + 1].kind = FlowEventKind::kAggregateDefinition;
       flow.events[3 * p + 1].expression = ExprId{0};
+      flow.edges.push_back({FlowPoint{3 * p},
+                            FlowPoint{3 * p + 1},
+                            FlowCompletion::kNormal,
+                            {},
+                            {}});
+      flow.edges.push_back({FlowPoint{3 * p + 1},
+                            FlowPoint{3 * p + 3},
+                            FlowCompletion::kNormal,
+                            {},
+                            {}});
       flow.property_initializers[p] =
           FlowAction{{3 * p + 1}, {3 * p + 3}, exceptions};
       original->object_installations.properties.push_back({p});
@@ -63,6 +75,7 @@ std::uint64_t Run(std::uint32_t count) {
   Check(fixture.flow.object_installation_contexts.size() == count);
   for (auto context : fixture.flow.object_installation_contexts)
     Check(context.has_value());
+  for (auto ordered : fixture.flow.object_installation_ordered) Check(ordered);
   fixture.Run(cost);
   auto short_work = cost;
   --short_work.work;
@@ -112,7 +125,87 @@ std::uint64_t Run(std::uint32_t count) {
   return cost.work;
 }
 }  // namespace
+void PathVariants() {
+  for (unsigned variant = 0; variant < 8; ++variant) {
+    Fixture fixture(1);
+    // Source value evaluation can split into pure paths and rejoin before
+    // its definition. Point IDs deliberately do not describe path order.
+    fixture.flow.edges.push_back({{3}, {5}, FlowCompletion::kTaken, {}, {}});
+    fixture.flow.edges.push_back({{5}, {4}, FlowCompletion::kNormal, {}, {}});
+    switch (variant) {
+      case 0:
+        break;
+      case 1:
+        fixture.flow.events[5].effects = CallbackEffects();
+        break;
+      case 2:
+        fixture.flow.edges.push_back(
+            {{5}, {5}, FlowCompletion::kNormal, {}, {}});
+        break;
+      case 3:
+        fixture.flow.edges.push_back(
+            {{3}, {6}, FlowCompletion::kNotTaken, {}, {}});
+        break;
+      case 4:
+        fixture.flow.edges.push_back(
+            {{3}, {6}, FlowCompletion::kThrow, {}, {}});
+        break;
+      case 5:
+        fixture.flow.events[5].read = SymbolId{0};
+        break;
+      case 6:
+        fixture.flow.events[5].kind = FlowEventKind::kEnterScope;
+        break;
+      case 7:
+        fixture.flow.events[1].effects = CallbackEffects();
+        break;
+    }
+    fixture.Run();
+    Check(fixture.flow.object_installation_contexts[0].has_value());
+    Check(bool(fixture.flow.object_installation_ordered[0]) == (variant == 0));
+  }
+}
+void AnchorGraphs() {
+  std::uint64_t previous = 0;
+  for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+    RecoveryFlow flow;
+    flow.events.resize(count * 3 + 1);
+    std::vector<ExecutionAnchor> anchors(flow.events.size(),
+                                         ExecutionAnchor::kNone);
+    anchors.back() = ExecutionAnchor::kRequired;
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const auto start = i * 3;
+      for (const auto [from, to] : {std::pair{start, start + 1},
+                                    {start, start + 2},
+                                    {start + 1, start + 3},
+                                    {start + 2, start + 3}})
+        flow.edges.push_back({{from}, {to}, FlowCompletion::kNormal, {}, {}});
+    }
+    const auto built = AnalyzeFlowNextAnchors(flow, anchors);
+    Check(std::holds_alternative<FlowNextAnchors>(built));
+    const auto& proof = std::get<FlowNextAnchors>(built);
+    if (count >= 201) Check(proof.work < previous * 3);
+    previous = proof.work;
+    std::cout << count << " anchor_work=" << proof.work << '\n';
+    for (const auto point : proof.first) Check(point == FlowPoint{count * 3});
+    analysis::SemanticBudget exact{proof.allocated_bytes, proof.work};
+    Check(std::holds_alternative<FlowNextAnchors>(
+        AnalyzeFlowNextAnchors(flow, anchors, exact)));
+    --exact.work;
+    Check(std::get<TreeStructureError>(AnalyzeFlowNextAnchors(
+              flow, anchors, exact)) == TreeStructureError::kWorkLimit);
+    exact = {proof.allocated_bytes - 1, proof.work};
+    Check(std::get<TreeStructureError>(AnalyzeFlowNextAnchors(
+              flow, anchors, exact)) == TreeStructureError::kResourceLimit);
+    // A second reachable anchor destroys the common next-anchor proof.
+    anchors[1] = ExecutionAnchor::kRequired;
+    Check(!std::get<FlowNextAnchors>(AnalyzeFlowNextAnchors(flow, anchors))
+               .first[0]);
+  }
+}
 int main() {
+  PathVariants();
+  AnchorGraphs();
   std::uint64_t previous = 0;
   for (auto count : {1U, 200U, 201U, 400U, 800U}) {
     const auto work = Run(count);
@@ -131,4 +224,10 @@ int main() {
   interleaved.Run();
   Check(interleaved.flow.object_installation_contexts[0].has_value());
   Check(interleaved.flow.object_installation_contexts[1].has_value());
+  Check(interleaved.flow.object_installation_ordered[0]);
+  Check(interleaved.flow.object_installation_ordered[1]);
+  interleaved.flow.events[4].effects = CallbackEffects();
+  interleaved.Run();
+  Check(!interleaved.flow.object_installation_ordered[0]);
+  Check(!interleaved.flow.object_installation_ordered[1]);
 }
