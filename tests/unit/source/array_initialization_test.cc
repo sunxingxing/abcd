@@ -5,6 +5,7 @@
 #include <algorithm>
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/source/array_initialization.h"
+#include "../../../src/source/effect_order.h"
 #include <iostream>
 #include <cstdlib>
 #include <source_location>
@@ -127,7 +128,9 @@ void Counterexamples() {
   Check(!ReplaceUse(changed.graph, {changed.graph.ops[1].first_use.value + 2}, *changed.graph.ops[0].result));
   expect(changed, ArrayInitializationError::kOperand);
   changed = original; changed.constants[2] = std::monostate{};
-  expect(changed, ArrayInitializationError::kOrder);
+  // Cursor equations now fail before effect ordering: an unproved property
+  // read cannot supply the certified array length.
+  expect(changed, ArrayInitializationError::kCursor);
   auto built = std::get<ArrayInitializationPlan>(BuildArrayInitializations(original.graph, contract, original.Constants(), original.names));
   const auto reject = [&](const ArrayInitializationPlan& plan) {
     Check(std::holds_alternative<ArrayInitializationError>(VerifyArrayInitializations(original.graph, plan, contract, original.Constants(), original.names)));
@@ -250,7 +253,83 @@ void LateCounterexamples() {
   Check(std::holds_alternative<ArrayInitializationPlan>(BuildArrayInitializations(original.graph, contract, original.Constants(), original.names, {lo})));
   Check(std::get<ArrayInitializationError>(BuildArrayInitializations(original.graph, contract, original.Constants(), original.names, {lo - 1})) == ArrayInitializationError::kResourceLimit);
 }
+void AnchorBranches() {
+  Fixture f;
+  f.graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+  f.Add(ValueArrayAllocation{}, true, {});
+  const auto array = *f.graph.ops.back().result;
+  f.graph.ops.back().normal = LanguageEffect::kAllocation;
+  f.Add(ValueBranch{UnaryOperator::kToBoolean}, false, {{OperandRole::kCondition, ValueId{0}}});
+  for (unsigned arm = 0; arm < 2; ++arm) {
+    f.Add(ValueInvoke{InvokeReceiver::kUndefined, 0}, true, {{OperandRole::kCallee, ValueId{0}}});
+    f.graph.ops.back().normal = f.graph.ops.back().before_throw = LanguageEffect::kUserCode;
+    f.graph.ops.back().exceptional = ExceptionalCompletion::kMayThrow;
+    f.Add(ValueJump{}, false, {});
+  }
+  f.Add(ValueArraySpread{}, true, {{OperandRole::kDestination, array},
+      {OperandRole::kIndex, abcd::analysis::IntegerLiteral{0}}, {OperandRole::kSource, ValueId{0}}});
+  f.graph.ops.back().normal = LanguageEffect::kHeapWrite;
+  f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, array}});
+  f.graph.blocks = {{{0}, 2, {0}, 2}, {{2}, 2, {2}, 1}, {{4}, 2, {3}, 1},
+      {{6}, 1, {4}, 1}, {{7}, 1, {5}, 0}};
+  f.graph.edges = {{{0}, {1}, FlowEdgeKind::kTaken, 0},
+      {{0}, {2}, FlowEdgeKind::kFallthrough, 1},
+      {{1}, {3}, FlowEdgeKind::kTaken, 0}, {{2}, {3}, FlowEdgeKind::kTaken, 0},
+      {{3}, {4}, FlowEdgeKind::kFallthrough, 0}};
+  for (std::uint32_t b = 0; b < f.graph.blocks.size(); ++b) {
+    const auto& block = f.graph.blocks[b];
+    for (std::uint32_t i = 0; i < block.op_count; ++i) {
+      auto& op = f.graph.ops[block.first_op.value + i]; op.block = {b}; op.order = i;
+    }
+  }
+  Sample sample{std::move(f.graph)}; sample.constants.resize(sample.graph.ops.size());
+  std::vector<ExecutionAnchor> anchors(sample.graph.ops.size());
+  anchors[0] = anchors[6] = ExecutionAnchor::kRequired;
+  Check(std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)).next[0] == OpId{6});
+  Check(!std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors)).after[0]);
+  // A structural join never discharges either callback's source effects.
+  Check(std::get<ArrayInitializationError>(BuildArrayInitializations(sample.graph,
+      kSourceContract, sample.Constants(), sample.names)) == ArrayInitializationError::kOrder);
+  sample.graph.edges[3].target = {4};
+  Check(!std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)).next[0]);
+  sample.graph.edges[3].target = {2};
+  Check(!std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)).next[0]);
+}
+void AnchorOrder() {
+  std::uint64_t previous = 0;
+  for (unsigned count : {1U, 200U, 201U, 400U, 800U}) {
+    const auto sample = Make(count, false, true, false, true);
+    std::vector<ExecutionAnchor> anchors(sample.graph.ops.size(), ExecutionAnchor::kNone);
+    std::vector<OpId> selected;
+    for (std::uint32_t i = 0; i < sample.graph.ops.size(); ++i) {
+      const auto& op = sample.graph.ops[i];
+      if (std::holds_alternative<ValueInvoke>(op.operation) ||
+          std::holds_alternative<ValueReturn>(op.operation)) continue;
+      anchors[i] = ExecutionAnchor::kRequired;
+      selected.push_back({i});
+    }
+    const auto proof = std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors));
+    for (std::size_t i = 1; i < selected.size(); ++i)
+      Check(proof.next[selected[i - 1].value] == selected[i]);
+    const auto effects = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors));
+    Check(effects.after[0] == OpId{1} && proof.next[0] == OpId{2});
+    const SemanticBudget exact{proof.allocated_bytes, proof.work};
+    Check(std::holds_alternative<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors, exact)));
+    Check(std::get<ValueAvailabilityError>(BuildExecutionAnchorOrder(sample.graph, anchors,
+        {exact.bytes, exact.work - 1})) == ValueAvailabilityError::kWorkLimit);
+    Check(std::get<ValueAvailabilityError>(BuildExecutionAnchorOrder(sample.graph, anchors,
+        {exact.bytes - 1, exact.work})) == ValueAvailabilityError::kResourceLimit);
+    anchors.pop_back();
+    Check(std::get<ValueAvailabilityError>(BuildExecutionAnchorOrder(sample.graph, anchors)) ==
+        ValueAvailabilityError::kInvalidGraph);
+    if (count >= 201) Check(proof.work < previous * 3);
+    previous = proof.work;
+    std::cout << count << " anchor_work=" << proof.work << '\n';
+  }
+}
 int main() {
+  AnchorBranches();
+  AnchorOrder();
   LateCounterexamples();
   Trees();
   Counterexamples();

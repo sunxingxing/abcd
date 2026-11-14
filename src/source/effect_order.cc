@@ -17,10 +17,12 @@ bool EffectOrder::Before(const analysis::ValueProgram& graph, analysis::OpId id,
   const auto completed = completions.empty() ? std::optional{op.block} : completions[id.value];
   return completed && dominators.Dominates({completed->value}, {block.value});
 }
-std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
+namespace {
+enum class OrderedDomain { kLanguageEffects, kSelectedEvents };
+std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
     std::span<const analysis::OpId> execution_owners,
-    std::span<const ExecutionAnchor> anchors) {
+    std::span<const ExecutionAnchor> anchors, OrderedDomain domain) {
   using namespace analysis;
   using Error = ValueAvailabilityError;
   const auto initial = budget;
@@ -46,7 +48,7 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
       step(); require(owner.value < graph.ops.size() && execution_owners[owner.value] == owner);
     }
     const auto ordered = [&](OpId id) {
-      return (HasOrderedEffect(graph.ops[id.value]) ||
+      return ((domain == OrderedDomain::kLanguageEffects && HasOrderedEffect(graph.ops[id.value])) ||
           (!anchors.empty() && anchors[id.value] == ExecutionAnchor::kRequired)) &&
           (execution_owners.empty() || execution_owners[id.value] == id);
     };
@@ -263,4 +265,22 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
+}  // namespace
+std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
+    const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
+    std::span<const analysis::OpId> owners,
+    std::span<const ExecutionAnchor> anchors) {
+  return BuildOrder(graph, budget, owners, anchors, OrderedDomain::kLanguageEffects);
+}
+std::variant<ExecutionAnchorOrder, analysis::ValueAvailabilityError>
+BuildExecutionAnchorOrder(const analysis::ValueProgram& graph,
+    std::span<const ExecutionAnchor> anchors, analysis::SemanticBudget budget) {
+  if (anchors.size() != graph.ops.size())
+    return analysis::ValueAvailabilityError::kInvalidGraph;
+  auto built = BuildOrder(graph, budget, {}, anchors, OrderedDomain::kSelectedEvents);
+  if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&built)) return *error;
+  auto& order = std::get<EffectOrder>(built);
+  return ExecutionAnchorOrder{std::move(order.after), order.allocated_bytes, order.work};
+}
+
 }

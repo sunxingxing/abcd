@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 数组结构步骤先于右值证明（2026-11-14）
+
+- BuildExecutionAnchorOrder复用共同EffectOrder控制流算法，仅返回所选
+  事件的结构next索引，类型独立于语言效果证明。数组先发现存储/游标
+  方程，再建立RHS嵌套并逐项验证全部效果、guard、异常状态及逃逸。
+  中间回调被结构阶段忽略，不代表可擦除或可重排；完整证明仍会拒绝。
+- 这是接入晚phi条件证明的阶段拆分，不是允许晚phi作为提前可用值。
+  conditional_spread_operand四模式仍保持原拒绝；LazyArray未恢复。
+  第二批12个定向结果不变（8/12），八份源码逐字节相同、四项拒绝不变。
+- 新结构索引覆盖带回调两臂汇合、正常旁路及闭环；数组完整验证保留
+  未归属回调、交换RHS、重复消费、捕获及逃逸反例。缺失length键证据
+  现先报kCursor，测试按具体先行义务更新，不放宽为任意错误。
+  200/201/400/800分块组工作84713/85136/169313/338513；检查精确/少一
+  work/bytes。没有逐数组图扫描，额外全图结构分析计入预算。
+- array_initialization_test通过1/1（1.31s），literal_plan_test通过
+  （0.84s），固定编译24/24（57.403s）。扩展phased_literal_test在499行
+  的选择数量断言失败；用提交前80871239的effect_order/array_initialization
+  实现覆盖链接，复现相同SIGABRT/行号，不能宣称该扩展检查通过。
+- 证据build/review/codex-big-object-accessors/array-order-final-native.log、
+  array-order-related-native.log、array-order-baseline/evidence.json与result.log、
+  array-order-compiled.log、array-order-batch/comparison.json。未恢复全量big、
+  RSS或暂停语料。仍需将共同条件区域证明接到本阶段的数组步骤上。
+
 ## LazyArray晚合流展开的复现与边界（2026-11-14）
 
 - 当前目标实体4380458/方法4381330仍拒绝ArrayInitializationError::kOperand。
