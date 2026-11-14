@@ -44,6 +44,14 @@ std::uint64_t Run(std::uint32_t count) {
       const auto& cell = plan->cells[c];
       for (std::uint32_t i = 0; i < cell.count; ++i) {
         const auto access = plan->accesses[cell.first + i];
+        // An unused, initialized read may be proved pure and omitted. Never
+        // dereference its absent expression; the evaluation verifier below
+        // independently checks the elision proof.
+        if (!expressions.operations[access.operation.value]) {
+          test::Check(access.kind == CellAccessKind::kLoad);
+          test::Check(evaluation->operations[access.operation.value].kind == EvaluationKind::kElidedPure);
+          continue;
+        }
         const auto expression = *expressions.operations[access.operation.value];
         const auto& node = expressions.expressions[expression.value];
         test::Check(node.origin.value == graph.ops[access.operation.value].origin.value);
@@ -333,6 +341,25 @@ void ForwardedStorage() {
     for (std::uint16_t slot = 0; slot < count; ++slot) {
       entries.push_back({{0},{slot}}); entries.push_back({{0},{slot}});
     }
+    std::vector<CellStorage> bindings{AllocatedCell{{0},{0}}};
+    for(std::uint16_t slot=0;slot<count;++slot) {
+      bindings.push_back(IncomingCell{{0},{slot}});bindings.push_back(IncomingCell{{0},{slot}});
+    }
+    const auto declared=std::get<CellPlan>(BuildDemandedCellPlan(graph,environments,{}, {},{},bindings));
+    test::Check(declared.cells.size()==count+1&&declared.accesses.empty());
+    test::Check(std::all_of(declared.operations.begin(),declared.operations.end(),[](const auto& op){return !op;}));
+    const auto checked=VerifyCellPlan(graph,environments,declared);test::Check(std::holds_alternative<std::uint64_t>(checked));
+    SemanticBudget exact;exact.work=std::get<std::uint64_t>(checked);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyCellPlan(graph,environments,declared,exact)));
+    --exact.work;test::Check(std::get<CellError>(VerifyCellPlan(graph,environments,declared,exact))==CellError::kWorkLimit);
+    auto missing=declared;missing.binding_demands.clear();
+    test::Check(std::get<CellError>(VerifyCellPlan(graph,environments,missing))==CellError::kCoverage);
+    missing=declared;std::get<AllocatedCell>(missing.binding_demands[0]).slot.value=1;
+    test::Check(std::get<CellError>(VerifyCellPlan(graph,environments,missing))==CellError::kStorage);
+    missing=declared;std::get<AllocatedCell>(missing.binding_demands[0]).allocation={1};
+    test::Check(std::get<CellError>(VerifyCellPlan(graph,environments,missing))==CellError::kStorage);
+    SemanticBudget empty;empty.bytes=0;
+    test::Check(std::get<CellError>(BuildDemandedCellPlan(graph,environments,{},empty,{},bindings))==CellError::kResourceLimit);
     const auto entry_only = std::get<CellPlan>(BuildDemandedCellPlan(graph, environments, {}, {}, entries));
     test::Check(entry_only.cells.size() == count && entry_only.accesses.empty());
     test::Check(std::holds_alternative<std::uint64_t>(VerifyCellPlan(graph, environments, entry_only)));

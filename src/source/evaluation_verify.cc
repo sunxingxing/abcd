@@ -224,7 +224,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       return !owners.empty() && owners[i].has_value();
     };
     bool has_definitions = false, has_spread = false;
-    bool has_cells = plan.cells && (!plan.cells->cells.demands.empty() || !plan.cells->cells.entry_demands.empty());
+    bool has_cells = plan.cells && (!plan.cells->cells.demands.empty() || !plan.cells->cells.entry_demands.empty() || !plan.cells->cells.binding_demands.empty());
     bool has_arguments = false, has_object_rest=false;
     std::size_t next_function = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {

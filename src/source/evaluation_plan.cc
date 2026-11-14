@@ -44,7 +44,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     analysis::ClosureWrites closure_writes,
     std::span<const ClassDefinitionSite> definitions,
     std::span<const analysis::OpId> receiver_guards,
-    std::span<const IncomingCell> entry_demands = {},
+    std::span<const IncomingCell> entry_demands,
+    std::span<const CellStorage> binding_demands,
     const ClassSelfOrder* self_order = nullptr,
     std::span<const ClassPrototypeRead> prototype_reads = {},
     ArraySourceInput array_source = {}, bool assignments = true,
@@ -251,7 +252,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::vector<EvaluationUses> visible;
     admit(literal_allocations.capacity() - graph.ops.size(), sizeof(std::uint8_t));
     bool has_definitions = false, has_spread = false;
-    bool has_cells = !demands.empty() || !entry_demands.empty();
+    bool has_cells = !demands.empty() || !entry_demands.empty() || !binding_demands.empty();
     bool has_arguments = false;
     std::size_t next_function = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -307,7 +308,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       EvaluationInputSite failure;
       auto built = flow == EvaluationFlow::kPhased
           ? BuildPhasedCellEvaluation(graph, {bytes, work}, incoming, writes, demands, &failure)
-          : BuildCellEvaluation(graph, {bytes, work}, incoming, writes, demands, entry_demands, &failure);
+          : BuildCellEvaluation(graph, {bytes, work}, incoming, writes, demands, entry_demands, &failure, binding_demands);
       if (const auto* error = std::get_if<CellEvaluationError>(&built)) {
         witness.plan_cause = *error;
         witness.input_check = failure.check; witness.use = failure.use; witness.value = failure.value;
@@ -1026,7 +1027,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     const DerivedNativeProtocol* derived = nullptr,
     PhasePrefixDomain phased_prefixes = PhasePrefixDomain::kPredicate,
     ExceptionStageDomain staging = ExceptionStageDomain::kOriginal,
-    std::uint64_t* spent = nullptr, bool* exact_cost = nullptr) {
+    std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
+    std::span<const CellStorage> binding_demands = {}) {
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
@@ -1061,7 +1063,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   auto result = BuildEvaluationAttempt(
       graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
       demands, initializers, closure_writes, definitions, receiver_guards,
-      entry_demands, self_order, prototype_reads, array_source, attempt,
+      entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
       &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise, postfix, &marked, {}, &unplaced);
   std::uint64_t used = 0, attempts = 1;
   for (bool skip = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
@@ -1083,7 +1085,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     result = BuildEvaluationAttempt(
         graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
         demands, initializers, closure_writes, definitions, receiver_guards,
-        entry_demands, self_order, prototype_reads, array_source, attempt,
+        entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
         &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise,
         retry, retry ? &marked : nullptr, retry ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{});
     if (!retry) break;
@@ -1104,7 +1106,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   auto fallback = BuildEvaluationAttempt(
       graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
       demands, initializers, closure_writes, definitions, receiver_guards,
-      entry_demands, self_order, prototype_reads, array_source, false, nullptr,
+      entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, staging, &cost, &precise);
   if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
@@ -1180,11 +1182,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationPlan(
     std::span<const ClassPrototypeRead> prototype_reads,
     ArraySourceInput arrays, const DerivedNativeProtocol* derived,
     std::span<const DeferredCellInitialization> declarations,
-    std::span<const MemberDefinitionSite> object_definitions) {
+    std::span<const MemberDefinitionSite> object_definitions,
+    std::span<const CellStorage> binding_demands) {
   return BuildEvaluation(
       graph, declarations, object_definitions, budget, incoming, functions, modules, EvaluationFlow::kNormal,
       demands, initializers, closure_writes, definitions, receiver_guards,
-      entry_demands, self_order, prototype_reads, arrays, {}, nullptr, derived);
+      entry_demands, self_order, prototype_reads, arrays, {}, nullptr, derived, PhasePrefixDomain::kPredicate,
+      ExceptionStageDomain::kOriginal, nullptr, nullptr, binding_demands);
 }
 std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget, IncomingCells incoming,

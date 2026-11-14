@@ -61,6 +61,16 @@ CellStorage Storage(const analysis::LexicalBinding& binding, std::span<const ana
   }
   return IncomingCell{std::get<analysis::CapturedDepth>(binding.environment), binding.slot};
 }
+void BindingStorage(const analysis::ValueProgram& graph,
+    const analysis::ValueEnvironments& environments, const CellStorage& storage, Quota& quota) {
+  quota.Step();
+  if(const auto* local=std::get_if<AllocatedCell>(&storage)) {
+    Require(local->allocation.value<graph.ops.size()&&local->allocation.value<environments.flow.before.size()&&
+        environments.flow.before[local->allocation.value],Error::kStorage);
+    const auto& op=graph.ops[local->allocation.value];const auto* push=std::get_if<analysis::ValueEnvironmentPush>(&op.operation);
+    Require(op.life==analysis::ValueLife::kLive&&push&&local->slot.value<push->slots,Error::kStorage);
+  }
+}
 CellAccessKind Kind(const analysis::ValueOp& op) {
   Require(op.life == analysis::ValueLife::kLive, Error::kAccess);
   if (std::holds_alternative<analysis::ValueLexicalLoad>(op.operation)) {
@@ -149,6 +159,11 @@ std::variant<std::uint64_t, CellError> VerifyPlan(
       Require(cell.has_value(), Error::kStorage);
       demanded[cell->value] = 1;
     }
+    Require(flow==CellFlow::kNormal||plan.binding_demands.empty(),Error::kAccess);
+    for(const auto& demand:plan.binding_demands) {
+      BindingStorage(graph,environments,demand,quota);quota.Step(std::bit_width(plan.cells.size())+1);
+      const auto cell=FindCell(plan,demand);Require(cell.has_value(),Error::kStorage);demanded[cell->value]=1;
+    }
     std::size_t next = 0;
     for (std::size_t c = 0; c < plan.cells.size(); ++c) {
       quota.Step(); const auto& cell = plan.cells[c];
@@ -187,7 +202,7 @@ std::variant<std::uint64_t, CellError> VerifyPlan(
 std::variant<CellPlan, CellError> BuildPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     analysis::SemanticBudget budget, CellFlow flow, std::span<const CellDemand> demands = {},
-    std::span<const IncomingCell> entry_demands = {}) {
+    std::span<const IncomingCell> entry_demands = {}, std::span<const CellStorage> binding_demands = {}) {
   try {
     Quota quota(budget); Environment(graph, environments, quota, flow);
     Require(environments.flow.bindings.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
@@ -198,7 +213,10 @@ std::variant<CellPlan, CellError> BuildPlan(
     const auto body_count = environments.flow.bindings.size() + demands.size();
     Require(entry_demands.size() <= std::numeric_limits<std::uint32_t>::max() - body_count, Error::kResourceLimit);
     Require(flow == CellFlow::kNormal || entry_demands.empty(), Error::kAccess);
-    quota.Size(candidates, body_count + entry_demands.size());
+    const auto entry_count=body_count+entry_demands.size();
+    Require(binding_demands.size()<=std::numeric_limits<std::uint32_t>::max()-entry_count,Error::kResourceLimit);
+    Require(flow==CellFlow::kNormal||binding_demands.empty(),Error::kAccess);
+    quota.Size(candidates, entry_count+binding_demands.size());
     for (std::size_t i = 0; i < environments.flow.bindings.size(); ++i) {
       quota.Step(); const auto& binding = environments.flow.bindings[i];
       candidates[i] = {Storage(binding.binding, allocations), CellAccess{{binding.instruction}, Kind(graph.ops[binding.instruction])}};
@@ -207,6 +225,9 @@ std::variant<CellPlan, CellError> BuildPlan(
       candidates[environments.flow.bindings.size() + i] = {DemandStorage(graph, environments, allocations, demands[i], quota), {}};
     for (std::size_t i = 0; i < entry_demands.size(); ++i) {
       quota.Step(); candidates[body_count + i] = {entry_demands[i], {}};
+    }
+    for(std::size_t i=0;i<binding_demands.size();++i) {
+      BindingStorage(graph,environments,binding_demands[i],quota);candidates[entry_count+i]={binding_demands[i],{}};
     }
     std::sort(candidates.begin(), candidates.end(), [&](const auto& a, const auto& b) {
       quota.Step();
@@ -223,6 +244,8 @@ std::variant<CellPlan, CellError> BuildPlan(
     std::copy(demands.begin(), demands.end(), plan.demands.begin());
     quota.Size(plan.entry_demands, entry_demands.size());
     std::copy(entry_demands.begin(), entry_demands.end(), plan.entry_demands.begin());
+    quota.Size(plan.binding_demands,binding_demands.size());
+    std::copy(binding_demands.begin(),binding_demands.end(),plan.binding_demands.begin());
     count = 0;
     std::size_t access = 0;
     for (std::size_t i = 0; i < candidates.size(); ++i) {
@@ -239,7 +262,7 @@ std::variant<CellPlan, CellError> BuildPlan(
     quota.Step(std::get<std::uint64_t>(checked));
     plan.allocated_bytes = sizeof(plan) + plan.cells.capacity() * sizeof(Cell) +
         plan.accesses.capacity() * sizeof(CellAccess) + plan.operations.capacity() * sizeof(std::optional<CellId>) +
-        plan.allocations.capacity() * sizeof(analysis::OpId) + plan.demands.capacity() * sizeof(CellDemand) + plan.entry_demands.capacity() * sizeof(IncomingCell);
+        plan.allocations.capacity() * sizeof(analysis::OpId) + plan.demands.capacity() * sizeof(CellDemand) + plan.entry_demands.capacity() * sizeof(IncomingCell) + plan.binding_demands.capacity() * sizeof(CellStorage);
     plan.work = quota.Work(); return plan;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -259,8 +282,8 @@ std::variant<std::uint64_t, CellError> VerifyCellPlan(
 std::variant<CellPlan, CellError> BuildDemandedCellPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     std::span<const CellDemand> demands, analysis::SemanticBudget budget,
-    std::span<const IncomingCell> entry_demands) {
-  return BuildPlan(graph, environments, budget, CellFlow::kNormal, demands, entry_demands);
+    std::span<const IncomingCell> entry_demands, std::span<const CellStorage> binding_demands) {
+  return BuildPlan(graph, environments, budget, CellFlow::kNormal, demands, entry_demands, binding_demands);
 }
 std::variant<CellPlan, CellError> BuildPhasedCellPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,

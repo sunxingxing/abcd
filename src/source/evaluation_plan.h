@@ -627,7 +627,8 @@ BuildEvaluationPlan(
     ArraySourceInput arrays = {},
     const DerivedNativeProtocol* derived = nullptr,
     std::span<const DeferredCellInitialization> declarations = {},
-    std::span<const MemberDefinitionSite> object_definitions = {});
+    std::span<const MemberDefinitionSite> object_definitions = {},
+    std::span<const CellStorage> binding_demands = {});
 // Iteratively expands the proposed forest in the declared input order, checking
 // exact ordered occurrences and availability. Cross-phase expressions require
 // contiguous effect intervals and equal catch snapshots at their final roots.
