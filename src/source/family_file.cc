@@ -589,6 +589,8 @@ class FamilyReader {
     for (std::size_t i = 0; i < values.initializers.calls.size(); ++i) { Step(1); calls[values.initializers.calls[i].call.value] = i; }
     std::vector<ClassInitializerFunction> bodies;
     std::vector<ClassInitializerWitness> witnesses;
+    std::vector<MethodConstants> constants;
+    Grow(constants, candidates.stores.size());
     Grow(bodies,candidates.stores.size()); Grow(witnesses,candidates.stores.size());
     for (const auto& store : candidates.stores) {
       Step(1);
@@ -608,7 +610,9 @@ class FamilyReader {
       }
       auto body = std::get<ClassInitializerFunction>(std::move(loaded));
       Admit(body.function.allocated_bytes,1); Admit(body.context.AllocatedBytes(),1); Step(body.context.Work());
-      bodies.push_back(std::move(body)); witnesses.push_back({call,bodies.back()});
+      bodies.push_back(std::move(body));
+      constants.emplace_back(file_, header_, index_, bodies.back().function.input.Method(), abc::StringBudget{bytes_});
+      witnesses.push_back({call, bodies.back(), &constants.back()});
     }
     auto built = ClassSelfOrder::Build(parent,witnesses,Remaining());
     if (const auto* error = std::get_if<ClassSelfOrderError>(&built)) Fail(*error);
@@ -656,6 +660,8 @@ class FamilyReader {
     const auto calls = creator.Initializers();
     std::vector<ClassInitializerFunction> bodies;
     std::vector<ClassInitializerWitness> witnesses;
+    std::vector<MethodConstants> constants;
+    Grow(constants, candidates.stores.size());
     Grow(bodies, candidates.stores.size()); Grow(witnesses, candidates.stores.size());
     for (const auto& store : candidates.stores) {
       Step(std::bit_width(calls.size()) + 1);
@@ -676,7 +682,9 @@ class FamilyReader {
       }
       auto body = std::get<ClassInitializerFunction>(std::move(loaded));
       Admit(body.function.allocated_bytes, 1); Admit(body.context.AllocatedBytes(), 1); Step(body.context.Work());
-      bodies.push_back(std::move(body)); witnesses.push_back({*call, bodies.back()});
+      bodies.push_back(std::move(body));
+      constants.emplace_back(file_, header_, index_, bodies.back().function.input.Method(), abc::StringBudget{bytes_});
+      witnesses.push_back({*call, bodies.back(), &constants.back()});
     }
     auto built = ClassSelfOrder::Build(creator, witnesses, Remaining(), nullptr);
     if (const auto* error = std::get_if<ClassSelfOrderError>(&built)) Fail(*error);

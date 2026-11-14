@@ -12,9 +12,13 @@ struct ClassInitializerFunction;
 struct ClassSelfInitializationInput;
 struct ClassSelfInitialization;
 struct ClassSelfScope;
+struct MethodConstants;
 struct ClassInitializerWitness {
   ClassInitializerCall call;
   const ClassInitializerFunction& function;
+  // Borrowed same-file, same-method constants for this initializer only.
+  // Absence retains the conservative unresolved-literal capture barrier.
+  const MethodConstants* constants = nullptr;
 };
 enum class ClassSelfOrderError : std::uint8_t {
   kOwner, kInput, kObservation, kResourceLimit, kWorkLimit
