@@ -25,7 +25,7 @@ const inputs = () => {
     [receiver(callable), argument()], [receiver(null), argument()], [receiver(undefined), argument()],
     [receiver(0), argument()], [receiver('str'), argument()], [receiver(callable, {fail: 'm'}), argument()],
     [receiver(callable, {k() { log.push(['k', this.label]); return 'K'; }}), argument()],
-    [receiver(callable), argument({fail: 'key'})], [receiver(callable), argument({nullResult: true})], [receiver(function() { throw new RangeError('inner'); }), argument()]]};
+    [receiver(callable), argument({v: false})], [receiver(callable), argument({fail: 'key'})], [receiver(callable), argument({nullResult: true})], [receiver(function() { throw new RangeError('inner'); }), argument()]]};
 };
 const run = async (f, args, log) => {
   log.length = 0;
@@ -45,4 +45,15 @@ const observe = async path => {
 };
 const [original, emitted] = [await observe(originalPath), await observe(emittedPath)];
 assert.deepEqual(emitted, original);
-console.log(JSON.stringify({cases: Object.values(original).reduce((n, v) => n + v.length, 0)}));
+const source = await load(originalPath);
+const mutants = [
+  (o, a) => { const f = o.p.m; return f == null ? undefined : f.call(o, a); },
+  (o, a) => { const f = o.p.m; return f == null ? undefined : o.p.m(a); },
+  (o, a) => { const f = o.p.m; return f(a); },
+];
+for (const mutant of mutants) {
+  const good = inputs(), bad = inputs();
+  assert.notDeepEqual(await run(mutant, bad.cases[0], bad.log),
+    await run(source.assigned, good.cases[0], good.log));
+}
+console.log(JSON.stringify({mutants: mutants.length, cases: Object.values(original).reduce((n, v) => n + v.length, 0)}));

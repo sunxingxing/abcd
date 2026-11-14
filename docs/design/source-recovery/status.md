@@ -5,6 +5,32 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 可选成员调用接收者身份统一（2026-11-14）
+
+- GuardedReceiver 与普通 Receiver 共用 AnalyzeValueIdentities 的惰性索引；
+  可选调用不再要求 member base 与调用接收者的 SSA 编号相同。原成员的
+  实际 AST 基对象通过 Input 的通用操作数对应证明，取代 producer 种类白名单。
+  原始 receiver use、快照/guard 所有权、求值/异常顺序仍保留；没有重读 getter。
+- optional_member_calls default/O0 新增赋值、保留结果与条件合流接收者；
+  每配置 123 项运行观察和 3 个错误接收者/重复读取/丢失接收者源码变异。
+  冻结旧 CLI 对新增样本均因 TreeSemanticError:kOperand 拒绝。原生追加
+  guarded member 的实际解码样本和仅篡改 AST 基对象、保留 ownership/origin
+  的拒绝检查。固定编译 32/32（61.156s），相关 CTest 2/2（2.77s）。
+- XRiver 的方法 4410177、4410609 不再失败于接收者语义检查，但整记录
+  仍在方法 4410177 的 guarded call 打印处拒绝。条件调用结果先存入临时
+  变量再进入另一可选访问时，statement nullish projection 尚未组合该值
+  传递；不能以普通调用或重复成员读取代替。独立 try/optional-chain 探针
+  default 复现打印拒绝，O0 另有 CallReferenceError:kNotInline，均未计入通过样本。
+- WindowSizeClass 已确认原始初始化与作用域证明通过；BuildClassSelfClassDraft
+  的 initializer 4388742 PC15 因 LiteralError:kReceiver 拒绝。该静态字段
+  从本地环境读取捕获的 this，尚缺原生字段的接收者来源与最终打印证明；
+  本轮没有放宽该门禁。先前外层 kRecoveryGate 不等于这些内部证明失败。
+- 28 条目标仍 23 完整 / 5 拒绝，23 份源码逐字节未变，12 mjs Node 语法
+  通过；未恢复全量 big/RSS。证据 build/review/codex-window-size/ 下的
+  evaluation-location.log、xriver-first.log、xriver-second.log、xriver-print.log、
+  optional-before-*、optional-chain-probe*、fixed-final.log、native-final.log、
+  final-batch/comparison.json。临时诊断打印已移除并重建正式 CLI。
+
 ## WindowManager 静态成员覆盖完整输出（2026-11-14）
 
 - WindowManager（4387579）完整输出；28 条既定目标现 23 完整 / 5 拒绝，

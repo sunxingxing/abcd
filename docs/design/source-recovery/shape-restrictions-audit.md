@@ -4791,3 +4791,16 @@ read is only a conditional prototype occurrence until spelling resolution; the
 negative read test publishes the read result to prove actual observation.
 Default/O0 fixtures combine same-named static/prototype members in normal and
 try-contained classes: 152 runtime observations and four source mutants.
+
+
+## Guarded member receiver identity (2026-11-14)
+
+Optional member calls now share the ordinary member SSA identity index. Equal
+copy/phi identity replaces raw ValueId equality; actual member-base syntax is
+checked with the common Input correspondence proof, without a second producer
+kind admission list. Original suppressed receiver uses remain recorded at their
+member base. Guard snapshot, call reference ownership and effect/exception order
+are independently verified. The index is built at most once and charged to the
+same memory/work budget. Default/O0 assignment, retained-result and conditional
+receiver fixtures pass; native AST-base corruption remains rejected. This does
+not solve statement continuation projection through a stored optional result.
