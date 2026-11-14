@@ -4737,3 +4737,21 @@ IDs and key spelling do not decide recovery. Sorting/remapping is budgeted and
 and grants no reordering/elision or publication permission. The pending source
 mapping must prove original creation/capture/name/effect correspondence in
 addition to final descriptor equality.
+
+## Phased module capture initialization (2026-11-14)
+
+A module entry containing exception regions now uses original phase allocation
+and initialization dominance plus a common observation frontier. The qualifier
+checks storage identity, actual module slots and resolved creation metadata;
+it does not copy the normal path's same-block or linear opcode-window rule.
+A multi-source reachability pass from allocations retains exceptional edges and
+loop returns. Euler extrema batch all remaining potential observations; one
+lookup per cell proves its initializing Commit precedes every observer.
+
+The typed semantic adapters identify private VM environment/function allocation,
+local cell stores and qualified ordinary module storage. All other effects are
+conservative observers; this is an escape-precision limitation, not a claim that
+unrelated effects are language barriers. Native 200/201/400/800 instruction tests
+with and without block splitting, early-call rejection, invalid slot rejection,
+wrong owner/concurrent kind and work/byte limits accompany the four compiler
+configurations with mutually captured functions. Full corpus/RSS remain paused.

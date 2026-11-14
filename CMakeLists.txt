@@ -142,7 +142,7 @@ target_sources(abcd_source PRIVATE src/source/module_exports.cc)
 target_sources(abcd_source PRIVATE src/source/record_program.cc src/source/record_source.cc)
 target_sources(abcd_source PRIVATE src/source/capture_preservation.cc)
 target_sources(abcd_source PRIVATE src/source/record_array.cc)
-target_sources(abcd_source PRIVATE src/source/record_module_context.cc src/source/module_capture_prefix.cc)
+target_sources(abcd_source PRIVATE src/source/record_module_context.cc src/source/module_capture_prefix.cc src/source/phased_module_captures.cc)
 target_sources(abcd_source PRIVATE src/source/module_enclosure.cc)
 target_sources(abcd_source PRIVATE
 
@@ -529,6 +529,10 @@ if(BUILD_TESTING)
       ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_lexical_super_test.py)
     set_tests_properties(big_lexical_super_test PROPERTIES TIMEOUT 90)
+    add_test(NAME big_phased_module_captures_test COMMAND ${CMAKE_COMMAND} -E env
+      ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_phased_module_captures_test.py)
+    set_tests_properties(big_phased_module_captures_test PROPERTIES TIMEOUT 90)
     add_test(NAME isa_deprecated_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/deprecated_source_test.py)
     add_test(NAME isa_completion_ports_source_test COMMAND ${Python3_EXECUTABLE}

@@ -81,6 +81,20 @@ const abc::MethodBody& FilePhasedFunction::OriginalBody() const {
 const PhasedBody& FilePhasedFunction::Phases() const { return storage_->phases; }
 std::shared_ptr<const PhasedParameterDefaults> FilePhasedFunction::ParameterDefaults() const { return storage_->parameter_defaults; }
 const analysis::ExceptionLocals& FilePhasedFunction::Locals() const { return storage_->locals; }
+std::variant<std::uint64_t, ModulePrefixError> FilePhasedFunction::QualifyModuleCaptures(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const abc::MethodLookup& lookup, const abc::MethodInfo& method,
+    const RecordModuleContext& modules, analysis::SemanticBudget budget) {
+  auto built = BuildPhasedModuleCaptures(file, header, index, lookup, method, modules, *this, budget);
+  if (const auto* error = std::get_if<ModulePrefixError>(&built)) return *error;
+  auto proof = std::get<PhasedModuleCaptures>(std::move(built));
+  const auto& previous = storage_->locals.plan.module_prefix_initializations;
+  storage_->bytes -= previous.capacity() * sizeof(decltype(proof.initializations)::value_type);
+  storage_->bytes += proof.bytes;
+  storage_->work += proof.work;
+  storage_->locals.plan.module_prefix_initializations = std::move(proof.initializations);
+  return proof.work;
+}
 const analysis::GuardedReads& FilePhasedFunction::GuardedReads() const { return storage_->guarded; }
 std::span<const analysis::InstructionId> FilePhasedFunction::Children() const { return storage_->children; }
 InputCaptureMode FilePhasedFunction::Mode() const { return storage_->mode; }

@@ -9,6 +9,7 @@
 #include "guarded_stores.h"
 #include "abcd/analysis/exception_locals.h"
 #include "abcd/source/async_completion.h"
+#include "module_capture_prefix.h"
 
 namespace abcd::source {
 class ClassSelfOrder;
@@ -41,6 +42,10 @@ class FilePhasedFunction {
   const PhasedBody& Phases() const;
   std::shared_ptr<const PhasedParameterDefaults> ParameterDefaults() const;
   const analysis::ExceptionLocals& Locals() const;
+  std::variant<std::uint64_t, ModulePrefixError> QualifyModuleCaptures(
+      const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+      const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext&,
+      analysis::SemanticBudget);
   const analysis::GuardedReads& GuardedReads() const;
   std::span<const analysis::InstructionId> Children() const;
   InputCaptureMode Mode() const;

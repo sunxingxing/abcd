@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 异常模块捕获初始化完整输出（2026-11-14）
+
+- 定向 28 条目标现为 21 完整 / 7 拒绝，新增 context（4389355）完整源码。
+  原 20 份源码逐字节不变；当前 11 份 mjs 经 Node --check。其余 10 份
+  ets 保持既有产物，不冒称 Node 检查通过。没有恢复全 big/RSS 或暂停语料。
+- context 与 ReportActive 的同类 CaptureCellError:3 / ScopeError:3 已消除。
+  后者推进至独立的 LiteralError:5：方法 4424765 原 PC378（working355）
+  在 await 返回后写入新对象的字段，随后加入数组；当前字面量 RHS 可用性
+  证明仍拒绝。这是实际字节码定位，尚未修复，不能算 ReportActive 完成。
+- 新 BuildPhasedModuleCaptures 使用同文件普通同步模块、实际 local slot
+  和已解析普通函数目标资格；复用原始 ExceptionLocals 初始化 Commit 的
+  支配事实。多源可达性从环境分配起覆盖全部异常边/循环，Euler 极值一次
+  索引全部可能观察点；逐 cell 验证初始化先于所有观察，不要求同块/邻接。
+  VM 资源失败排除沿用既有合同。Defined 域、未知闭包写入及真实读写/TDZ/
+  family/tree 检查保持严格。无逐 cell CFG 遍历、样本或函数名分派。
+- 新互相捕获的函数编译对在 default/O0/API12/API12-O0 均完整发布，
+  每配置与独立源码对比 5 项运行观察及两个源码变异；旧冻结 CLI 对最终
+  样本因 ScopeError:3 拒绝。真实 context 的固定 hash 回归也呈现红/绿，
+  已注册 big_phased_module_captures_test；仅对单条记录运行。
+- 原生元数据/作用域检查覆盖三 profile 的初始化前调用、无效 module slot、
+  错误 owner、concurrent entry、精确/不足 work 与零 bytes；200/201/400/800
+  条纯指令、各自拆块变体 work 为 2978/2991/5578/10778 与
+  2991/3004/5591/10791。20 bytes 是单 cell 返回证明，不是峰值 RSS。
+- 构建通过；固定编译套件 31/31（62.045s）。最终预算记账修正构建后，
+  新四配置再次通过，相关 CTest 6/6（10.53s），含单记录回归、module
+  publication window、phased capture plan、record import 及其运行 oracle。
+  git diff --check 通过。初次头文件传播重编译未满足整轮五分钟目标，
+  不把约一分钟的固定测试耗时冒称完整开发迭代耗时。
+- 证据：build/review/codex-phased-module-captures/ 的 build-final.log、
+  fixture-before-final/manifest.json、fixture-final.log、record-before.log、
+  ctest-final.log、fixed.log、scaling.log、final-batch/comparison.json。
+  剩余 WindowManager/WindowSizeClass、XRiver、WakeSchemeInterceptor、
+  antuser_platform/Index、Network 及 ReportActive 均仍未闭合。
+
 ## 登录回调 lexical super 完整输出（2026-11-14）
 
 - 同一项通用修复使六条登录记录完整发布：4507795 LoginAccountViewModel、

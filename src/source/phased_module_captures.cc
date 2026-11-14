@@ -1,0 +1,160 @@
+#include "module_capture_prefix.h"
+#include "module_binding_name.h"
+#include "phased_function_file.h"
+#include "abcd/corpus/abc_file.h"
+
+#include <algorithm>
+#include <bit>
+#include <limits>
+#include <tuple>
+
+namespace abcd::source {
+std::variant<PhasedModuleCaptures, ModulePrefixError> BuildPhasedModuleCaptures(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const abc::MethodLookup& lookup, const abc::MethodInfo& method,
+    const RecordModuleContext& context, const FilePhasedFunction& input,
+    analysis::SemanticBudget budget) {
+  using Error = ModulePrefixError;
+  using namespace analysis;
+  try {
+    PhasedModuleCaptures result;
+    if (!input.IsModuleEntry() || method.offset != input.Phases().Target() ||
+        method.owner_offset != input.Record() || !context.OrdinarySynchronous(file, input.Record())) return result;
+    const auto attributes = abc::DecodeMethodAttributes(method.access_flags, header.profile);
+    const auto* attr = std::get_if<abc::MethodAttributes>(&attributes);
+    if (!attr || attr->sendable || (attr->kind != abc::FunctionKind::kNone &&
+        attr->kind != abc::FunctionKind::kBaseConstructor)) return result;
+    const auto& locals = input.Locals();
+    if (locals.writes != ClosureWrites::kLanguage || locals.deferred_initializations.empty()) return result;
+    const auto initial_work = budget.work;
+    const auto step = [&](std::uint64_t work = 1) {
+      if (work > budget.work) throw Error::kWorkLimit;
+      budget.work -= work;
+    };
+    const auto arena = [&]<class T>(std::vector<T>& values, std::size_t count) {
+      if (count > budget.bytes / sizeof(T)) throw Error::kResourceLimit;
+      values.resize(count);
+      if (values.capacity() > budget.bytes / sizeof(T)) throw Error::kResourceLimit;
+      budget.bytes -= values.capacity() * sizeof(T);
+      step(count);
+    };
+    if (file.CheckUnchanged()) return Error::kChanged;
+    const auto module = context.ForOwner(file, input.Record());
+    if (!module) return result;
+    auto named = ResolveModuleBindingNames(file, header, *module, {budget.bytes, budget.work});
+    const auto* slots = std::get_if<ModuleBindingNames>(&named);
+    if (!slots) {
+      const auto& failure = std::get<ModuleBindingNameFailure>(named);
+      if (const auto* error = std::get_if<abc::MetadataError>(&failure))
+        return *error == abc::MetadataError::kFileChanged ? Error::kChanged :
+            *error == abc::MetadataError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
+      const auto error = std::get<ModuleBindingNameError>(failure);
+      if (error == ModuleBindingNameError::kName) return result;
+      return error == ModuleBindingNameError::kWorkLimit ? Error::kWorkLimit :
+          error == ModuleBindingNameError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
+    }
+    if (slots->allocated_bytes > budget.bytes) return Error::kResourceLimit;
+    budget.bytes -= slots->allocated_bytes; step(slots->work);
+    const auto& flow = input.Phases().TreeInput(input.Body()).input.flow;
+    if (locals.capture_entries.size() != flow.nodes.size()) return Error::kRead;
+    std::vector<std::uint8_t> private_effect;
+    std::vector<std::uint32_t> commits;
+    std::vector<std::uint8_t> allocated;
+    std::vector<ExceptionNodeId> pending;
+    arena(private_effect, flow.instructions.size());
+    arena(commits, flow.instructions.size());
+    arena(allocated, flow.nodes.size());
+    arena(pending, flow.nodes.size());
+    std::size_t next = 0, count = 0;
+    const auto mark = [&](std::size_t node) {
+      if (node >= flow.nodes.size()) throw Error::kRead;
+      if (!allocated[node]) {
+        allocated[node] = 1;
+        pending[count++] = ExceptionNodeId{static_cast<std::uint32_t>(node)};
+      }
+    };
+    // Before any local allocation, no callback can observe these new cells.
+    // A single multi-source reachability pass includes loop returns and all
+    // exceptional edges; physical ordering cannot safely answer this query.
+    for (const auto& allocation : input.Phases().TreeInput(input.Body()).input.environments.allocations) {
+      step(); mark(allocation.instruction);
+    }
+    while (next < count) {
+      step(); const auto& node = flow.nodes[pending[next++].value];
+      for (std::size_t edge = 0; edge < node.successor_count; ++edge) {
+        step(); mark(node.successors[edge].target.value);
+      }
+    }
+    // A local lexical store writes VM-owned storage, not a property setter.
+    // Captured/foreign cells are deliberately absent from this local index.
+    for (const auto& access : locals.plan.accesses) {
+      step();
+      if (access.instruction.value >= private_effect.size()) return Error::kRead;
+      if (access.kind == LocalAccessKind::kStore) private_effect[access.instruction.value] = 1;
+    }
+    for (std::size_t i = 0; i < flow.instructions.size(); ++i) {
+      step(); const auto& instruction = flow.instructions[i];
+      const auto& operation = instruction.operation;
+      // Pinned PushEnvironment allocates private VM storage. The same resource
+      // exclusion as normal module capture applies, never language exceptions.
+      if (std::holds_alternative<PushEnvironment>(operation)) private_effect[i] = 1;
+      if (const auto* store = std::get_if<ModuleStore>(&operation))
+        private_effect[i] = store->slot.value < slots->locals.size();
+      if (const auto* creation = std::get_if<FunctionCreation>(&operation)) {
+        step(std::bit_width(index.regions.size()) + std::bit_width(index.methods.size()) + 1);
+        const auto target = abc::ResolveMethodTarget(file, header, index, lookup, method.offset, creation->method);
+        if (const auto* error = std::get_if<abc::MetadataError>(&target))
+          return *error == abc::MetadataError::kFileChanged ? Error::kChanged :
+              *error == abc::MetadataError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
+        const auto& resolved = std::get<abc::MethodTarget>(target);
+        private_effect[i] = creation->kind == CreationKind::kFunction && !resolved.attributes.sendable &&
+            resolved.attributes.kind != abc::FunctionKind::kConcurrent &&
+            index.methods[resolved.position.value].owner_offset == input.Record();
+      }
+    }
+    // Common original phase dominance, not physical PC order. Index all
+    // potential observations once. Requiring initialization before this whole
+    // frontier is conservative about disjoint earlier effects, not a block or
+    // opcode-layout requirement. Copies, branches and block splits are free.
+    auto low = std::numeric_limits<std::uint32_t>::max();
+    std::uint32_t high = 0;
+    for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
+      step(); const auto& node = flow.nodes[i];
+      if (node.instruction.value >= flow.instructions.size()) return Error::kRead;
+      const auto entry = locals.capture_entries[i];
+      if (node.phase == ExceptionPhase::kCommit) commits[node.instruction.value] = entry;
+      if (!entry || !allocated[i] || node.phase != ExceptionPhase::kBefore) continue;
+      const auto& instruction = flow.instructions[node.instruction.value];
+      if (private_effect[node.instruction.value]) continue;
+      const auto& effects = instruction.effects;
+      if (effects.normal == LanguageEffect::kNone && effects.before_throw == LanguageEffect::kNone &&
+          effects.exceptional == ExceptionalCompletion::kImpossible &&
+          !std::holds_alternative<ReturnOperation>(instruction.operation) &&
+          !std::holds_alternative<ThrowOperation>(instruction.operation)) continue;
+      low = std::min(low, entry); high = std::max(high, entry);
+    }
+    arena(result.initializations, locals.plan.cells.size());
+    for (const auto& candidate : locals.deferred_initializations) {
+      step(std::bit_width(locals.capture_scopes.size()) + 1);
+      if (candidate.cell.value >= locals.plan.cells.size() || candidate.store.value >= commits.size()) return Error::kRead;
+      const auto committed = commits[candidate.store.value];
+      if (!committed) continue;
+      const auto key = std::tuple(candidate.cell.value, committed);
+      const auto scope = std::lower_bound(locals.capture_scopes.begin(), locals.capture_scopes.end(), key,
+          [](const auto& item, auto key) { return std::tuple(item.cell.value, item.begin) < key; });
+      if (scope == locals.capture_scopes.end() || std::tuple(scope->cell.value, scope->begin) != key ||
+          (high && (low < scope->begin || high >= scope->end))) continue;
+      const auto owner = locals.plan.cells[candidate.cell.value].environment.value;
+      if (owner >= locals.plan.allocations.size() || !locals.plan.allocations[owner]) return Error::kRead;
+      result.initializations[candidate.cell.value] = LocalAccessPlan::UnexposedInitialization{
+          *locals.plan.allocations[owner], candidate.store};
+    }
+    if (file.CheckUnchanged()) return Error::kChanged;
+    result.bytes = result.initializations.capacity() * sizeof(decltype(result.initializations)::value_type);
+    result.work = initial_work - budget.work;
+    return result;
+  } catch (Error error) { return error;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+}  // namespace abcd::source

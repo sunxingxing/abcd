@@ -269,6 +269,9 @@ class CompiledSources(unittest.TestCase):
  def test_nested_arithmetic_argument_boundary(self):
   self.check_optional_call_fixture('nested_arithmetic_argument')
 
+ def test_phased_module_captures(self):
+  self.check_optional_call_fixture('phased_module_captures')
+
  def check_optional_call_fixture(self,name):
   manifest=json.loads((ROOT/'tests/fixtures/isa'/name/'manifest.json').read_text())
   harness=ROOT/'tests/integration'/(name+'.mjs')
