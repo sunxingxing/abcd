@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 参数初始化关系与捕获证据分离（2026-11-14）
+
+- CellParameterDefault中的incoming cell、地址、读取和TDZ guard收拢为
+  CellParameterCapture，发现、独立证明、residual、恢复流及原生变异
+  检查同步使用该类型。参数entry/local/test/store/join仍是独立的初始化
+  关系。没有新增函数创建来源或放宽任何准入条件；这是后续来源variant
+  的表示准备，不是Decorators恢复完成。
+- 加强cell_closure_default：默认闭包捕获较早参数后，函数体重写该参数，
+  默认闭包必须立即观察到新值，而另一次调用保持独立。若默认闭包读取
+  parameter环境、函数体却写入复制的body cell，这个反例会检出错误。
+  四份ABC由更新后的源码重新编译并固定哈希；原始big及语料输入未改。
+  独立模型现76项观察、5个mutant，仍decompiled=false/明确拒绝。
+- cell_parameter_default_test通过1/1（0.80s），包含200/201/400/800、
+  原/变异证明、residual、signature和预算边界。固定编译28/28通过
+  （61.119s）。第二批仍10/12，十份源码逐字节相同，两项拒绝也相同。
+  未恢复全量big/RSS/暂停语料，无Ark/device执行证明。
+- 证据build/review/codex-big-object-accessors/default-capture-type-build.log、
+  default-capture-type-native.log、default-capture-type-fixed.log与
+  default-capture-type-batch/comparison.json。
+- 下一步不能只在Discover接受函数producer：evaluation.functions按原
+  creation提供真实FunctionBinding，但残余图移除该creation后，其消费
+  必须显式归属signature；同时默认子闭包与body子闭包必须共享同一
+  native参数绑定。DefaultSignature和ParameterRecovery的SymbolExpr
+  假设及一对一guard exit仍待按来源分开，现阶段保持发布拒绝。
+
 ## Decorators默认函数的真实缺口（2026-11-14）
 
 - 目标方法4373794的参数3/单元0，缺失值分支PC36实际创建方法4372964；

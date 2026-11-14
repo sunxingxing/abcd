@@ -130,10 +130,10 @@ void Variants() {
 void Mutations() {
   auto g=Chain(2);Input in(g,2);auto proof=Build(g,in);std::vector<CellParameterDefault> original(proof.Defaults().begin(),proof.Defaults().end());
   const auto reject=[&](const auto& records){Check(std::holds_alternative<CellParameterDefaultFailure>(VerifyCellParameterDefaults(g,in.environments,in.cells,in.parameters,0,records)));};
-  auto d=original;std::swap(d[0].local,d[0].outer);reject(d);
+  auto d=original;std::swap(d[0].local,d[0].capture.cell);reject(d);
   d=original;d[0].parameter=1;reject(d);
   d=original;std::swap(d[0],d[1]);reject(d);
-  d=original;d[0].guard=d[0].read;reject(d);
+  d=original;d[0].capture.guard=d[0].capture.read;reject(d);
   d=original;d[0].fallback_store=d[1].fallback_store;reject(d);
   d=original;std::swap(d[0].missing,d[0].provided);reject(d);
   d=original;d[0].destination.allocation=d[0].initial_store;reject(d);
@@ -142,7 +142,7 @@ void Mutations() {
   Check(std::holds_alternative<CellParameterDefaultFailure>(VerifyCellParameterDefaults(changed,in.environments,in.cells,in.parameters,0,original)));
   changed=g;changed.exceptional_exits.front().handler=ValueHandler{{},{original.back().join}};
   Check(std::holds_alternative<CellParameterDefaultFailure>(VerifyCellParameterDefaults(changed,in.environments,in.cells,in.parameters,0,original)));
-  changed=g;changed.ops[original[0].guard.value].operation=ValueNop{};
+  changed=g;changed.ops[original[0].capture.guard.value].operation=ValueNop{};
   Check(std::holds_alternative<CellParameterDefaultFailure>(VerifyCellParameterDefaults(changed,in.environments,in.cells,in.parameters,0,original)));
   // Rebuild storage after changing actual input, not just the proposed certificate.
   changed=g;std::get<ValueLexicalStore>(changed.ops[original[0].fallback_store.value].operation).address.slot.value=1;
@@ -167,8 +167,8 @@ void Residual() {
     Check(std::get<DefaultBodyError>(work)==DefaultBodyError::kWorkLimit);
     for(const auto& d:body.CellParameters()->Defaults()) {
       Check(body.Graph().ops[d.initial_store.value].life==ValueLife::kLive);
-      Check(body.Graph().ops[d.read.value].life==ValueLife::kRemoved);
-      Check(body.Graph().ops[d.guard.value].life==ValueLife::kRemoved);
+      Check(body.Graph().ops[d.capture.read.value].life==ValueLife::kRemoved);
+      Check(body.Graph().ops[d.capture.guard.value].life==ValueLife::kRemoved);
     }
     Check(body.Graph().exceptional_exits.empty());
     Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(body.Graph())));

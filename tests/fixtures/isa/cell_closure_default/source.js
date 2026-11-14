@@ -6,5 +6,8 @@ export function bind(a, b, c, predicate = () => false) {
   };
 }
 export function captured(value, callback = () => value) {
-  return mode => mode ? callback() : callback;
+  return (mode, replacement) => {
+    if (mode === 'write') { value = replacement; return callback(); }
+    return mode ? callback() : callback;
+  };
 }
