@@ -37,6 +37,7 @@ struct Builder {
     g.ops.push_back({value,block,g.blocks[block.value].op_count++,first,static_cast<std::uint32_t>(inputs.size()),out,
       effects,throws?effects:LanguageEffect::kNone,throws?ExceptionalCompletion::kMayThrow:ExceptionalCompletion::kImpossible,{id.value}});
     g.origins.push_back({{id.value},{id.value},abc::CodeOffset{id.value+100}});
+    g.input.sites.push_back(id);
     if(throws)g.exceptional_exits.push_back({id,{id.value},effects,{}});
     return id;
   }
@@ -44,7 +45,7 @@ struct Builder {
   ValueOperand Copy(ValueOperand v,bool copies){return copies?ValueOperand{Result(Op(ValueCopy{},{{OperandRole::kInput,v}},true))}:v;}
 };
 enum class Adverse { kNone, kDuplicateGuard, kDoubleRead, kProvidedRead, kPrefixObservation, kMissingGuard, kBypass, kInitializerObservation };
-ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Adverse adverse=Adverse::kNone,bool provided_split=false,bool function=false) {
+ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Adverse adverse=Adverse::kNone,bool provided_split=false,bool function=false,bool mixed=false) {
   Builder b;for(std::uint32_t i=0;i<count;++i)b.g.values.push_back({EntryDefinition{ParameterEntry{i}},ValueKinds::Language()});
   b.Block();const auto environment=b.Op(ValueEnvironmentPush{static_cast<std::uint16_t>(count),{}},{},true,LanguageEffect::kEnvironmentWrite);
   b.g.values[b.Result(environment).value].domain=ValueKinds::Environment();
@@ -67,15 +68,16 @@ ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Advers
     b.Edge({header+(provided_split?2U:1U)},FlowEdgeKind::kTaken);b.Edge({provided_split?header+1:join},FlowEdgeKind::kFallthrough);
     if(provided_split){b.Block();b.Op(ValueNop{});b.Edge({join},FlowEdgeKind::kFallthrough);}
     b.Block();
+    const bool function_source=function&&(!mixed||i%2==0);
     const auto creation_effects=LanguageEffect::kEnvironmentRead|LanguageEffect::kModuleRead|LanguageEffect::kHeapRead|LanguageEffect::kAllocation;
-    auto read=function ? b.Result(b.Op(ValueFunctionCreation{CreationKind::kFunction,{1},0,HomeObjectInput::kCurrentFunction,0},{},true,creation_effects,true))
+    auto read=function_source ? b.Result(b.Op(ValueFunctionCreation{CreationKind::kFunction,{1},0,HomeObjectInput::kCurrentFunction,0},{},true,creation_effects,true))
       : b.Result(b.Op(ValueLexicalLoad{{{1},{0}}},{},true,LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead));
     if(adverse==Adverse::kDoubleRead)b.Op(ValueLexicalLoad{{{1},{0}}},{},true,LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead);
     const auto rhs=b.Copy(read,copies);
     if(adverse==Adverse::kInitializerObservation)b.Op(ValueGuard{abc::PoolIndex{18}},{{OperandRole::kGuardValue,rhs}},false,LanguageEffect::kGuard,true);
     if(split){b.Edge({b.block.value+1},FlowEdgeKind::kFallthrough);b.Block();}
-    if(!function&&adverse!=Adverse::kMissingGuard)b.Op(ValueGuard{abc::PoolIndex{17}},{{OperandRole::kGuardValue,rhs}},false,LanguageEffect::kGuard,true);
-    if(function||adverse==Adverse::kMissingGuard)b.Op(ValueNop{});
+    if(!function_source&&adverse!=Adverse::kMissingGuard)b.Op(ValueGuard{abc::PoolIndex{17}},{{OperandRole::kGuardValue,rhs}},false,LanguageEffect::kGuard,true);
+    if(function_source||adverse==Adverse::kMissingGuard)b.Op(ValueNop{});
     if(split){b.Edge({b.block.value+1},FlowEdgeKind::kFallthrough);b.Block();}
     if(adverse==Adverse::kDuplicateGuard)b.Op(ValueGuard{abc::PoolIndex{17}},{{OperandRole::kGuardValue,rhs}},false,LanguageEffect::kGuard,true);
     b.Op(ValueLexicalStore{local},{{OperandRole::kStoredValue,rhs}},false,LanguageEffect::kLexicalWrite|LanguageEffect::kEnvironmentRead);
@@ -140,7 +142,32 @@ void FunctionDefaults() {
     Check(std::holds_alternative<CellParameterDefaultProof>(CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0,{cost.allocated_bytes,cost.work})));
     Check(std::get<CellParameterDefaultFailure>(CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0,{cost.allocated_bytes-1,cost.work})).kind==CellParameterDefaultError::kResourceLimit);
     Check(std::get<CellParameterDefaultFailure>(CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0,{cost.allocated_bytes,cost.work-1})).kind==CellParameterDefaultError::kWorkLimit);
-    Check(std::get<DefaultBodyError>(DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0))==DefaultBodyError::kProof);
+    auto residual=DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0);
+    Check(std::holds_alternative<DefaultBody>(residual));auto& body=std::get<DefaultBody>(residual);
+    Check(body.SignatureCreations().size()==n&&body.SignatureCaptures().empty());
+    Check(body.SignatureExceptions().size()==n&&body.Graph().exceptional_exits.empty());
+    const auto residual_checked=body.VerifyCellParameterSource({});
+    Check(std::holds_alternative<CellParameterDefaultCost>(residual_checked));
+    const auto residual_cost=std::get<CellParameterDefaultCost>(residual_checked);
+    // Nested planners need transient scratch beyond their retained result sizes.
+    // This cost is not a minimum peak-memory budget or an RSS measurement.
+    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource({SemanticBudget{}.bytes,residual_cost.work})));
+    Check(std::get<CellParameterDefaultFailure>(body.VerifyCellParameterSource({0,residual_cost.work})).kind==CellParameterDefaultError::kResourceLimit);
+    Check(std::get<CellParameterDefaultFailure>(body.VerifyCellParameterSource({SemanticBudget{}.bytes,residual_cost.work-1})).kind==CellParameterDefaultError::kWorkLimit);
+    Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(body.Graph())));
+    auto exact=DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0,{body.AllocatedBytes(),body.Work()});
+    Check(std::holds_alternative<DefaultBody>(exact));
+    Check(std::get<DefaultBodyError>(DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0,{body.AllocatedBytes()-1,body.Work()}))==DefaultBodyError::kResourceLimit);
+    Check(std::get<DefaultBodyError>(DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0,{body.AllocatedBytes(),body.Work()-1}))==DefaultBodyError::kWorkLimit);
+    for(const auto& creation:body.SignatureCreations()) {
+      Check(body.CreationAt(creation.site)==&creation);
+      Check(!body.Graph().input.sites[creation.site.value]);
+      Check(body.Graph().ops[creation.creation.value].life==ValueLife::kRemoved);
+      Check(std::holds_alternative<ValueFunctionCreation>(body.CellParameterOriginal()->ops[creation.creation.value].operation));
+    }
+    FunctionTree tree;
+    Check(std::get<DefaultSignatureError>(BuildDefaultSignature(body,tree))==DefaultSignatureError::kContext);
+    Check(std::get<DefaultSignatureError>(VerifyDefaultSignature(body,tree))==DefaultSignatureError::kContext);
     if(n!=1)continue;
     auto diagnostic=DiagnoseCellParameterDefaults(g,in.environments,in.cells,in.parameters,0,{1},{});
     Check(diagnostic.verified&&diagnostic.creation&&!diagnostic.evidence.outer);
@@ -165,6 +192,37 @@ void FunctionDefaults() {
     auto g=Chain(1,true,true,adverse,true,true);Input in(g,1);
     Check(std::holds_alternative<CellParameterDefaultFailure>(CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0)));
   }
+}
+void CreationResidualMutations() {
+  auto g=Chain(2,true,true,Adverse::kNone,true,true,true);Input in(g,2);
+  auto body=std::get<DefaultBody>(DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0));
+  Check(body.SignatureCreations().size()==1&&body.SignatureCaptures().size()==1&&body.SignatureExceptions().size()==2);
+  const auto reject=[&]{Check(std::holds_alternative<CellParameterDefaultFailure>(body.VerifyCellParameterSource({})));};
+  const auto accept=[&]{Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource({})));};
+  accept();
+  auto& creation=const_cast<SignatureCreation&>(body.SignatureCreations()[0]);
+  const auto saved=creation;creation.parameter=1;reject();creation=saved;
+  creation.site.value++;reject();creation=saved;
+  creation.creation=body.ParameterCommits()[0].store;reject();creation=saved;
+  auto& graph=const_cast<ValueProgram&>(body.Graph());
+  graph.input.sites[creation.site.value]=creation.creation;reject();graph.input.sites[creation.site.value].reset();
+  auto& origin=graph.origins[graph.ops[creation.creation.value].origin.value];
+  auto old=origin;origin.pc.value++;reject();origin=old;
+  auto& exception=const_cast<ValueExceptionalExit&>(body.SignatureExceptions()[0]);
+  auto saved_exit=exception;exception.op=body.SignatureExceptions()[1].op;reject();exception=saved_exit;
+  accept();
+  auto& tombstone=graph.ops[creation.creation.value];tombstone.normal=LanguageEffect::kAllocation;reject();tombstone.normal=LanguageEffect::kNone;
+  accept();Check(!body.CreationAt({static_cast<std::uint32_t>(g.input.sites.size())}));
+  auto mismatched=g;mismatched.input.sites[saved.site.value]=body.ParameterCommits()[0].store;
+  Input mismatched_input(mismatched,2);
+  Check(std::get<DefaultBodyError>(DefaultBody::BuildCellParameter(mismatched,mismatched_input.environments,mismatched_input.cells,mismatched_input.parameters,0))==DefaultBodyError::kOrigin);
+  // An initializer with no exceptional completion has no invented signature exit.
+  auto normal=Chain(1,true,true,Adverse::kNone,true,true);Input original(normal,1);auto proof=Build(normal,original);
+  auto& op=normal.ops[proof.Defaults()[0].Initializer().value];op.exceptional=ExceptionalCompletion::kImpossible;op.before_throw=LanguageEffect::kNone;
+  normal.exceptional_exits.clear();Input input(normal,1);
+  auto nonthrowing=std::get<DefaultBody>(DefaultBody::BuildCellParameter(normal,input.environments,input.cells,input.parameters,0));
+  Check(nonthrowing.SignatureExceptions().empty());
+  Check(std::holds_alternative<CellParameterDefaultCost>(nonthrowing.VerifyCellParameterSource({})));
 }
 void Mutations() {
   auto g=Chain(2);Input in(g,2);auto proof=Build(g,in);std::vector<CellParameterDefault> original(proof.Defaults().begin(),proof.Defaults().end());
@@ -323,4 +381,4 @@ void Json() {
   }
 }
 }
-int main(){static_assert(!std::is_default_constructible_v<CellParameterDefaultProof>);Scale();Variants();FunctionDefaults();Mutations();Residual();Signature();for(unsigned n:{200U,201U,400U,800U})Signature(n);Json();}
+int main(){static_assert(!std::is_default_constructible_v<CellParameterDefaultProof>);Scale();Variants();FunctionDefaults();CreationResidualMutations();Mutations();Residual();Signature();for(unsigned n:{200U,201U,400U,800U})Signature(n);Json();}
