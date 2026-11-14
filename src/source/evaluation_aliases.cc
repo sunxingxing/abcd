@@ -1,6 +1,8 @@
 #include "evaluation_aliases.h"
 #include "for_of_evaluation.h"
+#include "function_object.h"
 
+#include <bit>
 #include <new>
 #include <stdexcept>
 #include "../analysis/value_edits.h"
@@ -63,6 +65,103 @@ ValueIdentities IdentityFacts(const ValueProgram& graph, AliasQuota& quota) {
   auto result = std::get<ValueIdentities>(std::move(indexed));
   quota.Admit(result.allocated_bytes); quota.Step(result.work); return result;
 }
+std::vector<std::optional<ValueId>> FieldReceiverSnapshots(
+    const ValueProgram& graph, const CellEvaluation* cells,
+    const ValueIdentities& identities, AliasQuota& quota) {
+  std::vector<std::optional<ValueId>> snapshots;
+  if (!cells || !graph.phases.empty()) return snapshots;
+  for (const auto& field : graph.ops) {
+    quota.Step();
+    const auto* write = std::get_if<ValueOwnWrite>(&field.operation);
+    if (field.life != ValueLife::kLive || !write || write->kind != OwnWriteKind::kDefineField ||
+        field.use_count != 2 || field.first_use.value >= graph.uses.size()) continue;
+    const auto* base = std::get_if<ValueId>(&graph.uses[field.first_use.value].operand);
+    if (!base) continue;
+    const auto* origin = std::get_if<OpResult>(&graph.values[identities.canonical[base->value].value].origin);
+    if (!origin || !std::holds_alternative<ValueLexicalLoad>(graph.ops[origin->op.value].operation)) continue;
+    if (snapshots.empty()) quota.Array(snapshots, graph.ops.size());
+    snapshots[origin->op.value] = identities.canonical[base->value];
+  }
+  if (snapshots.empty()) return snapshots;
+
+  // An initialized, never-exposed slot with one store retains that value.
+  // Mark every block reachable after an environment exposure, including
+  // backedges. Within a block, process operations in execution order. This
+  // conservative index does not yet distinguish exposures of older frames.
+  std::vector<std::uint8_t> exposed;
+  std::vector<WorkBlockId> pending;
+  quota.Array(exposed, graph.blocks.size());
+  quota.Array(pending, graph.blocks.size());
+  std::size_t count = 0;
+  const auto propagate = [&](const WorkBlock& block) {
+    for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+      quota.Step();
+      const auto target = graph.edges[block.first_edge.value + i].target;
+      if (!exposed[target.value]) {
+        exposed[target.value] = 1;
+        pending[count++] = target;
+      }
+    }
+  };
+  const auto exposure = [](const ValueOp& op) {
+    return op.life == ValueLife::kLive && (CapturesEnvironment(op.operation) ||
+        std::holds_alternative<ValueDebugger>(op.operation));
+  };
+  for (const auto& op : graph.ops) {
+    quota.Step();
+    if (exposure(op)) propagate(graph.blocks[op.block.value]);
+  }
+  for (std::size_t i = 0; i < count; ++i) {
+    quota.Step();
+    propagate(graph.blocks[pending[i].value]);
+  }
+  const auto& plan = cells->cells;
+  std::vector<std::uint8_t> stores;
+  quota.Array(stores, plan.cells.size());
+  for (const auto& access : plan.accesses) {
+    quota.Step();
+    if (access.kind == CellAccessKind::kStore) {
+      auto& n = stores[plan.operations[access.operation.value]->value];
+      if (n < 2) ++n;
+    }
+  }
+  // A separate owner can retain accesses outside the residual body. Its
+  // storage declaration does not enumerate those writes in this census.
+  for (const auto& storage : plan.binding_demands) {
+    quota.Step(1 + std::bit_width(plan.cells.size()));
+    if (const auto cell = FindCell(plan, storage)) stores[cell->value] = 2;
+  }
+  for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
+    quota.Step();
+    const auto& block = graph.blocks[b];
+    bool escaped = exposed[b];
+    for (std::uint32_t i = 0; i < block.op_count; ++i) {
+      quota.Step();
+      const auto id = block.first_op.value + i;
+      const auto& op = graph.ops[id];
+      escaped |= exposure(op);
+      if (!snapshots[id]) continue;
+      snapshots[id].reset();
+      const auto cell = plan.operations[id];
+      const auto* init = std::get_if<StoredInitialization>(&cells->initialization.reads[id]);
+      if (escaped || !cell || !init || stores[cell->value] != 1 ||
+          op.normal != (LanguageEffect::kEnvironmentRead | LanguageEffect::kLexicalRead) ||
+          op.before_throw != LanguageEffect::kNone ||
+          op.exceptional != ExceptionalCompletion::kImpossible || !op.result) continue;
+      const auto& store = graph.ops[init->store.value];
+      const auto* value = std::get_if<ValueId>(&graph.uses[store.first_use.value].operand);
+      if (!value) continue;
+      const auto root = identities.canonical[value->value];
+      const auto& source = graph.values[root.value];
+      const auto* entry = std::get_if<EntryDefinition>(&source.origin);
+      if (entry && std::holds_alternative<ReceiverEntry>(*entry) &&
+          SourceIdentityRoot(graph, root) &&
+          source.domain.Join(graph.values[op.result->value].domain) == graph.values[op.result->value].domain)
+        snapshots[id] = root;
+    }
+  }
+  return snapshots;
+}
 enum class AliasVisit : std::uint8_t { kUnseen, kActive, kResolved };
 }  // namespace
 
@@ -89,7 +188,8 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
 }
 
 std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
-    const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget) {
+    const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget,
+    const CellEvaluation* literal_cells) {
   try {
     Require(plan.operations.size() == graph.ops.size() &&
         plan.aliases.empty(), Error::kOwnership);
@@ -112,9 +212,11 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
       }
     }
     ValueIdentities computed;
-    if(!plan.cells)computed=IdentityFacts(graph,quota);
-    const auto& identities=plan.cells?plan.cells->identities:computed;
+    const auto* cells = plan.cells ? &*plan.cells : literal_cells;
+    if (!cells) computed = IdentityFacts(graph, quota);
+    const auto& identities = cells ? cells->identities : computed;
     Require(identities.canonical.size()==graph.values.size(),Error::kOwnership);
+    const auto snapshots = FieldReceiverSnapshots(graph, cells, identities, quota);
     for (std::size_t i=0;i<graph.values.size();++i) {
       quota.Step(); const ValueId value{static_cast<std::uint32_t>(i)};
       if ((plan.for_in && plan.for_in->values[i]) || ForOfValue(plan,{static_cast<std::uint32_t>(i)})) {
@@ -126,6 +228,11 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
         plan.aliases[i] = *root; continue;
       }
       const auto* result = std::get_if<OpResult>(&graph.values[i].origin);
+      if (result && !snapshots.empty() && snapshots[result->op.value]) {
+        plan.aliases[i] = *snapshots[result->op.value];
+        plan.operations[result->op.value].kind = EvaluationKind::kAlias;
+        continue;
+      }
       const auto root = identities.canonical[i];
       if (!result || root == value || !SourceIdentityRoot(graph, root) ||
           (plan.operations[result->op.value].kind == EvaluationKind::kElidedPure || (ForOfOperation(plan,result->op) && !PayloadTransport(graph,plan,result->op)))) continue;
@@ -166,6 +273,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     Require(plan.aliases.size() == graph.values.size(), Error::kOwnership);
     AliasQuota quota(budget);
     const auto identities = IdentityFacts(graph, quota);
+    const auto snapshots = FieldReceiverSnapshots(graph, plan.cells ? &*plan.cells : nullptr, identities, quota);
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
       quota.Step();
       const auto root = plan.aliases[i];
@@ -176,7 +284,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       Require(root.value < graph.values.size() && plan.aliases[root.value] == root, Error::kOwnership);
       const auto* result = std::get_if<OpResult>(&graph.values[i].origin);
       if (std::holds_alternative<PhiDefinition>(graph.values[i].origin)) {
-        Require(root == SourcePhiAlias(graph,identities.canonical,ValueId{static_cast<std::uint32_t>(i)}).value_or(ValueId{static_cast<std::uint32_t>(i)}),Error::kOwnership);
+        const ValueId value{static_cast<std::uint32_t>(i)};
+        const auto source = SourcePhiAlias(graph, identities.canonical, value);
+        Require(root == (source ? plan.aliases[source->value] : value), Error::kOwnership);
         continue;
       }
       if (root.value == i) {
@@ -188,7 +298,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       const auto source = AliasInput(graph, op);
       Require(op.result == ValueId{static_cast<std::uint32_t>(i)} &&
           ((source && plan.aliases[source->value] == root) ||
-           (identities.canonical[i] == root && SourceIdentityRoot(graph, root))), Error::kOwnership);
+           (identities.canonical[i] != ValueId{static_cast<std::uint32_t>(i)} &&
+            plan.aliases[identities.canonical[i].value] == root && SourceIdentityRoot(graph, root)) ||
+           (!snapshots.empty() && snapshots[result->op.value] == root)), Error::kOwnership);
     }
     return quota.Cost().work;
   } catch (Error error) { return error; }

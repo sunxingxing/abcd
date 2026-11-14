@@ -135,6 +135,9 @@ analysis::DominatorTree Flow(const analysis::ValueProgram& graph, LiteralBudget&
 struct LiteralPosition { std::optional<analysis::WorkBlockId> head; std::size_t order = 0; };
 class LiteralPath {
  public:
+  bool ReceiverField(const analysis::ValueOp& op) const {
+    return IsReceiverField(graph_, op, (evaluation_ ? *evaluation_ : normal_aliases_).aliases);
+  }
   LiteralPath(const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, LiteralBudget& budget,
       const analysis::DominatorTree& dominators, const CellEvaluation* cells)
       : graph_(graph), evaluation_(evaluation),
@@ -142,7 +145,7 @@ class LiteralPath {
         dominators_(dominators) {
     if (!evaluation) {
       budget.Size(normal_aliases_.operations, graph.ops.size());
-      const auto aliases = BuildEvaluationAliases(graph, normal_aliases_, budget.Remaining());
+      const auto aliases = BuildEvaluationAliases(graph, normal_aliases_, budget.Remaining(), cells);
       if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) {
         if (*error == EvaluationError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
@@ -975,7 +978,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
             Error::kCoverage);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step();
-      const bool own = (projected.empty() || !projected[i]) && graph.ops[i].life == analysis::ValueLife::kLive && !IsReceiverField(graph, graph.ops[i]) &&
+      const bool own = (projected.empty() || !projected[i]) && graph.ops[i].life == analysis::ValueLife::kLive && !path.ReceiverField(graph.ops[i]) &&
           (IsComputedLiteralDefinition(graph.ops[i].operation) || std::holds_alternative<analysis::ValueCopyProperties>(graph.ops[i].operation) || std::holds_alternative<analysis::ValueOwnWrite>(graph.ops[i].operation) || std::holds_alternative<analysis::ValueIndexedWrite>(graph.ops[i].operation));
       Require(owners[i].has_value() == own && (!IsStagedLiteral(&plan, {static_cast<std::uint32_t>(i)}) || own), Error::kCoverage);
     }
@@ -1041,7 +1044,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
     std::size_t count = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const auto& op = graph.ops[i];
-      count += (projected.empty() || !projected[i]) && op.life == analysis::ValueLife::kLive && !IsReceiverField(graph, op) && (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation));
+      count += (projected.empty() || !projected[i]) && op.life == analysis::ValueLife::kLive && !path.ReceiverField(op) && (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation));
     }
     std::vector<FieldOwner> fields;
     LiteralPlan plan{graph.revision, graph.cfg_revision};
@@ -1051,7 +1054,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step();
       const auto& op = graph.ops[i];
-      if ((!projected.empty() && projected[i]) || op.life != analysis::ValueLife::kLive || IsReceiverField(graph, op) || !(IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation))) continue;
+      if ((!projected.empty() && projected[i]) || op.life != analysis::ValueLife::kLive || path.ReceiverField(op) || !(IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation))) continue;
       const analysis::OpId id{static_cast<std::uint32_t>(i)};
       fields[next++] = {Allocation(graph, id, path, false, failure), id};
     }

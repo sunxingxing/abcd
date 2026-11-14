@@ -4885,3 +4885,24 @@ The native suite covers 2/200/201/400/800 guards, reversed edges, split edges,
 abrupt/normal follow ports, forged normal bypasses, exact/one-below work and byte
 budgets, and geometric growth. Fixed compiler tests exercise the resulting member
 call/optional-argument interaction with real emitted-source runtime comparisons.
+
+
+## Fields through an initialized receiver slot (2026-11-14)
+
+A field base can retain the original ABI receiver through ordinary register
+copies and a lexical read. Receiver identity requires a completed local store,
+one actual write in that slot, the original nonthrowing cell-read effects,
+and absence of environment exposure on every path to the read. The existing
+SSA identity and cell plans supply the copy/phi and initialization evidence.
+An indexed block worklist propagates exposure through successors and backedges.
+A cell with separately owned accesses is excluded from the local write census.
+The bounds are linear in blocks, edges, operations and accesses plus indexed
+storage demand lookup. The proof does not require adjacency or a specific CFG.
+It conservatively treats every possible closure creation or debugger visit as
+exposing the current environment. Proving the exact exposed cells or writes
+across prepared child families remains a separate coverage extension.
+
+Builder and verifier recompute the snapshot equations. Literal classification,
+operand correspondence and source placement resolve the same alias. The field
+and its original effects stay in the independent source verification path.
+The final field printer still requires a receiver of the actual syntax owner.

@@ -2,6 +2,7 @@
 #include "../../../src/source/cell_lifetime.h"
 #include "../../../src/source/cell_initialization.h"
 #include "../../../src/source/evaluation_plan.h"
+#include "../../../src/source/evaluation_aliases.h"
 #include "../../../src/source/expression_forest.h"
 #include "abcd/analysis/value_simplify.h"
 #include "abcd/analysis/value_import.h"
@@ -307,6 +308,72 @@ void ReadSnapshot() {
   const auto syntax = *expressions.operations[kCellReadOperation];
   test::Check(std::get<SymbolExpr>(expressions.expressions[syntax.value].expression).symbol == cell);
 }
+std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overwrite, bool expose) {
+  const auto wire = [](abc::Opcode op) { return static_cast<std::uint8_t>(op); };
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 3,
+      {.this_slot = true, .new_target_slot = true, .function_slot = true}));
+  std::vector<std::uint8_t> bytes{wire(abc::Opcode::kNEWLEXENV_IMM8), 1,
+      wire(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(frame.this_value->value),
+      wire(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0};
+  if (overwrite) bytes.insert(bytes.end(), {wire(abc::Opcode::kLDUNDEFINED),
+      wire(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0});
+  if (expose) bytes.insert(bytes.end(), {wire(abc::Opcode::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 0, 0, 0});
+  for (std::uint32_t i = 0; i < count; ++i) {
+    if (split) bytes.insert(bytes.end(), {wire(abc::Opcode::kJMP_IMM8), 2});
+    bytes.insert(bytes.end(), {wire(abc::Opcode::kLDLEXVAR_IMM4_IMM4), 0,
+        wire(abc::Opcode::kSTA_V8), 1, wire(abc::Opcode::kLDA_V8), 1,
+        wire(abc::Opcode::kSTA_V8), 0, wire(abc::Opcode::kLDUNDEFINED),
+        wire(abc::Opcode::kDEFINEFIELDBYNAME_IMM8_ID16_V8), 0, 0, 0, 0});
+  }
+  bytes.push_back(wire(abc::Opcode::kRETURNUNDEFINED));
+  const auto body = test::Body(bytes);
+  const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, frame.registers));
+  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers,
+      frame.locals, {}, CapturedValues::kReject, {}, ClosureWrites::kLanguage));
+  const auto graph = std::get<ValueProgram>(ImportNormalValues(body, input, proof, frame));
+  EvaluationPlan plan{graph.revision, graph.cfg_revision};
+  plan.operations.resize(graph.ops.size());
+  plan.cells = std::get<CellEvaluation>(BuildCellEvaluation(graph, {}, IncomingCells::kReject, ClosureWrites::kLanguage));
+  const auto build = [&](SemanticBudget budget) {
+    auto candidate = plan;
+    return BuildEvaluationAliases(graph, candidate, budget);
+  };
+  const auto cost = std::get<EvaluationAliasCost>(BuildEvaluationAliases(graph, plan, {}));
+  std::uint32_t fields = 0;
+  for (const auto& op : graph.ops) {
+    if (!std::holds_alternative<ValueOwnWrite>(op.operation)) continue;
+    ++fields;
+    test::Check(IsReceiverField(graph, op, plan.aliases) == (!overwrite && !expose));
+  }
+  test::Check(fields == count);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan, {})));
+  if (overwrite || expose) {
+    std::optional<ValueId> receiver;
+    for (std::uint32_t i = 0; i < graph.values.size(); ++i)
+      if (IsReceiverOperand(graph, ValueOperand{ValueId{i}})) receiver = ValueId{i};
+    test::Check(receiver.has_value());
+    for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+      const auto& op = graph.ops[i];
+      if (!std::holds_alternative<ValueLexicalLoad>(op.operation)) continue;
+      for (auto& root : plan.aliases) if (root == op.result) root = *receiver;
+      plan.operations[i].kind = EvaluationKind::kAlias;
+    }
+    test::Check(std::get<EvaluationFailure>(VerifyEvaluationAliases(graph, plan, {})) == EvaluationError::kOwnership);
+  } else {
+    // Exact quota includes one exposure fixed point and a single access census.
+    auto fresh = plan;
+    fresh.aliases.clear();
+    fresh.operations.assign(graph.ops.size(), {});
+    test::Check(std::holds_alternative<EvaluationAliasCost>(BuildEvaluationAliases(graph, fresh, {cost.bytes, cost.work})));
+    fresh.aliases.clear();
+    fresh.operations.assign(graph.ops.size(), {});
+    test::Check(std::get<EvaluationFailure>(BuildEvaluationAliases(graph, fresh, {cost.bytes, cost.work - 1})) == EvaluationError::kWorkLimit);
+    fresh.aliases.clear();
+    fresh.operations.assign(graph.ops.size(), {});
+    test::Check(std::get<EvaluationFailure>(BuildEvaluationAliases(graph, fresh, {cost.bytes - 1, cost.work})) == EvaluationError::kResourceLimit);
+  }
+  return cost.work;
+}
 void ForwardedStorage() {
   const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
   const auto body = test::Body({op(abc::Opcode::kNEWLEXENV_IMM8), 1,
@@ -381,4 +448,14 @@ int main() {
   std::uint64_t previous = 0;
   for (const auto count : {0U, 1U, 2U, 200U, 201U, 400U, 800U}) {
     const auto work = Run(count); if (count >= 400) test::Check(work < 3 * previous); previous = work;
-  } DeferredScope(false); DeferredScope(true); Incoming(); Iteration(); ClosurePremise(); ReadSnapshot(); ForwardedStorage(); }
+  }
+  previous = 0;
+  for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+    const auto work = FieldReceiverSnapshots(count, true, false, false);
+    if (count >= 400) test::Check(work < 3 * previous);
+    previous = work;
+  }
+  FieldReceiverSnapshots(2, false, true, false);
+  FieldReceiverSnapshots(2, true, false, true);
+  DeferredScope(false); DeferredScope(true); Incoming(); Iteration(); ClosurePremise(); ReadSnapshot(); ForwardedStorage();
+}

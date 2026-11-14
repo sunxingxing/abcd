@@ -182,12 +182,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(CheckDerivedNativeProtocol(graph, *plan.derived_protocol,
                                          [&] { step(); }),
               Error::kOwnership);
-    const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work});
-    if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
-    step(std::get<std::uint64_t>(aliases));
-    const auto normalized = VerifyIntegerNaNs(graph, plan, {bytes, work});
-    if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
-    step(std::get<std::uint64_t>(normalized));
     auto indexed_modules = IndexModuleEvaluations(graph, plan.modules, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&indexed_modules)) return *error;
     auto module_index = std::get<ModuleEvaluationIndex>(std::move(indexed_modules));
@@ -286,6 +280,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         step(*declarations);
       }
     }
+    const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work});
+    if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
+    step(std::get<std::uint64_t>(aliases));
+    const auto normalized = VerifyIntegerNaNs(graph, plan, {bytes, work});
+    if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
+    step(std::get<std::uint64_t>(normalized));
     if (plan.for_of) {
       const auto live = VerifyElidedPureEvaluations(graph, plan, {bytes, work});
       if (const auto* error = std::get_if<EvaluationFailure>(&live)) return *error;
@@ -615,7 +615,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       if (const auto error = CheckArgumentSnapshot(graph, op)) return *error;
       Require(shape.has_value(), Error::kUnsupportedOperation);
       Require(shape->Count() == op.use_count && shape->expression == op.result.has_value(), Error::kInvalidGraph);
-      if (!IsReceiverField(graph, op) && (!IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {static_cast<std::uint32_t>(i)}) || placement.kind == EvaluationKind::kInitializer) && (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation))) {
+      if (!IsReceiverField(graph, op, plan.aliases) && (!IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {static_cast<std::uint32_t>(i)}) || placement.kind == EvaluationKind::kInitializer) && (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation))) {
         // Fresh LiteralPlan proved these definitions unobservable until complete.
         // They execute in object syntax, not as ordinary ordered heap writes;
         // producer snapshots remain pinned before allocation, never duplicated.

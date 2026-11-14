@@ -348,6 +348,9 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
       if (auto* receiver = std::get_if<ThisExpr>(&expression.expression)) {
         q.Require(receiver->owner == previous_owner, Error::kScope);
         receiver->owner = syntax_owner;
+      } else if (auto* target = std::get_if<NewTargetExpr>(&expression.expression)) {
+        q.Require(target->owner == previous_owner, Error::kScope);
+        target->owner = syntax_owner;
       }
     }
     // Bind references, never values: a still-uninitialized outer declaration

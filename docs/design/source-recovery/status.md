@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 静态字段接收者与初始化器所有者（2026-11-14）
+
+- WindowSizeClass（4388169）的 initializer 4388742 已通过 PC15 处的
+  `LiteralError:kReceiver`。正常流使用完成存储证据、SSA copy/phi 别名、
+  每槽单次写入计数和闭包暴露可达性证明字段接收者是原 ABI `this`。
+  读取消除只适用于非抛出的原始词法读取。证明覆盖分块和回边，保留实际
+  字段定义、RHS 求值和存储效果。规划和独立校验共用同一身份规则。
+- 类初始化器重绑定源码所有者时同步更新 `ThisExpr` 和 `NewTargetExpr`。
+  调试捕获确认重绑定前后漏掉后者曾触发 `TreeStructureError:kUnsupportedSyntax`。
+  当前实际拒绝到 initializer 4388742 PC168，`kInitializerFamily`，即字段
+  RHS 创建闭包，尚欠初始化器及其子函数的完整捕获、语法所有者和打印接入。
+  继续从这个边界处理，不能把子函数省略或只改诊断门槛。
+- Network（4421034）PC366 的混合值来自 PC364 的 external slot 6。
+  同一 ABC 的发布元数据解析到 ConfigUtils（4742640）的 local slot 1，
+  模块入口 4743067 PC12 写入 `undefined`，PC270 写入后续值。基于相同
+  SHA 的历史元数据，从导出方遍历 225 条应用记录、597 条请求，应用边
+  未回到 Network。外部宿主请求仍需分类，模块求值顺序和成功路径写入
+  还未形成源码校验证书。读取必须保留 live binding，不能折为第一次存储值。
+- `cell_plan_test` 和 `class_accessor_tree_test` 通过。原生覆盖 200/201/400/800、
+  CFG 拆分、复制、再写与闭包暴露反例、伪造别名拒绝、精确及少一预算。
+  实际生成源码新增 270 项 Node 字段语义对照，覆盖三种 ISA profile、
+  creator 控制流变化、字段块拆分和逆物理布局。固定编译 36/36（76.786s）。
+  `class_initializer_file_test` 在 Immersive 固定例的第 395 行失败，
+  用 c6e3d116 的受影响编译单元重链接后复现同一断言。
+- big.abc 定向集合仍为 **26 完整 / 2 拒绝**。26 份完整源码逐字节一致，
+  15 份 JavaScript 经 Node --check。全量 big/语料/RSS 仍暂停。
+  证据在 `build/review/codex-receiver-provenance/`，包括 `comparison.json`、
+  `syntax-throw.log`、`window-second/manifest.json`、`runtime-final.log`、
+  `ctest-passed.log`、`fixed-final.log`、`baseline/immersive.log` 和
+  `network-module-evidence.json`。总目标继续推进。
+
 ## WakeSchemeInterceptor 完整输出与正常完成路径证明（2026-11-14）
 
 - WakeSchemeInterceptor（4412411）现完整输出。28 条定向记录为
