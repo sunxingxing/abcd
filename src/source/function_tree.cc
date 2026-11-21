@@ -2552,6 +2552,7 @@ std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunction
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
     const EvaluationPlan& evaluation, FunctionSyntax syntax,
     ExpressionConstants constants, analysis::SemanticBudget budget, const IncomingCaptureTree* incoming, FunctionSyntax* failed_syntax) {
+  const MethodPerformanceScope performance(MethodPhase::kTree);
   const auto staged = WithResultStages(exceptions, evaluation);
   TreeBuilder builder(graph, staged.control.skeleton, evaluation,
       std::move(syntax), constants, budget, incoming, &staged);

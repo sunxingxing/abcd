@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_METHOD_TIMING_H_
 
 #include "abcd/source/method_limits.h"
+#include "method_performance.h"
 
 namespace abcd::source {
 // Scoped to the synchronous record route. A worker can own the same session
@@ -36,7 +37,7 @@ class MethodTiming {
  public:
   MethodTiming(abc::EntityOffset method, MethodElapsed& elapsed)
       : session_(MethodTimingSession::active_), previous_(active_),
-        method_(method), elapsed_(elapsed) {
+        method_(method), elapsed_(elapsed), performance_(method) {
     if (!session_) return;
     if (previous_) previous_->Pause(previous_->Now());
     started_ = Now();
@@ -71,6 +72,7 @@ class MethodTiming {
     CloseAt(Now());
   }
   void CloseAt(Clock::time_point now) {
+    performance_.Close();
     Pause(now);
     active_ = previous_;
     if (previous_) previous_->started_ = previous_->Now();
@@ -93,6 +95,7 @@ class MethodTiming {
   MethodTiming* previous_;
   abc::EntityOffset method_;
   MethodElapsed& elapsed_;
+  MethodPerformanceFrame performance_;
   Clock::time_point started_{};
   unsigned checks_ = kClockPollInterval;
 };

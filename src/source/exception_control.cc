@@ -1,4 +1,5 @@
 #include "exception_topology.h"
+#include "method_performance.h"
 #include "iterator_continuation.h"
 #include "for_of_scope.h"
 
@@ -88,6 +89,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     const VerifiedProtocolRegionOwnership* protocols,
     std::shared_ptr<const IteratorContinuationProof> continuations,
     std::shared_ptr<const SinglePassScopes> single_pass) {
+  const MethodPerformanceScope performance(MethodPhase::kControl);
   try {
     ControlQuota quota(budget);
     CheckInput(body, graph, input, regions, quota);
@@ -218,6 +220,7 @@ std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
     const PhasedValueInput& input, const ExceptionPlan& regions,
     const ExceptionControl& control, SemanticBudget budget,
     const VerifiedProtocolRegionOwnership* protocols) {
+  const MethodPerformanceScope performance(MethodPhase::kControlValidation);
   try {
     if(control.single_pass) {
       Require(protocols!=nullptr,Error::kInput);

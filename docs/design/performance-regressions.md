@@ -92,3 +92,20 @@
 
 本页是实施设计。910 毫秒是已报告的历史树阶段数据。当前已核对调用链，新一轮的
 逐阶段计数及性能改变量由上述定向基准给出。
+
+## 首个试点的基线采集
+
+`abc_structure --value-source --performance-method ID` 在 stderr 输出一条带文件
+哈希、record、方法、profile 和契约的 JSON。报告按实际求解入口记录关闭和完成端口
+的构建与验证。每个方法的独立输入实例、replay、guarded payload 以及触发端口的
+原始边分别计数。阶段同时记录总时长和独占时长，线程 CPU 可用时才输出数值。
+关闭阶段使用已有的计费峰值，包含委托额度，进程级实测 RSS 仍来自 CLI。
+`tests/integration/for_of_performance.py` 从真实导出入口取样，支持交错复跑两个
+二进制并比较生成的所有文件。
+
+在 `3c4051bf` 的同一 `big.abc` 真实方法 3510287 初次取样，完整输出与无打点
+Release 逐字节相同。方法约 698 ms 墙钟与线程 CPU，构树含校验约 356 ms。
+底层共进入 61 次关闭求解、20 次完成端口求解。guarded 原图上带端口的同一关闭
+输入只建立一次，却在不同消费者重建验证 18 次。该输入的原边为 518 和 504。
+固定 `choose-O0.abc` 的方法 404 通过真实导出计数检查。路径证据在工作树
+`build/review/for-of-performance/profiled-base-entry-summary.txt`。

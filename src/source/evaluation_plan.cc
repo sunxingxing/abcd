@@ -1226,6 +1226,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const ClassSelfOrder* self_order, std::span<const ClassDefinitionSite> definitions,
     std::span<const DeferredCellInitialization> declarations,
     std::span<const MemberDefinitionSite> object_definitions) {
+  const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   auto remaining = budget;
   {
     std::uint64_t original_work = 0;

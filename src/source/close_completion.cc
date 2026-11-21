@@ -1,4 +1,5 @@
 #include "close_completion.h"
+#include "protocol_performance.h"
 #include "close_boundary.h"
 #include "close_loop_body.h"
 #include "completion_ports.h"
@@ -413,6 +414,7 @@ std::variant<CloseCompletionSummary,CloseCompletionFailure> Build(const abc::Met
     const ValueProgram& g,const PhasedValueInput& in,const ExceptionPlan& plan,const IteratorKeys& keys,
     const IteratorProtocolScan& scan,SemanticBudget budget,bool verify,SourceContract contract,
     std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay) {
+  MethodPerformanceScope performance(MethodPhase::kCloseSolve);
   try {
     std::uint64_t checked_work=0;
     if(ports) {
@@ -422,7 +424,12 @@ std::variant<CloseCompletionSummary,CloseCompletionFailure> Build(const abc::Met
         e->kind==CompletionPortError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kCorrespondence};
       checked_work=std::get<std::uint64_t>(checked);budget.work-=checked_work;
     }
+    if (performance) performance.Analysis(ProtocolPerformanceInput(g, in,
+        ports ? CompletionReplay::kAllProtocols : replay,
+        ports ? std::optional{ports->refused_region} : std::nullopt,
+        ports ? &ports->refused_exits : nullptr), verify);
     auto result=Proof(body,profile,g,in,plan,keys,scan,budget,verify,contract,ports.get(),replay).Run();
+    performance.Measure(result.peak_bytes, {}, result.work);
     result.work+=checked_work;result.completion_ports=std::move(ports);return result;
   }
   catch(const CloseCompletionFailure& f){return f;}

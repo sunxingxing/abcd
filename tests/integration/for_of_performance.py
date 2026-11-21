@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Check original proof invocations from the actual source export path."""
+import argparse
+from collections import Counter
+from hashlib import sha256
+import json
+from pathlib import Path
+import statistics
+import subprocess
+import tempfile
+
+
+PROOF_PHASES = {'close_solve', 'port_solve', 'close_reuse'}
+
+
+def export(tool, source, method, output, entities=None):
+    command = [tool, source, output, '--value-source', '--performance-method', str(method)]
+    if entities:
+        command.extend(('--entities', entities))
+    result = subprocess.run(command, capture_output=True, text=True, check=True)
+    rows = [json.loads(line) for line in result.stderr.splitlines() if '"method_performance"' in line]
+    assert len(rows) == 1, result.stderr
+    profile = rows[0]
+    assert profile['method_performance'] == method and not profile['dropped'], profile
+    assert profile['samples'], profile
+    assert all(row['wall_ns'] >= row['exclusive_wall_ns'] for row in profile['samples']), profile
+    assert all(row['cpu_ns'] is None or row['cpu_ns'] >= row['exclusive_cpu_ns']
+               for row in profile['samples']), profile
+    manifest = json.loads((output / 'manifest.json').read_text())
+    record = next(row for row in manifest['records'] if row['entity'] == profile['record'])
+    return profile, record, json.loads(result.stdout)['peak_rss_bytes']
+
+
+def census(profile):
+    return Counter((row['phase'], json.dumps(row['input'], sort_keys=True), row['verification'])
+                   for row in profile['samples'] if row['phase'] in PROOF_PHASES and 'input' in row)
+
+
+def artifacts(output):
+    return {str(path.relative_to(output)): sha256(path.read_bytes()).hexdigest()
+            for path in sorted(output.rglob('*')) if path.is_file()}
+
+
+def summarize(profile, rss):
+    phases = {}
+    for row in profile['samples']:
+        stats = phases.setdefault(row['phase'], Counter())
+        for key in ('wall_ns', 'exclusive_wall_ns', 'cpu_ns', 'exclusive_cpu_ns', 'charged_work'):
+            if row[key] is not None:
+                stats[key] += row[key]
+        for key in ('accounted_peak_bytes', 'retained_bytes'):
+            if row[key] is not None:
+                stats[key] = max(stats[key], row[key])
+    return {'phases': phases, 'peak_rss_bytes': rss, 'counts': [
+        {'phase': key[0], 'identity': json.loads(key[1]), 'verification': key[2], 'count': count}
+        for key, count in sorted(census(profile).items())]}
+
+
+def check(tool, source, method):
+    with tempfile.TemporaryDirectory(prefix='abcd-for-of-check-') as directory:
+        output = Path(directory) / 'record'
+        profile, record, rss = export(tool, source, method, output)
+        assert record['source_complete'] and profile['source_status'] == 'complete', record
+        solves = [(key, count) for key, count in census(profile).items() if key[0] == 'close_solve']
+        assert any(not key[2] for key, _ in solves), solves
+        assert any(key[2] for key, _ in solves), solves
+        print(json.dumps(summarize(profile, rss)))
+
+
+def compare(baseline, candidate, source, method, out, entities):
+    out.mkdir(parents=True, exist_ok=False)
+    tools = {'baseline': baseline, 'candidate': candidate}
+    samples = {name: [] for name in tools}
+    expected_hashes = None
+    for index in range(6):  # One untimed warmup, then five interleaved measurements.
+        order = list(tools) if index % 2 == 0 else list(reversed(tools))
+        for name in order:
+            result = out / f'{index}-{name}'
+            profile, record, rss = export(tools[name], source, method, result, entities)
+            hashes = artifacts(result)
+            assert expected_hashes is None or expected_hashes == hashes, (name, index, record)
+            expected_hashes = hashes
+            (out / f'{index}-{name}.json').write_text(json.dumps(profile, indent=2) + '\n')
+            if index:
+                samples[name].append(summarize(profile, rss))
+    medians = {}
+    for name, runs in samples.items():
+        observations = {'peak_rss_bytes': [run['peak_rss_bytes'] for run in runs]}
+        for phase in sorted(set.union(*(set(run['phases']) for run in runs))):
+            for key in ('wall_ns', 'exclusive_wall_ns', 'cpu_ns', 'exclusive_cpu_ns',
+                        'accounted_peak_bytes', 'retained_bytes'):
+                values = [run['phases'].get(phase, {}).get(key) for run in runs]
+                if all(value is not None for value in values):
+                    observations[f'{phase}.{key}'] = values
+        medians[name] = {key: {'median': statistics.median(values), 'min': min(values), 'max': max(values)}
+                         for key, values in observations.items()}
+    report = {'method': method, 'record': record['entity'], 'status': profile['source_status'],
+              'sha256': profile['sha256'], 'profile': profile['profile'], 'workers': profile['workers'],
+              'binary_sha256': {name: sha256(tool.read_bytes()).hexdigest() for name, tool in tools.items()},
+              'medians': medians, 'samples': samples, 'artifact_hashes': expected_hashes}
+    (out / 'comparison.json').write_text(json.dumps(report, indent=2) + '\n')
+    print(json.dumps({'status': report['status'], 'method': method, 'medians': medians}))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('tool', type=Path)
+    parser.add_argument('source', type=Path)
+    parser.add_argument('method', type=int)
+    parser.add_argument('--baseline', type=Path)
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--entities', type=Path)
+    args = parser.parse_args()
+    if args.baseline:
+        if not args.output:
+            parser.error('--baseline requires --output')
+        compare(args.baseline, args.tool, args.source, args.method, args.output, args.entities)
+    else:
+        check(args.tool, args.source, args.method)
+
+
+if __name__ == '__main__':
+    main()
