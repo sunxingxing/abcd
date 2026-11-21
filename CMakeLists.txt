@@ -1084,6 +1084,10 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.abc"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.js"
       "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    add_test(NAME for_of_caught_iteration_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_caught_iteration.mjs" $<TARGET_FILE:abc_structure>
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/caught_iteration.js")
   endif()
   if(ABCD_NODE_EXECUTABLE)
     add_test(NAME for_of_composition_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"

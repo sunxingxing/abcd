@@ -695,6 +695,31 @@
 - 证据见 `ordered-560-639/563-probe/` 的 `loop-variants.json`、
   `swallow-O{0,2}-boundary.log`、`catch_throws-O{0,2}-evaluation.log`
   和 `close-probed-{real,O0,O2}.log`。
+- 迭代的 advance、done、value、耗尽边和循环头由共同的相位索引证明并按
+  protocol 发布。关闭证明复用这些边界，求值身份直接消费已独立校验的结果，
+  省去一次关闭入口推导。不可达原始相位没有 SSA 读取。对没有关闭入口的
+  循环，从 value 的成功 Commit 沿原始正常与异常边验证，所有路径必须留在
+  本次迭代或回到原循环头。提前返回、向外传播异常和跨出循环均需已有关闭
+  证明。普通 `catch` 仍保留自己的派发和作用域。
+- O0/O2 共 4320 个运行对照，覆盖空捕获、继续迭代、捕获闭包、前后两个循环
+  分别无关闭和有关闭、显式重抛、迭代各步骤抛错和关闭异常优先级。27 项定向
+  CTest 中 25 项通过，两项 `for_of_user_try_member` 测试在撤下修复后同样
+  失败于 `for_of_iteration_test.cc:201`。O2 在同一保护体执行 200/201/400/800
+  次调用的样例全部完整导出，三次墙钟中位数为 29/30/52/98 ms。
+- 扩展样例的 O0/O2 嵌套内层不关闭、`finally` 和处理程序提前返回均导出。
+  嵌套外层无关闭但内层可关闭的样例推进到独立树恢复校验，循环体含 `await`
+  的 O2 样例仍在表达式构建停止。当前无关闭退出以原始自然循环及其继续入口为边界。
+- 第 563 条 `detector/shared` 已完整导出。前 639 条定向复扫为 594 条完整、
+  9 条仅结构、34 条模块上下文失败和 2 条路由拒绝。原有 593 份源码及位置表
+  逐字节一致，588 份 mjs 通过语法检查。证据见
+  `ordered-560-639/563-final639-comparison.log` 及 `563-probe/` 的
+  `oracle.log`、`commit-tests.log`、`verification-tests.log`、
+  `baseline-tests.log` 和 `expanded.log`。
+- 下一条路由拒绝为第 582 条 `tokenize`，方法 `emitToken`（3853477）首个
+  捕获请求为深度 0、槽 1，在创建点未满足 `kLanguage` 域要求。该槽的读取后
+  存在 PC 10、360、382 的 Hole 守卫，且 PC 366、388 会写回同一槽。需核对
+  该捕获的所有读写，以及创建和实际调用时的初始化事实。见
+  `ordered-560-639/582-probe/record-source.jsonl` 和 `method-insns.jsonl`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

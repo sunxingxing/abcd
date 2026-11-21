@@ -96,7 +96,9 @@ class Proof {
   void Mark(ForOfIdentityIndex& plan,OpId o,IteratorProtocolId p,ForOfRole role) {
     auto& m=plan.operations[o.value];q.Require(!m || *m==ForOfMember{p,role},ForOfIdentityError::kIdentity);m=ForOfMember{p,role};
   }
-  void Build(ForOfIdentityIndex& plan,const IteratorProtocolScan& scan,const CloseEntries& entries) {
+  void Build(ForOfIdentityIndex& plan,const IteratorProtocolScan& scan,
+      std::span<const CloseIterationBoundary> iterations) {
+    q.Require(iterations.size()==scan.candidates.size());
     q.Size(plan.loops,scan.candidates.size());q.Size(plan.operations,g.ops.size());q.Size(plan.values,g.values.size());q.Size(plan.uses,g.uses.size());
     std::pmr::vector<std::optional<std::uint32_t>> nexts(g.values.size(),{},&q.memory),results(g.values.size(),{},&q.memory);
     std::pmr::vector<std::optional<OpId>> calls(scan.candidates.size(),{},&q.memory),checks(scan.candidates.size(),{},&q.memory),done(scan.candidates.size(),{},&q.memory);
@@ -128,19 +130,13 @@ class Proof {
         }
       }
     }
-    std::pmr::vector<const DerivedClose*> by_protocol(scan.candidates.size(),nullptr,&q.memory);
-    for(const auto& close:entries.closes) {
-      q.Step();q.Require(close.protocol.value<by_protocol.size());auto& item=by_protocol[close.protocol.value];
-      q.Require(!item || item->iteration==close.iteration);item=&close;
-    }
     std::pmr::vector<std::optional<WorkBlockId>> phases(in.flow.nodes.size(),{},&q.memory);
     for(std::uint32_t b=0;b<g.phases.size();++b){q.Step();const auto n=g.phases[b].input;q.Require(n.value<phases.size() && !phases[n.value]);phases[n.value]=WorkBlockId{b};}
     for(const auto& c:scan.candidates) {
       q.Step();const auto p=c.id.value;q.witness.acquisition=c.acquisition.operation;
       q.Require(calls[p] && checks[p] && done[p],ForOfIdentityError::kObjectCheck);
-      const auto* derived=by_protocol[p];
-      q.Require(derived && derived->iteration.value,ForOfIdentityError::kValueOrder);
-      const auto& b=derived->iteration;
+      const auto& b=iterations[p];
+      q.Require(b.value.has_value(),ForOfIdentityError::kValueOrder);
       const auto advance=Original(b.advance),decision=Original(b.exhausted.source),value=Original(*b.value);
       q.Require(advance==*calls[p] && keys[value.value]==IteratorKey::kValue && Operand(value,OperandRole::kBase)==Result(advance),ForOfIdentityError::kIdentity);
       q.Require(Before(advance,*checks[p]) && Before(*checks[p],*done[p]),ForOfIdentityError::kObjectCheck);
@@ -210,16 +206,11 @@ std::variant<ForOfIdentityIndex,ForOfIdentityFailure> IndexForOfIdentities(const
     auto checked=VerifyExceptionControl(body,graph,input,regions,control,q.Remaining(),&ownership);
     if(const auto* e=std::get_if<ExceptionControlError>(&checked))q.Fail(*e==ExceptionControlError::kResourceLimit?ForOfIdentityError::kResourceLimit:*e==ExceptionControlError::kWorkLimit?ForOfIdentityError::kWorkLimit:ForOfIdentityError::kCorrespondence);
     q.Step(std::get<std::uint64_t>(checked));
-    auto derived=DeriveCloseEntries(body,ownership.Profile(),graph,input,regions,ownership.Keys(),ownership.Scan(),q.Remaining(),ownership.Summary().replay);
-    if(const auto* e=std::get_if<CloseEntryFailure>(&derived))q.Fail(e->kind==CloseEntryError::kResourceLimit?ForOfIdentityError::kResourceLimit:e->kind==CloseEntryError::kWorkLimit?ForOfIdentityError::kWorkLimit:ForOfIdentityError::kCorrespondence);
-    auto entries=std::get<CloseEntries>(std::move(derived));q.memory.Observe(entries.peak_bytes);q.Step(entries.work);
-    // Delegated scratch is released before this call returns. Transfer every
-    // surviving capacity, not the unused grant and not just vector heads.
-    const auto retain=[&](const auto& values){q.memory.Retain(values.capacity()*sizeof(typename std::decay_t<decltype(values)>::value_type));};
-    retain(entries.closes);
-    for(const auto& c:entries.closes){q.Step();retain(c.entries);retain(c.exits);retain(c.relation.arrivals);retain(c.relation.leaving);}
+    // Independent ownership verification sealed these phase boundaries against
+    // the same original input. Reuse them even for an iteration with no close.
     ForOfIdentityIndex result{graph.revision,graph.cfg_revision};
-    Proof proof(graph,input,q);proof.Index(ownership.Keys(),ownership.Summary());proof.Build(result,ownership.Scan(),entries);
+    Proof proof(graph,input,q);proof.Index(ownership.Keys(),ownership.Summary());
+    proof.Build(result,ownership.Scan(),ownership.Summary().iterations);
     result.allocated_bytes=result.loops.capacity()*sizeof(ForOfLoop)+
       (result.operations.capacity()+result.values.capacity()+result.uses.capacity())*sizeof(std::optional<ForOfMember>);
     result.peak_bytes=q.memory.Peak();result.work=q.initial-q.left;return result;

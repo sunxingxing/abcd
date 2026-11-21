@@ -182,22 +182,13 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
         }
       }
     }
-  std::pmr::vector<std::optional<CloseIterationBoundary>> boundaries(
-      identity->loops.size(), {}, &q.memory);
-  for (const auto& r : owner.Summary().regions) {
-    q.Step();
-    auto& b = boundaries[r.protocol.value];
-    if (b)
-      q.Need(*b == r.iteration);
-    else
-      b = r.iteration;
-  }
+  const auto& boundaries = owner.Summary().iterations;
+  q.Need(boundaries.size() == identity->loops.size());
   for (const auto& l : identity->loops) {
     q.Step();
     if (l.header) continue;
     q.failure.protocol = l.protocol;
-    q.Need(boundaries[l.protocol.value], Error::kEntry);
-    const auto& b = *boundaries[l.protocol.value];
+    const auto& b = boundaries[l.protocol.value];
     q.Need(!b.loop_header && b.value && commits[l.value.value] &&
                commits[l.decision.value],
            Error::kEntry);

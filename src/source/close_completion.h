@@ -133,6 +133,7 @@ struct CloseCompletionSummary {
   std::uint64_t work = 0;
   std::shared_ptr<const CompletionPorts> completion_ports;
   analysis::CompletionReplay replay=analysis::CompletionReplay::kAwaits;
+  std::vector<CloseIterationBoundary> iterations; // Indexed by IteratorProtocolId.
 };
 // Standalone synchronous diagnostic analysis. Derives/validates its own entries;
 // not caller-supplied assumptions. A result can contain missing obligations;

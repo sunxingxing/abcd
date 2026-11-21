@@ -56,6 +56,9 @@ struct DerivedClose {
 };
 struct CloseEntries {
   std::vector<DerivedClose> closes;
+  // Indexed by IteratorProtocolId. Iteration events exist independently of
+  // whether any close is reachable in that activation.
+  std::vector<CloseIterationBoundary> iterations;
   // Conservative simultaneous scratch bound, not RSS or allocator usage.
   // Candidate verification currently exposes work but not its scratch peak;
   // its exclusive grant is observed in full, never silently undercounted.

@@ -141,6 +141,10 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
       std::cerr<<"accepted mutation at "<<site.line()<<'\n';
     Check(std::holds_alternative<CloseCompletionFailure>(checked));
   };
+  Check(summary.iterations.size()==scan.candidates.size());
+  auto stale_iteration=summary;
+  stale_iteration.iterations.front().exhausted.successor^=1;
+  reject(stale_iteration);
   if(ExternalExceptionNoHole(contract)==ExternalExceptionPolicy::kNoHoleV1) {
     Check(std::holds_alternative<CloseCompletionFailure>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,{},SourceContract::kLanguageSourceV3)));
     auto forged=summary;

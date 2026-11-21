@@ -109,12 +109,18 @@ class Derivation {
   }
   CloseEntries Run(bool reverse=false) {
     CloseEntries out;q_.Reserve(out.closes,scan_.regions.size());
+    q_.Reserve(out.iterations,scan_.candidates.size());
+    for(const auto& protocol:scan_.candidates) {
+      q_.Step();q_.Require(protocol.id.value==out.iterations.size());
+      out.iterations.push_back(Iteration(protocol.id));
+    }
     for(std::size_t at=0;at<scan_.regions.size();++at) {
       const auto& region=scan_.regions[reverse?scan_.regions.size()-1-at:at];
       q_.Step();if(region.role!=IteratorRegionRole::kReturnProtection)continue;
       current_protocol_=region.protocol;current_read_=region.read.operation;
-      auto close=Close(region);out.closes.push_back(std::move(close));
+      auto close=Close(region,out.iterations[region.protocol.value]);out.closes.push_back(std::move(close));
     }
+    VerifyUnclosedIterations(out);
     if(reverse)std::reverse(out.closes.begin(),out.closes.end());
     out.peak_bytes=q_.memory.Peak();out.work=q_.initial-q_.left;return out;
   }
@@ -134,6 +140,9 @@ class Derivation {
     return std::span<const SsaValueId>{phi_values_}.subspan(phi_offsets_[value.value],phi_offsets_[value.value+1]-phi_offsets_[value.value]);
   }
   std::optional<SsaValueId> Read(ExceptionNodeId n,const ScalarValue& scalar) {
+    // SSA indexes only reached phases. Layout-only branches in inactive
+    // handlers contribute neither a value nor a missing-read diagnostic.
+    if(!dom_.nodes[n.value].begin)return {};
     std::optional<ScalarSlot> slot;
     if(std::holds_alternative<Accumulator>(scalar))slot=Accumulator{};
     else if(const auto* reg=std::get_if<abc::RegisterId>(&scalar))slot=*reg;
@@ -832,8 +841,57 @@ class Derivation {
     }
     q_.Reserve(close.exits,cuts.size());close.exits.assign(cuts.begin(),cuts.end());
   }
-  DerivedClose Close(const IteratorRegionCandidate& region) {
-    q_.Require(region.protocol.value<protocol_loop_.size() && protocol_advance_[region.protocol.value].has_value(),CloseEntryError::kLoop);
+  CloseIterationBoundary Iteration(IteratorProtocolId id) {
+    q_.Require(id.value<protocol_loop_.size() && protocol_advance_[id.value] &&
+        exhausted_[id.value] && success_[id.value],CloseEntryError::kLoop);
+    const auto loop=protocol_loop_[id.value];
+    const auto exhausted=*exhausted_[id.value];
+    const auto exit=Boundary(Node(exhausted.source).successors[exhausted.successor].target);
+    return {*protocol_advance_[id.value],exhausted,exit,*success_[id.value],
+        loop?std::optional{original_[loops_.loops[loop->value].header.value]}:std::nullopt,
+        value_ambiguous_[id.value]?std::nullopt:value_read_[id.value]};
+  }
+  void VerifyUnclosedIterations(const CloseEntries& entries) {
+    if(entries.iterations.empty())return;
+    std::pmr::vector<bool> closes(entries.iterations.size(),false,&q_.memory);
+    q_.Step(closes.size());
+    for(const auto& close:entries.closes){q_.Step();closes[close.protocol.value]=true;}
+    if(std::all_of(closes.begin(),closes.end(),[&](bool closed){q_.Step();return closed;}))return;
+
+    // Follow original exception edges from the value's successful Commit.
+    // Scope wrappers and handler projections may cut real normal backedges.
+    // Exiting the activation, returning, or propagating a throw here would
+    // execute native IteratorClose and needs a corresponding explicit close.
+    // Reuse one mark/worklist arena across protocols. Every traversed edge is
+    // charged against this derivation's method-wide N log N admission grant.
+    std::pmr::vector<std::uint32_t> seen(in_.flow.nodes.size(),0,&q_.memory);
+    std::pmr::vector<ExceptionNodeId> pending(&q_.memory);
+    q_.Step(seen.size());
+    for(const auto& candidate:scan_.candidates) {
+      q_.Step();const auto id=candidate.id.value;
+      if(closes[id])continue;
+      current_protocol_=candidate.id;current_read_.reset();
+      const auto& iteration=entries.iterations[id];
+      const auto loop=protocol_loop_[id];
+      const auto start=iteration.value?commit_[Node(*iteration.value).instruction.value]:std::nullopt;
+      q_.Require(loop && iteration.loop_header && start && Dominates(iteration.success,*start),
+          CloseEntryError::kContinuation,iteration.advance);
+      const auto header=*iteration.loop_header;
+      const auto offer=[&](ExceptionNodeId node) {
+        if(node==header || seen[node.value]==id+1)return;
+        q_.Require(Inside(*loop,node),CloseEntryError::kContinuation,node);
+        seen[node.value]=id+1;pending.push_back(node);
+      };
+      pending.clear();offer(*start);
+      for(std::size_t i=0;i<pending.size();++i) {
+        q_.Step();const auto n=pending[i];const auto& node=Node(n);
+        q_.Require(node.successor_count && (!node.exception || node.exception->target),
+            CloseEntryError::kContinuation,n);
+        for(std::uint8_t e=0;e<node.successor_count;++e){q_.Step();offer(node.successors[e].target);}
+      }
+    }
+  }
+  DerivedClose Close(const IteratorRegionCandidate& region,const CloseIterationBoundary& iteration) {
     const auto loop=protocol_loop_[region.protocol.value];const auto read=region.read.before;
     const auto guard=GuardFor(read);
     const auto& acquisition=scan_.candidates[region.protocol.value].acquisition;
@@ -841,22 +899,19 @@ class Derivation {
     q_.Require(acquisition_commit && Dominates(*acquisition_commit,guard.first) &&
         Dominates(guard.first,guard.predicate) && Dominates(guard.write.value_or(guard.predicate),read),CloseEntryError::kAcquisition,read);
     q_.Require(!loop || !Inside(*loop,acquisition.before),CloseEntryError::kAcquisition,acquisition.before);
-    const auto advance=*protocol_advance_[region.protocol.value];
+    const auto advance=iteration.advance;
     const auto advance_commit=commit_[Node(advance).instruction.value];
     q_.Require(advance_commit && Dominates(*advance_commit,guard.first),CloseEntryError::kAcquisition,guard.first);
-    q_.Require(exhausted_[region.protocol.value] && success_[region.protocol.value],CloseEntryError::kLoop,advance);
-    const auto exhausted=*exhausted_[region.protocol.value];const auto success=*success_[region.protocol.value];
-    const auto exit=Boundary(Node(exhausted.source).successors[exhausted.successor].target);
+    const auto success=iteration.success;
+    const auto exit=iteration.exit;
     q_.Require(Dominates(success,guard.first),CloseEntryError::kExternalEntry,guard.first);
     State(region,guard,*acquisition_commit,advance);
     std::uint8_t bypass_edge=0;
     while(bypass_edge<Node(guard.predicate).successor_count && Node(guard.predicate).successors[bypass_edge].target!=guard.bypass)++bypass_edge;
     q_.Require(bypass_edge<Node(guard.predicate).successor_count,CloseEntryError::kGuard);
     const auto pending=Continue(guard.bypass,loop,exit,{guard.predicate,bypass_edge});
-    DerivedClose close{region.protocol,region.read.operation,
-        {advance,exhausted,exit,success,loop?std::optional{original_[loops_.loops[loop->value].header.value]}:std::nullopt},guard.predicate,guard.write,guard.storage};
+    DerivedClose close{region.protocol,region.read.operation,iteration,guard.predicate,guard.write,guard.storage};
     close.continuation=pending.close;
-    if(!value_ambiguous_[region.protocol.value])close.iteration.value=value_read_[region.protocol.value];
     if(pending.pending.kind==PendingCompletionKind::kThrow) {
       const auto payload=std::get<SsaValueId>(pending.pending.payload);
       const auto* origin=std::get_if<InstructionValue>(&in_.ssa.Values()[payload.value].origin);
@@ -974,7 +1029,12 @@ std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::Meth
   const auto& expected=std::get<CloseEntries>(rebuilt);
   auto work=expected.work;
   const auto step=[&]() {if(work==budget.work)return false;++work;return true;};
-  if(expected.closes.size()!=supplied.closes.size())return CloseEntryFailure{CloseEntryError::kCorrespondence};
+  if(expected.closes.size()!=supplied.closes.size() || expected.iterations.size()!=supplied.iterations.size())
+    return CloseEntryFailure{CloseEntryError::kCorrespondence};
+  for(std::size_t i=0;i<expected.iterations.size();++i) {
+    if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
+    if(expected.iterations[i]!=supplied.iterations[i])return CloseEntryFailure{CloseEntryError::kCorrespondence};
+  }
   for(std::size_t i=0;i<expected.closes.size();++i) {
     const auto& a=expected.closes[i];const auto& b=supplied.closes[i];
     if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
