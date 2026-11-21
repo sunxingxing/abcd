@@ -4,7 +4,7 @@
 // Each complete fixture is decompiled and differentially executed against its
 // original source under the same probe. A mutation that hoists the declaration
 // (`let x;` up front, `x = v` at the store) must change the observable result,
-// proving the comparison detects a lost TDZ. Refusals keep their typed causes.
+// proving the comparison detects a lost TDZ.
 //
 // usage: node guarded_captures.mjs ABC_STRUCTURE FIXTURE_DIR
 import assert from 'node:assert/strict';
@@ -15,16 +15,7 @@ import {join} from 'node:path';
 
 const [structure, fixtures] = process.argv.slice(2);
 const complete = ['childwrite', 'forwardwrite', 'ownwrite', 'probe', 'twice', 'mutate', 'parentread', 'rhs', 'forward', 'forwardmixed', 'laterblock',
-  'recursion', 'initthrow', 'fnowner', 'ownread'];
-const refused = {
-  // Round 68 proves the earlier allocation dominates this creation. The
-  // owner still fails evaluation; no source is published. Round 75 preserves
-  // the actual missing evaluation-shape leaf instead of collapsing it.
-  // Since copy-separated module guards pair (2026-10-23), evaluation passes
-  // and the function tree stage refuses instead; still no source.
-  branch: [{domain: 'abcd::source::FunctionTreeError', value: 2},
-    {domain: 'abcd::source::TreeObligation', value: 6}],
-};
+  'recursion', 'initthrow', 'fnowner', 'ownread', 'branch'];
 const runner = `
 const show = v => typeof v === 'function' ? 'function' : Array.isArray(v) ? '[' + v.map(show) + ']' : String(v);
 globalThis.__probe = f => { try { return 'value:' + show(f()); } catch (e) { return 'throw:' + e.constructor.name; } };
@@ -78,13 +69,6 @@ try {
     const mutated = join(directory, name + '.hoisted.mjs');
     writeFileSync(mutated, hoisted);
     assert.notEqual(evaluate(mutated), expected, name + ' mutation must be detected');
-  }
-  for (const [name, leaf] of Object.entries(refused)) {
-    const {record} = exportRecord(name);
-    assert.equal(record.source_status, 3, name);
-    const causes = record.source_failure?.causes ?? record.source_causes;
-    assert.deepEqual(Array.isArray(leaf) ? causes : causes.at(-1), leaf, name + ' ' + JSON.stringify(causes));
-    assert.equal(record.source, undefined, name);
   }
 } finally {
   rmSync(directory, {recursive: true, force: true});
