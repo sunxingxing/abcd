@@ -84,6 +84,11 @@
   返回、耗尽、getter 和调用抛错、返回非对象、原错误身份与嵌套关闭顺序。
   数组解构、迭代出口、协议坐标和单方法超时的定向原生验证 7/7。
   证据见 `migrate-final-native.log`。
+- MigrateTsUtil 的方法 3505486 现在按原顺序恢复三个条件对象展开。
+  构造在后续调用成员读取前完成，选择、属性写入与原始异常由独立验证重建。
+  Release 完整输出，无省略方法。default 和 O0 实编译样例各通过 1568
+  组 Node 行为对照。证据见 `ability-stage/build/migrate-literal/` 的
+  `release-record/manifest.json` 和 `release-first20/comparison.json`。
 - AbilityStage（3509077）已完整输出并恢复 `super.onCreate()`。共享 SSA
   身份分析证明透明复制仍来自已初始化的私有接收者单元，守护与异常检查由
   原验证负责。独立批次 15→16，原 15 份完整源码和位置表逐字节一致，
@@ -99,12 +104,25 @@
   `build/review/ordered-worktrees/entry-ability/build/review/`，包括
   `entry-first20-comparison.json`、`entry-concurrent-tests.log` 与两份
   `entry-annotation-*.json`。未进行实际 Ark TaskPool 执行。
-- 合并后 Release 重跑前 20 条，完整数由 15 增至 17。AbilityStage 和
+- 首次合并后 Release 重跑前 20 条，完整数由 15 增至 17。AbilityStage 和
   EntryAbility 的源码、入口位置和方法位置与各自独立运行逐字节一致，
   原 15 份完整产物也逐字节一致，12 份 mjs 通过语法检查。MigrateTsUtil
   是该批唯一仍有恢复诊断的 record，另两条跳过。组合验证的编译用例 53/53，
   相关 CTest 18/18。证据见 `record-order-parallel-first20-comparison.json`、
   `ordered-parallel-compiled.log` 和 `ordered-parallel-native-final.log`。
+- 紧接的第 21–34 条均完整。第 35 条 ConfigUtils（3527427）的创建者
+  3527564 曾因静态初始化器内创建子函数而触发 `ClassSelfOrderError::kObservation`。
+  现在以实际初始化器调用为归属，复用整个函数族的私有存储、初始化、异常与
+  完成验证。该初始化器自身无 class-self 绑定需求，仍可携带已验证的类作用域。
+  同一创建者内其他初始化器仍参与完整验证。
+- ConfigUtils 已完整导出源码与两种位置表。第一批 44 条由 39 份完整增至 40 份，
+  之前已完整的 39 份及两种位置表逐字节一致，另外 4 条的清单项一致。
+  34 份 mjs 通过语法检查。新增静态字段闭包 test 在默认优化和 O0 下均验证了
+  单类与同一创建者多类，并比较 Node 调用记录、字段值、描述符与其他类状态。
+  既有类相关测试 22/23，`nested_members_800.abc` 在本次与原有构建均返回
+  `FamilyEnclosureError::kResourceLimit`。证据见同一目录的
+  `config-utils-first44-comparison.json`、`config-utils-static-closure-test.log`、
+  `config-utils-classes-tests.log` 与 `config-utils-nested800-*.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

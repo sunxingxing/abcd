@@ -120,14 +120,16 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput& input,
         Error::kCorrespondence);
     q.Admit(bindings.allocated_bytes);
     q.Step(bindings.work);
-    q.Require(evaluation.cells && bindings.cells == draft.bindings.cells &&
+    q.Require(bindings.cells == draft.bindings.cells &&
                   tree.symbols.size() >= bindings.symbols.size(),
               Error::kCorrespondence);
     std::size_t outer = 0;
-    for (std::size_t i = 0; i < evaluation.cells->cells.cells.size(); ++i) {
+    const auto cells = evaluation.cells ? std::span<const Cell>{evaluation.cells->cells.cells}
+                                        : std::span<const Cell>{};
+    for (std::size_t i = 0; i < cells.size(); ++i) {
       q.Step();
       const auto* incoming =
-          std::get_if<IncomingCell>(&evaluation.cells->cells.cells[i].storage);
+          std::get_if<IncomingCell>(&cells[i].storage);
       if (!incoming) continue;
       const auto key =
           std::tuple{0U, 0U, incoming->depth.value, incoming->slot.value};
@@ -245,7 +247,7 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput& input,
       q.Require(expression.origin.value < origins.size(),
                 Error::kCorrespondence);
       const auto source = origins[expression.origin.value];
-      q.Require(source.read && !source.mixed, Error::kGuard);
+      q.Require(source.read && !source.mixed && evaluation.cells, Error::kGuard);
       const auto& ref = scope.references[*source.read];
       const auto cell = evaluation.cells->cells.operations[ref.read.value];
       q.Require(cell && symbol->symbol == bindings.cells[cell->value] &&

@@ -33,12 +33,16 @@ class ClassSelfOrder {
   ClassSelfOrder& operator=(const ClassSelfOrder&) = default;
   ClassSelfOrder(ClassSelfOrder&&) noexcept = default;
   ClassSelfOrder& operator=(ClassSelfOrder&&) noexcept = default;
+  // `observation` identifies the exact initializer needing the whole-family
+  // proof when the Closed observation check cannot certify it.
   static std::variant<ClassSelfOrder, ClassSelfOrderError> Build(const FileFunction&,
-      std::span<const ClassInitializerWitness>, analysis::SemanticBudget = {});
+      std::span<const ClassInitializerWitness>, analysis::SemanticBudget = {},
+      std::optional<ClassInitializerCall>* observation = nullptr);
   // Same stores and witnesses for any creator. Phased creators (normal ==
   // nullptr) publish no LocalAccessPlan prefixes.
   static std::variant<ClassSelfOrder, ClassSelfOrderError> Build(const ClassCreator&,
-      std::span<const ClassInitializerWitness>, analysis::SemanticBudget, const FileFunction* normal);
+      std::span<const ClassInitializerWitness>, analysis::SemanticBudget, const FileFunction* normal,
+      std::optional<ClassInitializerCall>* observation = nullptr);
   static std::variant<ClassSelfOrder, ClassSelfOrderError> BindInitialization(
       const ClassSelfInitializationInput&, const ClassSelfInitialization&,
       const ClassSelfScope&, analysis::SemanticBudget = {});
