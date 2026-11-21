@@ -19,6 +19,18 @@ void VerifyRenewalInput(const analysis::ValueProgram& graph,
         : TreeStructureError::kOwnership;
   budget.Step(std::get<std::uint64_t>(checked));
 }
+void VerifyRenewalTopologyInput(const analysis::ValueProgram& graph,
+                                TreeCheckBudget& budget) {
+  const auto& owner = graph.environment_renewal;
+  if (!owner || !owner->CarriedTopology()) return VerifyRenewalInput(graph, budget);
+  budget.Step();
+  RequireTree(owner->flow && owner->ssa && !owner->proof.carries.empty() &&
+                  !graph.phases.empty() &&
+                  graph.input.sites.size() == owner->flow->instructions.size(),
+              TreeStructureError::kOwnership);
+  // The working environment check independently rebinds the original
+  // phases/operations. This admits that check under the topology-only premise.
+}
 }  // namespace abcd::source
 
 namespace abcd::source {

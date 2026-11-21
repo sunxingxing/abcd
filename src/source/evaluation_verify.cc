@@ -63,7 +63,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         plan.normal_expressions.size() == graph.ops.size()), Error::kOwnership);
     if (graph.environment_renewal) {
       TreeCheckBudget checked(budget);
-      VerifyRenewalInput(graph, checked);
+      VerifyRenewalTopologyInput(graph, checked);
       Require(checked.Work() <= budget.work, Error::kWorkLimit);
       budget.work -= checked.Work();
     }

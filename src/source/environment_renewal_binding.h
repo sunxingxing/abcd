@@ -8,5 +8,8 @@ struct OriginalFlow;
 void VerifyRenewalBindings(const FunctionTree&, const OriginalFlow&,
                            TreeCheckBudget&);
 void VerifyRenewalInput(const analysis::ValueProgram&, TreeCheckBudget&);
+// Early cell/evaluation stages can consume the sealed carried topology. Final
+// binding/source checks continue to require source renewal evidence.
+void VerifyRenewalTopologyInput(const analysis::ValueProgram&, TreeCheckBudget&);
 }  // namespace abcd::source
 #endif

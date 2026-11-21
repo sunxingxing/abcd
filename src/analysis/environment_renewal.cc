@@ -1200,13 +1200,16 @@ VerifyEnvironmentRenewalEvidence(const EnvironmentRenewalEvidence& evidence,
   return VerifyResetProjection(*evidence.flow, *evidence.ssa, evidence.proof,
                                budget);
 }
+namespace {
 std::variant<EnvironmentFlow, EnvironmentRenewalFailure>
-ProjectRenewedEnvironments(const ExceptionFlow& f, const ExceptionSsa& s,
+ProjectEnvironmentFamilies(const ExceptionFlow& f, const ExceptionSsa& s,
                            const EnvironmentRenewal& proof,
-                           SemanticBudget budget) {
+                           SemanticBudget budget, EnvironmentCarryMode mode) {
   try {
     Quota q(budget);
-    const auto checked = VerifyResetProjection(f, s, proof, q.Left());
+    const auto checked = mode == EnvironmentCarryMode::kTopologyOnly
+        ? VerifyEnvironmentRenewal(f, s, proof, q.Left())
+        : VerifyResetProjection(f, s, proof, q.Left());
     if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&checked))
       return *error;
     q.Step(std::get<std::uint64_t>(checked));
@@ -1272,21 +1275,85 @@ ProjectRenewedEnvironments(const ExceptionFlow& f, const ExceptionSsa& s,
     return EnvironmentRenewalFailure{Error::kResourceLimit};
   }
 }
+}  // namespace
+
+std::variant<EnvironmentFlow, EnvironmentRenewalFailure>
+ProjectRenewedEnvironments(const ExceptionFlow& flow, const ExceptionSsa& ssa,
+                           const EnvironmentRenewal& proof, SemanticBudget budget) {
+  return ProjectEnvironmentFamilies(flow, ssa, proof, budget, EnvironmentCarryMode::kReject);
+}
+
+std::variant<EnvironmentRenewalEvidence, EnvironmentRenewalFailure>
+EnvironmentRenewalEvidence::PrepareCarry(std::shared_ptr<const ExceptionFlow> flow,
+                                         std::shared_ptr<const ExceptionSsa> ssa,
+                                         EnvironmentRenewal proof,
+                                         SemanticBudget budget) {
+  if (!flow || !ssa || proof.carries.empty())
+    return EnvironmentRenewalFailure{Error::kInput};
+  auto projected = ProjectEnvironmentFamilies(*flow, *ssa, proof, budget,
+                                                EnvironmentCarryMode::kTopologyOnly);
+  if (const auto* failure = std::get_if<EnvironmentRenewalFailure>(&projected))
+    return *failure;
+  EnvironmentRenewalEvidence result(std::move(flow), std::move(ssa), std::move(proof));
+  result.topology_.emplace(std::get<EnvironmentFlow>(std::move(projected)));
+  return result;
+}
+
+std::variant<EnvironmentFlow, EnvironmentRenewalFailure>
+EnvironmentRenewalEvidence::CopyCarriedTopology(SemanticBudget budget) const try {
+  Need(topology_.has_value(), Error::kInput);
+  Quota q(budget);
+  auto index = EnvironmentIndex::Build(proof.definitions, {q.Left().bytes});
+  auto* environment = std::get_if<EnvironmentIndex>(&index);
+  Need(environment, Error::kResourceLimit);
+  q.Admit(environment->AllocatedBytes());
+  EnvironmentFlow result{std::move(*environment)};
+  const auto copy = [&]<class T>(std::vector<T>& destination, const std::vector<T>& source) {
+    q.Step(source.size());
+    q.Reserve(destination, source.size());
+    destination.assign(source.begin(), source.end());
+  };
+  copy(result.before, topology_->before);
+  copy(result.bindings, topology_->bindings);
+  copy(result.allocations, topology_->allocations);
+  result.allocated_bytes = budget.bytes - q.Left().bytes;
+  result.instruction_visits = q.Work();
+  return result;
+} catch (const EnvironmentRenewalFailure& error) {
+  return error;
+} catch (const std::bad_alloc&) {
+  return EnvironmentRenewalFailure{Error::kResourceLimit};
+} catch (const std::length_error&) {
+  return EnvironmentRenewalFailure{Error::kResourceLimit};
+}
+
 std::variant<std::uint64_t, EnvironmentRenewalFailure>
 VerifyRenewedEnvironmentFlow(const EnvironmentRenewalEvidence& evidence,
                              const EnvironmentFlow& supplied,
                              SemanticBudget budget) {
   if (!evidence.flow || !evidence.ssa)
     return EnvironmentRenewalFailure{Error::kInput};
-  auto built = ProjectRenewedEnvironments(*evidence.flow, *evidence.ssa,
-                                          evidence.proof, budget);
-  if (const auto* failure = std::get_if<EnvironmentRenewalFailure>(&built))
-    return *failure;
-  const auto& expected = std::get<EnvironmentFlow>(built);
-  if (supplied.before != expected.before ||
+  std::optional<EnvironmentFlow> replay;
+  auto topology = evidence.CarriedTopology();
+  if (!topology) {
+    auto built = ProjectRenewedEnvironments(*evidence.flow, *evidence.ssa,
+                                              evidence.proof, budget);
+    if (const auto* failure = std::get_if<EnvironmentRenewalFailure>(&built))
+      return *failure;
+    replay.emplace(std::get<EnvironmentFlow>(std::move(built)));
+    topology.emplace(*replay);
+  }
+  const auto& expected = *topology;
+  if (supplied.before.size() != expected.before.size() ||
       supplied.bindings.size() != expected.bindings.size() ||
       supplied.allocations.size() != expected.allocations.size() ||
-      supplied.environments.Size() != expected.environments.Size())
+      supplied.environments.Size() != expected.environments->Size())
+    return EnvironmentRenewalFailure{Error::kCoverage};
+  const auto work = (replay ? expected.work : 0) + supplied.before.size() +
+                    supplied.bindings.size() + supplied.allocations.size() +
+                    supplied.environments.Size();
+  if (work > budget.work) return EnvironmentRenewalFailure{Error::kWorkLimit};
+  if (!std::equal(supplied.before.begin(), supplied.before.end(), expected.before.begin()))
     return EnvironmentRenewalFailure{Error::kCoverage};
   for (std::size_t i = 0; i < supplied.bindings.size(); ++i) {
     const auto& a = supplied.bindings[i];
@@ -1304,16 +1371,12 @@ VerifyRenewedEnvironmentFlow(const EnvironmentRenewalEvidence& evidence,
   }
   for (std::uint32_t i = 0; i < supplied.environments.Size(); ++i) {
     const auto* a = supplied.environments.Find({i});
-    const auto* b = expected.environments.Find({i});
+    const auto* b = expected.environments->Find({i});
     if (!a || !b || a->parent != b->parent ||
         a->allocation.slots != b->allocation.slots ||
         a->allocation.scope != b->allocation.scope)
       return EnvironmentRenewalFailure{Error::kParent};
   }
-  const auto work = expected.instruction_visits + supplied.before.size() +
-                    supplied.bindings.size() + supplied.allocations.size() +
-                    supplied.environments.Size();
-  if (work > budget.work) return EnvironmentRenewalFailure{Error::kWorkLimit};
   return work;
 }
 }  // namespace abcd::analysis
