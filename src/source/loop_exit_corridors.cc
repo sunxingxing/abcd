@@ -9,6 +9,11 @@ struct Visit {
   LoopId loop;
   bool leave;
 };
+struct ExitEntries {
+  std::optional<LoopId> crossing;
+  std::optional<LoopId> source;
+  bool shared = false;
+};
 }  // namespace
 void ExtendLoopExitCorridors(ControlGraphView graph,
                              std::span<const ControlNodeId> entries,
@@ -198,6 +203,8 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   // exiting paths; newly admitted nodes still queue each adjacency once.
   std::vector<std::optional<LoopId>> exit_destinations;
   if (!enclosing_exits.empty()) quota.Size(exit_destinations, graph.NodeCount());
+  std::vector<ExitEntries> exit_entries;
+  if (!enclosing_exits.empty()) quota.Size(exit_entries, graph.NodeCount());
   // Child-before-parent prevents an outer pass from claiming a corridor first
   // and then replaying it once per nested loop. Each node changes owner once.
   for (std::uint32_t l = 0; l < loop_count; ++l) {
@@ -212,10 +219,22 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     // arm instead. Never split the retained arm at its empty phased Commit.
     std::optional<ControlArcId> following;
     bool following_preserving = false, following_abrupt = false;
+    std::optional<ControlArcId> shared;
+    bool competing_shared_destinations = false;
     for (auto seed = seeds[l]; seed; seed = next[seed->value]) {
       quota.Work();
       if (!forced.empty() && forced[l] && seed != forced[l]) continue;
       const auto edge = graph.Arc(*seed);
+      if (!exit_entries.empty()) {
+        auto& arrivals = exit_entries[edge.target.value];
+        const auto source = loops.owners[edge.source.value];
+        if (arrivals.crossing != loop) arrivals = {loop, source};
+        else if (!arrivals.shared && arrivals.source != source) {
+          if (shared) competing_shared_destinations = true;
+          else shared = seed;
+          arrivals.shared = true;
+        }
+      }
       const bool preserve = preserving[edge.target.value];
       const bool terminal = abrupt[edge.target.value];
       if (!following || (preserve && !following_preserving) ||
@@ -224,8 +243,15 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         following = seed; following_preserving = preserve; following_abrupt = terminal;
       }
     }
-    const bool derive_follow = !exit_destinations.empty() && !following_preserving &&
-        (forced.empty() || !forced[l]);
+    auto retained_exit = forced.empty() ? std::optional<ControlArcId>{} : forced[l];
+    // An original destination of exits from different nested scopes is a
+    // candidate continuation of their common crossing. Keep its boundary
+    // while admitting private arms, including arms that return early. The
+    // remaining exits and original edges still have to agree with this layout.
+    if (!retained_exit && shared && !competing_shared_destinations && !following_preserving)
+      retained_exit = shared;
+    if (retained_exit) following = retained_exit;
+    const bool derive_follow = !exit_destinations.empty() && !following_preserving && !retained_exit;
     std::size_t destinations = 0;
     const auto enqueue = [&](ControlArcId id) {
       if (derive_follow) {
@@ -260,7 +286,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       const auto& node = graph.Node(target);
       if (owner != loop || exits[l] < 2 ||
           !outside(loop, loops.owners[target.value]) || root[target.value] ||
-          preserving[target.value] || (!forced.empty() && forced[l] && graph.Arc(*forced[l]).target == target) ||
+          preserving[target.value] || (retained_exit && graph.Arc(*retained_exit).target == target) ||
           (node.arc_count == 0 && node.termination != ControlTermination::kAbrupt))
         continue;
       if (derive_follow && candidate[target.value] != loop) {
@@ -282,7 +308,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     // Keep one lexical continuation when the retained path meets the other
     // exits. Its private prefix still executes on the retained edge, including
     // any assignments carried by graph splits. Never cross a second entry.
-    if (derive_follow || !following || (!forced.empty() && forced[l])) continue;
+    if (derive_follow || !following || retained_exit) continue;
     const auto edge = graph.Arc(*following);
     const auto retained = edge.target;
     if (exit_scope(*following, edge.source) != loop ||
