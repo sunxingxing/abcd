@@ -413,11 +413,11 @@ class Proof {
 std::variant<CloseCompletionSummary,CloseCompletionFailure> Build(const abc::MethodBody& body,abc::ProfileId profile,
     const ValueProgram& g,const PhasedValueInput& in,const ExceptionPlan& plan,const IteratorKeys& keys,
     const IteratorProtocolScan& scan,SemanticBudget budget,bool verify,SourceContract contract,
-    std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay) {
+    std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports) {
   MethodPerformanceScope performance(MethodPhase::kCloseSolve);
   try {
     std::uint64_t checked_work=0;
-    if(ports) {
+    if (ports && !(verified_ports && verified_ports->Matches(*ports, body, profile, g, in, plan, keys, scan, contract))) {
       auto checked=VerifyCompletionPorts(body,profile,g,in,plan,keys,scan,*ports,budget,contract);
       if(const auto* e=std::get_if<CompletionPortFailure>(&checked))return CloseCompletionFailure{
         e->kind==CompletionPortError::kResourceLimit?CloseCompletionError::kResourceLimit:
@@ -464,13 +464,13 @@ std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::Pending
 std::variant<CloseCompletionSummary,CloseCompletionFailure> AnalyzeCloseCompletion(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& g,const PhasedValueInput& in,const ExceptionPlan& plan,
     const IteratorKeys& keys,const IteratorProtocolScan& scan,SemanticBudget budget,SourceContract contract,
-    std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay) {
-  return Build(body,profile,g,in,plan,keys,scan,budget,false,contract,std::move(ports),replay);
+    std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports) {
+  return Build(body,profile,g,in,plan,keys,scan,budget,false,contract,std::move(ports),replay,verified_ports);
 }
 std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& g,const PhasedValueInput& in,const ExceptionPlan& plan,
-    const IteratorKeys& keys,const IteratorProtocolScan& scan,const CloseCompletionSummary& supplied,SemanticBudget budget,SourceContract contract) {
-  auto rebuilt=Build(body,profile,g,in,plan,keys,scan,budget,true,contract,supplied.completion_ports,supplied.replay);
+    const IteratorKeys& keys,const IteratorProtocolScan& scan,const CloseCompletionSummary& supplied,SemanticBudget budget,SourceContract contract, const VerifiedCompletionPorts* verified_ports) {
+  auto rebuilt=Build(body,profile,g,in,plan,keys,scan,budget,true,contract,supplied.completion_ports,supplied.replay,verified_ports);
   if(const auto* f=std::get_if<CloseCompletionFailure>(&rebuilt))return *f;
   const auto& expected=std::get<CloseCompletionSummary>(rebuilt);auto work=expected.work;
   const auto step=[&](){if(work==budget.work)return false;++work;return true;};

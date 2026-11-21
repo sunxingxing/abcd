@@ -78,7 +78,10 @@ std::variant<std::uint64_t, ForOfPlacementFailure> FilePhasedFunction::RetryIter
   storage_->work += storage_->phases.Work() - work;
   return result;
 }
-const abc::MethodBody& FilePhasedFunction::Body() const { return storage_->body; }
+const abc::MethodBody& FilePhasedFunction::Body() const {
+  if (const auto source = storage_->phases.ForOfInput()) return source->body;
+  return storage_->body;
+}
 const abc::MethodBody& FilePhasedFunction::OriginalBody() const {
   return storage_->original ? *storage_->original : storage_->body;
 }

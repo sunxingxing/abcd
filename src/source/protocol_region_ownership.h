@@ -23,6 +23,7 @@ class VerifiedProtocolRegionOwnership {
       const analysis::PhasedValueInput&, const ExceptionPlan&) const;
  private:
   friend class PhasedBody;
+  friend class VerifiedCompletionPorts;
   struct BodyIdentity {
     const abc::BodyInstruction* instructions;
     const abc::TryRegion* tries;
@@ -62,17 +63,15 @@ class VerifiedProtocolRegionOwnership {
   std::uint64_t verification_work_;
   BodyIdentity body_;
   InputIdentity input_;
-  // PhasedBody may retain a byte-for-byte copy of its already verified body.
-  std::optional<BodyIdentity> retained_body_;
   bool prepared_ = false;
   friend std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
       const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
       const analysis::PhasedValueInput&, const ExceptionPlan&, IteratorKeys,
-      IteratorProtocolScan, CloseCompletionSummary, analysis::SemanticBudget, SourceContract);
+      IteratorProtocolScan, CloseCompletionSummary, analysis::SemanticBudget, SourceContract, const VerifiedCompletionPorts*);
 };
 [[nodiscard]] std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&, IteratorKeys,
-    IteratorProtocolScan, CloseCompletionSummary, analysis::SemanticBudget = {}, SourceContract = kSourceContract);
+    IteratorProtocolScan, CloseCompletionSummary, analysis::SemanticBudget = {}, SourceContract = kSourceContract, const VerifiedCompletionPorts* = nullptr);
 }
 #endif

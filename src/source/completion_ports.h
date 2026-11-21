@@ -155,6 +155,39 @@ struct CompletionPorts {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
+// The phased method publishes these original ports after one independent
+// projection check using independently verified close facts. The raw
+// Derive/Verify APIs below still rebuild arbitrary supplied evidence.
+class VerifiedCompletionPorts {
+ public:
+  const std::shared_ptr<const CompletionPorts>& Ports() const { return ports_; }
+  std::uint64_t Work() const { return work_; }
+  std::size_t AllocatedBytes() const { return bytes_; }
+  bool Matches(const CompletionPorts&, const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
+      const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&, const IteratorProtocolScan&,
+      SourceContract) const;
+ private:
+  // This temporary certificate exists only while the method's borrowed raw
+  // inputs are frozen during preparation. The published owner keeps the ports.
+  friend class PhasedBody;
+  static std::variant<VerifiedCompletionPorts, CompletionPortFailure> Build(
+      const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
+      const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
+      const IteratorProtocolScan&, const ExceptionControlRegionFailure&, analysis::SemanticBudget, SourceContract);
+  VerifiedCompletionPorts(std::shared_ptr<const CompletionPorts>, const abc::MethodBody&, abc::ProfileId,
+      const analysis::ValueProgram&, const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
+      const IteratorProtocolScan&, SourceContract, std::size_t, std::uint64_t);
+  std::shared_ptr<const CompletionPorts> ports_;
+  VerifiedProtocolRegionOwnership::BodyIdentity body_;
+  VerifiedProtocolRegionOwnership::InputIdentity input_;
+  abc::ProfileId profile_;
+  SourceContract contract_;
+  const IteratorKeyUse* key_uses_;
+  const IteratorProtocolCandidate* candidates_;
+  const IteratorRegionCandidate* regions_;
+  std::size_t bytes_;
+  std::uint64_t work_;
+};
 // Legacy-first caller supplies the actual typed refusal. Rebuilds all local
 // close facts; a diagnostic ownership flag is never used as admission.
 std::optional<CompletionPortError> CompletionPortLimit(const CompletionPortFailure&);

@@ -747,6 +747,10 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_performance.py
       $<TARGET_FILE:abc_structure>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/iterator_continuation/choose-O0.abc 404)
+    add_test(NAME completion_ports_performance_test COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_performance.py
+      $<TARGET_FILE:abc_structure>
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O0.abc 579)
   endif()
   add_executable(completion_ports_test tests/unit/source/completion_ports_test.cc)
   target_link_libraries(completion_ports_test PRIVATE abcd_source abcd_corpus)

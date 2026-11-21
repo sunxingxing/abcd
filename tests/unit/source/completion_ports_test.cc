@@ -1,5 +1,6 @@
 #include "../../../src/source/completion_ports.h"
 #include "../../../src/source/for_of_evaluation.h"
+#include "../../../src/source/phased_body.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -114,6 +115,42 @@ int main(int argc, char** argv) {
     const auto plan = Take<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
     const auto keys = Take<IteratorKeys>(ResolveIteratorKeys({*file, header, index}, method.offset, graph));
     const auto scan = Take<IteratorProtocolScan>(ScanIteratorProtocols(graph, input, plan, keys));
+    if (!padding && mode.empty()) {
+      const auto lookup = Take<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+      const auto roles = Take<MethodRoleIndex>(MethodRoleIndex::Build(*file, header, index, lookup));
+      const auto sites = Take<FunctionCreationSites>(FunctionCreationSites::Build(*file, header, index, lookup));
+      const auto occurrence = sites.Find(method.offset);
+      Check(occurrence.count == 1);
+      const FunctionContext owner(Take<CreationTreeContext>(CreationTreeContext::Resolve(*file,
+          header, index, lookup, roles, sites, occurrence.first, MakeRouteInputIdentity(hash, header))));
+      const auto record = std::find_if(index.records.begin(), index.records.end(),
+          [&](const auto& row) { return row.offset == method.owner_offset; });
+      Check(record != index.records.end());
+      const auto context = Take<RecordModuleContext>(ReadRecordModuleContext(*file, header, index,
+          *record, abc::FilePackaging::kMerged));
+      const PhasedModuleBinding binding{*file, header, index, context, {}};
+      const auto phased = Take<PhasedBody>(PhasedBody::Build(owner, body, {}, &binding));
+      const auto certificate = phased.ForOfInput();
+      Check(certificate.has_value());
+      const auto& frozen = *certificate;
+      Check(frozen.ownership.MatchesPrepared(frozen.body, phased.Graph(), frozen.input, frozen.regions));
+      Check(!frozen.ownership.MatchesPrepared(body, phased.Graph(), frozen.input, frozen.regions));
+      auto next_graph = phased.Graph();
+      ++next_graph.revision.value;
+      Check(!frozen.ownership.MatchesPrepared(frozen.body, next_graph, frozen.input, frozen.regions));
+      Check(Take<ExceptionControlError>(VerifyExceptionControl(frozen.body, next_graph, frozen.input,
+          frozen.regions, frozen.control, {}, &frozen.ownership)) == ExceptionControlError::kRevision);
+      const auto changed = body.tries.front().length;
+      const auto* original_instructions = body.instructions.data();
+      const auto* original_tries = body.tries.data();
+      body.tries.front().length = 0;
+      Check(body.instructions.data() == original_instructions && body.tries.data() == original_tries);
+      Check(std::holds_alternative<ExceptionControlError>(VerifyExceptionControl(body, phased.Graph(),
+          frozen.input, frozen.regions, frozen.control, {}, &frozen.ownership)));
+      body.tries.front().length = changed;
+      Take<std::uint64_t>(VerifyExceptionControl(frozen.body, phased.Graph(), frozen.input,
+          frozen.regions, frozen.control, {}, &frozen.ownership));
+    }
     const auto refused = Take<ExceptionControlRegionFailure>(BuildExceptionControl(body, graph, input, plan));
     Check(refused.kind == ExceptionControlError::kMultipleExits);
     auto derived=DeriveCompletionPorts(body, header.profile, graph, input, plan,keys,scan,refused);
