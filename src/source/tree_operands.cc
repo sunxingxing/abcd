@@ -40,6 +40,9 @@
 namespace abcd::source {
 namespace {
 using Error = TreeSemanticError;
+// Native literal fields consume original uses. A CFG copy only reads a value
+// that has already been produced, except for its separately proved phi input.
+enum class InputPosition : std::uint8_t { kOperand, kInitializer, kEdgeCopy };
 class OperandCheck {
  public:
   OperandCheck(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
@@ -828,11 +831,11 @@ class OperandCheck {
           const auto expected = std::to_string(operation.index);
           RequireMeaning(property.key && property.key->value < tree_.names.size() &&
               tree_.names[property.key->value] == std::u16string(expected.begin(), expected.end()), Error::kConstant);
-          const auto previous = edge_input_;
-          edge_input_ = !IsStagedLiteral(
-              evaluation_.literals ? &*evaluation_.literals : nullptr,
-              current_);
-          InputAt(1, property.value); edge_input_ = previous;
+          const auto previous = input_position_;
+          input_position_ = IsStagedLiteral(
+              evaluation_.literals ? &*evaluation_.literals : nullptr, current_)
+              ? InputPosition::kOperand : InputPosition::kInitializer;
+          InputAt(1, property.value); input_position_ = previous;
         } else if constexpr (std::is_same_v<T, analysis::ValueCopyProperties>) {
           RequireMeaning((operation.kind == analysis::ObjectMutationKind::kSetPrototype ||
               ObjectSpreads(tree_.identity.contract)) && flow_.initializers[i],Error::kUnsupportedOperation);
@@ -847,7 +850,10 @@ class OperandCheck {
           const auto* result_id=std::get_if<analysis::ValueId>(&result);
           RequireMeaning(target_id && result_id && *target_id==*result_id,Error::kOperand);
           original_.operations[i].intrinsic_property=flow_.initializers[i];
-          const auto previous=edge_input_;edge_input_=true;InputAt(1,property.value);edge_input_=previous;
+          const auto previous = input_position_;
+          input_position_ = InputPosition::kInitializer;
+          InputAt(1, property.value);
+          input_position_ = previous;
         } else if constexpr (std::is_same_v<T,
                                             analysis::ValueComputedOwnWrite>) {
           // Either the premise-gated name-setting store, or a plain
@@ -864,9 +870,10 @@ class OperandCheck {
           RequireMeaning(!property.key && property.computed_key && property.effect == ObjectPropertyEffect::kDefine &&
               property.name_setting == operation.name_setting, Error::kOperator);
           original_.operations[i].intrinsic_property = property_id;
-          const auto previous = edge_input_; edge_input_ = true;
+          const auto previous = input_position_;
+          input_position_ = InputPosition::kInitializer;
           InputAt(1, *property.computed_key); InputAt(2, property.value);
-          edge_input_ = previous;
+          input_position_ = previous;
         } else if constexpr (std::is_same_v<T, analysis::ValueOwnWrite>) {
           if (IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, current_) &&
               evaluation_.operations[i].kind != EvaluationKind::kInitializer) {
@@ -893,10 +900,12 @@ class OperandCheck {
           RequireMeaning(property.name_setting == operation.name_setting, Error::kOperator);
           const auto* name = std::get_if<NameId>(&constants_.operations[i]);
           RequireMeaning(name && name->value < constants_.name_count && property.key == *name, Error::kConstant);
-          // LiteralPlan proved the receiver's allocation; only its stored value
-          // appears in syntax, always as a pre-allocation snapshot or leaf.
-          const auto previous = edge_input_;
-          edge_input_ = !IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, current_);
+          // LiteralPlan proved the receiver's allocation. Check the stored
+          // value at its original use, including any save owned by that use.
+          const auto previous = input_position_;
+          input_position_ = IsStagedLiteral(
+              evaluation_.literals ? &*evaluation_.literals : nullptr, current_)
+              ? InputPosition::kOperand : InputPosition::kInitializer;
           auto value=property.value;
           if(i<evaluation_.literal_fields.fields.size()) {
             const auto range=evaluation_.literal_fields.fields[i];
@@ -905,7 +914,7 @@ class OperandCheck {
             }
           }
           InputAt(1, value);
-          edge_input_ = previous;
+          input_position_ = previous;
         } else if constexpr (std::is_same_v<T, analysis::ValueString>) {
           const auto* text = std::get_if<TextId>(&constants_.operations[i]);
           RequireMeaning(text && text->value < constants_.text_count, Error::kConstant);
@@ -1426,7 +1435,7 @@ class OperandCheck {
   void CopyInputs() {
     if (!evaluation_.phis) return;
     RequireMeaning(flow_.copies.size() == evaluation_.phis->bundles.size(), Error::kOperand);
-    edge_input_ = true;
+    input_position_ = InputPosition::kEdgeCopy;
     const auto& emission = evaluation_.exception_emission;
     RequireMeaning(flow_.shared_stages.size() == emission.assignments.size(), Error::kOperand);
     std::size_t local_coverage = 0;
@@ -1542,10 +1551,10 @@ class OperandCheck {
           const auto* logical = std::get_if<LogicalExpr>(
               &tree_.expressions[flow_.expressions[owner->value]->value].expression);
           if (!selected && (!logical || logical->left != *copies.selected)) return false;
-          const auto previous = edge_input_;
-          edge_input_ = false;
+          const auto previous = input_position_;
+          input_position_ = InputPosition::kOperand;
           Input(operand, *copies.selected, input);
-          edge_input_ = previous;
+          input_position_ = previous;
           return true;
         };
         bool retained = false;
@@ -1742,7 +1751,7 @@ class OperandCheck {
     // including a scalar predicate retained inside a conditional expression.
     // The origin pass independently proves every retained operation's membership.
     RequireMeaning(origin == origin_ ||
-        (!edge_input_ && (flow_.expressions[current_.value] == id || predicate == id) &&
+        (input_position_ == InputPosition::kOperand && (flow_.expressions[current_.value] == id || predicate == id) &&
          std::holds_alternative<CombinedOrigin>(tree_.origins[origin.value])), Error::kOrigin);
   }
   void InputAt(std::uint32_t ordinal, ExprId expression) {
@@ -1756,7 +1765,7 @@ class OperandCheck {
     if (!flow_.staged_values.empty() && flow_.staged_values[expression.value]) expression = *flow_.staged_values[expression.value];
     if (occurrence) if (const auto assignment = AssignmentProducer(evaluation_, *occurrence)) {
       const auto& use = graph_.uses[occurrence->value];
-      RequireMeaning((!edge_input_ || (std::holds_alternative<analysis::ValueId>(use.owner) &&
+      RequireMeaning((input_position_ != InputPosition::kEdgeCopy || (std::holds_alternative<analysis::ValueId>(use.owner) &&
           use.role == analysis::OperandRole::kPhiInput && use.incoming &&
           std::holds_alternative<analysis::EdgeId>(*use.incoming))) &&
           flow_.expressions[assignment->value] == expression, Error::kOperand);
@@ -1828,7 +1837,7 @@ class OperandCheck {
             const auto branch = *evaluation_.logical_values[value.value];
             RequireMeaning(value.value < flow_.phis.size() && flow_.phis[value.value], Error::kOperand);
             if (evaluation_.operations[branch.value].consumer == occurrence) {
-              RequireMeaning(!edge_input_, Error::kOperand);
+              RequireMeaning(input_position_ != InputPosition::kEdgeCopy, Error::kOperand);
               const auto& save = Node<AssignmentExpr>(expression);
               const auto* target = std::get_if<SymbolTarget>(&save.target);
               RequireMeaning(target && target->symbol == *flow_.phis[value.value] &&
@@ -1841,7 +1850,7 @@ class OperandCheck {
           }
           if (!evaluation_.logical_values.empty() && evaluation_.logical_values[value.value]) {
             const auto branch = *evaluation_.logical_values[value.value];
-            RequireMeaning((!edge_input_ || (occurrence && evaluation_.operations[branch.value].consumer == occurrence)) &&
+            RequireMeaning((input_position_ != InputPosition::kEdgeCopy || (occurrence && evaluation_.operations[branch.value].consumer == occurrence)) &&
                 flow_.expressions[branch.value] == expression, Error::kOperand);
             return;
           }
@@ -1861,7 +1870,7 @@ class OperandCheck {
         if (const auto saved = SavedTransport(graph_, evaluation_, value);
             saved && occurrence != evaluation_.phase_transports[result->op.value]) {
           LeafOrigin(expression);
-          RequireMeaning(!edge_input_ && saved->value < flow_.phis.size() && flow_.phis[saved->value] &&
+          RequireMeaning(input_position_ != InputPosition::kEdgeCopy && saved->value < flow_.phis.size() && flow_.phis[saved->value] &&
               Node<SymbolExpr>(expression).symbol == *flow_.phis[saved->value], Error::kOperand);
           return;
         }
@@ -1873,7 +1882,7 @@ class OperandCheck {
               (receiver != ReceiverValue::kInitialized || tree_.callable == CallableKind::kDerivedConstructor),
               Error::kOperand);
           if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer == occurrence) {
-            RequireMeaning(!edge_input_ && flow_.expressions[result->op.value] == expression, Error::kOperand);
+            RequireMeaning(input_position_ != InputPosition::kEdgeCopy && flow_.expressions[result->op.value] == expression, Error::kOperand);
           } else {
             LeafOrigin(expression);
             RequireMeaning(Node<ThisExpr>(expression).owner == tree_.owner, Error::kOperand);
@@ -1885,7 +1894,7 @@ class OperandCheck {
           // The eager consumer receives the owned expression at the exact
           // occurrence. A stable invocation binding needs no extra assignment;
           // all other uses still read that same independently checked identity.
-          RequireMeaning(!edge_input_ && flow_.snapshots[result->op.value], Error::kOperand);
+          RequireMeaning(input_position_ != InputPosition::kEdgeCopy && flow_.snapshots[result->op.value], Error::kOperand);
           if (flow_.expressions[result->op.value] == expression) {
             const auto symbol = Node<SymbolExpr>(expression).symbol;
             const auto kind = tree_.symbols[symbol.value].kind;
@@ -1926,9 +1935,9 @@ class OperandCheck {
           // Both original observations must name that exact owned expression.
           RequireMeaning(flow_.expressions[result->op.value] == expression, Error::kOperand);
         } else if (evaluation_.operations[result->op.value].kind == EvaluationKind::kPhiInput) {
-          RequireMeaning(edge_input_ && flow_.expressions[result->op.value] == expression, Error::kOperand);
+          RequireMeaning(input_position_ != InputPosition::kOperand && flow_.expressions[result->op.value] == expression, Error::kOperand);
         } else if (evaluation_.operations[result->op.value].kind == EvaluationKind::kInline) {
-          RequireMeaning(!edge_input_ && flow_.expressions[result->op.value] == expression, Error::kOperand);
+          RequireMeaning(input_position_ != InputPosition::kEdgeCopy && flow_.expressions[result->op.value] == expression, Error::kOperand);
         } else {
           LeafOrigin(expression);
           RequireMeaning(flow_.snapshots[result->op.value].has_value() &&
@@ -2138,7 +2147,7 @@ class OperandCheck {
   OriginalFlow& original_;
   analysis::OpId current_;
   TreeOriginId origin_;
-  bool edge_input_ = false;
+  InputPosition input_position_ = InputPosition::kOperand;
   std::optional<analysis::ValueIdentities> receiver_identities_;
   std::optional<ClassKeyOperands> class_keys_;
 };
