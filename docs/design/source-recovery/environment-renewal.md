@@ -156,6 +156,20 @@ Carried-slot publication requires the following ownership checks.
    and a verified guard, rather than an unguarded symbol access or a default
    value.
 
+The source representation probe keeps the carried value in a private local
+and opens a fresh lexical binding for each iteration. Its guarded closure read
+uses a private Hole identity and a native TDZ read on the Hole branch. This
+raises the intrinsic error even if the global `ReferenceError` is replaced.
+The pinned SDK emits `throw.undefinedifholewithname "result"` for the guard
+in both O0 and O2. The exact spelling can come from the original named guard.
+The prototype matches 2,560 Node traces against an independent interpreter of
+the pinned O0/O2 late-capture disassemblies. The traces cover synchronous
+reentry, retained callbacks, failures during registration and loading, and a
+carried JavaScript `undefined`. The fixture has no callback that writes the
+carried slot. Source admission still requires exact snapshot/restore placement,
+guard dispatch and closure-write ownership for those paths. The experiment
+is archived under `build/review/codex-array-continuation/source-carry-probe/`.
+
 Nested iterator-close completion ports, including the service and DataDriver
 records, are separate work. No iterator ownership or completion policy is
 changed here.
