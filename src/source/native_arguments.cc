@@ -1,12 +1,40 @@
 #include "native_arguments.h"
+#include "cell_plan.h"
 #include <limits>
 
 namespace abcd::source {
+namespace {
+// ECMA-262 FunctionDeclarationInstantiation creates the strict unmapped
+// arguments object before the body. A private cell access stays at its own
+// source position. It cannot observe that allocation or edit argument slots.
+bool PrivatePrefixAccess(const analysis::ValueProgram& graph, const CellPlan* cells,
+    std::span<const std::uint8_t> visited, analysis::OpId id) {
+  using namespace analysis;
+  const auto& op = graph.ops[id.value];
+  if (!cells || id.value >= cells->operations.size() || !cells->operations[id.value]) return false;
+  auto effects = LanguageEffect::kEnvironmentRead;
+  if (std::holds_alternative<ValueLexicalLoad>(op.operation)) effects = effects | LanguageEffect::kLexicalRead;
+  else if (std::holds_alternative<ValueLexicalStore>(op.operation)) effects = effects | LanguageEffect::kLexicalWrite;
+  else return false;
+  if (op.exceptional != ExceptionalCompletion::kImpossible || op.before_throw != LanguageEffect::kNone ||
+      (static_cast<std::uint16_t>(op.normal) & ~static_cast<std::uint16_t>(effects))) return false;
+  const auto cell = *cells->operations[id.value];
+  if (cell.value >= cells->cells.size()) return false;
+  const auto* local = std::get_if<AllocatedCell>(&cells->cells[cell.value].storage);
+  if (!local || local->allocation.value >= graph.ops.size()) return false;
+  const auto& allocation = graph.ops[local->allocation.value];
+  return allocation.life == ValueLife::kLive && std::holds_alternative<ValueEnvironmentPush>(allocation.operation) &&
+      allocation.block.value < visited.size() && visited[allocation.block.value] &&
+      (allocation.block != op.block || allocation.order < op.order);
+}
+}  // namespace
 std::variant<NativeArgumentsProof,NativeArgumentsError> ProveNativeArguments(
-    const analysis::ValueProgram& graph,CallableKind callable,TreeCheckBudget& budget) {
+    const analysis::ValueProgram& graph,CallableKind callable,TreeCheckBudget& budget,const CellPlan* cells) {
   using namespace analysis;
   using Error=NativeArgumentsError;
   if(IsArrowCallable(callable)||!graph.arguments) return Error::kOwner;
+  if (cells && (cells->revision != graph.revision || cells->cfg_revision != graph.cfg_revision))
+    return Error::kCorrespondence;
   if(graph.ops.size()>UINT32_MAX || graph.values.size()>UINT32_MAX || graph.blocks.size()>UINT32_MAX)
     throw TreeStructureError::kResourceLimit;
   std::optional<OpId> snapshot;
@@ -33,7 +61,7 @@ std::variant<NativeArgumentsProof,NativeArgumentsError> ProveNativeArguments(
       // setup, not an observable access. Allocation failure is excluded by V6.
       const bool environment=std::holds_alternative<ValueEnvironmentPush>(op.operation)||
           std::holds_alternative<ValueCurrentEnvironment>(op.operation);
-      if(environment)continue;
+      if(environment || PrivatePrefixAccess(graph, cells, seen, at))continue;
       if(op.normal!=LanguageEffect::kNone||op.before_throw!=LanguageEffect::kNone||
           op.exceptional!=ExceptionalCompletion::kImpossible||
           std::holds_alternative<ValueBranch>(op.operation)||
@@ -88,12 +116,6 @@ std::variant<NativeArgumentsProof,NativeArgumentsError> ProveNativeArguments(
     if(root!=i)return Error::kParameter;
   }
   return NativeArgumentsProof{*snapshot,graph.revision,*graph.arguments};
-}
-bool VerifyNativeArguments(const analysis::ValueProgram& graph,CallableKind callable,
-    const NativeArgumentsProof& proof,TreeCheckBudget& budget) {
-  const auto fresh=ProveNativeArguments(graph,callable,budget);
-  const auto* expected=std::get_if<NativeArgumentsProof>(&fresh);
-  return expected&&*expected==proof;
 }
 void VerifyNativeArgumentsNames(const FunctionTree& tree,TreeCheckBudget& budget) {
   // Native arguments is owned by THIS function, never a free/global name.

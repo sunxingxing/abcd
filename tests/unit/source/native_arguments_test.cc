@@ -1,4 +1,5 @@
 #include "../../../src/source/native_arguments.h"
+#include "../../../src/source/cell_plan.h"
 #include <cstdlib>
 #include <iostream>
 using namespace abcd;
@@ -14,8 +15,54 @@ ValueProgram Make(std::uint32_t count) {
  return g;
 }
 bool Proves(const ValueProgram& g,SemanticBudget budget={}){TreeCheckBudget b(budget);return std::holds_alternative<NativeArgumentsProof>(ProveNativeArguments(g,CallableKind::kFunction,b));}
+void CheckPrivatePrefix() {
+ const auto environment=LanguageEffect::kEnvironmentRead;
+ const auto store=environment|LanguageEffect::kLexicalWrite;
+ const auto load=environment|LanguageEffect::kLexicalRead;
+ auto graph=Make(1);
+ graph.ops.insert(graph.ops.begin(), {
+     {ValueEnvironmentPush{1,{}},{0},0,{},0,{},LanguageEffect::kAllocation,LanguageEffect::kAllocation,ExceptionalCompletion::kMayThrow,{}},
+     {ValueLexicalStore{{{0},{0}}},{0},1,{1},1,{},store,LanguageEffect::kNone,ExceptionalCompletion::kImpossible,{}},
+     {ValueLexicalLoad{{{0},{0}}},{0},2,{},0,ValueId{1},load,LanguageEffect::kNone,ExceptionalCompletion::kImpossible,{}}});
+ graph.ops.back().order=3;
+ graph.blocks[0].op_count=4;
+ graph.uses[0].owner=OpId{3};
+ graph.uses.push_back({OpId{1},OperandRole::kStoredValue,ReadPurpose::kOperand,ValueId{0}});
+ graph.values.push_back({OpResult{OpId{2},{}},ValueKinds::Language(),{}});
+ CellPlan cells;
+ cells.allocations={{0}};
+ cells.cells={{AllocatedCell{{0},{0}},0,2}};
+ cells.operations={{},CellId{0},CellId{0},{}};
+ cells.accesses={{{1},CellAccessKind::kStore},{{2},CellAccessKind::kLoad}};
+ const auto prove=[](const ValueProgram& values,const CellPlan& storage){
+  TreeCheckBudget budget({});
+  return ProveNativeArguments(values,CallableKind::kFunction,budget,&storage);
+ };
+ Check(!Proves(graph));
+ const auto proof=std::get<NativeArgumentsProof>(prove(graph,cells));
+ Check(proof.snapshot==OpId{3} && proof.revision==graph.revision && proof.frame==*graph.arguments);
+ auto split=graph;
+ split.blocks[0].op_count=1;split.blocks[0].edge_count=1;
+ split.blocks.push_back({OpId{1},3,EdgeId{1},0});
+ split.edges.push_back({WorkBlockId{0},WorkBlockId{1},FlowEdgeKind::kFallthrough,0});
+ for(std::size_t i=1;i<split.ops.size();++i){split.ops[i].block={1};--split.ops[i].order;}
+ Check(std::holds_alternative<NativeArgumentsProof>(prove(split,cells)));
+ auto wrong=cells;
+ wrong.cells[0].storage=IncomingCell{{0},{0}};
+ Check(std::get<NativeArgumentsError>(prove(graph,wrong))==NativeArgumentsError::kEntry);
+ wrong=cells;wrong.operations[1].reset();
+ Check(std::get<NativeArgumentsError>(prove(graph,wrong))==NativeArgumentsError::kEntry);
+ auto changed=graph;
+ changed.ops[1].normal=store|LanguageEffect::kUserCode;
+ Check(std::get<NativeArgumentsError>(prove(changed,cells))==NativeArgumentsError::kEntry);
+ changed=graph;changed.ops[2].exceptional=ExceptionalCompletion::kMayThrow;
+ Check(std::get<NativeArgumentsError>(prove(changed,cells))==NativeArgumentsError::kEntry);
+ changed=graph;changed.uses[0].operand=ValueId{1};
+ Check(std::get<NativeArgumentsError>(prove(changed,cells))==NativeArgumentsError::kParameter);
+}
 }
 int main(){
+ CheckPrivatePrefix();
  {
   FunctionTree tree{};tree.identity.contract=SourceContract::kLanguageSourceV6;
   tree.callable=CallableKind::kFunction;tree.strictness=Strictness::kStrict;
@@ -46,8 +93,8 @@ int main(){
  }
  Check(NativeArguments(SourceContract::kLanguageSourceV6));Check(!NativeArguments(SourceContract::kLanguageSourceV5));
  for(auto count:{0U,200U,201U,400U,800U}){
-  auto g=Make(count);TreeCheckBudget b({});auto p=ProveNativeArguments(g,CallableKind::kFunction,b);Check(std::holds_alternative<NativeArgumentsProof>(p));auto proof=std::get<NativeArgumentsProof>(p);Check(VerifyNativeArguments(g,CallableKind::kFunction,proof,b));
-  auto bad=proof;++bad.snapshot.value;TreeCheckBudget v({});Check(!VerifyNativeArguments(g,CallableKind::kFunction,bad,v));
+  auto g=Make(count);TreeCheckBudget b({});auto p=ProveNativeArguments(g,CallableKind::kFunction,b);Check(std::holds_alternative<NativeArgumentsProof>(p));
+  const auto& proof=std::get<NativeArgumentsProof>(p);Check(proof.snapshot==OpId{0} && proof.revision==g.revision && proof.frame==*g.arguments);
   TreeCheckBudget arrow({});Check(std::get<NativeArgumentsError>(ProveNativeArguments(g,CallableKind::kArrow,arrow))==NativeArgumentsError::kOwner);
   if(count){auto wrong=g;wrong.uses[0].operand=analysis::IntegerLiteral{1};Check(!Proves(wrong));wrong=g;std::get<ParameterEntry>(std::get<EntryDefinition>(wrong.values[0].origin)).index=count;Check(!Proves(wrong));}
   auto late=g;late.ops.insert(late.ops.begin(),ValueOp{ValueGlobalRead{},WorkBlockId{0},0,UseId{0},0,{},LanguageEffect::kGlobalAccess,LanguageEffect::kGlobalAccess,ExceptionalCompletion::kMayThrow,OriginId{0}});++late.blocks[0].op_count;Check(!Proves(late));

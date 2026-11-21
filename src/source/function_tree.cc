@@ -263,18 +263,18 @@ class TreeBuilder {
     forest_ = std::get<ExpressionForest>(std::move(expressions));
     Admit(forest_.allocated_bytes, 1);
     Step(forest_.work);
-    if (NativeArguments(syntax_.identity.contract) && syntax_.strictness==Strictness::kStrict) {
-      bool snapshot=false;
-      for (const auto& node:forest_.expressions) { Step();snapshot|=std::holds_alternative<ArgumentSnapshotExpr>(node.expression); }
-      if(snapshot) {
-        TreeCheckBudget checked({bytes_,work_});
-        const auto proof=ProveNativeArguments(graph_,syntax_.callable,checked);
-        if(std::holds_alternative<NativeArgumentsProof>(proof)) {
-          Require(VerifyNativeArguments(graph_,syntax_.callable,std::get<NativeArgumentsProof>(proof),checked),Error::kOwnership);
-          for(auto& node:forest_.expressions){checked.Step();if(auto* value=std::get_if<ArgumentSnapshotExpr>(&node.expression))value->form=ArgumentSnapshotForm::kNativeEntry;}
+    if (graph_.arguments && NativeArguments(syntax_.identity.contract) && syntax_.strictness == Strictness::kStrict) {
+      TreeCheckBudget checked({bytes_,work_});
+      const auto result = ProveNativeArguments(graph_, syntax_.callable, checked,
+          evaluation_.cells ? &evaluation_.cells->cells : nullptr);
+      if (const auto* proof = std::get_if<NativeArgumentsProof>(&result)) {
+        if (const auto expression = forest_.operations[proof->snapshot.value]) {
+          auto* snapshot = std::get_if<ArgumentSnapshotExpr>(&forest_.expressions[expression->value].expression);
+          Require(snapshot, Error::kOwnership);
+          snapshot->form = ArgumentSnapshotForm::kNativeEntry;
         }
-        Admit(checked.Bytes(),1);Step(checked.Work());
       }
+      Admit(checked.Bytes(), 1); Step(checked.Work());
     }
     tree_.identity = syntax_.identity;
     tree_.method = syntax_.method;
