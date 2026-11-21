@@ -3669,7 +3669,7 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_continuation_matrix.mjs
             $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/shared_continuation
             ${scenario} ${optimization})
-          set_tests_properties(${test_name} PROPERTIES SKIP_RETURN_CODE 77)
+          set_tests_properties(${test_name} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
         endforeach()
       endforeach()
       set(arkui_sample "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc_with_code/pasteboard")
@@ -3679,6 +3679,7 @@ if(BUILD_TESTING)
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_continuation_arkui.mjs
           $<TARGET_FILE:abc_structure> "${arkui_sample}/modules.abc"
           "${arkui_sample}/pasteboard_src/src/main/ets/pages/ProgressBar.ts")
+        set_tests_properties(shared_continuation_arkui_test PROPERTIES TIMEOUT 60)
       endif()
       add_test(NAME switch_optional_record_cli_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/switch_optional_record.mjs
