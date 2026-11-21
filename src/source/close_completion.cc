@@ -30,7 +30,8 @@ struct Quota {
   }
 };
 std::size_t Retained(const CloseEntries& entries) {
-  std::size_t bytes=entries.closes.capacity()*sizeof(DerivedClose);
+  std::size_t bytes=entries.closes.capacity()*sizeof(DerivedClose)+
+      entries.iterations.capacity()*sizeof(CloseIterationBoundary);
   for(const auto& c:entries.closes)bytes+=c.entries.capacity()*sizeof(DerivedCloseEntry)+
       c.exits.capacity()*sizeof(CompletionExit)+c.relation.arrivals.capacity()*sizeof(CompletionArrival)+
       c.relation.leaving.capacity()*sizeof(CompletionLeaving);
@@ -137,6 +138,7 @@ class Proof {
         out.entries.push_back(std::move(e));
       }
     }
+    out.iterations=std::move(entries_.iterations);
     out.peak_bytes=q_.memory.Peak();out.work=q_.initial-q_.left;return out;
   }
  private:
@@ -475,8 +477,13 @@ std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const a
   const auto& expected=std::get<CloseCompletionSummary>(rebuilt);auto work=expected.work;
   const auto step=[&](){if(work==budget.work)return false;++work;return true;};
   if(expected.method!=supplied.method || expected.revision!=supplied.revision || expected.cfg_revision!=supplied.cfg_revision ||
-      expected.replay!=supplied.replay || expected.entries.size()!=supplied.entries.size() || expected.regions.size()!=supplied.regions.size())
+      expected.replay!=supplied.replay || expected.entries.size()!=supplied.entries.size() ||
+      expected.regions.size()!=supplied.regions.size() || expected.iterations.size()!=supplied.iterations.size())
     return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
+  for(std::size_t i=0;i<expected.iterations.size();++i) {
+    if(!step())return CloseCompletionFailure{CloseCompletionError::kWorkLimit};
+    if(expected.iterations[i]!=supplied.iterations[i])return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
+  }
   for(std::size_t i=0;i<expected.entries.size();++i) {
     if(!step())return CloseCompletionFailure{CloseCompletionError::kWorkLimit};
     if(expected.entries[i]!=supplied.entries[i])return CloseCompletionFailure{CloseCompletionError::kCorrespondence};

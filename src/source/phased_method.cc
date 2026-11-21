@@ -113,7 +113,7 @@ class PhaseBudget {
 // grants and must never be mistaken for retained storage.
 void RetainCloseSummary(PhaseBudget& quota,const CloseCompletionSummary& summary) {
   const auto retain=[&](const auto& v){quota.Admit(v.capacity(),sizeof(typename std::decay_t<decltype(v)>::value_type));};
-  retain(summary.entries);retain(summary.regions);
+  retain(summary.entries);retain(summary.regions);retain(summary.iterations);
   for(const auto& region:summary.regions) {
     quota.Step();retain(region.members);retain(region.edges);
     if(region.outcomes) {

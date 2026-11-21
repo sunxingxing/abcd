@@ -29,27 +29,26 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
     // This stage intentionally requires the external-Hole premise. Earlier
     // contracts retain ordinary exception control even for a coincidental proof.
     if (ExternalExceptionNoHole(contract) != ExternalExceptionPolicy::kNoHoleV1 ||
-        scan.candidates.empty() || summary.entries.empty() || summary.regions.empty())
+        scan.candidates.empty() || summary.iterations.size()!=scan.candidates.size())
       return CloseCompletionFailure{CloseCompletionError::kInput};
     ControlQuota quota(budget);
     // Occurrence coverage is checked separately from flags: an omitted close
     // or acquisition cannot authorize partial projection of the method.
-    std::vector<bool> acquisitions;
     std::vector<std::uint8_t> owned, excluded, retained, close_blocks, close_nodes;
     std::vector<std::pair<IteratorProtocolId, OpId>> regions;
     quota.Size(owned,plan.regions.size());quota.Size(excluded,plan.regions.size());quota.Size(retained,plan.regions.size());
     quota.Size(close_blocks,graph.blocks.size());quota.Size(close_nodes,input.flow.nodes.size());
-    quota.Size(acquisitions, scan.candidates.size()); quota.Size(regions, summary.regions.size());
+    quota.Size(regions, summary.regions.size());
     for (std::size_t i=0; i<summary.regions.size(); ++i) {
       quota.Work(); const auto& r=summary.regions[i];
-      if (r.protocol.value>=acquisitions.size() || !r.boundary || !r.outcomes ||
+      if (r.protocol.value>=summary.iterations.size() || !r.boundary || !r.outcomes ||
           r.boundary->missing || r.boundary->entry_coverage!=CloseProofState::kVerified ||
           r.boundary->port_coverage!=CloseProofState::kVerified ||
           r.boundary->private_state!=CloseProofState::kVerified ||
           r.boundary->region_coverage!=CloseProofState::kVerified)
         return CloseCompletionFailure{CloseCompletionError::kOwnership,r.protocol,r.read};
       for(const auto& member:r.members){quota.Work();if(member.node.value>=close_nodes.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};close_nodes[member.node.value]=1;}
-      acquisitions[r.protocol.value]=true; regions[i]={r.protocol,r.read};
+      regions[i]={r.protocol,r.read};
       for (const auto id:r.boundary->enclosures) {
         quota.Work();if(id.value>=excluded.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
         excluded[id.value]=true;retained[id.value]=true;
@@ -87,7 +86,6 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
     forwarding=std::get<ProtocolForwarding>(std::move(forwarded));
     quota.Admit(forwarding.allocated_bytes,1);quota.Work(forwarding.work);
     }
-    for(bool present:acquisitions) {quota.Work();if(!present)return CloseCompletionFailure{CloseCompletionError::kOwnership};}
     for(const auto& e:summary.entries) {
       quota.Work();
       for(const auto& obligation:e.obligations) {

@@ -154,7 +154,7 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       q.Step();if(owned[r] || plan.layout.regions[r].inactive)continue;
       const auto& region=plan.regions[r];q.witness.block=region.handler;
       const auto& layout = plan.layout.regions[r];
-      if(!loop_bodies.empty() && (nested(r) || (disjoint(layout.body) && disjoint(layout.handler))) &&
+      if((nested(r) || (disjoint(layout.body) && disjoint(layout.handler))) &&
           !(region.binding && region.binding->block.value<summary.blocks.size() &&
           summary.blocks[region.binding->block.value] && region.binding->value.value<ids.canonical.size() &&
           ids.canonical[region.binding->value.value]==summary.blocks[region.binding->block.value]->payload))continue;
