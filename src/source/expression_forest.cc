@@ -14,6 +14,7 @@
 #include "logical_evaluation.h"
 #include "literal_field_forest.h"
 #include "carried_slot.h"
+#include "class_key_operands.h"
 
 #include <array>
 #include <algorithm>
@@ -59,6 +60,12 @@ class ForestBuilder {
   }
 
   ExpressionForest Build() {
+    if (!evaluation_.class_projection.key_evaluations.empty()) {
+      TreeCheckBudget checked({bytes_, work_});
+      class_keys_.emplace(graph_, evaluation_, checked);
+      Admit(checked.Bytes(), 1);
+      Step(checked.Work());
+    }
     PrepareObjectDescriptors();
     std::vector<std::uint8_t> predicates;
     std::vector<std::uint8_t> selected_edges;
@@ -815,8 +822,20 @@ class ForestBuilder {
         site.creation.length == creation.length && site.creation.cache_slot == creation.cache_slot &&
         site.pc == graph_.origins[op.origin.value].pc,
         Error::kConstant);
+    ArgumentRange keys{};
+    if (class_keys_) {
+      const auto inputs = class_keys_->ForClass({static_cast<std::uint32_t>(i)});
+      Require(inputs.size() <= forest_.arguments.capacity() - forest_.arguments.size(), Error::kResourceLimit);
+      keys = {static_cast<std::uint32_t>(forest_.arguments.size()), static_cast<std::uint32_t>(inputs.size())};
+      for (const auto& key : inputs) {
+        Step();
+        const auto expression = forest_.operations[key.conversion.value];
+        Require(expression.has_value(), Error::kOwnership);
+        forest_.arguments.push_back(*expression);
+      }
+    }
     forest_.operations[i] = Add(ClassExpr{*definition, absent ? std::nullopt :
-        std::optional{Operand(graph_.uses[op.first_use.value].operand, origin)}}, origin);
+        std::optional{Operand(graph_.uses[op.first_use.value].operand, origin)}, keys}, origin);
   }
   void NestedTrees() {
     if (!evaluation_.literals || (evaluation_.literals->nested.empty() && !ArrayInitializations(evaluation_))) return;
@@ -1570,6 +1589,10 @@ class ForestBuilder {
       }
       else if constexpr (std::is_same_v<T, analysis::ValueUnary>) {
         using U = analysis::UnaryOperator;
+        if (operation.op == U::kToPropertyKey) {
+          Require(class_keys_ && class_keys_->Conversion(id), Error::kUnsupportedOperation);
+          return Add(UnaryExpr{TreeUnary::kClassKey, operands[0]}, origin);
+        }
         if (NumericScratch(graph_, evaluation_, id)) {
           Require(id.value < forest_.bindings.updates.size() && forest_.bindings.updates[id.value], Error::kBinding);
           const auto symbol = *forest_.bindings.updates[id.value];
@@ -1764,6 +1787,7 @@ class ForestBuilder {
   std::size_t bytes_;
   std::uint64_t work_;
   ExpressionForest forest_;
+  std::optional<ClassKeyOperands> class_keys_;
   std::vector<std::optional<std::size_t>> objects_;
   std::size_t built_functions_ = 0;
   std::vector<std::size_t> object_sites_;

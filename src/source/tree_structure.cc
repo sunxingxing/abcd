@@ -45,7 +45,7 @@ struct SyntaxFrame {
 bool ValidUnary(TreeUnary operation) {
   switch (operation) {
     case TreeUnary::kNot: case TreeUnary::kNegate: case TreeUnary::kBitNot:
-    case TreeUnary::kPlus: case TreeUnary::kTypeof: return true;
+    case TreeUnary::kPlus: case TreeUnary::kTypeof: case TreeUnary::kClassKey: return true;
   }
   return false;
 }
@@ -421,6 +421,8 @@ class StructureCheck {
             Error::kBinding);
       } else if constexpr (std::is_same_v<T, ClassExpr>) {
         RequireTree(expression.definition != nullptr, Error::kOwnership);
+        RequireTree(expression.keys.first <= tree_.arguments.size() &&
+            expression.keys.count <= tree_.arguments.size() - expression.keys.first, Error::kRange);
         ClassCaptures(*expression.definition);
       } else if constexpr (std::is_same_v<T, FunctionExpr>) {
         RequireTree(expression.child != tree_.owner && next_function_ < functions_.size(), Error::kOwnership);
@@ -830,6 +832,23 @@ class StructureCheck {
         if (frame.next_child++) return {};
         return std::get<SpreadArguments>(super->arguments).iterable;
       }
+      if (const auto* creation = std::get_if<ClassExpr>(&syntax)) {
+        if (creation->heritage && frame.next_child == 0) {
+          ++frame.next_child;
+          return *creation->heritage;
+        }
+        const auto index = frame.next_child - static_cast<std::uint32_t>(creation->heritage.has_value());
+        if (index == creation->keys.count) return {};
+        ++frame.next_child;
+        const auto slot = creation->keys.first + index;
+        RequireTree(!arguments_[slot], Error::kOwnership);
+        arguments_[slot] = 1;
+        const auto id = tree_.arguments[slot];
+        RequireTree(id.value < tree_.expressions.size(), Error::kRange);
+        const auto* key = std::get_if<UnaryExpr>(&tree_.expressions[id.value].expression);
+        RequireTree(key && key->operation == TreeUnary::kClassKey, Error::kUnsupportedSyntax);
+        return id;
+      }
       if (const auto* snapshot = std::get_if<ArgumentSnapshotExpr>(&syntax)) {
         if (frame.next_child == snapshot->slots.count) return {};
         const auto slot = snapshot->slots.first + frame.next_child++;
@@ -851,7 +870,7 @@ class StructureCheck {
         } else if constexpr (std::is_same_v<T, ConditionalExpr>) {
           add(node.condition); add(node.consequent); add(node.alternate);
         } else if constexpr (std::is_same_v<T, ClassExpr>) {
-          if (node.heritage) add(*node.heritage);
+          // The indexed block above visits and claims the class operands.
         } else if constexpr (std::is_same_v<T, FieldDefinitionExpr>) {
           add(node.receiver); add(node.value);
         } else if constexpr (std::is_same_v<T, MemberMutationExpr>) {

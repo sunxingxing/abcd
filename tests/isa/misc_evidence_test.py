@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measured SDK emitter/refusal boundaries, never a successful semantic oracle."""
+"""SDK emitter boundaries and native source checks for recovered class keys."""
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
 sys.dont_write_bytecode=True
@@ -20,6 +20,35 @@ class Evidence(unittest.TestCase):
      rows=[json.loads(line) for line in subprocess.check_output([BUILD/'isa_coverage_probe',abc],text=True,stderr=subprocess.DEVNULL).splitlines()];self.assertEqual(set(e['opcodes']),{r['encoding']['opcode'] for r in rows if r['type']=='instruction'})
      out=root/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
      record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],e['source_status']);self.assertEqual(record.get('source_failure',{}).get('causes',[]),e['causes'])
+ def test_computed_class_key_source(self):
+  with tempfile.TemporaryDirectory() as directory:
+   for optimization in ['default', 'O0']:
+    with self.subTest(optimization=optimization):
+     out=Path(directory)/optimization
+     subprocess.run([BUILD/'abc_structure',FIX/f'property_key-{optimization}.abc',out,
+                     '--value-source','--language-source'],check=True,capture_output=True)
+     record=json.loads((out/'manifest.json').read_text())['records'][-1]
+     self.assertTrue(record['source_complete'])
+     subprocess.run(['node','--input-type=module','-e',r"""
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const [source, oracle] = await Promise.all(process.argv.slice(1).map(async file =>
+  (await import(`data:text/javascript;base64,${await readFile(file, 'base64')}`)).make));
+const stop = {};
+function describe(make, value) {
+  const hints = [];
+  const C = make({[Symbol.toPrimitive](hint) {hints.push(hint); return value;}});
+  const key = typeof value === 'symbol' ? value : String(value);
+  const descriptor = Object.getOwnPropertyDescriptor(C.prototype, key);
+  assert.deepEqual(hints, ['string']);
+  assert.throws(() => make({[Symbol.toPrimitive]() {throw stop;}}), error => error === stop);
+  return [C.name, Reflect.ownKeys(C.prototype), descriptor.value.name,
+    descriptor.value.call(new C()), descriptor.writable, descriptor.enumerable, descriptor.configurable];
+}
+for (const value of ['method', 'constructor', '__proto__', 3, Symbol('key')]) {
+  assert.deepEqual(describe(source, value), describe(oracle, value));
+}
+""",out/record['source'],FIX/'property_key.js'],check=True)
  def test_standard_side_boundaries(self):
   # These distinguish native JS behavior only, never execute or attest Ark.
   subprocess.run(['node','--input-type=module','-e',r"""

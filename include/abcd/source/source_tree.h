@@ -155,7 +155,7 @@ struct ThisExpr { FunctionOwnerId owner; };
 struct ComputedKey { ExprId expression; bool operator==(const ComputedKey&) const = default; };
 using MemberKey = std::variant<NameId, ComputedKey>;
 struct MemberExpr { ExprId base; MemberKey key; analysis::PropertyLookup lookup = analysis::PropertyLookup::kObject; };
-enum class TreeUnary : std::uint8_t { kNot, kNegate, kBitNot, kPlus, kTypeof };
+enum class TreeUnary : std::uint8_t { kNot, kNegate, kBitNot, kPlus, kTypeof, kClassKey };
 // Unary operands are values, not unresolved References. In particular typeof
 // must perform GetValue (including a possible global lookup failure) first.
 struct UnaryExpr { TreeUnary operation; ExprId operand; };
@@ -266,6 +266,9 @@ struct ClassExpr {
   // Evaluated once in the creating scope, before native class initialization.
   // Absence means no extends; a present null expression means extends null.
   std::optional<ExprId> heritage;
+  // Native computed member names own one ToPropertyKey event each. The
+  // corresponding kClassKey nodes appear in source evaluation order.
+  ArgumentRange keys{};
 };
 // Fresh empty aggregates are expression occurrences, never TreeLiteral values.
 // Buffered elements, descriptors and own-defines need a separate initializer

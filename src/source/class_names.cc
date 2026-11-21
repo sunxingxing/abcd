@@ -25,7 +25,7 @@ struct Candidate {
 };
 struct EnterTree { std::size_t tree; };
 struct Expression { std::size_t tree; ExprId expression; };
-struct EnterClass { std::size_t candidate; std::optional<Expression> heritage; };
+struct EnterClass { std::size_t candidate; std::optional<Expression> creation; };
 struct LeaveClass { std::size_t candidate; };
 using Task = std::variant<EnterTree, Expression, EnterClass, LeaveClass>;
 class NamePlan {
@@ -305,7 +305,7 @@ class NamePlan {
     }
     const auto& tree = *trees_[at.tree].tree; const auto& expression = tree.expressions[at.expression.value].expression;
     if (const auto* created = std::get_if<ClassExpr>(&expression)) {
-      Push(EnterClass{Find(*created->definition), created->heritage ? std::optional{Expression{at.tree,*created->heritage}} : std::nullopt}); return;
+      Push(EnterClass{Find(*created->definition), at}); return;
     }
     if (const auto* created = std::get_if<FunctionExpr>(&expression)) { Push(EnterTree{Find(created->child)}); return; }
     if (const auto* read = std::get_if<SymbolExpr>(&expression)) {
@@ -348,7 +348,13 @@ class NamePlan {
       for (const auto& member : definition.bodies) if (member) Push(EnterTree{Find(member->Family().members[member->Family().root.value].tree.owner)});
     for (const auto& member : tree.members) if (member) Push(EnterTree{Find(member->Family().members[member->Family().root.value].tree.owner)});
     if (tree.constructor) Push(EnterTree{Find(tree.constructor->Family().members[tree.constructor->Family().root.value].tree.owner)});
-    if (at.heritage) Push(*at.heritage);
+    if (at.creation) {
+      // Heritage and keys both see the native inner name, still in TDZ. A
+      // reference to a different binding has to survive that scope change.
+      const auto& owner = *trees_[at.creation->tree].tree;
+      VisitExpressionChildren(owner, owner.expressions[at.creation->expression.value].expression,
+          [&](ExprId child) { budget_.Step(); Push(Expression{at.creation->tree, child}); });
+    }
   }
   void Walk(LeaveClass at) { if (candidates_[at.candidate].active) PopName(at.candidate); RequireTree(depth_ != 0, Error::kScope); --depth_; }
   const GlobalScope* scope_;

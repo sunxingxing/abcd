@@ -16,6 +16,7 @@
 #include "evaluation_flow.h"
 #include "evaluation_sequence.h"
 #include "evaluation_plan.h"
+#include "class_key_operands.h"
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
 #include "function_object.h"
@@ -208,6 +209,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     Require(projection.owners == plan.class_projection.owners && projection.prototypes == plan.class_projection.prototypes &&
             projection.key_evaluations == plan.class_projection.key_evaluations,
         Error::kOwnership);
+    TreeCheckBudget key_budget({bytes, work});
+    const ClassKeyOperands class_keys(graph, plan, key_budget);
+    admit(key_budget.Bytes(), 1); step(key_budget.Work());
     auto members = ProjectEvaluationMembers(graph, projection.owners, plan.object_definitions, {bytes, work});
     if (const auto* error = std::get_if<MemberDefinitionError>(&members))
       return *error == MemberDefinitionError::kResourceLimit ? Error::kResourceLimit :
@@ -235,7 +239,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       if (op.life == analysis::ValueLife::kLive && IsEnvironmentState(op.operation)) ++environment_epoch;
       environment_epochs[i] = environment_epoch;
       has_spread |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueArraySpread>(op.operation);
-      if (projected_op(i)) if (const auto failure = NameSettingRefusal(graph,
+      if (projected_op(i) && !class_keys.Definition({static_cast<std::uint32_t>(i)})) if (const auto failure = NameSettingRefusal(graph,
           {static_cast<std::uint32_t>(i)}, true)) return *failure;
       step(); has_definitions |= !projected_op(i) && op.life == analysis::ValueLife::kLive &&
           (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation));
@@ -428,7 +432,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto logical_inputs = FindLogicalLeftInputs(graph, plan, logical_budget);
     admit(logical_budget.Bytes(), 1); step(logical_budget.Work());
     TreeCheckBudget fusion_budget({bytes, work});
-    VerifyLogicalValues(graph, plan, fusion_budget);
+    VerifyLogicalValues(graph, plan, fusion_budget, &class_keys);
     // Indexed definitions and object mutations cannot publish as Set
     // statements. The complete native aggregate projection must own every
     // original property commit, including those after a conditional.
@@ -640,6 +644,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       if (const auto error = CheckArgumentSnapshot(graph, op)) return *error;
       Require(shape.has_value(), Error::kUnsupportedOperation);
       Require(shape->Count() == op.use_count && shape->expression == op.result.has_value(), Error::kInvalidGraph);
+      const auto* class_key = class_keys.Conversion(id);
+      if (class_key)
+        Require(placement.kind == EvaluationKind::kInline && placement.consumer == class_key->key &&
+            !placement.temporary && !pinned[i] && sequence.Before(id, class_key->creation), Error::kOwnership);
       if (!IsReceiverField(graph, op, plan.aliases) && (!IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {static_cast<std::uint32_t>(i)}) || placement.kind == EvaluationKind::kInitializer) && (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation))) {
         // Fresh LiteralPlan proved these definitions unobservable until complete.
         // They execute in object syntax, not as ordinary ordered heap writes;
@@ -669,6 +677,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         Require(!pinned[i] && op.result && !placement.temporary && placement.consumer &&
             !logical_inputs.empty() && logical_inputs[i] == placement.consumer, Error::kOwnership);
       } else if (placement.kind == EvaluationKind::kInline) {
+        if (class_key) {
+          if (const auto error = CheckEvaluationUse(graph, graph.uses[op.first_use.value], *shape, 0)) return *error;
+          continue; // The class operand traversal below owns it.
+        }
         witness.obligation = EvaluationObligation::kInlineConsumer;
         Require(!pinned[i] || (cross(i) && PhaseCorridors::Aggregate(op.operation)), Error::kOwnership);
         Require((op.result || MemberUpdateAt(plan,{static_cast<std::uint32_t>(i)}) || (i < plan.assignment_consumers.size() && plan.assignment_consumers[i])) && placement.consumer && !placement.temporary, Error::kOwnership);
@@ -769,6 +781,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           const auto& op = graph.ops[frame.op.value];
           const auto* native=MemberUpdateAt(plan,frame.op);
           const auto operands=native?1u+unsigned(native->key.has_value())+unsigned(native->rhs.has_value()):op.use_count;
+          const auto keys = class_keys.ForClass(frame.op);
           if (frame.next_operand < operands) {
             const auto ordinal=frame.next_operand++;
             const analysis::UseId use_id=native?(ordinal==0?native->base:ordinal==1&&native->key?*native->key:*native->rhs):analysis::UseId{op.first_use.value+ordinal};
@@ -822,6 +835,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               Require(producer.block != op.block || visits[result->value] == EvaluationVisit::kDone,
                       Error::kUnavailableValue);
             }
+          } else if (frame.next_operand - operands < keys.size()) {
+            const auto& key = keys[frame.next_operand++ - operands];
+            witness = EvaluationAt(graph, plan, key.conversion, EvaluationObligation::kOperandOwnership);
+            Require(visits[key.conversion.value] == EvaluationVisit::kUnseen && depth < stack.size(), Error::kOwnership);
+            visits[key.conversion.value] = EvaluationVisit::kActive;
+            stack[depth++] = {key.conversion, 0};
           } else {
             witness = EvaluationAt(graph, plan, frame.op, EvaluationObligation::kPlan);
             // Check the final expression root, not only the immediate

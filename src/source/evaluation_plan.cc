@@ -3,6 +3,7 @@
 #include "numeric_update.h"
 #include "effect_order.h"
 #include "evaluation_plan.h"
+#include "class_key_operands.h"
 #include "evaluation_members.h"
 
 #include <bit>
@@ -220,6 +221,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       const auto owners = EvaluationMemberOwners(plan);
       return !owners.empty() && owners[i].has_value();
     };
+    TreeCheckBudget key_budget({bytes, work});
+    const ClassKeyOperands class_keys(graph, plan, key_budget);
+    admit(key_budget.Bytes(), 1); step(key_budget.Work());
     Require(functions.size() <= graph.ops.size(), Error::kOwnership);
     admit(functions.size(), sizeof(FunctionBinding));
     plan.functions.reserve(functions.size());
@@ -261,7 +265,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       plan.object_rest |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueObjectRest>(op.operation);
       has_arguments |= shape && shape->NeedsArgumentFrame();
       has_spread |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueArraySpread>(op.operation);
-      if (projected_op(i)) if (const auto failure = NameSettingRefusal(graph,
+      if (projected_op(i) && !class_keys.Definition({static_cast<std::uint32_t>(i)})) if (const auto failure = NameSettingRefusal(graph,
           {static_cast<std::uint32_t>(i)}, true)) return *failure;
       step(); has_definitions |= !projected_op(i) && op.life == analysis::ValueLife::kLive &&
           (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation));
@@ -617,6 +621,14 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     admit(use_budget.Bytes(),1); step(use_budget.Work());
     TreeCheckBudget sequence_budget({bytes, work});
     const EvaluationSequence sequence(graph, plan, sequence_budget);
+    const auto register_normal_inline = [&](analysis::OpId producer, analysis::UseId use) {
+      if (plan.normal_expressions.empty()) {
+        admit(graph.ops.size(), sizeof(std::optional<analysis::UseId>)); step(graph.ops.size());
+        plan.normal_expressions.resize(graph.ops.size());
+        admit(plan.normal_expressions.capacity() - graph.ops.size(), sizeof(std::optional<analysis::UseId>));
+      }
+      plan.normal_expressions[producer.value] = use;
+    };
     admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
     std::size_t next_op = 0;
     for (const auto end : sequence.ends) {
@@ -707,6 +719,29 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         }
         auto expected = serial;
         std::uint32_t effects = 0;
+        // Class keys are source operands of the class, but their wire use is
+        // the later member install. Keep that occurrence and consume each
+        // complete conversion subtree using the ordinary suffix scheduler.
+        const auto keys = class_keys.ForClass({index});
+        for (auto it = keys.rbegin(); it != keys.rend(); ++it) {
+          step();
+          const auto id = it->conversion;
+          const auto interval = groups[id.value];
+          auto& child = plan.operations[id.value];
+          witness = EvaluationAt(graph, plan, id, EvaluationObligation::kProducerOwnership);
+          witness.expected_consumer = it->key;
+          witness.expected_owner = OperationLocation(graph, {index});
+          Require(!pinned[id.value] && child.kind == EvaluationKind::kRoot &&
+              sequence.Before(id, {index}) && interval.count && interval.count <= expected &&
+              interval.end == expected, Error::kOrder);
+          expected -= interval.count;
+          effects += interval.count;
+          child = {EvaluationKind::kInline, it->key, {}};
+          // The original use can be in a later block even when its owning
+          // source expression is already in this execution corridor.
+          if (graph.ops[id.value].block != graph.ops[it->definition.value].block)
+            register_normal_inline(id, it->key);
+        }
         // Select a suffix of already-executed effects in reverse declared input
         // order. Call reference legality is a later proof. A rejected child
         // stays materialized at its original point.
@@ -739,14 +774,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           witness.expected_consumer = use; witness.expected_owner = OperationLocation(graph, {static_cast<std::uint32_t>(index)});
           Require(child.kind == EvaluationKind::kRoot, Error::kOwnership);
           child = {EvaluationKind::kInline, use, {}};
-          if (producer.block != op.block) {
-            if (plan.normal_expressions.empty()) {
-              admit(graph.ops.size(), sizeof(std::optional<analysis::UseId>)); step(graph.ops.size());
-              plan.normal_expressions.resize(graph.ops.size());
-              admit(plan.normal_expressions.capacity() - graph.ops.size(), sizeof(std::optional<analysis::UseId>));
-            }
-            plan.normal_expressions[result->value] = use;
-          }
+          if (producer.block != op.block) register_normal_inline(*result, use);
         }
         if (sequence.Ordered(op)) {
           ++serial; ++effects;
@@ -799,13 +827,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       // logical LHS proof may supersede the provisional snapshot using the
       // original forest, without losing any other retained observation.
       witness = {}; witness.obligation = EvaluationObligation::kProjection;
-      BuildPredicateSnapshots(graph, plan, logical_budget);
+      BuildPredicateSnapshots(graph, plan, logical_budget, &class_keys);
       const auto inputs = FindLogicalLeftInputs(graph, plan, logical_budget);
       for (std::size_t i = 0; i < inputs.size(); ++i) {
         step(); if (inputs[i] && !pinned[i])
           plan.operations[i] = {EvaluationKind::kLogicalLeft, inputs[i], {}};
       }
-      CommitPredicateSnapshots(graph, plan, logical_budget);
+      CommitPredicateSnapshots(graph, plan, logical_budget, &class_keys);
       admit(logical_budget.Bytes(), 1); step(logical_budget.Work());
     }
     if (flow == EvaluationFlow::kPhased) {

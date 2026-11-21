@@ -153,7 +153,7 @@ class PreparedFamily {
   [[nodiscard]] std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> PrintDraft(
       FamilyDestination destination, std::ostream& output,
       EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {}, std::size_t indent = 0,
-      const ClassNames* prepared = nullptr) const;
+      const ClassNames* prepared = nullptr, const ClassKeyWriter* key = nullptr) const;
  private:
   struct Storage;
   static std::variant<PreparedFamily, FamilyPrepareFailure> Prepare(

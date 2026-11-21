@@ -2,6 +2,7 @@
 #include "logical_evaluation.h"
 #include "evaluation_failure.h"
 #include "cell_evaluation.h"
+#include "class_key_operands.h"
 #include "object_rest_plan.h"
 #include "logical_regions.h"
 
@@ -15,7 +16,7 @@ struct Interval { std::size_t count = 0, end = 0; };
 // an earlier instruction, while an earlier argument reads its retained input.
 // Each operation/use is visited once. The same index is rebuilt by verification.
 std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& plan,
-    TreeCheckBudget& budget, bool projected = false) {
+    TreeCheckBudget& budget, const ClassKeyOperands* class_keys, bool projected = false) {
   EvaluationEvidence witness;
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
   struct Frame { OpId operation; std::uint32_t next = 0; };
@@ -39,13 +40,26 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
     std::size_t depth = 1; stack[0] = {OpId{static_cast<std::uint32_t>(i)}, 0}; visits[i] = Visit::kActive;
     while (depth) {
       budget.Step(); auto& frame = stack[depth - 1]; const auto& op = graph.ops[frame.operation.value];
-      if (frame.next == op.use_count) { visits[frame.operation.value] = Visit::kDone; --depth; continue; }
+      if (frame.next >= op.use_count) {
+        const auto keys = class_keys ? class_keys->ForClass(frame.operation) : std::span<const ClassKeyEvaluation>{};
+        const auto ordinal = frame.next - op.use_count;
+        if (ordinal == keys.size()) { visits[frame.operation.value] = Visit::kDone; --depth; continue; }
+        ++frame.next;
+        const auto& key = keys[ordinal];
+        witness = EvaluationAt(graph, plan, key.conversion, EvaluationObligation::kOperandOwnership);
+        const auto placement = placement_at(key.conversion.value);
+        Require(placement.kind == EvaluationKind::kInline && placement.consumer == key.key &&
+            visits[key.conversion.value] == Visit::kUnseen && depth < stack.size());
+        visits[key.conversion.value] = Visit::kActive;
+        stack[depth++] = {key.conversion, 0};
+        continue;
+      }
       witness = EvaluationAt(graph, plan, frame.operation, EvaluationObligation::kUse);
       const UseId use{op.first_use.value + frame.next}; witness.use = use; Require(use.value < graph.uses.size());
       const auto& occurrence = graph.uses[use.value];
       const auto* value = std::get_if<ValueId>(&occurrence.operand);
       const auto* source = value ? std::get_if<OpResult>(&graph.values[ResolveEvaluationValue(plan, *value).value].origin) : nullptr;
-      if (source) {
+      if (source && (!class_keys || !class_keys->Conversion(source->op))) {
         const auto placement = placement_at(source->op.value);
         if (owned(placement.kind) && placement.consumer == use && visits[source->op.value] != Visit::kDone) {
           witness = EvaluationAt(graph, plan, source->op, EvaluationObligation::kDuplicateVisit);
@@ -68,12 +82,12 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
 // storage. Heap right spines are logarithmic; no per-value ancestor walks.
 class SnapshotReads {
  public:
-  SnapshotReads(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget)
+  SnapshotReads(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, const ClassKeyOperands* class_keys)
       : graph_(graph), budget_(budget) {
     budget.Array(parents_, graph.ops.size()); budget.Array(sizes_, graph.ops.size());
     budget.Array(heaps_, graph.ops.size()); budget.Array(first_, graph.ops.size());
     budget.Array(next_, graph.uses.size()); budget.Array(nodes_, graph.uses.size());
-    const auto ordered = OrderedUses(graph, plan, budget);
+    const auto ordered = OrderedUses(graph, plan, budget, class_keys);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); parents_[i] = OpId{static_cast<std::uint32_t>(i)}; sizes_[i] = 1;
     }
@@ -93,8 +107,11 @@ class SnapshotReads {
     // snapshot/re-owned edges below can change that eager schedule.
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const auto placement = BeforeLogicalFusion(graph, plan, i);
-      if (placement.kind == EvaluationKind::kInline && placement.consumer)
-        Join(OpId{static_cast<std::uint32_t>(i)}, std::get<OpId>(graph.uses[placement.consumer->value].owner));
+      if (placement.kind == EvaluationKind::kInline && placement.consumer) {
+        const OpId id{static_cast<std::uint32_t>(i)};
+        const auto* key = class_keys ? class_keys->Conversion(id) : nullptr;
+        Join(id, key ? key->creation : std::get<OpId>(graph.uses[placement.consumer->value].owner));
+      }
     }
   }
   bool Available(OpId source, UseId use) {
@@ -228,7 +245,7 @@ bool Corridor(const ValueProgram& graph, std::span<const std::uint32_t> incoming
   return false;
 }
 std::vector<Candidate> Candidates(const ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan, TreeCheckBudget& budget, const ClassKeyOperands* class_keys) {
   std::vector<Candidate> first;
   budget.Array(first, graph.ops.size());
   std::vector<std::uint32_t> incoming;
@@ -237,7 +254,7 @@ std::vector<Candidate> Candidates(const ValueProgram& graph,
   // The first actual eager occurrence acquires initialization; later reads
   // retain its binding. Cross-block ownership remains the documented legacy
   // fast-path gap; this change does not expand that admission condition.
-  const auto ordered = OrderedUses(graph, plan, budget);
+  const auto ordered = OrderedUses(graph, plan, budget, class_keys);
   for (const auto occurrence : ordered) {
     budget.Step(); const auto& use = graph.uses[occurrence.value];
     const auto* owner = std::get_if<OpId>(&use.owner);
@@ -325,9 +342,9 @@ bool Reownable(const ValueProgram& graph, const EvaluationPlan& plan, OpId produ
   return live == 1;
 }
 std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan, TreeCheckBudget& budget, const ClassKeyOperands* class_keys) {
   std::vector<std::optional<UseId>> first; budget.Array(first, graph.ops.size());
-  const auto ordered = OrderedUses(graph, plan, budget, true);
+  const auto ordered = OrderedUses(graph, plan, budget, class_keys, true);
   for (const auto use : ordered) {
     budget.Step(); const auto& occurrence = graph.uses[use.value];
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
@@ -350,7 +367,7 @@ std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
   rejected.resize(count); return rejected;
 }
 void RetainSnapshotInputs(const ValueProgram& graph, EvaluationPlan& plan,
-    std::span<const OpId> rejected, TreeCheckBudget& budget) {
+    std::span<const OpId> rejected, TreeCheckBudget& budget, const ClassKeyOperands* class_keys) {
   // Restoring a definition can execute its inputs earlier. Retain every
   // affected assignment dependency at its original point as well, using one
   // bounded reverse ownership walk rather than repeated whole-forest retries.
@@ -373,6 +390,9 @@ void RetainSnapshotInputs(const ValueProgram& graph, EvaluationPlan& plan,
 
   for (std::size_t head = 0; head < size; ++head) {
     budget.Step(); const auto& op = graph.ops[queue[head].value];
+    if (class_keys) for (const auto& key : class_keys->ForClass(queue[head])) {
+      budget.Step(); enqueue(key.conversion);
+    }
     for (std::uint32_t i = 0; i < op.use_count; ++i) {
       budget.Step(); const UseId use{op.first_use.value + i};
       const auto* value = std::get_if<ValueId>(&graph.uses[use.value].operand);
@@ -416,7 +436,8 @@ bool PhasedGuardedCallee(const ValueProgram& graph, const EvaluationPlan& plan, 
   const auto* value = std::get_if<ValueId>(&callee);
   return value && *value == ResolveEvaluationValue(plan, *graph.ops[property.value].result);
 }
-void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    const ClassKeyOperands* class_keys) {
   if (plan.flow == EvaluationFlow::kPhased) {
     // Allocation-free scan: only a guarded member call needs the pass.
     bool guarded = false;
@@ -427,12 +448,12 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
   }
   EvaluationEvidence witness;
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
-  const auto candidates = Candidates(graph, plan, budget);
+  const auto candidates = Candidates(graph, plan, budget, class_keys);
   bool any = false; for (const auto& candidate : candidates) { budget.Step(); any |= candidate.consumer.has_value(); }
   if (!any) return;
   std::vector<std::uint8_t> retained;
   if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(graph,plan,retained,budget); }
-  SnapshotReads reads(graph, plan, budget);
+  SnapshotReads reads(graph, plan, budget, class_keys);
   std::vector<Interval> intervals; budget.Array(intervals, graph.ops.size());
   for (const auto& block : graph.blocks) {
     std::size_t serial = 0;
@@ -478,10 +499,11 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
     budget.Step(); if (candidates[i].corridor && candidates[i].consumer)
       plan.operations[i] = {EvaluationKind::kPredicateSnapshot, candidates[i].consumer, TemporaryReason::kMultipleUses};
   }
-  const auto rejected = UninitializedSnapshots(graph, plan, budget);
-  if (!rejected.empty()) RetainSnapshotInputs(graph, plan, rejected, budget);
+  const auto rejected = UninitializedSnapshots(graph, plan, budget, class_keys);
+  if (!rejected.empty()) RetainSnapshotInputs(graph, plan, rejected, budget, class_keys);
 }
-void CommitPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+void CommitPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    const ClassKeyOperands* class_keys) {
   // Logical-left discovery changes consumer ownership after tentative snapshot
   // selection. Commit against that settled view, before logical routes consume
   // the forest. Ineligible assignments retain their original definitions; this
@@ -489,7 +511,7 @@ void CommitPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, T
   bool any = false;
   for (const auto& placement : plan.operations) { budget.Step(); any |= placement.kind == EvaluationKind::kPredicateSnapshot; }
   if (!any) return;
-  const auto candidates = Candidates(graph, plan, budget);
+  const auto candidates = Candidates(graph, plan, budget, class_keys);
   std::vector<OpId> rejected; budget.Array(rejected, graph.ops.size()); std::size_t count = 0;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const auto& actual = plan.operations[i];
@@ -497,9 +519,10 @@ void CommitPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, T
       rejected[count++] = OpId{static_cast<std::uint32_t>(i)};
   }
   rejected.resize(count);
-  if (!rejected.empty()) RetainSnapshotInputs(graph, plan, rejected, budget);
+  if (!rejected.empty()) RetainSnapshotInputs(graph, plan, rejected, budget, class_keys);
 }
-void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
+    const ClassKeyOperands* class_keys) {
   EvaluationEvidence witness; witness.obligation = EvaluationObligation::kProjection;
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
   const auto original_snapshot = [&](std::size_t i) {
@@ -514,14 +537,14 @@ void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& p
   }
   std::vector<std::uint8_t> retained;
   if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(graph,plan,retained,budget); }
-  const auto uninitialized = UninitializedSnapshots(graph, plan, budget);
+  const auto uninitialized = UninitializedSnapshots(graph, plan, budget, class_keys);
   if (!uninitialized.empty()) witness = EvaluationAt(graph, plan, uninitialized.front(), EvaluationObligation::kRootTemporary);
   Require(uninitialized.empty());
   std::vector<std::uint8_t> blocks; budget.Array(blocks, graph.blocks.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (original_snapshot(i)) blocks[graph.ops[i].block.value] = 1;
   }
-  const auto candidates = Candidates(graph, plan, budget);
+  const auto candidates = Candidates(graph, plan, budget, class_keys);
   std::vector<Interval> intervals; std::vector<std::uint8_t> consumed, needed;
   budget.Array(intervals, graph.ops.size()); budget.Array(consumed, graph.ops.size());
   budget.Array(needed, graph.ops.size());
