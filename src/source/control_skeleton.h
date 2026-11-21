@@ -48,7 +48,8 @@ struct EnclosingLoopExit {
 };
 // Extend lexical ownership through exit arms, inner loops first. Internal
 // joins require unanimous incoming ownership; external joins/roots stop it.
-// Natural-loop discovery and original adjacency stay unchanged.
+// An enclosing-exit projection enables a shared continuation to be derived
+// from the remaining destinations. Natural loops and original arcs stay intact.
 void ExtendLoopExitCorridors(ControlGraphView graph, std::span<const ControlNodeId> entries,
     ControlLoopLayout& loops, ControlQuota& quota,
     std::span<const LoopExitConstraint> constraints = {},

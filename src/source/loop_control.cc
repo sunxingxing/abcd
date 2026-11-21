@@ -21,11 +21,16 @@ class LoopControlBuilder {
     IndexLoops();
     try { Exits(); }
     catch (Error error) {
-      if (error != Error::kLoopExits || backedges.empty() || !NestExitLoops(backedges)) throw;
-      quota_.Work(heads_.size() + exits_.size());
-      std::fill(heads_.begin(), heads_.end(), std::nullopt);
+      if (error != Error::kLoopExits || backedges.empty()) throw;
+      if (NestExitLoops(backedges)) {
+        quota_.Work(heads_.size());
+        std::fill(heads_.begin(), heads_.end(), std::nullopt);
+        IndexLoops();
+      }
+      // Natural nesting can already be correct while different exits of a
+      // child still converge at a continuation in its parent.
+      quota_.Work(exits_.size());
       std::fill(exits_.begin(), exits_.end(), std::nullopt);
-      IndexLoops();
       ExtendNestedExits();
       Exits();
     }

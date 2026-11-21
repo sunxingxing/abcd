@@ -230,6 +230,14 @@
   `record-order-first239-integrated-comparison.json` 和
   `hidden-shared-continuations/matrix-integrated.log`。
 
+- 共享续接矩阵的 `taggedLoops` O0/O2 现在均完整输出。内环可保留词法
+  归属一致的当前轮尾部，并让带标签的跳出和本轮普通退出保留不同的到达路径，
+  外环更新和公共尾部各有唯一源码归属。两种优化共通过 864 组 Node 差分。
+  原图测试覆盖外部入口、错误退出证书以及 200/201、400/800 个拆分节点。
+  第 149 和 187 条附近 20 份完整源码、位置表、声明和元数据逐字节一致。
+  证据见工作树 `build/review/shared-tagged-loops/` 的两份原图、最终 CTest
+  与 `neighbors-final-comparison.json`。机制见 [共享续接](shared-continuations.md#已接入的普通循环续接)。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的
