@@ -1,4 +1,5 @@
 #include "evaluation_liveness.h"
+#include "evaluation_aliases.h"
 #include "for_of_evaluation.h"
 
 #include <new>
@@ -39,6 +40,18 @@ std::optional<EvaluationStorageLifetime> RetainedEvaluationLifetime(const analys
     }
     return {};
   }, value.origin);
+}
+bool IsArrayCursorInput(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, const analysis::OperandUse& use) {
+  using namespace analysis;
+  const auto* owner = std::get_if<OpId>(&use.owner);
+  if (!owner || !IsArrayInitialization(plan, *owner)) return false;
+  // The independently verified construction uses these indices to prove
+  // native element placement. They are absent from the source operands.
+  const auto& operation = graph.ops[owner->value].operation;
+  return (use.role == OperandRole::kIndex && std::holds_alternative<ValueArraySpread>(operation)) ||
+         (use.role == OperandRole::kKey && std::holds_alternative<ValueComputedOwnWrite>(operation)) ||
+         (use.role == OperandRole::kInput && std::holds_alternative<ValueUnary>(operation));
 }
 namespace {
 std::vector<analysis::OpId> GuardRecoveryReads(const analysis::ValueProgram& graph,
@@ -144,11 +157,14 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
     // backwards root worklist. A phi/catch copy remains a real observation.
     for (const auto& use : graph.uses) {
       step(); if (use.life != ValueLife::kLive) continue;
-      const auto* value = std::get_if<ValueId>(&use.operand);
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (ArrayInitializations(plan) && owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
+      const auto input = ArrayInitializations(plan) ? ResolveEvaluationOperand(plan, use.operand) : use.operand;
+      const auto* value = std::get_if<ValueId>(&input);
       const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
       if (!result || plan.operations[result->op.value].kind != EvaluationKind::kElidedPure) continue;
-      const auto* owner = std::get_if<OpId>(&use.owner);
       if (!owner || (plan.operations[owner->value].kind != EvaluationKind::kElidedPure &&
+          !IsArrayCursorInput(graph, plan, use) &&
           !ForOfOperation(plan,*owner) &&
           !(!GuardedPeer(plan, *owner) && plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner))))
         return Error::kOwnership;
@@ -190,7 +206,8 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
       pending.push_back(id);
     };
     const auto operand = [&](const ValueOperand& use) {
-      if (const auto* id = std::get_if<ValueId>(&use))
+      const auto input = ResolveEvaluationOperand(plan, use);
+      if (const auto* id = std::get_if<ValueId>(&input))
         if (const auto* result = std::get_if<OpResult>(&graph.values[id->value].origin))
           mark(result->op);
     };
@@ -220,12 +237,15 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
       step();
       const auto& op = graph.ops[pending[next].value];
       for (std::uint32_t i = 0; i < op.use_count; ++i) {
-        step(); operand(graph.uses[op.first_use.value + i].operand);
+        step();
+        const auto& use = graph.uses[op.first_use.value + i];
+        if (!IsArrayCursorInput(graph, plan, use)) operand(use.operand);
       }
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step();
       if (graph.ops[i].life == ValueLife::kLive && !retained[i] &&
+          plan.operations[i].kind != EvaluationKind::kAlias &&
           CanElideEvaluation(graph, plan, OpId{static_cast<std::uint32_t>(i)}))
         plan.operations[i].kind = EvaluationKind::kElidedPure;
     }

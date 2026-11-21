@@ -1,0 +1,155 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_spread_arguments/default.abc",
+      "source": "tests/fixtures/isa/phased_spread_arguments/source.js",
+      "sha256": "ddd8e6abfaa7be51eefdbf18f22a8418374492393dad4276269886ee83c1c2d8",
+      "source_sha256": "cdd1cc548a8b8062ef2b2dca5d288c5bb5ae40c6ddb27170a04b81ba92816131",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_spread_arguments",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/phased_spread_arguments/default.abc",
+        "tests/fixtures/isa/phased_spread_arguments/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_spread_arguments/O0.abc",
+      "source": "tests/fixtures/isa/phased_spread_arguments/source.js",
+      "sha256": "f9d3723d3af44e09e775eb326ca261c2697d59b25107f8a268ce959e4be9f6ac",
+      "source_sha256": "cdd1cc548a8b8062ef2b2dca5d288c5bb5ae40c6ddb27170a04b81ba92816131",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_spread_arguments",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_spread_arguments/O0.abc",
+        "tests/fixtures/isa/phased_spread_arguments/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 29,
+          "kind": 1,
+          "placement": 1,
+          "property": 9,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 474,
+        "pc": 68,
+        "reason": "tree_stage",
+        "working_pc": 68
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/phased_spread_arguments/api12-default.abc",
+      "source": "tests/fixtures/isa/phased_spread_arguments/source.js",
+      "sha256": "73b6d05ae7235987d7c10f021eb378e3d3e1b97733ad4b90f0d4d54b8263ab25",
+      "source_sha256": "cdd1cc548a8b8062ef2b2dca5d288c5bb5ae40c6ddb27170a04b81ba92816131",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_spread_arguments",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/phased_spread_arguments/api12-default.abc",
+        "tests/fixtures/isa/phased_spread_arguments/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_spread_arguments/api12-O0.abc",
+      "source": "tests/fixtures/isa/phased_spread_arguments/source.js",
+      "sha256": "e967d6747b1659646144fd8b81a31efcf590691678c767d45086e2148c094206",
+      "source_sha256": "cdd1cc548a8b8062ef2b2dca5d288c5bb5ae40c6ddb27170a04b81ba92816131",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_spread_arguments",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_spread_arguments/api12-O0.abc",
+        "tests/fixtures/isa/phased_spread_arguments/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 29,
+          "kind": 1,
+          "placement": 1,
+          "property": 9,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 410,
+        "pc": 66,
+        "reason": "tree_stage",
+        "working_pc": 66
+      }
+    }
+  ]
+}

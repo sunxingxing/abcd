@@ -287,7 +287,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto normalized = VerifyIntegerNaNs(graph, plan, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
     step(std::get<std::uint64_t>(normalized));
-    if (plan.for_of) {
+    if (plan.for_of || (flow == EvaluationFlow::kNormal && ArrayInitializations(plan))) {
       const auto live = VerifyElidedPureEvaluations(graph, plan, {bytes, work});
       if (const auto* error = std::get_if<EvaluationFailure>(&live)) return *error;
       step(std::get<std::uint64_t>(live));
@@ -582,9 +582,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             step();
             const auto* owner = std::get_if<analysis::OpId>(&graph.uses[use->value].owner);
             witness.use = *use;
-            const bool protocol_use = owner && ForOfOperation(plan, *owner);
+            const bool protocol_use = IsArrayCursorInput(graph, plan, graph.uses[use->value]) ||
+                (owner && ForOfOperation(plan, *owner));
             Require(protocol_use || (owner &&
                 (BeforeLogicalFusion(graph, plan, owner->value).kind == EvaluationKind::kElidedPure ||
+                 (ArrayInitializations(plan) && plan.operations[owner->value].kind == EvaluationKind::kAlias) ||
                  (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)))),
                 Error::kOwnership);
           }

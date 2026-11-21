@@ -47,24 +47,54 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
       parents[definition.value] = object.allocation;
     }
   }
-  Require(plan.nested.empty() || plan.nested.size() == graph.ops.size(),
-      LiteralEventError::kCoverage);
-  for (std::size_t i = 0; i < plan.nested.size(); ++i) {
-    budget.Step();
-    if (!plan.nested[i]) continue;
-    const OpId id{static_cast<std::uint32_t>(i)};
-    valid(id);
-    const auto use = *plan.nested[i];
-    Require(use.value < graph.uses.size() &&
-        graph.uses[use.value].life == ValueLife::kLive,
-        LiteralEventError::kCoverage);
-    const auto* owner = std::get_if<OpId>(&graph.uses[use.value].owner);
-    Require(owner != nullptr, LiteralEventError::kOwnership);
-    valid(*owner);
-    Require(!parents[i], LiteralEventError::kOwnership);
-    parents[i] = *owner;
-    if (!roles[i]) roles[i] = LiteralEventRole::kOperand;
+  const auto attach_operands = [&](std::span<const std::optional<UseId>> nested) {
+    Require(nested.empty() || nested.size() == graph.ops.size(), LiteralEventError::kCoverage);
+    for (std::size_t i = 0; i < nested.size(); ++i) {
+      budget.Step();
+      if (!nested[i]) continue;
+      valid(OpId{static_cast<std::uint32_t>(i)});
+      const auto use = *nested[i];
+      Require(use.value < graph.uses.size() && graph.uses[use.value].life == ValueLife::kLive,
+          LiteralEventError::kCoverage);
+      const auto* owner = std::get_if<OpId>(&graph.uses[use.value].owner);
+      Require(owner && !parents[i], LiteralEventError::kOwnership);
+      valid(*owner);
+      parents[i] = *owner;
+      if (!roles[i]) roles[i] = LiteralEventRole::kOperand;
+    }
+  };
+  const auto* arrays = plan.arrays ? &*plan.arrays : nullptr;
+  if (arrays) {
+    Require(arrays->revision == graph.revision && arrays->cfg_revision == graph.cfg_revision,
+        LiteralEventError::kRevision);
+    for (const auto& array : arrays->arrays) {
+      budget.Step(); valid(array.allocation);
+      Require(!roles[array.allocation.value], LiteralEventError::kOwnership);
+      roles[array.allocation.value] = LiteralEventRole::kAllocation;
+      Require(array.first <= arrays->steps.size() && array.count <= arrays->steps.size() - array.first,
+          LiteralEventError::kCoverage);
+      for (std::size_t i = 0; i < array.count; ++i) {
+        budget.Step();
+        const auto step = arrays->steps[array.first + i].operation;
+        valid(step);
+        Require(!roles[step.value] && !parents[step.value], LiteralEventError::kOwnership);
+        roles[step.value] = LiteralEventRole::kArrayStep;
+        parents[step.value] = array.allocation;
+      }
+    }
+    attach_operands(arrays->nested);
+    Require(arrays->guards.empty() || arrays->guards.size() == graph.ops.size(), LiteralEventError::kCoverage);
+    for (std::size_t i = 0; i < arrays->guards.size(); ++i) {
+      budget.Step();
+      if (const auto guard = arrays->guards[i]) {
+        valid(*guard);
+        Require(!roles[guard->value] && !parents[guard->value], LiteralEventError::kOwnership);
+        roles[guard->value] = LiteralEventRole::kGuard;
+        parents[guard->value] = OpId{static_cast<std::uint32_t>(i)};
+      }
+    }
   }
+  attach_operands(plan.nested);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     if (state[i]) continue;
@@ -101,9 +131,10 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
       Require(origin && origin->op.value == i, LiteralEventError::kCorrespondence);
       commit = origin->commit;
     }
+    const auto array_use = arrays && !arrays->nested.empty() ? arrays->nested[i] : std::nullopt;
+    const auto literal_use = plan.nested.empty() ? std::nullopt : plan.nested[i];
     result.events[i] = LiteralEvent{OpId{static_cast<std::uint32_t>(i)},
-        *roots[i], *roles[i], plan.nested.empty() ? std::nullopt : plan.nested[i],
-        commit, {}};
+        *roots[i], *roles[i], array_use ? array_use : literal_use, commit, {}};
   }
   // Definitions often have no SSA result; their Commit is a phase identity,
   // not an invented result value. Retain it independently of OpResult.

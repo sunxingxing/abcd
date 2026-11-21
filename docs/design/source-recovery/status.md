@@ -47,6 +47,36 @@
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
+## 条件数组展开作为调用参数（2026-11-21）
+
+- 普通和异常控制流都复用已验证的数组构造计划，把展开、私有游标和
+  嵌套求值放回所属分支。条件分支的实际观察范围保留展开后的属性读取，
+  游标纯值只在没有源码观察者时省略。直接字面量分支以实际可抛出操作
+  核对 catch 状态。事件归属、原始操作数和异常次序分别由独立验证重建。
+  新增扫描按操作和 SSA 使用边线性计费，未添加样例或固定布局条件。
+- big.abc 同批 100 条定向记录的完整产物由 54 增至 55。
+  GoodsFeedsTabListVModel（10778559）越过方法 10779460 的 PC371，
+  完整源码通过语法检查。原 54 份源码与位置表逐字节一致。
+- 按历史相同调用引用诊断选出的另外 219 条记录，用 b5077ccf 和本次
+  Release 分别实测。完整产物由 49 增至 51，新增 StockCubeManager
+  （6908494）和 STPermissionUtil（13069522）。原 49 份源码和位置表
+  逐字节一致。FaceBlobManagerPb（11207227）的首次拒绝从方法
+  11207656 的 PC1865 推进到方法 11207917 的 PC750。两批共 59 份
+  完整 mjs 通过语法检查。
+- 实编译样例 `phased_spread_arguments` 覆盖有无 catch、直接数组、
+  命名属性和普通流的索引读取。默认及 API12 默认各通过 400 项原始和
+  生成源码的 Node 行为检查，覆盖方法读取、接收者、条件短路、迭代和
+  异常传播。行为检查能发现过早展开和错误属性接收者。两种 O0 仍有
+  条件调用引用拒绝。异常流中的常量索引读取和将新数组 length 读作
+  源码值的构造证明仍欠覆盖。
+- 固定编译回归 43/43（67.019 秒）。原生定向回归通过 8/9，
+  包含 `method_timeout_export_test`。另一个 `literal_arm_view_test`
+  在 b5077ccf 基线和当前版本均于第 926 行的求值计划断言失败。
+  证据位于 `build/review/codex-array-continuation/`，含
+  `spread-closure-release-100-comparison.json`、
+  `spread-neighbor-release-219-comparison.json`、`spread-conditions-native.log`
+  和 `fixed-spread-conditions-final.log`。
+
 ## 嵌套调用的求值前缀（2026-11-21）
 
 - 分阶段选择可以消费已检查的内层调用。沿原始方法属性读取与调用
@@ -54,7 +84,7 @@
   catch 分发和前缀值的使用范围。按支配顺序检查独立调用组，按实际
   依赖传播作用域失败，内层调用仍可独立恢复。无固定嵌套深度。
 - GoodsFeedsTabListVModel（10778559）越过方法 10779489 的
-  PC493，现停在方法 10779460 的 PC371。这次诊断为保留的方法引用，
+  PC493，当时停在方法 10779460 的 PC371。这次诊断为保留的方法引用，
   尚无已识别的选择参数前缀证据。同批 88 条 Release 定向记录中，
   50 份完整源码和位置表通过逐字节对比，27 份 mjs 通过语法检查。
 - 从历史调用前缀诊断选出额外 12 条，用 e88dd3e7 与本次 Release

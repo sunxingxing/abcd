@@ -7,6 +7,7 @@
 #include "../analysis/value_flow.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
+#include "literal_event_view.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
 #include "phase_composition.h"
@@ -92,7 +93,8 @@ class OperandSelections {
     }
     for (std::size_t i = 0; i < graph.uses.size(); ++i) {
       budget.Step(); const auto& use = graph.uses[i];
-      if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
+      if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
+          IsArrayCursorInput(graph, plan, use)) continue;
       if (const auto* op = std::get_if<OpId>(&use.owner)) {
         const auto kind = BeforeLogicalFusion(graph, plan, op->value).kind;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure) continue;
@@ -665,6 +667,21 @@ class OperandSelections {
     return selected;
   }
   enum class Placement : std::uint8_t { kConsumer, kOriginal };
+  OpId ArmThrowSite(OpId root) {
+    if (plan_.literal_arm_inputs.empty() || !plan_.literal_arm_inputs[root.value]) return root;
+    if (literal_throwers_.empty()) {
+      budget_.Array(literal_throwers_, graph_.ops.size());
+      const auto events = BuildLiteralEventView(graph_, *plan_.literals, budget_);
+      for (const auto& event : events.events) {
+        budget_.Step();
+        if (event && event->exception_exit && plan_.literal_arm_inputs[event->allocation.value])
+          literal_throwers_[event->allocation.value] = event->operation;
+      }
+    }
+    // LiteralArmIndex has proved that all original throws in this arm share
+    // one dispatch and copy state, even when creating the container cannot throw.
+    return literal_throwers_[root.value].value_or(root);
+  }
   bool ArmScope(const SelectionRegion& region, OpId execution,
       Placement placement = Placement::kConsumer) {
     for (const auto* arm : {&region.right, &*region.consequent}) {
@@ -674,10 +691,11 @@ class OperandSelections {
       const auto* input = std::get_if<ValueId>(arm);
       const auto* producer = input ? std::get_if<OpResult>(&graph_.values[input->value].origin) : nullptr;
       if (!producer) return false;
-      const auto& op = graph_.ops[producer->op.value];
-      if ((placement == Placement::kOriginal && corridors_.NeedsLocalStage(producer->op)) ||
+      const auto thrower = ArmThrowSite(producer->op);
+      const auto& op = graph_.ops[thrower.value];
+      if ((placement == Placement::kOriginal && corridors_.NeedsLocalStage(thrower)) ||
           (placement == Placement::kConsumer && op.exceptional == ExceptionalCompletion::kMayThrow &&
-           !corridors_.SameCatch(producer->op, execution))) return false;
+           !corridors_.SameCatch(thrower, execution))) return false;
     }
     return true;
   }
@@ -1171,6 +1189,7 @@ class OperandSelections {
   std::vector<std::optional<UseId>> heads_, next_;
   std::vector<std::optional<OpId>> transport_owners_;
   std::vector<std::optional<OpId>> prefix_calls_;
+  std::vector<std::optional<OpId>> literal_throwers_;
   std::optional<SelectionScopeTree> scope_tree_;
   std::optional<PhaseSnapshotReads> snapshot_reads_;
   PhasePredicatePrefixes predicates_;

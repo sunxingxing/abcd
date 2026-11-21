@@ -109,6 +109,14 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
           parents[field.value] = allocation;
       }
     }
+    // The array proof owns the original spread, writes and private cursor
+    // steps. Their operand placements above already lead to those steps.
+    if (const auto* arrays = ArrayInitializations(plan)) for (const auto& array : arrays->arrays) {
+      budget.Step();
+      for (std::size_t i = 0; i < array.count; ++i) {
+        budget.Step(); parents[arrays->steps[array.first + i].operation.value] = array.allocation;
+      }
+    }
     // A published selection owns its structured child selections as well as
     // flat decision predicates. A same-phi child needs no separate native phi
     // marker; prefix_parent only orders proofs and grants no such ownership.
