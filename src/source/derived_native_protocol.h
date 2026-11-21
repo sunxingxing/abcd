@@ -5,6 +5,30 @@
 #include "abcd/analysis/value_ir.h"
 #include "abcd/source/source_tree.h"
 namespace abcd::source {
+inline std::optional<analysis::ValueId> InitializedReceiverCheckInput(
+    const analysis::ValueProgram& graph, analysis::OpId id) {
+  const auto& operation = graph.ops[id.value];
+  const auto* check = std::get_if<analysis::ValueSuperCheck>(&operation.operation);
+  if (!check || check->kind != analysis::SuperCheckKind::kRequireInitialized ||
+      operation.life != analysis::ValueLife::kLive || operation.result ||
+      operation.use_count != 1 || operation.first_use.value >= graph.uses.size()) return {};
+  const auto& use = graph.uses[operation.first_use.value];
+  const auto* operand = std::get_if<analysis::ValueId>(&use.operand);
+  if (use.life != analysis::ValueLife::kLive || use.owner != decltype(use.owner){id} ||
+      use.role != analysis::OperandRole::kGuardValue || use.purpose != analysis::ReadPurpose::kProtocol ||
+      !operand || operand->value >= graph.values.size()) return {};
+  const auto& value = graph.values[operand->value];
+  if (value.life != analysis::ValueLife::kLive || !value.domain.IsLanguage()) return {};
+  return *operand;
+}
+// Pinned JSFunction::Construct allocates the base receiver before body entry.
+// Bind this premise to the entry SSA value, never an overwritten ABI slot.
+inline bool IsBaseReceiverEntry(CallableKind callable,
+                                const analysis::ValueDefinition& value) {
+  const auto* entry = std::get_if<analysis::EntryDefinition>(&value.origin);
+  return callable == CallableKind::kBaseConstructor && entry &&
+      std::holds_alternative<analysis::ReceiverEntry>(*entry);
+}
 // Fresh protocol membership is checked at every consumer. The original-body
 // proof additionally owns identity, execution domains and effect ordering.
 template <class Step>

@@ -10,6 +10,7 @@
 #include "class_stack.h"
 #include "deferred_failure.h"
 #include "derived_projection.h"
+#include "derived_native_protocol.h"
 #include "phased_derived_projection.h"
 #include "abcd/analysis/dominators.h"
 #include "../analysis/value_flow.h"
@@ -415,7 +416,8 @@ class FamilyTrees {
             1);
         }
       }
-      auto receiver_guards = ReceiverGuards(family, i, derived ? &*derived : nullptr, phased_receivers);
+      auto receiver_guards = ReceiverGuards(family, i, context.Callable(),
+          derived ? &*derived : nullptr, phased_receivers);
       const auto guards = phased_derived ? phased_derived->Guards() :
           std::span<const analysis::OpId>(derived ? derived->guards : receiver_guards);
       std::optional<ControlPlan> normal_control;
@@ -1005,13 +1007,17 @@ class FamilyTrees {
     std::vector<ReceiverScope> cells;
   };
   std::vector<analysis::OpId> ReceiverGuards(const FileFamily& family, std::size_t owner,
+      CallableKind callable,
       const DerivedProjection* derived,
       std::span<const std::optional<PhasedDerivedProjection>> phased_receivers) {
     const auto& member = family.members[owner];
     const auto* cells = member.function.Cells();
-    if (!cells || member.function.Phase()) return {};
+    const bool base = callable == CallableKind::kBaseConstructor;
+    if (member.function.Phase() || (!cells && !base)) return {};
     auto& receivers = receiver_cells_[owner];
-    Reserve(receivers, cells->cells.size()); receivers.resize(cells->cells.size());
+    if (cells) {
+      Reserve(receivers, cells->cells.size()); receivers.resize(cells->cells.size());
+    }
     if (derived) for (const auto cell : derived->receiver_cells) {
       Step(1); Require(cell.value < receivers.size(), FamilyTreeError::kContext); receivers[cell.value] = true;
     }
@@ -1043,7 +1049,7 @@ class FamilyTrees {
     // the cell's initialized lifetime or after a store dominating this creation,
     // and all descendants preserve incoming cells. Thus
     // these edges convey a receiver value, not generic Language/constness.
-    if (member.incoming) {
+    if (cells && member.incoming) {
       const auto& edge = *member.incoming;
       Require(edge.parent.value < owner, FamilyTreeError::kParent);
       const auto& parent = receiver_cells_[edge.parent.value];
@@ -1092,26 +1098,25 @@ class FamilyTrees {
     std::vector<analysis::OpId> guards; Reserve(guards, count);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       Step(1); const auto& op = graph.ops[i];
-      const auto* check = std::get_if<analysis::ValueSuperCheck>(&op.operation);
-      if (!check || check->kind != analysis::SuperCheckKind::kRequireInitialized ||
-          op.life != analysis::ValueLife::kLive || op.use_count != 1 || op.first_use.value >= graph.uses.size()) continue;
-      const auto* value = std::get_if<analysis::ValueId>(&graph.uses[op.first_use.value].operand);
-      if (!value || value->value >= graph.values.size()) continue;
+      const auto value = InitializedReceiverCheckInput(graph, {static_cast<std::uint32_t>(i)});
+      if (!value) continue;
       const auto& definition = graph.values[value->value];
-      const auto* result = std::get_if<analysis::OpResult>(&definition.origin);
-      if (!result || !definition.domain.IsLanguage() || result->op.value >= cells->operations.size()) continue;
-      const auto cell = cells->operations[result->op.value];
-      if (!cell || cell->value >= receivers.size() || !receivers[cell->value]) continue;
-      const auto& load = graph.ops[result->op.value];
-      Require(load.life == analysis::ValueLife::kLive && load.result == *value &&
-          std::holds_alternative<analysis::ValueLexicalLoad>(load.operation), FamilyTreeError::kContext);
+      if (!IsBaseReceiverEntry(callable, definition)) {
+        const auto* result = std::get_if<analysis::OpResult>(&definition.origin);
+        if (!cells || !result || result->op.value >= cells->operations.size()) continue;
+        const auto cell = cells->operations[result->op.value];
+        if (!cell || cell->value >= receivers.size() || !receivers[cell->value]) continue;
+        const auto& load = graph.ops[result->op.value];
+        Require(load.life == analysis::ValueLife::kLive && load.result == *value &&
+            std::holds_alternative<analysis::ValueLexicalLoad>(load.operation), FamilyTreeError::kContext);
+      }
       Require(op.origin.value < graph.origins.size(), FamilyTreeError::kContext);
       const auto& origin = graph.origins[op.origin.value];
       const auto& input = member.function.Normal().input.Input();
       Require(origin.site.value < input.instructions.size(), FamilyTreeError::kContext);
       const auto& original = input.instructions[origin.site.value];
       const auto* original_check = std::get_if<analysis::SuperCheck>(&original.operation);
-      Require(original_check && original_check->kind == check->kind && origin.pc == original.pc &&
+      Require(original_check && original_check->kind == analysis::SuperCheckKind::kRequireInitialized && origin.pc == original.pc &&
           origin.original == original.origin && origin.disposition == analysis::OriginDisposition::kRetained &&
           op.normal == original.effects.normal && op.before_throw == original.effects.before_throw &&
           op.exceptional == original.effects.exceptional &&
