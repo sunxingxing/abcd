@@ -27,7 +27,7 @@ class ClassInnerScopeProof {
          const EvaluationPlan* evaluation = nullptr);
   bool SelfStorage(IncomingCell) const;
   bool SameClass(const ClassInnerScopeProof&) const;
-  void Project(FunctionTree&, const analysis::ValueProgram&, const CellPlan&,
+  void Project(FunctionTree&, const analysis::ValueProgram&, const CellPlan*,
                const TreeFlow&, std::u16string_view, TreeCheckBudget&) const;
   const ClassSelfFamilyStamp& Owner() const { return owner_; }
   ClassSelfInitializationCost Cost() const { return cost_; }
