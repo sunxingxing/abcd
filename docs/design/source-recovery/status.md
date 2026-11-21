@@ -47,6 +47,38 @@
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
+## 循环清理转发的受检查读取（2026-11-21）
+
+- 透明清理处理器转发异常时，复用原始动作区域已核对的原生读取。
+  同一个受检查的读取可以覆盖读取和 guard 的原始异常，仍逐条核对
+  转发目标和 finally 状态。内部 VM 阶段不产生额外的源码动作或
+  原生成功值。每条异常只作常数次查询，无额外扫描或样例条件。
+- CategoryResultFeedViewModel（6485361）生成完整源码。原报告
+  把位置标在方法 6486772 的首个循环取得迭代器 PC114，实际拒绝来自
+  PC482 的惰性模块读取。重建已证明其原生读取，转发核对原先只查
+  直接操作和枚举动作。单条证据见 `category-forwarding-ports.log`
+  和 `category-guarded-forward-comparison.json`。
+- `forwarded_module_iteration` 的默认、O0、API12 默认和 API12 O0
+  均从循环恢复拒绝变为完整输出，各通过 72 项 Node 行为对照。
+  检查嵌套迭代器关闭、异常身份、模块活绑定和跨迭代捕获。
+  对照检测到缓存导入绑定、吞掉转发异常和跨迭代重用捕获绑定三种变异。
+- big.abc 的 381 条 Release 定向记录由 120 条完整增至 159 条。
+  原 319 条中新增 1 条，补充的 62 条中新增 38 条。原 120 份
+  完整源码及位置表逐字节一致，83 份完整 mjs 通过语法检查。
+  本轮两次修复合并计数为 118 增至 159。
+- 三条记录的个别方法协作超时并发布了 `INCOMPLETE`。RichTextRenderer
+  的方法 4094543 在 2007 ms 停止，AIXU2IFeature 的方法 9737208
+  在 2205 ms 停止，SocialBCMemberProcessor 的方法 14041292
+  在 2193 ms 停止。前两份 mjs 通过语法检查，批次继续到结束。
+  对照在 `build/review/codex-array-continuation/`，含
+  `guarded-forwarding-release-381-comparison.json` 和
+  `short-circuit-and-forwarding-381-summary.json`。
+- 最终固定编译回归 47/47（72.239 秒），原生定向回归 8/9。
+  超时导出测试通过，`guarded_reference_arms_test` 仍在与本轮
+  基线相同的精确工作量断言失败。见
+  `fixed-guarded-forwarding-final.log` 和
+  `guarded-forwarding-all-native.log`。
+
 ## 连续短路参数中的保留值（2026-11-21）
 
 - 分阶段调用沿只有单一后继观察者的纯 SSA 复制链识别原始 phi
@@ -61,9 +93,7 @@
   另选 62 条未重叠的历史调用和迭代恢复拒绝，基线与当前均为
   5 条完整，均逐字节一致，3 份 mjs 通过语法检查。
 - CategoryResultFeedViewModel（6485361）越过方法 6485699 的
-  PC261，单条和批次均停在方法 6486772 的 PC114，义务为
-  `kForOfRecovery`。PC114 指向首个迭代器取得操作，暂未定位
-  流重建内部失败的位置。
+  PC261，单条和批次均推进到方法 6486772。最终恢复见上方记录。
 - `phased_short_circuit_arguments` 的默认及 API12 默认各通过
   396 项 Node 行为对照。覆盖连续 `||`、`&&`、`??` 参数，
   getter 次数、方法读取先后、接收者、异常及更早计算的回退值。

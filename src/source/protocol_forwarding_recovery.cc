@@ -116,6 +116,13 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
       if (flow.original_actions[exit.op.value]) {
         const auto& a=*flow.original_actions[exit.op.value];
         Need(a.exceptions.thrown==*targets[r.value] && !a.exceptions.finalizer);before=a.before;
+      } else if (FindOriginalActionRegion(raw, exit.op)) {
+        // A guarded read has one native action for all original members.
+        // Use the independently checked action, including its catch target.
+        const auto id = *raw.action_region_members[exit.op.value];
+        const auto& action = flow.original_regions[id.value];
+        Need(action && action->exceptions.thrown == *targets[r.value] && !action->exceptions.finalizer);
+        before = action->before;
       } else {
         // A native for-in acquisition has an event port, not a fabricated
         // ExprId/action. Its shared route was checked by ForInRecovery above;
