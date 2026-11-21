@@ -25,6 +25,14 @@ Commands use the same `--module --merge-abc --extension=js --record-name=...`
 - `mixed.js`: O0 and O2 combine a deferred TDZ declaration outside the loop
   with a certified body reset inside the loop. Either declaration must retain
   its own store and scope.
+- `writable-capture.js`: reading and writing callbacks share the same
+  generation. A write to the previous iteration during registration must
+  leave the current copy unchanged. The O0/O2 fixture has a reference
+  independently compared with the original disassembly, including TDZ writes,
+  an actual `undefined` value, synchronous calls, delayed writes and throws.
+  The regression checks the precise current refusal and detects a shared-cell
+  mutant. It requires 1,024 behavior comparisons per variant once source is
+  available.
 
 `tests/integration/environment_renewal.mjs` runs 390 Node comparisons of original
 and emitted modules. It compares return/throw identity, old closure writes,

@@ -208,6 +208,19 @@ reaches the catch-side token join at PC 3171. Source activation must check the
 catch path as well as the loop re-entry path. The raw join witness is recorded
 in `source-carry-probe/record-212-generation-join.log`.
 
+A write-capable escaped closure makes the distinction between a copied value
+and its previous cell observable. In the writable-capture O0/O2 fixture,
+registration in the second iteration writes to the previous callback's
+binding, then reads both bindings. The old callback sees the write, and the
+current callback sees the value saved before the write. An independent
+disassembly interpreter agrees with the reference on 2,048 scenarios and
+exposes the shared-cell mutation. The regression is pinned to the current
+typed refusal and enables the behavior comparison when source is available.
+A private immutable wrapper for each stored value also passed the reference
+check. It lets the child capture a single binding while keeping a genuine
+`undefined` distinct from Hole. It would add a private allocation at each
+write and requires projection of every access before it can be used.
+
 Nested iterator-close completion ports, including the service and DataDriver
 records, are separate work. No iterator ownership or completion policy is
 changed here.
