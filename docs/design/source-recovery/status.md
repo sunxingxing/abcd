@@ -136,15 +136,21 @@
   `FamilyEnclosureError::kResourceLimit`。证据见同一目录的
   `config-utils-first44-comparison.json`、`config-utils-static-closure-test.log`、
   `config-utils-classes-tests.log` 与 `config-utils-nested800-*.log`。
-- 合并 MigrateTsUtil 与 ConfigUtils 后重新导出前 63 条。完整 53 条，跳过
-  9 条，第 59 条 seedrandom（3536575）仍在方法 3536832 报字面量观察诊断。
+- 合并 MigrateTsUtil 与 ConfigUtils 后重新导出前 63 条。该批完整 53 条，
+  跳过 9 条，第 59 条 seedrandom（3536575）当时在方法 3536832 报字面量观察诊断。
   原 51 份可用的完整源码和两种位置表逐字节一致，47 份 mjs 通过语法检查。
   前 20 条从原 15 份完整增至 18 份，另两条跳过。定向 CTest 45/45，
   实编译用例 54/54。证据见 `record-order-migrate-config-first63-comparison.json`、
   `ordered-migrate-config-native.log` 和 `ordered-migrate-config-fixtures.log`。
 - 此前同一顺序批次中，EntryAbility 的 3510287 达 2110 ms 被标为缺口，
-  同一 record 的其他成员以及后续 records 继续输出。最新前 63 条中该
+  同一 record 的其他成员以及后续 records 继续输出。后一次前 63 条中该
   record 完整，三种产物与原独立验收逐字节一致。
+- 合并迭代身份优化与 seedrandom 修复后，Release 重跑前 63 条。完整 54 条，
+  跳过 9 条声明或外部模块记录。此前 53 份完整源码与两种位置表逐字节一致，
+  48 份 mjs 通过语法检查。EntryAbility 完整，3510287 在该批结果中未触发
+  1 秒告警。最终定向 CTest 23/23，实编译用例 54/54。证据见
+  `record-order-final-first63-comparison.json`、`record-order-final-first63.log`、
+  `ordered-prefix-final-native.log` 和 `ordered-prefix-final-fixtures.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
