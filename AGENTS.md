@@ -71,15 +71,19 @@ authorized. Linked specialist contracts remain binding.
   ownership, or resource obligation it violates. Identify other recovery paths
   that rely on the same obligation, even when their diagnostics differ.
 - Consider other language constructs, combinations of control paths, and
-  equivalent compiler lowerings that could expose the same cause. Check
-  whether the existing analysis already covers them. Identify the semantic or
-  resource conditions under which the same solution extends to those paths.
+  equivalent compiler lowerings that could expose the same cause. For each
+  representative variant, check whether it shares the same missing proof,
+  whether the proof is lost at a different stage, or whether it requires a
+  different language or VM rule. Identify the semantic or resource conditions
+  under which an additional case can reuse the solution as written.
   For a recurring family, compare earlier fixes and check whether another
   stage still derives the same fact independently or loses it at a handoff.
 - Reuse or extend the shared mechanism that owns the obligation. Verify the
   fix on representative cases with the same cause and on similar-looking
-  cases that require different behavior. Include size or lifetime variants
-  when they can expose the same resource issue.
+  cases that require different behavior. Use an independently compiled case
+  where available to show that satisfying the same conditions needs no new
+  recovery branch. Include size or lifetime variants when they can expose
+  the same resource issue.
 - Before closing the issue, use the existing verification notes to record
   whether the root cause is shared, where else it can occur, and whether the
   fix covers those cases through the same mechanism. State its applicability
