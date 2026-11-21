@@ -223,8 +223,11 @@
   `neighbors-final-comparison.json`、`ctest-verified.log` 和两份基线日志。
 - 按 record 顺序合并第 149、187 条后重跑前 239 条，完整 229 条，跳过
   9 条，仅第 212 条仍拒绝。原 227 条完整源码与两类位置表逐字节一致，
-  223 份 mjs 通过语法检查。证据见
-  `record-order-first239-after187-comparison.json`。
+  223 份 mjs 通过语法检查。合入已证明的环境声明合并后复测结果相同，
+  33 项定向 CTest 为 22 项通过、11 项已知拒绝。两条新源码各有两份位置
+  表，位置数组目前为空。证据见
+  `record-order-first239-integrated-comparison.json` 和
+  `hidden-shared-continuations/matrix-integrated.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
