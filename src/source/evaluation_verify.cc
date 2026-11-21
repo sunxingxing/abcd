@@ -702,7 +702,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         }
         Require(!PredicateSnapshot(graph, graph.ops[owner->value], use.operand), Error::kOwnership);
         const auto consumer_shape = DescribeEvaluation(graph.ops[owner->value].operation);
-        Require(consumer_shape && !consumer_shape->NeedsSnapshot(use.role), Error::kOrder);
+        Require(consumer_shape && !consumer_shape->NeedsSnapshot(plan, *owner, use.role), Error::kOrder);
       } else {
         witness.obligation = EvaluationObligation::kRootTemporary;
         Require(placement.kind == EvaluationKind::kRoot && !placement.consumer, Error::kOwnership);

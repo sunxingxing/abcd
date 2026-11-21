@@ -466,7 +466,7 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
           CrossLogicalInline(graph, plan, *child))
         continue;
       if (placement.consumer != use || consumed[child->value] ||
-          shape->NeedsSnapshot(occurrence.role) ||
+          shape->NeedsSnapshot(plan, id, occurrence.role) ||
           occurrence.role == OperandRole::kReceiver ||
           PredicateSnapshot(graph, op, occurrence.operand) ||
           !phases.CanFuse(*child, id, use)) {

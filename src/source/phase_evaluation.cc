@@ -136,7 +136,7 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
       budget.Step(); const UseId use{op.first_use.value + ordinal - 1};
       const auto& occurrence = graph.uses[use.value];
       const auto producer = Producer(graph, plan, use);
-      if (!producer || shape->NeedsSnapshot(occurrence.role) ||
+      if (!producer || shape->NeedsSnapshot(plan, id, occurrence.role) ||
           occurrence.role == OperandRole::kReceiver || PredicateSnapshot(graph, op, occurrence.operand)) continue;
       if (retry && retry->roots[producer->value] != retry->roots[i]) continue;
       const auto child = intervals[producer->value];
@@ -264,7 +264,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
         const auto child = intervals[producer->value];
         Require(!std::holds_alternative<ValueBranch>(op.operation) || child.count == 0, Error::kOrder);
         Require(plan.operations[producer->value].consumer == use && !consumed[producer->value] &&
-            !shape->NeedsSnapshot(occurrence.role) && occurrence.role != OperandRole::kReceiver &&
+            !shape->NeedsSnapshot(plan, id, occurrence.role) && occurrence.role != OperandRole::kReceiver &&
             !PredicateSnapshot(graph, op, occurrence.operand) &&
             corridors.CanFuse(*producer, id, use), Error::kOrder);
         consumed[producer->value] = 1;

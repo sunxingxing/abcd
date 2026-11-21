@@ -36,6 +36,17 @@ export function composed(target, state, item, key, index, mode) {
   const result = target.write(item, index++);
   return target.after(state.offset = result);
 }
+export function computed(target, state, item, key, index, mode) {
+  return target.after(state[key] = new target.Message.OneOf(item, index, mode));
+}
+export function computedEffects(target, state, item, key, index, mode) {
+  return target.after(state[target.key(key)] = target.write(item, index++));
+}
+export function lateKey(target, state, item, key, index, mode) {
+  const result = new target.Message.OneOf(item, index, mode);
+  state[key] = result;
+  return target.after(result);
+}
 export function exceptional(target, state, item, key, index, mode) {
   const result = target.write(item, index++);
   try {
@@ -54,7 +65,11 @@ function execute(fn, mode, fail) {
     trace.push([event, ...args]);
     if (event === fail) throw token;
   }
-  const state = { set offset(value) { step("write offset", value); } };
+  let child;
+  const state = {
+    set offset(value) { step("write offset", value); },
+    set write(value) { step("set computed", value === child ? "child" : value); },
+  };
   const target = {
     get write() {
       step("read method");
@@ -63,14 +78,30 @@ function execute(fn, mode, fail) {
         return 13;
       };
     },
+    get Message() {
+      step("read Message");
+      return {
+        get OneOf() {
+          step("read constructor");
+          return function (value, index, mode) {
+            child = this;
+            step("construct", value === item, index === indexObject, mode);
+          };
+        },
+      };
+    },
+    key(value) { step("evaluate key"); return value; },
     get after() {
       step("read after");
-      return function (value) { step("invoke after", this === target, value); return value + 1; };
+      return function (value) {
+        step("invoke after", this === target, value === child ? "child" : value);
+        return value === child ? 1 : value + 1;
+      };
     },
   };
   const item = { [Symbol.toPrimitive](hint) { step("convert item", hint); return 10; } };
   const key = { [Symbol.toPrimitive](hint) { step("convert key", hint); return "write"; } };
-  const index = {
+  const indexObject = {
     [Symbol.toPrimitive](hint) {
       step("convert index", hint);
       Object.defineProperty(target, "write", { value() { step("replacement"); return 20; } });
@@ -78,7 +109,7 @@ function execute(fn, mode, fail) {
     },
   };
   try {
-    return { trace, result: fn(target, state, item, key, index, mode) };
+    return { trace, result: fn(target, state, item, key, indexObject, mode) };
   } catch (error) {
     assert.equal(error, token);
     return { trace, threw: true };
@@ -104,7 +135,8 @@ try {
       assert.equal(typeof recovered[name], "function");
       for (const mode of [0, 1, 2, 3]) {
         for (const fail of [undefined, "read method", "convert item", "convert key",
-          "convert index", "invoke method", "write offset", "read after", "invoke after"]) {
+          "convert index", "invoke method", "write offset", "read after", "invoke after",
+          "read Message", "read constructor", "construct", "evaluate key", "set computed"]) {
           assert.deepEqual(execute(recovered[name], mode, fail), execute(original[name], mode, fail),
             `O${level} ${name} mode ${mode}, throw at ${fail}`);
         }

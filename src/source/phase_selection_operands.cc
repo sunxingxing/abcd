@@ -304,7 +304,7 @@ class OperandSelections {
     const auto& operation = graph_.ops[consumer->value];
     if (ChainedTest(region, *consumer, &use)) return OperandSelection{index, *consumer, input, transport, saved};
     const auto shape = DescribeEvaluation(operation.operation);
-    if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(use.role) ||
+    if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan_, *consumer, use.role) ||
         use.role == OperandRole::kReceiver || PredicateSnapshot(graph_, operation, use.operand)) {
       Refuse(*consumer, CallRouteGate::kConsumerShape); return {};
     }

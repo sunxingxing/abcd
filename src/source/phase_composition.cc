@@ -642,7 +642,7 @@ class Composition {
     const auto& parent = graph_.ops[consumer.value];
     const auto& occurrence = graph_.uses[use.value];
     const auto shape = DescribeEvaluation(parent.operation);
-    return shape && !shape->NeedsSnapshot(occurrence.role) && occurrence.role != OperandRole::kReceiver &&
+    return shape && !shape->NeedsSnapshot(plan_, consumer, occurrence.role) && occurrence.role != OperandRole::kReceiver &&
         !PredicateSnapshot(graph_, parent, occurrence.operand) &&
         (corridors_.FuseSemantics(producer, consumer, use).has_value() ||
          (snapshot_reads_ && corridors_.SavedSemantics(producer, consumer, use, *snapshot_reads_).has_value()));
