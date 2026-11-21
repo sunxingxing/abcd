@@ -290,7 +290,7 @@ void InterleavedInstallationPorts() {
   setter.kind = ObjectPropertyKind::kSetter;
   tree.properties = {getter, DataProperty{NameId{1}, ExprId{3}, {3}}, setter};
   EvaluationPlan evaluation;
-  evaluation.object_definitions.push_back({{0}, {3}, {0}, {}, {0},
+  evaluation.object_definitions.push_back({{0}, {3}, {0}, {}, abc::PoolIndex{0},
       AccessorDefinition{analysis::OpId{1}, analysis::OpId{2}}, {}});
   TreeFlow flow;
   flow.expressions = {ExprId{0}, ExprId{1}, ExprId{2}, {}};

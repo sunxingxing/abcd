@@ -1439,6 +1439,27 @@
   `final759-comparison.json`、`record-oracle.log`、`final-ctest.log` 和
   `scale/results.json`，以及 `ordered-760-799/first40/manifest.json`。
 
+## 第 786 条入口对象访问器（2026-11-22）
+
+- `@ohos/crypto-js`（3941995）的模块入口在 PC 864 创建 getter，并于
+  PC 872 安装。函数族已经发现对象描述符与方法归属，普通 ESM 入口构树
+  遗漏了这份证据。普通脚本入口具有相同缺口，O0/O2 的两种入口均复现。
+- 常量解析共用对象键和名称绑定。普通 ESM 与脚本入口传递各自已准备的
+  对象描述符和安装点，复用现有函数族的安装顺序、键、捕获和最终树流校验。
+  已经走完整函数族构树的入口继续使用同一机制。动态计算键、交错效果
+  与 `super` 仍取决于原有的成员发现和对象安装证明。
+- 实编译入口样例核对 getter/setter 配对、覆盖、只读属性、属性顺序、
+  接收者、闭包状态及原始异常。相关 CTest 15/15，含访问器及构树的
+  200/201/400/800 规模检查。修正一处既有测试的键类型，使其能编译。
+  真实 `crypto-js.mjs` 在受控导入下通过 140 组摘要/HMAC 对照及编码验证。
+- Release 前 799 条由 784 增至 785 条完整，9 条仅结构，5 条保留诊断。
+  原 784 份完整源码及其两类位置表逐字节一致。证据位于
+  `ordered-760-799/786-evaluation-shape/` 的 `final799-comparison.json`、
+  `final-ctest.log` 和 `record-oracle.log`。
+- 下一条为第 790 条 `@ohos/protobuf_format/src/main/ets/Util`（3955173）。
+  方法 3955857 的 PC 26 给第一个捕获参数选择空数组默认值，ABI 校验
+  保留 `cell_parameter_default` 诊断。指令及回执见 `ordered-760-799/790-abi/`。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配

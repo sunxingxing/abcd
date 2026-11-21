@@ -75,9 +75,11 @@ RecordSourceResult BuildScriptTree(
     }
     auto control = std::get<ControlPlan>(std::move(controlled));
     retain(control.allocated_bytes);
+    const auto& object_descriptors = family.members.front().object_descriptors;
     auto resolved = ResolveTreeConstants(file, header, index,
                                          index.methods[entry.value].offset,
-                                         graph, {budget.bytes});
+                                         graph, {budget.bytes}, {}, {},
+                                         object_descriptors ? &*object_descriptors : nullptr);
     if (!std::holds_alternative<TreeConstants>(resolved)) return fail(E::kRead);
     auto constants = std::get<TreeConstants>(std::move(resolved));
     retain(constants.allocated_bytes);
@@ -147,7 +149,9 @@ RecordSourceResult BuildScriptTree(
             : analysis::ClosureWrites::kLanguage,
         function.values.definitions.sites, {}, {},
         function.self_order ? &*function.self_order : nullptr, prototypes.reads,
-        {identity.contract, constants.View(), constants.names});
+        {identity.contract, constants.View(), constants.names}, nullptr, {},
+        object_descriptors ? std::span<const MemberDefinitionSite>(object_descriptors->sites)
+                           : std::span<const MemberDefinitionSite>{});
     if (const auto* error = std::get_if<EvaluationFailure>(&evaluated))
       return RouteRefusal{FamilyRouteFailure(*error)};
     auto evaluation = std::get<EvaluationPlan>(std::move(evaluated));

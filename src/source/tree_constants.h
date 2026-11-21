@@ -16,8 +16,14 @@ struct TreeConstants {
   std::vector<ConstantProperty> properties;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  // Borrow the object installations prepared for this same value revision.
+  const ObjectDescriptorPlan* object_descriptors = nullptr;
+  std::vector<NameId> object_keys;
   [[nodiscard]] ExpressionConstants View() const {
-    return {operations, names.size(), texts.size(), number_type_text, properties};
+    ExpressionConstants result{operations, names.size(), texts.size(), number_type_text, properties};
+    result.object_descriptors = object_descriptors;
+    result.object_keys = object_keys;
+    return result;
   }
 };
 enum class TreeConstantError : std::uint8_t {
@@ -36,7 +42,8 @@ using TreeConstantResult = std::variant<TreeConstants, TreeConstantError, abc::M
     const abc::MetadataIndex& index, abc::EntityOffset method,
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
     std::span<const SignatureString> signature = {},
-    std::span<const analysis::OpId> named_guards = {});
+    std::span<const analysis::OpId> named_guards = {},
+    const ObjectDescriptorPlan* object_descriptors = nullptr);
 struct NamedTdzConstantCost {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;

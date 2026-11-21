@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { createContext, runInContext } from "node:vm";
+
+const [decompiler, compiler] = process.argv.slice(2);
+const moduleSource = `
+let stored = 1;
+export const box = {
+  head: 11,
+  get value() { return stored + this.head; },
+  set value(next) {
+    if (typeof next !== "number") throw next;
+    stored = next - this.head;
+  },
+  get readonly() { return stored; }
+};
+export const initialized = box.value;
+export const replacement = {
+  head: 2,
+  get value() { throw new Error("superseded getter"); },
+  set value(next) { this.head = next; },
+  get value() { return this.head; }
+};
+`;
+const scriptSource = `
+"use strict";
+var box = {
+  head: 11,
+  get value() { return this.head; },
+  set value(next) { this.head = next; },
+  get readonly() { return this.head * 2; }
+};
+var initialized = box.value;
+`;
+
+function descriptors(box, hasReadonly) {
+  assert.deepEqual(Object.keys(box), hasReadonly ? ["head", "value", "readonly"] : ["head", "value"]);
+  const value = Object.getOwnPropertyDescriptor(box, "value");
+  assert.equal(value.enumerable, true);
+  assert.equal(value.configurable, true);
+  assert.equal(value.get.name, "get value");
+  assert.equal(value.set.name, "set value");
+  assert.equal(value.get.length, 0);
+  assert.equal(value.set.length, 1);
+  if (hasReadonly) assert.equal(Object.getOwnPropertyDescriptor(box, "readonly").set, undefined);
+  return value;
+}
+
+function verifyModule({ box, initialized, replacement }) {
+  assert.equal(initialized, 12);
+  const value = descriptors(box, true);
+  const other = { head: 7 };
+  assert.equal(Reflect.apply(value.get, other, []), 8);
+  Reflect.apply(value.set, other, [19]);
+  assert.equal(box.readonly, 12);
+  assert.equal(box.value, 23);
+  const token = {};
+  assert.throws(() => Reflect.apply(value.set, other, [token]), error => error === token);
+  assert.equal(box.value, 23);
+  descriptors(replacement, false);
+  assert.equal(replacement.value, 2);
+  replacement.value = 9;
+  assert.equal(replacement.value, 9);
+}
+
+function verifyScript(source) {
+  const context = createContext({});
+  runInContext(source, context);
+  assert.equal(context.initialized, 11);
+  const { box } = context;
+  const value = descriptors(box, true);
+  assert.equal(Reflect.apply(value.get, { head: 24 }, []), 24);
+  box.value = 7;
+  assert.equal(box.value, 7);
+  assert.equal(box.readonly, 14);
+}
+
+const scratch = mkdtempSync(join(tmpdir(), "abcd-entry-object-accessors-"));
+try {
+  verifyModule(await import(`data:text/javascript,${encodeURIComponent(moduleSource)}`));
+  verifyScript(scriptSource);
+  for (const [kind, source] of [["module", moduleSource], ["script", scriptSource]]) {
+    const input = join(scratch, `${kind}.js`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const output = join(scratch, `${kind}-${level}`);
+      const abc = `${output}.abc`;
+      const mode = kind === "module" ? ["--module"] : [];
+      execFileSync(compiler, [...mode, "--merge-abc", `--opt-level=${level}`,
+        "--extension=js", `--record-name=${kind}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--value-source"]);
+      const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_complete);
+      assert.ok(record, JSON.stringify(records));
+      const path = join(output, record.source);
+      if (kind === "module") verifyModule(await import(pathToFileURL(path)));
+      else verifyScript(readFileSync(path, "utf8"));
+    }
+  }
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}
