@@ -282,6 +282,11 @@ class LiteralPath {
   bool InitializedGuard(analysis::OpId id) const {
     return cells_ && IsInitializedCellGuard(graph_, *cells_, id);
   }
+  std::optional<analysis::OpId> GuardPeer(Guards modules, analysis::OpId id) const {
+    if (evaluation_)
+      if (const auto peer = GuardedPeer(*evaluation_, id)) return peer;
+    return id.value < modules.size() ? modules[id.value] : std::nullopt;
+  }
   bool Phased() const { return evaluation_ != nullptr; }
   bool After(const analysis::ValueOp& last, const analysis::OperandUse& use) const {
     if (const auto* id = std::get_if<analysis::OpId>(&use.owner)) return Before(last, graph_.ops[id->value]);
@@ -552,7 +557,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const auto i = result->op.value; const analysis::UseId at{static_cast<std::uint32_t>(u)};
     if (at == *plan.nested[i] ||
         (user && plan.nested[user->value] && ReferenceReceiver(graph, at, path)) ||
-        (user && i < guards.size() && guards[i] == *user) ||
+        (user && path.GuardPeer(guards, result->op) == *user) ||
         (user && owners[user->value] == result->op && at == graph.ops[user->value].first_use)) continue;
     const auto container = value_owners[i];
     // Existing native plans keep first preference. When the exact use census
@@ -630,11 +635,12 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     // Comparing each site's copy bundle once is bounded by original copy volume.
     // Nonthrowing allocations still retain ordered creation/identity, but
     // cannot change a catch snapshot and have no exceptional exit to compare.
-    // A nested module expression owns both throwing events. The peer index
-    // proves the TDZ pair, but its guard must retain the allocation's catch
-    // snapshot too; checking only the read would leave the second event free.
-    const bool nested_guard = i < guards.size() && guards[i] &&
-        std::holds_alternative<analysis::ValueGuard>(op.operation) && plan.nested[guards[i]->value];
+    // A paired read reserves its whole evaluation, including the guard's
+    // exception and catch snapshot. Its operand use does not create a second
+    // value observation or a separate source root.
+    const auto guard_read = path.GuardPeer(guards, {static_cast<std::uint32_t>(i)});
+    const bool nested_guard = guard_read &&
+        std::holds_alternative<analysis::ValueGuard>(op.operation) && plan.nested[guard_read->value];
     if (depth && phases && (owners[i] || plan.nested[i] || nested_guard) && OrderedEvaluation(op) &&
         op.exceptional == analysis::ExceptionalCompletion::kMayThrow) {
       const analysis::OpId site{static_cast<std::uint32_t>(i)};
@@ -692,7 +698,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
             Require(result->op.value < stack[0].value, Error::kLateValue);
         }
       } else if (nested_guard) {
-        Require(value_owners[guards[i]->value] == stack[depth - 1], Error::kObserved);
+        Require(value_owners[guard_read->value] == stack[depth - 1], Error::kObserved);
       } else Require((!initialized_receivers.empty() && initialized_receivers[i]) ||
           (class_heritage && std::holds_alternative<analysis::ValueHole>(op.operation) &&
            op.normal == analysis::LanguageEffect::kNone && op.before_throw == analysis::LanguageEffect::kNone &&
@@ -1251,7 +1257,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         if (!result || !plan.nested[result->op.value] || plan.nested[result->op.value] == analysis::UseId{u}) continue;
         if (user && ((!projected.empty() && projected[user->value] && plan.nested[projected[user->value]->value]) ||
                      (plan.nested[user->value] && ReferenceReceiver(graph, {u}, path)) ||
-                     (result->op.value < guards.size() && guards[result->op.value] == *user))) continue;
+                     path.GuardPeer(guards, result->op) == *user)) continue;
         if (ImmediateCopyOperand(graph, result->op)) RepeatImmediate(plan, result->op, budget);
       }
     }

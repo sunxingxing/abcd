@@ -14,6 +14,7 @@
 #include "carried_slot.h"
 #include "capture_tree.h"
 #include "cell_lifetime.h"
+#include "checked_read_event.h"
 #include "class_inner_scope.h"
 #include "completion_tree.h"
 #include "concurrent_tree.h"
@@ -1749,8 +1750,15 @@ class FlowCheck {
       }
     }
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-      budget_.Step(); if (evaluation_.operations[i].kind == EvaluationKind::kNestedLiteral)
-        check({static_cast<std::uint32_t>(i)}, *flow_.expressions[i]);
+      budget_.Step(); if (evaluation_.operations[i].kind == EvaluationKind::kNestedLiteral) {
+        const analysis::OpId id{static_cast<std::uint32_t>(i)};
+        check(id, *flow_.expressions[i]);
+        if (CheckedReadPlacement(evaluation_, id) == CheckedReadOwner::kLiteral) {
+          const auto guard = EvaluationThrowSite(evaluation_, id);
+          Require(flow_.expressions[guard.value] == flow_.expressions[i], Error::kPlacement);
+          check(guard, *flow_.expressions[i]);
+        }
+      }
     }
     for (const auto& module : evaluation_.modules) {
       budget_.Step(); if (NestedLiteralUse(evaluation_, module.pair.read) && module.pair.guard)
@@ -2133,7 +2141,7 @@ class FlowCheck {
               (evaluation_.operations[id.value].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[id.value].kind == EvaluationKind::kMemberProjection) ||
               evaluation_.operations[id.value].kind == EvaluationKind::kModuleGuard || GuardedInput(evaluation_, id) ||
               (evaluation_.operations[id.value].kind == EvaluationKind::kGuardedCellRead &&
-               evaluation_.operations[GuardedPeer(evaluation_, id)->value].kind == EvaluationKind::kInline)) continue;
+               CheckedReadPlacement(evaluation_, *GuardedPeer(evaluation_, id)) != CheckedReadOwner::kRoot)) continue;
           const auto& placement = tree_.operations[*placements_[id.value]].node;
           if (evaluation_.operations[id.value].kind == EvaluationKind::kConcurrentNotification || IsReceiverGuard(tree_, id) || evaluation_.operations[id.value].kind == EvaluationKind::kCellGuard || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
               std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||

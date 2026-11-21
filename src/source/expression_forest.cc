@@ -437,13 +437,7 @@ class ForestBuilder {
           forest_.operations[i] = Array(*array, origin); return;
         }
         if (GuardedInput(evaluation_, {static_cast<std::uint32_t>(i)})) {
-          const analysis::OpId read{static_cast<std::uint32_t>(i)};
-          const auto peer = *GuardedPeer(evaluation_, read);
-          const TreeOriginId guard_origin{graph_.ops[peer.value].origin.value};
-          const auto carried = CarriedBinding(read);
-          const auto expression = Combine(carried ? CarriedGuard(*carried, peer, origin, guard_origin) :
-              Add(SymbolExpr{CellSymbol(read)}, origin), guard_origin);
-          forest_.operations[i] = forest_.operations[peer.value] = expression;
+          CheckedLoad({static_cast<std::uint32_t>(i)}, origin);
           return;
         }
         if (evaluation_.operations[i].kind == EvaluationKind::kGuardedCellRead) return;
@@ -872,7 +866,8 @@ class ForestBuilder {
       Step(); const auto id = ready[at]; const auto i = id.value;
       const auto& op = graph_.ops[i]; const TreeOriginId origin{op.origin.value};
       Require(!forest_.operations[i], Error::kOwnership);
-      if (objects_[i]) forest_.operations[i] = Object(evaluation_.literals->objects[*objects_[i]], origin);
+      if (GuardedInput(evaluation_, id)) CheckedLoad(id, origin);
+      else if (objects_[i]) forest_.operations[i] = Object(evaluation_.literals->objects[*objects_[i]], origin);
       else if (!std::holds_alternative<NoCall>(forest_.calls.operations[i]))
         forest_.operations[i] = Call(op, forest_.calls.operations[i], origin);
       else if (std::holds_alternative<analysis::ValueObjectRest>(op.operation)) forest_.operations[i]=Rest(op,origin);
@@ -893,6 +888,14 @@ class ForestBuilder {
       }
     }
     Require(ready.size() == count, Error::kOwnership);
+  }
+  void CheckedLoad(analysis::OpId read, TreeOriginId origin) {
+    const auto guard = *GuardedPeer(evaluation_, read);
+    const TreeOriginId guard_origin{graph_.ops[guard.value].origin.value};
+    const auto carried = CarriedBinding(read);
+    const auto expression = Combine(carried ? CarriedGuard(*carried, guard, origin, guard_origin) :
+        Add(SymbolExpr{CellSymbol(read)}, origin), guard_origin);
+    forest_.operations[read.value] = forest_.operations[guard.value] = expression;
   }
   void PrepareObjectDescriptors() {
     if (evaluation_.object_definitions.empty()) return;

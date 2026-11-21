@@ -21,6 +21,7 @@
 #include "carried_lifetimes.h"
 #include "carried_slot.h"
 #include "cell_lifetime.h"
+#include "checked_read_event.h"
 #include "completion_tree.h"
 #include "evaluation_disposition.h"
 #include "literal_field_forest.h"
@@ -1275,6 +1276,17 @@ class TreeBuilder {
         (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
         (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]);
   }
+  std::optional<ExprId> EmitCheckedRead(analysis::OpId id, std::optional<ExprId> expression) {
+    const auto peer = GuardedPeer(evaluation_, id);
+    Require(peer && expression && forest_.operations[peer->value] == expression, Error::kOwnership);
+    tree_.operations.push_back({id, *expression});
+    if (GuardedInput(evaluation_, id)) return {};
+    const auto owner = CheckedReadPlacement(evaluation_, *peer);
+    Require(owner.has_value(), Error::kOwnership);
+    if (owner == CheckedReadOwner::kRoot && !LiteralFieldPrefix(evaluation_, *peer))
+      return RootExpression(*peer, *expression);
+    return {};
+  }
   void EmitBlock(const ControlNode& region, std::size_t draft, bool selected_condition = false,
       std::uint32_t first = 0, std::optional<std::uint32_t> stop = {}) {
     const auto& block = graph_.blocks[SourceBlock(region).value];
@@ -1349,19 +1361,9 @@ class TreeBuilder {
         }
         continue;
       }
-      if (GuardedInput(evaluation_, id)) {
-        Require(expression.has_value(), Error::kOwnership);
-        tree_.operations.push_back({id, *expression}); continue;
-      }
-      if (evaluation.kind == EvaluationKind::kGuardedCellRead) {
-        Require(expression.has_value() && GuardedPeer(evaluation_, id), Error::kOwnership);
-        tree_.operations.push_back({id, *expression});
-        const auto read = *GuardedPeer(evaluation_, id);
-        if (LiteralFieldPrefix(evaluation_, read)) continue;
-        if (evaluation_.operations[read.value].kind == EvaluationKind::kRoot)
-          Append(draft, Statement(ExpressionStmt{RootExpression(read, *expression)}, origin));
-        else Require(evaluation_.operations[read.value].kind == EvaluationKind::kInline &&
-            !evaluation_.checked_compositions.empty(), Error::kOwnership);
+      if (GuardedPeer(evaluation_, id)) {
+        if (const auto root = EmitCheckedRead(id, expression))
+          Append(draft, Statement(ExpressionStmt{*root}, origin));
         continue;
       }
       if (evaluation.kind == EvaluationKind::kModuleGuard) {
@@ -1519,19 +1521,9 @@ class TreeBuilder {
       witness_.ownership = ExpressionOwnershipError::kMissingExpression;
       Require(expression.has_value(), Error::kOwnership);
       witness_.ownership = ExpressionOwnershipError::kPlacement;
-      if (GuardedInput(evaluation_, id)) {
-        // The original load is internal until its guard commits. Schedule the
-        // native TDZ read at the guard, as in the ordinary block consumer.
-        tree_.operations.push_back({id, *expression}); continue;
-      }
-      if (placement.kind == EvaluationKind::kGuardedCellRead) {
-        const auto read = GuardedPeer(evaluation_, id);
-        Require(read && forest_.operations[read->value] == expression, Error::kOwnership);
-        const auto kind = evaluation_.operations[read->value].kind;
-        if (kind == EvaluationKind::kRoot)
-          decision_roots_.push_back(RootExpression(*read, *expression));
-        else Require(kind == EvaluationKind::kInline && !evaluation_.checked_compositions.empty(), Error::kOwnership);
-        tree_.operations.push_back({id, *expression}); continue;
+      if (GuardedPeer(evaluation_, id)) {
+        if (const auto root = EmitCheckedRead(id, expression)) decision_roots_.push_back(*root);
+        continue;
       }
       // Module read and TDZ guard share the verified read expression. Its
       // root is already scheduled in this RHS; recording the guard must not

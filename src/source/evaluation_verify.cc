@@ -7,6 +7,7 @@
 #include "../analysis/value_edits.h"
 #include "abcd/analysis/exception_throw_domain.h"
 #include "assignment_values.h"
+#include "checked_read_event.h"
 #include "numeric_update.h"
 #include "derived_native_protocol.h"
 #include "environment_renewal_binding.h"
@@ -122,9 +123,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             GuardedInput(plan, pair.read) && plan.guarded_peers[pair.guard.value]->role == GuardedReadRole::kGuard, Error::kOwnership);
         const auto cell = plan.cells->cells.operations[pair.read.value];
         Require(cell && std::holds_alternative<IncomingCell>(plan.cells->cells.cells[cell->value].storage), Error::kOwnership);
-        const auto& read = plan.operations[pair.read.value]; const auto& guard = plan.operations[pair.guard.value];
-        Require(((read.kind == EvaluationKind::kRoot && read.temporary == TemporaryReason::kCrossRegionValue && !read.consumer) ||
-            (read.kind == EvaluationKind::kInline && read.consumer && !read.temporary && !plan.checked_compositions.empty())) &&
+        const auto& guard = plan.operations[pair.guard.value];
+        Require(CheckedReadPlacement(plan, pair.read).has_value() &&
             guard.kind == EvaluationKind::kGuardedCellRead && !guard.consumer && !guard.temporary, Error::kOwnership);
       }
       for (const auto& peer : plan.guarded_peers) { step(); peers += peer.has_value(); }
@@ -551,8 +551,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         visits[i] = EvaluationVisit::kDone; continue;
       }
       Require(placement.kind != EvaluationKind::kReceiverGuard, Error::kOwnership);
-      if (const auto peer = GuardedPeer(plan, {static_cast<std::uint32_t>(i)})) {
-        if (!GuardedInput(plan, {static_cast<std::uint32_t>(i)})) visits[i] = EvaluationVisit::kDone;
+      const analysis::OpId id{static_cast<std::uint32_t>(i)};
+      if (GuardedPeer(plan, id)) {
+        // Literal ownership and guard order have been verified above. The
+        // ordinary expression-root traversal must not consume either again.
+        if (!GuardedInput(plan, id) || CheckedReadPlacement(plan, id) == CheckedReadOwner::kLiteral)
+          visits[i] = EvaluationVisit::kDone;
         continue;
       }
       Require(placement.kind != EvaluationKind::kGuardedCellRead, Error::kOwnership);

@@ -418,6 +418,11 @@ class Construction {
     if (evaluation_) for (const auto& module : evaluation_->modules) {
       b_.Step(); plan.guards[module.pair.read.value] = module.pair.guard;
     }
+    if (evaluation_) for (const auto& read : evaluation_->guarded_reads) {
+      b_.Step();
+      Require(read.read.value < g_.ops.size() && read.guard.value < g_.ops.size(), Error::kCorrespondence);
+      plan.guards[read.read.value] = read.guard;
+    }
     // A cell read's TDZ check, already proved satisfied, pairs with its read
     // exactly as a module read's guard does.
     if (evaluation_ && evaluation_->cells) for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
