@@ -28,6 +28,30 @@ const observe = async path => {
     run('chain', () => m.chain(traced({a, b, c, d})));
   for (const s of [0, 3, 6]) for (const n of [0, 1]) for (const every of [1, 2, 3])
     run('loop', () => { let k = 0; return m.loop(traced({s, n}), v => { log.push('g'); return ++k % every === 0; }); });
+  const failure = {};
+  for (const method of ['comparison', 'comparedValue']) {
+    for (const flags of [0, 1, 2, 4, 8, 16, 31, 32, 64, 96]) {
+      for (const failing of [undefined, 'a', 'b', 'c', 'key', 'ref', 'tag', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'flag', 'yes', 'no', 'call yes', 'call no']) {
+        log.length = 0;
+        const note = key => { log.push(key); if (key === failing) throw failure; };
+        const fields = {
+          a: flags & 1, b: flags & 2, c: flags & 4, key: 0,
+          ref: { get tag() { note('tag'); return flags & 8 ? 1 : 0; } },
+          first: 0, second: flags & 16, third: 0, fourth: flags & 32,
+          fifth: 0, sixth: flags & 64, flag: !!(flags & 2),
+          yes() { assert.equal(this, source); note('call yes'); return 'yes'; },
+          no() { assert.equal(this, source); note('call no'); return 'no'; },
+        };
+        const source = new Proxy(fields, {
+          get(target, key) { note(key); return target[key]; }
+        });
+        let result;
+        try { result = m[method](source); }
+        catch (caught) { assert.equal(caught, failure); result = 'throw'; }
+        out.push([method, flags, failing, result, log.slice()]);
+      }
+    }
+  }
   return out;
 };
 const [original, emitted] = [await observe(originalPath), await observe(emittedPath)];

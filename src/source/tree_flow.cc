@@ -37,6 +37,7 @@ struct TreeRegion {
   ControlId entry;
   StmtId block;
   std::uint32_t first_child = 0;
+  std::optional<ControlId> stop = std::nullopt;
 };
 class FlowCheck {
   std::vector<std::optional<std::uint32_t>> switch_entries_, switch_tests_;
@@ -306,7 +307,7 @@ class FlowCheck {
       const auto& block = sequences_.Block(region.block);
       auto child = region.first_child;
       std::optional<ControlId> cursor = region.entry;
-      while (cursor) {
+      while (cursor && cursor != region.stop) {
         budget_.Step();
         const auto& node = control_.nodes[cursor->value];
         if (exceptions_ && std::holds_alternative<std::monostate>(node.synthetic)) {
@@ -448,6 +449,7 @@ class FlowCheck {
         }
         cursor = enumeration_ && enumeration_->continuations[cursor->value] ? enumeration_->continuations[cursor->value]->next : node.next;
       }
+      Require(!region.stop || cursor == region.stop, Error::kControl);
       Require(child == block.child_count, Error::kSequence);
     }
     if (enumeration_) edges_->Forwarded(*enumeration_);
@@ -867,6 +869,20 @@ class FlowCheck {
       const auto predicate = part->decision->predicate.value_or(next);
       while (next != predicate) {
         budget_.Step(); const auto& linear = control_.nodes[next.value];
+        if (part->decision->prefix == DecisionPrefix::kRegion && linear.arms &&
+            !DecisionSelection(linear)) {
+          const auto& block = sequences_.Block(parent);
+          Require(child < block.child_count, Error::kSequence);
+          const auto prefix = sequences_.Child(block.first_child + child++);
+          const auto& statement = tree_.statements[prefix.value];
+          Require(std::holds_alternative<BlockStmt>(statement.statement) &&
+              statement.origin == here, Error::kPlacement);
+          // Rewalk its original control region with the ordinary statement
+          // checker. The ending predicate remains outside this scoped block.
+          Require(pending < tasks_.size(), Error::kResourceLimit);
+          tasks_[pending++] = {next, prefix, 0, predicate};
+          break;
+        }
         Require(linear.next && ((!linear.arms && !linear.decision) || DecisionSelection(linear)), Error::kControl);
         DecisionStatements(linear, parent, child, false);
         next = *linear.next;
