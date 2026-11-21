@@ -24,9 +24,10 @@ template <class T, class... E> T Take(std::variant<T, E...> result) {
 
 abc::EntityOffset slow_method;
 std::chrono::milliseconds delay;
+std::size_t delay_after = 1;
 std::size_t clock_reads = 0, warnings = 0;
 source::MethodTimingSession::Clock::time_point Clock(abc::EntityOffset method) noexcept {
-  const bool advance = method == slow_method && clock_reads++ != 0;
+  const bool advance = method == slow_method && clock_reads++ >= delay_after;
   return source::MethodTimingSession::Clock::time_point{} + (advance ? delay : std::chrono::milliseconds{});
 }
 void Warn(abc::EntityOffset method, std::chrono::milliseconds elapsed) {
@@ -77,7 +78,7 @@ void TimedScopes() {
 }
 
 source::RecordSourceResult Recover(const char* filename, std::string_view delayed_name,
-                                  std::chrono::milliseconds elapsed) {
+                                  std::chrono::milliseconds elapsed, std::size_t after = 1) {
   auto file = Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(filename));
   const auto hash = Take<corpus::FileFingerprint>(file->Fingerprint());
   const auto header = Take<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
@@ -100,6 +101,7 @@ source::RecordSourceResult Recover(const char* filename, std::string_view delaye
     slow_method = method->offset;
   }
   delay = elapsed;
+  delay_after = after;
   clock_reads = warnings = 0;
   const auto context = Take<source::RecordModuleContext>(source::ReadRecordModuleContext(
       *file, header, index, *record, abc::FilePackaging::kMerged));
@@ -150,11 +152,54 @@ void TimedExport(const char* klass, const char* following) {
   const auto next = Source(Recover(following, {}, 0ms));
   Check(!next.incomplete && warnings == 0 && !next.text.View().empty());
 }
+
+void TimedClosure(const char* fixture) {
+  using namespace std::chrono_literals;
+  constexpr std::string_view closure = "@1*#";
+  const auto included = Source(Recover(fixture, closure, 1s));
+  Check(!included.incomplete && warnings == 1 &&
+        included.text.find("static forward(") != std::string::npos);
+
+  // Exercise time advances throughout the actual traversal. A clock advance
+  // at the start of a scope can be entirely outside the method's active time.
+  const auto observations = clock_reads;
+  std::size_t timed_observations = 0;
+  for (std::size_t at = 1; at < observations; ++at) {
+    const auto warned = Source(Recover(fixture, closure, 1s, at));
+    Check(!warned.incomplete && warnings <= 1 && warned.text.View() == included.text.View());
+    if (!warnings) continue;
+    ++timed_observations;
+    auto result = Recover(fixture, closure, 2001ms, at);
+    Check(!tools::RecordFailureIsFatal(result, false));
+    nlohmann::json manifest;
+    tools::DescribeRecordFailure(result, manifest);
+    const auto recovered = Source(std::move(result));
+    if (!recovered.incomplete || warnings != 1 || recovered.omitted_members.size() != 1)
+      std::cerr << "closure clock observation " << at << '/' << observations << ", warnings " << warnings
+                << ", clock reads " << clock_reads << ", manifest " << manifest.dump() << '\n';
+    Check(recovered.incomplete && warnings == 1 && recovered.omitted_members.size() == 1);
+    const auto& gap = recovered.omitted_members.front();
+    Check(gap.method == slow_method && gap.member != gap.method &&
+          gap.creation_method == gap.member && gap.creation_pc && !gap.pc &&
+          gap.elapsed == 2001ms);
+    const auto& omission = manifest.at("source_omitted_members").at(0);
+    Check(omission.at("class") == "timeout" && omission.at("elapsed_ms") == 2001 &&
+          omission.at("method") == slow_method.value &&
+          omission.at("creation_method") == gap.member.value &&
+          omission.at("creation_pc") == gap.creation_pc->value && !omission.contains("pc"));
+    Check(recovered.text.find("timeout after 2001 ms") != std::string::npos &&
+          recovered.text.find("static forward(") == std::string::npos &&
+          recovered.text.find("static read(") != std::string::npos &&
+          recovered.text.find("as \"probe\"") != std::string::npos);
+  }
+  Check(timed_observations >= 4);
+}
 }
 int main(int argc, char** argv) {
-  if (argc == 3) {
+  if (argc == 4) {
     TimedScopes();
     TimedExport(argv[1], argv[2]);
+    TimedClosure(argv[3]);
     return 0;
   }
   Check(argc == 1);

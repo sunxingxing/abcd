@@ -94,12 +94,16 @@ struct ClassMemberOmission {
   [[nodiscard]] bool InputGap() const {
     if (const auto* timeout = std::get_if<MethodTimeout>(&failure)) {
       if (timeout->kind != MethodLimitError::kTimeout || timeout->elapsed <= kMethodTimeout ||
-          timeout->method != root || method != root || root != context.Target() ||
-          context.Constructor() || parent || creation_pc || working_pc) return false;
+          timeout->method != method || root != context.Target() || context.Constructor() ||
+          parent.has_value() != creation_pc.has_value() || (method != root) != parent.has_value() ||
+          working_pc) return false;
       if (!later_body) return true;
       const auto* built = std::get_if<MethodTimeout>(&later_body->cause);
+      const auto& creation = later_body->timeout_creation;
       return built && built->method == method && built->elapsed == timeout->elapsed &&
           later_body->method == method && later_body->family_root == root && later_body->first_owner &&
+          (method != root) == creation.has_value() &&
+          (!creation || (parent == creation->parent && creation_pc == creation->pc)) &&
           later_body->reserved_owners && later_body->reserved_owners <=
               std::uint64_t{UINT32_MAX} + 1 - later_body->first_owner->value;
     }
