@@ -22,7 +22,14 @@ async function run(fn, name, n, reject, failAt) {
     }
     return typeof value === 'number' && Number.isNaN(value) ? ['NaN'] : value;
   };
-  const inspect = group => group.map((f,i) => mutable && i === 1 ? ['writer'] : encode(f()));
+  const inspect = group => group.map((f,i) => {
+    if (mutable && i === 1) return ['writer'];
+    try { return encode(f()); }
+    catch (error) {
+      if (kind === 'mixed' && error instanceof ReferenceError) return ['tdz'];
+      throw error;
+    }
+  });
   const keep = (...group) => {
     ++calls;
     if(mutable && groups.length) {

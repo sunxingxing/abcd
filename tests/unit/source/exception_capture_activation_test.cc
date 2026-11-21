@@ -153,7 +153,19 @@ void Native(unsigned width, bool copies, bool repeat = false) {
   for (std::uint32_t i = 0; i < graph.ops.size(); ++i)
     if (std::holds_alternative<ValueLexicalStore>(graph.ops[i].operation)) store = {i};
   const DeferredCellInitialization deferred{{0}, store};
+  const DeferredCellInitialization conflicting{{0}, creation};
+  const DeferredCellInitialization requests[] = {deferred, conflicting};
+  const auto fresh_bytes = evaluation.allocated_bytes;
+  std::optional<std::size_t> rejected;
+  test::Check(!MarkDeferredCells(graph, evaluation, requests, {}, &rejected));
+  test::Check(rejected == 1 && evaluation.deferred.empty() &&
+              evaluation.allocated_bytes == fresh_bytes);
   test::Check(MarkDeferredCells(graph, evaluation, {&deferred, 1}, {}).has_value());
+  const auto merged_bytes = evaluation.allocated_bytes;
+  test::Check(MarkDeferredCells(graph, evaluation, {&deferred, 1}, {}).has_value());
+  test::Check(!MarkDeferredCells(graph, evaluation, requests, {}, &rejected));
+  test::Check(rejected == 1 && evaluation.deferred[0] == store &&
+              evaluation.allocated_bytes == merged_bytes);
   test::Check(VerifyDeferredCells(graph, evaluation, {}).has_value());
   const auto build = [&](const CellPlan& cells, SemanticBudget budget = {}) {
     return BuildPhasedCellLifetimes(graph, *evaluation.environments, cells, exceptions, budget,

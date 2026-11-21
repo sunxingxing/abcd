@@ -22,8 +22,11 @@ Commands use the same `--module --merge-abc --extension=js --record-name=...`
   synchronously, the first iteration throws and the next returns the previous
   result. A delayed callback reads the cell of its own iteration. This
   observable carry remains a typed `kSourceScope` refusal.
+- `mixed.js`: O0 and O2 combine a deferred TDZ declaration outside the loop
+  with a certified body reset inside the loop. Either declaration must retain
+  its own store and scope.
 
-`tests/integration/environment_renewal.mjs` runs 330 Node comparisons of original
+`tests/integration/environment_renewal.mjs` runs 390 Node comparisons of original
 and emitted modules. It compares return/throw identity, old closure writes,
 ordering logs and suspension/rejection behavior. User-error messages are
 compared; VM errors are compared by constructor name.
