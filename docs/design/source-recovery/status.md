@@ -1618,6 +1618,27 @@
   的 `first799-comparison.json`、`logical-route-final-ctest.log`、
   `control-unit-run.log`、`scale/results.json` 和 `captured-pair.js`。
 
+## 第 793 条私有数组的元素求值归属（2026-11-22）
+
+- 分阶段的 indexed own 定义属于已验证的私有数组构造。共享值的求值
+  规划保留数组分配的构造归属，避免把首次内部 base 读取作为源码快照
+  消费。原元素表达式已内联到私有写入时，现有延迟构造证明可将该表达式
+  保留在原求值位置，并在最后一个定义完成时用同一份值构造原生数组。
+  校验重新核对精确的 RHS 发生位置、原求值顺序、完成前不可观察及
+  最后提交时的可用性。元素采用数组字面量的 own 定义语义。
+- 将私有数组先存入变量或直接交给无成员引用的调用，两种 O0/O2 复现
+  均恢复。96 组 Node 对照覆盖 getter 顺序、中途异常、多个循环轮次和
+  原型链下标 setter。真实方法 3962119 已通过 PC 62 的构造证明，
+  当前在 PC 106 的 `push` 引用拒绝；它要求数组元素与此前读取的
+  成员共同拥有一个求值区间。保护该数组的 catch 变体在操作数校验
+  仍有单独缺口。
+- 定向 CTest 23/24，历史宽字面量路线断言与基线相同。前 799 条
+  仍为 787 条完整、9 条仅结构、3 条保留诊断。原 787 份完整源码和
+  两类位置表逐字节一致。证据位于 `multiple-selections/` 下的
+  `array799-comparison.json`、`array-final-ctest.log`、
+  `retained-array-red.log`、`actual-restored.json` 和
+  `captured-pair-O2-retained-trace.log`。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配

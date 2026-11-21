@@ -1,5 +1,6 @@
 #include "phase_composition.h"
 #include "logical_evaluation.h"
+#include "assignment_values.h"
 #include "construction_dependencies.h"
 #include "selection_dependencies.h"
 #include "evaluation_failure.h"
@@ -1904,6 +1905,26 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   BuildJointReferences(graph,plan,budget,local_domains);
 }
 namespace {
+std::optional<OpId> IndexedElementProducer(const ValueProgram& graph, const EvaluationPlan& plan,
+    const ArrayInitializationStep& step) {
+  const auto operand = ResolveEvaluationOperand(plan, graph.uses[step.value->value].operand);
+  const auto* value = std::get_if<ValueId>(&operand);
+  const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+  return result ? std::optional{result->op} : std::nullopt;
+}
+std::optional<TemporaryReason> RetainIndexedElement(const ValueProgram& graph, const EvaluationPlan& plan,
+    const ArrayInitializationStep& step, OpId producer) {
+  const auto& placement = plan.operations[producer.value];
+  if (placement.kind != EvaluationKind::kInline || placement.consumer != step.value ||
+      AssignmentProducer(plan, *step.value) || CrossLogicalInline(graph, plan, producer)) return {};
+  // The verified private definition gives this RHS its original operand
+  // occurrence. A native delayed literal may read the value from its original
+  // evaluation point. The ordinary operand/effect verifier still checks the
+  // restored root and all of its nested inputs.
+  return graph.ops[producer.value].block == graph.ops[step.operation.value].block ?
+      TemporaryReason::kEffectSnapshot : TemporaryReason::kCrossRegionValue;
+}
+
 // LiteralPlan has already checked the dense own-index equations and the full
 // activation lifetime, including observations via copies, phis and exceptions.
 // The original allocation and private own definitions can be represented by
@@ -1911,7 +1932,7 @@ namespace {
 // their original sites, so a shared coercion or update need not be moved or
 // evaluated again. Normal source has no selected handlers at these events.
 std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
-    const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+    const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, bool may_retain = false) {
   std::vector<std::optional<OpId>> definitions;
   if (plan.flow != EvaluationFlow::kNormal || !plan.literals) return definitions;
   const auto candidate = [&](const ObjectInit& object) {
@@ -1986,7 +2007,8 @@ std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
               plan.operations[owner->value].kind == EvaluationKind::kRoot &&
               !IsStagedLiteral(&*plan.literals, *owner) && earlier(*owner, commit);
         }
-        if (!saved || !placement.temporary ||
+        const bool retain = may_retain && RetainIndexedElement(graph, plan, step, result->op).has_value();
+        if ((!retain && (!saved || !placement.temporary)) ||
             (completed[result->op.value] && !earlier(*completed[result->op.value], commit))) {
           valid = false; break;
         }
@@ -2005,7 +2027,7 @@ std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
 }  // namespace
 
 void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
-  plan.retained_array_definitions = IndexRetainedArrayCommits(graph, plan, budget);
+  plan.retained_array_definitions = IndexRetainedArrayCommits(graph, plan, budget, true);
   if (plan.retained_array_definitions.empty()) return;
   if (plan.logical_objects.empty()) budget.Array(plan.logical_objects, graph.ops.size());
   for (const auto& object : plan.literals->objects) {
@@ -2016,8 +2038,16 @@ void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, 
     plan.logical_objects[object.allocation.value] = last;
     for (std::uint32_t i = 0; i < object.count; ++i) {
       budget.Step();
-      plan.operations[plan.literals->definitions[object.first + i].value] =
-          {EvaluationKind::kInitializer, {}, {}};
+      const auto& step = plan.literals->indexed_commits[*object.indexed_first + i];
+      if (const auto producer = IndexedElementProducer(graph, plan, step))
+        if (const auto temporary = RetainIndexedElement(graph, plan, step, *producer)) {
+          const auto id = producer->value;
+          plan.operations[id] = {EvaluationKind::kRoot, {}, temporary};
+          if (!plan.closed_expressions.empty()) plan.closed_expressions[id].reset();
+          if (!plan.normal_expressions.empty()) plan.normal_expressions[id].reset();
+          if (!plan.snapshot_operands.empty()) plan.snapshot_operands[id] = 0;
+        }
+      plan.operations[step.operation.value] = {EvaluationKind::kInitializer, {}, {}};
     }
   }
 }
