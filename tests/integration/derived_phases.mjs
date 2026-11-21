@@ -17,25 +17,36 @@ const scenarios = {
   protectedRetry: value => [value, 'fallback'],
   threeInitializers: (value, mode) => [mode, value],
   memberOrder: (value, mode, object, argument) => [value, object, argument],
+  checkedReceiverArguments: (value, mode, object, argument) => [value, object, argument],
 };
 function observe(subclass, makeArgs, scenario) {
-  const [mode, superError, visitorError, customReceiver, getError, argError, callError] = scenario;
+  const [mode, superError, visitorError, customReceiver, getError, argError, callError, receiverReadError] = scenario;
   const events = [];
   let receiver, visited;
   let once = true;
   const parentError = new Error('parent'), userError = new Error('visitor'), argumentError = new Error('argument');
   const getterError = new Error('getter'), methodError = new Error('method');
+  const receiverError = new Error('receiver read');
   function Alternate() {}
   class Base {
     constructor(value) {
       events.push(['super', value, new.target === Alternate]);
       if (superError && value !== 'fallback') throw parentError;
       receiver = customReceiver ? { supplied: true } : this;
+      for (const property of ['arg', 'tail']) {
+        Object.defineProperty(receiver, property, {
+          get() {
+            events.push(['receiver', property]);
+            if (receiverReadError && property === (customReceiver ? 'arg' : 'tail')) throw receiverError;
+            return property;
+          },
+        });
+      }
       return receiver;
     }
   }
   const labels = new Map([[parentError,'parent'],[userError,'visitor'],[argumentError,'argument'],
-    [getterError,'getter'],[methodError,'method']]);
+    [getterError,'getter'],[methodError,'method'],[receiverError,'receiver read']]);
   function visit(value) {
     events.push(['visit', value === receiver ? 'receiver' : labels.get(value)]);
     if (visitorError && once) {
@@ -48,8 +59,8 @@ function observe(subclass, makeArgs, scenario) {
     get run() {
       events.push(['get']);
       if (getError) throw getterError;
-      return function (argument) {
-        events.push(['call', this === object, argument]);
+      return function (...args) {
+        events.push(['call', this === object, ...args]);
         if (callError) throw methodError;
       };
     }
@@ -67,13 +78,11 @@ function observe(subclass, makeArgs, scenario) {
   }
   return events;
 }
-function rewriteFrameCopy(input, operand) {
-  // The pinned O0 constructor copies a1 (new.target) to unused v1.
-  // Replace this occurrence with a write to a1 without resizing the code.
-  const offset = 0x683;
-  assert.deepEqual([...input.subarray(offset, offset + 2)], [0x44, 0x91]);
+function rewriteInstruction(input, offset, instruction, replacement) {
+  assert.deepEqual([...input.subarray(offset, offset + instruction.length)], instruction);
+  assert.equal(replacement.length, instruction.length);
   const mutated = Buffer.from(input);
-  mutated[offset + 1] = operand;
+  mutated.set(replacement, offset);
   const adlerModulus = 65521;
   let low = 1;
   let high = 0;
@@ -106,8 +115,8 @@ try {
     for (const [name, args] of Object.entries(scenarios)) {
       assert.equal(emitted[name].length, original[name].length);
       for (const mode of [0, 1, 2]) {
-        for (let mask = 0; mask < 64; mask++) {
-          const flags = Array.from({ length: 6 }, (_, i) => Boolean(mask & (1 << i)));
+        for (let mask = 0; mask < 128; mask++) {
+          const flags = Array.from({ length: 7 }, (_, i) => Boolean(mask & (1 << i)));
           const scenario = [mode, ...flags];
           assert.deepEqual(observe(emitted[name], args, scenario), observe(original[name], args, scenario),
             JSON.stringify({ fixture: fixture.path, name, scenario }));
@@ -119,17 +128,28 @@ try {
   const fixture = manifest.fixtures.find(fixture => fixture.path.endsWith('-O0.abc'));
   assert.ok(fixture);
   const original = fs.readFileSync(new URL(fixture.path, root));
+  // The pinned O0 constructor copies a1 (new.target) to unused v1.
+  const frameCopy = 0x75b;
   const samePath = path.join(temporary, 'same-target.abc');
-  fs.writeFileSync(samePath, rewriteFrameCopy(original, 0x99)); // mov a1, a1
+  fs.writeFileSync(samePath, rewriteInstruction(original, frameCopy, [0x44, 0x91], [0x44, 0x99]));
   assert.equal(exportRecord(samePath, path.join(temporary, 'same-target')).source_complete, true);
   const changedPath = path.join(temporary, 'changed-target.abc');
-  fs.writeFileSync(changedPath, rewriteFrameCopy(original, 0xb9)); // mov a1, a3
+  fs.writeFileSync(changedPath, rewriteInstruction(original, frameCopy, [0x44, 0x91], [0x44, 0xb9]));
   const changed = exportRecord(changedPath, path.join(temporary, 'changed-target'));
   assert.equal(changed.source_complete, false);
   assert.deepEqual(changed.source_failure.causes, [
     { domain: 'abcd::source::DerivedProjectionError', value: 13 }, // kForwardingNewTarget
   ]);
+  // A check after the getter now rejects an already-initialized receiver.
+  // The same Reference corridor cannot absorb a real throwing guard.
+  const guardPath = path.join(temporary, 'throwing-guard.abc');
+  fs.writeFileSync(guardPath, rewriteInstruction(original, 0xa11, [0xfe, 0x07, 0x00], [0xfe, 0x07, 0x01]));
+  const guard = exportRecord(guardPath, path.join(temporary, 'throwing-guard'));
+  assert.equal(guard.source_complete, false);
+  assert.deepEqual(guard.source_failure.causes, [
+    { domain: 'abcd::source::DerivedProjectionError', value: 3 }, // kOperand
+  ]);
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
 }
-console.log(JSON.stringify({ cases, frameMutations: 2 }));
+console.log(JSON.stringify({ cases, bytecodeMutations: 3 }));

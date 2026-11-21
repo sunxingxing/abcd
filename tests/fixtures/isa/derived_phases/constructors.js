@@ -62,3 +62,16 @@ export function memberOrder(Base, visit) {
     }
   };
 }
+
+export function checkedReceiverArguments(Base, visit) {
+  return class extends Base {
+    constructor(value, object, argument) {
+      super(value);
+      try {
+        object.run(this.arg, argument(), this.tail);
+      } catch (error) {
+        visit(error);
+      }
+    }
+  };
+}
