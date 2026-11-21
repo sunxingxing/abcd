@@ -4498,6 +4498,11 @@ selection-count, opcode-list, sample or register layout rule is added. Ordinary
 statement staging remains valid. Local singleton tests vary copies, saved
 registers and split blocks and reject hoisting, reversed order and wrong values.
 
+The lazy control-decision emitter also consumes the same per-throw and shared
+save ranges at their original Before entries. TreeEdgeFlow consumes those
+ranges in control-path order and checks edge, slot, and operand identity. The
+presence of a shared group is no longer a separate encoding prerequisite.
+
 ## Normal deferred declaration scope
 
 The ordinary function path no longer treats equal allocation/store block IDs

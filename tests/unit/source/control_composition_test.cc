@@ -289,14 +289,12 @@ void Emit(const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t loc
   const ExceptionTreeInput context{body, input, regions, control};
   const auto built = BuildExceptionFunctionDraft(graph, context, evaluation, syntax, resolved);
   if (reject_decision) {
-    // Round 60 handles selected-arm phi copies. The independent later
-    // boundary still refuses a conditional statement or catch staging; neither
-    // can be hoisted out of the short-circuit path.
+    // This expression-only decision cannot hoist a required statement out of
+    // its short-circuit path. Catch snapshots have their own checked prefix.
     const auto* failure = std::get_if<FunctionTreeFailure>(&built);
     test::Check(failure && failure->kind == FunctionTreeError::kOwnership && failure->tree);
-    test::Check(failure->tree->obligation == (staging ? TreeObligation::kCatchStaging :
-        TreeObligation::kExpressionOwnership));
-    return; // Neither refusal permits hoisting statements or catch state.
+    test::Check(failure->tree->obligation == TreeObligation::kExpressionOwnership);
+    return;
   }
   if (const auto* error = std::get_if<FunctionTreeFailure>(&built))
     std::cerr << "loop-carried tree error " << static_cast<unsigned>(error->kind) << '\n';
@@ -1313,7 +1311,7 @@ int main(int argc, char** argv) {
     for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
       for (const bool select_false : {false, true})
         Emit(test::SharedStagedDecisionBody(select_false), profile, 1, 4, true, nullptr,
-            {}, 0, false, ExpectedCompletion{0, 0}, CompositionStage::kSource, 1, {}, true);
+            {}, 0, false, ExpectedCompletion{0, 0});
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--snapshot-decision") {
