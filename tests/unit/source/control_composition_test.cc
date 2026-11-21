@@ -1,4 +1,5 @@
 #include "../../../src/source/exception_tree.h"
+#include "../../../src/source/exception_topology.h"
 #include "../../../src/source/completion_plan.h"
 #include "../../../src/source/cell_lifetime.h"
 #include "../../../src/source/hole_protocol.h"
@@ -43,6 +44,74 @@ void Emit(const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t loc
     bool expect_finalizer = false, std::optional<ExpectedCompletion> expected_completions = {},
     CompositionStage stage = CompositionStage::kSource, std::size_t finalizer_count = 1,
     std::span<const AwaitSite> awaits = {}, bool reject_decision = false, std::uint64_t* draft_work = nullptr);
+
+void SharedTryLoopExits() {
+  std::uint64_t previous = 0;
+  for (const auto count : {2U, 3U, 200U, 201U, 400U, 800U}) {
+    // The protected loop has count direct exits, and the handler has one.
+    // All reach the same phase outside the region. The handler's root must
+    // still own its own port and each original edge must survive projection.
+    constexpr TryId region{0};
+    constexpr ControlId wrapper{0}, header{1};
+    const ControlId handler{count + 1}, continuation{count + 2}, first_port{count + 3};
+    ExceptionTopology topology;
+    topology.entries = {wrapper, header, handler};
+    topology.mapping.regions = {TryControlRegion{wrapper, header, handler, {}}};
+    topology.ports = {{{{continuation.value}, {continuation.value}, {}}}};
+    topology.blocks.resize(first_port.value + count + 1);
+    topology.owners.resize(topology.blocks.size(), region);
+    topology.owners[wrapper.value].reset();
+    topology.owners[continuation.value].reset();
+    topology.mapping.units.resize(topology.blocks.size());
+    topology.mapping.units[wrapper.value] = TryControlUnit{region};
+    topology.blocks[wrapper.value].statement = true;
+    const auto add = [&](ControlId source, ControlId target, FlowEdgeKind kind) {
+      auto& block = topology.blocks[source.value];
+      topology.mapping.arcs.push_back({EdgeId{static_cast<std::uint32_t>(topology.edges.size())}});
+      topology.edges.push_back({{source.value}, {target.value}, kind, block.arc_count++});
+    };
+    for (std::uint32_t i = 1; i < first_port.value; ++i) {
+      topology.mapping.units[i] = PhaseControlUnit{{i}};
+      topology.blocks[i].first_arc = {static_cast<std::uint32_t>(topology.edges.size())};
+      if (i == continuation.value) continue;
+      const ControlId port{first_port.value + i - 1};
+      const EdgeId edge{static_cast<std::uint32_t>(topology.edges.size())};
+      const auto part = i == handler.value ? CatchPart::kHandler : CatchPart::kProtected;
+      topology.mapping.units[port.value] = TryExitUnit{region, part, edge, {continuation.value}};
+      add({i}, port, FlowEdgeKind::kTaken);
+      if (i <= count) add({i}, i == count ? header : ControlId{i + 1}, FlowEdgeKind::kFallthrough);
+    }
+    for (std::uint32_t i = first_port.value; i < topology.blocks.size(); ++i) {
+      topology.blocks[i].first_arc = {static_cast<std::uint32_t>(topology.edges.size())};
+      topology.blocks[i].statement = true;
+    }
+    const CatchRegion layout{};
+    const ValueProgram graph;
+    ControlQuota quota{{}};
+    const auto before = quota.RemainingWork();
+    ComposeExceptionLoops(topology, {{&region, 1}, {&layout, 1}}, graph, quota);
+    const auto work = before - quota.RemainingWork();
+    if (count == 201 || count == 800) test::Check(work < previous * 3);
+    previous = work;
+    test::Check(topology.mapping.units.size() == first_port.value + 2);
+    const auto& family = *topology.mapping.regions[0];
+    test::Check(family.exit == WorkBlockId{continuation.value});
+    for (std::uint32_t i = 1; i <= count; ++i) {
+      const auto arc = topology.blocks[i].first_arc.value;
+      test::Check(topology.mapping.arcs[arc].edge == EdgeId{2 * (i - 1)});
+      test::Check(topology.edges[arc].target == ControlNodeId{first_port.value});
+    }
+    const auto catch_arc = topology.blocks[handler.value].first_arc.value;
+    test::Check(topology.mapping.arcs[catch_arc].edge == EdgeId{2 * count});
+    test::Check(topology.edges[catch_arc].target == ControlNodeId{first_port.value + 1});
+    const ControlGraphView view{ControlProjection{{}, {}, topology.blocks, topology.edges}};
+    const auto control = BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), quota);
+    VerifyControlRegions(view, topology.scoped_entries, control, quota);
+    test::Check(control.loops.size() == 1);
+    const auto& holder = control.nodes[control.loops[0].wrapper.value];
+    test::Check(holder.next == first_port);
+  }
+}
 
 void LoopCarried(abc::ProfileId profile, std::ostream* output) {
   // x = initial; try { while (next()) { x = step(x); next(); } } catch (_) {}
@@ -1534,6 +1603,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
+  if (!emit) SharedTryLoopExits();
   if (emit) std::cout << "export const functions = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                             abc::ProfileId::kDynamic1301}) {

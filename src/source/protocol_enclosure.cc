@@ -227,7 +227,7 @@ class Enclosure {
     // the native loop two different exits (exhaustion versus native break).
     // TryId denotes the region summary, not a fabricated original edge.
     const ControlId id{next_++};port=id;
-    out_.mapping.units[id.value]=TryExitUnit{scope->region,scope->region,phase->block};out_.owners[id.value]=scope->region;return id;
+    out_.mapping.units[id.value]=TryExitUnit{scope->region,scope->part,scope->region,phase->block};out_.owners[id.value]=scope->region;return id;
   }
   ExceptionTopology base_,out_;const ExceptionPlan& plan_;const ValueProgram& graph_;ControlQuota& q_;
   std::vector<Scope> scopes_,parents_;

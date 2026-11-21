@@ -8,6 +8,7 @@ namespace abcd::source {
 struct TryControlPort {
   analysis::WorkBlockId target;
   ControlNodeId destination;
+  std::array<std::optional<ControlNodeId>, 2> normal_exits;
 };
 // Private projection owner. Scratch/result grants cover both this topology and
 // its mapping while the shared skeleton is discovered or independently checked.

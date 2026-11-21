@@ -17,6 +17,7 @@ struct TryControlUnit {
 using TryExitSource = std::variant<analysis::EdgeId, analysis::TryId>;
 struct TryExitUnit {
   analysis::TryId region;
+  analysis::CatchPart part;
   TryExitSource source;
   analysis::WorkBlockId target;
   bool operator==(const TryExitUnit&) const = default;

@@ -21,7 +21,45 @@
     "tests/fixtures/isa/loop_corridors/corridors.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/loop_corridors/try-corridors.js",
+   "path": "tests/fixtures/isa/loop_corridors/try-corridors-O0.abc",
+   "sha256": "b4e1879844670310d7b41e0540ac4557e58611fdade6749fbb5bd070da164520",
+   "source_sha256": "ea042c4f8f317cbc30ab94c04bd9db9b3fc7cbb668a0dc74f5e828a00d7e4db8",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=try_corridors",
+    "--source-file=try-corridors.js",
+    "--output=tests/fixtures/isa/loop_corridors/try-corridors-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/loop_corridors/try-corridors.js"
+   ],
+   "profile": 6,
+   "kind": "try-exits"
+  },
+  {
+   "source": "tests/fixtures/isa/loop_corridors/try-corridors.js",
+   "path": "tests/fixtures/isa/loop_corridors/try-corridors-O2.abc",
+   "sha256": "0c8f31382abbba23363f64e9d06491086624628f9fad56c0bae77a5f95b9a87d",
+   "source_sha256": "ea042c4f8f317cbc30ab94c04bd9db9b3fc7cbb668a0dc74f5e828a00d7e4db8",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=try_corridors",
+    "--source-file=try-corridors.js",
+    "--output=tests/fixtures/isa/loop_corridors/try-corridors-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/loop_corridors/try-corridors.js"
+   ],
+   "profile": 6,
+   "kind": "try-exits"
   }
  ],
- "note": "O0 only."
+ "note": "The ordinary corridor fixture is O0. Protected loop exits are compiled at O0 and O2."
 }
