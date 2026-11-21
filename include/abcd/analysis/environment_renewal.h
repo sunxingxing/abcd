@@ -64,6 +64,15 @@ struct EnvironmentReset {
   std::uint16_t slot;
   ExceptionNodeId initializer;
 };
+// The verified transfers still carry this slot. Erasing them in favor of a
+// fresh body declaration changes an original access or declaration activation.
+// The original phase witness is diagnostic and never authorizes source syntax.
+struct EnvironmentCarry {
+  EnvironmentId family;
+  std::uint16_t slot;
+  ExceptionNodeId reset_witness;
+  auto operator<=>(const EnvironmentCarry&) const = default;
+};
 struct EnvironmentExcludedResource {
   ExceptionNodeId source, target;
   auto operator<=>(const EnvironmentExcludedResource&) const = default;
@@ -85,7 +94,10 @@ struct EnvironmentRenewal {
   std::vector<EnvironmentId> families;
   std::vector<EnvironmentRenewalEvent> events;
   std::vector<EnvironmentTransfer> transfers;
+  // Disjoint slot projections. All replacements retain the original transfer
+  // witnesses above; a reset proves those copies are unobservable in source.
   std::vector<EnvironmentReset> resets;
+  std::vector<EnvironmentCarry> carries;
   std::vector<std::optional<std::uint32_t>> initializers;
   std::vector<EnvironmentExcludedResource> excluded;
   std::vector<EnvironmentRenewalRole> coverage;  // instruction-indexed
@@ -101,13 +113,15 @@ struct EnvironmentRenewalEvidence {
 std::variant<std::uint64_t, EnvironmentRenewalFailure>
 VerifyRenewedEnvironmentFlow(const EnvironmentRenewalEvidence&,
                              const EnvironmentFlow&, SemanticBudget = {});
+// Replays evidence attached to a projected source graph. Carry-only bytecode
+// evidence does not prove a source graph's binding activation.
 std::variant<std::uint64_t, EnvironmentRenewalFailure>
 VerifyEnvironmentRenewalEvidence(const EnvironmentRenewalEvidence&,
                                  SemanticBudget = {});
 // Separate, legacy-refusal-only analysis. Environment SSA is built using the
 // common sparse IDF/rename owner; phi inputs retain their actual phase edges.
-// Body-reset projection is admitted only after activation/closed-use proof.
-// Header-copy projection is deliberately a typed kSourceScope refusal.
+// Classify each transferred slot after activation/closed-use proof. Verified
+// carry evidence describes bytecode, with no implied native loop placement.
 // O((N+E+U+K) log(N+K+1)), K = actual transfer/phi/capture incidences.
 std::variant<EnvironmentRenewal, EnvironmentRenewalFailure>
 ProveEnvironmentRenewal(
@@ -119,6 +133,7 @@ std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyEnvironmentRenewal(
     SemanticBudget = {});
 // Source binding correspondence, not physical allocation equality. Callers
 // retain/reverify the token certificate for every projected access/capture.
+// Source currently supports only resets; any carry is kSourceScope.
 std::variant<EnvironmentFlow, EnvironmentRenewalFailure>
 ProjectRenewedEnvironments(const ExceptionFlow&, const ExceptionSsa&,
                            const EnvironmentRenewal&, SemanticBudget = {});

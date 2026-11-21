@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <source_location>
 
@@ -25,6 +26,74 @@ T Take(std::variant<U...> v) {
   if (auto* p = std::get_if<T>(&v)) return std::move(*p);
   std::cerr << "unexpected alternative " << v.index() << '\n';
   std::abort();
+}
+void CheckObservableCarry(const std::filesystem::path& path) {
+  auto file =
+      Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  const auto hash = Take<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = Take<abc::Header>(abc::ParseHeader(
+      std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index =
+      Take<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  unsigned matches = 0;
+  for (const auto& method : index.methods) {
+    if (!method.code) continue;
+    const auto call = Take<abc::CallType>(
+        abc::ReadCallType(*file, header, index, method.annotations));
+    const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(
+        method.code->registers, method.code->arguments,
+        abc::DecodeCallFlags(call.value)));
+    const auto body = Take<abc::MethodBody>(
+        abc::DecodeMethodBody(*file, header.profile, *method.code));
+    if (body.tries.empty()) continue;
+    auto flow = Take<ExceptionFlow>(BuildExceptionFlow(
+        body, header.profile, frame.registers, {}, {}, &frame));
+    const auto legacy = AnalyzeExceptionEnvironments(flow);
+    Check(std::get<EnvironmentFlowFailure>(legacy).kind ==
+          EnvironmentFlowError::kAmbiguousJoin);
+    IdfQuota quota{kDefaultSemanticWork};
+    auto ssa =
+        Take<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+    auto proof = Take<EnvironmentRenewal>(ProveEnvironmentRenewal(
+        flow, ssa, EnvironmentRenewalResources::kExcluded));
+    ++matches;
+    Check(proof.resets.size() == 2 && proof.carries.size() == 1);
+    const auto carry = proof.carries.front();
+    Check(carry.slot == 1);
+    const auto& witness = flow.nodes[carry.reset_witness.value];
+    Check(witness.phase == ExceptionPhase::kBefore);
+    Check(std::holds_alternative<FunctionCreation>(
+        flow.instructions[witness.instruction.value].operation));
+    const auto found = std::find_if(
+        proof.transfers.begin(), proof.transfers.end(),
+        [&](const auto& transfer) {
+          return proof.events[transfer.event].old_environment == carry.family &&
+                 transfer.old_slot == carry.slot;
+        });
+    Check(found != proof.transfers.end() && found->new_slot == carry.slot);
+    Check(std::holds_alternative<std::uint64_t>(
+        VerifyEnvironmentRenewal(flow, ssa, proof)));
+    auto projected = ProjectRenewedEnvironments(flow, ssa, proof);
+    const auto refused = std::get<EnvironmentRenewalFailure>(projected);
+    Check(refused.kind == EnvironmentRenewalError::kSourceScope);
+    Check(refused.pc == flow.instructions[witness.instruction.value].pc);
+    auto wrong = proof;
+    wrong.carries.clear();
+    Check(std::get<EnvironmentRenewalFailure>(
+              ProjectRenewedEnvironments(flow, ssa, wrong)).kind ==
+          EnvironmentRenewalError::kCoverage);
+    wrong = proof;
+    wrong.carries.front().reset_witness = found->read;
+    Check(std::holds_alternative<EnvironmentRenewalFailure>(
+        VerifyEnvironmentRenewal(flow, ssa, wrong)));
+    const EnvironmentRenewalEvidence evidence{
+        std::make_shared<ExceptionFlow>(std::move(flow)),
+        std::make_shared<ExceptionSsa>(std::move(ssa)), std::move(proof)};
+    Check(std::get<EnvironmentRenewalFailure>(
+              VerifyEnvironmentRenewalEvidence(evidence)).kind ==
+          EnvironmentRenewalError::kSourceScope);
+  }
+  Check(matches == 1);
 }
 }  // namespace
 int main(int argc, char** argv) {
@@ -222,10 +291,12 @@ int main(int argc, char** argv) {
       repeated.nodes[branch].successor_count = 2;
       repeated.nodes[branch].successors[1] = {initializer,
                                               ExceptionArcKind::kTaken};
-      auto repeated_result = prove(repeated);
-      Check(std::holds_alternative<EnvironmentRenewalFailure>(repeated_result));
-      Check(std::get<EnvironmentRenewalFailure>(repeated_result).kind ==
-            EnvironmentRenewalError::kSourceScope);
+      auto repetition = Take<EnvironmentRenewal>(prove(repeated));
+      Check(std::any_of(repetition.carries.begin(), repetition.carries.end(),
+                       [&](const auto& carry) {
+        return carry.family == p.resets.front().family &&
+               carry.slot == p.resets.front().slot;
+      }));
 
       const auto transfer_store =
           flow.nodes[p.transfers[0].store.value].instruction.value;
@@ -294,5 +365,10 @@ int main(int argc, char** argv) {
                                         {64 * 1024 * 1024, 0}))
                 .kind == EnvironmentRenewalError::kWorkLimit);
     }
-  if (argc == 1) Check(admitted >= 1 && refused == 0);
+  if (argc == 1) {
+    Check(admitted >= 1 && refused == 0);
+    const auto fixtures = std::filesystem::path(path).parent_path();
+    CheckObservableCarry(fixtures / "late-capture-O0.abc");
+    CheckObservableCarry(fixtures / "late-capture-O2.abc");
+  }
 }
