@@ -73,13 +73,12 @@ void TerminalBoundaries() {
     test::Check(loops.owners[4] == (boundary == 0 ? std::optional<LoopId>{LoopId{0}} : std::nullopt));
   }
 }
-void SharedExitCorridor() {
+void SharedExitCorridor(bool retained) {
   std::optional<std::uint64_t> work_400;
   for (const unsigned boundary : {0U, 1U, 2U})
     for (const std::uint32_t length : {1U, 200U, 201U, 400U, 800U}) {
-    // Header 0 leaves to 5; two body branches leave through the shared arm
-    // 4 -> corridor -> 5. Multiple predecessors are internal to this loop,
-    // unless 4 is an independent root or has an external incoming edge.
+    // The direct and split exits reconverge at 5. Exercise both choices of
+    // retained exit, and ensure an independent entry keeps the corridor out.
     std::vector<ControlVertex> nodes(length + 6 + (boundary == 2));
     std::vector<ControlLink> arcs;
     ControlLoopLayout loops; loops.loops.push_back({{0}, {}});
@@ -91,17 +90,18 @@ void SharedExitCorridor() {
         const auto slot = node.arc_count++;
         arcs.push_back({{b}, {target}, slot ? analysis::FlowEdgeKind::kFallthrough : analysis::FlowEdgeKind::kTaken, slot});
       };
-      if (b == 0) { add(1); add(5); }
+      const auto corridor_entry = retained ? 6 + length / 2 : 4;
+      if (b == 0) { add(1); add(retained ? 6 : 5); }
       else if (b == 1) { add(2); add(3); }
       else if (b == 2 || b == 3) { add(0); add(4); }
-      else if (b == 4) add(6);
+      else if (b == 4) add(retained ? 5 : 6);
       else if (b == 5) node.termination = ControlTermination::kAbrupt;
-      else if (boundary == 2 && b + 1 == nodes.size()) add(4);
+      else if (boundary == 2 && b + 1 == nodes.size()) add(corridor_entry);
       else if (b + 1 == length + 6) add(5);
       else add(b + 1);
     }
     std::vector<ControlNodeId> roots{{0}};
-    if (boundary == 1) roots.push_back({4});
+    if (boundary == 1) roots.push_back({retained ? 6 + length / 2 : 4});
     // An external predecessor must remain a separate reachable island.
     if (boundary == 2) roots.push_back({static_cast<std::uint32_t>(nodes.size() - 1)});
     const auto original = arcs;
@@ -112,23 +112,27 @@ void SharedExitCorridor() {
     const auto work = before - quota.RemainingWork();
     if (length == 400) work_400 = work;
     if (length == 800) test::Check(work_400 && work <= 3 * *work_400);
-    test::Check(loops.owners[4].has_value() == (boundary == 0));
+    test::Check(loops.owners[4].has_value() == (retained || boundary == 0));
     test::Check(!loops.owners[5]);
     test::Check(arcs.size() == original.size());
     for (std::size_t e = 0; e < arcs.size(); ++e)
       test::Check(arcs[e].source == original[e].source && arcs[e].target == original[e].target);
+    const auto end = nodes.size() - (boundary == 2);
+    for (std::size_t b = 6; b < end; ++b)
+      test::Check(loops.owners[b].has_value() == (boundary == 0));
     if (boundary == 0) {
-      for (std::size_t b = 6; b < nodes.size(); ++b) test::Check(loops.owners[b] == LoopId{0});
       std::vector<ScopedControlEntry> entries{{{0}, {}}};
       const auto plan = BuildLoopControl(view, entries, std::move(loops), quota);
       VerifyControlRegions(view, entries, plan, quota);
       test::Check(plan.loops.size() == 1 && plan.loops.front().exit == analysis::WorkBlockId{5});
-      auto changed = plan;
-      changed.nodes[4].next = ControlId{5}; // Skip the shared corridor, with valid IDs.
-      bool rejected = false;
-      try { VerifyControlRegions(view, entries, changed, quota); }
-      catch (ControlError error) { rejected = error == ControlError::kInvalidGraph; }
-      test::Check(rejected);
+      if (!retained || length > 1) {
+        auto changed = plan;
+        changed.nodes[retained ? 6 : 4].next = ControlId{5};
+        bool rejected = false;
+        try { VerifyControlRegions(view, entries, changed, quota); }
+        catch (ControlError error) { rejected = error == ControlError::kInvalidGraph; }
+        test::Check(rejected);
+      }
     }
   }
 }
@@ -285,7 +289,8 @@ int main(int argc, char** argv) {
   }
   PreservingContinuation();
   TerminalBoundaries();
-  SharedExitCorridor();
+  SharedExitCorridor(false);
+  SharedExitCorridor(true);
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
   if (emit) std::cout << "export const functions = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
