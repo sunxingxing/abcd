@@ -4774,6 +4774,17 @@ and grants no reordering/elision or publication permission. The pending source
 mapping must prove original creation/capture/name/effect correspondence in
 addition to final descriptor equality.
 
+## Concurrent module request membership (2026-11-21)
+
+The output proof compares distinct request IDs from typed module references
+with those from the original annotation. OpenHarmony-v7.0-Release
+`MethodLiteral::GetConcurrentRequestedModules` decodes a set and
+`SourceTextModule::ModuleEvaluation` visits the original module table in
+index order. The reader preserves raw occurrence order and multiplicity.
+The publication proof checks owner, import slot, missing and extra request
+IDs. Ordinary nested functions share the nearest concurrent owner's proof.
+Class bodies still lack a reference inventory across independent printers.
+
 ## Phased module capture initialization (2026-11-14)
 
 A module entry containing exception regions now uses original phase allocation

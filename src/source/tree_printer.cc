@@ -442,10 +442,30 @@ class TreePrinter {
     auto failure=TreePrintFailure{TreePrintError::kUnsupportedContext};failure.concurrent=detail;
     failure.location.method=detail.method;failure.written_bytes=written_;throw failure;
   }
-  struct ConcurrentFrame {bool owns=false;std::optional<ConcurrentReferenceProof> proof;};
+  struct ConcurrentFrame {
+    std::size_t owner;
+    std::optional<ConcurrentReferenceProof> proof;
+  };
   std::vector<ConcurrentFrame> concurrent_frames_;
   std::vector<std::vector<std::optional<ModuleSymbol>>> concurrent_modules_;
   std::vector<std::optional<ModuleSymbol>> direct_concurrent_modules_;
+  ConcurrentReferenceProof* ActiveConcurrentProof() {
+    if (concurrent_frames_.empty()) return nullptr;
+    return &*concurrent_frames_[concurrent_frames_.back().owner].proof;
+  }
+  template <class Check> auto CheckConcurrentUses(Check check) {
+    TreeCheckBudget budget(remaining_);
+    try {
+      auto result = check(budget);
+      Admit(budget.Bytes(), 1);
+      Step(budget.Work());
+      return result;
+    } catch (TreeStructureError error) {
+      if (error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
+      if (error == TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
+      throw Error::kUnsupportedContext;
+    }
+  }
   std::u16string_view ContextName(NameContext context) const {
     if (const auto* name = std::get_if<NameId>(&context)) return Tree().names[name->value];
     if (std::holds_alternative<DefaultInferredName>(context)) return u"default";
@@ -836,10 +856,14 @@ class TreePrinter {
   void Name(SymbolId id) {
     const auto stored=Initializers().Storage(id);
     if (StaticBody()) CheckStaticBinding(stored);
-    if(!concurrent_frames_.empty()&&concurrent_frames_.back().proof) {
-      const auto& modules=family_?concurrent_modules_[current_]:direct_concurrent_modules_;
-      if(stored.value<modules.size()&&modules[stored.value])
-        if(const auto failure=concurrent_frames_.back().proof->Observe(*modules[stored.value]))ConcurrentRefusal(*failure);
+    if (auto* proof = ActiveConcurrentProof()) {
+      const auto& modules = family_ ? concurrent_modules_[current_] : direct_concurrent_modules_;
+      if (stored.value < modules.size() && modules[stored.value]) {
+        const auto failure = CheckConcurrentUses([&](auto& budget) {
+          return proof->Observe(*modules[stored.value], budget);
+        });
+        if (failure) ConcurrentRefusal(*failure);
+      }
     }
     Identifier(Tree().names[Tree().symbols[stored.value].name.value]);
   }
@@ -1206,7 +1230,7 @@ class TreePrinter {
   }
   void Expression(EmptyObjectExpr, bool grouped = true) { Append(grouped ? "({})" : "{}"); }
   void Expression(const ClassExpr& node, ExprId expression, NameContext inferred_name, const ExpressionOperand& operand) {
-    if(!concurrent_frames_.empty()&&concurrent_frames_.back().proof) {
+    if (ActiveConcurrentProof()) {
       ConcurrentFailure e;e.kind=ConcurrentError::kRequestUses;e.method=Tree().method;ConcurrentRefusal(e);
     }
 
@@ -1340,16 +1364,26 @@ class TreePrinter {
       Result().arkts=true;
     }
     if(Tree().concurrent)ConcurrentPrint::Directive(*Tree().concurrent);
-    if(Tree().concurrent || (!concurrent_frames_.empty()&&concurrent_frames_.back().proof)) {
+    if (Tree().concurrent || !concurrent_frames_.empty()) {
       if(concurrent_frames_.size()==concurrent_frames_.capacity()) {
         const auto capacity=concurrent_frames_.capacity();const auto next=capacity?capacity*2:1;
         if(next<=capacity)throw Error::kResourceLimit;
         Admit(next,sizeof(ConcurrentFrame));concurrent_frames_.reserve(next);Admit(concurrent_frames_.capacity()-next,sizeof(ConcurrentFrame));
       }
-      auto inherited=concurrent_frames_.empty()?std::optional<ConcurrentReferenceProof>{}:concurrent_frames_.back().proof;
-      concurrent_frames_.push_back({Tree().concurrent.has_value(),Tree().concurrent?std::optional<ConcurrentReferenceProof>{*Tree().concurrent}:inherited});
-      if(Tree().concurrent&&(!Tree().captures.empty()||(Tree().self&&Tree().self_form==SelfForm::kCreationBinding))) {
-        ConcurrentFailure e;e.kind=ConcurrentError::kCaptures;e.method=Tree().method;ConcurrentRefusal(e);
+      if (Tree().concurrent) {
+        if (!Tree().captures.empty() || (Tree().self && Tree().self_form == SelfForm::kCreationBinding)) {
+          ConcurrentFailure e;e.kind=ConcurrentError::kCaptures;e.method=Tree().method;ConcurrentRefusal(e);
+        }
+        const auto& directive = *Tree().concurrent;
+        auto proof = CheckConcurrentUses([&](auto& budget) {
+          return ConcurrentReferenceProof{directive.Method(), {directive.Record().value},
+              directive.Requests(), directive.Bindings(), budget};
+        });
+        concurrent_frames_.push_back({concurrent_frames_.size(), std::move(proof)});
+      } else {
+        // The binder attributes references to the nearest concurrent owner.
+        // Share its observations by index across nested ordinary functions.
+        concurrent_frames_.push_back({concurrent_frames_.back().owner, std::nullopt});
       }
       if(family_&&concurrent_modules_.empty())Array(concurrent_modules_,family_->members.size());
       auto& modules=family_?concurrent_modules_[current_]:direct_concurrent_modules_;
@@ -1455,10 +1489,15 @@ class TreePrinter {
     Push(ParameterCursor{0});
   }
   void Run(EndFunction end) {
-    if(!concurrent_frames_.empty()&&concurrent_frames_.back().proof) {
-      auto frame=concurrent_frames_.back();concurrent_frames_.pop_back();
-      if(frame.owns){if(const auto failure=frame.proof->Finish())ConcurrentRefusal(*failure);}
-      else if(!concurrent_frames_.empty())concurrent_frames_.back().proof=frame.proof;
+    if (!concurrent_frames_.empty()) {
+      std::size_t released = 0;
+      if (auto& proof = concurrent_frames_.back().proof) {
+        const auto failure = CheckConcurrentUses([&](auto& budget) { return proof->Finish(budget); });
+        if (failure) ConcurrentRefusal(*failure);
+        released = proof->AllocatedBytes();
+      }
+      concurrent_frames_.pop_back();
+      remaining_.bytes += released;
     }
 
     for (std::size_t i = 0; i < Tree().anchors.size(); ++i) {

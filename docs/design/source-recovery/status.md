@@ -84,6 +84,21 @@
   返回、耗尽、getter 和调用抛错、返回非对象、原错误身份与嵌套关闭顺序。
   数组解构、迭代出口、协议坐标和单方法超时的定向原生验证 7/7。
   证据见 `migrate-final-native.log`。
+- AbilityStage（3509077）已完整输出并恢复 `super.onCreate()`。共享 SSA
+  身份分析证明透明复制仍来自已初始化的私有接收者单元，守护与异常检查由
+  原验证负责。独立批次 15→16，原 15 份完整源码和位置表逐字节一致，
+  固定编译回归 48/48，相关原生与 CLI 验证 3/3。
+- EntryAbility（3509574）已完整导出 ArkTS、入口与方法位置表。方法 3510254
+  的并发模块引用按 Ark 运行时使用的请求集合核对，仍拒绝多出或缺失的请求，
+  并校验 owning record 与 import slot。实编译 EntryAbility 输出通过，原注解
+  `[17,12,17,12,12]` 与重编译注解 `[17,12,12,17,12]` 的集合相同，
+  全部 24 个模块请求的位置、来源与 eager/lazy 标记一致。
+- 最前 20 条由 15 份完整增至 16 份，原 15 份完整源码和位置表逐字节一致，
+  其余 4 条清单项一致，11 份 mjs 通过 Node 语法检查。并发相关 CTest 9/9，
+  包括同步与异步实编译回归以及缺失、额外、重复和重排请求的单测。证据位于
+  `build/review/ordered-worktrees/entry-ability/build/review/`，包括
+  `entry-first20-comparison.json`、`entry-concurrent-tests.log` 与两份
+  `entry-annotation-*.json`。未进行实际 Ark TaskPool 执行。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
