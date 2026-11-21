@@ -207,6 +207,17 @@
   `hidden-shared-continuations/matrix-main.log`。统一原始转移归属的
   接入方式见 [共享续接](shared-continuations.md)。
 
+- 第 187 条 resourceHandling（3591700）完整输出。方法 3592687 的索引
+  初始化留在原 `try` 之前，`forEach` 的属性读取、闭包创建和调用仍在保护区。
+  分阶段规划与验证复用字面量成员索引，核对成员原始异常派发与暂存状态。
+  成员检查线性遍历，异常快照统一索引，最终语法树仍复核原始作用域。
+  O0/O2 实编译复现通过 28 组 Node 对照，移入 `try` 后的 4 组错误捕获均
+  被检出。9 条定向记录从 8 到 9 条完整，原 8 条源码、两类位置表、声明和
+  元数据逐字节一致，9 份 mjs 通过语法检查。16 项相关 CTest 通过，另外两项
+  `phase_reference_test` 和 `joint_selection_source_test` 在 f055d4b5
+  基线有相同失败。证据见工作树 `build/review/record-187/` 下的
+  `neighbors-final-comparison.json`、`ctest-verified.log` 和两份基线日志。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的

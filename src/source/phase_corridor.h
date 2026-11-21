@@ -63,6 +63,8 @@ class PhaseCorridors {
   [[nodiscard]] std::optional<bool> SavedSemantics(analysis::OpId, analysis::OpId,
       analysis::UseId, const PhaseSnapshotReads&) const;
   bool SameCatch(analysis::OpId producer, analysis::OpId root);
+  // Compare selected dispatch of original throw events, including uncaught exits.
+  bool SameDispatch(analysis::OpId producer, analysis::OpId root) const;
   bool HasCatchCopies(analysis::OpId operation) const;
   std::optional<analysis::OpId> ModuleGuardRead(analysis::OpId guard) const {
     if (module_peers_.empty() || plan_.operations[guard.value].kind != EvaluationKind::kModuleGuard)

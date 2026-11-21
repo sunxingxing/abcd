@@ -275,6 +275,11 @@ bool PhaseCorridors::PhiRoot(OpId operation) const {
   return use.first && !use.multiple &&
       std::holds_alternative<ValueId>(graph_.uses[use.first->value].owner);
 }
+bool PhaseCorridors::SameDispatch(OpId producer, OpId consumer) const {
+  const auto first = exits_[producer.value], second = exits_[consumer.value];
+  return first && second && graph_.exceptional_exits[*first].handler ==
+      graph_.exceptional_exits[*second].handler;
+}
 bool PhaseCorridors::SameCatch(OpId producer, OpId consumer) {
   producer = EvaluationThrowSite(plan_, producer); consumer = EvaluationThrowSite(plan_, consumer);
   // A consumer that cannot throw has no dispatch of its own. When its value
@@ -291,9 +296,7 @@ bool PhaseCorridors::SameCatch(OpId producer, OpId consumer) {
     return start.head && start.head == end.head && start.order < end.order &&
         start.copies == end.copies && !HasCatchCopies(producer);
   }
-  if (!exits_[producer.value] || !exits_[consumer.value] ||
-      graph_.exceptional_exits[*exits_[producer.value]].handler !=
-      graph_.exceptional_exits[*exits_[consumer.value]].handler) return false;
+  if (!SameDispatch(producer, consumer)) return false;
   if (!snapshots_.empty()) return snapshots_[producer.value] == snapshots_[consumer.value];
   const auto left = throws_[producer.value], right = throws_[consumer.value];
   const auto count = [&](std::optional<std::size_t> bundle) -> std::uint32_t {
