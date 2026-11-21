@@ -76,7 +76,7 @@
   步进保留结果写入、耗尽与抛错的区别，关闭验证 `return` 的取值、调用、
   对象检查和原异常优先级。退出活跃性区分正常与异常写入。重复的同一
   指令来源保留一个来源，使迭代耗尽的 `return false` 能触发原有的
-  continuation 证明。MigrateTsUtil 越过方法 3506080，当前诊断为
+  continuation 证明。MigrateTsUtil 越过方法 3506080，当时诊断推进至
   方法 3505486、原始 PC 0 的字面量恢复输入。前 20 条原 15 份完整源码和
   位置表逐字节一致，11 份 mjs 通过语法检查。3506080 耗时 1172 ms
   触发告警后完成。证据见 `record-order-migrate-protocol-first20-comparison.json`。
@@ -87,7 +87,8 @@
 - MigrateTsUtil 的方法 3505486 现在按原顺序恢复三个条件对象展开。
   构造在后续调用成员读取前完成，选择、属性写入与原始异常由独立验证重建。
   Release 完整输出，无省略方法。default 和 O0 实编译样例各通过 1568
-  组 Node 行为对照。证据见 `ability-stage/build/migrate-literal/` 的
+  组 Node 行为对照。证据见
+  `build/review/ordered-worktrees/ability-stage/build/migrate-literal/` 的
   `release-record/manifest.json` 和 `release-first20/comparison.json`。
 - AbilityStage（3509077）已完整输出并恢复 `super.onCreate()`。共享 SSA
   身份分析证明透明复制仍来自已初始化的私有接收者单元，守护与异常检查由
@@ -123,6 +124,15 @@
   `FamilyEnclosureError::kResourceLimit`。证据见同一目录的
   `config-utils-first44-comparison.json`、`config-utils-static-closure-test.log`、
   `config-utils-classes-tests.log` 与 `config-utils-nested800-*.log`。
+- 合并 MigrateTsUtil 与 ConfigUtils 后重新导出前 63 条。完整 53 条，跳过
+  9 条，第 59 条 seedrandom（3536575）仍在方法 3536832 报字面量观察诊断。
+  原 51 份可用的完整源码和两种位置表逐字节一致，47 份 mjs 通过语法检查。
+  前 20 条从原 15 份完整增至 18 份，另两条跳过。定向 CTest 45/45，
+  实编译用例 54/54。证据见 `record-order-migrate-config-first63-comparison.json`、
+  `ordered-migrate-config-native.log` 和 `ordered-migrate-config-fixtures.log`。
+- 此前同一顺序批次中，EntryAbility 的 3510287 达 2110 ms 被标为缺口，
+  同一 record 的其他成员以及后续 records 继续输出。最新前 63 条中该
+  record 完整，三种产物与原独立验收逐字节一致。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
