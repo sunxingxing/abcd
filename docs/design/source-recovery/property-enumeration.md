@@ -566,3 +566,16 @@ tests passed. The exact selected tests and individual results are retained in
 `/private/tmp/r52iii-targeted-list.txt` and `r52iii-targeted-delivery.log`;
 other final logs are `r52iii-build-delivery.log`, `r52iii-fixed-delivery.log`
 and `r52iii-node-check.log`. No holdout, full-suite or RSS benchmark was run.
+
+## Grouped lexical read at acquisition
+
+A lexical load and TDZ guard on the iterable can share a checked native
+GetValue action. In the original graph the guard has its own exceptional
+edge into the same transparent forwarding handler as enumeration
+acquisition. The recovery verifier resolves that member to its existing
+action region, checks the live current action and its actual throw
+destination, and records the group's source evaluation point for the raw
+edge. The existing same-payload and termination proofs still cover the
+entire forwarding region. A missing action, different throw destination
+or intervening finalizer invalidates the proof. Each raw forwarding edge
+uses one indexed action lookup.

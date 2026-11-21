@@ -11701,3 +11701,18 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   工作树均于第 1139 行失败。日志位于上述验证目录的
   `native-fallback-node.log`、`native-fallback-tests.log` 和
   `literal_plan_primary_baseline.log`。
+
+## renderersManager 的 for-in 获取前读取（2026-11-21）
+
+- 原始顺序第 134 条 renderersManager（3567855）现完整输出。方法
+  3568090 报于 PC 34，实际缺失的是 PC 28 的 TDZ guard 在透明重抛
+  路径中的源动作。原词法加载和守卫已由同一个 GetValue 负责。恢复验证
+  现在引用该已验证动作，保留原始边、异常目标及求值点。
+- 第 131–137 条 Release 定向批次由 5 条完整增至 6 条。其余六条清单
+  项一致，原有源码及方法和入口位置逐字节一致，六份 mjs 通过语法检查。
+  证据目录为 `build/review/ordered-worktrees/after-config/build/review/record-134/`，
+  比较文件为 `neighbors-final-comparison.json`。
+- O0/O2 配对样例通过 50 组 Node 对照并识别仅枚举自有键的负面变体。
+  独立验证在 O0、O2 和真实记录上拒绝缺少组合动作、异常目标变化、加入
+  finalizer、缺少原始成员四类变体。相关 CTest 11 项通过。依赖样本
+  目录的 CLI 测试使用主工作区的实际样本路径后通过。
