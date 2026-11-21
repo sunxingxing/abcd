@@ -170,6 +170,23 @@ carried slot. Source admission still requires exact snapshot/restore placement,
 guard dispatch and closure-write ownership for those paths. The experiment
 is archived under `build/review/codex-array-continuation/source-carry-probe/`.
 
+For a guarded value used as a call argument, the guard must stay after the
+original property lookup and earlier argument evaluations. A second probe
+places the native TDZ in the guarded expression itself. A named class expression
+whose heritage reads its own still-uninitialized binding raises TDZ during
+heritage evaluation. The JS probe preserves lookup, receiver, earlier arguments
+and returning value identity. The pinned SDK emits the original named Hole
+throw at that position in O0 and O2, and the expression form also passes all
+2,560 late-capture comparisons. Source planning would require the original
+guard spelling to be a valid binding in the output language and must verify
+that the guard remains at the exact argument position. The probe covers JS.
+
+The original 212 method's environment token at PC 2977 joins initial
+allocation PC 2973 with the replacement at PC 3146. The replacement also
+reaches the catch-side token join at PC 3171. Source activation must check the
+catch path as well as the loop re-entry path. The raw join witness is recorded
+in `source-carry-probe/record-212-generation-join.log`.
+
 Nested iterator-close completion ports, including the service and DataDriver
 records, are separate work. No iterator ownership or completion policy is
 changed here.
