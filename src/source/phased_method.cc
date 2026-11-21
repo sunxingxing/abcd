@@ -687,23 +687,23 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
       auto retry_scan=std::get<IteratorProtocolScan>(std::move(scanned));
       quota.Admit(retry_scan.retained_bytes);quota.Step(retry_scan.work);
-      auto derived=DeriveCompletionPorts(body,binding->header.profile,imported.graph,input,regions,
+      auto derived=VerifiedCompletionPorts::Build(body,binding->header.profile,imported.graph,input,regions,
           retry_keys,retry_scan,original,quota.Remaining(),context.Identity().contract);
       if(const auto* error=std::get_if<CompletionPortFailure>(&derived)) {
         return stop(*error);
       }
-      auto ports=std::get<CompletionPorts>(std::move(derived));
-      quota.Admit(ports.allocated_bytes);quota.Step(ports.work);
-      auto evidence=quota.Shared<CompletionPorts>(std::move(ports));
+      const auto& ports = std::get<VerifiedCompletionPorts>(derived);
+      quota.Admit(ports.AllocatedBytes()); quota.Step(ports.Work());
       auto analyzed=AnalyzeCloseCompletion(body,binding->header.profile,imported.graph,input,regions,
-          retry_keys,retry_scan,quota.Remaining(),context.Identity().contract,evidence);
+          retry_keys,retry_scan,quota.Remaining(),context.Identity().contract,ports.Ports(),
+          CompletionReplay::kAllProtocols,&ports);
       if(const auto* error=std::get_if<CloseCompletionFailure>(&analyzed)) {
         return stop(CompletionPortFailure{CompletionPortError::kCorrespondence,{},{},*error});
       }
       auto summary=std::get<CloseCompletionSummary>(std::move(analyzed));
       RetainCloseSummary(quota,summary);quota.Step(summary.work);
       auto sealed=VerifyProtocolRegionOwnership(body,binding->header.profile,imported.graph,input,regions,
-          std::move(retry_keys),std::move(retry_scan),std::move(summary),quota.Remaining(),context.Identity().contract);
+          std::move(retry_keys),std::move(retry_scan),std::move(summary),quota.Remaining(),context.Identity().contract,&ports);
       if(const auto* error=std::get_if<CloseCompletionFailure>(&sealed)) {
         return stop(CompletionPortFailure{CompletionPortError::kCoverage,{},{},*error});
       }
@@ -850,7 +850,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     if(protocols) {
       const auto copy=[&](const auto& from,auto& to){using T=typename std::decay_t<decltype(to)>::value_type;quota.Admit(from.size(),sizeof(T));quota.Step(from.size());to.reserve(from.size());quota.Admit(to.capacity()-from.size(),sizeof(T));to.assign(from.begin(),from.end());};
       protocol_body.emplace();copy(body.instructions,protocol_body->instructions);copy(body.tries,protocol_body->tries);copy(body.handlers,protocol_body->handlers);
-      protocols->retained_body_.emplace(*protocol_body);
+      // The incoming body is borrowed only during preparation. Once this
+      // capsule is published, accept only the copy owned by its const Storage.
+      protocols->body_ = VerifiedProtocolRegionOwnership::BodyIdentity(*protocol_body);
     }
     if(!omission_refusal && input_gap)
       omission_refusal=quota.Shared<PhasedOmissionRefusal>(*input_gap);

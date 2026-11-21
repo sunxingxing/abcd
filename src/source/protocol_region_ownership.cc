@@ -17,13 +17,13 @@ bool VerifiedProtocolRegionOwnership::MatchesPrepared(const abc::MethodBody& bod
     const analysis::ValueProgram& graph, const analysis::PhasedValueInput& input, const ExceptionPlan& plan) const {
   if (!prepared_) return false;
   const BodyIdentity source(body);
-  return (body_ == source || retained_body_ == source) && input_ == InputIdentity(graph, input, plan);
+  return body_ == source && input_ == InputIdentity(graph, input, plan);
 }
 std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
     const abc::MethodBody& body, abc::ProfileId profile, const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input, const ExceptionPlan& plan, IteratorKeys keys,
     IteratorProtocolScan scan, CloseCompletionSummary summary,
-    analysis::SemanticBudget budget, SourceContract contract) {
+    analysis::SemanticBudget budget, SourceContract contract, const VerifiedCompletionPorts* verified_ports) {
   using namespace analysis;
   try {
     // This stage intentionally requires the external-Hole premise. Earlier
@@ -95,7 +95,7 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
           return obligation.missing.value_or(CloseCompletionFailure{CloseCompletionError::kOwnership,e.protocol,e.read});
       }
     }
-    auto checked = VerifyCloseCompletion(body, profile, graph, input, plan, keys, scan, summary, quota.Remaining(), contract);
+    auto checked = VerifyCloseCompletion(body, profile, graph, input, plan, keys, scan, summary, quota.Remaining(), contract, verified_ports);
     if (const auto* failure = std::get_if<CloseCompletionFailure>(&checked)) return *failure;
     quota.Work(std::get<std::uint64_t>(checked));
     return VerifiedProtocolRegionOwnership(std::move(summary), std::move(keys), std::move(scan),

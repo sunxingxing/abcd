@@ -7,6 +7,7 @@
 
 namespace abcd::source {
 struct CompletionPorts;
+class VerifiedCompletionPorts;
 // These are separate obligations: a priority fact never grants region ownership.
 enum class CloseObligation : std::uint8_t {
   kGuard, kReference, kPriority, kOwnership, kNested, kCount
@@ -142,13 +143,15 @@ struct CloseCompletionSummary {
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
     const IteratorProtocolScan&, analysis::SemanticBudget = {}, SourceContract = kSourceContract,
-    std::shared_ptr<const CompletionPorts> = {}, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits);
+    std::shared_ptr<const CompletionPorts> = {}, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits,
+    const VerifiedCompletionPorts* = nullptr);
 // Revalidates entries using A3a's backwards proof, recomputes raw membership,
 // references and the exit relation from immutable inputs. Supplied flags,
 // members, omissions and telemetry are never inputs to discovery.
 [[nodiscard]] std::variant<std::uint64_t, CloseCompletionFailure> VerifyCloseCompletion(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
-    const IteratorProtocolScan&, const CloseCompletionSummary&, analysis::SemanticBudget = {}, SourceContract = kSourceContract);
+    const IteratorProtocolScan&, const CloseCompletionSummary&, analysis::SemanticBudget = {}, SourceContract = kSourceContract,
+    const VerifiedCompletionPorts* = nullptr);
 }  // namespace abcd::source
 #endif

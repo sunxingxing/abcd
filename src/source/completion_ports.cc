@@ -10,6 +10,7 @@
 #include <tuple>
 
 #include "exception_topology.h"
+#include "abcd/analysis/detail/prepaid_shared.h"
 
 namespace abcd::source {
 namespace {
@@ -158,11 +159,16 @@ std::size_t Retained(const CloseEntries& s) {
     bytes += Bytes(c.entries) + Bytes(c.exits) + Bytes(c.relation.arrivals) + Bytes(c.relation.leaving);
   return bytes;
 }
-CompletionPorts Build(const abc::MethodBody& body, abc::ProfileId profile,
+struct OriginalCompletionFacts {
+  CloseCompletionSummary summary;
+  CloseEntries entries;
+};
+CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
     const ValueProgram& graph, const PhasedValueInput& input,
     const ExceptionPlan& plan, const IteratorKeys& keys,
     const IteratorProtocolScan& scan, const ExceptionControlRegionFailure& refused,
-    SemanticBudget budget, SourceContract contract, bool verification) {
+    SemanticBudget budget, SourceContract contract, bool verification,
+    std::optional<OriginalCompletionFacts>* shared_facts) {
   MethodPerformanceScope performance(MethodPhase::kPortSolve);
   if (performance) performance.Analysis(ProtocolPerformanceInput(graph, input,
       CompletionReplay::kAllProtocols, refused.region, &refused.exits), verification);
@@ -206,34 +212,50 @@ CompletionPorts Build(const abc::MethodBody& body, abc::ProfileId profile,
         r.role == IteratorRegionRole::kReturnProtection;
   }
   Need(covered, Error::kCoverage);
-  auto analyzed = AnalyzeCloseCompletion(body, profile, graph, input, plan,
-      keys, scan, q.Remaining(), contract,{},CompletionReplay::kAllProtocols);
-  if (const auto* f = std::get_if<CloseCompletionFailure>(&analyzed))
-    throw CompletionPortFailure{Cause(f->kind, Error::kPriority),{},{},*f};
-  const auto& summary = std::get<CloseCompletionSummary>(analyzed);
-  q.Step(summary.work);
-  // Diagnostic buffers remain alive during the reverse verifier. The peak
-  // includes delegated temporary grants, which have already been released.
-  q.Admit(Retained(summary));
-  const auto checked = VerifyCloseCompletion(body, profile, graph, input, plan,
-      keys, scan, summary, q.Remaining(), contract);
-  if (const auto* f = std::get_if<CloseCompletionFailure>(&checked))
-    throw CompletionPortFailure{Cause(f->kind, Error::kCorrespondence)};
-  q.Step(std::get<std::uint64_t>(checked));
-  for (const auto& e : summary.entries) {
-    q.Step();
-    for (const auto obligation : {CloseObligation::kGuard,
-        CloseObligation::kReference, CloseObligation::kPriority}) {
-      const auto& fact = e.obligations[static_cast<std::size_t>(obligation)];
-      Need(fact.state == CloseProofState::kVerified && !fact.missing, Error::kPriority);
+  const auto check_obligations = [&](const CloseCompletionSummary& summary) {
+    for (const auto& entry : summary.entries) {
+      q.Step();
+      for (const auto obligation : {CloseObligation::kGuard, CloseObligation::kReference,
+                                    CloseObligation::kPriority}) {
+        const auto& fact = entry.obligations[static_cast<std::size_t>(obligation)];
+        Need(fact.state == CloseProofState::kVerified && !fact.missing, Error::kPriority);
+      }
     }
+  };
+  std::optional<OriginalCompletionFacts> local;
+  auto& facts = shared_facts ? *shared_facts : local;
+  if (!facts) {
+    auto analyzed = AnalyzeCloseCompletion(body, profile, graph, input, plan,
+        keys, scan, q.Remaining(), contract, {}, CompletionReplay::kAllProtocols);
+    if (const auto* f = std::get_if<CloseCompletionFailure>(&analyzed))
+      throw CompletionPortFailure{Cause(f->kind, Error::kPriority), {}, {}, *f};
+    auto& summary = std::get<CloseCompletionSummary>(analyzed);
+    q.Step(summary.work);
+    q.Admit(Retained(summary));
+    const auto checked = VerifyCloseCompletion(body, profile, graph, input, plan,
+        keys, scan, summary, q.Remaining(), contract);
+    if (const auto* f = std::get_if<CloseCompletionFailure>(&checked))
+      throw CompletionPortFailure{Cause(f->kind, Error::kCorrespondence)};
+    q.Step(std::get<std::uint64_t>(checked));
+    check_obligations(summary);
+    auto derived = DeriveCloseEntries(body, profile, graph, input, plan, keys, scan,
+        q.Remaining(), CompletionReplay::kAllProtocols);
+    if (const auto* f = std::get_if<CloseEntryFailure>(&derived))
+      throw CompletionPortFailure{f->kind == CloseEntryError::kResourceLimit ? Error::kResourceLimit :
+          f->kind == CloseEntryError::kWorkLimit ? Error::kWorkLimit : Error::kEntry};
+    auto& closes = std::get<CloseEntries>(derived);
+    q.Step(closes.work);
+    q.Admit(Retained(closes));
+    facts.emplace(OriginalCompletionFacts{std::move(summary), std::move(closes)});
+  } else {
+    // During the independent port projection the first result and the
+    // original facts remain live within the same method allowance.
+    q.Admit(Retained(facts->summary));
+    q.Admit(Retained(facts->entries));
+    check_obligations(facts->summary);
   }
-  auto derived = DeriveCloseEntries(body, profile, graph, input, plan, keys, scan, q.Remaining(),CompletionReplay::kAllProtocols);
-  if (const auto* f = std::get_if<CloseEntryFailure>(&derived))
-    throw CompletionPortFailure{f->kind == CloseEntryError::kResourceLimit ? Error::kResourceLimit :
-        f->kind == CloseEntryError::kWorkLimit ? Error::kWorkLimit : Error::kEntry};
-  const auto& closes = std::get<CloseEntries>(derived);
-  q.Step(closes.work); q.Admit(Retained(closes));
+  const auto& summary = facts->summary;
+  const auto& closes = facts->entries;
   out.activation=original->exception_region;
   for (std::uint32_t r = 0; r < plan.regions.size(); ++r) {
     q.Step(); const auto parent = Context(plan.layout.regions[r].parent);
@@ -465,8 +487,9 @@ std::variant<CompletionPorts, CompletionPortFailure> RunCompletionPorts(
     const abc::MethodBody& b, abc::ProfileId p, const ValueProgram& g,
     const PhasedValueInput& in, const ExceptionPlan& r, const IteratorKeys& k,
     const IteratorProtocolScan& s, const ExceptionControlRegionFailure& f,
-    SemanticBudget budget, SourceContract contract, bool verification) {
-  try { return Build(b,p,g,in,r,k,s,f,budget,contract,verification); }
+    SemanticBudget budget, SourceContract contract, bool verification,
+    std::optional<OriginalCompletionFacts>* shared_facts = nullptr) {
+  try { return Project(b,p,g,in,r,k,s,f,budget,contract,verification,shared_facts); }
   catch (const CompletionPortFailure& error) { return error; }
   catch (const ControlError error) { return CompletionPortFailure{error == ControlError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit}; }
   catch (const ExceptionControlError) { return CompletionPortFailure{Error::kProtection}; }
@@ -481,16 +504,9 @@ std::variant<CompletionPorts, CompletionPortFailure> DeriveCompletionPorts(
     SemanticBudget budget, SourceContract contract) {
   return RunCompletionPorts(b,p,g,in,r,k,s,f,budget,contract,false);
 }
-std::variant<std::uint64_t, CompletionPortFailure> VerifyCompletionPorts(
-    const abc::MethodBody& b, abc::ProfileId p, const ValueProgram& g,
-    const PhasedValueInput& in, const ExceptionPlan& r, const IteratorKeys& k,
-    const IteratorProtocolScan& s, const CompletionPorts& supplied,
-    SemanticBudget budget, SourceContract contract) {
-  const ExceptionControlRegionFailure original{ExceptionControlError::kMultipleExits,
-      supplied.refused_region, supplied.refused_exits,supplied.activation};
-  auto built = RunCompletionPorts(b,p,g,in,r,k,s,original,budget,contract,true);
-  if (const auto* error = std::get_if<CompletionPortFailure>(&built)) return *error;
-  const auto& expected = std::get<CompletionPorts>(built);
+namespace {
+std::variant<std::uint64_t, CompletionPortFailure> VerifyProjection(const CompletionPorts& supplied,
+    const CompletionPorts& expected, SemanticBudget budget) {
   const auto fail = [](Error e) { return CompletionPortFailure{e}; };
   const auto cost = supplied.protection.size() + supplied.contexts.size() + supplied.wrappers.size() +
       supplied.range_members.size()+supplied.entries.size() + supplied.exits.size() + supplied.resumes.size() + supplied.members.size() + supplied.definitions.size() + supplied.payloads.size()+supplied.first_exit.size()+supplied.order.size()+supplied.gates.size()+supplied.closed.size()+supplied.qualified.size()+supplied.transitions.size()+supplied.roots.size();
@@ -506,6 +522,68 @@ std::variant<std::uint64_t, CompletionPortFailure> VerifyCompletionPorts(
   if(supplied.first_exit!=expected.first_exit || supplied.order!=expected.order || supplied.closed!=expected.closed || supplied.qualified!=expected.qualified || supplied.transitions!=expected.transitions || supplied.roots!=expected.roots)return fail(Error::kOrder);
   if (supplied.resumes != expected.resumes || supplied.members != expected.members || supplied.range_members!=expected.range_members) return fail(Error::kCoverage);
   return expected.work + cost;
+}
+}  // namespace
+std::variant<std::uint64_t, CompletionPortFailure> VerifyCompletionPorts(
+    const abc::MethodBody& b, abc::ProfileId p, const ValueProgram& g,
+    const PhasedValueInput& in, const ExceptionPlan& r, const IteratorKeys& k,
+    const IteratorProtocolScan& s, const CompletionPorts& supplied,
+    SemanticBudget budget, SourceContract contract) {
+  const ExceptionControlRegionFailure original{ExceptionControlError::kMultipleExits,
+      supplied.refused_region, supplied.refused_exits,supplied.activation};
+  auto built = RunCompletionPorts(b,p,g,in,r,k,s,original,budget,contract,true);
+  if (const auto* error = std::get_if<CompletionPortFailure>(&built)) return *error;
+  const auto& expected = std::get<CompletionPorts>(built);
+  return VerifyProjection(supplied, expected, budget);
+}
+
+VerifiedCompletionPorts::VerifiedCompletionPorts(std::shared_ptr<const CompletionPorts> ports,
+    const abc::MethodBody& body, abc::ProfileId profile, const ValueProgram& graph,
+    const PhasedValueInput& input, const ExceptionPlan& plan, const IteratorKeys& keys,
+    const IteratorProtocolScan& scan, SourceContract contract, std::size_t bytes, std::uint64_t work)
+    : ports_(std::move(ports)), body_(body), input_(graph, input, plan), profile_(profile),
+      contract_(contract), key_uses_(keys.uses.data()), candidates_(scan.candidates.data()),
+      regions_(scan.regions.data()), bytes_(bytes), work_(work) {}
+bool VerifiedCompletionPorts::Matches(const CompletionPorts& ports, const abc::MethodBody& body,
+    abc::ProfileId profile, const ValueProgram& graph, const PhasedValueInput& input, const ExceptionPlan& plan,
+    const IteratorKeys& keys, const IteratorProtocolScan& scan, SourceContract contract) const {
+  return ports_.get() == &ports && ports.method == keys.method && ports.method == scan.method &&
+      profile_ == profile && contract_ == contract && body_ == VerifiedProtocolRegionOwnership::BodyIdentity(body) &&
+      input_ == VerifiedProtocolRegionOwnership::InputIdentity(graph, input, plan) &&
+      key_uses_ == keys.uses.data() && candidates_ == scan.candidates.data() && regions_ == scan.regions.data();
+}
+std::variant<VerifiedCompletionPorts, CompletionPortFailure> VerifiedCompletionPorts::Build(
+    const abc::MethodBody& body, abc::ProfileId profile, const ValueProgram& graph,
+    const PhasedValueInput& input, const ExceptionPlan& plan, const IteratorKeys& keys,
+    const IteratorProtocolScan& scan, const ExceptionControlRegionFailure& refused,
+    SemanticBudget budget, SourceContract contract) {
+  try {
+    std::optional<OriginalCompletionFacts> original;
+    auto proposed = RunCompletionPorts(body, profile, graph, input, plan, keys, scan,
+        refused, budget, contract, false, &original);
+    if (const auto* failure = std::get_if<CompletionPortFailure>(&proposed)) return *failure;
+    auto& ports = std::get<CompletionPorts>(proposed);
+    const auto verification_budget = SemanticBudget{budget.bytes - ports.allocated_bytes, budget.work - ports.work};
+    const ExceptionControlRegionFailure activation{ExceptionControlError::kMultipleExits,
+        ports.refused_region, ports.refused_exits, ports.activation};
+    const auto checked = [&]() -> std::variant<std::uint64_t, CompletionPortFailure> {
+      const auto rebuilt = RunCompletionPorts(body, profile, graph, input, plan, keys, scan,
+          activation, verification_budget, contract, true, &original);
+      if (const auto* failure = std::get_if<CompletionPortFailure>(&rebuilt)) return *failure;
+      return VerifyProjection(ports, std::get<CompletionPorts>(rebuilt), verification_budget);
+    }();
+    if (const auto* failure = std::get_if<CompletionPortFailure>(&checked)) return *failure;
+    original.reset();
+    const auto work = ports.work + std::get<std::uint64_t>(checked);
+    const auto retained = ports.allocated_bytes;
+    detail::IdfScratch memory{budget.bytes - retained};
+    std::size_t bytes = 0;
+    auto frozen = std::allocate_shared<const CompletionPorts>(
+        detail::PrepaidSharedAllocator<CompletionPorts>{memory, bytes}, std::move(ports));
+    return VerifiedCompletionPorts(std::move(frozen), body, profile, graph, input, plan, keys, scan,
+        contract, retained + bytes, work);
+  } catch (const std::bad_alloc&) { return CompletionPortFailure{Error::kResourceLimit}; }
+  catch (const std::length_error&) { return CompletionPortFailure{Error::kResourceLimit}; }
 }
 std::optional<CompletionPortError> CompletionPortLimit(const CompletionPortFailure& failure) {
   return LimitCause(failure);
