@@ -76,7 +76,7 @@
 - 每条 `big.abc` 问题在选定修复前须审视根因、类似场景及统一方案的可扩展性，
   包括语义、所有权和资源问题。在负责该约束的公共机制中修复，用同根因变体和
   行为应当不同的相似反例验证，记录方案的适用前提、已验证和待验证场景。规则见
-  [AGENTS.md §1a](../../../AGENTS.md#required-generality-review-for-bigabc-fixes)。
+  [AGENTS.md §1a](../../../AGENTS.md#required-generality-review-for-every-bigabc-issue)。
 - 按 big.abc 原始 record 实体偏移递增处理。当前引擎重跑最前 20 条。
   旧版首条失败为 AppInit（3501660）。方法 3502445 在标量初始化后建立
   词法环境，原始 PC 8 被误拒。异步前奏证明现在按原序识别私有环境创建
