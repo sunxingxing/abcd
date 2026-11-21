@@ -8,9 +8,9 @@ using namespace abcd;
 using namespace abcd::source;
 using namespace abcd::analysis;
 namespace {
-abc::MethodBody Body(unsigned n=0) {
+abc::MethodBody WithPrelude(std::vector<std::uint8_t> bytes) {
   const auto op=[](abc::Opcode v){return static_cast<std::uint8_t>(v);};
-  std::vector<std::uint8_t> bytes(n,op(abc::Opcode::kNOP));
+  const auto n = static_cast<std::uint32_t>(bytes.size());
   bytes.insert(bytes.end(),{op(abc::Opcode::kASYNCFUNCTIONENTER),op(abc::Opcode::kSTA_V8),0,
     op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kASYNCFUNCTIONRESOLVE_V8),0,
     op(abc::Opcode::kRETURN),op(abc::Opcode::kSTA_V8),1,
@@ -18,6 +18,9 @@ abc::MethodBody Body(unsigned n=0) {
   auto body=test::Body(bytes);abc::TryRegion region;region.offset={n+3};region.length=4;region.handler_count=1;
   abc::CatchHandler handler;handler.offset={n+7};handler.length=5;
   body.tries={region};body.handlers={handler};return body;
+}
+abc::MethodBody Body(unsigned n=0) {
+  return WithPrelude(std::vector<std::uint8_t>(n, static_cast<std::uint8_t>(abc::Opcode::kNOP)));
 }
 const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,1,{}));
 AsyncCompletion Run(const abc::MethodBody& body,std::size_t bytes=SemanticBudget{}.bytes) {
@@ -67,6 +70,32 @@ int main() {
   static_assert(static_cast<unsigned>(FunctionEmitError::kKind)==1);
   static_assert(static_cast<unsigned>(FunctionEmitError::kResourceLimit)==6);
   test::Check(std::holds_alternative<abc::MethodBody>(Run(Body())));
+  {
+    const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
+    const auto body = WithPrelude({op(abc::Opcode::kLDAI_IMM32), 7, 0, 0, 0,
+        op(abc::Opcode::kSTA_V8), 2, op(abc::Opcode::kNEWLEXENV_IMM8), 1,
+        op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0});
+    std::vector<abc::CodeOffset> origins;
+    const auto prove = [&](const abc::MethodBody& candidate, ResourceFailureScope resources) {
+      return ProveAsyncCompletion(candidate, frame, SemanticBudget{}.bytes, &origins, nullptr,
+          abc::ProfileId::kDynamic1206, resources);
+    };
+    const auto accepted = prove(body, ResourceFailureScope::kExcluded);
+    const auto* normalized = std::get_if<abc::MethodBody>(&accepted);
+    test::Check(normalized && origins.size() == normalized->instructions.size());
+    for (std::size_t i = 0; i < 5; ++i) {
+      test::Check(origins[i] == body.instructions[i].offset);
+      test::Check(normalized->instructions[i].decoded.opcode == body.instructions[i].decoded.opcode);
+    }
+    const auto observable = std::get<AsyncCompletionFailure>(prove(body, ResourceFailureScope::kObservable));
+    test::Check(observable.async.check == AsyncCompletionCheck::kPreludeEffects &&
+        observable.async.location.pc == body.instructions[2].offset);
+    auto touches_promise = body;
+    touches_promise.instructions[1].decoded.operands[0].raw_bits = 0;
+    const auto reserved = std::get<AsyncCompletionFailure>(prove(touches_promise, ResourceFailureScope::kExcluded));
+    test::Check(reserved.async.check == AsyncCompletionCheck::kPromisePreludeUse &&
+        reserved.async.location.pc == body.instructions[1].offset);
+  }
   auto input=Body();input.tries.clear();
   test::Check(std::get<AsyncCompletionFailure>(Run(input)).async.check==AsyncCompletionCheck::kInput);
   input=Body();input.instructions[0].decoded.opcode=abc::Opcode::kASYNCFUNCTIONREJECT_V8;

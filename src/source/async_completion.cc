@@ -191,28 +191,31 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
   std::size_t enter = 0;
   // NOPs carry no semantics; leading ones stay in the normalized prefix.
   while (enter < sites.size() && sites[enter].decoded.opcode == Opcode::kNOP) ++enter;
-  // v7 NEWLEXENV[WITHNAME] allocates VM-only state before promise creation.
-  // Keep it in normalized IR; only OOM timing is excluded by the contract.
-  bool lexical_prelude = false;
-  if (enter < sites.size() && AllowsLexicalPrelude(profile, resources) &&
-      std::holds_alternative<analysis::PushEnvironment>(
-          analysis::LiftLexicalInstruction(sites[enter].decoded, frame.registers))) {
-    ++enter;
-    lexical_prelude = true;
-  }
   // Function instantiation before ASYNCFUNCTIONENTER is retained verbatim in
   // the normalized prefix. Admit it by its typed semantics, not by opcode
   // layout: every instruction must lift through the common lifter, cannot
   // throw or transfer control, and is either an effect-free no-op/scalar
-  // assignment (register/acc copy or constant) or, with the fresh environment
-  // above, a depth-0 store into it (e.g. a captured parameter). No user code,
+  // assignment (register/acc copy or constant) or, with a fresh environment,
+  // a depth-0 store into it (e.g. a captured parameter). No user code,
   // heap access or throw precedes the promise. Promise storage is checked once
   // its register is known.
   const auto prefix_begin = enter;
+  const bool allocation_only = AllowsLexicalPrelude(profile, resources);
+  bool lexical_prelude = false;
   while (enter < sites.size() &&
          sites[enter].decoded.opcode != Opcode::kASYNCFUNCTIONENTER) {
     const auto lifted = analysis::LiftSemanticInstruction(sites[enter], profile, frame.registers, &frame);
     const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+    const auto control = abc::GetControlTransfer(sites[enter].decoded.opcode);
+    // The fresh frame may be preceded by scalar initialization. Its position
+    // is preserved; stores are admitted only after that frame exists.
+    if (allocation_only && !lexical_prelude && instruction &&
+        std::holds_alternative<analysis::PushEnvironment>(instruction->operation) &&
+        control == abc::ControlTransfer::kFallthrough) {
+      lexical_prelude = true;
+      ++enter;
+      continue;
+    }
     // A hoisted function declaration (DEFINEFUNC) is created before the
     // promise in Ark, after it in the spec (EvaluateAsyncFunctionBody runs
     // FunctionDeclarationInstantiation after NewPromiseCapability). Creation
@@ -224,23 +227,23 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     const auto* creation = instruction ? std::get_if<analysis::FunctionCreation>(&instruction->operation) : nullptr;
     const bool hoisted = creation && creation->kind == analysis::CreationKind::kFunction &&
         creation->home_object == analysis::HomeObjectInput::kCurrentFunction &&
-        AllowsLexicalPrelude(profile, resources) &&
+        allocation_only &&
         (static_cast<std::uint16_t>(instruction->effects.normal) & ~static_cast<std::uint16_t>(kCreationReads)) == 0 &&
         (static_cast<std::uint16_t>(instruction->effects.before_throw) & ~static_cast<std::uint16_t>(kCreationReads)) == 0 &&
-        abc::GetControlTransfer(sites[enter].decoded.opcode) == abc::ControlTransfer::kFallthrough;
+        control == abc::ControlTransfer::kFallthrough;
     if (hoisted) { ++enter; continue; }
     // GETUNMAPPEDARGS likewise: Ark snapshots the actual argument slots before
     // the promise, the spec in FunctionDeclarationInstantiation after it. It
     // runs no user code; its only throw is the same excluded allocation failure.
     constexpr auto kSnapshotReads = analysis::LanguageEffect::kArgumentsRead | analysis::LanguageEffect::kAllocation;
     const bool arguments = instruction && std::holds_alternative<analysis::ArgumentSnapshot>(instruction->operation) &&
-        AllowsLexicalPrelude(profile, resources) &&
+        allocation_only &&
         (static_cast<std::uint16_t>(instruction->effects.normal) & ~static_cast<std::uint16_t>(kSnapshotReads)) == 0 &&
         (static_cast<std::uint16_t>(instruction->effects.before_throw) & ~static_cast<std::uint16_t>(kSnapshotReads)) == 0 &&
-        abc::GetControlTransfer(sites[enter].decoded.opcode) == abc::ControlTransfer::kFallthrough;
+        control == abc::ControlTransfer::kFallthrough;
     if (arguments) { ++enter; continue; }
     if (!instruction || instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible ||
-        abc::GetControlTransfer(sites[enter].decoded.opcode) != abc::ControlTransfer::kFallthrough)
+        control != abc::ControlTransfer::kFallthrough)
       return fail(Check::kPreludeEffects, enter);
     const auto& operation = instruction->operation;
     const auto* store = std::get_if<analysis::LexicalStore>(&operation);
