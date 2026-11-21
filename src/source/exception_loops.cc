@@ -217,10 +217,16 @@ class Composition {
   void Route() {
     quota_.Size(destinations_, t_.blocks.size());
     quota_.Size(origins_, t_.blocks.size());
-    std::vector<std::optional<ControlNodeId>> phases;
-    quota_.Size(phases, graph_.blocks.size());
-    for(std::uint32_t n=0;n<t_.mapping.units.size();++n) {
-      quota_.Work();if(const auto* p=std::get_if<PhaseControlUnit>(&t_.mapping.units[n]))phases[p->block.value]=ControlNodeId{n};
+    quota_.Size(normal_aliases_, t_.blocks.size());
+    std::vector<std::optional<ControlNodeId>> incoming_source;
+    quota_.Size(incoming_source, t_.blocks.size());
+    for (const auto& edge : t_.edges) {
+      quota_.Work();
+      const auto* port = std::get_if<TryExitUnit>(&t_.mapping.units[edge.target.value]);
+      if (!port || !std::holds_alternative<EdgeId>(port->source)) continue;
+      auto& source = incoming_source[edge.target.value];
+      Require(!source);
+      source = edge.source;
     }
     std::vector<std::vector<bool>> abrupt;
     quota_.Size(abrupt, t_.ports.size());
@@ -251,14 +257,35 @@ class Composition {
       quota_.Work(); const auto* exit = std::get_if<TryExitUnit>(&t_.mapping.units[n]);
       if (!exit) continue;
       const auto port = Port(exit->region, exit->target);
-      if (!abrupt[exit->region.value][port]) continue;
-      destinations_[n] = t_.ports[exit->region.value][port].destination;
+      auto& completion = t_.ports[exit->region.value][port];
+      if (!abrupt[exit->region.value][port]) {
+        auto source = incoming_source[n];
+        if (const auto* child = std::get_if<TryId>(&exit->source)) {
+          const auto wrapper = t_.mapping.regions[child->value]->wrapper;
+          if (destinations_[wrapper.value] == ControlNodeId{static_cast<std::uint32_t>(n)})
+            source = ControlNodeId{wrapper.value};
+        }
+        const auto owner = source ? t_.loops.owners[source->value] : std::nullopt;
+        if (!owner || Contains(*owner, t_.loops.owners[n])) continue;
+        // Ordinary and protocol projections use the same lexical completion.
+        // Share empty normal continuations reached by loop exits in one arm.
+        // Keep ordinary arm layout and all original phi/copy edges intact.
+        auto& representative = completion.normal_exits[exit->part == CatchPart::kProtected ? 0 : 1];
+        if (representative) {
+          Require(t_.loops.owners[n] == t_.loops.owners[representative->value]);
+          normal_aliases_[n] = representative;
+          std::get<TryExitUnit>(t_.mapping.units[representative->value]).source = exit->region;
+        } else representative = ControlNodeId{static_cast<std::uint32_t>(n)};
+        continue;
+      }
+      destinations_[n] = completion.destination;
       // Preserve the actual source loop for an exit inside a nested arm loop.
       // Normal ports remain arm terminals; abrupt ports become shared transfers.
       if (const auto* edge = std::get_if<EdgeId>(&exit->source)) {
         origins_[n] = *edge;
-        const auto phase=phases[graph_.edges[edge->value].source.value];Require(phase.has_value());
-        t_.loops.owners[n] = t_.loops.owners[phase->value];
+        const auto source = incoming_source[n];
+        Require(source.has_value());
+        t_.loops.owners[n] = t_.loops.owners[source->value];
       } else {
         const auto wrapper = t_.mapping.regions[std::get<TryId>(exit->source).value]->wrapper;
         t_.loops.owners[n] = t_.loops.owners[wrapper.value];
@@ -266,15 +293,19 @@ class Composition {
     }
   }
   void Compact() {
+    const auto representative = [&](ControlNodeId id) {
+      return normal_aliases_[id.value].value_or(id);
+    };
     std::vector<std::size_t> incoming;
     std::vector<std::optional<ControlNodeId>> remap;
     quota_.Size(incoming, t_.blocks.size()); quota_.Size(remap, t_.blocks.size());
-    for (const auto& edge : t_.edges) { quota_.Work(); ++incoming[edge.target.value]; }
-    for (const auto target : destinations_) { quota_.Work(); if (target) ++incoming[target->value]; }
+    for (const auto& edge : t_.edges) { quota_.Work(); ++incoming[representative(edge.target).value]; }
+    for (const auto target : destinations_) { quota_.Work(); if (target) ++incoming[representative(*target).value]; }
     std::uint32_t count = 0;
     std::size_t arcs = t_.edges.size();
     for (std::size_t n = 0; n < remap.size(); ++n) {
       quota_.Work();
+      if (normal_aliases_[n]) continue;
       // Only unused summary ports disappear, never real bytecode phases.
       const auto* exit = std::get_if<TryExitUnit>(&t_.mapping.units[n]);
       if (exit && incoming[n] == 0 && std::holds_alternative<TryId>(exit->source)) continue;
@@ -289,6 +320,7 @@ class Composition {
       quota_.Work(); if (!remap[n]) continue;
       const auto id = *remap[n]; auto& node = nodes[id.value]; node.first_arc = {edge_count};
       const auto add = [&](ControlNodeId target, FlowEdgeKind kind, ControlArc origin) {
+        target = representative(target);
         Require(remap[target.value].has_value());
         edges[edge_count] = {id, *remap[target.value], kind, node.arc_count++}; origins[edge_count++] = origin;
       };
@@ -315,7 +347,7 @@ class Composition {
   ControlQuota& quota_;
   std::vector<std::optional<LoopId>> inherited_, headers_;
   std::vector<Interval> intervals_;
-  std::vector<std::optional<ControlNodeId>> destinations_;
+  std::vector<std::optional<ControlNodeId>> destinations_, normal_aliases_;
   std::vector<std::optional<EdgeId>> origins_;
 };
 }  // namespace

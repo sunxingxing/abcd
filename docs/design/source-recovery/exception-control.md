@@ -110,9 +110,10 @@ uses the existing acyclic postdominator/region discovery. The projection is a
   Original blocks retain their index prefix; no phase is merged or erased.
 - `TryControlUnit` refers to an original TryId. Its body and handler are separate
   skeleton roots; the wrapper's continuation is the common normal exit, if any.
-- `TryExitUnit` terminates a protected/handler root normally. It records its
-  original EdgeId, or the nested TryId whose wrapper continuation exits its
-  parent. This is not automatically a JS `break` and carries no instruction PC.
+- `TryExitUnit` records a region arm and its exact target phase. An occurrence
+  records an original EdgeId or the nested TryId whose wrapper continuation
+  exits its parent. A shared normal port records the region, with original
+  EdgeIds on the incoming arcs. The unit carries no instruction PC.
 - `ControlArc.edge` maps a projected edge to the original EdgeId. Absence is a
   synthetic wrapper continuation. Raising edges are never included among normal
   arcs: their dispatch, operation, and catch payload remain in `ExceptionPlan`.
@@ -158,10 +159,17 @@ wrapper through this index, or terminates at a checked region-exit unit. This
 avoids walking every ancestor for every edge and correctly handles nested
 regions sharing a protected entry. An arbitrary jump into a region is refused.
 
-Run the existing reverse-topological postdominator recurrence with binary-lifted
-LCA on the projected forest. Existing normal CFG/natural-loop paths are not
-replaced. Projected cycles currently return `kCycle`; future loop integration
-must prove transfers across try boundaries instead of dropping backedges.
+Natural loop discovery and lexical try ownership establish whether each port
+continues its own arm or transfers to an enclosing loop. A normal continuation
+reached by multiple loop-exit edges shares one terminal unit when the region,
+arm and exact target phase agree. This runs before the loop builder assigns
+its successor. Every incoming projected arc keeps its original edge, so phi
+assignments and other edge effects stay at the sites that execute them. The
+protected body and handler keep separate terminals even when both continue to
+the same phase. Transfers already routed to an enclosing loop retain their
+existing provenance. A linear arc census and the existing sorted target index
+serve all port occurrences. The control verifier independently rebuilds this
+projection before checking the region and loop skeleton.
 
 For I instructions, B phase blocks, E edges, and R regions, the adapter adds
 O(B + E + R) storage and O(B + E + (E + R) log(R+1)) work. With U projected units

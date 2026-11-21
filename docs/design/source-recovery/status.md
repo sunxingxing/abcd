@@ -524,6 +524,24 @@
   `ordered-400-479/408-pending-native-tests.log` 和
   `ordered-480-559/baseline/manifest.json`。
 
+## 第 485 条的共享异常区域出口（2026-11-21）
+
+- `CKPickerView`（3770861）的 `3772197` 方法在 PC 464 和 483 离开同一个
+  受保护分支，原始后继都是 PC 623。两个空出口单元被误判成循环的多个
+  后继。公共异常控制投影现在按异常区域、保护体或 handler、实际目标
+  相位识别同一普通循环后继。原始入边与各自的值传输一并保留。
+- 定向 CTest 22/22。原生投影测试覆盖 2、3、200、201、400、800 条
+  入边和同目标的独立 handler。新增 O0/O2 夹具通过 1,152 个 Node
+  对照，覆盖多条 `break`、不同值传输、跨两层循环的 `break` 和
+  `continue`、回调抛错。另一个 O2 handler 夹具仍在循环出口拒绝，
+  有一条路径先经过尚未归入循环的值传输区段。
+- 前 559 条定向复扫为 546 份完整源码、9 条仅结构、4 条拒绝。
+  原有 545 份源码和位置表逐字节一致，540 份 mjs 通过语法检查。
+  按顺序下一条是第 516 条 `CubeImageHandler`（3815082），方法 3815667
+  在 PC 461 报 `LiteralError::kObserved`，保留 `kLiteralNesting` 见证。
+  证据见 `ordered-480-559/final-prefix559-comparison.log`、
+  `485-final-tests.log` 和 `485-final-compiled-tests.log`。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的

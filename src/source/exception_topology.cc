@@ -458,7 +458,7 @@ class Projection {
         Error::kCrossEntry);
     Require(unit_count_ < result_.mapping.units.size(), Error::kResourceLimit);
     const ControlId id{unit_count_++};
-    result_.mapping.units[id.value] = TryExitUnit{scope->region, *source, block};
+    result_.mapping.units[id.value] = TryExitUnit{scope->region, scope->part, *source, block};
     result_.owners[id.value] = scope->region;
     return id;
   }
