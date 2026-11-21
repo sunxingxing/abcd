@@ -13,7 +13,8 @@ void Require(bool condition, TreeFlowError error) { if (!condition) throw error;
 TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, const FunctionTree& tree, TreeFlow& flow,
     std::vector<std::uint8_t>& declared, std::vector<std::uint8_t>& assigned,
-    TreeCheckBudget& budget, const CompletionTreeView& sequences)
+    TreeCheckBudget& budget, const CompletionTreeView& sequences,
+    const ForOfExitCopies* iterator_exits)
     : graph_(graph), evaluation_(evaluation), tree_(tree), sequences_(sequences), flow_(flow),
       declared_(declared), assigned_(assigned), budget_(budget) {
   budget.Array(flow.shared_stages, evaluation.exception_emission.assignments.size());
@@ -51,6 +52,7 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
     }
     auto& copies = flow.copies[i];
     copies.incoming = bundle.incoming;
+    if (edge && iterator_exits && iterator_exits->Suppresses(*edge)) continue;
     if (evaluation.exceptions) {
       if (const auto* stage = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[i])) {
         bool ordinary=false;
@@ -432,6 +434,13 @@ void TreeEdgeFlow::ProtocolOwned(const ForOfEmissionView& view) {
     budget_.Step();const auto* id=std::get_if<analysis::EdgeId>(&evaluation_.phis->bundles[b].incoming);if(!id)continue;
     const auto& edge=graph_.edges[id->value];
     if(!view.close_blocks[edge.source.value] && !view.close_blocks[edge.target.value])continue;
+    if (view.exit_copies.Placement(*id) == ForOfCopyPlacement::kAfterClose) {
+      Require(visited_[b], TreeFlowError::kSequence);
+      continue;
+    }
+    if (view.exit_copies.Suppresses(*id)) {
+      Require(!visited_[b], TreeFlowError::kSequence);
+    }
     Require(flow_.copies[b].expressions.empty() && flow_.copies[b].temporaries.empty(),TreeFlowError::kSequence);visited_[b]=1;
   }
   if(evaluation_.exceptions)for(std::size_t c=0;c<evaluation_.exceptions->commits.size();++c) {

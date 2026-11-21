@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_FOR_OF_EMISSION_H_
 #include "for_of_evaluation_plan.h"
 namespace abcd::source {
+struct EvaluationPlan;
 struct ForOfEmissionLoop {
   IteratorProtocolId protocol;
   std::optional<LoopId> loop;
@@ -27,6 +28,34 @@ struct ForOfEmissionClose {
   std::optional<ForOfExitPayload> payload;
   bool operator==(const ForOfEmissionClose&) const = default;
 };
+enum class ForOfCopyPlacement : std::uint8_t { kOriginal, kAfterClose, kEquivalentExit, kUnreachable };
+struct ForOfBreakCopies {
+  ControlId transfer;
+  analysis::EdgeId edge;
+  bool operator==(const ForOfBreakCopies&) const = default;
+};
+struct ForOfExitCopies {
+  // Per iterator, ordered from the innermost continuation outwards.
+  std::vector<std::uint32_t> offsets;
+  std::vector<ForOfBreakCopies> routes;
+  std::vector<std::optional<std::uint32_t>> transfers;
+  std::vector<ForOfCopyPlacement> edges;
+  bool operator==(const ForOfExitCopies&) const = default;
+  std::optional<std::uint32_t> Transfer(ControlId id) const {
+    return transfers.empty() ? std::nullopt : transfers[id.value];
+  }
+  ForOfCopyPlacement Placement(analysis::EdgeId edge) const {
+    return edges.empty() ? ForOfCopyPlacement::kOriginal : edges[edge.value];
+  }
+  bool Suppresses(analysis::EdgeId edge) const {
+    const auto placement = Placement(edge);
+    return placement == ForOfCopyPlacement::kEquivalentExit ||
+        placement == ForOfCopyPlacement::kUnreachable;
+  }
+  std::uint32_t First(std::uint32_t protocol) const {
+    return offsets.empty() ? 0 : offsets[protocol];
+  }
+};
 struct ForOfEmissionView {
   std::shared_ptr<const CompletionPorts> completion_ports;
   std::shared_ptr<const IteratorContinuationProof> continuations;
@@ -37,14 +66,15 @@ struct ForOfEmissionView {
   std::vector<std::optional<ForOfEmissionClose>> closes;
   std::vector<ForOfClosePort> ports;
   std::vector<std::uint8_t> close_blocks;
+  ForOfExitCopies exit_copies;
   std::size_t allocated_bytes=0, peak_bytes=0;
   std::uint64_t work=0;
 };
 std::variant<ForOfEmissionView,ForOfIterationFailure> BuildForOfEmissionView(
     const analysis::ValueProgram&,const ForOfEvaluationInput&,const ForOfEvaluationPlan&,
-    analysis::SemanticBudget = {});
+    analysis::SemanticBudget = {}, const EvaluationPlan* = nullptr);
 std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEmissionView(
     const analysis::ValueProgram&,const ForOfEvaluationInput&,const ForOfEvaluationPlan&,
-    const ForOfEmissionView&,analysis::SemanticBudget = {});
+    const ForOfEmissionView&,analysis::SemanticBudget = {}, const EvaluationPlan* = nullptr);
 }
 #endif

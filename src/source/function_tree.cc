@@ -127,7 +127,7 @@ class TreeBuilder {
         Fail(Error::kSemantics,*error,TreeObligation::kForOfCorrespondence);
       }
       Step(std::get<std::uint64_t>(checked));
-      auto view=BuildForOfEmissionView(graph_,*exceptions_->for_of,*evaluation_.for_of,{bytes_,work_});
+      auto view=BuildForOfEmissionView(graph_,*exceptions_->for_of,*evaluation_.for_of,{bytes_,work_},&evaluation_);
       if(const auto* f=std::get_if<ForOfIterationFailure>(&view)) {
         if(f->kind==ForOfIterationError::kResourceLimit)throw Error::kResourceLimit;
         if(f->kind==ForOfIterationError::kWorkLimit)throw Error::kWorkLimit;
@@ -348,6 +348,8 @@ class TreeBuilder {
     if(iteration_) {
       Grow(iteration_drafts_,iteration_->loops.size());iteration_drafts_.resize(iteration_->loops.size());
       Grow(iteration_parents_,iteration_->loops.size());iteration_parents_.resize(iteration_->loops.size());
+      Grow(exhaustion_drafts_,iteration_->loops.size());exhaustion_drafts_.resize(iteration_->loops.size());
+      Grow(break_drafts_,iteration_->exit_copies.routes.size());break_drafts_.resize(iteration_->exit_copies.routes.size());
       if(iteration_->single_pass){Grow(single_pass_statements_,iteration_->loops.size());single_pass_statements_.resize(iteration_->loops.size());}
       Grow(iteration_recorded_,graph_.ops.size());iteration_recorded_.resize(graph_.ops.size());
     }
@@ -427,7 +429,7 @@ class TreeBuilder {
         }
         if (std::holds_alternative<ControlForward>(region.synthetic)) { next = region.next; continue; }
         if (std::holds_alternative<RegionControl>(region.synthetic) || std::holds_alternative<RegionTransfer>(region.synthetic)) EmitRegion(region,task.draft);
-        else if (!std::holds_alternative<std::monostate>(region.synthetic)) EmitLoop(region, task.draft);
+        else if (!std::holds_alternative<std::monostate>(region.synthetic)) EmitLoop(*next, region, task.draft);
         else if (exceptions_) EmitExceptionUnit(*next, task.draft);
         else EmitBlock(region, task.draft, false, forward_prefixes_.empty()?0:forward_prefixes_[region.block.value].value_or(0));
         if (enumeration_ && next->value < exceptions_->control.units.size()) {
@@ -695,6 +697,12 @@ class TreeBuilder {
         (forest_.bindings.self ? 1U : 0U) + (class_input_ ? 1U : 0U);
     bool decisions = false;
     std::size_t region_prefixes = 0;
+    const auto break_scopes = iteration_ ? iteration_->exit_copies.routes.size() : 0;
+    std::size_t exhaustion_scopes = break_scopes;
+    if (iteration_) for (const auto& loop : iteration_->loops) {
+      Step();
+      exhaustion_scopes += !loop.exhaustion_only;
+    }
     for (const auto& node : control_.nodes) {
       Step();
       if (!node.decision) continue;
@@ -702,10 +710,10 @@ class TreeBuilder {
       if (!exceptions_ && node.decision->prefix == DecisionPrefix::kRegion) ++region_prefixes;
     }
     const auto scope_limit = kMaxId - kFunctionScopes - capture_scopes - module_scopes - self_scopes;
-    Require(region_prefixes <= scope_limit &&
-        control_.nodes.size() <= (scope_limit - region_prefixes) / kBranchArms,
+    Require(region_prefixes <= scope_limit && exhaustion_scopes <= scope_limit - region_prefixes &&
+        control_.nodes.size() <= (scope_limit - region_prefixes - exhaustion_scopes) / kBranchArms,
             Error::kResourceLimit);
-    const auto blocks = control_.nodes.size() * kBranchArms + region_prefixes + 1;
+    const auto blocks = control_.nodes.size() * kBranchArms + region_prefixes + exhaustion_scopes + 1;
     const auto original_controls=exceptions_?exceptions_->control.units.size():graph_.blocks.size();
     Require(original_controls<=control_.nodes.size(),Error::kControl);
     const auto synthetic = control_.nodes.size() - original_controls;
@@ -721,6 +729,8 @@ class TreeBuilder {
     Require(synthetic <= kMaxId - original_statements &&
         forest_.edge_assignments.size() <= kMaxId - original_statements - synthetic, Error::kResourceLimit);
     auto statements = original_statements + synthetic + forest_.edge_assignments.size();
+    Require(break_scopes <= kMaxId - statements, Error::kResourceLimit);
+    statements += break_scopes;
     Require(forest_.throw_assignments.size() <= kMaxId - statements, Error::kResourceLimit);
     statements += forest_.throw_assignments.size();
     Require(forest_.catch_assignments.size() <= kMaxId - statements, Error::kResourceLimit);
@@ -2121,7 +2131,7 @@ class TreeBuilder {
           const TreeOriginId origin{static_cast<std::uint32_t>(tree_.origins.size())};
           Require(tree_.origins.size()<tree_.origins.capacity(),Error::kResourceLimit);
           tree_.origins.emplace_back(EdgeOrigin{iteration_->closes[id.value]->edge});
-          Append(draft,Statement(BreakStmt{*IterationStatement(close->protocol.value)},origin));
+          Append(draft,Statement(BreakStmt{IterationBreakTarget(close->protocol.value,id)},origin));
         }
       }
       return;
@@ -2323,6 +2333,43 @@ class TreeBuilder {
     Require(iteration_->single_pass && i<single_pass_statements_.size(),Error::kControl);
     return single_pass_statements_[i];
   }
+  StmtId IterationBreakTarget(std::uint32_t i, ControlId transfer) {
+    Require(IterationStatement(i).has_value(), Error::kControl);
+    if (const auto route = iteration_->exit_copies.Transfer(transfer))
+      return drafts_[break_drafts_[*route]].statement;
+    if (const auto scope = exhaustion_drafts_[i]) return drafts_[*scope].statement;
+    return *IterationStatement(i);
+  }
+  void EmitIterationLoop(std::uint32_t i, std::size_t parent, ControlId body) {
+    Require(iteration_drafts_[i] && iteration_parents_[i] == parent && IterationStatement(i),
+        Error::kControl);
+    const auto& exits = iteration_->exit_copies;
+    const auto first = exits.First(i), end = exits.First(i + 1);
+    auto target = parent;
+    if (const auto scope = exhaustion_drafts_[i]) {
+      target = *scope;
+      Append(parent, drafts_[target].statement);
+    }
+    const auto outer = target;
+    for (auto r = end; r > first;) {
+      Step();
+      const auto inner = break_drafts_[--r];
+      Append(target, drafts_[inner].statement);
+      target = inner;
+    }
+    Append(target, *IterationStatement(i));
+    EmitEdge(iteration_->loops[i].exhausted, target);
+    // A normal completion executes its own program and skips every other
+    // continuation. A labelled break reaches its program after native close.
+    const auto loop = *IterationStatement(i);
+    for (auto r = first; r < end; ++r) {
+      Step();
+      Append(target, Statement(BreakStmt{drafts_[outer].statement}, tree_.statements[loop.value].origin));
+      target = r + 1 == end ? outer : break_drafts_[r + 1];
+      EmitEdge(exits.routes[r].edge, target);
+    }
+    tasks_.push_back({body, *iteration_drafts_[i]});
+  }
   void EmitIteration(analysis::OpId op,std::size_t draft) {
     const auto member=*evaluation_.for_of->operations[op.value];
     const auto& view=iteration_->loops[member.protocol.value];
@@ -2330,7 +2377,27 @@ class TreeBuilder {
       const auto* target=std::get_if<SymbolId>(&forest_.bindings.values[view.binding.value]);
       Require(target && forest_.operations[op.value] && !IterationStatement(member.protocol.value),Error::kBinding);
       const TreeOriginId origin{graph_.ops[op.value].origin.value};
-      const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};tree_.scopes.push_back({ScopeKind::kBlock,drafts_[draft].scope});
+      auto parent_scope = drafts_[draft].scope;
+      // The native iterator's abrupt completion leaves this enclosing block,
+      // bypassing the natural-exhaustion copies after the loop. The break
+      // still leaves the native iterator and runs its close exactly once.
+      const auto i = member.protocol.value;
+      const auto first = iteration_->exit_copies.First(i), end = iteration_->exit_copies.First(i + 1);
+      if (first != end || (!view.exhaustion_only && HasCopies(view.exhausted))) {
+        const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
+        tree_.scopes.push_back({ScopeKind::kBlock, parent_scope});
+        exhaustion_drafts_[i] = Block(scope, origin);
+        parent_scope = scope;
+      }
+      for (auto r = end; r > first;) {
+        Step();
+        const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
+        tree_.scopes.push_back({ScopeKind::kBlock, parent_scope});
+        break_drafts_[--r] = Block(scope, origin);
+        parent_scope = scope;
+      }
+      const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
+      tree_.scopes.push_back({ScopeKind::kBlock, parent_scope});
       const auto body=Block(scope,origin);
       const auto statement=Statement(ForOfStmt{*forest_.operations[op.value],*target,drafts_[body].statement},origin);
       iteration_drafts_[member.protocol.value]=body;iteration_parents_[member.protocol.value]=draft;IterationStatement(member.protocol.value)=statement;
@@ -2390,25 +2457,22 @@ class TreeBuilder {
     else tree_.origins.emplace_back(LoopOrigin{control_.loops[std::get<LoopId>(transfer.source).value].header});
     Append(draft,Statement(BreakStmt{*regions_[transfer.scope.value]},origin));
   }
-  void EmitLoop(const ControlNode& region, std::size_t draft) {
+  void EmitLoop(ControlId id, const ControlNode& region, std::size_t draft) {
     const TreeOriginId origin{static_cast<std::uint32_t>(tree_.origins.size())};
     Require(tree_.origins.size() < tree_.origins.capacity(), Error::kResourceLimit);
     if(const auto* scope=std::get_if<IteratorScopeControl>(&region.synthetic)) {
       const auto i=scope->protocol.value;
-      Require(iteration_ && iteration_->single_pass && i<iteration_->loops.size() && iteration_drafts_[i] && iteration_parents_[i]==draft && IterationStatement(i),Error::kControl);
-      if(!iteration_->loops[i].exhaustion_only)RequireNoCopies(iteration_->loops[i].exhausted);
-      Append(draft,*IterationStatement(i));EmitEdge(iteration_->loops[i].exhausted,draft);
-      tasks_.push_back({iteration_->loops[i].header,*iteration_drafts_[i]});return;
+      Require(iteration_ && iteration_->single_pass && i<iteration_->loops.size(),Error::kControl);
+      EmitIterationLoop(i,draft,iteration_->loops[i].header);
+      return;
     }
     if (const auto* wrapper = std::get_if<LoopControl>(&region.synthetic)) {
       const auto& loop = control_.loops[wrapper->loop.value];
       if(iteration_ && iteration_->wrappers[wrapper->loop.value]) {
         Require(!carried_ || carried_->LoopCells(wrapper->loop).empty(), Error::kBinding);
         const auto i=*iteration_->wrappers[wrapper->loop.value];
-        Require(iteration_drafts_[i] && iteration_parents_[i]==draft && loops_[wrapper->loop.value],Error::kControl);
-        if(!iteration_->loops[i].exhaustion_only)RequireNoCopies(iteration_->loops[i].exhausted);
-        Append(draft,*loops_[wrapper->loop.value]);EmitEdge(iteration_->loops[i].exhausted,draft);
-        tasks_.push_back({loop.body,*iteration_drafts_[i]});return;
+        EmitIterationLoop(i,draft,loop.body);
+        return;
       }
       if (enumeration_ && enumeration_->wrappers[wrapper->loop.value]) {
         Require(!carried_ || carried_->LoopCells(wrapper->loop).empty(), Error::kBinding);
@@ -2453,7 +2517,13 @@ class TreeBuilder {
     }
     const auto target = *loops_[transfer.loop.value];
     switch (transfer.kind) {
-      case LoopTransferKind::kBreak: Append(draft, Statement(BreakStmt{target}, origin)); break;
+      case LoopTransferKind::kBreak: {
+        auto exit = target;
+        if (iteration_) if (const auto native = iteration_->wrappers[transfer.loop.value])
+          exit = IterationBreakTarget(*native,id);
+        Append(draft, Statement(BreakStmt{exit}, origin));
+        break;
+      }
       case LoopTransferKind::kContinue: Append(draft, Statement(ContinueStmt{target}, origin)); break;
     }
   }
@@ -2600,7 +2670,8 @@ class TreeBuilder {
   std::optional<TreeFlow> flow_;
   TreeBuildPurpose purpose_;
   std::optional<ForOfEmissionView> iteration_;
-  std::vector<std::optional<std::size_t>> iteration_drafts_,iteration_parents_;
+  std::vector<std::optional<std::size_t>> iteration_drafts_,iteration_parents_,exhaustion_drafts_;
+  std::vector<std::size_t> break_drafts_;
   std::vector<std::optional<StmtId>> single_pass_statements_;
   std::vector<std::uint8_t> iteration_recorded_;
   std::optional<ForInEmissionView> enumeration_;

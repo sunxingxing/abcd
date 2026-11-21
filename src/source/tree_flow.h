@@ -47,6 +47,9 @@ struct ForOfTreeFlow {
   std::vector<StmtId> statements;
   std::vector<std::optional<StmtId>> closes;
   std::vector<std::optional<EnumerationControl>> controls;
+  // The enclosing block bypassed by abrupt breaks when exhaustion owns copies.
+  std::vector<std::optional<StmtId>> exhaustion_scopes;
+  std::vector<StmtId> break_scopes, exit_skips;
 };
 struct TreeFlow {
   std::vector<OriginalConcurrentNotification> notifications;

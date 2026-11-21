@@ -92,22 +92,55 @@ try {
     for(const outcome of outcomes)for(const at of [0,1,2])for(const rejected of [false,true]) {
       assert.deepEqual(await traceAsyncForOf(asyncActual,values,mode,outcome,at,rejected),await traceAsyncForOf(asyncExpected,values,mode,outcome,at,rejected),`async/${values}/${mode}/${outcome}/${at}/${rejected}`);++cases;
     }
+  async function liveout(name, exported) {
+    const output = join(root, name);
+    execFileSync(engine, [join(fixtures, name + '.abc'), output, '--value-source', '--language-source']);
+    const record = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
+    assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
+    const file = join(output, record.source);
+    execFileSync(process.execPath, ['--check', file]);
+    const original = join(fixtures, name + '.js');
+    return {
+      output, original, actual: (await import(pathToFileURL(file)))[exported],
+      expected: (await import('data:text/javascript;base64,' + readFileSync(original).toString('base64')))[exported],
+    };
+  }
+  const last = await liveout('liveout', 'scan');
+  let lastCases = 0;
+  for (const values of [[], [3], [3, 8]]) for (const mode of modes)
+    for (const outcome of outcomes) for (const at of [0, 1, 2]) {
+      assert.deepEqual(run(last.actual, values, mode, outcome, at),
+          run(last.expected, values, mode, outcome, at), `liveout/${values}/${mode}/${outcome}/${at}`);
+      ++lastCases;
+    }
+  const several = await liveout('several_breaks', 'choose');
+  const route = fn => (iterable, visit, mode) =>
+    fn(iterable, key => mode === 'break' && key === 3, (...values) => visit(values), 17, 8, 29);
+  let severalCases = 0;
+  for (const values of [[], [3], [3, 8], [3, 9, 8]]) for (const mode of ['normal', 'break'])
+    for (const outcome of outcomes) for (const at of [0, 1, 2]) {
+      assert.deepEqual(run(route(several.actual), values, mode, outcome, at),
+          run(route(several.expected), values, mode, outcome, at), `several/${values}/${mode}/${outcome}/${at}`);
+      ++severalCases;
+    }
+  cases += lastCases + severalCases;
+
   // The remaining admission limits are asserted, not counted as semantic passes.
   const gaps = {};
-  for (const name of ['liveout', 'labelled', 'nested']) {
+  for (const name of ['labelled', 'nested']) {
     const dest = join(root, name);
     execFileSync(engine, [join(fixtures, name + '.abc'), dest, '--value-source', '--language-source']);
     const record = JSON.parse(readFileSync(join(dest, 'manifest.json'))).records.find(r => r.source_status !== 2);
     assert.equal(record.source_status, 3, name);
     assert.ok(record.source_failure.causes.length > 0, name);
-    if (name === 'liveout') assert.ok(record.source_failure.causes.some(c =>
-        c.domain === 'abcd::source::TreeObligation' && c.value === 2));
-    else assert.ok(record.source_failure.causes.some(c =>
+    assert.ok(record.source_failure.causes.some(c =>
         c.domain === 'abcd::source::ExceptionControlError' && c.value === 4), name);
     gaps[name] = record.source_failure.causes;
   }
   recordNodeEvidence({abc:join(fixtures,'multi.abc'),output:out,original:join(fixtures,'multi.js'),producer:import.meta.url,cases:270,engine});
   recordNodeEvidence({abc:join(fixtures,'catch.abc'),output:caughtOut,original:join(fixtures,'catch.js'),producer:import.meta.url,cases:162,engine});
   recordNodeEvidence({abc:join(fixtures,'async.abc'),output:asyncOut,original:join(fixtures,'async.js'),producer:import.meta.url,cases:324,engine});
-  console.log(JSON.stringify({published: 3, differential_cases: cases, refused: gaps}));
+  recordNodeEvidence({abc:join(fixtures,'liveout.abc'),output:last.output,original:last.original,producer:import.meta.url,cases:lastCases,engine});
+  recordNodeEvidence({abc:join(fixtures,'several_breaks.abc'),output:several.output,original:several.original,producer:import.meta.url,cases:severalCases,engine});
+  console.log(JSON.stringify({published: 5, differential_cases: cases, refused: gaps}));
 } finally { rmSync(root, {recursive: true, force: true}); }

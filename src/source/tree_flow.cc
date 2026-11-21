@@ -188,7 +188,6 @@ class FlowCheck {
         throw Error::kSnapshot;
       }
     }
-    edges_.emplace(graph, evaluation, tree, flow_, declared_, assigned_, budget, sequences);
     for (const auto symbol : sequences.Symbols()) {
       Require(!declared_[symbol.value], Error::kPlacement);
       declared_[symbol.value] = 1;
@@ -208,7 +207,7 @@ class FlowCheck {
     }
     if(evaluation_.for_of) {
       Require(exceptions_ && exceptions_->for_of,Error::kControl);
-      auto view=BuildForOfEmissionView(graph_,*exceptions_->for_of,*evaluation_.for_of,budget_.Remaining());
+      auto view=BuildForOfEmissionView(graph_,*exceptions_->for_of,*evaluation_.for_of,budget_.Remaining(),&evaluation_);
       if(const auto* f=std::get_if<ForOfIterationFailure>(&view)) {
         if(f->kind==ForOfIterationError::kResourceLimit)throw Error::kResourceLimit;
         if(f->kind==ForOfIterationError::kWorkLimit)throw Error::kWorkLimit;
@@ -218,6 +217,9 @@ class FlowCheck {
       budget_.Array(iteration_statements_,iteration_->loops.size());budget_.Array(iteration_scopes_,iteration_->loops.size());
       flow_.for_of.emplace();budget_.Array(flow_.for_of->statements,iteration_->loops.size());budget_.Array(flow_.for_of->closes,iteration_->closes.size());
       budget_.Array(flow_.for_of->controls,flow_.controls.size());
+      budget_.Array(flow_.for_of->exhaustion_scopes,iteration_->loops.size());
+      budget_.Array(flow_.for_of->break_scopes,iteration_->exit_copies.routes.size());
+      budget_.Array(flow_.for_of->exit_skips,iteration_->exit_copies.routes.size());
       // An inner loop's exhausted edge may jump straight to the enclosing
       // loop's header: native fallthrough, spelled here as that loop's continue.
       std::vector<std::uint8_t> exhausted_edges;
@@ -310,6 +312,8 @@ class FlowCheck {
         }
       }
     }
+    edges_.emplace(graph_, evaluation_, tree_, flow_, declared_, assigned_, budget_, sequences_,
+        iteration_ ? &iteration_->exit_copies : nullptr);
     IndexPlacements();
     edges_->IndexResults();
     ModulePairs();
@@ -354,7 +358,8 @@ class FlowCheck {
                 Require(child<block.child_count,Error::kSequence);const auto statement=sequences_.Child(block.first_child+child++);
                 const auto* jump=std::get_if<BreakStmt>(&tree_.statements[statement.value].statement);
                 const auto* origin=std::get_if<EdgeOrigin>(&tree_.origins[tree_.statements[statement.value].origin.value]);
-                Require(jump && iteration_statements_[close->protocol.value] && jump->target==*iteration_statements_[close->protocol.value] && origin && origin->edge==iteration_->closes[cursor->value]->edge,Error::kPlacement);
+                Require(jump && jump->target==IterationBreakTarget(close->protocol.value,*cursor) &&
+                    origin && origin->edge==iteration_->closes[cursor->value]->edge,Error::kPlacement);
                 flow_.for_of->closes[cursor->value]=statement;
               }
             }
@@ -403,21 +408,13 @@ class FlowCheck {
         if (!std::holds_alternative<std::monostate>(node.synthetic)) {
           if(const auto* scope=std::get_if<IteratorScopeControl>(&node.synthetic)) {
             const auto i=scope->protocol.value;Require(iteration_ && iteration_->single_pass && i<iteration_statements_.size() && iteration_statements_[i],Error::kControl);
-            const auto statement=*iteration_statements_[i];const auto* syntax=std::get_if<ForOfStmt>(&tree_.statements[statement.value].statement);
-            Require(syntax && child<block.child_count && sequences_.Child(block.first_child+child++)==statement && iteration_scopes_[i]==block.scope,Error::kSequence);
-            Require(iteration_->loops[i].exhaustion_only || !edges_->HasCopies(iteration_->loops[i].exhausted),Error::kSequence);
-            edges_->Consume(iteration_->loops[i].exhausted,block,child);
-            const auto offset=cursor->value-flow_.first_control.value;flow_.controls[offset]=tree_.statements[statement.value].origin;flow_.control_statements[offset]=statement;
-            Require(pending<tasks_.size(),Error::kResourceLimit);tasks_[pending++]={iteration_->loops[i].header,syntax->body,0};cursor=node.next;continue;
+            IterationLoop(i,*cursor,iteration_->loops[i].header,block,child,pending);
+            cursor=node.next;continue;
           }
           if(iteration_)if(const auto* wrapper=std::get_if<LoopControl>(&node.synthetic);wrapper && iteration_->wrappers[wrapper->loop.value]) {
             const auto i=*iteration_->wrappers[wrapper->loop.value];Require(iteration_statements_[i] && loops_[wrapper->loop.value],Error::kControl);
-            const auto statement=*iteration_statements_[i];const auto* syntax=std::get_if<ForOfStmt>(&tree_.statements[statement.value].statement);
-            Require(syntax && child<block.child_count && sequences_.Child(block.first_child+child++)==statement && iteration_scopes_[i]==block.scope,Error::kSequence);
-            Require(iteration_->loops[i].exhaustion_only || !edges_->HasCopies(iteration_->loops[i].exhausted),Error::kSequence);
-            edges_->Consume(iteration_->loops[i].exhausted,block,child);
-            const auto offset=cursor->value-flow_.first_control.value;flow_.controls[offset]=tree_.statements[statement.value].origin;flow_.control_statements[offset]=statement;
-            Require(pending<tasks_.size(),Error::kResourceLimit);tasks_[pending++]={control_.loops[wrapper->loop.value].body,syntax->body,0};cursor=node.next;continue;
+            IterationLoop(i,*cursor,control_.loops[wrapper->loop.value].body,block,child,pending);
+            cursor=node.next;continue;
           }
           if (enumeration_) if (const auto* wrapper = std::get_if<LoopControl>(&node.synthetic);
               wrapper && enumeration_->wrappers[wrapper->loop.value]) {
@@ -2017,6 +2014,66 @@ class FlowCheck {
     }
     if(member.role==ForOfRole::kDecision && commit)edges_->Consume(view.success,block,child);
   }
+  StmtId IterationBreakTarget(std::uint32_t i, ControlId transfer) const {
+    Require(iteration_statements_[i].has_value(), Error::kControl);
+    if (const auto route = iteration_->exit_copies.Transfer(transfer))
+      return flow_.for_of->break_scopes[*route];
+    return flow_.for_of->exhaustion_scopes[i].value_or(*iteration_statements_[i]);
+  }
+  void IterationLoop(std::uint32_t i, ControlId control, ControlId body,
+      const BlockStmt& block, std::uint32_t& child, std::size_t& pending) {
+    Require(iteration_statements_[i] && iteration_scopes_[i]==block.scope &&
+        child<block.child_count, Error::kSequence);
+    const auto statement = *iteration_statements_[i];
+    const auto& node = tree_.statements[statement.value];
+    const auto* syntax = std::get_if<ForOfStmt>(&node.statement);
+    Require(syntax, Error::kSequence);
+    const auto& loop = iteration_->loops[i];
+    const auto next = sequences_.Child(block.first_child+child++);
+    const auto& exits = iteration_->exit_copies;
+    const auto first = exits.First(i), end = exits.First(i + 1);
+    if (first != end || (!loop.exhaustion_only && edges_->HasCopies(loop.exhausted))) {
+      flow_.for_of->exhaustion_scopes[i] = next;
+      const auto nested = [&](StmtId id, ScopeId parent) -> const BlockStmt& {
+        const auto& scope = sequences_.Block(id);
+        Require(tree_.statements[id.value].origin == node.origin && scope.child_count &&
+            tree_.scopes[scope.scope.value].parent == parent, Error::kSequence);
+        return scope;
+      };
+      const auto* scope = &nested(next, block.scope);
+      for (auto r = end; r > first;) {
+        budget_.Step();
+        const auto inner = sequences_.Child(scope->first_child);
+        flow_.for_of->break_scopes[--r] = inner;
+        scope = &nested(inner, scope->scope);
+      }
+      Require(sequences_.Child(scope->first_child) == statement, Error::kSequence);
+      std::uint32_t copy = 1;
+      edges_->Consume(loop.exhausted, *scope, copy);
+      for (auto r = first; r < end; ++r) {
+        budget_.Step();
+        Require(copy < scope->child_count, Error::kSequence);
+        const auto skip = sequences_.Child(scope->first_child + copy++);
+        const auto& skip_node = tree_.statements[skip.value];
+        const auto* jump = std::get_if<BreakStmt>(&skip_node.statement);
+        Require(jump && jump->target == next && skip_node.origin == node.origin &&
+            copy == scope->child_count, Error::kSequence);
+        flow_.for_of->exit_skips[r] = skip;
+        scope = &sequences_.Block(r + 1 == end ? next : flow_.for_of->break_scopes[r + 1]);
+        copy = 1;
+        edges_->Consume(exits.routes[r].edge, *scope, copy);
+      }
+      Require(copy == scope->child_count, Error::kSequence);
+    } else {
+      Require(next==statement, Error::kSequence);
+      edges_->Consume(loop.exhausted,block,child);
+    }
+    const auto offset=control.value-flow_.first_control.value;
+    flow_.controls[offset]=node.origin;
+    flow_.control_statements[offset]=statement;
+    Require(pending<tasks_.size(),Error::kResourceLimit);
+    tasks_[pending++]={body,syntax->body,0};
+  }
   void Enumeration(analysis::OpId id, const BlockStmt& block, std::uint32_t& child, bool commit) {
     const auto member = *evaluation_.for_in->operations[id.value];
     const auto& protocol = evaluation_.for_in->loops[member.loop];
@@ -2257,7 +2314,10 @@ class FlowCheck {
     switch (transfer.kind) {
       case LoopTransferKind::kBreak: {
         const auto* jump = std::get_if<BreakStmt>(&syntax.statement);
-        Require(jump && jump->target == *target, Error::kControl);
+        auto exit = *target;
+        if (iteration_) if (const auto native = iteration_->wrappers[transfer.loop.value])
+          exit = IterationBreakTarget(*native,id);
+        Require(jump && jump->target == exit, Error::kControl);
         break;
       }
       case LoopTransferKind::kContinue: {

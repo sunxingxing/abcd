@@ -107,11 +107,13 @@ outcome propagation remains separately bounded by its prepaid sparse arena.
 
 `tests/integration/fixtures/for_of_multiple/build.json` records compiler SHA,
 commands, source/ABC hashes at O0/default. `multi` publishes break, Return,
-Throw and meaningful same-loop continue. Node compares270 independent traces,
+Throw and meaningful same-loop continue. Node compares 270 independent traces,
 including getter/call close errors, primitive/null/missing return, zero
-iterations, body throws and receiver identity. `liveout` retains the edge-copy
-refusal; labelled/async/nested/user-catch cases remain explicit negative fixtures,
-not counted as semantic passes.
+iterations, body throws and receiver identity. `liveout` publishes the latest
+value following exhaustion and early break. `several_breaks` publishes distinct
+live-out values following each of two breaks and exhaustion. Its loop-carried
+rotation also checks that the selected exit program preserves parallel values.
+The labelled and nested completion fixtures retain their typed refusals.
 
 `for_of_multiple_test`, `_scale_test`, `_variants_test` exercise the production
 identity/iteration/events/evaluation proof and verifier mutations (wrong port,
@@ -131,10 +133,32 @@ output passes the complete standalone protocol proof; default recompile refuses
 ExceptionPlan at PC112. This is reported as a remaining round-trip analysis gap,
 not a successful seal. Full diffs and probe output stay under the review folder.
 
-Further work is intentionally refused: ordinary try + protocol topology composition; cleanup-forwarded captured loop
-bindings; nested CURRENT-completion chaining; verified async raw-event adapter;
-and edge-qualified live-out copies on exhaustion versus break. None can be
-replaced by an exit-count/region-role flag or an empty plan.
+Further coverage requires ordinary try composition for additional protection
+layouts, cleanup-forwarded captured loop bindings, and nested current-completion
+chains that transport live values between successive closes.
+
+## Copies on successful close and exhaustion
+
+Parallel copies follow the original edge after completion. The native loop
+performs its own close, including lookup, call, result validation and abrupt
+completion priority. A break with live-out copies targets a labelled continuation
+outside the loop. Exhaustion runs its own copies and skips the break
+continuations. A failed close reaches the existing exception path directly.
+
+The emission index starts from the verified entry-qualified outcome relation.
+Close outcomes preserving one pending break may share its continuation when
+their original targets and parallel assignments agree after SSA identity
+resolution. Original edges outside the result relation can be omitted only
+when complete entry and exit coverage proves them unreachable. The source tree
+checker rederives the index and verifies the target, order, operands and origin
+of each assignment. Trial source rewrites retain the verified exit boundaries.
+
+The projection covers any number of independent break continuations. Other
+completion kinds retain their existing proof. A surviving copy between two
+iterator closes, or incompatible copy programs requiring different runtime
+branches at the same break, requires a richer source representation. A close
+entry rejected by the original protection or priority proof remains outside
+this projection.
 
 ## Acceptance checkpoint
 
@@ -142,8 +166,8 @@ Full build and source-regression 65/65 pass; six new tests 6/6 and the five
 focused close/body tests pass. Requested sweep 192/198 retains five supplied
 pre-existing failures plus the generator return-loop failure reproduced on the
 freshly built 1ea8d4e6 baseline at loop_closure_file_test.cc:1311. The former
-iteration-liveout ownership test now verifies the complete iteration proof;
-production still refuses its edge-copy placement. The stop/finish and exception
+iteration-liveout ownership test verifies the complete iteration proof. The
+later exit-copy recovery above lifts its source placement refusal. The stop/finish and exception
 loop fixtures now independently seal/control-verify and assert the precise
 `kForOfCorrespondence` gate (always-abrupt body has no physical backedge/LoopId).
 They are not counted as published or as differential successes.

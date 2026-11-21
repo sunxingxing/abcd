@@ -565,7 +565,7 @@ class ForestBuilder {
     }
     const auto copied = AppendCopyExpressions(
         graph_, evaluation_, forest_, owner_, callable_, work_, selected_edges,
-        result_index_ ? &*result_index_ : nullptr);
+        result_index_ ? &*result_index_ : nullptr, iteration_view_ ? &iteration_view_->exit_copies : nullptr);
     if (const auto* error = std::get_if<ExpressionFailure>(&copied)) throw error->kind;
     Step(std::get<std::uint64_t>(copied));
     if(iteration_view_) {
@@ -1783,7 +1783,8 @@ std::variant<ExpressionForest, ExpressionFailure> BuildForest(
     CallableKind callable, analysis::ArithmeticSemantics arithmetic, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration, const ForOfEmissionView* iteration_view,
     const ExceptionResultStages* stages = nullptr, analysis::WorkBlockId entry = {}, std::vector<ExprId>* assignments = nullptr) {
   auto bindings = flow == EvaluationFlow::kNormal ? BuildBindingPlan(graph, evaluation, parameter_count, budget, parameters, enumeration, iteration)
-      : BuildPhasedBindingPlan(graph, evaluation, parameter_count, budget, parameters, enumeration, iteration);
+      : BuildPhasedBindingPlan(graph, evaluation, parameter_count, budget, parameters, enumeration, iteration,
+          iteration_view ? &iteration_view->exit_copies : nullptr);
   if (const auto* error = std::get_if<BindingError>(&bindings)) {
     if (*error == BindingError::kResourceLimit) return Error::kResourceLimit;
     if (*error == BindingError::kWorkLimit) return Error::kWorkLimit;

@@ -5,6 +5,7 @@
 #include "parameter_plan.h"
 
 namespace abcd::source {
+struct ForOfExitCopies;
 struct ForInEmissionView;
 struct ForOfKeyBinding { IteratorProtocolId protocol; };
 struct ForInKeyBinding { std::uint32_t loop; };
@@ -85,6 +86,7 @@ enum class BindingError : std::uint8_t {
 [[nodiscard]] std::variant<BindingPlan, BindingError> BuildPhasedBindingPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     std::uint32_t parameter_count, analysis::SemanticBudget budget = {},
-    ParameterForm parameters = ParameterForm::kFrameFormals, const ForInEmissionView* enumeration = nullptr, const ForOfEvaluationInput* iteration = nullptr);
+    ParameterForm parameters = ParameterForm::kFrameFormals, const ForInEmissionView* enumeration = nullptr,
+    const ForOfEvaluationInput* iteration = nullptr, const ForOfExitCopies* iterator_exits = nullptr);
 }  // namespace abcd::source
 #endif

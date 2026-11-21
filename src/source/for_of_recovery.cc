@@ -76,6 +76,13 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     }
   }
   std::pmr::vector<std::uint8_t> claimed(tree.statements.size(),0,&scratch);
+  std::pmr::vector<std::pair<StmtId, FlowPoint>> break_targets(&scratch);
+  break_targets.reserve(native.loops.size() + native.break_scopes.size());
+  const auto scope_exit = [&](StmtId scope) {
+    Need(scope.value < f.statement_semantics.size() && f.statement_semantics[scope.value] &&
+        f.statement_semantics[scope.value]->normal_exit);
+    return *f.statement_semantics[scope.value]->normal_exit;
+  };
   std::pmr::vector<LiveBinding> writes(&scratch);writes.reserve(native.loops.size());
   std::pmr::vector<std::optional<std::uint32_t>> close_entries(f.events.size(),{},&scratch);
   for(std::uint32_t c=0;c<f.iteration_closes.size();++c){budget.Step();const auto point=f.iteration_closes[c].entry;Need(point.value<close_entries.size()&&!close_entries[point.value]);close_entries[point.value]=c;}
@@ -88,6 +95,32 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     const auto* syntax=std::get_if<ForOfStmt>(&tree.statements[statement.value].statement);Need(syntax&&syntax->binding==ForOfBinding::kAssignment);
     const auto& binding=native.bindings[l];Need(syntax->target==binding.target&&syntax->iterable==binding.iterable&&syntax->body==binding.body&&tree.statements[statement.value].origin==binding.origin);
     auto& port=*f.iterations[statement.value];
+    const auto& copies = native.view.exit_copies;
+    const auto first = copies.First(l), end = copies.First(l + 1);
+    if (const auto outer = binding.exhaustion_scope) {
+      auto scope = *outer;
+      const auto beyond = scope_exit(scope);
+      Need(beyond != port.exit);
+      break_targets.emplace_back(statement, beyond);
+      for (auto r = end; r > first;) {
+        budget.Step();
+        Need(--r < native.break_scopes.size());
+        const auto child = native.break_scopes[r];
+        const auto* block = std::get_if<BlockStmt>(&tree.statements[scope.value].statement);
+        Need(block && block->child_count > 1 && tree.children[block->first_child] == child);
+        const auto next = tree.children[block->first_child + 1];
+        const auto target = scope_exit(child);
+        Need(f.statements[next.value] == target);
+        break_targets.emplace_back(statement, target);
+        scope = child;
+      }
+      const auto* block = std::get_if<BlockStmt>(&tree.statements[scope.value].statement);
+      Need(block && block->child_count > 1 && tree.children[block->first_child] == statement &&
+          f.statements[tree.children[block->first_child + 1].value] == port.exit);
+    } else {
+      Need(first == end);
+      break_targets.emplace_back(statement, port.exit);
+    }
     if(certificate || native.view.continuations || native.view.single_pass) {
       const auto expected=native.view.loops[l].enclosing;
       Need(!expected || expected->value<native.statements.size());
@@ -135,6 +168,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   }
   for(std::uint32_t s=0;s<f.iterations.size();++s){budget.Step();Need(!f.iterations[s]||claimed[s]);}
   Need(native.events.ports==native.view.ports);
+  const auto target_less = [&](const auto& a, const auto& b) { budget.Step(); return a < b; };
+  std::sort(break_targets.begin(), break_targets.end(), target_less);
   for(const auto& close:f.iteration_closes){
     budget.Step();Need(close.loop.value<f.iterations.size()&&f.iterations[close.loop.value]&&claimed[close.loop.value]);const auto& ports=*f.iterations[close.loop.value];
     Need(close.thrown==ports.thrown);
@@ -144,7 +179,10 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     } else switch(close.pending){
       case PendingCompletionKind::kThrow:Need(close.target==ports.thrown);break;
       case PendingCompletionKind::kReturn:Need(close.target==f.terminal);break;
-      case PendingCompletionKind::kBreak:Need(close.target==ports.exit);break;
+      case PendingCompletionKind::kBreak:
+        Need(std::binary_search(break_targets.begin(), break_targets.end(),
+            std::pair{close.loop, close.target}, target_less));
+        break;
       case PendingCompletionKind::kContinue:Need(certificate && ports.enclosing && f.iterations[ports.enclosing->value] && close.target==f.iterations[ports.enclosing->value]->events[2].before);break;
       case PendingCompletionKind::kNormal:Need(false);break;
     }
@@ -365,13 +403,15 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     Need(f.statement_semantics[exit.statement.value]&&f.statement_semantics[exit.statement.value]->completion==FlowStatementCompletion::kJump);
     if(exit.kind==LoopTransferKind::kContinue){const auto* jump=std::get_if<ContinueStmt>(&node.statement);Need(jump&&jump->target==statement);Arc(f,f.statements[exit.statement.value],p.events[2].before,FlowCompletion::kJump,budget);}
     else {
-      const auto* jump=std::get_if<BreakStmt>(&node.statement);Need(jump&&jump->target==statement);
+      const auto* jump=std::get_if<BreakStmt>(&node.statement);
+      Need(jump);
+      const auto target = jump->target == statement ? p.exit : scope_exit(jump->target);
       std::optional<FlowPoint> entry;for(auto e=f.events[f.statements[exit.statement.value].value].outgoing;e;e=f.edges[*e].outgoing){budget.Step();if(f.edges[*e].completion==FlowCompletion::kJump){Need(!entry);entry=f.edges[*e].to;}}
       Need(entry&&entry->value<close_entries.size()&&close_entries[entry->value]);const auto& c=f.iteration_closes[*close_entries[entry->value]];
       if(certificate) {
         Need(enclosing[exit.statement.value] && c.loop==*enclosing[exit.statement.value] && c.pending==PendingCompletionKind::kBreak);
-        const auto& tail=tails[*close_entries[entry->value]];Need(tail && tail->loop==statement && tail->target==p.exit);
-      } else Need(c.loop==statement&&c.pending==PendingCompletionKind::kBreak&&c.target==p.exit&&c.thrown==p.thrown);
+        const auto& tail=tails[*close_entries[entry->value]];Need(tail && tail->loop==statement && tail->target==target);
+      } else Need(c.loop==statement&&c.pending==PendingCompletionKind::kBreak&&c.target==target&&c.thrown==p.thrown);
     }
   }
   // The binding is available before PutValue, not merely after a successful

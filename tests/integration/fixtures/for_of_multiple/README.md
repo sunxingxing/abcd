@@ -1,7 +1,7 @@
 # Multiple abrupt exits from a synchronous for-of
 
 `build.json` records the pinned DevEco compiler SHA-256, every source/ABC hash
-and the exact O0/default commands. All six sources are independent evaluation
+and the exact O0/default commands. The sources are independent evaluation
 oracles. Only ABC paths go to the engine.
 
 - `multi`: one activation, break / return payload / body throw / same-loop
@@ -10,16 +10,19 @@ oracles. Only ABC paths go to the engine.
   return lookup/call failures, missing/null return, primitive results and body
   Throw priority. Source assignment-form binding is allowed because this
   iteration binding is noncaptured.
-- `liveout`: retained last value after break/exhaustion. Still refuses the
-  edge-qualified copy obligation; no source-level last-value proof is assumed.
+- `liveout`: retained last value after break and exhaustion. The source oracle
+  checks that the published function uses the correct continuation and value.
+- `several_breaks`: two break continuations and an exhaustion continuation.
+  The copies transport different tuples and preserve loop-carried values.
+  A captured parameter also exercises lexical-lifetime checks in the same method.
 - `labelled`: outer continue/break. Still refuses the loop-boundary obligation.
 - `nested`: return/throw crosses inner and outer close. Still refuses the
   current-completion bridge; a failing inner close must become the outer input.
-- `async`: await in the body. Still refuses raw/rejection correspondence.
+- `async`: await in the body with rejection and close priority checks.
 - `catch`: a surrounding effectful user catch. Now publishes after sealed
   statement/ordinary-try composition;162 independent trace cases cover it.
 
-The four remaining limits are negative admission tests, not differential passes. See
+The labelled and nested cases are negative admission tests. See
 `docs/design/source-recovery/for-of-multiple-exits.md` for the boundaries.
 
 `tests/tools/for_of_multiple_roundtrip.py` reuses the strict SDK assembly helpers

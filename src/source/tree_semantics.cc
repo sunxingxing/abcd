@@ -119,6 +119,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       }
       retained.statements=std::move(flow->for_of->statements);
       retained.closes=std::move(flow->for_of->closes);
+      retained.break_scopes=std::move(flow->for_of->break_scopes);
       const auto copy=[&](auto& to,const auto& from){checked.Array(to,from.size());std::copy(from.begin(),from.end(),to.begin());};
       RequireTree(exceptions&&exceptions->for_of,TreeStructureError::kOwnership);
       std::vector<std::optional<OriginalCloseMember>> members;checked.Array(members,exceptions->input.flow.nodes.size());
@@ -146,11 +147,30 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       copy(retained.events.events,plan.events.events);copy(retained.events.commits,plan.events.commits);copy(retained.events.ports,plan.events.ports);
       retained.events.revision=plan.events.revision;retained.events.cfg_revision=plan.events.cfg_revision;
       checked.Array(retained.bindings,retained.statements.size());
-      for(std::uint32_t l=0;l<retained.statements.size();++l){checked.Step();const auto& node=tree.statements[retained.statements[l].value];const auto& loop=std::get<ForOfStmt>(node.statement);retained.bindings[l]={loop.target,loop.iterable,loop.body,node.origin};}
+      for(std::uint32_t l=0;l<retained.statements.size();++l){
+        checked.Step();
+        const auto& node=tree.statements[retained.statements[l].value];
+        const auto& loop=std::get<ForOfStmt>(node.statement);
+        retained.bindings[l]={loop.target,loop.iterable,loop.body,node.origin,flow->for_of->exhaustion_scopes[l]};
+      }
       std::vector<std::optional<std::uint32_t>> owners;checked.Array(owners,tree.statements.size());
-      for(std::uint32_t l=0;l<retained.statements.size();++l){checked.Step();owners[retained.statements[l].value]=l;}
+      for(std::uint32_t l=0;l<retained.statements.size();++l){
+        checked.Step();
+        owners[retained.statements[l].value]=l;
+        if(const auto scope=retained.bindings[l].exhaustion_scope) owners[scope->value]=l;
+        for (auto r = retained.view.exit_copies.First(l); r < retained.view.exit_copies.First(l + 1); ++r) {
+          checked.Step();
+          owners[retained.break_scopes[r].value] = l;
+        }
+      }
+      std::vector<std::uint8_t> skips;
+      if (!flow->for_of->exit_skips.empty()) {
+        checked.Array(skips, tree.statements.size());
+        for (const auto id : flow->for_of->exit_skips) { checked.Step(); skips[id.value] = 1; }
+      }
       checked.Array(retained.exits,tree.statements.size());std::size_t exit_count=0;
       for(std::uint32_t s=0;s<tree.statements.size();++s){checked.Step();const auto& node=tree.statements[s];
+        if (!skips.empty() && skips[s]) continue;
         if(const auto* jump=std::get_if<ContinueStmt>(&node.statement);jump&&owners[jump->target.value])retained.exits[exit_count++]={{s},*owners[jump->target.value],LoopTransferKind::kContinue,node.origin};
         if(const auto* jump=std::get_if<BreakStmt>(&node.statement);jump&&owners[jump->target.value])retained.exits[exit_count++]={{s},*owners[jump->target.value],LoopTransferKind::kBreak,node.origin};
       }
