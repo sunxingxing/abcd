@@ -34,3 +34,16 @@ export function capture(read, initial) {
     }
   };
 }
+
+export function checked(touch, initial, fallback) {
+  const call = (receiver, value) => {
+    try {
+      return receiver.observe(value ?? fallback(), cell.tag);
+    } catch (error) {
+      return error;
+    }
+  };
+  touch(call);
+  let cell = initial;
+  return call;
+}
