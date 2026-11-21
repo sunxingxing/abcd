@@ -4863,12 +4863,39 @@
       "opcode": 1019,
       "profile": 4,
       "lift": {
-        "cause": {
-          "domain": "SemanticError",
-          "pc": 1,
-          "value": 1
+        "before_throw_effects": 71,
+        "exception_cause": 0,
+        "exception_exit": {
+          "before": 1,
+          "handler_pc": null,
+          "payload_variant": 0
         },
-        "status": "refused"
+        "exceptional_completion": 1,
+        "inputs": [
+          {
+            "accumulator": true
+          }
+        ],
+        "normal_commit": {
+          "accumulator": true
+        },
+        "normal_effects": 71,
+        "roles": {
+          "completion": 1,
+          "destination": {
+            "type": "abcd::analysis::Accumulator"
+          },
+          "expression": {
+            "input": {
+              "type": "abcd::analysis::Accumulator"
+            },
+            "op": 13,
+            "type": "abcd::analysis::UnaryExpression"
+          },
+          "type": "abcd::analysis::ScalarAssignment"
+        },
+        "semantic_family": "abcd::analysis::ScalarAssignment",
+        "status": "ok"
       },
       "encoding": {
         "acc_read": true,

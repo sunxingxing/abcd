@@ -4,7 +4,8 @@
 using namespace abcd;
 using namespace abcd::analysis;
 using test::Check;
-void CheckPhases(std::initializer_list<std::uint8_t> code, bool defines_acc, bool boolean) {
+void CheckPhases(std::initializer_list<std::uint8_t> code, bool defines_acc, bool boolean,
+                 bool property_key = false) {
  auto body=test::Body(code);
  const auto handler_pc=body.instructions.back().offset.value+1;
  body.instructions.push_back(test::Body({0x64}).instructions[0]);body.instructions.back().offset={handler_pc};
@@ -27,6 +28,12 @@ void CheckPhases(std::initializer_list<std::uint8_t> code, bool defines_acc, boo
  const auto& op=graph.ops[1];
  Check(op.result.has_value()==defines_acc&&op.exceptional==ExceptionalCompletion::kMayThrow);
  Check(op.normal==op.before_throw);
+ if(property_key) {
+  Check(std::get<ValueUnary>(op.operation).op==UnaryOperator::kToPropertyKey);
+  Check(op.normal==(LanguageEffect::kHeapRead|LanguageEffect::kHeapWrite|
+      LanguageEffect::kUserCode|LanguageEffect::kAllocation));
+  Check(graph.values[op.result->value].domain==ValueKinds::Defined());
+ }
  if(defines_acc){
   const auto result=std::get<OpResult>(graph.values[op.result->value].origin);
   Check(result.commit&&graph.phases[result.commit->value].phase==ExceptionPhase::kCommit);
@@ -44,4 +51,5 @@ int main(){
  CheckPhases({0x60,1,0xc2,0,0x64},true,true);
  CheckPhases({0x60,1,0xfb,2,0,7,0,0,0,0,0x64},false,false);
  CheckPhases({0x60,1,0x46,0,0,0,0x64},true,false);
+ CheckPhases({0x60,1,0xfb,0x03,0x64},true,false,true);
 }

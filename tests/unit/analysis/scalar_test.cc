@@ -128,6 +128,7 @@ int main() {
       {{0x1c, 99}, UnaryOperator::kTypeOf, false},
       {{0x84, 99, 0}, UnaryOperator::kTypeOf, false},
       {{0x1d, 99}, UnaryOperator::kToNumber, false},
+      {{0xfb, 0x03}, UnaryOperator::kToPropertyKey, false},
       {{0xfc, 5, 7}, UnaryOperator::kToNumber, true}};
   for (const auto& test : unaries) {
     const auto assignment = std::get<ScalarAssignment>(
@@ -137,13 +138,18 @@ int main() {
     Check(std::holds_alternative<Accumulator>(assignment.destination));
     if (test.op == UnaryOperator::kIncrement ||
         test.op == UnaryOperator::kDecrement ||
-        test.op == UnaryOperator::kToNumeric)
+        test.op == UnaryOperator::kToNumeric ||
+        test.op == UnaryOperator::kToPropertyKey)
       Check(assignment.completion == CompletionEffect::kMayThrow);
     if (test.reg)
       Check(std::get<abcd::abc::RegisterId>(expression.input).value == 7);
     else
       Check(std::holds_alternative<Accumulator>(expression.input));
   }
+  auto key = Decode({0xfb, 0x03});
+  key.operand_count = 1;
+  Check(std::get<ScalarError>(LiftScalarInstruction(key, 0)) ==
+        ScalarError::kMalformedInstruction);
   auto lowered = LiftScalarInstruction(Decode({0x0b, 99, 3}), 4);
   const auto sub = std::get<ScalarAssignment>(lowered);
   const auto binary = std::get<BinaryExpression>(sub.expression);

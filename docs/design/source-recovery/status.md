@@ -993,17 +993,31 @@
 
 ## 第 710 条的显式属性键转换（2026-11-22）
 
-- AxiosHeaders（3909877）当前在入口方法 3910391 的 PC 91 拒绝，
-  PC 103 也有相同的语义缺口。生成的锁定 ISA 枚举将两处均解析为
-  `CALLRUNTIME_TOPROPERTYKEY_PREF_NONE`，输入和成功输出均为累加器。
-  两处都在读取 `Symbol` 的属性后执行，先于 PC 107 的类创建。
-- 锁定解释器调用 `JSTaggedValue::ToPropertyKey`。输入是字符串、Symbol
-  或数字时直接返回。其余输入先以字符串偏好转换为原始值，保留 Symbol
-  结果或再转换为字符串。异常在原转换点分派。恢复需要区分转换值被当作
-  语言值观察和仅作为属性键消费，并证明后续类键或普通属性消费保留原始
-  顺序、调用次数和检查路径。数值直通是 VM 语义的一部分。
-- 暂未增加指令语义或发射。证据见 `ordered-640-719/710-header/` 的
-  `instructions.jsonl` 和 `current.jsonl`。
+- AxiosHeaders（3909877）入口方法 3910391 的 PC 91 和 PC 103 已通过
+  `CALLRUNTIME_TOPROPERTYKEY_PREF_NONE` 语义提升，两处成功时更新累加器，
+  异常携带各自转换前的状态进入 PC 205。两次键分别来自 `Symbol.iterator`
+  和 `Symbol.toStringTag`，各有独立的全局 `Symbol` 读取。普通和异常 SSA
+  共用同一条规则。
+  锁定运行时保留字符串、Symbol 和数字输入，其余输入用字符串偏好转换。
+  测试覆盖 NaN、负零、Infinity、整数直通和内部 Hole 的保守处理。
+- 当前首个拒绝是类成员投影 `ClassInitializerError::kFlow`。PC 139 创建
+  具名方法之前，PC 133 安装计算键方法。具名成员已被认领，计算键成员
+  在现行定义表中没有归属，产生同一类的效果链断点。O0 和默认优化的
+  混合成员样例复现同一检查。计算键方法、getter 和类字段样例均观察到
+  显式转换，对照的对象成员和普通赋值样例在消费处做隐式键处理。
+- 共性方案需要把单次键求值和对应的成员安装分别绑定到原始事件，并共同
+  验证键的别名、同名覆盖、异常路径及函数名和 descriptor。锁定编译器在
+  类分配前算键，成员在分配后安装。Node 对照覆盖转换顺序、原异常身份、
+  属性覆盖和字段求值时机，也确认原生静态 `prototype` 键抛出时不会继续
+  求值后续键。后续证明必须考虑原类安装失败与预计算键的顺序。
+- Release 前 719 条定向记录仍有 675 份完整源码，既有源码、入口位置表和
+  方法位置表逐字节一致。仅第 710 条的拒绝原因推进。10 项定向 CTest、
+  SDK `misc_evidence` 和构造的属性键 ISA 样例校验通过。更新了默认优化
+  `array_pattern` 样例的过时回执，对照与当前构建均完整发布该样例。
+  `class_initializer_file_test` 在去掉本次指令提升的对照及当前构建均在
+  第 395 行失败。证据见
+  `ordered-640-719/710-header/` 的 `lifted-instructions.jsonl`、`trace.log`、
+  `lifted719-comparison.json`、`property-key-matrix/`。完整源码仍待恢复。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

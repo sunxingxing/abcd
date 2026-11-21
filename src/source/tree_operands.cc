@@ -1999,7 +1999,7 @@ class OperandCheck {
     const auto occurrence = graph_.ops[current_.value].first_use;
     using U = analysis::UnaryOperator;
     switch (operation) {
-      case U::kTemplateObject: throw Error::kUnsupportedOperation;
+      case U::kTemplateObject: case U::kToPropertyKey: throw Error::kUnsupportedOperation;
       case U::kLegacyNegate:
         RequireMeaning(LegacyNegationEvaluation(graph_, operand, kSourceArithmetic), Error::kOperator);
         Input(operand, UnaryInput(expression, TreeUnary::kNegate), occurrence); return expression;

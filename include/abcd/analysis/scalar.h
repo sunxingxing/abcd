@@ -57,7 +57,10 @@ enum class UnaryOperator {
   kTrueOrNonzeroNumber,
   kLegacyNegate,
   // VM unary intrinsic. Native syntax requires the private template certificate.
-  kTemplateObject
+  kTemplateObject,
+  // Ark preserves Number, String and Symbol inputs. Other language values
+  // use ToPrimitive with a string hint, then retain Symbol or use ToString.
+  kToPropertyKey
 };
 struct UnaryExpression {
   UnaryOperator op;

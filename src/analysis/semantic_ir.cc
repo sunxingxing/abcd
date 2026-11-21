@@ -325,7 +325,10 @@ SemanticEffects Effects(const SemanticOperation& operation,
             // Never classify this as a pure copy or duplicate its evaluation.
             effects.normal = LanguageEffect::kAllocation;
           } else if (const auto* intrinsic = std::get_if<UnaryExpression>(&value.expression);
-                     intrinsic && intrinsic->op == UnaryOperator::kTemplateObject) {
+                     intrinsic && (intrinsic->op == UnaryOperator::kTemplateObject ||
+                                   intrinsic->op == UnaryOperator::kToPropertyKey)) {
+            // Property-key conversion can call a coercion hook and allocate
+            // its string result. Any effects before a throw remain observable.
             effects.normal = LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite |
                 LanguageEffect::kUserCode | LanguageEffect::kAllocation;
             effects.before_throw = effects.normal;

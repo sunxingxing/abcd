@@ -104,6 +104,7 @@ std::optional<std::string_view> UnaryToken(UnaryOperator op) {
     case UnaryOperator::kToNumber:
       return "+";
     case UnaryOperator::kTemplateObject:
+    case UnaryOperator::kToPropertyKey:
     case UnaryOperator::kLegacyNegate: // This legacy writer has no input/tag proof.
     case UnaryOperator::kFalseOrZero:
     case UnaryOperator::kTrueOrNonzeroNumber:

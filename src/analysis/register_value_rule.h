@@ -25,6 +25,7 @@ enum class ValueRuleKind {
   kLegacyNegate,
   kToNumeric,
   kToNumber,
+  kToPropertyKey,
   kNonNaNMultiply,
   kNonNaNDivide,
   kIntegralExponent,

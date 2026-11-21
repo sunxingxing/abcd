@@ -88,6 +88,7 @@ void PropagateValues(std::span<const ValueNode> nodes,
           nodes[target].kind == Kind::kBitwise || nodes[target].kind == Kind::kUnsignedShift ||
           nodes[target].kind == Kind::kNegate || nodes[target].kind == Kind::kLegacyNegate ||
           nodes[target].kind == Kind::kToNumeric || nodes[target].kind == Kind::kToNumber ||
+          nodes[target].kind == Kind::kToPropertyKey ||
           nodes[target].kind == Kind::kNonNaNMultiply ||
           nodes[target].kind == Kind::kNonNaNDivide || nodes[target].kind == Kind::kIntegralExponent) {
         bool ready = true, language = true, equality_inputs = true;
@@ -118,6 +119,16 @@ void PropagateValues(std::span<const ValueNode> nodes,
           propagated = nodes[target].input_count == 1 ? ConvertedNumber(facts[nodes[target].inputs[0].value]) : ValueKinds::Unknown();
         } else if (nodes[target].kind == Kind::kToNumeric) {
           propagated = nodes[target].input_count == 1 ? ConvertedNumericValue(facts[nodes[target].inputs[0].value]) : ValueKinds::Unknown();
+        } else if (nodes[target].kind == Kind::kToPropertyKey) {
+          // Definitions use the same input-conditioned rule in normal and
+          // exception SSA. Never grant a language result to a private marker.
+          if (nodes[target].input_count != 1) {
+            propagated = ValueKinds::Unknown();
+          } else {
+            const auto input = facts[nodes[target].inputs[0].value];
+            propagated = input.IsNumber() || input.IsString() ? input :
+                input.IsZeroOrOnePrimitive() ? ValueKinds::String() : ValueKinds::Defined();
+          }
         } else if (nodes[target].kind == Kind::kBitNot) {
           propagated = nodes[target].input_count == 1
               ? BitNotValue(facts[nodes[target].inputs[0].value]) : ValueKinds::Unknown();

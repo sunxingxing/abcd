@@ -77,6 +77,10 @@ std::optional<UnarySpec> UnaryOp(Opcode opcode) {
       return UnarySpec{UnaryOperator::kTemplateObject, kCachedAccumulator};
     case Opcode::kDEPRECATED_GETTEMPLATEOBJECT_PREF_V8:
       return UnarySpec{UnaryOperator::kTemplateObject, kRegister};
+    // OH7 interpreter-inl.cpp:7675, JSTaggedValue::ToPropertyKey.
+    // The prefixed instruction reads acc and replaces it on success only.
+    case Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE:
+      return UnarySpec{UnaryOperator::kToPropertyKey, kAccumulator};
     case Opcode::kINC_IMM8:
       return UnarySpec{UnaryOperator::kIncrement, kCachedAccumulator};
     case Opcode::kDEC_IMM8:

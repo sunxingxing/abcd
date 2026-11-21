@@ -40,6 +40,7 @@ bool HasLanguageResult(UnaryOperator op) {
     case UnaryOperator::kTrueOrNonzeroNumber:
       return true;
     case UnaryOperator::kTemplateObject:
+    case UnaryOperator::kToPropertyKey:
     case UnaryOperator::kLegacyNegate:
     case UnaryOperator::kNegate:
     case UnaryOperator::kToNumber:
@@ -157,6 +158,8 @@ ValueRule DescribeScalarValue(const ScalarAssignment& assignment, ArithmeticSema
         return ValueRule{ValueRuleKind::kToNumber, {}};
       case UnaryOperator::kToNumeric:
         return ValueRule{ValueRuleKind::kToNumeric, {}};
+      case UnaryOperator::kToPropertyKey:
+        return ValueRule{ValueRuleKind::kToPropertyKey, {}};
       case UnaryOperator::kToBoolean:
       case UnaryOperator::kLogicalNot:
       case UnaryOperator::kFalseOrZero:
