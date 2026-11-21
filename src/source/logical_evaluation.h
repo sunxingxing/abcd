@@ -35,6 +35,9 @@ void BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&,
 void VerifyPhaseSelectionOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 void BuildPhasedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 void VerifyPhasedObjectOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+// An inline, already selected construction at an original staged definition
+// is checked by the aggregate effect/catch proof, including across blocks.
+bool PhasedLiteralOperand(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId);
 // Lookup by original branch on a freshly verified plan, including partial
 // control children that share their parent's original phi without a fake use.
 const PhaseSelectionOperand* FindPhaseSelectionOperand(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId branch);
