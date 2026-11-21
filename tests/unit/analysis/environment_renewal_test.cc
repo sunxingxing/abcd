@@ -27,6 +27,137 @@ T Take(std::variant<U...> v) {
   std::cerr << "unexpected alternative " << v.index() << '\n';
   std::abort();
 }
+ExceptionNodeId RestoreCommit(const ExceptionFlow& flow,
+                              const EnvironmentTransfer& transfer) {
+  const auto instruction = flow.nodes[transfer.store.value].instruction;
+  for (std::uint32_t node = 0; node < flow.nodes.size(); ++node)
+    if (flow.nodes[node].instruction == instruction &&
+        flow.nodes[node].phase == ExceptionPhase::kCommit)
+      return {node};
+  std::abort();
+}
+bool ReachesWithoutRestore(const ExceptionFlow& flow,
+                           const EnvironmentRenewal& proof,
+                           ExceptionNodeId begin, ExceptionNodeId target,
+                           ExceptionNodeId omitted) {
+  // Deliberately small independent oracle: remove one successful Commit,
+  // then ask whether the original exit is still reachable.
+  std::vector<bool> visited(flow.nodes.size());
+  std::vector<ExceptionNodeId> pending{begin};
+  visited[begin.value] = true;
+  for (std::size_t i = 0; i < pending.size(); ++i) {
+    const auto node = pending[i];
+    if (node == target) return true;
+    const auto& from = flow.nodes[node.value];
+    for (std::uint8_t edge = 0; edge < from.successor_count; ++edge) {
+      const auto destination = from.successors[edge].target;
+      if (destination == omitted || visited[destination.value] ||
+          std::any_of(proof.excluded.begin(), proof.excluded.end(),
+                      [&](const auto& cut) {
+                        return cut.source == node && cut.target == destination;
+                      }))
+        continue;
+      visited[destination.value] = true;
+      pending.push_back(destination);
+    }
+  }
+  return false;
+}
+void CheckFrontierCounts(const ExceptionFlow& flow,
+                         const EnvironmentRenewal& proof) {
+  for (const auto& edge : proof.restore_frontiers) {
+    const auto& event = proof.events[edge.event];
+    unsigned guaranteed = 0;
+    for (const auto& transfer : proof.transfers)
+      if (transfer.event == edge.event &&
+          !ReachesWithoutRestore(flow, proof, event.allocation, edge.source,
+                                 RestoreCommit(flow, transfer)))
+        ++guaranteed;
+    Check(guaranteed == edge.restored_slots);
+  }
+}
+void CheckRestoreBypass(const ExceptionFlow& flow, const EnvironmentRenewal& proof,
+                        std::uint64_t registers) {
+  Check(proof.events.size() == 1 && proof.transfers.size() == 3);
+  Check(proof.restore_frontiers.size() == 1);
+  const auto complete = proof.restore_frontiers.front();
+  Check(complete.successor.has_value() && complete.restored_slots == 3);
+  const auto orbit = flow.nodes[complete.source.value].successors[*complete.successor];
+  const auto first = RestoreCommit(flow, proof.transfers[0]);
+  const auto second = RestoreCommit(flow, proof.transfers[1]);
+  const auto before_second = proof.transfers[1].store;
+  const auto prove = [&](const ExceptionFlow& changed) {
+    IdfQuota quota{kDefaultSemanticWork};
+    const auto ssa = Take<ExceptionSsa>(
+        ExceptionSsa::Build(changed, registers, quota));
+    auto result = Take<EnvironmentRenewal>(ProveEnvironmentRenewal(
+        changed, ssa, EnvironmentRenewalResources::kExcluded));
+    CheckFrontierCounts(changed, result);
+    return result;
+  };
+  const auto normal_bypass = [&](ExceptionArc target) {
+    auto changed = flow;
+    auto& split = changed.nodes[first.value];
+    Check(split.successor_count == 1);
+    split.successors[0].kind = ExceptionArcKind::kFallthrough;
+    split.successors[1] = {target.target, ExceptionArcKind::kTaken};
+    split.successor_count = 2;
+    return prove(changed);
+  };
+  // One edge skips all stores after the first, while another completes them.
+  const auto early = normal_bypass(orbit);
+  const EnvironmentRestoreFrontier incomplete{0, first, 1, 1};
+  Check(std::find(early.restore_frontiers.begin(), early.restore_frontiers.end(),
+                  incomplete) != early.restore_frontiers.end());
+  Check(std::find(early.restore_frontiers.begin(), early.restore_frontiers.end(),
+                  complete) != early.restore_frontiers.end());
+
+  // Both paths leave at the same edge. Only one restores the middle slot.
+  const auto joined = normal_bypass(flow.nodes[second.value].successors[0]);
+  auto joined_exit = complete;
+  joined_exit.restored_slots = 2;
+  Check(joined.restore_frontiers.size() == 1 &&
+        joined.restore_frontiers.front() == joined_exit);
+
+  // Model an exceptional exit before the second restore's successful Commit.
+  // Use the original protected loop handler so the edge retains its depth.
+  auto exceptional = flow;
+  const auto protected_branch = std::find_if(
+      flow.nodes.begin(), flow.nodes.end(), [](const auto& node) {
+        return node.exception && node.exception->target && node.successor_count == 2;
+      });
+  Check(protected_branch != flow.nodes.end());
+  const auto catch_arc = std::find_if(
+      protected_branch->successors.begin(),
+      protected_branch->successors.begin() + protected_branch->successor_count,
+      [](const auto& edge) { return edge.kind == ExceptionArcKind::kException; });
+  Check(catch_arc != protected_branch->successors.begin() +
+                         protected_branch->successor_count);
+  auto& throwing = exceptional.nodes[before_second.value];
+  Check(throwing.successor_count == 1);
+  throwing.successor_count = 2;
+  throwing.successors[1] = *catch_arc;
+  throwing.exception = protected_branch->exception;
+  throwing.exception->before = flow.instructions[throwing.instruction.value].pc;
+  exceptional.instructions[throwing.instruction.value].effects.exceptional =
+      throwing.exception->completion;
+  const auto caught = prove(exceptional);
+  const EnvironmentRestoreFrontier partial_throw{0, before_second, 1, 1};
+  Check(std::find(caught.restore_frontiers.begin(), caught.restore_frontiers.end(),
+                  partial_throw) != caught.restore_frontiers.end());
+  Check(std::find(caught.restore_frontiers.begin(), caught.restore_frontiers.end(),
+                  complete) != caught.restore_frontiers.end());
+  // The same before-Commit exception can propagate even when the phase graph
+  // has no explicit successor for it and does have a normal successor.
+  throwing.successor_count = 1;
+  throwing.exception->target.reset();
+  const auto escaped = prove(exceptional);
+  const EnvironmentRestoreFrontier partial_escape{0, before_second, {}, 1};
+  Check(std::find(escaped.restore_frontiers.begin(), escaped.restore_frontiers.end(),
+                  partial_escape) != escaped.restore_frontiers.end());
+  Check(std::find(escaped.restore_frontiers.begin(), escaped.restore_frontiers.end(),
+                  complete) != escaped.restore_frontiers.end());
+}
 void CheckObservableCarry(const std::filesystem::path& path) {
   auto file =
       Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
@@ -58,6 +189,8 @@ void CheckObservableCarry(const std::filesystem::path& path) {
         flow, ssa, EnvironmentRenewalResources::kExcluded));
     ++matches;
     Check(proof.resets.size() == 2 && proof.carries.size() == 1);
+    CheckFrontierCounts(flow, proof);
+    CheckRestoreBypass(flow, proof, frame.registers);
     const auto carry = proof.carries.front();
     Check(carry.slot == 1);
     const auto& witness = flow.nodes[carry.reset_witness.value];
@@ -78,6 +211,16 @@ void CheckObservableCarry(const std::filesystem::path& path) {
     Check(refused.kind == EnvironmentRenewalError::kSourceScope);
     Check(refused.pc == flow.instructions[witness.instruction.value].pc);
     auto wrong = proof;
+    --wrong.restore_frontiers.front().restored_slots;
+    Check(std::get<EnvironmentRenewalFailure>(
+              VerifyEnvironmentRenewal(flow, ssa, wrong)).kind ==
+          EnvironmentRenewalError::kCoverage);
+    wrong = proof;
+    wrong.restore_frontiers.clear();
+    Check(std::get<EnvironmentRenewalFailure>(
+              VerifyEnvironmentRenewal(flow, ssa, wrong)).kind ==
+          EnvironmentRenewalError::kCoverage);
+    wrong = proof;
     wrong.carries.clear();
     Check(std::get<EnvironmentRenewalFailure>(
               ProjectRenewedEnvironments(flow, ssa, wrong)).kind ==

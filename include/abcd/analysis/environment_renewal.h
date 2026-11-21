@@ -59,6 +59,19 @@ struct EnvironmentRenewalEvent {
   EnvironmentTokenId old_token, new_token;
   EnvironmentId old_environment, new_environment;
 };
+// Original exit from the post-allocation copy corridor, including exception
+// dispatch and the edge into a first observation. Terminal phases and
+// exceptions propagating to the caller have no successor ordinal.
+// restored_slots counts distinct slots restored on every path to
+// this edge since this event's allocation Commit. The full count is the new
+// physical allocation's slot count.
+struct EnvironmentRestoreFrontier {
+  std::uint32_t event;
+  ExceptionNodeId source;
+  std::optional<std::uint8_t> successor;
+  std::uint16_t restored_slots;
+  auto operator<=>(const EnvironmentRestoreFrontier&) const = default;
+};
 struct EnvironmentReset {
   EnvironmentId family;
   std::uint16_t slot;
@@ -94,6 +107,7 @@ struct EnvironmentRenewal {
   std::vector<EnvironmentId> families;
   std::vector<EnvironmentRenewalEvent> events;
   std::vector<EnvironmentTransfer> transfers;
+  std::vector<EnvironmentRestoreFrontier> restore_frontiers;
   // Disjoint slot projections. All replacements retain the original transfer
   // witnesses above; a reset proves those copies are unobservable in source.
   std::vector<EnvironmentReset> resets;
