@@ -628,7 +628,7 @@ std::vector<std::size_t> EvaluationOrder(const ValueProgram& graph,
 struct SelectedObject {
   OpId allocation;
   std::span<const OpId> allocations, definitions;
-  UseId consumer;
+  std::optional<UseId> consumer;
   std::variant<OpId,EdgeId> exit;
 };
 OpId ObjectTail(const ValueProgram& graph,const SelectedObject& object) {
@@ -670,6 +670,7 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   if (!storage(allocation)) return {};
   auto block = route.front()->header;
   bool selected = false;
+  bool native_only = false;
   for (const auto definition : definitions) {
     budget.Step();
     const auto& field = graph.ops[definition.value];
@@ -678,8 +679,10 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
         owner && index.objects[owner->value] &&
         plan.literals->objects[*index.objects[owner->value]].indexed_first &&
         std::holds_alternative<ValueIndexedWrite>(field.operation);
+    const bool spread = std::holds_alternative<ValueCopyProperties>(field.operation);
     if (field.use_count != 2 ||
-        (!std::holds_alternative<ValueOwnWrite>(field.operation) && !indexed)) return {};
+        (!std::holds_alternative<ValueOwnWrite>(field.operation) && !indexed && !spread)) return {};
+    native_only |= spread;
     // Domain includes the proven linear prefix before the first conditional.
     // Its original definitions participate in the same effect interval.
     if (!selected && field.block != block && CorridorAfter(domain_index, field.block, block)) continue;
@@ -699,6 +702,17 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     }
   }
   if (!selected) return {};
+  for (const auto id : allocations) {
+    budget.Step();
+    if (!storage(id) || (id != allocation && !index.object_consumers[id.value])) return {};
+  }
+  // A spread has no assignment fallback. Preserve the original allocation
+  // root and prove its initializer only through the final definition. A
+  // later consumer can have independent effects before reading the result.
+  if (native_only) {
+    if (BeforeLogicalFusion(graph, plan, allocation.value).kind != EvaluationKind::kRoot) return {};
+    return SelectedObject{allocation, allocations, definitions, {}, definitions.back()};
+  }
   const auto external = index.object_consumers[allocation.value];
   if (!external) return {};
   const auto& occurrence=graph.uses[external->value];
@@ -720,11 +734,7 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
         (transfer.kind!=FlowEdgeKind::kTaken && transfer.kind!=FlowEdgeKind::kFallthrough))return {};
     exit=*edge;
   }
-  for (const auto id : allocations) {
-    budget.Step();
-    if (!storage(id) || !index.object_consumers[id.value]) return {};
-  }
-  return SelectedObject{allocation, allocations, definitions, *external, exit};
+  return SelectedObject{allocation, allocations, definitions, external, exit};
 }
 // A root literal allocation with an external consumer and its own field
 // group (the same storage ObjectRoute admits).
@@ -999,7 +1009,7 @@ class Domain {
     // already own them). Each unique selection occurrence must actually pass
     // the reverse interval proof before any member is published. The forward
     // verifier independently accounts for those same occurrences.
-    if(object_ && std::holds_alternative<EdgeId>(object_->exit)) {
+    if (object_ && (!object_->consumer || std::holds_alternative<EdgeId>(object_->exit))) {
       if(!Inside(object_->allocation) || intervals_[object_->allocation.value].end!=serial)return false;
       ++objects_consumed;
     }
@@ -1053,11 +1063,13 @@ class Domain {
       }
     }
     Require(!object_ || definition == object_->definitions.size());
-    if(object_ && std::holds_alternative<EdgeId>(object_->exit)) {
+    if (object_ && (!object_->consumer || std::holds_alternative<EdgeId>(object_->exit))) {
       const auto allocation=object_->allocation;
       Require(Inside(allocation) && intervals_[allocation.value].end==serial && !consumed[allocation.value]);
       const auto& placement=plan_.operations[allocation.value];
-      Require(placement.kind==EvaluationKind::kPhiInput && placement.consumer==object_->consumer && !placement.temporary);
+      if (object_->consumer)
+        Require(placement.kind==EvaluationKind::kPhiInput && placement.consumer==object_->consumer && !placement.temporary);
+      else Require(placement.kind == EvaluationKind::kRoot && !placement.consumer);
       consumed[allocation.value]=1;
     }
   }
@@ -1742,11 +1754,16 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     }
     if (!joint_closure(route) || !prefixes.Ready(route)) continue;
     if (object) {
+      // The first retained base may have owned the allocation as a snapshot.
+      // In a native literal that base is implicit, so restore its sole root.
+      if (!object->consumer)
+        plan.operations[object->allocation.value] = BeforeLogicalFusion(graph, plan, object->allocation.value);
       if (plan.logical_objects.empty()) budget.Array(plan.logical_objects, graph.ops.size());
       for (const auto allocation : object->allocations) {
         budget.Step(); const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
         plan.logical_objects[allocation.value] = plan.literals->definitions[literal.first + literal.count - 1];
-        plan.operations[allocation.value] = {ObjectPlacement(graph,*index.object_consumers[allocation.value]), index.object_consumers[allocation.value], {}};
+        if (allocation != object->allocation || object->consumer)
+          plan.operations[allocation.value] = {ObjectPlacement(graph,*index.object_consumers[allocation.value]), index.object_consumers[allocation.value], {}};
       }
       for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
     }
@@ -1757,9 +1774,8 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       prefixes.Publish(*selected_region);
       plan.operations[selected_region->branch.value] = {EvaluationKind::kLogicalValue, index.consumers[selected_region->branch.value].InlineUse(), {}};
       used[selected_region->header.value].header = true;
-      const auto consumer = selected_region == route.back() && object ? object->consumer :
-          *index.consumers[selected_region->branch.value].InlineUse();
-      // The consumed join prefix ends at the domain's final consumer.
+      const auto consumer = *index.consumers[selected_region->branch.value].InlineUse();
+      // The consumed join prefix ends at the domain's last included event.
       used[selected_region->join.value].prefix_end = selected_region == route.back() && !object
           ? InlineAncestors(graph, plan, std::get<OpId>(graph.uses[consumer.value].owner), budget)
           : selected_region==route.back() && object ? ObjectTail(graph,*object)
@@ -2038,10 +2054,11 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       for (const auto allocation : object->allocations) {
         budget.Step(); objects[allocation.value] = 1;
         const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
-        Require(plan.operations[allocation.value].kind == ObjectPlacement(graph,*index.object_consumers[allocation.value]) &&
-            plan.operations[allocation.value].consumer == index.object_consumers[allocation.value] &&
-            !plan.operations[allocation.value].temporary &&
-            plan.logical_objects[allocation.value] == plan.literals->definitions[literal.first + literal.count - 1]);
+        Require(plan.logical_objects[allocation.value] == plan.literals->definitions[literal.first + literal.count - 1]);
+        if (allocation != object->allocation || object->consumer)
+          Require(plan.operations[allocation.value].kind == ObjectPlacement(graph,*index.object_consumers[allocation.value]) &&
+              plan.operations[allocation.value].consumer == index.object_consumers[allocation.value] &&
+              !plan.operations[allocation.value].temporary);
       }
       for (const auto field : object->definitions) {
         budget.Step(); Require(plan.operations[field.value].kind == EvaluationKind::kInitializer &&
@@ -2066,8 +2083,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     for (const auto* member : route) { budget.Step(); prefix_domains.Publish(*member); }
     for (const auto* selected_region : route) {
       budget.Step(); used[selected_region->header.value].header = true;
-      const auto consumer = selected_region == route.back() && object ? object->consumer :
-          *index.consumers[selected_region->branch.value].InlineUse();
+      const auto consumer = *index.consumers[selected_region->branch.value].InlineUse();
       used[selected_region->join.value].prefix_end = selected_region==route.back() && object
           ? ObjectTail(graph,*object) : std::get<OpId>(graph.uses[consumer.value].owner);
     }

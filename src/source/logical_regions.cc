@@ -321,6 +321,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (references.Contains(sole)) return true;
     const auto* decider = std::get_if<OpId>(&sole.owner);
     if (!decider) return false;
+    // The spread definition also has a native expression slot for this
+    // selection. A staged spread still needs complete literal ownership.
+    if (sole.role == OperandRole::kStoredValue &&
+        IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *decider) &&
+        std::holds_alternative<ValueCopyProperties>(graph.ops[decider->value].operation)) return true;
     // Original uniquely owned consumer ancestry, not a unary opcode pattern,
     // establishes the predicate owner. The enclosing domain still proves
     // effects, availability and execution count before publishing movement.

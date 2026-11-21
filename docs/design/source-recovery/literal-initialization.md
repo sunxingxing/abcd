@@ -901,3 +901,29 @@ o8/42040 and o28/41167 complete; o15/20252 retains the separate metadata-level
 `ModuleEnclosureError::kContract` (lazy imports; no method/PC). No new premise is
 introduced. Cohort comparisons and final acceptance logs are retained under
 `build/review/staged-indexed/`.
+
+## Object spreads whose sources contain selections (2026-11-21)
+
+A staged object may retain an original `ValueCopyProperties` event during
+planning. Publication requires a complete native initializer proof for that
+object. The common selection analysis can propose an exclusively consumed
+spread operand, including a direct keep edge. It retains each original phi
+input, proves the branch operands and preserves lazy execution.
+
+The normal selection domain owns the interval from the private buffered
+allocation through the last own-definition event. Construction and independent
+verification recompute the operand and effect order in opposite directions.
+The result remains at the allocation's original statement. Later reads,
+including a consumer's member lookup, keep their original positions. Any
+provisional snapshot at the first implicit target becomes the original root.
+The existing stages continue to prove storage identity, non-escape,
+availability, distinct activations and original property events.
+
+The extension uses the existing object groups and shared selection intervals.
+Storage admission and the final native-only check visit definitions linearly.
+The extension adds constant state per route and follows the existing bounds
+for indexing and walking the selection domains. It uses project code and no
+additional dependencies. Unproved native construction keeps the typed storage
+refusal. The existing language source object-spread premise applies. The
+descriptor and Proxy differential observations exercise generated and original
+JavaScript in Node under that premise.

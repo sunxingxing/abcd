@@ -7,15 +7,19 @@
 #include "literal_plan.h"
 
 namespace abcd::source {
-// Constants certify existing writable own data properties. Combined with the
-// plan's no-escape interval, a staged named assignment has the same effect as
-// the original own definition, without observing an inherited setter. Compare
-// spellings through a sorted buffer index, never scan every key for each write.
+// A verified native aggregate already owns its own-definition events. For
+// remaining statements, constants and the no-escape interval certify that Set
+// updates existing writable data properties. Sort the buffer keys once.
 template<class Step, class Admit>
-bool CheckStagedLiteralNames(const LiteralPlan& plan, ExpressionConstants constants,
+bool CheckStagedLiteralNames(const LiteralPlan& plan,
+    std::span<const std::optional<analysis::OpId>> native_objects, ExpressionConstants constants,
     std::span<const std::u16string> names, Step step, Admit admit) {
   for (const auto& object : plan.objects) {
     step(1); if (object.form != LiteralForm::kStatements) continue;
+    if (!native_objects.empty()) {
+      if (object.allocation.value >= native_objects.size()) return false;
+      if (native_objects[object.allocation.value]) continue;
+    }
     // Indexed commits publish only as independently verified native arrays,
     // never the buffered-object assignment projection checked below.
     if (object.indexed_first) continue;

@@ -3515,12 +3515,17 @@
     },
     {
       "path": "tests/fixtures/isa/object_spread/spread-default.abc",
-      "sha256": "f2fc4a33dc289a71692809dbc593d6afb9427aaaf7552bf0eebb0beca4dc6944",
+      "sha256": "3c7aa5ff70a09331c8156cb5af52e939f88d7582f5b2a211b56c4c7f358d040e",
       "opcodes": [
         4,
         7,
         41,
+        45,
+        46,
         51,
+        66,
+        77,
+        81,
         96,
         97,
         98,
@@ -3528,7 +3533,9 @@
         101,
         124,
         197,
-        220
+        220,
+        5115,
+        5371
       ],
       "classification": "Unmeasured",
       "oracles": {},
@@ -3536,14 +3543,20 @@
     },
     {
       "path": "tests/fixtures/isa/object_spread/spread-o0.abc",
-      "sha256": "9dece7da3a4b594613d85bed05af4f309a4a5eda179284fbe7ad5d24e59b6cc7",
+      "sha256": "b4037845b8e76197e6ea3cc45f96ac497c3e674db796ce07f0ee8ff9809ebfab",
       "opcodes": [
         0,
         4,
         7,
         41,
+        45,
+        46,
         51,
+        66,
         68,
+        69,
+        77,
+        81,
         96,
         97,
         98,
@@ -3551,7 +3564,9 @@
         101,
         124,
         197,
-        220
+        220,
+        5115,
+        5371
       ],
       "classification": "Unmeasured",
       "oracles": {},
