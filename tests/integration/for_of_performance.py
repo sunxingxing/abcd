@@ -61,9 +61,13 @@ def check(tool, source, method):
         output = Path(directory) / 'record'
         profile, record, rss = export(tool, source, method, output)
         assert record['source_complete'] and profile['source_status'] == 'complete', record
-        solves = [(key, count) for key, count in census(profile).items() if key[0] == 'close_solve']
-        assert any(not key[2] for key, _ in solves), solves
-        assert any(key[2] for key, _ in solves), solves
+        counts = census(profile)
+        solves = {key: count for key, count in counts.items() if key[0] in ('close_solve', 'port_solve')}
+        assert any(key[0] == 'close_solve' and not key[2] for key in solves), solves
+        assert any(key[0] == 'close_solve' and key[2] for key in solves), solves
+        assert all(count == 1 for count in solves.values()), solves
+        reused = [key for key in counts if key[0] == 'close_reuse']
+        assert reused and all(solves['close_solve', key[1], True] == 1 for key in reused), reused
         print(json.dumps(summarize(profile, rss)))
 
 

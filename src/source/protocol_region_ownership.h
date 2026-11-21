@@ -3,6 +3,7 @@
 #include "close_completion.h"
 #include "exception_forwarding.h"
 namespace abcd::source {
+class PhasedBody;
 // A summary is diagnostic data. Only independent original-flow verification
 // can mint ownership; one missing close prevents projection of the whole method.
 class VerifiedProtocolRegionOwnership {
@@ -16,10 +17,42 @@ class VerifiedProtocolRegionOwnership {
   abc::ProfileId Profile() const { return profile_; }
   SourceContract Contract() const { return contract_; }
   std::uint64_t VerificationWork() const { return verification_work_; }
+  // Only PhasedBody publishes the independently verified result against its
+  // unchanged, owner-held input. Standalone callers still replay verification.
+  bool MatchesPrepared(const abc::MethodBody&, const analysis::ValueProgram&,
+      const analysis::PhasedValueInput&, const ExceptionPlan&) const;
  private:
+  friend class PhasedBody;
+  struct BodyIdentity {
+    const abc::BodyInstruction* instructions;
+    const abc::TryRegion* tries;
+    const abc::CatchHandler* handlers;
+    std::size_t instruction_count, try_count, handler_count;
+    explicit BodyIdentity(const abc::MethodBody&);
+    bool operator==(const BodyIdentity&) const = default;
+  };
+  struct InputIdentity {
+    analysis::IrRevision revision;
+    analysis::CfgRevision cfg;
+    const analysis::ValueOp* operations;
+    const analysis::WorkEdge* edges;
+    const analysis::ValueDefinition* values;
+    const analysis::ExceptionFlow* flow;
+    const analysis::ExceptionSsa* ssa;
+    const analysis::ValueKinds* facts;
+    const analysis::GuardedCatchEvidence* guarded;
+    const ExceptionRegion* regions;
+    const ExceptionTransfer* transfers;
+    abc::FrameLayout frame;
+    InputIdentity(const analysis::ValueProgram&, const analysis::PhasedValueInput&, const ExceptionPlan&);
+    bool operator==(const InputIdentity&) const = default;
+  };
   VerifiedProtocolRegionOwnership(CloseCompletionSummary summary, IteratorKeys keys,
-      IteratorProtocolScan scan, ProtocolForwarding forwarding, abc::ProfileId profile, SourceContract contract, std::uint64_t work)
-      : summary_(std::move(summary)), keys_(std::move(keys)), scan_(std::move(scan)), forwarding_(std::move(forwarding)), profile_(profile), contract_(contract), verification_work_(work) {}
+      IteratorProtocolScan scan, ProtocolForwarding forwarding, abc::ProfileId profile, SourceContract contract,
+      std::uint64_t work, BodyIdentity body, InputIdentity input)
+      : summary_(std::move(summary)), keys_(std::move(keys)), scan_(std::move(scan)),
+        forwarding_(std::move(forwarding)), profile_(profile), contract_(contract), verification_work_(work),
+        body_(body), input_(input) {}
   CloseCompletionSummary summary_;
   IteratorKeys keys_;
   IteratorProtocolScan scan_;
@@ -27,6 +60,11 @@ class VerifiedProtocolRegionOwnership {
   abc::ProfileId profile_;
   SourceContract contract_;
   std::uint64_t verification_work_;
+  BodyIdentity body_;
+  InputIdentity input_;
+  // PhasedBody may retain a byte-for-byte copy of its already verified body.
+  std::optional<BodyIdentity> retained_body_;
+  bool prepared_ = false;
   friend std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
       const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
       const analysis::PhasedValueInput&, const ExceptionPlan&, IteratorKeys,

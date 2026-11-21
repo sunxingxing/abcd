@@ -627,7 +627,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           RetainCloseSummary(quota,*summary);quota.Step(summary->work);
           auto sealed=VerifyProtocolRegionOwnership(body,binding->header.profile,imported.graph,input,regions,
               std::move(*keys),std::move(*scan),std::move(*summary),quota.Remaining(),context.Identity().contract);
-          if(auto* owner=std::get_if<VerifiedProtocolRegionOwnership>(&sealed)) {quota.Step(owner->VerificationWork());protocols.emplace(std::move(*owner));}
+          if (auto* owner = std::get_if<VerifiedProtocolRegionOwnership>(&sealed)) {
+            quota.Step(owner->VerificationWork());
+            owner->prepared_ = true;
+            protocols.emplace(std::move(*owner));
+          }
           else if(const auto& failure=std::get<CloseCompletionFailure>(sealed);
               failure.kind==CloseCompletionError::kResourceLimit || failure.kind==CloseCompletionError::kWorkLimit)
             return PhaseError(failure,Error::kControl);
@@ -637,7 +641,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       } else return PhaseError(std::get<IteratorScanFailure>(scanned),Error::kControl);
     }
     std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
-    auto controlled = BuildExceptionControl(body, imported.graph, input, regions, quota.Remaining(),protocols?&*protocols:nullptr);
+    auto controlled = BuildExceptionControl(body, imported.graph, input, regions, quota.Remaining(), protocols ? &*protocols : nullptr);
     if(const auto* refused=std::get_if<ExceptionControlRegionFailure>(&controlled);
         refused && refused->kind==ExceptionControlError::kMultipleExits && acquisition && binding) {
       const auto original=*refused;
@@ -704,7 +708,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         return stop(CompletionPortFailure{CompletionPortError::kCoverage,{},{},*error});
       }
       auto owner=std::get<VerifiedProtocolRegionOwnership>(std::move(sealed));
-      quota.Step(owner.VerificationWork());protocols.emplace(std::move(owner));
+      quota.Step(owner.VerificationWork());
+      owner.prepared_ = true;
+      protocols.emplace(std::move(owner));
       controlled=BuildExceptionControl(body,imported.graph,input,regions,quota.Remaining(),&*protocols);
       if(!std::holds_alternative<ExceptionControl>(controlled)) {
         std::visit([&](const auto& error){
@@ -844,6 +850,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     if(protocols) {
       const auto copy=[&](const auto& from,auto& to){using T=typename std::decay_t<decltype(to)>::value_type;quota.Admit(from.size(),sizeof(T));quota.Step(from.size());to.reserve(from.size());quota.Admit(to.capacity()-from.size(),sizeof(T));to.assign(from.begin(),from.end());};
       protocol_body.emplace();copy(body.instructions,protocol_body->instructions);copy(body.tries,protocol_body->tries);copy(body.handlers,protocol_body->handlers);
+      protocols->retained_body_.emplace(*protocol_body);
     }
     if(!omission_refusal && input_gap)
       omission_refusal=quota.Shared<PhasedOmissionRefusal>(*input_gap);
