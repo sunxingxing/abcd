@@ -673,11 +673,12 @@ class FlowCheck {
           Error::kPlacement);
       return;
     }
-    if (enumeration_ && kind == EvaluationKind::kForInEvent) {
+    const bool for_of = iteration_ && kind == EvaluationKind::kForOfEvent;
+    if (for_of || (enumeration_ && kind == EvaluationKind::kForInEvent)) {
       // IndexPlacements bound this occurrence to the verified native loop.
       // A lazy expression may carry pure protocol transport, never a second
       // acquisition/advance event or an effectful statement in that position.
-      Require(analysis::CanErasePureOp(original) &&
+      Require((for_of ? IsForOfTransport(graph_, evaluation_, op) : analysis::CanErasePureOp(original)) &&
           std::holds_alternative<StmtId>(placement) &&
           flow_.statements[op.value] == std::get<StmtId>(placement), Error::kPlacement);
       return;

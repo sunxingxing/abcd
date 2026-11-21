@@ -206,6 +206,10 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEvaluationPlan(
   return e.work+cost;
 }
 EvaluationFailure ForOfEvaluationFailure(const ValueProgram& g,ForOfIterationFailure f,const CompletionPorts* ports){EvaluationFailure e{f.kind==Error::kResourceLimit?EvaluationError::kResourceLimit:f.kind==Error::kWorkLimit?EvaluationError::kWorkLimit:EvaluationError::kProtocolOperand};e.evaluation.for_of=f.kind;if(ports)e.evaluation.protocol_region=ports->activation;if(f.operation)e.evaluation.location=OperationLocation(g,*f.operation);return e;}
+bool IsForOfTransport(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
+  return ForOfOperation(plan, id) && plan.for_of->operations[id.value]->role == ForOfRole::kTransport &&
+      CanErasePureOp(graph.ops[id.value]);
+}
 std::optional<EvaluationFailure> BuildForOfEvaluation(const ValueProgram& g,const ForOfEvaluationInput* i,EvaluationPlan& plan,SemanticBudget& left){
   if(!i)return {};auto built=BuildForOfEvaluationPlan(g,*i,left);if(const auto* f=std::get_if<ForOfIterationFailure>(&built)){auto failure=ForOfEvaluationFailure(g,*f);if(i->ownership.Summary().completion_ports)failure.evaluation.protocol_region=i->ownership.Summary().completion_ports->activation;return failure;}
   plan.for_of=std::get<ForOfEvaluationPlan>(std::move(built));left.bytes-=plan.for_of->allocated_bytes;left.work-=plan.for_of->work;return {};

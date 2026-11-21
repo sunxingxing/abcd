@@ -3,6 +3,7 @@
 #include "evaluation_liveness.h"
 #include "evaluation_plan.h"
 #include "exception_control.h"
+#include "for_of_evaluation.h"
 #include "literal_event_view.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
@@ -135,6 +136,7 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
         // lexical read. Staged catch copies above still forbid moving it.
         if (kind == EvaluationKind::kCellGuard && evaluation.cells &&
             IsInitializedCellGuard(graph, *evaluation.cells, id)) continue;
+        if (IsForOfTransport(graph, evaluation, id)) continue;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
             std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
           if (op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
@@ -240,6 +242,7 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
           if (staged[id.value]) return false;
           const auto kind = BeforeLogicalFusion(graph, evaluation, id.value).kind;
           if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
+              IsForOfTransport(graph, evaluation, id) ||
               std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) continue;
           const auto root = roots[id.value];
           if (root != branch && !(composed && predicate_roots[id.value] == branch) && !owns_condition(root, branch) &&

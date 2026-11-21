@@ -1431,6 +1431,10 @@ class TreeBuilder {
           continue;
         }
       }
+      if (iteration_ && placement.kind == EvaluationKind::kForOfEvent) {
+        Require(IsForOfTransport(graph_, evaluation_, id), Error::kOwnership);
+        EmitIteration(id, draft); continue;
+      }
       if (enumeration_ && placement.kind == EvaluationKind::kForInEvent) {
         // Verified key/enumerator transport belongs to the native loop even
         // inside a lazy condition. Keep its original occurrence mapping; it

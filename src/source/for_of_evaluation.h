@@ -10,6 +10,9 @@ std::variant<std::uint64_t,EvaluationFailure> VerifyForOfEvaluation(const analys
 inline bool ForOfOperation(const EvaluationPlan& p,analysis::OpId id) {
   return p.for_of && id.value<p.for_of->operations.size() && p.for_of->operations[id.value].has_value();
 }
+// The iterator's private transport has no source evaluation. Callers still
+// check their normal edges and exceptional staging before spanning it.
+bool IsForOfTransport(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId);
 inline bool ForOfValue(const EvaluationPlan& p,analysis::ValueId id) {
   return p.for_of && id.value<p.for_of->values.size() && p.for_of->values[id.value].has_value();
 }

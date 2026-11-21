@@ -2,6 +2,7 @@
 #include "reference_arguments.h"
 #include "evaluation_plan.h"
 #include "evaluation_liveness.h"
+#include "for_of_evaluation.h"
 #include "logical_evaluation.h"
 #include "phase_predicate_prefix.h"
 #include "tree_checks.h"
@@ -86,6 +87,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
       if (op.life != ValueLife::kLive) continue;
       const auto kind = BeforeLogicalFusion(graph, plan, id.value).kind;
       if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
+          IsForOfTransport(graph, plan, id) ||
           std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
         if (!InertSelectionOperation(op)) return false;
         continue;

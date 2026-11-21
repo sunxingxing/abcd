@@ -47,6 +47,35 @@
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
+## 循环内的条件调用参数（2026-11-21）
+
+- 分阶段条件与调用前缀复用 `for…of` 已验证的私有传递归属。
+  只有带 `kTransport` 所有权且可安全省略的原操作可以跨过。
+  原调用接收者、求值次序、分支边及异常 staging 检查均保留。
+  构树和独立流验证把惰性分支内的私有传递映射到原生循环。
+  新增判断为逐操作常数查询，无样例、PC、寄存器或布局条件。
+- big.abc 同批 319 条 Release 定向记录，完整数从 106 增至 110。
+  新增 CMControl（5132269）、CDPBService（5234191）、
+  CaptureForIndustryExtension（8429100）和 MetadataRemoteController
+  （9643034）。原 106 份完整源码和位置表逐字节一致，59 份
+  mjs 通过语法检查。
+- FaceBlobManagerPb（11207227）在 8f71ad16 单独复跑三次均先停在
+  方法 11207656 的 PC1865。当前单条及同批定向运行均越过该方法，
+  停在方法 11207917 的 PC750。当前前缀证据把同一分支更早已计算的
+  值也列作候选，该值与末尾加法之间隔着其他可观察操作，且异常状态
+  不同。下一步需要保留该值的原求值位置。
+- `for_of_conditional_arguments` 的默认、O0、API12 默认和 API12 O0
+  均完整输出，各通过 312 项 Node 行为对照，覆盖嵌套迭代、属性取值、
+  分支选择、接收者、隐式关闭及用户 catch。两种默认编译此前拒绝，
+  两种 O0 原本完整。行为对照检测到方法晚读、交换条件分支和错误
+  catch 返回值三种变异。循环体修改局部量且外层 catch 跨异常出口
+  读取它的探针仍拒绝，现已推进至独立表达式清点。
+- 固定编译回归 44/44（73.783 秒），原生定向回归 6/6，包括单方法
+  超时。证据位于 `build/review/codex-array-continuation/`，包含
+  `for-of-conditional-release-319-comparison.json`、
+  `face-transport-decision-comparison.json`、`face-actual-scope-trace.log`、
+  `fixed-for-of-conditional.log` 和 `for-of-conditional-native.log`。
+
 ## 条件数组展开作为调用参数（2026-11-21）
 
 - 普通和异常控制流都复用已验证的数组构造计划，把展开、私有游标和
@@ -60,9 +89,9 @@
 - 按历史相同调用引用诊断选出的另外 219 条记录，用 b5077ccf 和本次
   Release 分别实测。完整产物由 49 增至 51，新增 StockCubeManager
   （6908494）和 STPermissionUtil（13069522）。原 49 份源码和位置表
-  逐字节一致。FaceBlobManagerPb（11207227）的首次拒绝从方法
-  11207656 的 PC1865 推进到方法 11207917 的 PC750。两批共 59 份
-  完整 mjs 通过语法检查。
+  逐字节一致。FaceBlobManagerPb（11207227）在该批报告方法
+  11207917 的 PC750。后续单条复跑仍先停在方法 11207656 的 PC1865，
+  稳定推进见上方循环记录。两批共 59 份完整 mjs 通过语法检查。
 - 实编译样例 `phased_spread_arguments` 覆盖有无 catch、直接数组、
   命名属性和普通流的索引读取。默认及 API12 默认各通过 400 项原始和
   生成源码的 Node 行为检查，覆盖方法读取、接收者、条件短路、迭代和
