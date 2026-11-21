@@ -5,6 +5,7 @@
 #include "abcd/source/scalar_expression.h"
 #include "class_self_resource.h"
 #include "class_tree.h"
+#include "creator_classes.h"
 #include "family_file.h"
 #include "tree_checks.h"
 namespace abcd::source {
@@ -56,6 +57,11 @@ class Quota {
 auto Key(const ClassSelfRequirement& r) {
   return std::tuple{r.owner.family, r.owner.member, r.incoming.depth.value,
                     r.incoming.slot.value};
+}
+const CreatorClasses* InitializerClasses(const ClassSelfInitializationInput& input) {
+  if (!input.nested_creators.empty() && input.nested_creators.front().Key() == std::pair{0U, 0U})
+    return &input.nested_creators.front().Plan();
+  return nullptr;
 }
 }  // namespace
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
@@ -111,6 +117,25 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput& input,
                       input.families[0].family.first_owner &&
                   layout.class_self->owner_end == owner_end,
               Error::kScope);
+    // A discovered layout may enter this draft only at its certified creation.
+    // Verify the map in both directions so no nested class or heritage operand
+    // can be lost before the actual member families become available.
+    const auto* classes = InitializerClasses(input);
+    if (classes) {
+      q.Require(draft.expressions.size() == graph.ops.size(), Error::kCorrespondence);
+      for (const auto& task : classes->tasks) {
+        q.Step();
+        q.failure.location = OperationLocation(graph, task.operation, function.Method());
+        q.Require(task.operation.value < draft.expressions.size() && draft.expressions[task.operation.value],
+            Error::kOccurrence);
+        const auto expression = *draft.expressions[task.operation.value];
+        q.Require(expression.value < tree.expressions.size(), Error::kCorrespondence);
+        const auto* created = std::get_if<ClassExpr>(&tree.expressions[expression.value].expression);
+        q.Require(created && created->definition == task.tree &&
+            created->heritage.has_value() == (task.tree->callable == CallableKind::kDerivedConstructor),
+            Error::kCorrespondence);
+      }
+    }
     q.Step(q.Take<std::uint64_t>(
         VerifyEvaluationPlan(graph, evaluation, q.left),
         Error::kCorrespondence));
@@ -238,8 +263,10 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput& input,
         }
       }
     }
+    std::size_t class_count = 0;
     for (const auto& expression : tree.expressions) {
       q.Step();
+      class_count += std::holds_alternative<ClassExpr>(expression.expression);
       const auto* symbol = std::get_if<SymbolExpr>(&expression.expression);
       if (!symbol ||
           tree.symbols[symbol->symbol.value].kind != BindingKind::kClassInner)
@@ -254,6 +281,7 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput& input,
                     ++seen[*source.read] == 1,
                 Error::kGuard);
     }
+    q.Require(class_count == (classes ? classes->tasks.size() : 0), Error::kOccurrence);
     for (std::size_t r = 0; r < scope.references.size(); ++r) {
       q.Step();
       const auto& ref = scope.references[r];
@@ -297,7 +325,9 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
     q.Reserve(demands, scope.requirements.size());
     for (const auto& requirement : scope.requirements) {
       q.Step();
-      if (requirement.owner.member) continue;
+      // Operation IDs refer to the graph that creates the family. A nested
+      // root's requirements are already planned in its immediate creator.
+      if (requirement.owner.member || input.families[requirement.owner.family].parent) continue;
       demands.push_back(
           {requirement.creation,
            {requirement.incoming.depth, requirement.incoming.slot},
@@ -357,6 +387,14 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
         Error::kName);
     q.Admit(syntax.allocated_bytes);
     q.Step(syntax.work);
+    if (const auto* classes = InitializerClasses(input)) {
+      for (const auto& task : classes->tasks) {
+        q.Step();
+        q.failure.location = OperationLocation(body.values.graph, task.operation, function.Method());
+        q.Require(task.operation.value < syntax.operations.size(), Error::kOccurrence);
+        syntax.operations[task.operation.value] = task.tree;
+      }
+    }
     std::optional<ModuleAliases> aliases;
     if (modules) {
       aliases.emplace(q.Take<ModuleAliases>(
@@ -408,7 +446,7 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
                     : std::span<const ModuleEvaluation>{},
             storage ? std::span<const CellDemand>(storage->demands)
                     : std::span<const CellDemand>{},
-            {}, ClosureWrites::kLanguage, {}, {},
+            {}, ClosureWrites::kLanguage, body.values.definitions.sites, {},
             storage ? std::span<const IncomingCell>(storage->entry_demands)
                     : std::span<const IncomingCell>{},
             nullptr, {},
