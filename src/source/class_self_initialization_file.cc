@@ -36,7 +36,7 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
     const analysis::FunctionCreationSites& functions,
     const analysis::ClassMethodSites& classes, ClassCreator parent,
     const ClassInitializerCall& call, CreatorClassOccurrence occurrence,
-    analysis::SemanticBudget budget, const RecordModuleContext* modules,
+    analysis::SemanticBudget budget, FamilyModuleInput modules,
     FileFunction* normal, FilePhasedFunction* phased) {
   const auto initial = budget;
   using Error = ClassSelfInitializationError;
@@ -83,7 +83,7 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
       input_modules.emplace(ParentModuleInput{parent.Normal()->input, {site.value}});
     auto read = ReadFunctionFamily(
         file, header, index, lookup, roles, functions, initializer->Position(),
-        parent.Identity(), budget, modules, initializer, {},
+        parent.Identity(), budget, modules.context, initializer, modules.owner,
         FamilyClassMode::kReject, input_modules ? &*input_modules : nullptr, {},
         parent.Phase() ? parent : ClassCreator{nullptr}, &classes,
         nullptr, ClassRootBinding::kRequirements);
@@ -107,7 +107,8 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
         file, header, index, lookup, roles, functions, classes, parent,
         call.creation, parent.Identity(), nullptr, budget, nullptr,
         definitions, {static_cast<std::uint32_t>(family->members.size())},
-        RecoveryMode::kCompleteOnly, nullptr, ClassRootBinding::kRequirements);
+        RecoveryMode::kCompleteOnly, nullptr, ClassRootBinding::kRequirements,
+        nullptr, modules);
     auto* members = std::get_if<ClassPreparation>(&prepared);
     require(members, ClassSelfResource(prepared).value_or(Error::kScope));
     admit(members->allocated_bytes);
@@ -198,7 +199,7 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
           if (normal || phased) {
             auto built = BuildClassSelfClassDraft(input, evidence, prepared,
                                                   members->layout, normal,
-                                                  budget, modules);
+                                                  budget, modules.context);
             if (const auto* error =
                     std::get_if<ClassSelfInitializationFailure>(&built)) {
               auto recovery = *error;
@@ -310,7 +311,7 @@ ClassSelfInitializationDiagnostic DiagnoseClassSelfInitialization(
     const analysis::FunctionCreationSites& functions,
     const analysis::ClassMethodSites& classes, const FileFunction& parent,
     const ClassInitializerCall& call, CreatorClassOccurrence occurrence,
-    analysis::SemanticBudget budget, const RecordModuleContext* modules) {
+    analysis::SemanticBudget budget, FamilyModuleInput modules) {
   return PrepareClassSelfInitialization(file, header, index, lookup, roles,
                                         functions, classes, parent, call,
                                         occurrence, budget, modules, nullptr, nullptr);
@@ -322,7 +323,7 @@ ClassSelfInitializationDiagnostic ConsumeClassSelfInitialization(
     const analysis::FunctionCreationSites& functions,
     const analysis::ClassMethodSites& classes, FileFunction& parent,
     const ClassInitializerCall& call, CreatorClassOccurrence occurrence,
-    analysis::SemanticBudget budget, const RecordModuleContext* modules) {
+    analysis::SemanticBudget budget, FamilyModuleInput modules) {
   return PrepareClassSelfInitialization(file, header, index, lookup, roles,
                                         functions, classes, parent, call,
                                         occurrence, budget, modules, &parent, nullptr);
@@ -334,7 +335,7 @@ ClassSelfInitializationDiagnostic ConsumeClassSelfInitialization(
     const analysis::FunctionCreationSites& functions,
     const analysis::ClassMethodSites& classes, FilePhasedFunction& parent,
     const ClassInitializerCall& call, CreatorClassOccurrence occurrence,
-    analysis::SemanticBudget budget, const RecordModuleContext* modules) {
+    analysis::SemanticBudget budget, FamilyModuleInput modules) {
   return PrepareClassSelfInitialization(file, header, index, lookup, roles,
                                         functions, classes, ClassCreator{parent}, call,
                                         occurrence, budget, modules, nullptr, &parent);

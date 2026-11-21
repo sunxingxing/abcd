@@ -677,7 +677,7 @@ class FamilyReader {
     failure.class_self_initialization = ConsumeClassSelfInitialization(
         file_, header_, index_, lookup_, roles_, sites_, *class_sites_,
         parent, call, {*root_, result_.first_owner, {creator.value}},
-        Remaining(), modules_);
+        Remaining(), {modules_, module_owner_});
     if (!failure.class_self_initialization->recovery) return false;
     const auto& recovery = *failure.class_self_initialization->recovery;
     const auto self = ClassCreator{parent}.Self();

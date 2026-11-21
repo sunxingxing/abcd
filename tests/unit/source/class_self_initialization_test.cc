@@ -574,7 +574,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
                                        sites, *parent, call, {}, &module)));
       const auto diagnostic = DiagnoseClassSelfInitialization(
           *file, header, index, lookup, roles, sites, classes, *parent, call,
-          {parent->input.Method(), {}, {}}, {}, &module);
+          {parent->input.Method(), {}, {}}, {}, {&module});
       test::Check(diagnostic.status ==
                       ClassSelfInitializationStatus::kVerified &&
                   !diagnostic.failure);
@@ -587,7 +587,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
       const auto exhausted = DiagnoseClassSelfInitialization(
           *file, header, index, lookup, roles, sites, classes, *parent, call,
           {parent->input.Method(), {}, {}}, {0, analysis::kDefaultSemanticWork},
-          &module);
+          {&module});
       test::Check(exhausted.status == ClassSelfInitializationStatus::kMissing &&
                   exhausted.failure &&
                   exhausted.failure->kind ==
@@ -595,7 +595,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
       const auto no_work = DiagnoseClassSelfInitialization(
           *file, header, index, lookup, roles, sites, classes, *parent, call,
           {parent->input.Method(), {}, {}},
-          {analysis::SemanticBudget{}.bytes, 0}, &module);
+          {analysis::SemanticBudget{}.bytes, 0}, {&module});
       test::Check(no_work.status == ClassSelfInitializationStatus::kMissing &&
                   no_work.failure &&
                   no_work.failure->kind ==
@@ -680,7 +680,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
                      prepared.layout, *parent, module, draft);
       const auto gate = ConsumeClassSelfInitialization(
           *file, header, index, lookup, roles, sites, classes, *parent, call,
-          {parent->input.Method(), {}, {}}, {}, &module);
+          {parent->input.Method(), {}, {}}, {}, {&module});
       test::Check(gate.recovery &&
                   gate.recovery->kind ==
                       ClassSelfInitializationError::kRecoveryGate &&

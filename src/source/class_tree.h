@@ -231,7 +231,8 @@ struct ClassPreparation {
     std::span<const ClassDefinitionSite>, FunctionOwnerId, RecoveryMode,
     const CaptureStorage* creator_storage = nullptr,
     ClassRootBinding root_binding = ClassRootBinding::kBind,
-    const ClassProjection* shared_projection = nullptr);
+    const ClassProjection* shared_projection = nullptr,
+    FamilyModuleInput record_modules = {});
 // Fresh unchanged caller and same-file indexes are admitted by the caller.
 // Constructor and every member use the shared family pipeline. Refusal of any
 // member refuses this creation by default. Explicit AllowPartial may retain a
