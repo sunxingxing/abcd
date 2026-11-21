@@ -352,10 +352,6 @@ inline bool IsArrayInitialization(const EvaluationPlan& plan, analysis::OpId id)
   const auto* arrays = ArrayInitializations(plan);
   return arrays && id.value < arrays->owners.size() && arrays->owners[id.value].has_value();
 }
-inline bool IsArrayOperand(const EvaluationPlan& plan, analysis::OpId id) {
-  const auto* arrays = ArrayInitializations(plan);
-  return arrays && id.value < arrays->nested.size() && arrays->nested[id.value].has_value();
-}
 inline std::optional<analysis::UseId> NestedLiteralUse(const EvaluationPlan& plan, analysis::OpId id) {
   if (const auto* arrays = ArrayInitializations(plan); arrays && id.value < arrays->nested.size() && arrays->nested[id.value])
     return arrays->nested[id.value];

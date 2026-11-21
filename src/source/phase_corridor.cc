@@ -344,8 +344,11 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
   if (GuardedPeer(plan_, consumer)) return {};
   if (GuardedPeer(plan_, producer) &&
       (checked_ != CheckedReadFusion::kCompose || !GuardedInput(plan_, producer))) return {};
+  // Native literals have their own verified operand forest. An external value
+  // read by that forest must remain available at construction; ordinary phase
+  // fusion cannot attach a new child to an already owned expression.
   if (IsArrayInitialization(plan_, producer) || IsArrayInitialization(plan_, consumer) ||
-      IsArrayOperand(plan_, producer) || IsArrayOperand(plan_, consumer)) return {};
+      NestedLiteralUse(plan_, producer) || NestedLiteralUse(plan_, consumer)) return {};
   const auto& child = graph_.ops[producer.value];
   const auto& parent = graph_.ops[consumer.value];
   // A language expression is pure here when its shared evaluation shape is

@@ -479,6 +479,28 @@
   `376-verified-switch-exits-ctest.log`、`376-fixtures/oracle-final.log`
   与 `ordered-400-479/baseline/manifest.json`。
 
+## 第 408 条的嵌套字面量操作数（2026-11-21）
+
+- AnimationUtils（3726265）的 `createKeyframeStates`（3727804）使用
+  PC 238 产生的整数作为 PC 413 的嵌套属性读取下标。通用跨块融合错误
+  地把外部值移入已归属的对象字面量，造成内联源操作无归属。数组和对象
+  现共用既有嵌套归属索引。外部值保留在已验证的原始定义处。
+- 加入跨异常域的早期计算键及伪造内联的单测。五种源码的 O0/O2 共十份
+  导出通过 1,440 个 Node 对照，五份由拒绝变为完整。定向 CTest
+  12/15，三个失败在基线以同样的断言复现（`literal_plan_test`、
+  `phase_reference_test`、`literal_field_forests_source_test`）。
+- 前 399 条的 390 份完整源码及第 400–479 条的 79 份完整源码与
+  对应位置表逐字节一致。第 408 条
+  越过求值活跃覆盖，推进到循环携带环境的源码作用域。PC 261 的词法初始化
+  位于首次循环头前，正文及更新读取在循环内。现有放置证据要求所有读写
+  都在循环体内。原始路径探针在 PC 263 循环头前识别出两种不同的
+  代际：首次环境在 PC 261 初始化；恢复后新环境在 PC 448、462
+  读取并于 PC 470 写入。恢复需要让这些操作访问尚未交给循环体的
+  新一代，保留旧闭包的原绑定。证据见
+  `ordered-400-479/literal-operand-boundary-comparison.json`、
+  `literal-boundary-prefix399-comparison.json`、`408-fixtures/oracle.log`、
+  `408-literal-final-ctest.log` 和 `408-frontier-probe/trace.log`。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的
