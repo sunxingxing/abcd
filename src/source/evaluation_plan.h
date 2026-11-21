@@ -142,9 +142,9 @@ struct PhaseSelectionOperand {
 };
 enum class GuardedReadRole : std::uint8_t { kRead, kGuard };
 struct GuardedReadPeer { analysis::OpId operation; GuardedReadRole role; };
-// An unmet member reference composed over complete, already verified normal
-// selections. Branches retain their original phi/edge identities; no joint
-// predicate/keep-edge or new selection admission is implied.
+// An unmet member reference composed over an independently verified eager
+// interval. An empty branch list denotes a linear staged literal interval.
+// Selection branches retain their original phi and edge identities.
 struct LogicalReferenceRoute {
   analysis::OpId call;
   std::vector<analysis::OpId> branches;
@@ -244,6 +244,9 @@ struct EvaluationPlan {
   // committed selections (phase_composition.h). Each is independently re-proved.
   std::vector<analysis::OpId> phase_compositions;
   std::vector<LogicalReferenceRoute> logical_reference_routes;
+  // Original operand sites whose saved producer moves into a straight-line
+  // member argument together with a verified native literal.
+  std::vector<std::optional<analysis::UseId>> linear_reference_operands;
   std::vector<JointSelectionUse> joint_selection_uses;
   // Joint uses sealed by a local evaluation domain rather than a call route.
   // Sorted original phi identities; verification must reconstruct that domain.

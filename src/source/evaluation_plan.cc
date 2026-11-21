@@ -996,6 +996,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.integer_nans.capacity() * sizeof(NaNProjection) +
         plan.operations.capacity() * sizeof(OpEvaluation) +
         plan.logical_reference_routes.capacity() * sizeof(LogicalReferenceRoute) +
+        plan.linear_reference_operands.capacity() * sizeof(std::optional<analysis::UseId>) +
         plan.joint_selection_uses.capacity() * sizeof(JointSelectionUse) +
         plan.local_joint_values.capacity() * sizeof(analysis::ValueId) +
         plan.saved_selections.capacity() * sizeof(analysis::ValueId) +
