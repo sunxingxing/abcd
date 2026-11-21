@@ -126,8 +126,8 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
         print(f"member iterator O{level}, forwarded prelude/body and throwing close", flush=True)
 
     # The nested body is compiled from source and crosses an actual class
-    # creation edge. The exporter must distinguish a proven scope from a
-    # finished program, including when another same-spelling binding exists.
+    # creation edge. Check that creation reaches the initializer draft while
+    # the unbound class bodies still prevent publication.
     nested_inputs = {
         "base": ("""export default class Outer {
           static Builder = class { build() { return new Outer(); } };
@@ -154,6 +154,10 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
             get maker() { return () => new Outer(); }
           };
         }""", 6, 4, 0, 2),
+        "siblings": ("""export default class Outer {
+          static First = class { build() { return new Outer(); } };
+          static Second = class { build() { return Outer; } };
+        }""", 6, 3, 0, 2),
         "nested_static": ("""export default class Outer {
           static Builder = class {
             static capture = Outer;
@@ -183,6 +187,7 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
             assert evidence["status"] == 1 and evidence["reads"] == reads, (name, level, evidence)
             assert evidence["scope_view"] == {"status": 1, "owners": owners, "references": reads,
                                               "inner": inner, "outer": outer, "public_commits": 1}, evidence
+            assert evidence["syntax_owners"] == 1, evidence  # Verified initializer draft
             assert evidence["recovery"]["projection"] == 2, evidence  # ClassCompletion
             assert evidence["recovery"]["location"]["method"] == evidence["initializer"], evidence
-            print(f"nested class {name} O{level}, verified capture scope", flush=True)
+            print(f"nested class {name} O{level}, verified initializer draft and capture scope", flush=True)

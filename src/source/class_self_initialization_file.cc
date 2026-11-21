@@ -354,20 +354,7 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
             scope.public_commits +=
                 port.kind == ClassSelfPortKind::kPublicCommit;
           }
-          // Deferred syntax currently owns only the initializer and direct
-          // member families. Do not publish a seal with missing nested owners.
-          if ((normal || phased) && !evidence.nested_roots.empty()) {
-            const auto& edge = evidence.nested_roots.front().parent;
-            const auto& function = families[edge.family].family.members[edge.member].function;
-            auto recovery = failure;
-            recovery.kind = Error::kRecoveryGate;
-            recovery.projection = ClassSelfInitializationFailure::Projection::kClassCompletion;
-            recovery.location = OperationLocation(function.Graph(), edge.owner, function.Method());
-            recovery.allocation = evidence.allocation;
-            recovery.store = evidence.store;
-            recovery.slot = evidence.slot;
-            result.recovery = recovery;
-          } else if (normal || phased) {
+          if (normal || phased) {
             auto built = BuildClassSelfClassDraft(input, evidence, prepared,
                                                   members->layout, normal,
                                                   budget, modules.context);
@@ -390,6 +377,23 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
               auto& draft = std::get<ClassSelfClassDraft>(built);
               admit(draft.allocated_bytes);
               step(draft.work);
+              if (!evidence.nested_roots.empty()) {
+                // The checked initializer draft represents creation, but the
+                // nested class bodies still need their final capture owners.
+                const auto& edge = evidence.nested_roots.front().parent;
+                const auto& function = families[edge.family].family.members[edge.member].function;
+                auto recovery = failure;
+                recovery.kind = Error::kRecoveryGate;
+                recovery.projection = ClassSelfInitializationFailure::Projection::kClassCompletion;
+                recovery.location = OperationLocation(function.Graph(), edge.owner, function.Method());
+                recovery.allocation = evidence.allocation;
+                recovery.store = evidence.store;
+                recovery.slot = evidence.slot;
+                result.recovery = recovery;
+                result.syntax_owners = 1;
+                result.scope_view = scope;
+                return result;
+              }
               if (normal) normal->self_order.emplace(std::move(draft.order));
               else phased->SetSelfOrder(std::move(draft.order));
               const auto& tree = draft.initializer.tree;
