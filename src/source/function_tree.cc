@@ -496,7 +496,7 @@ class TreeBuilder {
         Fail(Error::kSemantics,*error,TreeObligation::kForOfRecovery);
       }
       const auto& proof=std::get<TreeStorage>(verified);Admit(proof.bytes,1);Step(proof.work);
-      return {std::move(tree_),budget_.bytes-bytes_,budget_.work-work_,std::move(flow_)};
+      return FinishFunction();
     }
     if(iteration_) {
       const auto measured=MeasureTreeStorage(tree_,{budget_.bytes,work_});
@@ -524,7 +524,7 @@ class TreeBuilder {
         Fail(Error::kSemantics,*error,TreeObligation::kForInRecovery);
       }
       const auto& proof=std::get<TreeStorage>(recovery);Admit(proof.bytes,1);Step(proof.work);
-      return {std::move(tree_), budget_.bytes - bytes_, budget_.work - work_, std::move(flow_)};
+      return FinishFunction();
     }
     if (forest_.recovery_stop) {
       const auto checked = VerifyTreeStructure(tree_, {bytes_, work_});
@@ -537,10 +537,14 @@ class TreeBuilder {
       RecoverCompletions();
       CheckSemantics();
     }
-    return {std::move(tree_), budget_.bytes - bytes_, budget_.work - work_, std::move(flow_)};
+    return FinishFunction();
   }
 
  private:
+  ExceptionFunctionDraft FinishFunction() {
+    return {std::move(tree_), budget_.bytes - bytes_, budget_.work - work_,
+            std::move(flow_), {}, {}, released_bytes_};
+  }
   // A scoped witness prevents nested emission from leaking a stale PC/owner.
   // It is fixed-size stack state; no indexing or admission decisions change.
   struct WitnessScope {
@@ -2576,6 +2580,11 @@ class TreeBuilder {
           ? Error::kWorkLimit : Error::kResourceLimit;
     Step(storage->work);
     Require(storage->bytes <= budget_.bytes - bytes_, Error::kResourceLimit);
+    // At this handoff the syntax is the only retained product of assembly.
+    // Shared inputs (including class definitions) were admitted by the caller.
+    // Keep the entire subsequent verification charge for now: it includes the
+    // flow and may also attach class-scope evidence or replace correspondence.
+    released_bytes_ = budget_.bytes - bytes_ - storage->bytes;
     TreeSemanticFailure semantic_failure;
     auto checked = exceptions_
         ? VerifyExceptionTreeSemantics(graph_, *exceptions_, evaluation_, tree_, constants_,
@@ -2688,6 +2697,7 @@ class TreeBuilder {
   ExpressionConstants constants_;
   analysis::SemanticBudget budget_;
   std::size_t bytes_;
+  std::size_t released_bytes_ = 0;
   std::uint64_t work_;
   ExpressionForest forest_;
   FunctionTree tree_;
@@ -2735,7 +2745,8 @@ std::variant<ConstructedFunction, FunctionTreeFailure> BuildFunctionTree(
   try {
     auto draft = TreeBuilder(graph, control, evaluation, std::move(syntax), constants, budget, incoming,
                        nullptr, recovery).Build();
-    return ConstructedFunction{std::move(draft.tree), draft.allocated_bytes, draft.work, std::move(draft.flow)};
+    return ConstructedFunction{std::move(draft.tree), draft.allocated_bytes, draft.work,
+                               std::move(draft.flow), draft.released_bytes};
   } catch (Error error) { return error;
   } catch (const FunctionTreeFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

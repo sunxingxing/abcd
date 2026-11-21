@@ -100,6 +100,7 @@ struct ExceptionFunctionDraft {
   std::optional<TreeFlow> flow;
   std::optional<BindingPlan> class_bindings;
   std::vector<std::optional<ExprId>> class_expressions;
+  std::size_t released_bytes = 0; // Function-only builder scratch included in allocated_bytes.
 };
 [[nodiscard]] std::variant<ExceptionFunctionDraft, FunctionTreeFailure>
 BuildExceptionFunctionDraft(const analysis::ValueProgram& graph,

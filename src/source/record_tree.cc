@@ -605,7 +605,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     auto* built = std::get_if<ConstructedFunction>(&constructed);
     if (!built) return fail_from(Error::kValue, constructed);
     entry_result.emplace(std::move(*built)); result = &*entry_result;
-    retain(result->allocated_bytes);
+    retain(result->RetainedBytes());
     // Recheck the actual emitted tree against the complete metadata inventory.
     // Entry-body locals and imports occupy the same native ESM scope even
     // though the shared function tree models their ownership separately.
@@ -693,6 +693,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       module_family.emplace(std::get<ConstructedFamily>(std::move(assembled)));
       retain(module_family->allocated_bytes);
+      // The by-value reader input has died after assembly. Shared proofs and
+      // moved captures are excluded from its private-arena report.
+      budget.bytes += family->released_bytes;
     }
     } else {
       // Same module scope as the record route: descendant classes read the
@@ -706,6 +709,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       module_family.emplace(std::get<ConstructedFamily>(std::move(built)));
       retain(module_family->allocated_bytes);
+      budget.bytes += family->released_bytes;
       // Same inventory obligation as the record route: every local slot is an
       // entry-owned binding with its metadata spelling, declared exactly once.
       {

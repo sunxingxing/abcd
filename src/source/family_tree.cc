@@ -686,13 +686,16 @@ class FamilyTrees {
             }
           }
           auto draft = Take<ExceptionFunctionDraft,FunctionTreeFailure>(std::move(result));
-          return {std::move(draft.tree), draft.allocated_bytes, draft.work, std::move(draft.flow)};
+          return {std::move(draft.tree), draft.allocated_bytes, draft.work,
+                  std::move(draft.flow), draft.released_bytes};
         }
         return Take<ConstructedFunction, FunctionTreeFailure>(BuildFunctionTree(graph, control,
             evaluation, std::move(syntax.syntax), constants, left_, incoming ? &*incoming : nullptr,
             member.children.empty() && !family.members[i].function.Defaults() ? recovery_ : RecoveryMode::kCompleteOnly));
       }();
-      Account(constructed);
+      // The nested builder checked the peak against left_. Subsequent members
+      // coexist with its transferred tree/flow, not its assembly scratch.
+      Admit(constructed.RetainedBytes(), 1); Step(constructed.work);
       if(!class_plans.creators.empty() && class_plans.creators[i]){
         Require(constructed.flow.has_value(), FamilyTreeError::kContext);
         const CaptureTree parent{constructed.tree, *constructed.flow, carried.rows, source_carried};
