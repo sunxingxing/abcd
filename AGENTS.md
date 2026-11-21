@@ -62,16 +62,22 @@ authorized. Linked specialist contracts remain binding.
   never described as a language invariant. Review new recovery conditions
   against docs/design/source-recovery/shape-restrictions-audit.md; exercise
   equivalent register/copy/block variations and adverse semantic cases.
-- Before fixing any decompilation issue found in `big.abc`, identify the semantic
+
+### Required generality review for big.abc fixes
+
+- For every decompilation issue found in `big.abc`, identify the semantic
   obligation that fails and the first stage that loses or misinterprets the
-  evidence. Decide whether the cause is shared and explain why. Consider which
-  other constructs, composed control paths, and equivalent compiler lowerings
-  can expose it, including cases the current analysis already handles.
-- Put the fix in the shared analysis that owns the obligation. Verify that the
-  same rule handles representative equivalent cases and preserves behavior in
-  similar cases with different semantics. Record the common rule, the evidence
-  for its scope, and any remaining coverage gaps with the fix. Keep the agreed
-  record order and use targeted fixtures to test generality within each task.
+  evidence. State whether the root cause is shared and explain the evidence.
+- Consider other language constructs, combinations of control paths, and
+  equivalent compiler lowerings that could expose the same cause. Check
+  whether the existing analysis already covers them and which extensions the
+  same semantic rule would support.
+- Implement or extend the rule in the shared analysis that owns the obligation.
+  Verify that it recovers representative equivalent cases and preserves the
+  required behavior in similar-looking cases with different semantics.
+- Record the common rule, its prerequisites, the scenarios verified, and any
+  plausible cases that still need evidence. Keep the agreed record order and
+  use targeted fixtures to test generality within each task.
 
 ## 2. Performance
 - Entire decompiler process peak memory must not exceed 1,000,000,000 bytes
