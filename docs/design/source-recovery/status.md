@@ -47,6 +47,36 @@
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
+## 连续短路参数中的保留值（2026-11-21）
+
+- 分阶段调用沿只有单一后继观察者的纯 SSA 复制链识别原始 phi
+  输入。条件测试对保存值的写入必须先于转发复制，独立计划验证重新
+  建立该证明。原输入、参数左到右顺序、调用接收者及异常出口保留
+  原有核对。未用样例名、PC、寄存器或固定复制数放行。
+- big.abc 同批 319 条定向记录，完整数从 113 增至 115。新增
+  NFCLandingPreFetchService（12507150）及 Base64（9947135）。
+  原 112 份完整源码和位置表逐字节一致，62 份完整 mjs 通过语法
+  检查。CMControl（5132269）把临时量的初始化移到同一条件内，
+  位置表逐字节一致，提取前后条件通过 121 组 Node 对照。
+  另选 62 条未重叠的历史调用和迭代恢复拒绝，基线与当前均为
+  5 条完整，均逐字节一致，3 份 mjs 通过语法检查。
+- CategoryResultFeedViewModel（6485361）越过方法 6485699 的
+  PC261，单条和批次均停在方法 6486772 的 PC114，义务为
+  `kForOfRecovery`。PC114 指向首个迭代器取得操作，暂未定位
+  流重建内部失败的位置。
+- `phased_short_circuit_arguments` 的默认及 API12 默认各通过
+  396 项 Node 行为对照。覆盖连续 `||`、`&&`、`??` 参数，
+  getter 次数、方法读取先后、接收者、异常及更早计算的回退值。
+  对照能识别参数提早读取、混淆 nullish 与 falsy 及重复 getter。
+  两种 O0 的保留复制先于测试，仍分别在 PC124 和 PC120 拒绝。
+- 固定编译回归 46/46（73.030 秒）。原生定向回归 4/5，
+  `guarded_reference_arms_test` 在 edb0ef83 基线及当前均于第
+  249 行的精确工作量断言失败。超时导出测试通过。证据位于
+  `build/review/codex-array-continuation/`，包含
+  `short-circuit-dominance-release-319-comparison.json`、
+  `short-circuit-heldout-final-62-comparison.json`、
+  `fixed-short-circuit-copy.log` 和 `short-circuit-dominance-native.log`。
+
 ## 保留调用参数的先前求值（2026-11-21）
 
 - 条件分析按共享效果前驱分开已物化的值和连续求值后缀。

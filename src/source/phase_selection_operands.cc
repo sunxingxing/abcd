@@ -212,6 +212,22 @@ class OperandSelections {
     const auto* constant = std::get_if<SpecialValue>(&operand);
     return constant && (*constant == SpecialValue::kNull || *constant == SpecialValue::kUndefined);
   }
+  bool ReachesPhiInput(UseId input) {
+    // Follow only single-consumer SSA transport. A phi on this path still
+    // observes the original value at its own edge, through the original copy.
+    for (;;) {
+      budget_.Step();
+      const auto& use = graph_.uses[input.value];
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (!owner) return use.role == OperandRole::kPhiInput;
+      const auto& op = graph_.ops[owner->value];
+      if (!std::holds_alternative<ValueCopy>(op.operation) || !Pure(op) ||
+          !op.result || op.use_count != 1 || op.first_use != input) return false;
+      const auto& users = uses_[op.result->value];
+      if (!users.first || users.multiple) return false;
+      input = *users.first;
+    }
+  }
   std::optional<OperandSelection> Operand(const SelectionRegion& region, std::size_t index) {
     if (region.parent || !region.complete_phi) return {};
     const auto& users = uses_[region.merged.value];
@@ -234,6 +250,7 @@ class OperandSelections {
       // kept on the outer phi's edge. The test owns the expression.
       // `(a || b) ?? c`: the outer null and undefined tests both read it.
       std::optional<UseId> test; std::optional<OpId> carrier; std::size_t count = 0, tests = 0; bool kept = false;
+      std::optional<OpId> forwarded_keep;
       for (auto at = heads_[region.merged.value]; at; at = next_[at->value]) {
         budget_.Step(); ++count; const auto& use = graph_.uses[at->value];
         if (const auto* owner = std::get_if<OpId>(&use.owner)) {
@@ -244,11 +261,21 @@ class OperandSelections {
             const auto next_use = *uses_[op.result->value].first;
             if (const auto* reader = std::get_if<OpId>(&graph_.uses[next_use.value].owner); reader && ChainedTest(region, *reader)) {
               test = next_use; carrier = *owner; ++tests;
+            } else if (ReachesPhiInput(next_use)) {
+              kept = true; forwarded_keep = *owner;
             }
           }
         } else kept |= use.role == OperandRole::kPhiInput;
       }
       if (count != tests + 1 || !test || !kept || (carrier && tests != 1)) return {};
+      if (forwarded_keep) {
+        // The first test saves the selection. A retained copy can read that
+        // save only after the test has executed, even on another CFG path.
+        const auto& test_op = graph_.ops[std::get<OpId>(graph_.uses[test->value].owner).value];
+        const auto& copy = graph_.ops[forwarded_keep->value];
+        if (!test_op.result ||
+            !ValueAvailableAt(graph_, Availability(), *test_op.result, copy.block, copy.order)) return {};
+      }
       input = *test; transport = carrier;
       // The predicate and kept edge are distinct observations. Save at the
       // first test even when there is only one predicate: the enclosing
