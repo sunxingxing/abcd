@@ -1,0 +1,165 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_short_circuit_arguments/default.abc",
+      "source": "tests/fixtures/isa/phased_short_circuit_arguments/source.js",
+      "sha256": "b346247720524f80726f8a82d28fc5656fb1e81a56d90dae12792479d5f7353f",
+      "source_sha256": "c0f7e6ea011bd57a1580efa7d00fb1c3b87a3b271b1cb9e8edac609f2a3a1f43",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_short_circuit_arguments",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/phased_short_circuit_arguments/default.abc",
+        "tests/fixtures/isa/phased_short_circuit_arguments/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_short_circuit_arguments/O0.abc",
+      "source": "tests/fixtures/isa/phased_short_circuit_arguments/source.js",
+      "sha256": "58d117a0a1c4fef2d33ecc534a33809486c5da03cb41e45468662d8a522dfdf0",
+      "source_sha256": "c0f7e6ea011bd57a1580efa7d00fb1c3b87a3b271b1cb9e8edac609f2a3a1f43",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_short_circuit_arguments",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_short_circuit_arguments/O0.abc",
+        "tests/fixtures/isa/phased_short_circuit_arguments/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 57,
+          "kind": 1,
+          "placement": 1,
+          "property": 10,
+          "route": {
+            "at": 18,
+            "at_kind": 1,
+            "gate": 9
+          },
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 449,
+        "pc": 124,
+        "reason": "tree_stage",
+        "working_pc": 124
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/phased_short_circuit_arguments/api12-default.abc",
+      "source": "tests/fixtures/isa/phased_short_circuit_arguments/source.js",
+      "sha256": "9f29cd4bdd235f98cb0ad3c113ac4ee700720c0bea442ecc7ed484feda381fed",
+      "source_sha256": "c0f7e6ea011bd57a1580efa7d00fb1c3b87a3b271b1cb9e8edac609f2a3a1f43",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_short_circuit_arguments",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/phased_short_circuit_arguments/api12-default.abc",
+        "tests/fixtures/isa/phased_short_circuit_arguments/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_short_circuit_arguments/api12-O0.abc",
+      "source": "tests/fixtures/isa/phased_short_circuit_arguments/source.js",
+      "sha256": "0fcd0c3190ddeeee6145543315e950934d15f6bf686b95d5db9d719ab37a1215",
+      "source_sha256": "c0f7e6ea011bd57a1580efa7d00fb1c3b87a3b271b1cb9e8edac609f2a3a1f43",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_short_circuit_arguments",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_short_circuit_arguments/api12-O0.abc",
+        "tests/fixtures/isa/phased_short_circuit_arguments/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 57,
+          "kind": 1,
+          "placement": 1,
+          "property": 10,
+          "route": {
+            "at": 18,
+            "at_kind": 1,
+            "gate": 9
+          },
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 385,
+        "pc": 120,
+        "reason": "tree_stage",
+        "working_pc": 120
+      }
+    }
+  ]
+}
