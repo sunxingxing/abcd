@@ -10,7 +10,7 @@ namespace abcd::source {
 // All identities refer to the original graph/verified LiteralPlan; no op is
 // replaced by the allocation and no exception exit is erased.
 enum class LiteralEventRole : std::uint8_t {
-  kAllocation, kDefinition, kOperand
+  kAllocation, kDefinition, kOperand, kArrayStep, kGuard
 };
 struct LiteralEvent {
   analysis::OpId operation;

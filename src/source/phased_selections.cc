@@ -48,7 +48,7 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
     if (StagedCopyCount(*evaluation.exceptions, *evaluation.phis, i)) staged[stage->operation.value] = 1;
   }
   std::optional<LiteralEventView> literal_events;
-  if (!evaluation.literal_arm_inputs.empty())
+  if (!evaluation.literal_arm_inputs.empty() || ArrayInitializations(evaluation))
     literal_events = BuildLiteralEventView(graph, *evaluation.literals, budget);
   // tail is absent for a bare arm: the branch edge enters the join directly.
   struct Arm { std::optional<WorkBlockId> tail; EdgeId edge; SelectionOperand value; ValueId merged;
@@ -142,8 +142,8 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
           continue;
         }
         if (literal_events && literal_events->events[id.value]) {
-          const auto root = literal_events->events[id.value]->allocation;
-          if (evaluation.literal_arm_inputs[root.value]) {
+          const auto root = roots[literal_events->events[id.value]->allocation.value];
+          if (evaluation.operations[root.value].kind == EvaluationKind::kPhiInput) {
             if (producer && *producer != root) return {};
             producer = root;
             continue;

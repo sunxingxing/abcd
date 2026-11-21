@@ -137,6 +137,7 @@ LiteralArmResult LiteralArmIndex::Derive(OpId root, EdgeId entry, UseId phi) {
   };
   if (!range.begin || incoming_[start.value] != 1 || !inside(tail) || inside(join)) return LiteralArmError::kCoverage;
   if (prefix_[range.end] - prefix_[range.begin] != counts_[root.value]) return LiteralArmError::kCoverage;
+  std::optional<OpId> thrower;
   for (auto i = first_[root.value]; i < first_[root.value + 1]; ++i) {
     budget_.Step(); const auto id = members_[i]; const auto& op = graph_.ops[id.value];
     if (!inside(op.block) || !dominators_.Dominates({op.block.value}, {tail.value})) return LiteralArmError::kOrder;
@@ -146,11 +147,12 @@ LiteralArmResult LiteralArmIndex::Derive(OpId root, EdgeId entry, UseId phi) {
       return LiteralArmError::kOrder;
     if (event.exception_exit) {
       if (phases_) {
-        const bool valid =
-            !phases_->HasCatchCopies(id) && phases_->SameCatch(id, root);
+        const bool valid = !phases_->HasCatchCopies(id) &&
+            (!thrower || phases_->SameCatch(id, *thrower));
         budget_.Step(phase_budget_->Cost().work - accounted_work_);
         accounted_work_ = phase_budget_->Cost().work;
         if (!valid) return LiteralArmError::kCatchState;
+        thrower = id;
       } else if (graph_.exceptional_exits[*event.exception_exit].handler)
         return LiteralArmError::kCatchState;
     }

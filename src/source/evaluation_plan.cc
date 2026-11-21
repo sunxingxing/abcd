@@ -457,6 +457,14 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       plan.literals = std::get<LiteralPlan>(std::move(built));
       plan.literals->arrays = std::move(arrays);
       admit(plan.literals->allocated_bytes, 1); step(plan.literals->work);
+      if (plan.literals->arrays) {
+        // A sealed spread expression consumes its private cursor arguments.
+        // Recompute source liveness before assigning roots and phi arms.
+        const auto live = ElidePureEvaluations(graph, plan, {bytes, work});
+        if (const auto* error = std::get_if<EvaluationFailure>(&live)) return *error;
+        const auto cost = std::get<EvaluationLivenessCost>(live);
+        admit(cost.bytes, 1); step(cost.work);
+      }
       for (const auto& object : plan.literals->objects) {
         step();
         if (object.form == LiteralForm::kStatements) continue;

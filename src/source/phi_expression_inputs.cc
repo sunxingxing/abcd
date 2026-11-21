@@ -221,6 +221,11 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     const auto literal =
         literal_ends.empty() ? std::nullopt : literal_ends[id.value];
     const auto* owner = std::get_if<OpId>(&use.owner);
+    const auto* arrays = source ? ArrayInitializations(*source) : nullptr;
+    if (arrays && owner && arrays->owners[owner->value] == id &&
+        i == graph.ops[owner->value].first_use.value &&
+        (use.role == OperandRole::kBase || use.role == OperandRole::kDestination))
+      continue;
     if (literal && owner && id < *owner && *owner <= *literal &&
         use.role == OperandRole::kBase &&
         i == graph.ops[owner->value].first_use.value &&

@@ -2,6 +2,7 @@
 #include "phase_predicate_prefix.h"
 #include "phase_corridor.h"
 #include "evaluation_aliases.h"
+#include "evaluation_liveness.h"
 #include "logical_regions.h"
 #include <algorithm>
 namespace abcd::source {
@@ -124,7 +125,8 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   }
   std::size_t edge_count = 0;
   for (const auto& use : graph.uses) {
-    budget.Step(); if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
+    budget.Step(); if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
+        IsArrayCursorInput(graph, plan, use)) continue;
     const auto operand = ResolveEvaluationOperand(plan, use.operand);
     const auto* value = std::get_if<ValueId>(&operand);
     const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
