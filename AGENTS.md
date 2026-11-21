@@ -78,10 +78,12 @@ authorized. Linked specialist contracts remain binding.
   fix on representative cases with the same cause and on similar-looking
   cases that require different behavior. Include size or lifetime variants
   when they can expose the same resource issue.
-- In the existing verification notes, record the shared mechanism, its
-  prerequisites, and the cases it covers. Distinguish coverage proved at the
-  repaired stage from end-to-end source verification. Record plausible related
-  gaps with the missing proof or representation that prevents coverage.
+- In the existing verification notes, record whether the root cause is shared,
+  which mechanism addresses it, and the conditions under which the fix applies.
+  If the cause is isolated, record the evidence that bounds it. Distinguish
+  coverage proved at the repaired stage from end-to-end source verification.
+  Record plausible related gaps with the missing proof or representation that
+  prevents coverage.
   Keep the agreed record order and use targeted fixtures to test generality
   within each task.
 
