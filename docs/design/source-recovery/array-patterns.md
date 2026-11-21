@@ -54,6 +54,17 @@ regions and emits PC-keyed `PatternSite` certificates that the semantic lifter
 honors (as it honors yield/await sites). Unmatched shapes are left untouched and
 keep their existing typed refusals.
 
+### Acquisition through register copies
+
+The accumulator still contains the iterator after the first store. Up to the
+ordinary `next` read, typed scalar copies can add aliases of that exact value;
+inert instructions leave it in place. An unrelated read, effect, or control
+transfer leaves the occurrence unrecognized. Aliases join the existing
+normal and exceptional exit-liveness proof before any instructions are erased.
+The folding path retains the original acquisition anchor and one cached
+`next` lookup. Step results and close behavior still require the remaining
+protocol proof.
+
 ## Increment 1b (source)
 
 Pattern actions are ordinary effectful operations through evaluation, tree

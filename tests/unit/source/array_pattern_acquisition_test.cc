@@ -1,0 +1,52 @@
+#include "../../../src/source/array_pattern_normalize.h"
+#include "../../support/analysis/ssa_fixture.h"
+#include "abcd/abc/call_type.h"
+
+#include <algorithm>
+
+using namespace abcd;
+using test::Check;
+
+int main(int argc, char** argv) {
+  Check(argc == 2);
+  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
+  const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto method = std::find_if(index.methods.begin(), index.methods.end(),
+      [](const auto& candidate) { return candidate.name.ends_with("pair"); });
+  Check(method != index.methods.end() && method->code.has_value());
+  const auto type = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, method->annotations));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,
+      method->code->arguments, abc::DecodeCallFlags(type.value)));
+  auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
+  const source::GeneratorNames names{*file, header, index, method->offset};
+  const auto fold = [&] {
+    return std::get<source::ArrayPatternBody>(source::NormalizeArrayPatterns(
+        body, {}, frame, names, analysis::SemanticBudget{}.bytes));
+  };
+  const auto original = fold();
+  Check(original.folds.size() == 1 && original.sites.size() == 4);
+  const auto acquire = std::find_if(body.instructions.begin(), body.instructions.end(), [](const auto& site) {
+    return site.decoded.opcode == abc::Opcode::kGETITERATOR_IMM8;
+  });
+  Check(body.instructions.end() - acquire >= 3);
+  const auto wire = (acquire + 1)->decoded.operands[0].raw_bits;
+  auto& load = (acquire + 2)->decoded;
+  Check((acquire + 1)->decoded.opcode == abc::Opcode::kSTA_V8 && wire < 16 &&
+      load.opcode == abc::Opcode::kLDA_V8 && load.operands[0].raw_bits == wire);
+  const auto old_load = load;
+  // A register store leaves the iterator in the accumulator. Replacing the
+  // redundant reload with a self-copy of the same wire changes no state.
+  const std::uint8_t op = static_cast<std::uint8_t>(abc::Opcode::kMOV_V4_V4);
+  const std::uint8_t operands = static_cast<std::uint8_t>(wire | (wire << 4));
+  load = test::Body({op, operands}).instructions.front().decoded;
+  Check(load.size == old_load.size);
+  const auto retained = fold();
+  Check(retained.folds.size() == 1 && retained.folds[0].begin == original.folds[0].begin &&
+      retained.folds[0].end == original.folds[0].end && retained.source_pcs == original.source_pcs);
+  // An unrelated receiver must never be treated as the acquired iterator.
+  load = old_load;
+  load.operands[0].raw_bits = wire == 0 ? 1 : 0;
+  Check(fold().folds.empty());
+}

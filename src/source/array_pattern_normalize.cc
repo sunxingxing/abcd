@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -45,7 +46,7 @@ class PatternParser {
     const auto iterator = Store();
     Keep(match, next_ - 1);
     match.iterator = iterator; Use(iterator);
-    Name(iterator, u"next");
+    AcquireNext();
     method_ = Store(); closed_ = Constant(Opcode::kLDFALSE);
     done_ = Constant(Opcode::kLDFALSE); result_ = Constant(Opcode::kLDUNDEFINED);
     Require(Distinct({iterator, method_, closed_, done_, result_}));
@@ -144,19 +145,54 @@ class PatternParser {
     Require(opcode == Opcode::kJMP_IMM8 || opcode == Opcode::kJMP_IMM16 || opcode == Opcode::kJMP_IMM32);
     Require(site.branch_target.has_value()); return *site.branch_target;
   }
-  void Name(abc::RegisterId object, std::u16string_view expected) {
-    Load(object); const auto& site = Next();
-    Require((site.decoded.opcode == Opcode::kLDOBJBYNAME_IMM8_ID16 || site.decoded.opcode == Opcode::kLDOBJBYNAME_IMM16_ID16) &&
-        site.decoded.operand_count == 2 && site.decoded.operands[1].kind == abc::OperandKind::kString &&
-        site.decoded.operands[1].raw_bits <= UINT32_MAX);
+  void Name(analysis::NamedRead property, std::u16string_view expected) {
     const auto resolved = abc::ResolvePoolReference(names_.file, names_.header, names_.index, names_.method,
-        {static_cast<std::uint32_t>(site.decoded.operands[1].raw_bits)}, abc::PoolEntityKind::kString);
+        property.name, abc::PoolEntityKind::kString);
     const auto* reference = std::get_if<abc::PoolReference>(&resolved);
     if (!reference) throw std::get<abc::MetadataError>(resolved);
     const auto read = abc::ReadStringEntity(names_.file, names_.header, reference->offset, {bytes_});
     const auto* name = std::get_if<std::u16string>(&read);
     if (!name) throw std::get<abc::MetadataError>(read);
     Require(*name == expected);
+  }
+  void Name(abc::RegisterId object, std::u16string_view expected) {
+    Load(object);
+    const auto lifted = analysis::LiftNamedRead(Next().decoded, frame_.registers);
+    const auto* read = std::get_if<analysis::NamedRead>(&lifted);
+    Require(read && read->lookup == analysis::PropertyLookup::kObject && !read->receiver);
+    Name(*read, expected);
+  }
+  void AcquireNext() {
+    // Every tracked slot holds the result of GetIterator. An accumulator
+    // store does not destroy that version, and pure copies can give it more
+    // names before the `next` read. The discarded aliases are subsequently
+    // checked for observations at the original normal and abrupt exits.
+    for (;;) {
+      const auto& site = Next();
+      const auto lifted = analysis::LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
+      const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+      Require(instruction && abc::GetControlTransfer(site.decoded.opcode) == abc::ControlTransfer::kFallthrough);
+      if (const auto* read = std::get_if<analysis::NamedRead>(&instruction->operation)) {
+        Require(read->lookup == analysis::PropertyLookup::kObject &&
+            (!read->receiver || Protocol(*read->receiver)));
+        Name(*read, u"next");
+        return;
+      }
+      Require(instruction->effects.normal == analysis::LanguageEffect::kNone &&
+          instruction->effects.exceptional == analysis::ExceptionalCompletion::kImpossible);
+      if (std::holds_alternative<analysis::NoOperation>(instruction->operation)) continue;
+      const auto* copy = std::get_if<analysis::ScalarAssignment>(&instruction->operation);
+      Require(copy && copy->completion == analysis::CompletionEffect::kNormal);
+      const auto* input = std::get_if<analysis::ScalarValue>(&copy->expression);
+      Require(input);
+      const auto* source = std::get_if<abc::RegisterId>(input);
+      Require(std::holds_alternative<analysis::Accumulator>(*input) || (source && Protocol(*source)));
+      if (const auto* target = std::get_if<abc::RegisterId>(&copy->destination)) {
+        Require(target->value < frame_.locals);
+        Use(*target);
+        Require(registers_.size() <= std::numeric_limits<std::uint32_t>::digits);
+      }
+    }
   }
   void Call(abc::RegisterId method) {
     Load(method); const auto& site = Expect(Opcode::kCALLTHIS0_IMM8_V8);

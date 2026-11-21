@@ -21,9 +21,9 @@ struct ArrayPatternBody {
   // A surviving protocol certificate must not intersect these input ranges.
   std::vector<FoldRange> folds;
 };
-// Fold each exact pinned es2panda array-pattern protocol (O0 register shape,
-// docs/design/source-recovery/array-patterns.md) whose elements are holes or
-// single register / STLEXVAR targets without defaults, rest or nesting. The
+// Fold pinned es2panda array-pattern protocols with verified acquisition and
+// the supported O0 step/close sequence (docs/design/source-recovery/array-patterns.md).
+// Elements are holes or single register / STLEXVAR targets. The
 // acquisition, each Step and the context end each keep one placeholder
 // instruction certified as an ArrayPatternOperation; all other protocol
 // instructions and their four kinds of try region are removed. A pattern is
