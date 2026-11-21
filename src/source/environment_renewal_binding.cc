@@ -3,6 +3,7 @@
 #include <bit>
 #include <tuple>
 
+#include "carried_declarations.h"
 #include "original_flow.h"
 namespace abcd::source {
 void VerifyRenewalInput(const analysis::ValueProgram& graph,
@@ -34,22 +35,174 @@ void VerifyRenewalTopologyInput(const analysis::ValueProgram& graph,
 }  // namespace abcd::source
 
 namespace abcd::source {
+namespace {
+using BindingError = TreeStructureError;
+void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original,
+                         const analysis::EnvironmentRenewalEvidence& owner,
+                         TreeCheckBudget& budget) {
+  using namespace analysis;
+  constexpr auto kInvalid = BindingError::kOwnership;
+  RequireTree(tree.identity == original.identity && tree.method == original.method &&
+      tree.value_revision == original.value_revision && tree.cfg_revision == original.cfg_revision &&
+      tree.identity.contract == SourceContract::kLanguageSourceV10 && owner.flow &&
+      owner.CarriedTopology() && original.cells && original.environments &&
+      original.environments->flow.renewal == original.environment_renewal, kInvalid);
+  const auto& proof = owner.proof;
+  const auto& flow = *owner.flow;
+  const auto& bindings = original.cells->bindings;
+  RequireTree(!proof.carries.empty() && original.carried_slots.size() == proof.carries.size() &&
+      original.carried_accesses.size() == original.operations.size(), kInvalid);
+  using Key = std::pair<EnvironmentId, std::uint16_t>;
+  const auto key = [](const EnvironmentCarry& carry) { return Key{carry.family, carry.slot}; };
+  std::vector<const OriginalCarriedSlot*> slots;
+  std::vector<std::optional<CellId>> carried;
+  std::vector<std::uint8_t> pending;
+  budget.Array(slots, bindings.size());
+  budget.Array(carried, proof.carries.size());
+  budget.Array(pending, tree.symbols.size());
+  const auto find = [&](const LexicalBinding& storage) -> std::optional<std::size_t> {
+    const auto* family = std::get_if<EnvironmentId>(&storage.environment);
+    if (!family) return {};
+    budget.Step(1 + std::bit_width(proof.carries.size()));
+    const auto searched = Key{*family, storage.slot.value};
+    const auto it = std::lower_bound(proof.carries.begin(), proof.carries.end(), searched,
+        [&](const EnvironmentCarry& row, Key value) { return key(row) < value; });
+    if (it == proof.carries.end() || key(*it) != searched) return {};
+    return static_cast<std::size_t>(it - proof.carries.begin());
+  };
+  for (const auto& slot : original.carried_slots) {
+    budget.Step();
+    RequireTree(slot.cell.value < bindings.size() && !slots[slot.cell.value] &&
+        slot.pending.value < pending.size() && !pending[slot.pending.value], kInvalid);
+    const auto& binding = bindings[slot.cell.value];
+    const auto found = find(binding.storage);
+    RequireTree(found && !carried[*found] && binding.declaration == slot.declaration &&
+        !binding.activation && binding.binding.value < tree.symbols.size() &&
+        binding.scope == tree.symbols[binding.binding.value].scope &&
+        VerifyCarriedDeclaration(tree, slot.loop, slot.ordinal, slot.declaration,
+            binding.binding, slot.pending), kInvalid);
+    slots[slot.cell.value] = &slot;
+    carried[*found] = slot.cell;
+    pending[slot.pending.value] = 1;
+  }
+
+  std::vector<std::uint8_t> replacements;
+  std::vector<std::uint32_t> expected_seeds;
+  std::vector<std::optional<EnvironmentId>> initial_families;
+  budget.Array(replacements, proof.allocations.size());
+  budget.Array(expected_seeds, proof.families.size());
+  budget.Array(initial_families, flow.instructions.size());
+  for (const auto& event : proof.events) {
+    budget.Step();
+    replacements[event.new_environment.value] = 1;
+  }
+  for (const auto& allocation : proof.allocations) {
+    budget.Step();
+    const auto environment = allocation.environment;
+    if (replacements[environment.value]) continue;
+    const auto family = proof.families[environment.value];
+    const auto site = flow.nodes[allocation.instruction].instruction;
+    initial_families[site.value] = family;
+    ++expected_seeds[family.value];
+  }
+  const auto site_of = [&](std::size_t op) {
+    RequireTree(op < original.operations.size(), kInvalid);
+    const auto& operation = original.operations[op];
+    RequireTree(operation.origin.value < original.origins.size() && operation.life == ValueLife::kLive, kInvalid);
+    const auto site = original.origins[operation.origin.value].site;
+    RequireTree(site.value < flow.instructions.size(), kInvalid);
+    return site;
+  };
+  std::vector<std::uint32_t> actual_seeds;
+  std::vector<std::pair<CellId, InputSiteId>> seen;
+  budget.Array(actual_seeds, bindings.size());
+  budget.Array(seen, original.carried_seeds.size());
+  std::size_t n = 0;
+  for (const auto& seed : original.carried_seeds) {
+    budget.Step();
+    RequireTree(seed.cell.value < slots.size() && slots[seed.cell.value], kInvalid);
+    const auto& slot = *slots[seed.cell.value];
+    const auto site = site_of(seed.allocation.value);
+    const auto family = initial_families[site.value];
+    RequireTree(family && bindings[seed.cell.value].storage.environment == EnvironmentRef{*family} &&
+        VerifyCarriedSeed(tree, seed.statement, slot.pending,
+            {original.operations[seed.allocation.value].origin.value}), kInvalid);
+    ++actual_seeds[seed.cell.value];
+    seen[n++] = {seed.cell, site};
+  }
+  std::sort(seen.begin(), seen.end(), [&](const auto& a, const auto& b) {
+    budget.Step(); return a < b;
+  });
+  for (std::size_t i = 1; i < seen.size(); ++i) {
+    budget.Step(); RequireTree(seen[i - 1] < seen[i], kInvalid);
+  }
+  for (std::size_t i = 0; i < carried.size(); ++i) {
+    budget.Step();
+    RequireTree(carried[i] && actual_seeds[carried[i]->value] != 0 &&
+        actual_seeds[carried[i]->value] == expected_seeds[proof.carries[i].family.value], kInvalid);
+  }
+  // Rebind each working lexical occurrence against immutable original roles.
+  // No restore can masquerade as a write to the closure's retired generation.
+  std::vector<std::uint8_t> matched;
+  budget.Array(matched, original.operations.size());
+  for (const auto& bound : original.environments->flow.bindings) {
+    budget.Step();
+    const auto cell = find(bound.binding);
+    if (!cell) continue;
+    const auto i = bound.instruction;
+    const auto site = site_of(i);
+    const auto& entry = original.carried_accesses[i];
+    RequireTree(entry && carried[*cell] == entry->cell &&
+        original.operations[i].expression == entry->expression && !matched[i], kInvalid);
+    const auto& operation = flow.instructions[site.value].operation;
+    const auto role = proof.coverage[site.value];
+    const auto kind = std::holds_alternative<LexicalLoad>(operation)
+        ? (role == EnvironmentRenewalRole::kTransferRead ? OriginalCarriedAccessKind::kSnapshot : OriginalCarriedAccessKind::kLoad)
+        : (role == EnvironmentRenewalRole::kTransferStore ? OriginalCarriedAccessKind::kRestore : OriginalCarriedAccessKind::kStore);
+    RequireTree((std::holds_alternative<LexicalLoad>(operation) || std::holds_alternative<LexicalStore>(operation)) &&
+        entry->kind == kind && entry->binding == (kind == OriginalCarriedAccessKind::kRestore
+            ? slots[entry->cell.value]->pending : bindings[entry->cell.value].binding), kInvalid);
+    matched[i] = 1;
+  }
+  for (std::size_t i = 0; i < matched.size(); ++i) {
+    budget.Step();
+    const auto& entry = original.carried_accesses[i];
+    if (!entry) continue;
+    RequireTree(entry->cell.value < slots.size(), kInvalid);
+    if (!slots[entry->cell.value] || matched[i]) continue;
+    const auto& checked = original.operations[i].initialized_guard;
+    RequireTree(entry->kind == OriginalCarriedAccessKind::kGuard && !entry->name && checked &&
+        entry->load == checked->load && checked->load.value < original.carried_accesses.size(), kInvalid);
+    const auto& source = original.carried_accesses[checked->load.value];
+    RequireTree(source && source->kind == OriginalCarriedAccessKind::kLoad &&
+        source->cell == entry->cell && source->binding == entry->binding &&
+        source->expression == entry->expression, kInvalid);
+  }
+}
+}  // namespace
+
 void VerifyRenewalBindings(const FunctionTree& tree,
                            const OriginalFlow& original,
                            TreeCheckBudget& budget) {
   if (!original.environment_renewal) return;
   const auto& owner = *original.environment_renewal;
-  const auto checked =
+  if (owner.CarriedTopology()) {
+    VerifyCarriedRenewal(tree, original, owner, budget);
+  } else {
+    RequireTree(original.carried_slots.empty() && original.carried_seeds.empty(), BindingError::kOwnership);
+    const auto checked =
       analysis::VerifyEnvironmentRenewalEvidence(owner, budget.Remaining());
-  if (const auto* failure =
-          std::get_if<analysis::EnvironmentRenewalFailure>(&checked))
-    throw failure->kind == analysis::EnvironmentRenewalError::kResourceLimit
-        ? TreeStructureError::kResourceLimit
-    : failure->kind == analysis::EnvironmentRenewalError::kWorkLimit
-        ? TreeStructureError::kWorkLimit
-        : TreeStructureError::kOwnership;
-  budget.Step(std::get<std::uint64_t>(checked));
+    if (const auto* failure =
+            std::get_if<analysis::EnvironmentRenewalFailure>(&checked))
+      throw failure->kind == analysis::EnvironmentRenewalError::kResourceLimit
+          ? TreeStructureError::kResourceLimit
+      : failure->kind == analysis::EnvironmentRenewalError::kWorkLimit
+          ? TreeStructureError::kWorkLimit
+          : TreeStructureError::kOwnership;
+    budget.Step(std::get<std::uint64_t>(checked));
+  }
   RequireTree(original.cells.has_value(), TreeStructureError::kOwnership);
+  if (owner.proof.resets.empty()) return;
   std::vector<std::uint32_t> loop_depth;
   budget.Array(loop_depth, tree.scopes.size());
   for (const auto& statement : tree.statements) {

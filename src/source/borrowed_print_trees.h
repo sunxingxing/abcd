@@ -6,21 +6,31 @@
 #include <bit>
 namespace abcd::source {
 // Exact immutable identities covered by a still-held owner charge. The record
-// issues this after retaining the constructed root/family. Nested class owners
-// need their own still-held destination/input charge; no ancestry-based waiver.
+// issues this after retaining the constructed trees. Each nested class body
+// must be indexed by its actual pointer under the same still-held charge.
 class BorrowedPrintTrees {
   struct Entry {const FunctionTree* tree=nullptr;const PrintMemory::Lease* charge=nullptr;std::size_t required=0;};
  public:
   BorrowedPrintTrees(const FunctionTree* tree,const ConstructedFamily* family,
       const PrintMemory::Lease& owner,PrintMemory& scratch,analysis::SemanticBudget budget)
+      : BorrowedPrintTrees(family ? family->members.size() : 1, [&](std::size_t i) {
+          return family ? &family->members[i].tree : tree;
+        }, owner, scratch, budget) {}
+  BorrowedPrintTrees(std::span<const FunctionTree* const> trees,
+      const PrintMemory::Lease& owner,PrintMemory& scratch,analysis::SemanticBudget budget)
+      : BorrowedPrintTrees(trees.size(), [&](std::size_t i) { return trees[i]; },
+                           owner, scratch, budget) {}
+ private:
+  template<class TreeAt>
+  BorrowedPrintTrees(std::size_t count, TreeAt tree_at,
+      const PrintMemory::Lease& owner,PrintMemory& scratch,analysis::SemanticBudget budget)
       :previous_(active_),trees_(scratch) {
-    const auto count=family?family->members.size():1;
     trees_.Resize(count);
     for(std::size_t i=0;i<count;++i) {
       const auto lookup_work=1+std::bit_width(previous_?previous_->trees_.Size():std::size_t{0});
       if(lookup_work>budget.work-work_)throw TreePrintFailure{TreePrintError::kWorkLimit};
       work_+=lookup_work;
-      const auto* input=family?&family->members[i].tree:tree;
+      const auto* input=tree_at(i);
       if(!input)throw TreePrintFailure{TreePrintError::kUnsupportedContext};
       if(const auto* inherited=Find(*input)){trees_[i]=*inherited;continue;}
       auto measured=MeasureTreeStorage(*input,{owner.Bytes()-bytes_,budget.work-work_});
@@ -38,6 +48,7 @@ class BorrowedPrintTrees {
     });
     active_=this;
   }
+ public:
   ~BorrowedPrintTrees(){active_=previous_;}
   BorrowedPrintTrees(const BorrowedPrintTrees&)=delete;
   static bool Holds(const FunctionTree& tree) {return Find(tree)!=nullptr;}

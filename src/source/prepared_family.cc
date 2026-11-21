@@ -175,7 +175,9 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
       modules = &enclosure.Context(); module_owner = enclosure.Owner();
     }
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, sites, root.Position(), root.Identity(),
-        budget.Left(), modules, &root, module_owner, FamilyClassMode::kReject, root_modules, destination.first_owner, creator, class_sites, creator_storage, root_binding);
+        budget.Left(), modules, &root, module_owner, FamilyClassMode::kReject, root_modules, destination.first_owner,
+        creator, class_sites, creator_storage, root_binding,
+        modules && destination.globals ? destination.globals->family_destination : FamilySourceDestination::kUnspecified);
     if (auto* failed = std::get_if<FamilyFileFailure>(&read)) {
       if (auto* phase = std::get_if<PhasedFileFailure>(&failed->cause))
         if (auto* input = std::get_if<PhasedInputFailure>(phase)) {
@@ -424,8 +426,12 @@ std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> Prepare
     if(enclosure.input_bytes>scratch.bytes)return TreePrintError::kResourceLimit;
     scratch.bytes-=enclosure.input_bytes;scratch.work-=enclosure.work;
     PrintMemory index(scratch.bytes);
-    BorrowedPrintTrees borrowed(nullptr,&storage_->family,input_charge,index,scratch);
-    scratch.bytes=index.Remaining();scratch.work-=borrowed.Work();
+    std::optional<BorrowedPrintTrees> borrowed;
+    if (enclosure.input_bytes) {
+      borrowed.emplace(nullptr, &storage_->family, input_charge, index, scratch);
+      scratch.bytes = index.Remaining();
+      scratch.work -= borrowed->Work();
+    }
     const auto* member = storage_->context.ClassContext();
     if (!member && indent) return TreePrintError::kUnsupportedContext;
     auto printed = member ? PrintClassFamilyDraft(storage_->family, *member, output, output_budget, scratch, destination.globals, indent, prepared)
@@ -433,7 +439,8 @@ std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> Prepare
     if (const auto* failure = std::get_if<TreePrintFailure>(&printed)) return *failure;
     auto result = std::get<PrintedFamilyDraft>(std::move(printed));
     result.allocated_bytes=std::max(enclosure.allocated_bytes,enclosure.input_bytes+index.Live()+result.allocated_bytes);
-    result.work+=enclosure.work+borrowed.Work();return result;
+    result.work += enclosure.work + (borrowed ? borrowed->Work() : 0);
+    return result;
   }catch(const TreePrintFailure& failure){return failure;}
 
 }

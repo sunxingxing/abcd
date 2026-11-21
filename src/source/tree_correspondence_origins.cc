@@ -1,4 +1,5 @@
 #include "iterator_continuation.h"
+#include "carried_declarations.h"
 #include "environment_renewal_binding.h"
 #include "phased_parameter_defaults.h"
 #include "tree_correspondence.h"
@@ -154,7 +155,20 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
       mark_copy(root);
     }
   }
-  VerifyRenewalInput(graph, budget);
+  std::vector<std::uint8_t> carried_initializers;
+  if (!original.carried_slots.empty()) {
+    RequireMeaning(original.cells.has_value(), Error::kOrigin);
+    budget.Array(carried_initializers, tree.expressions.size());
+    for (const auto& slot : original.carried_slots) {
+      budget.Step();
+      RequireMeaning(slot.cell.value < original.cells->bindings.size() &&
+          VerifyCarriedDeclaration(tree, slot.loop, slot.ordinal, slot.declaration,
+              original.cells->bindings[slot.cell.value].binding, slot.pending), Error::kOrigin);
+      const auto& declaration = std::get<DeclarationStmt>(tree.statements[slot.declaration.value].statement);
+      carried_initializers[declaration.initializer->value] = 1;
+    }
+  }
+  VerifyRenewalTopologyInput(graph, budget);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     const auto& op = graph.ops[i];
@@ -236,6 +250,13 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
     if (!completion_expressions.empty() && completion_expressions[i]) continue;
     const ExprId expression{static_cast<std::uint32_t>(i)};
     const auto origin = tree.expressions[i].origin;
+    if (!carried_initializers.empty() && carried_initializers[i]) {
+      // The actual loop's first declaration reads the pending state before
+      // executing its owned body. This is the loop's activation origin.
+      RequireMeaning(visited[origin.value] && std::holds_alternative<LoopOrigin>(tree.origins[origin.value]),
+          Error::kOrigin);
+      continue;
+    }
     if (std::holds_alternative<EdgeOrigin>(tree.origins[origin.value]) ||
         std::holds_alternative<EntryOrigin>(tree.origins[origin.value])) {
       RequireMeaning(!edge_expressions.empty() && edge_expressions[i], Error::kOrigin);

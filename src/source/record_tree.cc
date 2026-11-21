@@ -162,6 +162,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     std::optional<ConstructedFunction> entry_result;
     ConstructedFunction* result = nullptr;
     GlobalScope class_scope{};
+    if (identity.contract == SourceContract::kLanguageSourceV10 &&
+        !enclosure->Shared() && !enclosure->HasLazy())
+      class_scope.family_destination = FamilySourceDestination::kJavaScriptModule;
     std::optional<ConstructedFamily> module_family;
     // class_scope.record_bindings borrows these until printing completes.
     std::vector<std::string> lexical_names;
@@ -172,7 +175,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     FileFunction* function = nullptr;
     if (functions) {
       auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions, entry, identity,
-          {budget.bytes}, &context, entry_context ? &*entry_context : nullptr, owner, FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes);
+          {budget.bytes}, &context, entry_context ? &*entry_context : nullptr, owner,
+          FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr, {},
+          class_scope.family_destination);
       if (const auto* error = std::get_if<FamilyFileFailure>(&read))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       family.emplace(std::get<FileFamily>(std::move(read)));
@@ -886,11 +891,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           if (const auto* family = definition.initializer->Family()) queue_family(*family);
           else queue_tree(definition.initializer->Tree());
         }
+        if (definition.instance_fields) queue_tree(definition.instance_fields->tree);
       }
     }
     // The immutable root/family and class owners were retained above. This
     // mirror never grants more bytes: the original record ledger keeps that
-    // charge until its owners die. Borrowing is limited to exact root identities.
+    // charge until its owners die. Reuse the census of exact trees, including
+    // nested class bodies; their input arenas are already held by this record.
     TreePrintTrace print_trace;
     print_trace.failure.site=TreePrintSite::kPublication;
     const auto& printed_root=module_family?module_family->members[module_family->root.value].tree:result->tree;
@@ -898,8 +905,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     PrintMemory held_record(record_limit);
     auto held=held_record.Reserve(record_limit-budget.bytes);
     PrintMemory memory(budget.bytes);
-    BorrowedPrintTrees borrowed(module_family?nullptr:&result->tree,
-        module_family?&*module_family:nullptr,held,memory,{budget.bytes});
+    BorrowedPrintTrees borrowed(omission_trees, held, memory, {budget.bytes});
     if (omission_work > analysis::kDefaultSemanticWork - borrowed.Work())
       throw RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{FamilyPrepareError::kWorkLimit})};
     std::uint64_t remaining_work=analysis::kDefaultSemanticWork-borrowed.Work()-omission_work;
@@ -929,7 +935,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       }
       // Lazy module declarations also require the ArkTS frontend. Choose its
       // module-name grammar before emitting exports, not only the file suffix.
-      bool incomplete = false;bool arkts=enclosure->Shared() || enclosure->HasLazy();
+      bool incomplete = false;
+      bool arkts = enclosure->Shared() || enclosure->HasLazy();
+      bool javascript_only = false;
       std::size_t peak=0;std::uint64_t work=0;
       auto printed = [&]() -> std::variant<std::size_t, TreePrintFailure> {
         if (!module_family) {
@@ -937,7 +945,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
               {budget.output.bytes - *prelude_bytes}, {scratch.Bytes(),remaining_work}, &class_scope, default_export,result->flow?result->flow->original.get():nullptr);
           if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) return *error;
           const auto& positions = std::get<PrintedFunction>(emitted);
-          incomplete = positions.incomplete;arkts|=positions.arkts;peak=positions.allocated_bytes;work=positions.work;
+          incomplete = positions.incomplete;
+          arkts |= positions.arkts;
+          javascript_only |= positions.javascript_only;
+          peak = positions.allocated_bytes; work = positions.work;
           return positions.bytes;
         }
         auto emitted = PrintModuleFamilyDraft(*module_family, output,
@@ -945,7 +956,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) return *error;
         const auto& positions = std::get<PrintedFamilyDraft>(emitted);
         incomplete = positions.members[module_family->root.value].incomplete;
-        for(const auto& member:positions.members)arkts|=member.arkts;peak=positions.allocated_bytes;work=positions.work;
+        for (const auto& member : positions.members) {
+          arkts |= member.arkts;
+          javascript_only |= member.javascript_only;
+        }
+        peak = positions.allocated_bytes; work = positions.work;
         return positions.bytes;
       }();
       const auto* body = std::get_if<std::size_t>(&printed);
@@ -961,6 +976,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             throw RouteRefusal{FamilyRouteFailure(FamilyEmitFailure{print_error})};
         }
       }
+      if (arkts && javascript_only)
+        throw fail_with(Error::kValue, TreePrintFailure{TreePrintError::kUnsupportedContext});
       if(enclosure->Shared()&&incomplete) {
         RecordProgramFailure failure{Error::kModule,{}};
         failure.shared_module=InspectSharedModule(context,file,record.offset,identity.contract);

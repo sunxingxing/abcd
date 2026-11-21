@@ -13,15 +13,16 @@ Commands use the same `--module --merge-abc --extension=js --record-name=...`
   no source finally semantics are assumed from syntax or a local opcode shape.
 - `fresh.js`: for-of/for-in/while captures retain their existing source route.
   Its output is also compared byte-for-byte with the baseline engine.
-- `header.js`: captured header-copy binding remains a deliberate typed
-  `kEnvironment` / `kAmbiguousJoin` / `kSourceScope` refusal.
+- `header.js`: captured header-copy binding fails the body placement proof
+  and retains a typed `FunctionTreeError::kBinding` diagnostic.
 - `late-capture.js`: O0 and O2 retain a guarded read of `result` in a
   callback registered before the current iteration stores `result`. The
   initial environment contains Hole. The replacement environment copies the
   preceding iteration's value. When the registration calls the callback
   synchronously, the first iteration throws and the next returns the previous
-  result. A delayed callback reads the cell of its own iteration. This
-  observable carry remains a typed `kSourceScope` refusal.
+  result. A delayed callback reads the cell of its own iteration. The Node
+  oracle covers 24 traces per variant, including a named first-iteration
+  `ReferenceError`, initialized `undefined`, and load failures.
 - `mixed.js`: O0 and O2 combine a deferred TDZ declaration outside the loop
   with a certified body reset inside the loop. Either declaration must retain
   its own store and scope.
@@ -30,14 +31,13 @@ Commands use the same `--module --merge-abc --extension=js --record-name=...`
   leave the current copy unchanged. The O0/O2 fixture has a reference
   independently compared with the original disassembly, including TDZ writes,
   an actual `undefined` value, synchronous calls, delayed writes and throws.
-  The regression checks the precise current refusal and detects a shared-cell
-  mutant. It requires 1,024 behavior comparisons per variant once source is
-  available.
+  The regression executes 1,024 behavior comparisons per variant and detects
+  a shared-cell mutant.
 - `writable-update.js`: an effectful loop update invokes an older writer
   after the original snapshot and restore. The next iteration sees the
   copied value. The test detects copying at the next iteration header as a
   separate mutation, including when each iteration has a distinct binding.
-  It requires 3,072 behavior comparisons per variant once source is available.
+  It executes 3,072 behavior comparisons per variant.
 
 `tests/integration/environment_renewal.mjs` runs 390 Node comparisons of original
 and emitted modules. It compares return/throw identity, old closure writes,

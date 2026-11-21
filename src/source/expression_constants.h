@@ -10,6 +10,7 @@
 namespace abcd::source {
 struct FileFunction;
 struct ObjectDescriptorPlan;
+struct CarriedCapture;
 class FunctionContext;
 struct DerivedCaptureInput;
 // Constants are resolved by the ABC adapter before syntax construction. Pool
@@ -62,6 +63,7 @@ struct CarriedExpressionCells {
   analysis::CfgRevision cfg_revision;
   std::span<const CellId> cells;
   NameId value_key;
+  std::span<const CarriedCapture> captures{};
 };
 using ExpressionConstant = std::variant<std::monostate, NameId, TextId, AggregateConstant, IterResultConstant, ModuleStoreConstant,
     std::shared_ptr<const ClassTree>, std::shared_ptr<const NamedTdzConstant>>;

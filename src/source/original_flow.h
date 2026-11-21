@@ -15,6 +15,7 @@
 #include <memory>
 namespace abcd::source {
 struct OriginalTemplates;
+struct NamedTdzConstant;
 class ClassInnerScopeProof;
 enum class ClassInitializationPortKind : std::uint8_t {
   kClassInnerInitialize,
@@ -87,7 +88,26 @@ struct OriginalCarriedSlot {
   SymbolId pending;
   StmtId loop;
   StmtId declaration;
+  std::uint32_t ordinal = 0;
   bool operator==(const OriginalCarriedSlot&) const = default;
+};
+struct OriginalCarriedSeed {
+  CellId cell;
+  analysis::OpId allocation;
+  StmtId statement;
+  bool operator==(const OriginalCarriedSeed&) const = default;
+};
+enum class OriginalCarriedAccessKind : std::uint8_t {
+  kLoad, kStore, kSnapshot, kRestore, kGuard
+};
+struct OriginalCarriedAccess {
+  OriginalCarriedAccessKind kind;
+  CellId cell;
+  ExprId expression;
+  SymbolId binding;
+  std::optional<analysis::OpId> load;
+  std::shared_ptr<const NamedTdzConstant> name;
+  bool operator==(const OriginalCarriedAccess&) const = default;
 };
 struct OriginalResultDefinition {analysis::OpId operation;analysis::ValueId value;};
 struct OriginalPhiDefinition {analysis::ValueId value;analysis::IncomingKey incoming;};
@@ -134,7 +154,7 @@ struct OriginalActionRegionId {
 // successful exit have physical source boundaries; internal VM states (such
 // as a pre-guard Hole) must never masquerade as completed language values.
 // The adapter proves membership/order and the native binding reference once.
-enum class OriginalReadKind : std::uint8_t { kModule, kCapture };
+enum class OriginalReadKind : std::uint8_t { kModule, kCapture, kCarriedCapture };
 struct OriginalActionRegion {
   ExprId expression;
   analysis::OpId entry, exit, result;
@@ -311,6 +331,8 @@ struct OriginalFlow {
   std::shared_ptr<const analysis::EnvironmentRenewalEvidence>
       environment_renewal;
   std::vector<OriginalCarriedSlot> carried_slots;
+  std::vector<OriginalCarriedSeed> carried_seeds;
+  std::vector<std::optional<OriginalCarriedAccess>> carried_accesses; // OpId indexed.
   std::size_t statements=0, bindings=0;
   std::vector<OriginalExceptionRegion> exception_regions;
   std::vector<analysis::InactiveExceptionRegion> inactive_regions;

@@ -6,13 +6,15 @@
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/guarded_call_json.h"
 #include "../../../src/source/expression_forest.h"
+#include "../../../src/source/capture_tree.h"
 
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 namespace {
 void CarriedArgument(const ValueProgram& graph, const EvaluationPlan& plan,
-                     const GuardedRead& pair, const std::vector<ExpressionConstant>& ordinary) {
+                     const GuardedRead& pair, const std::vector<ExpressionConstant>& ordinary,
+                     const ExceptionTreeInput& exceptions, FunctionSyntax syntax) {
   constexpr FunctionOwnerId owner{2};
   auto constants = ordinary;
   const auto slot = *std::get<ValueGuard>(graph.ops[pair.guard.value].operation).name;
@@ -56,6 +58,48 @@ void CarriedArgument(const ValueProgram& graph, const EvaluationPlan& plan,
   resolved.carried_cells->value_key = {2};
   constants[pair.guard.value] = std::monostate{};
   test::Check(std::get<ExpressionFailure>(build()) == ExpressionError::kConstant);
+  constants[pair.guard.value] = std::make_shared<const NamedTdzConstant>(
+      NamedTdzConstant{slot, {0}, std::make_shared<const std::u16string>(u"capture")});
+  // The parent physical carrier is an explicit fixture premise. This unit
+  // tests child construction and fresh verification, not family publication.
+  const auto target = syntax.captures.front().target;
+  CarriedCapture captures[]{{cells[0], target, {target, {0}, {0}, {0}}}};
+  resolved.carried_cells->captures = captures;
+  syntax.names.assign(std::begin(names), std::end(names));
+  syntax.texts = {u"capture"};
+  const auto drafted = BuildExceptionFunctionDraft(graph, exceptions, plan, syntax, resolved);
+  test::Check(std::holds_alternative<ExceptionFunctionDraft>(drafted));
+  const auto& draft = std::get<ExceptionFunctionDraft>(drafted);
+  const auto& original = *draft.flow->original;
+  const auto& retained_load = *original.carried_accesses[pair.read.value];
+  const auto& retained_guard = *original.carried_accesses[pair.guard.value];
+  test::Check(retained_load.kind == OriginalCarriedAccessKind::kLoad &&
+      retained_guard.kind == OriginalCarriedAccessKind::kGuard &&
+      retained_guard.load == pair.read && retained_guard.expression == retained_load.expression &&
+      retained_guard.name && *retained_guard.name->spelling == u"capture");
+  const auto* region = FindOriginalActionRegion(original, pair.guard);
+  test::Check(region && region->kind == OriginalReadKind::kCarriedCapture && region->entry == pair.read &&
+      region->exit == pair.guard && region->expression == retained_guard.expression && region->commit);
+  const auto& checked_branches = std::get<ConditionalExpr>(
+      draft.tree.expressions[retained_guard.expression.value].expression);
+  const auto reject = [&](const FunctionTree& edited, ExpressionConstants context) {
+    test::Check(std::holds_alternative<TreeSemanticError>(
+        VerifyExceptionTreeSemantics(graph, exceptions, plan, edited, context)));
+  };
+  auto edited = draft.tree;
+  edited.texts[0] = u"forged";
+  reject(edited, resolved);
+  edited = draft.tree;
+  edited.expressions[checked_branches.consequent.value].origin = {graph.ops[pair.read.value].origin.value};
+  reject(edited, resolved);
+  edited = draft.tree;
+  std::get<MemberExpr>(edited.expressions[checked_branches.alternate.value].expression).key = NameId{1};
+  reject(edited, resolved);
+  auto no_proof = resolved;
+  no_proof.carried_cells.reset();
+  reject(draft.tree, no_proof);
+  ++captures[0].target.symbol.value;
+  reject(draft.tree, resolved);
 }
 auto Run(std::size_t count, bool copies = false, bool split = false,
          test::GuardedCallCase variant = test::GuardedCallCase::kPlain) {
@@ -106,7 +150,7 @@ auto Run(std::size_t count, bool copies = false, bool split = false,
       std::vector<ExpressionConstant> constants(graph.ops.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i)
         if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{1};
-      if (variant == test::GuardedCallCase::kPlain) CarriedArgument(graph, plan, pair, constants);
+      if (variant == test::GuardedCallCase::kPlain) CarriedArgument(graph, plan, pair, constants, exceptions, syntax);
       const auto built_tree = BuildExceptionFunctionDraft(graph, exceptions, plan, syntax, {constants, 2});
       test::Check(std::holds_alternative<ExceptionFunctionDraft>(built_tree));
       const auto& tree = std::get<ExceptionFunctionDraft>(built_tree);

@@ -9,6 +9,7 @@
 #include "binding_initializer.h"
 #include "binding_normalization.h"
 #include "class_initialization_ports.h"
+#include "carried_recovery.h"
 #include "class_inner_scope.h"
 #include "class_tree.h"
 #include "concurrent_tree.h"
@@ -106,6 +107,7 @@ class FlowBuilder {
     result_.parameter_guards.clear();
     result_.captured_inputs.clear();
     result_.unit_captures.clear();
+    decltype(result_.carried_opaque_values){}.swap(result_.carried_opaque_values);
   }
   RecoveryFlow Run() {
     if (tree_.class_inner) VerifyClassInnerScope(tree_, budget_);
@@ -133,6 +135,8 @@ class FlowBuilder {
       VerifyRenewalBindings(tree_, *result_.original, budget_);
       VerifyGuardedCatchInput(result_.original->guarded_catches, budget_);
       CheckOriginalFlow(tree_, *result_.original);
+      carried_ = IndexCarriedRecovery(tree_, *result_.original, budget_);
+      CheckCarriedProjection();
       VerifyInactiveOriginalRegions(*result_.original, budget_);
       VerifyOriginalConcurrent(tree_, *result_.original, budget_);
       VerifyOriginalTemplates(tree_, *result_.original, budget_);
@@ -502,6 +506,7 @@ class FlowBuilder {
     add(flow.snapshot_slots);add(flow.property_initializers);add(flow.object_installation_contexts);add(flow.object_installation_ordered);add(flow.original_actions);
     add(flow.invocation_values);add(flow.original_invocations);add(flow.original_regions);
     add(flow.original_phases);add(flow.original_exceptions);add(flow.original_handlers);
+    add(flow.carried_opaque_values);add(flow.original_exception_evaluations);
     add(flow.original_results);add(flow.original_controls);add(flow.original_cell_references);
     add(flow.original_cell_units);add(flow.original_effects);add(flow.events);
     add(flow.edges);add(flow.definitions);add(flow.captured_inputs);
@@ -516,6 +521,57 @@ class FlowBuilder {
     if(flow.source_names){add(flow.source_names->ranges);add(flow.source_names->precision);
       add(flow.source_names->enclosing);add(flow.source_names->scope_peer);}
     return bytes;
+  }
+  void CheckCarriedProjection() {
+    if (carried_.expressions.empty()) return;
+    // A trial that modifies these private units falls back to ordinary JS
+    // observations. It cannot borrow a different projection's effect bound.
+    for (std::uint32_t i = 0; i < carried_.bindings.size(); ++i) {
+      budget_.Step();
+      const SymbolId binding{i};
+      const auto resolved = Resolve(binding);
+      RequireTree(resolved.value < carried_.bindings.size(), Error::kBinding);
+      if (resolved != binding && (carried_.bindings[i] || carried_.bindings[resolved.value]))
+        return;
+      const auto scopes = projection_.source_scopes.bindings;
+      if (carried_.bindings[i] && i < scopes.size() &&
+          std::holds_alternative<ProjectedBindingScope>(scopes[i])) return;
+    }
+    const auto present = [](const auto& rows, std::uint32_t i) {
+      return !rows.empty() && bool(rows[i]);
+    };
+    for (std::uint32_t i = 0; i < carried_.expressions.size(); ++i) {
+      budget_.Step();
+      const ExprId expression{i};
+      if (const auto* read = std::get_if<SymbolExpr>(&tree_.expressions[i].expression)) {
+        const auto binding = ResolveRead(expression, read->symbol);
+        if (binding != read->symbol &&
+            (carried_.bindings[read->symbol.value] || carried_.bindings[binding.value])) return;
+        if (carried_.bindings[read->symbol.value] && projection_.ReadLiteral(expression, read->symbol))
+          return;
+      }
+      if (carried_.Kind(expression) == CarriedRecoveryKind::kOrdinary) continue;
+      if (present(projection_.replacements, i) || present(projection_.transports, i) ||
+          present(projection_.transported_reads, i)) return;
+    }
+    for (std::uint32_t i = 0; i < carried_.statements.size(); ++i) {
+      budget_.Step();
+      if (!carried_.statements[i]) continue;
+      if (present(projection_.initializers, i) || present(projection_.declaration_completions, i) ||
+          present(projection_.declaration_values, i) || present(projection_.undefined_stores, i) ||
+          present(projection_.statement_values, i) || present(projection_.omitted, i) ||
+          present(projection_.forwarded_values, i) || present(projection_.loop_declarations, i)) return;
+    }
+    carries_current_ = true;
+  }
+  CarriedRecoveryKind Carry(ExprId expression) const {
+    return carries_current_ ? carried_.Kind(expression) : CarriedRecoveryKind::kOrdinary;
+  }
+  void CarriedEffect(Point point, SourceEffects effects) {
+    auto& event = events_[point.value];
+    event.carried_intrinsic = true;
+    event.effects = effects;
+    event.effect = effects.Evaluation();
   }
   void ProjectOriginalCells() {
     auto& result=result_;
@@ -543,6 +599,20 @@ class FlowBuilder {
       RequireTree(cell.binding.value<result.bindings.size(),Error::kOwnership);
       const auto& binding=result.bindings[cell.binding.value];
       if(std::holds_alternative<analysis::EnvironmentId>(cell.storage.environment)) {
+        if (!result.original->carried_slots.empty()) {
+          budget_.Step(1 + std::bit_width(result.original->carried_slots.size()));
+          const auto& slots = result.original->carried_slots;
+          const auto carried = std::lower_bound(slots.begin(), slots.end(), CellId{static_cast<std::uint32_t>(i)},
+              [](const auto& slot, CellId id) { return slot.cell < id; });
+          if (carried != slots.end() && carried->cell.value == i) {
+            if (carries_current_) {
+              queries.push_back({cell.scope, cell.binding,
+                                 result.statements[carried->declaration.value]});
+              selected.push_back(i);
+            }
+            continue;
+          }
+        }
         if (result.original->environment_renewal && cell.declaration &&
             !cell.activation) {
           const auto& proof = result.original->environment_renewal->proof;
@@ -631,10 +701,59 @@ class FlowBuilder {
         result.definitions[definitions[i]].original_catch=nullptr;
     }
   }
+  void ProjectCarriedActions() {
+    if (!carries_current_) return;
+    auto& result = result_;
+    const auto& original = *result.original;
+    using Kind = OriginalCarriedAccessKind;
+    for (std::uint32_t i = 0; i < original.carried_accesses.size(); ++i) {
+      budget_.Step();
+      const auto& access = original.carried_accesses[i];
+      if (!access || access->kind == Kind::kGuard || FindOriginalActionRegion(original, {i})) continue;
+      const auto occurrence = carried_.actions[i];
+      if (!occurrence || !result.actions[occurrence->value]) continue;
+      if ((access->kind == Kind::kLoad || access->kind == Kind::kSnapshot ||
+           access->kind == Kind::kStore) && !FindFlowOriginalCellReference(result, {i})) continue;
+      const auto& action = *result.actions[occurrence->value];
+      const auto normal = result.normal_exits[access->expression.value];
+      if (normal) result.original_actions[i] = FlowOriginalAction{action.before, normal, action.exceptions};
+    }
+    // Multiple slots can reset at one physical allocation. Use the real
+    // statement order and contiguous successful source actions to map the
+    // whole allocation. An omitted/relocated reset withdraws this route.
+    const auto& seeds = original.carried_seeds;
+    for (std::size_t first = 0; first < seeds.size();) {
+      const auto allocation = seeds[first].allocation;
+      std::size_t last = first;
+      std::optional<FlowPoint> start, end;
+      std::optional<FlowExceptionContext> exceptions;
+      bool available = true;
+      do {
+        budget_.Step();
+        const auto statement = seeds[last++].statement;
+        const auto expression = std::get<ExpressionStmt>(tree_.statements[statement.value].statement).expression;
+        const auto& action = result.actions[expression.value];
+        if (!action || (end && *end != result.statements[statement.value]) ||
+            (exceptions && (exceptions->thrown != action->exceptions.thrown ||
+                            exceptions->finalizer != action->exceptions.finalizer))) {
+          available = false;
+          continue;
+        }
+        if (!start) start = action->before;
+        end = action->normal;
+        exceptions = action->exceptions;
+      } while (last < seeds.size() && seeds[last].allocation == allocation);
+      if (available && start && end)
+        result.original_actions[allocation.value] = FlowOriginalAction{*start, *end, *exceptions};
+      first = last;
+    }
+  }
   void ProjectOriginal() {
     auto& result=result_;
     ProjectOriginalCells();
     ProjectOriginalCatchUnits();
+    ProjectCarriedActions();
+    result.carried_opaque_values = std::move(carried_.opaque_values);
     bool controls=false;
     if(result.original)for(const auto& operation:result.original->operations) {
       budget_.Step();if(operation.life==analysis::ValueLife::kLive&&operation.control){controls=true;break;}
@@ -657,6 +776,22 @@ class FlowBuilder {
       if(FindOriginalActionRegion(*result.original,region.entry)!=&region)continue;
       RequireTree(region.expression.value<result.actions.size(),Error::kOwnership);
       const auto& native=result.actions[region.expression.value];
+      if (region.kind == OriginalReadKind::kCarriedCapture) {
+        if (!carries_current_ || !native || region.entry.value >= carried_.actions.size()) continue;
+        const auto read = carried_.actions[region.entry.value];
+        const auto* reference = FindFlowOriginalCellReference(result, region.entry);
+        const auto* choice = std::get_if<ConditionalExpr>(&tree_.expressions[region.expression.value].expression);
+        if (!read || !reference || !choice || reference->binding != region.reference ||
+            reference->site != FlowReferenceSite{*read} || !result.actions[read->value] ||
+            !result.actions[choice->consequent.value]) continue;
+        const auto& sample = *result.actions[read->value];
+        const auto& fail = *result.actions[choice->consequent.value];
+        if (sample.before != reference->point ||
+            native->exceptions.thrown != fail.exceptions.thrown ||
+            native->exceptions.finalizer != fail.exceptions.finalizer) continue;
+        current = FlowAction{sample.before, native->normal, fail.exceptions};
+        continue;
+      }
       // Use the common reference event, not a syntactic SymbolExpr or the old
       // plan's binding. Literal/read/alias/transport candidates must reprove
       // the same external unit before borrowing this composition's facts.
@@ -671,6 +806,7 @@ class FlowBuilder {
               if (const auto* reference = FindFlowOriginalCellReference(result, region.entry);
                   reference && reference->binding == *binding && reference->site == FlowReferenceSite{region.expression}) current=native;
               break;
+            case OriginalReadKind::kCarriedCapture: throw Error::kOwnership;
           }
         }
       }
@@ -801,6 +937,7 @@ class FlowBuilder {
       if(operation.life!=analysis::ValueLife::kLive)continue;
       auto& current=result.original_actions[i];
       if (!numeric_operations.empty()&&numeric_operations[i]) continue;
+      if (i < result.original->carried_accesses.size() && result.original->carried_accesses[i]) continue;
       if (operation.derived_construction || operation.derived_binding) continue;
       if(result.original->cells&&result.original->cells->references[i]&&
           !FindFlowOriginalCellReference(result,analysis::OpId{static_cast<std::uint32_t>(i)})) {
@@ -1023,6 +1160,14 @@ class FlowBuilder {
           // The adapter proved that the native action implements every member
           // completion. This maps its exception route, not an interior VM state.
           action=FlowOriginalAction{native->before,native->normal,native->exceptions};before=native->before;
+          const auto& region = result.original->action_regions[id.value];
+          if (region.kind == OriginalReadKind::kCarriedCapture && exit.op == region.exit) {
+            const auto& choice = std::get<ConditionalExpr>(tree_.expressions[region.expression.value].expression);
+            const auto& fail = result.actions[choice.consequent.value];
+            RequireTree(fail.has_value(), Error::kOwnership);
+            before = fail->before;
+            result.original_exception_evaluations[i] = *before;
+          }
         }
       }
       const auto target=exit.handler?FindOriginalPhase(result,exit.handler->entry,analysis::ExceptionPhase::kCatch):std::optional{result.terminal};
@@ -1047,8 +1192,11 @@ class FlowBuilder {
     Resize(result.original_results,result.original?result.original->operations.size():0);
     for(std::size_t i=0;i<result.original_results.size();++i) {
       budget_.Step();auto& occurrence=result.original_results[i];occurrence.reset();
+      if (i < result.original->carried_accesses.size() && result.original->carried_accesses[i] &&
+          result.original->carried_accesses[i]->kind == OriginalCarriedAccessKind::kSnapshot) continue;
       const auto original=FindOriginalResult(*result.original,analysis::OpId{static_cast<std::uint32_t>(i)});
-      if(!original)continue;
+      if(!original || (original->value.value < result.carried_opaque_values.size() &&
+          result.carried_opaque_values[original->value.value])) continue;
       const auto& operation=result.original->operations[i];
       if((operation.intrinsic_expression||operation.intrinsic_property)&&!result.original_actions[i])continue;
       if(operation.completion==OriginalCompletionBoundary::kInvocationBinding&&(result.original_invocations.empty()||!result.original_invocations[i]))continue;
@@ -1095,6 +1243,8 @@ class FlowBuilder {
     budget_.Step();const auto* saved=std::get_if<OriginalSavedDefinition>(&definition.original->origin);
     const auto* operation=saved?std::get_if<analysis::OpId>(&saved->placement):nullptr;
     if(!operation||operation->value>=result_.original_actions.size())return;
+    const auto& checked = result_.original->carried_accesses;
+    if (operation->value < checked.size() && checked[operation->value]) return;
     const auto& original=result_.original->operations[operation->value];
     // A staged value does not own a physical write. Match the independently
     // checked commit identity, preserving assignment-backed declarations.
@@ -1406,9 +1556,18 @@ class FlowBuilder {
       Link(start,Expr(*replacement,destination));return;
     }
     const auto& node=tree_.expressions[at.id.value].expression;
+    const auto carry = Carry(at.id);
+    using CarryKind = CarriedRecoveryKind;
     if(const auto* choice=std::get_if<ConditionalExpr>(&node)) {
       const auto branch=New({FlowEventKind::kTruthBranch,{},{},choice->condition});Link(start,Expr(choice->condition,context.Operand(branch)));
-      Link(branch,Expr(choice->consequent,context),FlowCompletion::kTaken);Link(branch,Expr(choice->alternate,context),FlowCompletion::kNotTaken);return;
+      Link(branch,Expr(choice->consequent,context),FlowCompletion::kTaken);Link(branch,Expr(choice->alternate,context),FlowCompletion::kNotTaken);
+      if (carry == CarryKind::kGuard) {
+        // The original failure completes only from the explicit TDZ arm;
+        // neither lexical sampling nor the own data read can throw.
+        CarriedEffect(branch, {analysis::LanguageEffect::kGuard});
+        result_.actions[at.id.value] = FlowAction{branch, context.next, context.Exceptions()};
+      }
+      return;
     }
     if(const auto* logical=std::get_if<LogicalExpr>(&node)) {
       const auto branch=New({logical->operation==TreeLogical::kNullish?FlowEventKind::kNullishBranch:FlowEventKind::kTruthBranch,{},{},logical->left});
@@ -1433,17 +1592,20 @@ class FlowBuilder {
     if(std::holds_alternative<PatternFailureExpr>(node) || std::holds_alternative<NamedTdzExpr>(node)) {
       const auto failed=New({FlowEventKind::kEvaluation,{},{},at.id});
       events_[failed.value].effects=NormalValueEffects(node,result_.normal_kinds,kSourceResourceFailures);
+      if (carry == CarryKind::kTdz) CarriedEffect(failed, CarriedRecoveryEffects(carry));
       events_[failed.value].effect=ExpressionEvaluation::kRequired;Link(failed,context.thrown,FlowCompletion::kThrow);
       if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{failed,context.next, context.Exceptions()};
       Link(start,failed);return;
     }
     if(const auto* aggregate=std::get_if<ObjectExpr>(&node)) {
       const auto effects=NormalValueEffects(node,result_.normal_kinds,kSourceResourceFailures);
-      const bool required=projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert;
+      const bool private_wrapper = carry == CarryKind::kWrapper;
+      const bool required=!private_wrapper && projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert;
       const auto action=[&](FlowEventKind kind,Point next) {
         const auto point=New({kind,{},{},at.id});
         events_[point.value].effects=required?effects:SourceEffects{};
         events_[point.value].effect=events_[point.value].effects->Evaluation();
+        if (private_wrapper) CarriedEffect(point, CarriedRecoveryEffects(carry));
         events_[point.value].discarded=context.discarded;
         Link(point,next);
         if(required) {
@@ -1623,6 +1785,17 @@ class FlowBuilder {
     events_[effect.value].effect=required?ExpressionEvaluation::kRequired:ExpressionEvaluation::kInert;
     events_[effect.value].effects=required?NormalValueEffects(node,result_.normal_kinds,kSourceResourceFailures):SourceEffects{};
     if(context.discarded && required)discarded_[context.discarded->value].effect=ExpressionEvaluation::kRequired;
+    if (carry != CarryKind::kOrdinary) {
+      const bool writes = carry == CarryKind::kStore || carry == CarryKind::kRestore || carry == CarryKind::kSeed;
+      CarriedEffect(effect, writes ? SourceEffects{} : CarriedRecoveryEffects(carry));
+      if (writes) {
+        RequireTree(events_[normal.value].definition.has_value(), Error::kOwnership);
+        CarriedEffect(normal, CarriedRecoveryEffects(carry));
+      }
+      if (context.discarded && (events_[effect.value].effect == ExpressionEvaluation::kRequired ||
+          events_[normal.value].effect == ExpressionEvaluation::kRequired))
+        discarded_[context.discarded->value].effect = ExpressionEvaluation::kRequired;
+    }
     const bool suspension=std::holds_alternative<AwaitExpr>(node)||std::holds_alternative<YieldExpr>(node);
     if (context.entry_evaluation && at.id.value < parameter_guards_.size() &&
         parameter_guards_[at.id.value]) {
@@ -1636,7 +1809,8 @@ class FlowBuilder {
     } else
       Link(effect, numeric_calculation.value_or(normal),
            suspension ? FlowCompletion::kResumeNext : FlowCompletion::kNormal);
-    if(NormalValueEvaluation(node,result_.normal_kinds,kSourceResourceFailures)==ExpressionEvaluation::kRequired &&
+    if(carry == CarryKind::kOrdinary &&
+        NormalValueEvaluation(node,result_.normal_kinds,kSourceResourceFailures)==ExpressionEvaluation::kRequired &&
         projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert &&
         !projection_.normal_stores[at.id.value])Link(effect,context.thrown,suspension?FlowCompletion::kResumeThrow:FlowCompletion::kThrow);
     if(suspension)events_[effect.value].kind=FlowEventKind::kSuspend;
@@ -1693,6 +1867,10 @@ class FlowBuilder {
       Link(start,Expr(deleted->base,context.Operand(next)));return;
     }
     if(const auto* member=std::get_if<MemberExpr>(&node)) {
+      if (carry == CarryKind::kPayload) {
+        Link(start, Expr(member->base, context.Operand(effect)));
+        return;
+      }
       auto next=Property(at.id,member->base,member->key,FlowReferenceKind::kRead,effect,context,member->lookup);Link(next,result_.properties.back().receiver);
       if(const auto* key=std::get_if<ComputedKey>(&member->key))next=Expr(key->expression,context.Operand(next));
       Link(start,Expr(member->base,context.Operand(next)));return;
@@ -2163,6 +2341,8 @@ class FlowBuilder {
   std::vector<FlowReference> references_;
   std::vector<FlowNameReference> names_;
   Point entry_{},terminal_{},dispatch_{};
+  CarriedRecoveryIndex carried_;
+  bool carries_current_ = false;
   RecoveryFlow result_;
 };
 }
@@ -2339,6 +2519,12 @@ std::optional<analysis::OpId> OriginalDefinitionControl(const RecoveryFlow& flow
 FlowOriginalDefinitionProof OriginalDefinitionProof(const RecoveryFlow& flow,const OriginalSourceDefinition& definition,std::span<const TruthDomains> truths) {
   using State=FlowOriginalProofState;
   if(!flow.original)return {};
+  const auto opaque = [&](analysis::ValueId value) {
+    return value.value < flow.carried_opaque_values.size() && flow.carried_opaque_values[value.value];
+  };
+  if (const auto* phi = std::get_if<OriginalPhiDefinition>(&definition.origin); phi && opaque(phi->value)) return {};
+  if (const auto* saved = std::get_if<OriginalSavedDefinition>(&definition.origin))
+    if (const auto* value = std::get_if<analysis::ValueId>(&saved->operand); value && opaque(*value)) return {};
   if(const auto* result=std::get_if<OriginalResultDefinition>(&definition.origin)) {
     const auto verified=FindFlowOriginalResult(flow,result->operation);
     return verified&&verified->value==result->value&&verified->expression==definition.input?
@@ -2369,6 +2555,13 @@ std::variant<RecoveryFlow,TreeStructureError> BuildRecoveryFlow(
 }
 FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const FunctionTree& tree,
     const FlowEvent& event,FlowEffectInput input) {
+  if (event.carried_intrinsic) {
+    RequireTree(event.effects.has_value() &&
+        (!event.definition || event.definition->value < flow.definitions.size()), Error::kOwnership);
+    const bool retained = event.definition &&
+        flow.definitions[event.definition->value].effect == FlowWriteEffect::kObservable;
+    return {retained ? ExpressionEvaluation::kRequired : event.effects->Evaluation(), event.effects};
+  }
   if(event.definition) {
     RequireTree(event.definition->value<flow.definitions.size(),Error::kOwnership);
     // Successful writes own retention separately from computing their value.

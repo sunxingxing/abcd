@@ -352,7 +352,19 @@ class OperandCheck {
             !flow_.expressions[i], Error::kOperand);
         const auto value=*InitializedCellGuardInput(graph_,*evaluation_.cells,current_);
         const auto load=std::get<analysis::OpResult>(graph_.values[value.value].origin).op;
+        if (CarriedAt(load)) {
+          // An incoming language premise admits native bindings. A wrapper
+          // must retain the raw guard unless this body proved a concrete store.
+          RequireMeaning(std::holds_alternative<StoredInitialization>(
+              evaluation_.cells->initialization.reads[load.value]), Error::kOperand);
+        }
         original_.operations[i].initialized_guard=OriginalInitializedGuard{load,value};
+        if (const auto* access = CarriedAt(current_)) {
+          RequireMeaning(access->kind == CarriedAccessKind::kGuard && access->load == load &&
+              flow_.expressions[load.value], Error::kOperand);
+          RetainCarried(current_, OriginalCarriedAccessKind::kGuard, access->cell,
+              *flow_.expressions[load.value], load);
+        }
         continue;
       }
       if (IsReceiverGuard(tree_, current_)) {
@@ -668,8 +680,12 @@ class OperandCheck {
           // same expression; combined-origin checking covers both original PCs.
           RequireMeaning((evaluation_.operations[i].kind == EvaluationKind::kModuleGuard ||
               evaluation_.operations[i].kind == EvaluationKind::kGuardedCellRead), Error::kUnsupportedOperation);
+          if (const auto* access = CarriedAt(current_))
+            RequireMeaning(access->kind == CarriedAccessKind::kGuard && access->load &&
+                GuardedPeer(evaluation_, current_) == access->load &&
+                flow_.expressions[access->load->value] == expression, Error::kOperand);
         } else if constexpr (std::is_same_v<T, analysis::ValueLexicalLoad>) {
-          if (CarriedOperand(expression)) return;
+          if (CarriedOperand(expression, next_capture)) return;
           if (ReceiverCellLoad(graph_, evaluation_, tree_.callable, analysis::OpId{static_cast<std::uint32_t>(i)})) {
             RequireMeaning(std::holds_alternative<ThisExpr>(tree_.expressions[expression.value].expression) &&
                 std::get<ThisExpr>(tree_.expressions[expression.value].expression).owner == tree_.owner, Error::kOperand);
@@ -686,7 +702,7 @@ class OperandCheck {
             original_.action_region_members[i] = original_.action_region_members[exit.value] = region;
           } else original_.operations[i].intrinsic_expression=expression;
         } else if constexpr (std::is_same_v<T, analysis::ValueLexicalStore>) {
-          if (CarriedOperand(expression)) return;
+          if (CarriedOperand(expression, next_capture)) return;
           if (const auto cell = DeferredCell()) {
             // Deferred TDZ initialization: the cell's own declaration statement
             // owns the stored value, exactly as a module initialization does.
@@ -1190,6 +1206,7 @@ class OperandCheck {
     }
     for (const auto seen : functions_seen_) { budget_.Step(); RequireMeaning(seen, Error::kOperand); }
     RequireMeaning(next_module == evaluation_.modules.size(), Error::kOperand);
+    RequireMeaning(next_capture == original_.action_regions.size(), Error::kOperand);
     // One indexed scatter retains successful region exits independently of
     // block numbering, storage order, or individual raw result Commit sites.
     if(!original_.action_regions.empty())for(std::size_t i=0;i<graph_.phases.size();++i) {
@@ -1204,7 +1221,6 @@ class OperandCheck {
     // RecoveryFlow maps the complete installation group, then the common
     // effect refinement verifies its inevitable, non-observing completion.
     // Operand provenance alone is not a publication witness.
-    if (!flow_.carried_declarations.empty()) VerifyRenewalBindings(tree_, original_, budget_);
   }
 
  private:
@@ -1271,41 +1287,93 @@ class OperandCheck {
     original_.cells->references[current_.value]=OriginalCellReference{*cell,kind,expression};
     return *flow_.cells[cell->value];
   }
-  bool CarriedOperand(ExprId expression) {
-    if (flow_.carried_accesses.empty() || !flow_.carried_accesses[current_.value]) return false;
-    const auto access = *flow_.carried_accesses[current_.value];
+  const CarriedAccess* CarriedAt(analysis::OpId operation) const {
+    if (operation.value >= flow_.carried_accesses.size() || !flow_.carried_accesses[operation.value]) return nullptr;
+    return &*flow_.carried_accesses[operation.value];
+  }
+  void RetainCarried(analysis::OpId operation, OriginalCarriedAccessKind kind, CellId cell,
+                     ExprId expression, std::optional<analysis::OpId> load = {},
+                     std::shared_ptr<const NamedTdzConstant> name = {}) {
+    budget_.Step();
+    RequireMeaning(operation.value < original_.carried_accesses.size() &&
+        !original_.carried_accesses[operation.value] &&
+        cell.value < flow_.cells.size() && flow_.cells[cell.value], Error::kOperand);
+    original_.carried_accesses[operation.value] = {kind, cell, expression, *flow_.cells[cell.value],
+        load, std::move(name)};
+  }
+  void CarriedGuardedOperand(const CarriedAccess& access, CarriedSlotBinding binding,
+                             ExprId expression, std::size_t& next_capture) {
+    const auto exit = *GuardedPeer(evaluation_, current_);
+    const auto* guard = CarriedAt(exit);
+    RequireMeaning(guard && guard->kind == CarriedAccessKind::kGuard && guard->cell == access.cell &&
+        guard->load == current_ && flow_.expressions[exit.value] == expression &&
+        next_capture < original_.action_regions.size(), Error::kOperand);
+    const auto* named = std::get_if<std::shared_ptr<const NamedTdzConstant>>(&constants_.operations[exit.value]);
+    RequireMeaning(named && *named && (*named)->spelling, Error::kConstant);
+    // Charge the comparison and grammar check for the name emitted twice at
+    // this exact source occurrence. Pool decoding still shares the spelling.
+    budget_.Step((*named)->spelling->size());
+    budget_.Step((*named)->spelling->size());
+    const auto checked = VerifyCarriedSlotGuardedRead(graph_, exit, constants_, tree_, binding, expression,
+        origin_, tree_.expressions[expression.value].origin);
+    RequireMeaning(checked && CellSymbol(checked->test_state, CellAccessKind::kLoad) == binding.state, Error::kOperand);
+    RetainCarried(current_, OriginalCarriedAccessKind::kLoad, access.cell, expression);
+    RetainCarried(exit, OriginalCarriedAccessKind::kGuard, access.cell, expression, current_, *named);
+    const OriginalActionRegionId region{static_cast<std::uint32_t>(next_capture++)};
+    original_.action_regions[region.value] = {expression, current_, exit, current_, binding.state,
+        {}, OriginalReadKind::kCarriedCapture};
+    original_.action_region_members[current_.value] = original_.action_region_members[exit.value] = region;
+  }
+  bool CarriedOperand(ExprId expression, std::size_t& next_capture) {
+    const auto* found = CarriedAt(current_);
+    if (!found) return false;
+    const auto& access = *found;
+    RequireMeaning(access.cell.value < flow_.cells.size() && flow_.cells[access.cell.value] &&
+        evaluation_.cells && evaluation_.cells->cells.operations[current_.value] == access.cell,
+        Error::kOperand);
+    const auto state = *flow_.cells[access.cell.value];
+    const bool incoming = std::holds_alternative<IncomingCell>(evaluation_.cells->cells.cells[access.cell.value].storage);
+    RequireMeaning(!incoming || constants_.carried_cells, Error::kOperand);
+    const auto expected_key = incoming ? std::optional{constants_.carried_cells->value_key} : std::nullopt;
     switch (access.kind) {
       case CarriedAccessKind::kSnapshot: {
-        const auto state = CellSymbol(expression, CellAccessKind::kLoad);
-        RequireMeaning(VerifyCarriedSlotStateValue(tree_, state, expression, origin_), Error::kOperand);
+        RequireMeaning(!incoming && CellSymbol(expression, CellAccessKind::kLoad) == state &&
+            VerifyCarriedSlotStateValue(tree_, state, expression, origin_), Error::kOperand);
         original_.operations[current_.value].intrinsic_expression = expression;
         return true;
       }
       case CarriedAccessKind::kLoad: {
+        if (GuardedInput(evaluation_, current_)) {
+          RequireMeaning(expected_key.has_value(), Error::kOperand);
+          CarriedGuardedOperand(access, {state, *expected_key}, expression, next_capture);
+          return true;
+        }
         const auto& member = Node<MemberExpr>(expression);
         const auto* key = std::get_if<NameId>(&member.key);
-        const auto state = CellSymbol(member.base, CellAccessKind::kLoad);
-        RequireMeaning(key && VerifyCarriedSlotRead(tree_, {state, *key}, expression, origin_),
+        RequireMeaning(key && (!expected_key || *key == *expected_key) &&
+            CellSymbol(member.base, CellAccessKind::kLoad) == state &&
+            VerifyCarriedSlotRead(tree_, {state, *key}, expression, origin_),
             Error::kOperand);
+        if (incoming) RetainCarried(current_, OriginalCarriedAccessKind::kLoad, access.cell, expression);
         original_.operations[current_.value].intrinsic_expression = expression;
         return true;
       }
       case CarriedAccessKind::kStore: {
         const auto& consumers = evaluation_.assignment_consumers;
         const bool consumed = current_.value < consumers.size() && consumers[current_.value].has_value();
-        const auto state = flow_.cells[access.cell.value];
-        RequireMeaning(state.has_value(), Error::kOperand);
-        const auto stored = InspectCarriedSlotStore(tree_, *state, expression, origin_,
-            consumed ? CarriedStoreResult::kValue : CarriedStoreResult::kDiscarded);
+        const auto stored = InspectCarriedSlotStore(tree_, state, expression, origin_,
+            consumed ? CarriedStoreResult::kValue : CarriedStoreResult::kDiscarded, expected_key);
         RequireMeaning(stored.has_value(), Error::kOperand);
         const auto value = tree_.properties[stored->property.value].value;
-        RequireMeaning(CellSymbol(stored->syntax.write, CellAccessKind::kStore) == *state, Error::kOperand);
+        RequireMeaning(CellSymbol(stored->syntax.write, CellAccessKind::kStore) == state, Error::kOperand);
         InputAt(0, value);
         const auto& use = graph_.uses[graph_.ops[current_.value].first_use.value];
-        Store(stored->syntax.write, *state, value, use.operand);
+        Store(stored->syntax.write, state, value, use.operand);
+        if (incoming) RetainCarried(current_, OriginalCarriedAccessKind::kStore, access.cell, expression);
         return true;
       }
       case CarriedAccessKind::kRestore: {
+        RequireMeaning(!incoming, Error::kOperand);
         const auto& declarations = flow_.carried_declarations;
         budget_.Step(1 + std::bit_width(declarations.size()));
         const auto found = std::lower_bound(declarations.begin(), declarations.end(), access.cell,
@@ -1314,6 +1382,7 @@ class OperandCheck {
         const auto saved = CarriedRestoreInput(tree_, expression, found->pending, origin_);
         RequireMeaning(saved.has_value(), Error::kOperand);
         InputAt(0, *saved);
+        Store(expression, found->pending, *saved, graph_.uses[graph_.ops[current_.value].first_use.value].operand);
         return true;
       }
       case CarriedAccessKind::kGuard: break;

@@ -85,6 +85,7 @@ struct FileFamily {
   // External root binding owns its cell evidence. It is not an intra-family
   // FunctionExpr edge and does not discharge source visibility or write checks.
   std::optional<CaptureCells> root_capture;
+  FamilySourceDestination destination = FamilySourceDestination::kUnspecified;
   // Reader/tree/write entry points verify the complete range before mapping.
   [[nodiscard]] FunctionOwnerId Owner(FamilyId member) const {
     return {first_owner.value + member.value};
@@ -145,6 +146,7 @@ struct FamilyFileFailure {
     FunctionOwnerId first_owner = {}, ClassCreator root_creator = nullptr,
     const analysis::ClassMethodSites* class_sites = nullptr,
     const CaptureStorage* root_storage = nullptr,
-    ClassRootBinding root_binding = ClassRootBinding::kBind);
+    ClassRootBinding root_binding = ClassRootBinding::kBind,
+    FamilySourceDestination destination = FamilySourceDestination::kUnspecified);
 }  // namespace abcd::source
 #endif

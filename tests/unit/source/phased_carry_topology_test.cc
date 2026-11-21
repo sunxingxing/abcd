@@ -1,7 +1,9 @@
+#include "../../../src/source/capture_tree.h"
 #include "../../../src/source/environment_renewal_binding.h"
 #include "../../../src/source/original_flow.h"
 #include "../../../src/source/phased_body.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <string_view>
@@ -22,6 +24,73 @@ static_assert(!std::is_copy_constructible_v<EnvironmentRenewalEvidence>);
 static_assert(!std::is_copy_assignable_v<EnvironmentRenewalEvidence>);
 static_assert(std::is_move_constructible_v<EnvironmentRenewalEvidence>);
 static_assert(std::is_move_assignable_v<EnvironmentRenewalEvidence>);
+
+void CheckDeferredCarrier(const PhasedBody& phase) {
+  const auto& graph = phase.Graph();
+  const auto& plan = *phase.Cells();
+  const auto carry = std::find_if(plan.renewals.begin(), plan.renewals.end(),
+      [](const auto& row) { return std::holds_alternative<CarriedCellBinding>(row.binding); });
+  test::Check(carry != plan.renewals.end());
+  std::optional<OpId> store;
+  for (std::uint32_t i = 0; i < plan.operations.size() && !store; ++i) {
+    if (plan.operations[i] != carry->cell ||
+        !std::holds_alternative<ValueLexicalStore>(graph.ops[i].operation)) continue;
+    const auto site = graph.origins[graph.ops[i].origin.value].site;
+    if (graph.environment_renewal->proof.coverage[site.value] == EnvironmentRenewalRole::kOrdinary)
+      store = OpId{i};
+  }
+  test::Check(store.has_value());
+
+  // Model the narrow checked-source handoff using a true raw owner. The
+  // declarations and store reference here are the tree verifier's inputs.
+  constexpr ScopeId scope{0};
+  constexpr SymbolId state{0}, pending{1};
+  constexpr StmtId declaration{0}, block{1}, loop{2};
+  constexpr ExprId value{0}, assignment{1};
+  FunctionTree tree{};
+  tree.identity = phase.Identity();
+  tree.method = phase.Target();
+  tree.value_revision = graph.revision;
+  tree.cfg_revision = graph.cfg_revision;
+  tree.symbols = {{scope, {}, BindingKind::kLocal, DeclarationKind::kLet},
+                  {scope, {}, BindingKind::kLocal, DeclarationKind::kLet}};
+  tree.statements = {{DeclarationStmt{state, value}, {}}, {BlockStmt{scope, 0, 1, {}}, {}},
+                     {LoopStmt{block, {}}, {}}};
+  tree.children = {declaration};
+  tree.expressions = {{SymbolExpr{pending}, {}}, {AssignmentExpr{SymbolTarget{state}, value}, {}}};
+  TreeFlow flow{};
+  flow.value_revision = graph.revision;
+  flow.cfg_revision = graph.cfg_revision;
+  flow.cells.resize(carry->cell.value + 1);
+  flow.cells[carry->cell.value] = state;
+  flow.carried_accesses.resize(store->value + 1);
+  flow.carried_accesses[store->value] = CarriedAccess{carry->cell, CarriedAccessKind::kStore, {}, {}};
+  auto original = std::make_shared<OriginalFlow>();
+  original->identity = tree.identity;
+  original->method = tree.method;
+  original->value_revision = graph.revision;
+  original->cfg_revision = graph.cfg_revision;
+  original->environment_renewal = graph.environment_renewal;
+  original->carried_slots.push_back({carry->cell, pending, loop, declaration});
+  original->cells.emplace();
+  original->cells->bindings.resize(carry->cell.value + 1);
+  original->cells->bindings[carry->cell.value] = {{carry->family, carry->slot}, state, scope, declaration, {}};
+  original->cells->references.resize(store->value + 1);
+  original->cells->references[store->value] = OriginalCellReference{carry->cell, CellAccessKind::kStore, assignment};
+  original->operations.resize(store->value + 1);
+  original->operations[store->value].life = ValueLife::kLive;
+  original->operations[store->value].write = assignment;
+  original->definitions.resize(tree.expressions.size());
+  original->definitions[assignment.value] =
+      OriginalSourceDefinition{OriginalSavedDefinition{ValueId{}, *store}, state, value};
+  flow.original = std::move(original);
+  CaptureCells request{tree.identity, tree.method, {}, graph.revision, graph.cfg_revision, {}, {}, {}, {}};
+  request.deferred.push_back({carry->cell, *store});
+  test::Check(!HasDeferredDeclaration({tree, flow}, carry->cell));
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyDeferredCaptureTree(request, {tree, flow})));
+  std::get<AssignmentExpr>(tree.expressions[assignment.value].expression).target = SymbolTarget{pending};
+  test::Check(std::get<CaptureTreeError>(VerifyDeferredCaptureTree(request, {tree, flow})) == CaptureTreeError::kTarget);
+}
 
 void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> selected) {
   const auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
@@ -57,6 +126,7 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
     if (!std::holds_alternative<PhasedBody>(prepared))
       std::cerr << path << " method " << method.offset.value << " phase preparation alternative " << prepared.index() << '\n';
     auto phases = std::get<PhasedBody>(std::move(prepared));
+    CheckDeferredCarrier(phases);
     const auto& graph = phases.Graph();
     const auto input = phases.TreeInput(body).input;
     const auto& owner = graph.environment_renewal;

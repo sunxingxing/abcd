@@ -96,7 +96,7 @@ std::optional<CarriedSlotStore> VerifyCarriedSlotStore(
 
 std::optional<CarriedStoreOccurrence> InspectCarriedSlotStore(
     const FunctionTree& tree, SymbolId state, ExprId expression, TreeOriginId origin,
-    CarriedStoreResult result) {
+    CarriedStoreResult result, std::optional<NameId> key) {
   auto write = expression;
   if (result == CarriedStoreResult::kValue) {
     const auto* member = Node<MemberExpr>(tree, expression, origin);
@@ -108,7 +108,7 @@ std::optional<CarriedStoreOccurrence> InspectCarriedSlotStore(
   if (!wrapper || wrapper->properties.count != 1 || wrapper->properties.first >= tree.properties.size()) return {};
   const auto property = PropertyId{wrapper->properties.first};
   const auto& value = tree.properties[property.value];
-  if (!value.key) return {};
+  if (!value.key || (key && key != value.key)) return {};
   const auto syntax = VerifyCarriedSlotStore(tree, {state, *value.key}, expression, value.value, origin, result);
   if (!syntax) return {};
   return CarriedStoreOccurrence{*syntax, property};
