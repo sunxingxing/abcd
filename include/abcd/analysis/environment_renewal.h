@@ -4,6 +4,8 @@
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_ssa.h"
 
+namespace abcd::source { class PhasedBody; }
+
 namespace abcd::analysis {
 enum class EnvironmentRenewalError : std::uint8_t {
   kInput,
@@ -119,10 +121,50 @@ struct EnvironmentRenewal {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
+// Carry topology can prepare an exception-aware working graph. Source
+// placement, guard fidelity, and native generation lifetime remain separate.
+enum class EnvironmentCarryMode : std::uint8_t { kReject, kTopologyOnly };
+// Borrowed facts from an immutable owner. This view cannot be supplied as an
+// EnvironmentFlow to users of ordinary binding/initialization evidence.
+struct EnvironmentTopologyView {
+  explicit EnvironmentTopologyView(const EnvironmentFlow& flow)
+      : environments(&flow.environments), before(flow.before),
+        bindings(flow.bindings), allocations(flow.allocations),
+        allocated_bytes(flow.allocated_bytes), work(flow.instruction_visits) {}
+  const EnvironmentIndex* environments;
+  std::span<const std::optional<EnvironmentRef>> before;
+  std::span<const BoundLexicalSite> bindings;
+  std::span<const EnvironmentAllocation> allocations;
+  std::size_t allocated_bytes;
+  std::uint64_t work;
+};
 struct EnvironmentRenewalEvidence {
+  EnvironmentRenewalEvidence() = default;
+  EnvironmentRenewalEvidence(std::shared_ptr<const ExceptionFlow> source_flow,
+                             std::shared_ptr<const ExceptionSsa> source_ssa,
+                             EnvironmentRenewal source_proof)
+      : flow(std::move(source_flow)), ssa(std::move(source_ssa)),
+        proof(std::move(source_proof)) {}
+
   std::shared_ptr<const ExceptionFlow> flow;
   std::shared_ptr<const ExceptionSsa> ssa;
   EnvironmentRenewal proof;
+  std::optional<EnvironmentTopologyView> CarriedTopology() const {
+    if (!topology_) return {};
+    return EnvironmentTopologyView(*topology_);
+  }
+
+ private:
+  // Only the phased owner may seal freshly frozen raw flow/SSA alongside the
+  // exact replayed projection. Ordinary externally assembled evidence replays.
+  friend class abcd::source::PhasedBody;
+  static std::variant<EnvironmentRenewalEvidence, EnvironmentRenewalFailure>
+  PrepareCarry(std::shared_ptr<const ExceptionFlow>, std::shared_ptr<const ExceptionSsa>,
+               EnvironmentRenewal, SemanticBudget);
+  std::variant<EnvironmentFlow, EnvironmentRenewalFailure>
+  CopyCarriedTopology(SemanticBudget) const;
+
+  std::optional<EnvironmentFlow> topology_;
 };
 std::variant<std::uint64_t, EnvironmentRenewalFailure>
 VerifyRenewedEnvironmentFlow(const EnvironmentRenewalEvidence&,
@@ -145,9 +187,8 @@ ProveEnvironmentRenewal(
 std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyEnvironmentRenewal(
     const ExceptionFlow&, const ExceptionSsa&, const EnvironmentRenewal&,
     SemanticBudget = {});
-// Source binding correspondence, not physical allocation equality. Callers
-// retain/reverify the token certificate for every projected access/capture.
-// Source currently supports only resets; any carry is kSourceScope.
+// Environment-family correspondence. Individual physical generations remain
+// in the token proof. The default source-facing admission accepts resets.
 std::variant<EnvironmentFlow, EnvironmentRenewalFailure>
 ProjectRenewedEnvironments(const ExceptionFlow&, const ExceptionSsa&,
                            const EnvironmentRenewal&, SemanticBudget = {});

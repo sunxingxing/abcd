@@ -211,7 +211,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     std::span<const abc::CodeOffset> source_pcs, std::span<const analysis::YieldSite> yields,
     std::span<const analysis::LanguageLoadFact> initialized_modules, const ModuleSlotSet* entry_modules,
     std::span<const analysis::PatternSite> patterns,
-    const ExceptionControlRegionFailure* completion_retry,std::size_t retained_bytes,std::uint64_t retained_work) {
+    const ExceptionControlRegionFailure* completion_retry, std::size_t retained_bytes,
+    std::uint64_t retained_work, analysis::EnvironmentCarryMode carry) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -259,10 +260,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }, flow_result);
     }
     quota.Admit(std::get<ExceptionFlow>(flow_result).allocated_bytes);
-    auto flow_owner = quota.Shared<ExceptionFlow>(std::get<ExceptionFlow>(std::move(flow_result)));
-    auto& flow = *flow_owner;
-    for(std::size_t i=0;i<flow.instructions.size();++i) {
-      quota.Step();const auto& instruction=flow.instructions[i];
+    auto lifted = std::get<ExceptionFlow>(std::move(flow_result));
+    for(std::size_t i=0;i<lifted.instructions.size();++i) {
+      quota.Step();const auto& instruction=lifted.instructions[i];
       if(const auto* load=std::get_if<ModuleLoad>(&instruction.operation);load&&load->space==ModuleSpace::kExternal&&(load->domain==ModuleDomain::kSendable||context.ModuleDomain()==ModuleDomain::kSendable)) {
         if(SendableOutput(context.Identity().contract)!=SendableOutputPolicy::kArkDirectiveV1)
           return PhasedFlowFailure{Error::kInput,SemanticFailure{SemanticError::kUnsupportedInstruction,instruction.pc},context.Target(),source_pcs.empty()?instruction.pc:source_pcs[i],instruction.pc};
@@ -271,14 +271,16 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     }
     for (std::size_t i = 0; i < source_pcs.size(); ++i) {
       if (i && source_pcs[i] <= source_pcs[i - 1]) return Error::kInput;
-      flow.instructions[i].origin = source_pcs[i];
+      lifted.instructions[i].origin = source_pcs[i];
     }
+    auto flow_owner = quota.Shared<const ExceptionFlow>(std::move(lifted));
+    const auto& flow = *flow_owner;
     quota.Step(flow.work_units);
     IdfQuota ssa_work{quota.Remaining().work};
     auto ssa_value = PhaseResult<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers,
         ssa_work, {quota.Remaining().bytes}), Error::kSsa);
     quota.Admit(ssa_value.AllocatedBytes()); quota.Step(ssa_work.Consumed());
-    auto ssa_owner = quota.Shared<ExceptionSsa>(std::move(ssa_value));
+    auto ssa_owner = quota.Shared<const ExceptionSsa>(std::move(ssa_value));
     const auto& ssa = *ssa_owner;
     auto environment_result =
         AnalyzeExceptionEnvironments(flow, {quota.Remaining().bytes});
@@ -318,20 +320,37 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       auto proof = std::get<EnvironmentRenewal>(std::move(renewed));
       quota.Admit(proof.allocated_bytes);
       quota.Step(proof.work);
-      auto projected =
-          ProjectRenewedEnvironments(flow, ssa, proof, quota.Remaining());
-      if (const auto* error =
-              std::get_if<EnvironmentRenewalFailure>(&projected)) {
-        failure.renewal = *error;
-        return failure;
+      if (carry == EnvironmentCarryMode::kTopologyOnly && !proof.carries.empty()) {
+        auto checked = EnvironmentRenewalEvidence::PrepareCarry(
+            flow_owner, ssa_owner, std::move(proof), quota.Remaining());
+        if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&checked)) {
+          failure.renewal = *error;
+          return failure;
+        }
+        auto sealed = std::get<EnvironmentRenewalEvidence>(std::move(checked));
+        quota.Admit(sealed.CarriedTopology()->allocated_bytes);
+        quota.Step(sealed.CarriedTopology()->work);
+        auto evidence = quota.Shared<const EnvironmentRenewalEvidence>(std::move(sealed));
+        auto projected = evidence->CopyCarriedTopology(quota.Remaining());
+        if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&projected)) {
+          failure.renewal = *error;
+          return failure;
+        }
+        auto value = std::get<EnvironmentFlow>(std::move(projected));
+        value.renewal = std::move(evidence);
+        environment_result = std::move(value);
+      } else {
+        auto projected = ProjectRenewedEnvironments(flow, ssa, proof, quota.Remaining());
+        if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&projected)) {
+          failure.renewal = *error;
+          return failure;
+        }
+        auto evidence = quota.Shared<const EnvironmentRenewalEvidence>(
+            flow_owner, ssa_owner, std::move(proof));
+        auto value = std::get<EnvironmentFlow>(std::move(projected));
+        value.renewal = std::move(evidence);
+        environment_result = std::move(value);
       }
-      auto evidence = quota.Shared<EnvironmentRenewalEvidence>();
-      evidence->flow = flow_owner;
-      evidence->ssa = ssa_owner;
-      evidence->proof = std::move(proof);
-      auto value = std::get<EnvironmentFlow>(std::move(projected));
-      value.renewal = std::move(evidence);
-      environment_result = std::move(value);
     }
     auto environments =
         std::get<EnvironmentFlow>(std::move(environment_result));
@@ -652,7 +671,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         // every legacy owner stays live and charged until the retry returns.
         return Build(context,body,quota.Remaining(),binding,capture_mode,writes,awaits,
             source_pcs,yields,initialized_modules,entry_modules,patterns,&original,
-            retained_bytes+quota.Bytes(),retained_work+quota.Work());
+            retained_bytes+quota.Bytes(),retained_work+quota.Work(),carry);
       }
       if(completion_retry && (completion_retry->region!=original.region || completion_retry->exits!=original.exits)) {
         auto failed=PhasedControlFailure{Error::kControl,*completion_retry,context.Target(),{},{},input_gap};

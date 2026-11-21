@@ -34,7 +34,8 @@ class FilePhasedFunction {
       const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
       const FunctionContext& context, analysis::SemanticBudget budget = {},
       const PhasedModuleBinding* modules = nullptr, InputCaptureMode mode = InputCaptureMode::kClosed, const ParentModuleInput* parent_modules = nullptr,
-      const InheritedModuleInput* inherited = nullptr);
+      const InheritedModuleInput* inherited = nullptr,
+      analysis::EnvironmentCarryMode carry = analysis::EnvironmentCarryMode::kReject);
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
       const TreeCensusFailure&, analysis::SemanticBudget);
   const abc::MethodBody& Body() const;

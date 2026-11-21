@@ -78,19 +78,31 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
   Require(graph.environment_renewal && !graph.phases.empty(), Error::kState);
   const auto& owner = *graph.environment_renewal;
   Require(owner.flow && owner.ssa, Error::kState);
-  auto built = ProjectRenewedEnvironments(*owner.flow, *owner.ssa, owner.proof,
-                                          quota.Remaining());
-  const auto* failure = std::get_if<EnvironmentRenewalFailure>(&built);
-  if (failure)
-    throw failure->kind == EnvironmentRenewalError::kResourceLimit
-        ? Error::kResourceLimit
-    : failure->kind == EnvironmentRenewalError::kWorkLimit ? Error::kWorkLimit
-                                                           : Error::kState;
-  auto raw = std::get<EnvironmentFlow>(std::move(built));
-  quota.Admit(raw.allocated_bytes, 1);
-  quota.Step(raw.instruction_visits);
-  ValueEnvironments result{graph.revision, graph.cfg_revision,
-                           EnvironmentFlow{std::move(raw.environments)}};
+  std::optional<EnvironmentFlow> replay;
+  auto topology = owner.CarriedTopology();
+  if (!topology) {
+    auto built = ProjectRenewedEnvironments(*owner.flow, *owner.ssa, owner.proof,
+                                            quota.Remaining());
+    if (const auto* failure = std::get_if<EnvironmentRenewalFailure>(&built))
+      throw failure->kind == EnvironmentRenewalError::kResourceLimit
+          ? Error::kResourceLimit
+      : failure->kind == EnvironmentRenewalError::kWorkLimit ? Error::kWorkLimit
+                                                             : Error::kState;
+    replay.emplace(std::get<EnvironmentFlow>(std::move(built)));
+    topology.emplace(*replay);
+    quota.Admit(topology->allocated_bytes, 1);
+    quota.Step(topology->work);
+  }
+  const auto& raw = *topology;
+  auto index = [&] {
+    if (replay) return std::move(replay->environments);
+    auto built = EnvironmentIndex::Build(owner.proof.definitions, {quota.Remaining().bytes});
+    auto* environment = std::get_if<EnvironmentIndex>(&built);
+    Require(environment, Error::kResourceLimit);
+    quota.Admit(environment->AllocatedBytes(), 1);
+    return std::move(*environment);
+  }();
+  ValueEnvironments result{graph.revision, graph.cfg_revision, EnvironmentFlow{std::move(index)}};
   result.flow.renewal = graph.environment_renewal;
   quota.Size(result.phase_entries, graph.phases.size());
   quota.Size(result.flow.before, graph.ops.size());
@@ -98,6 +110,7 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
   quota.Size(result.flow.allocations, raw.allocations.size());
   quota.Admit(raw.bindings.size(), sizeof(BoundLexicalSite));
   result.flow.bindings.reserve(raw.bindings.size());
+  quota.Admit(result.flow.bindings.capacity() - raw.bindings.size(), sizeof(BoundLexicalSite));
   std::vector<std::optional<WorkBlockId>> before, commit;
   quota.Size(before, owner.flow->instructions.size());
   quota.Size(commit, before.size());
@@ -110,10 +123,14 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
                 phase.phase == original.phase,
             Error::kOrigin);
     result.phase_entries[b] = raw.before[phase.input.value];
-    if (phase.phase == ExceptionPhase::kBefore)
+    if (phase.phase == ExceptionPhase::kBefore) {
+      Require(!before[phase.instruction.value], Error::kOrigin);
       before[phase.instruction.value] = WorkBlockId{b};
-    if (phase.phase == ExceptionPhase::kCommit)
+    }
+    if (phase.phase == ExceptionPhase::kCommit) {
+      Require(!commit[phase.instruction.value], Error::kOrigin);
       commit[phase.instruction.value] = WorkBlockId{b};
+    }
   }
   for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
     quota.Step();
@@ -177,6 +194,12 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
     if (const auto* store = std::get_if<LexicalStore>(&operation))
       address = &store->address;
     Require(address != nullptr, Error::kBinding);
+    if (!replay) {
+      const auto& original = owner.flow->instructions[instruction].operation;
+      Require((std::holds_alternative<LexicalLoad>(operation) && std::holds_alternative<LexicalLoad>(original)) ||
+              (std::holds_alternative<LexicalStore>(operation) && std::holds_alternative<LexicalStore>(original)),
+              Error::kBinding);
+    }
     const auto resolved = result.flow.environments.Resolve(
         *result.flow.before[op.value], *address);
     Require(std::holds_alternative<LexicalBinding>(resolved) &&
@@ -184,8 +207,12 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
             Error::kBinding);
     result.flow.bindings.push_back({op.value, b.binding});
   }
+  const auto environment_bytes = replay ? raw.allocated_bytes :
+      result.flow.environments.AllocatedBytes() +
+      result.flow.allocations.capacity() * sizeof(EnvironmentAllocation) +
+      result.flow.bindings.capacity() * sizeof(BoundLexicalSite);
   result.allocated_bytes =
-      sizeof(result) + raw.allocated_bytes +
+      sizeof(result) + environment_bytes +
       result.phase_entries.capacity() * sizeof(result.phase_entries[0]) +
       result.flow.before.capacity() * sizeof(result.flow.before[0]) +
       result.normal_after.capacity() * sizeof(result.normal_after[0]);

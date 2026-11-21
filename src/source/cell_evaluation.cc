@@ -261,7 +261,7 @@ std::variant<std::uint64_t, CellEvaluationError> VerifyEvaluation(
         plan.initialization.closure_writes, plan.initialization, quota.Remaining()), Error::kInitialization));
     if (graph.environment_renewal) {
       TreeCheckBudget check(quota.Remaining());
-      VerifyRenewalInput(graph, check);
+      VerifyRenewalTopologyInput(graph, check);
       quota.Step(check.Work());
       for (const auto& renewal : plan.cells.renewals) {
         quota.Step(1);
