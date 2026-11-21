@@ -1,5 +1,8 @@
 # 反编译算法与性能约束
 
+高成本分析的证据复用、阶段计时、规模回归与验收见
+[函数反编译性能回归](performance-regressions.md)。
+
 ### 异常模块入口的捕获初始化（2026-11-14）
 
 BuildPhasedModuleCaptures 复用 ExceptionLocals 已验证的原始 phase 支配区间，

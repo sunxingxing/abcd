@@ -244,6 +244,9 @@
   源码与对应位置表逐字节一致，223 份 mjs 通过语法检查。见
   `hidden-shared-continuations/matrix-tagged-integrated.log` 和
   `record-order-first239-after-tagged-comparison.json`。
+- 核对关闭协议在方法准备、异常控制和树校验间的重放入口。
+  [性能回归方案](../performance-regressions.md) 已记录同一原始证据的
+  所有权、阶段计时和确定性门禁。底层计数与修复前后性能对照待实现。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
