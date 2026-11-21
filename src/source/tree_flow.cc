@@ -391,7 +391,9 @@ class FlowCheck {
           Require(control_.switches && port->port<control_.switches->ports.size(),Error::kControl);
           const auto& evidence=control_.switches->ports[port->port];
           const auto offset=cursor->value-flow_.first_control.value;
-          if(evidence.kind==SwitchPortKind::kBreak) {
+          const bool entry_break = evidence.kind == SwitchPortKind::kMatchBreak;
+          if (entry_break) edges_->Consume(evidence.edge, block, child);
+          if(evidence.kind==SwitchPortKind::kBreak || entry_break) {
             Require(child<block.child_count && switch_statements_[evidence.region],Error::kSequence);
             const auto statement=sequences_.Child(block.first_child+child++);
             const auto* jump=std::get_if<BreakStmt>(&tree_.statements[statement.value].statement);
@@ -400,7 +402,7 @@ class FlowCheck {
             const auto* edge=std::get_if<EdgeOrigin>(&tree_.origins[origin.value]);Require(edge && edge->edge==evidence.edge,Error::kPlacement);
             flow_.controls[offset]=origin;flow_.control_statements[offset]=statement;
           }else {Require(evidence.kind==SwitchPortKind::kFallThrough,Error::kControl);flow_.switch_controls[offset]=1;}
-          cursor=node.next;continue;
+          cursor=entry_break ? std::nullopt : node.next;continue;
         }
         if(std::holds_alternative<RegionControl>(node.synthetic) || std::holds_alternative<RegionTransfer>(node.synthetic)) {
           Region(*cursor,region.block,child,pending);cursor=node.next;continue;
@@ -584,16 +586,16 @@ class FlowCheck {
             t.match == graph_.blocks[t.block.value].first_edge
                 ? BranchPolarity::kTaken
                 : BranchPolarity::kFallthrough;
-        // Both original arcs are owned here; their phi programs must be empty.
+        // Direct exits execute the matched edge program in their case body.
         std::uint32_t empty = 0;
-        edges_->Consume(t.match, BlockStmt{}, empty);
+        if (!expected.entry_break) edges_->Consume(t.match, BlockStmt{}, empty);
         edges_->Consume(t.miss, BlockStmt{}, empty);
         const auto& cmp = SwitchComparison(tree_, *clause);
         (void)cmp;
       }
-      if (expected.body) {
+      if (const auto entry = SwitchClauseEntry(expected, graph_.blocks.size())) {
         Require(pending < tasks_.size(), Error::kResourceLimit);
-        tasks_[pending++] = {ControlId{expected.body->value}, clause->body, 0};
+        tasks_[pending++] = {*entry, clause->body, 0};
       } else
         Require(body.child_count == 0, Error::kSequence);
     }

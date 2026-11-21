@@ -419,13 +419,15 @@ class TreeBuilder {
         }
         if(const auto* port=std::get_if<SwitchPort>(&region.synthetic)) {
           const auto& evidence=control_.switches->ports[port->port];
-          if(evidence.kind==SwitchPortKind::kBreak) {
+          const bool entry_break = evidence.kind == SwitchPortKind::kMatchBreak;
+          if (entry_break) EmitEdge(evidence.edge, task.draft);
+          if(evidence.kind==SwitchPortKind::kBreak || entry_break) {
             Require(switch_statements_[evidence.region].has_value(),Error::kControl);
             const TreeOriginId origin{static_cast<std::uint32_t>(tree_.origins.size())};
             tree_.origins.emplace_back(EdgeOrigin{evidence.edge});
             Append(task.draft,Statement(BreakStmt{*switch_statements_[evidence.region]},origin));
           }else Require(evidence.kind==SwitchPortKind::kFallThrough,Error::kControl);
-          next=region.next;continue;
+          next=entry_break ? std::nullopt : region.next;continue;
         }
         if (std::holds_alternative<ControlForward>(region.synthetic)) { next = region.next; continue; }
         if (std::holds_alternative<RegionControl>(region.synthetic) || std::holds_alternative<RegionTransfer>(region.synthetic)) EmitRegion(region,task.draft);
@@ -2070,9 +2072,12 @@ class TreeBuilder {
               Error::kOwnership);
         }
       EmitBlock(control_.nodes[at.value], parent, true);
-      for (std::uint8_t e = 0; e < source.edge_count; ++e)
-        RequireNoCopies({source.first_edge.value + e});
       const auto test = switch_tests_[at.value];
+      for (std::uint8_t e = 0; e < source.edge_count; ++e) {
+        const analysis::EdgeId incoming{source.first_edge.value + e};
+        if (!test || !proof.clauses[*test].entry_break ||
+            proof.clauses[*test].test->match != incoming) RequireNoCopies(incoming);
+      }
       const auto edge =
           test ? proof.clauses[*test].test->miss : source.first_edge;
       Require(source.edge_count != 0, Error::kControl);
@@ -2105,7 +2110,8 @@ class TreeBuilder {
       Append(
           body,
           Statement(SwitchCaseStmt{condition, drafts_[child].statement}, here));
-      if (clause.body) tasks_.push_back({{clause.body->value}, child});
+      if (const auto entry = SwitchClauseEntry(clause, graph_.blocks.size()))
+        tasks_.push_back({*entry, child});
     }
   }
   void EmitExceptionUnit(ControlId id, std::size_t draft) {

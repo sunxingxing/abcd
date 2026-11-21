@@ -186,6 +186,44 @@ export function closureSwitch(mode, key, event) {
   };
 }
 
+export function directCaseExit(mode, key, event) {
+  if (!mode) { event('off'); return; }
+  switch (key) {
+    case 'a': event('a');
+    case 'b': if (event('skip')) break; event('b'); break;
+    case 'c': break;
+    case 'e': break;
+    case 'd': event('d'); break;
+    default: event('default');
+  }
+  return event('tail');
+}
+
+export function caseExitValues(mode, key, event) {
+  if (!mode) { event('off'); return; }
+  let value = event('seed');
+  switch (key) {
+    case 'a': event('a');
+    case 'b': if (event('skip')) break; value = event('b'); break;
+    case 'c': break;
+    case 'd': value = event('d'); break;
+    default: event('default');
+  }
+  return event('tail', value);
+}
+
+export function loopCaseExit(mode, key, event) {
+  for (let i = 0; i < mode; ++i) {
+    switch (key) {
+      case 'a': event('a', i);
+      case 'b': if (event('skip', i)) break; event('b', i); break;
+      case 'c': break;
+      case 'd': event('d', i);
+    }
+    event('tail', i);
+  }
+}
+
 export function makeArrow(probe, seed) {
   let value = seed;
   const retained = label => probe.read(label, value);

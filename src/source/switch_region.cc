@@ -313,7 +313,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     }
     // When an abrupt case has no normal postdominator, the ownership census
     // supplies the first shared continuation as a candidate follow. A match
-    // entry can never be this follow: it is an actual later case body.
+    // alone does not distinguish an actual case body from a continuation.
     if (seed.control.node.origin == ControlOriginKind::kBlock &&
         seed.control.node.source < n &&
         dom.Dominates({root}, {seed.control.node.source}) &&
@@ -391,6 +391,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     for (std::uint32_t c = first; c < first + count; ++c) {
       q.Work();
       auto& clause = v.proof.clauses[c];
+      if (clause.test && clause.body == exit) {
+        clause.body.reset();
+        continue;
+      }
       const auto b = clause.body->value;
       if (case_stamp[b] == region + 1)
         v.proof.clauses[case_root[b]].body.reset();
@@ -430,6 +434,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
         }
       }
     }
+    // The continuation may be owned by surrounding control or start another
+    // switch, but it cannot belong to the tests or bodies being emitted here.
+    Require(!exit || !v.proof.blocks[exit->value] ||
+            v.proof.blocks[exit->value]->region != region);
     // A forward join reached outside the switch belongs to the surrounding
     // region. Expose its normal completion to the same control planner that
     // assigns the surrounding arms and their continuation.
@@ -462,13 +470,21 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     if (!from->clause) {
       if (to && to->region == from->region && !to->clause) continue;
       bool match = false;
-      std::uint32_t c = v.proof.regions[from->region].first_clause;
+      const auto& region = v.proof.regions[from->region];
+      std::uint32_t c = region.first_clause;
       // O(1) test lookup by source branch; default is the final miss target.
       if (tests[edge.source.value] &&
           tests[edge.source.value]->match.value == e) {
         match = true;
         Require(test_clause[edge.source.value].has_value());
         c = *test_clause[edge.source.value];
+        if (region.follow == edge.target) {
+          auto& clause = v.proof.clauses[c];
+          Require(!clause.body && !clause.entry_break);
+          clause.entry_break = SwitchPort{static_cast<std::uint32_t>(port_count)};
+          v.proof.ports[port_count++] = {from->region, c, {e}, SwitchPortKind::kMatchBreak};
+          continue;
+        }
       } else if (to && to->clause)
         c = *to->clause;
       else
@@ -535,7 +551,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     next_body[end] = end;
     for (auto c = end; c-- > first;) {
       q.Work();
-      next_body[c] = ordered[c].body ? c : next_body[c + 1];
+      next_body[c] = ordered[c].body || ordered[c].entry_break ? c : next_body[c + 1];
     }
     for (std::uint32_t c = first; c < end; ++c)
       if (next_clause[c]) {
@@ -555,7 +571,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   }
   const auto joins_outer = [&](const SwitchPortEvidence& port) {
     return v.proof.regions[port.region].shared_follow &&
-        (port.kind == SwitchPortKind::kMatch || port.kind == SwitchPortKind::kMiss);
+        (port.kind == SwitchPortKind::kMatch || port.kind == SwitchPortKind::kMiss ||
+         port.kind == SwitchPortKind::kMatchBreak);
   };
   std::size_t continuation_count = 0;
   for (const auto& port : v.proof.ports) {
