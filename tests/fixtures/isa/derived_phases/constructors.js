@@ -75,3 +75,44 @@ export function checkedReceiverArguments(Base, visit) {
     }
   };
 }
+
+export function capturedReceiver(Base, visit) {
+  return class extends Base {
+    constructor(value, receiver, extra) {
+      super(value);
+      const remember = () => this;
+      try {
+        receiver.run(this.arg, extra(), this.tail);
+      } catch (error) {
+        visit(error);
+      }
+      visit(remember);
+    }
+  };
+}
+
+export function capturedJoinedReceiver(Base, visit) {
+  return class extends Base {
+    constructor(value) {
+      if (value === 0) {
+        super(1);
+      } else if (value === 2) {
+        super(2);
+      } else {
+        super(value);
+      }
+      const later = () => this;
+      try { visit(later); } catch (error) { visit(error); }
+    }
+  };
+}
+
+export function capturedNestedReceiver(Base, visit) {
+  return class extends Base {
+    constructor(value) {
+      super(value);
+      const later = () => () => this;
+      try { visit(later); } catch (error) { visit(error); }
+    }
+  };
+}

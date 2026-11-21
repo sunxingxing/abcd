@@ -316,6 +316,9 @@ class FamilyTrees {
           entry->record == function.Record(), FamilyTreeError::kContext);
       trees.push_back(std::move(*entry));
     }
+    // Per occurrence. Only a phased constructor with capture demands keeps
+    // these facts beyond its own tree construction.
+    std::vector<std::optional<PhasedDerivedProjection>> phased_receivers;
     for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
       member_ = {static_cast<std::uint32_t>(i)};
       default_candidates_.reset();
@@ -371,7 +374,8 @@ class FamilyTrees {
         if (lookup_) derived_captures.emplace(DerivedCaptureInput{file_, header_, index_, *lookup_});
         const auto* captures = derived_captures ? &*derived_captures : nullptr;
         if (phase) {
-          auto proof = PhasedDerivedProjection::Prove(*phase, context, left_, captures);
+          auto proof = PhasedDerivedProjection::Prove(*phase, context, left_, captures,
+              function.Cells(), member.children);
           if (const auto* error = std::get_if<DerivedProjectionError>(&proof))
             throw FamilyTreeFailure{member_, *error};
           phased_derived.emplace(std::get<PhasedDerivedProjection>(std::move(proof)));
@@ -394,7 +398,7 @@ class FamilyTrees {
             1);
         }
       }
-      auto receiver_guards = ReceiverGuards(family, i, derived ? &*derived : nullptr);
+      auto receiver_guards = ReceiverGuards(family, i, derived ? &*derived : nullptr, phased_receivers);
       const auto guards = phased_derived ? phased_derived->Guards() :
           std::span<const analysis::OpId>(derived ? derived->guards : receiver_guards);
       std::optional<ControlPlan> normal_control;
@@ -758,6 +762,13 @@ class FamilyTrees {
       // correspondence; a default-signature rewrite above replaces the proof.
       Require(constructed.flow.has_value(), FamilyTreeError::kContext);
       auto flow = std::move(*constructed.flow);
+      if (phased_derived && !member.children.empty()) {
+        if (phased_receivers.empty()) {
+          Reserve(phased_receivers, family.members.size());
+          phased_receivers.resize(family.members.size());
+        }
+        phased_receivers[i] = std::move(phased_derived);
+      }
       if (aliases) Step(Take<std::uint64_t, ModuleAliasTreeError>(
           VerifyModuleAliasTree(*aliases, evaluation, constructed.tree, left_)));
       const RestAbiInput rest_input{phase ? phase->OriginalBody() : function.Body(),
@@ -970,7 +981,8 @@ class FamilyTrees {
     std::vector<ReceiverScope> cells;
   };
   std::vector<analysis::OpId> ReceiverGuards(const FileFamily& family, std::size_t owner,
-      const DerivedProjection* derived) {
+      const DerivedProjection* derived,
+      std::span<const std::optional<PhasedDerivedProjection>> phased_receivers) {
     const auto& member = family.members[owner];
     const auto* cells = member.function.Cells();
     if (!cells || member.function.Phase()) return {};
@@ -1012,6 +1024,8 @@ class FamilyTrees {
       Require(edge.parent.value < owner, FamilyTreeError::kParent);
       const auto& parent = receiver_cells_[edge.parent.value];
       const auto& scopes = receiver_scopes_[edge.parent.value];
+      const auto* phased_parent = phased_receivers.empty() || !phased_receivers[edge.parent.value] ?
+          nullptr : &*phased_receivers[edge.parent.value];
       std::optional<std::uint32_t> entry;
       std::optional<analysis::BlockId> creation_block;
       if (!scopes.cells.empty()) {
@@ -1028,6 +1042,14 @@ class FamilyTrees {
         Step(1); Require(target.child.value < receivers.size(), FamilyTreeError::kContext);
         const auto* source = std::get_if<ParentCell>(&target.target);
         if (source && source->cell.value < parent.size()) receivers[target.child.value] = parent[source->cell.value];
+        if (source && phased_parent) {
+          const auto& parent_function = family.members[edge.parent.value].function;
+          Require(parent_function.Phase() && edge.phase_operation &&
+              edge.cells.creation == *edge.phase_operation &&
+              phased_parent->Matches(*parent_function.Phase(), parent_function.Graph()),
+              FamilyTreeError::kContext);
+          receivers[target.child.value] = phased_parent->CapturesReceiver({*edge.phase_operation, source->cell});
+        }
         if (source && entry && !receivers[target.child.value]) {
           Step(1 + std::bit_width(scopes.cells.size()));
           const auto scope = std::lower_bound(scopes.cells.begin(), scopes.cells.end(), source->cell,
