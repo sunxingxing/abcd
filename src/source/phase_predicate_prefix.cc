@@ -134,6 +134,8 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     if (const auto* owner = std::get_if<OpId>(&use.owner)) {
       const auto placement = BeforeLogicalFusion(graph, plan, owner->value).kind;
       if (placement == EvaluationKind::kAlias || placement == EvaluationKind::kElidedPure) continue;
+      if (!regions.empty() && placement == EvaluationKind::kCellGuard &&
+          plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) continue;
       const auto root = roots[owner->value];
       target = !conditional.empty() && conditional[source.value] ? root : enclosures[root.value].value_or(root);
     } else if (use.role == OperandRole::kPhiInput && use.incoming) {
@@ -198,7 +200,25 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     anchors[i] = anchors[branch.value] = ExecutionAnchor::kRequired;
   }
   if (!count) return result;
-  auto built = BuildEffectOrder(graph, budget.Remaining(), roots, anchors);
+  // A discharged lexical guard is not a separate source effect. Contract it
+  // with the proven load for the expanded selection interval; the original
+  // graph and its exception/cell verifier still retain the guard occurrence.
+  std::vector<OpId> effect_roots;
+  if (!regions.empty() && plan.cells) {
+    budget.Array(effect_roots, roots.size()); budget.Step(roots.size());
+    std::copy(roots.begin(), roots.end(), effect_roots.begin());
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step(); const OpId guard{static_cast<std::uint32_t>(i)};
+      if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
+      const auto input = InitializedCellGuardInput(graph, *plan.cells, guard);
+      if (input) {
+        const auto& load = std::get<OpResult>(graph.values[input->value].origin);
+        effect_roots[i] = roots[load.op.value];
+      }
+    }
+  }
+  auto built = BuildEffectOrder(graph, budget.Remaining(),
+      effect_roots.empty() ? roots : std::span<const OpId>{effect_roots}, anchors);
   if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
     if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
     if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;

@@ -279,6 +279,9 @@ class CompiledSources(unittest.TestCase):
  def test_staged_array_nullish(self):
   self.check_optional_call_fixture('staged_array_nullish')
 
+ def test_phased_array_elements(self):
+  self.check_optional_call_fixture('phased_array_elements')
+
  def test_normal_shared_exit(self):
   self.check_optional_call_fixture('normal_shared_exit')
  def test_abrupt_decision_call(self):

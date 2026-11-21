@@ -866,6 +866,19 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         admit(selection_budget.Bytes(), 1); step(selection_budget.Work()); throw;
       }
       admit(selection_budget.Bytes(), 1); step(selection_budget.Work());
+      // All construction proofs have reported their costs at this point.
+      // Report an unresolved indexed projection before the original module
+      // and phase verifiers consume the remaining selection retry budget.
+      if (plan.literals) for (const auto& object : plan.literals->objects) {
+        step();
+        if (!object.indexed_first ||
+            (!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value])) continue;
+        auto evidence = EvaluationAt(graph, plan, object.allocation, EvaluationObligation::kProjection);
+        evidence.plan_cause = LiteralError::kDefinition;
+        evidence.input_check = EvaluationInputCheck::kLiteralStagedStorage;
+        measured = true;
+        return EvaluationFailure{Error::kUnsupportedOperation, evidence};
+      }
     }
     if(flow==EvaluationFlow::kNormal){TreeCheckBudget members({bytes,work});BuildMemberUpdates(graph,plan,members);admit(members.Bytes(),1);step(members.Work());}
     const auto normalized = BuildIntegerNaNs(graph, plan, {bytes, work});
@@ -1199,25 +1212,35 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     std::span<const MemberDefinitionSite> object_definitions) {
   auto remaining = budget;
   {
+    std::uint64_t original_work = 0;
     auto original = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
         EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, {}, {},
-        self_order, {}, arrays, guarded, for_of);
+        self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kPredicate,
+        ExceptionStageDomain::kOriginal, &original_work);
     auto* plan = std::get_if<EvaluationPlan>(&original);
-    if (!plan) return original;
-    if (plan->work > remaining.work) return Error::kWorkLimit;
-    remaining.work -= plan->work;
-    bool unmet = false;
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      if (!remaining.work) return Error::kWorkLimit;
-      --remaining.work;
-      const analysis::OpId call{static_cast<std::uint32_t>(i)};
-      if (!NeedsMemberReference(graph, *plan, call)) continue;
-      if (const auto property = MemberProperty(graph, *plan, call))
-        unmet |= !MemberReferenceInline(graph, *plan, call, *property);
-    }
-    if (!unmet) {
-      plan->work = budget.work - remaining.work;
-      return original;
+    if (!plan) {
+      const auto& error = std::get<EvaluationFailure>(original);
+      if (error != Error::kUnsupportedOperation ||
+          error.evaluation.input_check != EvaluationInputCheck::kLiteralStagedStorage ||
+          error.evaluation.obligation != EvaluationObligation::kProjection) return original;
+      if (original_work > remaining.work) return Error::kWorkLimit;
+      remaining.work -= original_work;
+    } else {
+      if (plan->work > remaining.work) return Error::kWorkLimit;
+      remaining.work -= plan->work;
+      bool unmet = false;
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        if (!remaining.work) return Error::kWorkLimit;
+        --remaining.work;
+        const analysis::OpId call{static_cast<std::uint32_t>(i)};
+        if (!NeedsMemberReference(graph, *plan, call)) continue;
+        if (const auto property = MemberProperty(graph, *plan, call))
+          unmet |= !MemberReferenceInline(graph, *plan, call, *property);
+      }
+      if (!unmet) {
+        plan->work = budget.work - remaining.work;
+        return original;
+      }
     }
     // Keep completed schedules byte-stable. The full original pipeline (also
     // checked reads, literals and member updates) has first refusal. Release

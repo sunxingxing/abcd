@@ -1,0 +1,159 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_array_elements/default.abc",
+      "source": "tests/fixtures/isa/phased_array_elements/source.js",
+      "sha256": "12aeb5042de94938db3bffaaf9b00875d70e02061d3a23ae332fe86604b43388",
+      "source_sha256": "3ddcc4a6c82bf58a6a36e1467db1baf04fde5ddeac15a9db24c7ead96e9834b9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_array_elements",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/phased_array_elements/default.abc",
+        "tests/fixtures/isa/phased_array_elements/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_array_elements/O0.abc",
+      "source": "tests/fixtures/isa/phased_array_elements/source.js",
+      "sha256": "785e2c5e8cb0451523e5f59866289efe2bf7bbbfc8417a9cc2570254d4d0b2ed",
+      "source_sha256": "3ddcc4a6c82bf58a6a36e1467db1baf04fde5ddeac15a9db24c7ead96e9834b9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_array_elements",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_array_elements/O0.abc",
+        "tests/fixtures/isa/phased_array_elements/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::EvaluationError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationObligation",
+            "value": 11
+          },
+          {
+            "domain": "abcd::source::LiteralError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationInputCheck",
+            "value": 8
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "evaluation": {
+          "input_check": 8,
+          "location": {
+            "block": 14,
+            "method": 604,
+            "operation": 7,
+            "pc": 15,
+            "working_pc": 15
+          },
+          "obligation": 11,
+          "placement": 1,
+          "plan_cause": {
+            "domain": "LiteralError",
+            "value": 2
+          },
+          "temporary": 0
+        },
+        "method": 604,
+        "pc": 15,
+        "reason": "tree_stage",
+        "working_pc": 15
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/phased_array_elements/api12-default.abc",
+      "source": "tests/fixtures/isa/phased_array_elements/source.js",
+      "sha256": "e893fef33e73fcd121a592fa6af151478da6f46c3fdf0e273d32f70a0fed93ee",
+      "source_sha256": "3ddcc4a6c82bf58a6a36e1467db1baf04fde5ddeac15a9db24c7ead96e9834b9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_array_elements",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/phased_array_elements/api12-default.abc",
+        "tests/fixtures/isa/phased_array_elements/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_array_elements/api12-O0.abc",
+      "source": "tests/fixtures/isa/phased_array_elements/source.js",
+      "sha256": "487bd1e96efb8028b3500172ae63802b8dbe4ac983fa342b550b219e2914ba99",
+      "source_sha256": "3ddcc4a6c82bf58a6a36e1467db1baf04fde5ddeac15a9db24c7ead96e9834b9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_array_elements",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_array_elements/api12-O0.abc",
+        "tests/fixtures/isa/phased_array_elements/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::EvaluationError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationObligation",
+            "value": 11
+          },
+          {
+            "domain": "abcd::source::LiteralError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationInputCheck",
+            "value": 8
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "evaluation": {
+          "input_check": 8,
+          "location": {
+            "block": 14,
+            "method": 580,
+            "operation": 7,
+            "pc": 15,
+            "working_pc": 15
+          },
+          "obligation": 11,
+          "placement": 1,
+          "plan_cause": {
+            "domain": "LiteralError",
+            "value": 2
+          },
+          "temporary": 0
+        },
+        "method": 580,
+        "pc": 15,
+        "reason": "tree_stage",
+        "working_pc": 15
+      }
+    }
+  ]
+}

@@ -1576,6 +1576,17 @@ const PhaseSelectionOperand* FindPhaseSelectionOperand(const ValueProgram& graph
   return found != plan.phase_selections.end() && found->branch == branch ? &*found : nullptr;
 }
 
+bool PhasedLiteralOperand(const ValueProgram& graph, const EvaluationPlan& plan, OpId producer) {
+  if (plan.flow != EvaluationFlow::kPhased || plan.logical_objects.empty() ||
+      !plan.logical_objects[producer.value]) return false;
+  const auto& placement = plan.operations[producer.value];
+  if (placement.kind != EvaluationKind::kInline || !placement.consumer ||
+      placement.consumer->value >= graph.uses.size()) return false;
+  const auto& occurrence = graph.uses[placement.consumer->value];
+  const auto* owner = std::get_if<OpId>(&occurrence.owner);
+  return owner && occurrence.role == OperandRole::kStoredValue &&
+      IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, *owner);
+}
 bool CrossLogicalInline(const ValueProgram& graph, const EvaluationPlan& plan, OpId producer) {
   const auto& placement = plan.operations[producer.value];
   if (placement.kind != EvaluationKind::kInline || !placement.consumer ||
@@ -1583,7 +1594,8 @@ bool CrossLogicalInline(const ValueProgram& graph, const EvaluationPlan& plan, O
   if (producer.value < plan.normal_expressions.size() && plan.normal_expressions[producer.value]) return false;
   if (producer.value < plan.closed_expressions.size() && plan.closed_expressions[producer.value]) return false;
   if (plan.flow == EvaluationFlow::kPhased) {
-    return (producer.value < plan.phase_transports.size() && plan.phase_transports[producer.value]) ||
+    return PhasedLiteralOperand(graph, plan, producer) ||
+        (producer.value < plan.phase_transports.size() && plan.phase_transports[producer.value]) ||
         (producer.value < plan.phase_references.size() && plan.phase_references[producer.value]);
   }
   const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
