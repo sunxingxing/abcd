@@ -35,6 +35,20 @@ function evaluate(exports,name,mode,value) {
   } catch(e){error=e===token?'token':e.constructor.name;}
   return {trace,result:result===numeric && result!==null && typeof result==='object'?{inputObject:true}:result,error};
 }
+function compose(exports,name,phase) {
+  const trace=[],token={phase};
+  const event=(step,...detail)=>{trace.push([step,...detail]);if(step===phase)throw token;};
+  const map={get set(){event('callee');return function(key,value){event('invoke',this===map,key,value);return value;};}};
+  const numeric={[Symbol.toPrimitive](hint){event('convert',hint);return 7;}};
+  const ctx={get map(){event('receiver');return map;},get index(){event('get');return numeric;},
+    set index(value){event('set',value);Object.defineProperty(map,'set',{configurable:true,value(){throw new Error('callee re-read');}});}};
+  function make(...args){event('argument',Boolean(new.target),args);if(new.target)this.args=args;else return args;}
+  try {
+    const value=name==='captured'?exports[name](make)(ctx,'key','label'):exports[name](ctx,'key',make,'label');
+    return {value,trace};
+  }
+  catch(error) { return {error:error===token?'token':error.constructor.name,trace}; }
+}
 try {
   const manifest=JSON.parse(readFileSync(join(fixture,'manifest.json')));
   for(const [name,hash]of Object.entries(manifest.hashes))assert.equal(createHash('sha256').update(readFileSync(join(fixture,name))).digest('hex'),hash);
@@ -79,6 +93,20 @@ try {
     for(const name of Object.keys(catches))for(const mode of modes)for(const value of values){assert.deepEqual(evaluate(emitted,name,mode,value),evaluate(catches,name,mode,value),`${name}/${mode}/${String(value)}`);++cases;}
     recordNodeEvidence({abc:join(fixture,input.abc),output:out,original:catchesSource,producer:import.meta.url,cases:cases-evidenceStart,engine});
     if(process.env.ABCD_REVIEW_OUT){const root=resolve(process.env.ABCD_REVIEW_OUT,'catch-'+input.mode);mkdirSync(root,{recursive:true});writeFileSync(join(root,'original.mjs'),readFileSync(catchesSource));writeFileSync(join(root,'emitted.mjs'),readFileSync(file));}
+  }
+  const composedSource=join(temp,'composed-original.mjs');writeFileSync(composedSource,readFileSync(join(fixture,'composed.js')));
+  const composed=await import(pathToFileURL(composedSource));
+  for(const input of manifest.composed_fixtures) {
+    const out=join(temp,'composed-'+input.mode);run(engine,[join(fixture,input.abc),out,'--value-source','--language-source']);
+    const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records;
+    const record=records.find(r=>r.source_complete);assert.ok(record,JSON.stringify(records.find(r=>r.source_failure)?.source_failure));
+    const file=join(out,record.source);run(process.execPath,['--check',file]);const emitted=await import(pathToFileURL(file));
+    const evidenceStart=cases;
+    for(const name of Object.keys(composed))for(const phase of ['normal','receiver','callee','argument','get','convert','set','invoke']){
+      const expected=compose(composed,name,phase),actual=compose(emitted,name,phase);
+      assert.deepEqual(JSON.parse(JSON.stringify(actual)),JSON.parse(JSON.stringify(expected)),`${input.mode}/${name}/${phase}`);++cases;
+    }
+    recordNodeEvidence({abc:join(fixture,input.abc),output:out,original:composedSource,producer:import.meta.url,cases:cases-evidenceStart,engine});
   }
   console.log(`native_member_updates: ${cases} differential cases; ${mutations} observed mutants; O0/default native and catch builds publish (zero-size handler extents inferred)`);
 } finally{rmSync(temp,{recursive:true,force:true});}

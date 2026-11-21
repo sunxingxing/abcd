@@ -18,12 +18,18 @@ struct ReferenceArguments {
   // roots rather than discarding value ownership at a register/phi boundary.
   std::vector<std::uint32_t> value_roots;
   ReferenceArguments(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-      TreeCheckBudget& budget) {
+      TreeCheckBudget& budget, std::span<const std::uint8_t> member_calls = {}) {
     using namespace analysis;
+    RequireTree(member_calls.empty() || member_calls.size() == graph.ops.size(),
+                TreeStructureError::kOwnership);
     budget.Array(calls, graph.ops.size()); budget.Array(arguments, graph.ops.size());
     budget.Array(value_roots, graph.values.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step();
+      if (!member_calls.empty()) {
+        calls[i] = member_calls[i];
+        continue;
+      }
       const auto property = MemberProperty(graph, evaluation, OpId{static_cast<std::uint32_t>(i)});
       if (!property) continue;
       const auto placement = BeforeLogicalFusion(graph, evaluation, property->value);

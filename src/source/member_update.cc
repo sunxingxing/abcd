@@ -4,8 +4,11 @@
 #include "call_plan.h"
 #include "effect_order.h"
 #include "evaluation_aliases.h"
+#include "evaluation_sequence.h"
 #include "logical_evaluation.h"
+#include "module_evaluation.h"
 #include "phase_corridor.h"
+#include "reference_arguments.h"
 #include "tree_checks.h"
 #include "recovery_scratch.h"
 namespace abcd::source {
@@ -200,9 +203,17 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   }
   std::vector<std::optional<OpId>> calls, callees;
   std::vector<std::optional<UseId>> arguments;
-  budget.Array(calls, g.values.size());
-  budget.Array(callees, g.values.size());
-  budget.Array(arguments, g.values.size());
+  std::vector<std::optional<OpId>> member_reads;
+  std::vector<std::uint8_t> member_calls;
+  const bool normal = p.flow == EvaluationFlow::kNormal;
+  if (normal) {
+    budget.Array(member_reads, g.ops.size());
+    budget.Array(member_calls, g.ops.size());
+  } else {
+    budget.Array(calls, g.values.size());
+    budget.Array(callees, g.values.size());
+    budget.Array(arguments, g.values.size());
+  }
   for (std::size_t i = 0; i < g.ops.size(); ++i) {
     budget.Step();
     const OpId call{static_cast<std::uint32_t>(i)};
@@ -213,6 +224,11 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
                           placement.consumer == g.ops[i].first_use &&
                           (!proposed_calls.empty() && proposed_calls[i]);
     if (!proposed && placement.kind != EvaluationKind::kRoot) continue;
+    if (normal) {
+      member_reads[i] = property;
+      member_calls[i] = true;
+      continue;
+    }
     for (std::uint32_t j = 0; j < g.ops[i].use_count; ++j) {
       budget.Step();
       const UseId u{g.ops[i].first_use.value + j};
@@ -231,6 +247,12 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   }
   std::vector<std::uint32_t> counts;
   budget.Array(counts, g.values.size());
+  std::vector<std::array<UseId, kReferenceObservations>> observations;
+  std::optional<ReferenceArguments> references;
+  if (normal) {
+    budget.Array(observations, g.values.size());
+    references.emplace(g, p, budget, member_calls);
+  }
   for (std::size_t u = 0; u < g.uses.size(); ++u) {
     budget.Step();
     const auto& use = g.uses[u];
@@ -241,9 +263,25 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
       continue;
     const auto x = ResolveEvaluationOperand(p, use.operand);
     if (const auto* v = std::get_if<ValueId>(&x)) {
-      ++counts[v->value];
+      const auto count = counts[v->value]++;
+      if (normal && count < kReferenceObservations)
+        observations[v->value][count] = UseId{static_cast<std::uint32_t>(u)};
     }
   }
+  struct Destination { OpId call, callee; UseId use; };
+  const auto destination = [&](ValueId value, UseId internal) -> std::optional<Destination> {
+    if (!normal) {
+      if (!calls[value.value] || !callees[value.value] || !arguments[value.value]) return {};
+      return Destination{*calls[value.value], *callees[value.value], *arguments[value.value]};
+    }
+    if (counts[value.value] != kReferenceObservations) return {};
+    const auto [first, second] = observations[value.value];
+    if (first != internal && second != internal) return {};
+    const auto use = first == internal ? second : first;
+    const auto call = references->ArgumentCall(g.uses[use.value]);
+    if (!call || !member_reads[call->value]) return {};
+    return Destination{*call, *member_reads[call->value], use};
+  };
   budget.Admit(candidates, sizeof(MemberUpdate));
   out.updates.reserve(candidates);
   budget.Admit(out.updates.capacity() - candidates, sizeof(MemberUpdate));
@@ -264,14 +302,16 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     const bool binary = !inc;
     if (!operation.result) continue;
     auto result = *operation.result;
-    if (inc && conversion && g.ops[conversion->value].result &&
-        calls[g.ops[conversion->value].result->value]) {
-      result = *g.ops[conversion->value].result;
-      std::get<MemberIncrement>(native).result = UpdateResult::kPostfix;
+    auto target = destination(result, UseId{write.first_use.value + write.use_count - 1});
+    if (inc && conversion && g.ops[conversion->value].result) {
+      const auto converted = *g.ops[conversion->value].result;
+      if (const auto old = destination(converted, operation.first_use)) {
+        result = converted;
+        target = old;
+        std::get<MemberIncrement>(native).result = UpdateResult::kPostfix;
+      }
     }
-    if (!calls[result.value] || !callees[result.value] ||
-        !arguments[result.value])
-      continue;
+    if (!target) continue;
     // Internal read/numeric values have no foreign observations. The sole
     // external result is the original argument occurrence; the store wire
     // and postfix old-number dependency are explicit, never duplicate reads.
@@ -287,14 +327,14 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
         *read,
         *calc,
         OpId{static_cast<std::uint32_t>(w)},
-        *calls[result.value],
-        *callees[result.value],
+        target->call,
+        target->callee,
         *read,
         base,
         computed ? std::optional{UseId{base.value + 1}} : std::nullopt,
         binary ? std::optional{UseId{operation.first_use.value + 1}}
                : std::nullopt,
-        arguments[result.value],
+        target->use,
         conversion,
         native,
         result,
@@ -332,13 +372,14 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   // Reference inputs and intrinsic ports cut that forest. The shared effect
   // equations then prove a must-reach chain, not adjacency or block layout.
   std::vector<OpId> parents, roots, stack;
-  std::vector<std::uint8_t> color;
+  std::vector<std::uint8_t> color, update_anchors;
   std::vector<ExecutionAnchor> anchors;
   budget.Array(parents, g.ops.size());
   budget.Array(roots, g.ops.size());
   budget.Array(stack, g.ops.size());
   budget.Array(color, g.ops.size());
   budget.Array(anchors, g.ops.size());
+  if (normal) budget.Array(update_anchors, g.ops.size());
   for (std::size_t i = 0; i < g.ops.size(); ++i) {
     budget.Step();
     parents[i] = OpId{static_cast<std::uint32_t>(i)};
@@ -362,10 +403,16 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
       parents[mutation.conversion->value] = *mutation.conversion;
       anchors[mutation.conversion->value] = ExecutionAnchor::kRequired;
     }
+    if (normal) {
+      for (const auto id : {mutation.read, mutation.calculation, mutation.write})
+        update_anchors[id.value] = 1;
+      if (mutation.conversion) update_anchors[mutation.conversion->value] = 1;
+    }
     for (const auto& input : mutation.inputs) {
       budget.Step();
       parents[input.producer.value] = input.producer;
       anchors[input.producer.value] = ExecutionAnchor::kRequired;
+      if (normal) update_anchors[input.producer.value] = 1;
     }
   }
   for (std::size_t i = 0; i < g.ops.size(); ++i) {
@@ -390,7 +437,18 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
       color[id.value] = 2;
     }
   }
-  auto order_result = BuildEffectOrder(g, budget.Remaining(), roots, anchors);
+  std::vector<OpId> execution;
+  if (normal) {
+    budget.Array(execution, g.ops.size());
+    // Group only the mutation's acknowledged operands. A distinct argument
+    // effect inside Get..Set would otherwise disappear into the outer call.
+    for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
+      budget.Step();
+      execution[i] = update_anchors[roots[i].value] ? roots[i] : OpId{i};
+    }
+  }
+  auto order_result = BuildEffectOrder(g, budget.Remaining(),
+                                      normal ? execution : roots, anchors);
   if (const auto* e = std::get_if<ValueAvailabilityError>(&order_result)) {
     if (*e == ValueAvailabilityError::kResourceLimit)
       throw TreeStructureError::kResourceLimit;
@@ -431,10 +489,6 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     }
     if (!valid) continue;
     mutation.first = chain[0];
-    if (p.flow == EvaluationFlow::kNormal &&
-        (order.after[mutation.callee.value] != mutation.first ||
-         order.after[mutation.write.value] != mutation.call))
-      continue;
     for (std::size_t i = 0; i < count; ++i) {
       budget.Step();
       by_root[chain[i].value] = kept;
@@ -524,6 +578,55 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     budget.Step();
     out.owned[i] = root_write[roots[i].value];
   }
+  if (normal) {
+    const EvaluationSequence sequence(g, p, budget);
+    const auto indexed = IndexModuleEvaluations(g, p.modules, budget.Remaining());
+    if (const auto* error = std::get_if<EvaluationFailure>(&indexed)) throw *error;
+    const auto& modules = std::get<ModuleEvaluationIndex>(indexed);
+    budget.Step(modules.work);
+    budget.Admit(modules.allocated_bytes, 1);
+    std::vector<std::uint8_t> allocations;
+    budget.Array(allocations, g.ops.size());
+    if (p.literals) for (const auto& object : p.literals->objects) {
+      budget.Step();
+      allocations[object.allocation.value] = 1;
+    }
+    const auto visible = IndexEvaluationUses(g, p, modules, allocations,
+        EvaluationMemberOwners(p), p.cells ? &*p.cells : nullptr,
+        p.receiver_guards, budget);
+    std::vector<std::uint8_t> active;
+    budget.Array(active, g.ops.size());
+    budget.Array(out.reference_moves, g.ops.size());
+    for (const auto& update : out.updates) {
+      budget.Step();
+      active[update.call.value] = 1;
+      out.reference_moves[update.callee.value] = g.ops[update.call.value].first_use;
+    }
+    // The eager forest identifies the actual use to move. Only values first
+    // produced between this callee and invocation participate. The common
+    // forward verifier checks their effect order and independent references.
+    for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
+      budget.Step();
+      const auto [occurrence, multiple] = visible[i];
+      if (!occurrence || multiple || out.owned[i]) continue;
+      const auto& use = g.uses[occurrence->value];
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (!owner) continue;
+      const auto call = references->ArgumentCall(use);
+      if (!call || !active[call->value]) continue;
+      if (!sequence.Before(*member_reads[call->value], OpId{i}) ||
+          !sequence.Before(OpId{i}, *owner)) continue;
+      const auto shape = DescribeEvaluation(g.ops[owner->value].operation);
+      if (!shape || shape->NeedsSnapshot(use.role) ||
+          PredicateSnapshot(g, g.ops[owner->value], use.operand)) continue;
+      const auto placement = BeforeLogicalFusion(g, p, i);
+      const bool inline_here = placement.kind == EvaluationKind::kInline && placement.consumer == occurrence;
+      const bool snapshot = placement.kind == EvaluationKind::kRoot &&
+          (placement.temporary == TemporaryReason::kEffectSnapshot ||
+           placement.temporary == TemporaryReason::kCrossRegionValue);
+      if (inline_here || snapshot) out.reference_moves[i] = occurrence;
+    }
+  }
   return out;
 }
 void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
@@ -538,7 +641,8 @@ void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
       owned->updates.capacity() * sizeof(MemberUpdate) +
       (owned->events.capacity() + owned->owned.capacity() + owned->results.capacity()) *
           sizeof(std::optional<OpId>) +
-      owned->moves.capacity() * sizeof(std::optional<UseId>) + owned->wires.capacity();
+      (owned->moves.capacity() + owned->reference_moves.capacity()) *
+          sizeof(std::optional<UseId>) + owned->wires.capacity();
   for (const auto& update : owned->updates) {
     budget.Step();
     owned->allocated_bytes += update.inputs.capacity() * sizeof(MemberUpdateInput) +
@@ -563,9 +667,6 @@ void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
         {}};
     p.operations[update.write.value] = {
         EvaluationKind::kInline, update.result, {}};
-    if (p.flow == EvaluationFlow::kNormal)
-      p.operations[update.callee.value] = {
-          EvaluationKind::kInline, g.ops[update.call.value].first_use, {}};
   }
   for (std::size_t i = 0; i < MemberUpdates(p).moves.size(); ++i)
     if (MemberUpdates(p).moves[i]) {
@@ -573,6 +674,17 @@ void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p,
       p.operations[i] = {
           EvaluationKind::kInline, MemberUpdates(p).moves[i], {}};
     }
+  for (std::size_t i = 0; i < MemberUpdates(p).reference_moves.size(); ++i) {
+    budget.Step();
+    const auto move = MemberUpdates(p).reference_moves[i];
+    if (!move) continue;
+    p.operations[i] = {EvaluationKind::kInline, move, {}};
+    const auto owner = std::get<OpId>(g.uses[move->value].owner);
+    if (g.ops[i].block != g.ops[owner.value].block) {
+      if (p.normal_expressions.empty()) budget.Array(p.normal_expressions, g.ops.size());
+      p.normal_expressions[i] = move;
+    }
+  }
 }
 void VerifyMemberUpdates(const ValueProgram& g, const EvaluationPlan& p,
                          TreeCheckBudget& budget) {
@@ -580,6 +692,7 @@ void VerifyMemberUpdates(const ValueProgram& g, const EvaluationPlan& p,
     Require(MemberUpdates(p).events.empty() &&
             MemberUpdates(p).results.empty() &&
             MemberUpdates(p).moves.empty() && MemberUpdates(p).wires.empty() &&
+            MemberUpdates(p).reference_moves.empty() &&
             MemberUpdates(p).owned.empty());
     return;
   }
@@ -588,6 +701,7 @@ void VerifyMemberUpdates(const ValueProgram& g, const EvaluationPlan& p,
           expected.results == MemberUpdates(p).results &&
           expected.events == MemberUpdates(p).events &&
           expected.moves == MemberUpdates(p).moves &&
+          expected.reference_moves == MemberUpdates(p).reference_moves &&
           expected.wires == MemberUpdates(p).wires &&
           expected.owned == MemberUpdates(p).owned);
   for (const auto& update : expected.updates) {
@@ -613,5 +727,11 @@ void VerifyMemberUpdates(const ValueProgram& g, const EvaluationPlan& p,
     if (expected.moves[i])
       Require(p.operations[i].kind == EvaluationKind::kInline &&
               p.operations[i].consumer == expected.moves[i]);
+  for (std::size_t i = 0; i < expected.reference_moves.size(); ++i) {
+    budget.Step();
+    if (expected.reference_moves[i])
+      Require(p.operations[i].kind == EvaluationKind::kInline &&
+              p.operations[i].consumer == expected.reference_moves[i]);
+  }
 }
 }  // namespace abcd::source

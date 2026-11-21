@@ -107,7 +107,8 @@ void Scale(bool copies) {
     for (const auto allocation : f.allocations) Check(index.arguments[allocation.value] == f.call.value+1);
     for (const auto field : f.plan.literals->definitions)
       Check(index.ArgumentCall(f.graph.uses[f.graph.ops[field.value].first_use.value+1]) == f.call);
-    Check(budget.ActiveBytes() == index.calls.capacity()*sizeof(std::uint8_t)+index.arguments.capacity()*sizeof(std::uint32_t));
+    Check(budget.ActiveBytes() == index.calls.capacity()*sizeof(std::uint8_t) +
+        (index.arguments.capacity()+index.value_roots.capacity())*sizeof(std::uint32_t));
     if (depth>200) Check(budget.Work()<previous*3);
     // Candidate ownership must not depend on literal-plan storage order.
     std::reverse(f.plan.literals->objects.begin(),f.plan.literals->objects.end());
@@ -142,5 +143,19 @@ void Escape() {
   Check(!index.arguments[allocation.value] && !index.arguments[f.leaf.value]);
   Check(index.arguments[f.allocations.back().value] == f.call.value+1);
 }
+void EffectSnapshot() {
+  Fixture f(3, true);
+  const auto callee = std::get<ValueId>(f.graph.uses[f.graph.ops[f.call.value].first_use.value].operand);
+  const auto property = std::get<OpResult>(f.graph.values[callee.value].origin).op;
+  f.plan.operations[property.value].temporary = TemporaryReason::kEffectSnapshot;
+  TreeCheckBudget ordinary_budget(kBudget);
+  const ReferenceArguments ordinary(f.graph, f.plan, ordinary_budget);
+  Check(!ordinary.arguments[f.leaf.value]);
+  std::vector<std::uint8_t> member_calls(f.graph.ops.size());
+  member_calls[f.call.value] = 1;
+  TreeCheckBudget seeded_budget(kBudget);
+  const ReferenceArguments seeded(f.graph, f.plan, seeded_budget, member_calls);
+  Check(seeded.arguments[f.leaf.value] == f.call.value + 1);
 }
-int main() { Scale(false); Scale(true); Escape(); }
+}
+int main() { Scale(false); Scale(true); Escape(); EffectSnapshot(); }
