@@ -257,8 +257,8 @@
   `hidden-shared-continuations/matrix-tagged-integrated.log` 和
   `record-order-first239-after-tagged-comparison.json`。
 - 核对关闭协议在方法准备、异常控制和树校验间的重放入口。
-  [性能回归方案](../performance-regressions.md) 已记录同一原始证据的
-  所有权、阶段计时和确定性门禁。底层计数与修复前后性能对照待实现。
+  [性能回归试点](../performance-regressions.md#完成端口的复用与独立验证)
+  已接入原始证据所有权、底层计数、阶段计时及真实导出的次数检查。
 - 第 212 条的原始环境在 PC 2977 合流，替换环境还到达 PC 3171 的
   catch 侧合流。验证跨轮声明位置时须覆盖这两个方向。守护读取的 JS
   表达式原型使抛错留在原参数位置，保留属性 getter、前置参数和 receiver。
@@ -295,6 +295,14 @@
   接线须另行证明目标接受 JavaScript 的 class heritage 语法，V10 只提供
   语义前提。ArkTS 输出的此处语法仍待核对。
   证据见 `source-carry-guard`。第 212 条仍等待环境与表达式的组合接入。
+- 合入上述循环绑定位置、带名 TDZ 和 `for…of` 优化后的 Release 复测中，
+  前 319 条的 308 份完整源码及对应位置表逐字节一致，302 份 mjs 语法通过。
+  9 条仅输出结构，拒绝仍为第 212 和 251 条。定向 CTest 为 30 项通过、
+  9 项类型化跳过，包含两项真实导出次数检查、规模和图变体、单方法超时导出。
+  三套 ISA 定向测试通过，其中迭代器测试执行了 3,997 组 Node 行为对照。
+  主线单独导出 3510287，关闭求解 6 次、端口求解 2 次、关闭事实复用 17 次，
+  六个输出文件与独立试点一致。证据见 `record-order-first319-integrated-comparison.json`、
+  `integrated-ctest.log`、`integrated-perf-ctest.log` 和 `entry-performance-integrated.stderr`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

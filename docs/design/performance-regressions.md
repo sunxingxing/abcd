@@ -9,7 +9,7 @@
 以上数据来自两次历史定向对照，当前基线仍用相同方法复测。
 [此前实测](source-recovery/status.md)
 
-当前代码仍有值得计数的调用链。
+试点从这条调用链采集基线。
 `phased_method.cc` 先求关闭摘要并验证所有权，`BuildExceptionControl` 收到
 `VerifiedProtocolRegionOwnership` 后再次调用 `VerifyCloseCompletion`。该验证
 入口会调用底层 `Build` 重建摘要。某些路线的 `VerifyCompletionPorts` 也会重新派生
