@@ -184,7 +184,8 @@ class LoopBuilder {
         if (!Dominates(header, source)) continue;
         if (!loop) {
           loop = LoopId{loop_count_++};
-          result_.loops[loop->value] = {header, {}};
+          const auto& dominance = dominators_.nodes[header.value];
+          result_.loops[loop->value] = {header, {}, dominance.begin, dominance.end};
           sets_[loop->value] = *loop; labels_[loop->value] = *loop;
           Require(!result_.owners[header.value], Error::kIrreducible);
           result_.owners[header.value] = *loop;

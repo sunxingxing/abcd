@@ -8,6 +8,8 @@ struct LoopId { std::uint32_t value; auto operator<=>(const LoopId&) const = def
 struct NaturalLoop {
   ControlNodeId header;
   std::optional<LoopId> parent;
+  // Original header dominance, retained when lexical ownership is extended.
+  std::uint32_t dominance_begin = 0, dominance_end = 0;
 };
 struct LoopForest {
   analysis::IrRevision revision;
