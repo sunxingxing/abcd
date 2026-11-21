@@ -126,13 +126,15 @@ std::variant<DefaultBody,DefaultBodyError> DefaultBody::BuildCellParameter(const
     for(const auto& d:proof.Defaults()){
       q.Step();const auto initializer=d.Initializer();const auto& op=g.ops[initializer.value];const auto& origin=g.origins[op.origin.value];
       commits.push_back({d.parameter,d.entry,d.initial_store,d.destination});
-      initializers.push_back({d.parameter,*op.result,initializer,{}});
+      const auto* allocation = std::get_if<CellParameterAllocation>(&d.source);
+      const auto aggregate = allocation ? std::optional{allocation->kind} : std::nullopt;
+      initializers.push_back({d.parameter, *op.result, initializer, {}, aggregate});
       OpId exceptional=initializer;
       if(const auto* source=std::get_if<CellParameterCapture>(&d.source)) {
         const auto& load=std::get<ValueLexicalLoad>(op.operation);
         captures.push_back({d.parameter,source->read,source->guard,{origin.site.value},load.address,{source->identity.depth,source->identity.slot}});
         sites.push_back(static_cast<std::uint32_t>(sites.size()));exceptional=source->guard;
-      } else {
+      } else if (std::holds_alternative<CellParameterFunction>(d.source)) {
         Require(origin.disposition==OriginDisposition::kRetained&&origin.site.value<g.input.sites.size()&&g.input.sites[origin.site.value]==initializer,Error::kOrigin);
         creations.push_back({d.parameter,initializer,{origin.site.value}});
         creation_sites.push_back(static_cast<std::uint32_t>(creation_sites.size()));
@@ -207,7 +209,7 @@ std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> DefaultBody::
       }
       for(auto id:path){q.Step();entry[id.value]=root;colors[id.value]=2;}
     }
-    const auto defaults=CellParameters()->Defaults();require(commits_.size()==defaults.size()&&captures_.size()+creations_.size()==defaults.size()&&initializers_.size()==defaults.size(),E::kCorrespondence);
+    const auto defaults=CellParameters()->Defaults();require(commits_.size()==defaults.size()&&initializers_.size()==defaults.size(),E::kCorrespondence);
     std::vector<std::uint8_t> exits;q.Size(exits,graph_.ops.size());for(const auto& x:graph_.exceptional_exits){q.Step();exits[x.op.value]=1;}
     std::size_t capture_index=0,creation_index=0,exception_index=0;
     std::vector<std::optional<std::uint32_t>> original_exits;q.Size(original_exits,original_->ops.size());
@@ -230,15 +232,18 @@ std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> DefaultBody::
       require(value&&entry[value->value]==d.entry,E::kParameterIdentity);
       const auto initializer=d.Initializer();const auto& op=original_->ops[initializer.value];const auto& origin=original_->origins[op.origin.value];
       const auto& emitted=initializers_[i];
+      const auto* allocation = std::get_if<CellParameterAllocation>(&d.source);
+      const auto aggregate = allocation ? std::optional{allocation->kind} : std::nullopt;
       require(emitted.parameter==d.parameter&&emitted.initializer==initializer&&!emitted.text&&
-          std::get_if<ValueId>(&emitted.fallback)&&std::get<ValueId>(emitted.fallback)==*op.result,E::kCorrespondence);
+          emitted.empty_aggregate == aggregate && std::get_if<ValueId>(&emitted.fallback) &&
+          std::get<ValueId>(emitted.fallback)==*op.result,E::kCorrespondence);
       OpId exceptional=initializer;
       if(const auto* source=std::get_if<CellParameterCapture>(&d.source)) {
         require(capture_index<captures_.size(),E::kCorrespondence);const auto& capture=captures_[capture_index++];
         const auto& load=std::get<ValueLexicalLoad>(op.operation);
         require(capture.parameter==d.parameter&&capture.read==source->read&&capture.guard==source->guard&&capture.site.value==origin.site.value&&capture.address.depth.value==load.address.depth.value&&capture.address.slot.value==load.address.slot.value&&capture.storage.depth==source->identity.depth&&capture.storage.slot.value==source->identity.slot.value,E::kOuterBinding);
         exceptional=source->guard;removed(source->guard);
-      } else {
+      } else if (std::holds_alternative<CellParameterFunction>(d.source)) {
         require(creation_index<creations_.size(),E::kCorrespondence);const auto& creation=creations_[creation_index++];
         require(creation.parameter==d.parameter&&creation.creation==initializer&&creation.site.value==origin.site.value&&
             origin.disposition==OriginDisposition::kRetained&&creation.site.value<original_->input.sites.size()&&original_->input.sites[creation.site.value]==initializer,E::kCorrespondence);

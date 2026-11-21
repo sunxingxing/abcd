@@ -39,7 +39,13 @@ struct DefaultInitializer {
   analysis::ValueOperand fallback;
   analysis::OpId initializer;
   std::optional<abc::PoolIndex> text;
+  std::optional<AggregateKind> empty_aggregate;
 };
+constexpr std::optional<AggregateKind> EmptyAggregateKind(const TreeExpression& expression) {
+  if (std::holds_alternative<EmptyObjectExpr>(expression)) return AggregateKind::kObject;
+  if (std::holds_alternative<EmptyArrayExpr>(expression)) return AggregateKind::kArray;
+  return {};
+}
 enum class DefaultStorage : std::uint8_t { kValue, kCell };
 struct DefaultSignatureView {
   std::span<const DefaultInitializer> defaults;

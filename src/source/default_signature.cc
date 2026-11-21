@@ -125,6 +125,10 @@ std::variant<DefaultSignatureProof, DefaultSignatureError> BuildDefaultSignature
           tree.closure_captures.push_back(*function_cells[cell.value]);
         }
         tree.expressions.push_back({FunctionExpr{function.child, range}, {origin.value}});
+      } else if (candidate.empty_aggregate) {
+        const TreeExpression aggregate = *candidate.empty_aggregate == AggregateKind::kArray
+            ? TreeExpression{EmptyArrayExpr{}} : TreeExpression{EmptyObjectExpr{}};
+        tree.expressions.push_back({aggregate, {origin.value}});
       } else if (candidate.text) {
         Require(capture && capture->constants && candidate.initializer.value < capture->constants->operations.size(), Error::kLiteral);
         const auto* text = std::get_if<TextId>(&capture->constants->operations[candidate.initializer.value]);

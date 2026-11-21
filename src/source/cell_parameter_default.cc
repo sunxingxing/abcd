@@ -1,5 +1,6 @@
 #include "cell_parameter_default.h"
 #include "../analysis/value_flow.h"
+#include "abcd/source/source_tree.h"
 #include <algorithm>
 #include <bit>
 #include <limits>
@@ -9,6 +10,21 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 using Error = CellParameterDefaultError;
+std::optional<AggregateKind> EmptyAllocation(const ValueOp& op) {
+  if (op.life != ValueLife::kLive || !op.result || op.use_count ||
+      op.normal != LanguageEffect::kAllocation) return {};
+  // The ISA can expose a caller allocation failure before the commit. The
+  // common default proof checks that exit separately from the allocation kind.
+  const bool allocation_only =
+      (op.exceptional == ExceptionalCompletion::kImpossible && op.before_throw == LanguageEffect::kNone) ||
+      (op.exceptional == ExceptionalCompletion::kMayThrow && op.before_throw == LanguageEffect::kAllocation);
+  if (!allocation_only) return {};
+  if (const auto* object = std::get_if<ValueObjectAllocation>(&op.operation); object && !object->literal)
+    return AggregateKind::kObject;
+  if (const auto* array = std::get_if<ValueArrayAllocation>(&op.operation); array && !array->literal)
+    return AggregateKind::kArray;
+  return {};
+}
 class Analysis {
  public:
   Analysis(const ValueProgram& g, const ValueEnvironments& e, const CellPlan& c,
@@ -135,6 +151,8 @@ class Analysis {
       const auto producer=Producer(Operand(*fallback,OperandRole::kStoredValue));Require(producer.has_value(),Error::kOuterBinding);
       if(std::holds_alternative<ValueFunctionCreation>(Op(*producer).operation)) {
         d.source=CellParameterFunction{*producer};
+      } else if (const auto kind = EmptyAllocation(Op(*producer))) {
+        d.source = CellParameterAllocation{*producer, *kind};
       } else {
         CellParameterCapture capture;capture.read=*producer;
         Require(c_.operations[capture.read.value].has_value(),Error::kOuterBinding);capture.cell=*c_.operations[capture.read.value];
@@ -192,7 +210,11 @@ class Analysis {
         const auto& exit=g_.exceptional_exits[*exit_[capture->guard.value]];
         Require(!exit.handler&&exit.origin==guard.origin&&exit.before_throw==guard.before_throw,Error::kCatchState);
       } else {
-        Require(std::holds_alternative<ValueFunctionCreation>(read.operation),Error::kCorrespondence);
+        if (const auto* allocation = std::get_if<CellParameterAllocation>(&d.source)) {
+          Require(EmptyAllocation(read) == allocation->kind, Error::kCorrespondence);
+        } else {
+          Require(std::holds_alternative<ValueFunctionCreation>(read.operation),Error::kCorrespondence);
+        }
         // Preserve the original creation and its exception event. This relation
         // grants no permission to move it or discharge its closure captures.
         switch(read.exceptional) {
@@ -303,7 +325,7 @@ class Analysis {
     const auto x=Canon(a),y=Canon(b);if(x.index()!=y.index())return false;
     if(const auto* v=std::get_if<ValueId>(&x))return *v==std::get<ValueId>(y);
     if(const auto* v=std::get_if<SpecialValue>(&x))return *v==std::get<SpecialValue>(y);
-    if(const auto* v=std::get_if<IntegerLiteral>(&x))return v->value==std::get<IntegerLiteral>(y).value;
+    if(const auto* v=std::get_if<analysis::IntegerLiteral>(&x))return v->value==std::get<analysis::IntegerLiteral>(y).value;
     return std::get<Float64Bits>(x).value==std::get<Float64Bits>(y).value;
   }
   ValueOperand Operand(OpId id,OperandRole role) {

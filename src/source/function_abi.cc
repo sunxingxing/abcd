@@ -93,7 +93,7 @@ class AbiBuilder {
             tree_.parameter_expressions ||
                 std::holds_alternative<TreeLiteral>(initializer) ||
                 std::holds_alternative<FunctionExpr>(initializer) ||
-                (tree_.phased_defaults &&
+                ((tree_.phased_defaults || !tree_.signature.empty()) &&
                  (std::holds_alternative<EmptyObjectExpr>(initializer) ||
                   std::holds_alternative<EmptyArrayExpr>(initializer))) ||
                 (captured && captured->symbol.value < tree_.symbols.size() &&
