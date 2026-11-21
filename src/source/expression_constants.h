@@ -67,6 +67,7 @@ struct CarriedExpressionCells {
 };
 using ExpressionConstant = std::variant<std::monostate, NameId, TextId, AggregateConstant, IterResultConstant, ModuleStoreConstant,
     std::shared_ptr<const ClassTree>, std::shared_ptr<const NamedTdzConstant>>;
+class PhasedDerivedProjection;
 struct ExpressionConstants {
   std::span<const ExpressionConstant> operations;
   std::size_t name_count = 0;
@@ -95,6 +96,9 @@ struct ExpressionConstants {
   const ObjectDescriptorPlan* object_descriptors = nullptr;
   std::span<const NameId> object_keys;
   std::optional<CarriedExpressionCells> carried_cells;
+  // Borrowed from this method's file-backed receiver analysis. Tree checking
+  // binds its original sites to the proposed syntax without rerunning the solver.
+  const PhasedDerivedProjection* phased_derived = nullptr;
 };
 }  // namespace abcd::source
 #endif

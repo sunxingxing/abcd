@@ -4,7 +4,15 @@
 #include "abcd/analysis/capture_effect.h"
 #include "abcd/analysis/local_ssa.h"
 namespace abcd::source {
-enum class DerivedValueState : std::uint8_t { kBottom, kUndefined, kSuper, kConstructor, kOther };
+class TreeCheckBudget;
+enum class DerivedValueState : std::uint8_t {
+  kBottom, kUndefined, kSuper, kConstructor, kNewTarget, kOther
+};
+struct DerivedValueEdge { std::size_t source, target; };
+// Shared sparse SSA equation solver. A cycle without an external definition
+// remains bottom and cannot certify a guard or a constructor return.
+void SolveDerivedValueStates(std::span<DerivedValueState>, std::span<const DerivedValueEdge>,
+                            TreeCheckBudget&);
 struct DerivedValueStates {
   std::vector<DerivedValueState> values;
   std::size_t allocated_bytes = 0;

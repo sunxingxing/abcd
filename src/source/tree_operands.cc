@@ -13,6 +13,8 @@
 #include "receiver_cell.h"
 #include "class_tree.h"
 #include "derived_projection.h"
+#include "phased_derived_projection.h"
+#include "phased_function_file.h"
 #include "derived_value_states.h"
 #include "environment_renewal_binding.h"
 #include "function_object.h"
@@ -251,8 +253,15 @@ class OperandCheck {
                          proof.guards == tree_.receiver_guards,
                      Error::kOperand);
     }
+    const auto* phased_derived = constants_.phased_derived;
+    const auto* phase = constants_.class_creator.Phase();
+    if (!graph_.phases.empty() && tree_.callable == CallableKind::kDerivedConstructor) {
+      RequireMeaning(phase && phased_derived && phased_derived->Matches(*phase, graph_) &&
+          tree_.identity == phase->Phases().Identity() && tree_.method == phase->Phases().Target() &&
+          std::ranges::equal(phased_derived->Guards(), tree_.receiver_guards), Error::kOperand);
+    } else RequireMeaning(!phased_derived, Error::kOperand);
     std::optional<DerivedValueStates> derived_states;
-    for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
+    for (std::size_t i = 0; !phased_derived && i < graph_.ops.size(); ++i) {
       budget_.Step();
       if (graph_.ops[i].life != analysis::ValueLife::kLive ||
           evaluation_.operations[i].kind == EvaluationKind::kMemberProjection ||
@@ -979,9 +988,10 @@ class OperandCheck {
           const auto* spread = std::get_if<SpreadArguments>(&call.arguments);
           RequireMeaning(spread, Error::kOperand);
           const auto* constructor = std::get_if<analysis::ValueId>(&input(0));
-          RequireMeaning(derived_states && constructor &&
-              constructor->value < derived_states->values.size() &&
-              derived_states->values[constructor->value] == DerivedValueState::kConstructor, Error::kOperand);
+          RequireMeaning(phased_derived ?
+              std::ranges::binary_search(phased_derived->Calls(), current_) :
+              (derived_states && constructor && constructor->value < derived_states->values.size() &&
+               derived_states->values[constructor->value] == DerivedValueState::kConstructor), Error::kOperand);
           InputAt(1, spread->iterable);
         } else if constexpr (std::is_same_v<T, analysis::ValueConstruct>) {
           original_.operations[i].intrinsic_expression=expression;

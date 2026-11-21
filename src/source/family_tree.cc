@@ -9,6 +9,7 @@
 #include "class_self_deferred.h"
 #include "deferred_failure.h"
 #include "derived_projection.h"
+#include "phased_derived_projection.h"
 #include "abcd/analysis/dominators.h"
 #include "../analysis/value_flow.h"
 
@@ -81,8 +82,6 @@ class FamilyTrees {
       const auto& context = i ? *member.context : *root;
       const auto& function = member.function;
       const auto* phase = function.Phase();
-      if (phase && context.Callable() == CallableKind::kDerivedConstructor)
-        throw FamilyTreeFailure{member_, DerivedProjectionError::kForwardingHandlers};
       const auto& graph = function.Graph();
       if(context.Concurrent()) {
         auto checked=VerifyConcurrentBoundary(graph,function.Cells(),left_);
@@ -364,17 +363,26 @@ class FamilyTrees {
       const ModuleAliases* aliases = phase ? phase->Phases().Modules() :
           (normal_aliases_[i] ? &*normal_aliases_[i] : nullptr);
       std::optional<DerivedProjection> derived;
+      std::optional<PhasedDerivedProjection> phased_derived;
       std::optional<DerivedCaptureInput> derived_captures;
       if (context.Callable() == CallableKind::kDerivedConstructor) {
-        Require(!phase, FamilyTreeError::kContext);
         // Reuse the existing same-file transitive preservation proof. A child
         // write or unsupported descendant never becomes an immutable cell.
         if (lookup_) derived_captures.emplace(DerivedCaptureInput{file_, header_, index_, *lookup_});
-        auto projection = ProjectDerivedConstructor(function.Normal(), context, left_, derived_captures ? &*derived_captures : nullptr);
-        if (const auto* error = std::get_if<DerivedProjectionError>(&projection))
-          throw FamilyTreeFailure{member_, *error};
-        derived.emplace(std::get<DerivedProjection>(std::move(projection)));
-        Admit(
+        const auto* captures = derived_captures ? &*derived_captures : nullptr;
+        if (phase) {
+          auto proof = PhasedDerivedProjection::Prove(*phase, context, left_, captures);
+          if (const auto* error = std::get_if<DerivedProjectionError>(&proof))
+            throw FamilyTreeFailure{member_, *error};
+          phased_derived.emplace(std::get<PhasedDerivedProjection>(std::move(proof)));
+          Admit(phased_derived->AllocatedBytes(), 1);
+          Step(phased_derived->Work());
+        } else {
+          auto projection = ProjectDerivedConstructor(function.Normal(), context, left_, captures);
+          if (const auto* error = std::get_if<DerivedProjectionError>(&projection))
+            throw FamilyTreeFailure{member_, *error};
+          derived.emplace(std::get<DerivedProjection>(std::move(projection)));
+          Admit(
             sizeof(DerivedProjection) +
                 derived->guards.capacity() * sizeof(analysis::OpId) +
                 derived->forwarding_calls.capacity() * sizeof(analysis::OpId) +
@@ -384,10 +392,11 @@ class FamilyTrees {
                 derived->receiver_initializations.capacity() *
                     sizeof(ReceiverInitialization),
             1);
+        }
       }
       auto receiver_guards = ReceiverGuards(family, i, derived ? &*derived : nullptr);
-      const auto guards = derived ? std::span<const analysis::OpId>(derived->guards) :
-          std::span<const analysis::OpId>(receiver_guards);
+      const auto guards = phased_derived ? phased_derived->Guards() :
+          std::span<const analysis::OpId>(derived ? derived->guards : receiver_guards);
       std::optional<ControlPlan> normal_control;
       if (!phase) { auto built = BuildControlPlan(graph, left_);
         if (const auto* failure = std::get_if<ControlFailure>(&built)) throw FamilyTreeFailure{member_, *failure};
@@ -556,7 +565,7 @@ class FamilyTrees {
                                           array_source, guarded,
                                           for_of ? &*for_of : nullptr,
                                           phase->SelfOrder(),
-                                          phase->Phases().Classes().definitions, deferred[i], object_definitions)
+                                          phase->Phases().Classes().definitions, deferred[i], object_definitions, guards)
               : BuildEvaluationPlan(
                     graph, left_,
                     i == 0 && !family.root_capture
@@ -627,6 +636,7 @@ class FamilyTrees {
         constants.forwarding_captures =
             derived_captures ? &*derived_captures : nullptr;
       }
+      if (phased_derived) constants.phased_derived = &*phased_derived;
       if (derived) constants.derived_constructor = &function.Normal();
       if (derived && derived->form == DerivedConstructorForm::kImplicit) constants.implicit_constructor = &function.Normal();
       if (derived && derived->form == DerivedConstructorForm::kInvocationRest) {
@@ -662,7 +672,7 @@ class FamilyTrees {
               auto rebuilt = BuildPhasedEvaluationPlan(graph,left_,
                   i == 0 && !family.root_capture ? IncomingCells::kReject : IncomingCells::kConditional,
                   body_functions,module_evaluations,demands,{},phase->Locals().writes,array_source,guarded,
-                  for_of ? &*for_of : nullptr, nullptr, {}, deferred[i]);
+                  for_of ? &*for_of : nullptr, nullptr, {}, deferred[i], {}, guards);
               evaluation = Take<EvaluationPlan,EvaluationFailure>(std::move(rebuilt)); Account(evaluation);
               verify_deferred();
               // The semantic constant owner is unchanged; names/captures were

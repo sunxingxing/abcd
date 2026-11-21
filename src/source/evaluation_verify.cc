@@ -166,7 +166,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     if (plan.phis) Require(plan.phis->domain == (has_holes && flow == EvaluationFlow::kPhased
         ? PhiDomain::kHoleTransport : PhiDomain::kLanguage), Error::kOwnership);
-    Require(plan.receiver_guards.empty() || flow == EvaluationFlow::kNormal, Error::kOwnership);
     for (std::size_t i = 0; i < plan.receiver_guards.size(); ++i) {
       step(); const auto id = plan.receiver_guards[i];
       Require((i == 0 || plan.receiver_guards[i - 1] < id) && id.value < graph.ops.size(), Error::kOwnership);
