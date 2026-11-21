@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+const [decompiler, compiler] = process.argv.slice(2);
+const require = createRequire(import.meta.url);
+const fixtures = {
+  reexport: 'module.exports = require("./dependency");',
+  bindings: `
+    const original = exports;
+    const receiver = this;
+    exports.dependency = require("./dependency");
+    module.exports = { original, receiver, filename: __filename,
+      directory: __dirname, current: () => module.exports };
+    original.oldObjectOnly = true;
+  `,
+  caught: `
+    try { module.exports = require("./dependency"); }
+    catch (error) { module.exports = error; }
+  `,
+  detached: 'module.exports = function () { return this; };',
+};
+
+function verify(file, kind) {
+  const dependency = { dependency: true };
+  const failure = new Error("dependency");
+  const lookupFailure = new Error("Reflect.apply getter");
+  const trace = [];
+  const module = { exports: {} };
+  const filename = file;
+  const directory = dirname(file);
+  let throws = false;
+  let args;
+  function load(request) {
+    trace.push("require");
+    assert.equal(request, "./dependency");
+    if (throws) throw failure;
+    return dependency;
+  }
+  // Execute the artifact in a host with exactly the pinned wrapper arguments.
+  // A live getter tests the lookup's count and position before wrapper entry.
+  const execute = new Function("exports", "require", "module", "__filename",
+    "__dirname", readFileSync(file, "utf8"));
+  const descriptor = Object.getOwnPropertyDescriptor(Reflect, "apply");
+  const nativeApply = descriptor.value;
+  const run = () => {
+    trace.length = 0;
+    module.exports = {};
+    execute(module.exports, load, module, filename, directory);
+    return module.exports;
+  };
+  try {
+    Object.defineProperty(Reflect, "apply", { configurable: true, get() {
+      trace.push("get apply");
+      return function (wrapper, receiver, values) {
+        assert.equal(this, Reflect);
+        assert.equal(wrapper.length, 5);
+        assert.equal(receiver, module.exports);
+        assert.deepEqual(values, [receiver, load, module, filename, directory]);
+        args = values;
+        trace.push("apply");
+        return nativeApply(wrapper, receiver, values);
+      };
+    } });
+    const output = run();
+    if (kind === "bindings") {
+      assert.equal(output.original, args[0]);
+      assert.equal(output.receiver, args[0]);
+      assert.deepEqual(output.original, { dependency, oldObjectOnly: true });
+      assert.equal(output.filename, filename);
+      assert.equal(output.directory, directory);
+      assert.equal(output.current(), output);
+      module.exports = dependency;
+      assert.equal(output.current(), dependency);
+    } else if (kind === "detached") {
+      assert.equal(output(), undefined);
+      assert.equal(output.call(dependency), dependency);
+    } else {
+      assert.equal(output, dependency);
+    }
+    const expected = kind === "detached" ? ["get apply", "apply"]
+      : ["get apply", "apply", "require"];
+    assert.deepEqual(trace, expected);
+    throws = true;
+    if (kind === "caught") assert.equal(run(), failure);
+    if (kind === "reexport" || kind === "bindings")
+      assert.throws(run, error => error === failure);
+    assert.deepEqual(trace, expected);
+    Object.defineProperty(Reflect, "apply", { configurable: true, get() {
+      trace.push("get apply");
+      throw lookupFailure;
+    } });
+    assert.throws(run, error => error === lookupFailure);
+    assert.deepEqual(trace, ["get apply"]);
+    assert.deepEqual(module.exports, {});
+  } finally {
+    Object.defineProperty(Reflect, "apply", descriptor);
+  }
+}
+
+const scratch = mkdtempSync(join(tmpdir(), "abcd-commonjs-"));
+try {
+  for (const [kind, body] of Object.entries(fixtures)) {
+    const input = join(scratch, `${kind}.js`);
+    writeFileSync(input, `"use strict";\n${body}\n`);
+    for (const level of [0, 2]) {
+      const output = join(scratch, `${kind}-${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ["--commonjs", "--merge-abc", `--opt-level=${level}`,
+        "--extension=js", `--record-name=${kind}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--value-source"]);
+      const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_language === "javascript-commonjs");
+      assert.equal(record?.source_complete, true, JSON.stringify(records));
+      assert.match(record.source, /\.cjs$/);
+      const emitted = join(output, record.source);
+      execFileSync(process.execPath, ["--check", emitted]);
+      verify(emitted, kind);
+    }
+  }
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}

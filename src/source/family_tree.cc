@@ -113,9 +113,11 @@ class FamilyTrees {
                            ? &*function.Normal().values.environments
                            : nullptr),
               member.object_descriptors ? &*member.object_descriptors : nullptr));
-      if (modules_ && !modules_->ForOwner(file_, index_.methods[context.Position().value].owner_offset) &&
-          modules_->Attributes(file_, index_.methods[context.Position().value].owner_offset) && GlobalScripts(context.Identity().contract))
-        syntax.syntax.script_record = index_.methods[context.Position().value].owner_offset;
+      const auto record = index_.methods[context.Position().value].owner_offset;
+      const auto* attributes = modules_ ? modules_->Attributes(file_, record) : nullptr;
+      if (attributes && !attributes->module && !attributes->common_js.value_or(false) &&
+          GlobalScripts(context.Identity().contract))
+        syntax.syntax.script_record = record;
       Account(syntax);
       auto& normal_aliases = normal_aliases_[i];
       const ModuleAliases* aliases = phase ? phase->Phases().Modules() : nullptr;
@@ -206,7 +208,7 @@ class FamilyTrees {
       // statement sequence declares it; every other store must be dominated by
       // that declaration. Ordinary members only ever assign.
       std::vector<std::uint8_t> declares;
-      if (aliases && phase && i == 0 && context.EntryContext()) declares = EntryDeclarations(*phase, graph, *aliases);
+      if (aliases && phase && i == 0 && context.IsModuleEntry()) declares = EntryDeclarations(*phase, graph, *aliases);
       if (aliases) for (const auto& write : aliases->writes) {
         Step(1); Require(write.operation.value < syntax.operations.size() && !write.binding.initialize,
             FamilyTreeError::kModules);

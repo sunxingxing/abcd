@@ -427,15 +427,21 @@ int Export(const std::filesystem::path& input,
         if (const auto* ready =
                 std::get_if<source::RecordModuleContext>(&context)) {
           const auto module = ready->ForOwner(file, record.offset);
-          const bool script_entry = !module && source::GlobalScripts(identity.contract) &&
+          const auto* attributes = ready->Attributes(file, record.offset);
+          const bool common_js = attributes && attributes->common_js.value_or(false);
+          const bool script_entry = !module && !common_js && source::GlobalScripts(identity.contract) &&
               record.first_method <= index->methods.size() && record.method_count <= index->methods.size()-record.first_method &&
               std::any_of(index->methods.begin()+record.first_method,index->methods.begin()+record.first_method+record.method_count,
                   [](const auto& method){return method.name=="func_main_0";});
-          if (!module && !script_entry) {
+          if (!module && !script_entry && !common_js) {
             record_manifest["source_status"] =
                 static_cast<unsigned>(SourceStatus::kNoModule);
           } else {
-            if(script_entry){source_path=source_stem.string()+".js";record_manifest["planned_source"]=source_path;record_manifest["source_language"]="javascript-script";}
+            if (common_js || script_entry) {
+              source_path = source_stem.string() + (common_js ? ".cjs" : ".js");
+              record_manifest["planned_source"] = source_path;
+              record_manifest["source_language"] = common_js ? "javascript-commonjs" : "javascript-script";
+            }
             const bool arkts = module && std::find(module->request_phases.begin(), module->request_phases.end(),
                 abc::ModuleRequestPhase::kLazy) != module->request_phases.end();
             if (arkts) {

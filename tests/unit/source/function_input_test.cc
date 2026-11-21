@@ -770,8 +770,22 @@ void CreationEvaluation(bool pop) {
     test::Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(parent_values.graph, evaluation)) == EvaluationError::kOrder);
   }
 }
+void LoaderEntryOccurrence() {
+  const FunctionContext common_js(EntryTreeContext{
+      Identity(), {0}, kParent, Frame(), RecordEntryKind::kCommonJs});
+  const FunctionContext module(EntryTreeContext{Identity(), {0}, kParent, Frame()});
+  const auto body = test::Body({kFunction, 0, 0, 0, 0, kReturn});
+  const auto entry = std::get<FunctionInput>(FunctionInput::Build(
+      Identity(), kParent, kRecord, body, Frame(), InputCaptureMode::kConditional,
+      {}, &common_js));
+  test::Check(entry.MatchesOwner(common_js));
+  test::Check(!entry.MatchesOwner(module));
+  const auto creation = entry.Children().front();
+  test::Check(!entry.IsCreatorOf(common_js, kRecord, creation));
+  test::Check(!entry.IsCreatorOf(module, kRecord, creation));
+}
 }  // namespace
-int main() { StringCellDefault(); MethodCaptureCorrespondence();
+int main() { StringCellDefault(); MethodCaptureCorrespondence(); LoaderEntryOccurrence();
   for (const auto count : {0U, 1U, 2U, 200U, 201U}) Occurrences(count);
   for (const auto count : {1U, 2U, 200U, 201U}) DistinctCells(static_cast<std::uint8_t>(count));
   ForwardingAndChildren(); CarriedCaptureOwnership();

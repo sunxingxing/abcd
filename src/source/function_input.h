@@ -91,24 +91,12 @@ class FunctionInput {
  private:
   // Snapshot only validated occurrence context. No public setter may attach an
   // owner after domain verification. Class properties distinguish same-PC uses.
-  struct Owner {
-    abc::EntityOffset creator;
-    abc::CodeOffset pc;
-    std::optional<std::uint32_t> property;
-    CallableKind callable;
-    Strictness strictness;
-    abc::FrameLayout frame;
-    std::variant<analysis::FunctionCreation, analysis::ClassCreation,
-                 analysis::BufferedObjectCreation> creation;
-    bool operator==(const Owner&) const = default;
-  };
-  static Owner DescribeOwner(const FunctionContext& owner);
   friend struct InheritedModuleInput;
   FunctionInput(RouteInputIdentity identity, abc::EntityOffset method,
       abc::EntityOffset record, InputCaptureMode mode,
       analysis::SemanticMethod&& input, analysis::SemanticProof&& proof,
       std::vector<CaptureUse>&& captures, std::vector<InputCaptureAccess>&& accesses,
-      std::size_t allocated_bytes, std::optional<Owner> owner,
+      std::size_t allocated_bytes, std::optional<FunctionOccurrence> owner,
       std::vector<EntryModuleStore>&& stores, std::vector<InputModuleRead>&& modules,
       ModuleSlotSet entry_modules, std::vector<analysis::ModuleStateSnapshot>&& creations);
   RouteInputIdentity identity_;
@@ -120,7 +108,7 @@ class FunctionInput {
   std::vector<CaptureUse> captures_;
   std::vector<InputCaptureAccess> accesses_;
   std::size_t allocated_bytes_ = 0;
-  std::optional<Owner> owner_;
+  std::optional<FunctionOccurrence> owner_;
   std::vector<EntryModuleStore> module_stores_;
   // Conditional owner premises. Original store/read/creation identities are
   // retained for independent family publication; input admission is no receipt.

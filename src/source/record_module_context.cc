@@ -18,7 +18,7 @@ RecordModuleResult ReadRecordModuleContext(
   if (const auto* failure = std::get_if<abc::AttributeFailure>(&parsed))
     return RecordModuleFailure{*failure};
   const auto& attributes = std::get<abc::RecordAttributes>(parsed);
-  if (attributes.common_js && *attributes.common_js)
+  if (attributes.common_js.value_or(false) && attributes.module)
     return RecordModuleFailure{RecordModuleError::kCommonJs};
   if (!attributes.module)
     return RecordModuleContext(file, record.offset, {}, false, attributes);

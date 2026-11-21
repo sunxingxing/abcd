@@ -42,7 +42,7 @@ FunctionInput::FunctionInput(RouteInputIdentity identity, abc::EntityOffset meth
     abc::EntityOffset record, InputCaptureMode mode,
     analysis::SemanticMethod&& input, analysis::SemanticProof&& proof,
     std::vector<CaptureUse>&& captures, std::vector<InputCaptureAccess>&& accesses,
-    std::size_t allocated_bytes, std::optional<Owner> owner,
+    std::size_t allocated_bytes, std::optional<FunctionOccurrence> owner,
     std::vector<EntryModuleStore>&& stores, std::vector<InputModuleRead>&& modules,
     ModuleSlotSet entry_modules, std::vector<analysis::ModuleStateSnapshot>&& creations)
     : identity_(identity), method_(method), record_(record), mode_(mode),
@@ -74,44 +74,48 @@ bool FunctionInput::MatchesModuleCreation(const FunctionInput& parent, analysis:
       owner_->creator != parent.method_ || creation.value >= parent.input_.instructions.size() ||
       creation.value >= parent.proof_.environments.before.size() ||
       !parent.proof_.environments.before[creation.value]) return false;
-  const auto& instruction = parent.input_.instructions[creation.value];
-  if (owner_->pc != instruction.pc) return false;
-  return std::visit([&](const auto& expected) {
-    const auto* actual = std::get_if<std::decay_t<decltype(expected)>>(&instruction.operation);
-    return actual && *actual == expected;
-  }, owner_->creation);
+  return owner_->MatchesCreation(parent.input_.instructions[creation.value]);
 }
 
 bool FunctionInput::IsCreatorOf(const FunctionContext& child, abc::EntityOffset child_record,
     analysis::InstructionId creation) const {
-  const auto owner = DescribeOwner(child);
+  const auto owner = child.Occurrence();
   if (identity_ != child.Identity() || record_ != child_record || owner.creator != method_ ||
       creation.value >= input_.instructions.size() || creation.value >= proof_.environments.before.size() ||
       !proof_.environments.before[creation.value]) return false;
-  const auto& instruction = input_.instructions[creation.value];
-  if (instruction.pc != owner.pc) return false;
-  return std::visit([&](const auto& expected) {
-    const auto* actual = std::get_if<std::decay_t<decltype(expected)>>(&instruction.operation);
-    return actual && *actual == expected;
-  }, owner.creation);
+  return owner.MatchesCreation(input_.instructions[creation.value]);
 }
 
-FunctionInput::Owner FunctionInput::DescribeOwner(const FunctionContext& owner) {
-  if (const auto* site = owner.ClassSite())
-    return {site->creator, site->pc, site->property, owner.Callable(), owner.Mode(), owner.Frame(), site->creation};
-  if (const auto* site = owner.ConstructorSite())
-    return {site->creator, site->pc, {}, owner.Callable(), owner.Mode(), owner.Frame(), site->creation};
-  const auto* site = owner.CreationSite();
+bool FunctionOccurrence::MatchesCreation(const analysis::SemanticInstruction& instruction) const {
+  if (instruction.pc != pc) return false;
+  return std::visit([&](const auto& expected) {
+    using T = std::decay_t<decltype(expected)>;
+    if constexpr (std::is_same_v<T, RecordEntryKind>) return false;
+    else {
+      const auto* actual = std::get_if<T>(&instruction.operation);
+      return actual && *actual == expected;
+    }
+  }, creation);
+}
+
+FunctionOccurrence FunctionContext::Occurrence() const {
+  if (const auto* site = ClassSite())
+    return {site->creator, site->pc, site->property, Callable(), Mode(), Frame(), Length(), site->creation};
+  if (const auto* site = ConstructorSite())
+    return {site->creator, site->pc, {}, Callable(), Mode(), Frame(), Length(), site->creation};
+  if (const auto* entry = EntryContext())
+    return {entry->Target(), {}, {}, Callable(), Mode(), Frame(), Length(), entry->Kind()};
+  const auto* site = CreationSite();
   const auto property = site->property == analysis::kNoLiteralProperty
       ? std::nullopt : std::optional<std::uint32_t>{site->property};
   if (site->object_literal)
-    return {site->creator, site->pc, property, owner.Callable(), owner.Mode(), owner.Frame(),
+    return {site->creator, site->pc, property, Callable(), Mode(), Frame(), Length(),
             analysis::BufferedObjectCreation{*site->object_literal}};
-  return {site->creator, site->pc, property, owner.Callable(), owner.Mode(), owner.Frame(), site->creation};
+  return {site->creator, site->pc, property, Callable(), Mode(), Frame(), Length(), site->creation};
 }
 bool FunctionInput::MatchesOwner(const FunctionContext& owner) const {
   return owner_ && identity_ == owner.Identity() && method_ == owner.Target() &&
-      *owner_ == DescribeOwner(owner);
+      *owner_ == owner.Occurrence();
 }
 
 std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
@@ -124,7 +128,7 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
     if (!IsSourceContract(identity.contract)) return FunctionInputFailure{Error::kOwner};
     if (owner && (owner->Identity() != identity || owner->Target() != method ||
         owner->Frame() != frame)) return FunctionInputFailure{Error::kOwner};
-    const auto context = owner ? std::optional{DescribeOwner(*owner)} : std::nullopt;
+    const auto context = owner ? std::optional{owner->Occurrence()} : std::nullopt;
     auto receiver = analysis::FrameReceiver::kUnknown;
     if (owner) {
       switch (owner->Callable()) {
@@ -438,11 +442,11 @@ std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
 }
 
 bool InheritedModuleInput::Matches(const FunctionContext& owner, abc::EntityOffset child_record) const {
-  if (owner.Identity() != identity || child_record != record) return false;
+  if (owner.EntryContext() || owner.Identity() != identity || child_record != record) return false;
   return Origin(owner) == std::pair{creator, pc};
 }
 std::pair<abc::EntityOffset, abc::CodeOffset> InheritedModuleInput::Origin(const FunctionContext& owner) {
-  const auto described = FunctionInput::DescribeOwner(owner);
+  const auto described = owner.Occurrence();
   const auto* constructor = owner.ConstructorSite();
   return {described.creator,
           constructor ? constructor->original_pc.value_or(described.pc)
