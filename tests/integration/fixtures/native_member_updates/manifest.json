@@ -39,6 +39,26 @@
       "--source-file=catches.js",
       "--output=tests/integration/fixtures/native_member_updates/catches-default.abc",
       "tests/integration/fixtures/native_member_updates/catches.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=nativeMemberComposition",
+      "--source-file=composed.js",
+      "--opt-level=0",
+      "--output=tests/integration/fixtures/native_member_updates/composed-O0.abc",
+      "tests/integration/fixtures/native_member_updates/composed.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=nativeMemberComposition",
+      "--source-file=composed.js",
+      "--opt-level=2",
+      "--output=tests/integration/fixtures/native_member_updates/composed-O2.abc",
+      "tests/integration/fixtures/native_member_updates/composed.js"
     ]
   ],
   "fixtures": [
@@ -57,7 +77,10 @@
     "catches.js": "2090fab46110778c87ec32d66b3f0610fe616af93bcbc748820bcfbad2b99b65",
     "catches-default.abc": "3e38661f4a9c31d00f656508ff888cbfe1ac546c7e6d2626903f8e626e86c905",
     "catches-O0.abc": "8fc4eaaa7aa0d2883edd3dde16a47574f1752cce850a1e51676fcb97535b5edc",
-    "updates-default.abc": "fe8f95363038e914b1fb74b5e5916384bc3754720bcee44927a06229e45af02b"
+    "updates-default.abc": "fe8f95363038e914b1fb74b5e5916384bc3754720bcee44927a06229e45af02b",
+    "composed.js": "260734d02acbeb575de9b507bc2c1414d737b67a2e564c2ce95f00afa8bc392f",
+    "composed-O0.abc": "12009e57506b5095c91fcf653742f091b06e9e6cca1a3256e819ff697520bfcd",
+    "composed-O2.abc": "79afc7972c59486ccdaa8167f7a6f2630e7fcadf340dd4eaee6e8e291a1ee806"
   },
   "catch_fixtures": [
     {
@@ -69,6 +92,16 @@
       "mode": "default",
       "abc": "catches-default.abc",
       "publishes": true
+    }
+  ],
+  "composed_fixtures": [
+    {
+      "mode": "O0",
+      "abc": "composed-O0.abc"
+    },
+    {
+      "mode": "O2",
+      "abc": "composed-O2.abc"
     }
   ]
 }

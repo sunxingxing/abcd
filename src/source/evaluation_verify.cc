@@ -482,6 +482,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto cross = [&](std::size_t i) {
       return (i<MemberUpdates(plan).owned.size() && MemberUpdates(plan).owned[i]) || CrossEvaluationInline(graph, plan, analysis::OpId{static_cast<std::uint32_t>(i)});
     };
+    const auto skip_order = [&](std::uint32_t i) {
+      // Normal member updates consume their Set occurrence in the enclosing
+      // operand forest. Their independently checked internal ports retain
+      // their original order within that single expression evaluation.
+      return cross(i) && !(flow == EvaluationFlow::kNormal &&
+          MemberUpdateAt(plan, {i}));
+    };
     TreeCheckBudget sequence_budget({bytes, work});
     const EvaluationSequence sequence(graph, plan, sequence_budget);
     admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
@@ -736,7 +743,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                                    !module_index.peers.empty() && module_index.peers[expected_op()] &&
                                    (cross(module_index.peers[expected_op()]->value) ||
                                     BeforeLogicalFusion(graph, plan, module_index.peers[expected_op()]->value).kind == EvaluationKind::kNestedLiteral)) ||
-                                  cross(expected_op()) ||
+                                  skip_order(expected_op()) ||
                                   MemberUpdateIntrinsic(plan,{expected_op()}) || !sequence.Ordered(graph.ops[expected_op()]))) { step(); ++expected; }
       };
       for (auto cursor = next_op; cursor < end; ++cursor) {
@@ -815,7 +822,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             // consumer: a pure wrapper must not carry a closure past pop/push.
             if (CapturesEnvironment(op.operation))
               Require(environment_epochs[frame.op.value] == environment_epochs[i], Error::kOrder);
-            if (sequence.Ordered(op) && !cross(frame.op.value)) {
+            if (sequence.Ordered(op) && !skip_order(frame.op.value)) {
               skip_pure();
               Require(expected < end && expected_op() == frame.op.value, Error::kOrder);
               ++expected;

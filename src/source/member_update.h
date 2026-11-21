@@ -43,6 +43,7 @@ struct MemberUpdatePlan {
   std::vector<std::optional<analysis::OpId>> events;
   std::vector<std::optional<analysis::OpId>> results;
   std::vector<std::optional<analysis::UseId>> moves;
+  std::vector<std::optional<analysis::UseId>> reference_moves;
   std::vector<std::uint8_t> wires;
   std::vector<std::optional<analysis::OpId>> owned;
 };
