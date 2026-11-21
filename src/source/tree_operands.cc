@@ -1752,7 +1752,9 @@ class OperandCheck {
       // reference and RHS; fresh evaluation proof ties RHS to this SSA use.
       return;
     }
-    const auto resolved=ResolveEvaluationOperand(evaluation_,operand);
+    const auto alias = ResolveEvaluationOperand(evaluation_, operand);
+    const auto resolved = RepeatedLiteralOperand(graph_, evaluation_.literals ? &*evaluation_.literals : nullptr,
+        alias).value_or(alias);
     if (const auto* value = std::get_if<analysis::ValueId>(&resolved);
         value && !original_.enumeration_values.empty() && original_.enumeration_values[value->value]) {
       const auto member = *original_.enumeration_values[value->value];

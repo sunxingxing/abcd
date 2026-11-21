@@ -1,0 +1,87 @@
+{
+ "compiler": "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/shared_literal_immediates/shared-O0.abc",
+   "sha256": "ff4f84ae99e18cc36136a65e9e48e3b85fe46756d13e68aac091b7d982e9316f",
+   "source": "tests/fixtures/isa/shared_literal_immediates/shared.js",
+   "source_sha256": "8bc7438ae957ce326e0a3f76ea83940758286476934a0f15ac214aea879231ea",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=shared_literal_immediates/shared",
+    "--source-file=shared.js",
+    "--output=tests/fixtures/isa/shared_literal_immediates/shared-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/shared_literal_immediates/shared.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/shared_literal_immediates/shared-O2.abc",
+   "sha256": "2c51f7a352ccd9f45d5b958dc6eeb03a754a59b68fe4485659db1aee82372b62",
+   "source": "tests/fixtures/isa/shared_literal_immediates/shared.js",
+   "source_sha256": "8bc7438ae957ce326e0a3f76ea83940758286476934a0f15ac214aea879231ea",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=shared_literal_immediates/shared",
+    "--source-file=shared.js",
+    "--output=tests/fixtures/isa/shared_literal_immediates/shared-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/shared_literal_immediates/shared.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/shared_literal_immediates/shared-read-O2.abc",
+   "sha256": "26194c1c6826682309d8d12d7d0bcb12656a41ff835d998ed56830894c55d585",
+   "source": "tests/fixtures/isa/shared_literal_immediates/shared-read.js",
+   "source_sha256": "3334705d7a2dfa0563b7222fd3056d8cf089074d5b19ec994f53015fdfe947e3",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=shared_literal_immediates/shared-read",
+    "--source-file=shared-read.js",
+    "--output=tests/fixtures/isa/shared_literal_immediates/shared-read-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/shared_literal_immediates/shared-read.js"
+   ],
+   "expected_refusal": {
+    "causes": [
+     {
+      "domain": "abcd::source::EvaluationError",
+      "value": 2
+     },
+     {
+      "domain": "abcd::source::EvaluationObligation",
+      "value": 0
+     },
+     {
+      "domain": "abcd::source::LiteralError",
+      "value": 4
+     }
+    ],
+    "causes_truncated": false,
+    "class": "unproved",
+    "evaluation": {
+     "location": {
+      "method": 420
+     },
+     "obligation": 0,
+     "plan_cause": {
+      "domain": "LiteralError",
+      "value": 4
+     }
+    },
+    "method": 420,
+    "reason": "tree_stage"
+   }
+  }
+ ]
+}

@@ -1254,6 +1254,8 @@ class ForestBuilder {
     return Add(node.expression, node.origin);
   }
   ExprId Operand(const analysis::ValueOperand& operand, TreeOriginId origin) {
+    const auto resolved = ResolveEvaluationOperand(evaluation_, operand);
+    const auto repeated = RepeatedLiteralOperand(graph_, evaluation_.literals ? &*evaluation_.literals : nullptr, resolved);
     return std::visit([&](const auto& value) -> ExprId {
       using T = std::decay_t<decltype(value)>;
       if constexpr (std::is_same_v<T, analysis::IntegerLiteral>)
@@ -1311,7 +1313,7 @@ class ForestBuilder {
                 forest_.operations[result->op.value].has_value(), Error::kUnavailableValue);
         return *forest_.operations[result->op.value];
       }
-    }, ResolveEvaluationOperand(evaluation_, operand));
+    }, repeated.value_or(resolved));
   }
   ExprId Use(analysis::UseId use, TreeOriginId origin) {
     if (const auto assignment = AssignmentProducer(evaluation_, use)) {
