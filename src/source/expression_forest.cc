@@ -1119,8 +1119,11 @@ class ForestBuilder {
       const bool computed=std::holds_alternative<analysis::ValueComputedOwnWrite>(op.operation);
       const auto name = (spread || computed)?std::optional<NameId>{}:std::optional{std::get<NameId>(constants_.operations[id.value])};
       const TreeOriginId field_origin{op.origin.value};
-      const auto computed_key = computed ? std::optional{Operand(graph_.uses[op.first_use.value+1].operand, field_origin)} : std::nullopt;
-      auto value = Operand(graph_.uses[op.first_use.value + (computed ? 2 : 1)].operand, field_origin);
+      // A literal key/value is an original operand occurrence, just like a
+      // call argument. Its assigned snapshot belongs to that exact use.
+      const auto computed_key = computed
+          ? std::optional{Use({op.first_use.value + 1}, field_origin)} : std::nullopt;
+      auto value = Use({op.first_use.value + (computed ? 2U : 1U)}, field_origin);
       if(id.value<evaluation_.literal_fields.fields.size()) {
         const auto range=evaluation_.literal_fields.fields[id.value];
         for(std::size_t p=range.count;p;--p){

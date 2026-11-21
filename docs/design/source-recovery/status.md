@@ -1343,6 +1343,30 @@
   PC 77 的词法读取触发 `TreeCensusError::kOrphanExpression`，原始指令证据在
   `ordered-720-759/606-census/instructions.jsonl`。全量验收仍待执行。
 
+## 第 606 条的字面量操作数保存（2026-11-22）
+
+- `protobufjs/src/parse`（3864126）的方法 3864358 在 PC 89 调用解析首个
+  编号，并在 PC 94 写入数组。无 `to` 时，同一个值还要作为区间上界。
+  求值计划把 PC 89 的保存归给首个数组元素。字面量构树只生成了临时变量
+  读取，遗漏了保存本身，PC 77 的词法读取随其调用成为无归属表达式。
+- 字面量键和值复用调用参数的原始 `UseId` 降低机制。普通操作数、原位
+  初始化和真实边复制分别校验。原位保存必须匹配实际消费者、原表达式和
+  已证明的私有存储，边复制仍由原有 phi 与边对应证明约束。回归覆盖普通
+  数组、命名对象字段及直接调用对照。带 `try` 的编译变体仍有原有
+  `TreeSemanticError::kOperator` 拒绝，动态计算键在字面量命名证明另有缺口。
+- 三组 O0/O2 实编译样本完成 128 项 Node 差分，核对相同引用、短路、
+  getter 与调用顺序、接收者及异常身份。四个数组和命名字段样本在修复前
+  均重现无归属表达式。实际 `parse.cjs` 在受控 tokenizer 和依赖下验证
+  数字及名称保留项、扩展范围、边界与错误中止。定向 CTest 18/19，
+  `snapshot_optional_test` 的指令位置断言在同版本旧实现复现。
+- Release 前 759 条由 745 增至 746 条完整，9 条仅结构，4 条保留诊断。
+  原 745 份源码及两类位置表逐字节一致。证据位于 `ordered-720-759/606-census/`
+  的 `trace.log`、`use759-comparison.json`、`record-oracle.log`、
+  `final-ctest.log` 和 `old-snapshot-assert.log`。
+- 下一条为第 609 条 `protobufjs/src/root`（3866651），方法 3866882 当前
+  触发 `ExpressionError::kBinding`。原始指令位于
+  `ordered-720-759/609-expression/instructions.jsonl`。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配
