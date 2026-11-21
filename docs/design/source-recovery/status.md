@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 复合参数中的方法调用（2026-11-21）
+
+- 分阶段求值沿唯一真实消费把已验证的暂存字面量接入参数树。验证重建
+  每项原始事件的归属，再检查整棵参数树的左右求值顺序与异常状态。
+  构造函数取自模块绑定时，共同顺序检查同时消费原始读取和 guard，
+  保留读取时的构造函数身份。这一路径用于修复仍待恢复的调用引用。
+- 定向运行原 64 条记录和额外抽样的 24 条同类历史拒绝，完整输出由
+  44 条增至 48 条。原 44 份源码和位置表逐字节一致，26 份 mjs
+  通过 `node --check`。新增 DetailLoadDataViewModel、HUtil、
+  AuthCenter 和 CreateToAccountVM。
+- 原生定向回归 6/6，固定编译回归 40/40。新增
+  `phased_compound_call` 的 default 与 API12 default 各通过 180 项
+  原始和生成源码的 Node 行为对照。对照能检测三种错误，分别是方法
+  属性晚读、接收者丢失和过早读取模块构造函数。两种 O0 在 PC37
+  保留暂存索引字面量的有类型拒绝。
+- StockOneVideoPage 推进到方法 13017779 的求值内存额度，
+  `stock-method-budget.json` 显示未到打印阶段。GoodsFeedsTabListVModel
+  与 PocketListVModelV2 的同一调用拒绝可由 `sibling-call.js` 复现。
+  前一个参数的可选链与后一个构造参数各有控制流，前缀检查在后者
+  出现独立事件时提前拒绝，尚缺一次覆盖全部参数的共同顺序证明。
+- 证据在 `build/review/codex-array-continuation/`，含
+  `compound-module-targeted-comparison.json`、`fixed-compound-module.log`
+  和 `native-compound-module.log`。全量 big.abc、整语料、全量 RSS
+  与 Ark 设备验收仍暂停。
+
 ## 异常流数组中的嵌套字面量（2026-11-21）
 
 - 在分阶段求值计划中，按子字面量的唯一实际消费定位父属性的 RHS，
