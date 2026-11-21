@@ -166,9 +166,10 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClasses(
     }
     q.Require(projection.has_value() == plan.initialization_projection.has_value(), Error::kCreation);
     if (projection) {
-      q.Step(projection->owners.size() + projection->prototypes.size());
+      q.Step(projection->owners.size() + projection->prototypes.size() + projection->key_evaluations.size());
       q.Require(projection->owners == plan.initialization_projection->owners &&
-          projection->prototypes == plan.initialization_projection->prototypes, Error::kCreation);
+          projection->prototypes == plan.initialization_projection->prototypes &&
+          projection->key_evaluations == plan.initialization_projection->key_evaluations, Error::kCreation);
     }
     std::vector<analysis::OpId> seen;
     q.Reserve(seen, plan.tasks.size());

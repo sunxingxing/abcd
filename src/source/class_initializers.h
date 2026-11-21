@@ -55,6 +55,7 @@ struct ClassProjection {
   std::vector<analysis::OpId> prototypes;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  std::vector<ClassKeyEvaluation> key_evaluations;
 };
 [[nodiscard]] std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram&, std::span<const ClassInitializerCall>, analysis::SemanticBudget = {},

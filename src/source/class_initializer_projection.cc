@@ -50,6 +50,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     admit(member_projection.allocated_bytes, 1); step(member_projection.work);
     result.owners = std::move(member_projection.owners);
     result.prototypes = std::move(member_projection.prototypes);
+    result.key_evaluations = std::move(member_projection.key_evaluations);
     const auto finish = [&]() {
       if (!prototype_reads.empty()) {
         auto discovered = FindClassPrototypeReads(graph, budget);

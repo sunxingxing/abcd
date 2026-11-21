@@ -3,6 +3,7 @@
 #include "../../../src/source/class_definitions.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/evaluation_members.h"
+#include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/analysis/value_edits.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
@@ -14,6 +15,121 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 enum class AccessorCase { kValid, kWrongHome, kEscape, kNameFlag, kClassEscape, kPrototypeEscape, kBarrier, kUsedResult, kLaterClassUse, kLaterPrototypeUse, kPair, kEnvironment, kLaterBlock, kLaterPhi, kLaterLoop, kSplitInstall, kPureDiamond, kEffectDiamond, kPureLoop, kRepeatedInstall, kConditionalInstall, kBalancedEffects, kComputedPair };
 enum class StaticTail { kNone, kValid, kSplit, kBarrier, kEscape, kWrongReceiver };
+enum class KeyCase { kValid, kCopies, kBranchEffects, kLoop, kReversed, kObserved, kShared, kImplicit, kBypass, kProtected };
+ValueProgram ImportKeyPhases(const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame) {
+  const auto flowed = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
+  test::Check(std::holds_alternative<ExceptionFlow>(flowed));
+  const auto& flow = std::get<ExceptionFlow>(flowed);
+  IdfQuota quota{kDefaultSemanticWork};
+  const auto indexed = ExceptionSsa::Build(flow, frame.registers, quota);
+  test::Check(std::holds_alternative<ExceptionSsa>(indexed));
+  const auto& ssa = std::get<ExceptionSsa>(indexed);
+  const auto scopes = AnalyzeExceptionEnvironments(flow);
+  test::Check(std::holds_alternative<EnvironmentFlow>(scopes));
+  const auto types = ExceptionValueFlow::Build(flow, ssa, {}, quota, {}, PendingExceptionValues::kLanguage);
+  test::Check(std::holds_alternative<ExceptionValueFlow>(types));
+  const auto& facts = std::get<ExceptionValueFlow>(types);
+  // The VM-only Hole input denotes an absent heritage clause.
+  const auto verified = VerifyExceptionInputs(flow, ssa, std::get<EnvironmentFlow>(scopes), facts,
+      kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport);
+  test::Check(std::holds_alternative<ExceptionInputProof>(verified));
+  auto imported = ImportPhasedValues({flow, ssa, std::get<EnvironmentFlow>(scopes), facts, std::get<ExceptionInputProof>(verified), frame});
+  test::Check(std::holds_alternative<ValueProgram>(imported));
+  return std::get<ValueProgram>(std::move(imported));
+}
+std::uint64_t ComputedKeys(KeyCase change, unsigned classes = 1) {
+  std::vector<std::uint8_t> bytes;
+  const auto op = [&](abc::Opcode code, bool prefixed = false) {
+    const auto wire = static_cast<std::uint16_t>(code);
+    bytes.push_back(static_cast<std::uint8_t>(wire));
+    if (prefixed) bytes.push_back(static_cast<std::uint8_t>(wire >> 8));
+  };
+  const auto save = [&](std::uint8_t r) { op(abc::Opcode::kSTA_V8); bytes.push_back(r); };
+  const auto load = [&](std::uint8_t r) { op(abc::Opcode::kLDA_V8); bytes.push_back(r); };
+  op(abc::Opcode::kLDHOLE); save(0);
+  for (unsigned c = 0; c < classes; ++c) {
+    const auto start = bytes.size();
+    op(abc::Opcode::kLDTRUE);
+    op(abc::Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE, true); save(2);
+    if (change == KeyCase::kCopies) {
+      op(abc::Opcode::kJMP_IMM8); bytes.push_back(2);
+      load(2); save(4);
+    }
+    if (change == KeyCase::kObserved) {
+      op(abc::Opcode::kSTMODULEVAR_IMM8); bytes.push_back(0);
+    }
+    if (change == KeyCase::kBranchEffects || change == KeyCase::kBypass) {
+      load(5); op(abc::Opcode::kJEQZ_IMM8); bytes.push_back(3);
+      op(change == KeyCase::kBypass ? abc::Opcode::kRETURNUNDEFINED : abc::Opcode::kDEBUGGER);
+    }
+    op(abc::Opcode::kLDNULL);
+    if (change != KeyCase::kImplicit) op(abc::Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE, true);
+    save(3);
+    op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8);
+    bytes.insert(bytes.end(), {0, 7, 0, 9, 0, 0, 0, 0}); save(1);
+    const auto install = [&](std::uint8_t key) {
+      load(1); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8);
+      bytes.insert(bytes.end(), {0, 11, 0, 0});
+      op(abc::Opcode::kSTOWNBYVALUEWITHNAMESET_IMM8_V8_V8);
+      bytes.insert(bytes.end(), {0, 1, key});
+    };
+    install(change == KeyCase::kReversed ? 3 : change == KeyCase::kCopies ? 4 : 2);
+    install(change == KeyCase::kReversed || change == KeyCase::kShared ? 2 : 3);
+    if (change == KeyCase::kLoop) {
+      load(5);
+      const auto branch = bytes.size();
+      op(abc::Opcode::kJNEZ_IMM8);
+      bytes.push_back(static_cast<std::uint8_t>(-static_cast<int>(branch - start)));
+    }
+  }
+  load(1); op(abc::Opcode::kRETURN);
+  const auto throw_pc = static_cast<std::uint32_t>(bytes.size());
+  if (change == KeyCase::kProtected) op(abc::Opcode::kTHROW_PREF_NONE, true);
+  auto body = test::Body(bytes);
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5, 1, {}));
+  auto graph = [&] {
+    if (change == KeyCase::kProtected) {
+      abc::TryRegion region;
+      region.length = throw_pc;
+      region.handler_count = 1;
+      body.tries.push_back(region);
+      abc::CatchHandler handler;
+      handler.offset = {throw_pc};
+      handler.length = body.instructions.back().decoded.size;
+      body.handlers.push_back(handler);
+      return ImportKeyPhases(body, profile, frame);
+    }
+    const auto semantic = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, 6));
+    const auto input = std::get<SemanticProof>(VerifySemanticSource(body, semantic, 5, 1));
+    auto values = std::get<ValueProgram>(ImportNormalValues(body, semantic, input, frame));
+    test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(values, values.revision)));
+    return values;
+  }();
+  const auto found = FindClassDefinitions(graph);
+  test::Check(std::holds_alternative<ClassDefinitionSites>(found));
+  const auto& sites = std::get<ClassDefinitionSites>(found);
+  test::Check(sites.sites.size() == 2 * classes);
+  const auto projected = ProjectClassMembers(graph, {}, {}, sites.sites);
+  test::Check(std::holds_alternative<ClassProjection>(projected));
+  const auto& projection = std::get<ClassProjection>(projected);
+  const bool valid = change == KeyCase::kValid || change == KeyCase::kCopies ||
+      change == KeyCase::kBranchEffects || change == KeyCase::kLoop || change == KeyCase::kProtected;
+  test::Check(projection.key_evaluations.size() == (valid ? 2 * classes : 0));
+  for (std::size_t i = 0; i < projection.key_evaluations.size(); ++i) {
+    const auto& key = projection.key_evaluations[i];
+    test::Check(key.creation == sites.sites[i].creation && key.definition == sites.sites[i].definition);
+    test::Check(key.key == std::get<ComputedMemberKey>(sites.sites[i].key).use);
+    const auto& conversion = graph.ops[key.conversion.value];
+    test::Check(key.input == conversion.first_use && !projection.owners[key.conversion.value]);
+    test::Check(std::get<ValueUnary>(conversion.operation).op == UnaryOperator::kToPropertyKey);
+    if (change == KeyCase::kProtected) {
+      test::Check(key.phases && key.phases->handler && key.phases->handler->dispatch.handler_pc.value == throw_pc);
+      test::Check(graph.phases[key.phases->commit.value].phase == ExceptionPhase::kCommit);
+    } else test::Check(!key.phases);
+  }
+  return projection.work;
+}
 void MixedMembers() {
   std::vector<std::uint8_t> bytes;
   const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
@@ -583,6 +699,16 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
 }
 }
 int main(int argc, char** argv) {
+  if (argc == 1) {
+    for (const auto change : {KeyCase::kCopies, KeyCase::kBranchEffects, KeyCase::kLoop, KeyCase::kReversed,
+        KeyCase::kObserved, KeyCase::kShared, KeyCase::kImplicit, KeyCase::kBypass, KeyCase::kProtected}) ComputedKeys(change);
+    std::uint64_t previous = 0;
+    for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+      const auto work = ComputedKeys(KeyCase::kValid, count);
+      if (count >= 201) test::Check(work < 3 * previous);
+      previous = work;
+    }
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--object-definitions") {
     MixedMembers();
     for (const bool buffered : {false, true})

@@ -54,6 +54,22 @@ struct MemberDefinitionSites {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
+struct ClassKeyPhases {
+  analysis::WorkBlockId commit;
+  std::optional<analysis::ValueHandler> handler;
+  bool operator==(const ClassKeyPhases&) const = default;
+};
+// An explicit VM conversion with one observable use by its member install.
+// Ordered by class creation and member order. This is original-graph evidence;
+// the source expression still must preserve operand effects and catch state.
+struct ClassKeyEvaluation {
+  analysis::OpId creation, definition, conversion;
+  analysis::UseId key, input;
+  // Absent on a normal projection, where the original cleanup proof remains
+  // the authority on dispatch. A phased exit with no handler propagates.
+  std::optional<ClassKeyPhases> phases;
+  bool operator==(const ClassKeyEvaluation&) const = default;
+};
 // Retain the serialized diagnostic domain used by existing class callers.
 enum class ClassDefinitionError : std::uint8_t { kInput, kFlow, kResourceLimit, kWorkLimit };
 
@@ -74,6 +90,7 @@ struct MemberDefinitionProjection {
   std::vector<analysis::OpId> prototypes;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  std::vector<ClassKeyEvaluation> key_evaluations;
 };
 // Proves a closed, unobserved allocation-to-installation effect corridor on
 // fresh ordinary objects, rederiving supplied sites. No class private-cell,

@@ -8,6 +8,7 @@
 #include <tuple>
 #include "cell_evaluation.h"
 #include "class_definitions.h"
+#include "class_key_evaluations.h"
 #include "class_prototype.h"
 #include "class_self_order.h"
 #include "effect_order.h"
@@ -316,6 +317,11 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       for (std::size_t i = 0; i < keys.size(); ++i) { step(); require(keys[i].rank == i, Error::kFlow); }
       for (const auto& entry : entries) {
         step(); if (entry.removed) result.owners[entry.operation.value] = entry.creation;
+      }
+      if (!computed_homes.empty()) {
+        auto proved = ProveClassKeyEvaluations(graph, requested, identities.canonical, order, budget);
+        if (const auto* error = std::get_if<Error>(&proved)) return *error;
+        result.key_evaluations = std::get<std::vector<ClassKeyEvaluation>>(std::move(proved));
       }
     }
     const auto owner = [&](std::size_t i) {
