@@ -590,7 +590,8 @@ class FamilyTrees {
                                           array_source, guarded,
                                           for_of ? &*for_of : nullptr,
                                           phase->SelfOrder(),
-                                          phase->Phases().Classes().definitions, deferred[i], object_definitions, guards)
+                                          phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
+                                          control.forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression)
               : BuildEvaluationPlan(
                     graph, left_,
                     i == 0 && !family.root_capture
@@ -697,7 +698,8 @@ class FamilyTrees {
               auto rebuilt = BuildPhasedEvaluationPlan(graph,left_,
                   i == 0 && !family.root_capture ? IncomingCells::kReject : IncomingCells::kConditional,
                   body_functions,module_evaluations,demands,{},phase->Locals().writes,array_source,guarded,
-                  for_of ? &*for_of : nullptr, nullptr, {}, deferred[i], {}, guards);
+                  for_of ? &*for_of : nullptr, nullptr, {}, deferred[i], {}, guards,
+                  phase->Phases().Control().forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression);
               evaluation = Take<EvaluationPlan,EvaluationFailure>(std::move(rebuilt)); Account(evaluation);
               verify_deferred();
               // The semantic constant owner is unchanged; names/captures were

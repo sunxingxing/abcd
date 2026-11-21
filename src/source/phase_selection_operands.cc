@@ -1367,6 +1367,9 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
   plan.phase_selections = std::move(operands);
 }
 void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  // Forward labels own the transfers and their edge copies. Retain them
+  // until control can expose a nested expression region with the same owners.
+  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return;
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
   if (regions.empty()) return;
   OperandSelections proof(graph, plan, budget, regions);
@@ -1387,6 +1390,7 @@ static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::option
 bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<std::optional<WorkBlockId>> joins, std::span<const OpId> suffix_calls,
     std::span<const OpId> earlier_operands) {
+  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
   Require(!joins.empty());
   IncludeSealedJoins(plan, joins, budget);
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
@@ -1421,6 +1425,7 @@ bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
   return true;
 }
 void BuildComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return;
   auto joins = IndexComposedArgumentJoins(graph, plan, budget);
   if (!joins.empty()) AdoptComposedSelectionOperands(graph, plan, budget, joins, {}, {});
 }
@@ -1449,6 +1454,7 @@ static bool RetainSealedSelections(const EvaluationPlan& plan,
 // only an identical result up to each selection's execution owner, which
 // legitimately moves to the composed root; then adopt those owners.
 bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return plan.phase_selections.empty();
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
   OperandSelections proof(graph, plan, budget, regions);
   std::vector<std::optional<WorkBlockId>> joins;
@@ -1473,6 +1479,8 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
   return true;
 }
 void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  Require(plan.phase_selection_placement == PhaseSelectionPlacement::kExpression ||
+      (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements && plan.phase_selections.empty()));
   Require(plan.logical_values.empty() || plan.logical_values.size() == graph.values.size());
   {
     std::vector<ValueId> saved;
