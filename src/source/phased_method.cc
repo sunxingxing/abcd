@@ -925,7 +925,10 @@ std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::E
     const auto* aliases = body.Modules();
     const auto for_of=body.ForOfInput();
     auto evaluated = BuildPhasedEvaluationPlan(body.Graph(), quota.Remaining(), IncomingCells::kReject, {},
-        aliases ? std::span<const ModuleEvaluation>(aliases->evaluations) : std::span<const ModuleEvaluation>{},{},{},analysis::ClosureWrites::kUnknown,{},{},for_of?&*for_of:nullptr);
+        aliases ? std::span<const ModuleEvaluation>(aliases->evaluations) : std::span<const ModuleEvaluation>{},
+        {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, for_of ? &*for_of : nullptr,
+        nullptr, {}, {}, {}, {},
+        body.Control().forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression);
     if (auto* failure = std::get_if<EvaluationFailure>(&evaluated)) {
       failure->evaluation.location.method = body.Target();
       if (failure->kind == EvaluationError::kResourceLimit) return Error::kResourceLimit;

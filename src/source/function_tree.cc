@@ -43,6 +43,7 @@ struct ChildLink { StmtId statement; std::optional<std::size_t> next; };
 struct BlockDraft {
   StmtId statement;
   ScopeId scope;
+  ScopeId activation;
   std::optional<std::size_t> first;
   std::optional<std::size_t> last;
   std::uint32_t count = 0;
@@ -406,10 +407,12 @@ class TreeBuilder {
       while (next && next != task.stop) {
         Step();
         const auto& region = control_.nodes[next->value];
+        const auto following = enumeration_ && enumeration_->continuations[next->value] ?
+            enumeration_->continuations[next->value]->next : region.next;
         if (enumeration_ && next->value < exceptions_->control.units.size()) {
           if (const auto* source = std::get_if<TryControlUnit>(&exceptions_->control.units[next->value]);
               source && enumeration_->forwarded_regions[source->region.value]) {
-            next = enumeration_->continuations[next->value]->next;
+            next = following;
             continue;
           }
         }
@@ -431,7 +434,15 @@ class TreeBuilder {
           next=entry_break ? std::nullopt : region.next;continue;
         }
         if (std::holds_alternative<ControlForward>(region.synthetic)) { next = region.next; continue; }
-        if (std::holds_alternative<RegionControl>(region.synthetic) || std::holds_alternative<RegionTransfer>(region.synthetic)) EmitRegion(region,task.draft);
+        if (std::holds_alternative<RegionControl>(region.synthetic) || std::holds_alternative<RegionTransfer>(region.synthetic)) {
+          // A native acquisition can be inside a label whose continuation
+          // owns the loop. Visit that label before the continuation.
+          const bool resume = (enumeration_ || iteration_) &&
+              std::holds_alternative<RegionControl>(region.synthetic) && following && following != task.stop;
+          if (resume) tasks_.push_back({*following, task.draft, task.stop});
+          EmitRegion(region, task.draft);
+          if (resume) { next = task.stop; break; }
+        }
         else if (!std::holds_alternative<std::monostate>(region.synthetic)) EmitLoop(*next, region, task.draft);
         else if (exceptions_) EmitExceptionUnit(*next, task.draft);
         else EmitBlock(region, task.draft, false, forward_prefixes_.empty()?0:forward_prefixes_[region.block.value].value_or(0));
@@ -455,7 +466,7 @@ class TreeBuilder {
             }
           }
         }
-        next = enumeration_ && enumeration_->continuations[next->value] ? enumeration_->continuations[next->value]->next : region.next;
+        next = following;
       }
       Require(!task.stop || next == task.stop, Error::kControl);
     }
@@ -1211,10 +1222,10 @@ class TreeBuilder {
     tree_.statements.push_back({std::move(statement), origin});
     return id;
   }
-  std::size_t Block(ScopeId scope, TreeOriginId origin) {
+  std::size_t Block(ScopeId scope, TreeOriginId origin, std::optional<ScopeId> activation = {}) {
     const auto id = Statement(BlockStmt{scope, 0, 0}, origin);
     Require(drafts_.size() < drafts_.capacity(), Error::kResourceLimit);
-    drafts_.push_back({id, scope, {}, {}, 0});
+    drafts_.push_back({id, scope, activation.value_or(scope), {}, {}, 0});
     return drafts_.size() - 1;
   }
   std::size_t Arm(std::size_t parent, TreeOriginId origin,
@@ -2355,8 +2366,9 @@ class TreeBuilder {
     return *IterationStatement(i);
   }
   void EmitIterationLoop(std::uint32_t i, std::size_t parent, ControlId body) {
-    Require(iteration_drafts_[i] && iteration_parents_[i] == parent && IterationStatement(i),
+    Require(iteration_drafts_[i] && iteration_parents_[i] && IterationStatement(i),
         Error::kControl);
+    PlaceNativeLoop(*iteration_parents_[i], parent, exhaustion_drafts_[i].value_or(*iteration_drafts_[i]));
     const auto& exits = iteration_->exit_copies;
     const auto first = exits.First(i), end = exits.First(i + 1);
     auto target = parent;
@@ -2442,6 +2454,13 @@ class TreeBuilder {
     Require(loops_[loop.value].has_value(), Error::kControl);
     tree_.operations.push_back({op, *loops_[loop.value]});
   }
+  void PlaceNativeLoop(std::size_t acquisition, std::size_t wrapper, std::size_t body) {
+    // Protocol analysis proves the acquisition-to-first-step order and the
+    // copy/exception consumers retain the raw sites. Only the stackifier's
+    // labelled blocks are transparent for the syntax parent's placement.
+    Require(drafts_[acquisition].activation == drafts_[wrapper].activation, Error::kControl);
+    tree_.scopes[drafts_[body].scope.value].parent = drafts_[wrapper].scope;
+  }
   void EmitRegion(const ControlNode& node,std::size_t draft) {
     Require(control_.forward_regions != nullptr,Error::kControl);
     if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic); !exceptions_ && wrapper &&
@@ -2458,7 +2477,7 @@ class TreeBuilder {
           region.target ? std::optional{ControlId{region.target->value}} : std::nullopt});
       const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
       tree_.scopes.push_back({ScopeKind::kBlock,drafts_[draft].scope});
-      const auto body=Block(scope,origin);
+      const auto body=Block(scope,origin,drafts_[draft].activation);
       Require(!regions_[wrapper->scope.value],Error::kControl);
       regions_[wrapper->scope.value]=drafts_[body].statement;
       Append(draft,drafts_[body].statement);tasks_.push_back({region.body,body});return;
@@ -2492,7 +2511,8 @@ class TreeBuilder {
       if (enumeration_ && enumeration_->wrappers[wrapper->loop.value]) {
         Require(!carried_ || carried_->LoopCells(wrapper->loop).empty(), Error::kBinding);
         const auto i = *enumeration_->wrappers[wrapper->loop.value];
-        Require(enumeration_drafts_[i].has_value() && enumeration_parents_[i] == draft, Error::kControl);
+        Require(enumeration_drafts_[i] && enumeration_parents_[i], Error::kControl);
+        PlaceNativeLoop(*enumeration_parents_[i], draft, *enumeration_drafts_[i]);
         Append(draft, *loops_[wrapper->loop.value]);
         if (enumeration_->loops[i].exhaustion_only) EmitEdge(evaluation_.for_in->loops[i].done_edge, draft);
         tasks_.push_back({loop.body, *enumeration_drafts_[i]}); return;

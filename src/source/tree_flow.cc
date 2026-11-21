@@ -287,7 +287,10 @@ class FlowCheck {
       budget_.Array(enumeration_scopes_, enumeration_->loops.size());
       budget_.Array(flow_.enumerations, enumeration_->loops.size());
       budget_.Array(flow_.enumeration_controls,flow_.controls.size());
+      AccountForwardedHandlerControls();
     }
+    if (control_.forward_regions && (enumeration_ || iteration_))
+      budget_.Array(forward_activations_, tree_.scopes.size());
     edges_.emplace(graph_, evaluation_, tree_, flow_, declared_, assigned_, budget_, sequences_,
         iteration_ ? &iteration_->exit_copies : nullptr);
     IndexPlacements();
@@ -311,9 +314,12 @@ class FlowCheck {
       const auto& block = sequences_.Block(region.block);
       auto child = region.first_child;
       std::optional<ControlId> cursor = region.entry;
+      bool suspended = false;
       while (cursor && cursor != region.stop) {
         budget_.Step();
         const auto& node = control_.nodes[cursor->value];
+        const auto following = enumeration_ && enumeration_->continuations[cursor->value] ?
+            enumeration_->continuations[cursor->value]->next : node.next;
         if (exceptions_ && std::holds_alternative<std::monostate>(node.synthetic)) {
           const auto& unit = exceptions_->control.units[cursor->value];
           if(const auto* close=std::get_if<ProtocolCloseUnit>(&unit)) {
@@ -343,14 +349,14 @@ class FlowCheck {
           }
           if (const auto* region = std::get_if<TryControlUnit>(&unit)) {
             if (enumeration_ && enumeration_->forwarded_regions[region->region.value]) {
-              cursor = enumeration_->continuations[cursor->value]->next; continue;
+              cursor = following; continue;
             }
             Try(region->region, block, child, pending);
             cursor = node.next;
             continue;
           }
           if (std::holds_alternative<TryExitUnit>(unit)) {
-            cursor = enumeration_ && enumeration_->continuations[cursor->value] ? enumeration_->continuations[cursor->value]->next : node.next;
+            cursor = following;
             continue;
           }
           const auto original = std::get<PhaseControlUnit>(unit).block;
@@ -381,7 +387,9 @@ class FlowCheck {
           cursor=entry_break ? std::nullopt : node.next;continue;
         }
         if(std::holds_alternative<RegionControl>(node.synthetic) || std::holds_alternative<RegionTransfer>(node.synthetic)) {
-          Region(*cursor,region.block,child,pending);cursor=node.next;continue;
+          suspended = Region(*cursor, region, following, child, pending);
+          if (suspended) break;
+          cursor=following;continue;
         }
         if (!std::holds_alternative<std::monostate>(node.synthetic)) {
           if(const auto* scope=std::get_if<IteratorScopeControl>(&node.synthetic)) {
@@ -401,7 +409,7 @@ class FlowCheck {
             const auto statement = *enumeration_statements_[i];
             const auto& syntax = std::get<ForInStmt>(tree_.statements[statement.value].statement);
             Require(child < block.child_count && sequences_.Child(block.first_child + child++) == statement &&
-                enumeration_scopes_[i] == block.scope, Error::kSequence);
+                enumeration_scopes_[i] == NativeActivation(block.scope), Error::kSequence);
             if (enumeration_->loops[i].exhaustion_only) edges_->Consume(evaluation_.for_in->loops[i].done_edge, block, child);
             const auto offset = cursor->value - flow_.first_control.value;
             flow_.enumeration_controls[offset] = EnumerationControl::kLoop;
@@ -449,8 +457,9 @@ class FlowCheck {
             continue;
           }
         }
-        cursor = enumeration_ && enumeration_->continuations[cursor->value] ? enumeration_->continuations[cursor->value]->next : node.next;
+        cursor = following;
       }
+      if (suspended) continue;
       Require(!region.stop || cursor == region.stop, Error::kControl);
       Require(child == block.child_count, Error::kSequence);
     }
@@ -1986,7 +1995,7 @@ class FlowCheck {
       const auto& symbol=tree_.symbols[syntax.target.value];
       Require(symbol.kind==BindingKind::kCompilerTemporary && symbol.declaration==DeclarationKind::kLet && symbol.scope==tree_.body_scope && symbol.temporary==TemporaryReason::kEnumerationKey && declared_[syntax.target.value] && !assigned_[syntax.target.value],Error::kSnapshot);
       assigned_[syntax.target.value]=1;flow_.snapshots[evaluation_.for_of->identity.loops[i].value.value]=syntax.target;
-      iteration_scopes_[i]=block.scope;flow_.for_of->statements[i]=statement;
+      iteration_scopes_[i]=NativeActivation(block.scope);flow_.for_of->statements[i]=statement;
       if(view.loop){Require(!loops_[view.loop->value],Error::kControl);loops_[view.loop->value]=statement;}
       else Require(iteration_->single_pass && std::holds_alternative<SinglePassIteratorScope>(view.scope),Error::kControl);
       const auto operand=ResolveEvaluationOperand(evaluation_,graph_.uses[view.iterable.value].operand);
@@ -2006,7 +2015,7 @@ class FlowCheck {
   }
   void IterationLoop(std::uint32_t i, ControlId control, ControlId body,
       const BlockStmt& block, std::uint32_t& child, std::size_t& pending) {
-    Require(iteration_statements_[i] && iteration_scopes_[i]==block.scope &&
+    Require(iteration_statements_[i] && iteration_scopes_[i]==NativeActivation(block.scope) &&
         child<block.child_count, Error::kSequence);
     const auto statement = *iteration_statements_[i];
     const auto& node = tree_.statements[statement.value];
@@ -2066,7 +2075,10 @@ class FlowCheck {
     const auto kind = graph_.edges[edge.value].kind;
     Require(kind == analysis::FlowEdgeKind::kTaken || kind == analysis::FlowEdgeKind::kFallthrough,
         Error::kControl);
-    const auto arm = kind == analysis::FlowEdgeKind::kTaken ? decision.arms->taken : decision.arms->fallthrough;
+    const auto direct = kind == analysis::FlowEdgeKind::kTaken ? decision.arms->taken : decision.arms->fallthrough;
+    // An adjacent successor falls through to next in a forward layout.
+    // Its placed original edge must still be exactly the exhaustion edge.
+    const auto arm = direct ? direct : control_.forward_regions ? decision.next : std::nullopt;
     if (!arm) return;
     const auto* transfer = std::get_if<LoopTransfer>(&control_.nodes[arm->value].synthetic);
     if (!transfer) return;
@@ -2074,13 +2086,33 @@ class FlowCheck {
     // current loop or re-enter an enclosing loop. Attribute only this arm's
     // transfer to exhaustion; explicit jumps in the body still own syntax.
     const auto* source = std::get_if<analysis::EdgeId>(&transfer->source);
-    Require(source && source->value < exceptions_->control.arcs.size() &&
-        exceptions_->control.arcs[source->value].edge == edge &&
-        arm->value >= flow_.first_control.value && arm->value - flow_.first_control.value < controls.size(),
+    Require(source && source->value < exceptions_->control.arcs.size(), Error::kControl);
+    if (exceptions_->control.arcs[source->value].edge != edge) {
+      Require(!direct, Error::kControl);
+      return;
+    }
+    Require(arm->value >= flow_.first_control.value && arm->value - flow_.first_control.value < controls.size(),
         Error::kControl);
     auto& owner = controls[arm->value - flow_.first_control.value];
     Require(!owner, Error::kControl);
     owner = EnumerationControl::kExhausted;
+  }
+  void AccountForwardedHandlerControls() {
+    if (!control_.forward_regions) return;
+    const auto& units = exceptions_->control.units;
+    for (auto i = flow_.first_control.value; i < control_.nodes.size(); ++i) {
+      budget_.Step();
+      const auto& node = control_.nodes[i];
+      if (!std::holds_alternative<RegionControl>(node.synthetic) &&
+          !std::holds_alternative<RegionTransfer>(node.synthetic)) continue;
+      Require(node.block.value < units.size(), Error::kControl);
+      const auto* phase = std::get_if<PhaseControlUnit>(&units[node.block.value]);
+      if (!phase || !enumeration_->forwarded_blocks[phase->block.value]) continue;
+      // The verified same-payload handler owns these original phases;
+      // its stackifier scaffolding has no separate source event.
+      if (flow_.inactive_controls.empty()) budget_.Array(flow_.inactive_controls, flow_.controls.size());
+      flow_.inactive_controls[i - flow_.first_control.value] = 1;
+    }
   }
   void Enumeration(analysis::OpId id, const BlockStmt& block, std::uint32_t& child, bool commit) {
     const auto member = *evaluation_.for_in->operations[id.value];
@@ -2095,7 +2127,7 @@ class FlowCheck {
       Require(symbol.kind == BindingKind::kCompilerTemporary && symbol.declaration == DeclarationKind::kLet &&
           symbol.scope == tree_.body_scope && symbol.temporary == TemporaryReason::kEnumerationKey &&
           declared_[key.value] && !assigned_[key.value], Error::kSnapshot);
-      assigned_[key.value] = 1; enumeration_scopes_[member.loop] = block.scope;
+      assigned_[key.value] = 1; enumeration_scopes_[member.loop] = NativeActivation(block.scope);
       flow_.enumerations[member.loop] = {event, statement, syntax.object, key, block.scope,
           enumeration_->loops[member.loop].acquisition, event.key.success, event.key.exhausted};
       const auto loop = enumeration_->loops[member.loop].loop;
@@ -2252,7 +2284,12 @@ class FlowCheck {
           }
         }
   }
-  void Region(ControlId id,StmtId parent,std::uint32_t& child,std::size_t& pending) {
+  ScopeId NativeActivation(ScopeId scope) const {
+    return forward_activations_.empty() ? scope : forward_activations_[scope.value].value_or(scope);
+  }
+  bool Region(ControlId id, TreeRegion task, std::optional<ControlId> following,
+      std::uint32_t& child, std::size_t& pending) {
+    const auto parent = task.block;
     const auto& block=sequences_.Block(parent);const auto& control=control_.nodes[id.value];
     Require(control_.forward_regions != nullptr,Error::kControl);
     if(const auto* wrapper=std::get_if<RegionControl>(&control.synthetic); !exceptions_ && wrapper &&
@@ -2268,6 +2305,7 @@ class FlowCheck {
     const auto& syntax=tree_.statements[statement.value];const auto& node=control_.nodes[id.value];
     Require(id.value>=flow_.first_control.value && syntax.origin.value<tree_.origins.size(),Error::kControl);
     const auto offset=id.value-flow_.first_control.value;
+    Require(flow_.inactive_controls.empty() || !flow_.inactive_controls[offset], Error::kControl);
     flow_.controls[offset]=syntax.origin;flow_.control_statements[offset]=statement;
     const auto& origin=tree_.origins[syntax.origin.value];
     if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic)) {
@@ -2277,7 +2315,17 @@ class FlowCheck {
       Require(std::holds_alternative<BlockStmt>(syntax.statement) && source && source->entry==ControlId{node.block.value} &&
           source->target==target && !regions_[wrapper->scope.value],Error::kPlacement);
       regions_[wrapper->scope.value]=statement;
-      Require(pending<tasks_.size(),Error::kResourceLimit);tasks_[pending++]={region.body,statement,0};return;
+      const bool resume = !forward_activations_.empty() && following && following != task.stop;
+      if (!forward_activations_.empty()) {
+        const auto scope = sequences_.Block(statement).scope;
+        Require(scope.value < forward_activations_.size() && !forward_activations_[scope.value], Error::kControl);
+        forward_activations_[scope.value] = NativeActivation(block.scope);
+      }
+      if (resume) {
+        Require(pending < tasks_.size(), Error::kResourceLimit);
+        tasks_[pending++] = {*following, parent, child, task.stop};
+      }
+      Require(pending<tasks_.size(),Error::kResourceLimit);tasks_[pending++]={region.body,statement,0};return resume;
     }
     const auto& transfer=std::get<RegionTransfer>(node.synthetic);
     const auto* jump=std::get_if<BreakStmt>(&syntax.statement);
@@ -2296,6 +2344,7 @@ class FlowCheck {
       const auto* source=std::get_if<LoopOrigin>(&origin);
       Require(source && source->header==std::get<LoopOrigin>(*expected).header,Error::kPlacement);
     }
+    return false;
   }
   void Loop(ControlId id, const BlockStmt& block, std::uint32_t& child,
       std::size_t& pending) {
@@ -2839,6 +2888,7 @@ class FlowCheck {
   std::optional<ForInEmissionView> enumeration_;
   std::vector<std::optional<StmtId>> enumeration_statements_;
   std::vector<std::optional<ScopeId>> enumeration_scopes_;
+  std::vector<std::optional<ScopeId>> forward_activations_;
   // Per deferred cell: original allocation block. Narrowing additionally
   // checks the independently derived private scope on either route.
   std::vector<std::optional<StmtId>> deferred_blocks_;

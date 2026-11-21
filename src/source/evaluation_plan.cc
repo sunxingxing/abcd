@@ -55,6 +55,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const ForOfEvaluationInput* for_of = nullptr,
     const DerivedNativeProtocol* derived = nullptr,
     PhasePrefixDomain phased_prefixes = PhasePrefixDomain::kPredicate,
+    PhaseSelectionPlacement selection_placement = PhaseSelectionPlacement::kExpression,
     ExceptionStageDomain staging = ExceptionStageDomain::kOriginal,
     std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
     bool postfix = false, bool* postfix_marked = nullptr,
@@ -102,6 +103,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     EvaluationPlan plan{graph.revision, graph.cfg_revision, {}};
     plan.flow = flow;
     plan.phase_prefix_domain = phased_prefixes;
+    plan.phase_selection_placement = selection_placement;
     plan.exception_stage_domain = staging;
     plan.call_spread_contract = array_source.contract;
     bool has_notification=false, has_template=false;
@@ -1086,6 +1088,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     const ForOfEvaluationInput* for_of = nullptr,
     const DerivedNativeProtocol* derived = nullptr,
     PhasePrefixDomain phased_prefixes = PhasePrefixDomain::kPredicate,
+    PhaseSelectionPlacement selection_placement = PhaseSelectionPlacement::kExpression,
     ExceptionStageDomain staging = ExceptionStageDomain::kOriginal,
     std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
     std::span<const CellStorage> binding_demands = {}) {
@@ -1124,7 +1127,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
-      &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise, postfix, &marked, {}, &unplaced);
+      &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
+      &cost, &precise, postfix, &marked, {}, &unplaced);
   std::uint64_t used = 0, attempts = 1;
   for (bool skip = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
@@ -1146,7 +1150,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
         graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
         demands, initializers, closure_writes, definitions, receiver_guards,
         entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
-        &proposed, guarded, for_of, derived, phased_prefixes, staging, &cost, &precise,
+        &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
         retry, retry ? &marked : nullptr, retry ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{});
     if (!retry) break;
   }
@@ -1167,7 +1171,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
-      guarded, for_of, derived, phased_prefixes, staging, &cost, &precise);
+      guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise);
   if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
@@ -1248,7 +1252,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationPlan(
       graph, declarations, object_definitions, budget, incoming, functions, modules, EvaluationFlow::kNormal,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, self_order, prototype_reads, arrays, {}, nullptr, derived, PhasePrefixDomain::kPredicate,
-      ExceptionStageDomain::kOriginal, nullptr, nullptr, binding_demands);
+      PhaseSelectionPlacement::kExpression, ExceptionStageDomain::kOriginal, nullptr, nullptr, binding_demands);
 }
 std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget, IncomingCells incoming,
@@ -1257,7 +1261,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const ClassSelfOrder* self_order, std::span<const ClassDefinitionSite> definitions,
     std::span<const DeferredCellInitialization> declarations,
     std::span<const MemberDefinitionSite> object_definitions,
-    std::span<const analysis::OpId> receiver_guards) {
+    std::span<const analysis::OpId> receiver_guards,
+    PhaseSelectionPlacement selection_placement) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   auto remaining = budget;
   {
@@ -1265,7 +1270,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     auto original = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
         EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
         self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kPredicate,
-        ExceptionStageDomain::kOriginal, &original_work);
+        selection_placement, ExceptionStageDomain::kOriginal, &original_work);
     auto* plan = std::get_if<EvaluationPlan>(&original);
     if (!plan) {
       const auto& error = std::get<EvaluationFailure>(original);
@@ -1298,7 +1303,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   }
   auto expanded = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
       EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
-      self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection);
+      self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement);
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
   if (!prior) return expanded;
   if (prior->work > remaining.work) return Error::kWorkLimit;
@@ -1334,7 +1339,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   auto staged = BuildEvaluation(graph, declarations, object_definitions, {remaining.bytes - prior->allocated_bytes, allowance},
       incoming, functions, modules, EvaluationFlow::kPhased, demands, initializers,
       closure_writes, definitions, receiver_guards, {}, self_order, {}, arrays, guarded, for_of, nullptr,
-      PhasePrefixDomain::kSelection, ExceptionStageDomain::kUniform, &stage_work, &exact_stage_cost);
+      PhasePrefixDomain::kSelection, selection_placement, ExceptionStageDomain::kUniform, &stage_work, &exact_stage_cost);
   if (auto* plan = std::get_if<EvaluationPlan>(&staged)) {
     plan->work = budget.work - remaining.work + plan->work * 2;
     return FinishResultSavedEvaluation(graph, std::move(*plan), {budget.bytes - prior->allocated_bytes, budget.work}, for_of);
