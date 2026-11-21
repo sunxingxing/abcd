@@ -5,30 +5,6 @@
 
 #include "original_flow.h"
 namespace abcd::source {
-const analysis::EnvironmentReset* RenewalDeclaration(
-    const analysis::ValueProgram& graph, const AllocatedCell& cell,
-    analysis::OpId store) {
-  const auto& owner = graph.environment_renewal;
-  if (!owner || !owner->flow || store.value >= graph.ops.size() ||
-      cell.allocation.value >= graph.ops.size())
-    return nullptr;
-  const auto& proof = owner->proof;
-  const auto site =
-      graph.origins[graph.ops[store.value].origin.value].site.value;
-  if (site >= proof.initializers.size() || !proof.initializers[site])
-    return nullptr;
-  const auto& reset = proof.resets[*proof.initializers[site]];
-  if (reset.family.value >= proof.allocations.size() ||
-      cell.slot.value != reset.slot)
-    return nullptr;
-  const auto allocation =
-      owner->flow->nodes[proof.allocations[reset.family.value].instruction]
-          .instruction.value;
-  if (graph.origins[graph.ops[cell.allocation.value].origin.value].site.value !=
-      allocation)
-    return nullptr;
-  return &reset;
-}
 void VerifyRenewalInput(const analysis::ValueProgram& graph,
                         TreeCheckBudget& budget) {
   if (!graph.environment_renewal) return;

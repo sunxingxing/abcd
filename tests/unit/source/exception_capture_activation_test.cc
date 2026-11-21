@@ -157,6 +157,15 @@ void Native(unsigned width, bool copies, bool repeat = false) {
   const DeferredCellInitialization requests[] = {deferred, conflicting};
   const auto fresh_bytes = evaluation.allocated_bytes;
   std::optional<std::size_t> rejected;
+  auto carried = evaluation;
+  carried.cells.renewals.push_back({{0}, {0}, {0}, CarriedCellBinding{{0}}});
+  // Defer-to-store is valid for the input cell but cannot stand in for a
+  // generation that inherits a value. Rejection leaves the plan unchanged.
+  test::Check(!MarkDeferredCells(graph, carried, {&deferred, 1}, {}, &rejected));
+  test::Check(rejected == 0 && carried.deferred.empty() &&
+              carried.allocated_bytes == fresh_bytes);
+  test::Check(std::get<CellError>(VerifyPhasedCellPlan(
+      graph, *evaluation.environments, carried.cells)) == CellError::kCoverage);
   test::Check(!MarkDeferredCells(graph, evaluation, requests, {}, &rejected));
   test::Check(rejected == 1 && evaluation.deferred.empty() &&
               evaluation.allocated_bytes == fresh_bytes);

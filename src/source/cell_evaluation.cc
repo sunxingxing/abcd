@@ -193,6 +193,11 @@ std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& gra
     if (work >= budget.work) return fail(Error::kWorkLimit);
     if (entry.cell.value >= merged.size()) return {};
     ++work;
+    if (!cells.cells.renewals.empty()) {
+      work += 1 + std::bit_width(cells.cells.renewals.size());
+      const auto* renewal = FindRenewedCell(cells.cells, entry.cell);
+      if (renewal && std::holds_alternative<CarriedCellBinding>(renewal->binding)) return {};
+    }
     // Several proofs may name one declaration. Only the same store can own it.
     auto& slot = merged[entry.cell.value];
     if (slot) { if (*slot != entry.store) return {}; continue; }
@@ -258,24 +263,15 @@ std::variant<std::uint64_t, CellEvaluationError> VerifyEvaluation(
       TreeCheckBudget check(quota.Remaining());
       VerifyRenewalInput(graph, check);
       quota.Step(check.Work());
-      const auto& owner = *graph.environment_renewal;
-      for (const auto& reset : owner.proof.resets) {
-        quota.Step(1 + std::bit_width(plan.cells.cells.size()));
-        const auto allocation =
-            owner.flow
-                ->nodes[owner.proof.allocations[reset.family.value].instruction]
-                .instruction;
-        const auto init =
-            owner.flow->nodes[reset.initializer.value].instruction;
-        if (!graph.input.sites[allocation.value] ||
-            !graph.input.sites[init.value])
-          throw Error::kCells;
-        const auto cell = FindCell(
-            plan.cells,
-            AllocatedCell{*graph.input.sites[allocation.value], {reset.slot}});
-        if (!cell || cell->value >= plan.deferred.size() ||
-            plan.deferred[cell->value] != graph.input.sites[init.value])
+      for (const auto& renewal : plan.cells.renewals) {
+        quota.Step(1);
+        const auto declaration = renewal.cell.value < plan.deferred.size()
+            ? plan.deferred[renewal.cell.value] : std::nullopt;
+        if (const auto* reset = std::get_if<ResetCellBinding>(&renewal.binding)) {
+          if (declaration != reset->initializer) throw Error::kInitialization;
+        } else if (declaration) {
           throw Error::kInitialization;
+        }
       }
     }
     Identities(graph, plan.cells, plan.incoming, quota, failure);
@@ -325,27 +321,16 @@ std::variant<CellEvaluation, CellEvaluationError> BuildEvaluation(
                           quota.Work(),
                           std::move(topology),
                           std::move(identities)};
-    if (graph.environment_renewal) {
-      const auto& owner = *graph.environment_renewal;
+    if (!result.cells.renewals.empty()) {
       quota.Admit(result.cells.cells.size() *
                   sizeof(std::optional<analysis::OpId>));
       result.deferred.resize(result.cells.cells.size());
-      for (const auto& reset : owner.proof.resets) {
-        quota.Step(1 + std::bit_width(result.cells.cells.size()));
-        const auto allocation =
-            owner.flow
-                ->nodes[owner.proof.allocations[reset.family.value].instruction]
-                .instruction;
-        const auto init =
-            owner.flow->nodes[reset.initializer.value].instruction;
-        if (!graph.input.sites[allocation.value] ||
-            !graph.input.sites[init.value])
-          throw Error::kCells;
-        const auto cell = FindCell(
-            result.cells,
-            AllocatedCell{*graph.input.sites[allocation.value], {reset.slot}});
-        if (!cell) throw Error::kCells;
-        result.deferred[cell->value] = *graph.input.sites[init.value];
+      quota.Admit((result.deferred.capacity() - result.deferred.size()) *
+                  sizeof(std::optional<analysis::OpId>));
+      for (const auto& renewal : result.cells.renewals) {
+        quota.Step(1);
+        if (const auto* reset = std::get_if<ResetCellBinding>(&renewal.binding))
+          result.deferred[renewal.cell.value] = reset->initializer;
       }
       result.allocated_bytes +=
           result.deferred.capacity() * sizeof(result.deferred[0]);

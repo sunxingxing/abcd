@@ -1,4 +1,5 @@
 #include "cell_plan.h"
+#include "abcd/analysis/environment_renewal.h"
 #include "function_object.h"
 
 #include <algorithm>
@@ -105,6 +106,11 @@ std::optional<CellId> FindCell(const CellPlan& plan, const CellStorage& storage)
   if (found == plan.cells.end() || Key(found->storage) != Key(storage)) return {};
   return CellId{static_cast<std::uint32_t>(found - plan.cells.begin())};
 }
+const RenewedCellBinding* FindRenewedCell(const CellPlan& plan, CellId cell) {
+  const auto it = std::lower_bound(plan.renewals.begin(), plan.renewals.end(), cell,
+      [](const RenewedCellBinding& row, CellId key) { return row.cell < key; });
+  return it != plan.renewals.end() && it->cell == cell ? &*it : nullptr;
+}
 std::optional<CellId> FindDemandCell(const analysis::ValueProgram& graph,
     const analysis::ValueEnvironments& environments, const CellPlan& plan, const CellDemand& demand) {
   if (demand.creation.value >= graph.ops.size() || demand.creation.value >= environments.flow.before.size() ||
@@ -124,6 +130,54 @@ std::optional<CellId> FindDemandCell(const analysis::ValueProgram& graph,
 }
 
 namespace {
+template <class Visit>
+void RenewalBindings(const analysis::ValueProgram& graph, const CellPlan& plan,
+                     Quota& quota, Visit visit) {
+  if (!graph.environment_renewal) return;
+  const auto& owner = *graph.environment_renewal;
+  const auto& proof = owner.proof;
+  const auto op_at = [&](analysis::ExceptionNodeId phase) {
+    Require(owner.flow && phase.value < owner.flow->nodes.size(), Error::kEnvironment);
+    const auto instruction = owner.flow->nodes[phase.value].instruction;
+    Require(instruction.value < graph.input.sites.size(), Error::kEnvironment);
+    const auto op = graph.input.sites[instruction.value];
+    Require(op && op->value < graph.ops.size(), Error::kEnvironment);
+    const auto& operation = graph.ops[op->value];
+    Require(operation.life == analysis::ValueLife::kLive &&
+                operation.origin.value < graph.origins.size() &&
+                graph.origins[operation.origin.value].site.value == instruction.value,
+            Error::kEnvironment);
+    return *op;
+  };
+  const auto cell_at = [&](analysis::EnvironmentId family, analysis::LexicalSlot slot) {
+    quota.Step(1 + std::bit_width(plan.cells.size()));
+    Require(family.value < proof.allocations.size() && family.value < plan.allocations.size(), Error::kStorage);
+    const auto& physical = proof.allocations[family.value];
+    const auto allocation = op_at({physical.instruction});
+    Require(physical.environment == family && plan.allocations[family.value] == allocation, Error::kStorage);
+    const auto cell = FindCell(plan, AllocatedCell{allocation, slot});
+    Require(cell.has_value(), Error::kStorage);
+    return *cell;
+  };
+  for (const auto& reset : proof.resets) {
+    const auto cell = cell_at(reset.family, {reset.slot});
+    const auto initializer = op_at(reset.initializer);
+    Require(plan.operations[initializer.value] == cell, Error::kAccess);
+    Require(Kind(graph.ops[initializer.value]) == CellAccessKind::kStore, Error::kAccess);
+    visit(RenewedCellBinding{cell, reset.family, {reset.slot}, ResetCellBinding{initializer}});
+  }
+  for (const auto& carry : proof.carries) {
+    const auto cell = cell_at(carry.family, {carry.slot});
+    visit(RenewedCellBinding{cell, carry.family, {carry.slot}, CarriedCellBinding{carry.reset_witness}});
+  }
+}
+
+std::size_t RenewalBindingCount(const analysis::ValueProgram& graph) {
+  if (!graph.environment_renewal) return 0;
+  const auto& proof = graph.environment_renewal->proof;
+  return proof.resets.size() + proof.carries.size();
+}
+
 std::variant<std::uint64_t, CellError> VerifyPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     const CellPlan& plan, analysis::SemanticBudget budget, CellFlow flow) {
@@ -193,6 +247,16 @@ std::variant<std::uint64_t, CellError> VerifyPlan(
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       quota.Step(); Require(plan.operations[i].has_value() == (seen[i] != 0), Error::kCoverage);
     }
+    Require(plan.renewals.size() == RenewalBindingCount(graph), Error::kCoverage);
+    for (std::size_t i = 1; i < plan.renewals.size(); ++i) {
+      quota.Step();
+      Require(plan.renewals[i - 1].cell < plan.renewals[i].cell, Error::kStorage);
+    }
+    RenewalBindings(graph, plan, quota, [&](const RenewedCellBinding& expected) {
+      quota.Step(1 + std::bit_width(plan.renewals.size()));
+      const auto* actual = FindRenewedCell(plan, expected.cell);
+      Require(actual && *actual == expected, Error::kStorage);
+    });
     return quota.Work();
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -257,12 +321,22 @@ std::variant<CellPlan, CellError> BuildPlan(
       plan.operations[candidate.access->operation.value] = CellId{static_cast<std::uint32_t>(count - 1)};
     }
     plan.allocations = std::move(allocations);
+    quota.Size(plan.renewals, RenewalBindingCount(graph));
+    std::size_t renewal = 0;
+    RenewalBindings(graph, plan, quota, [&](RenewedCellBinding binding) {
+      plan.renewals[renewal++] = std::move(binding);
+    });
+    std::sort(plan.renewals.begin(), plan.renewals.end(), [&](const auto& a, const auto& b) {
+      quota.Step();
+      return a.cell < b.cell;
+    });
     const auto checked = VerifyPlan(graph, environments, plan, quota.Remaining(), flow);
     if (const auto* error = std::get_if<Error>(&checked)) return *error;
     quota.Step(std::get<std::uint64_t>(checked));
     plan.allocated_bytes = sizeof(plan) + plan.cells.capacity() * sizeof(Cell) +
         plan.accesses.capacity() * sizeof(CellAccess) + plan.operations.capacity() * sizeof(std::optional<CellId>) +
-        plan.allocations.capacity() * sizeof(analysis::OpId) + plan.demands.capacity() * sizeof(CellDemand) + plan.entry_demands.capacity() * sizeof(IncomingCell) + plan.binding_demands.capacity() * sizeof(CellStorage);
+        plan.allocations.capacity() * sizeof(analysis::OpId) + plan.demands.capacity() * sizeof(CellDemand) + plan.entry_demands.capacity() * sizeof(IncomingCell) + plan.binding_demands.capacity() * sizeof(CellStorage) +
+        plan.renewals.capacity() * sizeof(RenewedCellBinding);
     plan.work = quota.Work(); return plan;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
