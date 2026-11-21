@@ -133,6 +133,24 @@ class ClassFamilyInputs {
       Step();
       nested.roots.push_back(inputs_[i]);
     }
+    if (count) {
+      const auto size = inputs_.size();
+      Admit(size, sizeof(std::uint64_t));
+      nested.owner_counts.resize(size);
+      Admit(nested.owner_counts.capacity() - size, sizeof(std::uint64_t));
+      // Children are recorded after their creator. Each function consumes
+      // one owner, and each child contributes its entire subtree once.
+      for (auto i = size; i-- > 0;) {
+        Step();
+        auto& owners = nested.owner_counts[i];
+        owners += inputs_[i].family.members.size();
+        Require(owners <= std::uint64_t{UINT32_MAX} + 1, Error::kResourceLimit);
+        if (const auto& parent = inputs_[i].parent) {
+          Require(parent->family < i, Error::kOccurrence);
+          nested.owner_counts[parent->family] += owners;
+        }
+      }
+    }
     nested.plans = std::move(plans_);
     nested.creators = std::move(creators_);
     return nested;
@@ -199,7 +217,7 @@ class ClassFamilyInputs {
       Admit(prepared.allocated_bytes, 1); Step(prepared.work);
       Admit(1, sizeof(CreatorClasses));
       auto plan = std::make_unique<CreatorClasses>(std::move(discovered));
-      Append(creators_, ClassSelfNestedCreator{family_id, static_cast<std::uint32_t>(m), graph, *plan});
+      Append(creators_, ClassSelfNestedCreator{family_id, static_cast<std::uint32_t>(m), graph, *plan, inputs_.size()});
       for (auto& task : plan->tasks) {
         Step(); next_owner_ = task.owners->end;
         for (auto& body : task.preparation->bodies) {

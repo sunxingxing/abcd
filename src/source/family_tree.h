@@ -23,6 +23,7 @@ struct ExternalFamilyCapture {
   const CaptureStorage* storage = nullptr;
   std::shared_ptr<const ClassInnerScopeProof> class_inner;
   std::uint32_t class_family = 0;
+  std::u16string_view class_name;
 };
 enum class FamilyTreeError : std::uint8_t {
   kContext, kParent, kModules, kResourceLimit, kWorkLimit, kDeferredCell
@@ -70,6 +71,8 @@ class FamilyTreeInput {
   FamilyTreeInput(FamilyTreeInput&&) noexcept;
   ~FamilyTreeInput();
   std::size_t OwnerCount() const;
+  std::variant<FamilyCellCost, FamilyTreeFailure> PlaceClassOwners(
+      FunctionOwnerId, DescendantClasses&&, analysis::SemanticBudget);
   FamilyTreeInput& operator=(FamilyTreeInput&&) noexcept = delete;
   const FileFamily& Input() const { return family_; }
   std::variant<FamilyCellCost, FamilyTreeFailure> RebindRequirements(
@@ -144,6 +147,6 @@ class FamilyTreeInput {
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     FileFamily&, FamilyMember, const ClassInitializerFamilyRoot&,
     analysis::SemanticBudget, const RecordModuleContext*, ModuleOwnerId,
-    const abc::MethodLookup&, const GlobalScope*);
+    const abc::MethodLookup&, const GlobalScope*, DescendantClasses* = nullptr);
 }  // namespace abcd::source
 #endif

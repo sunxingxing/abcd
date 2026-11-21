@@ -25,6 +25,7 @@ struct FamilyDestination {
   const ClassCaptureDestination* enclosure = nullptr;
   std::shared_ptr<const ClassInnerScopeProof> class_inner;
   std::uint32_t class_family = 0;
+  std::u16string_view class_name;
 };
 enum class FamilyPrepareError : std::uint8_t {
   kStrictness, kCallable, kModules, kAbi, kFileChanged, kResourceLimit, kWorkLimit,
@@ -66,6 +67,9 @@ class FamilyPreparation {
   std::span<const CaptureUse> RootUses() const { return input_.Input().members.front().function.Capture().Input().Captures(); }
   std::size_t MemberCount() const { return input_.Input().members.size(); }
   std::size_t OwnerCount() const { return input_.OwnerCount(); }
+  std::optional<std::uint32_t> ClassSelfFamily() const { return class_self_family_; }
+  std::variant<FamilyCellCost, FamilyTreeFailure> PlaceClassOwners(
+      FunctionOwnerId, DescendantClasses&&, std::optional<std::uint32_t>, analysis::SemanticBudget);
   std::size_t AllocatedBytes() const { return bytes_; }
   std::uint64_t Work() const { return work_; }
  private:
@@ -75,6 +79,7 @@ class FamilyPreparation {
       : root_(std::move(root)), input_(std::move(input)), recovery_(recovery), bytes_(bytes), work_(work) {}
   FunctionContext root_;
   FamilyTreeInput input_;
+  std::optional<std::uint32_t> class_self_family_;
   RecoveryMode recovery_;
   std::size_t bytes_;
   std::uint64_t work_;

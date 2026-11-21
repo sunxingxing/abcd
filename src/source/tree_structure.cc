@@ -958,9 +958,11 @@ class StructureCheck {
       for (const auto& alias : root.captures) {
         budget_.Step(); RequireTree(alias.target.owner == tree_.owner, Error::kBinding);
         if (root.symbols[alias.symbol.value].kind == BindingKind::kClassInner) {
-          RequireTree(root.class_scope && definition.class_self && definition.class_self->certificate &&
-              root.class_scope->SameClass(*definition.class_self->certificate), Error::kBinding);
-          continue; // Original transport is checked by CaptureTree, not a source cache reference.
+          RequireTree(root.class_scope && alias.target.symbol.value < tree_.symbols.size(), Error::kBinding);
+          if (definition.class_self && definition.class_self->certificate &&
+              root.class_scope->SameClass(*definition.class_self->certificate))
+            continue; // This class supplies its own lexical class name.
+          RequireTree(root.class_scope->Inherits(tree_, tree_.symbols[alias.target.symbol.value]), Error::kBinding);
         }
         scopes_.Reference(alias.target.symbol);
       }

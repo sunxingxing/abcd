@@ -17,14 +17,17 @@ class ClassSelfNestedCreator {
   auto Key() const { return std::pair{family_, member_}; }
   const analysis::ValueProgram& Graph() const { return *graph_; }
   const CreatorClasses& Plan() const { return *plan_; }
+  CreatorClasses& Plan() { return *plan_; }
+  std::size_t FirstRoot() const { return first_root_; }
  private:
   friend class ClassFamilyInputs;
   ClassSelfNestedCreator(std::uint32_t family, std::uint32_t member, const analysis::ValueProgram& graph,
-                        CreatorClasses& plan)
-      : family_(family), member_(member), graph_(&graph), plan_(&plan) {}
+                        CreatorClasses& plan, std::size_t first_root)
+      : family_(family), member_(member), graph_(&graph), plan_(&plan), first_root_(first_root) {}
   std::uint32_t family_, member_;
   const analysis::ValueProgram* graph_;
   CreatorClasses* plan_;
+  std::size_t first_root_;
 };
 struct ClassSelfFamilyParent {
   std::uint32_t family, member;

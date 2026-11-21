@@ -398,8 +398,10 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       }
     if (initializer) {
       const auto self = creator.Self();
-      result.initializer_owners = self && self->initialization.Evidence().call == *initializer
-          ? self->initializer_family.members.size() : 1;
+      const auto initializer_owners = self && self->initialization.Evidence().call == *initializer
+          ? self->InitializerOwners() : 1;
+      if (initializer_owners > SIZE_MAX) throw ClassTreeFailure{Error::kResourceLimit};
+      result.initializer_owners = static_cast<std::size_t>(initializer_owners);
       if (!result.initializer_owners || result.next_owner > UINT32_MAX ||
           result.initializer_owners > std::uint64_t{UINT32_MAX} + 1 - result.next_owner)
         throw ClassTreeFailure{Error::kResourceLimit};
@@ -475,15 +477,24 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       auto& input = preparation->bodies[prepared_body++];
       if (auto* failure = std::get_if<FamilyPrepareFailure>(&input)) return *failure;
       auto target = destination();
+      auto& body = std::get<FamilyPreparation>(input);
       if (tree.class_self && tree.class_self->certificate) {
         target.class_inner = tree.class_self->certificate;
         // The certificate's family zero is the initializer; preparation owns
         // constructor/literal/accessor occurrences in this same verified order.
         target.class_family = static_cast<std::uint32_t>(prepared_body);
+        target.class_name = tree.name;
+      } else if (auto family = body.ClassSelfFamily()) {
+        if (!parent || !parent->tree.class_inner || !parent->tree.class_scope ||
+            parent->tree.class_inner->name.value >= parent->tree.names.size())
+          throw ClassTreeFailure{Error::kCreation};
+        target.class_inner = parent->tree.class_scope;
+        target.class_family = *family;
+        target.class_name = parent->tree.names[parent->tree.class_inner->name.value];
       }
       return PreparedFamily::Finish(
           file, header, index, lookup,
-          std::get<FamilyPreparation>(std::move(input)), target, budget,
+          std::move(body), target, budget,
           creator, creator_storage);
     };
     std::optional<ParentModuleInput> modules;

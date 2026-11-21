@@ -92,6 +92,11 @@ bool ClassInnerScopeProof::SameClass(const ClassInnerScopeProof& other) const {
   return identity_ == other.identity_ && creator_ == other.creator_ &&
          Scope().binding == other.Scope().binding && &Scope() == &other.Scope();
 }
+bool ClassInnerScopeProof::Inherits(const FunctionTree& parent, const TreeSymbol& source) const {
+  return parent.class_scope && parent.class_inner && SameClass(*parent.class_scope) &&
+         source.kind == BindingKind::kClassInner && source.scope == parent.class_inner->scope &&
+         source.name == parent.class_inner->name;
+}
 bool ClassInnerScopeProof::NeedsSelfBinding(TreeCheckBudget& q) const {
   const auto owner = std::pair{owner_.family, owner_.member};
   const auto& requirements = Scope().requirements;
