@@ -2,6 +2,7 @@
 #include "selection_scope.h"
 #include <algorithm>
 #include <bit>
+#include <tuple>
 
 #include "../analysis/value_flow.h"
 #include "evaluation_aliases.h"
@@ -123,6 +124,11 @@ class OperandSelections {
     UseId input;
     std::optional<OpId> transport;
     bool saved = false;
+  };
+  struct Group {
+    std::size_t first, end;
+    std::optional<std::size_t> parent, child, sibling;
+    std::optional<OpId> execution;
   };
   // `(a || b)?.c`: the value is read only by the pure tests of the selection
   // starting at its join and by the member access on that selection's guarded
@@ -293,6 +299,7 @@ class OperandSelections {
   std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions,
       std::span<const std::optional<WorkBlockId>> argument_joins = {}) {
     regions_ = regions; headers_.clear();
+    prefix_calls_.clear();
     budget_.Array(selection_branches_, graph_.ops.size());
     budget_.Array(chained_join_, graph_.ops.size());
     budget_.Array(chain_prefix_, graph_.ops.size());
@@ -326,13 +333,8 @@ class OperandSelections {
     budget_.Admit(publication_groups.capacity() - regions.size(), sizeof(std::size_t));
     budget_.Admit(regions.size(), sizeof(PhaseSelectionOperand)); selected.reserve(regions.size());
     budget_.Admit(selected.capacity() - regions.size(), sizeof(PhaseSelectionOperand));
-    struct Group {
-      std::size_t first, end;
-      std::optional<std::size_t> parent, child, sibling;
-      std::optional<OpId> execution;
-    };
     std::vector<Group> groups;
-    std::vector<std::optional<std::size_t>> branches;
+    std::vector<std::optional<std::size_t>> branches, calls;
     std::vector<std::size_t> queue;
     budget_.Array(branches, graph_.ops.size()); budget_.Array(queue, operands.size());
     budget_.Admit(operands.size(), sizeof(Group)); groups.reserve(operands.size());
@@ -348,6 +350,12 @@ class OperandSelections {
           branches[condition.branch.value] = groups.size();
         }
       }
+      const auto consumer = operands[first].consumer;
+      if (plan_.operations[consumer.value].kind == EvaluationKind::kRoot &&
+          std::holds_alternative<ValueInvoke>(graph_.ops[consumer.value].operation)) {
+        if (calls.empty()) budget_.Array(calls, graph_.ops.size());
+        calls[consumer.value] = groups.size();
+      }
       groups.push_back({first, end}); first = end;
     }
     std::size_t begin = 0, finish = 0;
@@ -357,6 +365,19 @@ class OperandSelections {
       if (group.parent) {
         group.sibling = groups[*group.parent].child; groups[*group.parent].child = i;
       } else queue[finish++] = i;
+    }
+    if (!calls.empty()) {
+      // The inner call completes before the enclosing selection acquires its
+      // result. Dominance order visits each independent prefix before its
+      // consumer, independent of block layout and operation storage order.
+      const auto& dom = Availability();
+      const auto position = [&](std::size_t group) {
+        const auto& op = graph_.ops[operands[groups[group].first].consumer.value];
+        return std::tuple{dom.nodes[op.block.value].begin, op.order, group};
+      };
+      std::sort(queue.begin(), queue.begin() + finish, [&](auto a, auto b) {
+        budget_.Step(); return position(a) < position(b);
+      });
     }
     std::vector<std::optional<std::size_t>> region_indices;
     std::vector<std::size_t> nested;
@@ -417,7 +438,15 @@ class OperandSelections {
       if (!complete) { selected.resize(base); publication_groups.resize(base); }
       else {
         group.execution = execution;
-        if (std::holds_alternative<PhaseCallReference>(selected[base].owner)) Ancestors(selected[base]);
+        if (const auto* reference = std::get_if<PhaseCallReference>(&selected[base].owner)) {
+          Ancestors(selected[base]);
+          if (!calls.empty() && calls[reference->call.value]) {
+            if (prefix_calls_.empty()) budget_.Array(prefix_calls_, graph_.ops.size());
+            Require(!prefix_calls_[reference->callee.value] ||
+                prefix_calls_[reference->callee.value] == reference->call);
+            prefix_calls_[reference->callee.value] = reference->call;
+          }
+        }
       }
       for (auto child = group.child; child; child = groups[*child].sibling) {
         budget_.Step(); queue[finish++] = *child;
@@ -456,24 +485,7 @@ class OperandSelections {
       const auto group = publication_groups[i]; closed[group] = 0;
       Refuse(operands[groups[group].first].consumer, CallRouteGate::kScope, selected[i].branch);
     }
-    for (const auto& region : regions) {
-      budget_.Step(); if (!region.prefix_parent) continue;
-      const auto parent = branches[region.prefix_parent->value], child = branches[region.branch.value];
-      if (parent && (!child || !closed[*child])) closed[*parent] = 0;
-    }
-    for (std::size_t q = finish; q-- > 0;) {
-      const auto index = queue[q]; budget_.Step();
-      if (closed[index]) continue;
-      if (groups[index].parent) closed[*groups[index].parent] = 0;
-      for (auto i = groups[index].first; i < groups[index].end; ++i) {
-        budget_.Step(); const auto parent = regions[operands[i].region].prefix_parent;
-        if (parent && branches[parent->value]) closed[*branches[parent->value]] = 0;
-      }
-    }
-    for (std::size_t q = 0; q < finish; ++q) {
-      budget_.Step(); const auto index = queue[q];
-      if (groups[index].parent && !closed[*groups[index].parent]) closed[index] = 0;
-    }
+    CloseDependencies(regions, branches, calls, groups, selected, publication_groups, closed, queue);
     std::size_t kept = 0;
     for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step(); if (!closed[publication_groups[i]]) continue;
@@ -485,6 +497,64 @@ class OperandSelections {
       budget_.Step(); return a.branch < b.branch;
     });
     return selected;
+  }
+  void CloseDependencies(std::span<const SelectionRegion> regions,
+      std::span<const std::optional<std::size_t>> branches,
+      std::span<const std::optional<std::size_t>> calls, std::span<const Group> groups,
+      std::span<const PhaseSelectionOperand> selected, std::span<const std::size_t> publication_groups,
+      std::span<std::uint8_t> closed, std::span<std::size_t> queue) {
+    // Scope failures occur after local interval checking. Each failed group
+    // invalidates its dependents once. An inner prefix call can still survive
+    // on its own when the enclosing selection fails.
+    struct Dependent { std::size_t group; std::optional<std::size_t> next; };
+    std::vector<Dependent> dependents;
+    std::vector<std::optional<std::size_t>> heads;
+    budget_.Array(heads, groups.size());
+    const auto add = [&](std::size_t prerequisite, std::size_t dependent) {
+      budget_.Step();
+      if (prerequisite == dependent) return;
+      if (dependents.size() == dependents.capacity()) {
+        const auto current = dependents.capacity();
+        const auto capacity = current ? current * 2 : 1;
+        Require(capacity > current);
+        budget_.Admit(capacity, sizeof(Dependent));
+        dependents.reserve(capacity);
+        budget_.Admit(dependents.capacity() - capacity, sizeof(Dependent));
+      }
+      dependents.push_back({dependent, heads[prerequisite]});
+      heads[prerequisite] = dependents.size() - 1;
+    };
+    for (std::size_t i = 0; i < groups.size(); ++i) {
+      budget_.Step();
+      if (const auto parent = groups[i].parent) { add(i, *parent); add(*parent, i); }
+    }
+    for (const auto& region : regions) {
+      budget_.Step(); if (!region.prefix_parent) continue;
+      const auto parent = branches[region.prefix_parent->value], child = branches[region.branch.value];
+      if (!parent) continue;
+      if (child) add(*child, *parent);
+      else closed[*parent] = 0;
+    }
+    if (!prefix_calls_.empty()) for (std::size_t i = 0; i < selected.size(); ++i) {
+      budget_.Step();
+      for (const auto prefix : selected[i].prefix) {
+        budget_.Step();
+        if (const auto call = calls[prefix.value]; call && groups[*call].execution)
+          add(*call, publication_groups[i]);
+      }
+    }
+    std::size_t read = 0, write = 0;
+    for (std::size_t i = 0; i < closed.size(); ++i) {
+      budget_.Step(); if (!closed[i]) queue[write++] = i;
+    }
+    while (read < write) {
+      budget_.Step();
+      for (auto next = heads[queue[read++]]; next; next = dependents[*next].next) {
+        budget_.Step();
+        const auto owner = dependents[*next].group;
+        if (closed[owner]) { closed[owner] = 0; queue[write++] = owner; }
+      }
+    }
   }
   std::vector<PhaseSelectionOperand> Bindings(std::span<const SelectionRegion> regions) {
     std::vector<PhaseSelectionOperand> selected;
@@ -945,6 +1015,28 @@ class OperandSelections {
     return owner && *owner == call && use.role == OperandRole::kArgument && *users.first < *limit &&
         operand_count_ < operands_.size();
   }
+  std::optional<WorkBlockId> CallPrefix(OpId callee, OpId outer, WorkBlockId end,
+      std::size_t& count) {
+    if (prefix_calls_.empty() || !prefix_calls_[callee.value]) return {};
+    const auto call = *prefix_calls_[callee.value];
+    const auto& inner = graph_.ops[call.value];
+    const auto& entry = graph_.phases[graph_.ops[callee.value].block.value];
+    // Prefix emission consumes the call's established root. An already
+    // inline call remains owned by its original expression tree.
+    if (call == outer || entry.phase != ExceptionPhase::kBefore || entry.operation != callee ||
+        plan_.operations[call.value].kind != EvaluationKind::kRoot ||
+        !inner.result || corridors_.NeedsLocalStage(call) || !corridors_.SameCatch(call, outer) ||
+        count >= prefix_.size()) return {};
+    const auto& result = std::get<OpResult>(graph_.values[inner.result->value].origin);
+    if (!result.commit || !ValueAvailableAt(graph_, Availability(), *inner.result, end, 0) ||
+        ValueAvailableAt(graph_, Availability(), *inner.result, graph_.ops[callee.value].block,
+            graph_.ops[callee.value].order)) return {};
+    // The nested reference and selected arguments have their own complete
+    // route. Its result still executes once at the original prefix position,
+    // owned by the enclosing selection's closed-use and catch proof.
+    prefix_[count++] = call;
+    return result.commit;
+  }
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
       std::optional<UseId> limit = {}) {
     bool chain_entry = false;
@@ -953,7 +1045,7 @@ class OperandSelections {
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
       chain_entry = false;
       const auto& block = graph_.blocks[at.value];
-      std::optional<WorkBlockId> chained;
+      std::optional<WorkBlockId> chained, completed_call;
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
@@ -967,6 +1059,7 @@ class OperandSelections {
           continue;
         }
         if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call)) return Refuse(call, CallRouteGate::kPrefixCatch, id);
+        if ((completed_call = CallPrefix(id, call, end, count))) break;
         if (kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard ||
             kind == EvaluationKind::kCellGuard) continue;
         if (EarlierOperand(id, call, limit)) { operands_[operand_count_++] = id; continue; }
@@ -974,6 +1067,7 @@ class OperandSelections {
             callees_[op.result->value] || count >= prefix_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
         prefix_[count++] = id;
       }
+      if (completed_call) { at = *completed_call; continue; }
       if (chained) { at = *chained; chain_entry = true; continue; }
       std::optional<EdgeId> normal;
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
@@ -1076,6 +1170,7 @@ class OperandSelections {
   std::vector<ReferenceExit> reference_exits_;
   std::vector<std::optional<UseId>> heads_, next_;
   std::vector<std::optional<OpId>> transport_owners_;
+  std::vector<std::optional<OpId>> prefix_calls_;
   std::optional<SelectionScopeTree> scope_tree_;
   std::optional<PhaseSnapshotReads> snapshot_reads_;
   PhasePredicatePrefixes predicates_;
