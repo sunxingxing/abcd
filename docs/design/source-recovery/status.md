@@ -47,6 +47,33 @@
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
+## 嵌套调用的求值前缀（2026-11-21）
+
+- 分阶段选择可以消费已检查的内层调用。沿原始方法属性读取与调用
+  Commit 对齐区间，检查内层结果在外层选择前就绪，并保留接收者、
+  catch 分发和前缀值的使用范围。按支配顺序检查独立调用组，按实际
+  依赖传播作用域失败，内层调用仍可独立恢复。无固定嵌套深度。
+- GoodsFeedsTabListVModel（10778559）越过方法 10779489 的
+  PC493，现停在方法 10779460 的 PC371。这次诊断为保留的方法引用，
+  尚无已识别的选择参数前缀证据。同批 88 条 Release 定向记录中，
+  50 份完整源码和位置表通过逐字节对比，27 份 mjs 通过语法检查。
+- 从历史调用前缀诊断选出额外 12 条，用 e88dd3e7 与本次 Release
+  重新测量。完整输出由 2 增至 4，新增 DetailAssociationViewModel
+  （7123658）和 UpdateTraceHelper（10486366）。原 2 份完整源码及
+  位置表通过逐字节对比，2 份 mjs 通过语法检查。WidgetFollowVM
+  的首次拒绝仍为 PC375，调用诊断已推进到作用域核对。
+- 实编译样例 `phased_nested_call_prefix` 覆盖单层嵌套、并列参数
+  及三层嵌套。默认、O0、API12 默认和 API12 O0 均由基线拒绝变为
+  完整输出，各通过 188 项原始与生成源码的 Node 行为检查。之前
+  `phased_sibling_arguments` 的两种 O0 仍有尚未归属的条件分支。
+- 行为检查能发现内外方法属性晚读和内层接收者丢失三种变异。
+  原生定向回归 6/6，固定编译回归 42/42（65.354 秒）。
+  证据位于 `build/review/codex-array-continuation/`，包含
+  `prefix-closure-release-88-comparison.json`、`prefix-goods-probed.log`、
+  `prefix-extra-current-comparison.json`、
+  `prefix-goods-next-insns.jsonl`、`native-prefix-calls-final.log` 和
+  `fixed-prefix-calls-final.log`。
+
 ## 跨分支的复合参数（2026-11-21）
 
 - 先验证后续参数的实际求值区间，再以原始 join 和参数使用位置接回
@@ -61,8 +88,7 @@
   新增 PocketListVModelV2（10783994）和 SocialChatMsgStoreManager
   （13849417）。原 48 份源码和位置表逐字节一致，27 份 mjs 通过
   语法检查。GoodsFeedsTabListVModel（10778559）已越过方法
-  10780040 的 PC776 和 PC963，现停在方法 10779489 的 PC493，
-  类型原因是调用前缀仍有未证明归属的求值事件。
+  10780040 的 PC776 和 PC963，当时停在方法 10779489 的 PC493。
 - 固定实编译样例 `phased_sibling_arguments` 覆盖带条件的构造参数和
   线性嵌套字面量。default 与 API12 default 各通过 144 项原始与
   生成源码的 Node 行为检查。行为检查能识别方法读取推迟、构造函数

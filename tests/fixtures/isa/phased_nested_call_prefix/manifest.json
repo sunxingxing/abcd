@@ -1,0 +1,73 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_nested_call_prefix/default.abc",
+      "source": "tests/fixtures/isa/phased_nested_call_prefix/source.js",
+      "sha256": "f041ccb4315c4b8c35f8b0834f1f1c96adfb9ce76358dc295918f1ec06b9a1e2",
+      "source_sha256": "229750d66a63feb1d71f9ece6345580c4adf934af50b7ee7afd93e4c8439b217",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_nested_call_prefix",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/phased_nested_call_prefix/default.abc",
+        "tests/fixtures/isa/phased_nested_call_prefix/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_nested_call_prefix/O0.abc",
+      "source": "tests/fixtures/isa/phased_nested_call_prefix/source.js",
+      "sha256": "0e10eee35f76dfab92d1b34db4197cd88d49cf66fe721125ff08172061740f4e",
+      "source_sha256": "229750d66a63feb1d71f9ece6345580c4adf934af50b7ee7afd93e4c8439b217",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_nested_call_prefix",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_nested_call_prefix/O0.abc",
+        "tests/fixtures/isa/phased_nested_call_prefix/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_nested_call_prefix/api12-default.abc",
+      "source": "tests/fixtures/isa/phased_nested_call_prefix/source.js",
+      "sha256": "50d6440bcd798a06c8eb1c0ab876f13013463485197e780637afbad6a9817e65",
+      "source_sha256": "229750d66a63feb1d71f9ece6345580c4adf934af50b7ee7afd93e4c8439b217",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_nested_call_prefix",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/phased_nested_call_prefix/api12-default.abc",
+        "tests/fixtures/isa/phased_nested_call_prefix/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_nested_call_prefix/api12-O0.abc",
+      "source": "tests/fixtures/isa/phased_nested_call_prefix/source.js",
+      "sha256": "c4be832f8a2c5e96f7cae609106f4877680f86a914b7d6805e66db11263859e4",
+      "source_sha256": "229750d66a63feb1d71f9ece6345580c4adf934af50b7ee7afd93e4c8439b217",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_nested_call_prefix",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_nested_call_prefix/api12-O0.abc",
+        "tests/fixtures/isa/phased_nested_call_prefix/source.js"
+      ]
+    }
+  ]
+}
