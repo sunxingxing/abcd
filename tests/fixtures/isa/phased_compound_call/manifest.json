@@ -1,0 +1,159 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_compound_call/default.abc",
+      "source": "tests/fixtures/isa/phased_compound_call/source.js",
+      "sha256": "df0eceb48970f12c319a8c8dfd77bfc01cbe7a390faa3ae1c92698893846aa14",
+      "source_sha256": "6bca171417ff27d5eb0af429bd3346b40199a21c8a3475d2bb7a02e988866012",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_compound_call",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/phased_compound_call/default.abc",
+        "tests/fixtures/isa/phased_compound_call/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_compound_call/O0.abc",
+      "source": "tests/fixtures/isa/phased_compound_call/source.js",
+      "sha256": "a716cfa9c132c1842f077f8f5bbf427552a025bc559d46f86b891a4cc6c9142b",
+      "source_sha256": "6bca171417ff27d5eb0af429bd3346b40199a21c8a3475d2bb7a02e988866012",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_compound_call",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_compound_call/O0.abc",
+        "tests/fixtures/isa/phased_compound_call/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::EvaluationError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationObligation",
+            "value": 11
+          },
+          {
+            "domain": "abcd::source::LiteralError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationInputCheck",
+            "value": 8
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "evaluation": {
+          "input_check": 8,
+          "location": {
+            "block": 28,
+            "method": 511,
+            "operation": 14,
+            "pc": 37,
+            "working_pc": 37
+          },
+          "obligation": 11,
+          "placement": 1,
+          "plan_cause": {
+            "domain": "LiteralError",
+            "value": 2
+          },
+          "temporary": 0
+        },
+        "method": 511,
+        "pc": 37,
+        "reason": "tree_stage",
+        "working_pc": 37
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/phased_compound_call/api12-default.abc",
+      "source": "tests/fixtures/isa/phased_compound_call/source.js",
+      "sha256": "0d186c0ddafa90ad2f614ddca85e2b20f3d1955c2b07da423ca74ca2b34e404e",
+      "source_sha256": "6bca171417ff27d5eb0af429bd3346b40199a21c8a3475d2bb7a02e988866012",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_compound_call",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/phased_compound_call/api12-default.abc",
+        "tests/fixtures/isa/phased_compound_call/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_compound_call/api12-O0.abc",
+      "source": "tests/fixtures/isa/phased_compound_call/source.js",
+      "sha256": "2a5fb095cfd7516cc59f06245814c577f9a75b35174b558ad81653d0419ca219",
+      "source_sha256": "6bca171417ff27d5eb0af429bd3346b40199a21c8a3475d2bb7a02e988866012",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_compound_call",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_compound_call/api12-O0.abc",
+        "tests/fixtures/isa/phased_compound_call/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::EvaluationError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationObligation",
+            "value": 11
+          },
+          {
+            "domain": "abcd::source::LiteralError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationInputCheck",
+            "value": 8
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "evaluation": {
+          "input_check": 8,
+          "location": {
+            "block": 28,
+            "method": 471,
+            "operation": 14,
+            "pc": 37,
+            "working_pc": 37
+          },
+          "obligation": 11,
+          "placement": 1,
+          "plan_cause": {
+            "domain": "LiteralError",
+            "value": 2
+          },
+          "temporary": 0
+        },
+        "method": 471,
+        "pc": 37,
+        "reason": "tree_stage",
+        "working_pc": 37
+      }
+    }
+  ]
+}

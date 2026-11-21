@@ -1,5 +1,6 @@
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/call_plan.h"
+#include "../../../src/source/effect_order.h"
 #include "../../../src/source/literal_arm_view.h"
 #include "../../../src/source/literal_reference_view.h"
 #include "../../../src/source/logical_evaluation.h"
@@ -211,11 +212,15 @@ std::uint64_t Check(unsigned count, bool split, bool rename = false,
   std::vector<std::optional<OpId>> members;
   const auto views = IndexLiteralReferences(graph, plan, references, &members);
   std::size_t found = 0;
-  for (const auto& v : views)
-    if (v) {
-      ++found;
-      test::Check(v->events >= 4 && v->may_throw);
-    }
+  for (std::size_t i = 0; i < views.size(); ++i) {
+    if (!views[i]) continue;
+    ++found;
+    const OpId allocation{static_cast<std::uint32_t>(i)};
+    std::size_t events = 0;
+    for (std::size_t j = 0; j < members.size(); ++j)
+      if (members[j] == allocation && HasOrderedEffect(graph.ops[j])) ++events;
+    test::Check(events >= 4 && views[i]->thrower.has_value());
+  }
   test::Check(found == 1);
   for (bool bytes : {false, true}) {
     auto limits = SemanticBudget{references.Bytes(), references.Work()};
@@ -325,7 +330,7 @@ std::uint64_t Check(unsigned count, bool split, bool rename = false,
   for (std::size_t i = 0; i < views.size(); ++i)
     if (views[i]) {
       wrong = plan;
-      wrong.operations[i].consumer = graph.ops[views[i]->call.value].first_use;
+      wrong.operations[i].consumer = graph.ops[views[i]->consumer.value].first_use;
       rejects(wrong);
       wrong = plan;
       wrong.logical_objects[i] = OpId{static_cast<std::uint32_t>(i)};

@@ -84,9 +84,13 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
 struct ObjectOperands {
   std::vector<std::optional<OpId>> ends;
   std::vector<std::optional<UseId>> operands;
+  std::vector<std::optional<OpId>> members;
+  std::vector<std::optional<UseId>> arguments;
+  std::vector<std::optional<OpId>> throwers;
 };
 
-ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
+                       bool index_members = false) {
   ObjectOperands result;
   auto& selected = result.ends;
   if (!plan.literals) return result;
@@ -116,6 +120,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   std::vector<std::size_t> pending;
   budget.Array(children, graph.ops.size());
   budget.Array(result.operands, graph.ops.size());
+  if (index_members) budget.Array(result.arguments, graph.ops.size());
   budget.Array(multiple, graph.ops.size());
   budget.Array(pending, graph.ops.size());
   for (const auto& object : plan.literals->objects) {
@@ -149,6 +154,8 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     budget.Step(); auto& input = result.operands[i]; if (!input) continue;
     const auto& occurrence = graph.uses[input->value];
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
+    if (index_members && !multiple[i] && owner && occurrence.role == OperandRole::kArgument)
+      result.arguments[i] = input;
     if (multiple[i] || !owner || !allocations[owner->value] || occurrence.role != OperandRole::kStoredValue ||
         !graph.values[graph.ops[i].result->value].domain.IsLanguage()) {
       input.reset();
@@ -254,10 +261,37 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     const auto parent = *allocations[owner.value];
     if (rejected[parent.value] || pending[parent.value]) input.reset();
   }
-  budget.Admit(phase_budget.Cost().bytes, 1); budget.Step(phase_budget.Cost().work);
   for (std::size_t i = 0; i < selected.size(); ++i) {
     budget.Step(); if (rejected[i] || pending[i]) selected[i].reset();
   }
+  if (index_members) {
+    // Walk the resolved dependency order in reverse to assign every original
+    // event to the outermost construction that contains it. Field-prefix
+    // forests are indexed by their separate proof below.
+    std::vector<std::optional<OpId>> enclosing;
+    budget.Array(enclosing, graph.ops.size());
+    budget.Array(result.members, graph.ops.size());
+    budget.Array(result.throwers, graph.ops.size());
+    while (count) {
+      budget.Step();
+      const auto id = ready[--count];
+      if (!selected[id.value]) continue;
+      if (const auto use = result.operands[id.value]) {
+        const auto definition = std::get<OpId>(graph.uses[use->value].owner);
+        enclosing[id.value] = enclosing[allocations[definition.value]->value];
+      } else if (result.arguments[id.value] &&
+                 (!catches[id.value] || !phases.HasCatchCopies(*catches[id.value]))) {
+        enclosing[id.value] = id;
+        result.throwers[id.value] = catches[id.value];
+      }
+    }
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+      budget.Step();
+      const auto root = roots[i];
+      result.members[i] = enclosing[allocations[root.value].value_or(root).value];
+    }
+  }
+  budget.Admit(phase_budget.Cost().bytes, 1); budget.Step(phase_budget.Cost().work);
   for(const auto& object:plan.literal_fields.objects){budget.Step();selected[object.allocation.value]=object.last;}
   return result;
 }
@@ -373,8 +407,7 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
         effects.after[last.value] != *call ||
         effects.before[call->value] != EffectPredecessor{last})
       continue;
-    result[allocation.value] =
-        LiteralReferenceView{allocation, last, *call, *callee, use};
+    result[allocation.value] = LiteralReferenceView{last, *call, use};
   }
   PhaseBudget phase_budget(budget.Remaining());
   PhaseCorridors phases(graph, plan, phase_budget);
@@ -389,14 +422,11 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
     owned[i] = allocation;
     if (!HasOrderedEffect(graph.ops[i])) continue;
     auto& proof = *result[allocation->value];
-    ++proof.events;
-    proof.may_throw |=
-        graph.ops[i].exceptional == ExceptionalCompletion::kMayThrow;
     const OpId id{static_cast<std::uint32_t>(i)};
     if(graph.ops[i].exceptional==ExceptionalCompletion::kMayThrow)proof.thrower=id;
     if (phases.HasCatchCopies(id) ||
         (graph.ops[i].exceptional == ExceptionalCompletion::kMayThrow &&
-         !phases.SameCatch(id, proof.call)))
+         !phases.SameCatch(id, proof.consumer)))
       invalid[allocation->value] = 1;
   }
   // Reprove ordinary operand trees BEFORE their membership can replace the
@@ -481,26 +511,85 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
   return result;
 }
 
+// Reuse the complete staged-construction proof for any eager argument.
+// The expression composer must still consume that entire interval in its
+// original position relative to the callee, other arguments and invocation.
+static void IndexStagedLiteralReferences(
+    const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
+    std::vector<std::optional<LiteralReferenceView>>& result,
+    std::vector<std::optional<OpId>>& owned) {
+  if (plan.logical_objects.empty() || !plan.literals) return;
+  const auto eligible = [&](UseId input) {
+    const auto& use = graph.uses[input.value];
+    if (use.life != ValueLife::kLive || use.role != OperandRole::kArgument) return false;
+    const auto* consumer = std::get_if<OpId>(&use.owner);
+    const auto shape = consumer ? DescribeEvaluation(graph.ops[consumer->value].operation) : std::nullopt;
+    return shape && shape->inputs == InputEvaluation::kEager && !shape->NeedsSnapshot(use.role);
+  };
+  bool has_candidate = false;
+  for (std::size_t u = 0; u < graph.uses.size(); ++u) {
+    budget.Step();
+    const UseId input{static_cast<std::uint32_t>(u)};
+    if (!eligible(input)) continue;
+    const auto producer = EvaluationProducer(graph, plan, input);
+    if (producer && plan.logical_objects[producer->value] &&
+        (result.empty() || !result[producer->value])) {
+      has_candidate = true;
+      break;
+    }
+  }
+  if (!has_candidate) return;
+  const auto objects = Objects(graph, plan, budget, true);
+  if (objects.members.empty()) return;
+  std::vector<std::uint8_t> blocked;
+  budget.Array(blocked, graph.ops.size());
+  for (std::size_t i = 0; i < objects.members.size(); ++i) {
+    budget.Step();
+    const auto owner = objects.members[i];
+    if (owner && !owned.empty() && owned[i]) blocked[owner->value] = 1;
+  }
+  if (result.empty()) budget.Array(result, graph.ops.size());
+  if (owned.empty()) budget.Array(owned, graph.ops.size());
+  for (std::size_t i = 0; i < objects.members.size(); ++i) {
+    budget.Step();
+    const auto id = OpId{static_cast<std::uint32_t>(i)};
+    const auto input = objects.arguments[i];
+    if (objects.members[i] != id || blocked[i] || result[i] || !input || !eligible(*input)) {
+      blocked[i] = 1;
+      continue;
+    }
+    const auto consumer = std::get<OpId>(graph.uses[input->value].owner);
+    result[i] = LiteralReferenceView{*objects.ends[i], consumer, *input, objects.throwers[i]};
+  }
+  for (std::size_t i = 0; i < objects.members.size(); ++i) {
+    budget.Step();
+    const auto owner = objects.members[i];
+    if (owner && !blocked[owner->value]) owned[i] = owner;
+  }
+}
+
 std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
     const ValueProgram& graph, const EvaluationPlan& plan,
-    TreeCheckBudget& budget, std::vector<std::optional<OpId>>* members) {
+    TreeCheckBudget& budget, std::vector<std::optional<OpId>>* members,
+    LiteralReferenceDomain domain) {
   std::vector<std::optional<OpId>> local;
   auto& owned=members?*members:local;
   auto result=IndexLegacyLiteralReferences(graph,plan,budget,&owned);
-  if(plan.literal_fields.objects.empty())return result;
-  if(result.empty())budget.Array(result,graph.ops.size());
-  if(owned.empty())budget.Array(owned,graph.ops.size());
+  if(!plan.literal_fields.objects.empty() && result.empty())budget.Array(result,graph.ops.size());
+  if(!plan.literal_fields.objects.empty() && owned.empty())budget.Array(owned,graph.ops.size());
   for(const auto& object:plan.literal_fields.objects){
     budget.Step();
-    result[object.allocation.value]=LiteralReferenceView{object.allocation,object.last,object.call,object.callee,object.argument};
+    result[object.allocation.value]=LiteralReferenceView{object.last,object.call,object.argument};
   }
   for(std::size_t i=0;i<plan.literal_fields.members.size();++i){
     budget.Step();const auto owner=plan.literal_fields.members[i];if(!owner)continue;
     Require(!owned[i]||owned[i]==owner);owned[i]=owner;
     if(!HasOrderedEffect(graph.ops[i]))continue;
-    auto& view=*result[owner->value];++view.events;
-    if(graph.ops[i].exceptional==ExceptionalCompletion::kMayThrow){view.may_throw=true;view.thrower=OpId{static_cast<std::uint32_t>(i)};}
+    if(graph.ops[i].exceptional==ExceptionalCompletion::kMayThrow)
+      result[owner->value]->thrower=OpId{static_cast<std::uint32_t>(i)};
   }
+  if (domain == LiteralReferenceDomain::kEagerArguments)
+    IndexStagedLiteralReferences(graph, plan, budget, result, owned);
   return result;
 }
 

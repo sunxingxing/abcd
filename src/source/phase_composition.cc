@@ -54,9 +54,14 @@ class Composition {
       budget.Array(saved_, graph.ops.size());
     }
     regions_ = FindPhasedPhiSelections(graph, plan, budget);
-    if (!checked)
-      literal_atoms_ =
-          IndexLiteralReferences(graph, plan, budget, &literal_members_);
+    if (!checked) {
+      // The transitive pass repairs a retained member Reference across a
+      // complete argument tree. The initial pass keeps its original schedule
+      // for independent construction expressions.
+      const auto domain = transitive ? LiteralReferenceDomain::kEagerArguments :
+          LiteralReferenceDomain::kMemberCalls;
+      literal_atoms_ = IndexLiteralReferences(graph, plan, budget, &literal_members_, domain);
+    }
     const auto roots = IndexPhaseInlineRoots(graph, plan, budget);
     budget.Array(region_of_, graph.ops.size()); budget.Array(join_of_, graph.blocks.size());
     budget.Array(shared_join_, graph.blocks.size());
@@ -104,8 +109,10 @@ class Composition {
       budget.Step(); if (const auto* edge = std::get_if<EdgeId>(&bundle.incoming)) copied_[edge->value] |= !bundle.schedule.steps.empty();
     }
     // Literal intervals and phased object operands retain their own proofs.
-    // A checked/event-summary repair may consume an already-inline module
-    // read's verified pair as an atom; module-read admission is unchanged.
+    // The transitive repair may consume a verified module read, including
+    // its paired guard, as part of an original constructor/argument tree.
+    // Compose proves the original read/guard order and catch state; Eligible
+    // proves the source read has one actual observation.
     budget.Array(excluded_, graph.ops.size());
     if (plan.literals) for (const auto& literal : plan.literals->objects) {
       budget.Step(); if (literal.allocation.value < excluded_.size()) excluded_[literal.allocation.value] = 1;
@@ -114,7 +121,9 @@ class Composition {
     budget.Array(module_ends_, (checked_mode_ || transitive_) && !plan.modules.empty() ? graph.ops.size() : 0);
     for (const auto& module : plan.modules) {
       budget.Step();
-      const bool retained = (checked_mode_ || transitive_) && BeforeResultComposition(plan, module.pair.read.value).kind == EvaluationKind::kInline;
+      const auto placement = BeforeResultComposition(plan, module.pair.read.value);
+      const bool retained = ((checked_mode_ || transitive_) && placement.kind == EvaluationKind::kInline) ||
+          (transitive_ && placement.kind == EvaluationKind::kRoot);
       excluded_[module.pair.read.value] = !retained;
       if (retained) module_ends_[module.pair.read.value] = module.pair.guard;
       if (module.pair.guard) excluded_[module.pair.guard->value] = 1;
@@ -219,7 +228,7 @@ class Composition {
           selection_[consumer.value] = 1;
       begin_[consumer.value] = {op.block, op.order};
       last_[consumer.value] = atom->last;
-      if (transitive_ && atom->may_throw) { Require(atom->thrower.has_value()); thrower_[consumer.value] = atom->thrower; }
+      if (transitive_) thrower_[consumer.value] = atom->thrower;
       return true;
     }
     if (op.life != ValueLife::kLive || excluded_[consumer.value] ||
@@ -626,7 +635,7 @@ class Composition {
          (snapshot_reads_ && placement.kind == EvaluationKind::kPredicateSnapshot)) && placement.consumer == use)
       return {std::nullopt, producer};
     if (const auto* atom = LiteralAtom(producer);
-        atom && atom->call == consumer && atom->argument == use &&
+        atom && atom->consumer == consumer && atom->input == use &&
         placement.kind == EvaluationKind::kRoot && build)
       return {std::nullopt, producer, true};
     if (build && Eligible(producer, consumer, use)) return {std::nullopt, producer, true};
