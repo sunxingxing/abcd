@@ -78,6 +78,19 @@ ProveCarryLoopPlacement(const analysis::EnvironmentRenewalEvidence& renewal,
                         analysis::ExceptionNodeId header,
                         analysis::SemanticBudget budget = {});
 
+// Bind a freshly verified placement to unchanged phased input. This
+// construction-time query retains the exact original SSA/store use. The
+// independent post-tree check below replays the raw certificate.
+[[nodiscard]] std::variant<CarryWorkingTransport, CarryPlacementFailure>
+BindCarryWorkingTransport(const analysis::ValueProgram& graph,
+                         const CarryLoopPlacement& placement,
+                         analysis::SemanticBudget budget = {});
+// Original allocation/snapshot/restore Commit -> retained working operation
+// and exact Commit block. Caller checks that the raw phase has the needed
+// semantic role. Never interprets a PC or an ID from a different graph.
+[[nodiscard]] std::optional<std::pair<analysis::OpId, analysis::WorkBlockId>>
+CarriedWorkingOperation(const analysis::ValueProgram&, analysis::ExceptionNodeId commit);
+
 // Rebind to the actual loop and the retained phased operations after tree
 // flow checks its LoopOrigin. Replay raw placement once for all slots.
 [[nodiscard]] std::variant<CarryWorkingTransport, CarryPlacementFailure>

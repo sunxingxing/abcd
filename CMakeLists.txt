@@ -226,7 +226,7 @@ target_sources(abcd_source PRIVATE src/source/cell_lifetime.cc src/source/phased
 target_sources(abcd_source PRIVATE src/source/cell_initialization.cc)
 target_sources(abcd_source PRIVATE src/source/cell_evaluation.cc)
 target_sources(abcd_source PRIVATE src/source/environment_renewal_binding.cc
-  src/source/environment_carry_placement.cc)
+  src/source/environment_carry_placement.cc src/source/carried_lifetimes.cc)
 target_sources(abcd_source PRIVATE src/source/completion_ports.cc src/source/iterator_continuation.cc src/source/iterator_continuation_recovery.cc src/source/for_of_scope.cc src/source/for_of_scope_control.cc src/source/for_of_scope_recovery.cc)
 target_sources(abcd_source PRIVATE src/source/tree_constants.cc src/source/cell_names.cc)
 target_sources(abcd_source PRIVATE src/source/carried_slot.cc)
