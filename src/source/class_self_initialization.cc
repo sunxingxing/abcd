@@ -9,6 +9,7 @@
 
 #include "class_self_resource.h"
 #include "class_tree.h"
+#include "creator_classes.h"
 #include "effect_order.h"
 #include "family_file.h"
 #include "function_captures.h"
@@ -120,6 +121,88 @@ enum class RootRole : std::uint8_t {
 };
 using RootKey =
     std::tuple<RootRole, std::uint32_t, std::uint32_t, std::uint32_t>;
+using NestedRootKey = std::tuple<std::uint32_t, std::uint32_t, OpId, RootKey>;
+ClassCreator Owner(const FamilyFunction& function) {
+  return function.Phase() ? ClassCreator{*function.Phase()} : ClassCreator{function.Normal()};
+}
+// Re-resolve the nested body's exact template and occurrence. An external
+// class root uses its creator's working graph, never the outer class's graph.
+NestedRootKey NestedRoot(const ClassSelfFamilyInput& root, std::size_t id,
+                         const ClassSelfInitializationInput& input, Check& q) {
+  const auto& edge = *root.parent;
+  q.Require(edge.family < id && edge.member < input.families[edge.family].family.members.size(), Error::kOccurrence);
+  const auto creator = Owner(input.families[edge.family].family.members[edge.member].function);
+  q.Step(std::bit_width(creator.Instructions().size()) + 1);
+  const auto site = creator.Site(root.context);
+  const auto& graph = creator.Graph();
+  q.Require(site && site->value < graph.input.sites.size() && graph.input.sites[site->value] == edge.creation,
+            Error::kOccurrence);
+  const auto target = root.context.Target().value;
+  if (const auto* c = root.context.ConstructorSite()) {
+    q.Require(c->creator == creator.Method() && edge.creation == edge.owner, Error::kOccurrence);
+    return {edge.family, edge.member, edge.owner, {RootRole::kConstructor, edge.creation.value, target, 0}};
+  }
+  if (const auto* m = root.context.ClassSite()) {
+    q.Require(m->creator == creator.Method() && edge.creation == edge.owner, Error::kOccurrence);
+    return {edge.family, edge.member, edge.owner, {RootRole::kLiteralMember, edge.creation.value, target, m->property}};
+  }
+  const auto* context = root.context.ClassContext();
+  const auto* d = context ? context->DefinedMember() : nullptr;
+  q.Require(d && d->function.creator == creator.Method(), Error::kOccurrence);
+  return {edge.family, edge.member, edge.owner,
+      {RootRole::kDefinedMember, edge.creation.value, target, static_cast<std::uint32_t>(d->kind)}};
+}
+
+std::vector<bool> IndexNestedRoots(const ClassSelfInitializationInput& input,
+    const FileFamily& family, std::uint32_t f, std::uint32_t m,
+    std::vector<NestedRootKey>& expected, std::size_t& next_creator, Check& q) {
+  const auto& member = family.members[m];
+  if (member.classes.empty()) return {};
+  const auto creator = Owner(member.function);
+  const auto& graph = creator.Graph();
+  q.Require(next_creator < input.nested_creators.size(), Error::kOccurrence);
+  const auto& checked = input.nested_creators[next_creator++];
+  const auto& plan = checked.Plan();
+  q.Require(checked.Key() == std::pair{f, m} && &checked.Graph() == &graph &&
+      plan.identity == creator.Identity() && plan.creator == creator.Method() &&
+      plan.value_revision == graph.revision && plan.cfg_revision == graph.cfg_revision,
+      Error::kOccurrence);
+  std::vector<bool> covered;
+  q.Reserve(covered, graph.ops.size()); covered.resize(graph.ops.size());
+  const auto include = [&](OpId id) {
+    q.Step(); q.Require(id.value < covered.size() && !covered[id.value], Error::kOccurrence);
+    covered[id.value] = true;
+  };
+  for (const auto& task : plan.tasks) {
+    q.Step();
+    q.failure.location = OperationLocation(graph, task.operation, creator.Method());
+    q.Require(!task.initializer, Error::kScope);
+    include(task.operation);
+    const auto append = [&](RootKey key) { q.Append(expected, NestedRootKey{f, m, task.operation, key}); };
+    append({RootRole::kConstructor, task.operation.value, task.tree->creation.target.value, 0});
+    for (const auto id : task.tree->member_sites) {
+      q.Step();
+      const auto* method = input.classes.At(id);
+      q.Require(method, Error::kOccurrence);
+      append({RootRole::kLiteralMember, task.operation.value, method->target.value, method->property});
+    }
+    for (const auto& definition : task.definitions) for (const auto& method : definition.Methods()) {
+      q.Step();
+      if (!method.operation) continue;
+      include(*method.operation);
+      const auto* creation = std::get_if<ValueFunctionCreation>(&graph.ops[method.operation->value].operation);
+      q.Require(creation, Error::kOccurrence);
+      const auto resolved = abc::ResolvePoolReference(input.file, input.header, input.index, creator.Method(),
+          creation->method, abc::PoolEntityKind::kMethod);
+      q.Step(std::bit_width(input.index.methods.size()) + std::bit_width(input.index.regions.size()) + 1);
+      const auto* target = std::get_if<abc::PoolReference>(&resolved);
+      q.Require(target, Error::kOccurrence);
+      append({RootRole::kDefinedMember, method.operation->value, target->offset.value,
+          static_cast<std::uint32_t>(method.kind)});
+    }
+  }
+  return covered;
+}
 ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                                Check& q) {
   const ClassCreator parent = input.creator;
@@ -276,6 +359,10 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
       expected.push_back(key);
     }
   bool initializer_seen = false;
+  std::size_t next_creator = 0;
+  std::vector<NestedRootKey> nested_expected, nested_actual;
+  std::vector<std::vector<std::vector<bool>>> self_cells;
+  q.Reserve(self_cells, input.families.size()); self_cells.resize(input.families.size());
   for (std::size_t f = 0; f < input.families.size(); ++f) {
     q.Step();
     const auto& root = input.families[f];
@@ -285,9 +372,12 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                   family.members.front().function.Identity() ==
                       parent.Identity(),
               Error::kOccurrence);
-    const auto creation = AtPc(graph, CreationPc(root.context, q), q);
-    const bool initializer = creation == input.call.method;
-    if (initializer) {
+    const auto creation = root.parent ? root.parent->creation : AtPc(graph, CreationPc(root.context, q), q);
+    const bool initializer = !root.parent && creation == input.call.method;
+    if (root.parent) {
+      q.Append(nested_actual, NestedRoot(root, f, input, q));
+      q.Append(result.nested_roots, ClassSelfNestedRoot{static_cast<std::uint32_t>(f), *root.parent});
+    } else if (initializer) {
       q.Require(!initializer_seen && root.context.CreationSite() &&
                     root.context.Callable() == CallableKind::kMethod &&
                     !root.context.Frame().parameters,
@@ -325,11 +415,11 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                 Error::kOccurrence);
     }
     q.Require(
-        root.context.CreationSite()
+        !root.parent && root.context.CreationSite()
             ? root.context.CreationSite()->creator == parent.Method()
             : true,
         Error::kOccurrence);
-    covered[creation.value] = true;
+    if (!root.parent) covered[creation.value] = true;
     using ChildKey = std::pair<std::uint32_t, std::uint32_t>;
     std::vector<ChildKey> required_children, actual_children;
     std::size_t barriers = 0;
@@ -344,11 +434,19 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
     for (std::size_t m = 0; m < family.members.size(); ++m) {
       const auto& member = family.members[m];
       const auto original = member.function.Capture().OriginalInput();
+      const auto nested = IndexNestedRoots(input, family, static_cast<std::uint32_t>(f),
+          static_cast<std::uint32_t>(m), nested_expected, next_creator, q);
+      const auto& working = member.function.Graph();
       for (const auto site : member.function.Children()) {
         q.Step();
         q.Require(site.value < original.Instructions().size(),
                   Error::kOccurrence);
         const auto& instruction = original.Instructions()[site.value];
+        if (!nested.empty()) {
+          q.Require(site.value < working.input.sites.size(), Error::kOccurrence);
+          const auto operation = working.input.sites[site.value];
+          if (operation && operation->value < nested.size() && nested[operation->value]) continue;
+        }
         if (std::holds_alternative<FunctionCreation>(instruction.operation)) {
           required_children.emplace_back(static_cast<std::uint32_t>(m),
                                          site.value);
@@ -400,7 +498,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
               });
     q.Step(required_children.size());
     q.Require(required_children == actual_children, Error::kWrite);
-    std::vector<std::vector<bool>> self;
+    auto& self = self_cells[f];
     q.Reserve(self, family.members.size());
     self.resize(family.members.size());
     for (std::size_t m = 0; m < family.members.size(); ++m) {
@@ -486,9 +584,21 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
         if (!incoming) continue;
         bool alias = false;
         OpId at = creation;
-        if (m == 0)
+        if (m == 0 && !root.parent)
           alias = SelfAt(parent, *parent.Cells(), creation, *incoming,
                          store.allocation, local->slot, q);
+        else if (m == 0) {
+          const auto& edge = *root.parent;
+          const auto& predecessor = input.families[edge.family].family.members[edge.member].function;
+          const auto* storage = predecessor.Cells();
+          const auto* env = predecessor.Capture().Environments();
+          q.Require(storage && env, Error::kStorage);
+          const auto target = FindDemandCell(predecessor.Graph(), *env, *storage,
+              CellDemand{at, {incoming->depth, incoming->slot}});
+          q.Step(std::bit_width(storage->cells.size()) + std::numeric_limits<std::uint32_t>::digits);
+          q.Require(target && target->value < self_cells[edge.family][edge.member].size(), Error::kStorage);
+          alias = self_cells[edge.family][edge.member][target->value];
+        }
         else {
           const auto& edge = *member.incoming;
           const auto& predecessor = family.members[edge.parent.value].function;
@@ -597,6 +707,11 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
       }
     }
   }
+  const auto by_root = [&](const auto& a, const auto& b) { q.Step(); return a < b; };
+  std::sort(nested_expected.begin(), nested_expected.end(), by_root);
+  std::sort(nested_actual.begin(), nested_actual.end(), by_root);
+  q.Step(nested_expected.size());
+  q.Require(next_creator == input.nested_creators.size() && nested_expected == nested_actual, Error::kOccurrence);
   q.Require(initializer_seen && !result.reads.empty(), Error::kOccurrence);
   // A publication is a different event from filling the private self cell.
   // In particular, a module/outer-cell store cannot precede initialization.

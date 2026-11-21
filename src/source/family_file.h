@@ -52,7 +52,7 @@ struct FamilyClassObligation {
   analysis::OpId creation;
 };
 enum class ClassRootBinding : std::uint8_t { kBind, kRequirements };
-enum class FamilyClassMode : std::uint8_t { kReject, kRetainRoot };
+enum class FamilyClassMode : std::uint8_t { kReject, kRetainRoot, kRetainDescendants };
 struct FileFamilyMember {
   FamilyFunction function;
   // The root context is owned by PreparedFamily; input retains its occurrence

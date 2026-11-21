@@ -64,6 +64,7 @@ struct FamilyTreeFailure {
 // Owns the final residual graphs and rebound occurrence demands, before any AST
 // exists. Only Prepare can construct it; Build consumes it without reprojection.
 struct DescendantClasses;
+struct FamilyCellDemand;
 class FamilyTreeInput {
  public:
   FamilyTreeInput(FamilyTreeInput&&) noexcept;
@@ -71,6 +72,9 @@ class FamilyTreeInput {
   std::size_t OwnerCount() const;
   FamilyTreeInput& operator=(FamilyTreeInput&&) noexcept = delete;
   const FileFamily& Input() const { return family_; }
+  std::variant<FamilyCellCost, FamilyTreeFailure> RebindRequirements(
+      const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+      const abc::MethodLookup&, std::span<const FamilyCellDemand>, analysis::SemanticBudget);
   std::size_t AllocatedBytes() const { return bytes_; }
   std::uint64_t Work() const { return work_; }
   static std::variant<FamilyTreeInput, FamilyTreeFailure> Prepare(
@@ -79,7 +83,8 @@ class FamilyTreeInput {
       const RecordModuleContext*, ModuleOwnerId, const abc::MethodLookup*,
       RecoveryMode, ClassCreator creator,
       const CaptureStorage* creator_storage = nullptr,
-      const GlobalScope* globals = nullptr);
+      const GlobalScope* globals = nullptr,
+      FamilyClassMode class_mode = FamilyClassMode::kReject);
   std::variant<FamilyCellCost, FamilyTreeFailure> BindCreator(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, const FunctionContext&, ClassCreator,
@@ -90,12 +95,18 @@ class FamilyTreeInput {
       ModuleOwnerId, const abc::MethodLookup*, RecoveryMode, const ExternalFamilyCapture*,
       const GlobalScope* globals = nullptr) &&;
  private:
-  FamilyTreeInput(FileFamily, std::size_t, std::uint64_t, std::unique_ptr<DescendantClasses>);
+  FamilyTreeInput(FileFamily, std::size_t, std::uint64_t, std::unique_ptr<DescendantClasses>, bool);
   std::unique_ptr<DescendantClasses> classes_;
   FileFamily family_;
   std::size_t bytes_;
   std::uint64_t work_;
+  bool deferred_classes_;
 };
+// Rebind ordinary closure edges after merging class-member requirements. The
+// family stays unpublished and must be discarded if rebinding fails.
+[[nodiscard]] std::variant<FamilyCellCost, FamilyTreeFailure> RebindFamilyCellDemands(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    const abc::MethodLookup&, FileFamily&, std::span<const FamilyCellDemand>, analysis::SemanticBudget);
 // Consumes a fresh, unchanged ReadFunctionFamily result and actual root context.
 // Parent-first shared construction checks each incoming capture against the
 // actual parent tree. Complete-family write domains are checked against original

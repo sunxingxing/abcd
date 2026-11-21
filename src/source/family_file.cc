@@ -145,8 +145,13 @@ class FamilyReader {
       // its class work only at the actual barrier, preserving first-failure order.
       if (!member.class_projection && class_sites_ && !prepared_record_root &&
           std::holds_alternative<analysis::ClassCreation>(operation)) {
-        if (!parent.Phase()) SelfOrder(member.function.Normal(), cursor.member);
-        else PhasedSelfOrder(*member.function.Phase(), cursor.member);
+        // A requirement reader visits new class edges through its caller's
+        // worklist. Opening a class-self initializer here would recurse into
+        // an unfinished body and bypass the worklist's cycle check.
+        if (class_mode_ != FamilyClassMode::kRetainDescendants) {
+          if (!parent.Phase()) SelfOrder(member.function.Normal(), cursor.member);
+          else PhasedSelfOrder(*member.function.Phase(), cursor.member);
+        }
         const ClassCreator creator = parent.Phase()
                                          ? ClassCreator{*parent.Phase()}
                                          : ClassCreator{parent.Normal()};
@@ -174,7 +179,8 @@ class FamilyReader {
               (std::holds_alternative<analysis::FunctionCreation>(operation) &&
                std::get<analysis::FunctionCreation>(operation).kind == analysis::CreationKind::kMethod), FamilyCreationCheck::kProjectionKind, parent, cursor.member, site, creation);
           AppendRoom(member.classes); member.classes.push_back({site, current, *creation});
-          if(!prepared_record_root && root_binding == ClassRootBinding::kRequirements) {
+          if(!prepared_record_root && root_binding == ClassRootBinding::kRequirements &&
+              class_mode_ != FamilyClassMode::kRetainDescendants) {
             const CreatorClassInput input{
                 file_,
                 header_,

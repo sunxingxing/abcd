@@ -243,7 +243,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClasses(
 }
 std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
     const CreatorClassInput& input, CreatorClasses& plan, const GlobalScope* globals,
-    FunctionOwnerId first_owner, RecoveryMode recovery, analysis::SemanticBudget budget, ClassRootBinding root_binding) {
+    FunctionOwnerId first_owner, RecoveryMode recovery, analysis::SemanticBudget budget,
+    ClassRootBinding root_binding, FamilyModuleInput modules, FamilyClassMode class_mode) {
   return Run(budget,[&](Quota& q) {
     std::uint64_t next=first_owner.value;
     for (auto& task:plan.tasks) {
@@ -252,7 +253,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
       auto prepared=q.Take<ClassPreparation>(PrepareClassTree(input.file,input.header,input.index,input.lookup,
           input.roles,input.functions,input.classes,input.creator,task.operation,input.identity,globals,q.Left(),
           task.initializer,task.definitions,{static_cast<std::uint32_t>(next)},recovery,input.storage,root_binding,
-          plan.initialization_projection ? &*plan.initialization_projection : nullptr));
+          plan.initialization_projection ? &*plan.initialization_projection : nullptr, modules, class_mode));
       q.Admit(prepared.allocated_bytes);q.Step(prepared.work);
       const ClassOwnerRange range{next,prepared.next_owner};
       q.Require(ValidClassOwnerRange(range,next),Error::kCreation);

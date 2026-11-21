@@ -157,9 +157,11 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     RecoveryMode recovery, const ParentModuleInput* root_modules,
     ClassCreator creator, const analysis::ClassMethodSites* class_sites,
     const CaptureStorage* creator_storage, ClassRootBinding root_binding,
-    FamilyModuleInput record_modules) {
+    FamilyModuleInput record_modules, FamilyClassMode class_mode) {
   try {
     Require(destination.strictness == Strictness::kStrict, Error::kStrictness);
+    Require(class_mode != FamilyClassMode::kRetainDescendants || root_binding == ClassRootBinding::kRequirements,
+        Error::kClassRequirements);
     CheckPlacement(root, destination);
     Require(!file.CheckUnchanged(), Error::kFileChanged);
     Budget budget(allowance);
@@ -178,7 +180,7 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
             record_modules.context->ForOwner(file, record) == module, Error::kModules);
     }
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, sites, root.Position(), root.Identity(),
-        budget.Left(), modules, &root, module_owner, FamilyClassMode::kReject, root_modules, destination.first_owner,
+        budget.Left(), modules, &root, module_owner, class_mode, root_modules, destination.first_owner,
         creator, class_sites, creator_storage, root_binding,
         enclosure ? destination.globals->family_destination : FamilySourceDestination::kUnspecified);
     if (auto* failed = std::get_if<FamilyFileFailure>(&read)) {
@@ -205,7 +207,8 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     auto input = Take<FileFamily, FamilyFileFailure>(std::move(read));
     budget.Account(input.allocated_bytes, input.work);
     auto prepared = Take<FamilyTreeInput, FamilyTreeFailure>(FamilyTreeInput::Prepare(
-        file, header, index, std::move(input), root, budget.Left(), modules, module_owner, &lookup, recovery, creator, creator_storage, destination.globals));
+        file, header, index, std::move(input), root, budget.Left(), modules, module_owner, &lookup, recovery,
+        creator, creator_storage, destination.globals, class_mode));
     budget.Account(prepared.AllocatedBytes(), prepared.Work());
     FamilyPreparation result(std::move(root), std::move(prepared), recovery,
         allowance.bytes - budget.Left().bytes, allowance.work - budget.Left().work);
@@ -214,6 +217,11 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
   } catch (const FamilyPrepareFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
+}
+std::variant<FamilyCellCost, FamilyTreeFailure> FamilyPreparation::RebindRequirements(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const abc::MethodLookup& lookup, std::span<const FamilyCellDemand> demands, analysis::SemanticBudget budget) {
+  return input_.RebindRequirements(file, header, index, lookup, demands, budget);
 }
 std::variant<FamilyCellCost, FamilyPrepareFailure>
 FamilyPreparation::BindCreator(const corpus::AbcFile& file,

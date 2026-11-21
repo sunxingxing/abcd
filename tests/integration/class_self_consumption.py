@@ -124,3 +124,65 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
         for source in (member_source, destination / record["source"]):
             subprocess.run(["node", "--input-type=module", "-e", member_runner, str(source)], check=True)
         print(f"member iterator O{level}, forwarded prelude/body and throwing close", flush=True)
+
+    # The nested body is compiled from source and crosses an actual class
+    # creation edge. The exporter must distinguish a proven scope from a
+    # finished program, including when another same-spelling binding exists.
+    nested_inputs = {
+        "base": ("""export default class Outer {
+          static Builder = class { build() { return new Outer(); } };
+        }""", 4, 2, 0, 1),
+        "derived": ("""import Parent from './parent.js';
+        export default class Outer extends Parent {
+          static Builder = class extends Parent.Builder { build() { return new Outer(); } };
+        }""", 4, 2, 0, 1),
+        "deep": ("""export default class Outer {
+          static Builder = class {
+            nested() { return class Leaf { build() { return new Outer(); } }; }
+          };
+        }""", 6, 3, 0, 1),
+        "distinct": ("""const other = Symbol('outside');
+        export default class Outer {
+          static Builder = class {
+            build() { return [Outer, other]; }
+            read() { const Outer = 3; return Outer; }
+          };
+        }""", 5, 2, 2, 1),
+        "computed": ("""export default class Outer {
+          static Builder = class {
+            [Symbol.iterator]() { return Outer; }
+            get maker() { return () => new Outer(); }
+          };
+        }""", 6, 4, 0, 2),
+        "nested_static": ("""export default class Outer {
+          static Builder = class {
+            static capture = Outer;
+            build() { return new Outer(); }
+          };
+        }""", 0, 0, 0, 0),
+    }
+    for name, (source, owners, inner, outer, reads) in nested_inputs.items():
+        specimen = Path(scratch) / f"nested_{name}.js"
+        specimen.write_text(source)
+        for level in (0, 2):
+            abc = Path(scratch) / f"nested_{name}_O{level}.abc"
+            subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
+                            "--extension=js", f"--record-name=nested_{name}", f"--output={abc}",
+                            str(specimen)], check=True)
+            destination = abc.with_suffix("")
+            subprocess.run([engine, str(abc), str(destination), "--value-source", "--language-source"],
+                           check=True, capture_output=True, text=True)
+            manifest = json.loads((destination / "manifest.json").read_text())
+            record, = [r for r in manifest["records"] if r.get("source_status") in (0, 3)]
+            evidence = record["source_failure"]["class_self_initialization"]
+            assert not record["source_complete"] and not record["executable"], record
+            if name == "nested_static":
+                assert evidence["status"] == 0 and evidence["failure"]["kind"] == 5, evidence
+                assert evidence["failure"]["location"]["method"] == evidence["initializer"], evidence
+                continue
+            assert evidence["status"] == 1 and evidence["reads"] == reads, (name, level, evidence)
+            assert evidence["scope_view"] == {"status": 1, "owners": owners, "references": reads,
+                                              "inner": inner, "outer": outer, "public_commits": 1}, evidence
+            assert evidence["recovery"]["projection"] == 2, evidence  # ClassCompletion
+            assert evidence["recovery"]["location"]["method"] == evidence["initializer"], evidence
+            print(f"nested class {name} O{level}, verified capture scope", flush=True)

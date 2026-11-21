@@ -1,16 +1,43 @@
 #ifndef ABCD_SOURCE_CLASS_SELF_INITIALIZATION_H_
 #define ABCD_SOURCE_CLASS_SELF_INITIALIZATION_H_
+
+#include <utility>
 #include "abcd/source/class_self_failure.h"
 #include "abcd/source/creator_class_occurrence.h"
 #include "class_creator.h"
 #include "class_initializer_file.h"
 namespace abcd::source {
 struct FileFamily;
+struct CreatorClasses;
+class ClassFamilyInputs;
+// Borrowed, verified class inventory for the exact creator graph. Raw proof
+// consumers can replay the required roots without reopening the class layout.
+class ClassSelfNestedCreator {
+ public:
+  auto Key() const { return std::pair{family_, member_}; }
+  const analysis::ValueProgram& Graph() const { return *graph_; }
+  const CreatorClasses& Plan() const { return *plan_; }
+ private:
+  friend class ClassFamilyInputs;
+  ClassSelfNestedCreator(std::uint32_t family, std::uint32_t member, const analysis::ValueProgram& graph,
+                        const CreatorClasses& plan)
+      : family_(family), member_(member), graph_(&graph), plan_(&plan) {}
+  std::uint32_t family_, member_;
+  const analysis::ValueProgram* graph_;
+  const CreatorClasses* plan_;
+};
+struct ClassSelfFamilyParent {
+  std::uint32_t family, member;
+  analysis::OpId creation, owner;
+  bool operator==(const ClassSelfFamilyParent&) const = default;
+};
 // These inputs are occurrence families, not method-entity summaries. A root
 // retains its actual creation context; descendants retain their actual edges.
 struct ClassSelfFamilyInput {
   const FileFamily& family;
   const FunctionContext& context;
+  // Nested class-member root; direct roots belong to the outer class.
+  std::optional<ClassSelfFamilyParent> parent;
 };
 struct ClassSelfInitializationInput {
   const corpus::AbcFile& file;
@@ -24,6 +51,7 @@ struct ClassSelfInitializationInput {
   ClassInitializerCall call;
   std::span<const ClassSelfFamilyInput>
       families;  // initializer and every class member family
+  std::span<const ClassSelfNestedCreator> nested_creators = {};
 };
 struct ClassSelfRead {
   std::uint32_t family, member;
@@ -56,6 +84,11 @@ struct ClassSelfCleanup {
   analysis::InstructionId pop, rethrow;
   bool operator==(const ClassSelfCleanup&) const = default;
 };
+struct ClassSelfNestedRoot {
+  std::uint32_t family;
+  ClassSelfFamilyParent parent;
+  bool operator==(const ClassSelfNestedRoot&) const = default;
+};
 struct ClassSelfInitialization {
   RouteInputIdentity identity;
   CreatorClassOccurrence occurrence;
@@ -70,6 +103,7 @@ struct ClassSelfInitialization {
   std::vector<ClassSelfCleanup> cleanup;
   std::optional<analysis::DispatchTarget> initializer_exception;
   std::vector<ClassSelfFamilyStamp> owners;
+  std::vector<ClassSelfNestedRoot> nested_roots;
   bool operator==(const ClassSelfInitialization& other) const {
     return identity == other.identity && occurrence == other.occurrence &&
            creator == other.creator && initializer == other.initializer &&
@@ -79,7 +113,7 @@ struct ClassSelfInitialization {
            slot.value == other.slot.value && reads == other.reads &&
            captures == other.captures && cleanup == other.cleanup &&
            initializer_exception == other.initializer_exception &&
-           owners == other.owners;
+           owners == other.owners && nested_roots == other.nested_roots;
   }
 };
 struct ClassSelfInitializationCost {
