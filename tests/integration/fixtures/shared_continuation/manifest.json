@@ -146,30 +146,12 @@
         {
           "optimization": 0,
           "sha256": "8d044725748c9964332876b438666f3e413c3851fcc6a815963135ef7e2648a3",
-          "entity": 291,
-          "unproved": {
-            "method": 422,
-            "causes": [
-              {
-                "domain": "abcd::source::ControlError",
-                "value": 8
-              }
-            ]
-          }
+          "entity": 291
         },
         {
           "optimization": 2,
           "sha256": "21ee382246a1a919f2f91f5d8c0d10631f06067ba1093272a4dd5d34808a1dab",
-          "entity": 291,
-          "unproved": {
-            "method": 422,
-            "causes": [
-              {
-                "domain": "abcd::source::ControlError",
-                "value": 8
-              }
-            ]
-          }
+          "entity": 291
         }
       ]
     },

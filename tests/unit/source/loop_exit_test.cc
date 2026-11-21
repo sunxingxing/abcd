@@ -136,6 +136,67 @@ void SharedExitCorridor(bool retained) {
     }
   }
 }
+void NestedSharedExitContinuation() {
+  constexpr ControlNodeId entry{0}, outer_header{1}, outer_body{2}, inner_header{3},
+      skip_outer_tail{4}, break_inner{5}, inner_latch{6}, iteration_tail{7}, outer_latch{8},
+      outer_tail{9};
+  constexpr std::uint32_t first_split = outer_tail.value + 1;
+  for (const bool foreign_entry : {false, true}) {
+    std::optional<std::uint64_t> work_400;
+    for (const auto splits : {0U, 1U, 200U, 201U, 400U, 800U}) {
+      std::vector<ControlVertex> nodes(first_split + splits);
+      std::vector<ControlLink> arcs;
+      for (std::uint32_t b = 0; b < nodes.size(); ++b) {
+        auto& node = nodes[b];
+        node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+        const auto add = [&](ControlNodeId target) {
+          const auto slot = node.arc_count++;
+          arcs.push_back({{b}, target,
+              slot ? analysis::FlowEdgeKind::kFallthrough : analysis::FlowEdgeKind::kTaken, slot});
+        };
+        if (b == entry.value) add(outer_header);
+        else if (b == outer_header.value) { add(outer_tail); add(outer_body); }
+        else if (b == outer_body.value) {
+          add(inner_header);
+          if (foreign_entry) add(iteration_tail);
+        } else if (b == inner_header.value) { add(iteration_tail); add(skip_outer_tail); }
+        else if (b == skip_outer_tail.value) { add(outer_latch); add(break_inner); }
+        else if (b == break_inner.value) { add(iteration_tail); add(inner_latch); }
+        else if (b == inner_latch.value) add(inner_header);
+        else if (b == iteration_tail.value) add(splits ? ControlNodeId{first_split} : outer_latch);
+        else if (b == outer_latch.value) add(outer_header);
+        else if (b == outer_tail.value) node.termination = ControlTermination::kAbrupt;
+        else add(b + 1 == nodes.size() ? outer_latch : ControlNodeId{b + 1});
+      }
+      const ControlGraphView view{ControlProjection{{}, {}, nodes, arcs}};
+      ControlQuota quota{{}};
+      const auto before = quota.RemainingWork();
+      if (foreign_entry) {
+        bool refused = false;
+        try { (void)BuildLoopControl(view, {&entry, 1}, quota); }
+        catch (ControlError error) { refused = error == ControlError::kLoopExits; }
+        test::Check(refused);
+      } else {
+        const auto plan = BuildLoopControl(view, {&entry, 1}, quota);
+        const auto work = before - quota.RemainingWork();
+        if (splits == 400) work_400 = work;
+        if (splits == 800) test::Check(work_400 && work < 3 * *work_400);
+        VerifyControlRegions(view, {&entry, 1}, plan, quota);
+        auto changed = plan;
+        for (auto& loop : changed.loops) {
+          if (loop.header == analysis::WorkBlockId{inner_header.value}) {
+            test::Check(loop.exit == analysis::WorkBlockId{outer_latch.value});
+            loop.exit = analysis::WorkBlockId{iteration_tail.value};
+          }
+        }
+        bool refused = false;
+        try { VerifyControlRegions(view, {&entry, 1}, changed, quota); }
+        catch (ControlError error) { refused = error == ControlError::kInvalidGraph; }
+        test::Check(refused);
+      }
+    }
+  }
+}
 std::string EarlyTerminal(abc::ProfileId profile, bool raised) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
@@ -291,6 +352,7 @@ int main(int argc, char** argv) {
   TerminalBoundaries();
   SharedExitCorridor(false);
   SharedExitCorridor(true);
+  NestedSharedExitContinuation();
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
   if (emit) std::cout << "export const functions = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
