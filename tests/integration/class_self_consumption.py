@@ -92,6 +92,8 @@ import {pathToFileURL} from 'node:url';
 const {Tracker} = await import(pathToFileURL(process.argv[1]));
 const log = [];
 Tracker.visit(item => log.push(item));
+Tracker.beforeLoop(item => log.push(item));
+Tracker.inLoop(item => log.push(item));
 const fail = new Error('callback');
 Tracker.tracked = {
   [Symbol.iterator]() {
@@ -102,8 +104,11 @@ Tracker.tracked = {
     };
   }
 };
+assert.throws(() => Tracker.beforeLoop(item => { log.push(item); throw fail; }), error => error === fail);
+assert.throws(() => Tracker.inLoop(item => { log.push(item); throw fail; }), error => error === fail);
 assert.throws(() => Tracker.visit(item => { log.push(item); throw fail; }), error => error === fail);
-assert.deepEqual(log, [7, 9, 'acquire', 'next', 11, 'close']);
+assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
+  'before', 'acquire', 'next', 'inside', 'close', 'acquire', 'next', 11, 'close']);
 '''
     for level in (0, 2):
         abc = Path(scratch) / f"member_iterator_O{level}.abc"
@@ -115,7 +120,7 @@ assert.deepEqual(log, [7, 9, 'acquire', 'next', 11, 'close']);
                        check=True, capture_output=True, text=True)
         manifest = json.loads((destination / "manifest.json").read_text())
         record, = [r for r in manifest["records"] if r.get("source_status") in (0, 3)]
-        assert record["source_complete"], (level, record.get("source_failure"))
+        assert record["source_complete"], (level, record.get("source_failure") or record.get("source_printing"))
         for source in (member_source, destination / record["source"]):
             subprocess.run(["node", "--input-type=module", "-e", member_runner, str(source)], check=True)
-        print(f"member iterator O{level}, normal iteration and throwing close", flush=True)
+        print(f"member iterator O{level}, forwarded prelude/body and throwing close", flush=True)

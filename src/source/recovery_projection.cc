@@ -105,11 +105,13 @@ bool WritableRecoveryBinding(const FunctionTree& tree,SymbolId symbol) {
   throw TreeStructureError::kBinding;
 }
 RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
-    const RecoveryExpressionInput& input,std::span<const std::uint8_t> initialized,TreeCheckBudget& budget) {
+    const RecoveryExpressionInput& input,std::span<const std::uint8_t> initialized,TreeCheckBudget& budget,
+    std::span<const std::uint8_t> retained) {
   const auto size=tree.expressions.size();
   RequireTree(input.equations.size()==size&&input.bindings.replacements.size()==size&&input.bindings.transports.size()==size&&
       (initialized.empty()||initialized.size()==size),TreeStructureError::kOwnership);
   RequireTree(input.normal_kinds.empty()||input.normal_kinds.size()==size,TreeStructureError::kOwnership);
+  RequireTree(retained.empty()||retained.size()==size,TreeStructureError::kOwnership);
   if(input.original)CheckOriginalFlow(tree,*input.original);
   const auto order=DependencyOrder(tree,input,budget);
   RecoveryExpressions facts;
@@ -128,6 +130,7 @@ RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
   for (const auto id:order) {
     budget.Step();
     const auto& node = tree.expressions[id.value].expression;
+    const bool required = !retained.empty() && retained[id.value];
     // Normal-completion fact: the result is still the value of this binding.
     // ECMA-262 assignment/prefix update write before returning that value;
     // comma forwards its right completion, and choice joins must agree.
@@ -144,7 +147,7 @@ RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
     };
     if(const auto transport=input.bindings.transports[id.value]) {
       literal=transport->replacement;kinds=PrimitiveKinds(Literal(input,*literal));
-      facts.evaluations[id.value]=ExpressionEvaluation::kInert;
+      facts.evaluations[id.value]=required ? ExpressionEvaluation::kRequired : ExpressionEvaluation::kInert;
       facts.lexical[id.value]=LexicalDependency::kReferences;
       continue;
     }
@@ -153,7 +156,7 @@ RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
       result = stored[replacement->value];
       literal=facts.literals[replacement->value];
       kinds=facts.kinds[replacement->value];
-      facts.evaluations[id.value] = facts.evaluations[replacement->value];
+      facts.evaluations[id.value] = required ? ExpressionEvaluation::kRequired : facts.evaluations[replacement->value];
       facts.lexical[id.value]=facts.lexical[replacement->value];
       continue;
     }
@@ -240,7 +243,8 @@ RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
         case LexicalDependency::kEnclosingEnvironment:lexical=LexicalDependency::kEnclosingEnvironment;break;
       }
     });
-    facts.evaluations[id.value] = evaluation;facts.lexical[id.value]=lexical;
+    facts.evaluations[id.value] = required ? ExpressionEvaluation::kRequired : evaluation;
+    facts.lexical[id.value]=lexical;
   }
   return facts;
 }
@@ -347,7 +351,10 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
         domains.captured_inputs.capacity()*sizeof(analysis::ValueKinds);
     auto refined_input=input;refined_input.normal_kinds=domains.expressions;
     TreeCheckBudget expression_budget(remaining(retained+domains_bytes));
-    result.expressions=AnalyzeRecoveryExpressions(tree,refined_input,result.initialized_reads,expression_budget);
+    // The joint solve can exclude a throw without discharging the physical
+    // occurrence consumed by an original handler/close correspondence.
+    result.expressions=AnalyzeRecoveryExpressions(tree,refined_input,result.initialized_reads,
+        expression_budget,result.flow.original_evaluation_demand);
     charge(retained+domains_bytes,expression_budget.Bytes(),expression_budget.Work());
     std::copy(result.expressions.kinds.begin(),result.expressions.kinds.end(),result.flow.normal_kinds.begin());
     const auto live=retained+domains_bytes+ExpressionBytes(result.expressions);

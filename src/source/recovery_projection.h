@@ -32,7 +32,8 @@ struct RecoveryExpressionInput {
 // Pure facts, not a plan updater. Original normal-result facts are replaced by
 // the actual proposal producer; effects and initialization remain independent.
 [[nodiscard]] RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree&,
-    const RecoveryExpressionInput&,std::span<const std::uint8_t> initialized,TreeCheckBudget&);
+    const RecoveryExpressionInput&,std::span<const std::uint8_t> initialized,TreeCheckBudget&,
+    std::span<const std::uint8_t> retained = {});
 struct RecoveryProjection {
   RecoveryExpressions expressions;
   RecoveryFlow flow;

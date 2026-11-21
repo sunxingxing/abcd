@@ -76,35 +76,13 @@ std::variant<LivenessResult,TreeStructureError> Solve(
     if(roots==Roots::kObservable)for(std::size_t i=0;i<flow.discarded.size();++i) {
       budget.Step();if(flow.discarded[i].effect==ExpressionEvaluation::kRequired)retain({static_cast<std::uint32_t>(i)});
     }
-    bool exception_roots=false;
     if(roots==Roots::kObservable)for(const auto& point:flow.original_exception_evaluations) {
-      budget.Step();if(point){exception_roots=true;break;}
+      budget.Step();if(!point)continue;
+      RequireTree(point->value<flow.events.size(),Error::kOwnership);
+      if(const auto region=flow.events[point->value].discarded)retain(*region);
     }
-    if(exception_roots) {
-      // Physical exception correspondence is an owned proof, even after the joint
-      // effect solver establishes that its current input cannot throw. Until
-      // a retirement proof replaces that correspondence, keep its evaluation
-      // and reaching definitions. An erased read cannot lend a physical TDZ
-      // or iterator-close port to the next recovery revision.
-      std::vector<std::uint8_t> points,values;
-      budget.Array(points,flow.events.size());budget.Array(values,flow.expressions.size());
-      const auto occurrence=[&](FlowPoint point) {
-        budget.Step();RequireTree(point.value<flow.events.size(),Error::kOwnership);
-        points[point.value]=1;
-        if(const auto region=flow.events[point.value].discarded)retain(*region);
-      };
-      for(const auto& point:flow.original_exception_evaluations) {
-        budget.Step();if(point)occurrence(*point);
-      }
-      // Before ports are control boundaries, not necessarily the effect/read
-      // event. Resolve their owning expressions once, then retain the actual
-      // evaluation regions rather than assuming boundary and action coincide.
-      for(std::size_t i=0;i<flow.actions.size();++i) {
-        budget.Step();if(!flow.actions[i])continue;
-        const auto point=flow.actions[i]->before;
-        RequireTree(point.value<points.size() && i<values.size(),Error::kOwnership);
-        if(points[point.value])values[i]=1;
-      }
+    if(roots==Roots::kObservable&&!flow.original_evaluation_demand.empty()) {
+      const auto& values=flow.original_evaluation_demand;
       for(const auto& event:flow.events) {
         budget.Step();if(!event.expression || !event.discarded)continue;
         RequireTree(event.expression->value<values.size(),Error::kOwnership);
