@@ -428,13 +428,20 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     admit(logical_budget.Bytes(), 1); step(logical_budget.Work());
     TreeCheckBudget fusion_budget({bytes, work});
     VerifyLogicalValues(graph, plan, fusion_budget);
-    // A staged indexed DefineOwnProperty has no source indexed-Set fallback.
-    // The typed commit table proves construction; the independently verified
-    // complete aggregate projection must additionally own every commit.
+    // Indexed definitions and object mutations cannot publish as Set
+    // statements. The complete native aggregate projection must own every
+    // original property commit, including those after a conditional.
     if (plan.literals)
       for (const auto& object : plan.literals->objects) {
         fusion_budget.Step();
-        if (!object.indexed_first) continue;
+        if (object.form != LiteralForm::kStatements) continue;
+        bool native_only = object.indexed_first.has_value();
+        for (std::uint32_t i = 0; !native_only && i < object.count; ++i) {
+          fusion_budget.Step();
+          const auto definition = plan.literals->definitions[object.first + i];
+          native_only = std::holds_alternative<analysis::ValueCopyProperties>(graph.ops[definition.value].operation);
+        }
+        if (!native_only) continue;
         if (plan.logical_objects.empty() ||
             !plan.logical_objects[object.allocation.value]) {
           auto evidence = EvaluationAt(graph, plan, object.allocation,

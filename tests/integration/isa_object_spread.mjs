@@ -37,4 +37,82 @@ function exercise(m) {
 assert.deepEqual(exercise(now),exercise(old));cases+=44;
 const ordinary=now.copy({q:4});
 assert.deepEqual(Object.getOwnPropertyDescriptor(ordinary,'q'),{value:4,writable:true,enumerable:true,configurable:true});cases++;
+cases += compareConditionalSpreads(old, now);
 console.log(JSON.stringify({cases}));
+
+function compareConditionalSpreads(old, now) {
+  const error = {};
+  const marker = Symbol('marker');
+  const sources = ['left', 'right', 'middle', 'last'];
+  const properties = ['eventId', '__proto__', 'hidden', 'normal', marker, '9'];
+  const keyLabel = key => typeof key === 'symbol' ? '[symbol]' : key;
+
+  function observe(emit, flags, value, failure) {
+    const log = [];
+    const event = name => {
+      log.push(name);
+      if (name === failure) throw error;
+    };
+    const settings = {
+      event() { assert.equal(this, settings); event('eventId'); return 'initial event'; },
+      get level() { event('level'); return 4; },
+      get initial() { event('extParam1'); return 5; },
+      get first() { event('first'); return flags & 1; },
+      get second() { event('second'); return flags & 2; },
+      get third() { event('third'); return flags & 4 ? 'xy' : false; },
+    };
+    const source = name => {
+      if (value !== 'proxy') return value;
+      const target = Object.create(null);
+      for (const key of properties) Object.defineProperty(target, key, {
+        configurable: true,
+        enumerable: key !== 'hidden',
+        get() { event(`${name}:access:${keyLabel(key)}`); return `${name}:${keyLabel(key)}`; },
+      });
+      return new Proxy(target, {
+        ownKeys(object) { event(`${name}:keys`); return Reflect.ownKeys(object).reverse(); },
+        getOwnPropertyDescriptor(object, key) {
+          event(`${name}:descriptor:${keyLabel(key)}`);
+          return Reflect.getOwnPropertyDescriptor(object, key);
+        },
+        get(object, key, receiver) {
+          event(`${name}:get:${keyLabel(key)}`);
+          return Reflect.get(object, key, receiver);
+        },
+      });
+    };
+    const inputs = Object.fromEntries(sources.map(name => [name, source(name)]));
+    for (const [name, input] of Object.entries(inputs)) Object.defineProperty(inputs, name, {
+      get() { event(`get:${name}`); return input; },
+    });
+    const consumer = {
+      get log() {
+        event('get:log');
+        return function(entry) {
+          assert.equal(this, consumer);
+          event('call:log');
+          return {
+            samePrototype: Object.getPrototypeOf(entry) === Object.prototype,
+            properties: Reflect.ownKeys(entry).map(key => [keyLabel(key), Object.getOwnPropertyDescriptor(entry, key)]),
+          };
+        };
+      },
+    };
+    try { return [log, 'return', emit(settings, inputs, consumer)]; }
+    catch (caught) { return [log, 'throw', caught === error ? 'original' : String(caught)]; }
+  }
+
+  const failures = [undefined, 'eventId', 'level', 'first', 'second', 'third', 'get:log', 'call:log'];
+  for (const name of sources) failures.push(`get:${name}`, `${name}:keys`, `${name}:descriptor:__proto__`, `${name}:get:[symbol]`, `${name}:access:normal`);
+  let cases = 0;
+  for (const value of [undefined, null, false, 0, '', 'ab', 'proxy']) {
+    for (let flags = 0; flags < 8; ++flags) {
+      for (const failure of failures) {
+        assert.deepEqual(observe(now.emit, flags, value, failure),
+          observe(old.emit, flags, value, failure), JSON.stringify({flags, value, failure}));
+        ++cases;
+      }
+    }
+  }
+  return cases;
+}

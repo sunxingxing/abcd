@@ -294,7 +294,7 @@ class ForestBuilder {
           objects_[evaluation_.literals->objects[i].allocation.value] = i;
       }
     }
-    if (evaluation_.literals) Require(CheckStagedLiteralNames(*evaluation_.literals, constants_, names_,
+    if (evaluation_.literals) Require(CheckStagedLiteralNames(*evaluation_.literals, evaluation_.logical_objects, constants_, names_,
         [&](std::uint64_t count) { Step(count); }, [&](std::size_t count, std::size_t width) { Admit(count, width); }), Error::kConstant);
     for (const auto& origin : graph_.origins) {
       Step();

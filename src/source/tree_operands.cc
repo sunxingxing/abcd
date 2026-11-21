@@ -80,7 +80,7 @@ class OperandCheck {
     }
     const auto& uses = std::get<CallArgumentUses>(indexed);
     budget_.Admit(uses.allocated_bytes, 1); budget_.Step(uses.work);
-    if (evaluation_.literals) RequireMeaning(CheckStagedLiteralNames(*evaluation_.literals, constants_, tree_.names,
+    if (evaluation_.literals) RequireMeaning(CheckStagedLiteralNames(*evaluation_.literals, evaluation_.logical_objects, constants_, tree_.names,
         [&](std::uint64_t count) { budget_.Step(count); },
         [&](std::size_t count, std::size_t width) { budget_.Admit(count, width); }), Error::kConstant);
     if (constants_.number_type_text)

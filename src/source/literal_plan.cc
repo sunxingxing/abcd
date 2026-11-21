@@ -786,7 +786,8 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
           object.indexed_first
               ? std::holds_alternative<analysis::ValueIndexedWrite>(
                     op.operation)
-              : std::holds_alternative<analysis::ValueOwnWrite>(op.operation),
+              : (std::holds_alternative<analysis::ValueOwnWrite>(op.operation) ||
+                 std::holds_alternative<analysis::ValueCopyProperties>(op.operation)),
           Error::kDefinition);
       if (cyclic) {
         EvaluationInputScope order_site(failure, {EvaluationInputCheck::kLiteralOrder, id});
