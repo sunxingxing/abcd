@@ -1196,6 +1196,13 @@ struct ReferenceRouteIndex {
     std::vector<OpId> path;
     budget.Array(parents, graph.ops.size()); budget.Array(state, graph.ops.size());
     budget.Array(path, graph.ops.size());
+    const auto selection_use = [&](const SelectionRegion& region) -> std::optional<UseId> {
+      const auto& consumer = index.consumers[region.branch.value];
+      if (region.parent || !region.complete_phi) return {};
+      if (!proposed && !consumer.reference_only &&
+          (plan.logical_values.empty() || plan.logical_values[region.merged.value] != region.branch)) return {};
+      return consumer.InlineUse();
+    };
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
       if (const auto property = MemberProperty(graph, plan, id)) {
@@ -1229,10 +1236,13 @@ struct ReferenceRouteIndex {
       }
       parents[i] = *owner;
     }
-    if(proposed) for(const auto& region:regions) {
-      budget.Step();const auto use=index.consumers[region.branch.value].InlineUse();
-      if(!region.parent && region.complete_phi && use)
-        parents[region.branch.value]=std::get<OpId>(graph.uses[use->value].owner);
+    for (const auto& region : regions) {
+      budget.Step();
+      // A selection yields a phi rather than an OpResult of its branch.
+      // Follow its exact use through a predicate or nested expression just
+      // as we do for eager operations, before collecting the reference route.
+      if (const auto use = selection_use(region))
+        parents[region.branch.value] = std::get<OpId>(graph.uses[use->value].owner);
     }
     // `X ?? d`: X is tested and kept through the join, so it has no single
     // consumer, yet it is evaluated only for this selection's consumer. A
@@ -1319,9 +1329,8 @@ struct ReferenceRouteIndex {
     };
     for (const auto r: order) {
       budget.Step(); const auto& region = regions[r];
-      const auto use = index.consumers[region.branch.value].InlineUse();
-      if (region.parent || !region.complete_phi || !use || (!proposed && !index.consumers[region.branch.value].reference_only &&
-          (plan.logical_values.empty() || plan.logical_values[region.merged.value] != region.branch))) continue;
+      const auto use = selection_use(region);
+      if (!use) continue;
       const auto owner = std::get<OpId>(graph.uses[use->value].owner);
       if (member(region, owner)) ++region_starts[roots[owner.value]->value+1];
     }
@@ -1336,9 +1345,8 @@ struct ReferenceRouteIndex {
     std::copy(region_starts.begin(),region_starts.end(),next_region.begin());
     for(std::size_t i=0;i<roots.size();++i) { budget.Step(); if(roots[i]) owners[next_owner[roots[i]->value]++]={static_cast<std::uint32_t>(i)}; }
     for(const auto r:order) {
-      budget.Step(); const auto& region=regions[r]; const auto use=index.consumers[region.branch.value].InlineUse();
-      if(region.parent || !region.complete_phi || !use || (!proposed && !index.consumers[region.branch.value].reference_only &&
-          (plan.logical_values.empty() || plan.logical_values[region.merged.value]!=region.branch))) continue;
+      budget.Step(); const auto& region=regions[r]; const auto use=selection_use(region);
+      if(!use) continue;
       const auto owner=std::get<OpId>(graph.uses[use->value].owner);
       if(member(region,owner)) members[next_region[roots[owner.value]->value]++]=r;
     }
