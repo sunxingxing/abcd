@@ -1083,6 +1083,12 @@
   通过。O0 和默认优化的独立探针对照计算键转换次数、异常身份、成员碰撞和
   描述符；AxiosHeaders 输出通过 Node 语法检查。证据见
   `ordered-640-719/710-header/key-print-final719-comparison.json`。
+- 随后按实体偏移定向检查第 720–759 条，34 份完整源码，最早失败为第 739 条
+  utils（3918599）。临时追踪将族结构拒绝定位到 merge（3919163）的实参快照，
+  输出目的地没有该快照形式要求的宿主绑定。PC 10 的 `getunmappedargs` 前有
+  PC 0 的环境创建和 PC 4、8 的词法槽写入。后续需核对这些初始化与严格模式
+  原生 `arguments` 的可观察性，保留实参改写和作用域逃逸反例。现场见
+  `ordered-720-759/739-binding-trace.log`、`739-merge-instructions.jsonl`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
