@@ -1044,6 +1044,12 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/enumeration_composition.mjs" $<TARGET_FILE:abc_structure>
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/enumeration_composition")
   endif()
+  if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    add_test(NAME enumeration_exhaustion_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/enumeration_exhaustion.mjs" $<TARGET_FILE:abc_structure>
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/enumeration_composition/exhaustion.js")
+  endif()
   target_compile_definitions(for_of_selection_test PRIVATE ABCD_TEST_FOR_OF_EVALUATION=1 ABCD_TEST_FOR_OF_DRAFT=1 ABCD_TEST_FOR_OF_SELECTION=1)
   target_link_libraries(for_of_selection_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_of_selection_test PRIVATE tests/support)
