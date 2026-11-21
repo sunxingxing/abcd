@@ -25,14 +25,18 @@ Error Limit(EnvironmentRenewalError error) {
          error == EnvironmentRenewalError::kWorkLimit ? Error::kWorkLimit :
                                                        Error::kInput;
 }
-enum class EntryKind : std::uint8_t { kNone, kInitial, kRestore };
+using EntryMask = std::uint8_t;
+constexpr EntryMask kInitial = static_cast<EntryMask>(CarryEntryKind::kInitial);
+constexpr EntryMask kRestored = static_cast<EntryMask>(CarryEntryKind::kRestored);
+constexpr EntryMask kEither = static_cast<EntryMask>(CarryEntryKind::kEither);
 
 class PlacementBuilder {
  public:
-  PlacementBuilder(const ExceptionFlow& flow, const EnvironmentRenewal& proof,
+  PlacementBuilder(const EnvironmentRenewalEvidence& renewal,
                    EnvironmentId family, ExceptionNodeId header,
                    TreeCheckBudget& budget)
-      : flow_(flow), proof_(proof), result_{family, header}, budget_(budget) {}
+      : flow_(*renewal.flow), ssa_(*renewal.ssa), proof_(renewal.proof),
+        result_{family, header}, budget_(budget) {}
 
   CarryLoopPlacement Run() {
     const auto family = result_.family;
@@ -56,6 +60,7 @@ class PlacementBuilder {
     Origins();
     CheckUnobservedPaths();
     CheckHeaderEntries();
+    Transfers();
     result_.work = budget_.Work();
     return std::move(result_);
   }
@@ -63,7 +68,7 @@ class PlacementBuilder {
  private:
   struct Exit {
     bool allowed = false;
-    EntryKind begins = EntryKind::kNone;
+    EntryMask begins = 0;
   };
   using Edges = std::array<Exit, kMaxNormalSuccessors>;
 
@@ -150,7 +155,7 @@ class PlacementBuilder {
       for (std::uint8_t e = 0; e < phase.successor_count; ++e) {
         budget_.Step();
         if (edges_[node.value][e].allowed)
-          edges_[node.value][e].begins = EntryKind::kInitial;
+          edges_[node.value][e].begins = kInitial;
       }
     }
     Need(!result_.first_allocations.empty() && depth, Error::kActivation);
@@ -168,8 +173,8 @@ class PlacementBuilder {
       if (!restore.successor) continue;
       auto& edge = edges_[restore.source.value][*restore.successor];
       if (!edge.allowed) continue;
-      Need(edge.begins == EntryKind::kNone, Error::kActivation, restore.source);
-      edge.begins = EntryKind::kRestore;
+      Need(edge.begins == 0, Error::kActivation, restore.source);
+      edge.begins = kRestored;
     }
     Need(!result_.restores.empty(), Error::kRestore);
   }
@@ -201,33 +206,39 @@ class PlacementBuilder {
 
   void CheckUnobservedPaths() {
     budget_.Array(before_header_, flow_.nodes.size());
-    std::vector<ExceptionNodeId> pending;
-    Reserve(pending, flow_.nodes.size());
-    const auto enter = [&](ExceptionNodeId node) {
-      if (node == result_.header || before_header_[node.value] ||
-          Depth(node) < depth_)
-        return;   // An unwind or departure retired this dynamic generation.
-      before_header_[node.value] = true;
-      pending.push_back(node);
+    struct Visit {
+      ExceptionNodeId node;
+      EntryMask added;
+    };
+    std::vector<Visit> pending;
+    // Each phase can acquire the first-generation and restored bits once.
+    Reserve(pending, 2 * flow_.nodes.size());
+    const auto enter = [&](ExceptionNodeId node, EntryMask kind) {
+      if (node == result_.header || Depth(node) < depth_) return;
+      auto& seen = before_header_[node.value];
+      const EntryMask added = kind & ~seen;
+      if (!added) return;
+      seen |= added;
+      pending.push_back({node, added});
     };
     for (std::uint32_t i = 0; i < flow_.nodes.size(); ++i)
       for (std::uint8_t e = 0; e < flow_.nodes[i].successor_count; ++e) {
         budget_.Step();
-        if (edges_[i][e].begins != EntryKind::kNone)
-          enter(flow_.nodes[i].successors[e].target);
+        if (const auto kind = edges_[i][e].begins)
+          enter(flow_.nodes[i].successors[e].target, kind);
       }
     for (std::size_t i = 0; i < pending.size(); ++i) {
       budget_.Step();
-      const auto node = pending[i];
+      const auto [node, kind] = pending[i];
       Need(!allocations_[node.value], Error::kActivation, node);
       Need(!Observes(node), Error::kObservation, node);
       const auto& phase = flow_.nodes[node.value];
       for (std::uint8_t e = 0; e < phase.successor_count; ++e) {
         budget_.Step();
         if (!edges_[node.value][e].allowed) continue;
-        Need(edges_[node.value][e].begins == EntryKind::kNone,
+        Need(edges_[node.value][e].begins == 0,
              Error::kActivation, node);
-        enter(phase.successors[e].target);
+        enter(phase.successors[e].target, kind);
       }
     }
   }
@@ -249,11 +260,16 @@ class PlacementBuilder {
       for (auto at = incoming_[node.value]; at < incoming_[node.value + 1]; ++at) {
         budget_.Step();
         const auto edge = predecessors_[at];
-        if (node == header) result_.entries.push_back(edge);
-        switch (edges_[edge.source.value][edge.successor].begins) {
-          case EntryKind::kInitial: initial = true; break;
-          case EntryKind::kRestore: restored = true; break;
-          case EntryKind::kNone:
+        const auto starts = edges_[edge.source.value][edge.successor].begins;
+        if (node == header) {
+          const auto kind = starts ? starts : before_header_[edge.source.value];
+          Need(kind && kind <= kEither, Error::kActivation, edge.source);
+          result_.entries.push_back({edge, static_cast<CarryEntryKind>(kind)});
+        }
+        switch (starts) {
+          case kInitial: initial = true; break;
+          case kRestored: restored = true; break;
+          case 0:
             Need(edge.source != header && before_header_[edge.source.value],
                  Error::kActivation, edge.source);
             if (!checked[edge.source.value]) {
@@ -267,7 +283,69 @@ class PlacementBuilder {
     Need(initial && restored, Error::kHeader, header);
   }
 
+  void Transfers() {
+    std::vector<std::optional<ExceptionNodeId>> commits;
+    budget_.Array(commits, flow_.instructions.size());
+    for (std::uint32_t n = 0; n < flow_.nodes.size(); ++n) {
+      budget_.Step();
+      const auto& node = flow_.nodes[n];
+      if (node.phase == ExceptionPhase::kCommit)
+        commits[node.instruction.value] = ExceptionNodeId{n};
+    }
+    budget_.Step(proof_.events.size());
+    const auto events = static_cast<std::size_t>(std::count_if(
+        proof_.events.begin(), proof_.events.end(), [&](const auto& event) {
+          return event.old_environment == result_.family;
+        }));
+    Need(events && carries_.size() <= proof_.transfers.size() / events,
+         Error::kTransport);
+    Reserve(result_.transfers, events * carries_.size());
+    for (std::uint32_t i = 0; i < proof_.transfers.size(); ++i) {
+      budget_.Step();
+      const auto& t = proof_.transfers[i];
+      if (proof_.events[t.event].old_environment != result_.family) continue;
+      budget_.Step(1 + std::bit_width(carries_.size()));
+      const auto carry = std::lower_bound(carries_.begin(), carries_.end(),
+          t.old_slot, [](const auto& item, auto slot) { return item.slot < slot; });
+      if (carry == carries_.end() || carry->slot != t.old_slot) continue;
+      const auto read = flow_.nodes[t.read.value].instruction;
+      const auto store = flow_.nodes[t.store.value].instruction;
+      Need(t.old_slot == t.new_slot && commits[read.value] && commits[store.value],
+           Error::kTransport, t.store);
+      // The owner already proves the copy equations and the successful
+      // restore. Retain the exact definition and its store operand here.
+      budget_.Step(1 + 2 * std::bit_width(ssa_.Values().size()));
+      const auto snapshot = ssa_.Write(*commits[read.value]);
+      const auto saved = ssa_.Reads(t.store);
+      Need(snapshot && saved.size() == 1 && saved.front().value == t.saved,
+           Error::kTransport, t.store);
+      result_.transfers.push_back({t.event, i, t.old_slot, t.read,
+          *commits[read.value], *snapshot, t.store, *commits[store.value],
+          t.saved, saved.front().ordinal});
+    }
+    std::sort(result_.transfers.begin(), result_.transfers.end(),
+        [&](const auto& a, const auto& b) {
+          budget_.Step();
+          return std::pair{a.event, a.slot} < std::pair{b.event, b.slot};
+        });
+    std::size_t at = 0;
+    for (std::uint32_t event = 0; event < proof_.events.size(); ++event) {
+      budget_.Step();
+      if (proof_.events[event].old_environment != result_.family) continue;
+      for (const auto& carry : carries_) {
+        budget_.Step();
+        Need(at < result_.transfers.size() &&
+                 result_.transfers[at].event == event &&
+                 result_.transfers[at].slot == carry.slot,
+             Error::kTransport, proof_.events[event].allocation);
+        ++at;
+      }
+    }
+    Need(at == result_.transfers.size(), Error::kTransport);
+  }
+
   const ExceptionFlow& flow_;
+  const ExceptionSsa& ssa_;
   const EnvironmentRenewal& proof_;
   CarryLoopPlacement result_;
   TreeCheckBudget& budget_;
@@ -277,6 +355,147 @@ class PlacementBuilder {
   std::vector<std::size_t> incoming_;
   std::vector<CarryPlacementEdge> predecessors_;
   std::vector<std::uint8_t> allocations_, before_header_;
+};
+
+bool MatchesPhase(const OriginalFlow& original, const ExceptionFlow& raw,
+                  WorkBlockId work, ExceptionNodeId input) {
+  if (work.value >= original.phases.size() || input.value >= raw.nodes.size())
+    return false;
+  const auto& phase = original.phases[work.value];
+  const auto& node = raw.nodes[input.value];
+  return phase.input == input && phase.reachability == PhaseReachability::kReachable &&
+         phase.phase == node.phase && phase.instruction.value == node.instruction.value;
+}
+
+class WorkingTransport {
+ public:
+  WorkingTransport(const OriginalFlow& original, const CarryLoopPlacement& placement,
+                   TreeCheckBudget& budget)
+      : original_(original), renewal_(*original.environment_renewal),
+        placement_(placement), budget_(budget) {}
+
+  CarryWorkingTransport Run() {
+    const auto& raw = *renewal_.flow;
+    // The phased importer verifies a stable SSA ValueId for every original
+    // SSA value. Retention keeps those definitions and the exact InputRead
+    // occurrences; source expression folding cannot replace either identity.
+    Need(original_.values.size() == renewal_.ssa->Values().size(), Error::kTransport);
+    budget_.Array(phases_, raw.nodes.size());
+    std::vector<std::uint8_t> needed;
+    budget_.Array(needed, raw.nodes.size());
+    for (const auto& transfer : placement_.transfers) {
+      budget_.Step();
+      needed[transfer.snapshot_before.value] = 1;
+      needed[transfer.snapshot_commit.value] = 1;
+      needed[transfer.restore_before.value] = 1;
+      needed[transfer.restore_commit.value] = 1;
+    }
+    for (std::uint32_t b = 0; b < original_.phases.size(); ++b) {
+      budget_.Step();
+      const auto& phase = original_.phases[b];
+      if (phase.input.value >= needed.size() || !needed[phase.input.value] ||
+          phase.reachability != PhaseReachability::kReachable || !phase.operation)
+        continue;
+      auto& mapped = phases_[phase.input.value];
+      Need(!mapped && MatchesPhase(original_, raw, {b}, phase.input),
+           Error::kTransport, phase.input);
+      mapped = WorkBlockId{b};
+    }
+    CarryWorkingTransport result;
+    budget_.Array(result.transfers, placement_.transfers.size());
+    for (std::size_t i = 0; i < result.transfers.size(); ++i) {
+      budget_.Step();
+      const auto& t = placement_.transfers[i];
+      const auto [snapshot_op, snapshot_commit] = Operation(t.snapshot_before, t.snapshot_commit);
+      const auto [restore_op, restore_commit] = Operation(t.restore_before, t.restore_commit);
+      const ValueId snapshot{t.snapshot.value}, saved{t.saved.value};
+      const auto* output = std::get_if<OpResult>(&original_.values[snapshot.value].origin);
+      Need(output && output->op == snapshot_op && output->commit == snapshot_commit &&
+               original_.operations[snapshot_op.value].result == snapshot &&
+               original_.values[snapshot.value].life == ValueLife::kLive &&
+               Definition(t.saved, saved),
+           Error::kTransport, t.restore_before);
+      const auto use = RestoreOperand(t, restore_op, saved);
+      result.transfers[i] = {t.event, t.slot, snapshot_op, snapshot_commit, snapshot,
+                            restore_op, restore_commit, use, saved};
+    }
+    result.allocated_bytes = result.transfers.capacity() * sizeof(CarryWorkingTransfer);
+    result.work = budget_.Work();
+    return result;
+  }
+
+ private:
+  std::pair<OpId, WorkBlockId> Operation(ExceptionNodeId before,
+                                         ExceptionNodeId commit) const {
+    const auto start = phases_[before.value], done = phases_[commit.value];
+    Need(start && done, Error::kTransport, before);
+    const auto op = original_.phases[start->value].operation;
+    Need(op && op->value < original_.operations.size() &&
+             op == original_.phases[done->value].operation,
+         Error::kTransport, before);
+    const auto& working = original_.operations[op->value];
+    const auto& raw = *renewal_.flow;
+    const auto site = raw.nodes[before.value].instruction;
+    const auto& instruction = raw.instructions[site.value];
+    Need(working.block == start && working.origin.value < original_.origins.size() &&
+             working.life == ValueLife::kLive && working.normal == instruction.effects.normal &&
+             working.before_throw == instruction.effects.before_throw &&
+             working.exceptional == instruction.effects.exceptional,
+         Error::kTransport, before);
+    const auto& origin = original_.origins[working.origin.value];
+    Need(origin.site.value == site.value && origin.pc == instruction.pc &&
+             origin.original == instruction.origin,
+         Error::kTransport, before);
+    return {*op, *done};
+  }
+
+  bool Definition(SsaValueId raw_id, ValueId value) const {
+    const auto& raw = *renewal_.flow;
+    const auto& expected = renewal_.ssa->Values()[raw_id.value].origin;
+    const auto& actual = original_.values[value.value];
+    if (actual.life != ValueLife::kLive) return false;
+    if (const auto* instruction = std::get_if<InstructionValue>(&expected)) {
+      const auto* op = std::get_if<OpResult>(&actual.origin);
+      return op && op->commit && op->op.value < original_.operations.size() &&
+             MatchesPhase(original_, raw, *op->commit, {instruction->instruction.value}) &&
+             original_.phases[op->commit->value].operation == op->op &&
+             original_.operations[op->op.value].result == value;
+    }
+    const auto* input = std::get_if<PhiValue>(&expected);
+    const auto* output = std::get_if<PhiDefinition>(&actual.origin);
+    return input && output && MatchesPhase(original_, raw, output->block, {input->block.value});
+  }
+
+  UseId RestoreOperand(const CarryLoopTransfer& t, OpId op, ValueId saved) {
+    const auto& store = original_.operations[op.value];
+    const auto& raw = *renewal_.flow;
+    const auto site = raw.nodes[t.restore_before.value].instruction;
+    Need(store.first_use.value <= original_.uses.size() &&
+             store.use_count <= original_.uses.size() - store.first_use.value,
+         Error::kTransport, t.restore_before);
+    std::optional<UseId> found;
+    for (std::uint32_t i = 0; i < store.use_count; ++i) {
+      budget_.Step();
+      const UseId id{store.first_use.value + i};
+      const auto& use = original_.uses[id.value];
+      if (!use.input || use.input->site.value != site.value ||
+          use.input->ordinal != t.saved_ordinal) continue;
+      const auto* value = std::get_if<ValueId>(&use.operand);
+      Need(!found && use.owner == decltype(use.owner){op} &&
+               use.life == ValueLife::kLive && use.role == OperandRole::kStoredValue &&
+               use.purpose == ReadPurpose::kOperand && !use.incoming && value && *value == saved,
+           Error::kTransport, t.restore_before);
+      found = id;
+    }
+    Need(found.has_value(), Error::kTransport, t.restore_before);
+    return *found;
+  }
+
+  const OriginalFlow& original_;
+  const EnvironmentRenewalEvidence& renewal_;
+  const CarryLoopPlacement& placement_;
+  TreeCheckBudget& budget_;
+  std::vector<std::optional<WorkBlockId>> phases_;
 };
 }  // namespace
 
@@ -291,8 +510,7 @@ std::variant<CarryLoopPlacement, CarryPlacementFailure> ProveCarryLoopPlacement(
     if (const auto* failed = std::get_if<EnvironmentRenewalFailure>(&verified))
       return CarryPlacementFailure{Limit(failed->kind), {}};
     budget.Step(std::get<std::uint64_t>(verified));
-    return PlacementBuilder(*renewal.flow, renewal.proof, family, header,
-                            budget).Run();
+    return PlacementBuilder(renewal, family, header, budget).Run();
   } catch (const CarryPlacementFailure& failure) {
     return failure;
   } catch (TreeStructureError error) {
@@ -304,9 +522,9 @@ std::variant<CarryLoopPlacement, CarryPlacementFailure> ProveCarryLoopPlacement(
   }
 }
 
-std::variant<std::uint64_t, CarryPlacementFailure> VerifyCarryLoopPlacement(
+std::variant<CarryWorkingTransport, CarryPlacementFailure> BindCarryLoopTransport(
     const FunctionTree& tree, const OriginalFlow& original, StmtId loop,
-    const CarryLoopPlacement& placement, SemanticBudget budget) {
+    const CarryLoopPlacement& placement, SemanticBudget limits) {
   if (!original.environment_renewal || tree.identity != original.identity ||
       tree.method != original.method || tree.value_revision != original.value_revision ||
       tree.cfg_revision != original.cfg_revision || loop.value >= tree.statements.size())
@@ -329,17 +547,41 @@ std::variant<std::uint64_t, CarryPlacementFailure> VerifyCarryLoopPlacement(
       header.phase != raw.nodes[header.input.value].phase ||
       header.instruction.value != raw.nodes[header.input.value].instruction.value)
     return CarryPlacementFailure{Error::kOwner, {}};
-  const auto checked = ProveCarryLoopPlacement(*original.environment_renewal,
-      placement.family, header.input, budget);
-  if (const auto* error = std::get_if<CarryPlacementFailure>(&checked)) return *error;
-  const auto& actual = std::get<CarryLoopPlacement>(checked);
-  const auto comparisons = actual.first_allocations.size() + actual.restores.size() +
-                           actual.entries.size();
-  if (comparisons > budget.work - actual.work)
-    return CarryPlacementFailure{Error::kWorkLimit, {}};
-  if (actual.first_allocations != placement.first_allocations ||
-      actual.restores != placement.restores || actual.entries != placement.entries)
-    return CarryPlacementFailure{Error::kOwner, {}};
-  return actual.work + comparisons;
+  try {
+    TreeCheckBudget budget(limits);
+    const auto checked = ProveCarryLoopPlacement(*original.environment_renewal,
+        placement.family, header.input, budget.Remaining());
+    if (const auto* error = std::get_if<CarryPlacementFailure>(&checked)) return *error;
+    const auto& actual = std::get<CarryLoopPlacement>(checked);
+    budget.Step(actual.work);
+    const auto retained = [&](const auto& v) {
+      budget.Admit(v.capacity(), sizeof(v.front()));
+      budget.Step(v.size());
+    };
+    retained(actual.first_allocations);
+    retained(actual.restores);
+    retained(actual.entries);
+    retained(actual.transfers);
+    Need(actual.first_allocations == placement.first_allocations &&
+             actual.restores == placement.restores && actual.entries == placement.entries,
+         Error::kOwner);
+    Need(actual.transfers == placement.transfers, Error::kTransport);
+    return WorkingTransport(original, actual, budget).Run();
+  } catch (const CarryPlacementFailure& failure) {
+    return failure;
+  } catch (TreeStructureError error) {
+    return CarryPlacementFailure{Limit(error), {}};
+  } catch (const std::bad_alloc&) {
+    return CarryPlacementFailure{Error::kResourceLimit, {}};
+  } catch (const std::length_error&) {
+    return CarryPlacementFailure{Error::kResourceLimit, {}};
+  }
+}
+std::variant<std::uint64_t, CarryPlacementFailure> VerifyCarryLoopPlacement(
+    const FunctionTree& tree, const OriginalFlow& original, StmtId loop,
+    const CarryLoopPlacement& placement, SemanticBudget budget) {
+  const auto result = BindCarryLoopTransport(tree, original, loop, placement, budget);
+  if (const auto* error = std::get_if<CarryPlacementFailure>(&result)) return *error;
+  return std::get<CarryWorkingTransport>(result).work;
 }
 }  // namespace abcd::source
