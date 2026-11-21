@@ -14,9 +14,26 @@
   原生测试验证恰好 64 MiB、超出 1 字节拒绝和释放后重新分配，
   相关三组原生测试通过。11 条 big.abc 定向记录的 7 条完整输出
   和 4 条拒绝证据保持一致，4 份 mjs 通过语法检查。
-- 单方法统一分配入口、计时及超时后继续处理的接线仍待实现。
-  证据为 `build/review/codex-array-continuation/live-scratch-comparison.json`
-  与 `native-live-scratch.log`。
+- `abc_structure` 对方法读取、默认参数、语法和树构建累计单调时钟
+  时间。各公共检查点在 1 秒告警一次，超过 2 秒返回带方法 ID 和
+  耗时的 `timeout`。嵌套方法独立计时。独立类成员超时时发布显式
+  缺口，同一 record 后续成员继续恢复。模块入口或尚缺独立发布证明
+  的函数族仍返回 record 级诊断，后续 records 继续处理。
+- 新增实编译导出测试以可控时钟核对 999 ms、1 s、2 s 和 2001 ms，
+  检查超时成员缺口、其余成员源码、批次续跑分类和跨阶段累计。
+  相关原生测试 3/3。Release 固定编译回归 40/40（66.246 秒）。
+  big.abc 的 88 条 Release 定向记录中，原 48 份完整源码与位置表
+  逐字节一致，26 份 mjs 通过语法检查。比较基线为 9986ae98 的同批产物。
+- 同批 Debug 执行 45 条完整。WakeSchemeInterceptor 和 Network 的
+  方法触发超时拒绝。CreateToAccountVM 的方法 14314446 在 2082 ms
+  超时，同一 record 的其他源码生成并通过语法检查，产物标为
+  `INCOMPLETE`。Debug 固定编译回归有三个 for-of 子样例因超过
+  2 秒失败。截止时间在公共检查点生效，部分重分析仍有长检查间隔。
+- 单方法统一分配入口与任意家族内方法的独立部分输出仍待实现。
+  `build/review/codex-array-continuation/` 下的证据为
+  `native-method-timeout-final.log`、`fixed-method-timeout-release.log`、
+  `method-timeout-release-88-comparison.json`、
+  `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
 ## 复合参数中的方法调用（2026-11-21）
 

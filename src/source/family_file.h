@@ -98,7 +98,7 @@ struct FamilyFileFailure {
   std::variant<FamilyFileError, FunctionFileFailure, CreationContextFailure,
       CaptureCellFailure, CaptureEvaluationFailure, BodyEmitFailure, PhasedFileFailure, PhasedCreationFailure,
       ClassInitializerError, BufferedArrayError, abc::MetadataError, abc::LiteralFailure,
-      ClassInitializerReadFailure, ClassSelfError, ClassSelfOrderError, ObjectDescriptorReadFailure> cause;
+      ClassInitializerReadFailure, ClassSelfError, ClassSelfOrderError, ObjectDescriptorReadFailure, MethodTimeout> cause;
   std::optional<abc::EntityOffset> method;
   std::optional<abc::EntityOffset> parent;
   std::optional<abc::CodeOffset> creation_pc;

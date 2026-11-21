@@ -14,6 +14,7 @@
 #include "for_of_emission.h"
 #include "for_of_evaluation.h"
 #include "module_aliases.h"
+#include "method_timing.h"
 
 namespace abcd::source {
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal& refusal) {
@@ -91,6 +92,7 @@ class PhaseBudget {
     remaining_.bytes -= count * width;
   }
   void Step(std::uint64_t work = 1) {
+    MethodTiming::Poll();
     if (work > remaining_.work) throw Error::kWorkLimit;
     remaining_.work -= work;
   }

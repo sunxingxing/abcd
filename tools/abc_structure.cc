@@ -376,7 +376,8 @@ int Export(const std::filesystem::path& input,
             }
             const auto built = source::BuildRecordSource(
                 file, *header, *index, *lookup, record, *ready, *roles, {}, identity,
-                functions ? &*functions : nullptr, classes ? &*classes : nullptr);
+                functions ? &*functions : nullptr, classes ? &*classes : nullptr,
+                nullptr, tools::ReportSlowMethod);
             // Out-of-band process faults stop the export; folded error codes
             // and budgets do not.
             const bool process_fault = tools::AllocationFailureObserved() ||

@@ -77,20 +77,32 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput&,
 // a fabricated FunctionTree/body/signature or source receipt.
 struct ClassMemberOmission {
   ClassTreeContext context;
-  std::variant<analysis::SemanticProofFailure, analysis::ExceptionInputFailure, PhasedControlFailure> failure;
+  std::variant<analysis::SemanticProofFailure, analysis::ExceptionInputFailure, PhasedControlFailure, MethodTimeout> failure;
   abc::EntityOffset root;
   abc::EntityOffset method;
   std::optional<abc::EntityOffset> parent;
   std::optional<abc::CodeOffset> creation_pc;
   std::optional<abc::CodeOffset> working_pc;
   std::shared_ptr<const FamilyTreeFailure> later_body;
-  [[nodiscard]] abc::CodeOffset Pc() const {
-    return std::visit([](const auto& proof) -> abc::CodeOffset {
+  [[nodiscard]] std::optional<abc::CodeOffset> Pc() const {
+    return std::visit([](const auto& proof) -> std::optional<abc::CodeOffset> {
       if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedControlFailure>) return proof.pc.value_or(proof.input_gap->cause.pc);
+      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout>) return {};
       else return proof.pc;
     }, failure);
   }
   [[nodiscard]] bool InputGap() const {
+    if (const auto* timeout = std::get_if<MethodTimeout>(&failure)) {
+      if (timeout->kind != MethodLimitError::kTimeout || timeout->elapsed <= kMethodTimeout ||
+          timeout->method != root || method != root || root != context.Target() ||
+          context.Constructor() || parent || creation_pc || working_pc) return false;
+      if (!later_body) return true;
+      const auto* built = std::get_if<MethodTimeout>(&later_body->cause);
+      return built && built->method == method && built->elapsed == timeout->elapsed &&
+          later_body->method == method && later_body->family_root == root && later_body->first_owner &&
+          later_body->reserved_owners && later_body->reserved_owners <=
+              std::uint64_t{UINT32_MAX} + 1 - later_body->first_owner->value;
+    }
     if(later_body) {
       const auto* tree=std::get_if<FunctionTreeFailure>(&later_body->cause);
       if(!tree || tree->kind==FunctionTreeError::kResourceLimit || tree->kind==FunctionTreeError::kWorkLimit)return false;
@@ -111,6 +123,7 @@ struct ClassMemberOmission {
             proof.input_gap->cause.node && proof.input_gap->cause.value;
       } else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, analysis::ExceptionInputFailure>)
         return proof.kind == analysis::ExceptionInputError::kInternalValue && proof.node && proof.value;
+      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout>) return false;
       else return proof.kind == analysis::SemanticProofError::kInternalValue;
     }, failure);
   }

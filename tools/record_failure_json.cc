@@ -15,6 +15,7 @@
 #include "../src/source/tree_failure_json.h"
 #include "../src/source/evaluation_failure_json.h"
 
+#include <iostream>
 #include <type_traits>
 
 namespace abcd::tools {
@@ -37,6 +38,12 @@ nlohmann::json DescribeReference(const source::CallReferenceEvidence& evidence) 
 }
 }  // namespace
 
+void ReportSlowMethod(abc::EntityOffset method, std::chrono::milliseconds elapsed) {
+  std::cerr << nlohmann::json{{"warning", "slow_method"},
+                            {"method", method.value},
+                            {"elapsed_ms", elapsed.count()}} << '\n';
+}
+
 void DescribeRecordFailure(const source::RecordSourceResult& result,
                            nlohmann::json& record) {
   std::visit([&](const auto& failure) {
@@ -55,7 +62,12 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
         if (member.internal_value) source::AppendFailureCause(chain, member.internal_value->reason);
         if (member.additional_causes) chain.Extend(*failure.omission_causes.at(member.additional_causes->value));
         nlohmann::json item{{"constructor", member.constructor.value}, {"member", member.member.value},
-            {"method", member.method.value}, {"pc", member.pc.value}, {"causes", DescribeCauses(chain)}};
+            {"method", member.method.value}, {"causes", DescribeCauses(chain)}};
+        if (member.pc) item["pc"] = member.pc->value;
+        if (member.elapsed) {
+          item["class"] = source::RouteFailureClassName(source::RouteFailureClass::kTimeout);
+          item["elapsed_ms"] = member.elapsed->count();
+        }
         if(member.protocol_location)item["protocol_location"]=source::TreeLocationJson(*member.protocol_location);
         if(member.later_causes) {
           auto& later=item["later_failure"];
@@ -79,6 +91,8 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
           {"reason", source::ValueRouteErrorName(failure.failure.reason)}};
       if (failure.failure.pc) record["source_failure"]["pc"] = failure.failure.pc->value;
       if (failure.failure.method) record["source_failure"]["method"] = failure.failure.method->value;
+      if (failure.failure.method_timeout)
+        record["source_failure"]["elapsed_ms"] = failure.failure.method_timeout->elapsed.count();
       if (failure.failure.working_pc) record["source_failure"]["working_pc"] = failure.failure.working_pc->value;
       if (failure.failure.creation_method) record["source_failure"]["creation_method"] = failure.failure.creation_method->value;
       if (failure.failure.creation_pc) record["source_failure"]["creation_pc"] = failure.failure.creation_pc->value;

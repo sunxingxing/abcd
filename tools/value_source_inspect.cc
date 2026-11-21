@@ -229,7 +229,9 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
     if (!function_sites || !class_sites) return Refused(output, receipt, InspectionError::kSites);
     RecordPrintDiagnostics diagnostics;
     auto built = BuildRecordSource(file, header, index, *lookup, *owner, *ready, *role_index,
-        {}, identity, function_sites, class_sites,scope==ValueSourceScope::kRecordPrintBudget?&diagnostics:nullptr);
+        {}, identity, function_sites, class_sites,
+        scope == ValueSourceScope::kRecordPrintBudget ? &diagnostics : nullptr,
+        tools::ReportSlowMethod);
     if(scope==ValueSourceScope::kRecordPrintBudget) {
       nlohmann::json report{{"record",owner->offset.value},{"reached_print",diagnostics.reached_print},
         {"reservation",diagnostics.reservation},{"printer_scratch",diagnostics.printer_scratch},{"available",diagnostics.available},

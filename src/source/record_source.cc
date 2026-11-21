@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "record_tree.h"
+#include "method_timing.h"
 #include "script_tree.h"
 #include "sendable_metadata.h"
 #include "shared_module.h"
@@ -16,7 +17,8 @@ RecordSourceResult BuildRecordSource(
     const abc::RecordInfo& record, const RecordModuleContext& context,
     const analysis::MethodRoleIndex& roles, RecordProgramBudget budget,
     const RouteInputIdentity& identity,
-    const analysis::FunctionCreationSites* functions, const analysis::ClassMethodSites* classes, RecordPrintDiagnostics* diagnostics) {
+    const analysis::FunctionCreationSites* functions, const analysis::ClassMethodSites* classes,
+    RecordPrintDiagnostics* diagnostics, SlowMethodObserver slow_method) {
   using Error = RecordProgramError;
   const auto fail = [](Error kind) { return RecordProgramFailure{kind, {}}; };
   const auto fail_with = [&](Error kind, auto cause) {
@@ -70,6 +72,7 @@ RecordSourceResult BuildRecordSource(
     if (!entry || !entry->code) return fail(Error::kEntry);
     const auto position = lookup.Find(entry->offset);
     if (!position) return fail(Error::kEntry);
+    MethodTimingSession timing(slow_method);
     if (!module) return BuildScriptTree(file,header,index,record,context,*position,identity,budget,lookup,roles,functions,classes);
     auto result = BuildRecordTree(file, header, index, record, context, *position, identity,
                            budget, lookup, roles, functions, classes, diagnostics);
@@ -100,6 +103,12 @@ RecordSourceResult BuildRecordSource(
       }
     }, result);
     return result;
+  } catch (const MethodTimeout& timeout) {
+    RouteFailure failure{RouteFailureClass::kTimeout, ValueRouteError::kTreeStage};
+    failure.method = timeout.method;
+    failure.method_timeout = timeout;
+    AppendFailureCause(failure.causes, timeout.kind);
+    return RouteRefusal{std::move(failure)};
   } catch (const RecordProgramFailure& failure) {
     return failure;
   } catch (const std::bad_alloc&) {

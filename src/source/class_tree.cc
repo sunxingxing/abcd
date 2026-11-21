@@ -9,6 +9,7 @@
 
 #include "abcd/source/global_reference.h"
 #include "abcd/source/module_enclosure.h"
+#include "abcd/analysis/detail/prepaid_shared.h"
 #include "class_self_deferred.h"
 #include "runtime_name.h"
 #include "sendable_class.h"
@@ -43,6 +44,19 @@ std::variant<ClassParentScope, ClassTreeError> CheckClassParentScope(
 
 namespace {
 using Error = ClassTreeError;
+const MethodTimeout* RootTimeout(const FamilyPrepareFailure& failure) {
+  if (const auto* file = std::get_if<FamilyFileFailure>(&failure.cause)) {
+    const auto* timeout = std::get_if<MethodTimeout>(&file->cause);
+    if (timeout && file->root == timeout->method && file->method == timeout->method &&
+        !file->parent && !file->creation_pc) return timeout;
+  }
+  if (const auto* tree = std::get_if<FamilyTreeFailure>(&failure.cause)) {
+    const auto* timeout = std::get_if<MethodTimeout>(&tree->cause);
+    if (timeout && tree->member == FileFamily::kRoot && tree->method == timeout->method &&
+        (!tree->family_root || tree->family_root == timeout->method)) return timeout;
+  }
+  return nullptr;
+}
 SendableFailure LocateSendable(SendableFailure failure, ClassCreator creator,
                                analysis::OpId operation) {
   failure.record = creator.Record();
@@ -308,6 +322,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     result.next_owner = first_owner.value;
     const auto read = [&](ClassTreeContext context, bool member = true) {
       if (result.next_owner > UINT32_MAX) throw ClassTreeFailure{Error::kResourceLimit};
+      const auto method = context.Target();
       FunctionContext root{std::move(context)};
       step(std::bit_width(creator.Instructions().size()) + 1);
       const auto site = creator.Site(root);
@@ -326,6 +341,11 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
         result.next_owner += prepared->OwnerCount();
       } else {
         const auto& failure = std::get<FamilyPrepareFailure>(body);
+        const auto* timeout = RootTimeout(failure);
+        if (member && recovery == RecoveryMode::kAllowPartial && timeout && timeout->method == method) {
+          result.bodies.push_back(std::move(body));
+          return;
+        }
         const auto* family = std::get_if<FamilyFileFailure>(&failure.cause);
         const auto* phase = family ? std::get_if<PhasedFileFailure>(&family->cause) : nullptr;
         const auto* control_gap = phase ? std::get_if<PhasedControlFailure>(phase) : nullptr;
@@ -467,6 +487,27 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     const auto omission = [&](const auto& prepared, const auto& resolve) -> std::optional<ClassMemberOmission> {
       const auto* failed = std::get_if<FamilyPrepareFailure>(&prepared);
       if (!failed || recovery != RecoveryMode::kAllowPartial) return {};
+      if (const auto* timeout = RootTimeout(*failed)) {
+        const auto method = timeout->method;
+        auto context = resolve();
+        admit(context.AllocatedBytes(), 1); step(context.Work());
+        ClassMemberOmission gap{std::move(context), *timeout, method, method, {}, {}, {}};
+        const auto* tree_failure = std::get_if<FamilyTreeFailure>(&failed->cause);
+        if (tree_failure && tree_failure->family_root) {
+          if (!tree_failure->first_owner || tree_failure->first_owner->value != next_owner)
+            throw ClassTreeFailure{Error::kMember};
+          admit(tree_failure->allocated_bytes, 1); step(tree_failure->work);
+          analysis::detail::IdfScratch scratch{budget.bytes};
+          std::size_t bytes = 0;
+          gap.later_body = std::allocate_shared<FamilyTreeFailure>(
+              analysis::detail::PrepaidSharedAllocator<FamilyTreeFailure>{scratch, bytes},
+              *tree_failure);
+          admit(bytes, 1);
+          next_owner += tree_failure->reserved_owners;
+        }
+        if (!gap.InputGap()) throw ClassTreeFailure{Error::kMember};
+        return gap;
+      }
       const auto* family = std::get_if<FamilyFileFailure>(&failed->cause);
       if (!family || !family->root || !family->method ||
           family->parent.has_value() != family->creation_pc.has_value()) return {};

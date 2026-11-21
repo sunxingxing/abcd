@@ -29,6 +29,7 @@
 #include "abcd/source/async_failure.h"
 #include "abcd/source/tree_failure.h"
 #include "abcd/source/evaluation_failure.h"
+#include "abcd/source/method_limits.h"
 
 namespace abcd::source {
 // Source route identity (docs/design/source-recovery/acceptance.md §2).
@@ -62,6 +63,7 @@ enum class RouteFailureClass : std::uint8_t {
   kWorkLimit = 4,
   kMemoryLimit = 5,
   kOutputFailure = 6,
+  kTimeout = 7,
 };
 // Typed stage reasons owned by the value-tree route itself; never overload
 // SourceError here.
@@ -130,6 +132,7 @@ struct RouteFailure {
   std::optional<SharedModuleFailure> shared_module;
   std::optional<CellParameterDefaultDiagnostic> cell_parameter_default;
   std::optional<ClassSelfInitializationDiagnostic> class_self_initialization;
+  std::optional<MethodTimeout> method_timeout;
 };
 template <class E>
 constexpr std::string_view FailureDomain() {
@@ -220,6 +223,7 @@ constexpr std::string_view RouteFailureClassName(RouteFailureClass kind) {
     case RouteFailureClass::kWorkLimit: return "work_limit";
     case RouteFailureClass::kMemoryLimit: return "memory_limit";
     case RouteFailureClass::kOutputFailure: return "output_failure";
+    case RouteFailureClass::kTimeout: return "timeout";
   }
   return {};
 }

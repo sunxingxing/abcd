@@ -1270,9 +1270,13 @@ class TreePrinter {
     auto emitted = PrintClassPart(definition, output_, {limit_ - written_}, remaining_, scope_, depth_, form, &parent, &Names());
     if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) throw *error;
     if (const auto* failure = std::get_if<FamilyPrepareFailure>(&emitted)) {
-      switch (FamilyRouteFailure(*failure).failure_class) {
+      const auto route = FamilyRouteFailure(*failure);
+      switch (route.failure_class) {
         case RouteFailureClass::kMemoryLimit: throw Error::kResourceLimit;
         case RouteFailureClass::kWorkLimit: throw Error::kWorkLimit;
+        case RouteFailureClass::kTimeout:
+          if (route.method_timeout) throw *route.method_timeout;
+          throw Error::kUnsupportedContext;
         case RouteFailureClass::kOutputFailure: throw Error::kWrite;
         case RouteFailureClass::kUnsupported: case RouteFailureClass::kUnproved:
         case RouteFailureClass::kInvalidInput: case RouteFailureClass::kInvariantViolation:
@@ -3027,8 +3031,12 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         append("; parent "); number(omitted.parent->value);
         append("; creation PC "); number(omitted.creation_pc->value);
       }
-      append(std::holds_alternative<PhasedControlFailure>(omitted.failure) ? "; control proof PC " : "; input proof PC ");
-      number(omitted.Pc().value);
+      if (const auto* timeout = std::get_if<MethodTimeout>(&omitted.failure)) {
+        append("; timeout after "); number(timeout->elapsed.count()); append(" ms");
+      } else if (const auto pc = omitted.Pc()) {
+        append(std::holds_alternative<PhasedControlFailure>(omitted.failure) ? "; control proof PC " : "; input proof PC ");
+        number(pc->value);
+      }
       append(" */\n"); result.incomplete = true;
     };
     std::size_t gap = 0;

@@ -124,6 +124,10 @@ void Failure(nlohmann::json& report, const FamilyFileFailure& failure) {
       report["phase_input_failure"] = error.index(); report["phase_input_error"] = Code(error);
     } else if constexpr (std::is_same_v<T, PhasedCreationFailure>) {
       report["phase_creation_failure"] = error.cause.index(); report["phase_creation_error"] = Code(error);
+    } else if constexpr (std::is_same_v<T, MethodTimeout>) {
+      report["failed_method"] = error.method.value;
+      report["elapsed_ms"] = error.elapsed.count();
+      report["failure_class"] = RouteFailureClassName(RouteFailureClass::kTimeout);
     } else {
       static_assert(std::is_same_v<T, FunctionFileFailure>);
       report["method_failure"] = error.index();
