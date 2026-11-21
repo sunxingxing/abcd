@@ -41,6 +41,13 @@ class Fixture {
       graph.uses.push_back(occurrence);
     }
   }
+  ValueId ReadLength(ValueId array) {
+    Add(ValueNamedRead{{0}},true,{{OperandRole::kBase,array}});
+    auto& read=graph.ops.back();
+    read.normal=read.before_throw=LanguageEffect::kHeapRead|LanguageEffect::kUserCode;
+    read.exceptional=ExceptionalCompletion::kMayThrow;
+    return *read.result;
+  }
   ValueProgram graph;
 };
 
@@ -50,12 +57,15 @@ struct Sample {
   std::vector<std::u16string> names{u"length"};
   ExpressionConstants Constants() const { return {constants, names.size()}; }
 };
-Sample Make(unsigned count, bool copies=false, bool split=false, bool expose=false, bool late=false) {
+enum class LengthObservation { kNone, kFinished, kIncremented, kDuringConstruction };
+Sample Make(unsigned count, bool copies=false, bool split=false, bool expose=false, bool late=false,
+    LengthObservation observation=LengthObservation::kNone) {
   Fixture f;
   f.graph.values.push_back({EntryDefinition{ParameterEntry{0}},ValueKinds::Language(),{}});
   f.Add(ValueArrayAllocation{},true,{}); const auto array=*f.graph.ops.back().result;
   f.graph.ops.back().normal=LanguageEffect::kAllocation;
   ValueOperand cursor=abcd::analysis::IntegerLiteral{0};
+  ValueOperand returned=array;
   for (unsigned i=0;i<count;++i) {
     auto destination=array;
     if(copies) { f.Add(ValueCopy{},true,{{OperandRole::kInput,array}});destination=*f.graph.ops.back().result; }
@@ -72,10 +82,9 @@ Sample Make(unsigned count, bool copies=false, bool split=false, bool expose=fal
     cursor=*spread.result;
     if(copies) { f.Add(ValueCopy{},true,{{OperandRole::kInput,cursor}});cursor=*f.graph.ops.back().result; }
     // Reconstruct current cursor via the same private destination's length.
-    f.Add(ValueNamedRead{{0}},true,{{OperandRole::kBase,destination}});
-    f.graph.ops.back().normal=f.graph.ops.back().before_throw=LanguageEffect::kHeapRead|LanguageEffect::kUserCode;
-    f.graph.ops.back().exceptional=ExceptionalCompletion::kMayThrow;
-    cursor=*f.graph.ops.back().result;
+    cursor=f.ReadLength(destination);
+    if (i == 0 && observation == LengthObservation::kDuringConstruction)
+      returned=f.ReadLength(destination);
     ValueOperand element = abcd::analysis::IntegerLiteral{7};
     if (late) {
       f.Add(ValueInvoke{InvokeReceiver::kUndefined, 0}, true, {{OperandRole::kCallee, ValueId{0}}});
@@ -88,7 +97,22 @@ Sample Make(unsigned count, bool copies=false, bool split=false, bool expose=fal
     f.Add(ValueUnary{UnaryOperator::kIncrement},true,{{OperandRole::kInput,cursor}});
     cursor=*f.graph.ops.back().result;
   }
-  f.Add(ValueReturn{},false,{{OperandRole::kReturnValue,expose?cursor:ValueOperand{array}}});
+  if (observation == LengthObservation::kFinished || observation == LengthObservation::kIncremented) {
+    f.Add(ValueInvoke{InvokeReceiver::kUndefined, 0}, true, {{OperandRole::kCallee, ValueId{0}}});
+    auto& call=f.graph.ops.back();
+    call.normal=call.before_throw=LanguageEffect::kUserCode;
+    call.exceptional=ExceptionalCompletion::kMayThrow;
+    returned=f.ReadLength(array);
+    if (copies) {
+      f.Add(ValueCopy{},true,{{OperandRole::kInput,returned}});
+      returned=*f.graph.ops.back().result;
+    }
+    if (observation == LengthObservation::kIncremented) {
+      f.Add(ValueUnary{UnaryOperator::kIncrement},true,{{OperandRole::kInput,returned}});
+      returned=*f.graph.ops.back().result;
+    }
+  }
+  f.Add(ValueReturn{},false,{{OperandRole::kReturnValue,expose?cursor:returned}});
   f.graph.blocks={{{0},static_cast<unsigned>(f.graph.ops.size()),{0},0}};
   if(split) {
     // Every operation gets its own fallthrough block: no pattern or same-block proof.
@@ -104,6 +128,39 @@ Sample Make(unsigned count, bool copies=false, bool split=false, bool expose=fal
   for(unsigned i=0;i<sample.graph.ops.size();++i)
     if(std::holds_alternative<ValueNamedRead>(sample.graph.ops[i].operation)) sample.constants[i]=NameId{0};
   return sample;
+}
+void LengthObservations() {
+  constexpr auto contract=SourceContract::kLanguageSourceV1;
+  for (const bool split : {false,true}) for (const bool copies : {false,true}) {
+    for (const auto observation : {LengthObservation::kFinished, LengthObservation::kIncremented}) {
+      auto sample=Make(2,copies,split,false,false,observation);
+      auto proof=std::get<ArrayInitializationPlan>(BuildArrayInitializations(
+          sample.graph,contract,sample.Constants(),sample.names));
+      unsigned length_reads=0;
+      std::optional<OpId> observation_read;
+      for (std::uint32_t i=0;i<sample.graph.ops.size();++i) {
+        if (std::holds_alternative<ValueNamedRead>(sample.graph.ops[i].operation)) {
+          if (++length_reads < 3) Check(proof.owners[i]==OpId{0});
+          else { Check(!proof.owners[i]); observation_read=OpId{i}; }
+        }
+      }
+      Check(length_reads==3 && observation_read.has_value());
+      const auto tail=sample.graph.ops.size()-2;
+      if (observation==LengthObservation::kIncremented) Check(!proof.owners[tail]);
+      Check(std::holds_alternative<std::uint64_t>(VerifyArrayInitializations(
+          sample.graph,proof,contract,sample.Constants(),sample.names)));
+      proof.owners[observation_read->value]=OpId{0};
+      Check(std::holds_alternative<ArrayInitializationError>(VerifyArrayInitializations(
+          sample.graph,proof,contract,sample.Constants(),sample.names)));
+    }
+    for (const bool mixed : {false,true}) {
+      const auto sample=Make(2,copies,split,mixed,false,mixed?LengthObservation::kNone:
+          LengthObservation::kDuringConstruction);
+      const auto error=std::get<ArrayInitializationError>(BuildArrayInitializations(
+          sample.graph,contract,sample.Constants(),sample.names));
+      Check(error==(mixed?ArrayInitializationError::kCursor:ArrayInitializationError::kOrder));
+    }
+  }
 }
 void Counterexamples() {
   constexpr auto contract = SourceContract::kLanguageSourceV1;
@@ -450,6 +507,7 @@ int main() {
   LateCounterexamples();
   Trees();
   Counterexamples();
+  LengthObservations();
   constexpr auto contract=SourceContract::kLanguageSourceV1;
   for(unsigned n:{1U,200U,201U,400U,800U}) for(bool split:{false,true}) {
     auto sample=Make(n,true,split);
