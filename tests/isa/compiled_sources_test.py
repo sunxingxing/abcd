@@ -306,6 +306,9 @@ class CompiledSources(unittest.TestCase):
  def test_forwarded_module_iteration(self):
   self.check_optional_call_fixture('forwarded_module_iteration')
 
+ def test_checked_call_suffix(self):
+  self.check_optional_call_fixture('checked_call_suffix')
+
  def test_normal_shared_exit(self):
   self.check_optional_call_fixture('normal_shared_exit')
  def test_abrupt_decision_call(self):

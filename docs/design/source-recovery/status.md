@@ -47,6 +47,39 @@
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
+## 后续调用参数中的模块和捕获读取（2026-11-21）
+
+- 分阶段表达式的所有者索引保留进入最终根的原始操作数使用位置。
+  后续参数检查沿已验证的模块读取和 guard 归属核对原始参数顺序，
+  包括位于其他表达式内部的调用。已证明初始化的捕获 guard 可以
+  跨过，真实 TDZ 检查、异常 staging、原始接收者和求值顺序仍受核对。
+  最终根的所有权按操作线性建表，单次查询为 O(1)。嵌套消费者
+  复用原有操作数祖先检查。未引入样例、PC、寄存器或参数数量条件。
+- big.abc 同批 381 条定向记录，完整数由 159 增至 173。新增
+  GeocodeBridgeExtension（7007913）、FollowCommonVM（7352235）
+  等 14 条。原 158 份源码及位置表逐字节一致。GoodsFeedsTabListVModel
+  的 `onLoadMore` 只改变 8 个临时名称，按一一替换核对文本一致，
+  位置表逐字节一致。90 份完整 mjs 通过语法检查。
+- 另选 46 条未重叠的历史表达式归属拒绝作补充回归，基线与当前
+  均为 27 条完整，源码、位置表及其余诊断一致，19 份 mjs 通过
+  语法检查。对照见 `checked-suffix-holdout-final-46-comparison.json`。
+- CdpUepTraceEventManager（5236044）越过方法 5237332 的 PC496，
+  目前停在同一方法 PC705 的后续参数组合。BiologyLogAgent 的
+  PC345 仍需要把真正可能抛出 TDZ 的捕获读取接入调用前缀。
+  对后置捕获读取的实编译探针已确认组合器能证明局部后缀，
+  尚不能在同一事务中闭合更早的选择参数与方法引用。
+- `checked_call_suffix` 的默认、O0、API12 默认和 API12 O0
+  均由引用拒绝变为完整输出，各通过 288 项 Node 对照。
+  覆盖模块属性、调用、构造、捕获属性、原接收者以及异常顺序。
+  对照检测到方法晚读、内层接收者丢失及误把 nullish 当作 falsy。
+- 固定编译回归 48/48（73.670 秒），原生定向回归 4/5。
+  超时导出测试通过，`guarded_reference_arms_test` 仍在基线
+  已知的第 249 行工作量断言失败。证据位于
+  `build/review/codex-array-continuation/`，含
+  `checked-suffix-release-381-comparison.json`、
+  `checked-suffix-native.log`、`fixed-checked-call-suffix.log`
+  及 `checked-composition-cell-right.log`。
+
 ## 循环清理转发的受检查读取（2026-11-21）
 
 - 透明清理处理器转发异常时，复用原始动作区域已核对的原生读取。
