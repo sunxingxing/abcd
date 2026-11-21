@@ -76,6 +76,9 @@ struct FileFamily {
   static constexpr FamilyId kRoot{0};
   std::vector<FileFamilyMember> members;
   std::size_t allocated_bytes = 0;
+  // Already admitted above. The decoded/working arenas are private to the
+  // consumed family. Shared proofs and moved capture products stay charged.
+  std::size_t released_bytes = 0;
   // Discovery/binding work only. ReadFunctionValues still has per-pass caps;
   // this is NOT a cumulative cost for all upstream method analysis passes.
   std::uint64_t work = 0;

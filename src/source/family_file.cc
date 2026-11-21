@@ -401,11 +401,40 @@ class FamilyReader {
     BindEvaluations(owner, root_creator, root_storage, root_binding);
     if (file_.CheckUnchanged()) Fail(FunctionFileFailure{FunctionFileError::kChanged});
     result_.allocated_bytes = budget_.bytes - bytes_;
+    RecordPrivateArenas();
     result_.work = budget_.work - work_;
     return std::move(result_);
   }
 
  private:
+  void RecordPrivateArenas() {
+    auto remaining = result_.allocated_bytes;
+    const auto released = [&](std::size_t count, std::size_t width) {
+      Require(count <= remaining / width, Error::kResourceLimit);
+      remaining -= count * width;
+    };
+    const auto arena = [&]<class T>(const std::vector<T>& items) {
+      released(items.capacity(), sizeof(T));
+    };
+    arena(result_.members);
+    for (const auto& member : result_.members) {
+      Step();
+      const auto& function = member.function;
+      const auto& body = function.Body();
+      arena(body.instructions); arena(body.tries); arena(body.handlers);
+      const auto& graph = function.Graph();
+      // Family construction borrows these backing arrays (or replaces them
+      // with an admitted copy). OriginalFlow copies its correspondence and
+      // retains separately owned evidence, never these working arrays.
+      arena(graph.blocks); arena(graph.edges); arena(graph.ops); arena(graph.values);
+      arena(graph.uses); arena(graph.origins); arena(graph.exceptional_exits);
+      arena(graph.input.sites); arena(graph.input.values); arena(graph.phases);
+      // The normal input owns its lift/SSA by value. Phased input owners can
+      // escape through the guarded-catch or environment-renewal certificate.
+      if (!function.Phase()) released(function.Normal().input.Input().allocated_bytes, 1);
+    }
+    result_.released_bytes = result_.allocated_bytes - remaining;
+  }
   void BindRoot(const FunctionContext* owner, ClassCreator creator,
                 const CaptureStorage* storage) {
     method_ = result_.members.front().function.Method(); parent_.reset(); pc_.reset();
