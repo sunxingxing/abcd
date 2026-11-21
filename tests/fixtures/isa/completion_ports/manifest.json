@@ -83,6 +83,24 @@
    ],
    "source_sha256": "6cc63e52d9313814156ae154fedb1fb1e15482bca82a0325ef9954580348ac2b",
    "sha256": "f8333832641ad42b36d8eb719ba6785a4adce7f7e8604a646221eea78f34eac2"
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/ordinary_siblings.js",
+   "path": "tests/fixtures/isa/completion_ports/ordinary_siblings-O0.abc",
+   "profile": 6,
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=ordinary_siblings",
+    "--source-file=ordinary_siblings.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/completion_ports/ordinary_siblings-O0.abc",
+    "tests/fixtures/isa/completion_ports/ordinary_siblings.js"
+   ],
+   "source_sha256": "d9681c67af0e49ec0bb5b7d6840d7abf4d8614c3d2e5d95b6761f2f5a567a400",
+   "sha256": "106141031c9b21df2e4047871b7c1f916701d7467e4df40e169ada1b0e3b7841"
   }
  ],
  "note": "Synchronous nested completion ports; async bodies retain synchronous iteration."

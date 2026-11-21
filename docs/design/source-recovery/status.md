@@ -359,6 +359,20 @@
   资源拒绝，用显式测试额度仍验证 200/201/400/800 扩展和精确字节边界。
   证据见 `build/review/codex-array-continuation/record-251-primary/` 下的
   `first319-compare.log`、`ctest-final.log` 与 `exact-baseline/test.log`。
+- 第 320–399 条以输入 SHA-256 相同的 record 索引选取，基线 77 条完整、
+  3 条拒绝。按顺序首先处理第 327 条 CNKCubeRender（3675904）。方法
+  3676373 的关闭端口已取得证明，阻塞出在更早的普通
+  `try/catch`（PC 1181–1266）被误要求为透明转发。保护区和处理器均与
+  实际关闭成员不重叠时，保留普通异常控制的所有权。重叠检查复用一次
+  原始指令前缀计数，保留关闭、嵌套和异常对应校验。
+- 新 O0 夹具覆盖迭代前后的普通 `catch`，共通过 1,200 次 Node 行为对照；
+  现有 ISA 夹具和 8 项定向 CTest 均通过。前 399 条的 387 份原源码与
+  双位置表逐字节一致，381 份 mjs 语法通过。第 327 条现在拒绝于同一
+  record 的派生构造器（3676292）：原始 `SuperForward` 在 PC 14，
+  随后有真实异常处理器，现有构造器证明拒绝此分阶段输入。
+  O0/O2 的独立复现均返回 `DerivedProjectionError::kForwardingHandlers`。
+  关闭前后普通 `catch` 的 O2 变体仍在更早的关闭优先级校验拒绝。
+  证据见 `build/review/codex-array-continuation/ordered-320-399/`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

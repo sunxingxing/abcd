@@ -14,6 +14,11 @@ suspension. This is source/Node differential evidence, not an Ark execution clai
 scope proof, adding 598 differential executions (7,176 total). The async visit
 records logs before and after suspension.
 
+`ordinary_siblings.js` exercises an ordinary catch before a nested iterator
+close and another after it. Its O0 output passes 1,200 Node comparisons,
+including normal fallthrough, handling a thrown object, a second throw from
+the handler, and close errors whose original priority must be preserved.
+
 The other two sources remain exact typed refusal tests. Outer labelled continue
 is not admitted by assuming different compiler/runtime behavior; the
 user-try/pattern enclosure is not admitted by treating interval overlap as

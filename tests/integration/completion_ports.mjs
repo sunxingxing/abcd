@@ -5,6 +5,7 @@ const original=await import('data:text/javascript;base64,'+Buffer.from(await rea
 const emitted=await import(pathToFileURL(process.argv[3]));
 assert.deepEqual(Object.keys(emitted).sort(),Object.keys(original).sort());
 const policies=['missing','null','object','primitive','noncallable','getterThrow','callThrow'];
+const hasSiblingCatch=name=>name==='ordinaryBefore'||name==='ordinaryAfter';
 let cases=0;
 async function run(module,name,options) {
   const log=[],known=new Map(),identities=new WeakMap();let nextIdentity=0,changed=false;
@@ -61,6 +62,10 @@ async function run(module,name,options) {
   };
   const visit=(...args)=>{
     log.push(['visit',...args.map(encode)]);
+    if(hasSiblingCatch(name)&&options.siblingThrow) {
+      if(args.length===0)throw bodyError;
+      if(options.catchThrow&&args.length===1&&args[0]===bodyError)throw innerError;
+    }
     if(options.bodyThrow)throw bodyError;
     if(name==='suspended'||name==='caughtSuspended'||name==='singleIteration'||(name==='breakAndPattern'&&args.length===2))return {then(yes,no){
       log.push(['suspend']);queueMicrotask(()=>{
@@ -100,8 +105,13 @@ scenarios.push({inner:'object',outer:'object',action:4,mutate:true},
   {inner:'object',outer:'object',action:4,size:0},
   {inner:'object',outer:'object',action:4,exhaust:true},
   {inner:'object',outer:'object',action:4,stop:true});
-for(const name of Object.keys(original).sort())for(const options of scenarios) {
-  assert.deepEqual(await run(emitted,name,options),await run(original,name,options),JSON.stringify({name,options}));
-  ++cases;
+for(const name of Object.keys(original).sort()) {
+  const inputs = hasSiblingCatch(name) ? [...scenarios,
+    {inner:'object',outer:'object',siblingThrow:true},
+    {inner:'object',outer:'object',siblingThrow:true,catchThrow:true}] : scenarios;
+  for(const options of inputs) {
+    assert.deepEqual(await run(emitted,name,options),await run(original,name,options),JSON.stringify({name,options}));
+    ++cases;
+  }
 }
 console.log(JSON.stringify({cases}));

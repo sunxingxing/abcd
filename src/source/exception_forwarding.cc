@@ -139,10 +139,23 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       auto it=std::upper_bound(bodies.begin(),bodies.end(),std::pair{begin,UINT32_MAX},[&](const auto& a,const auto& b){q.Step();return a<b;});
       if(it==bodies.begin())return false;--it;return it->first<=begin && end<=it->second;
     };
+    // A preserved ordinary try can coexist with a checked loop protocol.
+    // Prove that its two ranges do not contain a projected close operation by
+    // indexing close occurrences once. Partial overlaps still need their own
+    // enclosing/loop-body ownership proof.
+    std::pmr::vector<std::uint32_t> overlap(plan.layout.scopes.size()+1,0,&q.memory);
+    for(std::size_t b=0;b<close.size();++b){q.Step();if(close[b]){const auto i=g.phases[b].instruction.value;q.Require(i+1<overlap.size());++overlap[i+1];}}
+    for(std::size_t i=1;i<overlap.size();++i){q.Step();overlap[i]+=overlap[i-1];}
+    const auto disjoint = [&](InstructionRange range) {
+      q.Require(range.begin.value <= range.end.value && range.end.value < overlap.size());
+      return overlap[range.begin.value] == overlap[range.end.value];
+    };
     for(std::uint32_t r=0;r<plan.regions.size();++r) {
       q.Step();if(owned[r] || plan.layout.regions[r].inactive)continue;
       const auto& region=plan.regions[r];q.witness.block=region.handler;
-      if(!loop_bodies.empty() && nested(r) && !(region.binding && region.binding->block.value<summary.blocks.size() &&
+      const auto& layout = plan.layout.regions[r];
+      if(!loop_bodies.empty() && (nested(r) || (disjoint(layout.body) && disjoint(layout.handler))) &&
+          !(region.binding && region.binding->block.value<summary.blocks.size() &&
           summary.blocks[region.binding->block.value] && region.binding->value.value<ids.canonical.size() &&
           ids.canonical[region.binding->value.value]==summary.blocks[region.binding->block.value]->payload))continue;
       q.Require(region.binding,ForInError::kExceptionCorrespondence);
@@ -156,11 +169,9 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     }
     // Disjointness includes the protected enclosure, not just handler blocks.
     // Prefix counts over verified instruction identities avoid a region x op scan.
-    std::pmr::vector<std::uint32_t> overlap(plan.layout.scopes.size()+1,0,&q.memory);
-    for(std::size_t b=0;b<close.size();++b){q.Step();if(close[b]){const auto i=g.phases[b].instruction.value;q.Require(i+1<overlap.size());++overlap[i+1];}}
-    for(std::size_t i=1;i<overlap.size();++i){q.Step();overlap[i]+=overlap[i-1];}
     for(std::size_t r=0;r<out.regions.size();++r){q.Step();if(!out.regions[r])continue;
-      for(const auto range:{plan.layout.regions[r].body,plan.layout.regions[r].handler}){q.Require(range.begin.value<=range.end.value && range.end.value<overlap.size());q.Require(overlap[range.begin.value]==overlap[range.end.value],ForInError::kCatchState);}}
+      for(const auto range:{plan.layout.regions[r].body,plan.layout.regions[r].handler})
+        q.Require(disjoint(range),ForInError::kCatchState);}
     // Walk a shared handler only once. The summary already proved universal
     // termination and inertness; this census proves disjointness and entries.
     for(std::size_t i=0;i<queue.size();++i) {
