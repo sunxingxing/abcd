@@ -270,8 +270,9 @@ class AbiBuilder {
     if (tree_.callable != CallableKind::kDerivedConstructor)
       Require((result_.receiver.operands != 0 || result_.frame_receiver_reads != 0) ==
           (result_.receiver.references != 0), Error::kReceiver);
-    Require((result_.frame_function_reads != 0) == (result_.self_references != 0) &&
-        tree_.self.has_value() == (result_.frame_function_reads != 0), Error::kEntry);
+    const bool callable_observed = result_.callable == AbiObservation::kFrameIdentity;
+    Require(callable_observed == (result_.self_references != 0) &&
+        tree_.self.has_value() == callable_observed, Error::kEntry);
     // A JS arrow inherits this; a VM receiver entry is dynamic. Captured outer
     // receivers must instead retain their explicit enclosing-owner binding.
     Require(!IsArrowCallable(tree_.callable) ||
@@ -306,7 +307,10 @@ class AbiBuilder {
     Require(frame_.this_value.has_value(), Error::kReceiver);
     Increment(result_.receiver.operands);
   }
-  void Entry(analysis::CallableEntry) { throw Error::kEntry; }
+  void Entry(analysis::CallableEntry) {
+    Require(frame_.function && tree_.self, Error::kEntry);
+    result_.callable = AbiObservation::kFrameIdentity;
+  }
   void Entry(analysis::NewTargetEntry) {
     Require(frame_.new_target && NativeNewTarget(tree_.identity.contract) && !IsArrowCallable(tree_.callable), Error::kEntry);
     result_.new_target=AbiObservation::kFrameIdentity;

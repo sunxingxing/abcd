@@ -1825,6 +1825,9 @@ class OperandCheck {
           } else if (std::holds_alternative<analysis::ReceiverEntry>(*entry)) {
             if (tree_.callable == CallableKind::kDerivedConstructor) static_cast<void>(Literal<UndefinedLiteral>(expression));
             else RequireMeaning(Node<ThisExpr>(expression).owner == tree_.owner, Error::kOperand);
+          } else if (std::holds_alternative<analysis::CallableEntry>(*entry)) {
+            RequireMeaning(definition.domain.IsLanguage() && tree_.self &&
+                Node<SymbolExpr>(expression).symbol == *tree_.self, Error::kOperand);
           } else if (std::holds_alternative<analysis::NewTargetEntry>(*entry)) {
             RequireMeaning(NativeNewTarget(tree_.identity.contract), Error::kNewTargetPremise);
             RequireMeaning(!IsArrowCallable(tree_.callable) && Node<NewTargetExpr>(expression).owner == tree_.owner &&
