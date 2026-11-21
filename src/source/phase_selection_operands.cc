@@ -37,6 +37,7 @@ std::optional<UseId> uses_of(const ValueProgram& graph, const EvaluationPlan& pl
       if (use.life != ValueLife::kLive) continue;
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
         const auto kind = plan.operations[owner->value].kind;
+        if (GuardedInput(plan, id) && GuardedPeer(plan, id) == *owner) continue;
         if (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) continue;
         if (kind == EvaluationKind::kElidedPure) continue;
         if (kind == EvaluationKind::kAlias) {
@@ -433,7 +434,8 @@ class OperandSelections {
       for (auto i = first; i < end && complete; ++i) {
         budget_.Step(); const auto& region = regions[operands[i].region];
         if (i != first && operands[i - 1].input == operands[i].input) { complete = false; break; }
-        auto entry = Check(region, operands[i], previous, *execution);
+        const auto previous_input = i == first ? std::nullopt : std::optional{operands[i - 1].input};
+        auto entry = Check(region, operands[i], previous, *execution, previous_input);
         if (!entry) { complete = false; break; }
         entry->saved = operands[i].saved;
         if (entry->saved && entry->transport) {
@@ -633,7 +635,7 @@ class OperandSelections {
     return selected;
   }
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
-      std::optional<WorkBlockId> previous, OpId execution) {
+      std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
     const auto transport = selected_operand.transport;
@@ -672,7 +674,7 @@ class OperandSelections {
       // keeps those snapshots in their original order and catch dispatch.
       operand_count_ = 0;
       if (!Prefix(previous.value_or(*result->commit), region.header, consumer, region.branch,
-          prefix_count, previous.has_value(), input)) return {};
+          prefix_count, previous.has_value(), input, previous_input)) return {};
       owner = PhaseCallReference{callee, consumer};
     } else {
       // Eager consumers need no synthetic callee. Canonical single use and
@@ -1058,19 +1060,21 @@ class OperandSelections {
   // An earlier argument of the member call (before `limit`, its selected
   // input) that only crosses into the call's block: wholly inline in that
   // argument, same catch, no local stage. Source evaluates it in this order.
-  bool EarlierOperand(OpId id, OpId call, std::optional<UseId> limit) {
-    if (!limit) return false;
+  std::optional<UseId> EarlierOperand(OpId id, OpId call, std::optional<UseId> limit, bool checked = false) {
+    if (!limit) return {};
     const auto& op = graph_.ops[id.value];
     const auto placement = BeforeLogicalFusion(graph_, plan_, id.value);
-    if (placement.kind != EvaluationKind::kRoot || placement.temporary != TemporaryReason::kCrossRegionValue ||
+    if (placement.kind != EvaluationKind::kRoot || (!checked && placement.temporary != TemporaryReason::kCrossRegionValue) ||
         !op.result || corridors_.NeedsLocalStage(id) ||
-        (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call))) return false;
+        (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call))) return {};
     const auto& users = uses_[op.result->value];
-    if (!users.first || users.multiple) return false;
-    const auto& use = graph_.uses[users.first->value];
+    const auto input = checked && GuardedInput(plan_, id) ? uses_of(graph_, plan_, id) :
+        users.multiple ? std::nullopt : users.first;
+    if (!input) return {};
+    const auto& use = graph_.uses[input->value];
     const auto* owner = std::get_if<OpId>(&use.owner);
-    return owner && *owner == call && use.role == OperandRole::kArgument && *users.first < *limit &&
-        operand_count_ < operands_.size();
+    return owner && *owner == call && use.role == OperandRole::kArgument && *input < *limit &&
+        operand_count_ < operands_.size() ? input : std::nullopt;
   }
   std::optional<WorkBlockId> CallPrefix(OpId callee, OpId outer, WorkBlockId end,
       std::size_t& count) {
@@ -1095,10 +1099,22 @@ class OperandSelections {
     return result.commit;
   }
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
-      std::optional<UseId> limit = {}) {
+      std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {}) {
     bool chain_entry = false;
+    bool ordered = true, checked_operand = false;
+    const auto record = [&](OpId id, UseId input, bool checked) {
+      // The original corridor must visit complete earlier operands in source
+      // order, before the first event owned by this selection's predicate.
+      ordered &= (!previous_input || *previous_input < input) && count == 0;
+      previous_input = input;
+      checked_operand |= checked;
+      operands_[operand_count_++] = id;
+    };
+    const auto checked_root = [&](OpId id) {
+      return std::binary_search(plan_.checked_compositions.begin(), plan_.checked_compositions.end(), id);
+    };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
-      budget_.Step(); if (at == end) return true;
+      budget_.Step(); if (at == end) return !checked_operand || ordered || Refuse(call, CallRouteGate::kPrefixEvent);
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
       chain_entry = false;
       const auto& block = graph_.blocks[at.value];
@@ -1117,10 +1133,23 @@ class OperandSelections {
           continue;
         }
         if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call)) return Refuse(call, CallRouteGate::kPrefixCatch, id);
+        if (const auto peer = GuardedPeer(plan_, id)) {
+          const auto read = GuardedInput(plan_, id) ? id : *peer;
+          const auto root = roots_[read.value];
+          if (checked_root(root)) {
+            if (const auto input = EarlierOperand(root, call, limit, true)) {
+              if (root == read && read != id) record(root, *input, true);
+              continue;
+            }
+          }
+        }
         if ((completed_call = CallPrefix(id, call, end, count))) break;
         if (kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard ||
             kind == EvaluationKind::kCellGuard) continue;
-        if (EarlierOperand(id, call, limit)) { operands_[operand_count_++] = id; continue; }
+        const bool checked = checked_root(id);
+        if (const auto input = EarlierOperand(id, call, limit, checked)) {
+          record(id, *input, checked); continue;
+        }
         if (kind != EvaluationKind::kRoot || !op.result || !PhaseCorridors::Expression(op.operation) ||
             callees_[op.result->value] || count >= prefix_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
         prefix_[count++] = id;
@@ -1356,7 +1385,8 @@ static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::option
   }
 }
 bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<std::optional<WorkBlockId>> joins, std::span<const OpId> required_calls) {
+    std::span<std::optional<WorkBlockId>> joins, std::span<const OpId> suffix_calls,
+    std::span<const OpId> earlier_operands) {
   Require(!joins.empty());
   IncludeSealedJoins(plan, joins, budget);
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
@@ -1365,29 +1395,34 @@ bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
   proof.Account();
   if (operands.size() <= plan.phase_selections.size()) return false;
   auto existing = plan.phase_selections.begin();
-  std::vector<std::uint8_t> sealed;
-  if (!required_calls.empty()) budget.Array(sealed, graph.ops.size());
+  struct Adoption { bool suffix = false; bool earlier = false; };
+  std::vector<Adoption> sealed;
+  if (!suffix_calls.empty() || !earlier_operands.empty()) budget.Array(sealed, graph.ops.size());
   bool adopted = false;
   for (const auto& operand : operands) {
     budget.Step();
     if (existing == plan.phase_selections.end() || operand.branch < existing->branch) {
       adopted |= operand.composed_join.has_value();
       if (!sealed.empty() && operand.composed_join)
-        sealed[std::get<PhaseCallReference>(operand.owner).call.value] = 1;
+        sealed[std::get<PhaseCallReference>(operand.owner).call.value].suffix = true;
+      if (!sealed.empty()) for (const auto root : operand.operands) {
+        budget.Step(); sealed[root.value].earlier = true;
+      }
       continue;
     }
     budget.Step(operand.prefix.size() + operand.condition_prefixes.size() + operand.ancestors.size() + operand.operands.size());
     if (operand != *existing) return false;
     ++existing;
   }
-  if (!adopted || existing != plan.phase_selections.end()) return false;
-  for (const auto call : required_calls) { budget.Step(); if (!sealed[call.value]) return false; }
+  if ((!adopted && earlier_operands.empty()) || existing != plan.phase_selections.end()) return false;
+  for (const auto call : suffix_calls) { budget.Step(); if (!sealed[call.value].suffix) return false; }
+  for (const auto root : earlier_operands) { budget.Step(); if (!sealed[root.value].earlier) return false; }
   ApplyPhaseSelections(graph, plan, std::move(operands), budget);
   return true;
 }
 void BuildComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   auto joins = IndexComposedArgumentJoins(graph, plan, budget);
-  if (!joins.empty()) AdoptComposedSelectionOperands(graph, plan, budget, joins, {});
+  if (!joins.empty()) AdoptComposedSelectionOperands(graph, plan, budget, joins, {}, {});
 }
 // A composition can expose another valid, still-uncommitted selection (for
 // example after a checked member base becomes one expression). Discovery is

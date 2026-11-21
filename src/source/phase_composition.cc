@@ -1,6 +1,7 @@
 #include "phase_composition.h"
 
 #include <algorithm>
+#include <functional>
 
 #include "assignment_values.h"
 #include "call_plan.h"
@@ -39,7 +40,11 @@ struct Frame {
   std::uint32_t ordinal = 0;
 };
 enum class Mode : std::uint8_t { kBuild, kVerify };
-enum class ReferenceProof : std::uint8_t { kComplete, kArgumentSuffix };
+enum class ReferenceProof : std::uint8_t { kComplete, kArgumentSuffix, kEarlierArgument };
+struct PendingCheckedArguments {
+  std::vector<OpId> suffixes;
+  std::vector<OpId> earlier;
+};
 class Composition {
  public:
   Composition(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, bool checked = false, bool transitive = false, const ExceptionResultStages* normal = nullptr)
@@ -370,8 +375,8 @@ class Composition {
   // Builder: every node once in increasing order (producers precede their
   // consumers), then roots decide: a fresh tree with a selection is kept;
   // otherwise only the root's own new edges are withdrawn and its children are
-  // reconsidered as roots. Linear in the method.
-  std::vector<OpId> Build(std::vector<std::pair<OpId, UseId>>& edges, std::vector<OpId>* pending = nullptr) {
+  // reconsidered as roots. Each owned subtree is traversed as a unit.
+  std::vector<OpId> Build(std::vector<std::pair<OpId, UseId>>& edges, PendingCheckedArguments* pending = nullptr) {
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) { budget_.Step(); Compose(OpId{static_cast<std::uint32_t>(i)}, Mode::kBuild); }
     std::vector<OpId> roots;
     budget_.Admit(graph_.ops.size(), sizeof(OpId)); roots.reserve(graph_.ops.size());
@@ -387,30 +392,41 @@ class Composition {
       // even when this pass did not need to add an inline edge.
       const bool suffix = valid_[i] && transitive_ && !checked_mode_ && seed_[i] &&
           selection_[i] && Next(begin_[i]).kind == Stop::Kind::kMerge;
-      // A checked suffix ending at an unresolved argument join can only be
-      // published together with the selection that owns its callee and prefix.
-      if (pending && valid_[i] && fresh_[i] && seed_[i] && checked_tree_[i] && !repaired_[i] &&
-          StatementRoot(id) && Next(begin_[i]).kind == Stop::Kind::kMerge &&
+      // Draft subtrees remain at their original execution sites until the
+      // selection proof joins their ordered intervals into a native call.
+      if (pending && valid_[i] && checked_tree_[i] && (fresh_[i] || GuardedInput(plan_, id)) &&
+          StatementRoot(id) && !Owned(id) &&
           !std::binary_search(plan_.phase_compositions.begin(), plan_.phase_compositions.end(), id)) {
-        if (pending->empty()) {
-          budget_.Admit(graph_.ops.size(), sizeof(OpId)); pending->reserve(graph_.ops.size());
-          budget_.Admit(pending->capacity() - graph_.ops.size(), sizeof(OpId));
+        if (seed_[i] && !repaired_[i] && Next(begin_[i]).kind == Stop::Kind::kMerge) {
+          AddPending(pending->suffixes, id);
+          continue;
         }
-        pending->push_back(id);
-        continue;
+        if (const auto input = ArgumentUse(id)) {
+          const auto call = std::get<OpId>(graph_.uses[input->value].owner);
+          if (seed_[call.value] && !repaired_[call.value]) {
+            AddPending(pending->earlier, id);
+            continue;
+          }
+        }
       }
       if (valid_[i] && (fresh_[i] || suffix) && (!transitive_ || seed_[i]) &&
           (checked_mode_ ? checked_tree_[i] && repaired_[i] :
            (selection_[i] || (transitive_ && RecoveredReference(id)))) && StatementRoot(id)) { roots.push_back(id); continue; }
       Withdraw(id);
     }
-    if (pending && !pending->empty()) {
-      if (roots.empty()) roots.assign(pending->begin(), pending->end());
-      else {
+    if (pending) {
+      if (roots.empty()) {
+        std::merge(pending->suffixes.begin(), pending->suffixes.end(), pending->earlier.begin(),
+            pending->earlier.end(), std::back_inserter(roots), std::greater<>{});
+      } else {
         // A failed joint proof must never roll back an independent repair.
-        for (const auto root : *pending) Withdraw(root);
-        pending->clear();
+        for (const auto root : pending->suffixes) Withdraw(root);
+        for (const auto root : pending->earlier) Withdraw(root);
+        pending->suffixes.clear();
+        pending->earlier.clear();
       }
+      std::reverse(pending->suffixes.begin(), pending->suffixes.end());
+      std::reverse(pending->earlier.begin(), pending->earlier.end());
     }
     // Closure: every surviving new edge is reachable from a registered root.
     for (const auto root : roots) Reach(root);
@@ -421,14 +437,18 @@ class Composition {
       budget_.Step(); if (added_[i]) edges.push_back({OpId{static_cast<std::uint32_t>(i)}, *overlay_[i]});
     }
     std::reverse(roots.begin(), roots.end());
-    if (pending) std::reverse(pending->begin(), pending->end());
     return roots;
   }
   // Verifier: expands the listed root's actual tree, then requires every node
   // to compose with all of its owned children. Returns the tree's members.
   std::span<const OpId> Verify(OpId root, std::span<std::optional<WorkBlockId>> argument_joins = {},
       std::optional<UseId> prefix_end = {}, ReferenceProof reference = ReferenceProof::kComplete) {
-    Require(root.value < graph_.ops.size() && StatementRoot(root) && !valid_[root.value]);
+    Require(root.value < graph_.ops.size() && !valid_[root.value]);
+    if (reference == ReferenceProof::kEarlierArgument) {
+      const auto use = ArgumentUse(root);
+      Require(checked_mode_ && use && root.value < plan_.phase_references.size() &&
+          plan_.phase_references[root.value] == use && Placement(root).consumer == use);
+    } else Require(StatementRoot(root));
     if (prefix_end) {
       prefix_root_ = root;
       prefix_end_ = *prefix_end;
@@ -455,6 +475,8 @@ class Composition {
     if (reference == ReferenceProof::kArgumentSuffix) {
       Require(checked_mode_ && !argument_joins.empty() && !prefix_end && seed_[root.value] &&
           checked_tree_[root.value] && Next(begin_[root.value]).kind == Stop::Kind::kMerge);
+    } else if (reference == ReferenceProof::kEarlierArgument) {
+      Require(checked_tree_[root.value]);
     } else {
       Require(checked_mode_ ? checked_tree_[root.value] && repaired_[root.value] :
           selection_[root.value] != 0 || RecoveredReference(root));
@@ -514,6 +536,22 @@ class Composition {
   void Account() { budget_.Step(phase_budget_.Cost().work - accounted_work_); accounted_work_ = phase_budget_.Cost().work; }
 
  private:
+  void AddPending(std::vector<OpId>& values, OpId id) {
+    if (values.empty()) {
+      budget_.Admit(graph_.ops.size(), sizeof(OpId)); values.reserve(graph_.ops.size());
+      budget_.Admit(values.capacity() - graph_.ops.size(), sizeof(OpId));
+    }
+    values.push_back(id);
+  }
+  std::optional<UseId> ArgumentUse(OpId id) const {
+    const auto result = graph_.ops[id.value].result;
+    const auto input = result ? corridors_.UniqueUse(*result) : std::nullopt;
+    if (!input) return {};
+    const auto& use = graph_.uses[input->value];
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (!owner || use.role != OperandRole::kArgument || !Fusable(id, *owner, *input)) return {};
+    return input;
+  }
   bool Event(OpId id) const {
     const auto& op = graph_.ops[id.value];
     const auto shape = DescribeEvaluation(op.operation);
@@ -693,18 +731,43 @@ class Composition {
     const auto operand = ResolveEvaluationOperand(plan_, occurrence.operand);
     const auto* value = std::get_if<ValueId>(&operand);
     if (!value) return {};
+    const bool before_cut = prefix_root_ == consumer && use < prefix_end_;
     if (value->value < plan_.logical_values.size() && plan_.logical_values[value->value]) {
       const auto branch = *plan_.logical_values[value->value];
-      if (Committed(branch) && region_of_[branch.value] && BeforeResultComposition(plan_, branch.value).consumer == use)
+      if (Committed(branch) && region_of_[branch.value] && BeforeResultComposition(plan_, branch.value).consumer == use) {
+        // The suffix observes its actual cut. Each earlier selected argument
+        // already has a separate interval under this same call Reference.
+        if (before_cut) {
+          const auto* selected = FindPhaseSelectionOperand(graph_, plan_, branch);
+          if (const auto* reference = selected ? std::get_if<PhaseCallReference>(&selected->owner) : nullptr;
+              reference && reference->call == consumer && selected->input == use) return {};
+        }
         return {branch};
+      }
     }
     const auto result = EvaluationProducer(graph_, plan_, use);
     if (!result) return {};
     const auto producer = *result;
+    if (prefix_root_ == consumer && use <= prefix_end_ && producer.value < plan_.phase_transports.size() &&
+        plan_.phase_transports[producer.value] == use) {
+      if (before_cut) return {};
+      // An independently proved phi transport can be assigned after a later
+      // argument has executed. The selected value itself still completes at
+      // its join, which is the boundary the suffix must observe.
+      const auto& copy = graph_.ops[producer.value];
+      Require(copy.use_count == 1);
+      const auto carried = ResolveEvaluationOperand(plan_, graph_.uses[copy.first_use.value].operand);
+      const auto* selected_value = std::get_if<ValueId>(&carried);
+      Require(selected_value && selected_value->value < plan_.logical_values.size());
+      const auto branch = plan_.logical_values[selected_value->value];
+      Require(branch && region_of_[branch->value] && Committed(*branch) &&
+          BeforeResultComposition(plan_, branch->value).consumer == copy.first_use);
+      return {*branch};
+    }
     // An execution root may already have its reference and earlier argument
     // snapshots assigned by the selection proof. That proof checks the
     // interval before each selected operand; this tree owns the later inputs.
-    if (prefix_root_ == consumer && use < prefix_end_ && producer.value < plan_.phase_references.size() &&
+    if (before_cut && producer.value < plan_.phase_references.size() &&
         plan_.phase_references[producer.value] == use) return {};
     const auto placement = Placement(producer);
     if ((placement.kind == EvaluationKind::kInline ||
@@ -1058,7 +1121,8 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   std::vector<std::pair<OpId, UseId>> edges;
   budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
   budget.Admit(edges.capacity() - graph.ops.size(), sizeof(std::pair<OpId, UseId>));
-  std::vector<OpId> roots, pending;
+  std::vector<OpId> roots;
+  PendingCheckedArguments pending;
   {
     Composition proof(graph, plan, budget, true, transitive);
     roots = proof.Build(edges, transitive ? &pending : nullptr);
@@ -1080,17 +1144,17 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   plan.checked_compositions.reserve(previous.size() + roots.size());
   budget.Admit(plan.checked_compositions.capacity() - previous.size() - roots.size(), sizeof(OpId));
   std::set_union(previous.begin(), previous.end(), roots.begin(), roots.end(), std::back_inserter(plan.checked_compositions));
-  if (pending.empty()) {
+  if (pending.suffixes.empty() && pending.earlier.empty()) {
     if (RefreshPhaseSelectionExecutions(graph, plan, budget)) return;
   } else {
     std::vector<std::optional<WorkBlockId>> joins;
     budget.Array(joins, graph.uses.size());
-    {
+    if (!pending.suffixes.empty()) {
       Composition suffixes(graph, plan, budget, true, true);
-      for (const auto call : pending) suffixes.Verify(call, joins, {}, ReferenceProof::kArgumentSuffix);
+      for (const auto call : pending.suffixes) suffixes.Verify(call, joins, {}, ReferenceProof::kArgumentSuffix);
       suffixes.Account();
     }
-    if (AdoptComposedSelectionOperands(graph, plan, budget, joins, pending)) return;
+    if (AdoptComposedSelectionOperands(graph, plan, budget, joins, pending.suffixes, pending.earlier)) return;
   }
   for (std::size_t i = 0; i < edges.size(); ++i) { budget.Step(); plan.operations[edges[i].first.value] = original[i]; }
   plan.checked_compositions = std::move(previous);
@@ -1144,7 +1208,11 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
       Require(root.value < graph.ops.size() && (!i || plan.checked_compositions[i - 1] < root));
       const auto cut = prefix_ends.empty() ? std::nullopt : prefix_ends[root.value];
       const auto observations = cut ? std::span(joins) : std::span<std::optional<WorkBlockId>>{};
-      for (const auto node : checked.Verify(root, observations, cut)) {
+      const auto input = root.value < plan.phase_references.size() ? plan.phase_references[root.value] : std::nullopt;
+      Require(!input || input->value < graph.uses.size());
+      const auto reference = input && graph.uses[input->value].role == OperandRole::kArgument ?
+          ReferenceProof::kEarlierArgument : ReferenceProof::kComplete;
+      for (const auto node : checked.Verify(root, observations, cut, reference)) {
         budget.Step();
         const auto enclosing = node.value < plan.literal_fields.members.size() ? plan.literal_fields.members[node.value] : std::nullopt;
         Require(!mask[node.value] || (enclosing && mask[enclosing->value])); mask[node.value] = 1;
