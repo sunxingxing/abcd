@@ -18,4 +18,16 @@ export class View extends Base {
     const f = () => this.log.length;
     return [super['label'], f()];
   }
+  caught(cb) {
+    const prior = super.make('phase');
+    let result;
+    try {
+      result = cb(this, prior);
+    } catch (e) {
+      result = e.message;
+    }
+    const show = () => this.add(prior, result);
+    show();
+    return result;
+  }
 }
