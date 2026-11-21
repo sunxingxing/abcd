@@ -64,6 +64,11 @@ class PhaseCorridors {
       analysis::UseId, const PhaseSnapshotReads&) const;
   bool SameCatch(analysis::OpId producer, analysis::OpId root);
   bool HasCatchCopies(analysis::OpId operation) const;
+  std::optional<analysis::OpId> ModuleGuardRead(analysis::OpId guard) const {
+    if (module_peers_.empty() || plan_.operations[guard.value].kind != EvaluationKind::kModuleGuard)
+      return {};
+    return module_peers_[guard.value];
+  }
   // The op's single result use is owned by a phi (a selection-arm value).
   bool PhiRoot(analysis::OpId operation) const;
   bool NeedsLocalStage(analysis::OpId operation) const {

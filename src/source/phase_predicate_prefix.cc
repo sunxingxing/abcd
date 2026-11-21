@@ -11,7 +11,9 @@ using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
 }
 std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan, TreeCheckBudget& budget,
+    std::span<std::optional<UseId>> root_inputs) {
+  Require(root_inputs.empty() || root_inputs.size() == graph.ops.size());
   std::vector<std::optional<OpId>> parents;
   std::vector<OpId> roots, stack;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
@@ -22,15 +24,22 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
     budget.Step(); const auto placement = BeforeLogicalFusion(graph, plan, i);
     if (placement.kind != EvaluationKind::kInline || !placement.consumer) continue;
     Require(placement.consumer->value < graph.uses.size());
-    if (const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner)) parents[i] = *owner;
+    if (const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner)) {
+      parents[i] = *owner;
+      if (!root_inputs.empty()) root_inputs[i] = placement.consumer;
+    }
   }
+  const auto checked_read = [&](OpId guard, OpId read) {
+    parents[guard.value] = read;
+    if (!root_inputs.empty()) root_inputs[guard.value].reset();
+  };
   for (const auto& module : plan.modules) {
-    budget.Step(); if (module.pair.guard) parents[module.pair.guard->value] = module.pair.read;
+    budget.Step(); if (module.pair.guard) checked_read(*module.pair.guard, module.pair.read);
   }
   for (const auto& pair : plan.guarded_reads) {
     budget.Step();
     if (plan.operations[pair.read.value].kind == EvaluationKind::kInline)
-      parents[pair.guard.value] = pair.read;
+      checked_read(pair.guard, pair.read);
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (color[i] != Visit::kUnseen) continue;
@@ -42,7 +51,13 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
     }
     Require(!parents[at] || color[at] == Visit::kDone);
     const auto root = roots[at];
-    while (depth) { budget.Step(); const auto id = stack[--depth]; roots[id.value] = root; color[id.value] = Visit::kDone; }
+    while (depth) {
+      budget.Step(); const auto id = stack[--depth];
+      roots[id.value] = root; color[id.value] = Visit::kDone;
+      const auto parent = parents[id.value];
+      if (!root_inputs.empty() && parent && *parent != root)
+        root_inputs[id.value] = root_inputs[parent->value];
+    }
   }
   return roots;
 }

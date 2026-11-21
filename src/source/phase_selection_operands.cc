@@ -86,7 +86,8 @@ class OperandSelections {
     regions_ = regions;
     budget.Array(transport_owners_, graph.ops.size());
     budget.Array(ancestor_checked_, graph.ops.size());
-    roots_ = IndexPhaseInlineRoots(graph, plan, budget);
+    budget.Array(root_inputs_, graph.ops.size());
+    roots_ = IndexPhaseInlineRoots(graph, plan, budget, root_inputs_);
     for (const auto& edge : graph.edges) {
       budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming_[edge.target.value];
     }
@@ -1143,6 +1144,28 @@ class OperandSelections {
   // inline in it and dispatching to the consumer's catch. Pure scaffolding is
   // transparent. Anything else (an earlier operand, a root snapshot, a local
   // stage, a split catch or a merge) keeps the original refusal.
+  bool OwnsLaterInput(OpId id, OpId consumer, UseId last) {
+    if (roots_[consumer.value] == consumer) {
+      const auto input = root_inputs_[id.value];
+      return roots_[id.value] == consumer && input && *input > last;
+    }
+    // An inline consumer can have its own operand boundary inside the final
+    // root. The indexes above deliberately report the final root's use.
+    if (roots_[id.value] != roots_[consumer.value]) return false;
+    auto cursor = corridors_.ModuleGuardRead(id).value_or(id);
+    if (const auto peer = GuardedPeer(plan_, id); peer && !GuardedInput(plan_, id))
+      cursor = *peer;
+    while (cursor != roots_[cursor.value]) {
+      budget_.Step();
+      const auto placement = BeforeLogicalFusion(graph_, plan_, cursor.value);
+      if (placement.kind != EvaluationKind::kInline || !placement.consumer) return false;
+      const auto* owner = std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner);
+      if (!owner) return false;
+      if (*owner == consumer) return *placement.consumer > last;
+      cursor = *owner;
+    }
+    return false;
+  }
   bool LaterOperands(WorkBlockId at, OpId consumer, UseId last) {
     const auto end = graph_.ops[consumer.value].block;
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
@@ -1155,17 +1178,10 @@ class OperandSelections {
         if (op.life != ValueLife::kLive) continue;
         if (corridors_.NeedsLocalStage(id)) return Refuse(consumer, CallRouteGate::kLaterLocalStage, id);
         if (Pure(op)) continue;
+        if (plan_.operations[id.value].kind == EvaluationKind::kCellGuard && plan_.cells &&
+            IsInitializedCellGuard(graph_, *plan_.cells, id)) continue;
         if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, consumer)) return Refuse(consumer, CallRouteGate::kLaterCatch, id);
-        auto cursor = id; bool later = false;
-        for (std::size_t depth = 0; depth < graph_.ops.size(); ++depth) {
-          budget_.Step(); const auto placement = BeforeLogicalFusion(graph_, plan_, cursor.value);
-          if (placement.kind != EvaluationKind::kInline || !placement.consumer) break;
-          const auto* owner = std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner);
-          if (!owner) break;
-          if (*owner == consumer) { later = last < *placement.consumer; break; }
-          cursor = *owner;
-        }
-        if (!later) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+        if (!OwnsLaterInput(id, consumer, last)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
       }
       if (at == end) return Refuse(consumer, CallRouteGate::kLaterUnfinished);
       std::optional<EdgeId> normal;
@@ -1222,6 +1238,7 @@ class OperandSelections {
   std::vector<std::uint32_t> incoming_;
   std::vector<std::uint8_t> copied_, callees_, ancestor_checked_, reference_bad_catches_;
   std::vector<OpId> prefix_, roots_, operands_;
+  std::vector<std::optional<UseId>> root_inputs_;
   std::size_t operand_count_ = 0;
   std::vector<ReferencePosition> reference_positions_;
   std::vector<ReferenceExit> reference_exits_;
