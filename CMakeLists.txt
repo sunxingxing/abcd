@@ -3150,6 +3150,12 @@ if(BUILD_TESTING)
     require_source_fixture(nullish_selection_source_test nullish_selection_test)
     add_test(NAME loop_exit_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_exits.mjs $<TARGET_FILE:loop_exit_test>)
+    if(ABCD_BUILD_TOOLS AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+      add_test(NAME loop_exit_nesting_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_exit_nesting.mjs" $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/loop_exit_nesting.js")
+    endif()
     add_test(NAME shared_loop_exit_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_loop_exit.mjs $<TARGET_FILE:loop_exit_test>)
     add_test(NAME observable_optional_source_test COMMAND ${ABCD_NODE_EXECUTABLE}

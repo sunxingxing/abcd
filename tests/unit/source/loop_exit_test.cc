@@ -197,6 +197,75 @@ void NestedSharedExitContinuation() {
     }
   }
 }
+void DominatedExitLoopChain() {
+  constexpr ControlNodeId entry{0}, outer{1}, entry_test{2}, inner{3},
+      inner_latch{4}, first_child{5}, child_latch{6}, outer_latch{7}, terminal{8};
+  constexpr std::uint32_t chain_start = terminal.value + 1;
+  constexpr std::uint32_t stage_width = 5;
+  std::optional<std::uint64_t> work_400;
+  for (const auto count : {3U, 200U, 201U, 400U, 800U}) {
+    for (const bool external_entry : {false, true}) {
+      if (external_entry && count != 3) continue;
+      std::vector<ControlVertex> nodes(chain_start + stage_width * count);
+      std::vector<ControlLink> arcs;
+      for (std::uint32_t b = 0; b < nodes.size(); ++b) {
+        auto& node = nodes[b];
+        node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+        const auto add = [&](ControlNodeId target) {
+          const auto slot = node.arc_count++;
+          arcs.push_back({{b}, target,
+              slot ? analysis::FlowEdgeKind::kFallthrough : analysis::FlowEdgeKind::kTaken, slot});
+        };
+        if (b == entry.value) add(outer);
+        else if (b == outer.value) { add(terminal); add(entry_test); }
+        else if (b == entry_test.value) {
+          add(inner);
+          if (external_entry) add({chain_start});
+        } else if (b == inner.value) { add(outer_latch); add(inner_latch); }
+        else if (b == inner_latch.value) { add(inner); add(first_child); }
+        else if (b == first_child.value) { add({chain_start}); add(child_latch); }
+        else if (b == child_latch.value) add(first_child);
+        else if (b == outer_latch.value) add(outer);
+        else if (b == terminal.value) node.termination = ControlTermination::kAbrupt;
+        else {
+          // Each fork enters either of two loops with a shared next fork.
+          // Natural backedges place the forks in outer's body since the
+          // entire chain only executes after leaving inner's backedge paths.
+          const auto slot = (b - chain_start) % stage_width;
+          const auto next_fork = b - slot + stage_width;
+          switch (slot) {
+            case 0: add({b + 1}); add({b + 3}); break;
+            case 1: case 3:
+              add(next_fork < nodes.size() ? ControlNodeId{next_fork} : outer_latch);
+              add({b + 1});
+              break;
+            case 2: case 4: add({b - 1}); break;
+          }
+        }
+      }
+      const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
+      ControlQuota quota{{}};
+      const auto before = quota.RemainingWork();
+      if (external_entry) {
+        bool refused = false;
+        try { (void)BuildLoopControl(graph, {&entry, 1}, quota); }
+        catch (ControlError error) { refused = error == ControlError::kLoopExits; }
+        test::Check(refused);
+        continue;
+      }
+      const auto plan = BuildLoopControl(graph, {&entry, 1}, quota);
+      const auto work = before - quota.RemainingWork();
+      if (count == 400) work_400 = work;
+      if (count == 800) test::Check(work_400 && work < 3 * *work_400);
+      VerifyControlRegions(graph, {&entry, 1}, plan, quota);
+      test::Check(plan.loops.size() == 2 * count + 3);
+      for (const auto& loop : plan.loops) {
+        if (loop.header.value < chain_start) continue;
+        test::Check(loop.parent && plan.loops[loop.parent->value].header.value == inner.value);
+      }
+    }
+  }
+}
 std::string EarlyTerminal(abc::ProfileId profile, bool raised) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
@@ -353,6 +422,7 @@ int main(int argc, char** argv) {
   SharedExitCorridor(false);
   SharedExitCorridor(true);
   NestedSharedExitContinuation();
+  DominatedExitLoopChain();
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
   if (emit) std::cout << "export const functions = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {

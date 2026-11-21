@@ -32,7 +32,22 @@ class LoopControlBuilder {
       quota_.Work(exits_.size());
       std::fill(exits_.begin(), exits_.end(), std::nullopt);
       ExtendNestedExits();
-      Exits();
+      std::vector<std::uint8_t> conflicts;
+      quota_.Size(conflicts, exits_.size());
+      Exits(conflicts);
+      const bool needs_nesting = std::ranges::any_of(conflicts, [&](auto conflict) {
+        quota_.Work();
+        return conflict != 0;
+      });
+      if (needs_nesting) {
+        Require(NestDominatedExitLoops(conflicts), Error::kLoopExits);
+        quota_.Work(heads_.size() + exits_.size());
+        std::fill(heads_.begin(), heads_.end(), std::nullopt);
+        std::fill(exits_.begin(), exits_.end(), std::nullopt);
+        IndexLoops();
+        ExtendNestedExits();
+        Exits();
+      }
     }
     Units(forward);
     auto plan = [&] {
@@ -284,6 +299,35 @@ class LoopControlBuilder {
     }
     return changed;
   }
+  bool NestDominatedExitLoops(std::span<const std::uint8_t> conflicts) {
+    // An exit-only sequence may contain several natural loops separated by
+    // corridors. Original dominance excludes independent entries across the
+    // whole sequence before the corridor census assigns individual blocks.
+    // Loop IDs descend in dominator preorder. Visit each header once, then
+    // require the ordinary edge and lexical checks for the proposed layout.
+    std::vector<LoopId> scopes;
+    quota_.Size(scopes, forest_.loops.size());
+    std::size_t depth = 0;
+    bool changed = false;
+    for (std::size_t i = forest_.loops.size(); i-- > 0;) {
+      quota_.Work();
+      const LoopId loop{static_cast<std::uint32_t>(i)};
+      auto& layout = forest_.loops[i];
+      while (depth && layout.dominance_begin >= forest_.loops[scopes[depth - 1].value].dominance_end) {
+        quota_.Work();
+        --depth;
+      }
+      if (depth) {
+        const auto enclosing = scopes[depth - 1];
+        if (!Encloses(enclosing, loop) && (!layout.parent || Encloses(*layout.parent, enclosing))) {
+          layout.parent = enclosing;
+          changed = true;
+        }
+      }
+      if (conflicts[i]) scopes[depth++] = loop;
+    }
+    return changed;
+  }
   void ExtendNestedExits() {
     std::vector<std::optional<EnclosingLoopExit>> enclosing_exits;
     quota_.Size(enclosing_exits, graph_.ArcCount());
@@ -307,10 +351,14 @@ class LoopControlBuilder {
     }
     ExtendLoopExitCorridors(graph_, entries, forest_, quota_, {}, enclosing_exits);
   }
-  void Exit(LoopId loop, ControlNodeId target) {
+  void Exit(LoopId loop, ControlNodeId target, std::span<std::uint8_t> conflicts) {
     auto& exit = exits_[loop.value];
-    Require(!exit || *exit == target, Error::kLoopExits);
-    exit = target;
+    if (!exit || *exit == target) {
+      exit = target;
+    } else {
+      Require(!conflicts.empty(), Error::kLoopExits);
+      conflicts[loop.value] = 1;
+    }
   }
   LoopId ExitOwner(LoopId loop, ControlNodeId target) {
     Require(!Inside(loop, target), Error::kLoopExits);
@@ -320,7 +368,7 @@ class LoopControlBuilder {
     }
     return loop;
   }
-  void Exits() {
+  void Exits(std::span<std::uint8_t> conflicts = {}) {
     for (std::uint32_t i = 0; i < graph_.ArcCount(); ++i) {
       const auto edge = graph_.Arc({i});
       quota_.Work();
@@ -331,7 +379,8 @@ class LoopControlBuilder {
       if (owner && header && Inside(*header, edge.source)) continue;
       // Assign a cross-nesting edge to the loop it actually exits. Intermediate
       // loops need no made-up fallthrough port: the AST emits break outer.
-      if (owner && !Inside(*owner, edge.target)) Exit(ExitOwner(*owner, edge.target), edge.target);
+      if (owner && !Inside(*owner, edge.target))
+        Exit(ExitOwner(*owner, edge.target), edge.target, conflicts);
     }
   }
   ControlId Wrapper(LoopId loop) const {

@@ -1,0 +1,45 @@
+export function scan(test, visit) {
+  outer: while (test(0)) {
+    while (test(1)) {
+      if (test(2)) continue;
+      if (test(3)) break outer;
+      while (test(4)) {
+        visit(4);
+        if (test(5)) break outer;
+      }
+      for (let j = 0; test(10); ++j) visit(j);
+      if (test(6)) {
+        while (test(7)) visit(7);
+      } else {
+        while (test(8)) visit(8);
+      }
+      while (test(9)) visit(9);
+      if (test(14)) return visit(14);
+      continue outer;
+    }
+    visit(11);
+  }
+  visit(12);
+}
+
+export function withoutFor(test, visit) {
+  outer: while (test(0)) {
+    while (test(1)) {
+      if (test(2)) continue;
+      if (test(3)) break outer;
+      while (test(4)) {
+        visit(4);
+        if (test(5)) break outer;
+      }
+      if (test(6)) {
+        while (test(7)) visit(7);
+      } else {
+        while (test(8)) visit(8);
+      }
+      while (test(9)) visit(9);
+      continue outer;
+    }
+    visit(11);
+  }
+  visit(12);
+}

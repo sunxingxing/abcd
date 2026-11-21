@@ -762,6 +762,31 @@
   `586-probe/` 的 `flow-big-record.log`、`for-in-more-candidate.log`、
   `fixture-red.log`、`commit-tests.log`、`baseline-native.log`。
 
+## 第 586 条的退出路径循环嵌套（2026-11-21）
+
+- `inflate_fast`（3856844）有九个自然循环。只在退出路径上执行的数个
+  循环原为同级，旧的一轮入口归属更新跨不过后续分岔。原始支配区间
+  现在可以一次提出这些循环的共同词法父级，之后复用退出路径计数和
+  独立控制验证。候选分配没有改动原始边。支配推导只遍历一次循环头。
+- 八个独立 O0/O2 基线拒绝全部恢复。新增实编译回归比较 252 次 Node
+  执行轨迹，覆盖提前 `break`、外层 `continue`、`return`、条件回调、
+  公共尾部和异常顺序。原生验证涵盖外部入口反例及 200/201、400/800
+  分岔链，800 层工作量低于 400 层的三倍。19 项定向 CTest 通过，已有
+  ISA 循环对照也用候选二进制通过。包含原生 catch 的独立变体仍保留原
+  `ExceptionControlError` 值 6。
+- 前 639 条仍为 595 份完整源码，595 份源码和各自的两张位置表逐字节
+  一致，589 份 mjs 通过语法检查。第 586 条是唯一诊断变化，首次拒绝从
+  `inflate_fast` 推进到 `inflate$2`（3855780）。
+- `inflate$2` 的多条内层退出汇入工作图节点 430。它只能到共同尾部的
+  返回，另有部分提前返回路径绕过它。常规退出扩展将这段共享尾部吸入
+  外层循环后，多个内层循环留下两个正常目的地。诊断专用的尾部保留
+  实验通过循环出口阶段，推进到节点 378 的重复所有权。后续需要同时
+  证明共享尾部边界及到达各续接的原始边。
+  证据见 `ordered-560-639/586-inflate/` 的 `loop-control.log`、
+  `reps-candidate.log`、`fixture-red.log`、`oracle.log`、
+  `tests-candidate.log`、`forest-test.log`、`compiled-corridors.log`、
+  `prefix-comparison.log`、`shared-tail/receipt.jsonl`。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的
