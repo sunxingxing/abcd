@@ -99,6 +99,12 @@
   `build/review/ordered-worktrees/entry-ability/build/review/`，包括
   `entry-first20-comparison.json`、`entry-concurrent-tests.log` 与两份
   `entry-annotation-*.json`。未进行实际 Ark TaskPool 执行。
+- 合并后 Release 重跑前 20 条，完整数由 15 增至 17。AbilityStage 和
+  EntryAbility 的源码、入口位置和方法位置与各自独立运行逐字节一致，
+  原 15 份完整产物也逐字节一致，12 份 mjs 通过语法检查。MigrateTsUtil
+  是该批唯一仍有恢复诊断的 record，另两条跳过。组合验证的编译用例 53/53，
+  相关 CTest 18/18。证据见 `record-order-parallel-first20-comparison.json`、
+  `ordered-parallel-compiled.log` 和 `ordered-parallel-native-final.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
