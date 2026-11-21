@@ -628,10 +628,11 @@ struct Builder {
       }
     }
   }
-  void Activation() {
-    // A sparse cell-state SSA resets each renewed generation to "not yet
-    // initialized". Transport stores do not initialize the source binding.
-    // This checks cycles by edge definitions, not same-SCC dominance guesses.
+  void ClassifySlots() {
+    // Test whether fresh body bindings can stand in for the original carried
+    // slots. In this hypothetical projection every allocation forgets the
+    // snapshot, so transport stores do not initialize a source binding.
+    // Sparse SSA checks cycles by edge definitions, alongside dominance.
     using Key = std::pair<std::uint32_t, std::uint16_t>;
     std::vector<Key> cells;
     q.Reserve(cells, out.transfers.size());
@@ -664,17 +665,8 @@ struct Builder {
       for (std::uint32_t n = 0; n < f.nodes.size(); ++n)
         if (depth[n]) {
           q.Step();
-          if (physical[n] && out.families[physical[n]->value] != *physical[n]) {
+          if (physical[n]) {
             const auto family = out.families[physical[n]->value].value;
-            const auto lo =
-                std::lower_bound(cells.begin(), cells.end(), Key{family, 0});
-            for (auto it = lo; it != cells.end() && it->first == family; ++it) {
-              q.Step();
-              emit(Event{n, static_cast<std::uint32_t>(it - cells.begin()),
-                         true, true});
-            }
-          } else if (physical[n]) {
-            const auto family = physical[n]->value;
             const auto lo =
                 std::lower_bound(cells.begin(), cells.end(), Key{family, 0});
             for (auto it = lo; it != cells.end() && it->first == family; ++it) {
@@ -838,29 +830,47 @@ struct Builder {
           pending.push_back(target);
         }
       }
+    std::vector<std::optional<ExceptionNodeId>> carries;
+    q.Size(carries, cells.size());
+    const auto carry = [&](std::uint32_t cell, std::uint32_t node) {
+      if (!carries[cell]) carries[cell] = ExceptionNodeId{node};
+    };
     for (const auto& read : s->AllReads()) {
       q.Step();
       const auto expected = declaration_read[read.instruction.value]
                                 ? Initialization::kUninitialized
                                 : Initialization::kInitialized;
-      Need(state[read.value.value] == expected, Error::kSourceScope,
-           Pc(source[read.instruction.value]));
+      if (state[read.value.value] != expected) {
+        const auto cell = std::get<abc::RegisterId>(
+            sites[read.instruction.value].effect.reads[0]);
+        carry(cell.value, source[read.instruction.value]);
+      }
     }
-    // One actual initialization Commit must dominate each cell's observable
-    // body occurrences. The activation SSA above additionally proves that this
-    // store executes exactly once after EVERY renewal, including
-    // continue/backedges.
+    // Every reset declaration must dominate observable body occurrences and
+    // execute exactly once in its generation. A slot can retain its proven
+    // bytecode transfers even when this source erasure fails.
     for (const auto& e : events)
-      if (!e.reset) {
+      if (!e.reset && !carries[e.cell]) {
         q.Step();
         Need(initial[e.cell].has_value(), Error::kInitialization, Pc(e.node));
-        Need(dom->Dominates({*initial[e.cell]}, {e.node}), Error::kSourceScope,
-             Pc(e.node));
+        if (!dom->Dominates({*initial[e.cell]}, {e.node})) carry(e.cell, e.node);
       }
-    q.Reserve(out.resets, cells.size());
+    q.Step(carries.size());
+    const auto carried = static_cast<std::size_t>(
+        std::count_if(carries.begin(), carries.end(), [](const auto& witness) {
+          return witness.has_value();
+        }));
+    q.Reserve(out.carries, carried);
+    q.Reserve(out.resets, cells.size() - carried);
     for (std::size_t c = 0; c < cells.size(); ++c) {
-      Need(initial[c].has_value(), Error::kInitialization);
-      out.resets.push_back({{cells[c].first}, cells[c].second, {*initial[c]}});
+      q.Step();
+      const auto [family, slot] = cells[c];
+      if (carries[c]) {
+        out.carries.push_back({{family}, slot, *carries[c]});
+      } else {
+        Need(initial[c].has_value(), Error::kInitialization);
+        out.resets.push_back({{family}, slot, {*initial[c]}});
+      }
     }
     q.Size(out.initializers, f.instructions.size());
     for (std::uint32_t r = 0; r < out.resets.size(); ++r) {
@@ -901,9 +911,9 @@ struct Builder {
     // that projection, even when an exceptional completion leaves the graph.
     Need(out.resources == EnvironmentRenewalResources::kExcluded,
          Error::kException);
-    // Activation and closed-use checks are completed below, separately from
-    // topology. No certificate can be used merely because phi families agree.
-    Activation();
+    // Classify slots and check closed use separately from topology. Family
+    // agreement alone cannot erase any transfer or establish a declaration.
+    ClassifySlots();
     out.work = q.Work();
     const auto bytes = [](const auto& v) {
       return v.capacity() *
@@ -913,7 +923,8 @@ struct Builder {
         bytes(out.tokens) + bytes(out.inputs) + bytes(out.current) +
         bytes(out.definitions) + bytes(out.allocations) + bytes(out.families) +
         bytes(out.events) + bytes(out.transfers) + bytes(out.resets) +
-        bytes(out.initializers) + bytes(out.excluded) + bytes(out.coverage);
+        bytes(out.carries) + bytes(out.initializers) + bytes(out.excluded) +
+        bytes(out.coverage);
     return std::move(out);
   }
 };
@@ -939,7 +950,7 @@ bool Same(const EnvironmentRenewal& a, const EnvironmentRenewal& b) {
   if (a.resources != b.resources || a.tokens != b.tokens ||
       a.current != b.current || a.excluded != b.excluded ||
       a.coverage != b.coverage || a.families != b.families ||
-      a.initializers != b.initializers || a.inputs.size() != b.inputs.size() ||
+      a.carries != b.carries || a.initializers != b.initializers || a.inputs.size() != b.inputs.size() ||
       a.definitions.size() != b.definitions.size() ||
       a.allocations.size() != b.allocations.size() ||
       a.events.size() != b.events.size() ||
@@ -1050,18 +1061,34 @@ std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyEnvironmentRenewal(
                            proof.current.size() + proof.definitions.size() +
                            proof.allocations.size() + proof.events.size() +
                            proof.transfers.size() + proof.resets.size() +
-                           proof.excluded.size() + proof.coverage.size();
+                           proof.carries.size() + proof.excluded.size() +
+                           proof.coverage.size();
   if (comparisons > budget.work - result.work)
     return EnvironmentRenewalFailure{Error::kWorkLimit};
   return result.work + comparisons;
 }
+namespace {
+std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyResetProjection(
+    const ExceptionFlow& f, const ExceptionSsa& s,
+    const EnvironmentRenewal& proof, SemanticBudget budget) {
+  auto verified = VerifyEnvironmentRenewal(f, s, proof, budget);
+  if (std::holds_alternative<EnvironmentRenewalFailure>(verified) ||
+      proof.carries.empty())
+    return verified;
+  // Native carried bindings need their own placement and guard proof. The
+  // replay above establishes that the witness names a real original phase.
+  const auto node = proof.carries.front().reset_witness;
+  return EnvironmentRenewalFailure{
+      Error::kSourceScope, f.instructions[f.nodes[node.value].instruction.value].pc};
+}
+}  // namespace
 std::variant<std::uint64_t, EnvironmentRenewalFailure>
 VerifyEnvironmentRenewalEvidence(const EnvironmentRenewalEvidence& evidence,
                                  SemanticBudget budget) {
   if (!evidence.flow || !evidence.ssa)
     return EnvironmentRenewalFailure{Error::kInput};
-  return VerifyEnvironmentRenewal(*evidence.flow, *evidence.ssa, evidence.proof,
-                                  budget);
+  return VerifyResetProjection(*evidence.flow, *evidence.ssa, evidence.proof,
+                               budget);
 }
 std::variant<EnvironmentFlow, EnvironmentRenewalFailure>
 ProjectRenewedEnvironments(const ExceptionFlow& f, const ExceptionSsa& s,
@@ -1069,7 +1096,7 @@ ProjectRenewedEnvironments(const ExceptionFlow& f, const ExceptionSsa& s,
                            SemanticBudget budget) {
   try {
     Quota q(budget);
-    const auto checked = VerifyEnvironmentRenewal(f, s, proof, q.Left());
+    const auto checked = VerifyResetProjection(f, s, proof, q.Left());
     if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&checked))
       return *error;
     q.Step(std::get<std::uint64_t>(checked));

@@ -24,8 +24,10 @@ allocation definitions are retained separately; a binding-family projection
 never equates their runtime instances.
 
 The certificate contains physical allocations and ancestry, current tokens,
-renewal departures/allocations, slot read/save/restore witnesses, initialized
-binding Commits and complete instruction/exception coverage. Register/phi copy
+renewal departures/allocations, slot read/save/restore witnesses, and complete
+instruction/exception coverage. Each transported slot has either a verified
+body-reset declaration Commit or a phase witness that prevents erasing its
+transport. The same sparse cell-state SSA supplies both classifications. Register/phi copy
 identity is solved with a directed three-point lattice; a mixed phi cannot
 silently equate its distinct inputs. The copy corridor is checked over the
 exception graph, allowing register copies and block splitting while refusing
@@ -120,6 +122,39 @@ delayed call observes the binding of its own iteration. Recovery requires both
 the original initial state and the later copy at the fresh allocation boundary.
 Moving the declaration to the later store would change the second iteration.
 The O0/O2 fixture exercises this refusal through the record source route.
+
+The analysis now keeps carried slots and their failed reset witnesses alongside
+the existing token, allocation and transfer certificate. The certificate
+verifier recomputes that partition from the original graph. Both source
+projection and replay of evidence attached to a projected source graph refuse
+a certificate containing any carry with `kSourceScope`.
+
+Carried-slot publication requires the following ownership checks.
+
+1. The original exception-phase graph and environment-token SSA establish the
+   active generation at each allocation, snapshot, restore, load, store and
+   creation. A source plan must identify the original first allocations and
+   distinguish an initial Hole from a restored value, including a restored
+   JavaScript `undefined`. The transfer certificate alone does not establish
+   which paths have completed restoration when a use executes.
+2. Capture and family-write plans must attach the slot to the dynamic binding
+   selected at the creation. An old closure may run or write during a later
+   generation. Writes after a snapshot must update the old binding without
+   retroactively changing the copy. The guarded load in the child must keep
+   its own call-time dispatch, including synchronous reentry before any
+   same-generation store.
+3. Source control and the tree must own each generation transition. A native
+   lexical `for` copies bindings before the update on normal completion and
+   targeted `continue`. Entry, update, normal and abrupt edges must agree
+   with the original transfer witnesses before that syntax is available.
+   The first lexical generation need not be interchangeable with a binding
+   used by the initializer.
+4. Recovery independently checks the emitted binding scope and initialization,
+   transfer placement, actual captured symbol and guarded exception site
+   against original Commit and edge identities. Printing consumes those
+   checked owners. A slot that may contain Hole needs private representation
+   and a verified guard, rather than an unguarded symbol access or a default
+   value.
 
 Nested iterator-close completion ports, including the service and DataDriver
 records, are separate work. No iterator ownership or completion policy is
