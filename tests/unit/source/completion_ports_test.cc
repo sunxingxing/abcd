@@ -161,6 +161,14 @@ int main(int argc, char** argv) {
 
     const ForOfEvaluationInput selected{body,input,plan,controlled,owner,kSourceContract};
     auto evaluated=Take<ForOfEvaluationPlan>(BuildForOfEvaluationPlan(graph,selected));
+    // The combined derivation reuses its own index. Independent entry points
+    // must produce the same identity, iteration and event evidence.
+    Check(evaluated.identity.loops == identity.loops && evaluated.identity.operations == identity.operations &&
+        evaluated.identity.values == identity.values && evaluated.identity.uses == identity.uses);
+    Check(evaluated.iteration.iterations == iteration.iterations && evaluated.iteration.definitions == iteration.definitions &&
+        evaluated.iteration.phis == iteration.phis && evaluated.iteration.references == iteration.references);
+    Check(evaluated.events.events == events.events && evaluated.events.commits == events.commits &&
+        evaluated.events.ports == events.ports);
 
     if(!evaluated.outputs.empty()) {
       auto changed=evaluated;changed.outputs[0].value.value++;

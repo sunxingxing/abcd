@@ -4806,6 +4806,17 @@ verified scope for descendants without fabricating a synthetic binding.
 Each creator currently retains at most one deferred class-self certificate.
 Additional initializers can use the ordinary proof alongside that certificate.
 
+## Iterator identity reuse within a combined proof (2026-11-21)
+
+The combined `for…of` evaluation derivation builds its iterator identity
+index from the original graph, control and protocol ownership once. Its
+private, synchronous borrower passes that exact immutable index to both
+forward and reverse iteration traversals. The reverse traversal still checks
+the completed iteration proof before projecting events. Standalone verifiers
+that accept supplied identities, iterations, events or evaluation plans
+continue to rederive and compare the evidence. The borrower does not survive
+one derivation or grant reuse across a different graph or control projection.
+
 ## Phased module capture initialization (2026-11-14)
 
 A module entry containing exception regions now uses original phase allocation

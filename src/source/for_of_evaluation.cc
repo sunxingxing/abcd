@@ -1,3 +1,4 @@
+#include "for_of_derivation.h"
 #include "for_of_evaluation.h"
 #include "completion_ports.h"
 #include "../analysis/idf_scratch.h"
@@ -178,9 +179,10 @@ std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan
     auto x=IndexForOfIdentities(i.body,g,i.input,i.regions,i.control,i.ownership,i.contract,q.Remaining());
     if(const auto* f=std::get_if<ForOfIdentityFailure>(&x))return ForOfIterationFailure{f->kind==ForOfIdentityError::kResourceLimit?Error::kResourceLimit:f->kind==ForOfIdentityError::kWorkLimit?Error::kWorkLimit:f->kind==ForOfIdentityError::kAcquisitionSemantics?Error::kAcquisitionSemantics:Error::kIdentity,{},f->operation};
     p.identity=std::get<ForOfIdentityIndex>(std::move(x));q.Retain(p.identity.allocated_bytes);q.Step(p.identity.work);
-    auto y=ProveForOfIterations(i.body,g,i.input,i.regions,i.control,i.ownership,i.contract,p.identity,q.Remaining());if(const auto* f=std::get_if<ForOfIterationFailure>(&y))return *f;
+    const ForOfEvaluationProofs proofs(g, i, p.identity);
+    auto y=proofs.ProveIterations(q.Remaining());if(const auto* f=std::get_if<ForOfIterationFailure>(&y))return *f;
     p.iteration=std::get<ForOfIterationProof>(std::move(y));q.Retain(p.iteration.allocated_bytes);q.Step(p.iteration.work);
-    auto z=BuildForOfEvents(i.body,g,i.input,i.regions,i.control,i.ownership,i.contract,p.identity,p.iteration,q.Remaining());if(const auto* f=std::get_if<ForOfIterationFailure>(&z))return *f;
+    auto z=proofs.BuildEvents(p.iteration,q.Remaining());if(const auto* f=std::get_if<ForOfIterationFailure>(&z))return *f;
     p.events=std::get<ForOfEvents>(std::move(z));q.Retain(p.events.allocated_bytes);q.Step(p.events.work);
     try{Index(g,i,p,q,false);}
     catch(const ForOfIterationFailure& f) {
