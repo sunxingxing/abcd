@@ -55,6 +55,18 @@ inline std::optional<analysis::WorkBlockId> ExceptionNodeBlock(const ExceptionTr
     return input.regions.regions[region->region.value].body;
   return {};
 }
+// A certified decision region can carry ordinary control or an expression
+// selection. Only the latter can hide its arms behind a single expression.
+template <typename Selection>
+bool DecisionStatementRegion(const ControlPlan& plan, ControlId at, DecisionPrefix prefix,
+    const ExceptionTreeInput* exceptions, Selection selection) {
+  if (prefix != DecisionPrefix::kRegion) return false;
+  const auto& node = plan.nodes[at.value];
+  if (!std::holds_alternative<std::monostate>(node.synthetic)) return true;
+  if (exceptions && (at.value >= exceptions->control.units.size() ||
+      !std::holds_alternative<PhaseControlUnit>(exceptions->control.units[at.value]))) return true;
+  return node.arms && !selection(node);
+}
 // Native enumeration draft: no conversion to ConstructedFunction is provided.
 // It retains TreeFlow/OriginalFlow and passed the initial recovery projection;
 // callable/family admission and every later projection still reverify.

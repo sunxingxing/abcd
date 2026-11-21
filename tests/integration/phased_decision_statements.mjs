@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {copyFileSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [structure, compiler, fixture] = process.argv.slice(2);
+const cases = ['oneArm', 'twoArms', 'chained', 'mixedSelection', 'inLoop',
+  'inClosure', 'acrossAwait', 'inFinally'];
+const steps = ['initial', 'first', 'test', 'yes', 'no', 'save', 'middle', 'second',
+  'extra', 'last', 'shared', 'fallback', 'items', 'next', 'close', 'cleanup'];
+
+async function evaluate(module) {
+  const results = [];
+  for (const name of cases) {
+    for (let flags = 0; flags < 32; ++flags) {
+      const bit = n => Boolean(flags & (1 << n));
+      for (const failure of [undefined, ...steps]) {
+        const trace = [];
+        const raised = new Error('sentinel');
+        const initial = {};
+        const saved = {};
+        const truthy = {[Symbol.toPrimitive]() { throw new Error('coerced truthy object'); }};
+        const input = {
+          caught(error, value) {
+            assert.equal(this, input);
+            assert.equal(error, raised);
+            trace.push(['caught', value === initial ? 'initial' : value === saved ? 'saved' : value]);
+            return -1;
+          },
+        };
+        let count = 0;
+        const items = {
+          [Symbol.iterator]() { return this; },
+          next() {
+            trace.push(['next']);
+            if (failure === 'next') throw raised;
+            return count++ < 2 ? {value: count, done: false} : {done: true};
+          },
+          return() {
+            trace.push(['close']);
+            if (failure === 'close') throw raised;
+            return {};
+          },
+        };
+        const values = {initial, first: bit(0) ? truthy : false, test: bit(1),
+          yes: 31, no: 37, save: saved, middle: bit(2), second: bit(3),
+          extra: 41, last: bit(4), shared: 1, fallback: 0, items, cleanup: undefined};
+        for (const [key, result] of Object.entries(values)) {
+          input[key] = function (value) {
+            assert.equal(this, input);
+            trace.push([key, value === initial ? 'initial' : value === saved ? 'saved' : value]);
+            if (failure === key) throw raised;
+            return result;
+          };
+        }
+        let outcome;
+        try {
+          const result = module[name](input);
+          outcome = typeof result === 'function' ? result() : await result;
+        } catch (error) {
+          assert.equal(error, raised);
+          outcome = 'escaped';
+        }
+        results.push({name, flags, failure, trace, outcome});
+      }
+    }
+  }
+  return results;
+}
+
+function run(command, args) {
+  const result = spawnSync(command, args, {encoding: 'utf8', timeout: 30000});
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+}
+
+const temporary = mkdtempSync(join(tmpdir(), 'abcd-phased-decision-statements-'));
+try {
+  const oracle = join(temporary, 'oracle.mjs');
+  copyFileSync(fixture, oracle);
+  const expected = (await evaluate(await import(pathToFileURL(oracle)))).map(row => {
+    // This SDK protects the normal-return cleanup call with the finally
+    // handler in both optimizations. A cleanup throw therefore enters the
+    // exceptional cleanup once more in ABC; the JS source calls it once.
+    if (row.name !== 'inFinally' || row.failure !== 'cleanup') return row;
+    return {...row, trace: [...row.trace, ['cleanup', undefined]]};
+  });
+  let comparisons = 0;
+  for (const level of [0, 2]) {
+    const abc = join(temporary, `O${level}.abc`);
+    const output = join(temporary, `O${level}`);
+    run(compiler, ['--module', '--merge-abc', `--opt-level=${level}`, '--output', abc, fixture]);
+    run(structure, [abc, output, '--value-source']);
+    const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const records = manifest.records.filter(record => record.source_status !== 2);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].source_complete, true, JSON.stringify(records[0]));
+    const candidate = await import(pathToFileURL(join(output, records[0].source)));
+    const actual = await evaluate(candidate);
+    assert.equal(actual.length, expected.length);
+    for (const [index, row] of actual.entries()) {
+      assert.deepEqual(row, expected[index], `O${level} ${row.name}, flags ${row.flags}, failure ${row.failure}`);
+    }
+    comparisons += expected.length;
+  }
+  console.log(`${comparisons} O0/O2 statement decision comparisons`);
+} finally {
+  rmSync(temporary, {recursive: true, force: true});
+}

@@ -453,15 +453,7 @@ class FlowCheck {
         const auto first=forward_prefixes_.empty()?0:forward_prefixes_[node.block.value].value_or(0);
         Operations(cursor,region,node,source,predicate,first,count,child,pending,switched,switch_follow);
         if(switched){cursor=switch_follow;continue;}
-        if (!node.arms) {
-          std::uint8_t normal = 0;
-          for (std::uint8_t e = 0; e < source.edge_count; ++e) {
-            budget_.Step(); const analysis::EdgeId edge{source.first_edge.value + e};
-            if (exceptions_ && graph_.edges[edge.value].kind == analysis::FlowEdgeKind::kException) continue;
-            Require(++normal == 1, Error::kControl);
-            edges_->Consume(edge, block, child);
-          }
-        }
+        if (!node.arms) NormalEdges(source, block, child);
         if(iteration_ && predicate) {
           const auto member=evaluation_.for_of->operations[predicate->value];
           if(member && member->role==ForOfRole::kDecision){cursor=iteration_->loops[member->protocol.value].body;continue;}
@@ -784,60 +776,39 @@ class FlowCheck {
     RootExpression(*owner, expression->expression);
     return true;
   }
-  void DecisionStatements(const ControlNode& node, StmtId parent, std::uint32_t& child,
-      bool predicate) {
-    const auto& source = DecisionBlock(node);
-    const auto& block = sequences_.Block(parent);
-    for (std::uint32_t i = 0; i < source.op_count; ++i) {
-      budget_.Step(); const analysis::OpId id{source.first_op.value + i};
-      const auto& op = graph_.ops[id.value];
-      if (op.life != analysis::ValueLife::kLive) continue;
-      if (predicate && id == DecisionPredicate(node)) continue;
-      if (RetainedArrayAllocation(evaluation_, id) || RetainedArrayStatement(id, block, child)) continue;
-      const auto kind = evaluation_.operations[id.value].kind;
-      if (kind == EvaluationKind::kLogicalValue) {
-        const auto* selection = DecisionSelection(node);
-        Require(selection && selection->branch == id, Error::kControl);
-        LogicalValue(*selection, parent, child); continue;
-      }
-      if (kind == EvaluationKind::kInline || kind == EvaluationKind::kPredicateSnapshot ||
-          kind == EvaluationKind::kPhiInput || kind == EvaluationKind::kLogicalLeft ||
-          kind == EvaluationKind::kNestedLiteral || kind == EvaluationKind::kInitializer ||
-          kind == EvaluationKind::kModuleGuard) continue;
-      const auto& placement = tree_.operations[*placements_[id.value]].node;
-      if (kind == EvaluationKind::kConcurrentNotification || IsReceiverGuard(tree_, id) || kind == EvaluationKind::kCellGuard ||
-          (kind == EvaluationKind::kTemplateConstruction || kind == EvaluationKind::kMemberProjection) || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
-          std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
-          kind == EvaluationKind::kElidedPure || kind == EvaluationKind::kPostfixUpdate || kind == EvaluationKind::kCellUpdate || kind == EvaluationKind::kAlias || kind == EvaluationKind::kArrayCursor) {
-        const auto* anchor = std::get_if<AnchorId>(&placement);
-        Require(anchor, Error::kPlacement);
-        const auto* boundary = std::get_if<BlockBoundary>(&sequences_.Anchor(*anchor));
-        Require(boundary && boundary->block == parent && boundary->index == child, Error::kSequence);
-        if (IsEnvironmentState(op.operation)) CellDeclarations(id, block, child, parent);
-        continue;
-      }
-      Require(child < block.child_count, Error::kSequence);
-      const auto statement = sequences_.Child(block.first_child + child++);
-      flow_.statements[id.value] = statement;
-      const auto& syntax = tree_.statements[statement.value].statement;
-      if (std::holds_alternative<analysis::ValueDebugger>(op.operation)) {
-        Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement &&
-            std::holds_alternative<DebuggerStmt>(syntax), Error::kPlacement);
-      } else {
-        const auto* expression = std::get_if<ExpressionStmt>(&syntax);
-        Require(expression, Error::kSequence);
-        if (const auto* selection = DecisionSelection(node); selection && selection->branch == id) {
-          Require(kind == EvaluationKind::kRoot, Error::kPlacement);
-          LogicalAssignment(*selection, expression->expression, parent, child - 1);
-        } else RootExpression(id, expression->expression);
-      }
-    }
-    if (!predicate && !DecisionSelection(node)) for (std::uint8_t e = 0; e < source.edge_count; ++e) {
-      budget_.Step(); edges_->Consume(analysis::EdgeId{source.first_edge.value + e}, block, child);
+  void NormalEdges(const analysis::WorkBlock& source, const BlockStmt& block, std::uint32_t& child) {
+    std::uint8_t normal = 0;
+    for (std::uint8_t e = 0; e < source.edge_count; ++e) {
+      budget_.Step(); const analysis::EdgeId edge{source.first_edge.value + e};
+      if (exceptions_ && graph_.edges[edge.value].kind == analysis::FlowEdgeKind::kException) continue;
+      Require(++normal == 1, Error::kControl);
+      edges_->Consume(edge, block, child);
     }
   }
+  void DecisionStatements(ControlId at, StmtId parent, std::uint32_t& child,
+      std::size_t& pending, bool predicate) {
+    const auto& node = control_.nodes[at.value];
+    const auto& source = DecisionBlock(node);
+    if (predicate) {
+      const auto branch = DecisionPredicate(node);
+      if (exceptions_) {
+        // The incoming path has checked the Before operations. Leave the
+        // predicate's original Commit and edge copies to StatementDecision.
+        std::uint32_t empty = 0;
+        edges_->Stage(branch, BlockStmt{}, empty);
+        return;
+      }
+    }
+    const auto commit = exceptions_ && node.arms ?
+        std::optional{DecisionPredicate(node)} : std::nullopt;
+    const auto count = commit ? 1U : source.op_count - static_cast<unsigned>(predicate);
+    bool switched = false; std::optional<ControlId> follow;
+    Operations(at, {at, parent}, node, source, commit, 0, count, child, pending, switched, follow);
+    Require(!switched, Error::kControl);
+    if (!node.arms) NormalEdges(source, sequences_.Block(parent), child);
+  }
   void StatementDecision(const ControlNode& root, StmtId wrapper, std::size_t& pending) {
-    Require(!exceptions_ && root.decision && root.arms, Error::kControl);
+    Require(root.decision && root.arms, Error::kControl);
     if (decision_expressions_.empty()) budget_.Array(decision_expressions_, tree_.expressions.size());
     const auto& top = sequences_.Block(wrapper);
     Require(top.child_count != 0, Error::kSequence);
@@ -907,8 +878,8 @@ class FlowCheck {
       const auto predicate = part->decision->predicate.value_or(next);
       while (next != predicate) {
         budget_.Step(); const auto& linear = control_.nodes[next.value];
-        if (part->decision->prefix == DecisionPrefix::kRegion && linear.arms &&
-            !DecisionSelection(linear)) {
+        if (DecisionStatementRegion(control_, next, part->decision->prefix, exceptions_,
+            [&](const ControlNode& node) { return DecisionSelection(node); })) {
           const auto& block = sequences_.Block(parent);
           Require(child < block.child_count, Error::kSequence);
           const auto prefix = sequences_.Child(block.first_child + child++);
@@ -922,12 +893,12 @@ class FlowCheck {
           break;
         }
         Require(linear.next && ((!linear.arms && !linear.decision) || DecisionSelection(linear)), Error::kControl);
-        DecisionStatements(linear, parent, child, false);
+        DecisionStatements(next, parent, child, pending, false);
         next = *linear.next;
       }
       selected_taken = part->decision->shared_on_taken;
       part = &control_.nodes[predicate.value];
-      DecisionStatements(*part, parent, child, true);
+      DecisionStatements(predicate, parent, child, pending, true);
     }
     Require(top_child + 1 == top.child_count, Error::kSequence);
     const auto final_id = sequences_.Child(top.first_child + top_child);
