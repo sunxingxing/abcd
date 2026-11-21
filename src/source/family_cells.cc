@@ -126,13 +126,17 @@ std::variant<FamilyCellCost, CaptureCellFailure> PlanFamilyCells(
           step(std::bit_width(cells.cells.size()) + 1);
           const auto cell = FindCell(cells, entry);
           require(cell.has_value(), Error::kCell);
-          CaptureOrigin source{function.Method(), {}, {}};
-          if(!capture) {
-            const auto& item=signature[static_cast<std::size_t>(&entry-entries.data())];
-            const auto location=OperationLocation(function.Graph(),item.read,function.Method());
-            source.pc=location.pc;source.working_pc=location.working_pc;
-          }
-          Combine(requirements[cell->value], capture ? analysis::CaptureDomain::kLanguage : analysis::CaptureDomain::kGuarded,source);
+          const auto read = capture ? capture->candidate.shape.initializer :
+              signature[static_cast<std::size_t>(&entry - entries.data())].read;
+          const auto location = OperationLocation(function.Graph(), read, function.Method());
+          // Both default proofs preserve the conditional TDZ check as a
+          // native signature read. An unguarded legacy read still needs the
+          // cell's Language premise at creation. Other accesses to this same
+          // cell keep their own requirements and can strengthen the join.
+          const auto domain = capture && !capture->candidate.guard
+              ? analysis::CaptureDomain::kLanguage : analysis::CaptureDomain::kGuarded;
+          Combine(requirements[cell->value], domain,
+              CaptureOrigin{function.Method(), location.pc, location.working_pc});
         }
         for(const auto& binding:bindings[i]) {
           step(std::bit_width(cells.cells.size())+1);const auto cell=FindCell(cells,binding.storage);
