@@ -152,15 +152,22 @@ void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original
     const auto i = bound.instruction;
     const auto site = site_of(i);
     const auto& entry = original.carried_accesses[i];
-    RequireTree(entry && carried[*cell] == entry->cell &&
-        original.operations[i].expression == entry->expression && !matched[i], kInvalid);
     const auto& operation = flow.instructions[site.value].operation;
     const auto role = proof.coverage[site.value];
+    if (original.operations[i].elided_carried_load) {
+      RequireTree(!entry && !original.operations[i].expression && !matched[i] &&
+          role == EnvironmentRenewalRole::kOrdinary && std::holds_alternative<LexicalLoad>(operation), kInvalid);
+      matched[i] = 1;
+      continue;
+    }
+    RequireTree(entry && carried[*cell] == entry->cell &&
+        original.operations[i].expression == entry->expression && !matched[i], kInvalid);
     const auto kind = std::holds_alternative<LexicalLoad>(operation)
         ? (role == EnvironmentRenewalRole::kTransferRead ? OriginalCarriedAccessKind::kSnapshot : OriginalCarriedAccessKind::kLoad)
         : (role == EnvironmentRenewalRole::kTransferStore ? OriginalCarriedAccessKind::kRestore : OriginalCarriedAccessKind::kStore);
     RequireTree((std::holds_alternative<LexicalLoad>(operation) || std::holds_alternative<LexicalStore>(operation)) &&
-        entry->kind == kind && entry->binding == (kind == OriginalCarriedAccessKind::kRestore
+        entry->kind == kind && (!entry->pending || role == EnvironmentRenewalRole::kOrdinary) &&
+        entry->binding == (entry->pending || kind == OriginalCarriedAccessKind::kRestore
             ? slots[entry->cell.value]->pending : bindings[entry->cell.value].binding), kInvalid);
     matched[i] = 1;
   }
@@ -176,7 +183,7 @@ void VerifyCarriedRenewal(const FunctionTree& tree, const OriginalFlow& original
     const auto& source = original.carried_accesses[checked->load.value];
     RequireTree(source && source->kind == OriginalCarriedAccessKind::kLoad &&
         source->cell == entry->cell && source->binding == entry->binding &&
-        source->expression == entry->expression, kInvalid);
+        source->expression == entry->expression && source->pending == entry->pending, kInvalid);
   }
 }
 }  // namespace

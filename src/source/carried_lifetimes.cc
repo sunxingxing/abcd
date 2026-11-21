@@ -143,7 +143,7 @@ struct Slot {
 struct FamilyInput {
   EnvironmentId family;
   std::span<const Slot> slots;
-  Bounds observations;
+  Bounds activations;
 };
 
 class LifetimeBuilder {
@@ -259,8 +259,8 @@ class LifetimeBuilder {
     }
   }
 
-  void Observe(std::uint32_t family, OpId op, const ScopeIndex& index) {
-    families_[family].observations.Include(index.Order(OperationScope(op)));
+  void ObserveActivation(std::uint32_t family, OpId op, const ScopeIndex& index) {
+    families_[family].activations.Include(index.Order(OperationScope(op)));
   }
 
   void Observations(const EnvironmentRenewal& proof, const ScopeIndex& index,
@@ -278,7 +278,6 @@ class LifetimeBuilder {
         const auto kind = access.kind == CellAccessKind::kLoad ?
             CarriedAccessKind::kLoad : CarriedAccessKind::kStore;
         result_.operations[op.value] = CarriedAccess{id, kind, {}, {}};
-        Observe(result_.cells[id.value]->family, op, index);
       }
     }
     for (const auto& demand : cells_.demands) {
@@ -286,7 +285,7 @@ class LifetimeBuilder {
       const auto cell = FindDemandCell(graph_, environments_, cells_, demand);
       Need(cell && cell->value < result_.cells.size(), Error::kInput);
       if (const auto& binding = result_.cells[cell->value])
-        Observe(binding->family, demand.creation, index);
+        ObserveActivation(binding->family, demand.creation, index);
     }
     for (const auto& event : proof.events) {
       budget_.Step();
@@ -298,7 +297,7 @@ class LifetimeBuilder {
       const auto replaced = CarriedWorkingOperation(graph_, event.allocation);
       Need(replaced && std::holds_alternative<ValueEnvironmentPush>(graph_.ops[replaced->first.value].operation),
            Error::kTransport, event.allocation);
-      Observe(*f, replaced->first, index);
+      ObserveActivation(*f, replaced->first, index);
     }
     if (canonical.empty()) return;
     for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
@@ -321,14 +320,15 @@ class LifetimeBuilder {
         if (!load || load->kind != CarriedAccessKind::kLoad) continue;
         Need(!result_.operations[i], Error::kInput);
         result_.operations[i] = CarriedAccess{load->cell, CarriedAccessKind::kGuard, {}, result->op};
-        Observe(result_.cells[load->cell.value]->family, {i}, index);
       }
     }
   }
 
   void Family(std::size_t i, const EnvironmentRenewalEvidence& raw, const ScopeIndex& index) {
     const auto& input = families_[i];
-    const auto loop = index.EnclosingLoop(input.observations, budget_);
+    // Captures and replacement allocations fix the lexical owner. Ordinary
+    // accesses restrict it only after the raw paths establish their generation.
+    const auto loop = index.EnclosingLoop(input.activations, budget_);
     Need(loop.has_value(), Error::kOwner);
     const auto& control = control_.loops[loop->value];
     Need(control.wrapper.value < control_.nodes.size() && control.body.value < control_.nodes.size(),
@@ -352,6 +352,7 @@ class LifetimeBuilder {
     Retain(budget_, placement.first_allocations);
     Retain(budget_, placement.restores);
     Retain(budget_, placement.entries);
+    Retain(budget_, placement.pending_accesses);
     Retain(budget_, placement.transfers);
     auto& out = result_.families[i];
     out.loop = *loop;
@@ -393,9 +394,32 @@ class LifetimeBuilder {
       restore->kind = CarriedAccessKind::kRestore;
       restore->transfer = t;
     }
+    for (const auto& access : placement.pending_accesses) {
+      budget_.Step();
+      const auto site = raw.flow->nodes[access.before.value].instruction;
+      Need(site.value < graph_.input.sites.size(), Error::kInput, access.before);
+      const auto op = graph_.input.sites[site.value];
+      Need(op && op->value < result_.operations.size(), Error::kInput, access.before);
+      auto& bound_access = result_.operations[op->value];
+      const auto& working = graph_.ops[op->value];
+      Need(bound_access && !bound_access->pending &&
+               result_.cells[bound_access->cell.value]->family == i &&
+               std::get<AllocatedCell>(cells_.cells[bound_access->cell.value].storage).slot.value == access.slot &&
+               graph_.phases[working.block.value].input == access.before &&
+               (bound_access->kind == CarriedAccessKind::kLoad || bound_access->kind == CarriedAccessKind::kStore),
+           Error::kTransport, access.before);
+      bound_access->pending = true;
+    }
     for (const auto& slot : input.slots) {
       budget_.Step();
       result_.cells[slot.cell.value]->loop = *loop;
+      const auto& cell = cells_.cells[slot.cell.value];
+      for (const auto& access : std::span(cells_.accesses).subspan(cell.first, cell.count)) {
+        budget_.Step();
+        const auto& placed = *result_.operations[access.operation.value];
+        Need(placed.pending || index.Encloses(scope, index.Order(OperationScope(access.operation))),
+             Error::kOwner, graph_.phases[graph_.ops[access.operation.value].block.value].input);
+      }
     }
     out.placement = std::move(placement);
     out.transfers = std::move(transport.transfers);

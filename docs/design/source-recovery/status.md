@@ -504,6 +504,26 @@
   `literal-boundary-prefix399-comparison.json`、`408-fixtures/oracle.log`、
   `408-literal-final-ctest.log` 和 `408-frontier-probe/trace.log`。
 
+## 第 408 条的循环携带环境（2026-11-21）
+
+- `AnimationUtils` 的首次初始化和每轮更新都访问进入循环头前的新一代。
+  原始相位图从首次分配与拷贝完成的边正向分类，并从循环头和实际访问
+  逆向核对所有入口。闭包使用每轮独立的绑定。普通的循环头前读写使用
+  私有待交接绑定，复用相同的盒装读写，保留拷贝时点。省略读取仍要求
+  现有求值分析证明绑定已初始化且读取结果没有可观察的消费者。
+- 定向 CTest 12/12，词法环境实编译 14 份通过 Node 对照。等价变体覆盖
+  O0/O2、首次初始化、`continue`、外层 `catch` 和更新回调改写旧闭包。
+  伪造的访问证据会被拒绝，既能从已安装代际进入又能从待交接代际进入的
+  handler 不能取得固定绑定。另有含 `break` 的 O2 组合仍在上游异常
+  控制结构拒绝，发生在本证明之前。
+- 前 479 条为 470 份完整源码、9 条仅结构、0 条拒绝。已有 469 份
+  源码与位置表逐字节一致，464 份 mjs 通过语法检查。第 480–559 条
+  为 75 份完整源码、5 条拒绝。按顺序下一条为第 485 条 `CKPickerView`
+  （3770861，方法 3772197），拒绝为 `ExceptionControlError::kStructure`。
+  证据见 `ordered-400-479/pending-prefix479-comparison.log`、
+  `ordered-400-479/408-pending-native-tests.log` 和
+  `ordered-480-559/baseline/manifest.json`。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的

@@ -13,8 +13,12 @@ Commands use the same `--module --merge-abc --extension=js --record-name=...`
   no source finally semantics are assumed from syntax or a local opcode shape.
 - `fresh.js`: for-of/for-in/while captures retain their existing source route.
   Its output is also compared byte-for-byte with the baseline engine.
-- `header.js`: captured header-copy binding fails the body placement proof
-  and retains a typed `FunctionTreeError::kBinding` diagnostic.
+- `header.js`: captured header-copy binding with initialization before the
+  first header and increment after the replacement copy.
+- `header-update.js`: O0 and O2 combine `continue`, exception handling and
+  an update callback that mutates the old generation before the next read
+  of the pending generation. The oracle checks old writes, the step input,
+  returned closures and callback failures.
 - `late-capture.js`: O0 and O2 retain a guarded read of `result` in a
   callback registered before the current iteration stores `result`. The
   initial environment contains Hole. The replacement environment copies the

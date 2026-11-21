@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Certified lexical resets, carried closure semantics, and unsupported headers."""
+"""Certified lexical resets and carried closure semantics."""
 import json
 from pathlib import Path
 import subprocess
@@ -30,15 +30,6 @@ class EnvironmentRenewal(unittest.TestCase):
      record = json.loads((out / 'manifest.json').read_text())['records'][-1]
      writable = fixture['kind'] in ('writable-capture', 'writable-update')
      late = fixture['kind'] == 'late-capture'
-     if fixture['kind'] == 'header':
-      self.assertEqual(record['source_status'], 3, record)
-      failure = record['source_failure']
-      for cause in ({'domain':'abcd::source::FunctionTreeError','value':2},
-                    {'domain':'abcd::source::TreeObligation','value':11}):
-       self.assertIn(cause, failure['causes'])
-      self.assertEqual(failure['tree']['location']['method'], failure['method'])
-      self.assertNotIn('source', record)
-      continue
      self.assertEqual(record['source_status'], 0, record)
      self.assertTrue(record['source_complete'], record)
      emitted = out / record['source']

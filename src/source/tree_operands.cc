@@ -369,10 +369,13 @@ class OperandCheck {
         }
         original_.operations[i].initialized_guard=OriginalInitializedGuard{load,value};
         if (const auto* access = CarriedAt(current_)) {
-          RequireMeaning(access->kind == CarriedAccessKind::kGuard && access->load == load &&
-              flow_.expressions[load.value], Error::kOperand);
-          RetainCarried(current_, OriginalCarriedAccessKind::kGuard, access->cell,
-              *flow_.expressions[load.value], load);
+          RequireMeaning(access->kind == CarriedAccessKind::kGuard && access->load == load,
+              Error::kOperand);
+          if (evaluation_.operations[load.value].kind != EvaluationKind::kElidedPure) {
+            RequireMeaning(flow_.expressions[load.value].has_value(), Error::kOperand);
+            RetainCarried(current_, OriginalCarriedAccessKind::kGuard, access->cell,
+                *flow_.expressions[load.value], load);
+          }
         }
         continue;
       }
@@ -1308,8 +1311,16 @@ class OperandCheck {
     RequireMeaning(operation.value < original_.carried_accesses.size() &&
         !original_.carried_accesses[operation.value] &&
         cell.value < flow_.cells.size() && flow_.cells[cell.value], Error::kOperand);
-    original_.carried_accesses[operation.value] = {kind, cell, expression, *flow_.cells[cell.value],
-        load, std::move(name)};
+    auto binding = *flow_.cells[cell.value];
+    const auto* input = load ? CarriedAt(*load) : nullptr;
+    const bool pending = input && input->pending;
+    if (pending) {
+      const auto* slot = FindCarriedSlot(flow_.carried_declarations, cell, budget_);
+      RequireMeaning(slot && !name, Error::kOperand);
+      binding = slot->pending;
+    }
+    original_.carried_accesses[operation.value] = {kind, cell, expression, binding,
+        load, std::move(name), pending};
   }
   void CarriedGuardedOperand(const CarriedAccess& access, CarriedSlotBinding binding,
                              ExprId expression, std::size_t& next_capture) {
@@ -1344,6 +1355,13 @@ class OperandCheck {
     const auto state = *flow_.cells[access.cell.value];
     const bool incoming = std::holds_alternative<IncomingCell>(evaluation_.cells->cells.cells[access.cell.value].storage);
     RequireMeaning(!incoming || constants_.carried_cells, Error::kOperand);
+    auto storage = state;
+    if (access.UsesPending()) {
+      RequireMeaning(!incoming, Error::kOperand);
+      const auto* slot = FindCarriedSlot(flow_.carried_declarations, access.cell, budget_);
+      RequireMeaning(slot != nullptr, Error::kOperand);
+      storage = slot->pending;
+    }
     const auto expected_key = incoming ? std::optional{constants_.carried_cells->value_key} : std::nullopt;
     switch (access.kind) {
       case CarriedAccessKind::kSnapshot: {
@@ -1362,7 +1380,7 @@ class OperandCheck {
         const auto* key = std::get_if<NameId>(&member.key);
         RequireMeaning(key && (!expected_key || *key == *expected_key) &&
             CellSymbol(member.base, CellAccessKind::kLoad) == state &&
-            VerifyCarriedSlotRead(tree_, {state, *key}, expression, origin_),
+            VerifyCarriedSlotRead(tree_, {storage, *key}, expression, origin_),
             Error::kOperand);
         if (incoming) RetainCarried(current_, OriginalCarriedAccessKind::kLoad, access.cell, expression);
         original_.operations[current_.value].intrinsic_expression = expression;
@@ -1371,28 +1389,22 @@ class OperandCheck {
       case CarriedAccessKind::kStore: {
         const auto& consumers = evaluation_.assignment_consumers;
         const bool consumed = current_.value < consumers.size() && consumers[current_.value].has_value();
-        const auto stored = InspectCarriedSlotStore(tree_, state, expression, origin_,
+        const auto stored = InspectCarriedSlotStore(tree_, storage, expression, origin_,
             consumed ? CarriedStoreResult::kValue : CarriedStoreResult::kDiscarded, expected_key);
         RequireMeaning(stored.has_value(), Error::kOperand);
         const auto value = tree_.properties[stored->property.value].value;
         RequireMeaning(CellSymbol(stored->syntax.write, CellAccessKind::kStore) == state, Error::kOperand);
         InputAt(0, value);
         const auto& use = graph_.uses[graph_.ops[current_.value].first_use.value];
-        Store(stored->syntax.write, state, value, use.operand);
+        Store(stored->syntax.write, storage, value, use.operand);
         if (incoming) RetainCarried(current_, OriginalCarriedAccessKind::kStore, access.cell, expression);
         return true;
       }
       case CarriedAccessKind::kRestore: {
-        RequireMeaning(!incoming, Error::kOperand);
-        const auto& declarations = flow_.carried_declarations;
-        budget_.Step(1 + std::bit_width(declarations.size()));
-        const auto found = std::lower_bound(declarations.begin(), declarations.end(), access.cell,
-            [](const OriginalCarriedSlot& slot, CellId cell) { return slot.cell < cell; });
-        RequireMeaning(found != declarations.end() && found->cell == access.cell, Error::kOperand);
-        const auto saved = CarriedRestoreInput(tree_, expression, found->pending, origin_);
+        const auto saved = CarriedRestoreInput(tree_, expression, storage, origin_);
         RequireMeaning(saved.has_value(), Error::kOperand);
         InputAt(0, *saved);
-        Store(expression, found->pending, *saved, graph_.uses[graph_.ops[current_.value].first_use.value].operand);
+        Store(expression, storage, *saved, graph_.uses[graph_.ops[current_.value].first_use.value].operand);
         return true;
       }
       case CarriedAccessKind::kGuard: break;

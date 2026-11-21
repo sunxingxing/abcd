@@ -2353,6 +2353,18 @@ const FlowReference* FindFlowOriginalCellReference(const RecoveryFlow& flow,anal
   const auto& original=*cells.references[operation.value];const auto current=flow.original_cell_references[operation.value];
   if(!current||current->value>=flow.references.size()||original.cell.value>=cells.bindings.size())return nullptr;
   const auto& cell=cells.bindings[original.cell.value];const auto& reference=flow.references[current->value];
+  if (operation.value < flow.original->carried_accesses.size()) {
+    const auto& access = flow.original->carried_accesses[operation.value];
+    if (access && access->pending) {
+      // The independently checked generation proof binds this occurrence to
+      // private storage. It has no scope presence in the installed local.
+      return access->cell == original.cell && reference.binding == access->binding &&
+          reference.site == FlowReferenceSite{original.expression} &&
+          reference.kind == (original.kind == CellAccessKind::kLoad ? FlowReferenceKind::kRead : FlowReferenceKind::kWrite) &&
+          flow.BindingPresence(access->binding, reference.point, FlowScopePhase::kBefore) == FlowUnitPresence::kActive
+          ? &reference : nullptr;
+    }
+  }
   if(cell.binding.value>=flow.bindings.size()||reference.binding!=cell.binding||reference.site!=FlowReferenceSite{original.expression}||
       reference.kind!=(original.kind==CellAccessKind::kLoad?FlowReferenceKind::kRead:FlowReferenceKind::kWrite))return nullptr;
   // Identity is separate from initialized value and external visibility. A

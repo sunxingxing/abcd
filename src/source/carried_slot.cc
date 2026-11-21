@@ -1,4 +1,5 @@
 #include "carried_slot.h"
+#include "carried_declarations.h"
 
 namespace abcd::source {
 namespace {
@@ -18,7 +19,8 @@ bool StateBinding(const FunctionTree& tree, SymbolId state) {
   if (state.value >= tree.symbols.size()) return false;
   const auto& symbol = tree.symbols[state.value];
   return symbol.declaration == DeclarationKind::kLet &&
-      (symbol.kind == BindingKind::kLocal || symbol.kind == BindingKind::kCapture);
+      (symbol.kind == BindingKind::kLocal || symbol.kind == BindingKind::kCapture ||
+       IsCarriedPending(tree, state));
 }
 
 bool ValueKey(const FunctionTree& tree, NameId key) {

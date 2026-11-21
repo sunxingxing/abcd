@@ -2286,6 +2286,7 @@ class TreeBuilder {
       if (!access) continue;
       const auto cell = access->cell.value;
       const auto symbol = forest_.bindings.cells[cell];
+      const auto storage = access->UsesPending() ? *carry_pending_[cell] : symbol;
       WitnessScope witness(*this, TreeObligation::kBindings,
           At(analysis::OpId{static_cast<std::uint32_t>(i)}));
       if (access->kind == CarriedAccessKind::kGuard) {
@@ -2296,6 +2297,11 @@ class TreeBuilder {
         continue;
       }
       const auto expression = forest_.operations[i];
+      if (access->kind == CarriedAccessKind::kLoad &&
+          evaluation_.operations[i].kind == EvaluationKind::kElidedPure) {
+        Require(!expression, Error::kBinding);
+        continue;
+      }
       Require(expression.has_value(), Error::kBinding);
       auto& node = tree_.expressions[expression->value];
       const auto origin = TreeOriginId{graph_.ops[i].origin.value};
@@ -2306,7 +2312,7 @@ class TreeBuilder {
           const auto* read = std::get_if<SymbolExpr>(&node.expression);
           Require(read && read->symbol == symbol, Error::kBinding);
           if (access->kind == CarriedAccessKind::kLoad)
-            node.expression = MemberExpr{emit(SymbolExpr{symbol}, origin), key};
+            node.expression = MemberExpr{emit(SymbolExpr{storage}, origin), key};
           break;
         }
         case CarriedAccessKind::kStore:
@@ -2314,11 +2320,11 @@ class TreeBuilder {
           auto* assign = std::get_if<AssignmentExpr>(&node.expression);
           auto* target = assign ? std::get_if<SymbolTarget>(&assign->target) : nullptr;
           Require(target && target->symbol == symbol, Error::kBinding);
+          target->symbol = storage;
           const bool consumed = i < evaluation_.assignment_consumers.size() &&
               evaluation_.assignment_consumers[i].has_value();
           if (access->kind == CarriedAccessKind::kRestore) {
             Require(!consumed, Error::kBinding);
-            target->symbol = *carry_pending_[cell];
           } else {
             // Keep the original RHS expression and writeback occurrence.
             assign->value = EmitCarriedSlotWrap(key, assign->value, origin, emit, property);
