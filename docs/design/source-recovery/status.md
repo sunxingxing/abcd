@@ -1317,6 +1317,32 @@
   `record-oracle.log`、`final-ctest.log`、`next591.json` 以及
   `ordered-720-759/591-literal/instructions.jsonl`。本轮证据范围为前 759 条和定向测试。
 
+## 第 591 条的共享字面量值（2026-11-22）
+
+- `protobufjs/src/common`（3859213）的方法 3859306 在 PC 121 创建对象，
+  PC 160 将它写入 `Duration`，PC 188 将同一值写入 `Timestamp`。原字面量
+  求值计划试图把该对象嵌入第一处写入，第二处观察因此触发
+  `LiteralError::kObserved`。探针在 `ordered-720-759/591-literal/trace-detail591.log`。
+- 普通和异常流程共享同一字面量规划。候选表达式有多个实际消费者时，保留
+  该值的原始求值和受影响对象的写入位置。已有独立读取校验负责排除身份
+  复制、调用接收者和已证明冗余的检查。向外层传播写入需求只走一次反向扫描，
+  每次规划至多重建一次。源码发布仍证明完成前不可观察，以及每次赋值更新
+  已存在的可写自有数据属性。数组索引形式若缺少等价的源码存储表示，保留
+  `kLiteralStagedStorage` 拒绝；实编译对象嵌入数组的两个样本确认了该边界。
+- 定向实编译源验收覆盖四组 O0/O2。样本含跨两个字面量的共享值、父字面量
+  嵌套、单个值在同一字面量的三次使用，以及 `catch` 保留的值与异常身份。
+  运行差分核对属性顺序与描述符、原型 setter、成功和抛错路径。200、201、402
+  个共享初始化的独立样本完整导出并逐一验证引用身份。定向 CTest 6/7；
+  `literal_plan_test` 第 1139 行的伪造挂起断言在本次和原实现均失败。
+- Release 前 759 条由 744 增至 745 条完整，9 条仅结构，5 条保留诊断。
+  原 744 份源码与两类位置表逐字节一致。真实 `common.cjs` 通过 Node
+  语法及运行探针，包括 `Duration` 的变更通过同一对象反映到 `Timestamp`。
+  证据在 `ordered-720-759/591-literal/` 的 `proved759-comparison.json`、
+  `record-oracle.log`、`final-ctest.log`、`prechange-ctest.log` 和 `scale/results.json`。
+- 下一条是第 606 条 `protobufjs/src/parse`（3864126）。方法 3864358 在
+  PC 77 的词法读取触发 `TreeCensusError::kOrphanExpression`，原始指令证据在
+  `ordered-720-759/606-census/instructions.jsonl`。全量验收仍待执行。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配
