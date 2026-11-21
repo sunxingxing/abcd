@@ -20,6 +20,11 @@ struct CarryLoopEntry {
   CarryEntryKind kind;
   auto operator<=>(const CarryLoopEntry&) const = default;
 };
+struct CarryPendingAccess {
+  analysis::ExceptionNodeId before;
+  std::uint16_t slot;
+  auto operator<=>(const CarryPendingAccess&) const = default;
+};
 // The source copy consumes the SSA snapshot taken in the old environment.
 // The stored value can be an intermediate copy of that same snapshot.
 struct CarryLoopTransfer {
@@ -40,15 +45,16 @@ struct CarryPlacementFailure {
   CarryPlacementError kind;
   std::optional<analysis::ExceptionNodeId> phase;
 };
-// Both first and subsequent activation paths must pass the same source loop
-// header before any use of the moved binding. The original snapshot and copy
-// are separate: a checked placement must not resample an old closure's cell.
+// Before the source-loop header, private lexical accesses address the next
+// generation. Captures require the installed binding. The original snapshot
+// and copy remain distinct from both placements.
 struct CarryLoopPlacement {
   analysis::EnvironmentId family;
   analysis::ExceptionNodeId header;
   std::vector<analysis::ExceptionNodeId> first_allocations;
   std::vector<std::uint32_t> restores;  // Indices in original restore_frontiers.
   std::vector<CarryLoopEntry> entries;
+  std::vector<CarryPendingAccess> pending_accesses;  // Sorted by original phase.
   std::vector<CarryLoopTransfer> transfers;  // Sorted by event and slot.
   std::uint64_t work = 0;
 };

@@ -11,7 +11,8 @@ async function run(fn, name, n, reject, failAt) {
   const log = [], groups = [], identities = new WeakMap();
   const token = {}, failure = new Error('user callback');
   let next = 0, calls = 0;
-  const mutable = name === 'body' || name === 'factory';
+  const headerUpdate = kind === 'header-update';
+  const mutable = name === 'body' || name === 'factory' || headerUpdate;
   const encode = value => {
     if(value === token) return ['token'];
     if(value === failure) return ['user-error', failure.message];
@@ -32,7 +33,7 @@ async function run(fn, name, n, reject, failAt) {
   });
   const keep = (...group) => {
     ++calls;
-    if(mutable && groups.length) {
+    if(mutable && !headerUpdate && groups.length) {
       const old = groups.at(-1);
       log.push(['old-write', encode(old[1](10)), encode(old[2]())]);
     }
@@ -64,6 +65,18 @@ async function run(fn, name, n, reject, failAt) {
         return i === 2 && groups.length ? groups[0][0]() : Object(i);
       };
       value = await fn(n,keep,create,wait);
+    } else if(headerUpdate) {
+      const touch = () => {
+        const [read, write] = groups.at(-1);
+        log.push(['touch', encode(read())]);
+        log.push(['old-write', encode(write(100)), encode(read())]);
+        if(reject) throw failure;
+      };
+      const step = i => {
+        log.push(['step', encode(i)]);
+        return i + 1;
+      };
+      value = await fn(n, keep, touch, step);
     } else value = await fn(n,keep,wait);
     outcome = ['return', encode(value)];
   } catch(error) {
@@ -72,7 +85,10 @@ async function run(fn, name, n, reject, failAt) {
   }
   log.push(['after',groups.map(inspect)]);
   if(mutable) {
-    for(const group of groups) log.push(['late-write', encode(group[1](100)), encode(group[2]())]);
+    for(const group of groups) if(group.length > 1) {
+      const read = headerUpdate ? group[0] : group[2];
+      log.push(['late-write', encode(group[1](100)), encode(read())]);
+    }
     log.push(['final',groups.map(inspect)]);
   }
   return [outcome, log];
@@ -80,5 +96,11 @@ async function run(fn, name, n, reject, failAt) {
 for(const name of names) for(const n of [0,1,2,3,5]) for(const reject of [false,true]) for(const failAt of [-1,1,2]) {
   assert.deepEqual(await run(emitted[name],name,n,reject,failAt), await run(original[name],name,n,reject,failAt), `${name} n=${n} reject=${reject} failAt=${failAt}`);
   ++cases;
+}
+if(kind === 'header-update') {
+  const [, log] = await run(emitted.advance, 'advance', 3, false, -1);
+  assert.deepEqual(log.filter(event => event[0] === 'step'), [['step', 0], ['step', 1], ['step', 2]]);
+  assert.deepEqual(log.filter(event => event[0] === 'old-write'),
+    Array.from({length: 3}, () => ['old-write', 100, 100]));
 }
 console.log(JSON.stringify({cases}));

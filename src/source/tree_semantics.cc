@@ -21,7 +21,8 @@
 
 namespace abcd::source {
 namespace {
-void RetainCarriedBindings(TreeFlow& flow, OriginalFlow& original, TreeCheckBudget& budget) {
+void RetainCarriedBindings(const EvaluationPlan& evaluation, TreeFlow& flow,
+                           OriginalFlow& original, TreeCheckBudget& budget) {
   if (flow.carried_declarations.empty()) return;
   RequireTree(original.cells && flow.carried_accesses.size() == original.operations.size() &&
       original.carried_accesses.size() == original.operations.size(), TreeStructureError::kOwnership);
@@ -32,32 +33,35 @@ void RetainCarriedBindings(TreeFlow& flow, OriginalFlow& original, TreeCheckBudg
     RequireTree(access->cell.value < original.cells->bindings.size(), TreeStructureError::kOwnership);
     if (!std::holds_alternative<analysis::EnvironmentId>(
         original.cells->bindings[access->cell.value].storage.environment)) continue;
-    const auto& operation = original.operations[i];
+    auto& operation = original.operations[i];
     if (access->kind == CarriedAccessKind::kGuard) {
       RequireTree(operation.initialized_guard && access->load == operation.initialized_guard->load &&
           !operation.expression, TreeStructureError::kOwnership);
       continue;
     }
+    if (access->kind == CarriedAccessKind::kLoad &&
+        evaluation.operations[i].kind == EvaluationKind::kElidedPure) {
+      RequireTree(!operation.expression && !original.carried_accesses[i], TreeStructureError::kOwnership);
+      operation.elided_carried_load = true;
+      continue;
+    }
     RequireTree(operation.expression && !original.carried_accesses[i], TreeStructureError::kOwnership);
     auto binding = original.cells->bindings[access->cell.value].binding;
+    if (access->UsesPending()) {
+      const auto* slot = FindCarriedSlot(flow.carried_declarations, access->cell, budget);
+      RequireTree(slot != nullptr, TreeStructureError::kOwnership);
+      binding = slot->pending;
+    }
     OriginalCarriedAccessKind kind;
     switch (access->kind) {
       case CarriedAccessKind::kLoad: kind = OriginalCarriedAccessKind::kLoad; break;
       case CarriedAccessKind::kStore: kind = OriginalCarriedAccessKind::kStore; break;
       case CarriedAccessKind::kSnapshot: kind = OriginalCarriedAccessKind::kSnapshot; break;
-      case CarriedAccessKind::kRestore: {
-        const auto& declarations = flow.carried_declarations;
-        budget.Step(1 + std::bit_width(declarations.size()));
-        const auto found = std::lower_bound(declarations.begin(), declarations.end(), access->cell,
-            [](const OriginalCarriedSlot& slot, CellId cell) { return slot.cell < cell; });
-        RequireTree(found != declarations.end() && found->cell == access->cell, TreeStructureError::kOwnership);
-        binding = found->pending;
-        kind = OriginalCarriedAccessKind::kRestore;
-        break;
-      }
+      case CarriedAccessKind::kRestore: kind = OriginalCarriedAccessKind::kRestore; break;
       case CarriedAccessKind::kGuard: throw TreeStructureError::kOwnership;
     }
-    original.carried_accesses[i] = OriginalCarriedAccess{kind, access->cell, *operation.expression, binding};
+    original.carried_accesses[i] = OriginalCarriedAccess{
+        kind, access->cell, *operation.expression, binding, {}, {}, access->pending};
   }
   // Retain only after independent syntax, placement and operand checks.
   original.carried_slots = std::move(flow.carried_declarations);
@@ -217,7 +221,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       }
     }
     CheckTreeOperands(graph, evaluation, tree, *flow, constants, checked,*original, exceptions && exceptions->for_of ? &*exceptions->for_of : nullptr);
-    RetainCarriedBindings(*flow, *original, checked);
+    RetainCarriedBindings(evaluation, *flow, *original, checked);
     if (!original->carried_slots.empty()) VerifyRenewalBindings(tree, *original, checked);
     CheckTreeCorrespondenceOrigins(graph, evaluation, tree, *flow, checked, *original, exceptions && exceptions->for_of ? &*exceptions->for_of : nullptr);
     RetainClassInitializationPorts(graph, tree, *original, checked);

@@ -26,6 +26,8 @@ struct CarriedAccess {
   // original SSA operand; load identifies the canonical lexical definition.
   std::optional<std::uint32_t> transfer;
   std::optional<analysis::OpId> load;
+  bool pending = false;  // Private ordinary access before installation.
+  bool UsesPending() const { return pending || kind == CarriedAccessKind::kRestore; }
 };
 struct CarriedCellRange { std::uint32_t first, count; };
 struct CarriedLifetimes {

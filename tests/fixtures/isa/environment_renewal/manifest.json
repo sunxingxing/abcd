@@ -239,6 +239,44 @@
    "kind": "writable-update",
    "method": 467,
    "pc": 148
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/header-update.js",
+   "path": "tests/fixtures/isa/environment_renewal/header-update-O0.abc",
+   "sha256": "a13354944ae26abd09ef791fd150c7f63860d8a2358ec506bc4ba7de8e9064da",
+   "source_sha256": "3905ea0caea40882a25822217da7877be3c64da21c493a773217281f0a6161be",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=header_update",
+    "--source-file=header-update.js",
+    "--output=tests/fixtures/isa/environment_renewal/header-update-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/environment_renewal/header-update.js"
+   ],
+   "profile": 6,
+   "kind": "header-update"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/header-update.js",
+   "path": "tests/fixtures/isa/environment_renewal/header-update-O2.abc",
+   "sha256": "0aadad23547b4bcde7de2f4ef7a90616a1c612cb3cbfad9f69674e27941789a5",
+   "source_sha256": "3905ea0caea40882a25822217da7877be3c64da21c493a773217281f0a6161be",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=header_update",
+    "--source-file=header-update.js",
+    "--output=tests/fixtures/isa/environment_renewal/header-update-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/environment_renewal/header-update.js"
+   ],
+   "profile": 6,
+   "kind": "header-update"
   }
  ],
  "note": "Body-reset and fresh-entry positives and typed refusals for captured header copies and observable carried cells."

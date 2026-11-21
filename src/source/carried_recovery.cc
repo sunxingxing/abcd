@@ -123,7 +123,7 @@ class Index {
   void CheckBinding(const OriginalCarriedAccess& access) {
     const auto& cell = Cell(access.cell);
     Require(access.binding.value < tree_.symbols.size());
-    if (access.kind == Access::kRestore) {
+    if (access.pending || access.kind == Access::kRestore) {
       const auto* slot = slots_[access.cell.value];
       Require(slot && slot->pending == access.binding);
     } else {

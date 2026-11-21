@@ -58,7 +58,7 @@ class PlacementBuilder {
     carries_ = std::span(begin, end);
     IndexEdges();
     Origins();
-    CheckUnobservedPaths();
+    CheckPendingPaths();
     CheckHeaderEntries();
     Transfers();
     result_.work = budget_.Work();
@@ -179,21 +179,24 @@ class PlacementBuilder {
     Need(!result_.restores.empty(), Error::kRestore);
   }
 
-  bool Observes(ExceptionNodeId node) {
-    if (flow_.nodes[node.value].phase != ExceptionPhase::kBefore) return false;
+  std::optional<std::uint16_t> CarriedSlot(ExceptionNodeId node) {
     const auto& op = Op(node);
     const LexicalAddress* address = nullptr;
     if (const auto* load = std::get_if<LexicalLoad>(&op)) address = &load->address;
     if (const auto* store = std::get_if<LexicalStore>(&op)) address = &store->address;
-    if (address) {
-      if (Depth(node) - depth_ != address->depth.value) return false;
+    if (address && Depth(node) - depth_ == address->depth.value) {
       budget_.Step(1 + std::bit_width(carries_.size()));
       const auto it = std::lower_bound(carries_.begin(), carries_.end(),
                                        address->slot.value, [](auto carry, auto slot) {
                                          return carry.slot < slot;
                                        });
-      return it != carries_.end() && it->slot == address->slot.value;
+      if (it != carries_.end() && it->slot == address->slot.value) return it->slot;
     }
+    return {};
+  }
+
+  bool Observes(ExceptionNodeId node) const {
+    const auto& op = Op(node);
     // Direct environment values and closures can make the current generation
     // observable, even when the actual read happens outside this function.
     return std::holds_alternative<CurrentEnvironment>(op) ||
@@ -204,11 +207,12 @@ class PlacementBuilder {
            std::holds_alternative<BufferedArrayCreation>(op);
   }
 
-  void CheckUnobservedPaths() {
+  void CheckPendingPaths() {
     budget_.Array(before_header_, flow_.nodes.size());
     struct Visit {
       ExceptionNodeId node;
       EntryMask added;
+      bool first;
     };
     std::vector<Visit> pending;
     // Each phase can acquire the first-generation and restored bits once.
@@ -218,8 +222,8 @@ class PlacementBuilder {
       auto& seen = before_header_[node.value];
       const EntryMask added = kind & ~seen;
       if (!added) return;
+      pending.push_back({node, added, !seen});
       seen |= added;
-      pending.push_back({node, added});
     };
     for (std::uint32_t i = 0; i < flow_.nodes.size(); ++i)
       for (std::uint8_t e = 0; e < flow_.nodes[i].successor_count; ++e) {
@@ -227,12 +231,22 @@ class PlacementBuilder {
         if (const auto kind = edges_[i][e].begins)
           enter(flow_.nodes[i].successors[e].target, kind);
       }
+    std::size_t access_count = 0;
     for (std::size_t i = 0; i < pending.size(); ++i) {
       budget_.Step();
-      const auto [node, kind] = pending[i];
+      const auto [node, kind, first] = pending[i];
       Need(!allocations_[node.value], Error::kActivation, node);
-      Need(!Observes(node), Error::kObservation, node);
       const auto& phase = flow_.nodes[node.value];
+      if (phase.phase == ExceptionPhase::kBefore) {
+        Need(!Observes(node), Error::kObservation, node);
+        if (CarriedSlot(node)) {
+          const auto& instruction = flow_.instructions[phase.instruction.value];
+          Need(proof_.coverage[phase.instruction.value] == EnvironmentRenewalRole::kOrdinary &&
+                   instruction.effects.exceptional == ExceptionalCompletion::kImpossible,
+               Error::kObservation, node);
+          access_count += first;
+        }
+      }
       for (std::uint8_t e = 0; e < phase.successor_count; ++e) {
         budget_.Step();
         if (!edges_[node.value][e].allowed) continue;
@@ -241,6 +255,14 @@ class PlacementBuilder {
         enter(phase.successors[e].target, kind);
       }
     }
+    if (!access_count) return;
+    Reserve(result_.pending_accesses, access_count);
+    for (std::uint32_t n = 0; n < flow_.nodes.size(); ++n) {
+      budget_.Step();
+      if (!before_header_[n] || flow_.nodes[n].phase != ExceptionPhase::kBefore) continue;
+      if (const auto slot = CarriedSlot({n})) result_.pending_accesses.push_back({{n}, *slot});
+    }
+    Need(result_.pending_accesses.size() == access_count, Error::kInput);
   }
 
   void CheckHeaderEntries() {
@@ -253,34 +275,48 @@ class PlacementBuilder {
     checked[header.value] = 1;
     pending.push_back(header);
     bool initial = false, restored = false;
-    for (std::size_t i = 0; i < pending.size(); ++i) {
-      budget_.Step();
-      const auto node = pending[i];
-      Need(node.value != 0, Error::kActivation, node);
-      for (auto at = incoming_[node.value]; at < incoming_[node.value + 1]; ++at) {
+    std::size_t i = 0;
+    const auto check_predecessors = [&] {
+      for (; i < pending.size(); ++i) {
         budget_.Step();
-        const auto edge = predecessors_[at];
-        const auto starts = edges_[edge.source.value][edge.successor].begins;
-        if (node == header) {
-          const auto kind = starts ? starts : before_header_[edge.source.value];
-          Need(kind && kind <= kEither, Error::kActivation, edge.source);
-          result_.entries.push_back({edge, static_cast<CarryEntryKind>(kind)});
-        }
-        switch (starts) {
-          case kInitial: initial = true; break;
-          case kRestored: restored = true; break;
-          case 0:
-            Need(edge.source != header && before_header_[edge.source.value],
-                 Error::kActivation, edge.source);
-            if (!checked[edge.source.value]) {
-              checked[edge.source.value] = 1;
-              pending.push_back(edge.source);
-            }
-            break;
+        const auto node = pending[i];
+        Need(node.value != 0, Error::kActivation, node);
+        for (auto at = incoming_[node.value]; at < incoming_[node.value + 1]; ++at) {
+          budget_.Step();
+          const auto edge = predecessors_[at];
+          const auto starts = edges_[edge.source.value][edge.successor].begins;
+          if (node == header) {
+            const auto kind = starts ? starts : before_header_[edge.source.value];
+            Need(kind && kind <= kEither, Error::kActivation, edge.source);
+            result_.entries.push_back({edge, static_cast<CarryEntryKind>(kind)});
+          }
+          switch (starts) {
+            case kInitial: initial = true; break;
+            case kRestored: restored = true; break;
+            case 0:
+              Need(edge.source != header && before_header_[edge.source.value],
+                   Error::kActivation, edge.source);
+              if (!checked[edge.source.value]) {
+                checked[edge.source.value] = 1;
+                pending.push_back(edge.source);
+              }
+              break;
+          }
         }
       }
-    }
+    };
+    check_predecessors();
     Need(initial && restored, Error::kHeader, header);
+    // Reaching an access from an activation is only a may fact. Reuse the
+    // reverse closure to exclude paths from an already installed generation,
+    // including accesses on exceptional paths that never reach the header.
+    for (const auto& access : result_.pending_accesses) {
+      budget_.Step();
+      if (checked[access.before.value]) continue;
+      checked[access.before.value] = 1;
+      pending.push_back(access.before);
+    }
+    check_predecessors();
   }
 
   void Transfers() {
@@ -667,9 +703,11 @@ std::variant<CarryWorkingTransport, CarryPlacementFailure> BindCarryLoopTranspor
     retained(actual.first_allocations);
     retained(actual.restores);
     retained(actual.entries);
+    retained(actual.pending_accesses);
     retained(actual.transfers);
     Need(actual.first_allocations == placement.first_allocations &&
-             actual.restores == placement.restores && actual.entries == placement.entries,
+             actual.restores == placement.restores && actual.entries == placement.entries &&
+             actual.pending_accesses == placement.pending_accesses,
          Error::kOwner);
     Need(actual.transfers == placement.transfers, Error::kTransport);
     return WorkingTransport(original, actual, budget).Run();

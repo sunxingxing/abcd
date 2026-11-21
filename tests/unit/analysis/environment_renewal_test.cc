@@ -438,20 +438,36 @@ void CheckCarryPlacement(const ExceptionFlow& flow,
     Check(failure.kind == CarryPlacementError::kObservation && failure.phase == found);
   };
   const auto slot = proof.carries.front().slot;
+  const auto expect_pending = [&](ExceptionFlow changed, ExceptionNodeId source,
+                                  std::uint8_t ordinal, SemanticOperation op,
+                                  SemanticEffects effects) {
+    const auto found = append(changed, source, ordinal, std::move(op), effects);
+    const auto changed_evidence = evidence(changed);
+    auto verified = Take<CarryLoopPlacement>(ProveCarryLoopPlacement(*changed_evidence, family, header));
+    Check(std::binary_search(verified.pending_accesses.begin(), verified.pending_accesses.end(),
+                            CarryPendingAccess{found, slot}));
+    auto rebound = TransportInput(changed_evidence);
+    tree_origin.header = {header.value};
+    Take<CarryWorkingTransport>(BindCarryLoopTransport(tree, rebound, {0}, verified));
+    verified.pending_accesses.erase(std::lower_bound(verified.pending_accesses.begin(),
+        verified.pending_accesses.end(), CarryPendingAccess{found, slot}));
+    Check(std::get<CarryPlacementFailure>(
+              BindCarryLoopTransport(tree, rebound, {0}, verified)).kind == CarryPlacementError::kOwner);
+  };
   SemanticEffects lex_read;
   lex_read.normal = LanguageEffect::kLexicalRead | LanguageEffect::kEnvironmentRead;
   lex_read.normal_registers.write = Accumulator{};
-  expect_observer(flow, restore.source, *restore.successor,
+  expect_pending(flow, restore.source, *restore.successor,
                   LexicalLoad{{{0}, {slot}}}, lex_read);
   const auto first = placement->first_allocations.front();
   Check(flow.nodes[first.value].successor_count == 1);
-  expect_observer(flow, first, 0, LexicalLoad{{{0}, {slot}}}, lex_read);
+  expect_pending(flow, first, 0, LexicalLoad{{{0}, {slot}}}, lex_read);
   SemanticEffects lex_write;
   lex_write.normal = LanguageEffect::kLexicalWrite | LanguageEffect::kEnvironmentRead;
   const abc::RegisterId argument{frame.locals + 3};
   lex_write.normal_registers.reads[0] = argument;
   lex_write.normal_registers.read_count = 1;
-  expect_observer(flow, restore.source, *restore.successor,
+  expect_pending(flow, restore.source, *restore.successor,
                   LexicalStore{{{0}, {slot}}, argument}, lex_write);
   const auto& witness = flow.instructions[
       flow.nodes[proof.carries.front().reset_witness.value].instruction.value];
@@ -465,8 +481,9 @@ void CheckCarryPlacement(const ExceptionFlow& flow,
   Check(std::holds_alternative<CarryLoopPlacement>(
       ProveCarryLoopPlacement(*evidence(split), family, header)));
 
-  // The update's exceptional arm starts in the renewed generation. The
-  // original handler leaves it without an observation.
+  // The update's exceptional arm starts in the renewed generation, but
+  // installed paths also reach the handler. An unobserving handler works;
+  // one lexical access there cannot have a single statically chosen binding.
   auto at = normal;
   std::optional<ExceptionNodeId> handler;
   while (at != header && !handler) {
@@ -478,7 +495,10 @@ void CheckCarryPlacement(const ExceptionFlow& flow,
     if (!handler) at = current.successors[0].target;
   }
   Check(handler.has_value() && flow.nodes[handler->value].successor_count == 1);
-  expect_observer(flow, *handler, 0, LexicalLoad{{{0}, {slot}}}, lex_read);
+  auto mixed = flow;
+  append(mixed, *handler, 0, LexicalLoad{{{0}, {slot}}}, lex_read);
+  const auto mixed_placement = ProveCarryLoopPlacement(*evidence(mixed), family, header);
+  Check(std::get<CarryPlacementFailure>(mixed_placement).kind == CarryPlacementError::kActivation);
 
   // A continue can enter the same original loop with its old environment.
   // No fresh activation can be synthesized for an unqualified backedge.

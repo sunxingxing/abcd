@@ -107,8 +107,16 @@ struct OriginalCarriedAccess {
   SymbolId binding;
   std::optional<analysis::OpId> load;
   std::shared_ptr<const NamedTdzConstant> name;
+  bool pending = false;
   bool operator==(const OriginalCarriedAccess&) const = default;
 };
+inline const OriginalCarriedSlot* FindCarriedSlot(
+    std::span<const OriginalCarriedSlot> slots, CellId cell, TreeCheckBudget& budget) {
+  budget.Step(1 + std::bit_width(slots.size()));
+  const auto found = std::lower_bound(slots.begin(), slots.end(), cell,
+      [](const OriginalCarriedSlot& slot, CellId id) { return slot.cell < id; });
+  return found != slots.end() && found->cell == cell ? &*found : nullptr;
+}
 struct OriginalResultDefinition {analysis::OpId operation;analysis::ValueId value;};
 struct OriginalPhiDefinition {analysis::ValueId value;analysis::IncomingKey incoming;};
 struct OriginalSavedDefinition {
@@ -204,6 +212,8 @@ struct OriginalOperation {
   std::optional<OriginalStatementKind> statement_kind;
   std::optional<OriginalControlInput> control;
   std::optional<OriginalInitializedGuard> initialized_guard;
+  // The checked evaluation plan discharged this initialized, unobserved read.
+  bool elided_carried_load = false;
   std::optional<ExprId> derived_construction;
   std::optional<OriginalDerivedBindingRange> derived_binding;
   bool derived_return = false;

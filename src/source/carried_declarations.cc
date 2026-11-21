@@ -1,18 +1,16 @@
 #include "carried_declarations.h"
 
 namespace abcd::source {
-namespace {
-bool Pending(const FunctionTree& tree, SymbolId id) {
+bool IsCarriedPending(const FunctionTree& tree, SymbolId id) {
   if (id.value >= tree.symbols.size()) return false;
   const auto& symbol = tree.symbols[id.value];
   return symbol.scope == tree.body_scope && symbol.kind == BindingKind::kCompilerTemporary &&
       symbol.declaration == DeclarationKind::kLet && symbol.evidence == NameEvidence::kSynthesized &&
       symbol.temporary == TemporaryReason::kEnvironmentCarry;
 }
-}  // namespace
 
 bool VerifyCarriedPending(const FunctionTree& tree, StmtId id, SymbolId pending) {
-  if (!Pending(tree, pending) || id.value >= tree.statements.size()) return false;
+  if (!IsCarriedPending(tree, pending) || id.value >= tree.statements.size()) return false;
   const auto& statement = tree.statements[id.value];
   const auto* decl = std::get_if<DeclarationStmt>(&statement.statement);
   if (!decl || decl->symbol != pending || decl->initializer || statement.origin.value >= tree.origins.size())
@@ -36,7 +34,7 @@ bool VerifyCarriedSeed(const FunctionTree& tree, StmtId id, SymbolId pending,
 
 std::optional<ExprId> CarriedRestoreInput(const FunctionTree& tree, ExprId expression,
                                         SymbolId pending, TreeOriginId restore) {
-  if (!Pending(tree, pending) || expression.value >= tree.expressions.size() ||
+  if (!IsCarriedPending(tree, pending) || expression.value >= tree.expressions.size() ||
       restore.value >= tree.origins.size()) return {};
   const auto& root = tree.expressions[expression.value];
   const auto* assignment = std::get_if<AssignmentExpr>(&root.expression);
@@ -49,7 +47,7 @@ std::optional<ExprId> CarriedRestoreInput(const FunctionTree& tree, ExprId expre
 
 bool VerifyCarriedDeclaration(const FunctionTree& tree, StmtId loop, std::uint32_t ordinal,
                               StmtId id, SymbolId state, SymbolId pending) {
-  if (!Pending(tree, pending) || loop.value >= tree.statements.size() ||
+  if (!IsCarriedPending(tree, pending) || loop.value >= tree.statements.size() ||
       id.value >= tree.statements.size() || state.value >= tree.symbols.size()) return false;
   const auto& wrapper = tree.statements[loop.value];
   const auto* syntax = std::get_if<LoopStmt>(&wrapper.statement);

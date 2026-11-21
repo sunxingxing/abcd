@@ -1849,11 +1849,27 @@ class FlowCheck {
     for (std::size_t i = 0; i < flow_.carried_accesses.size(); ++i) {
       budget_.Step();
       const auto& access = flow_.carried_accesses[i];
-      if (!access || access->kind != CarriedAccessKind::kStore) continue;
+      if (!access || (access->kind != CarriedAccessKind::kStore && !access->pending)) continue;
       LocationScope witness(*this, At(analysis::OpId{static_cast<std::uint32_t>(i)}));
       const auto expression = flow_.expressions[i];
-      const auto state = flow_.cells[access->cell.value];
+      if (access->kind == CarriedAccessKind::kLoad &&
+          evaluation_.operations[i].kind == EvaluationKind::kElidedPure) {
+        Require(!expression, Error::kPlacement);
+        continue;
+      }
+      const auto state = access->pending ? carry_pending_[access->cell.value] : flow_.cells[access->cell.value];
       Require(expression && state, Error::kPlacement);
+      if (access->kind == CarriedAccessKind::kLoad) {
+        const auto& node = tree_.expressions[expression->value];
+        const auto* member = std::get_if<MemberExpr>(&node.expression);
+        const auto* key = member ? std::get_if<NameId>(&member->key) : nullptr;
+        const auto read = key ? VerifyCarriedSlotRead(tree_, {*state, *key}, *expression,
+            {graph_.ops[i].origin.value}) : std::nullopt;
+        Require(read.has_value(), Error::kPlacement);
+        carry_pending_uses_[read->state.value] = 1;
+        continue;
+      }
+      Require(access->kind == CarriedAccessKind::kStore, Error::kPlacement);
       const auto& consumers = evaluation_.assignment_consumers;
       const auto result = i < consumers.size() && consumers[i]
           ? CarriedStoreResult::kValue : CarriedStoreResult::kDiscarded;
@@ -1863,6 +1879,7 @@ class FlowCheck {
       const auto store = InspectCarriedSlotStore(tree_, *state, *expression,
           {graph_.ops[i].origin.value}, result, key);
       Require(store && !flow_.defined_properties[store->property.value], Error::kPlacement);
+      if (access->pending) carry_pending_uses_[store->syntax.write.value] = 1;
       flow_.defined_properties[store->property.value] = 1;
       ++count;
     }

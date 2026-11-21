@@ -147,7 +147,7 @@ class StoreCheck {
           StoredInput(*operation, carried->binding, *rhs, expression);
         } else {
           Require(carried->kind == OriginalCarriedAccessKind::kStore &&
-              carried->binding == *flow.cells[cell.value], Error::kStore);
+              (carried->pending || carried->binding == *flow.cells[cell.value]), Error::kStore);
           const auto& write = original.operations[operation->value].write;
           const auto* commit = write ? std::get_if<ExprId>(&*write) : nullptr;
           Require(commit, Error::kStore);

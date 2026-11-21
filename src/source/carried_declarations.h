@@ -22,6 +22,7 @@ DeclarationStmt EmitCarriedDeclaration(SymbolId state, SymbolId pending,
 // The callers independently prove the allocation, loop and transfer ports.
 // Match syntax at their exact statements; these checks establish a fresh
 // mutable declaration, not merely a reference with the same spelling.
+[[nodiscard]] bool IsCarriedPending(const FunctionTree&, SymbolId pending);
 [[nodiscard]] bool VerifyCarriedPending(const FunctionTree&, StmtId declaration,
                                         SymbolId pending);
 [[nodiscard]] bool VerifyCarriedSeed(const FunctionTree&, StmtId statement,
