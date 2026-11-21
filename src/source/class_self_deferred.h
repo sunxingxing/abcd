@@ -12,6 +12,8 @@ struct ClassSelfNestedFamilies {
   std::vector<std::unique_ptr<CreatorClasses>> plans;
   std::vector<ClassSelfNestedCreator> creators;
   std::vector<ClassSelfFamilyInput> roots;
+  // Indexed by original family, including the initializer and direct members.
+  std::vector<std::uint64_t> owner_counts;
 };
 // The early reader has no creator syntax. Retain its sealed ORIGINAL inputs
 // until the common class preparation has the actual CaptureTree. Retained
@@ -34,6 +36,10 @@ struct ClassSelfDeferred {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   std::optional<ConstructedFamily> family;
+  std::uint64_t InitializerOwners() const {
+    return nested.owner_counts.empty() ? initializer_family.members.size()
+                                        : nested.owner_counts.front();
+  }
 };
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyDeferredClassSelf(const corpus::AbcFile&, const abc::Header&,

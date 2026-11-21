@@ -125,9 +125,8 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
             subprocess.run(["node", "--input-type=module", "-e", member_runner, str(source)], check=True)
         print(f"member iterator O{level}, forwarded prelude/body and throwing close", flush=True)
 
-    # The nested body is compiled from source and crosses an actual class
-    # creation edge. Check that creation reaches the initializer draft while
-    # the unbound class bodies still prevent publication.
+    # The nested body crosses an actual class creation edge. Execute the
+    # emitted owner tree alongside the source with the same parent module.
     nested_inputs = {
         "base": ("""export default class Outer {
           static Builder = class { build() { return new Outer(); } };
@@ -158,6 +157,15 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
           static First = class { build() { return new Outer(); } };
           static Second = class { build() { return Outer; } };
         }""", 6, 3, 0, 2),
+        "independent": ("""export default class Outer {
+          static Builder = class {
+            nested() { return class Leaf { value() { return 11; } }; }
+          };
+          static Second = class { build() { return Outer; } };
+        }""", 0, 0, 0, 0),
+        "closure": ("""export default class Outer {
+          static make = () => class { build() { return new Outer(); } };
+        }""", 0, 0, 0, 0),
         "outer_input": ("""const outside = Symbol('outside');
         export default class Outer {
           static first = outside;
@@ -175,12 +183,52 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
           };
         }""", 0, 0, 0, 0),
     }
+    class_runner = r'''
+import {pathToFileURL} from 'node:url';
+const [module, mode] = process.argv.slice(1);
+globalThis.events = [];
+globalThis.throwHeritage = mode === 'throw';
+try {
+  const {default: Outer} = await import(pathToFileURL(module));
+  const Builder = Outer.Builder ?? Outer.First ?? Outer.make();
+  const object = new Builder();
+  const classify = value => value === Outer ? 'outer' : value instanceof Outer ? 'instance' :
+    typeof value === 'symbol' ? String(value) : value;
+  const value = {outer: Outer.name, builder: Builder.name};
+  if (object.build) {
+    const built = object.build();
+    value.build = Array.isArray(built) ? built.map(classify) : classify(built);
+  }
+  if (object.read) value.read = object.read();
+  if (object.nested) {
+    const Leaf = object.nested();
+    const leaf = new Leaf();
+    value.nested = [Leaf.name, leaf.build ? classify(leaf.build()) : leaf.value()];
+  }
+  if (object[Symbol.iterator]) value.iterator = classify(object[Symbol.iterator]());
+  if (object.maker) value.maker = classify(object.maker());
+  if (Outer.Second) value.second = [Outer.Second.name, classify(new Outer.Second().build())];
+  if ('first' in Outer) value.first = classify(Outer.first);
+  console.log(JSON.stringify({value, events}));
+} catch(error) {
+  console.log(JSON.stringify({error: error.name, events}));
+}
+'''
+    dependency = """export default class Parent {
+      static get Builder() {
+        globalThis.events.push('heritage');
+        if (globalThis.throwHeritage) throw new RangeError();
+        return class {};
+      }
+    }"""
+    (Path(scratch) / "package.json").write_text('{"type":"module"}')
+    (Path(scratch) / "parent.js").write_text(dependency)
     for name, (source, owners, inner, outer, reads) in nested_inputs.items():
         specimen = Path(scratch) / f"nested_{name}.js"
         specimen.write_text(source)
+        original = specimen.with_suffix(".mjs")
+        original.write_text(source)
         if name == "outer_before_init":
-            original = specimen.with_suffix(".mjs")
-            original.write_text(source)
             result = subprocess.run(["node", "--input-type=module", "-e", runner,
                                      str(original), "false", "plain"], check=True,
                                     capture_output=True, text=True)
@@ -195,6 +243,24 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
                            check=True, capture_output=True, text=True)
             manifest = json.loads((destination / "manifest.json").read_text())
             record, = [r for r in manifest["records"] if r.get("source_status") in (0, 3)]
+            if name not in ("outer_before_init", "nested_static"):
+                assert record["source_complete"], (name, level, record)
+                printed = destination / record["source"]
+                if name == "derived":
+                    (printed.parent / "package.json").write_text('{"type":"module"}')
+                    (printed.parent / "parent.js").write_text(dependency)
+                subprocess.run(["node", "--check", str(printed)], check=True)
+                for mode in (("normal", "throw") if name == "derived" else ("normal",)):
+                    outcomes = [json.loads(subprocess.run(
+                        ["node", "--input-type=module", "-e", class_runner, str(path), mode],
+                        check=True, capture_output=True, text=True).stdout) for path in (original, printed)]
+                    assert outcomes[0] == outcomes[1], (name, level, mode, outcomes)
+                    if mode == "throw":
+                        assert outcomes[0] == {"error": "RangeError", "events": ["heritage"]}, outcomes
+                    else:
+                        assert "value" in outcomes[0], outcomes
+                print(f"nested class {name} O{level}, published and checked against source", flush=True)
+                continue
             evidence = record["source_failure"]["class_self_initialization"]
             assert not record["source_complete"] and not record["executable"], record
             if name == "nested_static":
@@ -205,8 +271,39 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
             assert evidence["scope_view"] == {"status": 1, "owners": owners, "references": reads,
                                               "inner": inner, "outer": outer, "public_commits": 1}, evidence
             assert evidence["syntax_owners"] == 1, evidence  # Verified initializer draft
-            projection = 0 if name == "outer_before_init" else 2  # CaptureEnclosure or ClassCompletion
-            assert evidence["recovery"]["projection"] == projection, evidence
+            assert evidence["recovery"]["projection"] == 0, evidence  # CaptureEnclosure
             assert evidence["recovery"]["location"]["method"] == evidence["initializer"], evidence
-            assert evidence.get("bound_outer", 0) == (1 if name in ("distinct", "outer_input") else 0), evidence
+            assert not evidence.get("bound_outer"), evidence
             print(f"nested class {name} O{level}, verified initializer draft and capture scope", flush=True)
+
+    # Compile real class occurrences around the scale boundary. An exhausted
+    # thread stack must report a resource refusal and let later records finish.
+    inputs = []
+    for count in (200, 201):
+        deep = "class Leaf { read() { return Outer; } }"
+        for _ in range(count - 1):
+            deep = "class { next() { return " + deep + "; } }"
+        wide = "\n".join(f"static C{i} = class {{ read() {{ return Outer; }} }};" for i in range(count))
+        for name, body in ((f"a_depth_{count}", "static Builder = " + deep + ";"),
+                           (f"b_width_{count}", wide)):
+            specimen = Path(scratch) / f"{name}.js"
+            specimen.write_text("export default class Outer {\n" + body + "\n}\n")
+            inputs.append(f"{specimen};{name};module;{name}.js;owners")
+    file_list = Path(scratch) / "owner-files.txt"
+    file_list.write_text("\n".join(inputs) + "\n")
+    abc = Path(scratch) / "owner-scale.abc"
+    subprocess.run([compiler, "--module", "--merge-abc", "--opt-level=2", "--extension=js",
+                    f"--output={abc}", f"@{file_list}"], check=True)
+    destination = abc.with_suffix("")
+    subprocess.run([engine, str(abc), str(destination), "--value-source", "--language-source"],
+                   check=True, capture_output=True, text=True)
+    manifest = json.loads((destination / "manifest.json").read_text())
+    specimens = {Path(r["planned_source"]).stem: r for r in manifest["records"] if r.get("planned_source")}
+    for count in (200, 201):
+        narrow = specimens[f"a_depth_{count}"]
+        wide = specimens[f"b_width_{count}"]
+        assert narrow["entity"] < wide["entity"] and wide["source_complete"], (narrow, wide)
+        if not narrow["source_complete"]:
+            assert (narrow.get("source_failure", {}).get("class") == "memory_limit"
+                    or narrow.get("source_printing", {}).get("kind") == 3), narrow
+    print("200/201 nested classes, typed stack refusal with batch continuation", flush=True)

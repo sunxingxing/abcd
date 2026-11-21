@@ -445,7 +445,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
           input.creator.Self()->initialization.Evidence().call.creation ==
               task.operation) {
         auto& retained = *input.creator.Self();
-        q.Require(task.preparation->initializer_owners == retained.initializer_family.members.size() &&
+        q.Require(task.preparation->initializer_owners == retained.InitializerOwners() &&
                       task.preparation->initializer_owners > 0, Error::kCreation);
         auto diagnostic = BindDeferredClassSelf(
             input.file, input.header, input.index, input.lookup, input.roles,
@@ -540,12 +540,13 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
       q.Require(next==task.owners->end,Error::kCreation);
       *task.tree=std::move(definition);
     }
-    auto owners=VerifyFinishedClassOwners(plan,first_owner,q.Left());
-    if(const auto* failure=std::get_if<CreatorClassFailure>(&owners))
-      throw *failure;
-    const auto cost=std::get<CreatorClassCost>(owners);
-    q.Admit(cost.allocated_bytes);
-    q.Step(cost.work);
+    if (!plan.enclosing_owner_check) {
+      const auto owners = VerifyFinishedClassOwners(plan, first_owner, q.Left());
+      if (const auto* failure = std::get_if<CreatorClassFailure>(&owners)) throw *failure;
+      const auto cost = std::get<CreatorClassCost>(owners);
+      q.Admit(cost.allocated_bytes);
+      q.Step(cost.work);
+    }
     return q.Cost();
   });
 }

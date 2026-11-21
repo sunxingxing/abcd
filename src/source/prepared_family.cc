@@ -223,6 +223,13 @@ std::variant<FamilyCellCost, FamilyTreeFailure> FamilyPreparation::RebindRequire
     const abc::MethodLookup& lookup, std::span<const FamilyCellDemand> demands, analysis::SemanticBudget budget) {
   return input_.RebindRequirements(file, header, index, lookup, demands, budget);
 }
+std::variant<FamilyCellCost, FamilyTreeFailure> FamilyPreparation::PlaceClassOwners(
+    FunctionOwnerId first, DescendantClasses&& classes, std::optional<std::uint32_t> family,
+    analysis::SemanticBudget budget) {
+  auto placed = input_.PlaceClassOwners(first, std::move(classes), budget);
+  if (std::holds_alternative<FamilyCellCost>(placed)) class_self_family_ = family;
+  return placed;
+}
 std::variant<FamilyCellCost, FamilyPrepareFailure>
 FamilyPreparation::BindCreator(const corpus::AbcFile& file,
                                const abc::Header& header,
@@ -278,7 +285,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
       Require(static_cast<bool>(creator), Error::kPlacement);
       external.emplace(ExternalFamilyCapture{
           creator, *destination.captures, creator_storage,
-          destination.class_inner, destination.class_family});
+          destination.class_inner, destination.class_family, destination.class_name});
     }
     auto built=std::move(preparation.input_).Build(
         file, header, index, root, budget.Left(), modules, module_owner, &lookup, recovery,

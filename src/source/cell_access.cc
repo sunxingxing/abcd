@@ -82,10 +82,14 @@ SourceCells AnalyzeSourceCells(const FunctionTree& tree,TreeCheckBudget& budget)
         budget.Step();
         RequireTree(alias.symbol.value < child.symbols.size(),TreeStructureError::kBinding);
         if(child.symbols[alias.symbol.value].kind==BindingKind::kClassInner) {
-          RequireTree(child.class_scope && definition.class_self && definition.class_self->certificate &&
+          RequireTree(child.class_scope && alias.target.owner == tree.owner &&
+              alias.target.symbol.value < tree.symbols.size(), TreeStructureError::kBinding);
+          if (definition.class_self && definition.class_self->certificate &&
               child.class_scope->SameClass(*definition.class_self->certificate) &&
-              child.class_scope->Creator()==tree.method,TreeStructureError::kBinding);
-          continue; // Original transport is not a native capture of the cache.
+              child.class_scope->Creator() == tree.method)
+            continue; // The class supplies this native binding itself.
+          RequireTree(child.class_scope->Inherits(tree, tree.symbols[alias.target.symbol.value]),
+              TreeStructureError::kBinding);
         }
         if(alias.target.owner==tree.owner)capture(creation,alias.target.symbol);
       }

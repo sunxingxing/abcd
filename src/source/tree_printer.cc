@@ -10,6 +10,7 @@
 #include "tail_completion.h"
 #include "discarded_read.h"
 #include "class_names.h"
+#include "class_stack.h"
 #include "../analysis/register_value_rule.h"
 #include "nullish_syntax.h"
 #include "loop_syntax.h"
@@ -1326,6 +1327,7 @@ class TreePrinter {
     else if (body.form == ClassPrintForm::kExpression) { Append("})["); Quoted(body.definition->name); Append("]"); }
   }
   void ClassPart(const ClassTree& definition, ClassPrintForm form, ExprId expression) {
+    if (!ClassStackAvailable()) throw Error::kResourceLimit;
     const ClassCaptureDestination parent{Tree(), expression};
     auto emitted = PrintClassPart(definition, output_, {limit_ - written_}, remaining_, scope_, depth_, form, &parent, &Names(), this);
     if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) throw *error;

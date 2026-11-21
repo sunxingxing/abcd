@@ -47,6 +47,9 @@ struct CreatorClasses {
   std::optional<ClassProjection> initialization_projection;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  // Attached plans are checked by the enclosing creation's complete owner
+  // census. Rewalking their descendants at each level is quadratic in depth.
+  bool enclosing_owner_check = false;
 };
 struct CreatorClassFailure {
   ClassTreeFailure cause;

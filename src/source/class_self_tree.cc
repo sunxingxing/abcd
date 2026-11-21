@@ -438,6 +438,17 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
     q.Admit(control.allocated_bytes);
     q.Step(control.work);
     const auto* storage = function.Cells();
+    std::optional<ClassPrototypeReads> prototypes;
+    if (InitializerClasses(input)) {
+      prototypes.emplace(q.Take<ClassPrototypeReads>(
+          FindClassPrototypeReads(body.values.graph, q.left), Error::kCorrespondence));
+      q.Admit(prototypes->allocated_bytes);
+      q.Step(prototypes->work);
+      std::erase_if(prototypes->reads, [&](const auto& read) {
+        q.Step();
+        return !HasClassPrototypeKey(read, syntax.View(), syntax.syntax.names, syntax.syntax.texts);
+      });
+    }
     auto evaluation = q.Take<EvaluationPlan>(
         BuildEvaluationPlan(
             body.values.graph, q.left, IncomingCells::kConditional,
@@ -449,7 +460,8 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
             {}, ClosureWrites::kLanguage, body.values.definitions.sites, {},
             storage ? std::span<const IncomingCell>(storage->entry_demands)
                     : std::span<const IncomingCell>{},
-            nullptr, {},
+            nullptr, prototypes ? std::span<const ClassPrototypeRead>(prototypes->reads)
+                                : std::span<const ClassPrototypeRead>{},
             {body.input.Identity().contract, syntax.View(),
              syntax.syntax.names}),
         Error::kCorrespondence);

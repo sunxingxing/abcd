@@ -14,7 +14,12 @@ namespace abcd::source {
 namespace {
 using Error = TreeStructureError;
 enum class Ownership { kCanonical, kPrinted };
-struct TreeView { const FunctionTree* tree; const OriginalFlow* original=nullptr; std::size_t symbols = 0, expressions = 0; };
+struct TreeView {
+  const FunctionTree* tree;
+  const OriginalFlow* original = nullptr;
+  std::size_t symbols = 0, expressions = 0;
+  bool declares_class_name = false;
+};
 struct Owner { FunctionOwnerId owner; std::size_t tree; };
 struct SymbolScope { std::optional<CapturedSymbol> capture; std::optional<std::size_t> depth; bool external = false; };
 struct Candidate {
@@ -105,7 +110,7 @@ class NamePlan {
       const auto& tree = *view.tree;
       for (const auto& capture : tree.captures) {
         budget_.Step(); RequireTree(capture.symbol.value < tree.symbols.size(), Error::kRange);
-        if (tree.symbols[capture.symbol.value].kind != BindingKind::kClassInner)
+        if (tree.symbols[capture.symbol.value].kind != BindingKind::kClassInner || !view.declares_class_name)
           symbols_[view.symbols + capture.symbol.value].capture = capture.target;
       }
       for (const auto& alias : tree.modules) {
@@ -186,15 +191,17 @@ class NamePlan {
     RequireTree(family.root.value < family.members.size(), Error::kBinding);
     for (const auto& member : family.members) {
       budget_.Step();
-      if (enclosing && member.tree.class_inner) {
-        const auto& tree = member.tree;
-        RequireTree(enclosing->class_self && enclosing->class_self->certificate && tree.class_scope &&
-            tree.class_scope->SameClass(*enclosing->class_self->certificate) &&
-            tree.class_inner->name.value < tree.names.size(), Error::kBinding);
+      const auto& tree = member.tree;
+      const bool declared = enclosing && enclosing->class_self && enclosing->class_self->certificate &&
+          tree.class_scope && tree.class_scope->SameClass(*enclosing->class_self->certificate);
+      if (declared) {
+        RequireTree(tree.class_inner && tree.class_inner->name.value < tree.names.size(), Error::kBinding);
         budget_.Step(enclosing->name.size());
         RequireTree(tree.names[tree.class_inner->name.value] == enclosing->name, Error::kName);
       }
-      Grow(trees_, TreeView{&member.tree,member.flow.original.get()});
+      // An inherited class symbol follows the real alias to its declaring
+      // owner, so another class with the same spelling cannot shadow it.
+      Grow(trees_, TreeView{&tree, member.flow.original.get(), 0, 0, declared});
     }
   }
   void AddClass(const ClassTree& tree) {

@@ -381,12 +381,9 @@ std::variant<std::uint64_t, CaptureTreeError> VerifyCaptureTree(
         const auto* depth = std::get_if<analysis::CapturedDepth>(&storage.environment);
         step(std::bit_width(inner.class_scope->Scope().requirements.size()) + 1);
         Require(depth && inner.class_scope->SelfStorage({*depth, storage.slot}), Error::kCell);
-        if (class_anchor)
-          Require(inner.class_scope->Creator() == outer.method &&
-              inner.class_scope->Scope().binding.creation == class_anchor->creation,
-              Error::kCreation);
-        else Require(source.kind == BindingKind::kClassInner && outer.class_scope &&
-            outer.class_scope->SameClass(*inner.class_scope), Error::kCell);
+        const bool own_class = class_anchor && inner.class_scope->Creator() == outer.method &&
+            inner.class_scope->Scope().binding.creation == class_anchor->creation;
+        Require(own_class || inner.class_scope->Inherits(outer, source), Error::kCell);
         // The alias above accounts for ORIGINAL environment transport. The
         // certified inner symbol is a native class binding, not this cache.
         continue;
@@ -483,13 +480,14 @@ std::variant<std::uint64_t, CaptureTreeError> VerifyClassCaptureDestination(
       const auto& source = parent.tree.symbols[alias.target.symbol.value];
       const auto& target = child.symbols[alias.symbol.value];
       if (target.kind == BindingKind::kClassInner) {
-        Require(child.class_scope && child.class_inner &&
+        Require(child.class_scope && child.class_inner, Error::kCell);
+        const auto& layout = *std::get<ClassExpr>(parent.tree.expressions[parent.expression.value].expression).definition;
+        const bool own = layout.class_self && layout.class_self->certificate &&
             child.class_scope->Creator() == parent.tree.method &&
-            parent.expression.value < parent.tree.expressions.size() &&
-            std::get<ClassExpr>(parent.tree.expressions[parent.expression.value].expression).definition->class_self &&
-            std::get<ClassExpr>(parent.tree.expressions[parent.expression.value].expression).definition->class_self->certificate &&
-            child.class_scope->SameClass(*std::get<ClassExpr>(parent.tree.expressions[parent.expression.value].expression).definition->class_self->certificate), Error::kCell);
-        const auto& spelling = std::get<ClassExpr>(parent.tree.expressions[parent.expression.value].expression).definition->name;
+            child.class_scope->SameClass(*layout.class_self->certificate);
+        Require(own || (child.class_scope->Inherits(parent.tree, source) &&
+            source.name.value < parent.tree.names.size()), Error::kCell);
+        const auto& spelling = own ? layout.name : parent.tree.names[source.name.value];
         Require(target.name.value < child.names.size(), Error::kName);
         step(spelling.size());
         Require(child.names[target.name.value] == spelling, Error::kName);
