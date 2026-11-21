@@ -11,7 +11,45 @@ namespace abcd::test {
 void VerifyValueFlow();
 void VerifyValueScaling();
 }  // namespace abcd::test
+namespace {
+void PropertyKeyValues() {
+  // Both success and private-input facts flow through the normal SSA solver.
+  // The explicit VM operation retains a numeric value, including its lattice
+  // refinements, rather than implementing the key as string concatenation.
+  const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
+  constexpr auto conversion = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE);
+  const auto prefix = static_cast<std::uint8_t>(conversion);
+  const auto opcode = static_cast<std::uint8_t>(conversion >> 8);
+  struct Case {
+    std::initializer_list<std::uint8_t> code;
+    std::optional<ValueKinds> output;
+  };
+  const Case cases[]{
+      {{op(abc::Opcode::kLDA_STR_ID16),0,0}, ValueKinds::String()},
+      {{op(abc::Opcode::kLDTRUE)}, ValueKinds::String()},
+      {{op(abc::Opcode::kLDNULL)}, ValueKinds::String()},
+      {{op(abc::Opcode::kLDUNDEFINED)}, ValueKinds::Defined()},
+      {{op(abc::Opcode::kLDHOLE)}, ValueKinds::Unknown()},
+      {{op(abc::Opcode::kLDNAN)}, std::nullopt},
+      {{op(abc::Opcode::kLDINFINITY)}, std::nullopt},
+      {{op(abc::Opcode::kFLDAI_IMM64),0,0,0,0,0,0,0,0x80}, std::nullopt}, // -0.0
+      {{op(abc::Opcode::kLDAI_IMM32),7,0,0,0}, std::nullopt}};
+  for (const auto& test : cases) {
+    std::vector<std::uint8_t> bytes(test.code);
+    bytes.insert(bytes.end(), {prefix, opcode, op(abc::Opcode::kRETURN)});
+    const auto body = Body(bytes);
+    IdfQuota quota{kDefaultSemanticWork};
+    const auto flow = std::get<NormalFlow>(BuildNormalFlow(body));
+    const auto ssa = std::get<RegisterSsa>(RegisterSsa::Build(body, flow, 0, quota));
+    const auto values = std::get<RegisterValueFlow>(RegisterValueFlow::Build(body, ssa, 0, {}, quota));
+    const auto input = *values.At(*ssa.Write({0}));
+    if (!test.output) Check(input.IsNumber());
+    Check(values.At(*ssa.Write({1})) == test.output.value_or(input));
+  }
+}
+}  // namespace
 int main() {
+  PropertyKeyValues();
   const auto boolean = ValueKinds::Boolean();
   Check(boolean.IsBoolean() && boolean.IsDefined() && boolean.IsZeroOrOnePrimitive() && !boolean.IsNumber());
   Check(boolean.Join(boolean).IsBoolean());

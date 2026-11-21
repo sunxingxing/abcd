@@ -39,6 +39,8 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
       EvaluationShape shape{kInput, true};
       if (op.op == analysis::UnaryOperator::kFalseOrZero || op.op == analysis::UnaryOperator::kTrueOrNonzeroNumber)
         shape.source = SourceEvaluation::kSnapshotInputs;
+      if (op.op == analysis::UnaryOperator::kToPropertyKey)
+        shape.source = SourceEvaluation::kUnsupported;
       return shape;
     } else if constexpr (std::is_same_v<T, analysis::ValueAwait> || std::is_same_v<T, analysis::ValueYield>) {
       EvaluationShape shape{kInput, true}; shape.source = SourceEvaluation::kSuspending; return shape;

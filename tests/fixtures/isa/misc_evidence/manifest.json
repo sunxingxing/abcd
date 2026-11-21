@@ -173,29 +173,8 @@
         5115,
         5371
       ],
-      "source_status": 3,
-      "causes": [
-        {
-          "domain": "abcd::source::PhasedMethodError",
-          "value": 6
-        },
-        {
-          "domain": "abcd::source::ExceptionControlError",
-          "value": 4
-        },
-        {
-          "domain": "abcd::source::CompletionPortError",
-          "value": 7
-        },
-        {
-          "domain": "abcd::source::CloseCompletionError",
-          "value": 4
-        },
-        {
-          "domain": "abcd::source::CloseEntryError",
-          "value": 1
-        }
-      ]
+      "source_status": 0,
+      "causes": []
     },
     {
       "source": "tests/fixtures/isa/misc_evidence/array_pattern.js",
@@ -394,8 +373,8 @@
       "source_status": 3,
       "causes": [
         {
-          "domain": "abcd::analysis::SemanticError",
-          "value": 1
+          "domain": "abcd::source::CreationContextError",
+          "value": 3
         }
       ]
     },
@@ -436,8 +415,8 @@
       "source_status": 3,
       "causes": [
         {
-          "domain": "abcd::analysis::SemanticError",
-          "value": 1
+          "domain": "abcd::source::CreationContextError",
+          "value": 3
         }
       ]
     }

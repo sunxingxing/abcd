@@ -1374,7 +1374,7 @@ class ForestBuilder {
       return Add(UnaryExpr{kind, operand}, origin);
     };
     switch (operation) {
-      case U::kTemplateObject: throw Error::kUnsupportedOperation;
+      case U::kTemplateObject: case U::kToPropertyKey: throw Error::kUnsupportedOperation;
       case U::kLegacyNegate:
         Require(LegacyNegationEvaluation(graph_, original, arithmetic_), Error::kUnsupportedOperation);
         return unary(TreeUnary::kNegate, input);
