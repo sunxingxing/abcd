@@ -126,7 +126,8 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
     const auto& op = graph.ops[i];
     auto expected = corridors.EffectsBefore(id);
     intervals[i] = corridors.Interval(id);
-    if (IsArrayInitialization(plan, id) || IsArrayOperand(plan, id) || !Inputs(op, plan.operations[i])) continue;
+    if (IsArrayInitialization(plan, id) || NestedLiteralUse(plan, id) ||
+        !Inputs(op, plan.operations[i])) continue;
     const auto shape = DescribeEvaluation(op.operation);
     Require(shape && shape->Count() == op.use_count, Error::kInvalidGraph);
     // Consume an effect suffix in reverse syntax order. Failed choices keep
@@ -247,7 +248,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
       const auto end = corridors.EffectsBefore(id);
       intervals[i] = corridors.Interval(id);
       if (in_composition(i) || MemberUpdateIntrinsic(plan,{static_cast<std::uint32_t>(i)}) || IsArrayInitialization(plan, {static_cast<std::uint32_t>(i)}) ||
-          IsArrayOperand(plan, {static_cast<std::uint32_t>(i)}) || !Inputs(op, BeforeLogicalFusion(graph, plan, i))) continue;
+          NestedLiteralUse(plan, id) || !Inputs(op, BeforeLogicalFusion(graph, plan, i))) continue;
       const auto shape = DescribeEvaluation(op.operation);
       Require(shape && shape->Count() == op.use_count, Error::kInvalidGraph);
       std::optional<EffectInterval> children;

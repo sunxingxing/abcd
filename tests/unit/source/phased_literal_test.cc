@@ -3,6 +3,7 @@
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_flow.h"
 #include "../../../src/analysis/value_phi.h"
+#include "../../../src/source/assignment_values.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/effect_order.h"
 #include "../../../src/source/exception_tree.h"
@@ -32,7 +33,7 @@ enum class Shape {
   kSelectionPredicate, kSelectionPredicateBarrier, kSelectionPredicateDispatch, kSelectionPredicateUnary, kSelectionPredicateChain, kPredicateRead, kPredicateReadBarrier, kPredicateReadBypass, kPredicateReadAlias, kPredicateReadLoop,
   kEarlyPhi, kLatePhi,
   kStagedCall, kStagedComputed, kStagedSelection, kStaged, kStagedObserve, kStagedCatchObserve, kReturn, kCatch, kObserve, kLate, kBranch, kCatchObserve, kNested, kNestedCatch,
-  kNestedCatchObserve, kNestedDispatch, kNestedShared, kNestedSnapshot, kUnary, kUnaryCatch,
+  kNestedCatchObserve, kNestedDispatch, kNestedShared, kNestedSnapshot, kNestedEarlyKey, kUnary, kUnaryCatch,
   kUnaryShared, kUnaryUnknown, kNestedDeadCopy, kNestedDeadArray, kGlobalCatch, kGlobalDispatch, kLexicalCatch, kBinaryCatch
 };
 std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
@@ -66,7 +67,8 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   const bool predicate_loop = shape == Shape::kPredicateReadLoop;
   const bool predicate_register = predicate_bypass || predicate_alias || predicate_loop;
   const bool predicate_read = shape == Shape::kPredicateRead || shape == Shape::kPredicateReadBarrier || predicate_register;
-  const std::uint8_t kParameter = phi || selection_barrier || selected_alias || late_snapshot || predicate_register || selection_predicate || arm_alias || binding ? 5 : 4;
+  const bool early_key = shape == Shape::kNestedEarlyKey;
+  const std::uint8_t kParameter = phi || selection_barrier || selected_alias || late_snapshot || predicate_register || selection_predicate || arm_alias || binding || early_key ? 5 : 4;
   std::vector<std::uint8_t> bytes{op(abc::Opcode::kCREATEEMPTYOBJECT), op(abc::Opcode::kSTA_V8), kObject};
   if (array) bytes = {op(abc::Opcode::kCREATEEMPTYARRAY_IMM8), 0,
       op(abc::Opcode::kSTA_V8), kObject};
@@ -87,17 +89,20 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   const bool global = shape == Shape::kGlobalCatch || shape == Shape::kGlobalDispatch;
   const bool nested = shape == Shape::kNested || shape == Shape::kNestedCatch ||
       shape == Shape::kNestedCatchObserve || shape == Shape::kNestedDispatch || shape == Shape::kNestedShared || shape == Shape::kNestedSnapshot ||
-      dead_copy || global || lexical;
+      dead_copy || global || lexical || early_key;
   const bool arithmetic = shape == Shape::kUnary || shape == Shape::kUnaryCatch ||
       shape == Shape::kUnaryShared || shape == Shape::kUnaryUnknown;
   const bool numeric_update = unary == abc::Opcode::kTONUMERIC_IMM8 ||
       unary == abc::Opcode::kINC_IMM8 || unary == abc::Opcode::kDEC_IMM8;
   const bool caught = all_path || phi || staged || shape == Shape::kCatch || shape == Shape::kCatchObserve ||
       shape == Shape::kNestedCatch || shape == Shape::kNestedCatchObserve || shape == Shape::kNestedDispatch || shape == Shape::kNestedSnapshot || shape == Shape::kUnaryCatch ||
-      dead_copy || global || lexical || binary;
+      dead_copy || global || lexical || binary || early_key;
   constexpr std::uint8_t kSaved = 2, kSnapshotInput = 6, kSnapshotPrelude = 4;
   if (shape == Shape::kNestedSnapshot) bytes.insert(bytes.begin(),
       {op(abc::Opcode::kLDA_V8), kSnapshotInput, op(abc::Opcode::kSTA_V8), kSaved});
+  const std::vector<std::uint8_t> early_key_prelude{
+      op(abc::Opcode::kLDAI_IMM32), 2, 0, 0, 0, op(abc::Opcode::kSTA_V8), kSaved};
+  if (early_key) bytes.insert(bytes.begin(), early_key_prelude.begin(), early_key_prelude.end());
   const auto initialized_pc = static_cast<std::uint32_t>(bytes.size());
   if (selected_alias) bytes.insert(bytes.end(), {op(abc::Opcode::kMOV_V8_V8), kPhi, kObject});
   if (late_snapshot) bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kParameter,
@@ -284,6 +289,8 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
           static_cast<std::uint8_t>(kGuard), static_cast<std::uint8_t>(kGuard >> kByteBits), 0, 0});
     } else if (global) bytes.insert(bytes.end(), {op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16), 0, 1, 0,
         op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 2, 0});
+    else if (early_key) bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kSaved,
+        op(abc::Opcode::kLDOBJBYVALUE_IMM8_V8), 0, static_cast<std::uint8_t>(kParameter + 1)});
     else if (nested && shape != Shape::kNestedDeadArray) bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8),
         static_cast<std::uint8_t>(shape == Shape::kNestedSnapshot ? kSnapshotInput :
             dead_copy ? kParameter + 2 : kParameter + 1)});
@@ -329,6 +336,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   if (caught) {
     abc::TryRegion region; region.offset = {shape == Shape::kAllPathCatchObserve || shape == Shape::kStagedCatchObserve || shape == Shape::kCatchObserve || shape == Shape::kNestedCatchObserve || shape == Shape::kNestedDispatch || shape == Shape::kGlobalDispatch ? initialized_pc : 0};
     if (shape == Shape::kNestedSnapshot) region.offset = {kSnapshotPrelude};
+    if (early_key) region.offset = {static_cast<std::uint32_t>(early_key_prelude.size())};
     if (lexical) region.offset = {lexical_try_begin};
     if (selection_try_begin) region.offset = {*selection_try_begin};
     region.length = catch_pc - region.offset.value; region.handler_count = 1;
@@ -336,7 +344,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
     body.tries.push_back(region); body.handlers.push_back(handler);
   }
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
-      shape == Shape::kNestedSnapshot || dead_copy ? 3 : nested || phi || selection_barrier || selected_alias || late_snapshot || predicate_register || selection_predicate || arm_alias || binding ? 2 : 1, 4, {true, true, false, true}));
+      shape == Shape::kNestedSnapshot || early_key || dead_copy ? 3 : nested || phi || selection_barrier || selected_alias || late_snapshot || predicate_register || selection_predicate || arm_alias || binding ? 2 : 1, 4, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
   IdfQuota ssa_work{kDefaultSemanticWork};
   const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
@@ -446,6 +454,20 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   }
   test::Check(std::holds_alternative<EvaluationPlan>(result));
   const auto& evaluation = std::get<EvaluationPlan>(result);
+  if (early_key) {
+    const auto read = std::find_if(graph.ops.begin(), graph.ops.end(), [](const auto& op) {
+      return std::holds_alternative<ValuePropertyRead>(op.operation);
+    });
+    test::Check(read != graph.ops.end());
+    const OpId consumer{static_cast<std::uint32_t>(read - graph.ops.begin())};
+    const UseId use{read->first_use.value + 1};
+    const auto producer = EvaluationProducer(graph, evaluation, use);
+    test::Check(producer && NestedLiteralUse(evaluation, consumer) &&
+        evaluation.operations[producer->value].kind == EvaluationKind::kRoot);
+    auto forged = evaluation;
+    forged.operations[producer->value] = {EvaluationKind::kInline, use, {}};
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
+  }
   if (!binding && (shape == Shape::kArmSelection || arm_alias || shape == Shape::kSelectionPredicate || shape == Shape::kSelectionPredicateUnary || shape == Shape::kSelectionPredicateChain || shape == Shape::kStagedSelection || selected_alias || shape == Shape::kPredicateRead || predicate_alias)) {
     test::Check(evaluation.logical_objects.size() == graph.ops.size());
     test::Check(evaluation.logical_objects[evaluation.literals->objects.front().allocation.value].has_value());
@@ -641,7 +663,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   // The forwarded candidate tests literal/evaluation proof independence. The
   // encoded-source route retains the original phi materialization: raw import
   // correspondence is still a separate obligation, not granted by ReplaceUse.
-  if (all_path || (early_phi && !forward_phi) || staged || shape == Shape::kCatch || shape == Shape::kNestedCatch || shape == Shape::kUnaryCatch || dead_copy || shape == Shape::kGlobalCatch || lexical || binary ||
+  if (all_path || (early_phi && !forward_phi) || staged || shape == Shape::kCatch || shape == Shape::kNestedCatch || shape == Shape::kUnaryCatch || dead_copy || shape == Shape::kGlobalCatch || lexical || binary || early_key ||
       (shape == Shape::kUnaryUnknown && (unary == abc::Opcode::kTONUMERIC_IMM8 || unary == abc::Opcode::kTONUMBER_IMM8))) {
     const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
     const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
@@ -942,7 +964,7 @@ int main(int argc, char** argv) {
     }
     for (const auto shape : {Shape::kStaged, Shape::kStagedObserve, Shape::kStagedCatchObserve, Shape::kReturn, Shape::kCatch, Shape::kObserve, Shape::kLate, Shape::kBranch,
                              Shape::kCatchObserve, Shape::kNested, Shape::kNestedCatch, Shape::kNestedCatchObserve,
-                             Shape::kNestedSnapshot, Shape::kNestedDispatch, Shape::kNestedShared,
+                             Shape::kNestedSnapshot, Shape::kNestedDispatch, Shape::kNestedShared, Shape::kNestedEarlyKey,
                              Shape::kUnary, Shape::kUnaryCatch, Shape::kUnaryShared, Shape::kUnaryUnknown,
                              Shape::kNestedDeadCopy, Shape::kNestedDeadArray, Shape::kGlobalCatch, Shape::kGlobalDispatch, Shape::kLexicalCatch, Shape::kBinaryCatch}) Run(profile, shape);
     for (const auto unary : {abcd::abc::Opcode::kNOT_IMM8, abcd::abc::Opcode::kTYPEOF_IMM8,
