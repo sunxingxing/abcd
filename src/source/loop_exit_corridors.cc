@@ -13,7 +13,10 @@ struct Visit {
 void ExtendLoopExitCorridors(ControlGraphView graph,
                              std::span<const ControlNodeId> entries,
                              ControlLoopLayout& loops, ControlQuota& quota,
-                             std::span<const LoopExitConstraint> constraints) {
+                             std::span<const LoopExitConstraint> constraints,
+                             std::span<const std::optional<EnclosingLoopExit>> enclosing_exits) {
+  if (!enclosing_exits.empty() && enclosing_exits.size() != graph.ArcCount())
+    throw ControlError::kInvalidGraph;
   // A natural loop contains nodes on backedge paths, not necessarily the
   // code between a side exit and its shared destination. Absorb
   // only exit arms whose incoming edges all belong to this lexical loop;
@@ -88,6 +91,16 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
            intervals[owner->value].begin <= intervals[loop.value].begin &&
            intervals[loop.value].begin < intervals[owner->value].end;
   };
+  const auto exit_scope = [&](ControlArcId id, ControlNodeId source) {
+    const auto owner = loops.owners[source.value];
+    if (!enclosing_exits.empty()) {
+      // A child loop can leave both itself and its lexical parent. Count the
+      // crossing at the outer exit until this source obtains a new owner.
+      const auto& exit = enclosing_exits[id.value];
+      if (exit && exit->source == owner) return exit->owner;
+    }
+    return owner;
+  };
   for (const auto entry : entries) {
     quota.Work();
     root[entry.value] = true;
@@ -113,7 +126,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     const auto edge = graph.Arc(id);
     ++incoming[edge.target.value];
     predecessor[edge.target.value] = edge.source;
-    const auto owner = loops.owners[edge.source.value];
+    const auto owner = exit_scope(id, edge.source);
     if (!constrained_sources.empty()) if (const auto c = constrained_sources[edge.source.value]) {
       const auto& cut = constraints[*c];
       if (edge.kind == cut.kind) {
@@ -195,8 +208,9 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     }
     for (std::size_t first = begin; first < count; ++first) {
       quota.Work();
-      const auto edge = graph.Arc(pending[first]);
-      const auto owner = loops.owners[edge.source.value];
+      const auto id = pending[first];
+      const auto edge = graph.Arc(id);
+      const auto owner = exit_scope(id, edge.source);
       const auto target = edge.target;
       const auto& node = graph.Node(target);
       if (owner != loop || exits[l] < 2 ||
@@ -231,7 +245,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     const auto visit = [&](ControlArcId id) {
       quota.Work();
       const auto edge = graph.Arc(id);
-      if (loops.owners[edge.source.value] != loop || !outside(loop, loops.owners[edge.target.value]) ||
+      if (exit_scope(id, edge.source) != loop || !outside(loop, loops.owners[edge.target.value]) ||
           edge.target == retained) return;
       if (other && *other != edge.target) single = false;
       other = edge.target;

@@ -164,6 +164,17 @@
   派发可执行第二份清理。带贯穿分支的 `for…of` 或 `try/finally`、逐轮
   捕获 `let` 的独立探针仍有显式拒绝。相关 CTest 9/9，详情见
   [原生 switch](native-switch.md#shared-continuation-in-an-enclosing-branch)。
+- 第 131 条 HybridRendererBase（3566118）完整输出。方法 3566551 的一个退出
+  分支执行另一个自然循环。规划器根据所有外部入口证明该循环的词法归属，
+  再以实际退出作用域恢复共同续接。验证器核对所有原边，保留原回边和效果。
+  O0 和默认优化实编译复现由 `ControlError::kLoopExits` 转为完整，
+  Node 对照覆盖 2,496 组回调顺序、返回值及原抛错身份。附近 7 条完整
+  record 的源码和两种位置表逐字节一致，8 份 mjs 通过语法检查。
+  原生用例覆盖独立入口、错误父循环以及 200/201 和 400/800 个退出分支。
+  第 131 条的入口与部分方法位置表均生成，两个表的已支持位置数组为空。
+  证据见 `build/review/ordered-worktrees/entry-ability/build/review/` 中的
+  `hybrid-preview-record/comparison.json`、`hybrid-exact-record/manifest.json`
+  和 `hybrid-minimal-preview-oracle.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
