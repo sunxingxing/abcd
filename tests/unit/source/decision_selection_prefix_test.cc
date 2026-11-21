@@ -47,7 +47,8 @@ abc::MethodBody Body(unsigned count, bool copies, bool split, bool reverse, unsi
   }
   emit(abc::Opcode::kRETURN); return test::Body(bytes);
 }
-std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, bool split = false, bool reverse = false, unsigned saved = 0, bool statement = false) {
+std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, bool split = false,
+    bool reverse = false, unsigned saved = 0, bool statement = false, SemanticBudget ceiling = {}) {
 #ifdef ABCD_TEST_RETAINED_DECISION_PREFIX
   constexpr bool retained = true;
 #else
@@ -70,8 +71,12 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   for (std::size_t i = 0; i < graph.ops.size(); ++i) if (const auto* r = std::get_if<ValueNamedRead>(&graph.ops[i].operation)) constants[i] = NameId{r->name.value + 1};
   const ExpressionConstants resolved{constants, syntax.names.size(), 0};
   const auto build = [&](SemanticBudget budget) { return BuildFunctionTree(graph, control, evaluation, syntax, resolved, budget); };
-  const auto built = Take<ConstructedFunction>(build({}));
-  Take<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, built.tree, resolved));
+  if (ceiling.bytes > SemanticBudget{}.bytes) {
+    const auto refusal = Take<FunctionTreeFailure>(build({}));
+    Check(refusal.kind == FunctionTreeError::kResourceLimit);
+  }
+  const auto built = Take<ConstructedFunction>(build(ceiling));
+  Take<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, built.tree, resolved, ceiling));
   if (count == 1) {
     Check(built.flow && built.flow->original);
     const auto& original = *built.flow->original;
@@ -107,12 +112,12 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
     auto duplicate = built.tree; duplicate.operations.push_back(duplicate.operations.back());
     Check(!std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, duplicate, resolved)));
   }
-  std::size_t low = 0, high = SemanticBudget{}.bytes;
+  std::size_t low = 0, high = ceiling.bytes;
   while (low + 1 < high) { const auto mid = low + (high - low) / 2; if (std::holds_alternative<ConstructedFunction>(build({mid, SemanticBudget{}.work}))) high = mid; else low = mid; }
   Take<ConstructedFunction>(build({high, SemanticBudget{}.work}));
   Check(std::get<FunctionTreeFailure>(build({high - 1, SemanticBudget{}.work})).kind == FunctionTreeError::kResourceLimit);
-  Take<ConstructedFunction>(build({SemanticBudget{}.bytes, built.work}));
-  Check(std::get<FunctionTreeFailure>(build({SemanticBudget{}.bytes, built.work - 1})).kind == FunctionTreeError::kWorkLimit);
+  Take<ConstructedFunction>(build({ceiling.bytes, built.work}));
+  Check(std::get<FunctionTreeFailure>(build({ceiling.bytes, built.work - 1})).kind == FunctionTreeError::kWorkLimit);
   return {built.work, high};
 }
 }
@@ -120,7 +125,14 @@ int main() {
   for (bool copies : {false, true}) for (bool split : {false, true}) for (bool reverse : {false, true}) for (unsigned saved : {0U, 1U}) for (bool statement : {false, true}) Run(1, copies, split, reverse, saved, statement);
   std::pair<std::uint64_t, std::size_t> previous{};
   for (unsigned n : {200, 201, 400, 800}) {
-    const auto cost = Run(n); if (previous.first) Check(cost.first < 3 * previous.first && cost.second < 3 * previous.second);
+    SemanticBudget ceiling;
+#ifdef ABCD_TEST_RETAINED_DECISION_PREFIX
+    // The 800-region fixture exceeds the default allowance. Check its resource
+    // refusal too, then measure the full synthetic tree for the scaling test.
+    if (n == 800) ceiling.bytes *= 2;
+#endif
+    const auto cost = Run(n, false, false, false, 0, false, ceiling);
+    if (previous.first) Check(cost.first < 3 * previous.first && cost.second < 3 * previous.second);
     previous = cost; std::cout << n << " work=" << cost.first << " bytes=" << cost.second << '\n';
   }
 }

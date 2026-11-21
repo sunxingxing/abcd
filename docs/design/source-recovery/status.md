@@ -351,6 +351,14 @@
   （3629057，方法 3629468）为下一条源码拒绝。整库与 Ark 设备验收待执行。
   证据见 `build/review/codex-array-continuation/carried-source-complete/` 下的
   `first319-final-compare.log`、`ctest-final.log` 和 `node-fixtures.log`。
+- 第 251 条 CSGAPageView 已输出完整 JavaScript 模块及双位置表。选择保留边
+  复用同一份已校验的谓词输入，继续核对原始保存操作数、存储符号及分支 RHS。
+  前 319 条复跑为 310 条完整和 9 条仅结构，原 309 份源码及双位置表逐字节
+  一致，304 份 mjs 通过语法检查。Release 定向 CTest 16/16，含副作用顺序、
+  分支选择、保存值和控制流变异。800 段合成规模样例在默认 64 MiB 下返回
+  资源拒绝，用显式测试额度仍验证 200/201/400/800 扩展和精确字节边界。
+  证据见 `build/review/codex-array-continuation/record-251-primary/` 下的
+  `first319-compare.log`、`ctest-final.log` 与 `exact-baseline/test.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

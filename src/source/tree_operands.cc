@@ -1491,45 +1491,38 @@ class OperandCheck {
         }
         // A shared native LHS may save its value at the predicate occurrence.
         // The keep edge retains that evaluated value, never executes its save
-        // again. Bind the copy to the same freshly checked logical-left node.
-        bool retained_left = false;
+        // again. Bind the copy to the freshly checked predicate input, which
+        // may be composed with other expressions before testing its truth.
+        const auto retain_predicate = [&](std::optional<analysis::UseId> input) {
+          const auto* owner = input ? std::get_if<analysis::OpId>(&graph_.uses[input->value].owner) : nullptr;
+          if (!owner || flow_.logical_operations.empty() || !flow_.logical_operations[owner->value] ||
+              !flow_.expressions[owner->value]) return false;
+          const bool selected = !flow_.selection_truths.empty() && flow_.selection_truths[owner->value] &&
+              flow_.selection_truths[owner->value]->input == *copies.selected;
+          const auto* logical = std::get_if<LogicalExpr>(
+              &tree_.expressions[flow_.expressions[owner->value]->value].expression);
+          if (!selected && (!logical || logical->left != *copies.selected)) return false;
+          const auto previous = edge_input_;
+          edge_input_ = false;
+          Input(operand, *copies.selected, input);
+          edge_input_ = previous;
+          return true;
+        };
+        bool retained = false;
         if (const auto* value = std::get_if<analysis::ValueId>(&operand)) {
-          // A native logical LHS retains the value of its saving assignment.
-          // The phi edge observes that result; it does not execute the save a
-          // second time. Recheck the exact certified first occurrence.
           if (SavedSelection(evaluation_, *value) && !evaluation_.logical_values.empty() &&
               evaluation_.logical_values[value->value]) {
             const auto branch = *evaluation_.logical_values[value->value];
-            const auto input = evaluation_.operations[branch.value].consumer;
-            const auto* owner = input ? std::get_if<analysis::OpId>(&graph_.uses[input->value].owner) : nullptr;
-            if (owner && !flow_.logical_operations.empty() && flow_.logical_operations[owner->value] &&
-                flow_.expressions[owner->value]) {
-              const auto* logical = std::get_if<LogicalExpr>(&tree_.expressions[flow_.expressions[owner->value]->value].expression);
-              if (logical && logical->left == *copies.selected) {
-                const auto previous = edge_input_; edge_input_ = false;
-                Input(operand, *copies.selected, input);
-                edge_input_ = previous; retained_left = true;
-              }
-            }
+            retained = retain_predicate(evaluation_.operations[branch.value].consumer);
           }
-          const auto* source = std::get_if<analysis::OpResult>(&graph_.values[value->value].origin);
-          if (source) {
+          if (const auto* source = std::get_if<analysis::OpResult>(&graph_.values[value->value].origin);
+              !retained && source) {
             const auto& placement = evaluation_.operations[source->op.value];
-            if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer) {
-              const auto* owner = std::get_if<analysis::OpId>(&graph_.uses[placement.consumer->value].owner);
-              if (owner && !flow_.logical_operations.empty() && flow_.logical_operations[owner->value] &&
-                  flow_.expressions[owner->value] &&
-                  ((!flow_.selection_truths.empty() && flow_.selection_truths[owner->value] &&
-                    flow_.selection_truths[owner->value]->input == *copies.selected) ||
-                   Node<LogicalExpr>(*flow_.expressions[owner->value]).left == *copies.selected)) {
-                const auto previous = edge_input_; edge_input_ = false;
-                Input(operand, *copies.selected, placement.consumer);
-                edge_input_ = previous; retained_left = true;
-              }
-            }
+            if (placement.kind == EvaluationKind::kPredicateSnapshot)
+              retained = retain_predicate(placement.consumer);
           }
         }
-        if (!retained_left) {
+        if (!retained) {
           const auto input = evaluation_.phis->bundles[i].expression_input;
           Input(operand, *copies.selected, input && AssignmentProducer(evaluation_, *input) ? input : forwarded);
         }
