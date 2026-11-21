@@ -215,6 +215,42 @@ abcd::source::OriginalFlow TransportInput(
   }
   return source;
 }
+ValueProgram WorkingTransportInput(const abcd::source::OriginalFlow& retained) {
+  ValueProgram graph;
+  graph.environment_renewal = retained.environment_renewal;
+  graph.values = retained.values;
+  graph.uses = retained.uses;
+  graph.phases = retained.phases;
+  graph.origins = retained.origins;
+  const auto& raw = *graph.environment_renewal->flow;
+  for (std::uint32_t i = 0; i < retained.operations.size(); ++i) {
+    const auto& original = retained.operations[i];
+    const auto& raw_op = raw.instructions[i].operation;
+    ValueOperation op = ValueNop{};
+    if (const auto* read = std::get_if<LexicalLoad>(&raw_op))
+      op = ValueLexicalLoad{read->address};
+    if (const auto* write = std::get_if<LexicalStore>(&raw_op))
+      op = ValueLexicalStore{write->address};
+    graph.ops.push_back({op, original.block, 0, original.first_use,
+        original.use_count, original.result, original.normal, original.before_throw,
+        original.exceptional, original.origin, original.life});
+    graph.input.sites.emplace_back(OpId{i});
+  }
+  for (std::uint32_t i = 0; i < graph.values.size(); ++i)
+    graph.input.values.push_back({i});
+  for (std::uint32_t i = 0; i < raw.nodes.size(); ++i) {
+    const auto& node = raw.nodes[i];
+    graph.blocks.push_back({{}, 0, {static_cast<std::uint32_t>(graph.edges.size())},
+                            node.successor_count});
+    for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+      const auto& edge = node.successors[e];
+      const auto kind = edge.kind == ExceptionArcKind::kException ?
+          FlowEdgeKind::kException : FlowEdgeKind::kFallthrough;
+      graph.edges.push_back({{i}, {edge.target.value}, kind, e});
+    }
+  }
+  return graph;
+}
 void CheckCarryPlacement(const ExceptionFlow& flow,
                          const EnvironmentRenewal& proof,
                          const abc::FrameLayout& frame,
@@ -263,6 +299,26 @@ void CheckCarryPlacement(const ExceptionFlow& flow,
   Check(working.snapshot == ValueId{t.snapshot.value} &&
         working.saved == ValueId{raw.saved.value} &&
         working.restore_commit == WorkBlockId{t.restore_commit.value});
+  auto projection = WorkingTransportInput(correspondence);
+  const auto scheduled = Take<CarryWorkingTransport>(
+      BindCarryWorkingTransport(projection, *placement));
+  Check(scheduled.transfers == received.transfers);
+  auto& input_site = projection.input.sites[working.restore_op.value];
+  input_site = working.snapshot_op;
+  Check(std::get<CarryPlacementFailure>(
+            BindCarryWorkingTransport(projection, *placement)).kind ==
+        CarryPlacementError::kTransport);
+  input_site = working.restore_op;
+  auto& scheduled_store = projection.uses[working.restore_input.value];
+  scheduled_store.operand = SpecialValue::kUndefined;
+  Check(std::get<CarryPlacementFailure>(
+            BindCarryWorkingTransport(projection, *placement)).kind ==
+        CarryPlacementError::kTransport);
+  scheduled_store.operand = working.saved;
+  ++scheduled_store.input->ordinal;
+  Check(std::get<CarryPlacementFailure>(
+            BindCarryWorkingTransport(projection, *placement)).kind ==
+        CarryPlacementError::kTransport);
   auto wrong = *placement;
   wrong.entries.front().kind = CarryEntryKind::kEither;
   Check(std::get<CarryPlacementFailure>(

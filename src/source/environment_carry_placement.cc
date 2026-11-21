@@ -357,7 +357,8 @@ class PlacementBuilder {
   std::vector<std::uint8_t> allocations_, before_header_;
 };
 
-bool MatchesPhase(const OriginalFlow& original, const ExceptionFlow& raw,
+template <class Graph>
+bool MatchesPhase(const Graph& original, const ExceptionFlow& raw,
                   WorkBlockId work, ExceptionNodeId input) {
   if (work.value >= original.phases.size() || input.value >= raw.nodes.size())
     return false;
@@ -365,6 +366,61 @@ bool MatchesPhase(const OriginalFlow& original, const ExceptionFlow& raw,
   const auto& node = raw.nodes[input.value];
   return phase.input == input && phase.reachability == PhaseReachability::kReachable &&
          phase.phase == node.phase && phase.instruction.value == node.instruction.value;
+}
+
+// The builder and the independent OriginalFlow check share use identity and
+// definition checks. They resolve phase coordinates through different owners.
+struct WorkingTransportView {
+  std::span<const ValueDefinition> values;
+  std::span<const OperandUse> uses;
+  std::span<const ValuePhaseSite> phases;
+};
+template <class Op>
+bool SavedDefinition(WorkingTransportView view, std::span<const Op> operations,
+                     const EnvironmentRenewalEvidence& renewal,
+                     SsaValueId raw_id, ValueId value) {
+  if (raw_id.value >= renewal.ssa->Values().size() || value.value >= view.values.size())
+    return false;
+  const auto& raw = *renewal.flow;
+  const auto& expected = renewal.ssa->Values()[raw_id.value].origin;
+  const auto& actual = view.values[value.value];
+  if (actual.life != ValueLife::kLive) return false;
+  if (const auto* instruction = std::get_if<InstructionValue>(&expected)) {
+    const auto* op = std::get_if<OpResult>(&actual.origin);
+    return op && op->commit && op->op.value < operations.size() &&
+           MatchesPhase(view, raw, *op->commit, {instruction->instruction.value}) &&
+           view.phases[op->commit->value].operation == op->op &&
+           operations[op->op.value].result == value;
+  }
+  const auto* input = std::get_if<PhiValue>(&expected);
+  const auto* output = std::get_if<PhiDefinition>(&actual.origin);
+  return input && output && MatchesPhase(view, raw, output->block, {input->block.value});
+}
+
+template <class Op>
+UseId RestoreOperand(WorkingTransportView view, const Op& store, const ExceptionFlow& raw,
+                     const CarryLoopTransfer& t, OpId op, ValueId saved,
+                     TreeCheckBudget& budget) {
+  const auto site = raw.nodes[t.restore_before.value].instruction;
+  Need(store.first_use.value <= view.uses.size() &&
+           store.use_count <= view.uses.size() - store.first_use.value,
+       Error::kTransport, t.restore_before);
+  std::optional<UseId> found;
+  for (std::uint32_t i = 0; i < store.use_count; ++i) {
+    budget.Step();
+    const UseId id{store.first_use.value + i};
+    const auto& use = view.uses[id.value];
+    if (!use.input || use.input->site.value != site.value ||
+        use.input->ordinal != t.saved_ordinal) continue;
+    const auto* value = std::get_if<ValueId>(&use.operand);
+    Need(!found && use.owner == decltype(use.owner){op} &&
+             use.life == ValueLife::kLive && use.role == OperandRole::kStoredValue &&
+             use.purpose == ReadPurpose::kOperand && !use.incoming && value && *value == saved,
+         Error::kTransport, t.restore_before);
+    found = id;
+  }
+  Need(found.has_value(), Error::kTransport, t.restore_before);
+  return *found;
 }
 
 class WorkingTransport {
@@ -376,6 +432,7 @@ class WorkingTransport {
 
   CarryWorkingTransport Run() {
     const auto& raw = *renewal_.flow;
+    const WorkingTransportView view{original_.values, original_.uses, original_.phases};
     // The phased importer verifies a stable SSA ValueId for every original
     // SSA value. Retention keeps those definitions and the exact InputRead
     // occurrences; source expression folding cannot replace either identity.
@@ -413,9 +470,10 @@ class WorkingTransport {
       Need(output && output->op == snapshot_op && output->commit == snapshot_commit &&
                original_.operations[snapshot_op.value].result == snapshot &&
                original_.values[snapshot.value].life == ValueLife::kLive &&
-               Definition(t.saved, saved),
+               SavedDefinition(view, std::span(original_.operations), renewal_, t.saved, saved),
            Error::kTransport, t.restore_before);
-      const auto use = RestoreOperand(t, restore_op, saved);
+      const auto use = RestoreOperand(view, original_.operations[restore_op.value],
+                                     raw, t, restore_op, saved, budget_);
       result.transfers[i] = {t.event, t.slot, snapshot_op, snapshot_commit, snapshot,
                             restore_op, restore_commit, use, saved};
     }
@@ -449,48 +507,6 @@ class WorkingTransport {
     return {*op, *done};
   }
 
-  bool Definition(SsaValueId raw_id, ValueId value) const {
-    const auto& raw = *renewal_.flow;
-    const auto& expected = renewal_.ssa->Values()[raw_id.value].origin;
-    const auto& actual = original_.values[value.value];
-    if (actual.life != ValueLife::kLive) return false;
-    if (const auto* instruction = std::get_if<InstructionValue>(&expected)) {
-      const auto* op = std::get_if<OpResult>(&actual.origin);
-      return op && op->commit && op->op.value < original_.operations.size() &&
-             MatchesPhase(original_, raw, *op->commit, {instruction->instruction.value}) &&
-             original_.phases[op->commit->value].operation == op->op &&
-             original_.operations[op->op.value].result == value;
-    }
-    const auto* input = std::get_if<PhiValue>(&expected);
-    const auto* output = std::get_if<PhiDefinition>(&actual.origin);
-    return input && output && MatchesPhase(original_, raw, output->block, {input->block.value});
-  }
-
-  UseId RestoreOperand(const CarryLoopTransfer& t, OpId op, ValueId saved) {
-    const auto& store = original_.operations[op.value];
-    const auto& raw = *renewal_.flow;
-    const auto site = raw.nodes[t.restore_before.value].instruction;
-    Need(store.first_use.value <= original_.uses.size() &&
-             store.use_count <= original_.uses.size() - store.first_use.value,
-         Error::kTransport, t.restore_before);
-    std::optional<UseId> found;
-    for (std::uint32_t i = 0; i < store.use_count; ++i) {
-      budget_.Step();
-      const UseId id{store.first_use.value + i};
-      const auto& use = original_.uses[id.value];
-      if (!use.input || use.input->site.value != site.value ||
-          use.input->ordinal != t.saved_ordinal) continue;
-      const auto* value = std::get_if<ValueId>(&use.operand);
-      Need(!found && use.owner == decltype(use.owner){op} &&
-               use.life == ValueLife::kLive && use.role == OperandRole::kStoredValue &&
-               use.purpose == ReadPurpose::kOperand && !use.incoming && value && *value == saved,
-           Error::kTransport, t.restore_before);
-      found = id;
-    }
-    Need(found.has_value(), Error::kTransport, t.restore_before);
-    return *found;
-  }
-
   const OriginalFlow& original_;
   const EnvironmentRenewalEvidence& renewal_;
   const CarryLoopPlacement& placement_;
@@ -511,6 +527,96 @@ std::variant<CarryLoopPlacement, CarryPlacementFailure> ProveCarryLoopPlacement(
       return CarryPlacementFailure{Limit(failed->kind), {}};
     budget.Step(std::get<std::uint64_t>(verified));
     return PlacementBuilder(renewal, family, header, budget).Run();
+  } catch (const CarryPlacementFailure& failure) {
+    return failure;
+  } catch (TreeStructureError error) {
+    return CarryPlacementFailure{Limit(error), {}};
+  } catch (const std::bad_alloc&) {
+    return CarryPlacementFailure{Error::kResourceLimit, {}};
+  } catch (const std::length_error&) {
+    return CarryPlacementFailure{Error::kResourceLimit, {}};
+  }
+}
+
+std::optional<std::pair<OpId, WorkBlockId>> CarriedWorkingOperation(
+    const ValueProgram& graph, ExceptionNodeId commit) {
+  if (!graph.environment_renewal || !graph.environment_renewal->flow) return {};
+  const auto& raw = *graph.environment_renewal->flow;
+  if (commit.value >= raw.nodes.size()) return {};
+  const auto& raw_commit = raw.nodes[commit.value];
+  const auto site = raw_commit.instruction;
+  if (raw_commit.phase != ExceptionPhase::kCommit || site.value >= graph.input.sites.size() ||
+      site.value >= raw.instructions.size()) return {};
+  const auto op = graph.input.sites[site.value];
+  if (!op || op->value >= graph.ops.size()) return {};
+  const auto& instruction = raw.instructions[site.value];
+  const auto& working = graph.ops[op->value];
+  const auto before = working.block;
+  if (before.value >= graph.blocks.size() || before.value >= graph.phases.size() ||
+      working.origin.value >= graph.origins.size() || working.life != ValueLife::kLive ||
+      working.normal != instruction.effects.normal ||
+      working.before_throw != instruction.effects.before_throw ||
+      working.exceptional != instruction.effects.exceptional) return {};
+  const auto& origin = graph.origins[working.origin.value];
+  const auto& phase = graph.phases[before.value];
+  if (origin.site.value != site.value || origin.pc != instruction.pc ||
+      origin.original != instruction.origin || phase.phase != ExceptionPhase::kBefore ||
+      phase.instruction.value != site.value || phase.operation != op ||
+      !MatchesPhase(graph, raw, before, phase.input)) return {};
+  const auto& block = graph.blocks[before.value];
+  if (block.first_edge.value > graph.edges.size() ||
+      block.edge_count > graph.edges.size() - block.first_edge.value) return {};
+  std::optional<WorkBlockId> found;
+  for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+    const auto& edge = graph.edges[block.first_edge.value + i];
+    if (edge.kind == FlowEdgeKind::kException || !MatchesPhase(graph, raw, edge.target, commit))
+      continue;
+    if (edge.source != before || found || graph.phases[edge.target.value].operation != op)
+      return {};
+    found = edge.target;
+  }
+  if (!found) return {};
+  return std::pair{*op, *found};
+}
+
+std::variant<CarryWorkingTransport, CarryPlacementFailure> BindCarryWorkingTransport(
+    const ValueProgram& graph, const CarryLoopPlacement& placement, SemanticBudget limits) {
+  try {
+    Need(graph.environment_renewal && graph.environment_renewal->flow &&
+         graph.environment_renewal->ssa, Error::kInput);
+    const auto& renewal = *graph.environment_renewal;
+    const WorkingTransportView view{graph.values, graph.uses, graph.phases};
+    TreeCheckBudget budget(limits);
+    CarryWorkingTransport result;
+    budget.Array(result.transfers, placement.transfers.size());
+    for (std::size_t i = 0; i < placement.transfers.size(); ++i) {
+      budget.Step();
+      const auto& t = placement.transfers[i];
+      const auto snapshot = CarriedWorkingOperation(graph, t.snapshot_commit);
+      const auto restore = CarriedWorkingOperation(graph, t.restore_commit);
+      Need(snapshot && restore && t.snapshot.value < graph.input.values.size() &&
+               t.saved.value < graph.input.values.size(), Error::kTransport, t.restore_before);
+      const auto [load, load_commit] = *snapshot;
+      const auto [store, store_commit] = *restore;
+      const auto& load_op = graph.ops[load.value];
+      const auto& store_op = graph.ops[store.value];
+      const auto value = graph.input.values[t.snapshot.value];
+      const auto saved = graph.input.values[t.saved.value];
+      Need(graph.phases[load_op.block.value].input == t.snapshot_before &&
+               graph.phases[store_op.block.value].input == t.restore_before &&
+               std::holds_alternative<ValueLexicalLoad>(load_op.operation) &&
+               std::holds_alternative<ValueLexicalStore>(store_op.operation) &&
+               load_op.result == value &&
+               SavedDefinition(view, std::span(graph.ops), renewal, t.snapshot, value) &&
+               SavedDefinition(view, std::span(graph.ops), renewal, t.saved, saved),
+           Error::kTransport, t.restore_before);
+      const auto use = RestoreOperand(view, store_op, *renewal.flow, t, store, saved, budget);
+      result.transfers[i] = {t.event, t.slot, load, load_commit, value,
+                             store, store_commit, use, saved};
+    }
+    result.allocated_bytes = result.transfers.capacity() * sizeof(CarryWorkingTransfer);
+    result.work = budget.Work();
+    return result;
   } catch (const CarryPlacementFailure& failure) {
     return failure;
   } catch (TreeStructureError error) {
