@@ -478,6 +478,7 @@ class FlowBuilder {
     BuildParameterExpressionPorts(tree_, result, budget_);
     VerifyParameterDefaultFlow(tree_,result,budget_);
     VerifyClassInitializationRecovery(tree_, result, budget_);
+    IndexOriginalEvaluationDemand(result,budget_);
     result.allocated_bytes=budget_.Bytes();
     // Published buffers own their actual capacities. Construction admission
     // includes old/new growth overlap, PMR traversal scratch and subordinate
@@ -508,7 +509,7 @@ class FlowBuilder {
     add(flow.original_phases);add(flow.original_exceptions);add(flow.original_handlers);
     add(flow.carried_opaque_values);add(flow.original_exception_evaluations);
     add(flow.original_results);add(flow.original_controls);add(flow.original_cell_references);
-    add(flow.original_cell_units);add(flow.original_effects);add(flow.events);
+    add(flow.original_cell_units);add(flow.original_effects);add(flow.original_evaluation_demand);add(flow.events);
     add(flow.edges);add(flow.definitions);add(flow.captured_inputs);
     add(flow.references);add(flow.unit_captures);add(flow.properties);
     add(flow.names);add(flow.discarded);add(flow.statements);
@@ -2564,6 +2565,39 @@ std::variant<RecoveryFlow,TreeStructureError> BuildRecoveryFlow(
   try{return FlowBuilder(tree,projection,budget,std::move(storage)).Run();}
   catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}
+}
+void IndexOriginalEvaluationDemand(RecoveryFlow& flow, TreeCheckBudget& budget) {
+  std::vector<std::uint8_t>{}.swap(flow.original_evaluation_demand);
+  bool required = false;
+  for (const auto point : flow.original_exception_evaluations) {
+    budget.Step();
+    if (point) { required = true; break; }
+  }
+  if (!required) return;
+  auto& expressions = flow.original_evaluation_demand;
+  budget.Array(expressions, flow.expressions.size());
+  RecoveryScratch memory(budget);
+  std::pmr::vector<std::uint8_t> points(flow.events.size(), 0, &memory);
+  budget.Step(points.size());
+  for (const auto point : flow.original_exception_evaluations) {
+    budget.Step();
+    if (!point) continue;
+    RequireTree(point->value < points.size(), TreeStructureError::kOwnership);
+    points[point->value] = 1;
+    if (const auto expression = flow.events[point->value].expression) {
+      RequireTree(expression->value < expressions.size(), TreeStructureError::kOwnership);
+      expressions[expression->value] = 1;
+    }
+  }
+  // A Before port can precede the event that reads the input. Resolve the
+  // actual expression owner once for every consumer of the current flow.
+  for (std::size_t i = 0; i < flow.actions.size(); ++i) {
+    budget.Step();
+    if (!flow.actions[i]) continue;
+    const auto point = flow.actions[i]->before;
+    RequireTree(point.value < points.size() && i < expressions.size(), TreeStructureError::kOwnership);
+    if (points[point.value]) expressions[i] = 1;
+  }
 }
 FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const FunctionTree& tree,
     const FlowEvent& event,FlowEffectInput input) {

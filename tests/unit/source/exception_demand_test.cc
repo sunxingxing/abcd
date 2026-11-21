@@ -1,6 +1,7 @@
 #include "../../../src/source/flow_liveness.h"
 #include "../../../src/source/flow_statements.h"
 #include "../../../src/source/definition_elision.h"
+#include "../../../src/source/tree_checks.h"
 #include <cstdlib>
 #include <iostream>
 #include <source_location>
@@ -47,6 +48,10 @@ int main() {
           case 5:f.original_exceptions.push_back(FlowExcludedResourceFailure{});break;
         }
       }
+      TreeCheckBudget index({});
+      IndexOriginalEvaluationDemand(f,index);
+      Check(f.original_evaluation_demand.empty()==(kind==5));
+      for(auto value:f.original_evaluation_demand)Check(value);
       const auto demand=std::get<FlowDemand>(AnalyzeFlowDemand(f));
       for(auto value:demand.retained)Check(bool(value)==(kind!=5));
       for(auto value:demand.definitions)Check(bool(value)==(kind!=5));
@@ -64,6 +69,7 @@ int main() {
       Check(std::get<TreeStructureError>(AnalyzeFlowDemand(f,{demand.allocated_bytes-1,demand.work}))==TreeStructureError::kResourceLimit);
       if(kind==0){if(count==400||count==800)Check(demand.work<3*previous);previous=demand.work;}
       f.original_exception_evaluations.clear();
+      TreeCheckBudget cleared({});IndexOriginalEvaluationDemand(f,cleared);
       const auto without_occurrences=std::get<FlowDemand>(AnalyzeFlowDemand(f));
       for(auto value:without_occurrences.retained)Check(!value);
     }

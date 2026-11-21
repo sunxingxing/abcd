@@ -680,6 +680,9 @@ struct RecoveryFlow {
   // Conditional exclusion alone does not require a retained evaluation; only
   // a proof that explicitly consumes its actual action publishes a root here.
   std::vector<std::optional<FlowPoint>> original_exception_evaluations;
+  // Source expressions that own those evaluation points. Shared by expression
+  // cleanup and discarded-region demand, independently of throw feasibility.
+  std::vector<std::uint8_t> original_evaluation_demand; // ExprId indexed.
   // Raw values whose syntax holds the private Hole-or-wrapper transport.
   // Their scalar bytecode domain cannot refine this source projection.
   std::vector<std::uint8_t> carried_opaque_values;
@@ -819,6 +822,7 @@ struct FlowBindingNames {
 // owned by the same preparation budget. No facts survive; only capacity does.
 [[nodiscard]] std::variant<RecoveryFlow, TreeStructureError> BuildRecoveryFlow(
     const FunctionTree&, LegacyFlowProjection, analysis::SemanticBudget = {},RecoveryFlow storage = {});
+void IndexOriginalEvaluationDemand(RecoveryFlow&, TreeCheckBudget&);
 // Read-only facts for one projection. A worklist may query one changed event
 // without mutating graph links, discarded groups, or another analysis product.
 struct FlowEffectInput {
