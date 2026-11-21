@@ -887,13 +887,22 @@
   的两类位置表均为空。42 项定向 CTest 通过。
 - 实际执行产物时，`deflate` 在 `tr_static_init` 给没有局部声明的
   `$value19` 写入，命中模块中的同名 `const` 并抛出 TypeError。该记录
-  已解除资源拒绝，语义验收仍待完成。后续定向检查第 640 至 719 条得到
+  已解除资源拒绝，语义验收仍待完成。语法阶段发现 `for` 初始化前缀
+  无法形成声明后移除了迁移位置的声明，原声明已在更早的事务中省略。
+  `inflate_fast` 的 `$value74` 和 `$value94` 也经过了相同路径。仅隔离
+  第一处错误后，Node 行为验证在 `$value74` 处触发 ReferenceError。
+  临时恢复原声明的程序仍触发了投影不变量，须让候选分析和最终打印
+  共同消费实际的声明位置。
+- 后续定向检查第 640 至 719 条得到
   77 份完整源码和三条路线拒绝。最早是第 687 条（3900664），方法 3900934
-  的两次数组展开之间还有原始求值动作，展开证明报告 `kOrder`。修复顺序
-  继续以第 586 条的现有运行错误为先。
+  的数组初始化证明在 PC 44 的长度读取后要求下一步到 PC 98，原始正常
+  路径先经过 PC 48 的词法读取，因此报告 `kOrder`。处理顺序仍以第 586 条
+  的运行错误为先。
 - 证据见 `ordered-560-639/586-tree-lifetimes/` 的 `baseline.log`、
   `assembly.jsonl`、`handoff.jsonl`、`prefix-comparison.log`、
-  `tests-validation.log` 和 `pako-runtime.log`。
+  `tests-validation.log` 和 `pako-runtime.log`，排查见相邻 `586-binding/`
+  的 `trace-two.log`、`isolated-runtime-probe.log` 和
+  `ordered-640-719/687-array-order/typed-route.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
