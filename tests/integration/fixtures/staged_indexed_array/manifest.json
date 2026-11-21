@@ -8,6 +8,17 @@
   ],
   "hashes": {
     "arrays.js": "839f7104b2b9cbce327c1d054bdc044fde8f1a6d4ac91198ad270dfa29301e42",
-    "arrays.abc": "fd0288c5389ccd229988775b698147690feccac4da20f2da4ec0e65e5b5710b4"
-  }
+    "arrays.abc": "fd0288c5389ccd229988775b698147690feccac4da20f2da4ec0e65e5b5710b4",
+    "postfix_index.js": "a5708bd16711d84a92f4d30f0b111ee5c18bf6b14ec9f200f6d23f587c178b92",
+    "postfix_index-O0.abc": "90702a5bad77e42ab04518c50398c68d7b8be4e77efb20b676f7a702a68ad4ab",
+    "postfix_index-O2.abc": "6c91d4b3c5bc1ff4615d7fef89fb113c297dc8c0f08e70ec26526c5d657ca45e"
+  },
+  "postfix_options": [
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=postfix_index",
+    "--source-file=postfix_index.js",
+    "--opt-level=0|2"
+  ]
 }

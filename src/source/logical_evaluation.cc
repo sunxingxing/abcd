@@ -11,6 +11,7 @@
 #include "module_evaluation.h"
 #include "reference_arguments.h"
 #include <bit>
+#include <limits>
 #include "../analysis/value_flow.h"
 
 namespace abcd::source {
@@ -1894,26 +1895,168 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   construction_dependencies.reset();
   BuildJointReferences(graph,plan,budget,local_domains);
 }
+namespace {
+// LiteralPlan has already checked the dense own-index equations and the full
+// activation lifetime, including observations via copies, phis and exceptions.
+// The original allocation and private own definitions can be represented by
+// one native array literal at completion. Retain independent operand roots at
+// their original sites, so a shared coercion or update need not be moved or
+// evaluated again. Normal source has no selected handlers at these events.
+std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
+    const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  std::vector<std::optional<OpId>> definitions;
+  if (plan.flow != EvaluationFlow::kNormal || !plan.literals) return definitions;
+  const auto candidate = [&](const ObjectInit& object) {
+    const auto& placement = plan.operations[object.allocation.value];
+    return object.indexed_first && placement.kind == EvaluationKind::kRoot &&
+        placement.temporary && !placement.consumer;
+  };
+  bool any = false;
+  for (const auto& object : plan.literals->objects) {
+    budget.Step(); any |= candidate(object);
+  }
+  if (!any) return definitions;
+
+  const auto retained = budget.ActiveBytes();
+  std::vector<std::optional<OpId>> completed;
+  std::vector<std::uint8_t> caught;
+  budget.Array(completed, graph.ops.size());
+  budget.Array(caught, graph.ops.size());
+  for (const auto& object : plan.literals->objects) {
+    budget.Step();
+    if (object.indexed_first)
+      completed[object.allocation.value] = plan.literals->definitions[object.first + object.count - 1];
+  }
+  for (const auto& exit : graph.exceptional_exits) {
+    budget.Step();
+    if (exit.handler) caught[exit.op.value] = 1;
+  }
+  auto checked = VerifyValueFlow(graph, budget.Remaining());
+  if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
+    if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
+    if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
+    throw EvaluationError::kInvalidGraph;
+  }
+  const auto& flow = std::get<ValueFlowProof>(checked);
+  budget.Admit(flow.allocated_bytes, 1); budget.Step(flow.work);
+  constexpr auto kMaximumArrayLength = std::numeric_limits<std::uint32_t>::max();
+  const auto earlier = [&](OpId before, const ValueOp& after) {
+    const auto& first = graph.ops[before.value];
+    return flow.dominators.Dominates({first.block.value}, {after.block.value}) &&
+        (first.block != after.block || first.order < after.order);
+  };
+  for (const auto& object : plan.literals->objects) {
+    budget.Step();
+    if (!candidate(object) || caught[object.allocation.value] ||
+        graph.ops[object.allocation.value].exceptional != ExceptionalCompletion::kImpossible) continue;
+    const auto last = *completed[object.allocation.value];
+    const auto& commit = graph.ops[last.value];
+    bool valid = true;
+    auto prior = object.allocation;
+    for (std::uint32_t i = 0; i < object.count; ++i) {
+      budget.Step();
+      const auto& step = plan.literals->indexed_commits[*object.indexed_first + i];
+      const auto id = step.operation;
+      if (caught[id.value] || step.after.offset > kMaximumArrayLength ||
+          !earlier(prior, graph.ops[id.value])) { valid = false; break; }
+      prior = id;
+      const auto operand = ResolveEvaluationOperand(plan, graph.uses[step.value->value].operand);
+      const auto* value = std::get_if<ValueId>(&operand);
+      if (!value) continue;
+      if (!ValueAvailableAt(graph, flow.dominators, *value, commit.block, commit.order)) {
+        valid = false; break;
+      }
+      if (const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin)) {
+        const auto& placement = plan.operations[result->op.value];
+        bool saved = placement.kind == EvaluationKind::kRoot;
+        if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer &&
+            placement.consumer->value < graph.uses.size()) {
+          // The snapshot proof owns the assignment at its first operand use.
+          // Here that consumer must still be an independent preceding root.
+          const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
+          saved = owner && owner->value < graph.ops.size() &&
+              plan.operations[owner->value].kind == EvaluationKind::kRoot &&
+              !IsStagedLiteral(&*plan.literals, *owner) && earlier(*owner, commit);
+        }
+        if (!saved || !placement.temporary ||
+            (completed[result->op.value] && !earlier(*completed[result->op.value], commit))) {
+          valid = false; break;
+        }
+      }
+    }
+    if (!valid) continue;
+    if (definitions.empty()) budget.Array(definitions, graph.ops.size());
+    for (std::uint32_t i = 0; i < object.count; ++i) {
+      budget.Step();
+      definitions[plan.literals->definitions[object.first + i].value] = object.allocation;
+    }
+  }
+  budget.Release(budget.ActiveBytes() - retained - definitions.capacity() * sizeof(definitions.front()));
+  return definitions;
+}
+}  // namespace
+
+void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  plan.retained_array_definitions = IndexRetainedArrayCommits(graph, plan, budget);
+  if (plan.retained_array_definitions.empty()) return;
+  if (plan.logical_objects.empty()) budget.Array(plan.logical_objects, graph.ops.size());
+  for (const auto& object : plan.literals->objects) {
+    budget.Step();
+    const auto last = plan.literals->definitions[object.first + object.count - 1];
+    if (RetainedArrayOwner(plan, last) != object.allocation) continue;
+    Require(!plan.logical_objects[object.allocation.value]);
+    plan.logical_objects[object.allocation.value] = last;
+    for (std::uint32_t i = 0; i < object.count; ++i) {
+      budget.Step();
+      plan.operations[plan.literals->definitions[object.first + i].value] =
+          {EvaluationKind::kInitializer, {}, {}};
+    }
+  }
+}
+
 void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   EvaluationEvidence witness; witness.obligation = EvaluationObligation::kLogicalInput;
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
   VerifyPredicateSnapshots(graph, plan, budget);
   if (plan.flow == EvaluationFlow::kPhased) {
-    Require(plan.local_joint_values.empty() && plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() && plan.construction_branches.empty());
+    Require(plan.local_joint_values.empty() && plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() &&
+        plan.construction_branches.empty() && plan.retained_array_definitions.empty());
     VerifyPhaseSelectionOperands(graph, plan, budget);
     VerifyPhasedObjectOperands(graph, plan, budget); return;
   }
   Require(plan.phase_selections.empty() && plan.phase_transports.empty() && plan.phase_prefixes.empty() && plan.phase_references.empty() && plan.phase_children.empty() && plan.phase_compositions.empty());
   Require(plan.logical_objects.empty() || plan.logical_objects.size() == graph.ops.size());
+  {
+    const auto active = budget.ActiveBytes();
+    const auto definitions = IndexRetainedArrayCommits(graph, plan, budget);
+    Require(definitions == plan.retained_array_definitions);
+    for (std::size_t i = 0; i < definitions.size(); ++i) {
+      budget.Step();
+      const auto owner = definitions[i];
+      if (owner) Require(!plan.logical_objects.empty() && plan.logical_objects[owner->value] &&
+          plan.operations[i] == OpEvaluation{EvaluationKind::kInitializer, {}, {}});
+    }
+    if (!definitions.empty())
+      for (const auto& object : plan.literals->objects) {
+        budget.Step();
+        const auto last = plan.literals->definitions[object.first + object.count - 1];
+        if (definitions[last.value] == object.allocation)
+          Require(plan.logical_objects[object.allocation.value] == last);
+      }
+    budget.Release(budget.ActiveBytes() - active);
+  }
   Require(plan.logical_values.empty() || (plan.flow == EvaluationFlow::kNormal && plan.logical_values.size() == graph.values.size()));
   if (plan.logical_values.empty()) {
-    Require(plan.local_joint_values.empty() && plan.construction_branches.empty() && plan.logical_objects.empty() && plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() && plan.saved_selections.empty());
+    Require(plan.local_joint_values.empty() && plan.construction_branches.empty() && plan.logical_reference_routes.empty() &&
+        plan.joint_selection_uses.empty() && plan.saved_selections.empty());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kLogicalCoverage); Require(plan.operations[i].kind != EvaluationKind::kLogicalValue &&
+      budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
+      witness = EvaluationAt(graph, plan, id, EvaluationObligation::kLogicalCoverage);
+      Require((plan.logical_objects.empty() || !plan.logical_objects[i] || RetainedArrayAllocation(plan, id)) &&
+          plan.operations[i].kind != EvaluationKind::kLogicalValue &&
           !(plan.operations[i].kind == EvaluationKind::kInitializer &&
-            IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, OpId{static_cast<std::uint32_t>(i)})) &&
-          !FieldValue(graph, plan, OpId{static_cast<std::uint32_t>(i)}) &&
-          !CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(i)}));
+            IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) && !RetainedArrayOwner(plan, id)) &&
+          !FieldValue(graph, plan, id) && !CrossLogicalInline(graph, plan, id));
     }
     return;
   }
@@ -2127,10 +2270,13 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     witness.logical_coverage = LogicalCoverageEvidence{LogicalCoverageCheck::kConsumedEvent,
         {}, {}, {}, true, consumed[i] != 0};
     if (!plan.logical_objects.empty() && plan.logical_objects[i]) {
-      Require(objects[i] && consumed[i] && plan.logical_objects[i]->value < graph.ops.size() && consumed[plan.logical_objects[i]->value]);
+      const OpId id{static_cast<std::uint32_t>(i)};
+      Require(RetainedArrayAllocation(plan, id) ||
+          (objects[i] && consumed[i] && plan.logical_objects[i]->value < graph.ops.size() && consumed[plan.logical_objects[i]->value]));
     }
     if (IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, OpId{static_cast<std::uint32_t>(i)}) &&
-        plan.operations[i].kind == EvaluationKind::kInitializer) Require(consumed[i]);
+        plan.operations[i].kind == EvaluationKind::kInitializer &&
+        !RetainedArrayOwner(plan, OpId{static_cast<std::uint32_t>(i)})) Require(consumed[i]);
     if (plan.operations[i].kind == EvaluationKind::kLogicalValue ||
         FieldValue(graph, plan, OpId{static_cast<std::uint32_t>(i)}) || CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(i)})) Require(consumed[i]);
   }

@@ -30,6 +30,7 @@ void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPla
 // choices are checked by independent forward interval equations; the original
 // local forest, conditional arms and all incoming copies remain checked too.
 void BuildLogicalValues(const analysis::ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget);
+void BuildRetainedArrayCommits(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget);
 void BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 void BuildComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);

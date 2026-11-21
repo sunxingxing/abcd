@@ -442,10 +442,16 @@ bool ReferenceReceiver(const analysis::ValueProgram& graph, analysis::UseId use,
 // expression. Subtrees stay within their property interval and preserve
 // operand order. Name globals retain their actual read site and lexical
 // destination; var/object-global lookups, catch snapshots and escapes refuse.
+struct ArrayStaging {
+  std::vector<std::uint8_t> allocations;
+  std::uint64_t work = 0;
+};
+
 void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const std::vector<std::optional<analysis::OpId>>& owners, LiteralBudget& budget, Guards guards, Guards projected,
     const LiteralPath& path, const EvaluationPlan* evaluation,
-    std::span<const std::uint8_t> initialized_receivers, EvaluationInputSite* failure, SourceContract contract) {
+    std::span<const std::uint8_t> initialized_receivers, EvaluationInputSite* failure, SourceContract contract,
+    ArrayStaging* staging) {
   if (plan.nested.empty()) return;
   Require(plan.nested.size() == graph.ops.size(), Error::kFlow);
   std::vector<std::optional<analysis::OpId>> ends;
@@ -507,11 +513,23 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
     if (!result || !plan.nested[result->op.value]) continue;
     const auto i = result->op.value; const analysis::UseId at{static_cast<std::uint32_t>(u)};
-    Require(at == *plan.nested[i] ||
+    if (at == *plan.nested[i] ||
         (user && plan.nested[user->value] && ReferenceReceiver(graph, at, path)) ||
         (user && i < guards.size() && guards[i] == *user) ||
-        (user && owners[user->value] == result->op && at == graph.ops[user->value].first_use), Error::kObserved);
+        (user && owners[user->value] == result->op && at == graph.ops[user->value].first_use)) continue;
+    const auto container = value_owners[i];
+    // Existing native plans keep first preference. When the exact use census
+    // detects an observation outside a standalone array, leave that array's
+    // operand expression and own-index definitions at their original sites.
+    if (!staging || !container || plan.nested[container->value] ||
+        !std::holds_alternative<analysis::ValueArrayAllocation>(graph.ops[container->value].operation)) {
+      if (staging) staging->allocations = {};
+      throw Error::kObserved;
+    }
+    if (staging->allocations.empty()) budget.Size(staging->allocations, graph.ops.size());
+    staging->allocations[container->value] = 1;
   }
+  if (staging && !staging->allocations.empty()) throw Error::kObserved;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (!plan.nested[i] || Aggregate(graph.ops[i].operation)) continue;
     const auto& op = graph.ops[i];
@@ -845,9 +863,10 @@ struct FieldOwner { analysis::OpId allocation; analysis::OpId definition; };
 std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     const analysis::ValueProgram& graph, const LiteralPlan& plan, const EvaluationPlan* evaluation,
     analysis::SemanticBudget allowance, Guards guards, Guards projected,
-    std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract) {
+    std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure,
+    SourceContract contract, ArrayStaging* staging = nullptr) {
+  LiteralBudget budget(allowance);
   try {
-    LiteralBudget budget(allowance);
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
     const auto dominators = Flow(graph, budget, evaluation, cells);
     Require(guards.empty() || guards.size() == graph.ops.size(), Error::kDefinition);
@@ -985,7 +1004,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     }
     VerifyStaged(graph, plan, owners, budget, path, failure);
     const auto initialized_receivers = InitializedReceiverChecks(graph, receiver_guards, budget, evaluation);
-    VerifyNesting(graph, plan, owners, budget, guards, projected, path, evaluation, initialized_receivers, failure, contract);
+    VerifyNesting(graph, plan, owners, budget, guards, projected, path, evaluation, initialized_receivers, failure, contract, staging);
     {
       std::vector<std::optional<std::size_t>> objects;
       budget.Size(objects, graph.values.size());
@@ -1012,7 +1031,9 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
       }
       return budget.Work();
     }
-  } catch (Error error) { return error;
+  } catch (Error error) {
+    if (staging && !staging->allocations.empty()) staging->work = budget.Work();
+    return error;
   } catch (EvaluationError error) {
     return error == EvaluationError::kResourceLimit ? Error::kResourceLimit :
         error == EvaluationError::kWorkLimit ? Error::kWorkLimit : Error::kFlow;
@@ -1023,7 +1044,8 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
 std::variant<LiteralPlan, LiteralError> BuildLiterals(
     const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, analysis::SemanticBudget allowance, Guards guards, Guards projected,
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract,
-    std::span<const std::optional<std::uint32_t>> buffers) {
+    std::span<const std::optional<std::uint32_t>> buffers, ArrayStaging* staging = nullptr,
+    std::span<const std::uint8_t> staged_arrays = {}) {
   try {
     LiteralBudget budget(allowance);
     LiteralPlan staged_buffers;
@@ -1081,6 +1103,8 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         budget.Step(); const auto id = plan.definitions[object.first + p];
         if (!path.NativeBefore(object.allocation, graph.ops[id.value])) object.form = LiteralForm::kStatements;
       }
+      if (!staged_arrays.empty() && staged_arrays[object.allocation.value])
+        object.form = LiteralForm::kStatements;
       if (object.form == LiteralForm::kStatements) {
         if (plan.staged.empty()) budget.Size(plan.staged, graph.ops.size());
         for (std::uint32_t p = 0; p < object.count; ++p) { budget.Step(); plan.staged[plan.definitions[object.first + p].value] = 1; }
@@ -1168,8 +1192,11 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         }
       }
     }
-    const auto verified = VerifyLiterals(graph, plan, evaluation, budget.Remaining(), guards, projected, receiver_guards, cells, failure, contract);
-    if (const auto* error = std::get_if<Error>(&verified)) return *error;
+    const auto verified = VerifyLiterals(graph, plan, evaluation, budget.Remaining(), guards, projected, receiver_guards, cells, failure, contract, staging);
+    if (const auto* error = std::get_if<Error>(&verified)) {
+      if (staging && !staging->allocations.empty()) staging->work += budget.Work();
+      return *error;
+    }
     budget.Step(std::get<std::uint64_t>(verified));
     plan.allocated_bytes =
         sizeof(plan) + plan.objects.capacity() * sizeof(ObjectInit) +
@@ -1192,7 +1219,20 @@ std::variant<LiteralPlan, LiteralError> BuildLiteralPlan(
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract,
     std::span<const std::optional<std::uint32_t>> buffers) {
   if (failure) *failure = {};
-  return BuildLiterals(graph, nullptr, budget, guards, projected, receiver_guards, cells, failure, contract, buffers);
+  ArrayStaging staging;
+  auto original = BuildLiterals(graph, nullptr, budget, guards, projected, receiver_guards, cells, failure, contract, buffers, &staging);
+  const auto* error = std::get_if<LiteralError>(&original);
+  if (!error || *error != LiteralError::kObserved || staging.allocations.empty()) return original;
+  const auto occupied = staging.allocations.capacity() * sizeof(std::uint8_t);
+  if (occupied > budget.bytes) return LiteralError::kResourceLimit;
+  if (staging.work > budget.work) return LiteralError::kWorkLimit;
+  budget.bytes -= occupied;
+  budget.work -= staging.work;
+  if (failure) *failure = {};
+  auto alternative = BuildLiterals(graph, nullptr, budget, guards, projected, receiver_guards,
+      cells, failure, contract, buffers, nullptr, staging.allocations);
+  if (auto* plan = std::get_if<LiteralPlan>(&alternative)) plan->work += staging.work;
+  return alternative;
 }
 std::variant<std::uint64_t, LiteralError> VerifyLiteralPlan(
     const analysis::ValueProgram& graph, const LiteralPlan& plan, analysis::SemanticBudget budget, Guards guards, Guards projected,
