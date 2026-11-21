@@ -220,27 +220,6 @@ class FlowCheck {
       budget_.Array(flow_.for_of->exhaustion_scopes,iteration_->loops.size());
       budget_.Array(flow_.for_of->break_scopes,iteration_->exit_copies.routes.size());
       budget_.Array(flow_.for_of->exit_skips,iteration_->exit_copies.routes.size());
-      // An inner loop's exhausted edge may jump straight to the enclosing
-      // loop's header: native fallthrough, spelled here as that loop's continue.
-      std::vector<std::uint8_t> exhausted_edges;
-      budget_.Array(exhausted_edges,graph_.edges.size());
-      for(const auto& loop:iteration_->loops){budget_.Step();if(loop.exhausted.value<exhausted_edges.size())exhausted_edges[loop.exhausted.value]=1;}
-      for(std::size_t n=flow_.first_control.value;n<control_.nodes.size();++n) {
-        budget_.Step();const auto& node=control_.nodes[n];
-        if(std::holds_alternative<IteratorScopeControl>(node.synthetic))flow_.for_of->controls[n-flow_.first_control.value]=EnumerationControl::kLoop;
-        else if(const auto* wrapper=std::get_if<LoopControl>(&node.synthetic)) {
-          if(iteration_->wrappers[wrapper->loop.value])flow_.for_of->controls[n-flow_.first_control.value]=EnumerationControl::kLoop;
-        } else if(const auto* transfer=std::get_if<LoopTransfer>(&node.synthetic)) {
-          const auto native=iteration_->wrappers[transfer->loop.value];const auto* edge=std::get_if<analysis::EdgeId>(&transfer->source);
-          if(native && edge && transfer->kind==LoopTransferKind::kBreak && exceptions_->control.arcs[edge->value].edge==iteration_->loops[*native].exhausted)
-            flow_.for_of->controls[n-flow_.first_control.value]=EnumerationControl::kExhausted;
-          else if(edge && transfer->kind==LoopTransferKind::kContinue) {
-            const auto arc=exceptions_->control.arcs[edge->value].edge;
-            if(arc && arc->value<exhausted_edges.size() && exhausted_edges[arc->value])
-              flow_.for_of->controls[n-flow_.first_control.value]=EnumerationControl::kExhausted;
-          }
-        }
-      }
     }
     if (evaluation_.cells && (!evaluation_.cells->deferred.empty() || has_carried)) {
       Require(evaluation_.cells->environments != nullptr, Error::kEvaluation);
@@ -299,18 +278,6 @@ class FlowCheck {
       budget_.Array(enumeration_scopes_, enumeration_->loops.size());
       budget_.Array(flow_.enumerations, enumeration_->loops.size());
       budget_.Array(flow_.enumeration_controls,flow_.controls.size());
-      for(std::size_t n=flow_.first_control.value;n<control_.nodes.size();++n) {
-        budget_.Step(); const auto& node=control_.nodes[n];
-        if(const auto* loop=std::get_if<LoopControl>(&node.synthetic)) {
-          if(enumeration_->wrappers[loop->loop.value])flow_.enumeration_controls[n-flow_.first_control.value]=EnumerationControl::kLoop;
-        } else if(const auto* transfer=std::get_if<LoopTransfer>(&node.synthetic)) {
-          const auto native=enumeration_->wrappers[transfer->loop.value];
-          const auto* edge=std::get_if<analysis::EdgeId>(&transfer->source);
-          if(native && edge && transfer->kind==LoopTransferKind::kBreak &&
-              exceptions_->control.arcs[edge->value].edge==evaluation_.for_in->loops[*native].done_edge)
-            flow_.enumeration_controls[n-flow_.first_control.value]=EnumerationControl::kExhausted;
-        }
-      }
     }
     edges_.emplace(graph_, evaluation_, tree_, flow_, declared_, assigned_, budget_, sequences_,
         iteration_ ? &iteration_->exit_copies : nullptr);
@@ -428,6 +395,7 @@ class FlowCheck {
                 enumeration_scopes_[i] == block.scope, Error::kSequence);
             if (enumeration_->loops[i].exhaustion_only) edges_->Consume(evaluation_.for_in->loops[i].done_edge, block, child);
             const auto offset = cursor->value - flow_.first_control.value;
+            flow_.enumeration_controls[offset] = EnumerationControl::kLoop;
             flow_.controls[offset] = tree_.statements[statement.value].origin; flow_.control_statements[offset] = statement;
             Require(pending < tasks_.size(), Error::kResourceLimit);
             tasks_[pending++] = {control_.loops[wrapper->loop.value].body, syntax.body, 0};
@@ -456,11 +424,21 @@ class FlowCheck {
         if (!node.arms) NormalEdges(source, block, child);
         if(iteration_ && predicate) {
           const auto member=evaluation_.for_of->operations[predicate->value];
-          if(member && member->role==ForOfRole::kDecision){cursor=iteration_->loops[member->protocol.value].body;continue;}
+          if (member && member->role == ForOfRole::kDecision) {
+            const auto& loop = iteration_->loops[member->protocol.value];
+            RecordNativeExhaustion(node, loop.exhausted, flow_.for_of->controls);
+            cursor = loop.body;
+            continue;
+          }
         }
         if (enumeration_ && predicate) {
           const auto member = evaluation_.for_in->operations[predicate->value];
-          if (member && member->role == ForInRole::kDecision) { cursor = enumeration_->loops[member->loop].body; continue; }
+          if (member && member->role == ForInRole::kDecision) {
+            RecordNativeExhaustion(node, evaluation_.for_in->loops[member->loop].done_edge,
+                flow_.enumeration_controls);
+            cursor = enumeration_->loops[member->loop].body;
+            continue;
+          }
         }
         cursor = enumeration_ && enumeration_->continuations[cursor->value] ? enumeration_->continuations[cursor->value]->next : node.next;
       }
@@ -2061,8 +2039,32 @@ class FlowCheck {
     const auto offset=control.value-flow_.first_control.value;
     flow_.controls[offset]=node.origin;
     flow_.control_statements[offset]=statement;
+    flow_.for_of->controls[offset] = EnumerationControl::kLoop;
     Require(pending<tasks_.size(),Error::kResourceLimit);
     tasks_[pending++]={body,syntax->body,0};
+  }
+  void RecordNativeExhaustion(const ControlNode& decision, analysis::EdgeId edge,
+      std::span<std::optional<EnumerationControl>> controls) {
+    budget_.Step();
+    Require(decision.arms && edge.value < graph_.edges.size(), Error::kControl);
+    const auto kind = graph_.edges[edge.value].kind;
+    Require(kind == analysis::FlowEdgeKind::kTaken || kind == analysis::FlowEdgeKind::kFallthrough,
+        Error::kControl);
+    const auto arm = kind == analysis::FlowEdgeKind::kTaken ? decision.arms->taken : decision.arms->fallthrough;
+    if (!arm) return;
+    const auto* transfer = std::get_if<LoopTransfer>(&control_.nodes[arm->value].synthetic);
+    if (!transfer) return;
+    // The native loop takes the exhausted arm implicitly. It can leave the
+    // current loop or re-enter an enclosing loop. Attribute only this arm's
+    // transfer to exhaustion; explicit jumps in the body still own syntax.
+    const auto* source = std::get_if<analysis::EdgeId>(&transfer->source);
+    Require(source && source->value < exceptions_->control.arcs.size() &&
+        exceptions_->control.arcs[source->value].edge == edge &&
+        arm->value >= flow_.first_control.value && arm->value - flow_.first_control.value < controls.size(),
+        Error::kControl);
+    auto& owner = controls[arm->value - flow_.first_control.value];
+    Require(!owner, Error::kControl);
+    owner = EnumerationControl::kExhausted;
   }
   void Enumeration(analysis::OpId id, const BlockStmt& block, std::uint32_t& child, bool commit) {
     const auto member = *evaluation_.for_in->operations[id.value];

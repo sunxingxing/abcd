@@ -742,6 +742,26 @@
   和 `582-probe/` 的 `observer-baseline.log`、`capture-probed.log`、`oracle.log`、
   `contexts-oracle.log`、`commit-tests.log`、`class-scale-baseline/result.log`。
 
+## 第 586 条的原生枚举耗尽与外层续接（2026-11-21）
+
+- `pako.esm` 的 `assign`（3855136）内层 `for…in` 耗尽边直接回到
+  外层循环头。原树已用自然续接表达此边，来源校验只认识属于内层循环的
+  合成 `break`。实编译的 O2 嵌套循环、条件体、外层抛错、嵌套枚举、
+  显式 `break` 以及外层具名 `continue` 六个原拒绝均恢复。
+- 两种原生枚举从同一树流校验发布来源归属。按已证明的原始耗尽边找到
+  不会遍历的分支，只认领原边相同的合成跳转。普通显式跳转继续核对目标、
+  源位置及对应树语句。每个耗尽点常数工作，无新增边扫描或边索引。
+- 新增 O0/O2 源码回归比较 200 个 Node 执行轨迹，含零次枚举、空组、
+  跳过或中止、外层尾部、采集/回调异常和原生迭代器关闭。该用例在基线
+  的 O2 来源校验失败。相关 31 项 CTest 中 19 项通过，另 12 项在基线与
+  候选均触发 `for_of_iteration_test.cc:201` 的已有转发变异断言。
+- 前 639 条仍为 595 份完整源码，源码和两类位置表逐字节一致，
+  589 份 mjs 通过语法检查。唯一改变的记录是第 586 条，后续首次拒绝为
+  `inflate_fast`（3856844）的 `ControlError::kLoopExits`。
+  证据位于 `ordered-560-639/586-exhaustion639-comparison.log` 和
+  `586-probe/` 的 `flow-big-record.log`、`for-in-more-candidate.log`、
+  `fixture-red.log`、`commit-tests.log`、`baseline-native.log`。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的

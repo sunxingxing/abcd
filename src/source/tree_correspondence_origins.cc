@@ -81,7 +81,7 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
         RequireMeaning(flow.control_statements[c].value<tree.statements.size() && origin.value<graph.origins.size() &&
             std::holds_alternative<ForInStmt>(tree.statements[flow.control_statements[c].value].statement),Error::kOrigin);
       }
-      continue; // Original done edge is the native exhausted port, not a fake break statement.
+      continue; // Native exhaustion owns its verified decision arm's implicit transfer.
     }
     // One physical jump can be both an inner loop's exit and the enclosing
     // loop's continuation, so an edge origin may back two control nodes.
