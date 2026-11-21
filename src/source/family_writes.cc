@@ -53,6 +53,7 @@ class WriteCheck {
       }, inputs_);
       Require(tree.owner == owner && tree.value_revision == graph.revision && tree.cfg_revision == graph.cfg_revision &&
           flow.value_revision == graph.revision && flow.cfg_revision == graph.cfg_revision, Error::kOwner);
+      CarriedRenewalInput(flow, graph);
       offsets_[i] = sites;
       const auto size = Instructions(source).size();
       Require(size <= std::numeric_limits<std::size_t>::max() - sites, Error::kResourceLimit);
@@ -80,13 +81,17 @@ class WriteCheck {
         Step(std::get<std::uint64_t>(original));
       }
       const ClassCaptureAnchor anchor{external_->parent.creation, external_->owner};
-      const auto aliases = VerifyCaptureTree(cells, external_->parent.tree,
-          {trees_.members[0].tree, trees_.members[0].flow}, left_, &anchor);
+      const auto& outside = external_->parent.tree;
+      CarriedRenewalInput(outside.flow, external_->creator.Graph());
+      const auto& member = trees_.members[0];
+      const CaptureTree destination{member.tree, member.flow, member.carried};
+      const auto aliases = VerifyCaptureTree(cells, outside, destination, left_, &anchor);
       if (const auto* error = std::get_if<CaptureTreeError>(&aliases))
         Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
             *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
       Step(std::get<std::uint64_t>(aliases));
-    }
+      CarriedEdge(cells, outside, destination, &anchor);
+    } else Require(trees_.members[0].carried.empty(), Error::kCapture);
     std::visit([&](auto input) { ClosedRoot(input); }, root.function);
     Array(barriers_, sites); Array(signature_, sites); Array(methods_, sites);
     for (std::size_t i = 0; i < count; ++i) {
@@ -132,12 +137,19 @@ class WriteCheck {
           Fail(*error == CaptureCellError::kResourceLimit ? Error::kResourceLimit :
               *error == CaptureCellError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
         Step(std::get<std::uint64_t>(checked));
-        const auto captured = VerifyCaptureTree(*target.incoming,
-            {trees_.members[p].tree, trees_.members[p].flow}, {target.tree, target.flow}, left_);
+        const auto& outer = trees_.members[p];
+        const CaptureTree parent_tree{outer.tree, outer.flow, outer.carried};
+        const CaptureTree child_tree{target.tree, target.flow, target.carried};
+        const auto captured = VerifyCaptureTree(*target.incoming, parent_tree, child_tree, left_);
         if (const auto* error = std::get_if<CaptureTreeError>(&captured))
           Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
               *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-        Step(std::get<std::uint64_t>(captured)); ++facts_.creations;
+        Step(std::get<std::uint64_t>(captured));
+        // Parent edges have already been checked in this preorder. The raw
+        // store census later in this member checks each actual assignment or
+        // update against its original captured address and this final alias.
+        CarriedEdge(*target.incoming, parent_tree, child_tree);
+        ++facts_.creations;
       }
       for (const auto& object : source.objects) {
         Step(); std::uint32_t methods = 0; bool descriptors = false;
@@ -506,6 +518,23 @@ class WriteCheck {
           std::holds_alternative<analysis::BufferedArrayCreation>(op))
         Consume(owner, {static_cast<std::uint32_t>(i)});
     }
+  }
+  void CarriedRenewalInput(const TreeFlow& flow, const analysis::ValueProgram& graph) const {
+    const auto* original = flow.original ? flow.original->environment_renewal.get() : nullptr;
+    const auto* input = graph.environment_renewal.get();
+    if ((input && !input->proof.carries.empty()) ||
+        (original && !original->proof.carries.empty()))
+      Require(original == input, Error::kCapture);
+  }
+  void CarriedEdge(const CaptureCells& cells, CaptureTree parent, CaptureTree child,
+                   const ClassCaptureAnchor* anchor = nullptr) {
+    const auto checked = VerifyCarriedCaptures(cells, parent, child, left_, anchor);
+    if (const auto* error = std::get_if<CaptureTreeError>(&checked))
+      Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
+          *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
+    const auto& cost = std::get<TreeStorage>(checked);
+    Admit(cost.bytes, 1);
+    Step(cost.work);
   }
   // Discovery's cell plan may precede descendant demands. The store verifier
   // joins it to the final tree by original operation and lexical storage;

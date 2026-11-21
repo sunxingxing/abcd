@@ -1,10 +1,15 @@
 #include "capture_tree.h"
+#include "abcd/analysis/environment_renewal.h"
 #include "class_tree.h"
 #include "class_inner_scope.h"
-#include <bit>
 #include "function_context.h"
+#include "tree_checks.h"
+
 #include <algorithm>
 #include <bit>
+#include <new>
+#include <stdexcept>
+#include <utility>
 
 namespace abcd::source {
 namespace {
@@ -19,6 +24,20 @@ SymbolId CellSymbol(CaptureTree function, CellId cell) {
   const auto symbol = *function.flow.cells[cell.value];
   Require(symbol.value < function.tree.symbols.size(), Error::kCell);
   return symbol;
+}
+template <class Step>
+CaptureRange CaptureCreation(const CaptureCells& cells, CaptureTree parent,
+                             FunctionOwnerId child, Step step) {
+  std::uint64_t examined = 0;
+  const auto expression = FunctionCreationExpression(parent, cells.creation, &examined);
+  const auto* creation = expression ? CreationFunctionExpr(parent.tree, *expression, child, &examined) : nullptr;
+  step(examined);
+  Require(creation, Error::kCreation);
+  const auto range = creation->captures;
+  Require(range.first <= parent.tree.closure_captures.size() &&
+      range.count <= parent.tree.closure_captures.size() - range.first &&
+      range.count == cells.targets.size(), Error::kCoverage);
+  return range;
 }
 }  // namespace
 
@@ -98,6 +117,145 @@ std::variant<std::uint64_t, CaptureTreeError> VerifyDeferredCaptureTree(
   } catch (Error error) { return error; }
 }
 
+namespace {
+const OriginalCells& CarriedCellBindings(CaptureTree function) {
+  const auto& flow = function.flow.original;
+  Require(flow && flow->identity == function.tree.identity &&
+      flow->method == function.tree.method &&
+      flow->value_revision == function.tree.value_revision &&
+      flow->cfg_revision == function.tree.cfg_revision, Error::kRevision);
+  Require(flow->cells.has_value(), Error::kCell);
+  return *flow->cells;
+}
+Error CheckError(TreeStructureError error) {
+  return error == TreeStructureError::kResourceLimit ? Error::kResourceLimit :
+      error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kTarget;
+}
+}  // namespace
+
+std::variant<CarriedCaptures, CaptureTreeError> ProjectCarriedCaptures(
+    const CaptureCells& cells, CaptureTree parent, FunctionOwnerId child,
+    analysis::SemanticBudget budget, const ClassCaptureAnchor* class_anchor) try {
+  const auto& original = parent.flow.original;
+  const auto* renewal = original ? original->environment_renewal.get() : nullptr;
+  const auto carries = renewal ? std::span<const analysis::EnvironmentCarry>(renewal->proof.carries)
+                               : std::span<const analysis::EnvironmentCarry>{};
+  if (cells.targets.empty() || (carries.empty() && parent.carried.empty())) return CarriedCaptures{};
+
+  TreeCheckBudget check(budget);
+  check.Step();
+  const auto& tree = parent.tree;
+  Require(tree.owner != child && tree.identity == cells.identity &&
+      tree.method == cells.parent, Error::kOwner);
+  Revision(parent, cells.parent_revision, cells.parent_cfg);
+  const auto& bindings = CarriedCellBindings(parent).bindings;
+  CarriedCaptures result;
+  CaptureRange range{};
+  for (std::size_t i = 0; i < cells.targets.size(); ++i) {
+    check.Step();
+    const auto& edge = cells.targets[i];
+    Require(i == 0 || cells.targets[i - 1].child < edge.child, Error::kCoverage);
+    const auto* target = std::get_if<ParentCell>(&edge.target);
+    Require(target, Error::kOuterCapture);
+    Require(target->cell.value < bindings.size(), Error::kCell);
+    const auto& binding = bindings[target->cell.value];
+    const auto symbol = CellSymbol(parent, target->cell);
+    Require(binding.binding == symbol, Error::kTarget);
+    const auto& syntax = tree.symbols[symbol.value];
+    const CapturedSymbol immediate{tree.owner, symbol};
+
+    check.Step(std::bit_width(parent.carried.size()));
+    const auto inherited = std::lower_bound(parent.carried.begin(), parent.carried.end(),
+        target->cell, [](const CarriedCapture& row, CellId cell) { return row.cell < cell; });
+    const bool forwarded = inherited != parent.carried.end() && inherited->cell == target->cell;
+    std::optional<CarriedCellOrigin> origin;
+    if (const auto* family = std::get_if<analysis::EnvironmentId>(&binding.storage.environment)) {
+      Require(!forwarded, Error::kTarget);
+      // Raw verification orders the disjoint carry/reset projections by slot
+      // within each family. Query each captured cell; never rescan a parent's
+      // entire method or carry list per child.
+      const auto key = std::pair{*family, binding.storage.slot.value};
+      check.Step(std::bit_width(carries.size()));
+      const auto found = std::lower_bound(carries.begin(), carries.end(), key,
+          [](const analysis::EnvironmentCarry& carry, const auto& wanted) {
+            return std::pair{carry.family, carry.slot} < wanted;
+          });
+      if (found != carries.end() && found->family == *family &&
+          found->slot == binding.storage.slot.value) {
+        Require(syntax.kind == BindingKind::kLocal && !syntax.temporary &&
+            syntax.scope == binding.scope, Error::kTarget);
+        origin = CarriedCellOrigin{immediate, target->cell, *family, binding.storage.slot};
+      }
+    } else if (forwarded) {
+      Require(syntax.kind == BindingKind::kCapture && !syntax.temporary &&
+          inherited->target.owner != tree.owner &&
+          inherited->origin.binding.owner != tree.owner, Error::kTarget);
+      origin = inherited->origin;
+    }
+    if (!origin) continue;
+
+    // Forward only at the exact creation where the checked cell is captured.
+    // Class roots have a separately checked creator port instead of a
+    // FunctionExpr capture range. Ordinary aliases retain their usual checks.
+    if (result.rows.empty()) {
+      if (class_anchor) {
+        const auto checked = VerifyClassCaptureAnchor(cells, parent, *class_anchor, check.Remaining());
+        if (const auto* error = std::get_if<Error>(&checked)) return *error;
+        check.Step(std::get<std::uint64_t>(checked));
+      } else {
+        range = CaptureCreation(cells, parent, child, [&](auto examined) { check.Step(examined); });
+      }
+      check.Admit(cells.targets.size(), sizeof(CarriedCapture));
+      result.rows.reserve(cells.targets.size());
+      check.Admit(result.rows.capacity() - cells.targets.size(), sizeof(CarriedCapture));
+    }
+    Require(class_anchor || tree.closure_captures[range.first + i] == symbol, Error::kTarget);
+    result.rows.push_back({edge.child, immediate, *origin});
+  }
+  result.allocated_bytes = check.Bytes();
+  result.work = check.Work();
+  return result;
+} catch (Error error) { return error;
+} catch (TreeStructureError error) { return CheckError(error);
+} catch (const std::bad_alloc&) { return Error::kResourceLimit;
+} catch (const std::length_error&) { return Error::kResourceLimit; }
+
+std::variant<TreeStorage, CaptureTreeError> VerifyCarriedCaptures(
+    const CaptureCells& cells, CaptureTree parent, CaptureTree child,
+    analysis::SemanticBudget budget, const ClassCaptureAnchor* class_anchor) try {
+  const auto expected = ProjectCarriedCaptures(cells, parent, child.tree.owner, budget, class_anchor);
+  if (const auto* error = std::get_if<Error>(&expected)) return *error;
+  const auto& projected = std::get<CarriedCaptures>(expected);
+  Require(child.carried.size() == projected.rows.size(), Error::kCoverage);
+  if (projected.rows.empty()) return TreeStorage{projected.allocated_bytes, projected.work};
+
+  TreeCheckBudget check(budget);
+  check.Admit(projected.allocated_bytes, 1);
+  check.Step(projected.work);
+  Require(child.tree.identity == cells.identity && child.tree.method == cells.child, Error::kOwner);
+  Revision(child, cells.child_revision, cells.child_cfg);
+  const auto& bindings = CarriedCellBindings(child).bindings;
+  Require(child.tree.captures.size() == cells.targets.size(), Error::kCoverage);
+  std::size_t row = 0;
+  for (std::size_t i = 0; i < cells.targets.size() && row < projected.rows.size(); ++i) {
+    check.Step();
+    const auto& expected_row = projected.rows[row];
+    const auto cell = cells.targets[i].child;
+    if (expected_row.cell != cell) continue;
+    Require(expected_row == child.carried[row], Error::kTarget);
+    const auto symbol = CellSymbol(child, cell);
+    const auto& alias = child.tree.captures[i];
+    Require(cell.value < bindings.size() && bindings[cell.value].binding == symbol &&
+        std::holds_alternative<analysis::CapturedDepth>(bindings[cell.value].storage.environment) &&
+        child.tree.symbols[symbol.value].kind == BindingKind::kCapture &&
+        alias.symbol == symbol && alias.target == expected_row.target, Error::kTarget);
+    ++row;
+  }
+  Require(row == projected.rows.size(), Error::kCoverage);
+  return TreeStorage{check.Bytes(), check.Work()};
+} catch (Error error) { return error;
+} catch (TreeStructureError error) { return CheckError(error); }
+
 std::variant<std::uint64_t, CaptureTreeError> VerifyCaptureTree(
     const CaptureCells& cells, CaptureTree parent, CaptureTree child, analysis::SemanticBudget budget,
     const ClassCaptureAnchor* class_anchor) {
@@ -123,14 +281,7 @@ std::variant<std::uint64_t, CaptureTreeError> VerifyCaptureTree(
       if (const auto* error = std::get_if<Error>(&deferred)) throw *error;
       step(std::get<std::uint64_t>(deferred));
     } else {
-      std::uint64_t examined = 0;
-      const auto expression = FunctionCreationExpression(parent, cells.creation, &examined);
-      step(examined); Require(expression.has_value(), Error::kCreation); examined = 0;
-      const auto* creation = CreationFunctionExpr(outer, *expression, inner.owner, &examined);
-      step(examined); Require(creation != nullptr, Error::kCreation);
-      range = creation->captures;
-      Require(range.first <= outer.closure_captures.size() &&
-          range.count <= outer.closure_captures.size() - range.first && range.count == cells.targets.size(), Error::kCoverage);
+      range = CaptureCreation(cells, parent, inner.owner, step);
     }
     Require(inner.captures.size() == cells.targets.size(), Error::kCoverage);
     for (std::size_t i = 0; i < cells.targets.size(); ++i) {

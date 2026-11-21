@@ -393,6 +393,29 @@ class FamilyTrees {
       // family below still discharges every original store and capture barrier.
       std::optional<ArrayInitializationError> array_error;
       ArraySourceInput array_source{context.Identity().contract, syntax.View(), syntax.syntax.names, &array_error};
+      std::optional<IncomingCaptureTree> incoming;
+      if (member.incoming) {
+        const auto parent = member.incoming->parent.value;
+        Require(parent < trees.size(), FamilyTreeError::kParent);
+        const auto& outer = trees[parent];
+        incoming.emplace(IncomingCaptureTree{member.incoming->cells, {outer.tree, outer.flow, outer.carried}});
+      } else if (i == 0 && family.root_capture) {
+        incoming.emplace(IncomingCaptureTree{*family.root_capture, external->source.tree,
+            ClassCaptureAnchor{external->source.creation, *root}});
+      }
+      CarriedCaptures carried;
+      if (incoming) {
+        auto projected = ProjectCarriedCaptures(incoming->cells, incoming->parent,
+            family.Owner(member_), left_, incoming->class_anchor ? &*incoming->class_anchor : nullptr);
+        if (const auto* error = std::get_if<CaptureTreeError>(&projected)) {
+          if (*error == CaptureTreeError::kResourceLimit) Fail(FamilyTreeError::kResourceLimit);
+          if (*error == CaptureTreeError::kWorkLimit) Fail(FamilyTreeError::kWorkLimit);
+          Fail(FamilyTreeError::kContext);
+        }
+        carried = std::get<CarriedCaptures>(std::move(projected));
+        Account(carried);
+        incoming->carried = carried.rows;
+      }
       std::vector<analysis::GuardedRead> guarded;
       if (phase && function.Cells()) {
         Reserve(guarded, phase->GuardedReads().reads.size());
@@ -498,15 +521,6 @@ class FamilyTrees {
         }
       };
       verify_deferred();
-      std::optional<IncomingCaptureTree> incoming;
-      if (member.incoming) {
-        const auto parent = member.incoming->parent.value;
-        Require(parent < trees.size(), FamilyTreeError::kParent);
-        incoming.emplace(IncomingCaptureTree{member.incoming->cells, {trees[parent].tree, trees[parent].flow}});
-      } else if (i == 0 && family.root_capture) {
-        incoming.emplace(IncomingCaptureTree{*family.root_capture, external->source.tree,
-            ClassCaptureAnchor{external->source.creation, *root}});
-      }
       if (incoming && ((external && external->class_inner) || initializer) && function.Cells()) {
         TreeCheckBudget q(left_);
         auto selected = ClassInnerScopeProof::Select(
@@ -586,7 +600,7 @@ class FamilyTrees {
       Account(constructed);
       if(!class_plans.creators.empty() && class_plans.creators[i]){
         Require(constructed.flow.has_value(), FamilyTreeError::kContext);
-        const CaptureTree parent{constructed.tree,*constructed.flow};
+        const CaptureTree parent{constructed.tree, *constructed.flow, carried.rows};
         auto finished=FinishDescendantClasses(file_,header_,index_,*lookup_,family,member_,*class_plans.creators[i],globals,parent,recovery_,left_);
         if(const auto* error=std::get_if<FamilyTreeFailure>(&finished))throw *error;
         Account(std::get<CreatorClassCost>(finished));
@@ -705,7 +719,8 @@ class FamilyTrees {
       std::optional<CaptureCells> cells;
       if (member.incoming) cells.emplace(std::move(member.incoming->cells));
       trees.push_back({std::move(constructed.tree), std::move(flow), std::move(cells),
-                       std::move(abi.abi), std::move(sources), function.Record()});
+                       std::move(abi.abi), std::move(sources), function.Record(),
+                       std::move(carried.rows)});
     }
     auto result = Take<ConstructedFamily, FamilyError>(BuildFunctionFamily(std::move(trees), family.Owner(FileFamily::kRoot), left_));
     Account(result);
