@@ -1,0 +1,414 @@
+#include "array_pattern_close.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+
+#include "abcd/abc/string_entity.h"
+#include "abcd/analysis/detail/idf_scratch.h"
+#include "abcd/analysis/semantic_ir.h"
+#include "method_timing.h"
+
+namespace abcd::source {
+namespace {
+using namespace analysis;
+
+struct Unproved {};
+void Require(bool condition) {
+  if (!condition) throw Unproved{};
+}
+
+// These are semantic classes, not concrete JS samples. Arbitrary language
+// payloads may be copied but only compared against the VM-private Hole.
+enum class Kind : std::uint8_t {
+  kExternal, kUnknown, kIterator, kFalsy, kTruthy, kTrue, kFalse, kUndefined, kNull,
+  kHole, kCallable, kNonCallable, kObject, kPrimitive, kStepError, kLookupError,
+  kCallError, kTypeError
+};
+struct Value {
+  Kind kind;
+  abc::RegisterId external{};
+  bool operator==(const Value&) const = default;
+};
+enum class Route : std::uint8_t {
+  kDone, kMissing, kNull, kObject, kPrimitive, kLookupError, kCallError,
+  kNonCallable, kStepError
+};
+enum class Event : std::uint8_t { kLookup, kCall, kCheck, kComplete };
+
+Kind ExpectedError(Route route) {
+  switch (route) {
+    case Route::kLookupError: return Kind::kLookupError;
+    case Route::kCallError: return Kind::kCallError;
+    case Route::kNonCallable:
+    case Route::kPrimitive: return Kind::kTypeError;
+    case Route::kStepError: return Kind::kStepError;
+    default: return Kind::kUnknown;
+  }
+}
+Event ExpectedEvent(Route route) {
+  switch (route) {
+    case Route::kDone:
+    case Route::kStepError: return Event::kLookup;
+    case Route::kMissing:
+    case Route::kNull:
+    case Route::kLookupError: return Event::kCall;
+    case Route::kCallError:
+    case Route::kNonCallable: return Event::kCheck;
+    case Route::kObject:
+    case Route::kPrimitive: return Event::kComplete;
+  }
+  throw Unproved{};
+}
+
+bool Truth(Value value) {
+  switch (value.kind) {
+    case Kind::kFalse:
+    case Kind::kFalsy:
+    case Kind::kUndefined:
+    case Kind::kNull: return false;
+    case Kind::kTruthy:
+    case Kind::kTrue: return true;
+    default: throw Unproved{};
+  }
+}
+
+bool LanguageValue(Kind value) {
+  switch (value) {
+    case Kind::kIterator:
+    case Kind::kFalsy:
+    case Kind::kTruthy:
+    case Kind::kTrue:
+    case Kind::kFalse:
+    case Kind::kUndefined:
+    case Kind::kNull:
+    case Kind::kCallable:
+    case Kind::kNonCallable:
+    case Kind::kObject:
+    case Kind::kPrimitive:
+    case Kind::kStepError:
+    case Kind::kLookupError:
+    case Kind::kCallError:
+    case Kind::kTypeError: return true;
+    default: return false;
+  }
+}
+
+class CloseReplay {
+ public:
+  CloseReplay(const abc::MethodBody& body, const abc::FrameLayout& frame,
+      const GeneratorNames& names, const ExceptionDispatch& dispatch,
+      ArrayCloseInput input, std::size_t bytes)
+      : body_(body), frame_(frame), names_(names), dispatch_(dispatch), input_(input),
+        memory_(bytes), aliases_(&memory_), slots_(&memory_), visited_(&memory_),
+        writes_(&memory_), changed_(&memory_), normal_writes_(&memory_),
+        regions_(&memory_), names_cache_(&memory_) {}
+
+  ArrayCloseProof Prove() {
+    Require(input_.begin < input_.abrupt && input_.abrupt < body_.instructions.size());
+    Require(input_.iterator != input_.done && input_.iterator != input_.closed &&
+        input_.done != input_.closed && input_.iterator.value < frame_.locals &&
+        input_.done.value < frame_.locals && input_.closed.value < frame_.locals);
+    Require(std::is_sorted(input_.exhausted_on_throw.begin(), input_.exhausted_on_throw.end()));
+    for (const auto reg : input_.exhausted_on_throw) {
+      MethodTiming::Poll();
+      Require(reg != input_.iterator && reg != input_.closed && reg.value < frame_.locals);
+    }
+    for (const auto alias : input_.incoming_aliases) {
+      MethodTiming::Poll();
+      Require(alias.slot.value < frame_.registers && alias.origin.value < frame_.registers &&
+          alias.slot != alias.origin && !Role(alias.slot) && !Role(alias.origin));
+      Require(aliases_.emplace(alias.slot, alias.origin).second);
+    }
+    for (const auto& [slot, origin] : aliases_) Require(!aliases_.contains(origin));
+    enclosing_ = dispatch_.Find(body_.instructions[input_.begin].offset);
+    Replay(Route::kDone);
+    Require(end_ && (!enclosing_ || !Inside(Site(enclosing_->handler_pc))));
+    for (const auto route : {Route::kMissing, Route::kNull, Route::kObject, Route::kPrimitive,
+             Route::kLookupError, Route::kCallError, Route::kNonCallable, Route::kStepError}) {
+      Replay(route);
+    }
+    CheckAccumulator();
+    IndexRegions();
+    memory_.Observe(regions_.size() * sizeof(std::size_t) +
+        (changed_.size() + normal_writes_.size()) * sizeof(abc::RegisterId));
+    ArrayCloseProof proof{*end_, {}, {}, {}};
+    proof.regions.assign(regions_.begin(), regions_.end());
+    proof.removed_writes.assign(changed_.begin(), changed_.end());
+    proof.normal_writes.assign(normal_writes_.begin(), normal_writes_.end());
+    return proof;
+  }
+
+ private:
+  bool Role(abc::RegisterId reg) const {
+    return reg == input_.iterator || reg == input_.done || reg == input_.closed ||
+        std::binary_search(input_.exhausted_on_throw.begin(), input_.exhausted_on_throw.end(), reg);
+  }
+  Value Initial(abc::RegisterId reg, Route route) const {
+    if (reg == input_.iterator) return {Kind::kIterator};
+    if (reg == input_.closed) return {Kind::kFalse};
+    if (route == Route::kStepError) {
+      if (std::binary_search(input_.exhausted_on_throw.begin(), input_.exhausted_on_throw.end(), reg))
+        return {Kind::kTrue};
+    } else if (reg == input_.done) {
+      return {route == Route::kDone ? Kind::kTruthy : Kind::kFalsy};
+    }
+    const auto alias = aliases_.find(reg);
+    return {Kind::kExternal, alias == aliases_.end() ? reg : alias->second};
+  }
+  Value Read(abc::RegisterId reg) const {
+    const auto found = slots_.find(reg);
+    return found == slots_.end() ? Initial(reg, route_) : found->second;
+  }
+  Value Read(const ScalarSlot& slot) const {
+    const auto* reg = std::get_if<abc::RegisterId>(&slot);
+    return reg ? Read(*reg) : acc_;
+  }
+  Value Read(const ScalarValue& value) const {
+    if (const auto* reg = std::get_if<abc::RegisterId>(&value)) return Read(*reg);
+    if (std::holds_alternative<Accumulator>(value)) return acc_;
+    const auto* special = std::get_if<SpecialValue>(&value);
+    Require(special);
+    switch (*special) {
+      case SpecialValue::kUndefined: return {Kind::kUndefined};
+      case SpecialValue::kNull: return {Kind::kNull};
+      case SpecialValue::kTrue: return {Kind::kTrue};
+      case SpecialValue::kFalse: return {Kind::kFalse};
+      default: throw Unproved{};
+    }
+  }
+  Value Boolean(bool condition) const {
+    return {condition ? Kind::kTrue : Kind::kFalse};
+  }
+  Value Unary(const UnaryExpression& expression) const {
+    const auto value = Read(expression.input);
+    switch (expression.op) {
+      case UnaryOperator::kToBoolean: return Boolean(Truth(value));
+      case UnaryOperator::kLogicalNot: return Boolean(!Truth(value));
+      case UnaryOperator::kFalseOrZero:
+      case UnaryOperator::kTrueOrNonzeroNumber:
+        Require(value.kind == Kind::kTrue || value.kind == Kind::kFalse);
+        return Boolean((value.kind == Kind::kTrue) == (expression.op == UnaryOperator::kTrueOrNonzeroNumber));
+      default: throw Unproved{};
+    }
+  }
+  Value Compare(const BinaryExpression& expression) const {
+    const auto left = Read(expression.left).kind;
+    const auto right = Read(expression.right).kind;
+    const bool strict = expression.op == BinaryOperator::kStrictEqual || expression.op == BinaryOperator::kStrictNotEqual;
+    const bool negate = expression.op == BinaryOperator::kNotEqual || expression.op == BinaryOperator::kStrictNotEqual;
+    Require(strict || negate || expression.op == BinaryOperator::kEqual);
+    bool equal;
+    if (left == Kind::kHole || right == Kind::kHole) {
+      // The pinned VM never exposes Hole as an exception payload.
+      Require((left == Kind::kHole || LanguageValue(left)) && (right == Kind::kHole || LanguageValue(right)));
+      equal = left == right;
+    } else {
+      const auto nullish = [](Kind kind) { return kind == Kind::kUndefined || kind == Kind::kNull; };
+      Require((nullish(left) && (nullish(right) || right == Kind::kCallable || right == Kind::kNonCallable)) ||
+          (nullish(right) && (left == Kind::kCallable || left == Kind::kNonCallable)));
+      equal = left == right || (!strict && nullish(left) && nullish(right));
+    }
+    return Boolean(equal != negate);
+  }
+  std::size_t Site(abc::CodeOffset pc) const {
+    const auto it = std::lower_bound(body_.instructions.begin(), body_.instructions.end(), pc,
+        [](const auto& site, auto key) { return site.offset < key; });
+    Require(it != body_.instructions.end() && it->offset == pc);
+    return static_cast<std::size_t>(it - body_.instructions.begin());
+  }
+  bool Inside(std::size_t site) const {
+    return site >= input_.begin && (!end_ || site < *end_);
+  }
+  void AtExit(bool normal) {
+    for (const auto reg : writes_) {
+      MethodTiming::Poll();
+      if (Read(reg) == Initial(reg, route_)) continue;
+      changed_.insert(reg);
+      if (normal) normal_writes_.insert(reg);
+    }
+  }
+  std::optional<std::size_t> Raise(abc::CodeOffset pc, Kind error) {
+    const auto target = dispatch_.Find(pc);
+    if (target && Inside(Site(target->handler_pc))) {
+      Require(!raised_ && target->region.value < body_.tries.size() && target->handler.value < body_.handlers.size());
+      const auto& region = body_.tries[target->region.value];
+      Require(region.offset >= body_.instructions[input_.begin].offset &&
+          region.handler_count == 1 && !body_.handlers[target->handler.value].type);
+      raised_ = true;
+      acc_ = {error};
+      return Site(target->handler_pc);
+    }
+    const auto expected = ExpectedError(route_);
+    Require(expected != Kind::kUnknown && target == enclosing_ && error == expected &&
+        event_ == ExpectedEvent(route_));
+    AtExit(false);
+    return std::nullopt;
+  }
+  void Property(const NamedRead& read) {
+    Require(read.lookup == PropertyLookup::kObject && (read.receiver ? Read(*read.receiver) : acc_).kind == Kind::kIterator);
+    if (!names_cache_.insert(read.name.value).second) return;
+    const auto resolved = abc::ResolvePoolReference(names_.file, names_.header, names_.index, names_.method,
+        read.name, abc::PoolEntityKind::kString);
+    const auto* reference = std::get_if<abc::PoolReference>(&resolved);
+    if (!reference) throw std::get<abc::MetadataError>(resolved);
+    const auto text = abc::ReadStringEntity(names_.file, names_.header, reference->offset, {memory_.Available()});
+    const auto* name = std::get_if<std::u16string>(&text);
+    if (!name) throw std::get<abc::MetadataError>(text);
+    Require(*name == u"return");
+  }
+  void Replay(Route route) {
+    route_ = route;
+    event_ = Event::kLookup;
+    raised_ = false;
+    slots_.clear();
+    writes_.clear();
+    visited_.clear();
+    acc_ = {route == Route::kStepError ? Kind::kStepError : Kind::kUnknown};
+    for (auto i = route == Route::kStepError ? input_.abrupt : input_.begin;;) {
+      MethodTiming::Poll();
+      Require(i < body_.instructions.size());
+      if (!end_ && i > input_.abrupt) end_ = i;
+      if (i == end_) {
+        Require(!raised_ && ExpectedError(route) == Kind::kUnknown && event_ == ExpectedEvent(route));
+        AtExit(true);
+        return;
+      }
+      Require(Inside(i) && (i != input_.abrupt || route == Route::kStepError) && visited_.insert(i).second);
+      const auto& site = body_.instructions[i];
+      const auto lifted = LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
+      const auto* value = std::get_if<SemanticInstruction>(&lifted);
+      Require(value);
+      const auto& operation = value->operation;
+      std::optional<std::size_t> next = i + 1;
+      if (const auto* branch = std::get_if<BranchOperation>(&operation)) {
+        if (Truth(Unary(branch->predicate))) next = Site(branch->target);
+      } else if (const auto* jump = std::get_if<JumpOperation>(&operation)) {
+        next = Site(jump->target);
+      } else if (const auto* assignment = std::get_if<ScalarAssignment>(&operation)) {
+        const auto* scalar = std::get_if<ScalarValue>(&assignment->expression);
+        const auto* unary = std::get_if<UnaryExpression>(&assignment->expression);
+        const auto* binary = std::get_if<BinaryExpression>(&assignment->expression);
+        Require(scalar || unary || binary);
+        if (!binary) Require(value->effects.normal == LanguageEffect::kNone &&
+            value->effects.exceptional == ExceptionalCompletion::kImpossible);
+        const auto result = scalar ? Read(*scalar) : unary ? Unary(*unary) : Compare(*binary);
+        if (const auto* reg = std::get_if<abc::RegisterId>(&assignment->destination)) {
+          Require(reg->value < frame_.locals);
+          writes_.insert(*reg);
+          slots_.insert_or_assign(*reg, result);
+        } else acc_ = result;
+      } else if (std::holds_alternative<LoadHole>(operation)) {
+        acc_ = {Kind::kHole};
+      } else if (const auto* read = std::get_if<NamedRead>(&operation)) {
+        Require(!raised_ && event_ == Event::kLookup && event_ != ExpectedEvent(route));
+        Property(*read);
+        event_ = Event::kCall;
+        if (route == Route::kLookupError) next = Raise(site.offset, Kind::kLookupError);
+        else if (route == Route::kMissing) acc_ = {Kind::kUndefined};
+        else if (route == Route::kNull) acc_ = {Kind::kNull};
+        else if (route == Route::kNonCallable) acc_ = {Kind::kNonCallable};
+        else acc_ = {Kind::kCallable};
+      } else if (const auto* call = std::get_if<ReceiverCall>(&operation)) {
+        Require(!raised_ && event_ == Event::kCall && event_ != ExpectedEvent(route) &&
+            call->form == CallArgumentForm::kRegisters && call->Count() == 0 &&
+            Read(call->receiver).kind == Kind::kIterator);
+        const auto method = Read(call->callee).kind;
+        Require(method == Kind::kCallable || method == Kind::kNonCallable);
+        event_ = Event::kCheck;
+        if (method == Kind::kNonCallable) next = Raise(site.offset, Kind::kTypeError);
+        else if (route == Route::kCallError) next = Raise(site.offset, Kind::kCallError);
+        else acc_ = {route == Route::kPrimitive ? Kind::kPrimitive : Kind::kObject};
+      } else if (const auto* check = std::get_if<ObjectCheck>(&operation)) {
+        Require(!raised_ && event_ == Event::kCheck && event_ != ExpectedEvent(route));
+        const auto result = Read(check->value).kind;
+        Require(result == Kind::kObject || result == Kind::kPrimitive);
+        event_ = Event::kComplete;
+        if (result == Kind::kPrimitive) next = Raise(site.offset, Kind::kTypeError);
+      } else if (const auto* thrown = std::get_if<ThrowOperation>(&operation)) {
+        Require(thrown->kind == ThrowKind::kValue);
+        next = Raise(site.offset, Read(thrown->value).kind);
+      } else Require(std::holds_alternative<NoOperation>(operation));
+      if (!next) return;
+      i = *next;
+    }
+  }
+
+  void CheckAccumulator() {
+    // Close has no language result. The continuation may start with register
+    // copies before defining acc; prove deadness on its actual normal edges.
+    std::pmr::vector<std::size_t> pending(&memory_);
+    pending.push_back(*end_);
+    visited_.clear();
+    while (!pending.empty()) {
+      MethodTiming::Poll();
+      const auto i = pending.back();
+      pending.pop_back();
+      Require(i < body_.instructions.size());
+      if (!visited_.insert(i).second) continue;
+      const auto& site = body_.instructions[i];
+      const auto lifted = LiftRegisterEffect(site.decoded, frame_.registers);
+      const auto* effect = std::get_if<RegisterEffect>(&lifted);
+      Require(effect);
+      for (std::size_t read = 0; read < effect->read_count; ++read)
+        Require(!std::holds_alternative<Accumulator>(effect->reads[read]));
+      if (effect->write && std::holds_alternative<Accumulator>(*effect->write)) continue;
+      const auto control = abc::GetControlTransfer(site.decoded.opcode);
+      Require(control && *control != abc::ControlTransfer::kSuspend);
+      if (*control == abc::ControlTransfer::kBranch || *control == abc::ControlTransfer::kFallthrough)
+        pending.push_back(i + 1);
+      if (*control == abc::ControlTransfer::kBranch || *control == abc::ControlTransfer::kJump) {
+        Require(site.branch_target.has_value());
+        pending.push_back(Site(*site.branch_target));
+      }
+    }
+  }
+  void IndexRegions() {
+    const auto begin = body_.instructions[input_.begin].offset;
+    const auto end = body_.instructions[*end_].offset;
+    auto span = std::lower_bound(dispatch_.spans.begin(), dispatch_.spans.end(), begin,
+        [](const auto& item, auto pc) { return item.end <= pc; });
+    for (; span != dispatch_.spans.end() && span->begin < end; ++span) {
+      MethodTiming::Poll();
+      const auto target = span->target;
+      if (!Inside(Site(target.handler_pc))) continue;
+      Require(target.region.value < body_.tries.size());
+      const auto& region = body_.tries[target.region.value];
+      Require(region.offset >= begin && std::uint64_t(region.offset.value) + region.length <= end.value &&
+          region.handler_count == 1 && target.handler.value < body_.handlers.size() &&
+          !body_.handlers[target.handler.value].type);
+      regions_.insert(target.region.value);
+    }
+  }
+
+  const abc::MethodBody& body_;
+  const abc::FrameLayout& frame_;
+  const GeneratorNames& names_;
+  const ExceptionDispatch& dispatch_;
+  ArrayCloseInput input_;
+  detail::IdfScratch memory_;
+  std::pmr::map<abc::RegisterId, abc::RegisterId> aliases_;
+  std::pmr::map<abc::RegisterId, Value> slots_;
+  std::pmr::set<std::size_t> visited_;
+  std::pmr::set<abc::RegisterId> writes_, changed_, normal_writes_;
+  std::pmr::set<std::size_t> regions_;
+  std::pmr::set<std::uint32_t> names_cache_;
+  std::optional<std::size_t> end_;
+  std::optional<DispatchTarget> enclosing_;
+  Value acc_{Kind::kUnknown};
+  Route route_ = Route::kDone;
+  Event event_ = Event::kLookup;
+  bool raised_ = false;
+};
+}  // namespace
+
+std::optional<ArrayCloseProof> ProveArrayPatternClose(const abc::MethodBody& body,
+    const abc::FrameLayout& frame, const GeneratorNames& names,
+    const analysis::ExceptionDispatch& dispatch, ArrayCloseInput input, std::size_t bytes) {
+  try {
+    return CloseReplay(body, frame, names, dispatch, input, bytes).Prove();
+  } catch (const Unproved&) {
+    return {};
+  }
+}
+}  // namespace abcd::source

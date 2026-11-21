@@ -49,4 +49,23 @@ int main(int argc, char** argv) {
   load = old_load;
   load.operands[0].raw_bits = wire == 0 ? 1 : 0;
   Check(fold().folds.empty());
+  load = old_load;
+
+  const auto checked = std::find_if(acquire, body.instructions.end(), [](const auto& site) {
+    return site.decoded.opcode == abc::Opcode::kTHROW_IFNOTOBJECT_PREF_V8;
+  });
+  Check(body.instructions.end() - checked >= 2);
+  auto& result_load = (checked + 1)->decoded;
+  const auto result = checked->decoded.operands[0].raw_bits;
+  Check(result_load.opcode == abc::Opcode::kLDA_V8 && result_load.operands[0].raw_bits == result && result < 16);
+  const auto old_result = result_load;
+  const auto result_copy = static_cast<std::uint8_t>(result | (result << 4));
+  // The object check leaves acc untouched. Keep an equivalent copy that the
+  // semantic step proof must accept even without the original reload.
+  result_load = test::Body({op, result_copy}).instructions.front().decoded;
+  const auto stepped = fold();
+  Check(stepped.folds.size() == original.folds.size() && stepped.source_pcs == original.source_pcs);
+  result_load = old_result;
+  result_load.operands[0].raw_bits = wire;
+  Check(fold().folds.empty());
 }

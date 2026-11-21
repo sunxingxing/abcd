@@ -244,6 +244,7 @@ target_sources(abcd_source PRIVATE src/source/function_family.cc src/source/lexi
 target_sources(abcd_source PRIVATE src/source/family_enclosure.cc src/source/class_names.cc)
 target_sources(abcd_source PRIVATE src/source/family_writes.cc src/source/lexical_stores.cc)
 target_sources(abcd_source PRIVATE src/source/function_file.cc src/source/instance_initialization.cc src/source/array_pattern_normalize.cc src/source/protocol_rebase.cc)
+target_sources(abcd_source PRIVATE src/source/array_pattern_step.cc src/source/array_pattern_close.cc)
 target_sources(abcd_source PRIVATE src/source/phased_parameter_defaults.cc src/source/phased_parameter_signature.cc src/source/phased_function_file.cc src/source/guarded_stores.cc)
 target_sources(abcd_source PRIVATE src/source/family_file.cc)
 target_sources(abcd_source PRIVATE src/source/family_cells.cc)
