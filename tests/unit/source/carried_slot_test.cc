@@ -1,8 +1,12 @@
 #include "../../../src/source/carried_slot.h"
 #include "../../../src/source/expression_forest.h"
+#include "../../../src/source/capture_tree.h"
+#include "../../../src/source/exception_tree.h"
 #include "../../../src/source/tree_constants.h"
 #include "../../../src/source/function_input.h"
 #include "../../../src/source/function_values.h"
+#include "../../../src/source/function_tree.h"
+#include "../../../src/source/tree_semantics.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "../../../src/analysis/guarded_reads.h"
 #include "../../../src/analysis/phased_value_import.h"
@@ -209,6 +213,24 @@ decltype(auto) Checked(Variant&& value, std::source_location where = std::source
   return std::get<T>(std::forward<Variant>(value));
 }
 
+template<class T>
+T CheckedTree(std::variant<T, FunctionTreeFailure> result) {
+  if (const auto* error = std::get_if<FunctionTreeFailure>(&result)) {
+    std::cerr << "tree failure " << unsigned(error->kind) << " cause " << error->cause.index();
+    if (error->tree) {
+      std::cerr << " obligation " << unsigned(error->tree->obligation);
+      if (error->tree->location.operation) std::cerr << " op " << error->tree->location.operation->value;
+      if (error->tree->location.pc) std::cerr << " pc " << error->tree->location.pc->value;
+    }
+    if (const auto* semantic = std::get_if<TreeSemanticFailure>(&error->cause)) {
+      std::cerr << " semantic " << unsigned(semantic->kind);
+      if (const auto* flow = std::get_if<TreeFlowError>(&semantic->cause)) std::cerr << " flow " << unsigned(*flow);
+    }
+    std::cerr << '\n';
+  }
+  return Checked<T>(std::move(result));
+}
+
 void WritableChild(const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
                    abc::EntityOffset method, const abc::FrameLayout& frame, const abc::MethodBody& body) {
   using namespace analysis;
@@ -258,8 +280,13 @@ void WritableChild(const corpus::AbcFile& file, const abc::Header& header, const
   const CellId cells[]{*plan.cells->cells.operations[guarded.reads.front().read.value]};
   const auto value_key = NameId{static_cast<std::uint32_t>(constants.names.size())};
   constants.names.push_back(u"0");
+  const auto capture_name = NameId{static_cast<std::uint32_t>(constants.names.size())};
+  constants.names.push_back(u"carrier");
   auto projected = constants.View();
   projected.carried_cells = CarriedExpressionCells{owner, graph.revision, graph.cfg_revision, cells, value_key};
+  const CapturedSymbol target{{0}, {0}};
+  const CarriedCapture source_capture[]{ {cells[0], target, {target, {0}, {0}, {0}}} };
+  projected.carried_cells->captures = source_capture;
   auto result = BuildPhasedExpressionForest(graph, plan, frame.parameters, owner, projected,
       {}, {}, RecoveryMode::kCompleteOnly, constants.names);
   Check(std::holds_alternative<ExpressionForest>(result));
@@ -281,6 +308,40 @@ void WritableChild(const corpus::AbcFile& file, const abc::Header& header, const
     Check(Checked<SymbolExpr>(payload.expression).symbol == Checked<SymbolId>(forest.bindings.values[operand.value]));
   }
   Check(stores == 1);
+  const auto regions = Checked<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+  const auto control = Checked<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
+  const ExceptionTreeInput exceptions{body, input, regions, control};
+  FunctionSyntax syntax{};
+  syntax.owner = owner;
+  syntax.method = method;
+  syntax.callable = CallableKind::kArrow;
+  syntax.strictness = Strictness::kStrict;
+  syntax.names = constants.names;
+  syntax.texts = constants.texts;
+  syntax.parameters.resize(frame.parameters);
+  syntax.captures.push_back({cells[0], target, capture_name});
+  const auto draft = CheckedTree(
+      BuildExceptionFunctionDraft(graph, exceptions, plan, syntax, projected));
+  const auto& original = *draft.flow->original;
+  for (const auto& pair : guarded.reads) {
+    const auto& read = *original.carried_accesses[pair.read.value];
+    const auto& guard = *original.carried_accesses[pair.guard.value];
+    Check(read.kind == OriginalCarriedAccessKind::kLoad && guard.kind == OriginalCarriedAccessKind::kGuard &&
+        guard.load == pair.read && guard.expression == read.expression && guard.name &&
+        *guard.name->spelling == u"value");
+  }
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    if (!std::holds_alternative<ValueLexicalStore>(graph.ops[i].operation)) continue;
+    const auto& carried = *original.carried_accesses[i];
+    Check(carried.kind == OriginalCarriedAccessKind::kStore && original.cells->references[i] &&
+        original.cells->references[i]->expression == carried.expression);
+    const auto& write = Checked<AssignmentExpr>(draft.tree.expressions[carried.expression.value].expression);
+    const auto& wrapper = Checked<ObjectExpr>(draft.tree.expressions[write.value.value].expression);
+    auto forged = draft.tree;
+    forged.properties[wrapper.properties.first].name_setting = analysis::PropertyNameSetting::kPropertyKey;
+    Check(std::holds_alternative<TreeSemanticError>(
+        VerifyExceptionTreeSemantics(graph, exceptions, plan, forged, projected)));
+  }
 }
 
 void WritableAbc(const char* path) {
@@ -331,10 +392,13 @@ void ObservedAssignment() {
   Check(id < plan.assignment_consumers.size() && plan.assignment_consumers[id]);
   const CellId cells[]{*plan.cells->cells.operations[id]};
   constexpr FunctionOwnerId owner{1};
-  const std::u16string names[]{u"0"};
+  const std::u16string names[]{u"0", u"carrier"};
   std::vector<ExpressionConstant> constants(graph.ops.size());
   ExpressionConstants view{constants, std::size(names)};
   view.carried_cells = CarriedExpressionCells{owner, graph.revision, graph.cfg_revision, cells, {0}};
+  const CapturedSymbol target{{0}, {0}};
+  const CarriedCapture capture[]{ {cells[0], target, {target, {0}, {0}, {0}}} };
+  view.carried_cells->captures = capture;
   const auto forest = Checked<ExpressionForest>(BuildExpressionForest(graph, plan, frame.parameters,
       owner, view, {}, {}, RecoveryMode::kCompleteOnly, names));
   const auto consumer = Checked<OpId>(graph.uses[plan.assignment_consumers[id]->value].owner);
@@ -350,6 +414,24 @@ void ObservedAssignment() {
   const auto operand = Checked<ValueId>(graph.uses[store->first_use.value].operand);
   Check(Checked<SymbolExpr>(forest.expressions[property.value.value].expression).symbol ==
       Checked<SymbolId>(forest.bindings.values[operand.value]));
+  const auto control = Checked<ControlPlan>(BuildControlPlan(graph));
+  FunctionSyntax syntax{};
+  syntax.owner = owner;
+  syntax.callable = CallableKind::kFunction;
+  syntax.strictness = Strictness::kStrict;
+  syntax.names = {u"0", u"carrier"};
+  syntax.parameters.resize(frame.parameters);
+  syntax.captures.push_back({cells[0], target, {1}});
+  const auto built = CheckedTree(BuildFunctionTree(graph, control, plan, syntax, view));
+  const auto& original = *built.flow->original;
+  const auto& carried = *original.carried_accesses[id];
+  const auto& store_site = *original.cells->references[id];
+  const auto& projected_result = Checked<MemberExpr>(built.tree.expressions[carried.expression.value].expression);
+  Check(carried.kind == OriginalCarriedAccessKind::kStore && projected_result.base == store_site.expression);
+  auto forged = built.tree;
+  auto& projected = Checked<MemberExpr>(forged.expressions[carried.expression.value].expression);
+  projected.key = NameId{1};
+  Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, plan, forged, view)));
 }
 
 std::string Emit(std::string_view role) {

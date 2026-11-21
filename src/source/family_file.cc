@@ -35,7 +35,13 @@ template<class T> struct ActiveAllocator {
   template<class U>bool operator==(const ActiveAllocator<U>& a)const{return bytes==a.bytes;}
 };
 // literal: next object-literal method of the current object site (Children()[next]).
-struct FamilyCursor { FamilyId member; abc::MethodPosition method; std::size_t next = 0; std::uint32_t literal = 0; };
+struct FamilyCursor {
+  FamilyId member;
+  abc::MethodPosition method;
+  std::size_t next = 0;
+  std::uint32_t literal = 0;
+  bool carried_environment = false;
+};
 class FamilyReader {
  public:
   FamilyReader(const corpus::AbcFile& file, const abc::Header& header,
@@ -51,13 +57,19 @@ class FamilyReader {
                   FunctionOwnerId first_owner, ClassCreator root_creator,
                   const analysis::ClassMethodSites* class_sites,
                   const CaptureStorage* root_storage,
-                  ClassRootBinding root_binding) {
+                  ClassRootBinding root_binding,
+                  FamilySourceDestination destination) {
     class_sites_ = class_sites;
     class_mode_ = classes;
     result_.first_owner = first_owner;
     result_.class_roles=&roles_; result_.class_functions=&sites_; result_.class_sites=class_sites;
     Require(root.value < index_.methods.size(), Error::kMethod);
-    method_ = index_.methods[root.value].offset;
+    const auto& entry = index_.methods[root.value];
+    if (destination == FamilySourceDestination::kJavaScriptModule &&
+        identity_.contract == SourceContract::kLanguageSourceV10 && modules_ &&
+        modules_->ForOwner(file_, entry.owner_offset))
+      result_.destination = destination;
+    method_ = entry.offset;
     root_ = method_;
     Admit(1, sizeof(FamilyReader));
     Step(); // Preserve the family-stage work gate before reading any child input.
@@ -354,8 +366,10 @@ class FamilyReader {
       const auto inherited = parent.Phase() && !parent.Phase()->InitializedModulesBefore(site).Empty()
           ? std::optional<InheritedModuleInput>{{parent.Phase()->InitializedModulesBefore(site), identity_,
                 index_.methods[target.value].owner_offset, *parent_, *pc_}} : std::nullopt;
+      const auto& renewal = parent.Graph().environment_renewal;
+      const bool carried_environment = cursor.carried_environment || (renewal && renewal->CarriedTopology());
       auto child = ReadMethod(target, &context, InputCaptureMode::kConditional,
-          module_input ? &*module_input : nullptr, inherited ? &*inherited : nullptr);
+          module_input ? &*module_input : nullptr, inherited ? &*inherited : nullptr, carried_environment);
       // The literal home object has no source binding yet: super lookups in an
       // object-literal method stay a typed refusal at its creation.
       if (literal_method || object_method)
@@ -382,6 +396,7 @@ class FamilyReader {
       FamilyCreation incoming{cursor.member, site, *binding, std::move(cells)};
       if (phase_creation) incoming.phase_operation = phase_creation->operation;
       Add(std::move(child), std::move(context), std::move(incoming), target);
+      stack_.back().carried_environment = carried_environment;
     }
     BindEvaluations(owner, root_creator, root_storage, root_binding);
     if (file_.CheckUnchanged()) Fail(FunctionFileFailure{FunctionFileError::kChanged});
@@ -544,14 +559,14 @@ class FamilyReader {
   }
   FamilyFunction ReadMethod(abc::MethodPosition position, const FunctionContext* owner,
       InputCaptureMode mode = InputCaptureMode::kClosed, const ParentModuleInput* modules_input = nullptr,
-      const InheritedModuleInput* inherited = nullptr) {
+      const InheritedModuleInput* inherited = nullptr, bool carried_environment = false) {
     Require(position.value < index_.methods.size() && index_.methods[position.value].code, Error::kMethod);
     MethodElapsed elapsed;
     try {
       MethodTiming timing(index_.methods[position.value].offset, elapsed);
       auto function = [&] {
         const MethodPerformanceScope performance(MethodPhase::kRead);
-        return ReadMethodBody(position, owner, mode, modules_input, inherited);
+        return ReadMethodBody(position, owner, mode, modules_input, inherited, carried_environment);
       }();
       timing.Finish();
       function.Elapsed() = elapsed;
@@ -559,20 +574,27 @@ class FamilyReader {
     } catch (const MethodTimeout& timeout) { Fail(timeout); }
   }
   FamilyFunction ReadMethodBody(abc::MethodPosition position, const FunctionContext* owner,
-      InputCaptureMode mode, const ParentModuleInput* modules_input, const InheritedModuleInput* inherited) {
+      InputCaptureMode mode, const ParentModuleInput* modules_input, const InheritedModuleInput* inherited,
+      bool carried_environment) {
     // Regions that only rethrow are semantically absent: such a method stays
     // on the normal route, which erases them identically on its own decode.
     const bool regions = index_.methods[position.value].code->try_count &&
         !TransparentRegionsOnly(index_.methods[position.value]);
     const bool cleanup_entry = !owner && modules_ && class_mode_ == FamilyClassMode::kRetainRoot && regions;
-    if ((regions && !cleanup_entry) ||
+    // The phase graph retains an original exceptional port even for a guard
+    // which propagates to the caller. A native binding's implicit TDZ cannot
+    // replace that guard once an enclosing generation uses private storage.
+    if (carried_environment || (regions && !cleanup_entry) ||
         (owner && IsGeneratorCallable(owner->Callable()))) {
       Require(owner != nullptr, Error::kOccurrence);
       Require(owner->Position() == position && owner->Target() == index_.methods[position.value].offset &&
           owner->Identity() == identity_, Error::kOccurrence);
       std::optional<PhasedModuleBinding> modules;
       if (modules_) modules.emplace(PhasedModuleBinding{file_, header_, index_, *modules_, module_owner_});
-      auto read = FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(), modules ? &*modules : nullptr, mode, modules_input, inherited);
+      const auto carry = result_.destination == FamilySourceDestination::kJavaScriptModule
+          ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
+      auto read = FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
+          modules ? &*modules : nullptr, mode, modules_input, inherited, carry);
       if (auto* error = std::get_if<PhasedFileFailure>(&read)) {
         if (auto* failed = std::get_if<PhasedInputFailure>(error)) {
           failed->allocated_bytes += budget_.bytes - bytes_;
@@ -825,8 +847,10 @@ std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
     ModuleOwnerId module_owner, FamilyClassMode classes,
     const ParentModuleInput* root_modules, FunctionOwnerId first_owner,
     ClassCreator root_creator, const analysis::ClassMethodSites* class_sites,
-    const CaptureStorage* root_storage, ClassRootBinding root_binding) {
-  try { return FamilyReader(file, header, index, lookup, roles, sites, identity, budget, modules, module_owner).Read(root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding);
+    const CaptureStorage* root_storage, ClassRootBinding root_binding,
+    FamilySourceDestination destination) {
+  try { return FamilyReader(file, header, index, lookup, roles, sites, identity, budget, modules, module_owner).Read(
+      root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding, destination);
   } catch (const FamilyFileFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}};
   } catch (const std::length_error&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}}; }

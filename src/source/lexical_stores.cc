@@ -1,5 +1,8 @@
 #include "phased_parameter_defaults.h"
 #include "lexical_stores.h"
+#include "abcd/analysis/environment_renewal.h"
+#include "carried_declarations.h"
+#include "carried_slot.h"
 
 #include <algorithm>
 #include <bit>
@@ -80,13 +83,24 @@ class StoreCheck {
         Require(FindCell(*cells_, plan->cells[plan->operations[i]->value].storage).has_value(), Error::kStore);
         ++result_.signature; continue;
       }
+      const auto operation = graph_.input.sites[i];
+      const auto* carried = operation ? Carried(*operation) : nullptr;
+      const bool restore = carried && carried->kind == OriginalCarriedAccessKind::kRestore;
+      if (restore) {
+        const auto& owner = graph_.environment_renewal;
+        Require(!captured && owner && owner->CarriedTopology() && i < owner->proof.coverage.size() &&
+            owner->proof.coverage[i] == analysis::EnvironmentRenewalRole::kTransferStore,
+            Error::kStore);
+      }
       const auto reads = std::visit([&](const auto& input) { return Reads(input, i); }, input_);
       Require(!reads.empty(), Error::kDomain);
       for (const auto& read : reads) {
-        Step(); Require(read.value.value < domains_.size() && domains_[read.value.value].IsLanguage(), Error::kDomain);
+        Step(); Require(read.value.value < domains_.size(), Error::kDomain);
+        const auto domain = domains_[read.value.value];
+        Require(domain.IsLanguage() || (restore && !domain.IsEmpty() &&
+            (domain.WithoutHole().IsEmpty() || domain.WithoutHole().IsLanguage())), Error::kDomain);
       }
       const bool signature = !signature_.empty() && signature_[i];
-      const auto operation = graph_.input.sites[i];
       if (!operation) {
         Require(!captured && signature && std::holds_alternative<NormalStoreInput>(input_), Error::kStore);
         ++result_.signature; continue;
@@ -124,6 +138,30 @@ class StoreCheck {
       Require(flow.cells[cell.value]->value < tree.symbols.size(), Error::kStore);
       const auto expression = *flow.expressions[operation->value];
       Require(expression.value < tree.expressions.size(), Error::kStore);
+      if (carried) {
+        const auto& original = *flow.original;
+        Require(carried->cell == cell && carried->expression == expression, Error::kStore);
+        if (restore) {
+          const auto rhs = CarriedRestoreInput(tree, expression, carried->binding, {op.origin.value});
+          Require(rhs.has_value(), Error::kStore);
+          StoredInput(*operation, carried->binding, *rhs, expression);
+        } else {
+          Require(carried->kind == OriginalCarriedAccessKind::kStore &&
+              carried->binding == *flow.cells[cell.value], Error::kStore);
+          const auto& write = original.operations[operation->value].write;
+          const auto* commit = write ? std::get_if<ExprId>(&*write) : nullptr;
+          Require(commit, Error::kStore);
+          const auto syntax = InspectCarriedSlotStore(tree, carried->binding, expression,
+              {op.origin.value}, *commit == expression ? CarriedStoreResult::kDiscarded : CarriedStoreResult::kValue);
+          const auto& reference = original.cells->references[operation->value];
+          Require(syntax && syntax->syntax.write == *commit && reference &&
+              reference->cell == cell && reference->kind == CellAccessKind::kStore &&
+              reference->expression == *commit, Error::kStore);
+          StoredInput(*operation, carried->binding, tree.properties[syntax->property.value].value, *commit);
+        }
+        ++retained;
+        continue;
+      }
       // A deferred first store is the cell's own `let` declaration, which the
       // flow verifier bound as this cell's declaration point. Decide by that
       // statement, never by the initializer's shape (it may be an assignment).
@@ -158,6 +196,12 @@ class StoreCheck {
     return result_;
   }
  private:
+  const OriginalCarriedAccess* Carried(analysis::OpId operation) const {
+    const auto& original = target_.flow.original;
+    if (!original || operation.value >= original->carried_accesses.size()) return nullptr;
+    const auto& row = original->carried_accesses[operation.value];
+    return row ? &*row : nullptr;
+  }
   // CellId is local to a plan. Descendant requirements may insert cells in
   // the final evaluation plan, so join at the original store via environment
   // ancestry/allocation identity, never by the source plan's numeric CellId.
@@ -326,6 +370,15 @@ class StoreCheck {
     // and original operation have been independently joined above.
     const auto& cells = *original.cells;
     Require(operation.value < cells.references.size(), Error::kStore);
+    if (const auto* carried = Carried(operation)) {
+      const auto cell = carried->cell;
+      Require(cell.value < cells.bindings.size() && cell.value < target_.flow.cells.size(), Error::kStore);
+      const auto& binding = cells.bindings[cell.value];
+      Require(binding.storage.environment == output->environment &&
+          binding.storage.slot.value == output->slot.value &&
+          target_.flow.cells[cell.value] == binding.binding, Error::kStore);
+      return cell;
+    }
     const auto& reference = cells.references[operation.value];
     const auto statement = operation.value < target_.flow.statements.size()
                                ? target_.flow.statements[operation.value]

@@ -4,6 +4,7 @@
 #include "../../../src/source/snapshot_projection.h"
 #include "../../../src/source/flow_kinds.h"
 #include "../../../src/source/cell_access.h"
+#include "../../../src/source/carried_slot.h"
 #include "../../../src/source/class_tree.h"
 #include "../../../src/source/loop_syntax.h"
 #include "../../../src/source/nullish_syntax.h"
@@ -2450,8 +2451,149 @@ void ActivationSource(unsigned copies,bool split,bool emit) {
   if(emit)std::cout<<nlohmann::json{{"copies",copies},{"split",split},{"source",output.str()}}<<'\n';
 }
 
+void CheckCarriedRecovery() {
+  using namespace analysis;
+  using Role = OriginalCarriedAccessKind;
+  Fixture fixture(0, false);
+  auto& tree = fixture.tree;
+  auto& original = fixture.original;
+  tree.identity.contract = SourceContract::kLanguageSourceV10;
+  original.identity = tree.identity;
+  tree.origins.push_back(OriginalSite{{1}, {1}});
+  tree.names.insert(tree.names.end(), {u"privateState", u"0", u"other"});
+  tree.texts.push_back(u"originalName");
+  const SymbolId state{1};
+  const NameId payload_key{2};
+  tree.capture_scope = ScopeId{2};
+  tree.scopes.push_back({ScopeKind::kCaptures, {}});
+  tree.scopes[tree.parameter_scope.value].parent = tree.capture_scope;
+  tree.symbols.push_back({*tree.capture_scope, {1}, BindingKind::kCapture,
+                          DeclarationKind::kLet, NameEvidence::kSynthesized, {}});
+  const auto emit = [&](TreeExpression node, TreeOriginId origin) {
+    const ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};
+    tree.expressions.push_back({std::move(node), origin});
+    return id;
+  };
+  const auto read = EmitCarriedSlotGuardedRead({state, payload_key}, {0}, {0}, {1}, {1}, emit);
+  tree.origins.push_back(OriginalSite{{2}, {2}});
+  const auto value = emit(TreeLiteral{UndefinedLiteral{}}, {2});
+  const auto add_property = [&](DataProperty property) {
+    const PropertyId id{static_cast<std::uint32_t>(tree.properties.size())};
+    tree.properties.push_back(std::move(property));
+    return id;
+  };
+  const auto write = EmitCarriedSlotStore({state, payload_key}, value, {2},
+      CarriedStoreResult::kDiscarded, emit, add_property);
+  tree.statements.push_back({ExpressionStmt{read}, {1}});
+  tree.statements.push_back({ExpressionStmt{write}, {2}});
+  tree.children = {{1}, {2}};
+  std::get<BlockStmt>(tree.statements.front().statement).child_count = 2;
+  const auto& choice = std::get<ConditionalExpr>(tree.expressions[read.value].expression);
+  const auto sample = std::get<BinaryExpr>(tree.expressions[choice.condition.value].expression).left;
+  const auto name = std::make_shared<const NamedTdzConstant>(
+      NamedTdzConstant{{0}, {0}, std::make_shared<const std::u16string>(u"originalName")});
+  original.origins = {{{0}, {0}, {}}, {{1}, {1}, {}}, {{2}, {2}, {}}};
+  original.statements = tree.statements.size();
+  original.bindings = tree.symbols.size();
+  original.input_ranges.resize(tree.expressions.size());
+  original.operations.resize(3);
+  for (std::uint32_t op = 0; op < original.operations.size(); ++op) {
+    auto& operation = original.operations[op];
+    operation.origin = {op};
+    operation.expression = read;
+    operation.life = ValueLife::kLive;
+  }
+  auto& load = original.operations[0];
+  load.normal = LanguageEffect::kEnvironmentRead | LanguageEffect::kLexicalRead;
+  load.exceptional = ExceptionalCompletion::kImpossible;
+  load.result = ValueId{0};
+  load.result_expression = read;
+  original.values.push_back({OpResult{{0}, WorkBlockId{1}}, ValueKinds::Language(), {}});
+  auto& guard = original.operations[1];
+  guard.block = {2};
+  guard.normal = guard.before_throw = LanguageEffect::kGuard;
+  guard.exceptional = ExceptionalCompletion::kMayThrow;
+  guard.use_count = 1;
+  original.uses.push_back({OpId{1}, OperandRole::kGuardValue, ReadPurpose::kOperand, ValueId{0}});
+  auto& store = original.operations[2];
+  store.block = {4};
+  store.expression = write;
+  store.write = write;
+  store.normal = LanguageEffect::kEnvironmentRead | LanguageEffect::kLexicalWrite;
+  store.exceptional = ExceptionalCompletion::kImpossible;
+  for (std::uint32_t i = 0; i < 6; ++i) {
+    original.phases.push_back({{i}, {i / 2}, i % 2 ? ExceptionPhase::kCommit :
+                    ExceptionPhase::kBefore, OpId{i / 2}});
+  }
+  original.exceptional_exits.push_back({{1}, {1}, LanguageEffect::kGuard, {}});
+  original.cells = OriginalCells{{{{CapturedDepth{0}, {0}}, state, *tree.capture_scope, {}, {}}},
+                                 {OriginalCellReference{{0}, CellAccessKind::kLoad, sample}, {},
+                                  OriginalCellReference{{0}, CellAccessKind::kStore, write}}};
+  original.carried_accesses = {OriginalCarriedAccess{Role::kLoad, {0}, read, state, {}, {}},
+                              OriginalCarriedAccess{Role::kGuard, {0}, read, state, OpId{0}, name},
+                              OriginalCarriedAccess{Role::kStore, {0}, write, state, {}, {}}};
+  original.action_regions = {{read, {0}, {1}, {0}, state, WorkBlockId{3}, OriginalReadKind::kCarriedCapture}};
+  original.action_region_members = {OriginalActionRegionId{0}, OriginalActionRegionId{0}, {}};
+  auto& plan = fixture.plan;
+  plan.aliases.resize(tree.symbols.size());
+  plan.storage.resize(tree.symbols.size());
+  plan.literals.resize(tree.symbols.size());
+  plan.read_bindings.resize(tree.symbols.size());
+  plan.omitted.resize(tree.statements.size());
+  plan.statements.resize(tree.statements.size());
+  plan.replacements.resize(tree.expressions.size());
+  plan.read_sources.resize(tree.expressions.size());
+  plan.read_literals.resize(tree.expressions.size());
+  plan.transports.resize(tree.expressions.size());
+  fixture.private_bindings.resize(tree.symbols.size());
+  const std::vector<ExpressionEvaluation> evaluations(tree.expressions.size(), ExpressionEvaluation::kRequired);
+  const std::vector<std::uint8_t> stores(tree.expressions.size());
+  const auto build = [&]() {
+    auto input = fixture.Projection();
+    input.evaluations = evaluations;
+    input.normal_stores = stores;
+    return BuildRecoveryFlow(tree, input);
+  };
+  const auto tested = build();
+  Check(std::holds_alternative<RecoveryFlow>(tested));
+  const auto& flow = std::get<RecoveryFlow>(tested);
+  Check(flow.original_regions[0] && flow.original_exceptions[0]);
+  const auto* route = std::get_if<FlowOriginalException>(&*flow.original_exceptions[0]);
+  Check(route && route->before == flow.actions[choice.consequent.value]->before &&
+        route->thrown == flow.terminal);
+  Check(flow.original_regions[0]->before == flow.actions[sample.value]->before);
+  Check(flow.properties.empty());
+  Check(flow.original_actions[2] && flow.original_actions[2]->normal);
+  std::size_t writes = 0;
+  for (const auto& event : flow.events) {
+    if (!event.effects) continue;
+    if (event.carried_intrinsic && HasLanguageEffect(event.effects->normal, LanguageEffect::kLexicalWrite)) {
+      Check(event.definition.has_value() && event.effects->exceptional == ExceptionalCompletion::kImpossible);
+      ++writes;
+    }
+    Check(!HasLanguageEffect(event.effects->normal, LanguageEffect::kUserCode) &&
+          !HasLanguageEffect(event.effects->normal, LanguageEffect::kHeapRead) &&
+          !HasLanguageEffect(event.effects->normal, LanguageEffect::kAllocation));
+  }
+  Check(writes == 1);
+  auto& member = std::get<MemberExpr>(tree.expressions[choice.alternate.value].expression);
+  member.key = NameId{3};
+  Check(std::get<TreeStructureError>(build()) == TreeStructureError::kOwnership);
+  member.key = payload_key;
+  auto& wrong_origin = tree.expressions[choice.consequent.value].origin;
+  wrong_origin = {0};
+  Check(std::get<TreeStructureError>(build()) == TreeStructureError::kOwnership);
+  wrong_origin = {1};
+  plan.read_sources[sample.value] = SymbolId{0};
+  const auto trial = build();
+  Check(std::holds_alternative<RecoveryFlow>(trial));
+  const auto& projected = std::get<RecoveryFlow>(trial);
+  Check(!projected.original_regions[0] && !projected.original_exceptions[0] && !projected.properties.empty());
+}
+
 }
 int main(int argc,char** argv) {
+  CheckCarriedRecovery();
   for(bool reverse:{false,true})for(bool changed:{false,true})for(auto edit:{RawClosureEdit::kNone,RawClosureEdit::kUnknownRead,RawClosureEdit::kChangedThrowPath})
     RawProjectionClosure(changed,edit,reverse,1,true);
   if(argc==2&&std::string_view(argv[1])=="--resource-failures")return 0;

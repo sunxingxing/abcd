@@ -1057,6 +1057,7 @@ class TreePrinter {
   }
   void Expression(PatternFailureExpr) { Append("({} = null)"); }
   void Expression(NamedTdzExpr node) {
+    Result().javascript_only = true;
     const auto& name = Tree().texts[node.name.value];
     Append("(class "); Identifier(name); Append(" extends "); Identifier(name); Append(" {})");
   }
@@ -1314,6 +1315,7 @@ class TreePrinter {
     auto positions = std::get<PrintedClassTree>(std::move(emitted));
     Result().incomplete |= positions.incomplete;
     Result().arkts |= positions.arkts;
+    Result().javascript_only |= positions.javascript_only;
     Admit(positions.allocated_bytes, 1); Step(positions.work);
     const auto retain = [&](PrintedFunction function, std::size_t offset) {
       TreePrintSiteScope site(TreePrintSite::kClassMemberRetention);
@@ -2033,6 +2035,8 @@ class TreePrinter {
     Push(BlockCursor{at.id, 0, at.depth});
   }
   void StatementNode(const DeclarationStmt& node, Statement at) {
+    if (Tree().symbols[node.symbol.value].temporary == TemporaryReason::kEnvironmentCarry)
+      Result().javascript_only = true;
     if(const auto target=Initializers().undefined_stores[at.id.value]) {
       Name(*target);Append(" = void 0;");return;
     }
@@ -2981,7 +2985,11 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (const auto* failure = std::get_if<FamilyPrepareFailure>(&printed)) throw *failure;
       if (const auto* failure = std::get_if<TreePrintFailure>(&printed)) throw *failure;
       auto positions = std::get<PrintedFamilyDraft>(std::move(printed));
-      for (const auto& body : positions.members) {result.incomplete |= body.incomplete;result.arkts |= body.arkts;}
+      for (const auto& body : positions.members) {
+        result.incomplete |= body.incomplete;
+        result.arkts |= body.arkts;
+        result.javascript_only |= body.javascript_only;
+      }
       if (positions.allocated_bytes > budget.bytes) {PrintByteCharge(positions.allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
       if (positions.work > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,positions.work,budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
       budget.bytes -= positions.allocated_bytes; budget.work -= positions.work;
@@ -3164,6 +3172,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         for (const auto& member : positions.members) {
           result.incomplete |= member.incomplete;
           result.arkts |= member.arkts;
+          result.javascript_only |= member.javascript_only;
         }
         result.members.push_back({offset, std::move(positions)});
       } else {
@@ -3175,6 +3184,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         if (positions.work > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,positions.work,budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
         budget.bytes -= positions.allocated_bytes; budget.work -= positions.work;
         positions.enclosing_offset = result.bytes; result.bytes += positions.bytes;
+        result.arkts |= positions.arkts;
+        result.javascript_only |= positions.javascript_only;
         result.initializer = std::move(positions);
       }
     }
@@ -3203,6 +3214,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (positions.work > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,positions.work,budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
       budget.bytes -= positions.allocated_bytes; budget.work -= positions.work;
       positions.enclosing_offset = result.bytes; result.bytes += positions.bytes;
+      result.arkts |= positions.arkts;
+      result.javascript_only |= positions.javascript_only;
       result.instance_fields = std::move(positions);
     }
     for (std::size_t i = 0; i < indent; ++i) append("  ");

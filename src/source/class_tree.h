@@ -264,6 +264,7 @@ struct PrintedClassTree {
   std::uint64_t work = 0;
   bool incomplete = false;
   bool arkts = false;
+  bool javascript_only = false;
 };
 // The caller supplies the unchanged built tree and discards partial output on failure.
 [[nodiscard]] std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClassTree(

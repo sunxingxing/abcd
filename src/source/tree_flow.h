@@ -96,6 +96,7 @@ struct TreeFlow {
   // These declarations have checked allocation and loop syntax. The operand
   // and recovery verifiers still need to close every carrier access/transfer.
   std::vector<OriginalCarriedSlot> carried_declarations;
+  std::vector<OriginalCarriedSeed> carried_seeds;
   std::vector<std::optional<CarriedAccess>> carried_accesses;
   // Actual assignment targets, not regenerated BindingPlan identities.
   std::vector<std::optional<SymbolId>> phis;
@@ -137,7 +138,8 @@ struct TreeFlow {
 [[nodiscard]] std::variant<TreeFlow, TreeFlowError> VerifyTreeFlow(
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
-    analysis::SemanticBudget budget = {}, TreeLocation* failure_location = nullptr, TreeCensusFailure* census = nullptr);
+    analysis::SemanticBudget budget = {}, TreeLocation* failure_location = nullptr, TreeCensusFailure* census = nullptr,
+    const CarriedExpressionCells* incoming = nullptr);
 // Checks the actual tree against freshly verified original exceptional control
 // and staged copies. Same expression/ABI limitations as normal flow above.
 // Exceptional indexing/traversal adds O(B + E + O + V + R + C) work/storage
@@ -147,6 +149,7 @@ struct TreeFlow {
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     analysis::SemanticBudget budget = {},
-    TreeControlCheck control_check = TreeControlCheck::kFresh, TreeLocation* failure_location = nullptr, TreeCensusFailure* census = nullptr);
+    TreeControlCheck control_check = TreeControlCheck::kFresh, TreeLocation* failure_location = nullptr, TreeCensusFailure* census = nullptr,
+    const CarriedExpressionCells* incoming = nullptr);
 }  // namespace abcd::source
 #endif

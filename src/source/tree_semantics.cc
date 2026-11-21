@@ -2,6 +2,8 @@
 #include "method_performance.h"
 #include "tree_semantics.h"
 
+#include <algorithm>
+#include <bit>
 #include <new>
 #include <stdexcept>
 
@@ -10,6 +12,7 @@
 #include "../analysis/value_phi.h"
 #include "class_initialization_ports.h"
 #include "completion_ports.h"
+#include "environment_renewal_binding.h"
 #include "iterator_continuation.h"
 #include "exception_tree.h"
 #include "original_flow.h"
@@ -18,6 +21,49 @@
 
 namespace abcd::source {
 namespace {
+void RetainCarriedBindings(TreeFlow& flow, OriginalFlow& original, TreeCheckBudget& budget) {
+  if (flow.carried_declarations.empty()) return;
+  RequireTree(original.cells && flow.carried_accesses.size() == original.operations.size() &&
+      original.carried_accesses.size() == original.operations.size(), TreeStructureError::kOwnership);
+  for (std::size_t i = 0; i < flow.carried_accesses.size(); ++i) {
+    budget.Step();
+    const auto& access = flow.carried_accesses[i];
+    if (!access) continue;
+    RequireTree(access->cell.value < original.cells->bindings.size(), TreeStructureError::kOwnership);
+    if (!std::holds_alternative<analysis::EnvironmentId>(
+        original.cells->bindings[access->cell.value].storage.environment)) continue;
+    const auto& operation = original.operations[i];
+    if (access->kind == CarriedAccessKind::kGuard) {
+      RequireTree(operation.initialized_guard && access->load == operation.initialized_guard->load &&
+          !operation.expression, TreeStructureError::kOwnership);
+      continue;
+    }
+    RequireTree(operation.expression && !original.carried_accesses[i], TreeStructureError::kOwnership);
+    auto binding = original.cells->bindings[access->cell.value].binding;
+    OriginalCarriedAccessKind kind;
+    switch (access->kind) {
+      case CarriedAccessKind::kLoad: kind = OriginalCarriedAccessKind::kLoad; break;
+      case CarriedAccessKind::kStore: kind = OriginalCarriedAccessKind::kStore; break;
+      case CarriedAccessKind::kSnapshot: kind = OriginalCarriedAccessKind::kSnapshot; break;
+      case CarriedAccessKind::kRestore: {
+        const auto& declarations = flow.carried_declarations;
+        budget.Step(1 + std::bit_width(declarations.size()));
+        const auto found = std::lower_bound(declarations.begin(), declarations.end(), access->cell,
+            [](const OriginalCarriedSlot& slot, CellId cell) { return slot.cell < cell; });
+        RequireTree(found != declarations.end() && found->cell == access->cell, TreeStructureError::kOwnership);
+        binding = found->pending;
+        kind = OriginalCarriedAccessKind::kRestore;
+        break;
+      }
+      case CarriedAccessKind::kGuard: throw TreeStructureError::kOwnership;
+    }
+    original.carried_accesses[i] = OriginalCarriedAccess{kind, access->cell, *operation.expression, binding};
+  }
+  // Retain only after independent syntax, placement and operand checks.
+  original.carried_slots = std::move(flow.carried_declarations);
+  original.carried_seeds = std::move(flow.carried_seeds);
+}
+
 std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
@@ -28,9 +74,10 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
   using Error = TreeSemanticError;
   try {
     TreeCensusFailure census;
+    const auto* carried = constants.carried_cells ? &*constants.carried_cells : nullptr;
     auto checked_flow = exceptions
-        ? VerifyExceptionTreeFlow(graph, *exceptions, evaluation, tree, budget, control_check, failure ? &failure->location : nullptr, &census)
-        : VerifyTreeFlow(graph, control, evaluation, tree, budget, failure ? &failure->location : nullptr, &census);
+        ? VerifyExceptionTreeFlow(graph, *exceptions, evaluation, tree, budget, control_check, failure ? &failure->location : nullptr, &census, carried)
+        : VerifyTreeFlow(graph, control, evaluation, tree, budget, failure ? &failure->location : nullptr, &census, carried);
     auto* flow = std::get_if<TreeFlow>(&checked_flow);
     if (!flow) {
       const auto error = std::get<TreeFlowError>(checked_flow);
@@ -141,7 +188,17 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     }
     VerifyPhasedDefaultInput(graph, tree, checked);
     original->phased_defaults = tree.phased_defaults;
+    if (carried || !flow->carried_declarations.empty()) {
+      checked.Array(original->carried_accesses, graph.ops.size());
+      if (original->canonical_values.empty() && evaluation.cells) {
+        const auto& canonical = evaluation.cells->identities.canonical;
+        checked.Array(original->canonical_values, canonical.size());
+        std::copy(canonical.begin(), canonical.end(), original->canonical_values.begin());
+      }
+    }
     CheckTreeOperands(graph, evaluation, tree, *flow, constants, checked,*original, exceptions && exceptions->for_of ? &*exceptions->for_of : nullptr);
+    RetainCarriedBindings(*flow, *original, checked);
+    if (!original->carried_slots.empty()) VerifyRenewalBindings(tree, *original, checked);
     CheckTreeCorrespondenceOrigins(graph, evaluation, tree, *flow, checked, *original, exceptions && exceptions->for_of ? &*exceptions->for_of : nullptr);
     RetainClassInitializationPorts(graph, tree, *original, checked);
     if(evaluation.object_rest)RetainObjectRests(graph,evaluation,tree,*flow,*original,checked);

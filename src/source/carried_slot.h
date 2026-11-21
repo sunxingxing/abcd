@@ -116,7 +116,7 @@ struct CarriedStoreOccurrence {
 // census consumes only the property of this exact verified write.
 [[nodiscard]] std::optional<CarriedStoreOccurrence> InspectCarriedSlotStore(
     const FunctionTree&, SymbolId state, ExprId expression, TreeOriginId origin,
-    CarriedStoreResult);
+    CarriedStoreResult, std::optional<NameId> key = {});
 [[nodiscard]] std::optional<CarriedSlotGuardedRead> VerifyCarriedSlotGuardedRead(
     const analysis::ValueProgram&, analysis::OpId guard, const ExpressionConstants&,
     const FunctionTree&, CarriedSlotBinding, ExprId expression,

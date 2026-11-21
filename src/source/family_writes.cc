@@ -84,14 +84,14 @@ class WriteCheck {
       const auto& outside = external_->parent.tree;
       CarriedRenewalInput(outside.flow, external_->creator.Graph());
       const auto& member = trees_.members[0];
-      const CaptureTree destination{member.tree, member.flow, member.carried};
+      const CaptureTree destination{member.tree, member.flow, member.carried, member.source_carried};
       const auto aliases = VerifyCaptureTree(cells, outside, destination, left_, &anchor);
       if (const auto* error = std::get_if<CaptureTreeError>(&aliases))
         Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
             *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
       Step(std::get<std::uint64_t>(aliases));
       CarriedEdge(cells, outside, destination, &anchor);
-    } else Require(trees_.members[0].carried.empty(), Error::kCapture);
+    } else Require(trees_.members[0].carried.empty() && trees_.members[0].source_carried.empty(), Error::kCapture);
     std::visit([&](auto input) { ClosedRoot(input); }, root.function);
     Array(barriers_, sites); Array(signature_, sites); Array(methods_, sites);
     for (std::size_t i = 0; i < count; ++i) {
@@ -138,8 +138,8 @@ class WriteCheck {
               *error == CaptureCellError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
         Step(std::get<std::uint64_t>(checked));
         const auto& outer = trees_.members[p];
-        const CaptureTree parent_tree{outer.tree, outer.flow, outer.carried};
-        const CaptureTree child_tree{target.tree, target.flow, target.carried};
+        const CaptureTree parent_tree{outer.tree, outer.flow, outer.carried, outer.source_carried};
+        const CaptureTree child_tree{target.tree, target.flow, target.carried, target.source_carried};
         const auto captured = VerifyCaptureTree(*target.incoming, parent_tree, child_tree, left_);
         if (const auto* error = std::get_if<CaptureTreeError>(&captured))
           Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
@@ -372,7 +372,7 @@ class WriteCheck {
   void Owner(PhasedFamilyInput source, const FunctionTree& tree) {
     if (source.function.Graph().environment_renewal) {
       TreeCheckBudget checked(left_);
-      VerifyRenewalInput(source.function.Graph(), checked);
+      VerifyRenewalTopologyInput(source.function.Graph(), checked);
       Step(checked.Work());
     }
     Require(tree.identity == source.function.Identity() && tree.method == source.function.Target(), Error::kOwner);
@@ -524,7 +524,8 @@ class WriteCheck {
     const auto* input = graph.environment_renewal.get();
     if ((input && !input->proof.carries.empty()) ||
         (original && !original->proof.carries.empty()))
-      Require(original == input, Error::kCapture);
+      Require(flow.original && input && original == input &&
+          flow.original->carried_slots.size() == input->proof.carries.size(), Error::kCapture);
   }
   void CarriedEdge(const CaptureCells& cells, CaptureTree parent, CaptureTree child,
                    const ClassCaptureAnchor* anchor = nullptr) {

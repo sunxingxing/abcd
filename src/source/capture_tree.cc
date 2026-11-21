@@ -70,7 +70,77 @@ static std::span<const OriginalCellBinding> CellBindings(const TreeFlow& flow) {
   if (flow.original && flow.original->cells) return flow.original->cells->bindings;
   return flow.cell_bindings;
 }
-bool HasDeferredDeclaration(CaptureTree parent, CellId cell) {
+namespace {
+bool IsCarriedSlot(std::span<const analysis::EnvironmentCarry> carries,
+                   analysis::EnvironmentId family, analysis::LexicalSlot slot) {
+  const auto key = std::pair{family, slot.value};
+  const auto found = std::lower_bound(carries.begin(), carries.end(), key,
+      [](const analysis::EnvironmentCarry& carry, const auto& wanted) {
+        return std::pair{carry.family, carry.slot} < wanted;
+      });
+  return found != carries.end() && found->family == family && found->slot == slot.value;
+}
+const OriginalCarriedSlot* DeferredCarrier(CaptureTree parent, CellId cell) {
+  if (!parent.flow.original || parent.flow.original->carried_slots.empty()) return nullptr;
+  const auto& carried = parent.flow.original->carried_slots;
+  const auto found = std::lower_bound(carried.begin(), carried.end(), cell,
+      [](const OriginalCarriedSlot& row, CellId wanted) { return row.cell < wanted; });
+  return found != carried.end() && found->cell == cell ? &*found : nullptr;
+}
+
+void VerifyDeferredCarrier(CaptureTree parent, const OriginalCarriedSlot& slot,
+                           const DeferredCellInitialization& request,
+                           std::uint64_t& work) {
+  const auto& original = *parent.flow.original;
+  const auto& owner = original.environment_renewal;
+  Require(owner && owner->CarriedTopology() &&
+      original.identity == parent.tree.identity && original.method == parent.tree.method &&
+      original.value_revision == parent.tree.value_revision &&
+      original.cfg_revision == parent.tree.cfg_revision && original.cells &&
+      slot.cell == request.cell && slot.cell.value < original.cells->bindings.size(), Error::kCell);
+  const auto& binding = original.cells->bindings[slot.cell.value];
+  const auto* family = std::get_if<analysis::EnvironmentId>(&binding.storage.environment);
+  const auto lookup = std::bit_width(owner->proof.carries.size());
+  Require(lookup <= work, Error::kWorkLimit);
+  work -= lookup;
+  Require(family && IsCarriedSlot(owner->proof.carries, *family, binding.storage.slot), Error::kCell);
+  const auto symbol = CellSymbol(parent, slot.cell);
+  const auto& syntax = parent.tree.symbols[symbol.value];
+  Require(binding.binding == symbol && binding.declaration == slot.declaration &&
+      slot.declaration.value < parent.tree.statements.size() &&
+      slot.loop.value < parent.tree.statements.size() &&
+      slot.pending.value < parent.tree.symbols.size() && slot.pending != symbol &&
+      syntax.kind == BindingKind::kLocal && syntax.declaration == DeclarationKind::kLet &&
+      !syntax.temporary && syntax.scope == binding.scope, Error::kTarget);
+  const auto* declaration =
+      std::get_if<DeclarationStmt>(&parent.tree.statements[slot.declaration.value].statement);
+  Require(declaration && declaration->initializer && declaration->symbol == symbol, Error::kTarget);
+
+  // The native first-store declaration is replaced by a per-generation
+  // carrier. Its original store must now write that very carrier binding.
+  const auto store = request.store.value;
+  Require(store < original.operations.size() && store < original.cells->references.size() &&
+      store < parent.flow.carried_accesses.size(), Error::kTarget);
+  const auto& access = parent.flow.carried_accesses[store];
+  const auto& reference = original.cells->references[store];
+  const auto& operation = original.operations[store];
+  Require(access && access->cell == slot.cell && access->kind == CarriedAccessKind::kStore &&
+      reference && reference->cell == slot.cell && reference->kind == CellAccessKind::kStore &&
+      operation.life == analysis::ValueLife::kLive &&
+      operation.write == OriginalWriteSite{reference->expression} &&
+      reference->expression.value < parent.tree.expressions.size() &&
+      reference->expression.value < original.definitions.size(), Error::kTarget);
+  const auto& definition = original.definitions[reference->expression.value];
+  const auto* saved = definition ? std::get_if<OriginalSavedDefinition>(&definition->origin) : nullptr;
+  const auto* assignment = std::get_if<AssignmentExpr>(
+      &parent.tree.expressions[reference->expression.value].expression);
+  const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
+  const auto* placement = saved ? std::get_if<analysis::OpId>(&saved->placement) : nullptr;
+  Require(placement && *placement == request.store && definition->binding == symbol &&
+      target && target->symbol == symbol, Error::kTarget);
+}
+
+bool NativeDeferredDeclaration(CaptureTree parent, CellId cell) {
   if (cell.value >= CellBindings(parent.flow).size() || cell.value >= parent.flow.cells.size() ||
       !parent.flow.cells[cell.value]) return false;
   const auto& binding = CellBindings(parent.flow)[cell.value];
@@ -81,6 +151,11 @@ bool HasDeferredDeclaration(CaptureTree parent, CellId cell) {
   return declaration && declaration->initializer && declaration->symbol == binding.binding &&
       symbol.kind == BindingKind::kLocal && symbol.declaration == DeclarationKind::kLet &&
       !symbol.temporary && symbol.scope == binding.scope;
+}
+}  // namespace
+
+bool HasDeferredDeclaration(CaptureTree parent, CellId cell) {
+  return !DeferredCarrier(parent, cell) && NativeDeferredDeclaration(parent, cell);
 }
 std::variant<std::uint64_t, CaptureTreeError> VerifyDeferredCaptureTree(
     const CaptureCells& cells, CaptureTree parent, analysis::SemanticBudget budget, std::optional<std::size_t>* rejected) {
@@ -93,7 +168,16 @@ std::variant<std::uint64_t, CaptureTreeError> VerifyDeferredCaptureTree(
       if (rejected) *rejected = i;
       Require(work != 0, Error::kWorkLimit); --work;
       const auto& entry = cells.deferred[i];
-      Require(HasDeferredDeclaration(parent, entry.cell), Error::kCell);
+      if (parent.flow.original && !parent.flow.original->carried_slots.empty()) {
+        const auto lookup = std::bit_width(parent.flow.original->carried_slots.size());
+        Require(lookup <= work, Error::kWorkLimit);
+        work -= lookup;
+        if (const auto* carrier = DeferredCarrier(parent, entry.cell)) {
+          VerifyDeferredCarrier(parent, *carrier, entry, work);
+          continue;
+        }
+      }
+      Require(NativeDeferredDeclaration(parent, entry.cell), Error::kCell);
       const auto& binding = CellBindings(parent.flow)[entry.cell.value];
       Require(entry.store.value < parent.flow.statements.size() &&
           parent.flow.statements[entry.store.value] == binding.declaration &&
@@ -174,14 +258,8 @@ std::variant<CarriedCaptures, CaptureTreeError> ProjectCarriedCaptures(
       // Raw verification orders the disjoint carry/reset projections by slot
       // within each family. Query each captured cell; never rescan a parent's
       // entire method or carry list per child.
-      const auto key = std::pair{*family, binding.storage.slot.value};
       check.Step(std::bit_width(carries.size()));
-      const auto found = std::lower_bound(carries.begin(), carries.end(), key,
-          [](const analysis::EnvironmentCarry& carry, const auto& wanted) {
-            return std::pair{carry.family, carry.slot} < wanted;
-          });
-      if (found != carries.end() && found->family == *family &&
-          found->slot == binding.storage.slot.value) {
+      if (IsCarriedSlot(carries, *family, binding.storage.slot)) {
         Require(syntax.kind == BindingKind::kLocal && !syntax.temporary &&
             syntax.scope == binding.scope, Error::kTarget);
         origin = CarriedCellOrigin{immediate, target->cell, *family, binding.storage.slot};

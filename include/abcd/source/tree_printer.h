@@ -41,6 +41,7 @@ struct PrintedFunction {
   // Recovery completeness only, not a claim of behavioral verification.
   bool incomplete = false;
   bool arkts = false;
+  bool javascript_only = false;
   // Formal ordinal indexes complete parameter syntax (name and initializer),
   // excluding separators. Signature migration maps to these events, not to a
   // body-wide range or a search for matching generated text.

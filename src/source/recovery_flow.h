@@ -467,6 +467,9 @@ struct FlowEvent {
   ExpressionEvaluation effect = ExpressionEvaluation::kInert;
   bool entry_evaluation=false;
   bool original_effect_valid=false;
+  // Exact private carry intrinsic checked in this projection. Effects are
+  // already split at the corresponding raw read, write and throw boundaries.
+  bool carried_intrinsic=false;
   FlowProvenance provenance=FlowProvenance::kUnmodeled;
   // Current-projection must-initialization at this lexical GetValue only.
   // It says nothing about a subsequent conversion, call or successful store.
@@ -677,6 +680,9 @@ struct RecoveryFlow {
   // Conditional exclusion alone does not require a retained evaluation; only
   // a proof that explicitly consumes its actual action publishes a root here.
   std::vector<std::optional<FlowPoint>> original_exception_evaluations;
+  // Raw values whose syntax holds the private Hole-or-wrapper transport.
+  // Their scalar bytecode domain cannot refine this source projection.
+  std::vector<std::uint8_t> carried_opaque_values;
   std::vector<FlowOriginalRouteCoverage> original_handlers; // WorkBlockId indexed.
   std::vector<std::optional<FlowOriginalResult>> original_results; // OpId indexed.
   std::vector<std::optional<FlowOriginalControl>> original_controls; // OpId indexed.

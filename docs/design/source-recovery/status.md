@@ -338,6 +338,19 @@
   默认路线对前 319 条仍为 308 条完整、9 条仅结构和两条拒绝。308 份源码及
   对应位置表逐字节一致，302 份 mjs 通过语法检查。证据见
   `carried-source-draft/property-ctest.log`、`record-order-first319-carried-properties-comparison.json`。
+- 第 212 条 CSCardSDK（3605539）已输出完整的 JavaScript 模块及双位置表。
+  方法 3606359 在 PC 3074 创建真实子方法 3606497。最终验证按原始槽位和 SSA
+  核对初始化、快照、恢复和词法读写，保留物理捕获绑定及原始带名 TDZ 守护。
+  对使用私有包装的闭包，分阶段输入保留直达调用方的异常端口。首轮同步重入抛
+  `ReferenceError`，后续轮次读取上一轮保存的值，包括已初始化的
+  `undefined`。打印复用已计入 record 的实际类方法树。
+- Release 定向 CTest 25/25。O0/O2 夹具共通过 8,240 次跨轮行为对照并检出
+  共享槽位和延后快照变异。循环头捕获样例在源码绑定阶段保留类型化拒绝。
+  前 319 条复跑为 309 条完整、9 条仅结构、1 条拒绝。原 308 份源码和双
+  位置表逐字节一致，303 份 mjs 通过语法检查。第 251 条 CSGAPageView
+  （3629057，方法 3629468）为下一条源码拒绝。整库与 Ark 设备验收待执行。
+  证据见 `build/review/codex-array-continuation/carried-source-complete/` 下的
+  `first319-final-compare.log`、`ctest-final.log` 和 `node-fixtures.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
@@ -11880,7 +11893,7 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   finalizer、缺少原始成员四类变体。相关 CTest 11 项通过。依赖样本
   目录的 CLI 测试使用主工作区的实际样本路径后通过。
 
-## CSCardSDK 的跨轮闭包绑定（2026-11-21）
+## CSCardSDK 跨轮闭包绑定的前置证明（2026-11-21）
 
 - `big.abc` 第 212 条 CSCardSDK（3605539）仍拒绝。方法 3606359 的 PC 3171
   是旧环境分析的 handler 汇合点。新的环境证明实际拒绝在 PC 3074 创建

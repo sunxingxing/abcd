@@ -72,6 +72,7 @@ struct GlobalScope {
   // Actual non-module entry/namespace certificate, borrowed by descendants.
   // A script marker or a language flag alone cannot authorize global stores.
   const ScriptScopeProof* script_scope = nullptr;
+  FamilySourceDestination family_destination = FamilySourceDestination::kUnspecified;
 };
 
 struct RealmBindingView {

@@ -264,6 +264,11 @@ class FamilyTrees {
     };
     for (std::size_t i = 0; i < family.members.size(); ++i)
       class_captures(i, [&](const CaptureCells& captures) { Step(1); counts[i] += captures.deferred.size(); });
+    const auto defer = [&](std::size_t parent, const DeferredCellInitialization& request) {
+      Step(1);
+      if (!CarriedDeferredCandidate(family, parent, request))
+        deferred[parent].push_back(request);
+    };
     // Reserve once per parent, then fill: linear in the total demand.
     for (std::size_t i = 0; i < family.members.size(); ++i) {
       Step(1); if (counts[i]) Reserve(deferred[i], counts[i]);
@@ -271,13 +276,12 @@ class FamilyTrees {
     for (std::size_t i = 1; i < family.members.size(); ++i) {
       const auto& member = family.members[i];
       if (!member.incoming) continue;
-      for (const auto& cell : member.incoming->cells.deferred) {
-        Step(1); deferred[member.incoming->parent.value].push_back(cell);
-      }
+      for (const auto& cell : member.incoming->cells.deferred)
+        defer(member.incoming->parent.value, cell);
     }
     for (std::size_t i = 0; i < family.members.size(); ++i)
       class_captures(i, [&](const CaptureCells& captures) {
-        for (const auto& cell : captures.deferred) { Step(1); deferred[i].push_back(cell); }
+        for (const auto& cell : captures.deferred) defer(i, cell);
       });
     std::vector<std::vector<std::uint8_t>> tdz;
     Reserve(tdz, family.members.size()); tdz.resize(family.members.size());
@@ -303,6 +307,7 @@ class FamilyTrees {
     }
     std::vector<FamilyMember> trees;
     bool incomplete = false;
+    bool carrying = false;
     Reserve(trees, family.members.size());
     if (entry) {
       const auto& function = family.members.front().function;
@@ -336,6 +341,10 @@ class FamilyTrees {
         Require(input.Proof().receiver == analysis::FrameReceiver::kUnknown || input.MatchesOwner(context), FamilyTreeError::kContext);
       } else Require(lookup_ && phase->MatchesOwner(context), FamilyTreeError::kContext);
       const auto& graph = function.Graph();
+      const bool has_carried_topology = graph.environment_renewal && graph.environment_renewal->CarriedTopology();
+      Require(!has_carried_topology || family.destination == FamilySourceDestination::kJavaScriptModule,
+          FamilyTreeError::kContext);
+      carrying |= has_carried_topology;
       Require(context.Identity() == function.Identity() && context.Target() == function.Method(), FamilyTreeError::kContext);
       auto syntax = std::move(syntaxes_[i]);
       // Pinned DEFINEFUNC copies the current function's home. Only an actual
@@ -400,6 +409,18 @@ class FamilyTrees {
         const auto& outer = trees[parent];
         incoming.emplace(IncomingCaptureTree{member.incoming->cells,
             {outer.tree, outer.flow, outer.carried, outer.source_carried}});
+        const auto& owner = family.members[parent].function.Graph().environment_renewal;
+        if (owner && owner->CarriedTopology() && !incoming->cells.deferred.empty()) {
+          std::optional<std::size_t> rejected;
+          const auto checked = VerifyDeferredCaptureTree(incoming->cells, incoming->parent, left_, &rejected);
+          if (const auto* error = std::get_if<CaptureTreeError>(&checked)) {
+            if (*error == CaptureTreeError::kResourceLimit) Fail(FamilyTreeError::kResourceLimit);
+            if (*error == CaptureTreeError::kWorkLimit) Fail(FamilyTreeError::kWorkLimit);
+            DeferredFailure(family, parent, DeferredCellError::kPlacement,
+                rejected ? &incoming->cells.deferred[*rejected] : nullptr);
+          }
+          Step(std::get<std::uint64_t>(checked));
+        }
       } else if (i == 0 && family.root_capture) {
         incoming.emplace(IncomingCaptureTree{*family.root_capture, external->source.tree,
             ClassCaptureAnchor{external->source.creation, *root}});
@@ -424,6 +445,8 @@ class FamilyTrees {
         for (const auto& capture : incoming->carried) {
           Step(1);
           if (!PhysicalCarrier(*incoming, capture)) continue;
+          Require(family.destination == FamilySourceDestination::kJavaScriptModule, FamilyTreeError::kContext);
+          carrying = true;
           if (source_carried.empty()) {
             Reserve(source_carried, incoming->carried.size());
             Reserve(carried_cells, incoming->carried.size());
@@ -452,6 +475,8 @@ class FamilyTrees {
       }
       std::vector<analysis::GuardedRead> guarded;
       std::vector<analysis::OpId> named_guards;
+      // Only the phase path retains a captured guard's original throw port.
+      Require(phase || carried_cells.empty(), FamilyTreeError::kContext);
       if (phase && function.Cells()) {
         Reserve(guarded, phase->GuardedReads().reads.size());
         std::size_t occurrence = 0;
@@ -461,17 +486,19 @@ class FamilyTrees {
           Step(1); const analysis::InstructionId site{graph.origins[graph.ops[pair.read.value].origin.value].site.value};
           while (occurrence < accesses.size() && accesses[occurrence].instruction < site) { Step(1); ++occurrence; }
           const auto cell = function.Cells()->operations[pair.read.value];
-          // Keep pre-existing SourceAccess and discharged Language paths byte
-          // identical. A family join never fabricates this per-access proof.
-          if (occurrence >= accesses.size() || accesses[occurrence].instruction != site ||
-              uses[occurrence].domain != analysis::CaptureDomain::kGuarded || !cell) continue;
+          if (occurrence >= accesses.size() || accesses[occurrence].instruction != site || !cell) continue;
           const bool explicit_guard = std::binary_search(carried_cells.begin(), carried_cells.end(), *cell,
               [&](CellId left, CellId right) { Step(1); return left < right; });
           if (explicit_guard) {
+            // A private wrapper has no native TDZ. Even kSourceAccess, which
+            // previously used a native lexical guard, needs the raw checked
+            // read's own exception here.
             if (named_guards.empty()) Reserve(named_guards, phase->GuardedReads().reads.size());
             named_guards.push_back(pair.guard);
+            guarded.push_back(pair);
+          } else if (uses[occurrence].domain == analysis::CaptureDomain::kGuarded && tdz[i][cell->value]) {
+            guarded.push_back(pair);
           }
-          if (explicit_guard || tdz[i][cell->value]) guarded.push_back(pair);
         }
       }
       if (!named_guards.empty()) {
@@ -588,7 +615,8 @@ class FamilyTrees {
       }
       auto constants = syntax.View();
       if (carried_value_key) constants.carried_cells.emplace(CarriedExpressionCells{
-          family.Owner(member_), graph.revision, graph.cfg_revision, carried_cells, *carried_value_key});
+          family.Owner(member_), graph.revision, graph.cfg_revision,
+          carried_cells, *carried_value_key, source_carried});
       const NameReservations reserved{references_, family.Owner(member_), subtree_end_[i] - i};
       constants.name_reservations = &reserved;
       constants.receiver_guards = guards;
@@ -786,6 +814,9 @@ class FamilyTrees {
     }
     Account(std::get<FamilyEnclosure>(enclosure));
     if (incomplete) {
+      // Closing the original writes and capture edges is part of the carrier
+      // proof, including siblings that otherwise qualify for partial syntax.
+      Require(!carrying, FamilyTreeError::kContext);
       result.allocated_bytes = initial_.bytes - left_.bytes;
       result.work = initial_.work - left_.work;
       return result;
@@ -804,6 +835,23 @@ class FamilyTrees {
     return result;
   } catch (const MethodTimeout& timeout) { Fail(timeout); }
  private:
+  bool CarriedDeferredCandidate(const FileFamily& family, std::size_t parent,
+                                const DeferredCellInitialization& request) {
+    if (family.destination != FamilySourceDestination::kJavaScriptModule) return false;
+    const auto& function = family.members[parent].function;
+    const auto& owner = function.Graph().environment_renewal;
+    const auto* cells = function.Cells();
+    if (!owner || !owner->CarriedTopology() || !cells) return false;
+    Step(1 + std::bit_width(cells->renewals.size()));
+    const auto* binding = FindRenewedCell(*cells, request.cell);
+    if (!binding || !std::holds_alternative<CarriedCellBinding>(binding->binding)) return false;
+    if (request.store.value >= cells->operations.size() ||
+        cells->operations[request.store.value] != request.cell)
+      DeferredFailure(family, parent, DeferredCellError::kBinding, &request);
+    // This only changes the requested source representation. Each child
+    // retains its original request and must check the finished parent store.
+    return true;
+  }
   bool PhysicalCarrier(const IncomingCaptureTree& incoming, const CarriedCapture& capture) {
     const auto& parent = incoming.parent;
     const auto cells = std::span(incoming.cells.targets);
