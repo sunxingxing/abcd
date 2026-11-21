@@ -8,6 +8,7 @@
 #include "evaluation_liveness.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
+#include "phase_composition.h"
 #include "phase_corridor.h"
 #include "phase_predicate_prefix.h"
 
@@ -289,7 +290,8 @@ class OperandSelections {
     }
     return OperandSelection{index, *consumer, input, transport};
   }
-  std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions) {
+  std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions,
+      std::span<const std::optional<WorkBlockId>> argument_joins = {}) {
     regions_ = regions; headers_.clear();
     budget_.Array(selection_branches_, graph_.ops.size());
     budget_.Array(chained_join_, graph_.ops.size());
@@ -371,6 +373,7 @@ class OperandSelections {
       const auto execution = group.parent ? groups[*group.parent].execution :
           std::optional{roots_[operands[first].consumer.value]};
       const auto base = selected.size();
+      auto last_selected = base;
       std::optional<WorkBlockId> previous;
       bool complete = execution.has_value();
       if (!complete) Refuse(operands[first].consumer, CallRouteGate::kParentSelection);
@@ -388,7 +391,8 @@ class OperandSelections {
           if (entry->transport_origin->kind == EvaluationKind::kInline)
             entry->transport_origin = OpEvaluation{EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue};
         }
-        previous = region.join; selected.push_back(std::move(*entry)); publication_groups.push_back(group_index);
+        previous = region.join; last_selected = selected.size();
+        selected.push_back(std::move(*entry)); publication_groups.push_back(group_index);
         std::size_t child_begin = 0, child_end = 1; nested[0] = operands[i].region;
         while (child_begin < child_end && complete) {
           budget_.Step(); const auto& parent = regions[nested[child_begin++]];
@@ -403,8 +407,13 @@ class OperandSelections {
           }
         }
       }
-      if (complete) complete = Inert(*previous, graph_.ops[operands[first].consumer.value].block, true) ||
-          LaterOperands(*previous, operands[first].consumer, operands[end - 1].input);
+      if (complete && !Inert(*previous, graph_.ops[operands[first].consumer.value].block, true)) {
+        const auto consumer = operands[first].consumer;
+        const auto last = operands[end - 1].input;
+        if (!argument_joins.empty() && argument_joins[last.value] == previous)
+          selected[last_selected].composed_join = previous;
+        else complete = LaterOperands(*previous, consumer, last);
+      }
       if (!complete) { selected.resize(base); publication_groups.resize(base); }
       else {
         group.execution = execution;
@@ -1088,23 +1097,27 @@ std::vector<PhaseSelectionOperand> FindPhaseSelectionBindings(const ValueProgram
   OperandSelections proof(graph, plan, budget, regions);
   auto bindings = proof.Bindings(regions); proof.Account(); return bindings;
 }
-void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget);
-  if (regions.empty()) return;
-  OperandSelections proof(graph, plan, budget, regions);
-  budget.Array(plan.call_route_refusals, graph.ops.size());
-  proof.Record(plan.call_route_refusals);
-  auto operands = proof.CheckAll(regions);
-  proof.Account();
+static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan,
+    std::vector<PhaseSelectionOperand> operands, TreeCheckBudget& budget) {
   if (operands.empty()) return;
-  budget.Array(plan.logical_values, graph.values.size());
-  budget.Array(plan.phase_transports, graph.ops.size());
-  budget.Array(plan.phase_prefixes, graph.ops.size());
-  budget.Array(plan.phase_references, graph.ops.size());
-  budget.Array(plan.phase_children, graph.ops.size());
+  if (plan.phase_selections.empty()) {
+    budget.Array(plan.logical_values, graph.values.size());
+    budget.Array(plan.phase_transports, graph.ops.size());
+    budget.Array(plan.phase_prefixes, graph.ops.size());
+    budget.Array(plan.phase_references, graph.ops.size());
+    budget.Array(plan.phase_children, graph.ops.size());
+  }
+  auto existing = plan.phase_selections.begin();
   for (std::size_t i = 0; i < operands.size(); ++i) {
     budget.Step(); const auto& selected = operands[i];
     Require(!i || operands[i - 1].branch < selected.branch);
+    if (existing != plan.phase_selections.end() && existing->branch == selected.branch) {
+      ++existing;
+      continue;
+    }
+    if (selected.saved) {
+      budget.Admit(1, sizeof(ValueId)); plan.saved_selections.push_back(selected.value);
+    }
     if (const auto* reference = std::get_if<PhaseCallReference>(&selected.owner)) {
       const auto callee = reference->callee.value;
       const auto input = graph.ops[reference->call.value].first_use;
@@ -1150,12 +1163,42 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
       plan.operations[selected.transport->value] = {EvaluationKind::kInline, selected.input, {}};
     }
   }
-  for (const auto& selected : operands) {
-    budget.Step(); if (selected.saved) { budget.Admit(1, sizeof(ValueId)); plan.saved_selections.push_back(selected.value); }
-  }
   budget.Step(plan.saved_selections.size() * std::bit_width(plan.saved_selections.size()));
   std::sort(plan.saved_selections.begin(), plan.saved_selections.end());
   plan.phase_selections = std::move(operands);
+}
+void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  const auto regions = FindPhasedPhiSelections(graph, plan, budget);
+  if (regions.empty()) return;
+  OperandSelections proof(graph, plan, budget, regions);
+  budget.Array(plan.call_route_refusals, graph.ops.size());
+  proof.Record(plan.call_route_refusals);
+  auto operands = proof.CheckAll(regions);
+  proof.Account();
+  ApplyPhaseSelections(graph, plan, std::move(operands), budget);
+}
+void BuildComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  const auto joins = IndexComposedArgumentJoins(graph, plan, budget);
+  if (joins.empty()) return;
+  const auto regions = FindPhasedPhiSelections(graph, plan, budget);
+  OperandSelections proof(graph, plan, budget, regions);
+  auto operands = proof.CheckAll(regions, joins);
+  proof.Account();
+  if (operands.size() <= plan.phase_selections.size()) return;
+  auto existing = plan.phase_selections.begin();
+  bool adopted = false;
+  for (const auto& operand : operands) {
+    budget.Step();
+    if (existing == plan.phase_selections.end() || operand.branch < existing->branch) {
+      adopted |= operand.composed_join.has_value();
+      continue;
+    }
+    budget.Step(operand.prefix.size() + operand.condition_prefixes.size() + operand.ancestors.size() + operand.operands.size());
+    if (operand != *existing) return;
+    ++existing;
+  }
+  if (!adopted || existing != plan.phase_selections.end()) return;
+  ApplyPhaseSelections(graph, plan, std::move(operands), budget);
 }
 // A composition can expose another valid, still-uncommitted selection (for
 // example after a checked member base becomes one expression). Discovery is
@@ -1192,7 +1235,7 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     const auto& a = operands[i]; const auto& b = plan.phase_selections[i];
     budget.Step(a.prefix.size() + a.condition_prefixes.size() + a.ancestors.size() + 1);
     if (a.owner != b.owner || a.branch != b.branch || a.value != b.value || a.input != b.input ||
-        a.transport != b.transport || a.transport_origin != b.transport_origin ||
+        a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
         a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes || a.ancestors != b.ancestors) return false;
   }
   for (std::size_t i = 0; i < operands.size(); ++i) { budget.Step(); plan.phase_selections[i].execution = operands[i].execution; }
@@ -1219,8 +1262,17 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
   Require(!plan.logical_values.empty() && plan.phase_transports.size() == graph.ops.size() &&
       plan.phase_prefixes.size() == graph.ops.size() && plan.phase_references.size() == graph.ops.size() && plan.phase_children.size() == graph.ops.size());
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
+  std::vector<std::optional<WorkBlockId>> joins;
+  for (const auto& selected : plan.phase_selections) {
+    budget.Step(); if (!selected.composed_join) continue;
+    Require(std::holds_alternative<PhaseCallReference>(selected.owner) && selected.input &&
+        selected.input->value < graph.uses.size() && graph.uses[selected.input->value].role == OperandRole::kArgument);
+    if (joins.empty()) budget.Array(joins, graph.uses.size());
+    Require(!joins[selected.input->value]);
+    joins[selected.input->value] = selected.composed_join;
+  }
   OperandSelections proof(graph, plan, budget, regions);
-  auto expected_operands = proof.CheckAll(regions);
+  auto expected_operands = proof.CheckAll(regions, joins);
   Require(RetainSealedSelections(plan, expected_operands, budget));
   enum class BranchPlacement : std::uint8_t { kNone, kValue, kArm };
   std::vector<BranchPlacement> branches;

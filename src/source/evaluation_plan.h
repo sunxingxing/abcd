@@ -128,6 +128,9 @@ struct PhaseSelectionOperand {
   // Preserve the transport's pre-composition placement. Saving the selection
   // does not imply that the register copy itself has multiple observations.
   std::optional<OpEvaluation> transport_origin;
+  // The final selected argument meets an independently composed suffix at
+  // its original join. Both sides independently recheck this boundary.
+  std::optional<analysis::WorkBlockId> composed_join;
   [[nodiscard]] analysis::OpId Consumer() const {
     if (const auto* reference = std::get_if<PhaseCallReference>(&owner)) return reference->call;
     if (const auto* arm = std::get_if<PhaseSelectionArm>(&owner)) return arm->parent;

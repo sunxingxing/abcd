@@ -29,7 +29,7 @@ struct Cursor {
 // normal steps: an ordered event, the start of a committed selection's join,
 // or anything else (a merge, a copy, a catch block), which blocks composition.
 struct Stop {
-  enum class Kind : std::uint8_t { kBlocked, kEvent, kJoin } kind = Kind::kBlocked;
+  enum class Kind : std::uint8_t { kBlocked, kEvent, kJoin, kMerge } kind = Kind::kBlocked;
   OpId op;
   std::size_t region = 0;
   Cursor after;
@@ -180,7 +180,7 @@ class Composition {
   // owned children and committed selections must fit; in kBuild an eligible
   // root child is absorbed when it fits, otherwise it keeps its snapshot.
   // Returns whether the node has a proved span (kVerify throws instead).
-  bool Compose(OpId consumer, Mode mode) {
+  bool Compose(OpId consumer, Mode mode, std::span<std::optional<WorkBlockId>> argument_joins = {}) {
     budget_.Step();
     const auto& op = graph_.ops[consumer.value];
     const bool may_throw = EvaluationMayThrow(graph_, plan_, consumer);
@@ -224,11 +224,17 @@ class Composition {
       // Separate verified forest boundary. The ordinary allocation exclusion
       // below is unchanged: this span includes every conditional arm, Commit
       // and exception, independently rederived by IndexLiteralReferences.
+      auto thrower = atom->thrower;
+      if (atom->linear_events) {
+        const auto interval = LinearLiteral(consumer, *atom);
+        if (!interval) return fail();
+        thrower = *interval;
+      }
       valid_[consumer.value] = events_[consumer.value] =
           selection_[consumer.value] = 1;
       begin_[consumer.value] = {op.block, op.order};
       last_[consumer.value] = atom->last;
-      if (transitive_) thrower_[consumer.value] = atom->thrower;
+      if (transitive_) thrower_[consumer.value] = thrower;
       return true;
     }
     if (op.life != ValueLife::kLive || excluded_[consumer.value] ||
@@ -255,6 +261,9 @@ class Composition {
     bool events = false, selection = false, fresh = false, checked = false, repaired = false;
     for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
       budget_.Step(); const UseId use{op.first_use.value + ordinal - 1};
+      if (!argument_joins.empty() && graph_.uses[use.value].role == OperandRole::kArgument &&
+          (stop.kind == Stop::Kind::kJoin || stop.kind == Stop::Kind::kMerge))
+        argument_joins[use.value] = stop.after.block;
       const auto link = Edge(consumer, use, mode == Mode::kBuild);
       if (checked_mode_ && !link.producer) {
         // Retain the rejected occurrence too: uniqueness/reference failures
@@ -372,7 +381,12 @@ class Composition {
       // new edges below existing inline edges of its tree.
       if (Placement(id).kind == EvaluationKind::kInline ||
           (snapshot_reads_ && Placement(id).kind == EvaluationKind::kPredicateSnapshot)) continue;
-      if (valid_[i] && fresh_[i] && (!transitive_ || seed_[i]) &&
+      // A complete later argument may already own all of its operands.
+      // Keep the interval proof available for a retained member Reference
+      // even when this pass did not need to add an inline edge.
+      const bool suffix = valid_[i] && transitive_ && !checked_mode_ && seed_[i] &&
+          selection_[i] && Next(begin_[i]).kind == Stop::Kind::kMerge;
+      if (valid_[i] && (fresh_[i] || suffix) && (!transitive_ || seed_[i]) &&
           (checked_mode_ ? checked_tree_[i] && repaired_[i] :
            (selection_[i] || (transitive_ && RecoveredReference(id)))) && StatementRoot(id)) { roots.push_back(id); continue; }
       Withdraw(id);
@@ -390,8 +404,13 @@ class Composition {
   }
   // Verifier: expands the listed root's actual tree, then requires every node
   // to compose with all of its owned children. Returns the tree's members.
-  std::span<const OpId> Verify(OpId root) {
+  std::span<const OpId> Verify(OpId root, std::span<std::optional<WorkBlockId>> argument_joins = {},
+      std::optional<UseId> prefix_end = {}) {
     Require(root.value < graph_.ops.size() && StatementRoot(root) && !valid_[root.value]);
+    if (prefix_end) {
+      prefix_root_ = root;
+      prefix_end_ = *prefix_end;
+    }
     nodes_.clear(); stack_.clear(); stack_.push_back({root});
     while (!stack_.empty()) {
       budget_.Step();
@@ -408,7 +427,9 @@ class Composition {
       Require(!valid_[link.producer->value] && stack_.size() < stack_.capacity());
       stack_.push_back({*link.producer});
     }
-    for (const auto node : nodes_) Compose(node, Mode::kVerify);
+    for (const auto node : nodes_) Compose(node, Mode::kVerify, node == root ? argument_joins :
+        std::span<std::optional<WorkBlockId>>{});
+    prefix_root_.reset();
     Require(checked_mode_ ? checked_tree_[root.value] && repaired_[root.value] :
         selection_[root.value] != 0 || RecoveredReference(root));
     return nodes_;
@@ -566,6 +587,29 @@ class Composition {
                ? &*literal_atoms_[id.value]
                : nullptr;
   }
+  std::optional<std::optional<OpId>> LinearLiteral(OpId allocation, const LiteralReferenceView& atom) {
+    const auto& last = graph_.ops[atom.last.value];
+    auto stop = Next({last.block, last.order + 1});
+    if (stop.kind != Stop::Kind::kEvent || stop.op != atom.last) return {};
+    std::optional<OpId> thrower;
+    // Ownership and event count come from the literal's original forest.
+    // Next independently excludes interleaved effects, copies and joins.
+    for (auto remaining = *atom.linear_events; remaining; --remaining) {
+      budget_.Step();
+      if (stop.kind != Stop::Kind::kEvent || literal_members_[stop.op.value] != allocation) return {};
+      const auto event = stop.op;
+      if (EvaluationMayThrow(graph_, plan_, event)) {
+        if (corridors_.NeedsLocalStage(event) || (thrower && !corridors_.SameCatch(event, *thrower))) return {};
+        thrower = event;
+      }
+      if (event == allocation) {
+        if (remaining == 1) return std::optional<std::optional<OpId>>{std::in_place, thrower};
+        return {};
+      }
+      stop = Next(stop.after);
+    }
+    return {};
+  }
   bool Eligible(OpId producer, OpId consumer, UseId use) const {
     const auto& placement = BeforeResultComposition(plan_, producer.value);
     if (overlay_[producer.value] && overlay_[producer.value] != use) return false;
@@ -630,6 +674,11 @@ class Composition {
     const auto result = EvaluationProducer(graph_, plan_, use);
     if (!result) return {};
     const auto producer = *result;
+    // An execution root may already have its reference and earlier argument
+    // snapshots assigned by the selection proof. That proof checks the
+    // interval before each selected operand; this tree owns the later inputs.
+    if (prefix_root_ == consumer && use < prefix_end_ && producer.value < plan_.phase_references.size() &&
+        plan_.phase_references[producer.value] == use) return {};
     const auto placement = Placement(producer);
     if ((placement.kind == EvaluationKind::kInline ||
          (snapshot_reads_ && placement.kind == EvaluationKind::kPredicateSnapshot)) && placement.consumer == use)
@@ -670,7 +719,10 @@ class Composition {
       }
       // An ordinary step: one normal entry, copy-free, whose source always
       // continues here. Exceptional edges are covered by the catch checks.
-      if (incoming_[block.value] != 1 || !predecessor_[block.value]) { stop = {}; break; }
+      if (incoming_[block.value] != 1 || !predecessor_[block.value]) {
+        if (incoming_[block.value] > 1) stop = {Stop::Kind::kMerge, {}, 0, {block, 0}};
+        break;
+      }
       const auto edge = *predecessor_[block.value];
       const auto source = graph_.edges[edge.value].source;
       if (copied_[edge.value] || outgoing_[source.value] != 1) { stop = {}; break; }
@@ -793,6 +845,8 @@ class Composition {
   std::uint64_t accounted_work_ = 0;
   bool checked_mode_;
   bool transitive_;
+  std::optional<OpId> prefix_root_;
+  UseId prefix_end_{};
   std::vector<std::optional<OpId>> thrower_;
   std::vector<std::uint8_t> checked_tree_, repaired_;
   std::vector<std::optional<OpId>> seed_, checked_source_, module_ends_;
@@ -940,6 +994,24 @@ static bool HasUnmetReference(const ValueProgram& graph, const EvaluationPlan& p
   }
   return unmet;
 }
+std::vector<std::optional<WorkBlockId>> IndexComposedArgumentJoins(const ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  const auto needed = [&](OpId call) {
+    const auto property = MemberProperty(graph, plan, call);
+    return property && !MemberReferenceInline(graph, plan, call, *property);
+  };
+  std::vector<std::optional<WorkBlockId>> joins;
+  bool any = false;
+  for (const auto root : plan.phase_compositions) { budget.Step(); any |= needed(root); }
+  if (!any) return joins;
+  budget.Array(joins, graph.uses.size());
+  Composition proof(graph, plan, budget, false, true);
+  for (const auto root : plan.phase_compositions) {
+    budget.Step(); if (needed(root)) proof.Verify(root, joins);
+  }
+  proof.Account();
+  return joins;
+}
 void ComposePhaseExpressions(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   ComposePhasePass(graph, plan, budget, false);
   // A retained Reference may require a throwing RHS inside a nonthrowing
@@ -992,15 +1064,41 @@ void ComposeCheckedCalls(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
 std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, const EvaluationPlan& plan,
     TreeCheckBudget& budget) {
   std::vector<std::uint8_t> mask;
-  if (plan.phase_compositions.empty() && plan.checked_compositions.empty())
+  if (plan.phase_compositions.empty() && plan.checked_compositions.empty()) {
+    for (const auto& selected : plan.phase_selections) {
+      budget.Step(); Require(!selected.composed_join);
+    }
     return VerifyResultSavedEvaluation(graph, plan, budget);
+  }
   Require(plan.flow == EvaluationFlow::kPhased);
   budget.Array(mask, graph.ops.size());
+  std::vector<std::optional<UseId>> prefix_ends;
+  std::vector<std::optional<WorkBlockId>> joins;
+  for (const auto& selected : plan.phase_selections) {
+    budget.Step(); if (!selected.composed_join) continue;
+    const auto* reference = std::get_if<PhaseCallReference>(&selected.owner);
+    Require(reference && reference->call.value < graph.ops.size() && selected.input &&
+        selected.input->value < graph.uses.size());
+    if (prefix_ends.empty()) {
+      budget.Array(prefix_ends, graph.ops.size());
+      budget.Array(joins, graph.uses.size());
+    }
+    Require(!prefix_ends[reference->call.value]);
+    prefix_ends[reference->call.value] = selected.input;
+  }
   Composition proof(graph, plan, budget, false, true);
   for (std::size_t i = 0; i < plan.phase_compositions.size(); ++i) {
     budget.Step(); const auto root = plan.phase_compositions[i];
-    Require(!i || plan.phase_compositions[i - 1] < root);
-    for (const auto node : proof.Verify(root)) { budget.Step(); Require(!mask[node.value]); mask[node.value] = 1; }
+    Require(root.value < graph.ops.size() && (!i || plan.phase_compositions[i - 1] < root));
+    const auto cut = prefix_ends.empty() ? std::nullopt : prefix_ends[root.value];
+    const auto observations = cut ? std::span(joins) : std::span<std::optional<WorkBlockId>>{};
+    for (const auto node : proof.Verify(root, observations, cut)) {
+      budget.Step(); Require(!mask[node.value]); mask[node.value] = 1;
+    }
+  }
+  for (const auto& selected : plan.phase_selections) {
+    budget.Step(); if (!selected.composed_join) continue;
+    Require(joins[selected.input->value] == selected.composed_join);
   }
   proof.MaskLiteralMembers(mask);
   proof.Account();

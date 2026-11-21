@@ -38,6 +38,11 @@ std::vector<std::uint8_t> VerifyResultSavedEvaluation(const analysis::ValueProgr
 // proof, when present, remains unchanged except for its execution owner.
 void ComposePhaseExpressions(const analysis::ValueProgram& graph, EvaluationPlan& plan,
     TreeCheckBudget& budget);
+// Argument occurrences whose entire suffix reaches a selection join in a
+// verified expression root. The earlier selection and callee retain their
+// independent prefix, scope and catch proof.
+[[nodiscard]] std::vector<std::optional<analysis::WorkBlockId>> IndexComposedArgumentJoins(
+    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 // Repair only unmet member references, treating a verified capture load/guard
 // as an atomic throwing operand. Already valid call plans keep every placement.
 // It uses the same path/ownership proof without requiring a selection region.
