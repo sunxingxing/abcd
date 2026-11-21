@@ -35,6 +35,26 @@ struct CellDemand {
   analysis::CaptureDomain domain = analysis::CaptureDomain::kLanguage;
   std::optional<CaptureOrigin> source = {};
 };
+struct ResetCellBinding {
+  analysis::OpId initializer;
+  bool operator==(const ResetCellBinding&) const = default;
+};
+struct CarriedCellBinding {
+  // The original observation witnesses that the first store cannot own the
+  // declaration. It does not locate the actual snapshot or its restoration.
+  analysis::ExceptionNodeId observation;
+  bool operator==(const CarriedCellBinding&) const = default;
+};
+struct RenewedCellBinding {
+  CellId cell;
+  analysis::EnvironmentId family;
+  analysis::LexicalSlot slot;
+  std::variant<ResetCellBinding, CarriedCellBinding> binding;
+  bool operator==(const RenewedCellBinding& other) const {
+    return cell == other.cell && family == other.family &&
+        slot.value == other.slot.value && binding == other.binding;
+  }
+};
 struct CellPlan {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
@@ -54,6 +74,10 @@ struct CellPlan {
   // Storage used outside this body, resolved by its signature owner. These
   // declarations establish topology only, never reads, initialization or scope.
   std::vector<CellStorage> binding_demands;
+  // Sparse, CellId-ordered mapping from independently replayed original
+  // renewal facts to this plan's working bindings. No declaration placement
+  // or initialized value is implied for a carried cell.
+  std::vector<RenewedCellBinding> renewals;
 };
 // A local cell whose first store must be its native lexical declaration:
 // a child may run before that store and observe the binding's TDZ.
@@ -64,6 +88,7 @@ struct DeferredCellInitialization {
 };
 // Query an unchanged verified plan. O(log(cells + 1)); no allocation.
 [[nodiscard]] std::optional<CellId> FindCell(const CellPlan& plan, const CellStorage& storage);
+[[nodiscard]] const RenewedCellBinding* FindRenewedCell(const CellPlan&, CellId);
 // The verified normal or phased plan's cell for one descendant demand, resolved
 // at its working creation environment. O(ancestry + log cells); nothing on mismatch.
 [[nodiscard]] std::optional<CellId> FindDemandCell(const analysis::ValueProgram& graph,

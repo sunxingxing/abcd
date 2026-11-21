@@ -4,10 +4,6 @@
 #include "cell_plan.h"
 #include "tree_checks.h"
 namespace abcd::source {
-// These queries are only evidence lookups. Every consumer independently
-// verifies the immutable analysis certificate before using a lookup result.
-const analysis::EnvironmentReset* RenewalDeclaration(
-    const analysis::ValueProgram&, const AllocatedCell&, analysis::OpId);
 struct OriginalFlow;
 void VerifyRenewalBindings(const FunctionTree&, const OriginalFlow&,
                            TreeCheckBudget&);

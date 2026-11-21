@@ -5,7 +5,6 @@
 #include <new>
 #include <stdexcept>
 
-#include "environment_renewal_binding.h"
 #include "exception_tree.h"
 #include "for_of_emission.h"
 #include "switch_region.h"
@@ -290,10 +289,12 @@ class Planner {
           // A smaller source scope may start later only once per original
           // environment activation. Crossing a loop would create fresh cells
           // for an old allocation and is never admitted by containment alone.
-          Require(loop_depth[at->value] == loop_depth[scope->value] ||
-                      (graph_.environment_renewal &&
-                       RenewalDeclaration(graph_, *allocation, *store)),
-                  Error::kScopeEscape);
+          if (loop_depth[at->value] != loop_depth[scope->value]) {
+            Step(1 + std::bit_width(cells_.renewals.size()));
+            const auto* binding = FindRenewedCell(cells_, {static_cast<std::uint32_t>(c)});
+            const auto* reset = binding ? std::get_if<ResetCellBinding>(&binding->binding) : nullptr;
+            Require(reset && reset->initializer == *store, Error::kScopeEscape);
+          }
           declared = *at;
         }
       }

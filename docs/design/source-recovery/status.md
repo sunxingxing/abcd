@@ -303,6 +303,15 @@
   主线单独导出 3510287，关闭求解 6 次、端口求解 2 次、关闭事实复用 17 次，
   六个输出文件与独立试点一致。证据见 `record-order-first319-integrated-comparison.json`、
   `integrated-ctest.log`、`integrated-perf-ctest.log` 和 `entry-performance-integrated.stderr`。
+- 第 212 条和六份 O0/O2 样例在隔离诊断中带着原始 carry 通过方法准备，
+  随后首次存储声明被 `CellLifetimes` 拒绝。临时放行会产生看似完整的
+  源码。可写更新的行为对照检出错误，第二轮回调抛出 TDZ，本应读到上一轮
+  快照。`CellPlan` 现在把原始重置或跨轮槽位映射到确切工作绑定。重置仍由
+  原始存储声明，跨轮绑定拒绝同样的延迟声明请求。三个定向 Release CTest
+  和原始环境 ISA 样例通过。前 319 条复测仍为 308 条完整，源码和位置表逐
+  字节一致，302 份 mjs 通过语法检查，9 条仅结构，第 212 和 251 条仍拒绝。
+  证据见 `carry-binding-ctest.log`、`record-order-first319-carry-binding-comparison.json` 和
+  `source-carry-probe/projected-phases/incorrect-scope-behavior.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
