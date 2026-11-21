@@ -229,6 +229,59 @@ class Construction {
     ArrayInitializationMetadata metadata;
     std::vector<std::optional<OpId>> owners;
   };
+  enum class CursorUse { kAdvance, kIndex, kValue };
+  CursorUse ClassifyCursorUse(const OperandUse& use, OpId array,
+      std::span<const std::optional<OpId>> owners) const {
+    const auto* id = std::get_if<OpId>(&use.owner);
+    if (!id || owners[id->value] != array) return CursorUse::kValue;
+    const auto& operation = g_.ops[id->value].operation;
+    if ((std::holds_alternative<ValueArraySpread>(operation) && use.role == OperandRole::kIndex) ||
+        (std::holds_alternative<ValueComputedOwnWrite>(operation) && use.role == OperandRole::kKey))
+      return CursorUse::kIndex;
+    if (std::holds_alternative<ValueUnary>(operation) && use.role == OperandRole::kInput)
+      return CursorUse::kAdvance;
+    return CursorUse::kValue;
+  }
+  bool TransportsOrErases(const OperandUse& use, ValueId canonical) const {
+    if (const auto* id = std::get_if<OpId>(&use.owner)) {
+      const auto& op = g_.ops[id->value];
+      return op.life != ValueLife::kLive || Elided(*id) ||
+          (op.result && std::holds_alternative<ValueCopy>(op.operation) && Canonical(*op.result) == canonical);
+    }
+    const auto* phi = std::get_if<ValueId>(&use.owner);
+    return phi && Canonical(*phi) == canonical;
+  }
+  void ExcludeObservedLengths(StorageCandidates& storage,
+      std::span<const OpId> cursors, std::span<const std::optional<OpId>> roots) {
+    // A length result can be used to observe the finished array. Classify the
+    // whole cursor rooted at that read, including any increment descendants.
+    // A value also used as a constructor index still requires the cursor proof
+    // and its private-use census. Only value-only components stay independent.
+    struct Uses { bool index = false, value = false; };
+    std::vector<Uses> uses; b_.Array(uses, g_.ops.size());
+    for (const auto& use : g_.uses) {
+      b_.Step(); if (use.life != ValueLife::kLive) continue;
+      const auto* input = std::get_if<ValueId>(&use.operand); if (!input) continue;
+      const auto canonical = Canonical(*input);
+      const auto owner = cursor_owners_[canonical.value]; if (!owner) continue;
+      const auto* origin = std::get_if<OpResult>(&g_.values[canonical.value].origin);
+      Require(origin && roots[origin->op.value], Error::kCursor);
+      if (TransportsOrErases(use, canonical)) continue;
+      auto& root = uses[roots[origin->op.value]->value];
+      switch (ClassifyCursorUse(use, *owner, storage.owners)) {
+        case CursorUse::kIndex: root.index = true; break;
+        case CursorUse::kValue: root.value = true; break;
+        case CursorUse::kAdvance: break;
+      }
+    }
+    for (const auto cursor : cursors) {
+      b_.Step();
+      const auto root = *roots[cursor.value];
+      if (!uses[root.value].value || uses[root.value].index || !Length(root)) continue;
+      storage.owners[cursor.value].reset();
+      cursor_owners_[Canonical(*g_.ops[cursor.value].result).value].reset();
+    }
+  }
   StorageCandidates DiscoverStorage() {
     StorageCandidates result;
     b_.Array(result.metadata.buffers, g_.ops.size()); b_.Array(result.metadata.length_reads, g_.ops.size());
@@ -247,6 +300,7 @@ class Construction {
       const auto allocation = Destination(Input(op, 0)); arrays_[allocation.value] = 1;
     }
     std::vector<OpId> pending; b_.Array(pending, g_.ops.size()); std::size_t count = 0;
+    std::vector<std::optional<OpId>> roots; b_.Array(roots, g_.ops.size());
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
       b_.Step(); const auto& op = g_.ops[i]; if (op.life != ValueLife::kLive) continue;
       const OpId id{static_cast<std::uint32_t>(i)};
@@ -260,6 +314,7 @@ class Construction {
           result.owners[i] = *owner;
           if (spread || length) {
             Require(op.result.has_value(), Error::kDefinition);
+            roots[i] = id;
             cursor_owners_[Canonical(*op.result).value] = *owner; pending[count++] = id;
           }
         } else if (spread) throw Error::kDestination;
@@ -282,9 +337,11 @@ class Construction {
         b_.Step(); Require(!result.owners[child->value], Error::kCursor);
         result.owners[child->value] = cursor_owners_[value.value];
         cursor_owners_[Canonical(*g_.ops[child->value].result).value] = cursor_owners_[value.value];
+        roots[child->value] = roots[producer.value];
         Require(count < pending.size(), Error::kCursor); pending[count++] = *child;
       }
     }
+    ExcludeObservedLengths(result, std::span(pending).first(count), roots);
     return result;
   }
   ValueId Canonical(ValueId value) const { return evaluation_ ? ResolveEvaluationValue(*evaluation_, value) : identity_.canonical[value.value]; }
@@ -484,24 +541,17 @@ class Construction {
       const auto value = Canonical(*input); const auto array = Allocation(use.operand);
       const auto cursor = cursor_owners_[value.value];
       if ((!array || !arrays_[array->value]) && !cursor) continue;
+      if (TransportsOrErases(use, value)) continue;
+      if (cursor) {
+        Require(ClassifyCursorUse(use, *cursor, plan.owners) != CursorUse::kValue, Error::kCursor);
+        continue;
+      }
       const auto* operation = std::get_if<OpId>(&use.owner);
       if (operation) {
         const auto& op = g_.ops[operation->value];
-        if (op.life != ValueLife::kLive || Elided(*operation)) continue;
-        if (op.result && std::holds_alternative<ValueCopy>(op.operation) && Canonical(*op.result) == value) continue;
-        if (cursor) {
-          Require(plan.owners[operation->value] == cursor &&
-              ((std::holds_alternative<ValueArraySpread>(op.operation) && use.role == OperandRole::kIndex) ||
-               (std::holds_alternative<ValueComputedOwnWrite>(op.operation) && use.role == OperandRole::kKey) ||
-               (std::holds_alternative<ValueUnary>(op.operation) && use.role == OperandRole::kInput)), Error::kCursor);
-          continue;
-        }
         if (plan.owners[operation->value] == array && u == op.first_use.value) continue;
         Require(effects_.Before(g_, *finals_[array->value], op.block, op.order), Error::kEscape);
       } else {
-        const auto* phi = std::get_if<ValueId>(&use.owner);
-        if (phi && Canonical(*phi) == value) continue;
-        Require(!cursor, Error::kCursor);
         const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
         Require(edge && g_.edges[edge->value].kind != FlowEdgeKind::kException, Error::kCatch);
         const auto& flow = g_.edges[edge->value];
