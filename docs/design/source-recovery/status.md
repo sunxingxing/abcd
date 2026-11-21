@@ -1106,6 +1106,19 @@
   专用 header 访问器、迭代和对象标记。证据见 `ordered-720-759/` 下的
   `native-arguments759-comparison.json` 和 `739-arguments-matrix/`。
 
+### 静态初始化器中的嵌套类准备
+
+- 按顺序下一条失败为第 741 条 AltBeacon（3920352）。入口 PC 37 调用的
+  静态初始化器 3920677 在 PC 16 创建 `Builder`，PC 33 安装静态属性。
+  临时追踪确认最早叶子为 `FamilyCreationCheck::kClassNestedPreparation`，
+  外层将其归入 `ClassSelfInitializationError::kScope`。基类和派生类的实编译
+  探针在 O0 与默认优化下复现同一叶子，见 `741-record-trace.log` 和
+  `741-static-class-matrix/`。
+- 需要把静态初始化器、普通方法和构造器中的嵌套类接入同一准备与绑定顺序。
+  现有 `CreatorClasses` 已发现实际创建位置。准备应先沿真实创建边收集后代
+  捕获及写入需求，再按外层的具体环境绑定与发布，保留类名初始化、继承异常
+  和静态属性提交的相对顺序。第 741 条仍拒绝。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的
