@@ -62,6 +62,14 @@ authorized. Linked specialist contracts remain binding.
   never described as a language invariant. Review new recovery conditions
   against docs/design/source-recovery/shape-restrictions-audit.md; exercise
   equivalent register/copy/block variations and adverse semantic cases.
+- For every decompilation issue found in `big.abc`, identify the semantic
+  obligation and the stage that first fails it. Assess which other constructs,
+  control paths and compiler lowerings can expose the same issue, whether the
+  existing analysis covers them, and how to extend the shared mechanism.
+  Validate the proposed fix with equivalent variants and counterexamples that
+  must keep their distinct behavior. Record the common rule, the tested
+  coverage and any remaining gap in the task's verification evidence. Keep the
+  agreed record order; targeted fixtures can test generality within each task.
 
 ## 2. Performance
 - Entire decompiler process peak memory must not exceed 1,000,000,000 bytes
