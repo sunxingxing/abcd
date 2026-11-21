@@ -1,4 +1,5 @@
 #include "assignment_values.h"
+#include "effect_order.h"
 #include "evaluation_aliases.h"
 namespace abcd::source {
 namespace {
@@ -70,9 +71,46 @@ void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan, Tree
   }
   if (!needed) return;
   const auto counts = Census(graph, plan, budget);
+  std::optional<EffectOrder> order;
+  const auto available = [&](OpId store, UseId consumer) {
+    const auto& op = graph.ops[store.value];
+    const auto& use = graph.uses[consumer.value];
+    WorkBlockId block;
+    std::uint32_t position;
+    if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+      block = graph.ops[owner->value].block;
+      position = graph.ops[owner->value].order;
+    } else {
+      const auto incoming = std::get<EdgeId>(*use.incoming);
+      if (incoming.value >= graph.edges.size()) throw EvaluationError::kInvalidGraph;
+      const auto& edge = graph.edges[incoming.value];
+      block = edge.source;
+      if (block.value >= graph.blocks.size()) throw EvaluationError::kInvalidGraph;
+      position = graph.blocks[block.value].op_count;
+      if (block == op.block && edge.kind == FlowEdgeKind::kException) return false;
+    }
+    if (op.block == block) return op.order < position;
+    // At most one original-flow index for all cross-block proposals.
+    if (!order) {
+      auto built = BuildEffectOrder(graph, budget.Remaining());
+      if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
+        if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
+        if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
+        throw EvaluationError::kUnavailableValue;
+      }
+      order.emplace(std::get<EffectOrder>(std::move(built)));
+      budget.Admit(order->allocated_bytes, 1);
+      budget.Step(order->work);
+    }
+    return order->Before(graph, store, block, position);
+  };
   for (const auto& item : counts) {
     budget.Step(); if (item.count != kStoreAndConsumerUses || !item.store || !item.consumer) continue;
     const auto store = std::get<OpId>(graph.uses[item.store->value].owner);
+    // The same RHS can be observed on a path where this write never commits.
+    // Test successful availability before replacing the consumer's producer.
+    // The schedule still proves execution count, effect order and catch state.
+    if (!available(store, *item.consumer)) continue;
     if (plan.assignment_values.empty()) {
       budget.Array(plan.assignment_values, graph.uses.size());
       budget.Array(plan.assignment_consumers, graph.ops.size());
