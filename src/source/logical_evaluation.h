@@ -32,6 +32,7 @@ void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPla
 void BuildLogicalValues(const analysis::ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget);
 void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget);
 void BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
+void BuildComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 void VerifyPhaseSelectionOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 void BuildPhasedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 void VerifyPhasedObjectOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);

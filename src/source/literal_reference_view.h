@@ -3,12 +3,15 @@
 #include "evaluation_plan.h"
 #include "tree_checks.h"
 namespace abcd::source {
-// A verified staged literal remains an ordered, throwing forest. This view is
+// A verified literal remains an ordered, potentially throwing forest. This view is
 // a separate composition boundary; ordinary allocation exclusion still holds.
 struct LiteralReferenceView {
   analysis::OpId last, consumer;
   analysis::UseId input;
   std::optional<analysis::OpId> thrower;
+  // A linear LiteralPlan expression has this many original ordered events.
+  // The composer must independently match all of them to its path.
+  std::optional<std::size_t> linear_events;
   bool operator==(const LiteralReferenceView&) const = default;
 };
 enum class LiteralReferenceDomain { kMemberCalls, kEagerArguments };

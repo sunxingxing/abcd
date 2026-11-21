@@ -1,0 +1,165 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_sibling_arguments/default.abc",
+      "source": "tests/fixtures/isa/phased_sibling_arguments/source.js",
+      "sha256": "2837adf6168a15e66e8b950ce0c11cd5e1a0c2d79a0eda1f15b8e91c63812f75",
+      "source_sha256": "7337d7cea53182329c07f85dba0e00400457d4b3b46c55847d8c56d6103963d7",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_sibling_arguments",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/phased_sibling_arguments/default.abc",
+        "tests/fixtures/isa/phased_sibling_arguments/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_sibling_arguments/O0.abc",
+      "source": "tests/fixtures/isa/phased_sibling_arguments/source.js",
+      "sha256": "4fd2bd59e9ee3daf3767a7f31f0c2193b7351df4a0703f835ddacc3506d67ce2",
+      "source_sha256": "7337d7cea53182329c07f85dba0e00400457d4b3b46c55847d8c56d6103963d7",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_sibling_arguments",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_sibling_arguments/O0.abc",
+        "tests/fixtures/isa/phased_sibling_arguments/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 62,
+          "kind": 1,
+          "placement": 1,
+          "property": 9,
+          "route": {
+            "at": 17,
+            "at_kind": 1,
+            "gate": 9
+          },
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 467,
+        "pc": 151,
+        "reason": "tree_stage",
+        "working_pc": 151
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/phased_sibling_arguments/api12-default.abc",
+      "source": "tests/fixtures/isa/phased_sibling_arguments/source.js",
+      "sha256": "ac712010657599a71d584e41a1f399d2141e3264a8dbf591be79a43b495fbbb4",
+      "source_sha256": "7337d7cea53182329c07f85dba0e00400457d4b3b46c55847d8c56d6103963d7",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_sibling_arguments",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--output=tests/fixtures/isa/phased_sibling_arguments/api12-default.abc",
+        "tests/fixtures/isa/phased_sibling_arguments/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_sibling_arguments/api12-O0.abc",
+      "source": "tests/fixtures/isa/phased_sibling_arguments/source.js",
+      "sha256": "eefe864dcb91b1207c3e202d56c63419a3f936e7b04a9de5f3b89c4e8274a5c5",
+      "source_sha256": "7337d7cea53182329c07f85dba0e00400457d4b3b46c55847d8c56d6103963d7",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_sibling_arguments",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_sibling_arguments/api12-O0.abc",
+        "tests/fixtures/isa/phased_sibling_arguments/source.js"
+      ],
+      "expected_refusal": {
+        "call_reference": {
+          "call": 62,
+          "kind": 1,
+          "placement": 1,
+          "property": 9,
+          "route": {
+            "at": 17,
+            "at_kind": 1,
+            "gate": 9
+          },
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 383,
+        "pc": 151,
+        "reason": "tree_stage",
+        "working_pc": 151
+      }
+    }
+  ]
+}

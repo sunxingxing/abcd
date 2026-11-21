@@ -855,6 +855,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           BuildPhasedObjectOperands(graph, plan, selection_budget);
           ComposePhaseExpressions(graph, plan, selection_budget);
         }
+        BuildComposedSelectionOperands(graph, plan, selection_budget);
         try {
           plan.exception_emission = BuildExceptionCopyEmission(graph, plan, selection_budget);
         } catch (Error error) {

@@ -47,6 +47,33 @@
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
+## 跨分支的复合参数（2026-11-21）
+
+- 先验证后续参数的实际求值区间，再以原始 join 和参数使用位置接回
+  前面的可选链。选择验证负责前缀和方法引用。组合验证从原图重建
+  后续参数区间，核对单次消费、原始顺序和异常状态。已经内联的参数
+  也可提供区间证据。
+- 线性字面量沿既有 LiteralPlan 的所有者索引嵌套定义与操作数。
+  组合从最后一个定义回查分配，要求完整消费原始事件，且途中无
+  外部事件、拷贝或汇合，所有可抛出点保留同一 catch 状态。新增
+  索引按操作和使用边扫描，未使用样例名、寄存器或固定参数数放行。
+- big.abc 同批 88 条 Release 定向记录，完整输出由 48 增至 50。
+  新增 PocketListVModelV2（10783994）和 SocialChatMsgStoreManager
+  （13849417）。原 48 份源码和位置表逐字节一致，27 份 mjs 通过
+  语法检查。GoodsFeedsTabListVModel（10778559）已越过方法
+  10780040 的 PC776 和 PC963，现停在方法 10779489 的 PC493，
+  类型原因是调用前缀仍有未证明归属的求值事件。
+- 固定实编译样例 `phased_sibling_arguments` 覆盖带条件的构造参数和
+  线性嵌套字面量。default 与 API12 default 各通过 144 项原始与
+  生成源码的 Node 行为检查。行为检查能识别方法读取推迟、构造函数
+  读取推迟和接收者丢失三种变异。两种 O0 保留 PC151 的前缀拒绝，
+  与修复前结果一致。
+- Release 原生定向回归 6/6，固定编译回归 41/41（65.138 秒）。
+  定向证据位于 `build/review/codex-array-continuation/`，包含
+  `sibling-checked-release-88-comparison.json`、
+  `sibling-next-goods-insns.jsonl`、`fixed-sibling-arguments-final.log`
+  和 `native-sibling-arguments-final.log`。
+
 ## 复合参数中的方法调用（2026-11-21）
 
 - 分阶段求值沿唯一真实消费把已验证的暂存字面量接入参数树。验证重建
@@ -64,9 +91,8 @@
   保留暂存索引字面量的有类型拒绝。
 - StockOneVideoPage 推进到方法 13017779 的求值内存额度，
   `stock-method-budget.json` 显示未到打印阶段。GoodsFeedsTabListVModel
-  与 PocketListVModelV2 的同一调用拒绝可由 `sibling-call.js` 复现。
-  前一个参数的可选链与后一个构造参数各有控制流，前缀检查在后者
-  出现独立事件时提前拒绝，尚缺一次覆盖全部参数的共同顺序证明。
+  与 PocketListVModelV2 当时的调用拒绝由 `sibling-call.js` 复现，
+  后续进展见上方跨分支复合参数记录。
 - 证据在 `build/review/codex-array-continuation/`，含
   `compound-module-targeted-comparison.json`、`fixed-compound-module.log`
   和 `native-compound-module.log`。全量 big.abc、整语料、全量 RSS
