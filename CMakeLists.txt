@@ -2030,6 +2030,12 @@ if(BUILD_TESTING)
   add_test(NAME record_published_capture_test COMMAND record_import_tree_test --published-capture)
   add_test(NAME record_captured_default_test COMMAND record_import_tree_test --captured-default)
   add_test(NAME record_unused_captured_default_test COMMAND record_import_tree_test --unused-captured-default)
+  if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    add_test(NAME captured_default_tdz_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/captured_default_tdz.mjs $<TARGET_FILE:abc_structure>
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/captured_default_tdz/defaults.js)
+  endif()
   add_test(NAME record_string_default_test COMMAND record_import_tree_test --string-default)
   add_test(NAME module_publication_window_test COMMAND record_import_tree_test --publication-window)
   target_link_libraries(record_tree_test PRIVATE abcd_source)

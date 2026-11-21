@@ -721,6 +721,27 @@
   该捕获的所有读写，以及创建和实际调用时的初始化事实。见
   `ordered-560-639/582-probe/record-source.jsonl` 和 `method-insns.jsonl`。
 
+## 第 582 条的默认参数捕获守卫（2026-11-21）
+
+- `emitToken` 的槽 1 在默认参数 PC 6 读取，PC 10 保留原 Hole 守卫。模块创建
+  点 PC 55 可以捕获尚未初始化的槽。共享捕获汇总曾为旧签名证明额外加入
+  `kLanguage`，把条件性参数读取提升为创建时初始化要求。
+- 两条签名路径按已验证的原始守卫发布相同的 `kGuarded` 要求。无守卫的旧
+  读取仍需 `kLanguage`；同槽的其它访问按既有规则合并。捕获诊断保留实际
+  读取 PC，延迟声明仍需创建作用域和第一笔初始化写入证明。无额外图遍历。
+- 模块与工厂作用域、一个或多个默认参数、只读及后续写入的 16 个 O0/O2
+  拒绝全部恢复。独立运行对照比较 464 个轨迹事件，覆盖初始化前调用、显式
+  传参绕过默认值、初始化异常、RHS 强制转换及动态作用域实例。转发闭包、对象
+  方法、类方法、async 和同槽多个默认值的 O0/O2 另比较 50 个事件。生成器探针
+  仍在 `FunctionEmitError` 值 1 拒绝。
+- 35 项定向 CTest 通过。原 800 层类成员嵌套压力样例仍在基线上复现
+  `FamilyEnclosureError` 值 3。合成用例验证有守卫可延迟初始化，无守卫仍拒绝。
+- 第 582 条 `tokenize` 已完整导出。前 639 条为 595 份完整源码、9 条仅结构、
+  34 条模块上下文失败及 1 条路由拒绝。原 594 份完整源码及位置表逐字节一致，
+  589 份 mjs 通过语法检查。证据见 `ordered-560-639/582-captured-default639-comparison.log`
+  和 `582-probe/` 的 `observer-baseline.log`、`capture-probed.log`、`oracle.log`、
+  `contexts-oracle.log`、`commit-tests.log`、`class-scale-baseline/result.log`。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的

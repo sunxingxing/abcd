@@ -65,7 +65,10 @@ struct Fixture {
   RouteInputIdentity identity;
 
   Fixture(Access own, Access child, bool caught, unsigned creations = 1,
-      SourceContract contract = SourceContract::kLanguageSourceV1, bool entry = false, bool local_environment = false, bool signature_default = false, bool signature_local = false) {
+      SourceContract contract = SourceContract::kLanguageSourceV1,
+      Access default_capture = Access::kNone, bool local_environment = false,
+      bool signature_default = false, bool signature_local = false) {
+    const bool entry = default_capture != Access::kNone;
     std::vector<std::uint8_t> bytes(kCode);
     const auto word = [&](std::size_t at, std::uint32_t value) {
       for (unsigned i = 0; i < sizeof(value); ++i) bytes[at + i] = static_cast<std::uint8_t>(value >> (kByteBits * i));
@@ -83,7 +86,7 @@ struct Fixture {
           Op(abc::Opcode::kLDUNDEFINED), Op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8), 0, 0};
       const auto branch = middle.size();
       middle.insert(middle.end(), {Op(abc::Opcode::kJNEZ_IMM8), 0});
-      AccessCode(middle, Access::kGuarded);
+      AccessCode(middle, default_capture);
       middle.insert(middle.end(), {Op(abc::Opcode::kSTA_V8), kFirstParameter});
       middle[branch + 1] = static_cast<std::uint8_t>(middle.size() - branch);
     }
@@ -170,7 +173,7 @@ struct Fixture {
   }
 };
 void SignatureDemand(bool local,Access access) {
-  Fixture fixture(Access::kNone,access,false,1,SourceContract::kLanguageSourceV1,false,false,true,local);
+  Fixture fixture(Access::kNone,access,false,1,SourceContract::kLanguageSourceV1,Access::kNone,false,true,local);
   auto family=fixture.Family(false,false);auto& function=family.members[1].function;
   auto& values=function.Normal().values;const auto parameters=std::get<ParameterPlan>(BuildParameterPlan(values.graph,1));
   auto projected=DefaultBody::BuildCellParameter(values.graph,*values.environments,*values.cells,parameters,0);
@@ -225,7 +228,7 @@ void SignatureDemand(bool local,Access access) {
 }
 std::pair<std::uint64_t, std::size_t> SignaturePartition(unsigned count) {
   Fixture fixture(Access::kNone, Access::kNone, false, count,
-      SourceContract::kLanguageSourceV1, false, false, true);
+      SourceContract::kLanguageSourceV1, Access::kNone, false, true);
   auto function = fixture.Read({1}, false);
   auto& values = function.Normal().values;
   const auto parameters = std::get<ParameterPlan>(BuildParameterPlan(values.graph, 1));
@@ -288,7 +291,7 @@ std::pair<std::uint64_t, std::size_t> SignaturePartition(unsigned count) {
 }
 FamilyCellCost Forwarding(bool phase, Access own, Access child, bool caught, CaptureDomain expected, unsigned creations = 1,
     SourceContract contract = SourceContract::kLanguageSourceV1, bool local_environment = false) {
-  Fixture fixture(own, child, caught, creations, contract, false, local_environment);
+  Fixture fixture(own, child, caught, creations, contract, Access::kNone, local_environment);
   auto family = fixture.Family(phase, caught);
   const auto original = family.members[1].function.Capture().OriginalInput().Captures();
   test::Check(original.size() == (own == Access::kNone ? 0U : 1U));
@@ -374,29 +377,39 @@ void RequirementLattice() {
             JoinCaptureRequirement(domains[a], JoinCaptureRequirement(domains[b], c)));
     }
 }
-void EntryDemand(Access own) {
-  Fixture fixture(own, Access::kRead, false, 0, SourceContract::kLanguageSourceV1, true);
+void EntryDemand(Access own, Access initializer) {
+  Fixture fixture(own, Access::kRead, false, 0, SourceContract::kLanguageSourceV1, initializer);
   auto family = fixture.Family(false, false);
   auto& function = family.members[1].function;
   auto& values = function.Normal().values;
   const auto parameters = std::get<ParameterPlan>(BuildParameterPlan(values.graph, 1));
   const auto candidates = std::get<DefaultCandidates>(FindDefaultCandidates(values.graph, parameters, 0));
-  test::Check(candidates.capture.has_value());
+  const bool guarded = initializer == Access::kGuarded;
+  test::Check(candidates.capture && candidates.capture->guard.has_value() == guarded);
   auto projected = DefaultBody::BuildCaptured(values.graph, *values.environments, *values.cells, parameters, candidates, 0);
   test::Check(std::holds_alternative<DefaultBody>(projected));
   function.Defaults().emplace(std::get<DefaultBody>(std::move(projected)));
   values.graph = function.Defaults()->Graph();
   values.environments = std::get<ValueEnvironments>(BuildValueEnvironments(values.graph));
-  // Same residual reconstruction as family default projection. Entry demands
-  // are independent of remaining body reads, and never acquire SourceAccess.
+  // Same residual reconstruction as family default projection. The signature
+  // and remaining body accesses retain their own domain requirements.
   values.cells.reset();
   test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
   test::Check(function.Cells()->entry_demands.size() == 1);
-  for (const auto& use : function.Capture().Input().Captures())
-    test::Check(use.domain == CaptureDomain::kLanguage);
+  const auto uses = function.Capture().Input().Captures();
+  test::Check(!uses.empty());
   const auto& edge = *family.members[1].incoming;
-  const auto error = std::get<CaptureCellFailure>(BindCaptureCells(fixture.index,
-      family.members[0].function.NormalCapture(), function.Capture(), edge.site, edge.creation));
+  const auto binding = BindCaptureCells(fixture.index,
+      family.members[0].function.NormalCapture(), function.Capture(), edge.site, edge.creation);
+  if (guarded) {
+    test::Check(uses.front().domain == CaptureDomain::kGuarded);
+    if (own == Access::kRead) test::Check(uses.back().domain == CaptureDomain::kSourceAccess);
+    const auto* cells = std::get_if<CaptureCells>(&binding);
+    test::Check(cells && !cells->deferred.empty());
+    return;
+  }
+  for (const auto& use : uses) test::Check(use.domain == CaptureDomain::kLanguage);
+  const auto& error = std::get<CaptureCellFailure>(binding);
   test::Check(error.kind == CaptureCellError::kInput);
   const auto cause = std::get<CaptureFailure>(error.cause);
   test::Check(cause.kind == CaptureError::kScope && std::get<ScopeError>(cause.cause) == ScopeError::kInitialization);
@@ -423,7 +436,8 @@ int main() {
   for(bool local:{false,true})for(auto access:{Access::kRead,Access::kWrite})SignatureDemand(local,access);
   RequirementLattice();
   MissingMapping();
-  for (const auto own : {Access::kNone, Access::kGuarded, Access::kRead}) EntryDemand(own);
+  for (const auto initializer : {Access::kGuarded, Access::kRead})
+    for (const auto own : {Access::kNone, Access::kGuarded, Access::kRead}) EntryDemand(own, initializer);
   Forwarding(true, Access::kRead, Access::kRead, true, CaptureDomain::kLanguage);
   Forwarding(true, Access::kRead, Access::kWrite, true, CaptureDomain::kLanguage);
   Forwarding(false, Access::kGuarded, Access::kWrite, false, CaptureDomain::kSourceAccess);
