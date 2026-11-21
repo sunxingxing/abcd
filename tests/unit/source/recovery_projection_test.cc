@@ -1655,7 +1655,7 @@ void UpdateSource(bool reverse,bool numeric,bool increment,bool prefix,bool emit
 // Closure is a property of the published product, independent of source layout.
 // A value can dominate a syntactically retained read whose completion is
 // impossible. Skipping transport must not publish that value for the dead read.
-void SparseCompletionGuard(bool reverse,unsigned hops) {
+std::size_t SparseCompletionGuard(bool reverse,unsigned hops,analysis::SemanticBudget allowance={}) {
   Fixture f(1,false);RecoveryFlow flow{};flow.original=&f.original;
   flow.bindings.resize(2);flow.bindings[0]={BindingKind::kParameter};
   flow.bindings[1]={BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate};
@@ -1680,8 +1680,11 @@ void SparseCompletionGuard(bool reverse,unsigned hops) {
   std::vector<std::uint8_t> stores(f.tree.expressions.size());
   const FlowEffectInput completion{effects,stores,effects,{}};
   const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
-  const auto result=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(f.tree,flow,live,f.Input(),{},&completion));
+  const auto solved=CheckedFlowNormalKinds(f.tree,flow,live,f.Input(),allowance,&completion);
+  Check(std::holds_alternative<FlowNormalKinds>(solved));
+  const auto& result=std::get<FlowNormalKinds>(solved);
   Check(!result.executable[2]);Check(result.expressions[f.reads[0].value]==analysis::ValueKinds::Language());
+  return result.allocated_bytes;
 }
 void SparseStateBudgets() {
   Fixture fixture(4,true);
@@ -2779,6 +2782,14 @@ int main(int argc,char** argv) {
   PackedLiveness();
   SparseStateBudgets();
   for(bool reverse:{false,true})for(unsigned hops:{1U,4U})SparseCompletionGuard(reverse,hops);
+  // The dead exceptional chain still has completion dependencies. Bound their
+  // per-point cost and check the same exclusion after reordering the arena.
+  constexpr std::size_t kCompletionBytesPerPoint=120;
+  for(const auto hops:{200U,201U,400U,800U}) {
+    const analysis::SemanticBudget allowance{kCompletionBytesPerPoint*(4+hops)};
+    const auto bytes=SparseCompletionGuard(false,hops,allowance);
+    Check(SparseCompletionGuard(true,hops,allowance)==bytes);
+  }
   CapturedKinds(false);CapturedKinds(true);ActivationKinds(false);ActivationKinds(true);
   for(const auto visibility:{CellVisibility::kClosed,CellVisibility::kExternal,CellVisibility::kUnmodeled})
     for(bool reverse:{false,true})ScopedExposedKinds(reverse,visibility);
