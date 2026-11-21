@@ -35,7 +35,23 @@ std::vector<std::uint8_t> SuperStoreRhsSafety(
   std::size_t head=0,tail=0;
   for(std::size_t i=0;i<n;++i) {
     budget.Step(); const auto& node=tree.expressions[i].expression;
-    inert[i]=NormalValueEffects(node,{},kSourceResourceFailures).Evaluation()==ExpressionEvaluation::kInert;
+    // A fresh allocation still owns its original occurrence. With resource
+    // failures excluded, allocation alone does not observe super lookup order.
+    inert[i] = NormalValueEffects(node, {}, kSourceResourceFailures).Ordering() ==
+        ExpressionEvaluation::kInert;
+    if (const auto* object = std::get_if<ObjectExpr>(&node)) {
+      for (std::uint32_t field = 0; field < object->properties.count; ++field) {
+        budget.Step();
+        const auto& property = tree.properties[object->properties.first + field];
+        // Object entries own implicit operations in addition to their child
+        // evaluations. Keep spread, prototype mutation and key coercion ordered.
+        inert[i] &= property.effect == ObjectPropertyEffect::kDefine &&
+            (property.key || property.computed_key) &&
+            (!property.computed_key ||
+             NormalPropertyKeyEffects(ComputedKey{*property.computed_key}, {}, kSourceResourceFailures)
+                 .Ordering() == ExpressionEvaluation::kInert);
+      }
+    }
     // Function body formals are initialized before body execution. Other
     // binding reads keep their guard unless common flow proves them separately.
     if(const auto* read=std::get_if<SymbolExpr>(&node))
