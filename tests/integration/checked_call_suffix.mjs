@@ -16,9 +16,9 @@ function exercise(api, setProbe, name, value, stop) {
   };
   const receiver = {
     get observe() {
-      return hit('outer method', function (a, b) {
+      return hit('outer method', function (...args) {
         assert.equal(this, receiver);
-        return hit('outer call', [a, b]);
+        return hit('outer call', args);
       });
     },
   };
@@ -64,22 +64,31 @@ function exercise(api, setProbe, name, value, stop) {
     },
   };
   setProbe(module);
-  if (name === 'checked') {
+  if (name.startsWith('checked')) {
     const cell = {
       get tag() {
         replaceMethod();
         return hit('captured tag', item);
       },
+      get name() {
+        return hit('captured name', 'name');
+      },
+      get tail() {
+        return hit('captured tail', 'tail');
+      },
     };
     let early;
-    const method = api.checked(call => { early = call(receiver, value); }, cell, () => hit('fallback', 'none'));
-    if (stop === 'outer method' || (stop === 'fallback' && value == null)) {
+    const initial = name === 'checkedDirect' ? item : cell;
+    const method = api[name](call => { early = call(receiver, value, value); }, initial,
+      (event = 'fallback') => hit(event, 'none'));
+    const fallbackFirst = name === 'checked' || name === 'checkedBetween';
+    if (stop === 'outer method' || (fallbackFirst && stop === 'fallback' && value == null)) {
       assert.equal(early, failure);
     } else {
       assert.ok(early instanceof ReferenceError);
       early = 'tdz';
     }
-    return {events, early, result: method(receiver, value)};
+    return {events, early, result: method(receiver, value, value)};
   }
   const method = name === 'capture' ? api.capture(() => hit('read', '-suffix'), cache) : api[name];
   return {events, result: method(receiver, value)};
@@ -103,7 +112,8 @@ try {
   for (const name of Object.keys(original.api)) {
     for (const value of [null, undefined, 0, false, '', item]) {
       for (const stop of [undefined, 'outer method', 'module property', 'module target', 'inner method',
-        'inner call', 'module constructor', 'construct', 'captured tag', 'read', 'convert', 'outer call', 'fallback']) {
+        'inner call', 'module constructor', 'construct', 'captured tag', 'captured name', 'captured tail', 'read', 'convert',
+        'outer call', 'fallback', 'tail']) {
         const args = [name, value, stop];
         assert.deepEqual(exercise(output.api, output.setProbe, ...args), exercise(original.api, original.setProbe, ...args));
         ++cases;

@@ -76,8 +76,11 @@ class PhaseCorridors {
   }
   // The value's only canonical (non-receiver, non-identity) occurrence.
   [[nodiscard]] bool SoleUse(analysis::ValueId value, analysis::UseId use) const {
+    return UniqueUse(value) == use;
+  }
+  [[nodiscard]] std::optional<analysis::UseId> UniqueUse(analysis::ValueId value) const {
     const auto& occurrence = uses_[value.value];
-    return !occurrence.multiple && occurrence.first == use;
+    return occurrence.multiple ? std::nullopt : occurrence.first;
   }
   std::size_t EffectsBefore(analysis::OpId op) const;
   std::size_t EffectCount(analysis::OpId op) const;

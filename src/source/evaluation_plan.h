@@ -249,9 +249,9 @@ struct EvaluationPlan {
   // Ascending selection phis saved by their first test (`($v = a || b)?.c`).
   // The owning route (joint uses, or phased selection operands) re-proves it.
   std::vector<analysis::ValueId> saved_selections;
-  // Whole trees repairing unmet member references with checked capture events.
-  // Separate from selection-only composition; every member is independently
-  // re-proved before this certificate can replace corridor equations.
+  // Checked capture trees rooted at a call or an earlier argument separately
+  // owned by its selection proof. Both are re-proved before this certificate
+  // can replace ordinary corridor equations.
   std::vector<analysis::OpId> checked_compositions;
   std::vector<GuardedCallFailure> checked_failures; // Sorted by call; diagnostics only.
   // First refusal of the phased selection route per consumer; diagnostics only.

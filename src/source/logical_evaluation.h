@@ -34,7 +34,8 @@ void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPl
 void BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 void BuildComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 bool AdoptComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    std::span<std::optional<analysis::WorkBlockId>> joins, std::span<const analysis::OpId> required_calls);
+    std::span<std::optional<analysis::WorkBlockId>> joins, std::span<const analysis::OpId> suffix_calls,
+    std::span<const analysis::OpId> earlier_operands);
 void VerifyPhaseSelectionOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 void BuildPhasedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 void VerifyPhasedObjectOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);

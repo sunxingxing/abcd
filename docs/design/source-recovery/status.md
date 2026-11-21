@@ -47,7 +47,24 @@
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
-## 条件参数之后的真实 TDZ 读取（2026-11-21）
+## 条件参数前后的真实 TDZ 读取（2026-11-21）
+
+- 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的
+  共同证明核对原始参数顺序、接收者、异常派发与 staging 后才发布。多个条件
+  参数之间也可放入这种子树。若选择值通过透明复制传递，末段证明仍按原汇合点
+  确认该参数完成。
+- 旧版的七条拒绝现均完整恢复，包括 BiologyLogAgent、FaceLogAgent、
+  VerifyIdentityLogAgent、MFJsonAnalysis、SecurityCacheServiceImpl、ExifUtils
+  和 TaskManager。透明传递的验证同时恢复了 CalendarBridgeExtension，
+  TFToCardConfirmCubeVM 的首个拒绝推进到方法 14321283 的 PC 319。
+- big.abc 的 430 条定向记录由 203 份完整增至 211 份。原 203 份完整源码与
+  位置表逐字节一致，115 份 mjs 通过语法检查。四种实编译配置通过 3,072 个
+  Node 差分场景，交换参数顺序或移除接收者的三个输出变体均被检出。固定编译
+  回归 48/48，相关原生测试 6/6（含超时导出）。证据位于
+  `build/review/codex-array-continuation/` 的 `checked-earlier-final-430-comparison.json`、
+  `fixed-checked-earlier-final.log` 和 `checked-earlier-final-native.log`。
+
+## 条件参数之后的真实 TDZ 读取（2026-11-21，上一轮基线）
 
 - 分阶段调用允许暂存已经证明的后置参数，前面的条件参数用同一操作数的实际
   汇合点关闭成员引用和作用域。仅在两段证明同时成立时发布，最终验证重建边界，
