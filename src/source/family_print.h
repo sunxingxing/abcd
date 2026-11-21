@@ -7,6 +7,17 @@
 namespace abcd::source {
 class ClassTreeContext;
 struct ClassNames;
+// A computed header belongs to the creator's expression tree. The member
+// printer lends an exact output position and the remaining shared budget.
+struct ClassKeyOutput {
+  std::size_t bytes, allocated_bytes;
+  std::uint64_t work;
+};
+struct ClassKeyWriter {
+  analysis::UseId use;
+  void* context;
+  ClassKeyOutput (*write)(void*, std::size_t, EmitBudget, analysis::SemanticBudget);
+};
 struct PrintedFamilyDraft {
   std::vector<PrintedFunction> members;
   std::vector<GeneratedRange> functions;
@@ -47,6 +58,6 @@ std::variant<PrintedFamilyDraft, TreePrintFailure> PrintScriptFamilyDraft(
     const ConstructedFamily& family, const ClassTreeContext& context, std::ostream& output,
     EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {},
     const GlobalScope* scope = nullptr, std::size_t indent = 0,
-    const ClassNames* prepared = nullptr);
+    const ClassNames* prepared = nullptr, const ClassKeyWriter* key = nullptr);
 }  // namespace abcd::source
 #endif

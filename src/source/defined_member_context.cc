@@ -36,9 +36,14 @@ ClassTreeContext::ResolveDefinedMember(
         [&](const auto& site, auto id) { step(); return site.definition < id; });
     if (found == inventory.end() || found->definition != definition) return fail(Error::kSite);
     const auto* named_key = std::get_if<abc::PoolIndex>(&found->key);
-    // The installation inventory retains the key occurrence. Publication
-    // requires that class syntax also own its evaluation, exception and order.
-    if (!named_key) return fail(Error::kComputedKey);
+    const auto* computed_key = std::get_if<ComputedMemberKey>(&found->key);
+    if (computed_key) {
+      if (computed_key->use.value >= graph.uses.size()) return fail(Error::kComputedKey);
+      const auto& key = graph.uses[computed_key->use.value];
+      if (key.owner != decltype(key.owner){definition} || key.role != analysis::OperandRole::kKey ||
+          key.purpose != analysis::ReadPurpose::kOperand || key.life != analysis::ValueLife::kLive)
+        return fail(Error::kComputedKey);
+    }
     const auto method_id = found->Method(kind);
     if (!method_id || method_id->value >= graph.ops.size() || definition.value >= graph.ops.size()) return fail(Error::kSite);
     const auto& operation = graph.ops[method_id->value];
@@ -102,20 +107,23 @@ ClassTreeContext::ResolveDefinedMember(
       const auto* prototype = std::get_if<analysis::ValueNamedRead>(&graph.ops[found->prototype->value].operation);
       if (!prototype || prototype->lookup != analysis::PropertyLookup::kObject || read(prototype->name) != u"prototype") return fail(Error::kName);
     }
-    auto name = read(*named_key);
-    // OH7 RuntimeStOwnByName preserves the function name/kind. Accessor
-    // installation instead sets the kind whose lazy NameGetter adds get/set.
-    // Both native forms need the actual method name to equal the property key;
-    // do not infer that equality from an element-name spelling trick.
-    if (name != context.Name() || IsElementName(name) || name == u"constructor" ||
-        (!found->prototype && (name == u"prototype" || name == u"name" || name == u"length"))) return fail(Error::kName);
+    std::u16string name;
+    if (named_key) {
+      name = read(*named_key);
+      // OH7 RuntimeStOwnByName preserves the function name/kind. Accessor
+      // installation instead sets the kind whose lazy NameGetter adds get/set.
+      // Both native forms require the actual method name to equal the key.
+      if (name != context.Name() || IsElementName(name) || name == u"constructor" ||
+          (!found->prototype && (name == u"prototype" || name == u"name" || name == u"length"))) return fail(Error::kName);
+    }
     if (file.CheckUnchanged()) return ClassContextFailure{abc::MetadataError::kFileChanged};
     admit(1, sizeof(ClassTreeContext));
     ClassTreeContext result;
     result.identity_ = identity; result.position_ = context.Position(); result.frame_ = context.Frame();
     result.name_ = std::move(name); result.callable_ = context.Callable();
     result.site_ = ClassDefinedMember{context.Site(), definition,
-        found->prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic, kind};
+        found->prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic, kind,
+        computed_key ? std::optional{computed_key->use} : std::nullopt};
     result.work_ = initial.work - budget.work;
     return result;
   } catch (const ClassContextFailure& failure) { return failure; }

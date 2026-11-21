@@ -12,6 +12,7 @@
 #include "carried_slot.h"
 #include "receiver_cell.h"
 #include "class_tree.h"
+#include "class_key_operands.h"
 #include "derived_projection.h"
 #include "phased_derived_projection.h"
 #include "phased_function_file.h"
@@ -46,6 +47,7 @@ class OperandCheck {
       : graph_(graph), evaluation_(evaluation), tree_(tree), flow_(flow),
         constants_(constants), budget_(budget), original_(original) {}
   void Run() {
+    if (!evaluation_.class_projection.key_evaluations.empty()) class_keys_.emplace(graph_, evaluation_, budget_);
     VerifyObjectPropertyConstants(graph_, evaluation_, tree_, flow_, constants_, budget_);
     VerifyRenewalTopologyInput(graph_, budget_);
     RequireMeaning(original_.environment_renewal == graph_.environment_renewal,
@@ -140,8 +142,10 @@ class OperandCheck {
           analysis::OpId method_id, abc::ClassMethodKind kind) {
         budget_.Step();
         const auto* method = std::get_if<analysis::ValueFunctionCreation>(&graph_.ops[method_id.value].operation);
+        const auto* key = std::get_if<ComputedMemberKey>(&definition_site.key);
         RequireMeaning(site && method && identity == tree_.identity &&
             site->function.creator == tree_.method && site->definition == definition_site.definition && site->kind == kind &&
+            site->computed_key == (key ? std::optional{key->use} : std::nullopt) &&
             site->function.pc == graph_.origins[graph_.ops[method_id.value].origin.value].pc &&
             site->function.creation.method == method->method, Error::kConstant);
       };
@@ -1194,6 +1198,13 @@ class OperandCheck {
             RequireMeaning(family.members[family.root.value].tree.callable == definition.callable, Error::kOperand);
           }
           if (created.heritage) InputAt(0, *created.heritage);
+          const auto keys = class_keys_ ? class_keys_->ForClass(current_) : std::span<const ClassKeyEvaluation>{};
+          RequireMeaning(created.keys.count == keys.size(), Error::kOperand);
+          for (std::size_t index = 0; index < keys.size(); ++index) {
+            budget_.Step();
+            const auto expression = tree_.arguments[created.keys.first + index];
+            RequireMeaning(flow_.expressions[keys[index].conversion.value] == expression, Error::kOperand);
+          }
         } else {
           static_assert(
               std::is_same_v<T, analysis::ValueIteratorAcquire> ||
@@ -1999,7 +2010,11 @@ class OperandCheck {
     const auto occurrence = graph_.ops[current_.value].first_use;
     using U = analysis::UnaryOperator;
     switch (operation) {
-      case U::kTemplateObject: case U::kToPropertyKey: throw Error::kUnsupportedOperation;
+      case U::kTemplateObject: throw Error::kUnsupportedOperation;
+      case U::kToPropertyKey:
+        RequireMeaning(class_keys_ && class_keys_->Conversion(current_), Error::kUnsupportedOperation);
+        Input(operand, UnaryInput(expression, TreeUnary::kClassKey), occurrence);
+        return expression;
       case U::kLegacyNegate:
         RequireMeaning(LegacyNegationEvaluation(graph_, operand, kSourceArithmetic), Error::kOperator);
         Input(operand, UnaryInput(expression, TreeUnary::kNegate), occurrence); return expression;
@@ -2124,6 +2139,7 @@ class OperandCheck {
   TreeOriginId origin_;
   bool edge_input_ = false;
   std::optional<analysis::ValueIdentities> receiver_identities_;
+  std::optional<ClassKeyOperands> class_keys_;
 };
 }  // namespace
 

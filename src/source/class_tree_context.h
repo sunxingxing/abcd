@@ -27,6 +27,9 @@ struct ClassDefinedMember {
   analysis::OpId definition;
   abc::ClassPlacement placement;
   abc::ClassMethodKind kind;
+  // The runtime name is assigned by installation. The method body has no
+  // lexical binding for this key and the encoded name cannot print it.
+  std::optional<analysis::UseId> computed_key;
 };
 struct ClassContextFailure {
   std::variant<ClassContextError, abc::MetadataError,
@@ -56,7 +59,7 @@ class ClassTreeContext {
                      analysis::OpId creation, RouteInputIdentity,
                      analysis::SemanticBudget budget = {});
   // Fresh unchanged creator and its occurrence inventory. Recheck the actual
-  // DEFINEMETHOD owner, key/prototype pool strings and native member signature.
+  // DEFINEMETHOD owner, key occurrence, fixed prototype and native signature.
   // This prepares a body only; moving the definition into a class expression
   // still requires the surrounding class escape/effect projection.
   [[nodiscard]] static std::variant<ClassTreeContext, ClassContextFailure>

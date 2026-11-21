@@ -52,7 +52,10 @@ void VisitExpressionChildren(Tree& tree, Expression& expression, Visit visit) {
         if (property.computed_key) visit(*property.computed_key);
         visit(property.value);
       }
-    } else if constexpr (std::is_same_v<T, ClassExpr>) { if (node.heritage) visit(*node.heritage); }
+    } else if constexpr (std::is_same_v<T, ClassExpr>) {
+      if (node.heritage) visit(*node.heritage);
+      arguments(node.keys);
+    }
     else {
       static_assert((std::is_same_v<T, RegExpExpr> || std::is_same_v<T, TemplateObjectExpr>) || std::is_same_v<T, PatternFailureExpr> || std::is_same_v<T, NamedTdzExpr> || std::is_same_v<T, NewTargetExpr> || std::is_same_v<T, BigIntExpr> || std::is_same_v<T, TreeLiteral> || std::is_same_v<T, SymbolExpr> ||
           std::is_same_v<T, GlobalNameExpr> || std::is_same_v<T, RealmObjectExpr> ||

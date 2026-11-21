@@ -2014,10 +2014,11 @@ void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, 
   }
 }
 
-void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
+    const ClassKeyOperands* class_keys) {
   EvaluationEvidence witness; witness.obligation = EvaluationObligation::kLogicalInput;
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
-  VerifyPredicateSnapshots(graph, plan, budget);
+  VerifyPredicateSnapshots(graph, plan, budget, class_keys);
   if (plan.flow == EvaluationFlow::kPhased) {
     Require(plan.local_joint_values.empty() && plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() &&
         plan.construction_branches.empty() && plan.retained_array_definitions.empty());

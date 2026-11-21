@@ -370,21 +370,8 @@
         153,
         1019
       ],
-      "source_status": 3,
-      "causes": [
-        {
-          "domain": "abcd::source::FamilyFileError",
-          "value": 1
-        },
-        {
-          "domain": "abcd::source::FamilyCreationCheck",
-          "value": 13
-        },
-        {
-          "domain": "abcd::source::ClassContextError",
-          "value": 8
-        }
-      ]
+      "source_status": 0,
+      "causes": []
     },
     {
       "source": "tests/fixtures/isa/misc_evidence/property_key.js",
@@ -420,21 +407,8 @@
         153,
         1019
       ],
-      "source_status": 3,
-      "causes": [
-        {
-          "domain": "abcd::source::FamilyFileError",
-          "value": 1
-        },
-        {
-          "domain": "abcd::source::FamilyCreationCheck",
-          "value": 13
-        },
-        {
-          "domain": "abcd::source::ClassContextError",
-          "value": 8
-        }
-      ]
+      "source_status": 0,
+      "causes": []
     }
   ]
 }

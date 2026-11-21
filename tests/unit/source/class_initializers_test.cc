@@ -128,6 +128,28 @@ std::uint64_t ComputedKeys(KeyCase change, unsigned classes = 1) {
       test::Check(graph.phases[key.phases->commit.value].phase == ExceptionPhase::kCommit);
     } else test::Check(!key.phases);
   }
+  if (classes == 1 && (change == KeyCase::kValid || change == KeyCase::kCopies ||
+      change == KeyCase::kLoop || change == KeyCase::kBranchEffects)) {
+    auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+        ClosureWrites::kUnknown, sites.sites);
+    if (change == KeyCase::kBranchEffects) {
+      // The keys still have a unique consumer, but the debugger event between
+      // them must stay outside the class's operand evaluation interval.
+      const auto* refusal = std::get_if<EvaluationFailure>(&evaluated);
+      test::Check(refusal && *refusal == EvaluationError::kOrder);
+    } else {
+      test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
+      auto& plan = std::get<EvaluationPlan>(evaluated);
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
+      for (const auto& key : projection.key_evaluations) {
+        const auto& placement = plan.operations[key.conversion.value];
+        test::Check(placement.kind == EvaluationKind::kInline && placement.consumer == key.key);
+      }
+      const auto& key = projection.key_evaluations.front();
+      plan.operations[key.conversion.value].consumer = key.input;
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
+    }
+  }
   return projection.work;
 }
 void MixedMembers() {
