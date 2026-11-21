@@ -47,6 +47,22 @@
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
+## 条件参数之后的真实 TDZ 读取（2026-11-21）
+
+- 分阶段调用允许暂存已经证明的后置参数，前面的条件参数用同一操作数的实际
+  汇合点关闭成员引用和作用域。仅在两段证明同时成立时发布，最终验证重建边界，
+  并保留捕获读取、TDZ 检查、接收者和异常派发。已经闭合的独立调用保留既有路径。
+- default、O0、API 12 default、API 12 O0 四种实编译配置均从此前的拒绝恢复。
+  Node 差分共 1,560 个场景，覆盖初始化前的 `ReferenceError`、条件回退、初始化后的
+  getter 及原始接收者。固定编译回归 48/48，相关原生验证 6/6，其中包含
+  `method_timeout_export_test`。
+- big.abc 的 381 条和独立的 46 条定向记录分别保持 173/381 和 27/46 完整。
+  200 份完整源码和位置产物逐字节一致，109 份 mjs 通过语法检查，其余诊断一致。
+  BiologyLogAgent、FaceLogAgent 和 VerifyIdentityLogAgent 的 TDZ 读取位于
+  所选条件参数之前，仍缺前缀组合证明。证据位于
+  `build/review/codex-array-continuation/` 的 `checked-argument-join-381-comparison.json`、
+  `checked-argument-join-46-comparison.json` 和 `fixed-checked-argument-join.log`。
+
 ## 后续调用参数中的模块和捕获读取（2026-11-21）
 
 - 分阶段表达式的所有者索引保留进入最终根的原始操作数使用位置。

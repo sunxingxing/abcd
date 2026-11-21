@@ -1347,28 +1347,47 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
   proof.Account();
   ApplyPhaseSelections(graph, plan, std::move(operands), budget);
 }
-void BuildComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
-  const auto joins = IndexComposedArgumentJoins(graph, plan, budget);
-  if (joins.empty()) return;
+static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::optional<WorkBlockId>> joins,
+    TreeCheckBudget& budget) {
+  for (const auto& selected : plan.phase_selections) {
+    budget.Step(); if (!selected.composed_join) continue;
+    Require(selected.input && selected.input->value < joins.size());
+    joins[selected.input->value] = selected.composed_join;
+  }
+}
+bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    std::span<std::optional<WorkBlockId>> joins, std::span<const OpId> required_calls) {
+  Require(!joins.empty());
+  IncludeSealedJoins(plan, joins, budget);
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
   OperandSelections proof(graph, plan, budget, regions);
   auto operands = proof.CheckAll(regions, joins);
   proof.Account();
-  if (operands.size() <= plan.phase_selections.size()) return;
+  if (operands.size() <= plan.phase_selections.size()) return false;
   auto existing = plan.phase_selections.begin();
+  std::vector<std::uint8_t> sealed;
+  if (!required_calls.empty()) budget.Array(sealed, graph.ops.size());
   bool adopted = false;
   for (const auto& operand : operands) {
     budget.Step();
     if (existing == plan.phase_selections.end() || operand.branch < existing->branch) {
       adopted |= operand.composed_join.has_value();
+      if (!sealed.empty() && operand.composed_join)
+        sealed[std::get<PhaseCallReference>(operand.owner).call.value] = 1;
       continue;
     }
     budget.Step(operand.prefix.size() + operand.condition_prefixes.size() + operand.ancestors.size() + operand.operands.size());
-    if (operand != *existing) return;
+    if (operand != *existing) return false;
     ++existing;
   }
-  if (!adopted || existing != plan.phase_selections.end()) return;
+  if (!adopted || existing != plan.phase_selections.end()) return false;
+  for (const auto call : required_calls) { budget.Step(); if (!sealed[call.value]) return false; }
   ApplyPhaseSelections(graph, plan, std::move(operands), budget);
+  return true;
+}
+void BuildComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  auto joins = IndexComposedArgumentJoins(graph, plan, budget);
+  if (!joins.empty()) AdoptComposedSelectionOperands(graph, plan, budget, joins, {});
 }
 // A composition can expose another valid, still-uncommitted selection (for
 // example after a checked member base becomes one expression). Discovery is
@@ -1397,7 +1416,14 @@ static bool RetainSealedSelections(const EvaluationPlan& plan,
 bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
   OperandSelections proof(graph, plan, budget, regions);
-  auto operands = proof.CheckAll(regions);
+  std::vector<std::optional<WorkBlockId>> joins;
+  for (const auto& selected : plan.phase_selections) {
+    budget.Step(); if (!selected.composed_join) continue;
+    budget.Array(joins, graph.uses.size());
+    IncludeSealedJoins(plan, joins, budget);
+    break;
+  }
+  auto operands = proof.CheckAll(regions, joins);
   proof.Account();
   if (!RetainSealedSelections(plan, operands, budget)) return false;
   for (std::size_t i = 0; i < operands.size(); ++i) {
