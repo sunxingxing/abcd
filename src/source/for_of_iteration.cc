@@ -1,4 +1,5 @@
 #include "for_of_iteration.h"
+#include "for_of_derivation.h"
 #include "exception_topology.h"
 #include "../analysis/idf_scratch.h"
 #include "../analysis/value_phi.h"
@@ -32,18 +33,25 @@ struct Count {std::uint8_t bits=0;};
 constexpr std::uint8_t kUnadvanced=1, kAdvanced=2, kValueRead=4;
 // Resource admission for sparse query pairs, not a semantic selection limit.
 constexpr std::size_t kSparseQueriesPerNode=8;
+enum class IdentityCheck { kFresh, kBorrowedFromDerivation };
 std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     const abc::MethodBody& body,const ValueProgram& g,const PhasedValueInput& input,
     const ExceptionPlan& regions,const ExceptionControl& control,const VerifiedProtocolRegionOwnership& owner,
-    SourceContract contract,const ForOfIdentityIndex& identity,SemanticBudget budget,bool reverse) {
+    SourceContract contract,const ForOfIdentityIndex& identity,SemanticBudget budget,bool reverse,
+    IdentityCheck identity_check = IdentityCheck::kFresh) {
   try {
     Quota q(budget);
-    // The delegated verifier exposes work, not scratch telemetry. Its entire
-    // exclusive grant is a conservative peak; none is retained afterwards.
-    q.memory.Observe(q.memory.Available());
-    auto verified=VerifyForOfIdentityIndex(body,g,input,regions,control,owner,contract,identity,q.Remaining());
-    if(const auto* e=std::get_if<ForOfIdentityFailure>(&verified))return ForOfIterationFailure{Resource(e->kind),{},e->operation};
-    q.Step(std::get<std::uint64_t>(verified));
+    if (identity_check == IdentityCheck::kFresh) {
+      // The delegated verifier exposes work, not scratch telemetry. Its entire
+      // exclusive grant is a conservative peak; none is retained afterwards.
+      q.memory.Observe(q.memory.Available());
+      auto verified=VerifyForOfIdentityIndex(body,g,input,regions,control,owner,contract,identity,q.Remaining());
+      if(const auto* e=std::get_if<ForOfIdentityFailure>(&verified))return ForOfIterationFailure{Resource(e->kind),{},e->operation};
+      q.Step(std::get<std::uint64_t>(verified));
+    } else {
+      q.Require(identity.revision == g.revision && identity.cfg_revision == g.cfg_revision &&
+          contract == owner.Contract(), ForOfIterationError::kIdentity);
+    }
     ControlQuota topology_quota(q.Remaining());
     auto topology=ProjectProtocolControl(g,regions,input,owner,topology_quota);
     q.memory.Retain(q.Remaining().bytes-topology_quota.Remaining().bytes);
@@ -401,6 +409,17 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
   catch(const std::bad_alloc&){return ForOfIterationFailure{ForOfIterationError::kResourceLimit};}
   catch(const std::length_error&){return ForOfIterationFailure{ForOfIterationError::kResourceLimit};}
 }
+std::variant<std::uint64_t,ForOfIterationFailure> VerifyIterationProof(
+    const abc::MethodBody& b,const analysis::ValueProgram& g,const analysis::PhasedValueInput& i,
+    const ExceptionPlan& r,const ExceptionControl& c,const VerifiedProtocolRegionOwnership& o,
+    SourceContract s,const ForOfIdentityIndex& x,const ForOfIterationProof& p,analysis::SemanticBudget q,
+    IdentityCheck identity_check){
+  auto rebuilt=Analyze(b,g,i,r,c,o,s,x,q,true,identity_check);if(const auto* f=std::get_if<ForOfIterationFailure>(&rebuilt))return *f;
+  const auto& expected=std::get<ForOfIterationProof>(rebuilt);const auto cost=expected.iterations.size()+expected.definitions.size()+expected.phis.size()+expected.references.size()+1;
+  if(cost>q.work-expected.work)return ForOfIterationFailure{ForOfIterationError::kWorkLimit};
+  if(p.revision!=g.revision || p.cfg_revision!=g.cfg_revision || p.iterations!=expected.iterations || p.definitions!=expected.definitions || p.phis!=expected.phis || p.references!=expected.references)return ForOfIterationFailure{ForOfIterationError::kCorrespondence};
+  return expected.work+cost;
+}
 }
 std::variant<ForOfIterationProof,ForOfIterationFailure> ProveForOfIterations(
     const abc::MethodBody& b,const analysis::ValueProgram& g,const analysis::PhasedValueInput& i,
@@ -410,10 +429,18 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfIterations(
     const abc::MethodBody& b,const analysis::ValueProgram& g,const analysis::PhasedValueInput& i,
     const ExceptionPlan& r,const ExceptionControl& c,const VerifiedProtocolRegionOwnership& o,
     SourceContract s,const ForOfIdentityIndex& x,const ForOfIterationProof& p,analysis::SemanticBudget q){
-  auto rebuilt=Analyze(b,g,i,r,c,o,s,x,q,true);if(const auto* f=std::get_if<ForOfIterationFailure>(&rebuilt))return *f;
-  const auto& expected=std::get<ForOfIterationProof>(rebuilt);const auto cost=expected.iterations.size()+expected.definitions.size()+expected.phis.size()+expected.references.size()+1;
-  if(cost>q.work-expected.work)return ForOfIterationFailure{ForOfIterationError::kWorkLimit};
-  if(p.revision!=g.revision || p.cfg_revision!=g.cfg_revision || p.iterations!=expected.iterations || p.definitions!=expected.definitions || p.phis!=expected.phis || p.references!=expected.references)return ForOfIterationFailure{ForOfIterationError::kCorrespondence};
-  return expected.work+cost;
+  return VerifyIterationProof(b,g,i,r,c,o,s,x,p,q,IdentityCheck::kFresh);
+}
+std::variant<ForOfIterationProof, ForOfIterationFailure> ForOfEvaluationProofs::ProveIterations(
+    analysis::SemanticBudget budget) const {
+  return Analyze(input_.body, graph_, input_.input, input_.regions, input_.control,
+      input_.ownership, input_.contract, identity_, budget, false, IdentityCheck::kBorrowedFromDerivation);
+}
+std::variant<std::uint64_t, ForOfIterationFailure> ForOfEvaluationProofs::VerifyIterations(
+    const ForOfIterationProof& proof, analysis::SemanticBudget budget) const {
+  // The reverse worklist still independently verifies the iteration proof.
+  return VerifyIterationProof(input_.body, graph_, input_.input, input_.regions,
+      input_.control, input_.ownership, input_.contract, identity_, proof, budget,
+      IdentityCheck::kBorrowedFromDerivation);
 }
 }

@@ -1,4 +1,5 @@
 #include "for_of_events.h"
+#include "for_of_derivation.h"
 #include "../analysis/idf_scratch.h"
 #include <stdexcept>
 namespace abcd::source {
@@ -13,21 +14,19 @@ struct Quota {
   void Step(std::uint64_t n=1){if(n>left)Fail(Error::kWorkLimit);left-=n;}
   [[noreturn]] void Fail(Error e){witness.kind=e;throw witness;}
   template<class T>void Require(const T& v,Error e=Error::kCorrespondence){if(!v)Fail(e);}
-  SemanticBudget Remaining()const{return {memory.Available(),left};}
   template<class T>void Reserve(std::vector<T>& v,std::size_t n){Require(n<=UINT32_MAX && n<=memory.Available()/sizeof(T),Error::kResourceLimit);Step(n);memory.Retain(n*sizeof(T));v.reserve(n);memory.Retain((v.capacity()-n)*sizeof(T));}
 };
-std::variant<ForOfEvents,ForOfIterationFailure> Build(
-    const abc::MethodBody& body,const ValueProgram& g,const PhasedValueInput& input,
-    const ExceptionPlan& regions,const ExceptionControl& control,const VerifiedProtocolRegionOwnership& owner,
-    SourceContract contract,const ForOfIdentityIndex& identity,const ForOfIterationProof& iteration,SemanticBudget budget) {
+std::variant<ForOfEvents,ForOfIterationFailure> Project(
+    const ValueProgram& g,const ExceptionControl& control,const ForOfIdentityIndex& identity,
+    const ForOfIterationProof& iteration,SemanticBudget budget,
+    const std::variant<std::uint64_t,ForOfIterationFailure>& verified) {
+  if(const auto* f=std::get_if<ForOfIterationFailure>(&verified))return *f;
   try {
     Quota q(budget);
-    // The input certificates are checked against original flow and B's sealed
-    // ownership before any event can be claimed. The exclusive grant is only
-    // observed as a peak; delegated verification retains no allocation here.
+    // Verification completed against the original flow and sealed ownership.
+    // Its scratch was released before projection. The exclusive grant is
+    // observed only as a conservative peak.
     q.memory.Observe(q.memory.Available());
-    auto verified=VerifyForOfIterations(body,g,input,regions,control,owner,contract,identity,iteration,q.Remaining());
-    if(const auto* f=std::get_if<ForOfIterationFailure>(&verified))return *f;
     q.Step(std::get<std::uint64_t>(verified));
     std::pmr::vector<std::optional<WorkBlockId>> commits(g.ops.size(),{},&q.memory);
     std::pmr::vector<std::optional<std::uint32_t>> exits(g.ops.size(),{},&q.memory);
@@ -72,12 +71,18 @@ std::variant<ForOfEvents,ForOfIterationFailure> Build(
 std::variant<ForOfEvents,ForOfIterationFailure> BuildForOfEvents(
     const abc::MethodBody& b,const ValueProgram& g,const PhasedValueInput& i,const ExceptionPlan& r,
     const ExceptionControl& c,const VerifiedProtocolRegionOwnership& o,SourceContract s,
-    const ForOfIdentityIndex& x,const ForOfIterationProof& p,SemanticBudget q){return Build(b,g,i,r,c,o,s,x,p,q);}
+    const ForOfIdentityIndex& x,const ForOfIterationProof& p,SemanticBudget q){
+  return Project(g,c,x,p,q,VerifyForOfIterations(b,g,i,r,c,o,s,x,p,q));
+}
+std::variant<ForOfEvents, ForOfIterationFailure> ForOfEvaluationProofs::BuildEvents(
+    const ForOfIterationProof& iteration, analysis::SemanticBudget budget) const {
+  return Project(graph_, input_.control, identity_, iteration, budget, VerifyIterations(iteration, budget));
+}
 std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEvents(
     const abc::MethodBody& b,const ValueProgram& g,const PhasedValueInput& i,const ExceptionPlan& r,
     const ExceptionControl& c,const VerifiedProtocolRegionOwnership& o,SourceContract s,
     const ForOfIdentityIndex& x,const ForOfIterationProof& p,const ForOfEvents& evidence,SemanticBudget q){
-  auto built=Build(b,g,i,r,c,o,s,x,p,q);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;
+  auto built=BuildForOfEvents(b,g,i,r,c,o,s,x,p,q);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;
   const auto& expected=std::get<ForOfEvents>(built);const auto cost=expected.events.size()+expected.commits.size()+expected.ports.size()+1;
   if(cost>q.work-expected.work)return ForOfIterationFailure{Error::kWorkLimit};
   if(evidence.revision!=g.revision || evidence.cfg_revision!=g.cfg_revision || evidence.events!=expected.events || evidence.commits!=expected.commits || evidence.ports!=expected.ports)return ForOfIterationFailure{Error::kCorrespondence};

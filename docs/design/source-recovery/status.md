@@ -46,6 +46,18 @@
   `native-method-timeout-final.log`、`fixed-method-timeout-release.log`、
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
+- EntryAbility 的 `formatNFCSchemeUrl`（3510287）在定向计时中主要消耗在线程
+  CPU 上。基线三次的中位数为 1594 ms 墙钟、1593 ms CPU，其中树构建及校验
+  为 910 ms，读取路线中的阶段准备为约 360 ms。文件索引在方法计时之外，
+  方法字节码读取与模式归一化约 0.1 ms。旧批次的 2110/2608 ms 超时记录
+  只有墙钟截止时间，无法分摊旧执行的 CPU 与调度等待。
+- `for…of` 合并构建在一个调用内复用已独立验证的迭代身份，正向推导和反向
+  校验各自执行。外部证据仍从原始图重建。定向交错重复三次的中位数降至
+  697 ms 墙钟、697 ms CPU。CompletionPorts 推导每次从 46 降至 20，
+  六次输出的 ArkTS、两种位置表及清单逐字节一致。正式构建通过 24 项定向
+  CTest，包括迭代语义、实编译往返、规模检查和单方法超时。证据位于
+  `build/review/ordered-worktrees/entry-ability/build/review/` 的
+  `entry-timing-comparison.json` 和 `entry-timing-regression-tests.log`。
 
 ## 按 record 顺序恢复（2026-11-21）
 
