@@ -176,6 +176,7 @@ class ConstantResolver {
               if (!IsSourceIdentifier(std::u16string_view{*text})) throw Error::kGuardName;
               Admit(1, sizeof(std::u16string) + kSharedOverhead);
               Admit(text->size() + 1, sizeof(char16_t));
+              Step(text->size()); // One immutable copy per resolved entity.
               guard_spelling = std::make_shared<const std::u16string>(*text);
               Admit(guard_spelling->capacity() - text->size(), sizeof(char16_t));
             }

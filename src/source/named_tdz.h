@@ -7,7 +7,8 @@
 namespace abcd::source {
 // The caller proves that the predicate represents this operand's Hole and
 // that the value is the original successful read. Flow still owns their
-// placement, evaluation order and exception handler.
+// placement, evaluation order and exception handler. The destination must
+// independently admit JavaScript class-heritage syntax before construction.
 struct NamedTdzOperands {
   ExprId hole_test;
   ExprId initialized_value;

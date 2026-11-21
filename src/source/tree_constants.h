@@ -28,6 +28,9 @@ using TreeConstantResult = std::variant<TreeConstants, TreeConstantError, abc::M
 // resolved entities: aliasing slots do not reread/copy the same string once per
 // instruction. Ordinary named access keeps the existing element-key refusal.
 // Guard spellings are read only for the caller's explicit guard projection.
+// Supply named_guards only after proving JavaScript output grammar for the
+// destination. The source contract supplies semantic premises, independent of
+// the destination's grammar.
 [[nodiscard]] TreeConstantResult ResolveTreeConstants(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
