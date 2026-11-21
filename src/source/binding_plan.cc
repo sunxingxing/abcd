@@ -63,16 +63,39 @@ std::variant<BindingPlan, BindingError> BuildBindings(
     const auto kind = evaluation.operations[static_cast<std::size_t>(&op - graph.ops.data())].kind;
     update_count += op.life == ValueLife::kLive && kind != EvaluationKind::kElidedPure && kind != EvaluationKind::kArrayCursor && kind != EvaluationKind::kPostfixUpdate && kind != EvaluationKind::kCellUpdate && !MemberUpdateIntrinsic(evaluation,{static_cast<std::uint32_t>(&op-graph.ops.data())}) && NumericScratch(graph, evaluation, OpId{static_cast<std::uint32_t>(&op-graph.ops.data())});
   }
-  const std::size_t self_count = needs_self ? 1 : 0;
   const std::size_t hole_count = NeedsHoleToken(evaluation) ? 1 : 0;
   const auto cell_count = evaluation.cells ? evaluation.cells->cells.cells.size() : 0;
   const auto slot_count = evaluation.exceptions ? evaluation.exceptions->slots.size() : 0;
-  for (const auto& value : graph.values) {
+  std::optional<ValueId> callable_entry;
+  for (std::size_t i = 0; i < graph.values.size(); ++i) {
     if (work == 0) return Error::kWorkLimit;
     --work;
+    const auto& value = graph.values[i];
     phi_count += value.life == ValueLife::kLive && std::holds_alternative<PhiDefinition>(value.origin);
     catch_count += value.life == ValueLife::kLive && std::holds_alternative<CatchDefinition>(value.origin);
+    const auto* entry = std::get_if<EntryDefinition>(&value.origin);
+    if (value.life != ValueLife::kLive || !entry || !std::holds_alternative<CallableEntry>(*entry)) continue;
+    // A copied entry value and ldfunction observe the same immutable callable.
+    // Constructor protocol uses supply the VM invocation identity without a
+    // source read. They must not create a self binding for native super().
+    for (auto index = value.first_use; index; index = graph.uses[index->value].next) {
+      if (!work) return Error::kWorkLimit;
+      --work;
+      const auto& use = graph.uses[index->value];
+      if (use.life != ValueLife::kLive) continue;
+      if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+        const auto kind = evaluation.operations[owner->value].kind;
+        if (kind == EvaluationKind::kElidedPure || kind == EvaluationKind::kAlias) continue;
+        const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
+        if (shape && shape->invocation_constructor && use.role == OperandRole::kConstructor) continue;
+      }
+      if (!value.domain.IsLanguage() || callable_entry || i >= kMaxId) return Error::kDefinition;
+      callable_entry = ValueId{static_cast<std::uint32_t>(i)};
+      needs_self = true;
+      break;
+    }
   }
+  const std::size_t self_count = needs_self ? 1 : 0;
   if (evaluation.phis) for (std::size_t i = 0; i < evaluation.phis->bundles.size(); ++i) {
     if (work == 0) return Error::kWorkLimit;
     --work;
@@ -195,24 +218,19 @@ std::variant<BindingPlan, BindingError> BuildBindings(
           }
         } else if (std::holds_alternative<ReceiverEntry>(*entry)) {
           plan.values[i] = ReceiverEntryBinding{};
+        } else if (std::holds_alternative<CallableEntry>(*entry)) {
+          if (callable_entry == ValueId{static_cast<std::uint32_t>(i)})
+            plan.values[i] = *plan.self;
         } else if (std::holds_alternative<NewTargetEntry>(*entry) && NativeNewTarget(evaluation.call_spread_contract)) {
           plan.values[i] = NewTargetEntryBinding{};
         } else {
-          // Unused callable/new-target ABI entries need no source declaration.
-          // Checked projections do not read the entry in generated source.
+          // Unused unsupported ABI entries need no source declaration.
           // Alias verification never roots an alias at an unsupported entry.
           // A retained read cannot be relabeled as an undefined local.
           for (auto use = value.first_use; use; use = graph.uses[use->value].next) {
             if (!work) return Error::kWorkLimit;
             --work;
             const auto* owner = std::get_if<OpId>(&graph.uses[use->value].owner);
-            // Common evaluation capability retains the invocation identity.
-            // It grants no source local or constructor equivalence; derived
-            // projection owns that proof. Never exempt newTarget consumers.
-            const auto shape = owner ? DescribeEvaluation(graph.ops[owner->value].operation) : std::nullopt;
-            if (shape && shape->invocation_constructor && std::holds_alternative<CallableEntry>(*entry) &&
-                graph.uses[use->value].role == OperandRole::kConstructor)
-              continue;
             if (!owner || (evaluation.operations[owner->value].kind != EvaluationKind::kElidedPure &&
                            evaluation.operations[owner->value].kind != EvaluationKind::kAlias))
               return Error::kUnsupportedEntry;

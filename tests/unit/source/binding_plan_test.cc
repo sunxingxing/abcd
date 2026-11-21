@@ -39,7 +39,7 @@ void ParameterAndUnusedFormals() {
                                   {0, 0});
   Check(std::holds_alternative<BindingError>(limited));
 }
-void ReceiverAndUnsupportedAbi() {
+void InvocationEntries() {
   for (analysis::EntryDefinition entry : {
            analysis::EntryDefinition{analysis::ReceiverEntry{}},
            analysis::EntryDefinition{analysis::CallableEntry{}},
@@ -57,7 +57,11 @@ void ReceiverAndUnsupportedAbi() {
       Check(std::holds_alternative<BindingPlan>(built));
       Check(std::holds_alternative<NewTargetEntryBinding>(std::get<BindingPlan>(built).values[0]));
     } else {
-      Check(std::get<BindingError>(built) == BindingError::kUnsupportedEntry);
+      Check(std::holds_alternative<BindingPlan>(built));
+      const auto& plan = std::get<BindingPlan>(built);
+      Check(plan.self.has_value());
+      Check(std::get<SymbolId>(plan.values[0]) == *plan.self);
+      Check(std::holds_alternative<FunctionSelfBinding>(plan.symbols[plan.self->value]));
     }
   }
 }
@@ -112,7 +116,7 @@ void SpreadProtocolEntry() {
 }  // namespace
 int main() {
   ParameterAndUnusedFormals();
-  ReceiverAndUnsupportedAbi();
+  InvocationEntries();
   InvocationRest();
   SpreadProtocolEntry();
 }

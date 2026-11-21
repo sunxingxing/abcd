@@ -2040,6 +2040,32 @@ void CreationSelfTree() {
     Check(std::holds_alternative<ConstructedFunction>(build()));
   }
 }
+void CallableEntryTree() {
+  using namespace analysis;
+  Fixture fixture;
+  fixture.graph.values.push_back({EntryDefinition{CallableEntry{}}, ValueKinds::Language(), {}});
+  fixture.Add(0, 0, 0, ValueReturn{}, false, {{OperandRole::kReturnValue, ValueId{2}}});
+  fixture.graph.blocks = {{{0}, 1, {0}, 0}};
+  auto syntax = fixture.Syntax();
+  syntax.callable = CallableKind::kFunction;
+  syntax.inferred_name = NameId{1};
+  const auto control = std::get<ControlPlan>(BuildControlPlan(fixture.graph));
+  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(fixture.graph));
+  const auto result = BuildFunctionTree(fixture.graph, control, evaluation, syntax,
+                                       {fixture.constants, 2, 0, {}});
+  const auto& tree = std::get<ConstructedFunction>(result).tree;
+  const auto returned = std::get<StmtId>(tree.operations.front().node);
+  const auto value = *std::get<ReturnStmt>(tree.statements[returned.value].statement).value;
+  Check(tree.self && std::get<SymbolExpr>(tree.expressions[value.value].expression).symbol == *tree.self);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 2, {.function_slot = true}));
+  const auto abi = std::get<ConstructedAbi>(BuildFunctionAbi(fixture.graph, tree, frame, 1)).abi;
+  Check(abi.frame_function_reads == 0 && abi.self_references == 1 && abi.callable == AbiObservation::kFrameIdentity);
+  const auto without_slot = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {}));
+  Check(std::get<FunctionAbiError>(BuildFunctionAbi(fixture.graph, tree, without_slot, 1)) == FunctionAbiError::kEntry);
+  auto forged = tree;
+  forged.expressions[value.value].expression = SymbolExpr{tree.parameters.front().symbol};
+  Check(std::holds_alternative<TreeSemanticError>(fixture.Verify(forged)));
+}
 void FrameFunctionTree() {
   using namespace analysis;
   Fixture fixture;
@@ -2443,6 +2469,7 @@ int main(int argc,char** argv) {
   for(const bool reverse:{false,true})OriginalSuccessfulDomains(1,reverse,false,true);
   CreationSelfTree();
   FrameFunctionTree();
+  CallableEntryTree();
   InvocationBindingTrees();
   InvocationBranchBindings();
   FrameReceiverTree();
