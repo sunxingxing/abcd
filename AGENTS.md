@@ -65,20 +65,22 @@ authorized. Linked specialist contracts remain binding.
 
 ### Required generality review for big.abc fixes
 
-- Before changing recovery for any decompilation issue found in `big.abc`,
-  identify the semantic obligation that fails and the first stage that loses
-  or misinterprets the evidence. Determine whether the same cause can affect
-  other methods or records, even when their diagnostics differ.
+- For every decompilation issue found in `big.abc`, review the root cause
+  before choosing a fix. Identify the first failing stage and the semantic,
+  ownership, or resource obligation it violates. Determine whether the same
+  cause can affect other methods or records, even when their diagnostics differ.
 - Consider other language constructs, combinations of control paths, and
   equivalent compiler lowerings that could expose the same cause. Check
   whether the existing analysis already covers them and which extensions the
   same semantic rule would support.
-- Implement or extend the rule in the shared analysis that owns the obligation.
-  Verify that it recovers representative equivalent cases and preserves the
-  required behavior in similar-looking cases with different semantics.
-- Record the common rule, its prerequisites, the scenarios verified, and any
-  plausible cases that still need evidence. If the fix applies to a narrow
-  class of cases, explain the semantic condition that defines that boundary.
+- Reuse or extend the shared mechanism that owns the obligation. Verify the
+  fix on representative cases with the same cause and on similar-looking
+  cases that require different behavior. Include size or lifetime variants
+  when they can expose the same resource issue.
+- In the fix's verification evidence, explain why the same mechanism covers
+  those cases. Record its prerequisites, verified cases, and plausible cases
+  that still need evidence. If the fix applies to a narrow class of cases,
+  explain the condition that defines that boundary.
   Keep the agreed record order and use targeted fixtures to test generality
   within each task.
 
