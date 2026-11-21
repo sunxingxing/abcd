@@ -237,6 +237,13 @@
   第 149 和 187 条附近 20 份完整源码、位置表、声明和元数据逐字节一致。
   证据见工作树 `build/review/shared-tagged-loops/` 的两份原图、最终 CTest
   与 `neighbors-final-comparison.json`。机制见 [共享续接](shared-continuations.md#已接入的普通循环续接)。
+- 合入带标签转移与环境槽位证书后，七类共享续接场景的 21 个配置为
+  12 项通过、9 项类型化拒绝，累计 1,370 组生成源码或 ArkUI 事件对照。
+  33 项定向 CTest 总计 24 项通过、9 项类型化跳过，逐轮环境实编译测试通过。
+  前 239 条复测仍为 229 条完整、9 条仅结构、第 212 条拒绝。229 条完整
+  源码与对应位置表逐字节一致，223 份 mjs 通过语法检查。见
+  `hidden-shared-continuations/matrix-tagged-integrated.log` 和
+  `record-order-first239-after-tagged-comparison.json`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
