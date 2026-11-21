@@ -49,8 +49,13 @@ struct ModuleStoreConstant {
   ModuleSymbol target;
   bool initialize = false;
 };
+struct NamedTdzConstant {
+  abc::PoolIndex original;
+  TextId name;
+  std::shared_ptr<const std::u16string> spelling;
+};
 using ExpressionConstant = std::variant<std::monostate, NameId, TextId, AggregateConstant, IterResultConstant, ModuleStoreConstant,
-    std::shared_ptr<const ClassTree>>;
+    std::shared_ptr<const ClassTree>, std::shared_ptr<const NamedTdzConstant>>;
 struct ExpressionConstants {
   std::span<const ExpressionConstant> operations;
   std::size_t name_count = 0;

@@ -21,16 +21,18 @@ struct TreeConstants {
   }
 };
 enum class TreeConstantError : std::uint8_t {
-  kElementName, kResourceLimit, kWorkLimit, kObjectLiteral, kLexicalName, kSignatureLiteral
+  kElementName, kResourceLimit, kWorkLimit, kObjectLiteral, kLexicalName, kSignatureLiteral, kGuardName
 };
 using TreeConstantResult = std::variant<TreeConstants, TreeConstantError, abc::MetadataError>;
 // Same-file metadata/graph precondition. Sort/deduplicate pool slots, then
 // resolved entities: aliasing slots do not reread/copy the same string once per
 // instruction. Ordinary named access keeps the existing element-key refusal.
+// Guard spellings are read only for the caller's explicit guard projection.
 [[nodiscard]] TreeConstantResult ResolveTreeConstants(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
-    std::span<const SignatureString> signature = {});
+    std::span<const SignatureString> signature = {},
+    std::span<const analysis::OpId> named_guards = {});
 }  // namespace abcd::source
 #endif

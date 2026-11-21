@@ -535,6 +535,12 @@ class StructureCheck {
           } else RequireTree(expression.source == analysis::SuperArgumentSource::kExplicit, Error::kUnsupportedSyntax);
         }
       } else if constexpr (std::is_same_v<T, PatternFailureExpr>) {
+      } else if constexpr (std::is_same_v<T, NamedTdzExpr>) {
+        RequireTree(tree_.identity.contract == SourceContract::kLanguageSourceV10, Error::kUnsupportedSyntax);
+        RequireTree(expression.name.value < tree_.texts.size(), Error::kRange);
+        const auto& name = tree_.texts[expression.name.value];
+        budget_.Step(name.size());
+        RequireTree(IsSourceIdentifier(std::u16string_view{name}), Error::kName);
       } else if constexpr (std::is_same_v<T, ObjectRestExpr>) {
         RequireTree(ObjectRests(tree_.identity.contract) && expression.keys.first<=tree_.arguments.size() && expression.keys.count<=tree_.arguments.size()-expression.keys.first,Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, CallExpr>) {
@@ -854,7 +860,7 @@ class StructureCheck {
           if (const auto* member = std::get_if<MemberTarget>(&node.target)) { add(member->base); key(member->key); }
           add(node.value);
         } else {
-          static_assert((std::is_same_v<T, RegExpExpr> || std::is_same_v<T, TemplateObjectExpr>) || std::is_same_v<T, ObjectRestExpr> || std::is_same_v<T, PatternFailureExpr> || std::is_same_v<T, BigIntExpr> || std::is_same_v<T, UpdateExpr> || std::is_same_v<T, TreeLiteral> || std::is_same_v<T, SymbolExpr> ||
+          static_assert((std::is_same_v<T, RegExpExpr> || std::is_same_v<T, TemplateObjectExpr>) || std::is_same_v<T, ObjectRestExpr> || std::is_same_v<T, PatternFailureExpr> || std::is_same_v<T, NamedTdzExpr> || std::is_same_v<T, BigIntExpr> || std::is_same_v<T, UpdateExpr> || std::is_same_v<T, TreeLiteral> || std::is_same_v<T, SymbolExpr> ||
                         std::is_same_v<T, GlobalNameExpr> ||
                         std::is_same_v<T, RealmObjectExpr> ||
                         std::is_same_v<T, SymbolConstructorExpr> ||

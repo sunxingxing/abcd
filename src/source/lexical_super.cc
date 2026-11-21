@@ -307,7 +307,7 @@ class Check {
               std::is_same_v<T, ArrayExpr> || std::is_same_v<T, ArrayElement> ||
               std::is_same_v<T, ObjectExpr> || std::is_same_v<T, ClassExpr> ||
               std::is_same_v<T, FunctionExpr> || std::is_same_v<T, EmptyArrayExpr> ||
-              std::is_same_v<T, EmptyObjectExpr> || std::is_same_v<T, PatternFailureExpr>);
+              std::is_same_v<T, EmptyObjectExpr> || std::is_same_v<T, PatternFailureExpr> || std::is_same_v<T, NamedTdzExpr>);
           Unknown(result);
         }
       }, tree.expressions[e].expression);
