@@ -9,6 +9,9 @@
 #include "abcd/abc/call_type.h"
 #include "abcd/corpus/abc_file.h"
 #include "abcd/source/async_completion.h"
+#include "../../../src/source/environment_carry_placement.h"
+#include "../../../src/source/original_flow.h"
+#include "abcd/source/source_tree.h"
 
 using namespace abcd;
 using namespace abcd::analysis;
@@ -158,6 +161,149 @@ void CheckRestoreBypass(const ExceptionFlow& flow, const EnvironmentRenewal& pro
   Check(std::find(escaped.restore_frontiers.begin(), escaped.restore_frontiers.end(),
                   complete) != escaped.restore_frontiers.end());
 }
+void CheckCarryPlacement(const ExceptionFlow& flow,
+                         const EnvironmentRenewal& proof,
+                         const abc::FrameLayout& frame) {
+  using namespace abcd::source;
+  const auto family = proof.carries.front().family;
+  const auto evidence = [&](const ExceptionFlow& raw) {
+    IdfQuota quota{kDefaultSemanticWork};
+    auto ssa = Take<ExceptionSsa>(ExceptionSsa::Build(raw, frame.registers, quota));
+    auto renewed = Take<EnvironmentRenewal>(ProveEnvironmentRenewal(
+        raw, ssa, EnvironmentRenewalResources::kExcluded));
+    return std::make_shared<EnvironmentRenewalEvidence>(EnvironmentRenewalEvidence{
+        std::make_shared<ExceptionFlow>(raw),
+        std::make_shared<ExceptionSsa>(std::move(ssa)), std::move(renewed)});
+  };
+  const auto original = evidence(flow);
+  std::optional<CarryLoopPlacement> placement;
+  for (const auto& candidate : proof.tokens) {
+    if (candidate.kind != EnvironmentTokenKind::kPhi) continue;
+    auto selected = ProveCarryLoopPlacement(*original, family, {candidate.site});
+    if (auto* ok = std::get_if<CarryLoopPlacement>(&selected)) {
+      Check(!placement || placement->header == ok->header);
+      placement = std::move(*ok);
+    }
+  }
+  Check(placement && placement->first_allocations.size() == 1 &&
+        placement->restores.size() == 1 && placement->entries.size() == 2);
+  const auto header = placement->header;
+  // Use the same original header/phase correspondence that the tree flow
+  // checker supplies when verifying a loop statement.
+  OriginalFlow correspondence;
+  correspondence.environment_renewal = original;
+  const auto& node = flow.nodes[header.value];
+  correspondence.phases.push_back({header, {node.instruction.value}, node.phase});
+  FunctionTree tree{};
+  tree.origins.emplace_back(LoopOrigin{{0}});
+  tree.statements.push_back({LoopStmt{{1}}, {0}});
+  tree.statements.push_back({BlockStmt{}, {0}});
+  Check(std::holds_alternative<std::uint64_t>(
+      VerifyCarryLoopPlacement(tree, correspondence, {0}, *placement)));
+  auto wrong = *placement;
+  wrong.entries.clear();
+  Check(std::get<CarryPlacementFailure>(
+            VerifyCarryLoopPlacement(tree, correspondence, {0}, wrong)).kind ==
+        CarryPlacementError::kOwner);
+  auto& tree_origin = std::get<LoopOrigin>(tree.origins.front());
+  tree_origin.header = {1};
+  Check(std::get<CarryPlacementFailure>(
+            VerifyCarryLoopPlacement(tree, correspondence, {0}, *placement)).kind ==
+        CarryPlacementError::kOwner);
+  tree_origin.header = {0};
+
+  const auto restore = proof.restore_frontiers[placement->restores.front()];
+  Check(restore.successor.has_value());
+  const auto normal = flow.nodes[restore.source.value].successors[*restore.successor].target;
+  const auto append = [&](ExceptionFlow& raw, ExceptionNodeId source, std::uint8_t ordinal,
+                          SemanticOperation op, SemanticEffects effects) {
+    auto instruction = raw.instructions.back();
+    instruction.operation = std::move(op);
+    instruction.effects = effects;
+    ++instruction.pc.value;
+    const InstructionId site{static_cast<std::uint32_t>(raw.instructions.size())};
+    raw.instructions.push_back(std::move(instruction));
+    const auto prior_target = raw.nodes[source.value].successors[ordinal].target;
+    const ExceptionNodeId before{static_cast<std::uint32_t>(raw.nodes.size())};
+    ExceptionNode read{site, ExceptionPhase::kBefore};
+    read.successor_count = 1;
+    read.successors[0] = {{before.value + 1}, ExceptionArcKind::kNormal};
+    ExceptionNode commit{site, ExceptionPhase::kCommit};
+    commit.successor_count = 1;
+    commit.successors[0] = {prior_target, ExceptionArcKind::kFallthrough};
+    raw.nodes[source.value].successors[ordinal].target = before;
+    raw.nodes.push_back(read);
+    raw.nodes.push_back(commit);
+    return before;
+  };
+  const auto expect_observer = [&](ExceptionFlow changed, ExceptionNodeId source,
+                                   std::uint8_t ordinal, SemanticOperation op,
+                                   SemanticEffects effects) {
+    const auto found = append(changed, source, ordinal, std::move(op), effects);
+    const auto observed = ProveCarryLoopPlacement(*evidence(changed), family, header);
+    const auto failure = std::get<CarryPlacementFailure>(observed);
+    Check(failure.kind == CarryPlacementError::kObservation && failure.phase == found);
+  };
+  const auto slot = proof.carries.front().slot;
+  SemanticEffects lex_read;
+  lex_read.normal = LanguageEffect::kLexicalRead | LanguageEffect::kEnvironmentRead;
+  lex_read.normal_registers.write = Accumulator{};
+  expect_observer(flow, restore.source, *restore.successor,
+                  LexicalLoad{{{0}, {slot}}}, lex_read);
+  const auto first = placement->first_allocations.front();
+  Check(flow.nodes[first.value].successor_count == 1);
+  expect_observer(flow, first, 0, LexicalLoad{{{0}, {slot}}}, lex_read);
+  SemanticEffects lex_write;
+  lex_write.normal = LanguageEffect::kLexicalWrite | LanguageEffect::kEnvironmentRead;
+  const abc::RegisterId argument{frame.locals + 3};
+  lex_write.normal_registers.reads[0] = argument;
+  lex_write.normal_registers.read_count = 1;
+  expect_observer(flow, restore.source, *restore.successor,
+                  LexicalStore{{{0}, {slot}}, argument}, lex_write);
+  const auto& witness = flow.instructions[
+      flow.nodes[proof.carries.front().reset_witness.value].instruction.value];
+  expect_observer(flow, restore.source, *restore.successor,
+                  witness.operation, witness.effects);
+
+  auto split = flow;
+  append(split, restore.source, *restore.successor, NoOperation{}, {});
+  // The enclosing environment is a separate lexical owner.
+  append(split, restore.source, *restore.successor, LexicalLoad{{{1}, {0}}}, lex_read);
+  Check(std::holds_alternative<CarryLoopPlacement>(
+      ProveCarryLoopPlacement(*evidence(split), family, header)));
+
+  // The update's exceptional arm starts in the renewed generation. The
+  // original handler leaves it without an observation.
+  auto at = normal;
+  std::optional<ExceptionNodeId> handler;
+  while (at != header && !handler) {
+    const auto& current = flow.nodes[at.value];
+    Check(current.successor_count > 0 && current.successor_count <= 2);
+    for (std::uint8_t e = 0; e < current.successor_count; ++e)
+      if (current.successors[e].kind == ExceptionArcKind::kException)
+        handler = current.successors[e].target;
+    if (!handler) at = current.successors[0].target;
+  }
+  Check(handler.has_value() && flow.nodes[handler->value].successor_count == 1);
+  expect_observer(flow, *handler, 0, LexicalLoad{{{0}, {slot}}}, lex_read);
+
+  // A continue can enter the same original loop with its old environment.
+  // No fresh activation can be synthesized for an unqualified backedge.
+  auto bypass = flow;
+  const auto departed = proof.events.front().pop;
+  const auto raw_pop = flow.nodes[departed.value].instruction;
+  const auto before_pop = static_cast<std::uint32_t>(std::find_if(
+      flow.nodes.begin(), flow.nodes.end(), [&](const auto& phase) {
+        return phase.instruction == raw_pop && phase.phase == ExceptionPhase::kBefore;
+      }) - flow.nodes.begin());
+  Check(before_pop < bypass.nodes.size() &&
+        bypass.nodes[before_pop].successor_count == 1);
+  // Split before departure, before any restoration can occur on this path.
+  bypass.nodes[before_pop].successors[1] = {header, ExceptionArcKind::kTaken};
+  bypass.nodes[before_pop].successor_count = 2;
+  const auto uncovered = ProveCarryLoopPlacement(*evidence(bypass), family, header);
+  Check(std::get<CarryPlacementFailure>(uncovered).kind == CarryPlacementError::kActivation);
+}
 void CheckObservableCarry(const std::filesystem::path& path) {
   auto file =
       Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
@@ -191,6 +337,7 @@ void CheckObservableCarry(const std::filesystem::path& path) {
     Check(proof.resets.size() == 2 && proof.carries.size() == 1);
     CheckFrontierCounts(flow, proof);
     CheckRestoreBypass(flow, proof, frame.registers);
+    CheckCarryPlacement(flow, proof, frame);
     const auto carry = proof.carries.front();
     Check(carry.slot == 1);
     const auto& witness = flow.nodes[carry.reset_witness.value];

@@ -54,6 +54,34 @@ time and storage, with T the number of transfers. Per-slot graph walks occur
 only in the small test oracle. This proves partial and complete exits
 independently of block splitting and without granting a source scope.
 
+## Carry loop placement
+
+The carry placement proof takes an original loop header and a carried family.
+The first allocation Commits and the completed restore exits supply the
+activation edges. Forward reachability checks normal and exceptional
+continuations up to the header or the loss of that dynamic environment.
+A load or store of an affected slot, capture, or direct observation of the
+environment before this cut rejects the placement. An unrelated enclosing
+storage slot does not observe the new generation. A second activation before
+the cut also rejects. Reverse reachability from the header proves that no raw
+entry or reentry reaches it without crossing one of the designated activation
+edges. Handler paths that retire the environment without observing it remain
+valid.
+
+The source checker rebinds the certificate to the actual loop statement
+through its checked `LoopOrigin`, the retained working phase and the original
+header phase. It recomputes the allocation, restore and header entry lists.
+The proof walks the graph once for the selected family, with an indexed
+lookup at lexical accesses instead of a graph walk per slot.
+
+The cut preserves scope observations. It does not move the original snapshot
+across calls, grant a new slot value, or authorize emission. An old closure
+can write its own generation during the update and the new one must retain
+the earlier snapshot. Source placement still requires the separate
+snapshot/update, captured read/write and complete source verification.
+A seed write before the header remains a refusal until its initializer is
+represented in the source placement proof.
+
 ## Body-reset projection
 
 The carried slot value must be unobservable before the next initialization
