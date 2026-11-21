@@ -74,12 +74,16 @@ authorized. Linked specialist contracts remain binding.
   equivalent compiler lowerings that could expose the same cause. Check
   whether the existing analysis already covers them. Identify the semantic or
   resource conditions under which the same solution extends to those paths.
+  For a recurring family, compare earlier fixes and check whether another
+  stage still derives the same fact independently or loses it at a handoff.
 - Reuse or extend the shared mechanism that owns the obligation. Verify the
   fix on representative cases with the same cause and on similar-looking
   cases that require different behavior. Include size or lifetime variants
   when they can expose the same resource issue.
-- In the existing verification notes, record whether the root cause is shared,
-  which mechanism addresses it, and the conditions under which the fix applies.
+- Before closing the issue, use the existing verification notes to record
+  whether the root cause is shared, where else it can occur, and whether the
+  fix covers those cases through the same mechanism. State its applicability
+  conditions and identify any remaining path that requires separate handling.
   If the cause is isolated, record the evidence that bounds it. Distinguish
   coverage proved at the repaired stage from end-to-end source verification.
   Record plausible related gaps with the missing proof or representation that
