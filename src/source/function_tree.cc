@@ -801,7 +801,7 @@ class TreeBuilder {
     Grow(links_, statements);
     Grow(tasks_, blocks);
     Grow(decision_path_, control_.nodes.size());
-    if (decisions) Grow(decision_roots_, graph_.ops.size() + evaluation_.exception_emission.assignments.size());
+    if (decisions) Grow(decision_roots_, graph_.ops.size() + forest_.throw_assignments.size());
     Grow(name_order_, forest_.bindings.SourceParameterCount());
     Grow(reserved_names_, constants_.name_count);
     Grow(loops_, control_.loops.size());
@@ -1478,19 +1478,13 @@ class TreeBuilder {
         const auto& enclosing = exceptions_->regions.layout.scopes[parent];
         Require(scope.has_value() == enclosing.has_value() &&
             (!scope || (scope->region == enclosing->region && scope->part == enclosing->part)), Error::kOwnership, TreeObligation::kCatchScope);
-        // A certified shared save executes at its original entry inside this
-        // lazy RHS. Sequence prefixes preserve the selected execution domain;
-        // local saves still need an expression-boundary proof before admission.
+        // Keep each planned save at its Before entry in the lazy RHS.
+        // TreeEdgeFlow checks the original edge, slot and input for both
+        // per-throw and shared saves, independent of the enclosing syntax.
         if (throw_ranges_[id.value] && (embedded_stage_entries_.empty() || !embedded_stage_entries_[id.value])) {
           const auto& range = forest_.throws[*throw_ranges_[id.value]];
-          if (range.count) {
-            const auto& emission = evaluation_.exception_emission;
-            Require(!emission.entries.empty() && emission.entries[id.value] &&
-                emission.groups[*emission.entries[id.value]].count == range.count,
-                Error::kOwnership, TreeObligation::kCatchStaging);
-            for (std::uint32_t j = 0; j < range.count; ++j) {
-              Step(); decision_roots_.push_back(forest_.throw_assignments[range.first + j]);
-            }
+          for (std::uint32_t j = 0; j < range.count; ++j) {
+            Step(); decision_roots_.push_back(forest_.throw_assignments[range.first + j]);
           }
         }
         if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {

@@ -82,6 +82,7 @@ abc::MethodBody Body(unsigned count, bool copies, bool split, bool reverse, unsi
   body.tries.push_back(region); body.handlers.push_back(handler); return body;
 }
 std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned saved, bool multiple = false, bool nested = false, bool single = false) {
+  const bool local_condition = single && !nested;
   std::vector<std::uint8_t> bytes;
   const auto emit=[&](abc::Opcode op){bytes.push_back(static_cast<std::uint8_t>(op));};
   const auto load=[&](unsigned r){emit(abc::Opcode::kLDA_V8);bytes.push_back(r);};
@@ -98,7 +99,7 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
     if(split){emit(abc::Opcode::kJMP_IMM8);bytes.push_back(2);}
     load(3);read(2);
     if(copies){store(2);load(2);}
-    read(3);
+    if (!local_condition) read(3);
     if(nested) {
       store(2); emit(abc::Opcode::kISTRUE);
       const auto selected=bytes.size();emit(abc::Opcode::kJNEZ_IMM8);bytes.push_back(0);
@@ -160,15 +161,19 @@ std::uint64_t StagedDecision(unsigned count, bool copies, bool split, unsigned s
   const SemanticBudget allowance{nested?kNestedFixtureBytes:kBaseFixtureBytes};
   const auto draft=Take<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved,allowance));
   const auto semantics=Take<TreeSemantics>(VerifyExceptionTreeSemantics(graph,exceptions,evaluation,draft.tree,resolved,allowance));
-  if(single)Check(std::any_of(semantics.flow.copies.begin(),semantics.flow.copies.end(),
+  if(single && nested)Check(std::any_of(semantics.flow.copies.begin(),semantics.flow.copies.end(),
       [](const auto& copies){return copies.embedded_stage;}));
   // This fixture constructs the evaluation proof directly to isolate fresh
   // TreeFlow consumption. Full variable recovery is exercised by SDK fixtures;
   // this synthetic retained-cell schedule still exposes a downstream gap.
   std::vector<std::uint8_t> staged(draft.tree.expressions.size());
   for(const auto expression:semantics.flow.shared_stages)staged[expression.value]=1;
-  for(const auto& copies:semantics.flow.copies)if(copies.embedded_stage)
-    for(const auto expression:copies.expressions)staged[expression.value]=1;
+  for (std::size_t bundle = 0; bundle < semantics.flow.copies.size(); ++bundle) {
+    const auto& copies = semantics.flow.copies[bundle];
+    if (copies.embedded_stage || (local_condition &&
+        std::holds_alternative<ThrowCopies>(evaluation.exceptions->placements[bundle])))
+      for (const auto expression : copies.expressions) staged[expression.value] = 1;
+  }
   unsigned prefixes=0,hoisted_count=0;
   for(std::size_t i=0;i<draft.tree.expressions.size();++i) {
     const auto* sequence=std::get_if<SequenceExpr>(&draft.tree.expressions[i].expression);
@@ -325,6 +330,15 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
 int main(int argc,char**) {
   for(bool copies:{false,true})for(bool split:{false,true})for(bool reverse:{false,true})for(unsigned saved:{0U,1U})Run(1,copies,split,reverse,saved,false,true);
   if(argc>2)return 0;
+  for(bool copies:{false,true})for(bool split:{false,true})for(unsigned saved:{0U,1U})
+    StagedDecision(1,copies,split,saved,true,false,true);
+  std::uint64_t condition_work = 0;
+  for (unsigned count : {200U, 201U, 400U, 800U}) {
+    const auto work = StagedDecision(count, false, false, 0, false, false, true);
+    if (condition_work) Check(work < 3 * condition_work);
+    condition_work = work;
+    std::cout << count << " local condition stage work=" << work << '\n';
+  }
   for(bool copies:{false,true})for(bool split:{false,true})for(unsigned saved:{0U,1U})StagedDecision(1,copies,split,saved,false,true,true);
   std::uint64_t local_work=0;
   for(unsigned count:{200U,201U,400U,800U}) {
