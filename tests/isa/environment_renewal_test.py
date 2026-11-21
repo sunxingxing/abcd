@@ -27,7 +27,7 @@ class EnvironmentRenewal(unittest.TestCase):
      out = Path(temporary) / str(i)
      subprocess.run([BUILD / 'abc_structure', abc, out, '--value-source'], check=True, capture_output=True)
      record = json.loads((out / 'manifest.json').read_text())['records'][-1]
-     writable = fixture['kind'] == 'writable-capture'
+     writable = fixture['kind'] in ('writable-capture', 'writable-update')
      if fixture['kind'] in ('header', 'late-capture') or (writable and record['source_status'] != 0):
       self.assertEqual(record['source_status'], 3, record)
       failure = record['source_failure']
@@ -40,8 +40,9 @@ class EnvironmentRenewal(unittest.TestCase):
       if writable:
        self.assertEqual(failure['method'], fixture['method'])
        self.assertEqual(failure['pc'], fixture['pc'])
-       observed = json.loads(subprocess.check_output(['node', CARRY_HARNESS], text=True))
-       self.assertEqual(observed, {'cases': 0, 'mutantsDetected': 1})
+       observed = json.loads(subprocess.check_output(['node', CARRY_HARNESS, fixture['kind']], text=True))
+       expected_mutants = 2 if fixture['kind'] == 'writable-update' else 1
+       self.assertEqual(observed, {'cases': 0, 'mutantsDetected': expected_mutants})
       continue
      self.assertEqual(record['source_status'], 0, record)
      self.assertTrue(record['source_complete'], record)
@@ -50,7 +51,7 @@ class EnvironmentRenewal(unittest.TestCase):
       self.assertNotIn('({});', emitted.read_text())
      subprocess.run(['node', '--check', emitted], check=True, capture_output=True)
      harness = CARRY_HARNESS if writable else HARNESS
-     inputs = [emitted] if writable else [source, emitted, fixture['kind']]
+     inputs = [fixture['kind'], emitted] if writable else [source, emitted, fixture['kind']]
      observed = json.loads(subprocess.check_output(['node', harness, *inputs], text=True))
      self.assertGreaterEqual(observed['cases'], 20)
      record_node(abc, out, source, __file__, observed['cases'], BUILD / 'abc_structure', dependencies=[harness])

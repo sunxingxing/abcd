@@ -221,6 +221,16 @@ check. It lets the child capture a single binding while keeping a genuine
 `undefined` distinct from Hole. It would add a private allocation at each
 write and requires projection of every access before it can be used.
 
+The writable-update fixture places an effectful update after the original
+snapshot and restore. The update calls an escaped writer for the old
+generation. Moving the read that takes the snapshot to the next header changes
+the synchronous read there even with a fresh binding on every iteration.
+An independent interpreter of both pinned disassemblies verifies 6,144
+scenarios and catches delayed copying as well as shared binding identity.
+The source declaration can read a value already saved at the original
+snapshot. A proof that the new binding is unobserved before the header does
+not move that snapshot across the update.
+
 Nested iterator-close completion ports, including the service and DataDriver
 records, are separate work. No iterator ownership or completion policy is
 changed here.
