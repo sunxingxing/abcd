@@ -203,10 +203,14 @@
   事件替身对照。带标签转移、关闭与逐轮创建各两组严格复现
   `kLoopExits`、`CloseEntryError::kContinuation` 或
   `EnvironmentRenewalError::kSourceScope`，CTest 明确跳过这六组。
-  其余七项（含既有测试）通过。证据见
-  `hidden-shared-continuations/matrix-main.log`。统一原始转移归属的
-  接入方式见 [共享续接](shared-continuations.md)。
-
+  此外新增挂起后汇合的十个固定 SDK 配置，`await` 的成功、同步抛出、
+  异步拒绝和交错激活，以及 O0 生成器的三种恢复方式通过 86 组生成源码
+  行为对照。O2 同步生成器和带 finally 的同步、异步生成器在五组配置中
+  仍拒绝于 `FunctionEmitError::kKind`。组合验证有 30 项 CTest，
+  19 项通过（其中 10 项是新矩阵）、11 项类型化跳过。两套矩阵的 20 份
+  ABC 均可重编译到相同字节。统一原始转移归属的接入方式见
+  [共享续接](shared-continuations.md)。证据见
+  `hidden-shared-continuations/matrix-combined.log`。
 - 第 187 条 resourceHandling（3591700）完整输出。方法 3592687 的索引
   初始化留在原 `try` 之前，`forEach` 的属性读取、闭包创建和调用仍在保护区。
   分阶段规划与验证复用字面量成员索引，核对成员原始异常派发与暂存状态。
@@ -217,6 +221,10 @@
   `phase_reference_test` 和 `joint_selection_source_test` 在 f055d4b5
   基线有相同失败。证据见工作树 `build/review/record-187/` 下的
   `neighbors-final-comparison.json`、`ctest-verified.log` 和两份基线日志。
+- 按 record 顺序合并第 149、187 条后重跑前 239 条，完整 229 条，跳过
+  9 条，仅第 212 条仍拒绝。原 227 条完整源码与两类位置表逐字节一致，
+  223 份 mjs 通过语法检查。证据见
+  `record-order-first239-after187-comparison.json`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
