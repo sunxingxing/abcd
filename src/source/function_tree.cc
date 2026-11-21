@@ -401,8 +401,8 @@ class TreeBuilder {
         }
         if(control_.switches && next->value<switch_entries_.size() && switch_entries_[next->value]) {
           const auto r=*switch_entries_[next->value];EmitSwitch(r,task.draft);
-          const auto follow=control_.switches->regions[r].follow;
-          next=follow?std::optional{ControlId{follow->value}}:std::nullopt;continue;
+          next = SwitchContinuation(control_, control_.switches->regions[r]);
+          continue;
         }
         if(const auto* port=std::get_if<SwitchPort>(&region.synthetic)) {
           const auto& evidence=control_.switches->ports[port->port];

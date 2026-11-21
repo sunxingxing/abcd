@@ -66,6 +66,44 @@ continue sharing an effectful increment epilogue needs a separate continuation
 composition; the admitted loop fixture uses the verified direct loop-header
 continue. No successful prior if-ladder is converted as a shortcut.
 
+## Shared continuation in an enclosing branch
+
+A native switch can complete at a forward join that also has incoming
+edges from its enclosing conditional. Dominance identifies this shared
+continuation in the same loop activation. The lexical control projection
+provides paths from switch dispatch ports to the shared join. The common
+control planner can then place the join in the surrounding scope, even
+with several distinct incoming branches. The normal plan retains only
+original edges and verification reconstructs the projection before checking
+edge placement. Native switch emission, cell scopes and tree verification
+use the same selected continuation. Actual case and fall-through edges
+continue to own phi copies, control transfers and provenance. The projection
+adds at most one arc per dispatch port and uses the existing dominator and
+control checks.
+
+`shared_follow_cli_test` compares the pinned O0 and O2 outputs with independent
+Node oracles. Each configuration exercises nested `if`, strict multiway
+selection, classic `for` with zero and repeated iterations, `continue` and
+`break`, case test ordering and fall-through, selected join values, early
+return and throw, ordinary and arrow closures, and suspended branches.
+The shared switch fixtures exercise five and six incoming edges in the
+official O2 disassembly. Mutation checks detect a duplicated tail and a
+missing join value.
+
+The `finallyJoin` and `finallyOverrides` fixtures also cover the pinned
+compiler's two cleanup copies. The early-return copy is inside an original
+protected range. If an inline cleanup or its overriding return throws,
+original dispatch reaches a second copy. The test checks these traces
+against the original O0/O2 protected ranges and compares the other traces
+with the paired JavaScript. Both Node results and bytecode-derived completion
+counts are reported.
+
+The switch projection above covers normal control. An effectful switch
+fall-through beneath `for…of` or `try/finally` still reaches the typed phased
+ownership refusal in targeted O0/O2 probes. Closures created inside a
+`for (let …)` loop can additionally require one cell allocation per
+iteration. This probe reaches the separate environment renewal refusal.
+
 ## Verification
 
 Scratch evidence is under `build/review/native-switch/`. Final reruns use the

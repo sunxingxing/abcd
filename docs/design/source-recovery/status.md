@@ -151,6 +151,19 @@
   1 秒告警。最终定向 CTest 23/23，实编译用例 54/54。证据见
   `record-order-final-first63-comparison.json`、`record-order-final-first63.log`、
   `ordered-prefix-final-native.log` 和 `ordered-prefix-final-fixtures.log`。
+- 第 64–125 条继续按实体偏移全部完整输出。第 126 条 Lottie `main.mjs`
+  （3563843）的 `setQuality` 原先重复占有原 PC 153 起的公共尾部。普通
+  switch 的共享前向后继现在由外层控制区域编排，真实 record 完整输出，
+  方法恢复了原生 switch。第 100–179 条定向批次 75→76，原有 75 份
+  源码和两种位置表逐字节一致，76 份 mjs 语法通过。证据见
+  `record-order-100-179-switch-comparison.json`。
+- 新增 `shared_follow_cli_test`，覆盖实际五和六条入边、分支值合流、普通
+  循环与退出、延迟读取的闭包与箭头、case 顺序、提前退出、`await` 和
+  清理。O0/O2 各通过 9340 条 Node 源码对照与 43 条按字节码推导的
+  清理对照。`finally` 首份清理处在编译产物的原始保护区，抛出后按原
+  派发可执行第二份清理。带贯穿分支的 `for…of` 或 `try/finally`、逐轮
+  捕获 `let` 的独立探针仍有显式拒绝。相关 CTest 9/9，详情见
+  [原生 switch](native-switch.md#shared-continuation-in-an-enclosing-branch)。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

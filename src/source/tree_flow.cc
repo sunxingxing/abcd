@@ -1927,8 +1927,9 @@ class FlowCheck {
           }
           if(control_.switches && cursor->value<switch_entries_.size() && switch_entries_[cursor->value] && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
             const auto r=*switch_entries_[cursor->value];Switch(r,region.block,child,pending);
-            switched=true;const auto follow=control_.switches->regions[r].follow;
-            switch_follow=follow?std::optional{ControlId{follow->value}}:std::nullopt;continue;
+            switched = true;
+            switch_follow = SwitchContinuation(control_, control_.switches->regions[r]);
+            continue;
           }
           Require(child < block.child_count, Error::kSequence);
           const auto statement = sequences_.Child(block.first_child + child++);
