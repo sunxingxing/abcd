@@ -5,6 +5,19 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 单方法资源限制（2026-11-21）
+
+- 进程内方案采用单方法 64 MiB 私有工作内存、1 秒告警和 2 秒协作超时。
+  资源异常只终止当前方法，其他方法与 records 继续处理。策略和迁移
+  边界见 [函数任务设计](../method-tasks.md#单方法资源限制)。
+- 现有 `RecoveryScratch` 已改为活跃分配计费，释放时归还额度。
+  原生测试验证恰好 64 MiB、超出 1 字节拒绝和释放后重新分配，
+  相关三组原生测试通过。11 条 big.abc 定向记录的 7 条完整输出
+  和 4 条拒绝证据保持一致，4 份 mjs 通过语法检查。
+- 单方法统一分配入口、计时及超时后继续处理的接线仍待实现。
+  证据为 `build/review/codex-array-continuation/live-scratch-comparison.json`
+  与 `native-live-scratch.log`。
+
 ## 复合参数中的方法调用（2026-11-21）
 
 - 分阶段求值沿唯一真实消费把已验证的暂存字面量接入参数树。验证重建
