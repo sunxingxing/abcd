@@ -10,6 +10,7 @@
 #include "abcd/source/scalar_expression.h"
 #include "element_name.h"
 #include "object_constants.h"
+#include "object_descriptor_file.h"
 
 namespace abcd::source {
 namespace {
@@ -28,7 +29,7 @@ class ConstantResolver {
       std::span<const SignatureString> signature, std::span<const analysis::OpId> named_guards)
       : file_(file), header_(header), index_(index), method_(method), graph_(graph),
         budget_(budget), bytes_(budget.bytes), work_(budget.work), signature_(signature), named_guards_(named_guards) {}
-  TreeConstants Resolve() {
+  TreeConstants Resolve(const ObjectDescriptorPlan* descriptors) {
     CheckInput();
     const auto maximum = std::numeric_limits<std::size_t>::max() - graph_.ops.size();
     if (signature_.size() > maximum || named_guards_.size() > maximum - signature_.size())
@@ -120,6 +121,7 @@ class ConstantResolver {
     if (const auto* error = std::get_if<abc::MetadataError>(&objects)) throw *error;
     const auto storage = std::get<ObjectConstantStorage>(objects);
     Admit(storage.bytes, 1); Step(storage.work);
+    if (descriptors) AppendObjectKeys(*descriptors);
     if (file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
     result_.allocated_bytes = budget_.bytes - bytes_;
     result_.work = budget_.work - work_;
@@ -161,6 +163,22 @@ class ConstantResolver {
       if (op.life != analysis::ValueLife::kLive || !guard || !guard->name) throw Error::kGuardName;
       uses_.push_back({*guard->name, id, TextUse::kNamedGuard});
     }
+  }
+  void AppendObjectKeys(const ObjectDescriptorPlan& descriptors) {
+    if (descriptors.revision != graph_.revision) throw Error::kObjectLiteral;
+    const auto count = descriptors.state.properties.size();
+    constexpr auto kMaxNameId = std::numeric_limits<std::uint32_t>::max();
+    if (result_.names.size() > kMaxNameId || count > kMaxNameId - result_.names.size())
+      throw Error::kResourceLimit;
+    const auto names = result_.names.size() + count;
+    if (names > result_.names.capacity()) Reserve(result_.names, names);
+    Reserve(result_.object_keys, count);
+    for (const auto& property : descriptors.state.properties) {
+      Step();
+      result_.object_keys.push_back({static_cast<std::uint32_t>(result_.names.size())});
+      Copy(property.key, result_.names);
+    }
+    result_.object_descriptors = &descriptors;
   }
   void ResolveUses(std::size_t indexed_names, bool needs_number_type,
                    std::span<ExpressionConstant> operations,
@@ -288,8 +306,9 @@ TreeConstantResult ResolveTreeConstants(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index,
     abc::EntityOffset method, const analysis::ValueProgram& graph,
     analysis::SemanticBudget budget, std::span<const SignatureString> signature,
-    std::span<const analysis::OpId> named_guards) {
-  try { return ConstantResolver(file, header, index, method, graph, budget, signature, named_guards).Resolve();
+    std::span<const analysis::OpId> named_guards,
+    const ObjectDescriptorPlan* object_descriptors) {
+  try { return ConstantResolver(file, header, index, method, graph, budget, signature, named_guards).Resolve(object_descriptors);
   } catch (Error error) { return error;
   } catch (abc::MetadataError error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

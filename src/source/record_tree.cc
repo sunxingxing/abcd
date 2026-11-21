@@ -283,7 +283,15 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     auto* control = std::get_if<ControlPlan>(&controlled);
     if (!control) return fail_from(Error::kBody, controlled);
     retain(control->allocated_bytes);
-    auto resolved = ResolveTreeConstants(file, header, index, index.methods[entry.value].offset, graph, {budget.bytes});
+    // The normal module entry is rendered separately from its child family.
+    // Its object installations still belong to the same creator graph.
+    const auto* object_descriptors = family && family->members.front().object_descriptors
+        ? &*family->members.front().object_descriptors : nullptr;
+    const auto object_definitions = object_descriptors
+        ? std::span<const MemberDefinitionSite>(object_descriptors->sites)
+        : std::span<const MemberDefinitionSite>{};
+    auto resolved = ResolveTreeConstants(file, header, index, index.methods[entry.value].offset,
+        graph, {budget.bytes}, {}, {}, object_descriptors);
     auto* constants = std::get_if<TreeConstants>(&resolved);
     if (!constants) return fail_from(Error::kValue, resolved);
     retain(constants->allocated_bytes);
@@ -562,7 +570,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     std::optional<ArrayInitializationError> array_error;
     auto evaluated = BuildEvaluationPlan(graph, {budget.bytes}, IncomingCells::kReject, children, bindings->evaluations, demands,
         function->values.initializers.calls, closure_writes, function->values.definitions.sites, {}, {}, function->self_order ? &*function->self_order : nullptr, prototype_reads->reads,
-        {identity.contract, constants->View(), constants->names, &array_error}, nullptr, deferred);
+        {identity.contract, constants->View(), constants->names, &array_error}, nullptr, deferred, object_definitions);
     auto* evaluation = std::get_if<EvaluationPlan>(&evaluated);
     if (!evaluation) {
       if (array_error) return fail_with(Error::kValue, *array_error);
