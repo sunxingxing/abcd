@@ -1,6 +1,7 @@
 #include "assignment_values.h"
 #include "expression_copies.h"
 #include "exception_result_stages.h"
+#include "for_of_emission.h"
 
 #include <bit>
 #include <limits>
@@ -16,20 +17,22 @@ class CopyExpressions {
                   const EvaluationPlan& evaluation, ExpressionForest& forest,
                   FunctionOwnerId owner, CallableKind callable,
                   std::uint64_t work,
-                  std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results)
+                  std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results,
+                  const ForOfExitCopies* iterator_exits)
       : graph_(graph),
         evaluation_(evaluation),
         forest_(forest),
         owner_(owner),
         callable_(callable),
         work_(work),
-        selected_edges_(selected_edges), results_(results) {}
+        selected_edges_(selected_edges), results_(results), iterator_exits_(iterator_exits) {}
   void Append() {
     if (!evaluation_.phis) return;
     for (std::size_t b = 0; b < evaluation_.phis->bundles.size(); ++b) {
       Step();
       const auto& bundle = evaluation_.phis->bundles[b];
       const auto* edge = std::get_if<analysis::EdgeId>(&bundle.incoming);
+      if (edge && iterator_exits_ && iterator_exits_->Suppresses(*edge)) continue;
       if (edge && !selected_edges_.empty() && selected_edges_[edge->value]) continue;
       if (evaluation_.exceptions) {
         if (const auto* placement = std::get_if<ThrowCopies>(&evaluation_.exceptions->placements[b])) {
@@ -246,15 +249,17 @@ class CopyExpressions {
   std::uint64_t work_;
   std::span<const std::uint8_t> selected_edges_;
   const ExceptionResultStageIndex* results_;
+  const ForOfExitCopies* iterator_exits_;
 };
 }  // namespace
 std::variant<std::uint64_t, ExpressionFailure> AppendCopyExpressions(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     ExpressionForest& forest, FunctionOwnerId owner, CallableKind callable,
-    std::uint64_t work, std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results) {
+    std::uint64_t work, std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results,
+    const ForOfExitCopies* iterator_exits) {
   try {
     CopyExpressions builder(graph, evaluation, forest, owner, callable, work,
-                            selected_edges, results);
+                            selected_edges, results, iterator_exits);
     builder.Append();
     return work - builder.Remaining();
   } catch (Error error) { return error; }

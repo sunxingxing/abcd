@@ -8,6 +8,7 @@ namespace abcd::source {
 class CompletionTreeView;
 struct ForInEmissionView;
 struct ForOfEmissionView;
+struct ForOfExitCopies;
 // Internal to fresh TreeFlow verification. Consume is called only at the
 // control check's exact edge boundary, never at a guessed target-block entry.
 class TreeEdgeFlow {
@@ -15,7 +16,7 @@ class TreeEdgeFlow {
   TreeEdgeFlow(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
       const FunctionTree& tree, TreeFlow& flow, std::vector<std::uint8_t>& declared,
       std::vector<std::uint8_t>& assigned, TreeCheckBudget& budget,
-      const CompletionTreeView& sequences);
+      const CompletionTreeView& sequences, const ForOfExitCopies* iterator_exits = nullptr);
   void Consume(analysis::IncomingKey incoming, const BlockStmt& block, std::uint32_t& child);
   void Decision(analysis::EdgeId incoming, ExprId expression, bool result);
   void Select(analysis::EdgeId incoming, analysis::ValueId phi, std::optional<SymbolId> target, ExprId value);

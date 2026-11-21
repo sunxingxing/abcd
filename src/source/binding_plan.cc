@@ -1,5 +1,6 @@
 #include "binding_plan.h"
 #include "for_in_emission.h"
+#include "for_of_emission.h"
 #include "evaluation_flow.h"
 
 #include <limits>
@@ -8,16 +9,21 @@
 
 namespace abcd::source {
 namespace {
-std::uint32_t CycleCount(const EvaluationPlan& evaluation, std::size_t bundle) {
+std::uint32_t CycleCount(const EvaluationPlan& evaluation, std::size_t bundle,
+                         const ForOfExitCopies* iterator_exits) {
   // Exceptional copies use separate staging slots, never the abstract cycle
   // schedule's destinations or temporary locations before the throwing op.
   if (evaluation.exceptions &&
       std::holds_alternative<ThrowCopies>(evaluation.exceptions->placements[bundle])) return 0;
-  return evaluation.phis->bundles[bundle].schedule.temporaries;
+  const auto& copies = evaluation.phis->bundles[bundle];
+  if (iterator_exits) if (const auto* edge = std::get_if<analysis::EdgeId>(&copies.incoming);
+      edge && iterator_exits->Suppresses(*edge)) return 0;
+  return copies.schedule.temporaries;
 }
 std::variant<BindingPlan, BindingError> BuildBindings(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    std::uint32_t parameter_count, analysis::SemanticBudget budget, EvaluationFlow flow, ParameterForm parameter_form, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration) {
+    std::uint32_t parameter_count, analysis::SemanticBudget budget, EvaluationFlow flow, ParameterForm parameter_form,
+    const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration, const ForOfExitCopies* iterator_exits) {
   using namespace analysis;
   using Error = BindingError;
   const auto verified = VerifyEvaluationForFlow(graph, evaluation, budget, flow, iteration);
@@ -70,7 +76,7 @@ std::variant<BindingPlan, BindingError> BuildBindings(
   if (evaluation.phis) for (std::size_t i = 0; i < evaluation.phis->bundles.size(); ++i) {
     if (work == 0) return Error::kWorkLimit;
     --work;
-    const auto count = CycleCount(evaluation, i);
+    const auto count = CycleCount(evaluation, i, iterator_exits);
     if (count > kMaxId - cycle_count) return Error::kResourceLimit;
     cycle_count += count;
   }
@@ -304,7 +310,7 @@ std::variant<BindingPlan, BindingError> BuildBindings(
     for (std::size_t i = 0; i < bundles; ++i) {
       if (work == 0) return Error::kWorkLimit;
       --work;
-      const auto count = CycleCount(evaluation, i);
+      const auto count = CycleCount(evaluation, i, iterator_exits);
       if (count != 0) plan.cycle_bases[i] = SymbolId{static_cast<std::uint32_t>(plan.symbols.size())};
       for (std::uint32_t temporary = 0; temporary < count; ++temporary) {
         if (work == 0) return Error::kWorkLimit;
@@ -337,11 +343,12 @@ std::variant<BindingPlan, BindingError> BuildBindings(
 std::variant<BindingPlan, BindingError> BuildBindingPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     std::uint32_t parameter_count, analysis::SemanticBudget budget, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration) {
-  return BuildBindings(graph, evaluation, parameter_count, budget, EvaluationFlow::kNormal, parameters, enumeration, iteration);
+  return BuildBindings(graph, evaluation, parameter_count, budget, EvaluationFlow::kNormal, parameters, enumeration, iteration, nullptr);
 }
 std::variant<BindingPlan, BindingError> BuildPhasedBindingPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    std::uint32_t parameter_count, analysis::SemanticBudget budget, ParameterForm parameters, const ForInEmissionView* enumeration, const ForOfEvaluationInput* iteration) {
-  return BuildBindings(graph, evaluation, parameter_count, budget, EvaluationFlow::kPhased, parameters, enumeration, iteration);
+    std::uint32_t parameter_count, analysis::SemanticBudget budget, ParameterForm parameters, const ForInEmissionView* enumeration,
+    const ForOfEvaluationInput* iteration, const ForOfExitCopies* iterator_exits) {
+  return BuildBindings(graph, evaluation, parameter_count, budget, EvaluationFlow::kPhased, parameters, enumeration, iteration, iterator_exits);
 }
 }  // namespace abcd::source

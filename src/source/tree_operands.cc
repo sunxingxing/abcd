@@ -1432,6 +1432,12 @@ class OperandCheck {
     for (std::size_t i = 0; i < flow_.copies.size(); ++i) {
       budget_.Step();
       const auto& copies = flow_.copies[i];
+      if (original_.iterations) if (const auto* edge = std::get_if<analysis::EdgeId>(&copies.incoming);
+          edge && original_.iterations->view.exit_copies.Suppresses(*edge)) {
+        RequireMeaning(!copies.selected && !copies.embedded_stage && !copies.stage_group &&
+            copies.expressions.empty() && copies.temporaries.empty(), Error::kOperand);
+        continue;
+      }
       if (evaluation_.exceptions &&
           std::holds_alternative<ThrowCopies>(evaluation_.exceptions->placements[i])) {
         const auto& bundle = evaluation_.phis->bundles[i];
