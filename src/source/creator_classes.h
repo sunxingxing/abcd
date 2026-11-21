@@ -63,7 +63,8 @@ struct CreatorClassCost { std::size_t allocated_bytes; std::uint64_t work; };
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
     const CreatorClassInput&, CreatorClasses&, const GlobalScope*, FunctionOwnerId,
     RecoveryMode, analysis::SemanticBudget = {},
-    ClassRootBinding root_binding = ClassRootBinding::kBind);
+    ClassRootBinding root_binding = ClassRootBinding::kBind,
+    FamilyModuleInput modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject);
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
     const CreatorClassInput&, CreatorClasses&, const GlobalScope*, FunctionOwnerId,
     const CaptureTree*, RecoveryMode, analysis::SemanticBudget = {});

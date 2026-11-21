@@ -1,12 +1,16 @@
 #include "class_self_initialization_file.h"
 
+#include <algorithm>
 #include <new>
+#include <set>
 #include <stdexcept>
 
 #include "class_self_deferred.h"
 #include "class_self_resource.h"
 #include "class_self_scope.h"
 #include "class_tree.h"
+#include "creator_classes.h"
+#include "method_timing.h"
 #include "phased_function_file.h"
 namespace abcd::source {
 namespace {
@@ -29,6 +33,170 @@ struct DeferredAllocator {
   }
 };
 }  // namespace
+
+// An explicit occurrence walk over the already read ordinary families and
+// their class-member edges. Visit members before returning their free-cell
+// requirements to the creator. No source tree can consume this inventory.
+class ClassFamilyInputs {
+ public:
+  ClassFamilyInputs(const corpus::AbcFile& file, const abc::Header& header,
+      const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
+      const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites& functions,
+      const analysis::ClassMethodSites& classes, FamilyModuleInput modules,
+      analysis::SemanticBudget& budget, ClassSelfInitializationFailure& failure)
+      : file_(file), header_(header), index_(index), lookup_(lookup), roles_(roles), functions_(functions),
+        classes_(classes), modules_(modules), budget_(budget), failure_(failure) {}
+
+  std::span<const ClassSelfFamilyInput> Read(FileFamily& initializer, const FunctionContext& context,
+      ClassPreparation& members) {
+    Append(inputs_, ClassSelfFamilyInput{initializer, context, {}});
+    Append(preparations_, static_cast<FamilyPreparation*>(nullptr));
+    for (auto& body : members.bodies) {
+      Step();
+      auto* member = std::get_if<FamilyPreparation>(&body);
+      Require(member, Error::kWrite);
+      Add(*member, {});
+    }
+    next_owner_ = members.next_owner;
+    const auto roots = inputs_.size();
+    struct Frame { std::uint32_t family; std::size_t first, end; bool entered = false; };
+    std::vector<Frame> stack;
+    std::set<std::uint32_t, std::less<>, DeferredAllocator<std::uint32_t>> active(
+        std::less<>{}, DeferredAllocator<std::uint32_t>{budget_});
+    for (std::size_t root = 0; root < roots; ++root) {
+      Step(); Append(stack, Frame{static_cast<std::uint32_t>(root), 0, 0});
+      while (!stack.empty()) {
+        Step();
+        const auto at = stack.size() - 1;
+        const auto id = stack[at].family;
+        const auto method = inputs_[id].context.Target().value;
+        Step(1 + std::bit_width(active.size()));
+        if (!stack[at].entered) {
+          Require(active.insert(method).second, Error::kScope);
+          const auto first = inputs_.size();
+          Discover(id);
+          const auto end = inputs_.size();
+          stack[at] = {id, first, end, true};
+          for (auto child = end; child != first; --child) {
+            Step(); Append(stack, Frame{static_cast<std::uint32_t>(child - 1), 0, 0});
+          }
+        } else {
+          std::vector<FamilyCellDemand> demands;
+          for (auto child = stack[at].first; child != stack[at].end; ++child) {
+            Step();
+            const auto& parent = *inputs_[child].parent;
+            for (const auto& capture : preparations_[child]->RootUses()) {
+              Step(); Append(demands, FamilyCellDemand{{parent.member},
+                  {parent.creation, capture.cell, capture.domain, capture.source}});
+            }
+          }
+          if (!demands.empty()) {
+            auto result = preparations_[id] ? preparations_[id]->RebindRequirements(
+                file_, header_, index_, lookup_, demands, budget_) :
+                RebindFamilyCellDemands(file_, header_, index_, lookup_, initializer, demands, budget_);
+            const auto cost = Take<FamilyCellCost>(std::move(result));
+            Admit(cost.allocated_bytes, 1); Step(cost.work);
+          }
+          active.erase(method);
+          stack.pop_back();
+        }
+      }
+    }
+    std::sort(creators_.begin(), creators_.end(), [&](const auto& a, const auto& b) {
+      Step(); return a.Key() < b.Key();
+    });
+    return inputs_;
+  }
+  std::span<const ClassSelfNestedCreator> Creators() const { return creators_; }
+
+ private:
+  using Error = ClassSelfInitializationError;
+  void Require(bool ok, Error error) const {
+    if (!ok) { auto failure = failure_; failure.kind = error; throw failure; }
+  }
+  void Admit(std::size_t count, std::size_t width) {
+    Require(count <= budget_.bytes / width, Error::kResourceLimit);
+    budget_.bytes -= count * width;
+  }
+  void Step(std::uint64_t count = 1) {
+    MethodTiming::Poll();
+    Require(count <= budget_.work, Error::kWorkLimit);
+    budget_.work -= count;
+  }
+  template <class T> void Append(std::vector<T>& values, T value) {
+    if (values.size() == values.capacity()) {
+      Require(values.size() <= UINT32_MAX / 2, Error::kResourceLimit);
+      const auto next = values.empty() ? 1 : 2 * values.size();
+      Admit(next, sizeof(T)); values.reserve(next);
+      Admit(values.capacity() - next, sizeof(T));
+    }
+    values.push_back(std::move(value));
+  }
+  template <class T, class E> T Take(std::variant<T, E> result) const {
+    Require(std::holds_alternative<T>(result), ClassSelfResource(result).value_or(Error::kScope));
+    return std::get<T>(std::move(result));
+  }
+  void Add(FamilyPreparation& preparation, std::optional<ClassSelfFamilyParent> parent) {
+    Require(inputs_.size() < UINT32_MAX && preparation.RequirementsOnly(), Error::kScope);
+    Append(inputs_, ClassSelfFamilyInput{preparation.Input(), preparation.Context(), parent});
+    Append(preparations_, &preparation);
+  }
+  void Discover(std::uint32_t family_id) {
+    const auto& family = inputs_[family_id].family;
+    for (std::size_t m = 0; m < family.members.size(); ++m) {
+      Step(); const auto& member = family.members[m];
+      if (member.classes.empty()) continue;
+      const auto& function = member.function;
+      const auto creator = function.Phase() ? ClassCreator{*function.Phase()} : ClassCreator{function.Normal()};
+      const auto& graph = creator.Graph();
+      failure_.location = OperationLocation(graph, member.classes.front().creation, creator.Method());
+      const CreatorClassInput input{file_, header_, index_, lookup_, roles_, functions_, classes_,
+          creator, creator.Identity(), {family.members.front().function.Method(), family.first_owner,
+              {static_cast<std::uint32_t>(m)}}, function.Storage()};
+      auto discovered = Take<CreatorClasses>(DiscoverCreatorClasses(input, budget_));
+      Admit(discovered.allocated_bytes, 1); Step(discovered.work);
+      auto verified = Take<CreatorClassCost>(VerifyCreatorClasses(input, discovered, budget_));
+      Admit(verified.allocated_bytes, 1); Step(verified.work);
+      for (const auto& task : discovered.tasks) {
+        Step();
+        // Static bodies have an invoked occurrence of their own. This first
+        // consumer cannot certify writes until that edge is part of the census.
+        Require(!task.initializer, Error::kScope);
+      }
+      Require(next_owner_ <= UINT32_MAX, Error::kResourceLimit);
+      auto prepared = Take<CreatorClassCost>(PrepareCreatorClasses(input, discovered, nullptr,
+          {static_cast<std::uint32_t>(next_owner_)}, RecoveryMode::kCompleteOnly, budget_,
+          ClassRootBinding::kRequirements, modules_, FamilyClassMode::kRetainDescendants));
+      Admit(prepared.allocated_bytes, 1); Step(prepared.work);
+      Admit(1, sizeof(CreatorClasses));
+      auto plan = std::make_unique<CreatorClasses>(std::move(discovered));
+      Append(creators_, ClassSelfNestedCreator{family_id, static_cast<std::uint32_t>(m), graph, *plan});
+      for (auto& task : plan->tasks) {
+        Step(); next_owner_ = task.owners->end;
+        for (auto& body : task.preparation->bodies) {
+          Step(); auto* child = std::get_if<FamilyPreparation>(&body);
+          Require(child, Error::kWrite);
+          Step(1 + std::bit_width(creator.Instructions().size()));
+          const auto site = creator.Site(child->Context());
+          Require(site && site->value < graph.input.sites.size() && graph.input.sites[site->value], Error::kOccurrence);
+          Add(*child, ClassSelfFamilyParent{family_id, static_cast<std::uint32_t>(m),
+              *graph.input.sites[site->value], task.operation});
+        }
+      }
+      Append(plans_, std::move(plan));
+    }
+  }
+
+  const corpus::AbcFile& file_; const abc::Header& header_; const abc::MetadataIndex& index_;
+  const abc::MethodLookup& lookup_; const analysis::MethodRoleIndex& roles_;
+  const analysis::FunctionCreationSites& functions_; const analysis::ClassMethodSites& classes_;
+  FamilyModuleInput modules_; analysis::SemanticBudget& budget_; ClassSelfInitializationFailure& failure_;
+  std::vector<std::unique_ptr<CreatorClasses>> plans_;
+  std::vector<ClassSelfNestedCreator> creators_;
+  std::vector<ClassSelfFamilyInput> inputs_;
+  std::vector<FamilyPreparation*> preparations_;
+  std::uint64_t next_owner_ = 0;
+};
 static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -84,10 +252,10 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
     auto read = ReadFunctionFamily(
         file, header, index, lookup, roles, functions, initializer->Position(),
         parent.Identity(), budget, modules.context, initializer, modules.owner,
-        FamilyClassMode::kReject, input_modules ? &*input_modules : nullptr, {},
+        FamilyClassMode::kRetainDescendants, input_modules ? &*input_modules : nullptr, {},
         parent.Phase() ? parent : ClassCreator{nullptr}, &classes,
         nullptr, ClassRootBinding::kRequirements);
-    const auto* family = std::get_if<FileFamily>(&read);
+    auto* family = std::get_if<FileFamily>(&read);
     require(family, ClassSelfResource(read).value_or(Error::kScope));
     admit(family->allocated_bytes);
     step(family->work);
@@ -108,26 +276,16 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
         call.creation, parent.Identity(), nullptr, budget, nullptr,
         definitions, {static_cast<std::uint32_t>(family->members.size())},
         RecoveryMode::kCompleteOnly, nullptr, ClassRootBinding::kRequirements,
-        nullptr, modules);
+        nullptr, modules, FamilyClassMode::kRetainDescendants);
     auto* members = std::get_if<ClassPreparation>(&prepared);
     require(members, ClassSelfResource(prepared).value_or(Error::kScope));
     admit(members->allocated_bytes);
     step(members->work);
-    std::vector<ClassSelfFamilyInput> families;
-    admit(1 + members->bodies.size(), sizeof(ClassSelfFamilyInput));
-    families.reserve(1 + members->bodies.size());
-    admit(families.capacity() - (1 + members->bodies.size()),
-          sizeof(ClassSelfFamilyInput));
-    families.push_back({*family, *initializer});
-    for (const auto& body : members->bodies) {
-      step(1);
-      const auto* member = std::get_if<FamilyPreparation>(&body);
-      require(member, Error::kWrite);
-      families.push_back({member->Input(), member->Context()});
-    }
+    ClassFamilyInputs owned(file, header, index, lookup, roles, functions, classes, modules, budget, failure);
+    const auto families = owned.Read(*family, *initializer, *members);
     const ClassSelfInitializationInput input{file,  header,  index,  lookup,
                                              roles, classes, parent, occurrence,
-                                             call,  families};
+                                             call,  families, owned.Creators()};
     auto derived = ClassSelfInitializationProof::Build(input, budget);
     if (const auto* error =
             std::get_if<ClassSelfInitializationFailure>(&derived))
@@ -196,7 +354,20 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
             scope.public_commits +=
                 port.kind == ClassSelfPortKind::kPublicCommit;
           }
-          if (normal || phased) {
+          // Deferred syntax currently owns only the initializer and direct
+          // member families. Do not publish a seal with missing nested owners.
+          if ((normal || phased) && !evidence.nested_roots.empty()) {
+            const auto& edge = evidence.nested_roots.front().parent;
+            const auto& function = families[edge.family].family.members[edge.member].function;
+            auto recovery = failure;
+            recovery.kind = Error::kRecoveryGate;
+            recovery.projection = ClassSelfInitializationFailure::Projection::kClassCompletion;
+            recovery.location = OperationLocation(function.Graph(), edge.owner, function.Method());
+            recovery.allocation = evidence.allocation;
+            recovery.store = evidence.store;
+            recovery.slot = evidence.slot;
+            result.recovery = recovery;
+          } else if (normal || phased) {
             auto built = BuildClassSelfClassDraft(input, evidence, prepared,
                                                   members->layout, normal,
                                                   budget, modules.context);

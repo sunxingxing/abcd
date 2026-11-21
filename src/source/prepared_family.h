@@ -49,7 +49,10 @@ class FamilyPreparation {
       const analysis::ClassMethodSites* = nullptr,
       const CaptureStorage* creator_storage = nullptr,
       ClassRootBinding root_binding = ClassRootBinding::kBind,
-      FamilyModuleInput record_modules = {});
+      FamilyModuleInput record_modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject);
+  std::variant<FamilyCellCost, FamilyTreeFailure> RebindRequirements(
+      const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+      const abc::MethodLookup&, std::span<const FamilyCellDemand>, analysis::SemanticBudget);
   std::variant<FamilyCellCost, FamilyPrepareFailure> BindCreator(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, ClassCreator, const CaptureStorage*,
