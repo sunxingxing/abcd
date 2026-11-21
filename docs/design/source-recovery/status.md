@@ -260,6 +260,16 @@
   单元的变体被检出，当前导出明确拒绝。证据见
   `record-order-first239-after-restore-frontiers-comparison.json`、
   `restore-frontiers-main-tests.log` 和 `source-carry-probe/check-writable-carry.log`。
+- effectful update 的可写闭包变体使已逃逸闭包在原恢复之后修改旧绑定。
+  O0/O2 在 6,144 个原指令参考轨迹中证明新轮可见保存时的值，并检出把
+  复制推迟到循环头及跨轮共享同一绑定的错误。新增两份 ABC 重编译字节一致，
+  当前两优化级均按类型化拒绝验证。证据见
+  `source-carry-probe/check-writable-update.log`。
+- 同版本按原顺序定向导出第 240–319 条，79 条源码完整，79 份 mjs 通过
+  语法检查。第 251 条 CSGAPageView（3629057）方法 3629468 拒绝于
+  `TreeSemanticError::kOperator`。当前整段 1–319 的切片证据为 308 条
+  完整、9 条仅结构、第 212 与 251 两条拒绝。新增窗口清单见
+  `record-order-240-319-baseline/manifest.json`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

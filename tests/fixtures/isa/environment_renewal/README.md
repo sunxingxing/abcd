@@ -33,6 +33,11 @@ Commands use the same `--module --merge-abc --extension=js --record-name=...`
   The regression checks the precise current refusal and detects a shared-cell
   mutant. It requires 1,024 behavior comparisons per variant once source is
   available.
+- `writable-update.js`: an effectful loop update invokes an older writer
+  after the original snapshot and restore. The next iteration sees the
+  copied value. The test detects copying at the next iteration header as a
+  separate mutation, including when each iteration has a distinct binding.
+  It requires 3,072 behavior comparisons per variant once source is available.
 
 `tests/integration/environment_renewal.mjs` runs 390 Node comparisons of original
 and emitted modules. It compares return/throw identity, old closure writes,
