@@ -47,6 +47,22 @@
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
+## 按 record 顺序恢复（2026-11-21）
+
+- 按 big.abc 原始 record 实体偏移递增处理。当前引擎重跑最前 20 条。
+  旧版首条失败为 AppInit（3501660）。方法 3502445 在标量初始化后建立
+  词法环境，原始 PC 8 被误拒。异步前奏证明现在按原序识别私有环境创建
+  和其后的本地词法写入，保留原始 PC、promise 寄存器专用性和资源异常边界。
+- AppInit 完整产出 ArkTS 和方法位置表。最前 20 条完整数由 14 增至 15，
+  原 14 份源码和位置表逐字节一致，11 份 mjs 通过语法检查。固定编译回归
+  48/48，原生 async 和超时导出验证 2/2。证据位于
+  `build/review/codex-array-continuation/` 的 `record-order-appinit-first20-comparison.json`、
+  `record-order-appinit-native.log` 和 `record-order-appinit-compiled.log`。
+- 下一条失败为 MigrateTsUtil（3505200）。方法 3506080 外层迭代中有
+  两次消费同一内层迭代器的数组解构，后续 close 归类触发 `CloseEntryError::kLoop`。
+  实编译重现 `record-order-migrate-repro.js` 位于上述验证目录。默认优化重现
+  同一原因链，O0 完整输出。优化模板的原始步进和 close 归属仍待恢复。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的
