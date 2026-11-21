@@ -13,34 +13,6 @@
 #include "generator_completion.h"
 
 namespace abcd::source {
-namespace {
-struct PhasedOwner {
-  abc::EntityOffset creator;
-  abc::CodeOffset pc;
-  std::optional<std::uint32_t> property;
-  CallableKind callable;
-  Strictness mode;
-  abc::FrameLayout frame;
-  std::uint32_t length;
-  // monostate: the record's module entry, which has no creation site.
-  std::variant<std::monostate, analysis::FunctionCreation, analysis::ClassCreation,
-               analysis::BufferedObjectCreation> creation;
-  bool operator==(const PhasedOwner&) const = default;
-};
-PhasedOwner DescribeOwner(const FunctionContext& context) {
-  if (const auto* site = context.ClassSite())
-    return {site->creator, site->pc, site->property, context.Callable(), context.Mode(), context.Frame(), context.Length(), site->creation};
-  if (const auto* site = context.ConstructorSite())
-    return {site->creator, site->pc, {}, context.Callable(), context.Mode(), context.Frame(), context.Length(), site->creation};
-  if (const auto* entry = context.EntryContext())
-    return {entry->Target(), {}, {}, context.Callable(), context.Mode(), context.Frame(), 0, std::monostate{}};
-  const auto* site = context.CreationSite();
-  if (site->object_literal)
-    return {site->creator, site->pc, site->property, context.Callable(), context.Mode(), context.Frame(),
-            context.Length(), analysis::BufferedObjectCreation{*site->object_literal}};
-  return {site->creator, site->pc, {}, context.Callable(), context.Mode(), context.Frame(), context.Length(), site->creation};
-}
-}  // namespace
 struct FilePhasedFunction::Storage {
   abc::MethodBody body;
   std::optional<abc::MethodBody> original;
@@ -52,7 +24,7 @@ struct FilePhasedFunction::Storage {
   InputCaptureMode mode;
   std::vector<CaptureUse> captures;
   std::vector<InputCaptureAccess> accesses;
-  PhasedOwner owner;
+  FunctionOccurrence owner;
   ModuleSlotSet entry_modules;
   std::vector<InputModuleRead> module_reads;
   abc::EntityOffset record;
@@ -109,7 +81,7 @@ std::span<const CaptureUse> FilePhasedFunction::Captures() const { return storag
 std::span<const InputCaptureAccess> FilePhasedFunction::CaptureAccesses() const { return storage_->accesses; }
 bool FilePhasedFunction::MatchesOwner(const FunctionContext& context) const {
   return storage_->phases.Identity() == context.Identity() && storage_->phases.Target() == context.Target() &&
-      storage_->owner == DescribeOwner(context);
+      storage_->owner == context.Occurrence();
 }
 std::span<const InputModuleRead> FilePhasedFunction::InitializedModuleReads() const { return storage_->module_reads; }
 const ModuleSlotSet& FilePhasedFunction::EntryModules() const { return storage_->entry_modules; }
@@ -130,18 +102,12 @@ bool FilePhasedFunction::MatchesModuleCreation(const FunctionInput& parent, anal
   if (Phases().Identity() != parent.Identity() || Record() != parent.Record() || owner.creator != parent.Method() ||
       creation.value >= parent.Input().instructions.size() || creation.value >= parent.Proof().environments.before.size() ||
       !parent.Proof().environments.before[creation.value]) return false;
-  const auto& instruction = parent.Input().instructions[creation.value];
-  if (owner.pc != instruction.pc) return false;
-  return std::visit([&](const auto& expected) {
-    using T = std::decay_t<decltype(expected)>;
-    if constexpr (std::is_same_v<T, std::monostate>) return false;  // An entry is never created.
-    else {
-      const auto* actual = std::get_if<T>(&instruction.operation);
-      return actual && *actual == expected;
-    }
-  }, owner.creation);
+  return owner.MatchesCreation(parent.Input().instructions[creation.value]);
 }
-bool FilePhasedFunction::IsModuleEntry() const { return std::holds_alternative<std::monostate>(storage_->owner.creation); }
+bool FilePhasedFunction::IsModuleEntry() const {
+  const auto* entry = std::get_if<RecordEntryKind>(&storage_->owner.creation);
+  return entry && *entry == RecordEntryKind::kModule;
+}
 abc::EntityOffset FilePhasedFunction::Record() const { return storage_->record; }
 std::size_t FilePhasedFunction::AllocatedBytes() const { return storage_->bytes; }
 std::uint64_t FilePhasedFunction::Work() const { return storage_->work; }
@@ -503,7 +469,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     admit(states.allocated_bytes, 1); step(states.work);
     Require(!file.CheckUnchanged(), Error::kChanged);
     auto storage = std::make_unique<Storage>(Storage{std::move(body), std::move(original), std::move(phases), std::move(parameter_defaults),
-        std::move(locals), std::move(guarded), std::move(children), mode, std::move(uses), std::move(accesses), DescribeOwner(context), std::move(entry_modules), std::move(module_reads), method.owner_offset,
+        std::move(locals), std::move(guarded), std::move(children), mode, std::move(uses), std::move(accesses), context.Occurrence(), std::move(entry_modules), std::move(module_reads), method.owner_offset,
         budget.bytes - left.bytes, budget.work - left.work});
     storage->module_creations = std::move(states.states);
     return FilePhasedFunction(std::move(storage));

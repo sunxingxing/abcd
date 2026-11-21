@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间 2026-11-21。本页只记录当前事实、阻塞项和证据索引。
+更新时间 2026-11-22。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
@@ -1290,6 +1290,32 @@
   CommonJS 模块上下文失败。按记录顺序，最早待解决的是第 590 条
   `protobufjs/index`（3859069）。证据在 `ordered-720-759/747-expression/`
   的 `comparison759.json`、`record-probe.log` 和 `final-ctest.log`。
+
+## 第 590 条的 CommonJS 入口（2026-11-22）
+
+- `protobufjs/index`（3859069）原先在 record 上下文拒绝，入口方法 3859185
+  和它创建的包装函数未进入恢复。带 `isCommonjs` 且没有 ESM 模块表的合并
+  record 使用共同的函数族管线，按锁定 VM 的 `EcmaVM::CJSExecution` 传递
+  `exports`、`require`、`module`、`__filename`、`__dirname`，保留原字节码中
+  `Reflect.apply` 的查找、调用、参数数组和包装函数接收者。宿主负责模块路径
+  解析与缓存。产物后缀为 `.cjs`。
+- 共性缺口在入口所有权。普通读取曾默认每个函数所有者都有创建指令，异常
+  路线独立维护入口描述。两条路线现共享 `FunctionOccurrence`，区分宿主入口
+  和实际创建点，并保留 ESM 自身的模块槽初始化。CommonJS 接入按元数据和
+  VM 调用约定校验，支持常规及异常控制流、嵌套函数及捕获。若直接调用会
+  改变可观察的外层入口接收者或函数对象，保留帧拒绝。混合 ESM/CommonJS
+  元数据仍拒绝。位置表沿用部分覆盖协议；本次未为 `.cjs` 添加完整方法映射。
+- Release 前 759 条由 716 增至 744 条完整，9 条仅结构，6 条在进入各自的
+  方法体后保留诊断。原 716 份源码及各自两类位置表逐字节一致。新增 28 份
+  `.cjs` 均通过 Node 语法检查。第 590 条通过真实 Node 加载器加受控依赖的
+  运行探针，两条源码 CLI 的文本一致。实编译四组 O0/O2 样本验证五个实参、
+  原始 `exports`、`this`、重绑定、闭包、分离调用及异常；替换 `Reflect.apply`
+  的 getter 验证外层查找异常先于包装函数执行。定向 CTest 7/7。
+- 按顺序下一条为第 591 条 `protobufjs/src/common`（3859213），方法 3859306
+  已进入字面量求值计划，当前诊断为 `LiteralError::kObserved`。证据在
+  `ordered-720-759/590-commonjs/` 的 `owner759-comparison.json`、
+  `record-oracle.log`、`final-ctest.log`、`next591.json` 以及
+  `ordered-720-759/591-literal/instructions.jsonl`。本轮证据范围为前 759 条和定向测试。
 
 ## TDZ 初始化事实与读取归属（2026-11-22）
 

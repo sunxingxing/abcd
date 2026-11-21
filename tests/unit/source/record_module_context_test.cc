@@ -125,9 +125,10 @@ int main() {
         source::RecordModuleError::kCommonJs);
   index.fields[0].value->bits = UINT32_MAX;
   const auto common_js_only = read();
-  Check(std::get<source::RecordModuleError>(
-            std::get<source::RecordModuleFailure>(common_js_only).reason) ==
-        source::RecordModuleError::kCommonJs);
+  const auto& common_js_context = std::get<source::RecordModuleContext>(common_js_only);
+  Check(!common_js_context.ForOwner(file, record.offset));
+  Check(!common_js_context.OrdinarySynchronous(file, record.offset));
+  Check(common_js_context.Attributes(file, record.offset)->common_js == true);
   index.fields[0].value->bits = kModule;
   record.field_count = 1;
   index.fields.pop_back();

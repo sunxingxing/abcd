@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "record_tree.h"
+#include "commonjs_tree.h"
 #include "method_timing.h"
 #include "script_tree.h"
 #include "sendable_metadata.h"
@@ -36,7 +37,6 @@ RecordSourceResult BuildRecordSource(
     if (header.kind != abc::AbcKind::kDynamic ||
         !SupportsRecordProgramProfile(header.profile)) return fail(Error::kProfile);
     const auto module = context.ForOwner(file, record.offset);
-    if (!module && !GlobalScripts(identity.contract)) return fail_with(Error::kModule, RecordModuleProofError::kOwner);
     const auto attributes = abc::ReadMergedRecordAttributes(file, header, index,
         record, {std::min(budget.strings.bytes, budget.bytes)});
     const auto* flags = std::get_if<abc::RecordAttributes>(&attributes);
@@ -46,7 +46,12 @@ RecordSourceResult BuildRecordSource(
       return fail_with(error.kind == abc::AttributeError::kFileChanged
           ? Error::kFileChanged : Error::kModule, error.kind);
     }
-    if (flags->common_js.value_or(false)) return fail_with(Error::kModule, RecordModuleKindError::kCommonJs);
+    const bool common_js = flags->common_js.value_or(false);
+    if (common_js && (!context.Attributes(file, record.offset) || flags->module ||
+                      flags->shared.value_or(false)))
+      return fail_with(Error::kModule, RecordModuleKindError::kCommonJs);
+    if (!module && !common_js && !GlobalScripts(identity.contract))
+      return fail_with(Error::kModule, RecordModuleProofError::kOwner);
     if (flags->shared.value_or(false)) {
       const auto shared=SharedModuleProof::Build(context,file,record.offset,identity.contract);
       if(const auto* failure=std::get_if<SharedModuleFailure>(&shared)) {
@@ -73,6 +78,9 @@ RecordSourceResult BuildRecordSource(
     const auto position = lookup.Find(entry->offset);
     if (!position) return fail(Error::kEntry);
     MethodTimingSession timing(slow_method);
+    if (common_js)
+      return BuildCommonJsTree(file, header, index, record, context, *position,
+                               identity, budget, lookup, roles, functions, classes);
     if (!module) return BuildScriptTree(file,header,index,record,context,*position,identity,budget,lookup,roles,functions,classes);
     auto result = BuildRecordTree(file, header, index, record, context, *position, identity,
                            budget, lookup, roles, functions, classes, diagnostics);

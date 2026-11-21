@@ -264,7 +264,13 @@ target_sources(abcd_source PRIVATE src/source/module_guards.cc src/source/module
 target_sources(abcd_source PRIVATE src/source/phase_evaluation.cc src/source/phase_corridor.cc src/source/phase_composition.cc src/source/literal_event_view.cc src/source/literal_arm_view.cc src/source/constructor_event_view.cc src/source/member_update.cc src/source/numeric_update.cc src/source/numeric_update_recovery.cc)
 target_sources(abcd_source PRIVATE src/source/phased_module_guards.cc)
 target_sources(abcd_source PRIVATE src/source/module_evaluation.cc)
-target_sources(abcd_source PRIVATE src/source/record_tree.cc src/source/script_tree.cc src/source/script_scope.cc)
+target_sources(abcd_source PRIVATE src/source/record_tree.cc src/source/script_tree.cc src/source/script_scope.cc src/source/commonjs_tree.cc)
+if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND
+    EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  add_test(NAME commonjs_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/commonjs.mjs $<TARGET_FILE:abc_structure>
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+endif()
 target_sources(abcd_source PRIVATE src/source/module_aliases.cc)
 target_sources(abcd_source PRIVATE src/source/module_alias_tree.cc)
 target_sources(abcd_source PRIVATE src/source/object_constants.cc)
