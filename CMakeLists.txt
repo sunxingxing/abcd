@@ -2111,6 +2111,9 @@ if(BUILD_TESTING)
       ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/native.abc
       ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/native.js
       ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/key_break.abc)
+    add_test(NAME for_in_guarded_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_SOURCE_DIR}/tests/integration/for_in_guarded_source.mjs $<TARGET_FILE:abc_structure>
+      ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in)
   endif()
   add_test(NAME for_in_events_test COMMAND for_in_plan_test --events)
   add_test(NAME for_in_fixture_test COMMAND for_in_plan_test

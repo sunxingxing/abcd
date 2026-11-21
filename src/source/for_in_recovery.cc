@@ -201,7 +201,17 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
       std::optional<FlowPoint> target=flow.terminal;
       if(route.destination) target=FindOriginalPhase(flow,route.destination->entry,ExceptionPhase::kCatch);
       Need(target.has_value());
-      const auto& action=flow.original_actions[op->value];
+      auto action = flow.original_actions[op->value];
+      if (FindOriginalActionRegion(raw, *op)) {
+        // The checked GetValue owns the raw load and TDZ guard as one
+        // source action. Each member's original throw edge still forwards
+        // to the same destination, with the grouped action's evaluation.
+        const auto id = *raw.action_region_members[op->value];
+        Need(id.value < flow.original_regions.size() && flow.original_regions[id.value]);
+        const auto& region = *flow.original_regions[id.value];
+        action = FlowOriginalAction{region.before, region.normal, region.exceptions};
+        flow.original_exception_evaluations[*exits[op->value]] = region.before;
+      }
       Need(action && action->exceptions.thrown==*target && !action->exceptions.finalizer);
       flow.original_exceptions[*exits[op->value]]=FlowForwardedException{action->before,*target,{*exits[op->value]},route.handler,route.payload};
       continue;
