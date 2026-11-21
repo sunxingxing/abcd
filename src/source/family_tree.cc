@@ -833,7 +833,10 @@ class FamilyTrees {
     if (const auto* failure = std::get_if<FamilyEnclosureFailure>(&enclosure)) {
       member_ = failure->member; Fail(*failure);
     }
-    Account(std::get<FamilyEnclosure>(enclosure));
+    // These verifiers have already admitted their scratch against left_.
+    // The reports own only scalar facts. The input trees and capture products
+    // remain charged to their owners, including when the family is partial.
+    Step(std::get<FamilyEnclosure>(enclosure).work);
     if (incomplete) {
       // Closing the original writes and capture edges is part of the carrier
       // proof, including siblings that otherwise qualify for partial syntax.
@@ -850,7 +853,7 @@ class FamilyTrees {
       member_ = failure->member; Fail(*failure);
     }
     const auto& checked_writes = std::get<FamilyWrites>(writes);
-    Account(checked_writes); result.writes = checked_writes.facts;
+    Step(checked_writes.work); result.writes = checked_writes.facts;
     result.allocated_bytes = initial_.bytes - left_.bytes;
     result.work = initial_.work - left_.work;
     return result;
