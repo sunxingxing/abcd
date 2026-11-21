@@ -41,6 +41,7 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
     if(const auto* error=std::get_if<TreeStructureError>(&analyzed))return *error;
     const auto& demand=std::get<FlowDemand>(analyzed);
     budget.Admit(demand.allocated_bytes,1);budget.Step(demand.work);
+    budget.Release(demand.allocated_bytes-demand.RetainedBytes());
     const auto merge=[](StatementObservations& to,const StatementObservations& from) {
       if(from.evaluation==ExpressionEvaluation::kRequired)to.evaluation=ExpressionEvaluation::kRequired;
       to.definitions|=from.definitions;to.abrupt|=from.abrupt;to.cleanup|=from.cleanup;

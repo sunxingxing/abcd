@@ -236,6 +236,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   if (const auto* error = std::get_if<Error>(&live_built)) throw *error;
   const auto& live = std::get<FlowLiveness>(live_built);
   budget.Admit(live.allocated_bytes, 1); budget.Step(live.work);
+  budget.Release(live.allocated_bytes - live.RetainedBytes());
   std::vector<std::uint8_t> queried; budget.Array(queried, flow.bindings.size());
   for (const auto query : state_queries) { budget.Step(); queried[query.binding.value] = 1; }
   for (const auto query : live.unavailable) { budget.Step(); need(!queried[query.binding.value]); }

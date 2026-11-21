@@ -554,6 +554,14 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
   Check(std::get<source::RecordProgramFailure>(build(small)).kind == source::RecordProgramError::kOutputLimit);
   source::RecordProgramBudget exhausted; exhausted.bytes = 0;
   Check(std::get<source::RecordProgramFailure>(build(exhausted)).kind == source::RecordProgramError::kResourceLimit);
+  if (mode == FixtureCase::kFunction) {
+    source::RecordProgramBudget shared;
+    shared.export_bytes = shared.bytes;
+    const auto admitted = build(shared);
+    Check(std::holds_alternative<source::PrintedSource>(admitted));
+    Check(std::get<source::PrintedSource>(admitted).text.View() ==
+        std::get<source::PrintedSource>(result).text.View());
+  }
   Check(unlink(path) == 0);
   return std::string(std::get<source::PrintedSource>(result).text.View());
 }

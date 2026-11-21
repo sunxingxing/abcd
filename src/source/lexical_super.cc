@@ -232,6 +232,7 @@ class Check {
         if (const auto* error = std::get_if<TreeStructureError>(&analyzed)) throw *error;
         const auto& live = std::get<FlowLiveness>(analyzed);
         budget_.Admit(live.allocated_bytes, 1); budget_.Step(live.work);
+        budget_.Release(live.allocated_bytes - live.RetainedBytes());
         for (std::size_t i = 0; i < flow.definitions.size(); ++i) {
           budget_.Step(); const auto& definition = flow.definitions[i];
           if (definition.kind == FlowDefinitionKind::kUndefined && definition.declaration &&

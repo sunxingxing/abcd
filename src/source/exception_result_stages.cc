@@ -119,6 +119,7 @@ ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
   if (const auto* error = std::get_if<TreeStructureError>(&live_built)) throw *error;
   const auto& live = std::get<FlowLiveness>(live_built);
   budget.Admit(live.allocated_bytes, 1); budget.Step(live.work);
+  budget.Release(live.allocated_bytes - live.RetainedBytes());
   for (const auto fact : live.live_in) {
     budget.Step(); if (fact.point == flow.entry)
       result.slots[fact.binding.value] = ExceptionResultStageStatus::kUnproven;

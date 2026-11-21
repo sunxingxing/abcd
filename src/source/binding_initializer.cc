@@ -335,9 +335,9 @@ class Initializers {
   void RetainFacts(RecoveryFactSet required) {
     RequireAnalysis();if(!facts_)return;
     schedule_.RequireCurrent(facts_->revision);
-    const auto retain=[&](RecoveryFact kind,auto& product) {
+    const auto retain=[&](RecoveryFact kind,auto& product,std::optional<std::size_t> retained={}) {
       if(required.Contains(kind)||!product)return;
-      const auto bytes=product->allocated_bytes;
+      const auto bytes=retained.value_or(product->allocated_bytes);
       RequireTree(bytes<=facts_->admitted_bytes,TreeStructureError::kOwnership);
       product.reset();facts_->admitted_bytes-=bytes;budget_.Release(bytes);
     };
@@ -346,8 +346,10 @@ class Initializers {
     // consumers share same-revision caches across no-ops. This retention policy
     // changes ownership only; allowed queries still follow RequiredFacts.
     retain(RecoveryFact::kInitializations,facts_->initializations);
-    retain(RecoveryFact::kLiveness,facts_->liveness);
-    retain(RecoveryFact::kDemand,facts_->demand);
+    retain(RecoveryFact::kLiveness,facts_->liveness,
+        facts_->liveness ? facts_->liveness->RetainedBytes() : 0);
+    retain(RecoveryFact::kDemand,facts_->demand,
+        facts_->demand ? facts_->demand->RetainedBytes() : 0);
     retain(RecoveryFact::kConstants,facts_->constants);
     retain(RecoveryFact::kCopies,facts_->copies);
     retain(RecoveryFact::kStatements,facts_->statements);
@@ -1150,7 +1152,9 @@ class Initializers {
     facts.liveness=std::get<FlowLiveness>(std::move(analyzed));
     cost_.live_facts+=facts.liveness->live_in.size();
     budget_.Admit(facts.liveness->allocated_bytes,1);budget_.Step(facts.liveness->work);
-    facts.admitted_bytes+=facts.liveness->allocated_bytes;return *facts.liveness;
+    const auto retained=facts.liveness->RetainedBytes();
+    budget_.Release(facts.liveness->allocated_bytes-retained);
+    facts.admitted_bytes+=retained;return *facts.liveness;
   }
   const FlowDemand& CurrentDemand() const {
     schedule_.RequireFact(RecoveryFact::kDemand);
@@ -1160,7 +1164,9 @@ class Initializers {
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       facts.demand=std::get<FlowDemand>(std::move(analyzed));
       budget_.Admit(facts.demand->allocated_bytes,1);budget_.Step(facts.demand->work);
-      facts.admitted_bytes+=facts.demand->allocated_bytes;
+      const auto retained=facts.demand->RetainedBytes();
+      budget_.Release(facts.demand->allocated_bytes-retained);
+      facts.admitted_bytes+=retained;
     }
     return *facts.demand;
   }

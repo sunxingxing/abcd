@@ -1,8 +1,7 @@
 #include "flow_liveness.h"
 #include "flow_definition_index.h"
-#include "recovery_scratch.h"
+#include "live_bindings.h"
 #include <algorithm>
-#include <set>
 #include <stdexcept>
 namespace abcd::source {
 namespace {
@@ -14,8 +13,7 @@ std::variant<LivenessResult,TreeStructureError> Solve(
   try {
     TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);LivenessResult result;
     budget.Array(result.liveness.live_definitions,flow.definitions.size());
-    const auto less=[&](const LiveBinding& a,const LiveBinding& b){budget.Step();return a<b;};
-    std::pmr::set<LiveBinding,decltype(less)> facts(less,&memory),unavailable(less,&memory);
+    LiveBindings facts(budget, memory), unavailable(budget, memory);
     std::pmr::vector<LiveBinding> pending(&memory);
     std::pmr::vector<std::optional<FlowPoint>> heads(&memory),next(&memory);
     if(roots==Roots::kObservable) {
@@ -39,7 +37,7 @@ std::variant<LivenessResult,TreeStructureError> Solve(
         }
       }
     }
-    const auto add=[&](LiveBinding fact){if(facts.insert(fact).second)pending.push_back(fact);};
+    const auto add=[&](LiveBinding fact){if(facts.Insert(fact))pending.push_back(fact);};
     if(roots==Roots::kAllReads)for(const auto& input:flow.captured_inputs) {
       budget.Step();RequireTree(input.value.point.value<flow.events.size()&&input.value.binding.value<flow.bindings.size(),Error::kOwnership);
       add({input.value.point,input.value.binding});
@@ -99,9 +97,9 @@ std::variant<LivenessResult,TreeStructureError> Solve(
         const auto& event=flow.events[predecessor.value];
         const auto definition=batches?batches->Find(predecessor,fact.binding,budget):event.definition;
         const auto transfer=flow.TransferBinding(fact.binding,flow.edges[*edge]);
-        if(transfer!=FlowUnitTransfer::kPreserved&&roots==Roots::kAllReads)unavailable.insert(fact);
+        if(transfer!=FlowUnitTransfer::kPreserved&&roots==Roots::kAllReads)unavailable.Insert(fact);
         if(transfer==FlowUnitTransfer::kEnded) {
-          if(flow.ResetsBinding(fact.binding,predecessor))facts.insert({predecessor,fact.binding});
+          if(flow.ResetsBinding(fact.binding,predecessor))facts.Insert({predecessor,fact.binding});
           continue;
         }
         if(definition&&flow.definitions[definition->value].binding==fact.binding) {
@@ -117,8 +115,8 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       }
     }
     if(roots==Roots::kAllReads) {
-      budget.Array(result.liveness.live_in,facts.size());std::copy(facts.begin(),facts.end(),result.liveness.live_in.begin());
-      budget.Array(result.liveness.unavailable,unavailable.size());std::copy(unavailable.begin(),unavailable.end(),result.liveness.unavailable.begin());
+      facts.Publish(result.liveness.live_in);
+      unavailable.Publish(result.liveness.unavailable);
     }
     result.liveness.allocated_bytes=budget.Bytes();result.liveness.work=budget.Work();return result;
   } catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}

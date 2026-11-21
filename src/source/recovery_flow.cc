@@ -88,6 +88,7 @@ class FlowBuilder {
   FlowBuilder(const FunctionTree& tree,LegacyFlowProjection projection,analysis::SemanticBudget budget,RecoveryFlow storage)
       : tree_(tree), projection_(projection), budget_(budget), memory_(budget_),
         statements_(&memory_), expressions_(&memory_), exits_(&memory_), tasks_(&memory_), seen_(&memory_), reads_(&memory_), read_states_(&memory_), initializers_(&memory_), catch_parameters_(&memory_), scope_lifetimes_(&memory_), statement_scopes_(&memory_), loop_entries_(&memory_), native_bindings_(&memory_), loop_members_(&memory_), member_next_(&memory_), loop_bodies_(&memory_), repeats_(&memory_), iteration_scopes_(&memory_), close_routes_(NativeCloseRouteLess{&budget_},&memory_), result_(std::move(storage)) {
+    precharged_storage_ = RetainedBytes(result_, 0) != 0;
     events_=std::move(result_.events);events_.clear();edges_=std::move(result_.edges);edges_.clear();
     definitions_=std::move(result_.definitions);definitions_.clear();references_=std::move(result_.references);references_.clear();
     names_=std::move(result_.names);names_.clear();
@@ -1230,11 +1231,18 @@ class FlowBuilder {
       effects=effects?IntersectSourceEffects(*effects,proof):proof;
     }
   }
+  template<class T> void Reserve(std::vector<T>& values,std::size_t count) {
+    const auto old = values.capacity();
+    budget_.Admit(count, sizeof(T));
+    values.reserve(count);
+    budget_.Admit(values.capacity() - count, sizeof(T));
+    // The old and new buffers overlap during reserve. Return the old charge
+    // after relocation when this builder owns it. A transferred arena may
+    // contain externally charged capacity, so it keeps conservative admission.
+    if (!precharged_storage_) budget_.Release(old * sizeof(T));
+  }
   template<class T> void Resize(std::vector<T>& values,std::size_t count) {
-    if(count>values.capacity()) {
-      budget_.Admit(count,sizeof(T));values.reserve(count);
-      budget_.Admit(values.capacity()-count,sizeof(T));
-    }
+    if(count>values.capacity()) Reserve(values,count);
     budget_.Step(count);values.resize(count);
   }
   void WriteAction(const FlowDefinition& definition,FlowAction native) {
@@ -1268,8 +1276,7 @@ class FlowBuilder {
       RequireTree(values.size()<values.max_size(),Error::kResourceLimit);
       const auto capacity=values.capacity()?values.capacity()>values.max_size()/growth?
           values.max_size():values.capacity()*growth:1;
-      budget_.Admit(capacity,sizeof(T));values.reserve(capacity);
-      budget_.Admit(values.capacity()-capacity,sizeof(T));
+      Reserve(values,capacity);
     }
     budget_.Step();values.push_back(std::move(value));
   }
@@ -2344,6 +2351,7 @@ class FlowBuilder {
   Point entry_{},terminal_{},dispatch_{};
   CarriedRecoveryIndex carried_;
   bool carries_current_ = false;
+  bool precharged_storage_ = false;
   RecoveryFlow result_;
 };
 }

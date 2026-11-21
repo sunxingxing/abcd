@@ -115,10 +115,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // Reuse the wire slot grouping and duplicate-export validation. Source names
     // below are metadata-derived (including anonymous binding synthesis),
     // never names obtained from a paired source file.
-    retain(budget.export_bytes);
-    const auto exports = BuildModuleExports(file, header, *module, {budget.export_bytes, budget.strings});
+    const auto exports = BuildModuleExports(file, header, *module,
+        {std::min(budget.export_bytes, budget.bytes), budget.strings});
     const auto* slots = std::get_if<ModuleExports>(&exports);
     if (!slots) return fail_from(Error::kExport, exports);
+    retain(slots->RetainedBytes());
     auto named = ResolveModuleBindingNames(file, header, *module, {budget.bytes});
     const auto* local_names = std::get_if<ModuleBindingNames>(&named);
     if (!local_names) return std::visit([&](auto error) -> RecordSourceResult {
