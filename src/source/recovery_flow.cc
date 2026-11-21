@@ -1430,9 +1430,9 @@ class FlowBuilder {
       if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{allocation,next,context.Exceptions()};
       Link(start,allocation);return;
     }
-    if(std::holds_alternative<PatternFailureExpr>(node)) {
+    if(std::holds_alternative<PatternFailureExpr>(node) || std::holds_alternative<NamedTdzExpr>(node)) {
       const auto failed=New({FlowEventKind::kEvaluation,{},{},at.id});
-      events_[failed.value].effects=SourceEffects{analysis::LanguageEffect::kNone,analysis::LanguageEffect::kAllocation,analysis::ExceptionalCompletion::kAlwaysThrow};
+      events_[failed.value].effects=NormalValueEffects(node,result_.normal_kinds,kSourceResourceFailures);
       events_[failed.value].effect=ExpressionEvaluation::kRequired;Link(failed,context.thrown,FlowCompletion::kThrow);
       if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{failed,context.next, context.Exceptions()};
       Link(start,failed);return;

@@ -1056,6 +1056,10 @@ class TreePrinter {
     Push(ExpressionOperand{node.left, {node.operation, OperandSide::kLeft}, {}, left, false, statement_start});
   }
   void Expression(PatternFailureExpr) { Append("({} = null)"); }
+  void Expression(NamedTdzExpr node) {
+    const auto& name = Tree().texts[node.name.value];
+    Append("(class "); Identifier(name); Append(" extends "); Identifier(name); Append(" {})");
+  }
   void Expression(ObjectRestExpr) { throw Error::kUnsupportedContext; }
   void Expression(SequenceExpr node, ExpressionObservation observation, bool statement_start = false) {
     Push(ExpressionOperand{node.right, {ExpressionGrammar::kAssignmentValue}, {}, observation});

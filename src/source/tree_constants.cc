@@ -1,17 +1,19 @@
 #include "tree_constants.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <limits>
 #include <new>
 #include <stdexcept>
 
 #include "abcd/corpus/abc_file.h"
+#include "abcd/source/scalar_expression.h"
 #include "element_name.h"
 #include "object_constants.h"
 
 namespace abcd::source {
 namespace {
-enum class TextUse : std::uint8_t { kMember, kLiteral };
+enum class TextUse : std::uint8_t { kMember, kLiteral, kNamedGuard };
 struct ConstantUse {
   std::variant<abc::PoolIndex, abc::EntityOffset> reference;
   analysis::OpId operation;
@@ -22,14 +24,19 @@ class ConstantResolver {
  public:
   ConstantResolver(const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, abc::EntityOffset method,
-      const analysis::ValueProgram& graph, analysis::SemanticBudget budget, std::span<const SignatureString> signature)
+      const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
+      std::span<const SignatureString> signature, std::span<const analysis::OpId> named_guards)
       : file_(file), header_(header), index_(index), method_(method), graph_(graph),
-        budget_(budget), bytes_(budget.bytes), work_(budget.work), signature_(signature) {}
+        budget_(budget), bytes_(budget.bytes), work_(budget.work), signature_(signature), named_guards_(named_guards) {}
   TreeConstants Resolve() {
     if (file_.Size() != header_.file_size || file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
     if (graph_.ops.size() >= std::numeric_limits<std::uint32_t>::max()) throw Error::kResourceLimit;
     Admit(1, sizeof(ConstantResolver));
-    Reserve(uses_, graph_.ops.size() + signature_.size());
+    if (named_guards_.size() > graph_.ops.size()) throw Error::kGuardName;
+    const auto maximum = std::numeric_limits<std::size_t>::max() - graph_.ops.size();
+    if (signature_.size() > maximum || named_guards_.size() > maximum - signature_.size())
+      throw Error::kResourceLimit;
+    Reserve(uses_, graph_.ops.size() + signature_.size() + named_guards_.size());
     Reserve(result_.operations, graph_.ops.size());
     result_.operations.resize(graph_.ops.size());
     std::size_t indexed_names = 0;
@@ -94,6 +101,14 @@ class ConstantResolver {
                              : TextUse::kMember});
       }
     }
+    for (const auto id : named_guards_) {
+      Step();
+      if (id.value >= graph_.ops.size()) throw Error::kGuardName;
+      const auto& op = graph_.ops[id.value];
+      const auto* guard = std::get_if<analysis::ValueGuard>(&op.operation);
+      if (op.life != analysis::ValueLife::kLive || !guard || !guard->name) throw Error::kGuardName;
+      uses_.push_back({*guard->name, id, TextUse::kNamedGuard});
+    }
     std::sort(uses_.begin(), uses_.end(), [&](const auto& a, const auto& b) {
       Step(); return std::get<abc::PoolIndex>(a.reference) < std::get<abc::PoolIndex>(b.reference);
     });
@@ -118,7 +133,8 @@ class ConstantResolver {
     std::size_t texts = needs_number_type ? 1 : 0;
     for (std::size_t i = 0; i < uses_.size(); ++i) {
       Step();
-      if (i != 0 && uses_[i - 1].reference == uses_[i].reference && uses_[i - 1].use == uses_[i].use) continue;
+      if (i != 0 && uses_[i - 1].reference == uses_[i].reference &&
+          (uses_[i - 1].use == TextUse::kMember) == (uses_[i].use == TextUse::kMember)) continue;
       if (uses_[i].use == TextUse::kMember) ++names;
       else ++texts;
     }
@@ -136,6 +152,7 @@ class ConstantResolver {
       Admit(text->capacity(), sizeof(char16_t)); Admit(1, sizeof(char16_t));
       std::optional<NameId> name;
       std::optional<TextId> literal;
+      std::shared_ptr<const std::u16string> guard_spelling;
       auto end = first;
       while (end < uses_.size() && std::get<abc::EntityOffset>(uses_[end].reference) == entity) {
         Step();
@@ -152,7 +169,21 @@ class ConstantResolver {
             literal = TextId{static_cast<std::uint32_t>(result_.texts.size())};
             Copy(*text, result_.texts);
           }
-          result_.operations[use.operation.value] = *literal;
+          if (use.use == TextUse::kNamedGuard) {
+            constexpr auto kSharedOverhead = 2 * sizeof(void*) + alignof(std::max_align_t);
+            if (!guard_spelling) {
+              Step(text->size());
+              if (!IsSourceIdentifier(std::u16string_view{*text})) throw Error::kGuardName;
+              Admit(1, sizeof(std::u16string) + kSharedOverhead);
+              Admit(text->size() + 1, sizeof(char16_t));
+              guard_spelling = std::make_shared<const std::u16string>(*text);
+              Admit(guard_spelling->capacity() - text->size(), sizeof(char16_t));
+            }
+            const auto& guard = std::get<analysis::ValueGuard>(graph_.ops[use.operation.value].operation);
+            Admit(1, sizeof(NamedTdzConstant) + kSharedOverhead);
+            result_.operations[use.operation.value] = std::make_shared<const NamedTdzConstant>(
+                NamedTdzConstant{*guard.name, *literal, guard_spelling});
+          } else result_.operations[use.operation.value] = *literal;
         }
       }
       first = end;
@@ -214,13 +245,15 @@ class ConstantResolver {
   TreeConstants result_;
   std::vector<ConstantUse> uses_;
   std::span<const SignatureString> signature_;
+  std::span<const analysis::OpId> named_guards_;
 };
 }  // namespace
 TreeConstantResult ResolveTreeConstants(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index,
     abc::EntityOffset method, const analysis::ValueProgram& graph,
-    analysis::SemanticBudget budget, std::span<const SignatureString> signature) {
-  try { return ConstantResolver(file, header, index, method, graph, budget, signature).Resolve();
+    analysis::SemanticBudget budget, std::span<const SignatureString> signature,
+    std::span<const analysis::OpId> named_guards) {
+  try { return ConstantResolver(file, header, index, method, graph, budget, signature, named_guards).Resolve();
   } catch (Error error) { return error;
   } catch (abc::MetadataError error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

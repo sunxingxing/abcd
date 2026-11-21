@@ -4,11 +4,19 @@
 #include "../../../src/source/tree_structure.h"
 #include "../../../src/source/tree_labels.h"
 #include "../../../src/source/family_print.h"
+#include "../../../src/source/named_tdz.h"
+#include "../../../src/source/recovery_flow.h"
+#include "../../../src/source/tree_constants.h"
+#include "abcd/abc/metadata_index.h"
+#include "abcd/analysis/hole_guard.h"
+#include "abcd/corpus/abc_file.h"
 #include "abcd/source/tree_printer.h"
 
 #include <cstdlib>
 #include <bit>
+#include <iostream>
 #include <sstream>
+#include <string_view>
 
 namespace {
 using namespace abcd;
@@ -36,6 +44,136 @@ void Expect(const FunctionTree& tree, TreeStructureError expected,
   const auto checked = VerifyTreeStructure(tree);
   Check(std::holds_alternative<TreeStructureError>(checked) &&
         std::get<TreeStructureError>(checked) == expected, where);
+}
+FunctionTree NamedTdzCarrier() {
+  auto tree = Minimal();
+  tree.names = {u"hole", u"value", u"host", u"first", u"method"};
+  tree.texts = {u"result"};
+  for (std::uint32_t n = 0; n < 4; ++n) {
+    tree.symbols.push_back({tree.parameter_scope, {n}, BindingKind::kParameter,
+        DeclarationKind::kParameter, NameEvidence::kSynthesized});
+    tree.parameters.push_back({{n}, {}});
+  }
+  tree.expressions = {
+      {SymbolExpr{{2}}, {0}}, {MemberExpr{{0}, NameId{4}}, {0}},
+      {SymbolExpr{{3}}, {0}}, {CallExpr{{2}, {0, 0}, CallReference::kValue}, {0}},
+      {SymbolExpr{{0}}, {0}}, {NamedTdzExpr{{0}}, {0}}, {SymbolExpr{{1}}, {0}},
+      {ConditionalExpr{{4}, {5}, {6}}, {0}}, {CallExpr{{1}, {0, 2}, CallReference::kMember}, {0}}};
+  tree.arguments = {{3}, {7}};
+  tree.statements[1].statement = ReturnStmt{ExprId{8}};
+  return tree;
+}
+void NamedTdz() {
+  auto tree = NamedTdzCarrier();
+  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  analysis::ValueProgram graph;
+  analysis::ValueOp guard{};
+  constexpr abc::PoolIndex kRawName{17};
+  guard.operation = analysis::ValueGuard{kRawName};
+  guard.use_count = 1;
+  guard.normal = guard.before_throw = analysis::LanguageEffect::kGuard;
+  guard.exceptional = analysis::ExceptionalCompletion::kMayThrow;
+  graph.ops.push_back(guard);
+  graph.origins.push_back({{0}, {0}, {}});
+  const std::vector<ExpressionConstant> stored{
+      std::make_shared<const NamedTdzConstant>(NamedTdzConstant{kRawName, {0},
+          std::make_shared<const std::u16string>(u"result")})};
+  const ExpressionConstants constants{stored, tree.names.size(), tree.texts.size()};
+  constexpr NamedTdzOperands kOperands{{4}, {6}};
+  const auto checked = [&] { return VerifyNamedTdzGuard(graph, {0}, constants, tree, {7}, kOperands); };
+  Check(!checked());
+  auto& condition = std::get<ConditionalExpr>(tree.expressions[7].expression);
+  std::swap(condition.consequent, condition.alternate);
+  Check(checked() == NamedTdzError::kExpression);
+  std::swap(condition.consequent, condition.alternate);
+  Check(VerifyNamedTdzGuard(graph, {0}, constants, tree, {7}, {{2}, {6}}) == NamedTdzError::kExpression);
+  ++graph.origins[0].pc.value;
+  Check(checked() == NamedTdzError::kExpression);
+  --graph.origins[0].pc.value;
+  tree.texts[0] = u"another";
+  Check(checked() == NamedTdzError::kConstant);
+  tree.texts[0] = u"result";
+  graph.ops[0].operation = analysis::ValueGuard{abc::PoolIndex{kRawName.value + 1}};
+  Check(checked() == NamedTdzError::kConstant);
+  graph.ops[0].operation = analysis::ValueGuard{};
+  Check(checked() == NamedTdzError::kGuard);
+  graph.ops[0] = guard;
+  graph.ops[0].before_throw = analysis::LanguageEffect::kNone;
+  Check(checked() == NamedTdzError::kGuard);
+  graph.ops[0] = guard;
+  ++tree.value_revision.value;
+  Check(checked() == NamedTdzError::kGuard);
+  --tree.value_revision.value;
+  for (const auto* bad : {u"", u"arguments", u"eval", u"await", u"class", u"9value", u"x y", u"x){}"}) {
+    tree.texts[0] = bad;
+    Expect(tree, TreeStructureError::kName);
+    std::ostringstream output;
+    Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(tree, output)) && output.str().empty());
+  }
+  tree.texts[0] = u"result";
+  auto& failure = std::get<NamedTdzExpr>(tree.expressions[5].expression);
+  ++failure.name.value;
+  Expect(tree, TreeStructureError::kRange);
+  --failure.name.value;
+  tree.identity.contract = SourceContract::kLanguageSourceV9;
+  Expect(tree, TreeStructureError::kUnsupportedSyntax);
+  tree.identity.contract = SourceContract::kLanguageSourceV10;
+  const auto effects = NormalValueEffects(tree.expressions[5].expression, {}, kSourceResourceFailures);
+  Check(effects.normal == analysis::LanguageEffect::kNone &&
+      effects.before_throw == analysis::LanguageEffect::kGuard &&
+      effects.exceptional == analysis::ExceptionalCompletion::kAlwaysThrow);
+}
+void NamedTdzConstants(const char* path) {
+  auto opened = corpus::AbcFile::Open(path);
+  Check(std::holds_alternative<std::unique_ptr<corpus::AbcFile>>(opened));
+  const auto& file = *std::get<std::unique_ptr<corpus::AbcFile>>(opened);
+  const auto hash = std::get<corpus::FileFingerprint>(file.Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(
+      std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(file, header));
+  for (const auto& method : index.methods) {
+    if (!method.code) continue;
+    const auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *method.code));
+    for (const auto& instruction : body.instructions) {
+      const auto lifted = analysis::LiftHoleInstruction(instruction.decoded,
+          std::uint64_t(method.code->registers) + method.code->arguments);
+      const auto* guard = std::get_if<analysis::HoleGuard>(&lifted);
+      const auto* name = guard ? std::get_if<analysis::HoleNameSlot>(&guard->name) : nullptr;
+      if (!name) continue;
+      const auto pool = abc::ResolvePoolReference(file, header, index, method.offset,
+          name->slot, abc::PoolEntityKind::kString);
+      const auto& entry = std::get<abc::PoolReference>(pool);
+      const auto spelling = std::get<std::u16string>(abc::ReadStringEntity(file, header, entry.offset));
+      if (spelling != u"result") continue;
+
+      analysis::ValueProgram graph;
+      analysis::ValueOp operation{};
+      operation.operation = analysis::ValueGuard{name->slot};
+      graph.ops.push_back(operation);
+      const auto ordinary = std::get<TreeConstants>(ResolveTreeConstants(file, header, index, method.offset, graph));
+      Check(ordinary.texts.empty() && std::holds_alternative<std::monostate>(ordinary.operations[0]));
+      std::uint64_t work_400 = 0;
+      for (const std::uint32_t count : {1U, 200U, 201U, 400U, 800U}) {
+        graph.ops.assign(count, operation);
+        std::vector<analysis::OpId> requested(count);
+        for (std::uint32_t i = 0; i < count; ++i) requested[i] = {i};
+        const auto resolved = std::get<TreeConstants>(
+            ResolveTreeConstants(file, header, index, method.offset, graph, {}, {}, requested));
+        Check(resolved.texts.size() == 1 && resolved.texts[0] == u"result");
+        std::shared_ptr<const std::u16string> shared;
+        for (const auto& constant : resolved.operations) {
+          const auto& named = *std::get<std::shared_ptr<const NamedTdzConstant>>(constant);
+          if (!shared) shared = named.spelling;
+          Check(named.original == name->slot && named.name == TextId{0} &&
+              named.spelling == shared && *named.spelling == spelling);
+        }
+        if (count == 400) work_400 = resolved.work;
+        if (count == 800) Check(resolved.work <= 3 * work_400);
+      }
+      return;
+    }
+  }
+  Check(false);
 }
 void SuperContext() {
   for (const unsigned count : {0U, 1U, 200U, 201U, 402U}) {
@@ -508,7 +646,17 @@ void StaticUndefinedFields() {
   }
 }
 }  // namespace
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--named-tdz-constants") {
+    NamedTdzConstants(argv[2]);
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--named-tdz-source") {
+    const auto printed = PrintFunctionTree(NamedTdzCarrier(), std::cout);
+    Check(std::holds_alternative<PrintedFunction>(printed));
+    return 0;
+  }
+  NamedTdz();
   StaticElementSequences();
   SuperContext();
   YieldContext();
