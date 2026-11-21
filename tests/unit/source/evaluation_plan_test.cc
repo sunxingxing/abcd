@@ -346,27 +346,30 @@ void CallRanges() {
     Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan)) == EvaluationError::kInvalidGraph);
   }
 }
-void ComputedStore(bool pure_parent) {
+void ComputedStore(bool key_follows_rhs) {
   using namespace analysis;
   Fixture fixture;
   fixture.Read();
-  ValueId rhs{1};
-  if (pure_parent) {
-    fixture.Add(ValueUnary{UnaryOperator::kTypeOf}, true,
-        {{OperandRole::kInput, rhs}});
-    rhs = {2};
-  }
+  fixture.Read();
+  const auto key = key_follows_rhs ? ValueId{2} : ValueId{1};
+  const auto rhs = key_follows_rhs ? ValueId{1} : ValueId{2};
   const auto write = fixture.Add(ValuePropertyWrite{}, false,
-      {{OperandRole::kBase, ValueId{0}}, {OperandRole::kKey, ValueId{0}},
+      {{OperandRole::kBase, ValueId{0}}, {OperandRole::kKey, key},
        {OperandRole::kStoredValue, rhs}}, LanguageEffect::kHeapWrite | LanguageEffect::kUserCode);
-  fixture.Return({0});
+  fixture.Return(rhs);
   auto plan = fixture.Plan();
-  const auto producer = pure_parent ? 1U : 0U;
-  Check(plan.operations[producer].kind == EvaluationKind::kRoot);
-  Check(plan.operations[producer].temporary == TemporaryReason::kEffectSnapshot);
   Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
+  if (!key_follows_rhs) {
+    Check(plan.operations[0].kind == EvaluationKind::kInline &&
+        plan.operations[1].kind == EvaluationKind::kInline);
+    return;
+  }
+  Check(plan.operations[0].kind == EvaluationKind::kRoot);
+  constexpr std::uint32_t kKeyOperand = 1;
   constexpr std::uint32_t kStoredOperand = 2;
-  plan.operations[producer] = {EvaluationKind::kInline,
+  plan.operations[1] = {EvaluationKind::kInline,
+      UseId{fixture.graph.ops[write.value].first_use.value + kKeyOperand}, {}};
+  plan.operations[0] = {EvaluationKind::kInline,
       UseId{fixture.graph.ops[write.value].first_use.value + kStoredOperand}, {}};
   Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan)) == EvaluationError::kOrder);
 }

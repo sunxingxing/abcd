@@ -617,7 +617,7 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
       if (!sequence.Before(*member_reads[call->value], OpId{i}) ||
           !sequence.Before(OpId{i}, *owner)) continue;
       const auto shape = DescribeEvaluation(g.ops[owner->value].operation);
-      if (!shape || shape->NeedsSnapshot(use.role) ||
+      if (!shape || shape->NeedsSnapshot(p, *owner, use.role) ||
           PredicateSnapshot(g, g.ops[owner->value], use.operand)) continue;
       const auto placement = BeforeLogicalFusion(g, p, i);
       const bool inline_here = placement.kind == EvaluationKind::kInline && placement.consumer == occurrence;

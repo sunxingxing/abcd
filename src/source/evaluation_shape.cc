@@ -77,7 +77,13 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
     else if constexpr (std::is_same_v<T, analysis::ValuePropertyRead> || std::is_same_v<T, analysis::ValuePropertyDelete>) return EvaluationShape{kPropertyRead, true};
     else if constexpr (std::is_same_v<T, analysis::ValuePropertyWrite>) {
       EvaluationShape shape{kPropertyWrite, false};
-      shape.reference = ReferenceBoundary::kBeforeStoredValue;
+      // Simple computed assignment reads base and key before the RHS, then
+      // converts the key during PutValue (ECMA-262 property access and
+      // assignment). The original store owns that conversion and [[Set]].
+      // Standalone stores and super's checked receiver lookup retain the
+      // materialized RHS. The common schedule checks ordinary result fusion.
+      shape.stored_value = op.lookup == analysis::PropertyLookup::kSuper ?
+          StoredValuePlacement::kMaterialize : StoredValuePlacement::kMaterializeStandalone;
       shape.assignment_result = Role::kStoredValue;
       return shape;
     }

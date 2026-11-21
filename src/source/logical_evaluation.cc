@@ -349,7 +349,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
         std::size_t count=0;for(auto at=graph.values[region.merged.value].first_use;at;at=graph.uses[at->value].next){budget.Step();if(graph.uses[at->value].life==ValueLife::kLive)++count;}
         const auto shape=DescribeEvaluation(graph.ops[owner->value].operation);
         if(count==1 &&
-            shape && !shape->NeedsSnapshot(use.role) && !PredicateSnapshot(graph,graph.ops[owner->value],use.operand)) {
+            shape && !shape->NeedsSnapshot(plan, *owner, use.role) && !PredicateSnapshot(graph,graph.ops[owner->value],use.operand)) {
           consumer={SelectionExitKind::kUnique,SelectionExitReason::kNone,consumer.witness,{},{},{}};
           consumer.reference_only=true;
         }
@@ -361,7 +361,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
         // Recount all observations; a witness alone does not prove uniqueness.
         std::size_t count=0;for(auto at=graph.values[region.merged.value].first_use;at;at=graph.uses[at->value].next){budget.Step();if(graph.uses[at->value].life==ValueLife::kLive)++count;}
         const auto shape=DescribeEvaluation(graph.ops[owner.value].operation);const auto& use=graph.uses[consumer.witness->value];
-        if(count==1 && shape && !shape->NeedsSnapshot(use.role) && use.role!=OperandRole::kReceiver && !PredicateSnapshot(graph,graph.ops[owner.value],use.operand))
+        if(count==1 && shape && !shape->NeedsSnapshot(plan, owner, use.role) && use.role!=OperandRole::kReceiver && !PredicateSnapshot(graph,graph.ops[owner.value],use.operand))
           consumer={SelectionExitKind::kUnique,SelectionExitReason::kNone,consumer.witness,{},{},{}};
       }
     }
@@ -1044,7 +1044,7 @@ class Domain {
           if (!base && (placement.kind == EvaluationKind::kLogicalValue || CrossLogicalInline(graph_, plan_, *producer) || FieldValue(graph_, plan_, *producer))) {
             Require(index_.owners[id.value] && !consumed[producer->value]);
             const auto shape = DescribeEvaluation(op.operation);
-            Require(shape && !shape->NeedsSnapshot(occurrence.role) && occurrence.role != OperandRole::kReceiver &&
+            Require(shape && !shape->NeedsSnapshot(plan_, id, occurrence.role) && occurrence.role != OperandRole::kReceiver &&
                 !PredicateSnapshot(graph_, op, occurrence.operand));
             consumed[producer->value] = 1;
           }
@@ -1084,7 +1084,7 @@ class Domain {
         graph_.ops[producer.value].block == op.block && placement.temporary == TemporaryReason::kEffectSnapshot;
     return index_.owners[id.value] && placement.kind == EvaluationKind::kRoot &&
         (placement.temporary == TemporaryReason::kCrossRegionValue || field_value) && shape &&
-        !shape->NeedsSnapshot(occurrence.role) && occurrence.role != OperandRole::kReceiver &&
+        !shape->NeedsSnapshot(plan_, id, occurrence.role) && occurrence.role != OperandRole::kReceiver &&
         !PredicateSnapshot(graph_, op, occurrence.operand);
   }
   void Needed(OpId id) {
@@ -1221,7 +1221,7 @@ struct ReferenceRouteIndex {
       const auto& occurrence = graph.uses[use->value];
       const auto* owner = std::get_if<OpId>(&occurrence.owner);
       const auto shape = owner ? DescribeEvaluation(graph.ops[owner->value].operation) : std::nullopt;
-      if (!owner || !shape || shape->NeedsSnapshot(occurrence.role) ||
+      if (!owner || !shape || shape->NeedsSnapshot(plan, *owner, occurrence.role) ||
           occurrence.role == OperandRole::kReceiver || PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand)) continue;
       if (roots[i] == id && occurrence.role == OperandRole::kBase) {
         if (bases.empty()) budget.Array(bases, graph.ops.size());

@@ -14,15 +14,16 @@ admitted by this mapping.
 
 The common expression forest emits an AssignmentExpr with a ComputedKey.
 The source must be strict; the independent operand checker rejects sloppy
-trees. A typed ReferenceBoundary in EvaluationShape requires RHS producers
-to remain materialized: an original RHS call completed before key conversion,
-whereas inlining it into `base[key] = rhs()` would reverse that ordering.
-The restriction also applies to pure parent expressions containing getters.
-This initial policy is conservative even for provably pure RHS producers;
-later relaxation needs an independent proof, not a printer heuristic.
+trees. Simple assignment evaluates the base and key expressions before the
+RHS, then converts the key during PutValue. The original store owns that
+conversion and [[Set]]. The common evaluation schedule preserves the base,
+key and value operands and their execution order. Standalone statements keep
+the prior materialized RHS. When a consumer uses the assignment result,
+the common schedule can inline its RHS after proving ordering, availability
+and exception correspondence. See [ECMA-262, computed property access](https://tc39.es/ecma262/2025/multipage/ecmascript-language-expressions.html#sec-evaluate-property-access-with-expression-key).
 
-Tests include narrow/wide import and acc preservation; independent rejection of
-forged RHS inlining, swapped base/key and sloppy mode; encoded creation/body
+Tests include narrow/wide import and acc preservation, independent rejection of
+reordered key and RHS effects, swapped base/key and sloppy mode, and encoded creation/body
 through PreparedFamily/FamilyEmission and an executable JS oracle. A store's
 original PC maps directly to its generated expression interval. Integration
 cases compare traces, exception identity/type, final state and receiver/value

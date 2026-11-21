@@ -405,7 +405,6 @@ inline analysis::ValueOperand ResolveEvaluationOperand(
   return operand;
 }
 
-enum class ReferenceBoundary : std::uint8_t { kNone, kBeforeStoredValue };
 // ConditionalArgument reads a declared slot only when ordinal < actual count.
 // A later AST must bind that count and the extra tail to this invocation; this
 // scheduling mode never authorizes an eager call-argument array or rest rewrite.
@@ -426,15 +425,14 @@ enum class ControlEvaluation : std::uint8_t { kNone, kNormal };
 // Native invocation storage, separate from a derived VM's undefined entry.
 // Initialization itself remains an owned, potentially throwing super event.
 enum class ReceiverValue : std::uint8_t { kNone, kCurrent, kInitialized };
+enum class StoredValuePlacement : std::uint8_t { kDefault, kMaterializeStandalone, kMaterialize };
 struct EvaluationShape {
   // Fixed prefix followed by argument occurrences. No array proportional to
   // range-call arity is allocated merely to describe their roles.
   std::span<const analysis::OperandRole> roles;
   bool expression;
   std::uint32_t arguments = 0;
-  // An internal source-language evaluation boundary, not another CFG edge.
-  // Precomputed RHS values cannot be fused across reference/key conversion.
-  ReferenceBoundary reference = ReferenceBoundary::kNone;
+  StoredValuePlacement stored_value = StoredValuePlacement::kDefault;
   InputEvaluation inputs = InputEvaluation::kEager;
   // The current invocation constructor is a protocol identity, never a JS
   // variable. Derived lowering must separately prove its actual origin.
@@ -447,10 +445,16 @@ struct EvaluationShape {
   [[nodiscard]] bool NeedsArgumentFrame() const {
     return inputs == InputEvaluation::kConditionalArgument || inputs == InputEvaluation::kInvocationConstructor;
   }
-  [[nodiscard]] bool NeedsSnapshot(analysis::OperandRole role) const {
+  [[nodiscard]] bool NeedsSnapshot(analysis::OperandRole role, bool assignment_result_used = false) const {
     return inputs == InputEvaluation::kConditionalArgument || inputs == InputEvaluation::kReceiverGuard ||
-        (reference == ReferenceBoundary::kBeforeStoredValue &&
-         role == analysis::OperandRole::kStoredValue);
+        (role == analysis::OperandRole::kStoredValue &&
+         (stored_value == StoredValuePlacement::kMaterialize ||
+          (stored_value == StoredValuePlacement::kMaterializeStandalone && !assignment_result_used)));
+  }
+  [[nodiscard]] bool NeedsSnapshot(const EvaluationPlan& plan, analysis::OpId owner,
+                                   analysis::OperandRole role) const {
+    return NeedsSnapshot(role, owner.value < plan.assignment_consumers.size() &&
+        plan.assignment_consumers[owner.value].has_value());
   }
   [[nodiscard]] std::uint64_t Count() const { return roles.size() + static_cast<std::uint64_t>(arguments); }
   [[nodiscard]] std::optional<analysis::OperandRole> Role(std::uint32_t index) const {

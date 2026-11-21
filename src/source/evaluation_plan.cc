@@ -759,10 +759,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           if (!result || visible[result->value].first != use || visible[result->value].multiple) continue;
           if (pinned[result->value] || plan.operations[result->value].kind == EvaluationKind::kPostfixUpdate ||
               plan.operations[result->value].kind == EvaluationKind::kCellUpdate) continue;
-          // STOBJBYVALUE receives an already evaluated RHS. JS computes its
-          // Reference (including key coercion) before evaluating RHS syntax.
-          // Retain the producer snapshot, even for a pure parent of a getter.
-          if (shape->NeedsSnapshot(occurrence.role)) continue;
+          if (shape->NeedsSnapshot(plan, {index}, occurrence.role)) continue;
           if (PredicateSnapshot(graph, op, occurrence.operand)) continue;
           const auto& producer = graph.ops[result->value];
           if (!sequence.Before(*result, {index})) continue;
@@ -865,7 +862,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         const auto* owner = std::get_if<analysis::OpId>(&occurrence.owner);
         if (!owner || graph.ops[owner->value].block == graph.ops[i].block) continue;
         const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
-        if (!shape || shape->NeedsSnapshot(occurrence.role) ||
+        if (!shape || shape->NeedsSnapshot(plan, *owner, occurrence.role) ||
             PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand)) continue;
         if (plan.closed_expressions.empty()) {
           admit(graph.ops.size(), sizeof(std::optional<analysis::UseId>)); step(graph.ops.size());
