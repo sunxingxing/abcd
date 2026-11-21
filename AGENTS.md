@@ -63,24 +63,25 @@ authorized. Linked specialist contracts remain binding.
   against docs/design/source-recovery/shape-restrictions-audit.md; exercise
   equivalent register/copy/block variations and adverse semantic cases.
 
-### Required generality review for big.abc fixes
+### Required generality review for every big.abc issue
 
-- For every decompilation issue found in `big.abc`, review the root cause
-  before choosing a fix. Identify the first failing stage and the semantic,
-  ownership, or resource obligation it violates. Determine whether the same
-  cause can affect other methods or records, even when their diagnostics differ.
+- Apply this review to every decompilation issue found in `big.abc`, including
+  wrong or partial output, explicit refusals, timeouts, and memory exhaustion.
+  Before choosing a fix, identify the first failing stage and the semantic,
+  ownership, or resource obligation it violates. Identify other recovery paths
+  that rely on the same obligation, even when their diagnostics differ.
 - Consider other language constructs, combinations of control paths, and
   equivalent compiler lowerings that could expose the same cause. Check
-  whether the existing analysis already covers them and which extensions the
-  same semantic rule would support.
+  whether the existing analysis already covers them. Identify the semantic or
+  resource conditions under which the same solution extends to those paths.
 - Reuse or extend the shared mechanism that owns the obligation. Verify the
   fix on representative cases with the same cause and on similar-looking
   cases that require different behavior. Include size or lifetime variants
   when they can expose the same resource issue.
-- In the fix's verification evidence, explain why the same mechanism covers
-  those cases. Record its prerequisites, verified cases, and plausible cases
-  that still need evidence. If the fix applies to a narrow class of cases,
-  explain the condition that defines that boundary.
+- In the existing verification notes, record the shared mechanism, its
+  prerequisites, and the cases it covers. Distinguish coverage proved at the
+  repaired stage from end-to-end source verification. Record plausible related
+  gaps with the missing proof or representation that prevents coverage.
   Keep the agreed record order and use targeted fixtures to test generality
   within each task.
 
