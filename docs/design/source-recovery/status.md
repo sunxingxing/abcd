@@ -175,6 +175,18 @@
   证据见 `build/review/ordered-worktrees/entry-ability/build/review/` 中的
   `hybrid-preview-record/comparison.json`、`hybrid-exact-record/manifest.json`
   和 `hybrid-minimal-preview-oracle.log`。
+- 第 141 条 PropertyFactory（3572745）完整输出。条件前缀按原短路分支
+  恢复，方法 3573283 的属性访问、调用和边复制留在原求值位置。复用上述
+  循环退出布局后，方法 3573115 的两个分支内循环也通过验证。独立实编译
+  default/O0 各通过 413 条行为对照。
+- 四项串行整合后，Release 重跑前 179 条，完整 169 条，跳过 9 条，剩余
+  第 149 条 ExpressionManager（3577028、方法 3577861）报 `kLoopExits`。
+  原 165 份完整源码和位置表逐字节一致，163 份 mjs 通过语法检查。合并版
+  CTest 14/14，实编译回归 54/54。证据见 `record-order-first179-comparison.json`、
+  `record-order-first179-native.log` 和 `record-order-first179-fixtures.log`。
+- O2 规模探针包含 20/200/201/400 个 case。同一共享尾部的原始直接入边分别
+  为 22/202/203/402，各完整恢复原生 switch 并通过 100 组 Node 行为对照。
+  证据见 `shared-follow-matrix/fanin/comparison.json`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
