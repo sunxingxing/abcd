@@ -5,6 +5,7 @@
 #include <tuple>
 
 #include "../analysis/value_flow.h"
+#include "call_plan.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
 #include "for_of_evaluation.h"
@@ -791,8 +792,6 @@ class OperandSelections {
   std::optional<std::size_t> PredicatePrefix(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer) {
     const auto range = predicates_.ranges[region.branch.value];
     std::size_t count = 0, retained = 0;
-    const bool can_retain =
-        placement == Placement::kConsumer && CertifiedLiteralCondition(region);
     for (std::size_t p = 0; p < range.count; ++p) {
       budget_.Step(); const auto id = predicates_.operations[range.first + p];
       const auto next = p + 1 == range.count ? region.branch : predicates_.operations[range.first + p + 1];
@@ -800,12 +799,14 @@ class OperandSelections {
       const bool adjacent =
           predicates_.order.after[id.value] == next &&
           predicates_.order.before[next.value] == EffectPredecessor{id};
-      if (!adjacent && can_retain) {
-        // Exclusive use is not permission to replay a retained call/getter
-        // across a saved Reference or private allocation. Keep the original
-        // materialized prefix and compose only its contiguous movable suffix.
+      if (!adjacent && placement == Placement::kConsumer) {
+        // Keep materialized values at their original roots. Only the
+        // contiguous suffix can move into the conditional's consumer.
         // Each omitted root is checked once; SSA Commit availability proves
         // the condition reads the already initialized language snapshot.
+        const bool literal = CertifiedLiteralCondition(region);
+        const auto reference = literal ? std::nullopt : MemberProperty(graph_, plan_, execution);
+        if (!literal && !reference) return {};
         for (; retained <= p; ++retained) {
           budget_.Step();
           const auto saved = predicates_.operations[range.first + retained];
@@ -816,6 +817,15 @@ class OperandSelections {
               !ValueAvailableAt(graph_, predicates_.order.dominators,
                                 *root.result, branch.block, branch.order))
             return {};
+          if (reference) {
+            // The ordinary call interval starts at the saved Reference. Its
+            // argument cannot depend on an independent root produced inside
+            // that interval, even when it was available at the condition.
+            const auto& callee = graph_.ops[reference->value];
+            if (!ValueAvailableAt(graph_, predicates_.order.dominators,
+                                  *root.result, callee.block, callee.order))
+              return {};
+          }
         }
         count = 0;
         continue;
