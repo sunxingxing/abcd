@@ -33,6 +33,27 @@ silently equate its distinct inputs. The copy corridor is checked over the
 exception graph, allowing register copies and block splitting while refusing
 interfering writes or callbacks.
 
+## Restore frontiers
+
+A slot-matched snapshot and restore demonstrate the value on that transfer
+when it executes. They cannot certify that every path executes the store.
+Starting at the successful replacement allocation Commit, the proof visits the
+portion of the copy corridor that retains the same environment token. An
+original ordinal records an edge leaving that corridor, crossing its first
+environment observation, or dispatching an exception. Terminal phases and
+exceptions propagating to the caller carry no ordinal. Any exception from the
+replacement allocation itself occurs before its successful Commit.
+
+Each frontier records the number of distinct restore Commits executed on
+every path to its source. A restore Commit cannot be reached before this
+allocation. Therefore an original path avoiding it from the allocation can
+be prefixed by an entry path to the allocation that also avoids it. Dominator
+intervals give the mandatory restores for each edge in one preorder sweep.
+A separate forward corridor census and the sweep take O(N + E + T) additional
+time and storage, with T the number of transfers. Per-slot graph walks occur
+only in the small test oracle. This proves partial and complete exits
+independently of block splitting and without granting a source scope.
+
 ## Body-reset projection
 
 The carried slot value must be unobservable before the next initialization

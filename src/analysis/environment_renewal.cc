@@ -483,6 +483,107 @@ struct Builder {
         bindings[n] = *b;
       }
   }
+  void RestoreFrontiers(
+      std::span<const std::optional<std::uint32_t>> corridor) {
+    struct Site {
+      std::optional<std::uint32_t> owner;
+      std::array<bool, kMaxNormalSuccessors> exits{};
+    };
+    std::vector<Site> sites;
+    std::vector<std::uint32_t> pending;
+    q.Size(sites, f.nodes.size());
+    q.Reserve(pending, sites.size());
+    const auto insert = [&](std::uint32_t n, std::uint32_t event) {
+      if (sites[n].owner) {
+        Need(sites[n].owner == event, Error::kActivation, Pc(n));
+        return;
+      }
+      sites[n].owner = event;
+      pending.push_back(n);
+    };
+    for (std::uint32_t e = 0; e < out.events.size(); ++e) {
+      q.Step();
+      insert(out.events[e].allocation.value, e);
+    }
+    const auto exits_method = [](const ExceptionNode& node) {
+      return node.successor_count == 0 ||
+             (node.exception && !node.exception->target);
+    };
+    std::size_t count = 0;
+    for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
+      q.Step();
+      const auto n = pending[cursor], event = *sites[n].owner;
+      const auto token = out.events[event].new_token;
+      const auto& node = f.nodes[n];
+      if (exits_method(node)) ++count;
+      for (std::uint8_t ordinal = 0; ordinal < node.successor_count; ++ordinal) {
+        q.Step();
+        const auto edge = node.successors[ordinal];
+        const auto target = edge.target.value;
+        const auto& next = f.nodes[target];
+        const auto& op = Op(target);
+        const auto copy = transfer[next.instruction.value];
+        // A copy is private only to its own event. Other lexical accesses and
+        // environment captures can expose the currently installed generation.
+        const bool observation =
+            next.phase == ExceptionPhase::kBefore &&
+            (Captures(op) || std::holds_alternative<CurrentEnvironment>(op) ||
+             std::holds_alternative<PushEnvironment>(op) ||
+             std::holds_alternative<PopEnvironment>(op) ||
+             (bindings[target] && (!copy || out.transfers[*copy].event != event)));
+        if (edge.kind == ExceptionArcKind::kException ||
+            corridor[target] != event || out.current[target] != token ||
+            observation) {
+          sites[n].exits[ordinal] = true;
+          ++count;
+        } else {
+          insert(target, event);
+        }
+      }
+    }
+    q.Reserve(out.restore_frontiers, count);
+    std::vector<std::uint16_t> restored;
+    q.Size(restored, out.events.size());
+    // A restore Commit is dominated by the allocation that enables it. A path
+    // from a fresh allocation avoiding that Commit therefore has an entry
+    // prefix avoiding it, so global dominance proves precisely the mandatory
+    // restores in this generation. Its interval is laminar in preorder;
+    // count them for all frontiers in one sweep, with no per-slot CFG search.
+    struct ActiveRestore {
+      std::uint32_t end, event;
+    };
+    std::vector<ActiveRestore> active;
+    q.Reserve(active, out.transfers.size());
+    for (const auto n : order) {
+      q.Step();
+      const auto& interval = dom->nodes[n];
+      if (!interval.begin) continue;
+      while (!active.empty() && active.back().end <= interval.begin) {
+        q.Step();
+        --restored[active.back().event];
+        active.pop_back();
+      }
+      const auto site = f.nodes[n].instruction.value;
+      if (const auto copy = transfer[site];
+          Commit(n) && commits[site].value == n && copy) {
+        const auto& t = out.transfers[*copy];
+        if (f.nodes[t.store.value].instruction.value == site) {
+          ++restored[t.event];
+          active.push_back({interval.end, t.event});
+        }
+      }
+      if (!sites[n].owner) continue;
+      const auto event = *sites[n].owner;
+      const auto& node = f.nodes[n];
+      if (exits_method(node))
+        out.restore_frontiers.push_back({event, {n}, {}, restored[event]});
+      for (std::uint8_t ordinal = 0; ordinal < node.successor_count; ++ordinal) {
+        q.Step();
+        if (sites[n].exits[ordinal])
+          out.restore_frontiers.push_back({event, {n}, ordinal, restored[event]});
+      }
+    }
+  }
   void Transfers() {
     const auto roots = ScalarRoots();
     q.Size(transfer, f.instructions.size());
@@ -593,7 +694,12 @@ struct Builder {
         first[t.event] = t.read;
     for (const auto& t : out.transfers) {
       pending.clear();
-      pending.push_back(t.store.value);
+      const auto site = f.nodes[t.store.value].instruction.value;
+      const auto committed = commits[site].value;
+      Need(Commit(committed) && f.nodes[committed].instruction.value == site &&
+               dom->Dominates({t.store.value}, {committed}),
+           Error::kActivation, Pc(t.store.value));
+      pending.push_back(committed);
       for (std::size_t at = 0; at < pending.size(); ++at) {
         q.Step();
         const auto n = pending[at];
@@ -627,6 +733,7 @@ struct Builder {
         }
       }
     }
+    RestoreFrontiers(visited);
   }
   void ClassifySlots() {
     // Test whether fresh body bindings can stand in for the original carried
@@ -923,7 +1030,8 @@ struct Builder {
         bytes(out.tokens) + bytes(out.inputs) + bytes(out.current) +
         bytes(out.definitions) + bytes(out.allocations) + bytes(out.families) +
         bytes(out.events) + bytes(out.transfers) + bytes(out.resets) +
-        bytes(out.carries) + bytes(out.initializers) + bytes(out.excluded) +
+        bytes(out.carries) + bytes(out.restore_frontiers) +
+        bytes(out.initializers) + bytes(out.excluded) +
         bytes(out.coverage);
     return std::move(out);
   }
@@ -950,7 +1058,8 @@ bool Same(const EnvironmentRenewal& a, const EnvironmentRenewal& b) {
   if (a.resources != b.resources || a.tokens != b.tokens ||
       a.current != b.current || a.excluded != b.excluded ||
       a.coverage != b.coverage || a.families != b.families ||
-      a.carries != b.carries || a.initializers != b.initializers || a.inputs.size() != b.inputs.size() ||
+      a.carries != b.carries || a.restore_frontiers != b.restore_frontiers ||
+      a.initializers != b.initializers || a.inputs.size() != b.inputs.size() ||
       a.definitions.size() != b.definitions.size() ||
       a.allocations.size() != b.allocations.size() ||
       a.events.size() != b.events.size() ||
@@ -1061,7 +1170,8 @@ std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyEnvironmentRenewal(
                            proof.current.size() + proof.definitions.size() +
                            proof.allocations.size() + proof.events.size() +
                            proof.transfers.size() + proof.resets.size() +
-                           proof.carries.size() + proof.excluded.size() +
+                           proof.carries.size() + proof.restore_frontiers.size() +
+                           proof.excluded.size() +
                            proof.coverage.size();
   if (comparisons > budget.work - result.work)
     return EnvironmentRenewalFailure{Error::kWorkLimit};
