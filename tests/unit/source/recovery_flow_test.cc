@@ -11,6 +11,7 @@
 #include "../../../src/source/recovery_schedule.h"
 #include "../../../src/source/recovery_worklist.h"
 #include "../../../src/source/recovery_progress.h"
+#include "../../../src/source/recovery_scratch.h"
 #include "../../../src/source/source_names.h"
 #include "../../../src/source/source_name_retirement.h"
 #include <bit>
@@ -3649,7 +3650,29 @@ void DefinitionQueries() {
     Check(std::get<TreeStructureError>(AnalyzeFlowDefinitions(flow,live,{defs.allocated_bytes-1,defs.work},queries))==TreeStructureError::kResourceLimit);
   }
 }
+void ScratchAllocationLimit() {
+  const auto limit = analysis::SemanticBudget{}.bytes;
+  TreeCheckBudget budget({limit});
+  RecoveryScratch scratch(budget);
+  auto* first = scratch.allocate(limit);
+  Check(budget.ActiveBytes() == limit && budget.Bytes() == limit);
+  bool refused = false;
+  try {
+    auto* extra = scratch.allocate(1);
+    scratch.deallocate(extra, 1);
+  } catch (TreeStructureError error) {
+    refused = error == TreeStructureError::kResourceLimit;
+  }
+  Check(refused && budget.ActiveBytes() == limit);
+  scratch.deallocate(first, limit);
+  Check(budget.ActiveBytes() == 0 && budget.Bytes() == limit);
+  auto* second = scratch.allocate(limit);
+  scratch.deallocate(second, limit);
+  Check(budget.ActiveBytes() == 0 && budget.Bytes() == limit);
+}
+
 int main(int argc,char** argv){
+  ScratchAllocationLimit();
   DefinitionQueries();
   if(argc==2&&std::string_view(argv[1])=="--definition-queries")return 0;
   CatchBeforeCleanup();
