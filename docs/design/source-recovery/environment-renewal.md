@@ -82,7 +82,10 @@ the immutable proof. Recovery additionally checks native declarations, their
 initializer Commit correspondence and repeated lexical scope, then compares
 trial binding units against that source scope rather than an unrelated initial
 physical allocation. Removed output remains covered by cell/binding evidence
-or explicitly excluded resource completions.
+or explicitly excluded resource completions. A separate capture may also
+require an ordinary deferred declaration. The cell evaluation plan merges
+these requests into the certified declaration table. Matching requests can
+share a store. A conflicting store fails before publishing any new entries.
 
 For N/E phase nodes/edges, U scalar/lexical uses and K actual
 transfer/phi/capture incidences, the additional proof targets

@@ -117,6 +117,44 @@
    ],
    "profile": 6,
    "kind": "late-capture"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/mixed.js",
+   "path": "tests/fixtures/isa/environment_renewal/mixed-O0.abc",
+   "sha256": "75f6e597dedcc4d91f6dab56f1a70eec448239a8f5ac1d7d55c070dd960c3734",
+   "source_sha256": "bdb7a6b95df1127616297e356326c4fd4a936dd82cde8b5fd3fcf4460506d848",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=environment_renewal",
+    "--source-file=mixed.js",
+    "--output=tests/fixtures/isa/environment_renewal/mixed-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/environment_renewal/mixed.js"
+   ],
+   "profile": 6,
+   "kind": "mixed"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/mixed.js",
+   "path": "tests/fixtures/isa/environment_renewal/mixed-O2.abc",
+   "sha256": "5acf6d6a61bc9984ada2435d5bb826f7508ffaf3ebd0f9d5dcd1fe8b65725a3a",
+   "source_sha256": "bdb7a6b95df1127616297e356326c4fd4a936dd82cde8b5fd3fcf4460506d848",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=environment_renewal",
+    "--source-file=mixed.js",
+    "--output=tests/fixtures/isa/environment_renewal/mixed-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/environment_renewal/mixed.js"
+   ],
+   "profile": 6,
+   "kind": "mixed"
   }
  ],
  "note": "Body-reset and fresh-entry positives and typed refusals for captured header copies and observable carried cells."

@@ -11772,7 +11772,7 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - `big.abc` 第 212 条 CSCardSDK（3605539）仍拒绝。方法 3606359 的 PC 3171
   是旧环境分析的 handler 汇合点。新的环境证明实际拒绝在 PC 3074 创建
   方法 3606497 的闭包。PC 3084 把闭包传给 `setOnFinish`，子方法 PC 80
-  读取第 1 个索引的 slot，PC 84 执行 Hole 检查。父方法 PC 3106 才写入该
+  读取索引 1 的 slot，PC 84 执行 Hole 检查。父方法 PC 3106 才写入该
   slot。续轮从 PC 3137 读取上一轮的值，并在 PC 3154 写入新环境。
 - O0 与 O2 的最小编译样例均验证了同一类拒绝。按官方反汇编解释两份
   ABC，各比较 1,280 条轨迹。首轮同步调用因 Hole 抛出 `ReferenceError`，
@@ -11784,3 +11784,16 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `environment_renewal_test` 与 `isa_environment_renewal_source_test` 均通过，
   后者包含 O0/O2 新反例和已有 body reset、finally、fresh-entry 正例。生成
   保留初始 Hole 检查及轮次值的可验证源码仍然待实现。
+
+### 环境重建与闭包延迟声明合并
+
+- `MarkDeferredCells` 保留已验证的环境重建声明，并添加闭包请求的声明。
+  同一绑定和存储指令可合用，冲突或预算失败保留原计划。此前闭包请求会清空
+  已验证的声明，导致后续 CellEvaluation 初始化验证失败。
+- O0 和 O2 的 `mixed.js` 从 `CellEvaluationError::kInitialization` 恢复至
+  完整，新增 60 次 Node 轨迹比较，涵盖首次提前调用、后续读取、回调身份数据
+  和 await 之后的执行。三项定向 CTest 通过，其中包括冲突保持原计划的单测。
+- 第 209–215 条真实 Release 定向比较的七条清单回执完全一致。六份已完整
+  源码及入口、方法位置逐字节一致并通过 Node 语法检查。第 212 条仍等待
+  可观察跨轮值的表示。证据见
+  `build/review/ordered-worktrees/ability-stage/build/card-sdk-renewal/merge-neighbors-final/`。

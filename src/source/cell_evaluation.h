@@ -21,14 +21,15 @@ struct CellEvaluation {
   // consumers use this same index; no per-guard copy-chain walk or layout test.
   analysis::ValueIdentities identities;
   // Indexed by CellId: the first store that must be this local cell's native
-  // lexical declaration, because a child may observe its TDZ before it.
+  // lexical declaration. A child's TDZ or certified renewal may require it.
   std::vector<std::optional<analysis::OpId>> deferred;
 };
 
 // O(1) after fresh CellEvaluation verification. Incoming witnesses retain the
 // existing enclosing-owner obligation; they never authorize standalone output.
-// Check and record deferred TDZ initializations on a fresh working plan:
-// each names an allocated cell and its live first store: ordered in the same
+// Add deferred TDZ declarations to a verified working plan. Existing owners
+// remain in force and a failed merge leaves the plan unchanged. Each entry
+// names an allocated cell and its live first store: ordered in the same
 // block without an intervening access, or a unique store dominated by the
 // allocation in independently verified normal or phased working flow.
 // Exception edges bypass the allocation Commit. Tree scope/activation
