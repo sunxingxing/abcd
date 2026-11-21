@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_TREE_FLOW_H_
 #define ABCD_SOURCE_TREE_FLOW_H_
 
+#include "carried_lifetimes.h"
 #include "control_plan.h"
 #include "evaluation_plan.h"
 #include "original_flow.h"
@@ -92,6 +93,10 @@ struct TreeFlow {
   // These mutable storage identities are not SSA read snapshots.
   std::vector<std::optional<SymbolId>> cells;
   std::vector<OriginalCellBinding> cell_bindings; // Same verified CellId order.
+  // These declarations have checked allocation and loop syntax. The operand
+  // and recovery verifiers still need to close every carrier access/transfer.
+  std::vector<OriginalCarriedSlot> carried_declarations;
+  std::vector<std::optional<CarriedAccess>> carried_accesses;
   // Actual assignment targets, not regenerated BindingPlan identities.
   std::vector<std::optional<SymbolId>> phis;
   // Indexed by the freshly checked PhiCopies bundle ordinal.

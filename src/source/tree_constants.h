@@ -37,5 +37,17 @@ using TreeConstantResult = std::variant<TreeConstants, TreeConstantError, abc::M
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
     std::span<const SignatureString> signature = {},
     std::span<const analysis::OpId> named_guards = {});
+struct NamedTdzConstantCost {
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
+};
+// A late checked capture edge may admit additional named guards after syntax
+// resolution. Append only those sorted distinct guard IDs, preserving all
+// existing NameIds/TextIds. Refusal aborts construction of this draft.
+[[nodiscard]] std::variant<NamedTdzConstantCost, TreeConstantError, abc::MetadataError> ResolveNamedTdzConstants(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, abc::EntityOffset method,
+    const analysis::ValueProgram&, std::span<const analysis::OpId> guards,
+    std::span<ExpressionConstant> operations, std::vector<std::u16string>& texts,
+    analysis::SemanticBudget = {});
 }  // namespace abcd::source
 #endif

@@ -54,6 +54,15 @@ struct NamedTdzConstant {
   TextId name;
   std::shared_ptr<const std::u16string> spelling;
 };
+// A synchronous expression input from the verified physical carrier owner.
+// CellIds refer to the checked child working plan, not parent scopes or slots.
+struct CarriedExpressionCells {
+  FunctionOwnerId owner;
+  analysis::IrRevision revision;
+  analysis::CfgRevision cfg_revision;
+  std::span<const CellId> cells;
+  NameId value_key;
+};
 using ExpressionConstant = std::variant<std::monostate, NameId, TextId, AggregateConstant, IterResultConstant, ModuleStoreConstant,
     std::shared_ptr<const ClassTree>, std::shared_ptr<const NamedTdzConstant>>;
 struct ExpressionConstants {
@@ -83,6 +92,7 @@ struct ExpressionConstants {
   // descriptor properties, not metadata slots or source variables.
   const ObjectDescriptorPlan* object_descriptors = nullptr;
   std::span<const NameId> object_keys;
+  std::optional<CarriedExpressionCells> carried_cells;
 };
 }  // namespace abcd::source
 #endif

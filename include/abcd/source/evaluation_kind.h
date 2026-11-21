@@ -15,7 +15,7 @@ enum class TemporaryReason : std::uint8_t {
   kMultipleUses, kEffectSnapshot, kPhiJoin, kParallelCopyCycle,
   kCrossRegionValue, kReferenceSnapshot, kUnprovedInline, kPredicateSnapshot,
   kExceptionSnapshot, kPendingCompletion, kInternalSentinel, kNumericUpdate,
-  kDecisionPredicate, kEnumerationKey
+  kDecisionPredicate, kEnumerationKey, kEnvironmentCarry
 };
 }  // namespace abcd::source
 #endif

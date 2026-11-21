@@ -17,6 +17,9 @@
 #include "abcd/source/global_reference.h"
 #include "abcd/source/scalar_expression.h"
 #include "capture_aliases.h"
+#include "carried_declarations.h"
+#include "carried_lifetimes.h"
+#include "carried_slot.h"
 #include "cell_lifetime.h"
 #include "completion_tree.h"
 #include "evaluation_disposition.h"
@@ -359,6 +362,8 @@ class TreeBuilder {
     }
     ReservedNames();
     Bindings();
+    CarryBindings();
+    RewriteCarriedAccesses();
     Require(control_.entry.value < control_.nodes.size(), Error::kControl);
     const auto root_origin = BodyOrigin();
     const auto root = Block(kBodyScope, root_origin);
@@ -644,6 +649,20 @@ class TreeBuilder {
     }
     const auto& scopes = std::get<CellLifetimes>(lifetimes);
     Admit(scopes.allocated_bytes, 1); Step(scopes.work);
+    const auto& plan = *evaluation_.cells;
+    if (std::any_of(plan.cells.renewals.begin(), plan.cells.renewals.end(), [](const auto& row) {
+          return std::holds_alternative<CarriedCellBinding>(row.binding);
+        })) {
+      auto scheduled = BuildCarriedLifetimes(graph_, states, plan.cells, scopes,
+          *exceptions_, {bytes_, work_}, plan.identities.canonical);
+      if (const auto* error = std::get_if<CarryPlacementFailure>(&scheduled)) {
+        if (error->kind == CarryPlacementError::kResourceLimit) throw Error::kResourceLimit;
+        if (error->kind == CarryPlacementError::kWorkLimit) throw Error::kWorkLimit;
+        Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
+      }
+      carried_.emplace(std::get<CarriedLifetimes>(std::move(scheduled)));
+      Admit(carried_->allocated_bytes, 1); Step(carried_->work);
+    }
     // This candidate never authorizes hoisting. Tree semantics independently
     // checks allocation origins, declaration placement and actual use scopes.
   }
@@ -688,9 +707,12 @@ class TreeBuilder {
     const auto original_controls=exceptions_?exceptions_->control.units.size():graph_.blocks.size();
     Require(original_controls<=control_.nodes.size(),Error::kControl);
     const auto synthetic = control_.nodes.size() - original_controls;
+    const auto carried_bindings = carried_ ? carried_->loop_cells.size() : 0;
+    const auto carried_seeds = carried_ ? carried_->seed_cells.size() : 0;
     Require(forest_.bindings.symbols.size() <= kMaxId &&
-        syntax_.modules.size() <= kMaxId - forest_.bindings.symbols.size(), Error::kResourceLimit);
-    const auto symbols = forest_.bindings.symbols.size() + syntax_.modules.size();
+        syntax_.modules.size() <= kMaxId - forest_.bindings.symbols.size() &&
+        carried_bindings <= kMaxId - forest_.bindings.symbols.size() - syntax_.modules.size(), Error::kResourceLimit);
+    const auto symbols = forest_.bindings.symbols.size() + syntax_.modules.size() + carried_bindings;
     Require(symbols < kMaxId && graph_.ops.size() <= kMaxId - blocks &&
             symbols <= kMaxId - blocks - graph_.ops.size(), Error::kResourceLimit);
     const auto original_statements = graph_.ops.size() + blocks + symbols;
@@ -701,6 +723,9 @@ class TreeBuilder {
     statements += forest_.throw_assignments.size();
     Require(forest_.catch_assignments.size() <= kMaxId - statements, Error::kResourceLimit);
     statements += forest_.catch_assignments.size();
+    Require(carried_bindings <= kMaxId - statements &&
+        carried_seeds <= kMaxId - statements - carried_bindings, Error::kResourceLimit);
+    statements += carried_bindings + carried_seeds;
     Require(tree_.names.size() <= kMaxId - symbols &&
             tree_.origins.size() <= kMaxId - symbols &&
             synthetic <= kMaxId - symbols - tree_.origins.size() &&
@@ -725,6 +750,10 @@ class TreeBuilder {
       Require(forest_.throw_assignments.size() <= kMaxId - decision_expressions, Error::kResourceLimit);
       decision_expressions += forest_.throw_assignments.size();
     }
+    Require(carried_bindings <= kMaxId - decision_expressions &&
+        carried_seeds <= (kMaxId - decision_expressions - carried_bindings) / 2,
+        Error::kResourceLimit);
+    decision_expressions += carried_bindings + 2 * carried_seeds;
     Require(decision_expressions <= kMaxId - symbols - tree_.expressions.size(), Error::kResourceLimit);
     const auto staging = decisions && !exceptions_ ? control_.nodes.size() : 0;
     Require(staging <= kMaxId - symbols && tree_.names.size() <= kMaxId - symbols - staging &&
@@ -1719,7 +1748,7 @@ class TreeBuilder {
     }
     return false;
   }
-  ExprId DecisionExpression(TreeExpression expression, TreeOriginId origin) {
+  ExprId AddExpression(TreeExpression expression, TreeOriginId origin) {
     Require(tree_.expressions.size() < tree_.expressions.capacity(), Error::kResourceLimit);
     const ExprId id{static_cast<std::uint32_t>(tree_.expressions.size())};
     tree_.expressions.push_back({std::move(expression), origin});
@@ -1752,11 +1781,11 @@ class TreeBuilder {
       // A predicate is evaluated once; each edge's phi copies run in the
       // matching arm of its conditional before the Boolean outcome is saved.
       const auto saved_value = DecisionEdges(block, *forest_.operations[branch.value], selected_taken, here);
-      const auto save = DecisionExpression(AssignmentExpr{SymbolTarget{saved}, saved_value}, here);
+      const auto save = AddExpression(AssignmentExpr{SymbolTarget{saved}, saved_value}, here);
       Append(current, Statement(ExpressionStmt{save}, here));
       if (!part->decision) break;
-      const auto read = DecisionExpression(SymbolExpr{saved}, here);
-      const auto condition = DecisionExpression(UnaryExpr{TreeUnary::kNot, read}, here);
+      const auto read = AddExpression(SymbolExpr{saved}, here);
+      const auto condition = AddExpression(UnaryExpr{TreeUnary::kNot, read}, here);
       const ScopeId child_scope{static_cast<std::uint32_t>(tree_.scopes.size())};
       tree_.scopes.push_back({ScopeKind::kBlock, drafts_[wrapper].scope});
       const auto child = Block(child_scope, here);
@@ -1798,7 +1827,7 @@ class TreeBuilder {
       alternate = drafts_[Arm(wrapper, TreeOriginId{graph_.ops[branch.value].origin.value}, fallback,
           analysis::EdgeId{last.first_edge.value + (selected_taken ? 1U : 0U)}, !DecisionCopies(last))].statement;
     }
-    const auto condition = DecisionExpression(SymbolExpr{saved}, origin);
+    const auto condition = AddExpression(SymbolExpr{saved}, origin);
     Append(wrapper, Statement(IfStmt{condition, drafts_[body].statement, alternate}, origin));
     Append(parent, drafts_[wrapper].statement);
     tree_.operations.push_back({op, drafts_[wrapper].statement});
@@ -2154,6 +2183,7 @@ class TreeBuilder {
       const auto* local = std::get_if<AllocatedCell>(&cell->storage);
       if (!local || local->allocation != allocation) break;
       const auto index = static_cast<std::size_t>(cell - cells.begin());
+      if (carried_ && carried_->cells[index]) continue;
       const auto symbol = forest_.bindings.cells[index];
       tree_.symbols[symbol.value].scope = drafts_[draft].scope;
       // Retain the original allocation scope. A deferred first store may
@@ -2169,6 +2199,120 @@ class TreeBuilder {
         continue;
       }
       Append(draft, Statement(DeclarationStmt{symbol, {}}, origin));
+    }
+    if (carried_) for (const auto cell : carried_->SeedCells(allocation)) {
+      Step();
+      const auto reset = EmitCarriedSeed(*carry_pending_[cell.value], origin,
+          [&](TreeExpression expr, TreeOriginId where) {
+            return AddExpression(std::move(expr), where);
+          });
+      Append(draft, Statement(ExpressionStmt{reset}, origin));
+    }
+  }
+  void CarryBindings() {
+    if (!carried_) return;
+    Grow(carry_pending_, carried_->cells.size());
+    carry_pending_.resize(carried_->cells.size());
+    for (const auto& slot : carried_->cells) {
+      Step();
+      if (!slot) continue;
+      const auto symbol = SymbolId{static_cast<std::uint32_t>(tree_.symbols.size())};
+      carry_pending_[slot->cell.value] = symbol;
+      tree_.symbols.push_back({kBodyScope, SyntheticName(u"$carry", symbol.value),
+          BindingKind::kCompilerTemporary, DeclarationKind::kLet,
+          NameEvidence::kSynthesized, TemporaryReason::kEnvironmentCarry});
+    }
+  }
+  void EmitCarriedDeclarations(LoopId loop, std::size_t draft, TreeOriginId origin) {
+    if (!carried_) return;
+    for (const auto cell : carried_->LoopCells(loop)) {
+      Step();
+      const auto current = forest_.bindings.cells[cell.value];
+      tree_.symbols[current.value].scope = drafts_[draft].scope;
+      const auto initialized = EmitCarriedDeclaration(current, *carry_pending_[cell.value],
+          origin, [&](TreeExpression expr, TreeOriginId where) {
+            return AddExpression(std::move(expr), where);
+          });
+      Append(draft, Statement(initialized, origin));
+    }
+  }
+  void RewriteCarriedAccesses() {
+    if (!carried_) return;
+    std::size_t reads = 0, writes = 0;
+    for (const auto& access : carried_->operations) {
+      Step();
+      if (!access) continue;
+      reads += access->kind == CarriedAccessKind::kLoad;
+      writes += access->kind == CarriedAccessKind::kStore;
+    }
+    constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
+    Require(tree_.names.capacity() < kMaxId && tree_.properties.capacity() <= kMaxId - writes &&
+        tree_.expressions.capacity() <= kMaxId - reads &&
+        writes <= (kMaxId - reads - tree_.expressions.capacity()) / 2, Error::kResourceLimit);
+    Grow(tree_.expressions, tree_.expressions.capacity() + reads + 2 * writes);
+    Grow(tree_.properties, tree_.properties.capacity() + writes);
+    Grow(tree_.names, tree_.names.capacity() + 1);
+    const NameId key{static_cast<std::uint32_t>(tree_.names.size())};
+    tree_.names.emplace_back(u"0");
+    AdmitText(tree_.names.back());
+    const auto emit = [&](TreeExpression expr, TreeOriginId origin) {
+      return AddExpression(std::move(expr), origin);
+    };
+    const auto property = [&](DataProperty prop) {
+      const auto id = PropertyId{static_cast<std::uint32_t>(tree_.properties.size())};
+      tree_.properties.push_back(std::move(prop));
+      return id;
+    };
+    for (std::size_t i = 0; i < carried_->operations.size(); ++i) {
+      Step(); const auto& access = carried_->operations[i];
+      if (!access) continue;
+      const auto cell = access->cell.value;
+      const auto symbol = forest_.bindings.cells[cell];
+      WitnessScope witness(*this, TreeObligation::kBindings,
+          At(analysis::OpId{static_cast<std::uint32_t>(i)}));
+      if (access->kind == CarriedAccessKind::kGuard) {
+        // Retain the common completed-store guard elision only for its exact
+        // proved original input. Dynamic guards need their explicit syntax.
+        Require(evaluation_.operations[i].kind == EvaluationKind::kCellGuard,
+            Error::kBinding);
+        continue;
+      }
+      const auto expression = forest_.operations[i];
+      Require(expression.has_value(), Error::kBinding);
+      auto& node = tree_.expressions[expression->value];
+      const auto origin = TreeOriginId{graph_.ops[i].origin.value};
+      Require(node.origin == origin, Error::kOrigin);
+      switch (access->kind) {
+        case CarriedAccessKind::kLoad:
+        case CarriedAccessKind::kSnapshot: {
+          const auto* read = std::get_if<SymbolExpr>(&node.expression);
+          Require(read && read->symbol == symbol, Error::kBinding);
+          if (access->kind == CarriedAccessKind::kLoad)
+            node.expression = MemberExpr{emit(SymbolExpr{symbol}, origin), key};
+          break;
+        }
+        case CarriedAccessKind::kStore:
+        case CarriedAccessKind::kRestore: {
+          auto* assign = std::get_if<AssignmentExpr>(&node.expression);
+          auto* target = assign ? std::get_if<SymbolTarget>(&assign->target) : nullptr;
+          Require(target && target->symbol == symbol, Error::kBinding);
+          const bool consumed = i < evaluation_.assignment_consumers.size() &&
+              evaluation_.assignment_consumers[i].has_value();
+          if (access->kind == CarriedAccessKind::kRestore) {
+            Require(!consumed, Error::kBinding);
+            target->symbol = *carry_pending_[cell];
+          } else {
+            // Keep the original RHS expression and writeback occurrence.
+            assign->value = EmitCarriedSlotWrap(key, assign->value, origin, emit, property);
+            if (consumed) {
+              const auto write = emit(*assign, origin);
+              node.expression = MemberExpr{write, key};
+            }
+          }
+          break;
+        }
+        case CarriedAccessKind::kGuard: break;
+      }
     }
   }
   std::optional<StmtId>& IterationStatement(std::uint32_t i) {
@@ -2257,6 +2401,7 @@ class TreeBuilder {
     if (const auto* wrapper = std::get_if<LoopControl>(&region.synthetic)) {
       const auto& loop = control_.loops[wrapper->loop.value];
       if(iteration_ && iteration_->wrappers[wrapper->loop.value]) {
+        Require(!carried_ || carried_->LoopCells(wrapper->loop).empty(), Error::kBinding);
         const auto i=*iteration_->wrappers[wrapper->loop.value];
         Require(iteration_drafts_[i] && iteration_parents_[i]==draft && loops_[wrapper->loop.value],Error::kControl);
         if(!iteration_->loops[i].exhaustion_only)RequireNoCopies(iteration_->loops[i].exhausted);
@@ -2264,6 +2409,7 @@ class TreeBuilder {
         tasks_.push_back({loop.body,*iteration_drafts_[i]});return;
       }
       if (enumeration_ && enumeration_->wrappers[wrapper->loop.value]) {
+        Require(!carried_ || carried_->LoopCells(wrapper->loop).empty(), Error::kBinding);
         const auto i = *enumeration_->wrappers[wrapper->loop.value];
         Require(enumeration_drafts_[i].has_value() && enumeration_parents_[i] == draft, Error::kControl);
         Append(draft, *loops_[wrapper->loop.value]);
@@ -2278,6 +2424,7 @@ class TreeBuilder {
       tree_.scopes.push_back({ScopeKind::kBlock, drafts_[draft].scope});
       const auto body = Block(scope, origin);
       const auto statement = Statement(LoopStmt{drafts_[body].statement}, origin);
+      EmitCarriedDeclarations(wrapper->loop, body, origin);
       Require(!loops_[wrapper->loop.value], Error::kControl);
       loops_[wrapper->loop.value] = statement;
       Append(draft, statement);
@@ -2461,6 +2608,8 @@ class TreeBuilder {
   std::vector<BlockDraft> drafts_;
   // Per deferred cell: the draft of its allocation's own block statement.
   std::vector<std::optional<std::size_t>> deferred_drafts_;
+  std::optional<CarriedLifetimes> carried_;
+  std::vector<std::optional<SymbolId>> carry_pending_;
   std::vector<ChildLink> links_;
   std::vector<RegionTask> tasks_;
   std::vector<NameId> name_order_;

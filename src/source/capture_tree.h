@@ -34,6 +34,9 @@ struct CaptureTree {
   const FunctionTree& tree;
   const TreeFlow& flow;
   std::span<const CarriedCapture> carried{}; // Verified incoming rows, sorted by CellId.
+  // Subset whose earlier owner proved a source carrier and the immediate
+  // alias transition. Raw ancestry alone cannot activate source lowering.
+  std::span<const CarriedCapture> source_carried{};
 };
 // Resolve a creation in a verified parent without treating moved signature
 // operations as body evaluations. O(log(defaults)), constant scratch; adds work

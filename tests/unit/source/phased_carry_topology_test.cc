@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string_view>
+#include <type_traits>
 
 #include "abcd/abc/call_type.h"
 #include "abcd/corpus/abc_file.h"
@@ -14,6 +15,13 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
+
+// A sealed owner can be moved into its immutable heap allocation. A borrowed
+// owner cannot be copied into mutable storage with the seal still attached.
+static_assert(!std::is_copy_constructible_v<EnvironmentRenewalEvidence>);
+static_assert(!std::is_copy_assignable_v<EnvironmentRenewalEvidence>);
+static_assert(std::is_move_constructible_v<EnvironmentRenewalEvidence>);
+static_assert(std::is_move_assignable_v<EnvironmentRenewalEvidence>);
 
 void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> selected) {
   const auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
@@ -102,7 +110,7 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
     projection.bindings = input.environments.bindings;
     const auto compared = std::get<std::uint64_t>(VerifyRenewedEnvironmentFlow(*owner, projection));
     const auto replay_work = std::get<std::uint64_t>(VerifyEnvironmentRenewal(input.flow, input.ssa, owner->proof));
-    const EnvironmentRenewalEvidence unsealed(owner->flow, owner->ssa, owner->proof);
+    EnvironmentRenewalEvidence unsealed(owner->flow, owner->ssa, owner->proof);
     test::Check(std::get<EnvironmentRenewalFailure>(VerifyRenewedEnvironmentFlow(unsealed, projection)).kind ==
         EnvironmentRenewalError::kSourceScope);
     test::Check(compared < replay_work);
@@ -112,9 +120,29 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
     ++projection.bindings.front().binding.slot.value;
     test::Check(std::get<EnvironmentRenewalFailure>(VerifyRenewedEnvironmentFlow(*owner, projection)).kind ==
         EnvironmentRenewalError::kSlotMap);
+    --projection.bindings.front().binding.slot.value;
 
     TreeCheckBudget early({});
     VerifyRenewalTopologyInput(graph, early);
+
+    // A new owner assembled from the public raw facts has to replay them,
+    // even when it shares the real flow and SSA objects with the sealed owner.
+    ++unsealed.proof.transfers.front().saved.value;
+    test::Check(std::get<EnvironmentRenewalFailure>(VerifyRenewedEnvironmentFlow(unsealed, projection)).kind ==
+        EnvironmentRenewalError::kCopyValue);
+    changed.environment_renewal = std::make_shared<const EnvironmentRenewalEvidence>(std::move(unsealed));
+    changed.ops[restore_op.value].operation = graph.ops[restore_op.value].operation;
+    test::Check(!changed.environment_renewal->CarriedTopology());
+    test::Check(std::get<ValueEnvironmentError>(BuildPhasedValueEnvironments(changed)) ==
+        ValueEnvironmentError::kState);
+    TreeCheckBudget copied({});
+    try {
+      VerifyRenewalTopologyInput(changed, copied);
+      test::Check(false);
+    } catch (TreeStructureError error) {
+      test::Check(error == TreeStructureError::kOwnership);
+    }
+
     OriginalFlow original;
     original.environment_renewal = owner;
     TreeCheckBudget publication({});

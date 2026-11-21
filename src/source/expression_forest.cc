@@ -13,6 +13,7 @@
 #include "class_tree.h"
 #include "logical_evaluation.h"
 #include "literal_field_forest.h"
+#include "carried_slot.h"
 
 #include <array>
 #include <algorithm>
@@ -116,6 +117,7 @@ class ForestBuilder {
       }
     }
     Require(constants_.operations.size() == graph_.ops.size(), Error::kConstant);
+    const auto carried_properties = CarriedStoreCount();
     Require(evaluation_.receiver_guards.size() == constants_.receiver_guards.size() &&
         std::equal(evaluation_.receiver_guards.begin(), evaluation_.receiver_guards.end(), constants_.receiver_guards.begin()), Error::kOwnership);
     Admit(1, sizeof(ExpressionForest));
@@ -283,10 +285,12 @@ class ForestBuilder {
     Step(graph_.ops.size()); Step(graph_.ops.size());
     forest_.initializers.resize(graph_.ops.size()); objects_.resize(graph_.ops.size());
     const auto defined_properties = evaluation_.literals ? evaluation_.literals->definitions.size() : 0;
-    Require(defined_properties <= kMaxId - buffered_properties, Error::kResourceLimit);
+    Require(defined_properties <= kMaxId - buffered_properties &&
+        carried_properties <= kMaxId - buffered_properties - defined_properties, Error::kResourceLimit);
+    const auto literal_properties = defined_properties + buffered_properties + carried_properties;
     constexpr auto kPropertiesPerMemberDefinition = std::tuple_size_v<decltype(MemberDefinitionSite{}.Methods())>;
-    Require(evaluation_.object_definitions.size() <= (kMaxId - defined_properties - buffered_properties) / kPropertiesPerMemberDefinition, Error::kResourceLimit);
-    Reserve(forest_.properties, defined_properties + buffered_properties + kPropertiesPerMemberDefinition * evaluation_.object_definitions.size());
+    Require(evaluation_.object_definitions.size() <= (kMaxId - literal_properties) / kPropertiesPerMemberDefinition, Error::kResourceLimit);
+    Reserve(forest_.properties, literal_properties + kPropertiesPerMemberDefinition * evaluation_.object_definitions.size());
     if (evaluation_.literals) {
       for (std::size_t i = 0; i < evaluation_.literals->objects.size(); ++i) {
         Step(); if (evaluation_.literals->objects[i].form == LiteralForm::kExpression ||
@@ -433,9 +437,12 @@ class ForestBuilder {
           forest_.operations[i] = Array(*array, origin); return;
         }
         if (GuardedInput(evaluation_, {static_cast<std::uint32_t>(i)})) {
-          const auto peer = *GuardedPeer(evaluation_, {static_cast<std::uint32_t>(i)});
-          const auto expression = Combine(Add(SymbolExpr{CellSymbol({static_cast<std::uint32_t>(i)})}, origin),
-              {graph_.ops[peer.value].origin.value});
+          const analysis::OpId read{static_cast<std::uint32_t>(i)};
+          const auto peer = *GuardedPeer(evaluation_, read);
+          const TreeOriginId guard_origin{graph_.ops[peer.value].origin.value};
+          const auto carried = CarriedBinding(read);
+          const auto expression = Combine(carried ? CarriedGuard(*carried, peer, origin, guard_origin) :
+              Add(SymbolExpr{CellSymbol(read)}, origin), guard_origin);
           forest_.operations[i] = forest_.operations[peer.value] = expression;
           return;
         }
@@ -1414,6 +1421,69 @@ class ForestBuilder {
     Require(cell && cell->value < forest_.bindings.cells.size(), Error::kBinding);
     return forest_.bindings.cells[cell->value];
   }
+  std::size_t CarriedStoreCount() {
+    const auto& carried = constants_.carried_cells;
+    if (!carried) return 0;
+    Require(carried->owner == owner_ && carried->revision == graph_.revision &&
+        carried->cfg_revision == graph_.cfg_revision && evaluation_.cells &&
+        evaluation_.cells->incoming == IncomingCells::kConditional && !carried->cells.empty(),
+        Error::kBinding);
+    Require(carried->value_key.value < names_.size() && carried->value_key.value < constants_.name_count &&
+        names_[carried->value_key.value] == u"0", Error::kConstant);
+    const auto& plan = evaluation_.cells->cells;
+    std::size_t stores = 0;
+    std::optional<CellId> previous;
+    for (const auto cell : carried->cells) {
+      Step();
+      Require((!previous || *previous < cell) && cell.value < plan.cells.size(), Error::kBinding);
+      const auto& row = plan.cells[cell.value];
+      Require(std::holds_alternative<IncomingCell>(row.storage) && row.first <= plan.accesses.size() &&
+          row.count <= plan.accesses.size() - row.first, Error::kBinding);
+      for (const auto& access : std::span(plan.accesses).subspan(row.first, row.count)) {
+        Step();
+        Require(access.operation.value < evaluation_.operations.size(), Error::kBinding);
+        // The ordinary compound update modifies the binding itself. A
+        // carried payload instead needs a separate verified read and store.
+        Require(evaluation_.operations[access.operation.value].kind != EvaluationKind::kCellUpdate,
+                Error::kUnsupportedOperation);
+        stores += access.kind == CellAccessKind::kStore;
+      }
+      previous = cell;
+    }
+    return stores;
+  }
+  std::optional<CarriedSlotBinding> CarriedBinding(analysis::OpId operation) {
+    if (!constants_.carried_cells || operation.value >= evaluation_.cells->cells.operations.size()) return {};
+    const auto cell = evaluation_.cells->cells.operations[operation.value];
+    if (!cell) return {};
+    const auto& carried = *constants_.carried_cells;
+    if (!std::binary_search(carried.cells.begin(), carried.cells.end(), *cell,
+        [&](CellId left, CellId right) { Step(); return left < right; })) return {};
+    return CarriedSlotBinding{CellSymbol(operation), carried.value_key};
+  }
+  ExprId CarriedGuard(CarriedSlotBinding binding, analysis::OpId guard,
+                      TreeOriginId read_origin, TreeOriginId guard_origin) {
+    const auto* resolved = std::get_if<std::shared_ptr<const NamedTdzConstant>>(&constants_.operations[guard.value]);
+    const auto* operation = std::get_if<analysis::ValueGuard>(&graph_.ops[guard.value].operation);
+    Require(operation && operation->name && resolved && *resolved && (*resolved)->spelling &&
+        (*resolved)->original == *operation->name && (*resolved)->name.value < constants_.text_count,
+        Error::kConstant);
+    return EmitCarriedSlotGuardedRead(binding, read_origin, (*resolved)->name, guard_origin, read_origin,
+        [&](TreeExpression expression, TreeOriginId origin) { return Add(std::move(expression), origin); });
+  }
+  ExprId CarriedStore(CarriedSlotBinding binding, analysis::OpId store, ExprId payload, TreeOriginId origin) {
+    const auto result = store.value < evaluation_.assignment_consumers.size() &&
+        evaluation_.assignment_consumers[store.value] ? CarriedStoreResult::kValue : CarriedStoreResult::kDiscarded;
+    return EmitCarriedSlotStore(binding, payload, origin, result,
+        [&](TreeExpression expression, TreeOriginId site) { return Add(std::move(expression), site); },
+        [&](DataProperty property) {
+          Step();
+          Require(forest_.properties.size() < forest_.properties.capacity(), Error::kResourceLimit);
+          const PropertyId id{static_cast<std::uint32_t>(forest_.properties.size())};
+          forest_.properties.push_back(std::move(property));
+          return id;
+        });
+  }
   ExprId Rest(const analysis::ValueOp& op,TreeOriginId origin) {
     const auto& rest=std::get<analysis::ValueObjectRest>(op.operation);
     Require(rest.keys<std::numeric_limits<std::uint32_t>::max()&&op.use_count==rest.keys+1,Error::kOwnership);
@@ -1462,16 +1532,34 @@ class ForestBuilder {
       }
       else if constexpr (std::is_same_v<T, analysis::ValueLexicalLoad>) {
         // A method's own receiver cell read as a super member receiver.
-        if (ReceiverCellLoad(graph_, evaluation_, callable_, id)) return Add(ThisExpr{owner_}, origin);
+        const auto carried = CarriedBinding(id);
+        if (ReceiverCellLoad(graph_, evaluation_, callable_, id)) {
+          Require(!carried, Error::kOwnership);
+          return Add(ThisExpr{owner_}, origin);
+        }
+        if (carried) {
+          // Unguarded payload reads must exclude Hole in the original domain.
+          // Only the checked guard branch can observe uninitialized storage.
+          Require(op.result && graph_.values[op.result->value].domain.IsLanguage(), Error::kUnsupportedOperation);
+          return EmitCarriedSlotRead(*carried, origin,
+              [&](TreeExpression expression, TreeOriginId site) { return Add(std::move(expression), site); });
+        }
         return Add(SymbolExpr{CellSymbol(id)}, origin);
       }
       else if constexpr (std::is_same_v<T, analysis::ValueLexicalStore>) {
         // A deferred first store is the binding's declaration, not a write.
         const auto& cells = evaluation_.cells;
         const auto cell = cells && id.value < cells->cells.operations.size() ? cells->cells.operations[id.value] : std::nullopt;
+        const auto carried = CarriedBinding(id);
         if (cell && cell->value < cells->deferred.size() && cells->deferred[cell->value] == id) {
+          Require(!carried, Error::kOwnership);
           forest_.initializations[id.value] = CellSymbol(id);
           return operands[0];
+        }
+        if (carried) {
+          const auto* stored = std::get_if<analysis::ValueId>(&graph_.uses[op.first_use.value].operand);
+          Require(!stored || graph_.values[stored->value].domain.IsLanguage(), Error::kUnsupportedOperation);
+          return CarriedStore(*carried, id, operands[0], origin);
         }
         return Add(AssignmentExpr{SymbolTarget{CellSymbol(id)}, operands[0]}, origin);
       }

@@ -398,7 +398,8 @@ class FamilyTrees {
         const auto parent = member.incoming->parent.value;
         Require(parent < trees.size(), FamilyTreeError::kParent);
         const auto& outer = trees[parent];
-        incoming.emplace(IncomingCaptureTree{member.incoming->cells, {outer.tree, outer.flow, outer.carried}});
+        incoming.emplace(IncomingCaptureTree{member.incoming->cells,
+            {outer.tree, outer.flow, outer.carried, outer.source_carried}});
       } else if (i == 0 && family.root_capture) {
         incoming.emplace(IncomingCaptureTree{*family.root_capture, external->source.tree,
             ClassCaptureAnchor{external->source.creation, *root}});
@@ -416,7 +417,41 @@ class FamilyTrees {
         Account(carried);
         incoming->carried = carried.rows;
       }
+      std::vector<CarriedCapture> source_carried;
+      std::vector<CellId> carried_cells;
+      std::optional<NameId> carried_value_key;
+      if (incoming && !incoming->carried.empty()) {
+        for (const auto& capture : incoming->carried) {
+          Step(1);
+          if (!PhysicalCarrier(*incoming, capture)) continue;
+          if (source_carried.empty()) {
+            Reserve(source_carried, incoming->carried.size());
+            Reserve(carried_cells, incoming->carried.size());
+          }
+          source_carried.push_back(capture);
+          carried_cells.push_back(capture.cell);
+        }
+        if (!carried_cells.empty()) {
+          // PhysicalCarrier is produced only for an explicitly admitted JS
+          // destination. This key is an intrinsic array index, not metadata.
+          auto& names = syntax.syntax.names;
+          const auto found = std::find_if(names.begin(), names.end(), [&](const auto& name) {
+            Step(1); return name == u"0";
+          });
+          Require(names.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
+          carried_value_key = NameId{static_cast<std::uint32_t>(found - names.begin())};
+          if (found == names.end()) {
+            if (names.size() == names.capacity()) {
+              Reserve(names, names.size() + 1);
+              Step(names.size());
+            }
+            const auto& key = names.emplace_back(u"0");
+            Admit(key.capacity() + 1, sizeof(char16_t));
+          }
+        }
+      }
       std::vector<analysis::GuardedRead> guarded;
+      std::vector<analysis::OpId> named_guards;
       if (phase && function.Cells()) {
         Reserve(guarded, phase->GuardedReads().reads.size());
         std::size_t occurrence = 0;
@@ -428,9 +463,25 @@ class FamilyTrees {
           const auto cell = function.Cells()->operations[pair.read.value];
           // Keep pre-existing SourceAccess and discharged Language paths byte
           // identical. A family join never fabricates this per-access proof.
-          if (occurrence < accesses.size() && accesses[occurrence].instruction == site &&
-              uses[occurrence].domain == analysis::CaptureDomain::kGuarded && cell && tdz[i][cell->value]) guarded.push_back(pair);
+          if (occurrence >= accesses.size() || accesses[occurrence].instruction != site ||
+              uses[occurrence].domain != analysis::CaptureDomain::kGuarded || !cell) continue;
+          const bool explicit_guard = std::binary_search(carried_cells.begin(), carried_cells.end(), *cell,
+              [&](CellId left, CellId right) { Step(1); return left < right; });
+          if (explicit_guard) {
+            if (named_guards.empty()) Reserve(named_guards, phase->GuardedReads().reads.size());
+            named_guards.push_back(pair.guard);
+          }
+          if (explicit_guard || tdz[i][cell->value]) guarded.push_back(pair);
         }
+      }
+      if (!named_guards.empty()) {
+        std::sort(named_guards.begin(), named_guards.end(),
+            [&](analysis::OpId left, analysis::OpId right) { Step(1); return left < right; });
+        auto resolved = ResolveNamedTdzConstants(file_, header_, index_, function.Method(), graph,
+            named_guards, syntax.operations, syntax.syntax.texts, left_);
+        if (const auto* error = std::get_if<TreeConstantError>(&resolved)) Fail(SyntaxResolutionFailure{*error});
+        if (const auto* error = std::get_if<abc::MetadataError>(&resolved)) Fail(SyntaxResolutionFailure{*error});
+        Account(std::get<NamedTdzConstantCost>(resolved));
       }
       std::optional<ClassPrototypeReads> named_prototypes;
       bool property_naming = false;
@@ -536,6 +587,8 @@ class FamilyTrees {
         Admit(q.Bytes(), 1); Step(q.Work());
       }
       auto constants = syntax.View();
+      if (carried_value_key) constants.carried_cells.emplace(CarriedExpressionCells{
+          family.Owner(member_), graph.revision, graph.cfg_revision, carried_cells, *carried_value_key});
       const NameReservations reserved{references_, family.Owner(member_), subtree_end_[i] - i};
       constants.name_reservations = &reserved;
       constants.receiver_guards = guards;
@@ -600,7 +653,7 @@ class FamilyTrees {
       Account(constructed);
       if(!class_plans.creators.empty() && class_plans.creators[i]){
         Require(constructed.flow.has_value(), FamilyTreeError::kContext);
-        const CaptureTree parent{constructed.tree, *constructed.flow, carried.rows};
+        const CaptureTree parent{constructed.tree, *constructed.flow, carried.rows, source_carried};
         auto finished=FinishDescendantClasses(file_,header_,index_,*lookup_,family,member_,*class_plans.creators[i],globals,parent,recovery_,left_);
         if(const auto* error=std::get_if<FamilyTreeFailure>(&finished))throw *error;
         Account(std::get<CreatorClassCost>(finished));
@@ -720,7 +773,7 @@ class FamilyTrees {
       if (member.incoming) cells.emplace(std::move(member.incoming->cells));
       trees.push_back({std::move(constructed.tree), std::move(flow), std::move(cells),
                        std::move(abi.abi), std::move(sources), function.Record(),
-                       std::move(carried.rows)});
+                       std::move(carried.rows), std::move(source_carried)});
     }
     auto result = Take<ConstructedFamily, FamilyError>(BuildFunctionFamily(std::move(trees), family.Owner(FileFamily::kRoot), left_));
     Account(result);
@@ -751,6 +804,47 @@ class FamilyTrees {
     return result;
   } catch (const MethodTimeout& timeout) { Fail(timeout); }
  private:
+  bool PhysicalCarrier(const IncomingCaptureTree& incoming, const CarriedCapture& capture) {
+    const auto& parent = incoming.parent;
+    const auto cells = std::span(incoming.cells.targets);
+    const auto edge = std::lower_bound(cells.begin(), cells.end(), capture.cell, [&](const auto& row, CellId cell) {
+      Step(1); return row.child < cell;
+    });
+    const auto* target = edge != cells.end() && edge->child == capture.cell
+        ? std::get_if<ParentCell>(&edge->target) : nullptr;
+    Require(target && capture.target.owner == parent.tree.owner &&
+        capture.target.symbol.value < parent.tree.symbols.size(), FamilyTreeError::kContext);
+    const auto& symbol = parent.tree.symbols[capture.target.symbol.value];
+    if (capture.target != capture.origin.binding) {
+      const auto forwarded = parent.source_carried;
+      const auto checked = std::lower_bound(forwarded.begin(), forwarded.end(), target->cell,
+          [&](const CarriedCapture& row, CellId cell) { Step(1); return row.cell < cell; });
+      if (checked == forwarded.end() || checked->cell != target->cell) return false;
+      Require(checked->origin == capture.origin && symbol.kind == BindingKind::kCapture &&
+          symbol.declaration == DeclarationKind::kLet, FamilyTreeError::kContext);
+      return true;
+    }
+    const auto& original = parent.flow.original;
+    if (!original || original->carried_slots.empty()) return false;
+    const auto checked = std::lower_bound(original->carried_slots.begin(), original->carried_slots.end(),
+        target->cell, [&](const auto& row, CellId cell) { Step(1); return row.cell < cell; });
+    if (checked == original->carried_slots.end() || checked->cell != target->cell) return false;
+    Require(original->identity == parent.tree.identity && original->method == parent.tree.method &&
+        original->value_revision == parent.tree.value_revision && original->cfg_revision == parent.tree.cfg_revision &&
+        original->cells && target->cell == capture.origin.cell && target->cell.value < original->cells->bindings.size() &&
+        checked->loop.value < parent.tree.statements.size() && checked->declaration.value < parent.tree.statements.size() &&
+        checked->pending.value < parent.tree.symbols.size() && checked->pending != capture.target.symbol,
+        FamilyTreeError::kContext);
+    const auto& binding = original->cells->bindings[target->cell.value];
+    const auto* family = std::get_if<analysis::EnvironmentId>(&binding.storage.environment);
+    const auto* declaration = std::get_if<DeclarationStmt>(&parent.tree.statements[checked->declaration.value].statement);
+    Require(declaration && declaration->symbol == capture.target.symbol &&
+        binding.binding == capture.target.symbol && binding.scope == symbol.scope &&
+        family && *family == capture.origin.family && binding.storage.slot.value == capture.origin.slot.value &&
+        symbol.kind == BindingKind::kLocal && symbol.declaration == DeclarationKind::kLet,
+        FamilyTreeError::kContext);
+    return true;
+  }
   void ReferenceNames(const FileFamily& family, bool entry, std::span<const NameReference> classes) {
     Reserve(subtree_end_, family.members.size()); subtree_end_.resize(family.members.size());
     for (std::size_t i = 0; i < family.members.size(); ++i) { Step(1); subtree_end_[i] = i + 1; }

@@ -80,6 +80,15 @@ struct OriginalCells {
   std::vector<OriginalCellBinding> bindings; // CellId indexed.
   std::vector<std::optional<OriginalCellReference>> references; // OpId indexed.
 };
+// Source-only carry storage. Populated by the independent allocation, loop
+// and use verifier. `cells->bindings[cell]` owns the captured local symbol.
+struct OriginalCarriedSlot {
+  CellId cell;
+  SymbolId pending;
+  StmtId loop;
+  StmtId declaration;
+  bool operator==(const OriginalCarriedSlot&) const = default;
+};
 struct OriginalResultDefinition {analysis::OpId operation;analysis::ValueId value;};
 struct OriginalPhiDefinition {analysis::ValueId value;analysis::IncomingKey incoming;};
 struct OriginalSavedDefinition {
@@ -301,6 +310,7 @@ struct OriginalFlow {
   std::shared_ptr<const analysis::GuardedCatchEvidence> guarded_catches;
   std::shared_ptr<const analysis::EnvironmentRenewalEvidence>
       environment_renewal;
+  std::vector<OriginalCarriedSlot> carried_slots;
   std::size_t statements=0, bindings=0;
   std::vector<OriginalExceptionRegion> exception_regions;
   std::vector<analysis::InactiveExceptionRegion> inactive_regions;
