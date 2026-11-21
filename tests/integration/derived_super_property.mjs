@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [structure, compiler] = process.argv.slice(2);
+const base = `
+export class Base {
+  constructor(mode) {
+    if (mode === 1) throw new RangeError();
+    if (mode === 2) return {token: 9};
+    this.token = 4;
+  }
+}
+`;
+const initialize = 'super(mode); this.first = [280];';
+const cases = [
+  {name: 'named_read', body: `${initialize} this.second = super.read;`},
+  {name: 'named_call', body: `${initialize} this.second = super.read(7);`},
+  {name: 'computed_read', body: `${initialize} this.second = super[1];`},
+  {name: 'named_write', body: `${initialize} super.read = 7;`},
+  {name: 'computed_write', body: `${initialize} super[1] = 7;`},
+  {name: 'aggregate_write', body: 'super(mode); super.read = [{nested: [mode]}];'},
+  {name: 'handler', body: `try { ${initialize} this.second = super.read(7); } catch (error) { throw error; }`},
+  {name: 'spread', args: '...args', body: 'super(...args); this.first = [280]; this.second = super.read(7);'},
+  {name: 'uninitialized', body: 'this.second = super.read(7); super(mode);', refused: true},
+  {name: 'unknown_key', args: 'mode, key', body: `${initialize} this.second = super[key];`, refused: true},
+  {name: 'effectful_store', args: 'mode, rhs', body: `${initialize} super.read = rhs();`, refused: true},
+  {name: 'array_spread_store', args: 'mode, input', body: 'super(mode); super.read = [...input];', refused: true},
+  {name: 'object_spread_store', args: 'mode, input', body: 'super(mode); super.read = {...input};', refused: true},
+  {name: 'object_key_store', args: 'mode, key', body: 'super(mode); super.read = {[key]: 1};', refused: true},
+  {name: 'object_prototype_store', args: 'mode, proto', body: 'super(mode); super.read = {__proto__: proto};', refused: true},
+];
+
+async function evaluate(file) {
+  const {Base, default: Child} = await import(pathToFileURL(file).href);
+  Object.defineProperty(Child.prototype, 'read', {
+    get() { throw new EvalError(); },
+    set() { throw new EvalError(); },
+  });
+  const outcomes = [];
+  for (const mode of [0, 1, 2]) {
+    for (const scenario of ['plain', 'getter', 'setter', 'method', 'uncallable']) {
+      const notes = [];
+      const failure = new SyntaxError();
+      for (const key of ['read', '1']) {
+        Object.defineProperty(Base.prototype, key, {
+          configurable: true,
+          get() {
+            notes.push(['get', key, this.token, this.first?.[0]]);
+            if (scenario === 'getter') throw failure;
+            if (scenario === 'uncallable') return 0;
+            return function (value) {
+              notes.push(['call', this.token, value]);
+              if (scenario === 'method') throw failure;
+              return this.token + value;
+            };
+          },
+          set(value) {
+            notes.push(['set', key, this.token, this.first?.[0], value]);
+            if (scenario === 'setter') throw failure;
+            this.written = value;
+          },
+        });
+      }
+      try {
+        const result = new Child(mode);
+        const {token, first, written, second} = result;
+        outcomes.push({token, first, written, second: typeof second === 'function' ? 'function' : second, notes});
+      } catch (error) {
+        outcomes.push({error: error.name, same: error === failure, notes});
+      }
+    }
+  }
+  return outcomes;
+}
+
+const temp = mkdtempSync(join(tmpdir(), 'abcd-derived-super-'));
+try {
+  for (const {name, args = 'mode', body, refused = false} of cases) {
+    const text = `${base}\nexport default class Child extends Base { constructor(${args}) { ${body} } }\n`;
+    const input = join(temp, name + '.js');
+    const original = join(temp, name + '.mjs');
+    writeFileSync(input, text);
+    writeFileSync(original, text);
+    const expected = refused ? undefined : await evaluate(original);
+    for (const level of [0, 2]) {
+      const output = join(temp, `${name}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, [
+        '--module', '--merge-abc', `--opt-level=${level}`, '--extension=js',
+        `--record-name=${name}`, `--output=${abc}`, input,
+      ]);
+      execFileSync(structure, [abc, output, '--value-source', '--language-source']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const records = manifest.records.filter(record => record.source_status !== 2);
+      assert.equal(records.length, 1, name);
+      const [record] = records;
+      const label = `${name} O${level}`;
+      assert.equal(record.source_complete, !refused, `${label} ${JSON.stringify(record.source_failure)}`);
+      if (refused) {
+        assert.equal(record.executable, false, label);
+        continue;
+      }
+      const source = join(output, record.source);
+      assert.deepEqual(await evaluate(source), expected, label);
+      if (name === 'named_call') {
+        const mutation = output + '-wrong-base.mjs';
+        const printed = readFileSync(source, 'utf8');
+        assert.match(printed, /super\.read/);
+        writeFileSync(mutation, printed.replaceAll('super.read', 'this.read'));
+        assert.notDeepEqual(await evaluate(mutation), expected, 'must detect an incorrect lookup base');
+      }
+    }
+  }
+} finally {
+  rmSync(temp, {recursive: true, force: true});
+}
