@@ -22,8 +22,9 @@
   `node --check`。Network（4421034，109 个方法）现已完整输出，
   模拟宿主模块下对 `unifyLogin` 的 28 项 Node 检查通过。Decorators
   （4372490）仍完整输出同一份 `.ets`。
-- 原生定向回归 6/6，固定编译回归 39/39。新增 `phased_array_elements` 的 default 与
-  API12 default 各完成原始与生成源码共 220 项 Node 行为观察，覆盖
+- 原生定向回归 6/6，固定编译回归 39/39。新增
+  `phased_array_elements` 的 default 与 API12 default 各完成原始与
+  生成源码共 220 项 Node 行为观察，覆盖
   读取顺序、原异常、数组身份和自有属性描述符。两种 O0 仍在 PC15
   保留有类型的投影拒绝，待统一证明跨两次纯复制和保留存储的选择值。
 - 其余 22 条中，13 条仍拒绝暂存索引字面量，7 条拒绝调用引用，
@@ -31,6 +32,11 @@
   GiftComboVM（10734398）都停在 PC96 的数组分配。两者的元素
   包含空值选择、取负和带词法捕获的函数，见 `gift-group-insns.jsonl`
   与 `gift-single-insns.jsonl`。
+- 7 处调用拒绝均保留了方法属性读取，尚缺读取与调用之间的共同顺序
+  证明。5 处的参数由构造调用产生，2 处由含数组的对象字面量产生。
+  `constructor-call.js` 和 `object-call.js` 的 DevEco 实编译探针均
+  复现调用引用拒绝。原始源码上的 Node 对照确认方法 getter 在参数前
+  读取，调用接收者保持原对象，参数抛出时跳过调用并保留原异常对象。
 - 证据在 `build/review/codex-array-continuation/`，含
   `phase-lexical-proof-comparison.json`、`fixed-phase-lexical-proof.log`、
   `native-phase-lexical-proof.log`、`network-runtime-final.log`。
