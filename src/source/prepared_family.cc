@@ -156,7 +156,8 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     FamilyDestination destination, analysis::SemanticBudget allowance,
     RecoveryMode recovery, const ParentModuleInput* root_modules,
     ClassCreator creator, const analysis::ClassMethodSites* class_sites,
-    const CaptureStorage* creator_storage, ClassRootBinding root_binding) {
+    const CaptureStorage* creator_storage, ClassRootBinding root_binding,
+    FamilyModuleInput record_modules) {
   try {
     Require(destination.strictness == Strictness::kStrict, Error::kStrictness);
     CheckPlacement(root, destination);
@@ -164,20 +165,22 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     Budget budget(allowance);
     budget.Account(sizeof(FamilyPreparation), 0);
     budget.Account(root.AllocatedBytes(), root.Work());
-    const RecordModuleContext* modules = nullptr;
-    ModuleOwnerId module_owner{};
-    if (destination.globals && destination.globals->module_enclosure) {
-      const auto& enclosure = *destination.globals->module_enclosure;
+    const auto* enclosure = destination.globals ? destination.globals->module_enclosure : nullptr;
+    const auto* modules = enclosure ? &enclosure->Context() : record_modules.context;
+    const auto module_owner = enclosure ? enclosure->Owner() : record_modules.owner;
+    if (modules) {
       Require(root.Position().value < index.methods.size(), Error::kModules);
       const auto record = index.methods[root.Position().value].owner_offset;
-      Require(enclosure.Identity() == root.Identity() && enclosure.Context().record() == record &&
-          enclosure.Context().ForOwner(file, record), Error::kModules);
-      modules = &enclosure.Context(); module_owner = enclosure.Owner();
+      const auto module = modules->ForOwner(file, record);
+      Require(module && (!enclosure || enclosure->Identity() == root.Identity()), Error::kModules);
+      if (enclosure && record_modules.context)
+        Require(record_modules.owner == module_owner &&
+            record_modules.context->ForOwner(file, record) == module, Error::kModules);
     }
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, sites, root.Position(), root.Identity(),
         budget.Left(), modules, &root, module_owner, FamilyClassMode::kReject, root_modules, destination.first_owner,
         creator, class_sites, creator_storage, root_binding,
-        modules && destination.globals ? destination.globals->family_destination : FamilySourceDestination::kUnspecified);
+        enclosure ? destination.globals->family_destination : FamilySourceDestination::kUnspecified);
     if (auto* failed = std::get_if<FamilyFileFailure>(&read)) {
       if (auto* phase = std::get_if<PhasedFileFailure>(&failed->cause))
         if (auto* input = std::get_if<PhasedInputFailure>(phase)) {

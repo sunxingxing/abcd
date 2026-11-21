@@ -48,7 +48,8 @@ class FamilyPreparation {
       const ParentModuleInput*, ClassCreator,
       const analysis::ClassMethodSites* = nullptr,
       const CaptureStorage* creator_storage = nullptr,
-      ClassRootBinding root_binding = ClassRootBinding::kBind);
+      ClassRootBinding root_binding = ClassRootBinding::kBind,
+      FamilyModuleInput record_modules = {});
   std::variant<FamilyCellCost, FamilyPrepareFailure> BindCreator(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, ClassCreator, const CaptureStorage*,

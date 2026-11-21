@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-engine, fixtures, output = sys.argv[1:]
+engine, fixtures, output, compiler = sys.argv[1:]
 fixtures, output = Path(fixtures).resolve(), Path(output).resolve()
 output.mkdir(parents=True, exist_ok=True)
 published = ("self", "outer", "branches", "constructor_throw", "reentry", "accessors",
@@ -83,3 +83,39 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
         assert evidence["recovery"]["projection"] == refused[name]
         assert not record["source_complete"] and not record["executable"]
         print(name, "kRecoveryGate", refused[name], flush=True)
+
+    member_source = Path(scratch) / "member_iterator.mjs"
+    member_source.write_text((fixtures / "member_iterator.js").read_text())
+    member_runner = r'''
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+const {Tracker} = await import(pathToFileURL(process.argv[1]));
+const log = [];
+Tracker.visit(item => log.push(item));
+const fail = new Error('callback');
+Tracker.tracked = {
+  [Symbol.iterator]() {
+    log.push('acquire');
+    return {
+      next() { log.push('next'); return {value: 11, done: false}; },
+      return() { log.push('close'); throw new Error('close'); }
+    };
+  }
+};
+assert.throws(() => Tracker.visit(item => { log.push(item); throw fail; }), error => error === fail);
+assert.deepEqual(log, [7, 9, 'acquire', 'next', 11, 'close']);
+'''
+    for level in (0, 2):
+        abc = Path(scratch) / f"member_iterator_O{level}.abc"
+        subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
+                        "--extension=js", "--record-name=member_iterator", f"--output={abc}",
+                        str(fixtures / "member_iterator.js")], check=True)
+        destination = abc.with_suffix("")
+        subprocess.run([engine, str(abc), str(destination), "--value-source", "--language-source"],
+                       check=True, capture_output=True, text=True)
+        manifest = json.loads((destination / "manifest.json").read_text())
+        record, = [r for r in manifest["records"] if r.get("source_status") in (0, 3)]
+        assert record["source_complete"], (level, record.get("source_failure"))
+        for source in (member_source, destination / record["source"]):
+            subprocess.run(["node", "--input-type=module", "-e", member_runner, str(source)], check=True)
+        print(f"member iterator O{level}, normal iteration and throwing close", flush=True)

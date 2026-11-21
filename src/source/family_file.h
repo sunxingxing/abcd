@@ -15,6 +15,12 @@
 
 namespace abcd::source {
 enum class ClassTreeError : std::uint8_t;
+// Record-owned analysis input. Native source placement still needs a checked
+// destination enclosure.
+struct FamilyModuleInput {
+  const RecordModuleContext* context = nullptr;
+  ModuleOwnerId owner{};
+};
 struct FamilyCreation {
   FamilyId parent;
   analysis::InstructionId site;
