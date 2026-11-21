@@ -4,11 +4,13 @@
 
 #include <new>
 #include <stdexcept>
-#include "phase_corridor.h"
 #include "checked_read_event.h"
+#include "exception_copy_emission.h"
+#include "literal_event_view.h"
+#include "literal_field_forest.h"
 #include "logical_evaluation.h"
 #include "phase_composition.h"
-#include "literal_field_forest.h"
+#include "phase_corridor.h"
 
 namespace abcd::source {
 namespace {
@@ -47,12 +49,77 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan, P
   }
   return roots;
 }
+// The allocation can be nonthrowing while the original definitions or
+// operands it owns throw. Use their dispatch, not an invented throw on the
+// allocation. A mixed source tree has no single movable catch signature.
+struct LiteralCatch {
+  std::optional<OpId> thrower;
+  bool uniform = true;
+};
+class ExpressionCatches {
+ public:
+  ExpressionCatches(const ValueProgram& graph, const EvaluationPlan& plan,
+      PhaseCorridors& corridors, PhaseBudget& budget)
+      : graph_(graph), plan_(plan), corridors_(corridors) {
+    if (!plan.literals) return;
+    bool native = ArrayInitializations(plan) != nullptr;
+    for (const auto& object : plan.literals->objects) {
+      budget.Step(); native |= object.form == LiteralForm::kExpression;
+    }
+    if (!native) return;
+    TreeCheckBudget census(budget.Remaining());
+    const auto events = BuildLiteralEventView(graph, *plan.literals, census);
+    budget.Charge(census.Bytes(), census.Work());
+    for (const auto& event : events.events) {
+      budget.Step();
+      if (!event || !event->exception_exit) continue;
+      if (literals_.empty()) {
+        budget.Array(literals_, graph.ops.size());
+        // Intern once: a large representative snapshot must not be scanned
+        // again for every member or later consumer of its initializer.
+        if (plan.exceptions && !plan.exceptions->slots.empty()) {
+          TreeCheckBudget copies(budget.Remaining());
+          snapshots_ = IndexExceptionSnapshots(graph, plan, copies);
+          budget.Charge(copies.Bytes(), copies.Work());
+        }
+      }
+      auto& signature = literals_[event->allocation.value];
+      if (!signature.thrower) signature.thrower = event->operation;
+      else if (signature.uniform)
+        signature.uniform = SameThrowState(*signature.thrower, event->operation);
+    }
+  }
+  bool MayThrow(OpId op) const {
+    return LiteralThrower(op).has_value() || EvaluationMayThrow(graph_, plan_, op);
+  }
+  bool SameCatch(OpId producer, OpId consumer) const {
+    const auto from = LiteralThrower(producer), to = LiteralThrower(consumer);
+    if ((from && !literals_[producer.value].uniform) || (to && !literals_[consumer.value].uniform)) return false;
+    if (!from && !to) return corridors_.SameCatch(producer, consumer);
+    return SameThrowState(from.value_or(EvaluationThrowSite(plan_, producer)),
+                          to.value_or(EvaluationThrowSite(plan_, consumer)));
+  }
+ private:
+  bool SameThrowState(OpId producer, OpId consumer) const {
+    return corridors_.SameDispatch(producer, consumer) &&
+        (snapshots_.empty() || snapshots_[producer.value] == snapshots_[consumer.value]);
+  }
+  std::optional<OpId> LiteralThrower(OpId op) const {
+    return literals_.empty() ? std::nullopt : literals_[op.value].thrower;
+  }
+  const ValueProgram& graph_;
+  const EvaluationPlan& plan_;
+  PhaseCorridors& corridors_;
+  std::vector<LiteralCatch> literals_;
+  std::vector<std::optional<std::uint32_t>> snapshots_;
+};
 struct RetryPartition {
   std::span<const OpId> roots;
   std::span<const std::uint8_t> rejected;
 };
 void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& corridors,
-    std::vector<EffectInterval>& intervals, PhaseBudget& budget, const RetryPartition* retry = nullptr) {
+    const ExpressionCatches& catches, std::vector<EffectInterval>& intervals, PhaseBudget& budget,
+    const RetryPartition* retry = nullptr) {
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
     if (retry && !retry->rejected[retry->roots[i].value]) continue;
@@ -91,8 +158,8 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
       // its root's catch signature by induction; require the same signature at
       // each new parent. Pure roots lacking dispatch evidence keep snapshots.
       // Single-use producers bound these comparisons by original copy volume.
-      if (retry && child.count && EvaluationMayThrow(graph, plan, *producer) &&
-          !corridors.SameCatch(*producer, id)) continue;
+      if (retry && child.count && catches.MayThrow(*producer) &&
+          !catches.SameCatch(*producer, id)) continue;
       Require(child.count <= expected, Error::kInvalidGraph);
       expected -= child.count; intervals[i].count += child.count;
       plan.operations[producer->value] = {EvaluationKind::kInline, use, {}};
@@ -117,6 +184,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     if (plan.flow != EvaluationFlow::kPhased) return PhaseEvaluationCost{};
     PhaseBudget budget(allowance);
     PhaseCorridors corridors(graph, plan, budget);
+    const ExpressionCatches catches(graph, plan, corridors, budget);
     std::vector<EffectInterval> intervals;
     std::vector<OpEvaluation> original;
     budget.Array(intervals, graph.ops.size());
@@ -124,7 +192,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); original[i] = plan.operations[i];
     }
-    Schedule(graph, plan, corridors, intervals, budget);
+    Schedule(graph, plan, corridors, catches, intervals, budget);
     const auto roots = Roots(graph, plan, budget);
     std::vector<std::uint8_t> rejected;
     budget.Array(rejected, graph.ops.size());
@@ -133,8 +201,8 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
       if (plan.operations[i].kind == EvaluationKind::kInline &&
           PhaseCorridors::Event(graph.ops[i], plan.operations[i]) &&
           (std::holds_alternative<ValueBranch>(graph.ops[roots[i].value].operation) ||
-           (EvaluationMayThrow(graph, plan, OpId{static_cast<std::uint32_t>(i)}) &&
-            !corridors.SameCatch(id, roots[i])))) rejected[roots[i].value] = 1;
+           (catches.MayThrow(id) &&
+            !catches.SameCatch(id, roots[i])))) rejected[roots[i].value] = 1;
     }
     // Restore only rejected trees, then partition them in one constrained pass.
     // Accepted trees remain untouched. No fixed-point retry or ancestor walks;
@@ -143,8 +211,12 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
       budget.Step(); if (rejected[roots[i].value]) plan.operations[i] = original[i];
     }
     const RetryPartition retry{roots, rejected};
-    Schedule(graph, plan, corridors, intervals, budget, &retry);
+    Schedule(graph, plan, corridors, catches, intervals, budget, &retry);
     return budget.Cost();
+  } catch (TreeStructureError error) {
+    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+  } catch (LiteralEventError) {
+    return Error::kOwnership;
   } catch (const EvaluationFailure& error) { return error;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -164,6 +236,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
     const auto in_composition = [&](std::size_t op) { return !composed.empty() && composed[op]; };
     PhaseBudget budget(selected_budget.Remaining());
     PhaseCorridors corridors(graph, plan, budget);
+    const ExpressionCatches catches(graph, plan, corridors, budget);
     const auto roots = Roots(graph, plan, budget);
     std::vector<EffectInterval> intervals;
     std::vector<std::uint8_t> consumed;
@@ -208,20 +281,21 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
       }
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step();
+      budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
       if (!(plan.operations[i].kind != EvaluationKind::kInline || consumed[i] || in_composition(i) ||
-          CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(i)})))
-        throw EvaluationFailure{Error::kOwnership, EvaluationAt(graph, plan, OpId{static_cast<std::uint32_t>(i)}, EvaluationObligation::kPhaseConsumption)};
+          CrossLogicalInline(graph, plan, id)))
+        throw EvaluationFailure{Error::kOwnership, EvaluationAt(graph, plan, id, EvaluationObligation::kPhaseConsumption)};
       if (plan.operations[i].kind == EvaluationKind::kInline && !in_composition(i) &&
-          !CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(i)}) &&
-          PhaseCorridors::Event(graph.ops[i], plan.operations[i]) &&
-          EvaluationMayThrow(graph, plan, OpId{static_cast<std::uint32_t>(i)}))
-        Require(corridors.SameCatch(OpId{static_cast<std::uint32_t>(i)}, roots[i]), Error::kOrder);
+          !CrossLogicalInline(graph, plan, id) &&
+          PhaseCorridors::Event(graph.ops[i], plan.operations[i]) && catches.MayThrow(id))
+        Require(catches.SameCatch(id, roots[i]), Error::kOrder);
     }
     const auto cost = budget.Cost();
     return PhaseEvaluationCost{selected_budget.Bytes() + cost.bytes, selected_budget.Work() + cost.work};
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+  } catch (LiteralEventError) {
+    return Error::kOwnership;
   } catch (const EvaluationFailure& error) { return error;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

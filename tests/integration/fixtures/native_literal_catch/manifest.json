@@ -1,0 +1,33 @@
+{
+  "compiler": "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "commands": [
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--extension=js",
+      "--record-name=literal_catch",
+      "--source-file=literal_catch.js",
+      "--opt-level=0",
+      "--output=tests/integration/fixtures/native_literal_catch/literal_catch-O0.abc",
+      "tests/integration/fixtures/native_literal_catch/literal_catch.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--extension=js",
+      "--record-name=literal_catch",
+      "--source-file=literal_catch.js",
+      "--opt-level=2",
+      "--output=tests/integration/fixtures/native_literal_catch/literal_catch-O2.abc",
+      "tests/integration/fixtures/native_literal_catch/literal_catch.js"
+    ]
+  ],
+  "sha256": {
+    "literal_catch-O0.abc": "6433354154c50f7c9c5db7cfe6d567a7ecb314beec1567c2b0e0c63ae08a0687",
+    "literal_catch-O2.abc": "d0e153c63d14911a2753fd08443aa4c4fa35c0f300b474337b9a27d013772668",
+    "literal_catch.js": "7f0a31098a29ce34e99e2a2cdd28c6c85548440dc353448af719ba2cff9dca4c"
+  }
+}
