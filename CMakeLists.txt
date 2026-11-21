@@ -3159,6 +3159,18 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/file_await_finally.mjs $<TARGET_FILE:loop_closure_file_test> --suspending)
     add_test(NAME file_await_finally_reuse_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/file_await_finally.mjs $<TARGET_FILE:loop_closure_file_test> --reuse)
+    if(ABCD_BUILD_TOOLS)
+      foreach(suspension_case IN ITEMS await await_catch generator generator_finally async_generator_finally)
+        foreach(optimization IN ITEMS 0 2)
+          set(suspension_test shared_suspension_${suspension_case}_O${optimization})
+          add_test(NAME ${suspension_test} COMMAND ${ABCD_NODE_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_suspension.mjs
+            $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/shared_suspension
+            ${suspension_case} ${optimization})
+          set_tests_properties(${suspension_test} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+        endforeach()
+      endforeach()
+    endif()
     add_test(NAME phased_method_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_method.mjs
       $<TARGET_FILE:class_tree_context_test>)
