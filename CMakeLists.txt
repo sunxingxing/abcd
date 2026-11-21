@@ -3647,6 +3647,24 @@ if(BUILD_TESTING)
       add_test(NAME shared_follow_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_follow.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/shared_follow)
+      foreach(scenario IN ITEMS loopRoutes taggedLoops iteratorFinally whenCallback iterationCapture)
+        foreach(optimization IN ITEMS 0 2)
+          set(test_name "shared_continuation_${scenario}_O${optimization}_test")
+          add_test(NAME ${test_name} COMMAND ${ABCD_NODE_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_continuation_matrix.mjs
+            $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/shared_continuation
+            ${scenario} ${optimization})
+          set_tests_properties(${test_name} PROPERTIES SKIP_RETURN_CODE 77)
+        endforeach()
+      endforeach()
+      set(arkui_sample "${CMAKE_CURRENT_SOURCE_DIR}/samples/abc_with_code/pasteboard")
+      if(EXISTS "${arkui_sample}/modules.abc" AND
+         EXISTS "${arkui_sample}/pasteboard_src/src/main/ets/pages/ProgressBar.ts")
+        add_test(NAME shared_continuation_arkui_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_continuation_arkui.mjs
+          $<TARGET_FILE:abc_structure> "${arkui_sample}/modules.abc"
+          "${arkui_sample}/pasteboard_src/src/main/ets/pages/ProgressBar.ts")
+      endif()
       add_test(NAME switch_optional_record_cli_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/switch_optional_record.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR})

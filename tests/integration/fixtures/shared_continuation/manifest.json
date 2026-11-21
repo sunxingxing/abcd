@@ -1,0 +1,192 @@
+{
+  "compiler": "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "flags": [
+    "--module",
+    "--merge-abc",
+    "--extension=js"
+  ],
+  "scenarios": {
+    "iterationCapture": {
+      "source_sha256": "be353103ae30dde9ce867c67ca7d1b67b3a9f6e3eed60ae59eba92452f827882",
+      "fixtures": [
+        {
+          "optimization": 0,
+          "sha256": "e3fa941e89d0505bb1f4b162f586d06220901445ac65a6ccca06d78e3361bc61",
+          "entity": 315,
+          "unproved": {
+            "method": 507,
+            "pc": 248,
+            "causes": [
+              {
+                "domain": "abcd::source::PhasedMethodError",
+                "value": 2
+              },
+              {
+                "domain": "abcd::analysis::EnvironmentFlowError",
+                "value": 4
+              },
+              {
+                "domain": "abcd::analysis::EnvironmentRenewalError",
+                "value": 11
+              }
+            ]
+          }
+        },
+        {
+          "optimization": 2,
+          "sha256": "36fcf04dbc7e0b3dacf687fc08fea32542df81fa0e32d3d144e1c935f5ae9451",
+          "entity": 315,
+          "unproved": {
+            "method": 507,
+            "pc": 206,
+            "causes": [
+              {
+                "domain": "abcd::source::PhasedMethodError",
+                "value": 2
+              },
+              {
+                "domain": "abcd::analysis::EnvironmentFlowError",
+                "value": 4
+              },
+              {
+                "domain": "abcd::analysis::EnvironmentRenewalError",
+                "value": 11
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "iteratorFinally": {
+      "source_sha256": "0a11a496f8f076ac7751465fabf569e52c79c2d771eeb793a7f3ee7ca805d9e5",
+      "fixtures": [
+        {
+          "optimization": 0,
+          "sha256": "f928a3b4970cae5d94f73a00a4116b0b2fa53841231215b41e20b3a4e02199f1",
+          "entity": 315,
+          "unproved": {
+            "method": 450,
+            "pc": 156,
+            "causes": [
+              {
+                "domain": "abcd::source::PhasedMethodError",
+                "value": 6
+              },
+              {
+                "domain": "abcd::source::ExceptionControlError",
+                "value": 4
+              },
+              {
+                "domain": "abcd::source::CompletionPortError",
+                "value": 7
+              },
+              {
+                "domain": "abcd::source::CloseCompletionError",
+                "value": 4
+              },
+              {
+                "domain": "abcd::source::CloseEntryError",
+                "value": 4
+              }
+            ]
+          }
+        },
+        {
+          "optimization": 2,
+          "sha256": "b84961ec89189962a8ada7703bc3ac47025379905e41ad3efdd3e3ad852f387b",
+          "entity": 315,
+          "unproved": {
+            "method": 450,
+            "pc": 681,
+            "causes": [
+              {
+                "domain": "abcd::source::PhasedMethodError",
+                "value": 6
+              },
+              {
+                "domain": "abcd::source::ExceptionControlError",
+                "value": 4
+              },
+              {
+                "domain": "abcd::source::CompletionPortError",
+                "value": 7
+              },
+              {
+                "domain": "abcd::source::CloseCompletionError",
+                "value": 4
+              },
+              {
+                "domain": "abcd::source::CloseEntryError",
+                "value": 4
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "loopRoutes": {
+      "source_sha256": "c3e140c077a02e33fc97f95243656b80a3d8028029cd7e87baa7d243c5864fc9",
+      "fixtures": [
+        {
+          "optimization": 0,
+          "sha256": "f83484a1f494db6d9c63b8b32ff1a3b739cb7d34de60448d4afb01f853e45af0",
+          "entity": 319
+        },
+        {
+          "optimization": 2,
+          "sha256": "675b61137e61dace29bec16cd02875dcc1d789a0ec5c118e6fc434e23b9d838b",
+          "entity": 319
+        }
+      ]
+    },
+    "taggedLoops": {
+      "source_sha256": "3e8460216b57569edb7a381667d5a13156066412d6e330a6cbec197846ab557f",
+      "fixtures": [
+        {
+          "optimization": 0,
+          "sha256": "8d044725748c9964332876b438666f3e413c3851fcc6a815963135ef7e2648a3",
+          "entity": 291,
+          "unproved": {
+            "method": 422,
+            "causes": [
+              {
+                "domain": "abcd::source::ControlError",
+                "value": 8
+              }
+            ]
+          }
+        },
+        {
+          "optimization": 2,
+          "sha256": "21ee382246a1a919f2f91f5d8c0d10631f06067ba1093272a4dd5d34808a1dab",
+          "entity": 291,
+          "unproved": {
+            "method": 422,
+            "causes": [
+              {
+                "domain": "abcd::source::ControlError",
+                "value": 8
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "whenCallback": {
+      "source_sha256": "be869e2f3d9add90a32dc085cc9beb07ccb9d40e56cf41bb688000f19cc4037b",
+      "fixtures": [
+        {
+          "optimization": 0,
+          "sha256": "3c620a864f3c58f94fedcfc58ee45d18b85a6a6104c1cff06f13516376f15932",
+          "entity": 311
+        },
+        {
+          "optimization": 2,
+          "sha256": "c1974b62a4e63499b1686a9bf3cef7428e0f699ce9b945e6cbaafd466e2f877f",
+          "entity": 311
+        }
+      ]
+    }
+  }
+}

@@ -196,6 +196,16 @@
   条完整，9 条跳过，2 条仍拒绝。此前完整的 227 条源码与两种位置表逐字节
   一致，222 份 mjs 通过语法检查。证据见
   `record-order-first239-after149-comparison.json`。
+- 共享续接矩阵新增 O0/O2 独立运行的多层汇合与边值、带标签内外层转移、
+  迭代器关闭与 finally、逐轮闭包和延迟回调。前两类可发布的样例
+  （`loopRoutes`、`whenCallback`）共通过 408 组生成源码行为对照。
+  Pasteboard 配对 ABC 的 `ProgressBar.initialRender` 通过 12 组 ArkUI
+  事件替身对照。带标签转移、关闭与逐轮创建各两组严格复现
+  `kLoopExits`、`CloseEntryError::kContinuation` 或
+  `EnvironmentRenewalError::kSourceScope`，CTest 明确跳过这六组。
+  其余七项（含既有测试）通过。证据见
+  `hidden-shared-continuations/matrix-main.log`。统一原始转移归属的
+  接入方式见 [共享续接](shared-continuations.md)。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
