@@ -1156,6 +1156,27 @@
   异常和静态属性提交后才能发布。见 `ordered-720-759/` 下的
   `nested-class-ast759-comparison.json` 和 `741-static-draft-ctest.log`。
 
+### 嵌套类存储绑定和外层源码作用域
+
+- 读取到源码绑定之间原先只保留直接函数族。现在延迟类保留同一批已读的嵌套
+  计划与实际创建边。先自内向外合并捕获需求，再用公共 `BindCreatorClasses`
+  按每个成员的直接创建者绑定并复核根存储，读取阶段据已保留的证明交给源码
+  绑定。保持图、作用域证明和语法所有者分开，未附着后代布局的输入仍拒绝构树。
+- 第 741 条 `AltBeacon` 已走到实际 `FinishCreatorClasses`，通过初始化器草稿
+  与外层 `ClassExpr` 的对应检查，建立类内作用域证书。该步骤同样适用于同级
+  多类、多级创建、计算访问器和外层绑定转发。已初始化外部绑定的 O0/O2 探针
+  均绑定正确外部符号。相反，初始化前的读在 Node 抛出 `ReferenceError`，两份
+  ABC 均保持 `kCaptureEnclosure`。嵌套类自身带静态初始化的额外调用仍待证明。
+- O0/O2 共验证 14 份初始化器草稿和外层绑定、2 份 TDZ 拒绝、2 份额外静态
+  初始化拒绝，20 项定向 CTest 通过。另对普通类方法创建捕获外层类名的内层类
+  做 O0/O2 探针，两份均在 `kClassCaptureRequirements` 停止。该路线也需要
+  在成员构树前交付后代需求与所有者范围，见 `741-static-class-matrix/` 的
+  `direct-member-class-O0` 和 `direct-member-class-O2`。
+- Release 前 759 条仍有 711 份完整源码，清单、已有源码及两类位置文件逐字节
+  一致。当前还需给成员树分配最终所有者，并在各自捕获完成后验证类及静态属性
+  的发射。证据见 `ordered-720-759/` 的 `741-nested-scope-seal-lldb.log`、
+  `nested-class-enclosure759-comparison.json` 和 `741-nested-enclosure-ctest.log`。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的

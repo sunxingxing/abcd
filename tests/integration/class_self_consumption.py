@@ -158,6 +158,16 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
           static First = class { build() { return new Outer(); } };
           static Second = class { build() { return Outer; } };
         }""", 6, 3, 0, 2),
+        "outer_input": ("""const outside = Symbol('outside');
+        export default class Outer {
+          static first = outside;
+          static Builder = class { build() { return [Outer, outside]; } };
+        }""", 4, 2, 2, 1),
+        "outer_before_init": ("""export default class Outer {
+          static first = outside;
+          static Builder = class { build() { return [Outer, outside]; } };
+        }
+        const outside = Symbol('outside');""", 4, 2, 2, 1),
         "nested_static": ("""export default class Outer {
           static Builder = class {
             static capture = Outer;
@@ -168,6 +178,13 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
     for name, (source, owners, inner, outer, reads) in nested_inputs.items():
         specimen = Path(scratch) / f"nested_{name}.js"
         specimen.write_text(source)
+        if name == "outer_before_init":
+            original = specimen.with_suffix(".mjs")
+            original.write_text(source)
+            result = subprocess.run(["node", "--input-type=module", "-e", runner,
+                                     str(original), "false", "plain"], check=True,
+                                    capture_output=True, text=True)
+            assert json.loads(result.stdout) == {"value": {"error": "ReferenceError"}, "log": []}
         for level in (0, 2):
             abc = Path(scratch) / f"nested_{name}_O{level}.abc"
             subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
@@ -188,6 +205,8 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
             assert evidence["scope_view"] == {"status": 1, "owners": owners, "references": reads,
                                               "inner": inner, "outer": outer, "public_commits": 1}, evidence
             assert evidence["syntax_owners"] == 1, evidence  # Verified initializer draft
-            assert evidence["recovery"]["projection"] == 2, evidence  # ClassCompletion
+            projection = 0 if name == "outer_before_init" else 2  # CaptureEnclosure or ClassCompletion
+            assert evidence["recovery"]["projection"] == projection, evidence
             assert evidence["recovery"]["location"]["method"] == evidence["initializer"], evidence
+            assert evidence.get("bound_outer", 0) == (1 if name in ("distinct", "outer_input") else 0), evidence
             print(f"nested class {name} O{level}, verified initializer draft and capture scope", flush=True)

@@ -1,9 +1,18 @@
 #ifndef ABCD_SOURCE_CLASS_SELF_DEFERRED_H_
 #define ABCD_SOURCE_CLASS_SELF_DEFERRED_H_
 #include "class_tree.h"
+#include "creator_classes.h"
 #include "family_file.h"
 
 namespace abcd::source {
+// The nested roots and creator views borrow stable graphs and bodies from the
+// retained families and heap-owned plans. The direct roots are reconstructed
+// after the surrounding preparation moves.
+struct ClassSelfNestedFamilies {
+  std::vector<std::unique_ptr<CreatorClasses>> plans;
+  std::vector<ClassSelfNestedCreator> creators;
+  std::vector<ClassSelfFamilyInput> roots;
+};
 // The early reader has no creator syntax. Retain its sealed ORIGINAL inputs
 // until the common class preparation has the actual CaptureTree. Retained
 // families retain raw evidence until enclosure. A creator can move between
@@ -18,6 +27,7 @@ struct ClassSelfDeferred {
   ClassInitializerTreeDraft initializer;
   EvaluationPlan evaluation;
   ClassSelfInitializationDiagnostic diagnostic;
+  ClassSelfNestedFamilies nested;
   std::vector<ClassSelfOuterBinding> bindings;
   std::optional<TreeFlow> flow;
   ClassSelfInitializationCost enclosure_cost;

@@ -36,7 +36,7 @@ struct DeferredAllocator {
 
 // An explicit occurrence walk over the already read ordinary families and
 // their class-member edges. Visit members before returning their free-cell
-// requirements to the creator. No source tree can consume this inventory.
+// requirements to the creator. Retain the same prepared graphs for enclosure.
 class ClassFamilyInputs {
  public:
   ClassFamilyInputs(const corpus::AbcFile& file, const abc::Header& header,
@@ -58,12 +58,12 @@ class ClassFamilyInputs {
       Add(*member, {});
     }
     next_owner_ = members.next_owner;
-    const auto roots = inputs_.size();
+    direct_roots_ = inputs_.size();
     struct Frame { std::uint32_t family; std::size_t first, end; bool entered = false; };
     std::vector<Frame> stack;
     std::set<std::uint32_t, std::less<>, DeferredAllocator<std::uint32_t>> active(
         std::less<>{}, DeferredAllocator<std::uint32_t>{budget_});
-    for (std::size_t root = 0; root < roots; ++root) {
+    for (std::size_t root = 0; root < direct_roots_; ++root) {
       Step(); Append(stack, Frame{static_cast<std::uint32_t>(root), 0, 0});
       while (!stack.empty()) {
         Step();
@@ -108,6 +108,35 @@ class ClassFamilyInputs {
     return inputs_;
   }
   std::span<const ClassSelfNestedCreator> Creators() const { return creators_; }
+  ClassSelfNestedFamilies BindNested() {
+    ClassSelfNestedFamilies nested;
+    // Bottom-up demand rebinding is complete. Bind each root in the graph
+    // that actually created it, even when the root itself creates classes.
+    for (auto& checked : creators_) {
+      Step();
+      const auto [family, member] = checked.Key();
+      const auto& function = inputs_[family].family.members[member].function;
+      const auto creator = function.Phase() ? ClassCreator{*function.Phase()}
+                                            : ClassCreator{function.Normal()};
+      auto& plan = *checked.plan_;
+      failure_.location = OperationLocation(checked.Graph(), plan.tasks.front().operation, creator.Method());
+      const auto cost = Take<CreatorClassCost>(BindCreatorClasses(
+          file_, header_, index_, lookup_, creator, function.Storage(), plan, budget_));
+      Admit(cost.allocated_bytes, 1);
+      Step(cost.work);
+    }
+    const auto count = inputs_.size() - direct_roots_;
+    Admit(count, sizeof(ClassSelfFamilyInput));
+    nested.roots.reserve(count);
+    Admit(nested.roots.capacity() - count, sizeof(ClassSelfFamilyInput));
+    for (auto i = direct_roots_; i < inputs_.size(); ++i) {
+      Step();
+      nested.roots.push_back(inputs_[i]);
+    }
+    nested.plans = std::move(plans_);
+    nested.creators = std::move(creators_);
+    return nested;
+  }
 
  private:
   using Error = ClassSelfInitializationError;
@@ -195,6 +224,7 @@ class ClassFamilyInputs {
   std::vector<ClassSelfNestedCreator> creators_;
   std::vector<ClassSelfFamilyInput> inputs_;
   std::vector<FamilyPreparation*> preparations_;
+  std::size_t direct_roots_ = 0;
   std::uint64_t next_owner_ = 0;
 };
 static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
@@ -377,28 +407,9 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
               auto& draft = std::get<ClassSelfClassDraft>(built);
               admit(draft.allocated_bytes);
               step(draft.work);
-              if (!evidence.nested_roots.empty()) {
-                // The checked initializer draft represents creation, but the
-                // nested class bodies still need their final capture owners.
-                const auto& edge = evidence.nested_roots.front().parent;
-                const auto& function = families[edge.family].family.members[edge.member].function;
-                auto recovery = failure;
-                recovery.kind = Error::kRecoveryGate;
-                recovery.projection = ClassSelfInitializationFailure::Projection::kClassCompletion;
-                recovery.location = OperationLocation(function.Graph(), edge.owner, function.Method());
-                recovery.allocation = evidence.allocation;
-                recovery.store = evidence.store;
-                recovery.slot = evidence.slot;
-                result.recovery = recovery;
-                result.syntax_owners = 1;
-                result.scope_view = scope;
-                return result;
-              }
-              if (normal) normal->self_order.emplace(std::move(draft.order));
-              else phased->SetSelfOrder(std::move(draft.order));
               const auto& tree = draft.initializer.tree;
-              result.syntax_owners =
-                  static_cast<std::uint32_t>(members->next_owner);
+              const bool nested = !evidence.nested_roots.empty();
+              result.syntax_owners = nested ? 1 : static_cast<std::uint32_t>(members->next_owner);
               for (const auto& expression : tree.expressions) {
                 step(1);
                 const auto* ref =
@@ -432,6 +443,12 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
                             kClassInitializationPorts
                       : ClassSelfInitializationFailure::Projection::
                             kCaptureEnclosure;
+              if (nested) {
+                const auto& edge = evidence.nested_roots.front().parent;
+                const auto& function = families[edge.family].family.members[edge.member].function;
+                recovery.projection = ClassSelfInitializationFailure::Projection::kClassCompletion;
+                recovery.location = OperationLocation(function.Graph(), edge.owner, function.Method());
+              }
               result.recovery = recovery;
               // A retained class is available after StaticInitialize even
               // when a different value (e.g. a method result) is exported. The
@@ -442,7 +459,9 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
                 completed |= port.kind == ClassSelfPortKind::kCompletedClass;
               }
               result.scope_view = scope;
-              if ((scope.public_commits || completed) && !parent.Self()) {
+              const bool retain = (scope.public_commits || completed) && !parent.Self();
+              if (retain) {
+                auto nested_families = owned.BindNested();
                 auto deferred = std::allocate_shared<ClassSelfDeferred>(
                     DeferredAllocator<ClassSelfDeferred>{budget},
                     std::move(std::get<FunctionContext>(loaded)),
@@ -450,11 +469,15 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
                     std::move(std::get<ClassSelfInitializationProof>(derived)),
                     std::move(std::get<ClassSelfScopeProof>(scoped)),
                     std::move(draft.initializer), std::move(draft.evaluation),
-                    result);
+                    result, std::move(nested_families));
                 deferred->allocated_bytes = initial.bytes - budget.bytes;
                 deferred->work = initial.work - budget.work;
                 if (normal) normal->class_self = std::move(deferred);
                 else phased->SetSelf(std::move(deferred));
+              }
+              if (!nested || retain) {
+                if (normal) normal->self_order.emplace(std::move(draft.order));
+                else phased->SetSelfOrder(std::move(draft.order));
               }
             }
           }

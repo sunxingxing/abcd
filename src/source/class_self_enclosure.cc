@@ -61,13 +61,17 @@ class Quota {
 std::vector<ClassSelfFamilyInput> Families(const ClassSelfDeferred& p,
                                            Quota& q) {
   std::vector<ClassSelfFamilyInput> result;
-  q.Reserve(result, p.members.bodies.size() + 1);
+  q.Reserve(result, p.members.bodies.size() + 1 + p.nested.roots.size());
   result.push_back({p.initializer_family, p.context});
   for (const auto& body : p.members.bodies) {
     q.Step();
     const auto* family = std::get_if<FamilyPreparation>(&body);
     q.Require(family, Error::kScope);
     result.push_back({family->Input(), family->Context()});
+  }
+  for (const auto& root : p.nested.roots) {
+    q.Step();
+    result.push_back(root);
   }
   return result;
 }
@@ -79,7 +83,7 @@ ClassSelfInitializationInput Input(
     std::span<const ClassSelfFamilyInput> families) {
   const auto& raw = p.initialization.Evidence();
   return {f,        h,       i, l, roles, classes, creator, raw.occurrence,
-          raw.call, families};
+          raw.call, families, p.nested.creators};
 }
 struct OuterTarget {
   ClassSelfOuterBinding binding;
@@ -474,6 +478,12 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
         Error::kCorrespondence);
     q.Account(tree.class_scope->Cost());
     layout.class_self->certificate = tree.class_scope;
+    if (!p.nested.roots.empty()) {
+      // All roots still borrow their original graph and storage bindings. The
+      // final owner namespace and ClassExpr member trees are separate steps.
+      p.enclosure_cost = q.Cost();
+      return result;
+    }
     // Do not equate a native class's whole-expression Commit with the raw
     // self-store / initializer Before / initializer Commit / public-store
     // ports. The common initializer semantics now verifies the sealed inner
