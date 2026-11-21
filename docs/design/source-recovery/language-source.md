@@ -431,15 +431,19 @@ finally 改写/抛弃 pending return 时不能继续该通知。
 绑定不受此禁止；local module binding 和 module store 仍拒绝。ModuleCapturePrefix 对
 concurrent 创建的排除保持不变，不能把普通 outer cell 冒充 import。
 
-指令属性携带已验证的请求序列和 import-slot→request 映射。输出阶段的独立引用证明仅消费
-最终 variable projection 实际发射的 typed ModuleSymbol，不分析名字/源码文本；逐项核对
-拥有者、slot、请求身份、顺序和次数，且要求耗尽。普通子函数继承最近 concurrent 作用域，
-与前端 binder 一致。缺失注解仍拒绝，存在的空注解须没有引用；不插入 fake reads。
+指令属性携带已验证的原始请求序列和 import-slot→request 映射。输出阶段的独立引用证明只消费
+最终 variable projection 实际发射的 typed ModuleSymbol，核对拥有者、slot 和不同请求的
+集合一致性。OpenHarmony-v7.0-Release 的 `MethodLiteral::GetConcurrentRequestedModules`
+将注解解码为集合，`SourceTextModule::ModuleEvaluation` 按原模块表索引升序加载集合中的模块。
+前端 binder 记录每次引用，原始注解的顺序和重复项仍完整保留供检查。普通子函数将引用归到最近
+的 concurrent 作用域，与前端 binder 一致。缺失注解拒绝，存在的空注解要求没有模块引用。
 目前 concurrent 内的 class body 跨独立 class printer 的引用普查尚未贯通，保守给出
 `kRequestUses`，而非漏记内部使用。该边界不影响本轮五个同步方法。
 
-证明与索引为 O((V+E) log V) 以内，缓冲在分配前收费；通知工作队列为有限格有界队列，
-请求检查为流式计数。资源/工作外层枚举不变，细节原因和原始/工作 PC 走两条 JSON 路径。
+完成证明与索引为 O((V+E) log V) 以内，通知工作队列为有限格有界队列。对于 N 条原始
+请求条目和 U 次输出引用，请求证明使用 O(N log(N+1) + U log(N+1) + U) 时间和
+O(N) 临时存储。预算覆盖分配和查找，普通子函数借用外层索引。资源/工作外层枚举不变，
+细节原因和原始/工作 PC 走两条 JSON 路径。
 原始指令、完成证明、捕获边界和 JSON 的单测含伪造/删除/重复/错误 owner/值、实际
 200/201/400/800 大小与精确 bytes/work 边界；真实 fixture 记录在
 `tests/integration/fixtures/concurrent_functions/README.md`。Node 只验证普通调用值、异常

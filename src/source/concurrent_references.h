@@ -2,16 +2,30 @@
 #define ABCD_SOURCE_CONCURRENT_REFERENCES_H_
 #include "abcd/source/source_tree.h"
 namespace abcd::source {
+class TreeCheckBudget;
 // Consumes typed identifiers from the final serialization projection. The
 // printer reports identity only; this proof never parses names or source text.
 class ConcurrentReferenceProof {
  public:
-  explicit ConcurrentReferenceProof(const ConcurrentDirective& input):input_(&input){}
-  std::optional<ConcurrentFailure> Observe(ModuleSymbol);
-  std::optional<ConcurrentFailure> Finish() const;
+  ConcurrentReferenceProof(abc::EntityOffset method, ModuleOwnerId owner,
+      std::span<const abc::ModuleRequestId> requests, std::span<const abc::ModuleRequestId> bindings,
+      TreeCheckBudget&);
+  ConcurrentReferenceProof(ConcurrentReferenceProof&&) noexcept = default;
+  ConcurrentReferenceProof& operator=(ConcurrentReferenceProof&&) noexcept = default;
+  std::optional<ConcurrentFailure> Observe(ModuleSymbol, TreeCheckBudget&);
+  std::optional<ConcurrentFailure> Finish(TreeCheckBudget&) const;
+  std::size_t AllocatedBytes() const;
  private:
-  const ConcurrentDirective* input_;
-  std::size_t consumed_=0;
+  struct RequestUse {
+    abc::ModuleRequestId request;
+    std::uint32_t element;
+    bool observed = false;
+  };
+  ConcurrentFailure Failure() const;
+  abc::EntityOffset method_;
+  ModuleOwnerId owner_;
+  std::span<const abc::ModuleRequestId> bindings_;
+  std::vector<RequestUse> requests_;
 };
 }
 #endif
