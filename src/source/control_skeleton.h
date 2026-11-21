@@ -14,6 +14,7 @@ struct ControlLoopLayout {
   std::vector<NaturalLoop> loops;
   std::vector<std::optional<LoopId>> owners;
 };
+enum class ControlFallback : std::uint8_t { kNone, kForward };
 // Shared invocation budget, including failed acyclic attempts. A skeleton is a
 // candidate; only final verification against the original CFG certifies it.
 class ControlQuota {
@@ -66,7 +67,10 @@ void VerifyControlSkeleton(ControlGraphView graph, std::span<const ControlId> en
 [[nodiscard]] ControlPlan BuildLoopControl(ControlGraphView graph,
     std::span<const ControlNodeId> entries, ControlQuota& quota);
 [[nodiscard]] ControlPlan BuildLoopControl(ControlGraphView graph,
-    std::span<const ScopedControlEntry> entries, ControlLoopLayout loops, ControlQuota& quota);
+    std::span<const ScopedControlEntry> entries, ControlLoopLayout loops, ControlQuota& quota,
+    ControlFallback fallback = ControlFallback::kNone);
+void VerifyLoopForwardControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
+    ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota);
 void VerifyControlRegions(ControlGraphView graph, std::span<const ControlNodeId> entries,
     const ControlPlan& plan, ControlQuota& quota);
 void VerifyControlRegions(ControlGraphView graph, std::span<const ScopedControlEntry> entries,

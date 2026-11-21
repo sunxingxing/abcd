@@ -12,6 +12,7 @@ struct CellScopeId { std::uint32_t value; auto operator<=>(const CellScopeId&) c
 struct CellBodyScope {};
 struct CellArmScope { ControlId branch; analysis::FlowEdgeKind arm; };
 struct CellLoopScope { LoopId loop; };
+struct CellForwardScope { ForwardScopeId scope; };
 struct CellIteratorScope { IteratorProtocolId protocol; };
 enum class CellTryPart : std::uint8_t { kBody, kHandler };
 struct CellTryScope { analysis::TryId region; CellTryPart part; };
@@ -19,7 +20,7 @@ struct CellSwitchScope { analysis::WorkBlockId entry; };
 struct CellSwitchCaseScope { analysis::WorkBlockId entry; std::uint32_t clause; };
 struct CellScope {
   std::optional<CellScopeId> parent;
-  std::variant<CellBodyScope, CellArmScope, CellLoopScope, CellTryScope, CellSwitchScope, CellSwitchCaseScope, CellIteratorScope> origin;
+  std::variant<CellBodyScope, CellArmScope, CellLoopScope, CellTryScope, CellSwitchScope, CellSwitchCaseScope, CellIteratorScope, CellForwardScope> origin;
 };
 struct IncomingLifetime {};
 struct CellLifetimes {

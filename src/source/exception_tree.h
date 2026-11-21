@@ -55,6 +55,27 @@ inline std::optional<analysis::WorkBlockId> ExceptionNodeBlock(const ExceptionTr
     return input.regions.regions[region->region.value].body;
   return {};
 }
+// A forward label owns a lexical transfer. The projected arc's phi copies
+// remain on the original edge, and a terminal try port keeps its try identity.
+inline std::optional<TreeOrigin> RegionTransferOrigin(const ControlPlan& plan,
+    const RegionTransfer& transfer, const ExceptionTreeInput* exceptions) {
+  if (const auto* edge = std::get_if<analysis::EdgeId>(&transfer.source))
+    return exceptions ? ExceptionArcOrigin(*exceptions, {edge->value})
+                      : std::optional<TreeOrigin>{EdgeOrigin{*edge}};
+  if (const auto* terminal = std::get_if<analysis::WorkBlockId>(&transfer.source)) {
+    if (!exceptions) return BlockExitOrigin{*terminal};
+    if (terminal->value >= exceptions->control.units.size()) return {};
+    const auto& unit = exceptions->control.units[terminal->value];
+    if (const auto* exit = std::get_if<TryExitUnit>(&unit)) return TryOrigin{exit->region};
+    if (const auto* phase = std::get_if<PhaseControlUnit>(&unit)) return BlockExitOrigin{phase->block};
+    return {};
+  }
+  const auto projected = plan.loops[std::get<LoopId>(transfer.source).value].header;
+  const auto block = exceptions ? ExceptionNodeBlock(*exceptions, {projected.value})
+                               : std::optional{projected};
+  if (block) return LoopOrigin{*block};
+  return {};
+}
 // A certified decision region can carry ordinary control or an expression
 // selection. Only the latter can hide its arms behind a single expression.
 template <typename Selection>
