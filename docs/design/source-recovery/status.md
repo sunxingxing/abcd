@@ -991,6 +991,20 @@
   `compiled-runtime.log`、`pinned-baseline.log`、
   `new-test-baseline.log` 和 `related-tests.log`。
 
+## 第 710 条的显式属性键转换（2026-11-22）
+
+- AxiosHeaders（3909877）当前在入口方法 3910391 的 PC 91 拒绝，
+  PC 103 也有相同的语义缺口。生成的锁定 ISA 枚举将两处均解析为
+  `CALLRUNTIME_TOPROPERTYKEY_PREF_NONE`，输入和成功输出均为累加器。
+  两处都在读取 `Symbol` 的属性后执行，先于 PC 107 的类创建。
+- 锁定解释器调用 `JSTaggedValue::ToPropertyKey`。输入是字符串、Symbol
+  或数字时直接返回。其余输入先以字符串偏好转换为原始值，保留 Symbol
+  结果或再转换为字符串。异常在原转换点分派。恢复需要区分转换值被当作
+  语言值观察和仅作为属性键消费，并证明后续类键或普通属性消费保留原始
+  顺序、调用次数和检查路径。数值直通是 VM 语义的一部分。
+- 暂未增加指令语义或发射。证据见 `ordered-640-719/710-header/` 的
+  `instructions.jsonl` 和 `current.jsonl`。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的
