@@ -430,7 +430,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
         }
       }
     }
-    v.proof.regions[region_count++] = {{root}, exit, *disc, first, count};
+    // A forward join reached outside the switch belongs to the surrounding
+    // region. Expose its normal completion to the same control planner that
+    // assigns the surrounding arms and their continuation.
+    const bool shared_follow = exit && !dom.Dominates({root}, {exit->value}) &&
+        !dom.Dominates({exit->value}, {root}) && forest.owners[root] == forest.owners[exit->value];
+    v.proof.regions[region_count++] = {{root}, exit, *disc, first, count, shared_follow};
   }
   Require(region_count != 0);
   v.proof.regions.resize(region_count);
@@ -548,9 +553,19 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     q.Work();
     port.clause = position[port.clause];
   }
-  Require(n <= std::numeric_limits<std::uint32_t>::max() - port_count);
+  const auto joins_outer = [&](const SwitchPortEvidence& port) {
+    return v.proof.regions[port.region].shared_follow &&
+        (port.kind == SwitchPortKind::kMatch || port.kind == SwitchPortKind::kMiss);
+  };
+  std::size_t continuation_count = 0;
+  for (const auto& port : v.proof.ports) {
+    q.Work();
+    continuation_count += joins_outer(port);
+  }
+  Require(n <= std::numeric_limits<std::uint32_t>::max() - port_count &&
+          continuation_count <= std::numeric_limits<std::uint32_t>::max() - g.edges.size());
   q.Size(v.nodes, n + port_count);
-  q.Size(v.arcs, g.edges.size());
+  q.Size(v.arcs, g.edges.size() + continuation_count);
   const ControlGraphView normal(g);
   for (std::uint32_t b = 0; b < n; ++b) {
     q.Work();
@@ -563,15 +578,24 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
   q.Size(v.loops.owners, n + port_count);
   v.loops.loops = std::move(forest.loops);
   std::copy(forest.owners.begin(), forest.owners.end(), v.loops.owners.begin());
+  auto continuation = static_cast<std::uint32_t>(g.edges.size());
   for (std::uint32_t p = 0; p < port_count; ++p) {
     q.Work();
-    auto& arc = v.arcs[v.proof.ports[p].edge.value];
+    const auto& port = v.proof.ports[p];
+    auto& arc = v.arcs[port.edge.value];
     const auto id = n + p;
     v.loops.owners[id] = forest.owners[arc.source.value];
     arc.target = {id};
-    v.nodes[id] = {{static_cast<std::uint32_t>(g.edges.size())},
-                   0,
-                   ControlTermination::kAbrupt};
+    if (joins_outer(port)) {
+      const auto follow = *v.proof.regions[port.region].follow;
+      // Only the lexical control projection follows this arc. The native
+      // switch and its case ports still own the actual runtime transitions.
+      v.nodes[id] = {{continuation}, 1, ControlTermination::kNormal,
+                     ControlCompletion::kOrdinary, true};
+      v.arcs[continuation++] = {{id}, {follow.value}, FlowEdgeKind::kFallthrough, 0};
+    } else {
+      v.nodes[id] = {{continuation}, 0, ControlTermination::kAbrupt};
+    }
   }
   // Forest entries are selected by reachability once. An already reachable
   // follow is never emitted a second time as an independent root.
@@ -648,6 +672,8 @@ ControlPlan BuildSwitchControl(const ValueProgram& g,
       node.synthetic = SwitchPort{p};
       node.block = g.edges[view.proof.ports[p].edge.value].source;
     }
+    // The lexical completion arcs belong only to the control projection.
+    plan.edges.resize(g.edges.size());
     plan.view = ControlViewKind::kNormal;
     q.Admit(1, sizeof(SwitchRegions) +
                    sizeof(std::shared_ptr<const SwitchRegions>) +
@@ -662,7 +688,7 @@ ControlPlan BuildSwitchControl(const ValueProgram& g,
 }
 void VerifySwitchControl(const ValueProgram& g, const ControlPlan& p,
                          ControlQuota& q) {
-  Require(p.switches && p.forwarding.empty());
+  Require(p.switches && p.forwarding.empty() && p.edges.size() == g.edges.size());
   auto view = Derive(g, p.switches->seed, q);
   const auto& a = *p.switches;
   const auto& b = view.proof;
@@ -674,7 +700,7 @@ void VerifySwitchControl(const ValueProgram& g, const ControlPlan& p,
             a.entries[i].scope == b.entries[i].scope);
   ControlPlan shadow;
   q.Size(shadow.nodes, p.nodes.size());
-  q.Size(shadow.edges, p.edges.size());
+  q.Size(shadow.edges, view.arcs.size());
   q.Size(shadow.loops, p.loops.size());
   shadow.view = ControlViewKind::kProjection;
   shadow.revision = p.revision;
@@ -691,6 +717,11 @@ void VerifySwitchControl(const ValueProgram& g, const ControlPlan& p,
             node.block == g.edges[a.ports[i].edge.value].source);
     node.synthetic = {};
     node.block = {static_cast<std::uint32_t>(g.blocks.size() + i)};
+    const auto& vertex = view.nodes[node.block.value];
+    if (vertex.arc_count != 0) {
+      shadow.edges[vertex.first_arc.value] = {{vertex.first_arc.value}, {node.block.value},
+          node.next ? EdgePlacement::kNext : EdgePlacement::kJoin};
+    }
   }
   VerifyControlRegions(Graph(g, view), view.proof.entries, shadow, q);
 }

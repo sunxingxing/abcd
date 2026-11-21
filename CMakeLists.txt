@@ -3641,6 +3641,9 @@ if(BUILD_TESTING)
       add_test(NAME switch_fallthrough_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/switch_fallthrough.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/switch_fallthrough)
+      add_test(NAME shared_follow_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_follow.mjs
+        $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/shared_follow)
       add_test(NAME switch_optional_record_cli_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/switch_optional_record.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR})

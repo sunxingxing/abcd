@@ -114,7 +114,10 @@ class Planner {
         const CellScopeId scope{static_cast<std::uint32_t>(result.scopes.size())};
         Require(result.scopes.size()<result.scopes.capacity(),Error::kResourceLimit);
         result.scopes.push_back({task.scope,CellSwitchScope{region.entry}});
-        if(region.follow){Require(tasks.size()<tasks.capacity(),Error::kResourceLimit);tasks.push_back({ControlId{region.follow->value},task.scope,task.stop});}
+        if (const auto follow = SwitchContinuation(control_, region)) {
+          Require(tasks.size() < tasks.capacity(), Error::kResourceLimit);
+          tasks.push_back({*follow, task.scope, task.stop});
+        }
         auto at=region.entry;
         while(true){Step();if(at!=region.entry){Require(!seen[at.value],Error::kControl);seen[at.value]=1;}
           result.blocks[at.value]=at==region.entry?task.scope:scope;

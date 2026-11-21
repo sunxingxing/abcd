@@ -21,8 +21,15 @@ struct SwitchRegion {
   std::optional<analysis::WorkBlockId> follow;
   analysis::ValueId discriminant;
   std::uint32_t first_clause, clause_count;
+  bool shared_follow = false;
   bool operator==(const SwitchRegion&) const = default;
 };
+inline std::optional<ControlId> SwitchContinuation(const ControlPlan& plan,
+                                                     const SwitchRegion& region) {
+  if (region.shared_follow) return plan.nodes[region.entry.value].next;
+  if (region.follow) return ControlId{region.follow->value};
+  return std::nullopt;
+}
 enum class SwitchPortKind : std::uint8_t {
   kMatch,
   kMiss,
