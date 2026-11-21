@@ -41,6 +41,7 @@ class ClassInnerScopeProof {
   void Verify(const FunctionTree&, TreeCheckBudget&) const;
 
  private:
+  bool NeedsSelfBinding(TreeCheckBudget&) const;
   struct Read {
     analysis::InputSiteId read, guard;
     std::optional<std::pair<analysis::OpId, analysis::OpId>> elided;

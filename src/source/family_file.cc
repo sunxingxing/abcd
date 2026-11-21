@@ -637,16 +637,14 @@ class FamilyReader {
       constants.emplace_back(file_, header_, index_, bodies.back().function.input.Method(), abc::StringBudget{bytes_});
       witnesses.push_back({call, bodies.back(), &constants.back()});
     }
-    auto built = ClassSelfOrder::Build(parent,witnesses,Remaining());
-    if (const auto* error = std::get_if<ClassSelfOrderError>(&built)) Fail(*error);
-    parent.self_order.emplace(std::get<ClassSelfOrder>(std::move(built)));
+    parent.self_order.emplace(FinishSelfOrder(parent, creator, [&](std::optional<ClassInitializerCall>* observation) {
+      return ClassSelfOrder::Build(parent, witnesses, Remaining(), observation);
+    }));
     Admit(parent.self_order->AllocatedBytes(),1); Step(parent.self_order->Work());
   }
-  // The same self-store certificate for a phased creator. Each initializer is
-  // read Closed through the creator; a captured (class-inner) initializer has
-  // no phased draft route yet and keeps its typed refusal.
-  // The Closed reader refused a class-inner read. A sealed draft may still bind
-  // it; the original refusal stands unless the draft's recovery gate is clean.
+  // The whole-family proof can discharge an initializer's observations or
+  // captures when the lightweight Closed route cannot. It must bind to the
+  // very occurrence being recovered and its final creator-tree destination.
   template <class Creator>
   bool ConsumeClassSelf(FamilyFileFailure& failure, Creator& parent,
       const ClassInitializerCall& call, FamilyId creator) {
@@ -658,7 +656,8 @@ class FamilyReader {
     if (!failure.class_self_initialization->recovery) return false;
     const auto& recovery = *failure.class_self_initialization->recovery;
     const auto self = ClassCreator{parent}.Self();
-    if (self && recovery.kind == ClassSelfInitializationError::kRecoveryGate &&
+    if (self && self->initialization.Evidence().call == call &&
+        recovery.kind == ClassSelfInitializationError::kRecoveryGate &&
         (recovery.projection == ClassSelfInitializationFailure::Projection::kCaptureEnclosure ||
          recovery.projection == ClassSelfInitializationFailure::Projection::kClassInitializationPorts)) {
       // Not published here: the creator tree discharges the outer requirements.
@@ -669,6 +668,21 @@ class FamilyReader {
     else if (recovery.kind == ClassSelfInitializationError::kResourceLimit) failure.cause = ClassSelfError::kResourceLimit;
     else if (recovery.kind == ClassSelfInitializationError::kWorkLimit) failure.cause = ClassSelfError::kWorkLimit;
     return false;
+  }
+  template <class Creator, class Build>
+  ClassSelfOrder FinishSelfOrder(Creator& parent, FamilyId creator, Build build) {
+    std::optional<ClassInitializerCall> observation;
+    auto checked = build(&observation);
+    if (const auto* error = std::get_if<ClassSelfOrderError>(&checked);
+        error && *error == ClassSelfOrderError::kObservation && observation && !ClassCreator{parent}.Self()) {
+      auto failure = FamilyFileFailure{*error, method_, parent_, pc_, root_};
+      if (!ConsumeClassSelf(failure, parent, *observation, creator)) throw failure;
+      // The sealed occurrence remains distinct from every other initializer.
+      // Recheck the census with its proof instead of discarding other stores.
+      checked = build(nullptr);
+    }
+    if (const auto* error = std::get_if<ClassSelfOrderError>(&checked)) Fail(*error);
+    return std::get<ClassSelfOrder>(std::move(checked));
   }
   void PhasedSelfOrder(FilePhasedFunction& phase, FamilyId creator_id) {
     if (phase.SelfOrder()) return;
@@ -709,9 +723,9 @@ class FamilyReader {
       constants.emplace_back(file_, header_, index_, bodies.back().function.input.Method(), abc::StringBudget{bytes_});
       witnesses.push_back({*call, bodies.back(), &constants.back()});
     }
-    auto built = ClassSelfOrder::Build(creator, witnesses, Remaining(), nullptr);
-    if (const auto* error = std::get_if<ClassSelfOrderError>(&built)) Fail(*error);
-    auto order = std::get<ClassSelfOrder>(std::move(built));
+    auto order = FinishSelfOrder(phase, creator_id, [&](std::optional<ClassInitializerCall>* observation) {
+      return ClassSelfOrder::Build(creator, witnesses, Remaining(), nullptr, observation);
+    });
     Admit(order.AllocatedBytes(), 1); Step(order.Work());
     phase.SetSelfOrder(std::move(order));
   }

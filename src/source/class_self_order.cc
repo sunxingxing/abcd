@@ -24,16 +24,19 @@ std::span<const std::optional<analysis::LocalAccessPlan::UnexposedInitialization
   return prefixes_;
 }
 std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(const FileFunction& parent,
-    std::span<const ClassInitializerWitness> witnesses, analysis::SemanticBudget budget) {
+    std::span<const ClassInitializerWitness> witnesses, analysis::SemanticBudget budget,
+    std::optional<ClassInitializerCall>* observation) {
   if (parent.values.identity != parent.input.Identity() || parent.values.method != parent.input.Method())
     return ClassSelfOrderError::kOwner;
-  return Build(ClassCreator{parent}, witnesses, budget, &parent);
+  return Build(ClassCreator{parent}, witnesses, budget, &parent, observation);
 }
 std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(const ClassCreator& creator,
-    std::span<const ClassInitializerWitness> witnesses, analysis::SemanticBudget budget, const FileFunction* normal) {
+    std::span<const ClassInitializerWitness> witnesses, analysis::SemanticBudget budget, const FileFunction* normal,
+    std::optional<ClassInitializerCall>* observation) {
   using namespace analysis;
   using Error = ClassSelfOrderError;
   const auto initial = budget;
+  if (observation) observation->reset();
   try {
     const auto require = [](bool condition, Error error) { if (!condition) throw error; };
     const auto step = [&](std::uint64_t count = 1) { require(count <= budget.work,Error::kWorkLimit); budget.work -= count; };
@@ -56,16 +59,44 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(const Cl
     admit(indexed.capacity()-indexed.size(),sizeof(decltype(indexed)::value_type));
     for (std::size_t i = 0; i < candidates.stores.size(); ++i) {
       step(); const auto id = candidates.stores[i].initializer;
-      require(id.value < indexed.size() && !indexed[id.value],Error::kInput); indexed[id.value] = i;
+      require(id.value < indexed.size() && !indexed[id.value],Error::kInput);
+      indexed[id.value] = i;
     }
     ClassSelfOrder result; admit(1,sizeof(result));
     admit(witnesses.size(),sizeof(ClassSelfStore)); result.stores_.reserve(witnesses.size());
     admit(result.stores_.capacity()-witnesses.size(),sizeof(ClassSelfStore));
+    std::size_t sealed_remaining = 0;
+    std::vector<std::uint8_t> sealed_stores;
+    if (const auto* sealed = creator.Self() ? creator.SelfOrder() : nullptr) {
+      // Merge the certified occurrence into this creator's complete census.
+      // Every other initializer must still satisfy its own observation proof.
+      const auto stores = sealed->Stores(graph);
+      require(!stores.empty(), Error::kOwner);
+      admit(candidates.stores.size(), sizeof(std::uint8_t));
+      step(candidates.stores.size());
+      sealed_stores.resize(candidates.stores.size());
+      admit(sealed_stores.capacity() - candidates.stores.size(), sizeof(std::uint8_t));
+      for (const auto& store : stores) {
+        step();
+        require(store.initializer.value < indexed.size(), Error::kOwner);
+        const auto match = indexed[store.initializer.value];
+        require(match && !sealed_stores[*match] && candidates.stores[*match] == store, Error::kOwner);
+        sealed_stores[*match] = 1;
+        ++sealed_remaining;
+      }
+      const auto installations = sealed->Installations(graph);
+      admit(installations.size(), sizeof(OpId));
+      step(installations.size());
+      result.installations_.assign(installations.begin(), installations.end());
+      admit(result.installations_.capacity() - installations.size(), sizeof(OpId));
+      result.class_inner_ = sealed->class_inner_;
+    }
     for (const auto& witness : witnesses) {
       step(); const auto& call = witness.call; const auto& body = witness.function.function;
       const auto& context = witness.function.context;
       require(call.call.value < indexed.size() && indexed[call.call.value] && call.method.value < graph.ops.size(),Error::kInput);
-      const auto& store = candidates.stores[*indexed[call.call.value]];
+      const auto position = *indexed[call.call.value];
+      const auto& store = candidates.stores[position];
       require(store.creation == call.creation && graph.ops[call.creation.value].result == root(call.receiver),Error::kInput);
       const auto& invocation = graph.ops[call.call.value];
       require(invocation.use_count == 2,Error::kInput);
@@ -87,12 +118,22 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(const Cl
           site->creation.length.value == method->length && site->creation.cache_slot == method->cache_slot &&
           site->creation.home_object == method->home_object && context.Callable() == CallableKind::kMethod &&
           !context.Length() && !context.Frame().parameters && body.input.Captures().empty(),Error::kOwner);
+      result.stores_.push_back(store);
+      indexed[call.call.value].reset();
+      if (!sealed_stores.empty() && sealed_stores[position]) {
+        --sealed_remaining;
+        continue;
+      }
+      const auto unproved = [&] {
+        if (observation) *observation = call;
+        return Error::kObservation;
+      };
       ClosedClassFieldCost attempt;
       auto checked = ClosedClassFields::Build(body.values.graph,budget, &attempt);
       if (const auto* error = std::get_if<ClosedClassFieldError>(&checked)) {
         if (*error == ClosedClassFieldError::kResourceLimit) return Error::kResourceLimit;
         if (*error == ClosedClassFieldError::kWorkLimit) return Error::kWorkLimit;
-        if (*error != ClosedClassFieldError::kUnsupported) return Error::kObservation;
+        if (*error != ClosedClassFieldError::kUnsupported) return unproved();
         admit(attempt.bytes, 1); step(attempt.work);
         // A literal is a capture barrier only until its contents prove that
         // it creates no closures. Read data-only buffers through the shared
@@ -104,14 +145,14 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(const Cl
           const auto& instruction = body.input.Input().instructions[child.value];
           if (std::holds_alternative<analysis::BufferedArrayCreation>(instruction.operation)) continue;
           const auto* object = std::get_if<analysis::BufferedObjectCreation>(&instruction.operation);
-          if (!object || !witness.constants) return Error::kObservation;
+          if (!object || !witness.constants) return unproved();
           require(witness.constants->method == body.input.Method(), Error::kOwner);
           auto parsed = ReadObjectBuffer(*object, instruction.pc, *witness.constants,
                                         {budget.bytes, budget.work});
           if (const auto* failure = std::get_if<BodyEmitFailure>(&parsed)) {
             if (failure->kind == BodyEmitError::kResourceLimit) return Error::kResourceLimit;
             if (failure->kind == BodyEmitError::kWorkLimit) return Error::kWorkLimit;
-            return Error::kObservation;
+            return unproved();
           }
           const auto& buffer = std::get<ObjectBuffer>(parsed);
           admit(buffer.allocated_bytes, 1); step(buffer.work);
@@ -122,9 +163,9 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(const Cl
         // let ordinary static-field TreeFlow/recovery retain every RHS event.
         auto private_receiver = BuildPrivateClassReceiver(body.values.graph, budget);
         const auto* proof = std::get_if<PrivateClassReceiverProof>(&private_receiver);
-        const auto map = [](PrivateClassReceiverError e) {
+        const auto map = [&](PrivateClassReceiverError e) {
           return e == PrivateClassReceiverError::kResourceLimit ? Error::kResourceLimit :
-                 e == PrivateClassReceiverError::kWorkLimit ? Error::kWorkLimit : Error::kObservation;
+                 e == PrivateClassReceiverError::kWorkLimit ? Error::kWorkLimit : unproved();
         };
         if (!proof) return map(std::get<PrivateClassReceiverError>(private_receiver));
         admit(proof->allocated_bytes, 1); step(proof->work);
@@ -136,15 +177,17 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(const Cl
         const auto& fields = std::get<ClosedClassFields>(checked);
         admit(fields.AllocatedBytes(),1); step(fields.Work());
       }
-      result.stores_.push_back(store); indexed[call.call.value].reset();
     }
+    require(!sealed_remaining, Error::kOwner);
+    const auto retained = sizeof(result) + result.stores_.capacity() * sizeof(ClassSelfStore) +
+        result.installations_.capacity() * sizeof(OpId);
     result.operations_ = graph.ops.data(); result.values_ = graph.values.data();
     result.operation_count_ = graph.ops.size(); result.value_count_ = graph.values.size();
     result.revision_ = graph.revision; result.cfg_ = graph.cfg_revision;
     if (!normal) {
       // Phased creators have no normal LocalAccessPlan; their cells carry the
       // store directly and no unexposed-initialization prefix is published.
-      result.bytes_ = sizeof(result)+result.stores_.capacity()*sizeof(ClassSelfStore);
+      result.bytes_ = retained;
       result.work_ = initial.work-budget.work; return result;
     }
     const auto& parent = *normal;
@@ -183,7 +226,7 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(const Cl
     result.operations_ = graph.ops.data(); result.values_ = graph.values.data();
     result.operation_count_ = graph.ops.size(); result.value_count_ = graph.values.size();
     result.revision_ = graph.revision; result.cfg_ = graph.cfg_revision;
-    result.bytes_ = sizeof(result)+result.stores_.capacity()*sizeof(ClassSelfStore) +
+    result.bytes_ = retained +
         result.prefixes_.capacity()*sizeof(decltype(result.prefixes_)::value_type);
     result.work_ = initial.work-budget.work; return result;
   } catch (Error error) { return error;

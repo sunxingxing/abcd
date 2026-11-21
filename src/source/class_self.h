@@ -11,6 +11,7 @@ struct ClassSelfStore {
   analysis::OpId initializer;
   CellId cell;
   analysis::OpId allocation;
+  bool operator==(const ClassSelfStore&) const = default;
 };
 struct ClassSelfStores {
   std::vector<ClassSelfStore> stores;

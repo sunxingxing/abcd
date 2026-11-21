@@ -92,6 +92,22 @@ bool ClassInnerScopeProof::SameClass(const ClassInnerScopeProof& other) const {
   return identity_ == other.identity_ && creator_ == other.creator_ &&
          Scope().binding == other.Scope().binding && &Scope() == &other.Scope();
 }
+bool ClassInnerScopeProof::NeedsSelfBinding(TreeCheckBudget& q) const {
+  const auto owner = std::pair{owner_.family, owner_.member};
+  const auto& requirements = Scope().requirements;
+  auto required = std::lower_bound(requirements.begin(), requirements.end(), owner,
+      [&](const auto& r, auto key) {
+        q.Step();
+        return std::pair{r.owner.family, r.owner.member} < key;
+      });
+  while (required != requirements.end() &&
+         std::pair{required->owner.family, required->owner.member} == owner) {
+    q.Step();
+    if (required->kind == ClassSelfRequirementKind::kClassInner) return true;
+    ++required;
+  }
+  return false;
+}
 std::variant<std::shared_ptr<const ClassInnerScopeProof>, TreeStructureError>
 ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
     std::uint32_t family, std::uint32_t member,
@@ -195,16 +211,7 @@ void ClassInnerScopeProof::Project(FunctionTree& tree,
       need(cells.accesses[cells.cells[c].first + a].kind == CellAccessKind::kLoad);
     }
   }
-  const auto owner = std::pair{owner_.family, owner_.member};
-  const auto& requirements = Scope().requirements;
-  auto required = std::lower_bound(requirements.begin(), requirements.end(), owner,
-      [&](const auto& r, auto key) { q.Step(); return std::pair{r.owner.family,r.owner.member}<key; });
-  bool expected = false;
-  while (required != requirements.end() &&
-         std::pair{required->owner.family,required->owner.member} == owner) {
-    q.Step(); expected |= required->kind == ClassSelfRequirementKind::kClassInner; ++required;
-  }
-  need(expected == binding.has_value());
+  need(NeedsSelfBinding(q) == binding.has_value());
   if (!binding) return;
   need(binding->value < tree.symbols.size() &&
        tree.symbols[binding->value].kind == BindingKind::kCapture);
@@ -249,7 +256,9 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
            symbol.declaration == DeclarationKind::kConst);
     }
   }
-  need(bindings == 1);
+  // The initializer can carry the seal for its family without consuming the
+  // class cell itself. Only a certified storage requirement has a symbol.
+  need(bindings == static_cast<std::size_t>(NeedsSelfBinding(q)));
   struct Origin {
     std::optional<std::size_t> read;
     bool load = false, guard = false, mixed = false;

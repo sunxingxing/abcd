@@ -64,8 +64,8 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
   };
   try {
     admit(sizeof(result) + sizeof(failure));
-    // Conditional evidence is read only AFTER retaining the original Closed
-    // refusal. No retry or fall-through can admit a source plan from this path.
+    // After the Closed route refuses, rebuild storage and effect evidence
+    // from all actual occurrences. Only a fresh scope seal can reach recovery.
     auto loaded = ResolveClassInitializerContext(
         file, header, index, lookup, roles, functions, parent, call, budget);
     const auto* initializer = std::get_if<FunctionContext>(&loaded);

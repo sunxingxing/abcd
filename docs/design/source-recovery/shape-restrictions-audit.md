@@ -4792,6 +4792,20 @@ The publication proof checks owner, import slot, missing and extra request
 IDs. Ordinary nested functions share the nearest concurrent owner's proof.
 Class bodies still lack a reference inventory across independent printers.
 
+## Class initializer closure ownership (2026-11-21)
+
+An initializer rejected by the Closed observation check may use the existing
+whole-family class-self certificate for its actual occurrence. The certificate
+checks storage, all relevant child and member owners, original writes and
+loads, initialization and completion ports, and cleanup. The creator's order
+proof rechecks the other initializer occurrences before publishing. The native
+class binding is present in an owner's syntax exactly when the verified scope
+has an incoming class-cell requirement for that owner. A root can carry the
+verified scope for descendants without fabricating a synthetic binding.
+
+Each creator currently retains at most one deferred class-self certificate.
+Additional initializers can use the ordinary proof alongside that certificate.
+
 ## Phased module capture initialization (2026-11-14)
 
 A module entry containing exception regions now uses original phase allocation

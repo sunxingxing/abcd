@@ -146,7 +146,6 @@ std::vector<OuterTarget> ResolveTargets(
   const auto* source = storage                ? &storage->cells
                        : normal.values.cells ? &*normal.values.cells
                                              : nullptr;
-  q.Require(source && child.Cells() && p.evaluation.cells, Error::kStorage);
   const auto& bindings = parent.flow.original && parent.flow.original->cells
                              ? parent.flow.original->cells->bindings
                              : parent.flow.cell_bindings;
@@ -157,6 +156,7 @@ std::vector<OuterTarget> ResolveTargets(
     if (requirement.owner.family || requirement.owner.member ||
         requirement.kind != ClassSelfRequirementKind::kOuter)
       continue;
+    q.Require(source && child.Cells() && p.evaluation.cells, Error::kStorage);
     const auto local = FindCell(*child.Cells(), requirement.incoming);
     const auto rendered =
         FindCell(p.evaluation.cells->cells, requirement.incoming);
