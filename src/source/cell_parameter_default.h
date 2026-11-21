@@ -4,6 +4,7 @@
 #include "parameter_plan.h"
 #include "abcd/source/cell_parameter_default_failure.h"
 namespace abcd::source {
+enum class AggregateKind : std::uint8_t;
 // Evidence specific to a guarded read of an incoming cell. Keep this separate
 // from the parameter's private initialization relation: a function-creation
 // initializer cannot supply a fictitious incoming cell or TDZ guard.
@@ -17,7 +18,12 @@ struct CellParameterFunction {
   analysis::OpId creation;
   bool operator==(const CellParameterFunction&) const = default;
 };
-using CellParameterSource = std::variant<CellParameterCapture, CellParameterFunction>;
+struct CellParameterAllocation {
+  analysis::OpId creation;
+  AggregateKind kind;
+  bool operator==(const CellParameterAllocation&) const = default;
+};
+using CellParameterSource = std::variant<CellParameterCapture, CellParameterFunction, CellParameterAllocation>;
 // Four identities: raw entry, initialized source formal (parameter ordinal),
 // allocated body cell, and initializer occurrence. No source symbol is allocated.
 struct CellParameterDefault {
@@ -30,7 +36,7 @@ struct CellParameterDefault {
     return std::visit([](const auto& value) {
       using T = std::decay_t<decltype(value)>;
       if constexpr (std::is_same_v<T, CellParameterCapture>) return value.read;
-      else { static_assert(std::is_same_v<T, CellParameterFunction>); return value.creation; }
+      else { static_assert(std::is_same_v<T, CellParameterFunction> || std::is_same_v<T, CellParameterAllocation>); return value.creation; }
     }, source);
   }
   analysis::OpId initial_store, test, comparison, branch, fallback_store;

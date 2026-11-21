@@ -209,6 +209,42 @@ void FunctionDefaults() {
     Check(std::holds_alternative<CellParameterDefaultFailure>(CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0)));
   }
 }
+void AggregateDefaults() {
+  for (auto count : {1U, 200U, 201U, 400U, 800U}) {
+    auto graph = Chain(count, true, true, Adverse::kNone, true, true);
+    bool array = true;
+    for (auto& op : graph.ops) {
+      if (!std::holds_alternative<ValueFunctionCreation>(op.operation)) continue;
+      op.operation = array ? ValueOperation{ValueArrayAllocation{}} : ValueOperation{ValueObjectAllocation{}};
+      op.normal = LanguageEffect::kAllocation;
+      op.before_throw = array ? LanguageEffect::kNone : LanguageEffect::kAllocation;
+      op.exceptional = array ? ExceptionalCompletion::kImpossible : ExceptionalCompletion::kMayThrow;
+      array = !array;
+    }
+    for (auto& exit : graph.exceptional_exits)
+      exit.before_throw = graph.ops[exit.op.value].before_throw;
+    std::erase_if(graph.exceptional_exits, [](const auto& exit) {
+      return exit.before_throw == LanguageEffect::kNone;
+    });
+    Input input(graph, count);
+    const auto proof = Build(graph, input);
+    Check(proof.Defaults().size() == count);
+    const auto body = Input::Take(DefaultBody::BuildCellParameter(
+        graph, input.environments, input.cells, input.parameters, 0));
+    Check(body.SignatureCreations().empty() && body.SignatureCaptures().empty() &&
+        body.SignatureExceptions().size() == count / 2 && body.Graph().exceptional_exits.empty());
+    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource({})));
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto kind = i % 2 == 0 ? AggregateKind::kArray : AggregateKind::kObject;
+      Check(body.Signature().Defaults()[i].empty_aggregate == kind);
+      Check(body.Graph().ops[proof.Defaults()[i].Initializer().value].life == ValueLife::kRemoved);
+    }
+    auto forged = std::vector<CellParameterDefault>(proof.Defaults().begin(), proof.Defaults().end());
+    std::get<CellParameterAllocation>(forged.front().source).kind = AggregateKind::kObject;
+    Check(std::holds_alternative<CellParameterDefaultFailure>(
+        VerifyCellParameterDefaults(graph, input.environments, input.cells, input.parameters, 0, forged)));
+  }
+}
 void CreationResidualMutations() {
   auto g=Chain(2,true,true,Adverse::kNone,true,true,true);Input in(g,2);
   auto body=std::get<DefaultBody>(DefaultBody::BuildCellParameter(g,in.environments,in.cells,in.parameters,0));
@@ -596,4 +632,5 @@ int main(){
   FunctionSignature(2, false, DefaultCapture::kOuter);
   FunctionSignature(2, true, DefaultCapture::kOuter, false);
   FunctionSignature(2, false, DefaultCapture::kBodyLocal);
+  AggregateDefaults();
 static_assert(!std::is_default_constructible_v<CellParameterDefaultProof>);Scale();Variants();FunctionDefaults();CreationResidualMutations();Mutations();Residual();Signature();for(unsigned n:{200U,201U,400U,800U})Signature(n);Json();}

@@ -122,6 +122,8 @@ class SignatureCheck {
           Require(cell.value < function_cells.size() && function_cells[cell.value] &&
               tree_.closure_captures[function->captures.first + c] == *function_cells[cell.value], Error::kContext);
         }
+      } else if (formals[i]->empty_aggregate) {
+        Require(EmptyAggregateKind(node.expression) == formals[i]->empty_aggregate, Error::kLiteral);
       } else if (formals[i]->text) {
         Require(capture_ && capture_->constants && formals[i]->initializer.value < capture_->constants->operations.size(), Error::kLiteral);
         const auto* expected = std::get_if<TextId>(&capture_->constants->operations[formals[i]->initializer.value]);

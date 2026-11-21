@@ -252,7 +252,7 @@ struct OriginalParameterDefault {
   CellParameterDefault proof;
   ExprId initializer;
   SymbolId parameter;
-  std::variant<SymbolId, OriginalParameterFunction> source;
+  std::variant<SymbolId, OriginalParameterFunction, AggregateKind> source;
 };
 struct OriginalParameterDefaults {
   std::shared_ptr<const analysis::ValueProgram> input;

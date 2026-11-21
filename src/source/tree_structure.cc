@@ -259,8 +259,8 @@ class StructureCheck {
               // Creation captures are references, not eager reads. The normal
               // closure scope/ownership walk below still checks every edge.
               std::holds_alternative<FunctionExpr>(expression) ||
-              // Fresh empty literals proved by the phased certificate.
-              (tree_.phased_defaults &&
+              // Fresh empty literals with an original signature occurrence.
+              ((tree_.phased_defaults || !tree_.signature.empty()) &&
                (std::holds_alternative<EmptyObjectExpr>(expression) ||
                 std::holds_alternative<EmptyArrayExpr>(expression))) ||
               (captured && captured->symbol.value < tree_.symbols.size() &&
