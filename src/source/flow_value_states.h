@@ -8,7 +8,9 @@ namespace abcd::source {
 struct FlowValueStates {
   const RecoveryFlow* owner=nullptr;
   std::vector<LiveBinding> states;
-  std::vector<std::optional<LiveBinding>> forwarded;
+  // Canonical source point for the same binding. A self entry keeps the
+  // original state, so no optional tag or repeated binding is needed.
+  std::vector<FlowPoint> canonical;
   std::vector<std::uint8_t> reachable;
   std::size_t allocated_bytes=0,retained_bytes=0;
   std::uint64_t work=0;

@@ -35,6 +35,7 @@ class ModuleExports {
     std::u16string exported;
   };
   [[nodiscard]] std::size_t slot_count() const { return slot_count_; }
+  [[nodiscard]] std::size_t RetainedBytes() const { return retained_bytes_; }
   // Preserve wire row order for publication. The owned name has already been
   // decoded and checked for duplicate local-export names.
   [[nodiscard]] std::span<const Alias> Aliases() const { return aliases_; }
@@ -47,6 +48,7 @@ class ModuleExports {
   std::vector<Alias> aliases_;
   std::vector<std::size_t> by_name_;
   std::size_t slot_count_ = 0;
+  std::size_t retained_bytes_ = 0;
 };
 using ModuleExportResult =
     std::variant<ModuleExports, ModuleExportError, abc::MetadataError>;

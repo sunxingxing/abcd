@@ -23,6 +23,53 @@ namespace {
 void Check(bool value,std::source_location at=std::source_location::current()) {
   if(!value){std::cerr<<"projection check "<<at.line()<<'\n';std::abort();}
 }
+void PackedLiveness() {
+  constexpr std::uint32_t bindings = 201;
+  std::uint64_t previous_work = 0;
+  for (const std::uint32_t length : {200U, 201U, 400U, 800U}) {
+    RecoveryFlow flow;
+    const auto read_begin = bindings + length;
+    flow.events.resize(read_begin + bindings);
+    flow.bindings.resize(bindings);
+    flow.definitions.resize(bindings);
+    for (std::uint32_t i = 0; i < flow.events.size(); ++i) {
+      if (i != 0) flow.events[i].incoming = i - 1;
+      if (i + 1 == flow.events.size()) continue;
+      flow.events[i].outgoing = i;
+      flow.edges.push_back({FlowPoint{i}, FlowPoint{i + 1}, FlowCompletion::kNormal});
+    }
+    for (std::uint32_t i = 0; i < bindings; ++i) {
+      flow.definitions[i] = {FlowPoint{i}, SymbolId{i}, FlowDefinitionKind::kAssignment};
+      flow.events[i].definition = FlowDefinitionId{i};
+      flow.events[read_begin + i].read = SymbolId{i};
+    }
+    // Each read reaches its own definition through the shared transport
+    // corridor. Check exact point/binding pairs over several word boundaries.
+    const std::size_t fact_count = std::size_t{bindings} * read_begin;
+    const auto allowance = analysis::SemanticBudget{2 * fact_count * sizeof(LiveBinding)};
+    const auto solved = AnalyzeFlowLiveness(flow, allowance);
+    Check(std::holds_alternative<FlowLiveness>(solved));
+    const auto& live = std::get<FlowLiveness>(solved);
+    Check(live.live_in.size() == fact_count && live.unavailable.empty());
+    Check(live.RetainedBytes() <= live.allocated_bytes);
+    Check(std::ranges::all_of(live.live_definitions, [](auto found) { return found == 1; }));
+    std::size_t fact = 0;
+    for (std::uint32_t point = 0; point < flow.events.size(); ++point)
+      for (std::uint32_t binding = 0; binding < bindings; ++binding)
+        if (point > binding && point <= read_begin + binding)
+          Check(live.live_in[fact++] == LiveBinding{FlowPoint{point}, SymbolId{binding}});
+    Check(fact == fact_count);
+    const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(flow, allowance));
+    Check(demand.definitions == live.live_definitions && demand.retained.empty());
+    Check(demand.allocated_bytes < live.RetainedBytes());
+    Check(!previous_work || demand.work < 3 * previous_work);
+    previous_work = demand.work;
+    Check(std::holds_alternative<FlowDemand>(
+        AnalyzeFlowDemand(flow, {demand.allocated_bytes, demand.work})));
+    const auto denied = AnalyzeFlowDemand(flow, {demand.allocated_bytes - 1, demand.work});
+    Check(std::get<TreeStructureError>(denied) == TreeStructureError::kResourceLimit);
+  }
+}
 // The complete per-event equations remain a small-graph oracle for sparse
 // transport. Compare semantic products, never their allocation/layout details.
 std::variant<FlowNormalKinds,TreeStructureError> CheckedFlowNormalKinds(
@@ -2729,6 +2776,7 @@ int main(int argc,char** argv) {
     if(control_cost.first){const double ratio=copies==201?1.1:2.5;Check(cost.first<control_cost.first*ratio);Check(cost.second<control_cost.second*ratio);}
     control_cost=cost;std::cout<<"control copies="<<copies<<" work="<<cost.first<<" bytes="<<cost.second<<'\n';
   }
+  PackedLiveness();
   SparseStateBudgets();
   for(bool reverse:{false,true})for(unsigned hops:{1U,4U})SparseCompletionGuard(reverse,hops);
   CapturedKinds(false);CapturedKinds(true);ActivationKinds(false);ActivationKinds(true);

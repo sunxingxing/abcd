@@ -28,6 +28,10 @@ struct FlowLiveness {
   std::vector<std::uint8_t> reachable;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  [[nodiscard]] std::size_t RetainedBytes() const {
+    return (live_in.capacity() + unavailable.capacity()) * sizeof(LiveBinding) +
+        live_definitions.capacity() + reachable.capacity();
+  }
 };
 // Demand uses a different result type: its selected roots must not be mistaken
 // for all-read liveness by storage interference or reaching-definition clients.
@@ -35,6 +39,9 @@ struct FlowDemand {
   std::vector<std::uint8_t> definitions, retained;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  [[nodiscard]] std::size_t RetainedBytes() const {
+    return definitions.capacity() + retained.capacity();
+  }
 };
 [[nodiscard]] std::variant<FlowDemand,TreeStructureError> AnalyzeFlowDemand(
     const RecoveryFlow&,analysis::SemanticBudget = {});

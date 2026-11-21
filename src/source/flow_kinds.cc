@@ -11,7 +11,7 @@ namespace {
 struct ValueStateView {
   std::span<const LiveBinding> live_in;
   std::span<const std::uint8_t> reachable;
-  std::span<const std::optional<LiveBinding>> forwarded;
+  std::span<const FlowPoint> canonical;
 };
 std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,ValueStateView live,
@@ -281,11 +281,11 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         const NodeId target{static_cast<std::uint32_t>(expressions+i)};
         if(!tracked_binding(fact.binding)||!live.reachable[fact.point.value]){constant(target,K::Language());invalidate(target);continue;}
         const auto& event=flow.events[fact.point.value];
-        if(!live.forwarded.empty()&&live.forwarded[i]) {
+        if(!live.canonical.empty()&&live.canonical[i]!=fact.point) {
           // The sparse index proves unchanged transport, not execution. Keep
           // this query's last completion guard so an unexecuted read contributes
           // no value even when its dominating definition already completed.
-          const auto source=fact_node(*live.forwarded[i]);RequireTree(source.has_value(),Error::kOwnership);
+          const auto source=fact_node({live.canonical[i],fact.binding});RequireTree(source.has_value(),Error::kOwnership);
           for(auto edge=event.incoming;edge;edge=flow.edges[*edge].incoming) {
             budget.Step();if(!live.reachable[flow.edges[*edge].from.value])continue;
             guard={completion?std::optional<std::size_t>{*edge}:std::nullopt,false};
@@ -772,7 +772,7 @@ std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,const FlowValueStates& states,
     const RecoveryExpressionInput& input,analysis::SemanticBudget allowance,
     const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {
-  if(states.owner!=&flow||states.forwarded.size()!=states.states.size())return TreeStructureError::kOwnership;
-  return SolveFlowNormalKinds(tree,flow,{states.states,states.reachable,states.forwarded},input,allowance,completion,initialization);
+  if(states.owner!=&flow||states.canonical.size()!=states.states.size())return TreeStructureError::kOwnership;
+  return SolveFlowNormalKinds(tree,flow,{states.states,states.reachable,states.canonical},input,allowance,completion,initialization);
 }
 }  // namespace abcd::source

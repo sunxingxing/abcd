@@ -1,8 +1,7 @@
 #include "flow_value_states.h"
-#include "recovery_scratch.h"
+#include "live_bindings.h"
 #include <algorithm>
 #include <limits>
-#include <set>
 #include <stdexcept>
 namespace abcd::source {
 std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
@@ -110,10 +109,9 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
           states[point.value].depth<states[state.callback->value].depth)point=*state.callback;
       return LiveBinding{point,fact.binding};
     };
-    const auto less=[&](const LiveBinding& a,const LiveBinding& b){budget.Step();return a<b;};
-    std::pmr::set<LiveBinding,decltype(less)> facts(less,&memory);
+    LiveBindings facts(budget, memory);
     std::pmr::vector<LiveBinding> queries(&memory);
-    const auto add=[&](LiveBinding fact){if(facts.insert(fact).second)queries.push_back(fact);};
+    const auto add=[&](LiveBinding fact){if(facts.Insert(fact))queries.push_back(fact);};
     for(const auto& reference:flow.references){budget.Step();if(reference.kind==FlowReferenceKind::kRead)add({reference.point,reference.binding});}
     for(std::size_t i=0;i<count;++i){budget.Step();if(flow.events[i].read)add({FlowPoint{static_cast<std::uint32_t>(i)},*flow.events[i].read});}
     for(const auto& definition:flow.definitions){budget.Step();if(definition.input)add({definition.input->point,definition.input->binding});}
@@ -137,10 +135,16 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         add({incoming.from,fact.binding});
       }
     }
-    budget.Array(result.states,facts.size());std::copy(facts.begin(),facts.end(),result.states.begin());
-    budget.Array(result.forwarded,facts.size());
-    for(std::size_t i=0;i<result.states.size();++i){budget.Step();const auto source=canonical(result.states[i]);if(source!=result.states[i])result.forwarded[i]=source;}
-    result.retained_bytes=result.states.capacity()*sizeof(LiveBinding)+result.forwarded.capacity()*sizeof(std::optional<LiveBinding>)+result.reachable.capacity();
+    // Only the canonical state maps survive into publication. The traversal
+    // vectors and action index own no facts needed by the output.
+    decltype(pending){std::move(pending)};
+    decltype(parents){std::move(parents)};
+    decltype(actions){std::move(actions)};
+    decltype(queries){std::move(queries)};
+    facts.Publish(result.states);
+    budget.Array(result.canonical,result.states.size());
+    for(std::size_t i=0;i<result.states.size();++i){budget.Step();result.canonical[i]=canonical(result.states[i]).point;}
+    result.retained_bytes=result.states.capacity()*sizeof(LiveBinding)+result.canonical.capacity()*sizeof(FlowPoint)+result.reachable.capacity();
     result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;
   }catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}
