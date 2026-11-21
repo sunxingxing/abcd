@@ -17,9 +17,18 @@ class LoopControlBuilder {
   LoopControlBuilder(ControlGraphView graph, std::span<const ScopedControlEntry> roots,
       ControlLoopLayout forest, ControlQuota& quota)
       : graph_(graph), roots_(roots), forest_(std::move(forest)), quota_(quota) {}
-  ControlPlan Build(bool forward=false) {
+  ControlPlan Build(bool forward = false, std::span<const std::optional<LoopId>> backedges = {}) {
     IndexLoops();
-    Exits();
+    try { Exits(); }
+    catch (Error error) {
+      if (error != Error::kLoopExits || backedges.empty() || !NestExitLoops(backedges)) throw;
+      quota_.Work(heads_.size() + exits_.size());
+      std::fill(heads_.begin(), heads_.end(), std::nullopt);
+      std::fill(exits_.begin(), exits_.end(), std::nullopt);
+      IndexLoops();
+      ExtendNestedExits();
+      Exits();
+    }
     Units(forward);
     auto plan = [&] {
       if(forward) {
@@ -205,15 +214,93 @@ class LoopControlBuilder {
       quota_.Work(); ancestors_[i * levels_] = forest_.loops[i].parent;
       for (std::size_t level = 1; level < levels_; ++level) {
         quota_.Work(); const auto ancestor = ancestors_[i * levels_ + level - 1];
-        if (ancestor) ancestors_[i * levels_ + level] = ancestors_[ancestor->value * levels_ + level - 1];
+        ancestors_[i * levels_ + level] = ancestor
+            ? ancestors_[ancestor->value * levels_ + level - 1] : std::nullopt;
       }
     }
   }
   bool Inside(LoopId loop, ControlNodeId block) const {
     const auto owner = forest_.owners[block.value];
-    if (!owner) return false;
+    return owner && Encloses(loop, *owner);
+  }
+  bool Encloses(LoopId loop, LoopId owner) const {
     const auto& outer = intervals_[loop.value];
-    return outer.begin <= intervals_[owner->value].begin && intervals_[owner->value].begin < outer.end;
+    const auto inner = intervals_[owner.value].begin;
+    return outer.begin <= inner && inner < outer.end;
+  }
+  std::optional<LoopId> CommonScope(std::optional<LoopId> left, std::optional<LoopId> right) {
+    if (!left || !right) return std::nullopt;
+    if (Encloses(*left, *right)) return left;
+    for (std::size_t level = levels_; level-- > 0;) {
+      quota_.Work(); const auto ancestor = ancestors_[left->value * levels_ + level];
+      if (ancestor && !Encloses(*ancestor, *right)) left = ancestor;
+    }
+    return forest_.loops[left->value].parent;
+  }
+  // Natural membership ends at backedges. A loop executed only on another
+  // loop's break path has no backedge to that outer header, but every external
+  // entry into its natural header can still prove an enclosing lexical scope.
+  // Keep natural membership and each real edge unchanged. The region verifier
+  // checks the rebuilt wrapper entry, continuations and transfers against them.
+  bool NestExitLoops(std::span<const std::optional<LoopId>> backedges) {
+    Require(backedges.size() == graph_.ArcCount(), Error::kInvalidGraph);
+    std::vector<std::optional<LoopId>> entry_scopes;
+    std::vector<bool> seen;
+    quota_.Size(entry_scopes, forest_.loops.size());
+    quota_.Size(seen, forest_.loops.size());
+    for (const auto& root : roots_) {
+      quota_.Work();
+      if (const auto header = headers_[root.node.value]) {
+        entry_scopes[header->value] = root.scope;
+        seen[header->value] = true;
+      }
+    }
+    for (std::uint32_t e = 0; e < graph_.ArcCount(); ++e) {
+      quota_.Work();
+      const auto edge = graph_.Arc({e});
+      const auto target = headers_[edge.target.value];
+      if (!target || backedges[e] == target) continue;
+      const auto scope = forest_.owners[edge.source.value];
+      auto& common = entry_scopes[target->value];
+      common = seen[target->value] ? CommonScope(common, scope) : scope;
+      seen[target->value] = true;
+    }
+    bool changed = false;
+    for (std::uint32_t l = 0; l < forest_.loops.size(); ++l) {
+      quota_.Work();
+      const auto parent = entry_scopes[l];
+      auto& enclosing = forest_.loops[l].parent;
+      // Reverse dominator preorder numbers a dominated header first. Keep
+      // existing natural ancestors and add only a strictly enclosing scope.
+      if (!parent || parent->value <= l || parent == enclosing ||
+          (enclosing && !Encloses(*enclosing, *parent))) continue;
+      enclosing = parent;
+      changed = true;
+    }
+    return changed;
+  }
+  void ExtendNestedExits() {
+    std::vector<std::optional<EnclosingLoopExit>> enclosing_exits;
+    quota_.Size(enclosing_exits, graph_.ArcCount());
+    for (std::uint32_t e = 0; e < graph_.ArcCount(); ++e) {
+      quota_.Work();
+      const auto edge = graph_.Arc({e});
+      const auto source = forest_.owners[edge.source.value];
+      if (!source || Inside(*source, edge.target)) continue;
+      const auto header = headers_[edge.target.value];
+      if (header && Inside(*header, edge.source)) {
+        enclosing_exits[e] = EnclosingLoopExit{*source, {}};
+      } else if (const auto owner = ExitOwner(*source, edge.target); owner != source) {
+        enclosing_exits[e] = EnclosingLoopExit{*source, owner};
+      }
+    }
+    std::vector<ControlNodeId> entries;
+    quota_.Size(entries, roots_.size());
+    for (std::size_t i = 0; i < roots_.size(); ++i) {
+      quota_.Work();
+      entries[i] = roots_[i].node;
+    }
+    ExtendLoopExitCorridors(graph_, entries, forest_, quota_, {}, enclosing_exits);
   }
   void Exit(LoopId loop, ControlNodeId target) {
     auto& exit = exits_[loop.value];
@@ -378,7 +465,7 @@ ControlPlan BuildLoopControl(ControlGraphView graph,
   for (std::size_t i = 0; i < entries.size(); ++i) scoped[i] = {entries[i], {}};
   ControlLoopLayout layout{std::move(forest.loops), std::move(forest.owners)};
   ExtendLoopExitCorridors(graph, entries, layout, quota);
-  return LoopControlBuilder(graph, scoped, std::move(layout), quota).Build();
+  return LoopControlBuilder(graph, scoped, std::move(layout), quota).Build(false, forest.backedges);
 }
 ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, ControlQuota& quota) {

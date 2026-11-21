@@ -51,6 +51,56 @@ void Diamond() {
   ++graph.revision.value;
   Check(std::get<ControlError>(VerifyControlPlan(graph, *plan)) == ControlError::kRevision);
 }
+void LoopOnExitPath() {
+  const auto run = [](std::uint32_t count, bool independent_entry) {
+    // The outer loop (1–2) exits directly or through a subgraph selecting
+    // among disjoint downstream loops. Each subgraph owns its exit to the
+    // common continuation. An independent entry invalidates that ownership.
+    constexpr std::uint32_t kFirstArm = 3;
+    constexpr std::uint32_t kArmSize = 4;
+    const auto join = kFirstArm + count * kArmSize;
+    std::vector<Targets> targets(join + 1);
+    targets[0] = {1, independent_entry ? std::optional{kFirstArm + 1} : std::nullopt};
+    targets[1] = {2, join};
+    targets[2] = {1, kFirstArm};
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const auto choice = kFirstArm + i * kArmSize;
+      const auto header = choice + 1;
+      const auto latch = header + 1;
+      const auto tail = latch + 1;
+      targets[choice] = {header, i + 1 < count ? std::optional{choice + kArmSize} : std::nullopt};
+      targets[header] = {latch, tail};
+      targets[latch] = {header, {}};
+      targets[tail] = {join, {}};
+    }
+    const auto graph = Graph(targets);
+    auto budget = analysis::SemanticBudget{};
+    constexpr std::uint64_t kWorkPerNodeLogBound = 512;
+    budget.work = kWorkPerNodeLogBound * (graph.blocks.size() + graph.edges.size()) *
+        std::bit_width(graph.blocks.size());
+    const auto built = BuildControlPlan(graph, budget);
+    if (independent_entry) {
+      const auto* error = std::get_if<ControlError>(&built);
+      Check(error && *error == ControlError::kLoopExits);
+      return std::uint64_t{0};
+    }
+    const auto* plan = std::get_if<ControlPlan>(&built);
+    Check(plan && plan->loops.size() == count + 1);
+    const auto& outer = plan->loops[count];
+    Check(outer.header == analysis::WorkBlockId{1} && outer.exit == analysis::WorkBlockId{join});
+    for (std::uint32_t l = 0; l < count; ++l) Check(plan->loops[l].parent == LoopId{count});
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, *plan, budget)));
+    auto wrong = *plan;
+    wrong.loops[0].parent.reset();
+    Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph, wrong, budget)));
+    return plan->work;
+  };
+  run(1, true);
+  run(2, true);
+  for (const auto count : {1U, 2U, 200U, 201U}) run(count, false);
+  const auto work_400 = run(400, false);
+  Check(run(800, false) <= 3 * work_400);
+}
 void Shapes() {
   const std::array<Targets, 3> early_return{{{1, 2}, {}, {}}};
   auto built = BuildControlPlan(Graph(early_return));
@@ -358,6 +408,7 @@ int main() {
   Check(std::get<TreeStorageError>(MeasureTreeStorage(tree, {bytes, 0})) ==
         TreeStorageError::kWorkLimit);
   Diamond();
+  LoopOnExitPath();
   Shapes();
   Loops();
   LinearExitCorridors();
