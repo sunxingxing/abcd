@@ -660,9 +660,41 @@
 - 在 `try` 中把有副作用的独立 `&&` 或 `?:` 放进短路条件前缀，O0/O2
   四项都复现同一拒绝。去掉 `try` 的四项，以及保留 `try` 但只用线性
   前缀的两项都完整。共性是前缀中已有独立分支和语句求值位置，是否能使用
-  语句表示需要验证原控制区域、每条边的复制和异常派发。该条仍待修复。
+  语句表示由原控制区域、每条边的复制和异常派发共同校验。
   探针见 `ordered-480-559/552-probe/` 的 `prefix-probe.log` 与
   `prefix-variant-matrix.json`。
+- 单入口条件区域需要独立语句时，异常与普通路径共用原有条件语句表示。
+  语句仍在原惰性分支执行，普通工作栈在结束谓词前停下。独立校验共用
+  普通语句操作及出边的验证，Before 恢复异常暂存，Commit 对应谓词与 phi
+  复制。由选择表达式完整拥有的分支继续使用原表示。分阶段路由仅对区域
+  前缀判断语句需求，按实际决策链接数预留语句空间。
+- O0/O2 共 8704 个比较，覆盖单臂、双臂、连续谓词、表达式选择与语句
+  分支混合、`for…of` 关闭、闭包、`await`、`finally`、接收者与 catch
+  读到的原值和异常身份。其中 64 个 `cleanup` 自己抛错的用例按原 ABC
+  校验，正常清理调用受同一处理器保护，会再进入异常清理一次。语句规模
+  O2 的 200/201 条完整，400 条止于记录规划，800 条报告方法内存限制。
+- 第 552 条 `CKWorkletGestureController` 已完整输出。前 559 条复扫为
+  550 份完整源码、9 条仅结构，原 549 份完整源码及位置表逐字节一致，544
+  份 mjs 通过语法检查。18 项定向 CTest 中 17 项通过，`decision_prefix_test`
+  的 `BuildEvaluationPlan` 断言在撤下修复并重建后同样失败。证据见
+  `ordered-480-559/552-statement-final559-comparison.log` 以及
+  `552-probe/` 的 `commit-tests.log`、`baseline-decision-test.log`、
+  `expanded-prefix-results.json` 和 `expanded-finally-O{0,2}-instructions.jsonl`。
+- 按顺序导出第 560–639 条，其中 43 条完整、34 条模块上下文失败、3 条
+  路由拒绝。第 563 条 `detector/shared` 是最早的拒绝，方法 3845425 在
+  PC 110 的 `getiterator` 未获表达式形态。该处进入求值规划，早于树构建。
+
+## 第 563 条的循环体局部异常处理（2026-11-21）
+
+- O0/O2 的普通循环、可抛错的 `catch` 和显式重抛均完整。空 `catch`、
+  `catch` 中继续迭代、包含空 `catch` 的捕获闭包六项均复现 `getiterator`
+  拒绝。协议扫描识别到获取和候选关闭区域，关闭入口推导构建分支别名索引
+  时遍历不可达的关闭分支。真实方法的 PC 165 与 O0/O2 探针的 PC 91/66
+  均没有支配遍历编号，也没有 SSA 读取，故在求值规划前返回
+  `CloseEntryError::kPayload`。
+- 证据见 `ordered-560-639/563-probe/` 的 `loop-variants.json`、
+  `swallow-O{0,2}-boundary.log`、`catch_throws-O{0,2}-evaluation.log`
+  和 `close-probed-{real,O0,O2}.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

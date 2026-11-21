@@ -697,7 +697,7 @@ class TreeBuilder {
     const auto module_scopes = syntax_.modules.empty() ? 0U : 1U;
     const auto self_scopes =
         (forest_.bindings.self ? 1U : 0U) + (class_input_ ? 1U : 0U);
-    bool decisions = false;
+    std::size_t decisions = 0;
     std::size_t region_prefixes = 0;
     const auto break_scopes = iteration_ ? iteration_->exit_copies.routes.size() : 0;
     std::size_t exhaustion_scopes = break_scopes;
@@ -708,8 +708,8 @@ class TreeBuilder {
     for (const auto& node : control_.nodes) {
       Step();
       if (!node.decision) continue;
-      decisions = true;
-      if (!exceptions_ && node.decision->prefix == DecisionPrefix::kRegion) ++region_prefixes;
+      ++decisions;
+      if (node.decision->prefix == DecisionPrefix::kRegion) ++region_prefixes;
     }
     const auto scope_limit = kMaxId - kFunctionScopes - capture_scopes - module_scopes - self_scopes;
     Require(region_prefixes <= scope_limit && exhaustion_scopes <= scope_limit - region_prefixes &&
@@ -769,7 +769,7 @@ class TreeBuilder {
         Error::kResourceLimit);
     decision_expressions += carried_bindings + 2 * carried_seeds;
     Require(decision_expressions <= kMaxId - symbols - tree_.expressions.size(), Error::kResourceLimit);
-    const auto staging = decisions && !exceptions_ ? control_.nodes.size() : 0;
+    const auto staging = !exceptions_ || region_prefixes ? decisions : 0;
     Require(staging <= kMaxId - symbols && tree_.names.size() <= kMaxId - symbols - staging &&
         tree_.origins.size() <= kMaxId - symbols - synthetic - staging &&
         staging <= (kMaxId - statements) / kDecisionStatementSlots, Error::kResourceLimit);
@@ -1730,13 +1730,24 @@ class TreeBuilder {
     // Select a representation from the common evaluation placements. Statement
     // roots and lexical declarations retain their conditional statement scope.
     // No opcode/layout admission; expression/anchor placement stays shared.
-    if (exceptions_) return false;
     const auto* part = &root;
     while (part->decision) {
       Step(); auto next = part->decision->evaluate;
       const auto predicate = part->decision->predicate.value_or(next);
+      if (exceptions_ && part->decision->prefix == DecisionPrefix::kLinear) {
+        part = &control_.nodes[predicate.value];
+        continue;
+      }
       while (true) {
+        if (next != predicate && DecisionStatementRegion(control_, next, part->decision->prefix,
+            exceptions_, [&](const ControlNode& node) { return DecisionSelection(node); })) return true;
         const auto& node = control_.nodes[next.value];
+        if (exceptions_) {
+          if (next == predicate) break;
+          RequireDecisionContinuation(node);
+          next = *node.next;
+          continue;
+        }
         const auto& block = DecisionBlock(node);
         // A retained selection owns a real phi assignment. Keep that complete
         // event at its conditional statement point, just as other prefix roots;
@@ -1744,8 +1755,6 @@ class TreeBuilder {
         const auto* selected = DecisionSelection(node);
         if (selected && evaluation_.operations[selected->branch.value].kind == EvaluationKind::kRoot)
           return true;
-        if (next != predicate && part->decision->prefix == DecisionPrefix::kRegion &&
-            node.arms && !selected) return true;
         for (std::uint32_t i = 0; i < block.op_count; ++i) {
           Step(); const auto id = block.first_op.value + i;
           if (graph_.ops[id].life == analysis::ValueLife::kLive &&
@@ -1792,6 +1801,8 @@ class TreeBuilder {
       const auto& block = DecisionBlock(*part);
       const TreeOriginId here{graph_.ops[branch.value].origin.value};
       RequireDecision(forest_.operations[branch.value].has_value(), DecisionPrefixError::kStatementExpression, Error::kOwnership);
+      if (exceptions_ && part != &root)
+        tree_.operations.push_back({branch, *forest_.operations[branch.value]});
       // A predicate is evaluated once; each edge's phi copies run in the
       // matching arm of its conditional before the Boolean outcome is saved.
       const auto saved_value = DecisionEdges(block, *forest_.operations[branch.value], selected_taken, here);
@@ -1809,8 +1820,8 @@ class TreeBuilder {
       const auto predicate = part->decision->predicate.value_or(next);
       while (next != predicate) {
         Step(); const auto& linear = control_.nodes[next.value];
-        if (part->decision->prefix == DecisionPrefix::kRegion && linear.arms &&
-            !DecisionSelection(linear)) {
+        if (DecisionStatementRegion(control_, next, part->decision->prefix, exceptions_,
+            [&](const ControlNode& node) { return DecisionSelection(node); })) {
           // A verified single-entry prefix can own ordinary statement arms.
           // Keep their evaluation lazy under this guard and stop before the
           // outer predicate, which still owns its original edge copies.
@@ -1822,13 +1833,14 @@ class TreeBuilder {
           break;
         }
         RequireDecisionContinuation(linear);
-        EmitBlock(linear, current);
+        if (exceptions_) EmitExceptionUnit(next, current);
+        else EmitBlock(linear, current);
         next = *linear.next;
       }
       selected_taken = part->decision->shared_on_taken;
       part = &control_.nodes[predicate.value];
       branch = DecisionPredicate(*part);
-      EmitBlock(*part, current, true);
+      if (!exceptions_) EmitBlock(*part, current, true);
     }
     const auto& first = DecisionBlock(root);
     const auto shared = root.arms->taken ? root.arms->taken : root.arms->fallthrough;
