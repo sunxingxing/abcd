@@ -28,20 +28,15 @@ for(const mode of ['normal','callee-throw','noncallable','a-throw','b-throw','c-
  catch(e){trace.push(['error',e.constructor.name]);}++count;
 }
 console.log(JSON.stringify({count,trace}));`);
-  let scenarios=0,refused=0;
+  let scenarios=0;
   for(const entry of manifest.fixtures) {
     const output=join(temp,entry.abc);run(engine,[join(fixture,entry.abc),output,'--value-source','--language-source']);
     const record=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status!==2);
     if(['optionalMethod','optionalProperty','nullishChain'].includes(entry.name)) {
       assert.equal(record.source_status,0,JSON.stringify(record));run(process.execPath,['--check',join(output,record.source)]);continue; // Full differential: nullish_call_values_source_test.
     }
-    // Optimized builds keep only bare/move-only arms; booleanJoin's arms are
-    // already available values and the normalized conjunctions' bare arms are kept
-    // values owned by their tests. The remaining default routes stay refused.
-    const publish=entry.mode==='O0'?['booleanJoin','booleanNot','booleanConjunction','booleanNormalized'].includes(entry.name):['booleanJoin','booleanConjunction','booleanNormalized'].includes(entry.name);
-    if(!publish) {
-      assert.equal(record.source_status,3,entry.abc);assert.equal(record.source_failure?.call_reference?.kind,1,entry.abc);++refused;continue;
-    }
+    // Check both compiler layouts for every boolean fixture.
+    assert.ok(['booleanJoin','booleanNot','booleanConjunction','booleanNormalized'].includes(entry.name));
     assert.equal(record.source_status,0,JSON.stringify(record));const source=join(output,record.source);run(process.execPath,['--check',source]);
     const original=join(temp,entry.name+'.mjs');writeFileSync(original,readFileSync(join(fixture,entry.source)));
     const expected=run(process.execPath,[runner,original,entry.name]);assert.equal(run(process.execPath,[runner,source,entry.name]),expected,entry.abc);
@@ -53,6 +48,6 @@ console.log(JSON.stringify({count,trace}));`);
       assert.ok(text.includes(' && '));writeFileSync(wrong,text.replace(' && ',' || '));assert.notEqual(run(process.execPath,[runner,wrong,entry.name]),expected);
     }
   }
-  assert.equal(scenarios,49000);assert.equal(refused,1);
-  console.log(scenarios+' engine-output/original scenarios; booleanJoin published in both builds; '+refused+' precise remaining reference refusals; 6 nullish publication checks; receiver/operator mutations observed');
+  assert.equal(scenarios,56000);
+  console.log(scenarios+' engine-output/original scenarios; 6 nullish publication checks; receiver/operator mutations observed');
 } finally {rmSync(temp,{recursive:true,force:true});}
