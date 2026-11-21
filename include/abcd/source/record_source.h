@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_RECORD_SOURCE_H_
 #define ABCD_SOURCE_RECORD_SOURCE_H_
+#include "abcd/source/method_limits.h"
 
 #include "abcd/source/record_module_context.h"
 #include "abcd/analysis/method_roles.h"
@@ -37,6 +38,7 @@ using RecordSourceResult = std::variant<PrintedSource, RecordProgramFailure, Rou
     const RouteInputIdentity& identity,
     const analysis::FunctionCreationSites* functions = nullptr,
     const analysis::ClassMethodSites* classes = nullptr,
-    RecordPrintDiagnostics* diagnostics = nullptr);
+    RecordPrintDiagnostics* diagnostics = nullptr,
+    SlowMethodObserver slow_method = nullptr);
 }  // namespace abcd::source
 #endif

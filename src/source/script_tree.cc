@@ -62,6 +62,8 @@ RecordSourceResult BuildScriptTree(
     retain(family.allocated_bytes);
     if (family.members.empty() || family.members.front().function.Phase())
       return fail(E::kBody);
+    MethodTiming timing(index.methods[entry.value].offset, family.members.front().function.Elapsed());
+    MethodTiming::Checkpoint();
     auto& function = family.members.front().function.Normal();
     const auto& graph = function.values.graph;
     if (function.frame.parameters) return fail(E::kFrame);
@@ -211,6 +213,7 @@ RecordSourceResult BuildScriptTree(
                                   : creator.tasks.back().owners->end;
     FamilyMember seed{std::move(root.tree), std::move(*root.flow), {}, {}, {},
                       record.offset};
+    timing.Finish();
     auto assembled = BuildRecordFamilyTrees(
         file, header, index, std::move(family), std::move(seed), {budget.bytes},
         &context, {record.offset.value}, &lookup, &globals);

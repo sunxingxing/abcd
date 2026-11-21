@@ -4,6 +4,10 @@
 #include "../../../src/source/exception_control.h"
 #include "../../../src/source/phased_body.h"
 #include "../../../src/source/family_route_failure.h"
+#include "../../../src/source/method_timing.h"
+#include "abcd/analysis/class_method_sites.h"
+#include "abcd/analysis/method_roles.h"
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <source_location>
@@ -12,20 +16,160 @@ namespace {
 void Check(bool value, std::source_location at = std::source_location::current()) {
   if (!value) { std::cerr << "class_omissions_test:" << at.line() << '\n'; std::abort(); }
 }
+
+template <class T, class... E> T Take(std::variant<T, E...> result) {
+  Check(std::holds_alternative<T>(result));
+  return std::get<T>(std::move(result));
 }
-int main() {
+
+abc::EntityOffset slow_method;
+std::chrono::milliseconds delay;
+std::size_t clock_reads = 0, warnings = 0;
+source::MethodTimingSession::Clock::time_point Clock(abc::EntityOffset method) noexcept {
+  const bool advance = method == slow_method && clock_reads++ != 0;
+  return source::MethodTimingSession::Clock::time_point{} + (advance ? delay : std::chrono::milliseconds{});
+}
+void Warn(abc::EntityOffset method, std::chrono::milliseconds elapsed) {
+  Check(method == slow_method && elapsed == delay);
+  ++warnings;
+}
+
+source::MethodTimingSession::Clock::time_point manual_now;
+source::MethodTimingSession::Clock::time_point ManualClock(abc::EntityOffset) noexcept {
+  return manual_now;
+}
+
+void TimedScopes() {
+  using namespace std::chrono_literals;
+  const abc::EntityOffset outer{1}, inner{2};
+  source::MethodElapsed outer_time, inner_time;
+  source::MethodTimingSession session(Warn, ManualClock);
+  manual_now = {};
+  warnings = 0;
+  {
+    source::MethodTiming parent(outer, outer_time);
+    manual_now += 600ms;
+    slow_method = inner;
+    delay = 2500ms;
+    try {
+      source::MethodTiming child(inner, inner_time);
+      manual_now += delay;
+      child.Finish();
+      Check(false);
+    } catch (const source::MethodTimeout& failure) {
+      Check(failure.method == inner && failure.elapsed == delay && warnings == 1);
+    }
+    slow_method = outer;
+    delay = 1s;
+    manual_now += 400ms;
+    parent.Finish();
+  }
+  Check(outer_time.time == 1s && inner_time.time == 2500ms && warnings == 2);
+  manual_now += 10s;
+  try {
+    source::MethodTiming retry(outer, outer_time);
+    manual_now += 1001ms;
+    retry.Finish();
+    Check(false);
+  } catch (const source::MethodTimeout& failure) {
+    Check(failure.method == outer && failure.elapsed == 2001ms && warnings == 2);
+  }
+}
+
+source::RecordSourceResult Recover(const char* filename, std::string_view delayed_name,
+                                  std::chrono::milliseconds elapsed) {
+  auto file = Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(filename));
+  const auto hash = Take<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = Take<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = Take<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto lookup = Take<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+  const auto roles = Take<analysis::MethodRoleIndex>(analysis::MethodRoleIndex::Build(*file, header, index, lookup));
+  const auto functions = Take<analysis::FunctionCreationSites>(analysis::FunctionCreationSites::Build(*file, header, index, lookup));
+  const auto classes = Take<analysis::ClassMethodSites>(analysis::ClassMethodSites::Build(*file, header, index, lookup));
+  const auto entry = std::find_if(index.methods.begin(), index.methods.end(),
+      [](const auto& method) { return method.name == "func_main_0"; });
+  Check(entry != index.methods.end());
+  const auto record = std::find_if(index.records.begin(), index.records.end(),
+      [&](const auto& candidate) { return candidate.offset == entry->owner_offset; });
+  Check(record != index.records.end());
+  slow_method = {};
+  if (!delayed_name.empty()) {
+    const auto method = std::find_if(index.methods.begin(), index.methods.end(),
+        [&](const auto& entry) { return entry.name.ends_with(delayed_name); });
+    Check(method != index.methods.end());
+    slow_method = method->offset;
+  }
+  delay = elapsed;
+  clock_reads = warnings = 0;
+  const auto context = Take<source::RecordModuleContext>(source::ReadRecordModuleContext(
+      *file, header, index, *record, abc::FilePackaging::kMerged));
+  source::MethodTimingSession timing(Warn, Clock);
+  return source::BuildRecordSource(*file, header, index, lookup, *record, context, roles,
+      {}, source::MakeRouteInputIdentity(hash, header), &functions, &classes);
+}
+
+source::PrintedSource Source(source::RecordSourceResult recovered) {
+  if (!std::holds_alternative<source::PrintedSource>(recovered)) {
+    nlohmann::json failure;
+    tools::DescribeRecordFailure(recovered, failure);
+    std::cerr << failure.dump() << '\n';
+  }
+  return Take<source::PrintedSource>(std::move(recovered));
+}
+
+void TimedExport(const char* klass, const char* following) {
+  using namespace std::chrono_literals;
+  const auto on_time = Source(Recover(klass, "#ok", 999ms));
+  Check(!on_time.incomplete && warnings == 0);
+  const auto warned = Source(Recover(klass, "#ok", 1s));
+  Check(!warned.incomplete && warnings == 1 && warned.text.View() == on_time.text.View());
+  const auto boundary = Source(Recover(klass, "#ok", 2s));
+  Check(!boundary.incomplete && warnings == 1 && boundary.text.View() == on_time.text.View());
+  auto expired = Source(Recover(klass, "#ok", 2001ms));
+  Check(expired.incomplete && warnings == 1 && expired.omitted_members.size() == 1);
+  const auto& gap = expired.omitted_members.front();
+  Check(gap.method == slow_method && gap.elapsed == 2001ms &&
+        std::get<source::MethodLimitError>(gap.cause) == source::MethodLimitError::kTimeout && !gap.pc);
+  Check(expired.text.find("timeout after 2001 ms") != std::string::npos &&
+        expired.text.find("get ok(") == std::string::npos &&
+        expired.text.find("get size(") != std::string::npos &&
+        expired.text.find("get name(") != std::string::npos);
+  nlohmann::json manifest;
+  const source::RecordSourceResult result{std::move(expired)};
+  Check(!tools::RecordFailureIsFatal(result, false));
+  tools::DescribeRecordFailure(result, manifest);
+  const auto& omission = manifest.at("source_omitted_members").at(0);
+  Check(omission.at("class") == "timeout" && omission.at("elapsed_ms") == 2001 &&
+        omission.at("method") == slow_method.value && !omission.contains("pc"));
+  const auto timed_entry = Recover(following, "func_main_0", 2001ms);
+  Check(warnings == 1 && !tools::RecordFailureIsFatal(timed_entry, false));
+  const auto& route = std::get<source::RouteRefusal>(timed_entry).failure;
+  Check(route.failure_class == source::RouteFailureClass::kTimeout &&
+        route.method == slow_method && route.method_timeout &&
+        route.method_timeout->elapsed == 2001ms && !route.pc);
+  const auto next = Source(Recover(following, {}, 0ms));
+  Check(!next.incomplete && warnings == 0 && !next.text.View().empty());
+}
+}
+int main(int argc, char** argv) {
+  if (argc == 3) {
+    TimedScopes();
+    TimedExport(argv[1], argv[2]);
+    return 0;
+  }
+  Check(argc == 1);
   using namespace source;
   static_assert(std::is_trivially_copyable_v<OmittedClassMember>);
   PrintedSource source;
   source.incomplete = true;
   source.omitted_members.push_back({{1}, {2}, {2}, analysis::SemanticProofError::kInternalValue,
-      {0}, {}, {}, {}, {}, {}});
+      abc::CodeOffset{0}, {}, {}, {}, {}, {}});
   source.omitted_members.push_back({{1}, {3}, {4}, analysis::ExceptionInputError::kInternalValue,
-      {44}, abc::CodeOffset{41}, abc::EntityOffset{3}, abc::CodeOffset{0},
+      abc::CodeOffset{44}, abc::CodeOffset{41}, abc::EntityOffset{3}, abc::CodeOffset{0},
       analysis::ExceptionNodeId{0}, analysis::SsaValueId{5}});
   auto progressed = source.omitted_members.back();
   progressed.control = ExceptionControlError::kMultipleExits;
-  progressed.pc = {91}; progressed.working_pc = abc::CodeOffset{90};
+  progressed.pc = abc::CodeOffset{91}; progressed.working_pc = abc::CodeOffset{90};
   progressed.exception_region = ExceptionRegionEvidence{{2}, abc::CodeOffset{91}, abc::CodeOffset{112}, {90}, {111}, {}};
   progressed.node.reset(); progressed.value.reset();
   source.omitted_members.push_back(progressed);

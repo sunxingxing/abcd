@@ -643,6 +643,7 @@ class TreeBuilder {
     // checks allocation origins, declaration placement and actual use scopes.
   }
   void Step(std::uint64_t count = 1) {
+    MethodTiming::Poll();
     Require(count <= work_, Error::kWorkLimit); work_ -= count;
   }
   void Admit(std::size_t count, std::size_t width) {

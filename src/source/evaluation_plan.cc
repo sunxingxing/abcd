@@ -75,6 +75,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     Require(incoming == IncomingCells::kReject || incoming == IncomingCells::kConditional, Error::kUnsupportedOperation);
 
     const auto step = [&](std::size_t count = 1) {
+      MethodTiming::Poll();
       Require(count <= work, Error::kWorkLimit);
       work -= count;
     };

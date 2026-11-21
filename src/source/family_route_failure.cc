@@ -24,6 +24,12 @@ template<class T> RouteFailureClass Classify(T error) {
 }
 template<class T> RouteFailure Project(const T& error, ValueRouteError stage) {
   if constexpr (std::is_same_v<T, RouteFailure>) return error;
+  else if constexpr (std::is_same_v<T, MethodTimeout>) {
+    RouteFailure result{RouteFailureClass::kTimeout, stage};
+    result.method = error.method;
+    result.method_timeout = error;
+    return result;
+  }
   else if constexpr (std::is_enum_v<T>) return {Classify(error), stage, {}};
   else if constexpr (std::is_same_v<T, std::monostate>) return {RouteFailureClass::kUnproved, stage, {}};
   else if constexpr (requires { std::variant_size<T>::value; }) {
@@ -36,7 +42,8 @@ template<class T> RouteFailure Project(const T& error, ValueRouteError stage) {
       if (result.failure_class == RouteFailureClass::kUnproved ||
           child.failure_class == RouteFailureClass::kMemoryLimit ||
           child.failure_class == RouteFailureClass::kWorkLimit ||
-          child.failure_class == RouteFailureClass::kOutputFailure) result = child;
+          child.failure_class == RouteFailureClass::kOutputFailure ||
+          child.failure_class == RouteFailureClass::kTimeout) result = child;
     };
     // Typed error envelopes only. New shapes must join at compile time;
     // no parsing of opcode names, diagnostic messages or generated source.

@@ -4,6 +4,7 @@
 #include "function_file.h"
 #include "default_body.h"
 #include "phased_function_file.h"
+#include "method_timing.h"
 
 namespace abcd::source {
 // Distinct owned flows, one family occurrence. Never manufacture a normal
@@ -30,6 +31,7 @@ class FamilyFunction {
   const std::optional<DefaultBody>& Defaults() const { return defaults_; }
   const CaptureStorage* Storage() const { return storage_ ? &*storage_ : nullptr; }
   const CellPlan* Cells() const { return Capture().Cells(); }
+  MethodElapsed& Elapsed() { return elapsed_; }
   void SetStorage(CaptureStorage storage) { storage_ = std::move(storage); }
   void ClearStorage() { storage_.reset(); }
   std::span<const analysis::InstructionId> Children() const { return Phase() ? Phase()->Children() : Normal().input.Children(); }
@@ -41,6 +43,7 @@ class FamilyFunction {
   std::variant<FileFunction, FilePhasedFunction> input_;
   std::optional<CaptureStorage> storage_;
   std::optional<DefaultBody> defaults_;
+  MethodElapsed elapsed_;
 };
 }  // namespace abcd::source
 #endif

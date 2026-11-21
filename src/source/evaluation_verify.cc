@@ -69,6 +69,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     auto work = budget.work;
     const auto step = [&](std::size_t count = 1) {
+      MethodTiming::Poll();
       Require(count <= work, Error::kWorkLimit); work -= count;
     };
     auto bytes = budget.bytes;

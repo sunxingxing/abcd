@@ -31,7 +31,7 @@ class FamilyTrees {
   FamilyCellCost Cost() const { return {initial_.bytes-left_.bytes, initial_.work-left_.work}; }
   FamilyCellCost Prepare(FileFamily& family, const FunctionContext* root,
                          ClassCreator creator,
-                         const CaptureStorage* creator_storage = nullptr) {
+                         const CaptureStorage* creator_storage = nullptr) try {
     // Keep the original family-stage resource gate before any nested pass.
     Admit(1, sizeof(FamilyTrees));
     Require(!family.members.empty(), FamilyTreeError::kContext);
@@ -51,10 +51,10 @@ class FamilyTrees {
       family.root_capture = std::move(cells);
     }
     return {initial_.bytes - left_.bytes, initial_.work - left_.work};
-  }
+  } catch (const MethodTimeout& timeout) { Fail(timeout); }
   ConstructedFamily Build(FileFamily& family, const FunctionContext* root, std::optional<FamilyMember> entry = {},
       const ExternalFamilyCapture* external = nullptr, const GlobalScope* globals = nullptr,
-      DescendantClasses* prepared_classes = nullptr, const ClassInitializerFamilyRoot* initializer = nullptr) {
+      DescendantClasses* prepared_classes = nullptr, const ClassInitializerFamilyRoot* initializer = nullptr) try {
     Require(!family.members.empty() && (root != nullptr) != entry.has_value(), FamilyTreeError::kContext);
     Require(!family.root_capture || (external && root && root->ClassContext() && lookup_), FamilyTreeError::kContext);
     Require(family.members.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
@@ -75,6 +75,7 @@ class FamilyTrees {
     for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
       member_ = FamilyId{static_cast<std::uint32_t>(i)};
       auto& member = family.members[i];
+      MethodTiming timing(member.function.Method(), member.function.Elapsed());
       Require(i ? member.context.has_value() && member.incoming.has_value() :
           root && !member.incoming && !member.context, FamilyTreeError::kContext);
       const auto& context = i ? *member.context : *root;
@@ -213,6 +214,7 @@ class FamilyTrees {
           syntax.operations[task.operation.value]=task.tree;
         }
       syntaxes_[i] = std::move(syntax);
+      timing.Finish();
     }
     ReferenceNames(family, entry.has_value(), class_plans.references);
     Reserve(receiver_cells_, family.members.size()); receiver_cells_.resize(family.members.size());
@@ -325,6 +327,8 @@ class FamilyTrees {
       } else Require(!member.incoming && !member.context, FamilyTreeError::kContext);
       const auto& context = i ? *member.context : *root;
       auto& function = member.function;
+      MethodTiming timing(function.Method(), function.Elapsed());
+      MethodTiming::Checkpoint();
       auto* phase = function.Phase();
       if (!phase) {
         const auto& input = function.Normal().input;
@@ -470,6 +474,7 @@ class FamilyTrees {
                     array_source,
                     derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings);
       if (array_error) Fail(*array_error);
+      MethodTiming::Checkpoint();
       if(auto* error=std::get_if<EvaluationFailure>(&evaluated);error&&error->evaluation.concurrent&&context.Concurrent()) {
         const auto detail=*error->evaluation.concurrent;auto located=context.Concurrent()->location;
         located.kind=detail.kind;located.operation=detail.operation;located.returned=detail.returned;located.use=detail.use;located.pc=detail.pc;located.working_pc=detail.working_pc;
@@ -609,6 +614,7 @@ class FamilyTrees {
         // evidence. Keep the original file identity and do not forge those products.
         Require(member.children.empty() && !family.members[i].function.Defaults() &&
             (!member.incoming || member.incoming->cells.targets.empty()), FamilyTreeError::kContext);
+        timing.Finish();
         incomplete = true;
         std::optional<CaptureCells> cells;
         if (member.incoming) cells.emplace(std::move(member.incoming->cells));
@@ -695,6 +701,7 @@ class FamilyTrees {
           BuildInstructionSources(function.Normal().input, graph, constructed.tree, left_,
               function.Normal().cleanup ? &*function.Normal().cleanup : nullptr));
       Account(sources);
+      timing.Finish();
       std::optional<CaptureCells> cells;
       if (member.incoming) cells.emplace(std::move(member.incoming->cells));
       trees.push_back({std::move(constructed.tree), std::move(flow), std::move(cells),
@@ -727,7 +734,7 @@ class FamilyTrees {
     result.allocated_bytes = initial_.bytes - left_.bytes;
     result.work = initial_.work - left_.work;
     return result;
-  }
+  } catch (const MethodTimeout& timeout) { Fail(timeout); }
  private:
   void ReferenceNames(const FileFamily& family, bool entry, std::span<const NameReference> classes) {
     Reserve(subtree_end_, family.members.size()); subtree_end_.resize(family.members.size());
@@ -956,6 +963,7 @@ class FamilyTrees {
       // A module entry has no callable signature to project. Its supplied tree
       // retains the original graph; children still use the same default pass.
       if (i == 0 && !root) continue;
+      MethodTiming timing(member.function.Method(), member.function.Elapsed());
       const auto length = i == 0 ? root->Length() : member.context->Length();
       const auto& frame = i == 0 ? root->Frame() : member.context->Frame();
       if (const auto* phase = member.function.Phase()) {
@@ -964,10 +972,14 @@ class FamilyTrees {
               phase->ParameterDefaults()->Original(), phase->ParameterDefaults()->Body(),
               frame, phase->ParameterDefaults()->Evidence(), left_)));
         }
+        timing.Finish();
         continue;
       }
       auto& values = member.function.Normal().values;
-      if (length >= frame.parameters) continue;
+      if (length >= frame.parameters) {
+        timing.Finish();
+        continue;
+      }
       auto parameters = Take<ParameterPlan, ParameterPlanError>(BuildParameterPlan(values.graph, frame.parameters, left_));
       Account(parameters);
       auto direct = Take<DefaultCandidates, DefaultCandidateError>(
@@ -1043,9 +1055,15 @@ class FamilyTrees {
           if (const auto* item = std::get_if<analysis::ValueRestArguments>(&op.operation)) rest |= item->first_argument == length;
         }
         const auto callable = i == 0 ? root->Callable() : member.context->Callable();
-        if (rest || IsGeneratorCallable(callable)) continue;
+        if (rest || IsGeneratorCallable(callable)) {
+          timing.Finish();
+          continue;
+        }
         attempt(DefaultBody::BuildLengthMarker(values.graph, parameters, length, left_));
-        if (!projected) continue;
+        if (!projected) {
+          timing.Finish();
+          continue;
+        }
         defaults_proved_ = true;
       }
       auto& body = *projected;
@@ -1073,6 +1091,7 @@ class FamilyTrees {
               : BuildModuleGuards(member.function.Normal().input, values.graph,
                                   left_));
       Account(modules); values.modules = std::move(modules);
+      timing.Finish();
     }
   }
   void Rebind(FileFamily& family) {
@@ -1139,10 +1158,14 @@ class FamilyTrees {
     throw failure;
   }
   template<class T> [[noreturn]] void Fail(T error) const {
-    throw FamilyTreeFailure{member_, std::move(error), default_candidates_, defaults_proved_};
+    FamilyTreeFailure failure{member_, std::move(error), default_candidates_, defaults_proved_};
+    if constexpr (std::is_same_v<T, MethodTimeout>)
+      failure.method = std::get<MethodTimeout>(failure.cause).method;
+    throw failure;
   }
   void Require(bool ok, FamilyTreeError error) const { if (!ok) Fail(error); }
   void Step(std::uint64_t work) {
+    MethodTiming::Poll();
     Require(work <= left_.work, FamilyTreeError::kWorkLimit); left_.work -= work;
   }
   void Admit(std::size_t count, std::size_t width) {

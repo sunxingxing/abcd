@@ -23,6 +23,7 @@ bool SameOperand(const ValueOperand& a, const ValueOperand& b) {
 }
 }  // namespace
 void PhaseBudget::Step(std::size_t count) {
+  MethodTiming::Poll();
   if (count > remaining_.work) throw EvaluationError::kWorkLimit;
   remaining_.work -= count;
 }

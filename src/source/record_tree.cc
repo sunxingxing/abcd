@@ -168,6 +168,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     std::vector<std::string_view> lexical_views;
     std::optional<FileFunction> standalone;
     std::optional<FileFamily> family;
+    MethodElapsed standalone_elapsed;
     FileFunction* function = nullptr;
     if (functions) {
       auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions, entry, identity,
@@ -180,8 +181,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         return fail(Error::kBody);
       if (!entry_context) function = &family->members.front().function.Normal();
     } else {
+      MethodTiming timing(index.methods[entry.value].offset, standalone_elapsed);
       auto loaded = ReadFunctionValues(file, header, index, entry, identity,
           InputCaptureMode::kClosed, {budget.bytes}, &context);
+      timing.Finish();
       function = std::get_if<FileFunction>(&loaded);
       if (!function) {
         const auto& error = std::get<FunctionFileFailure>(loaded);
@@ -248,6 +251,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     if (std::adjacent_find(export_order.begin(), export_order.end()) != export_order.end())
       return fail(Error::kExport);
     if (!entry_context) {
+    MethodTiming timing(index.methods[entry.value].offset,
+        family ? family->members.front().function.Elapsed() : standalone_elapsed);
+    MethodTiming::Checkpoint();
     const auto& graph = function->values.graph;
     if (function->frame.parameters) return fail(Error::kFrame);
     if (function->cleanup) {
@@ -667,6 +673,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // missing realm/intrinsic bindings still fail their existing checks.
     const auto globals = VerifyTreeGlobals(result->tree, &class_scope, {budget.bytes});
     if (!std::holds_alternative<TreeGlobals>(globals)) return fail(Error::kValue);
+    timing.Finish();
     if (!children.empty()) {
       // Final construction/default/class correspondence already owns the
       // original facts. Do not replay verification or retain a second copy.
@@ -691,7 +698,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       class_scope.module_local_names = std::span<const std::u16string>(names).subspan(external);
       class_scope.module_local_evidence = local_names->evidence;
       auto built = BuildFileFamilyTrees(file, header, index, std::move(*family), *entry_context,
-          {budget.bytes}, &context, owner, &lookup, RecoveryMode::kCompleteOnly, nullptr, &class_scope);
+          {budget.bytes}, &context, owner, &lookup, RecoveryMode::kAllowPartial, nullptr, &class_scope);
       if (const auto* error = std::get_if<FamilyTreeFailure>(&built))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       module_family.emplace(std::get<ConstructedFamily>(std::move(built)));
@@ -825,6 +832,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
                 else return proof.kind;
               }, gap.failure),
               gap.Pc(), gap.working_pc, gap.parent, gap.creation_pc, {}, {}};
+          if (const auto* timeout = std::get_if<MethodTimeout>(&gap.failure))
+            item.elapsed = timeout->elapsed;
           if (const auto* proof = std::get_if<analysis::SemanticProofFailure>(&gap.failure))
             item.internal_value = proof->internal_value;
           if (const auto* proof = std::get_if<analysis::ExceptionInputFailure>(&gap.failure)) {
@@ -847,7 +856,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
               omission_causes.push_back(std::move(causes));
             }
           }
-          if(gap.later_body) {
+          if(gap.later_body && !item.elapsed) {
             // The published gap stays stable. A failed refinement is separate
             // diagnostic evidence, not a replacement for verified partial text.
             // Reserve both the projection scratch and retained domain strings

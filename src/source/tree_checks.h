@@ -3,6 +3,7 @@
 
 #include "tree_structure.h"
 #include "tree_print_trace.h"
+#include "method_timing.h"
 #include <algorithm>
 
 namespace abcd::source {
@@ -13,6 +14,7 @@ class TreeCheckBudget {
  public:
   explicit TreeCheckBudget(analysis::SemanticBudget budget) : initial_(budget), remaining_(budget) {}
   void Step(std::uint64_t count = 1) {
+    MethodTiming::Poll();
     if(count>remaining_.work) {
       PrintCharge(TreePrintBudgetKind::kWork,count,remaining_.work,initial_.work);
       throw TreeStructureError::kWorkLimit;

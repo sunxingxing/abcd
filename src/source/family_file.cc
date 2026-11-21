@@ -546,6 +546,17 @@ class FamilyReader {
       InputCaptureMode mode = InputCaptureMode::kClosed, const ParentModuleInput* modules_input = nullptr,
       const InheritedModuleInput* inherited = nullptr) {
     Require(position.value < index_.methods.size() && index_.methods[position.value].code, Error::kMethod);
+    MethodElapsed elapsed;
+    try {
+      MethodTiming timing(index_.methods[position.value].offset, elapsed);
+      auto function = ReadMethodBody(position, owner, mode, modules_input, inherited);
+      timing.Finish();
+      function.Elapsed() = elapsed;
+      return function;
+    } catch (const MethodTimeout& timeout) { Fail(timeout); }
+  }
+  FamilyFunction ReadMethodBody(abc::MethodPosition position, const FunctionContext* owner,
+      InputCaptureMode mode, const ParentModuleInput* modules_input, const InheritedModuleInput* inherited) {
     // Regions that only rethrow are semantically absent: such a method stays
     // on the normal route, which erases them identically on its own decode.
     const bool regions = index_.methods[position.value].code->try_count &&

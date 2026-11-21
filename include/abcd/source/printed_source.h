@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_PRINTED_SOURCE_H_
 #define ABCD_SOURCE_PRINTED_SOURCE_H_
+#include "abcd/source/method_limits.h"
 
 #include "abcd/analysis/internal_value_failure.h"
 #include <cstddef>
@@ -103,8 +104,8 @@ struct OmittedClassMember {
   abc::EntityOffset constructor;
   abc::EntityOffset member;
   abc::EntityOffset method;
-  std::variant<analysis::SemanticProofError, analysis::ExceptionInputError> cause;
-  abc::CodeOffset pc;
+  std::variant<analysis::SemanticProofError, analysis::ExceptionInputError, MethodLimitError> cause;
+  std::optional<abc::CodeOffset> pc;
   std::optional<abc::CodeOffset> working_pc;
   std::optional<abc::EntityOffset> creation_method;
   std::optional<abc::CodeOffset> creation_pc;
@@ -118,6 +119,7 @@ struct OmittedClassMember {
   std::optional<OmissionCauseId> later_causes;
   std::optional<TreeLocation> later_location;
   std::optional<CallReferenceEvidence> later_reference;
+  std::optional<std::chrono::milliseconds> elapsed;
 };
 struct PrintedSource {
   SourceText text;

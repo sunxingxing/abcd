@@ -19,6 +19,7 @@ namespace abcd::tools {
 void DescribeRecordFailure(const source::RecordSourceResult& result,
                            nlohmann::json& record);
 void DescribeModuleContextFailure(const source::RecordModuleFailure&, nlohmann::json&);
+void ReportSlowMethod(abc::EntityOffset, std::chrono::milliseconds);
 // Process-level failures stop the export. They are decided out of band, not
 // from the record's error code, because stages fold unrelated errors into
 // kRead/kWrite (e.g. malformed name strings into kRead, invalid literals into
