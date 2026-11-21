@@ -303,6 +303,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_short_circuit_arguments(self):
   self.check_optional_call_fixture('phased_short_circuit_arguments')
 
+ def test_forwarded_module_iteration(self):
+  self.check_optional_call_fixture('forwarded_module_iteration')
+
  def test_normal_shared_exit(self):
   self.check_optional_call_fixture('normal_shared_exit')
  def test_abrupt_decision_call(self):
