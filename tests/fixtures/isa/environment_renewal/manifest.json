@@ -155,6 +155,48 @@
    ],
    "profile": 6,
    "kind": "mixed"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/writable-capture.js",
+   "path": "tests/fixtures/isa/environment_renewal/writable-capture-O0.abc",
+   "sha256": "e71cfd85eeba2c8f88f0c64026715e90f764e262d5bed6550b74fb1c564c4a52",
+   "source_sha256": "8bbcb6eaa16c825b220dd207ddb9fbe0ef58cc7f47627e35ebc5bbb0f8294fe7",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=card_renewal",
+    "--source-file=writable-capture.js",
+    "--output=tests/fixtures/isa/environment_renewal/writable-capture-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/environment_renewal/writable-capture.js"
+   ],
+   "profile": 6,
+   "kind": "writable-capture",
+   "method": 463,
+   "pc": 191
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/writable-capture.js",
+   "path": "tests/fixtures/isa/environment_renewal/writable-capture-O2.abc",
+   "sha256": "45853fc2d171d53b192453f9732256802b7c8cb61a4e38e0f29d2e1f7d6c2456",
+   "source_sha256": "8bbcb6eaa16c825b220dd207ddb9fbe0ef58cc7f47627e35ebc5bbb0f8294fe7",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=card_renewal",
+    "--source-file=writable-capture.js",
+    "--output=tests/fixtures/isa/environment_renewal/writable-capture-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/environment_renewal/writable-capture.js"
+   ],
+   "profile": 6,
+   "kind": "writable-capture",
+   "method": 463,
+   "pc": 141
   }
  ],
  "note": "Body-reset and fresh-entry positives and typed refusals for captured header copies and observable carried cells."

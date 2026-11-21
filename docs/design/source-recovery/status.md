@@ -252,6 +252,14 @@
   表达式原型使抛错留在原参数位置，保留属性 getter、前置参数和 receiver。
   固定 SDK O0/O2 都生成对应的带名字 TDZ 指令，2,560 个参考轨迹通过。
   证据见 `source-carry-probe`，生产发射保持现有拒绝。
+- 合入原始环境恢复前沿证明后，第 212 条的恢复出口为 PC 3158 的成功
+  写入到 PC 3160，三个槽位均完成恢复。整个切片前 239 条重新导出，229 条
+  完整源码与位置表逐字节一致，223 份 mjs 语法通过，仍有 9 条仅结构和
+  第 212 条源码拒绝。25 项定向 CTest 中 16 项通过、9 项类型化跳过。
+  可写闭包 O0/O2 补充 2,048 次原指令参考对照，旧轮和新轮共享同一可写
+  单元的变体被检出，当前导出明确拒绝。证据见
+  `record-order-first239-after-restore-frontiers-comparison.json`、
+  `restore-frontiers-main-tests.log` 和 `source-carry-probe/check-writable-carry.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
