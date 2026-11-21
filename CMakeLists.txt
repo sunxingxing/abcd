@@ -3760,7 +3760,8 @@ if(BUILD_TESTING)
     add_test(NAME class_omissions_test COMMAND class_omissions_test)
     add_test(NAME method_timeout_export_test COMMAND class_omissions_test
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_class_accessors/classes-default.abc
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_compound_call/default.abc)
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_compound_call/default.abc
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_deferred/late.abc)
     add_executable(sendable_class_test tests/unit/source/sendable_class_test.cc)
     target_link_libraries(sendable_class_test PRIVATE abcd_source)
     add_test(NAME sendable_class_test COMMAND sendable_class_test

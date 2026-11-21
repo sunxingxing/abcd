@@ -19,6 +19,18 @@
   耗时的 `timeout`。嵌套方法独立计时。独立类成员超时时发布显式
   缺口，同一 record 后续成员继续恢复。模块入口或尚缺独立发布证明
   的函数族仍返回 record 级诊断，后续 records 继续处理。
+- 类成员内部闭包的读取、准备或树构建超时时，沿原创建位置记录实际
+  方法、父方法和创建 PC。含该闭包的成员留缺。同一 record 的独立
+  类成员和模块函数仍可发布。复用 `class_deferred/late.abc` 注入可控
+  时钟，逐检查点验证 1 秒告警、2.001 秒超时、输出与清单。未修复版
+  在闭包超时时提前拒绝整个 record。
+- 本次 Release 类成员和超时回归 4/4，固定编译回归 40/40
+  （65.388 秒）。big.abc 同批 88 条中 48 份完整源码和位置表逐字节
+  一致，26 份 mjs 通过语法检查。另 40 条保留原诊断。证据位于
+  `build/review/codex-array-continuation/` 的
+  `nested-method-timeout-release-native.log`、
+  `fixed-nested-method-timeout-release.log` 和
+  `nested-method-timeout-release-88-comparison.json`。
 - 新增实编译导出测试以可控时钟核对 999 ms、1 s、2 s 和 2001 ms，
   检查超时成员缺口、其余成员源码、批次续跑分类和跨阶段累计。
   相关原生测试 3/3。Release 固定编译回归 40/40（66.246 秒）。
