@@ -18,37 +18,7 @@ class LoopControlBuilder {
       ControlLoopLayout forest, ControlQuota& quota)
       : graph_(graph), roots_(roots), forest_(std::move(forest)), quota_(quota) {}
   ControlPlan Build(bool forward = false, std::span<const std::optional<LoopId>> backedges = {}) {
-    IndexLoops();
-    try { Exits(); }
-    catch (Error error) {
-      if (error != Error::kLoopExits || backedges.empty()) throw;
-      if (NestExitLoops(backedges)) {
-        quota_.Work(heads_.size());
-        std::fill(heads_.begin(), heads_.end(), std::nullopt);
-        IndexLoops();
-      }
-      // Natural nesting can already be correct while different exits of a
-      // child still converge at a continuation in its parent.
-      quota_.Work(exits_.size());
-      std::fill(exits_.begin(), exits_.end(), std::nullopt);
-      ExtendNestedExits();
-      std::vector<std::uint8_t> conflicts;
-      quota_.Size(conflicts, exits_.size());
-      Exits(conflicts);
-      const bool needs_nesting = std::ranges::any_of(conflicts, [&](auto conflict) {
-        quota_.Work();
-        return conflict != 0;
-      });
-      if (needs_nesting) {
-        Require(NestDominatedExitLoops(conflicts), Error::kLoopExits);
-        quota_.Work(heads_.size() + exits_.size());
-        std::fill(heads_.begin(), heads_.end(), std::nullopt);
-        std::fill(exits_.begin(), exits_.end(), std::nullopt);
-        IndexLoops();
-        ExtendNestedExits();
-        Exits();
-      }
-    }
+    ResolveLoopExits(backedges);
     Units(forward);
     auto plan = [&] {
       if(forward) {
@@ -76,8 +46,9 @@ class LoopControlBuilder {
   // Re-derive projection semantics from immutable CFG/loop analyses, then
   // check the published mapping before independent lexical/arc verification.
   // Never certify a candidate by rerunning its layout builder.
-  void Verify(const ControlPlan& plan) {
-    IndexLoops();Exits();Units(true);
+  void Verify(const ControlPlan& plan, std::span<const std::optional<LoopId>> backedges) {
+    ResolveLoopExits(backedges);
+    Units(true);
     Require(plan.view==graph_.Kind() && plan.forward_regions && plan.forwarding.empty() && !plan.switches,Error::kInvalidGraph);
     const auto roots=ForwardEntries();
     VerifyForwardComponents(View(),roots,plan.forward_regions->layout,plan.forward_regions->components,quota_);
@@ -111,6 +82,39 @@ class LoopControlBuilder {
     VerifyForwardControlView(View(),roots,shadow,quota_);
   }
  private:
+  void ResolveLoopExits(std::span<const std::optional<LoopId>> backedges) {
+    IndexLoops();
+    try { Exits(); }
+    catch (Error error) {
+      if (error != Error::kLoopExits || backedges.empty()) throw;
+      if (NestExitLoops(backedges)) {
+        quota_.Work(heads_.size());
+        std::fill(heads_.begin(), heads_.end(), std::nullopt);
+        IndexLoops();
+      }
+      // Natural nesting can already be correct while different exits of a
+      // child still converge at a continuation in its parent.
+      quota_.Work(exits_.size());
+      std::fill(exits_.begin(), exits_.end(), std::nullopt);
+      ExtendNestedExits();
+      std::vector<std::uint8_t> conflicts;
+      quota_.Size(conflicts, exits_.size());
+      Exits(conflicts);
+      const bool needs_nesting = std::ranges::any_of(conflicts, [&](auto conflict) {
+        quota_.Work();
+        return conflict != 0;
+      });
+      if (needs_nesting) {
+        Require(NestDominatedExitLoops(conflicts), Error::kLoopExits);
+        quota_.Work(heads_.size() + exits_.size());
+        std::fill(heads_.begin(), heads_.end(), std::nullopt);
+        std::fill(exits_.begin(), exits_.end(), std::nullopt);
+        IndexLoops();
+        ExtendNestedExits();
+        Exits();
+      }
+    }
+  }
   ControlGraphView View() const {return ControlGraphView(ControlProjection{graph_.Revision(),graph_.CfgRevision(),vertices_,links_});}
   std::vector<ControlNodeId> ForwardEntries() {
     std::vector<ControlNodeId> result;quota_.Size(result,entries_.size());
@@ -481,26 +485,8 @@ class LoopControlBuilder {
   std::vector<ControlId> entries_;
   std::uint32_t unit_count_ = 0;
 };
-ControlLoopLayout ForwardLoops(ControlGraphView graph,ControlQuota& quota) {
-  const ControlNodeId entry{0};auto found=BuildLoopForest(graph,{&entry,1},quota.Remaining());
-  if(const auto* error=std::get_if<LoopError>(&found)) {
-    if(*error==LoopError::kResourceLimit)throw Error::kResourceLimit;
-    if(*error==LoopError::kWorkLimit)throw Error::kWorkLimit;
-    throw Error::kInvalidGraph;
-  }
-  auto forest=std::get<LoopForest>(std::move(found));quota.Work(forest.work);quota.Admit(forest.allocated_bytes,1);
-  ControlLoopLayout layout{std::move(forest.loops),std::move(forest.owners)};
-  ExtendLoopExitCorridors(graph,{&entry,1},layout,quota);return layout;
-}
-}  // namespace
-
-ControlPlan BuildLoopControl(const analysis::ValueProgram& graph, ControlQuota& quota) {
-  Require(graph.phases.empty(), Error::kInvalidGraph);
-  constexpr ControlNodeId root{0};
-  return BuildLoopControl(ControlGraphView{graph}, {&root, 1}, quota);
-}
-ControlPlan BuildLoopControl(ControlGraphView graph,
-    std::span<const ControlNodeId> entries, ControlQuota& quota) {
+LoopForest DiscoverLoopLayout(ControlGraphView graph, std::span<const ControlNodeId> entries,
+    ControlQuota& quota) {
   auto found = BuildLoopForest(graph, entries, quota.Remaining());
   if (const auto* error = std::get_if<LoopError>(&found)) {
     switch (*error) {
@@ -513,12 +499,27 @@ ControlPlan BuildLoopControl(ControlGraphView graph,
   }
   auto forest = std::get<LoopForest>(std::move(found));
   quota.Work(forest.work); quota.Admit(forest.allocated_bytes, 1);
+  ControlLoopLayout layout{std::move(forest.loops), std::move(forest.owners)};
+  ExtendLoopExitCorridors(graph, entries, layout, quota);
+  forest.loops = std::move(layout.loops);
+  forest.owners = std::move(layout.owners);
+  return forest;
+}
+}  // namespace
+
+ControlPlan BuildLoopControl(const analysis::ValueProgram& graph, ControlQuota& quota) {
+  Require(graph.phases.empty(), Error::kInvalidGraph);
+  constexpr ControlNodeId root{0};
+  return BuildLoopControl(ControlGraphView{graph}, {&root, 1}, quota);
+}
+ControlPlan BuildLoopControl(ControlGraphView graph,
+    std::span<const ControlNodeId> entries, ControlQuota& quota) {
+  auto forest = DiscoverLoopLayout(graph, entries, quota);
   quota.Admit(1, sizeof(LoopControlBuilder));
   std::vector<ScopedControlEntry> scoped;
   quota.Size(scoped, entries.size());
   for (std::size_t i = 0; i < entries.size(); ++i) scoped[i] = {entries[i], {}};
   ControlLoopLayout layout{std::move(forest.loops), std::move(forest.owners)};
-  ExtendLoopExitCorridors(graph, entries, layout, quota);
   return LoopControlBuilder(graph, scoped, std::move(layout), quota).Build(false, forest.backedges);
 }
 ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
@@ -527,14 +528,24 @@ ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedContr
   quota.Admit(1, sizeof(LoopControlBuilder));
   return LoopControlBuilder(graph, entries, std::move(loops), quota).Build();
 }
-ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph,ControlQuota& quota) {
-  Require(graph.phases.empty(),Error::kInvalidGraph);const ControlGraphView view(graph);
-  const ScopedControlEntry entry{{0},{}};auto loops=ForwardLoops(view,quota);
-  quota.Admit(1,sizeof(LoopControlBuilder));return LoopControlBuilder(view,{&entry,1},std::move(loops),quota).Build(true);
+ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph, ControlQuota& quota) {
+  Require(graph.phases.empty(), Error::kInvalidGraph);
+  const ControlGraphView view(graph);
+  constexpr ControlNodeId entry{0};
+  auto forest = DiscoverLoopLayout(view, {&entry, 1}, quota);
+  const ScopedControlEntry root{entry, {}};
+  quota.Admit(1, sizeof(LoopControlBuilder));
+  return LoopControlBuilder(view, {&root, 1}, {std::move(forest.loops), std::move(forest.owners)}, quota)
+      .Build(true, forest.backedges);
 }
-void VerifyLoopForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan,ControlQuota& quota) {
-  Require(graph.phases.empty(),Error::kInvalidGraph);const ControlGraphView view(graph);
-  const ScopedControlEntry entry{{0},{}};auto loops=ForwardLoops(view,quota);
-  quota.Admit(1,sizeof(LoopControlBuilder));LoopControlBuilder(view,{&entry,1},std::move(loops),quota).Verify(plan);
+void VerifyLoopForwardControl(const analysis::ValueProgram& graph, const ControlPlan& plan, ControlQuota& quota) {
+  Require(graph.phases.empty(), Error::kInvalidGraph);
+  const ControlGraphView view(graph);
+  constexpr ControlNodeId entry{0};
+  auto forest = DiscoverLoopLayout(view, {&entry, 1}, quota);
+  const ScopedControlEntry root{entry, {}};
+  quota.Admit(1, sizeof(LoopControlBuilder));
+  LoopControlBuilder(view, {&root, 1}, {std::move(forest.loops), std::move(forest.owners)}, quota)
+      .Verify(plan, forest.backedges);
 }
 }  // namespace abcd::source

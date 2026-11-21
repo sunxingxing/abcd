@@ -1,5 +1,6 @@
 #include "../../../src/source/forward_layout.h"
 #include "../../../src/source/forward_control.h"
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -296,6 +297,48 @@ void NestedLoopForward() {
   Check(no_exit.loops.size()==1 && !no_exit.loops[0].exit && std::holds_alternative<std::uint64_t>(VerifyControlPlan(forever,no_exit)));
 }
 
+void SharedLoopContinuation() {
+  std::optional<std::uint64_t> work_400;
+  for (const auto count : {2U, 3U, 200U, 201U, 400U, 800U}) {
+    constexpr std::uint32_t outer = 0, first_child = 1;
+    const auto outer_latch = first_child + 2 * count;
+    const auto side_exit = outer_latch + 1;
+    const auto shared = side_exit + 1;
+    const auto finished = shared + 1;
+    const auto early_return = finished + 1;
+    std::vector<Targets> targets(early_return + 1);
+    targets[outer] = {first_child, outer_latch};
+    for (auto head = first_child; head < outer_latch; head += 2) {
+      targets[head] = {head + 2, head + 1};
+      targets[head + 1] = {head, shared};
+    }
+    targets[outer_latch] = {outer, side_exit};
+    // The side exit can also return early. Queue order must not place the
+    // shared continuation inside the outer loop when this arm is admitted.
+    targets[side_exit] = {shared, early_return};
+    targets[shared] = {finished, {}};
+    const auto graph = Graph(targets);
+    ControlQuota build({});
+    const auto before = build.RemainingWork();
+    const auto plan = BuildLoopForwardControl(graph, build);
+    const auto work = before - build.RemainingWork();
+    if (count == 400) work_400 = work;
+    if (count == 800) Check(work_400 && work < 3 * *work_400);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, plan)));
+    Check(plan.loops.size() == count + 1);
+    const auto current = std::ranges::find_if(plan.loops, [](const auto& loop) {
+      return loop.header.value == outer;
+    });
+    Check(current != plan.loops.end() && current->exit == analysis::WorkBlockId{shared});
+    if (count == 2) {
+      auto changed = plan;
+      changed.loops[current - plan.loops.begin()].exit = analysis::WorkBlockId{finished};
+      ControlQuota verify({});
+      Refuses([&] { VerifyLoopForwardControl(graph, changed, verify); }, ControlError::kInvalidGraph);
+    }
+  }
+}
+
 void ForestFailures() {
   const auto shared=Graph({{2,{}},{2,{}},{}});const std::array<ControlNodeId,2> roots{{{0},{1}}};
   ControlQuota q({});Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(shared),roots,q);},ControlError::kCrossEntry);
@@ -312,6 +355,7 @@ void ForestFailures() {
 }
 int main() {
   NestedLoopForward();
+  SharedLoopContinuation();
   std::uint64_t loop_previous=0;
   for(const auto count:{1u,200u,201u,400u,800u}) {
     const auto work=LoopForward(count);if(count==400||count==800)Check(work<3*loop_previous);loop_previous=work;
