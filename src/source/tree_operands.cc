@@ -14,6 +14,7 @@
 #include "class_tree.h"
 #include "class_key_operands.h"
 #include "derived_projection.h"
+#include "derived_native_protocol.h"
 #include "phased_derived_projection.h"
 #include "phased_function_file.h"
 #include "derived_value_states.h"
@@ -375,6 +376,18 @@ class OperandCheck {
         continue;
       }
       if (IsReceiverGuard(tree_, current_)) {
+        if (tree_.callable != CallableKind::kDerivedConstructor) {
+          const auto input = InitializedReceiverCheckInput(graph_, current_);
+          RequireMeaning(input.has_value(), Error::kOperand);
+          const auto& definition = graph_.values[input->value];
+          const auto* result = std::get_if<analysis::OpResult>(&definition.origin);
+          RequireMeaning(IsBaseReceiverEntry(tree_.callable, definition) ||
+              (result && result->op.value < graph_.ops.size() &&
+               graph_.ops[result->op.value].life == analysis::ValueLife::kLive &&
+               graph_.ops[result->op.value].result == input &&
+               std::holds_alternative<analysis::ValueLexicalLoad>(graph_.ops[result->op.value].operation)),
+              Error::kOperand);
+        }
         RequireMeaning(std::holds_alternative<analysis::ValueSuperCheck>(op.operation) &&
             (tree_.callable == CallableKind::kDerivedConstructor ||
             std::get<analysis::ValueSuperCheck>(op.operation).kind == analysis::SuperCheckKind::kRequireInitialized) &&

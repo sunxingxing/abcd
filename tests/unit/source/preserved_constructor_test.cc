@@ -9,6 +9,16 @@ namespace {
 using namespace abcd;
 using namespace abcd::source;
 enum class Call { kPositional, kSpread, kRest };
+enum class Constructor { kBase, kDerived };
+enum class CheckInput { kReceiver, kParameter, kOverwrittenReceiver, kRequireUninitialized };
+constexpr std::uint8_t kLocals = 3, kArguments = 4, kSelf = 3,
+    kReceiver = 5, kParameter = 6;
+auto Byte(abc::Opcode value) { return static_cast<std::uint8_t>(value); }
+void EmitReceiverCheck(std::vector<std::uint8_t>& code, bool require_uninitialized) {
+  const auto wire = static_cast<std::uint16_t>(abc::Opcode::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8);
+  code.insert(code.end(), {static_cast<std::uint8_t>(wire), static_cast<std::uint8_t>(wire >> 8),
+      static_cast<std::uint8_t>(require_uninitialized)});
+}
 template<class T,class... Alternatives>
 T Take(std::variant<Alternatives...> result,std::source_location at=std::source_location::current()) {
   if(auto* value=std::get_if<T>(&result))return std::move(*value);
@@ -18,27 +28,14 @@ T Take(std::variant<Alternatives...> result,std::source_location at=std::source_
   },result);
   std::abort();
 }
-std::string Run(abc::ProfileId profile,Call call,unsigned copies,bool split,bool guards) {
-  const auto op=[](abc::Opcode value){return static_cast<std::uint8_t>(value);};
+std::string Run(abc::ProfileId profile, const std::vector<std::uint8_t>& code,
+    Constructor constructor, std::uint8_t length, bool complete = true) {
   constexpr unsigned kPool=64,kLiteral=128,kCaller=256,kConstructor=300,kCallerCode=400,kCode=512;
-  constexpr std::uint8_t kLocals=3,kArguments=4,kSelf=3,kParameter=6;
-  std::vector<std::uint8_t> code;
-  const auto guard=[&](std::uint8_t flag) {
-    const auto wire=static_cast<std::uint16_t>(abc::Opcode::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8);
-    code.insert(code.end(),{static_cast<std::uint8_t>(wire),static_cast<std::uint8_t>(wire>>8),flag});
-  };
-  if(call==Call::kRest)code.insert(code.end(),{op(abc::Opcode::kCOPYRESTARGS_IMM8),0,op(abc::Opcode::kSTA_V8),0});
-  else code.insert(code.end(),{op(abc::Opcode::kMOV_V8_V8),0,kParameter});
-  code.insert(code.end(),{op(abc::Opcode::kMOV_V8_V8),1,kSelf});
-  for(unsigned i=0;i<copies;++i)code.insert(code.end(),{op(abc::Opcode::kMOV_V8_V8),2,1,op(abc::Opcode::kMOV_V8_V8),1,2});
-  if(split)code.insert(code.end(),{op(abc::Opcode::kJMP_IMM8),2});
-  if(guards){code.insert(code.end(),{op(abc::Opcode::kLDA_V8),kSelf+2});guard(1);}
-  if(call==Call::kPositional)code.insert(code.end(),{op(abc::Opcode::kSUPERCALLTHISRANGE_IMM8_IMM8_V8),0,1,0});
-  else code.insert(code.end(),{op(abc::Opcode::kLDA_V8),1,op(abc::Opcode::kSUPERCALLSPREAD_IMM8_V8),0,0});
-  if(guards)guard(0);
-  code.push_back(op(abc::Opcode::kRETURN));
-  const std::uint8_t length=call==Call::kRest?0:1;
-  const std::vector<std::uint8_t> caller{op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8),0,0,0,1,0,length,0,4,op(abc::Opcode::kRETURN)};
+  const bool derived = constructor == Constructor::kDerived;
+  std::vector<std::uint8_t> caller;
+  if (!derived) caller.insert(caller.end(), {Byte(abc::Opcode::kLDHOLE), Byte(abc::Opcode::kSTA_V8), 0});
+  caller.insert(caller.end(), {Byte(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8),
+      0, 0, 0, 1, 0, length, 0, static_cast<std::uint8_t>(derived ? 4 : 0), Byte(abc::Opcode::kRETURN)});
   constexpr unsigned kMaxCodeHeader=4*5; // Four u32 ULEB fields.
   std::vector<std::uint8_t> bytes(kCode+kMaxCodeHeader+code.size());
   const auto word=[&](unsigned at,unsigned value){for(unsigned i=0;i<sizeof(value);++i)bytes[at+i]=value>>(8*i);};
@@ -83,6 +80,11 @@ std::string Run(abc::ProfileId profile,Call call,unsigned copies,bool split,bool
   const FamilyDestination destination{Strictness::kStrict,nullptr,FunctionFragment::kClassMember};
   auto prepared=PreparedFamily::PrepareConstructor(file,header,index,lookup,roles,functions,creator,
       creator.values.classes.classes.front().operation,identity,destination);
+  if (!complete) {
+    test::PreservationCheck(std::holds_alternative<FamilyPrepareFailure>(prepared));
+    test::PreservationCheck(!file.CheckUnchanged() && unlink(path) == 0);
+    return {};
+  }
   if(const auto* error=std::get_if<FamilyPrepareFailure>(&prepared)) {
     std::cerr<<"constructor preparation "<<error->cause.index()<<' '<<unsigned(FamilyRouteFailure(*error).failure_class)<<'\n';
     if(const auto* reason=std::get_if<FamilyPrepareError>(&error->cause))std::cerr<<"reason "<<unsigned(*reason)<<'\n';
@@ -94,7 +96,16 @@ std::string Run(abc::ProfileId profile,Call call,unsigned copies,bool split,bool
     test::PreservationCheck(member.flow.original!=nullptr);
     calls+=test::CheckPreservedCompletions(member.tree,*member.flow.original);
   }
-  test::PreservationCheck(calls==1);
+  test::PreservationCheck(calls == (derived ? 1 : 0));
+  if (!derived) {
+    const auto& tree = family.Family().members[family.Family().root.value].tree;
+    test::PreservationCheck(tree.callable == CallableKind::kBaseConstructor);
+    test::PreservationCheck(tree.receiver_guards.size() == 1);
+    const auto guard = tree.receiver_guards.front();
+    test::PreservationCheck(std::any_of(tree.operations.begin(), tree.operations.end(), [&](const auto& placement) {
+      return placement.operation == guard && std::holds_alternative<AnchorId>(placement.node);
+    }));
+  }
   std::ostringstream output;
   const auto emitted=FamilyEmission::Write(std::move(family),destination,output,{0});
   test::PreservationCheck(std::holds_alternative<FamilyEmission>(emitted));
@@ -103,12 +114,62 @@ std::string Run(abc::ProfileId profile,Call call,unsigned copies,bool split,bool
   test::PreservationCheck(!file.CheckUnchanged()&&unlink(path)==0);
   return output.str();
 }
+
+std::string Derived(abc::ProfileId profile, Call call, unsigned copies, bool split, bool guards) {
+  std::vector<std::uint8_t> code;
+  if (call == Call::kRest) code.insert(code.end(), {Byte(abc::Opcode::kCOPYRESTARGS_IMM8), 0, Byte(abc::Opcode::kSTA_V8), 0});
+  else code.insert(code.end(), {Byte(abc::Opcode::kMOV_V8_V8), 0, kParameter});
+  code.insert(code.end(), {Byte(abc::Opcode::kMOV_V8_V8), 1, kSelf});
+  for (unsigned i = 0; i < copies; ++i)
+    code.insert(code.end(), {Byte(abc::Opcode::kMOV_V8_V8), 2, 1, Byte(abc::Opcode::kMOV_V8_V8), 1, 2});
+  if (split) code.insert(code.end(), {Byte(abc::Opcode::kJMP_IMM8), 2});
+  if (guards) {
+    code.insert(code.end(), {Byte(abc::Opcode::kLDA_V8), kReceiver});
+    EmitReceiverCheck(code, true);
+  }
+  if (call == Call::kPositional)
+    code.insert(code.end(), {Byte(abc::Opcode::kSUPERCALLTHISRANGE_IMM8_IMM8_V8), 0, 1, 0});
+  else code.insert(code.end(), {Byte(abc::Opcode::kLDA_V8), 1, Byte(abc::Opcode::kSUPERCALLSPREAD_IMM8_V8), 0, 0});
+  if (guards) EmitReceiverCheck(code, false);
+  code.push_back(Byte(abc::Opcode::kRETURN));
+  return Run(profile, code, Constructor::kDerived, call == Call::kRest ? 0 : 1);
 }
-int main() {
+
+void Base(abc::ProfileId profile, CheckInput input, unsigned copies, bool conditional) {
+  std::vector<std::uint8_t> code;
+  const auto checked = input == CheckInput::kParameter ? kParameter : kReceiver;
+  if (input == CheckInput::kOverwrittenReceiver)
+    code.insert(code.end(), {Byte(abc::Opcode::kMOV_V8_V8), kReceiver, kParameter});
+  if (copies) {
+    code.insert(code.end(), {Byte(abc::Opcode::kMOV_V8_V8), 1, checked});
+    for (unsigned i = 0; i < copies; ++i)
+      code.insert(code.end(), {Byte(abc::Opcode::kMOV_V8_V8), 2, 1, Byte(abc::Opcode::kMOV_V8_V8), 1, 2});
+    code.insert(code.end(), {Byte(abc::Opcode::kJMP_IMM8), 2});
+  }
+  if (conditional) {
+    constexpr std::uint8_t kSkipCheck = 7; // branch, receiver load, and receiver check
+    code.insert(code.end(), {Byte(abc::Opcode::kLDUNDEFINED), Byte(abc::Opcode::kSTRICTEQ_IMM8_V8), 0, checked,
+        Byte(abc::Opcode::kJEQZ_IMM8), kSkipCheck});
+  }
+  code.insert(code.end(), {Byte(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(copies ? 1 : checked)});
+  EmitReceiverCheck(code, input == CheckInput::kRequireUninitialized);
+  code.insert(code.end(), {Byte(abc::Opcode::kLDA_V8), kReceiver, Byte(abc::Opcode::kRETURN)});
+  Run(profile, code, Constructor::kBase, 1, input == CheckInput::kReceiver);
+}
+}
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--base-receiver") {
+    for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+      for (auto input : {CheckInput::kReceiver, CheckInput::kParameter, CheckInput::kOverwrittenReceiver,
+                         CheckInput::kRequireUninitialized})
+        for (bool conditional : {false, true}) for (unsigned copies : {0U, 201U})
+          Base(profile, input, copies, conditional);
+    return 0;
+  }
   nlohmann::json result=nlohmann::json::array();
   for(auto profile:{abc::ProfileId::kDynamic1202,abc::ProfileId::kDynamic1206,abc::ProfileId::kDynamic1301})
     for(auto call:{Call::kPositional,Call::kSpread,Call::kRest})for(bool split:{false,true})for(unsigned copies:{0U,201U})
       for(bool guards:{false,true})
-        result.push_back({{"call",static_cast<unsigned>(call)},{"source",Run(profile,call,copies,split,guards)}});
+        result.push_back({{"call",static_cast<unsigned>(call)},{"source",Derived(profile,call,copies,split,guards)}});
   std::cout<<result.dump()<<'\n';
 }
