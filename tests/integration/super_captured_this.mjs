@@ -20,6 +20,19 @@ const observe = async path => {
   out.push(['rebound', m.View.prototype.make.call(other, 'o'), other.log]);
   const getter = Object.getOwnPropertyDescriptor(m.View.prototype, 'label').get;
   out.push(['getter-other', getter.call(other)]);
+  other.log = [];
+  const caught = m.View.prototype.caught;
+  const result = caught.call(other, (receiver, prior) => {
+    assert.equal(receiver, other);
+    receiver.log.push(`callback ${prior}`);
+    return 'success';
+  });
+  const failed = caught.call(other, (receiver, prior) => {
+    assert.equal(receiver, other);
+    receiver.log.push(`throw ${prior}`);
+    throw new Error('failed');
+  });
+  out.push(['caught', result, failed, other.log]);
   try { m.View.prototype.make.call({}, 1); } catch (e) { out.push(['bad', e.constructor.name]); }
   return out;
 };

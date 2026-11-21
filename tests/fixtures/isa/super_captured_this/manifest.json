@@ -3,9 +3,9 @@
  "fixtures": [
   {
    "path": "tests/fixtures/isa/super_captured_this/supers-default.abc",
-   "sha256": "7d899258d910f09b7c67d9037630c1603317bc7de3c3a3e15deba270ff3aa42a",
+   "sha256": "fd8c070ed42b2441f4a439086c9bed705f446c3498b3ce9d97eddc359e4089ce",
    "source": "tests/fixtures/isa/super_captured_this/supers.js",
-   "source_sha256": "1ec1094a1811df83dfc247e3729222a095269a2d85731ed5a1b3007e54e034a7",
+   "source_sha256": "607520371b2045ae8f9b4036f6d8eb387abbee0c6370b5f665661ae27c840d34",
    "command": [
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
     "--module",
@@ -18,9 +18,9 @@
   },
   {
    "path": "tests/fixtures/isa/super_captured_this/supers-o0.abc",
-   "sha256": "d1f232ec30bf5e3ba214cd60ba22ead8192b716194759d5d397f05e3959dda63",
+   "sha256": "a1c56a6bf9a1a7241ea0ad9ce79f103e6ddad53e4363efda075462c9951fdb6d",
    "source": "tests/fixtures/isa/super_captured_this/supers.js",
-   "source_sha256": "1ec1094a1811df83dfc247e3729222a095269a2d85731ed5a1b3007e54e034a7",
+   "source_sha256": "607520371b2045ae8f9b4036f6d8eb387abbee0c6370b5f665661ae27c840d34",
    "command": [
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
     "--module",
