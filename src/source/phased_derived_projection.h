@@ -1,0 +1,38 @@
+#ifndef ABCD_SOURCE_PHASED_DERIVED_PROJECTION_H_
+#define ABCD_SOURCE_PHASED_DERIVED_PROJECTION_H_
+
+#include "derived_projection.h"
+
+namespace abcd::source {
+class FilePhasedFunction;
+// The immutable file owner supplies the original phase CFG and register SSA.
+// A successful Commit initializes the native receiver. Reads, returns and
+// nonthrowing guard anchors also require the original and working operands to
+// agree. An exceptional edge never borrows the call's successful receiver.
+class PhasedDerivedProjection {
+ public:
+  [[nodiscard]] static std::variant<PhasedDerivedProjection, DerivedProjectionError> Prove(
+      const FilePhasedFunction&, const FunctionContext&, analysis::SemanticBudget,
+      const DerivedCaptureInput* = nullptr);
+
+  bool Matches(const FilePhasedFunction&, const analysis::ValueProgram&) const;
+  std::span<const analysis::OpId> Calls() const { return calls_; }
+  std::span<const analysis::OpId> Guards() const { return guards_; }
+  std::size_t AllocatedBytes() const {
+    return sizeof(*this) + (calls_.capacity() + guards_.capacity()) * sizeof(analysis::OpId);
+  }
+  std::uint64_t Work() const { return work_; }
+
+ private:
+  PhasedDerivedProjection(const FilePhasedFunction& owner, DerivedProjection projection)
+      : owner_(&owner), revision_(projection.revision), cfg_(projection.cfg_revision),
+        calls_(std::move(projection.calls)), guards_(std::move(projection.guards)),
+        work_(projection.work) {}
+  const FilePhasedFunction* owner_;
+  analysis::IrRevision revision_;
+  analysis::CfgRevision cfg_;
+  std::vector<analysis::OpId> calls_, guards_;
+  std::uint64_t work_;
+};
+}  // namespace abcd::source
+#endif

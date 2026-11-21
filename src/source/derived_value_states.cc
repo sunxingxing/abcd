@@ -7,6 +7,7 @@
 
 #include "../analysis/value_flow.h"
 #include "abcd/analysis/local_ssa.h"
+#include "tree_checks.h"
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -14,7 +15,6 @@ using Error = DerivedProjectionError;
 using State = DerivedValueState;
 void Require(bool ok, Error error) { if (!ok) throw error; }
 struct StateId { std::size_t value; };
-struct StateEdge { StateId source, target; };
 State Join(State left, State right) {
   if (left == State::kBottom) return right;
   if (right == State::kBottom || left == right) return left;
@@ -24,6 +24,45 @@ State Literal(const ValueOperand& value) {
   const auto* special = std::get_if<SpecialValue>(&value);
   return special && *special == SpecialValue::kUndefined ? State::kUndefined : State::kOther;
 }
+}
+void SolveDerivedValueStates(std::span<State> states, std::span<const DerivedValueEdge> edges,
+                             TreeCheckBudget& budget) {
+  const auto count = states.size();
+  std::vector<std::size_t> begin, targets, cursor, pending;
+  budget.Array(begin, count + 1);
+  for (const auto& edge : edges) {
+    budget.Step();
+    Require(edge.source < count && edge.target < count, Error::kOrigin);
+    ++begin[edge.source + 1];
+  }
+  for (std::size_t i = 1; i < begin.size(); ++i) { budget.Step(); begin[i] += begin[i - 1]; }
+  budget.Array(targets, edges.size());
+  budget.Array(cursor, count);
+  for (std::size_t i = 0; i < count; ++i) { budget.Step(); cursor[i] = begin[i]; }
+  for (const auto& edge : edges) { budget.Step(); targets[cursor[edge.source]++] = edge.target; }
+  // Each origin can change from bottom to a concrete origin and then to other.
+  constexpr auto kTransitions = std::size_t{2};
+  Require(count <= std::numeric_limits<std::size_t>::max() / kTransitions, Error::kResourceLimit);
+  budget.Admit(count * kTransitions, sizeof(std::size_t));
+  pending.reserve(count * kTransitions);
+  budget.Admit(pending.capacity() - count * kTransitions, sizeof(std::size_t));
+  for (std::size_t i = 0; i < count; ++i) {
+    budget.Step();
+    if (states[i] != State::kBottom) pending.push_back(i);
+  }
+  for (std::size_t head = 0; head < pending.size(); ++head) {
+    budget.Step();
+    const auto source = pending[head];
+    for (auto i = begin[source]; i < begin[source + 1]; ++i) {
+      budget.Step();
+      auto& target = states[targets[i]];
+      const auto joined = Join(target, states[source]);
+      if (joined == target) continue;
+      target = joined;
+      Require(pending.size() < pending.capacity(), Error::kResourceLimit);
+      pending.push_back(targets[i]);
+    }
+  }
 }
 std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
     const FileFunction& function, std::span<const OpId> calls,
@@ -83,7 +122,7 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
     Require(phi_inputs <= std::numeric_limits<std::size_t>::max() - count, Error::kResourceLimit);
     std::vector<State> states; size(states, count);
     Require(graph.uses.size() <= std::numeric_limits<std::size_t>::max() - count - phi_inputs, Error::kResourceLimit);
-    std::vector<StateEdge> edges; reserve(edges, count + phi_inputs + graph.uses.size());
+    std::vector<DerivedValueEdge> edges; reserve(edges, count + phi_inputs + graph.uses.size());
     std::vector<std::optional<SsaValueId>> reads;
     if (locals) {
       size(reads, input.instructions.size());
@@ -114,7 +153,7 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
       if (const auto* value = std::get_if<ValueId>(&operand)) {
         Require(value->value < values && graph.values[value->value].life == ValueLife::kLive, Error::kOperand);
         Require(edges.size() < edges.capacity(), Error::kResourceLimit);
-        edges.push_back({StateId{value->value}, target});
+        edges.push_back({value->value, target.value});
       } else states[target.value] = Join(states[target.value], Literal(operand));
     };
     for (std::size_t i = 0; i < values; ++i) {
@@ -157,7 +196,7 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
             original->address.slot.value == load->address.slot.value && op.use_count == 0, Error::kOperand);
         if (locals->PreservesRead(site) && reads[site.value]) {
           Require(edges.size() < edges.capacity(), Error::kResourceLimit);
-          edges.push_back({StateId{values + reads[site.value]->value}, target}); continue;
+          edges.push_back({values + reads[site.value]->value, target.value}); continue;
         }
       }
       states[i] = State::kOther;
@@ -190,34 +229,20 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
       step(); Require(input_edge.phi.value < cells && input_edge.value.value < cells &&
           std::holds_alternative<PhiValue>(locals->values.Values()[input_edge.phi.value].origin), Error::kOrigin);
       Require(edges.size() < edges.capacity(), Error::kResourceLimit);
-      edges.push_back({StateId{values + input_edge.value.value}, StateId{values + input_edge.phi.value}});
+      edges.push_back({values + input_edge.value.value, values + input_edge.phi.value});
     }
-    std::vector<std::size_t> begin; size(begin, count + 1);
-    for (const auto& dependency : edges) { step(); ++begin[dependency.source.value + 1]; }
-    for (std::size_t i = 1; i < begin.size(); ++i) { step(); begin[i] += begin[i - 1]; }
-    std::vector<StateId> targets; size(targets, edges.size());
-    std::vector<std::size_t> cursor; size(cursor, count);
-    for (std::size_t i = 0; i < count; ++i) { step(); cursor[i] = begin[i]; }
-    for (const auto& dependency : edges) { step(); targets[cursor[dependency.source.value]++] = dependency.target; }
-    // The flat lattice admits at most two transitions per node. Cycles with
-    // no concrete origin stay bottom and never certify an initialized receiver.
-    constexpr auto kTransitions = std::size_t{2};
-    Require(count <= std::numeric_limits<std::size_t>::max() / kTransitions, Error::kResourceLimit);
-    std::vector<StateId> pending; reserve(pending, count * kTransitions);
-    for (std::size_t i = 0; i < count; ++i) { step(); if (states[i] != State::kBottom) pending.push_back({i}); }
-    for (std::size_t head = 0; head < pending.size(); ++head) {
-      step(); const auto source = pending[head];
-      for (auto i = begin[source.value]; i < begin[source.value + 1]; ++i) {
-        step(); auto& target = states[targets[i].value]; const auto joined = Join(target, states[source.value]);
-        if (joined == target) continue;
-        target = joined; Require(pending.size() < pending.capacity(), Error::kResourceLimit); pending.push_back(targets[i]);
-      }
-    }
+    TreeCheckBudget equations(budget);
+    SolveDerivedValueStates(states, edges, equations);
+    step(equations.Work());
+    admit(equations.Bytes(), 1);
     states.resize(values);
     return DerivedValueStates{std::move(states), initial.bytes - budget.bytes, initial.work - budget.work,
         locals && !locals->unpreserved_capture, locals ? std::move(locals->site_order) :
             std::vector<std::optional<InstructionRank>>{}};
   } catch (Error error) { return error; }
+    catch (TreeStructureError error) {
+      return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+    }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }

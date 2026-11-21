@@ -160,7 +160,13 @@ class AbiBuilder {
         const bool snapshot = use.purpose == analysis::ReadPurpose::kProtocol && owner &&
             owner->value < graph_.ops.size() && use.role == analysis::OperandRole::kArgument &&
             std::holds_alternative<analysis::ValueArgumentSnapshot>(graph_.ops[owner->value].operation);
-        Require(use.purpose == analysis::ReadPurpose::kOperand || snapshot, Error::kEntry);
+        // A class's checked heritage operand is evaluated as an ordinary
+        // source expression. Only its internal absent-heritage sentinel is
+        // hidden. Entry-backed heritage still counts as a real ABI read.
+        const bool heritage = use.purpose == analysis::ReadPurpose::kProtocol && owner &&
+            owner->value < graph_.ops.size() && use.role == analysis::OperandRole::kHeritage &&
+            std::holds_alternative<analysis::ValueClassCreation>(graph_.ops[owner->value].operation);
+        Require(use.purpose == analysis::ReadPurpose::kOperand || snapshot || heritage, Error::kEntry);
         std::visit([&](const auto& value) { Entry(value); }, *entry);
       }
     }

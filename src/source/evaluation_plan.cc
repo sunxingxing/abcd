@@ -171,7 +171,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     }
     plan.closure_writes = closure_writes;
     plan.arguments = graph.arguments;
-    Require(receiver_guards.empty() || flow == EvaluationFlow::kNormal, Error::kOwnership);
     admit(receiver_guards.size(), sizeof(analysis::OpId));
     plan.receiver_guards.assign(receiver_guards.begin(), receiver_guards.end());
     admit(plan.receiver_guards.capacity() - plan.receiver_guards.size(), sizeof(analysis::OpId));
@@ -1225,13 +1224,14 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     std::span<const ClassInitializerCall> initializers, analysis::ClosureWrites closure_writes, ArraySourceInput arrays, std::span<const analysis::GuardedRead> guarded, const ForOfEvaluationInput* for_of,
     const ClassSelfOrder* self_order, std::span<const ClassDefinitionSite> definitions,
     std::span<const DeferredCellInitialization> declarations,
-    std::span<const MemberDefinitionSite> object_definitions) {
+    std::span<const MemberDefinitionSite> object_definitions,
+    std::span<const analysis::OpId> receiver_guards) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   auto remaining = budget;
   {
     std::uint64_t original_work = 0;
     auto original = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
-        EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, {}, {},
+        EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
         self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kPredicate,
         ExceptionStageDomain::kOriginal, &original_work);
     auto* plan = std::get_if<EvaluationPlan>(&original);
@@ -1265,7 +1265,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     // work and never reuse a failed attempt's unreported work allowance.
   }
   auto expanded = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
-      EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, {}, {},
+      EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
       self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection);
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
   if (!prior) return expanded;
@@ -1301,7 +1301,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   bool exact_stage_cost = false;
   auto staged = BuildEvaluation(graph, declarations, object_definitions, {remaining.bytes - prior->allocated_bytes, allowance},
       incoming, functions, modules, EvaluationFlow::kPhased, demands, initializers,
-      closure_writes, definitions, {}, {}, self_order, {}, arrays, guarded, for_of, nullptr,
+      closure_writes, definitions, receiver_guards, {}, self_order, {}, arrays, guarded, for_of, nullptr,
       PhasePrefixDomain::kSelection, ExceptionStageDomain::kUniform, &stage_work, &exact_stage_cost);
   if (auto* plan = std::get_if<EvaluationPlan>(&staged)) {
     plan->work = budget.work - remaining.work + plan->work * 2;
