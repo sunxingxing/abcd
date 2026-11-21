@@ -79,7 +79,45 @@
    ],
    "profile": 6,
    "kind": "finally"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/late-capture.js",
+   "path": "tests/fixtures/isa/environment_renewal/late-capture-O0.abc",
+   "sha256": "47f298fe331bb510caa3fcc53f1abf88b3ff72549ac32ceb0f4fb479d6913a44",
+   "source_sha256": "613947da620c9b38951a6695ce3a8d4b779af4cd0c8341e7baec80c7c4f2859a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=environment_renewal",
+    "--source-file=late-capture.js",
+    "--output=tests/fixtures/isa/environment_renewal/late-capture-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/environment_renewal/late-capture.js"
+   ],
+   "profile": 6,
+   "kind": "late-capture"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/late-capture.js",
+   "path": "tests/fixtures/isa/environment_renewal/late-capture-O2.abc",
+   "sha256": "af34d246163b86451075753db008a7c4b1d1c366a1d3e49648c0406d5c58e997",
+   "source_sha256": "613947da620c9b38951a6695ce3a8d4b779af4cd0c8341e7baec80c7c4f2859a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=environment_renewal",
+    "--source-file=late-capture.js",
+    "--output=tests/fixtures/isa/environment_renewal/late-capture-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/environment_renewal/late-capture.js"
+   ],
+   "profile": 6,
+   "kind": "late-capture"
   }
  ],
- "note": "O0 body-reset lexical environments and fresh-entry loops; captured header-copy projection remains a typed refusal."
+ "note": "Body-reset and fresh-entry positives and typed refusals for captured header copies and observable carried cells."
 }

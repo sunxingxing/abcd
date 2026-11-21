@@ -1,4 +1,4 @@
-# Lexical environment renewal (O0)
+# Lexical environment renewal
 
 The manifest pins the compiler/disassembler identities and each source/ABC hash.
 Commands use the same `--module --merge-abc --extension=js --record-name=...`
@@ -15,6 +15,13 @@ Commands use the same `--module --merge-abc --extension=js --record-name=...`
   Its output is also compared byte-for-byte with the baseline engine.
 - `header.js`: captured header-copy binding remains a deliberate typed
   `kEnvironment` / `kAmbiguousJoin` / `kSourceScope` refusal.
+- `late-capture.js`: O0 and O2 retain a guarded read of `result` in a
+  callback registered before the current iteration stores `result`. The
+  initial environment contains Hole. The replacement environment copies the
+  preceding iteration's value. When the registration calls the callback
+  synchronously, the first iteration throws and the next returns the previous
+  result. A delayed callback reads the cell of its own iteration. This
+  observable carry remains a typed `kSourceScope` refusal.
 
 `tests/integration/environment_renewal.mjs` runs 330 Node comparisons of original
 and emitted modules. It compares return/throw identity, old closure writes,

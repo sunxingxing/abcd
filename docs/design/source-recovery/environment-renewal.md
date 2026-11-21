@@ -108,6 +108,16 @@ copy and update/continue lifecycle need a separate source-scope certificate.
 There is no header-copy emission in this increment. Existing loop syntax for
 uncaptured register counters is unchanged.
 
+Physical copies can also carry observable body slots. In
+`tests/fixtures/isa/environment_renewal/late-capture.js`, O0 and O2 both
+register a callback before the current iteration stores its result. The
+callback retains a guarded read of that slot. A synchronous call observes Hole
+on the first iteration and the previous value on a renewed iteration. A
+delayed call observes the binding of its own iteration. Recovery requires both
+the original initial state and the later copy at the fresh allocation boundary.
+Moving the declaration to the later store would change the second iteration.
+The O0/O2 fixture exercises this refusal through the record source route.
+
 Nested iterator-close completion ports, including the service and DataDriver
 records, are separate work. No iterator ownership or completion policy is
 changed here.
