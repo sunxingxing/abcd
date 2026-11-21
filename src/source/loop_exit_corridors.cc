@@ -173,6 +173,25 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   for (std::size_t b = 0; b < incoming.size(); ++b) {
     quota.Work(); remaining[b] = incoming[b];
   }
+  const auto private_step = [&](ControlNodeId block) {
+    return incoming[block.value] == 1 && !root[block.value] &&
+           !preserving[block.value] && graph.Node(block).arc_count == 1;
+  };
+  std::vector<std::optional<ControlNodeId>> corridor_joins;
+  const auto index_corridor_joins = [&] {
+    quota.Size(corridor_joins, graph.NodeCount());
+    for (std::uint32_t e = 0; e < graph.ArcCount(); ++e) {
+      quota.Work();
+      const auto edge = graph.Arc({e});
+      if (incoming[edge.target.value] < 2) continue;
+      // Walk disjoint chains backwards from their first multi-entry node.
+      for (auto block = std::optional{edge.source}; block && private_step(*block);
+           block = predecessor[block->value]) {
+        quota.Work();
+        corridor_joins[block->value] = edge.target;
+      }
+    }
+  };
   // Child-before-parent prevents an outer pass from claiming a corridor first
   // and then replaying it once per nested loop. Each node changes owner once.
   for (std::uint32_t l = 0; l < loop_count; ++l) {
@@ -227,19 +246,15 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       for (std::uint8_t e = 0; e < node.arc_count; ++e)
         pending[count++] = {node.first_arc.value + e};
     }
-    // The retained continuation may itself be a private linear corridor into
-    // the very node the absorbed corridors now reach (split copies of one
-    // shared jump). Two distinct exits are never structurable, so converge
-    // them by absorbing that corridor too. Loops already exiting to a single
-    // target are untouched. O(exits + absorbed arcs) for this loop.
+    // Keep one lexical continuation when the retained path meets the other
+    // exits. Its private prefix still executes on the retained edge, including
+    // any assignments carried by graph splits. Never cross a second entry.
     if (!following || (!forced.empty() && forced[l])) continue;
-    const auto retained = graph.Arc(*following).target;
-    const auto& corridor = graph.Node(retained);
-    if (loops.owners[retained.value] == loop || root[retained.value] || incoming[retained.value] != 1 ||
-        preserving[retained.value] || corridor.arc_count != 1 ||
-        !outside(loop, loops.owners[retained.value]))
+    const auto edge = graph.Arc(*following);
+    const auto retained = edge.target;
+    if (exit_scope(*following, edge.source) != loop ||
+        !private_step(retained) || !outside(loop, loops.owners[retained.value]))
       continue;
-    const auto converged = graph.Arc(corridor.first_arc).target;
     std::optional<ControlNodeId> other;
     bool single = true;
     const auto visit = [&](ControlArcId id) {
@@ -252,7 +267,25 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     };
     for (auto seed = seeds[l]; seed; seed = next[seed->value]) visit(*seed);
     for (std::size_t first = begin; first < count; ++first) visit(pending[first]);
-    if (single && other && *other == converged) loops.owners[retained.value] = loop;
+    if (!single || !other) continue;
+    if (corridor_joins.empty()) index_corridor_joins();
+    const auto advance = [&](ControlNodeId block) {
+      return graph.Arc(graph.Node(block).first_arc).target;
+    };
+    auto stop = retained;
+    while (corridor_joins[stop.value] == other && outside(loop, loops.owners[stop.value])) {
+      quota.Work();
+      stop = advance(stop);
+    }
+    // A later seed entering the inspected prefix must have its source on the
+    // prefix, and its original scope is an ancestor of this loop. An ownership
+    // boundary that blocked this claim blocks that ancestor too. Owners only
+    // move deeper, so consume each inspected prefix once even on failed claims.
+    for (auto block = retained; block != stop; block = advance(block)) {
+      quota.Work();
+      corridor_joins[block.value].reset();
+      if (stop == *other) loops.owners[block.value] = loop;
+    }
   }
 }
 }  // namespace abcd::source
