@@ -12,7 +12,7 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-enum class AccessorCase { kValid, kWrongHome, kEscape, kNameFlag, kClassEscape, kPrototypeEscape, kBarrier, kUsedResult, kLaterClassUse, kLaterPrototypeUse, kPair, kEnvironment, kLaterBlock, kLaterPhi, kLaterLoop, kSplitInstall, kPureDiamond, kEffectDiamond, kPureLoop, kRepeatedInstall, kConditionalInstall, kBalancedEffects };
+enum class AccessorCase { kValid, kWrongHome, kEscape, kNameFlag, kClassEscape, kPrototypeEscape, kBarrier, kUsedResult, kLaterClassUse, kLaterPrototypeUse, kPair, kEnvironment, kLaterBlock, kLaterPhi, kLaterLoop, kSplitInstall, kPureDiamond, kEffectDiamond, kPureLoop, kRepeatedInstall, kConditionalInstall, kBalancedEffects, kComputedPair };
 enum class StaticTail { kNone, kValid, kSplit, kBarrier, kEscape, kWrongReceiver };
 void MixedMembers() {
   std::vector<std::uint8_t> bytes;
@@ -61,6 +61,8 @@ void MixedMembers() {
 
 void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool setter, AccessorCase kind = AccessorCase::kValid, bool ordinary = false, StaticTail tail = StaticTail::kNone, bool object = false, bool buffered = false, std::uint64_t* evaluation_work = nullptr) {
   std::vector<std::uint8_t> bytes;
+  const bool name_setting = kind == AccessorCase::kNameFlag || kind == AccessorCase::kComputedPair;
+  const bool pair = kind == AccessorCase::kPair || kind == AccessorCase::kComputedPair;
   const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
   const auto word = [&](std::uint16_t n) { bytes.push_back(n); bytes.push_back(n >> 8); };
   const auto load = [&](std::uint8_t r) { op(abc::Opcode::kLDA_V8); bytes.push_back(r); };
@@ -98,13 +100,18 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
     if (kind == AccessorCase::kSplitInstall) { op(abc::Opcode::kJMP_IMM8); bytes.push_back(2); }
     if (kind == AccessorCase::kEscape) { op(abc::Opcode::kSTMODULEVAR_IMM8); bytes.push_back(0); }
     if (ordinary) {
-      op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); bytes.push_back(0); word(15); bytes.push_back(2);
+      if (kind == AccessorCase::kNameFlag) {
+        op(abc::Opcode::kSTOWNBYVALUEWITHNAMESET_IMM8_V8_V8);
+        bytes.insert(bytes.end(), {0, 2, 3});
+      } else {
+        op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8); bytes.push_back(0); word(15); bytes.push_back(2);
+      }
       continue;
     }
-    if (kind == AccessorCase::kPair) {
+    if (pair) {
       load(2); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8); bytes.push_back(0); word(11); bytes.push_back(1); save(5);
     } else { op(abc::Opcode::kLDUNDEFINED); save(setter ? 4 : 5); }
-    op(kind == AccessorCase::kNameFlag ? abc::Opcode::kLDTRUE : abc::Opcode::kLDFALSE);
+    op(name_setting ? abc::Opcode::kLDTRUE : abc::Opcode::kLDFALSE);
     op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
     bytes.insert(bytes.end(), {2, 3, 4, 5});
     if (kind == AccessorCase::kRepeatedInstall) {
@@ -146,13 +153,19 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
   test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
   const auto result = std::get<MemberDefinitionSites>(FindMemberDefinitions(
       graph, object ? DefinitionReceiver::kObject : DefinitionReceiver::kClass));
-  const bool candidate = kind != AccessorCase::kWrongHome && kind != AccessorCase::kEscape && kind != AccessorCase::kNameFlag && !(ordinary && kind == AccessorCase::kUsedResult);
+  const bool computed = name_setting && !object;
+  const bool candidate = kind != AccessorCase::kWrongHome && kind != AccessorCase::kEscape &&
+      (!name_setting || computed) && !(ordinary && kind == AccessorCase::kUsedResult);
   test::Check(result.sites.size() == (candidate ? count : 0));
   for (const auto& site : result.sites) {
-    test::Check(site.creation < site.definition && site.prototype.has_value() == prototype && site.key.value == 15);
+    test::Check(site.creation < site.definition && site.prototype.has_value() == prototype);
+    if (computed) {
+      const auto& use = graph.uses[std::get<ComputedMemberKey>(site.key).use.value];
+      test::Check(std::get<OpId>(use.owner) == site.definition && use.role == OperandRole::kKey);
+    } else test::Check(std::get<abc::PoolIndex>(site.key).value == 15);
     test::Check(site.Method(abc::ClassMethodKind::kOrdinary).has_value() == ordinary);
     test::Check(site.Method(abc::ClassMethodKind::kGetter).has_value() == (!ordinary && !setter));
-    test::Check(site.Method(abc::ClassMethodKind::kSetter).has_value() == (!ordinary && (setter || kind == AccessorCase::kPair)));
+    test::Check(site.Method(abc::ClassMethodKind::kSetter).has_value() == (!ordinary && (setter || pair)));
   }
   if (object) {
     test::Check(std::get<ClassDefinitionSites>(FindClassDefinitions(graph)).sites.empty());
@@ -208,7 +221,7 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         auto damaged = evaluation;
         damaged.member_owners[result.sites.front().definition.value].reset();
         test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, damaged)));
-        damaged = evaluation; ++damaged.object_definitions.front().key.value;
+        damaged = evaluation; ++std::get<abc::PoolIndex>(damaged.object_definitions.front().key).value;
         test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, damaged)));
         damaged = evaluation; damaged.functions.pop_back();
         test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, damaged)));
@@ -266,7 +279,7 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
   }
   if (candidate) {
     const auto projected = ProjectClassDefinitions(graph, result.sites);
-    if (installs || later_flow || kind == AccessorCase::kValid || kind == AccessorCase::kLaterClassUse || kind == AccessorCase::kLaterPrototypeUse || kind == AccessorCase::kPair) {
+    if (computed || installs || later_flow || kind == AccessorCase::kValid || kind == AccessorCase::kLaterClassUse || kind == AccessorCase::kLaterPrototypeUse || kind == AccessorCase::kPair) {
       test::Check(std::holds_alternative<ClassDefinitionProjection>(projected));
       const auto& projection = std::get<ClassDefinitionProjection>(projected);
       test::Check(projection.prototypes.size() == (prototype ? count : 0));
@@ -279,13 +292,17 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
           test::Check(projection.owners[site.prototype->value] == (retain ? std::optional<OpId>{} : site.creation));
         }
       }
-      auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown, result.sites);
-      test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
-      auto& evaluation = std::get<EvaluationPlan>(evaluated);
-      test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, evaluation)));
-      evaluation.class_projection.owners[result.sites.front().definition.value].reset();
-      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, evaluation)));
-      auto forged = result.sites; ++forged.front().key.value;
+      if (!computed) {
+        auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown, result.sites);
+        test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
+        auto& evaluation = std::get<EvaluationPlan>(evaluated);
+        test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, evaluation)));
+        evaluation.class_projection.owners[result.sites.front().definition.value].reset();
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, evaluation)));
+      }
+      auto forged = result.sites;
+      if (computed) ++std::get<ComputedMemberKey>(forged.front().key).use.value;
+      else ++std::get<abc::PoolIndex>(forged.front().key).value;
       test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, forged)) == ClassDefinitionError::kInput);
       forged = result.sites; ++forged.front().order.value;
       test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, forged)) == ClassDefinitionError::kInput);
@@ -314,7 +331,7 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
   test::Check(std::get<ClassDefinitionError>(FindClassDefinitions(graph, {UINT32_MAX, 0})) == ClassDefinitionError::kWorkLimit);
 }
 enum class Case { kSingle, kRepeated, kEscape, kUsedResult, kWrongReceiver, kClassEscape, kBarrier, kPrototype, kLaterBlock, kSelfStore, kSelfOverwrite, kSelfExposed, kSplitCreation, kSplitCall, kDiamondCreation, kDiamondCall, kBypassCall, kDivergentCall, kRepeatedCall, kBranchEffects, kSelfSplitAllocation, kSelfSplitStore, kSelfDiamondAllocation, kSelfDiamondStore, kSelfSplitCall, kSelfDiamondCall, kSelfObserved, kSelfLaterRead, kSelfDivergence, kSelfBranchEffects };
-enum class OverwriteCase { kValid, kEscape, kRead, kWrongKey, kKeyOrder, kExistingKey, kAliasedKeyOrder, kAliasedExistingKey };
+enum class OverwriteCase { kValid, kEscape, kRead, kWrongKey, kKeyOrder, kExistingKey, kAliasedKeyOrder, kAliasedExistingKey, kComputedKey };
 std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase change = OverwriteCase::kValid, bool static_home = false) {
   std::vector<std::uint8_t> bytes;
   const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
@@ -354,6 +371,16 @@ std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase chang
         change == OverwriteCase::kAliasedKeyOrder || change == OverwriteCase::kAliasedExistingKey) method(14);
     method(change == OverwriteCase::kWrongKey ? key + 1 : key);
   }
+  if (change == OverwriteCase::kComputedKey) {
+    // Read the same fixed prototype again, so the possible key collision is
+    // visible across distinct SSA home values as well as through copies.
+    load(1);
+    if (!static_home) { op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.push_back(0); word(13); }
+    save(home);
+    op(abc::Opcode::kLDA_STR_ID16); word(15); save(0);
+    load(home); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8); bytes.push_back(0); word(11); bytes.push_back(0);
+    op(abc::Opcode::kSTOWNBYVALUEWITHNAMESET_IMM8_V8_V8); bytes.insert(bytes.end(), {0, home, 0});
+  }
   load(1); op(abc::Opcode::kRETURN);
   const auto body = test::Body(bytes);
   constexpr auto profile = abc::ProfileId::kDynamic1206;
@@ -363,6 +390,8 @@ std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase chang
   auto graph = std::get<ValueProgram>(ImportNormalValues(body, semantic, input, frame));
   test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
   const auto sites = std::get<ClassDefinitionSites>(FindClassDefinitions(graph));
+  if (change == OverwriteCase::kComputedKey)
+    test::Check(sites.sites.size() == count + 1 && std::holds_alternative<ComputedMemberKey>(sites.sites.back().key));
   const auto checked = ProjectClassDefinitions(graph, sites.sites);
   if (change != OverwriteCase::kValid && change != OverwriteCase::kExistingKey &&
       change != OverwriteCase::kAliasedExistingKey) {
@@ -588,6 +617,7 @@ int main(int argc, char** argv) {
         previous = work;
       }
       Overwrites(1, split, OverwriteCase::kExistingKey, static_home);
+      Overwrites(1, split, OverwriteCase::kComputedKey, static_home);
       if (!static_home) Overwrites(1, split, OverwriteCase::kAliasedExistingKey);
       for (auto change : {OverwriteCase::kEscape, OverwriteCase::kRead, OverwriteCase::kWrongKey, OverwriteCase::kKeyOrder}) Overwrites(1, split, change, static_home);
       if (!static_home) Overwrites(1, split, OverwriteCase::kAliasedKeyOrder);
@@ -638,6 +668,9 @@ int main(int argc, char** argv) {
     }
     for (const auto kind : {AccessorCase::kWrongHome, AccessorCase::kEscape, AccessorCase::kNameFlag, AccessorCase::kClassEscape, AccessorCase::kPrototypeEscape, AccessorCase::kBarrier, AccessorCase::kUsedResult, AccessorCase::kLaterClassUse, AccessorCase::kLaterPrototypeUse, AccessorCase::kPair, AccessorCase::kEnvironment})
       Accessors(profile, 1, true, false, kind);
+    Accessors(profile, 1, true, false, AccessorCase::kNameFlag, true);
+    Accessors(profile, 1, false, true, AccessorCase::kNameFlag);
+    Accessors(profile, 1, true, false, AccessorCase::kComputedPair);
     for (const auto kind : {AccessorCase::kConditionalInstall, AccessorCase::kEffectDiamond, AccessorCase::kRepeatedInstall, AccessorCase::kBalancedEffects})
       Accessors(profile, 1, true, false, kind);
     for (const auto kind : {AccessorCase::kWrongHome, AccessorCase::kEscape, AccessorCase::kClassEscape,
