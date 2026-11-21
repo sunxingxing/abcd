@@ -72,9 +72,14 @@ struct LiteralPlan {
   // for roots. Normal blocks or unique phase corridors retain unobserved
   // nesting; phased effects also retain dispatch and staged catch values.
   std::vector<std::optional<analysis::UseId>> nested;
+  // OpId-indexed. A shared immediate copy expands to the same primitive at
+  // every source read. Its original operation remains an elision anchor.
+  std::vector<std::uint8_t> repeated_immediates;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
+[[nodiscard]] std::optional<analysis::ValueOperand> RepeatedLiteralOperand(
+    const analysis::ValueProgram&, const LiteralPlan*, const analysis::ValueOperand&);
 inline bool IsStagedLiteral(const LiteralPlan* plan, analysis::OpId id) {
   return plan && id.value < plan->staged.size() && plan->staged[id.value];
 }

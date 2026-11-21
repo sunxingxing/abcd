@@ -252,6 +252,9 @@ class CompiledSources(unittest.TestCase):
  def test_literal_sibling_selections(self):
   self.check_optional_call_fixture('literal_sibling_selections')
 
+ def test_shared_literal_immediates(self):
+  self.check_optional_call_fixture('shared_literal_immediates')
+
  def test_phased_literal_argument_prefix(self):
   self.check_optional_call_fixture('phased_literal_argument_prefix')
 

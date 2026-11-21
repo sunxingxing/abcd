@@ -464,6 +464,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         const auto cost = std::get<EvaluationLivenessCost>(live);
         admit(cost.bytes, 1); step(cost.work);
       }
+      for (std::size_t i = 0; i < plan.literals->repeated_immediates.size(); ++i) {
+        step();
+        if (plan.literals->repeated_immediates[i]) plan.operations[i].kind = EvaluationKind::kElidedPure;
+      }
       for (const auto& object : plan.literals->objects) {
         step();
         if (object.form == LiteralForm::kStatements) continue;

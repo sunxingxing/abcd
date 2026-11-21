@@ -496,6 +496,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       const auto& op = graph.ops[i];
       witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kPlan);
       const auto placement = BeforeLogicalFusion(graph, plan, i);
+      const bool repeated = plan.literals && i < plan.literals->repeated_immediates.size() &&
+          plan.literals->repeated_immediates[i];
+      if (repeated) Require(placement.kind == EvaluationKind::kElidedPure, Error::kOwnership);
       if(MemberUpdateIntrinsic(plan,{static_cast<std::uint32_t>(i)})){visits[i]=EvaluationVisit::kDone;continue;}
       if (!plan.normal_expressions.empty() && plan.normal_expressions[i]) {
         Require(placement.kind == EvaluationKind::kInline && placement.consumer == plan.normal_expressions[i] &&
@@ -582,7 +585,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             !placement.consumer && !placement.temporary, Error::kOwnership);
         // Independent local closure check, not a rerun of the mark algorithm.
         // Retained consumers and every phi/snapshot must keep their producer.
-        if (op.result) {
+        if (op.result && !repeated) {
           for (auto use = graph.values[op.result->value].first_use; use;
                use = graph.uses[use->value].next) {
             step();

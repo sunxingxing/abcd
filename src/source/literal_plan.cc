@@ -348,10 +348,47 @@ analysis::OpId Allocation(const analysis::ValueProgram& graph, analysis::OpId id
       (!same_path || path.Before(allocation, op)), Error::kReceiver);
   return result->op;
 }
-void EarlyValue(const analysis::ValueProgram& graph, const analysis::ValueOp& allocation,
+std::optional<analysis::ValueOperand> ImmediateCopyOperand(
+    const analysis::ValueProgram& graph, analysis::OpId id) {
+  using namespace analysis;
+  const auto& op = graph.ops[id.value];
+  if (op.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(op.operation) ||
+      !CanErasePureOp(op) || !op.result || op.result->value >= graph.values.size() ||
+      !graph.values[op.result->value].domain.IsLanguage() || op.use_count != 1 ||
+      op.first_use.value >= graph.uses.size()) return {};
+  const auto& input = graph.uses[op.first_use.value];
+  if (input.owner != decltype(input.owner){id} || input.life != ValueLife::kLive ||
+      input.role != OperandRole::kInput || input.purpose != ReadPurpose::kOperand ||
+      std::holds_alternative<ValueId>(input.operand)) return {};
+  return input.operand;
+}
+
+void RepeatImmediate(LiteralPlan& plan, analysis::OpId producer, LiteralBudget& budget) {
+  if (plan.repeated_immediates.empty()) budget.Size(plan.repeated_immediates, plan.nested.size());
+  plan.repeated_immediates[producer.value] = 1;
+  plan.nested[producer.value].reset();
+}
+
+void NestUse(const analysis::ValueProgram& graph, LiteralPlan& plan,
+    analysis::OpId producer, analysis::UseId use, LiteralBudget& budget) {
+  if (!plan.repeated_immediates.empty() && plan.repeated_immediates[producer.value]) return;
+  auto& previous = plan.nested[producer.value];
+  if (!previous) {
+    previous = use;
+    return;
+  }
+  // The same primitive has no reference identity, evaluation effect, or
+  // catch state. Keep both use occurrences instead of assigning them one
+  // expression node. All other computations retain single syntax ownership.
+  Require(ImmediateCopyOperand(graph, producer).has_value(), Error::kObserved);
+  RepeatImmediate(plan, producer, budget);
+}
+
+void EarlyValue(const analysis::ValueProgram& graph, const LiteralPlan& plan, const analysis::ValueOp& allocation,
     const analysis::ValueOperand& original, const LiteralPath& path, analysis::OpId owner, analysis::UseId use, EvaluationInputSite* failure) {
   EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralRhsAvailability, owner, use, std::get_if<analysis::ValueId>(&original) ? std::optional{std::get<analysis::ValueId>(original)} : std::nullopt});
   const auto operand = path.Resolve(original);
+  if (RepeatedLiteralOperand(graph, &plan, operand)) return;
   const auto* value = std::get_if<analysis::ValueId>(&operand);
   if (!value) return;
   const auto& definition = graph.values[value->value];
@@ -542,6 +579,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
       if (ReferenceReceiver(graph, use, path)) continue;
       const auto operand = path.Resolve(graph.uses[use.value].operand);
       if (AbsentHeritage(graph, op, operand)) continue;
+      if (RepeatedLiteralOperand(graph, &plan, operand)) continue;
       const auto* value = std::get_if<analysis::ValueId>(&operand);
       const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
       if (!result) continue;
@@ -628,6 +666,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         for (std::uint32_t ordinal = 1; ordinal < op.use_count; ++ordinal) {
           const analysis::UseId rhs{op.first_use.value + ordinal};
           const auto operand = path.Resolve(graph.uses[rhs.value].operand);
+          if (RepeatedLiteralOperand(graph, &plan, operand)) continue;
           const auto* value = std::get_if<analysis::ValueId>(&operand);
           const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
           if (!result) continue;
@@ -646,6 +685,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
           if (ReferenceReceiver(graph, use, path)) continue;
           const auto operand = path.Resolve(graph.uses[use.value].operand);
           if (AbsentHeritage(graph, op, operand)) continue;
+          if (RepeatedLiteralOperand(graph, &plan, operand)) continue;
           const auto* value = std::get_if<analysis::ValueId>(&operand);
           const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
           if (result && plan.nested[result->op.value] != use)
@@ -879,6 +919,13 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     LiteralPath path(graph, evaluation, budget, dominators, cells);
     Require(plan.objects.size() <= graph.ops.size() && plan.definitions.size() <= graph.ops.size(), Error::kCoverage);
     Require(plan.nested.empty() || plan.nested.size() == graph.ops.size(), Error::kCoverage);
+    Require(plan.repeated_immediates.empty() ||
+        (plan.repeated_immediates.size() == graph.ops.size() && plan.nested.size() == graph.ops.size()), Error::kCoverage);
+    for (std::size_t i = 0; i < plan.repeated_immediates.size(); ++i) {
+      budget.Step();
+      if (plan.repeated_immediates[i])
+        Require(!plan.nested[i] && ImmediateCopyOperand(graph, {static_cast<std::uint32_t>(i)}).has_value(), Error::kDefinition);
+    }
     Require(plan.staged.empty() || plan.staged.size() == graph.ops.size(), Error::kCoverage);
     std::vector<std::optional<analysis::OpId>> owners;
     std::vector<std::uint8_t> allocations;
@@ -975,7 +1022,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
           // before the allocation, so no effect lies between the two orders.
           Require(computed->kind == analysis::OwnWriteKind::kDefineField && !nested, Error::kDefinition);
           const analysis::UseId key_use{op.first_use.value + 1};
-          EarlyValue(graph, allocation, path.Resolve(graph.uses[key_use.value].operand), path, id, key_use, failure);
+          EarlyValue(graph, plan, allocation, path.Resolve(graph.uses[key_use.value].operand), path, id, key_use, failure);
         } else if (const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation)) {
           Require(ComputedFunctionNames(contract) && computed->kind == analysis::OwnWriteKind::kStore &&
               computed->name_setting == analysis::PropertyNameSetting::kPropertyKey && nested &&
@@ -986,10 +1033,10 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
           const auto* key_origin = key_id ? std::get_if<analysis::OpResult>(&graph.values[key_id->value].origin) : nullptr;
           if (key_origin && !plan.nested.empty() && plan.nested[key_origin->op.value] == key_use)
             Require(path.Before(graph.ops[key_origin->op.value], graph.ops[result->op.value]), Error::kDefinition);
-          else EarlyValue(graph, allocation, key, path, id, key_use, failure);
+          else EarlyValue(graph, plan, allocation, key, path, id, key_use, failure);
         }
         if (nested) Require(path.Before(allocation, graph.ops[result->op.value]), Error::kLateValue);
-        else EarlyValue(graph, allocation, operand, path, id, rhs, failure);
+        else EarlyValue(graph, plan, allocation, operand, path, id, rhs, failure);
         owners[id.value] = object.allocation;
       }
     }
@@ -1155,8 +1202,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
             NamesValue(definition))) ||
             !path.Before(graph.ops[object.allocation.value], graph.ops[result->op.value])) continue;
         if (plan.nested.empty()) budget.Size(plan.nested, graph.ops.size());
-        Require(!plan.nested[result->op.value], Error::kObserved);
-        plan.nested[result->op.value] = rhs;
+        NestUse(graph, plan, result->op, rhs, budget);
       }}
     }
     if (!plan.nested.empty()) {
@@ -1187,9 +1233,26 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
           Require(!PredicateSnapshot(graph, op, operand), Error::kLateValue);
           Require(Aggregate(graph.ops[result->op.value].operation) ||
               LiteralExpression(graph, graph.ops[result->op.value], result->op.value, guards, contract), Error::kLateValue);
-          Require(!plan.nested[result->op.value], Error::kObserved);
-          plan.nested[result->op.value] = use;
+          NestUse(graph, plan, result->op, use, budget);
         }
+      }
+      // A live use outside the literal also competes with unique nesting.
+      // Normalize aliases once per occurrence, including phi and catch uses.
+      for (std::uint32_t u = 0; u < graph.uses.size(); ++u) {
+        budget.Step();
+        const auto& read = graph.uses[u];
+        if (read.life != analysis::ValueLife::kLive) continue;
+        const auto* user = std::get_if<analysis::OpId>(&read.owner);
+        if (user && (path.Alias(*user) || path.Elided(*user) || path.InitializedGuard(*user) ||
+                     graph.ops[user->value].life != analysis::ValueLife::kLive)) continue;
+        const auto operand = path.Resolve(read.operand);
+        const auto* value = std::get_if<analysis::ValueId>(&operand);
+        const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
+        if (!result || !plan.nested[result->op.value] || plan.nested[result->op.value] == analysis::UseId{u}) continue;
+        if (user && ((!projected.empty() && projected[user->value] && plan.nested[projected[user->value]->value]) ||
+                     (plan.nested[user->value] && ReferenceReceiver(graph, {u}, path)) ||
+                     (result->op.value < guards.size() && guards[result->op.value] == *user))) continue;
+        if (ImmediateCopyOperand(graph, result->op)) RepeatImmediate(plan, result->op, budget);
       }
     }
     const auto verified = VerifyLiterals(graph, plan, evaluation, budget.Remaining(), guards, projected, receiver_guards, cells, failure, contract, staging);
@@ -1203,7 +1266,8 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         plan.definitions.capacity() * sizeof(analysis::OpId) +
         plan.indexed_commits.capacity() * sizeof(ArrayInitializationStep) +
         plan.nested.capacity() * sizeof(std::optional<analysis::UseId>) +
-        plan.staged.capacity() + plan.buffers.capacity() * sizeof(std::optional<std::uint32_t>);
+        plan.staged.capacity() + plan.repeated_immediates.capacity() +
+        plan.buffers.capacity() * sizeof(std::optional<std::uint32_t>);
     plan.work = budget.Work();
     return plan;
   } catch (Error error) { return error;
@@ -1214,6 +1278,18 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace
+std::optional<analysis::ValueOperand> RepeatedLiteralOperand(
+    const analysis::ValueProgram& graph, const LiteralPlan* plan, const analysis::ValueOperand& operand) {
+  if (!plan || plan->repeated_immediates.empty()) return {};
+  const auto* value = std::get_if<analysis::ValueId>(&operand);
+  if (!value || value->value >= graph.values.size()) return {};
+  const auto* result = std::get_if<analysis::OpResult>(&graph.values[value->value].origin);
+  if (!result || result->op.value >= plan->repeated_immediates.size() ||
+      result->op.value >= graph.ops.size() || !plan->repeated_immediates[result->op.value] ||
+      graph.ops[result->op.value].result != *value) return {};
+  return ImmediateCopyOperand(graph, result->op);
+}
+
 std::variant<LiteralPlan, LiteralError> BuildLiteralPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget, Guards guards, Guards projected,
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract,

@@ -57,6 +57,7 @@ std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram& g
     const EvaluationPlan& plan, analysis::UseId use) {
   if (const auto assignment = AssignmentProducer(plan, use)) return assignment;
   const auto operand = ResolveEvaluationOperand(plan, graph.uses[use.value].operand);
+  if (plan.literals && RepeatedLiteralOperand(graph, &*plan.literals, operand)) return {};
   const auto* value = std::get_if<analysis::ValueId>(&operand);
   const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
   return result ? std::optional{result->op} : std::nullopt;

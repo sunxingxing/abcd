@@ -584,6 +584,23 @@ The historical normal-path extensions below describe their original delivery
 scope. This section extends their shared ownership checks to phased nesting;
 late arithmetic and guarded module RHSs are not added by this change.
 
+## Immediate operands shared by literal initializers
+
+Multiple source reads of an original immediate copy may use separate literal
+leaves. The copy must read an exact language primitive operand without an
+allocation, context read, throw or other effect. The planner detects competing
+initializer uses and observations outside the aggregate in one canonical use
+census. The shared scheduling query treats these source operands as literals,
+and the original copy remains a checked elision anchor. Operand verification
+rechecks the original primitive and its exact value at each use, including
+floating-point bits. The raw SSA and phases retain their original identities.
+
+Effectful values and values with reference identity retain single evaluation
+and the existing storage or nesting requirements. This projection covers raw
+immediate copies. Other forms of repeatable value require their own equality
+proof. The additional census is O(uses) with an OpId-indexed mask allocated only
+when a shared immediate is found. There is no per-consumer flow analysis.
+
 ## Late construction expressions
 
 Normal block-local initializer nesting also admits `ValueConstruct`, using the

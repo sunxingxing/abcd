@@ -160,6 +160,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
       const auto* owner = std::get_if<OpId>(&use.owner);
       if (ArrayInitializations(plan) && owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
       const auto input = ArrayInitializations(plan) ? ResolveEvaluationOperand(plan, use.operand) : use.operand;
+      if (plan.literals && RepeatedLiteralOperand(graph, &*plan.literals, input)) continue;
       const auto* value = std::get_if<ValueId>(&input);
       const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
       if (!result || plan.operations[result->op.value].kind != EvaluationKind::kElidedPure) continue;
