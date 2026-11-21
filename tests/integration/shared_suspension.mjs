@@ -1,0 +1,240 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const [structure, fixtures, name, optimization] = process.argv.slice(2);
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
+const load = bytes => import('data:text/javascript;base64,' + bytes.toString('base64'));
+const verifyReceiver = receiver => assert.equal(receiver, undefined);
+const settle = async action => {
+  try { return {returned: await action()}; }
+  catch (error) { return {threw: error}; }
+};
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+  return {promise, resolve, reject};
+}
+
+async function verifyAwait(resume, catches) {
+  function activate(trace, label, choose, mode, tailThrows = false) {
+    const pending = deferred();
+    const value = Symbol('await value');
+    const fault = Symbol('await rejection');
+    const result = Symbol('tail result');
+    const tailFault = Symbol('tail throw');
+    const operand = arm => function() {
+      verifyReceiver(this);
+      trace.push([label, arm]);
+      if (mode === 'throw') throw fault;
+      return pending.promise;
+    };
+    const completion = resume(choose, operand('left'), operand('right'), function(input) {
+      verifyReceiver(this);
+      trace.push([label, 'tail', input]);
+      if (tailThrows) throw tailFault;
+      return result;
+    });
+    assert.ok(completion instanceof Promise);
+    let done = false;
+    const observed = settle(() => completion).then(outcome => { done = true; return outcome; });
+    const runsTail = mode === 'resolve' || catches;
+    return {
+      start: [label, choose ? 'left' : 'right'],
+      tail: runsTail ? [[label, 'tail', mode === 'resolve' ? value : fault]] : [],
+      expected: !runsTail ? {threw: fault} : tailThrows ? {threw: tailFault} : {returned: result},
+      observed, isDone: () => done,
+      release() {
+        if (mode === 'resolve') pending.resolve(value);
+        if (mode === 'reject') pending.reject(fault);
+      },
+    };
+  }
+
+  let cases = 0;
+  for (const choose of [false, true]) {
+    for (const mode of ['resolve', 'throw', 'reject']) {
+      for (const tailThrows of [false, true]) {
+        if (tailThrows && !catches && mode !== 'resolve') continue;
+        const trace = [];
+        const current = activate(trace, 'single', choose, mode, tailThrows);
+        // A synchronous operand throw can already have entered the catch.
+        const early = [current.start, ...(mode === 'throw' ? current.tail : [])];
+        assert.deepEqual(trace, early);
+        await Promise.resolve();
+        assert.deepEqual(trace, early);
+        if (mode !== 'throw') assert.ok(!current.isDone());
+        current.release();
+        assert.deepEqual(await current.observed, current.expected);
+        assert.deepEqual(trace, [current.start, ...current.tail]);
+        ++cases;
+      }
+    }
+    for (const secondMode of ['resolve', 'reject']) {
+      for (const releaseSecondFirst of [false, true]) {
+        const trace = [];
+        const a = activate(trace, 'first', choose, 'resolve');
+        const b = activate(trace, 'second', !choose, secondMode);
+        const [first, last] = releaseSecondFirst ? [b, a] : [a, b];
+        assert.deepEqual(trace, [a.start, b.start]);
+        first.release();
+        assert.deepEqual(await first.observed, first.expected);
+        assert.ok(!last.isDone());
+        assert.deepEqual(trace, [a.start, b.start, ...first.tail]);
+        last.release();
+        assert.deepEqual(await last.observed, last.expected);
+        assert.deepEqual(trace, [a.start, b.start, ...first.tail, ...last.tail]);
+        ++cases;
+      }
+    }
+  }
+  return cases;
+}
+
+async function verifyGenerator(resume, async, cleanup) {
+  function activate(choose, operandFailure, cleanupFailure) {
+    const log = [];
+    const yielded = Symbol('yielded value');
+    const input = Symbol('resumed value');
+    const result = Symbol('tail result');
+    const fault = Symbol('abrupt completion');
+    const cleanupFault = Symbol('cleanup throw');
+    const operand = arm => function() {
+      verifyReceiver(this);
+      log.push(arm);
+      if (operandFailure === 'throw') throw fault;
+      if (operandFailure === 'reject') return Promise.reject(fault);
+      return yielded;
+    };
+    const iterator = resume(choose, operand('left'), operand('right'), function(value) {
+      verifyReceiver(this);
+      log.push(['tail', value]);
+      return result;
+    }, function() {
+      verifyReceiver(this);
+      log.push('cleanup');
+      if (cleanupFailure) throw cleanupFault;
+    });
+    assert.deepEqual(log, []);
+    assert.equal(iterator[async ? Symbol.asyncIterator : Symbol.iterator](), iterator);
+    return {iterator, log, yielded, input, result, fault, cleanupFault,
+      prefix: [choose ? 'left' : 'right', ...(cleanup ? ['cleanup'] : [])]};
+  }
+
+  let cases = 0;
+  for (const choose of [false, true]) {
+    for (const action of ['next', 'throw', 'return']) {
+      for (const cleanupFailure of cleanup ? [false, true] : [false]) {
+        const s = activate(choose, undefined, cleanupFailure);
+        assert.deepEqual(await s.iterator.next(), {value: s.yielded, done: false});
+        assert.deepEqual(s.log, s.prefix.slice(0, 1));
+        const outcome = await settle(() => s.iterator[action](action === 'throw' ? s.fault : s.input));
+        const tail = action === 'next' && !cleanupFailure;
+        const expected = cleanupFailure ? {threw: s.cleanupFault}
+          : action === 'throw' ? {threw: s.fault}
+          : {returned: {value: tail ? s.result : s.input, done: true}};
+        assert.deepEqual(outcome, expected);
+        assert.deepEqual(await s.iterator.next(), {value: undefined, done: true});
+        assert.deepEqual(s.log, [...s.prefix, ...(tail ? [['tail', s.input]] : [])]);
+        ++cases;
+      }
+    }
+    for (const operandFailure of async ? ['throw', 'reject'] : ['throw']) {
+      const s = activate(choose, operandFailure, false);
+      assert.deepEqual(await settle(() => s.iterator.next()), {threw: s.fault});
+      assert.deepEqual(await s.iterator.next(), {value: undefined, done: true});
+      assert.deepEqual(s.log, s.prefix);
+      ++cases;
+    }
+    for (const action of ['throw', 'return']) {
+      const s = activate(choose, undefined, false);
+      assert.deepEqual(await settle(() => s.iterator[action](s.input)),
+        action === 'throw' ? {threw: s.input} : {returned: {value: s.input, done: true}});
+      assert.deepEqual(await s.iterator.next(), {value: undefined, done: true});
+      assert.deepEqual(s.log, []);
+      ++cases;
+    }
+    const first = activate(choose, undefined, false);
+    const second = activate(!choose, undefined, false);
+    assert.deepEqual(await first.iterator.next(), {value: first.yielded, done: false});
+    assert.deepEqual(await second.iterator.next(), {value: second.yielded, done: false});
+    assert.deepEqual(await second.iterator.next(second.input), {value: second.result, done: true});
+    assert.deepEqual(first.log, first.prefix.slice(0, 1));
+    assert.deepEqual(await settle(() => first.iterator.throw(first.fault)), {threw: first.fault});
+    assert.deepEqual(first.log, first.prefix);
+    assert.deepEqual(second.log, [...second.prefix, ['tail', second.input]]);
+    ++cases;
+  }
+  return cases;
+}
+
+const evidence = readJson(join(fixtures, 'compiler.json'));
+const fixture = evidence.fixtures[name];
+assert.ok(fixture);
+const compiled = fixture.compiled[optimization];
+assert.ok(compiled);
+const source = readFileSync(join(fixtures, name + '.js'));
+const abc = join(fixtures, name + '-O' + optimization + '.abc');
+assert.equal(digest(source), fixture.source_sha256);
+assert.equal(digest(readFileSync(abc)), compiled.sha256);
+const original = await load(source);
+const isAwait = name === 'await' || name === 'await_catch';
+const cleanup = name === 'generator_finally' || name === 'async_generator_finally';
+const verify = isAwait ? resume => verifyAwait(resume, name === 'await_catch')
+  : resume => verifyGenerator(resume, name === 'async_generator_finally', cleanup);
+const referenceCases = await verify(original.resume);
+
+const mutant = isAwait
+  ? async (choose, left, right, tail) => tail(choose ? left() : right())
+  : cleanup
+    ? (choose, left, right, tail) => original.resume(choose, left, right, tail, () => {})
+    : (choose, left, right, tail) => original.resume(choose, left, right, () => tail(undefined));
+await assert.rejects(() => verify(mutant), {code: 'ERR_ASSERTION'});
+
+const temporary = mkdtempSync(join(tmpdir(), 'abcd-shared-suspension-'));
+try {
+  const output = join(temporary, 'source');
+  execFileSync(structure, [abc, output, '--value-source'], {timeout: 30000});
+  const manifest = readJson(join(output, 'manifest.json'));
+  assert.deepEqual(manifest.abc_version, evidence.abc_version);
+  const record = manifest.records.find(row => row.planned_source === 'sources/' + name + '.mjs');
+  assert.ok(record);
+  const metadata = readJson(join(output, record.metadata));
+  const method = metadata.methods.find(entry => entry.runtime_name === 'resume');
+  const creator = metadata.methods.find(entry => entry.runtime_name === 'func_main_0');
+  assert.equal(method?.entity, compiled.method);
+  assert.equal(creator?.entity, compiled.creator);
+  assert.equal(method.initial_kind, isAwait ? 'async' : name === 'async_generator_finally' ? 'async_generator' : 'generator');
+
+  const result = {fixture: name, optimization: Number(optimization), method: method.entity,
+    abc_sha256: compiled.sha256, referenceCases, mutantsDetected: 1};
+  if (record.source_status === 0) {
+    assert.equal(record.source_complete, true, JSON.stringify(record));
+    assert.equal(record.source_failure, undefined);
+    const emitted = join(output, record.source);
+    execFileSync(process.execPath, ['--check', emitted], {timeout: 30000});
+    const recovered = await load(readFileSync(emitted));
+    assert.equal(await verify(recovered.resume), referenceCases);
+    console.log(JSON.stringify({...result, status: 'verified', decompiledComparisons: referenceCases}));
+  } else {
+    assert.ok(compiled.pending, JSON.stringify(record));
+    assert.equal(record.source_status, 3, JSON.stringify(record));
+    assert.equal(record.source_complete, false);
+    assert.equal(record.source, undefined);
+    assert.equal(record.incomplete_source, undefined);
+    assert.deepEqual(record.source_failure, {
+      ...evidence.pending_failure, method: method.entity,
+      creation_method: creator.entity, creation_pc: compiled.pending.creation_pc,
+    });
+    console.log(JSON.stringify({...result, status: 'pending', decompiledComparisons: 0,
+      diagnostic: record.source_failure}));
+    process.exitCode = 77;
+  }
+} finally {
+  rmSync(temporary, {recursive: true, force: true});
+}
