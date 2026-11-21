@@ -161,9 +161,64 @@ void CheckRestoreBypass(const ExceptionFlow& flow, const EnvironmentRenewal& pro
   Check(std::find(escaped.restore_frontiers.begin(), escaped.restore_frontiers.end(),
                   complete) != escaped.restore_frontiers.end());
 }
+abcd::source::OriginalFlow TransportInput(
+    std::shared_ptr<const EnvironmentRenewalEvidence> owner) {
+  using namespace abcd::source;
+  const auto& raw = *owner->flow;
+  const auto& ssa = *owner->ssa;
+  OriginalFlow source;
+  source.environment_renewal = std::move(owner);
+  source.operations.resize(raw.instructions.size());
+  for (std::uint32_t i = 0; i < raw.instructions.size(); ++i) {
+    const auto& insn = raw.instructions[i];
+    const auto& effects = insn.effects;
+    source.origins.push_back({{i}, insn.pc, insn.origin});
+    auto& op = source.operations[i];
+    op.origin = {i};
+    op.normal = effects.normal;
+    op.before_throw = effects.before_throw;
+    op.exceptional = effects.exceptional;
+    op.life = ValueLife::kLive;
+  }
+  // Represent the phased import boundary's stable raw value/phase IDs.
+  // Production verifies the attached input against this original owner.
+  for (std::uint32_t i = 0; i < raw.nodes.size(); ++i) {
+    const auto& node = raw.nodes[i];
+    const OpId site{node.instruction.value};
+    source.phases.push_back({{i}, {site.value}, node.phase, site});
+    auto& op = source.operations[site.value];
+    if (node.phase != ExceptionPhase::kBefore) continue;
+    op.block = {i};
+    op.first_use = {static_cast<std::uint32_t>(source.uses.size())};
+    for (const auto& read : ssa.Reads({i})) {
+      source.uses.push_back({site, OperandRole::kStoredValue,
+          ReadPurpose::kOperand, ValueId{read.value.value}, {},
+          InputRead{{site.value}, read.ordinal}});
+      ++op.use_count;
+    }
+  }
+  for (const auto& value : ssa.Values()) {
+    ValueDefinition definition{EntryDefinition{UnknownEntry{value.slot}},
+                               ValueKinds::Language(), {}};
+    if (const auto* at = std::get_if<InstructionValue>(&value.origin)) {
+      const auto& phase = raw.nodes[at->instruction.value];
+      if (phase.phase == ExceptionPhase::kCommit) {
+        const OpId op{phase.instruction.value};
+        definition.origin = OpResult{op, WorkBlockId{at->instruction.value}};
+        source.operations[op.value].result =
+            ValueId{static_cast<std::uint32_t>(source.values.size())};
+      } else definition.origin = CatchDefinition{{at->instruction.value}};
+    } else if (const auto* phi = std::get_if<PhiValue>(&value.origin)) {
+      definition.origin = PhiDefinition{{phi->block.value}};
+    }
+    source.values.push_back(std::move(definition));
+  }
+  return source;
+}
 void CheckCarryPlacement(const ExceptionFlow& flow,
                          const EnvironmentRenewal& proof,
-                         const abc::FrameLayout& frame) {
+                         const abc::FrameLayout& frame,
+                         bool effectful_update = false) {
   using namespace abcd::source;
   const auto family = proof.carries.front().family;
   const auto evidence = [&](const ExceptionFlow& raw) {
@@ -188,33 +243,105 @@ void CheckCarryPlacement(const ExceptionFlow& flow,
   Check(placement && placement->first_allocations.size() == 1 &&
         placement->restores.size() == 1 && placement->entries.size() == 2);
   const auto header = placement->header;
-  // Use the same original header/phase correspondence that the tree flow
-  // checker supplies when verifying a loop statement.
-  OriginalFlow correspondence;
-  correspondence.environment_renewal = original;
-  const auto& node = flow.nodes[header.value];
-  correspondence.phases.push_back({header, {node.instruction.value}, node.phase});
+  Check(placement->transfers.size() == proof.carries.size());
+  Check(std::count_if(placement->entries.begin(), placement->entries.end(),
+        [](const auto& entry) { return entry.kind == CarryEntryKind::kInitial; }) == 1);
+  Check(std::count_if(placement->entries.begin(), placement->entries.end(),
+        [](const auto& entry) { return entry.kind == CarryEntryKind::kRestored; }) == 1);
+  auto correspondence = TransportInput(original);
   FunctionTree tree{};
-  tree.origins.emplace_back(LoopOrigin{{0}});
+  tree.origins.emplace_back(LoopOrigin{{header.value}});
   tree.statements.push_back({LoopStmt{{1}}, {0}});
   tree.statements.push_back({BlockStmt{}, {0}});
-  Check(std::holds_alternative<std::uint64_t>(
-      VerifyCarryLoopPlacement(tree, correspondence, {0}, *placement)));
+  const auto received = Take<CarryWorkingTransport>(
+      BindCarryLoopTransport(tree, correspondence, {0}, *placement));
+  const auto& t = placement->transfers.front();
+  const auto& working = received.transfers.front();
+  const auto& raw = proof.transfers[t.raw_transfer];
+  Check(t.snapshot_before == raw.read && t.restore_before == raw.store &&
+        t.restore_commit == RestoreCommit(flow, raw) && t.saved == raw.saved);
+  Check(working.snapshot == ValueId{t.snapshot.value} &&
+        working.saved == ValueId{raw.saved.value} &&
+        working.restore_commit == WorkBlockId{t.restore_commit.value});
   auto wrong = *placement;
-  wrong.entries.clear();
+  wrong.entries.front().kind = CarryEntryKind::kEither;
   Check(std::get<CarryPlacementFailure>(
             VerifyCarryLoopPlacement(tree, correspondence, {0}, wrong)).kind ==
         CarryPlacementError::kOwner);
+  wrong = *placement;
+  wrong.transfers.front().snapshot_commit = t.restore_commit;
+  Check(std::get<CarryPlacementFailure>(
+            VerifyCarryLoopPlacement(tree, correspondence, {0}, wrong)).kind ==
+        CarryPlacementError::kTransport);
+  wrong = *placement;
+  wrong.transfers.front().saved = {static_cast<std::uint32_t>(correspondence.values.size())};
+  Check(std::get<CarryPlacementFailure>(
+            VerifyCarryLoopPlacement(tree, correspondence, {0}, wrong)).kind ==
+        CarryPlacementError::kTransport);
+  auto& store = correspondence.uses[working.restore_input.value];
+  store.operand = ValueId{static_cast<std::uint32_t>(correspondence.values.size())};
+  Check(std::get<CarryPlacementFailure>(
+            VerifyCarryLoopPlacement(tree, correspondence, {0}, *placement)).kind ==
+        CarryPlacementError::kTransport);
+  if (working.snapshot != working.saved) {
+    store.operand = working.snapshot;
+    Check(std::get<CarryPlacementFailure>(
+              VerifyCarryLoopPlacement(tree, correspondence, {0}, *placement)).kind ==
+          CarryPlacementError::kTransport);
+  }
+  store.operand = working.saved;
+  const auto saved_origin = correspondence.values[working.saved.value].origin;
+  correspondence.values[working.saved.value].origin = PhiDefinition{{header.value}};
+  Check(std::get<CarryPlacementFailure>(
+            VerifyCarryLoopPlacement(tree, correspondence, {0}, *placement)).kind ==
+        CarryPlacementError::kTransport);
+  correspondence.values[working.saved.value].origin = saved_origin;
   auto& tree_origin = std::get<LoopOrigin>(tree.origins.front());
-  tree_origin.header = {1};
+  tree_origin.header = {static_cast<std::uint32_t>(correspondence.phases.size())};
   Check(std::get<CarryPlacementFailure>(
             VerifyCarryLoopPlacement(tree, correspondence, {0}, *placement)).kind ==
         CarryPlacementError::kOwner);
-  tree_origin.header = {0};
+  tree_origin.header = {header.value};
+
+  // Keep the original phase IDs while renumbering the working blocks.
+  const auto reindex = [&](WorkBlockId block) {
+    return WorkBlockId{static_cast<std::uint32_t>(correspondence.phases.size() - 1) -
+                       block.value};
+  };
+  tree_origin.header = reindex(tree_origin.header);
+  std::reverse(correspondence.phases.begin(), correspondence.phases.end());
+  for (auto& op : correspondence.operations) op.block = reindex(op.block);
+  for (auto& value : correspondence.values) {
+    if (auto* result = std::get_if<OpResult>(&value.origin); result && result->commit)
+      result->commit = reindex(*result->commit);
+    if (auto* phi = std::get_if<PhiDefinition>(&value.origin)) phi->block = reindex(phi->block);
+    if (auto* caught = std::get_if<CatchDefinition>(&value.origin)) caught->block = reindex(caught->block);
+  }
+  const auto reordered = Take<CarryWorkingTransport>(
+      BindCarryLoopTransport(tree, correspondence, {0}, *placement));
+  Check(reordered.transfers.front().snapshot_commit == reindex(working.snapshot_commit) &&
+        reordered.transfers.front().restore_commit == reindex(working.restore_commit) &&
+        reordered.transfers.front().restore_input == working.restore_input);
 
   const auto restore = proof.restore_frontiers[placement->restores.front()];
   Check(restore.successor.has_value());
   const auto normal = flow.nodes[restore.source.value].successors[*restore.successor].target;
+  if (effectful_update) {
+    // The exact snapshot and saved write precede the user callback in the
+    // update, even when that callback invokes an old writer.
+    auto at = normal;
+    bool called = false;
+    while (at != header) {
+      const auto& current = flow.nodes[at.value];
+      const auto& op = flow.instructions[current.instruction.value].operation;
+      called |= current.phase == ExceptionPhase::kBefore &&
+                std::holds_alternative<ReceiverCall>(op);
+      Check(current.successor_count && current.successors[0].kind != ExceptionArcKind::kException);
+      at = current.successors[0].target;
+    }
+    Check(called);
+    return;
+  }
   const auto append = [&](ExceptionFlow& raw, ExceptionNodeId source, std::uint8_t ordinal,
                           SemanticOperation op, SemanticEffects effects) {
     auto instruction = raw.instructions.back();
@@ -236,6 +363,16 @@ void CheckCarryPlacement(const ExceptionFlow& flow,
     raw.nodes.push_back(commit);
     return before;
   };
+  auto merged = flow;
+  const auto first_entry = placement->entries[0].edge;
+  const auto restored_entry = placement->entries[1].edge;
+  const auto combine = append(merged, first_entry.source, first_entry.successor, NoOperation{}, {});
+  merged.nodes[restored_entry.source.value].successors[restored_entry.successor].target = combine;
+  const auto merged_placement = Take<CarryLoopPlacement>(
+      ProveCarryLoopPlacement(*evidence(merged), family, header));
+  Check(merged_placement.entries.size() == 1 &&
+        merged_placement.entries.front().kind == CarryEntryKind::kEither);
+
   const auto expect_observer = [&](ExceptionFlow changed, ExceptionNodeId source,
                                    std::uint8_t ordinal, SemanticOperation op,
                                    SemanticEffects effects) {
@@ -304,7 +441,8 @@ void CheckCarryPlacement(const ExceptionFlow& flow,
   const auto uncovered = ProveCarryLoopPlacement(*evidence(bypass), family, header);
   Check(std::get<CarryPlacementFailure>(uncovered).kind == CarryPlacementError::kActivation);
 }
-void CheckObservableCarry(const std::filesystem::path& path) {
+void CheckObservableCarry(const std::filesystem::path& path,
+                          bool effectful_update = false) {
   auto file =
       Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash = Take<corpus::FileFingerprint>(file->Fingerprint());
@@ -334,6 +472,13 @@ void CheckObservableCarry(const std::filesystem::path& path) {
     auto proof = Take<EnvironmentRenewal>(ProveEnvironmentRenewal(
         flow, ssa, EnvironmentRenewalResources::kExcluded));
     ++matches;
+    if (effectful_update) {
+      CheckCarryPlacement(flow, proof, frame, true);
+      Check(std::get<EnvironmentRenewalFailure>(
+                ProjectRenewedEnvironments(flow, ssa, proof)).kind ==
+            EnvironmentRenewalError::kSourceScope);
+      continue;
+    }
     Check(proof.resets.size() == 2 && proof.carries.size() == 1);
     CheckFrontierCounts(flow, proof);
     CheckRestoreBypass(flow, proof, frame.registers);
@@ -660,5 +805,7 @@ int main(int argc, char** argv) {
     const auto fixtures = std::filesystem::path(path).parent_path();
     CheckObservableCarry(fixtures / "late-capture-O0.abc");
     CheckObservableCarry(fixtures / "late-capture-O2.abc");
+    CheckObservableCarry(fixtures / "writable-update-O0.abc", true);
+    CheckObservableCarry(fixtures / "writable-update-O2.abc", true);
   }
 }

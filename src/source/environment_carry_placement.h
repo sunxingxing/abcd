@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_ENVIRONMENT_CARRY_PLACEMENT_H_
 
 #include "abcd/analysis/environment_renewal.h"
+#include "abcd/analysis/value_ir.h"
 #include "abcd/source/source_ids.h"
 
 namespace abcd::source {
@@ -13,9 +14,27 @@ struct CarryPlacementEdge {
   std::uint8_t successor;
   auto operator<=>(const CarryPlacementEdge&) const = default;
 };
+enum class CarryEntryKind : std::uint8_t { kInitial = 1, kRestored, kEither };
+struct CarryLoopEntry {
+  CarryPlacementEdge edge;
+  CarryEntryKind kind;
+  auto operator<=>(const CarryLoopEntry&) const = default;
+};
+// The source copy consumes the SSA snapshot taken in the old environment.
+// The stored value can be an intermediate copy of that same snapshot.
+struct CarryLoopTransfer {
+  std::uint32_t event, raw_transfer;
+  std::uint16_t slot;
+  analysis::ExceptionNodeId snapshot_before, snapshot_commit;
+  analysis::SsaValueId snapshot;
+  analysis::ExceptionNodeId restore_before, restore_commit;
+  analysis::SsaValueId saved;
+  std::uint32_t saved_ordinal;
+  auto operator<=>(const CarryLoopTransfer&) const = default;
+};
 enum class CarryPlacementError : std::uint8_t {
   kInput, kHeader, kRestore, kActivation, kObservation, kOwner,
-  kResourceLimit, kWorkLimit
+  kResourceLimit, kWorkLimit, kTransport
 };
 struct CarryPlacementFailure {
   CarryPlacementError kind;
@@ -29,7 +48,25 @@ struct CarryLoopPlacement {
   analysis::ExceptionNodeId header;
   std::vector<analysis::ExceptionNodeId> first_allocations;
   std::vector<std::uint32_t> restores;  // Indices in original restore_frontiers.
-  std::vector<CarryPlacementEdge> entries;
+  std::vector<CarryLoopEntry> entries;
+  std::vector<CarryLoopTransfer> transfers;  // Sorted by event and slot.
+  std::uint64_t work = 0;
+};
+struct CarryWorkingTransfer {
+  std::uint32_t event;
+  std::uint16_t slot;
+  analysis::OpId snapshot_op;
+  analysis::WorkBlockId snapshot_commit;
+  analysis::ValueId snapshot;
+  analysis::OpId restore_op;
+  analysis::WorkBlockId restore_commit;
+  analysis::UseId restore_input;
+  analysis::ValueId saved;
+  auto operator<=>(const CarryWorkingTransfer&) const = default;
+};
+struct CarryWorkingTransport {
+  std::vector<CarryWorkingTransfer> transfers;  // Same order as raw placement.
+  std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
 
@@ -41,8 +78,12 @@ ProveCarryLoopPlacement(const analysis::EnvironmentRenewalEvidence& renewal,
                         analysis::ExceptionNodeId header,
                         analysis::SemanticBudget budget = {});
 
-// Rebind to the actual loop statement after tree flow verifies its LoopOrigin.
-// Replay the raw paths; do not trust a stored placement or the printer.
+// Rebind to the actual loop and the retained phased operations after tree
+// flow checks its LoopOrigin. Replay raw placement once for all slots.
+[[nodiscard]] std::variant<CarryWorkingTransport, CarryPlacementFailure>
+BindCarryLoopTransport(const FunctionTree& tree, const OriginalFlow& original,
+                       StmtId loop, const CarryLoopPlacement& placement,
+                       analysis::SemanticBudget budget = {});
 [[nodiscard]] std::variant<std::uint64_t, CarryPlacementFailure>
 VerifyCarryLoopPlacement(const FunctionTree& tree, const OriginalFlow& original,
                          StmtId loop, const CarryLoopPlacement& placement,
