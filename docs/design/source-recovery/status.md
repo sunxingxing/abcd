@@ -806,6 +806,20 @@
   `ordered-560-639/586-inflate2/` 的 `tests-candidate.log`、
   `prefix-comparison.log`、`repro-prototype.log` 和 `enclosure.log`。
 
+## 第 586 条的模块目标校验借用（2026-11-22）
+
+- 第 586 条已构建 99 个方法的树。目标作用域校验开始时剩约 6.1 MB，
+  第 56 号成员前降至 451,160 字节。日志确认该次校验逐个重新扣除已持有
+  的树存储，校验 scratch 另计。普通和分阶段模块路径现在在同一位置
+  核对目标作用域，复用记录打印已有的精确树身份借用和持有额度。
+  检查器峰值及工作仍计入记录，所有作用域及名字检查继续执行。
+- 20 项定向 CTest 通过，含借用额度、模块、类及导出运行对照。前 639 条
+  的 595 份源码及各自两类位置表逐字节一致，589 份 mjs 通过语法检查。
+  第 586 条是唯一诊断变化。目标校验通过后，计数打印在方法 3855528 的
+  `PlanBindingInitializers` 触发 `TreePrintError::kResourceLimit`。
+  证据见 `ordered-560-639/586-inflate2/` 的 `enclosure.log`、
+  `tests-borrowed.log`、`borrowed-comparison.log` 和 `print-probe.log`。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的

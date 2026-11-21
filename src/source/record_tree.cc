@@ -692,9 +692,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       module_family.emplace(std::get<ConstructedFamily>(std::move(assembled)));
       retain(module_family->allocated_bytes);
-      auto destination = VerifyFamilyDestination(*module_family, &class_scope, {budget.bytes}, ModuleRole::kInitializer);
-      if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
-        return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     }
     } else {
       // Same module scope as the record route: descendant classes read the
@@ -757,9 +754,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       }
       const auto globals = VerifyTreeGlobals(module_family->members[module_family->root.value].tree, &class_scope, {budget.bytes});
       if (!std::holds_alternative<TreeGlobals>(globals)) return fail(Error::kValue);
-      auto destination = VerifyFamilyDestination(*module_family, &class_scope, {budget.bytes}, ModuleRole::kInitializer);
-      if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
-        return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     }
     std::optional<ModuleDefaultExport> default_export;
     // Metadata owns alias selection; the syntax check never dispatches on a
@@ -909,6 +903,18 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     if (omission_work > analysis::kDefaultSemanticWork - borrowed.Work())
       throw RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{FamilyPrepareError::kWorkLimit})};
     std::uint64_t remaining_work=analysis::kDefaultSemanticWork-borrowed.Work()-omission_work;
+    if (module_family) {
+      // Validate the actual destination against the same charged tree
+      // identities used by counting and printing. Only the checker needs
+      // additional scratch while this record still holds the family.
+      auto destination = VerifyFamilyDestination(*module_family, &class_scope,
+          {memory.Remaining(), remaining_work}, ModuleRole::kInitializer);
+      if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
+        return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
+      const auto& proof = std::get<FamilyEnclosure>(destination);
+      memory.Observe(proof.allocated_bytes);
+      remaining_work -= proof.work;
+    }
     struct PrintPass {std::size_t bytes,peak;bool incomplete;bool arkts;};
     const auto write=[&](std::ostream& output)->PrintPass {
     // Reserve the nested phase allowance before it can allocate. Its own
