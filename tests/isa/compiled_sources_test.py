@@ -297,6 +297,9 @@ class CompiledSources(unittest.TestCase):
  def test_for_of_conditional_arguments(self):
   self.check_optional_call_fixture('for_of_conditional_arguments')
 
+ def test_retained_conditional_prefix(self):
+  self.check_optional_call_fixture('retained_conditional_prefix')
+
  def test_normal_shared_exit(self):
   self.check_optional_call_fixture('normal_shared_exit')
  def test_abrupt_decision_call(self):

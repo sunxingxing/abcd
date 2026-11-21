@@ -47,6 +47,35 @@
   `method-timeout-release-88-comparison.json`、
   `method-timeout-targeted-88-comparison.json` 与 `fixed-method-timeout.log`。
 
+## 保留调用参数的先前求值（2026-11-21）
+
+- 条件分析按共享效果前驱分开已物化的值和连续求值后缀。
+  对方法调用先证明被保留值在读取方法属性前已经提交且可用，再让
+  条件表达式读取该值。只有后缀进入参数的求值区间，独立重建的调用
+  验证仍核对原方法接收者、效果顺序和异常状态。每个被保留的根只
+  核对一次，无额外图扫描、样例条件或重试。
+- `retained_conditional_prefix` 的默认、O0、API12 默认及 API12 O0
+  从引用拒绝变为完整输出，各通过 72 项 Node 行为对照。验证覆盖
+  保留值的早期计算、条件取值、方法属性读取、转换及 catch 局部量。
+  对照检测到方法晚读、丢失 catch 保存值和把 nullish 判断缩为 null
+  三种变异。
+- 加入调用起点的可用性证明后，同批 319 条 Release 定向记录的完整
+  数由 110 增至 113。新增 FaceBlobManagerPb（11207227）、
+  ExternalCardManager（4997053）和 HCSwitchAnimManager（6661068）。
+  原 110 份完整源码和位置表逐字节一致，60 份 mjs 通过语法检查。
+  未加调用起点证明的试验版曾使 GoodsFeedsTabListVModel 和
+  PocketListVModelV2 拒绝，并改动 DisplayAnimationView 源码。
+- NFCLandingPreFetchService 的首次拒绝从方法 12507920 的 PC335
+  推进到方法 12508007 的 PC832。最终批次 AIXU2IFeature 的类成员
+  9737208 在 2069 ms 停止，保留的 `INCOMPLETE` 源码通过语法检查，
+  清单继续生成后续 116 条记录。
+- 固定编译回归 45/45（73.830 秒），原生定向回归 7/7。两次修复合并
+  使同批 319 条完整数从 106 增至 113。证据位于
+  `build/review/codex-array-continuation/`，包含
+  `retained-start-release-319-comparison.json`、
+  `for-of-and-retained-start-release-319-summary.json`、
+  `fixed-retained-start-final.log` 和 `retained-start-native.log`。
+
 ## 循环内的条件调用参数（2026-11-21）
 
 - 分阶段条件与调用前缀复用 `for…of` 已验证的私有传递归属。
@@ -61,9 +90,12 @@
   mjs 通过语法检查。
 - FaceBlobManagerPb（11207227）在 8f71ad16 单独复跑三次均先停在
   方法 11207656 的 PC1865。当前单条及同批定向运行均越过该方法，
-  停在方法 11207917 的 PC750。当前前缀证据把同一分支更早已计算的
-  值也列作候选，该值与末尾加法之间隔着其他可观察操作，且异常状态
-  不同。下一步需要保留该值的原求值位置。
+  当时停在方法 11207917 的 PC750。条件前缀还列入同一分支更早
+  已计算的值。该值与末尾加法之间隔着可观察操作，异常状态也不同，
+  后续验证见上方先前求值记录。
+- 同批 AIXU2IFeature（9736694）的类成员 9737208 在 2025 ms
+  协作超时，产物保留同一 record 的其余可验证源码，并以
+  `INCOMPLETE` 标记缺口。该 mjs 已通过语法检查。
 - `for_of_conditional_arguments` 的默认、O0、API12 默认和 API12 O0
   均完整输出，各通过 312 项 Node 行为对照，覆盖嵌套迭代、属性取值、
   分支选择、接收者、隐式关闭及用户 catch。两种默认编译此前拒绝，
