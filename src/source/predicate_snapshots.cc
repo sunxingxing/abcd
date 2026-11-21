@@ -255,7 +255,15 @@ std::vector<Candidate> Candidates(const ValueProgram& graph,
   budget.Array(first, graph.ops.size());
   std::vector<std::uint32_t> incoming;
   std::vector<std::uint8_t> retained;
-  if (plan.object_rest) { budget.Array(retained, graph.ops.size()); PinObjectRests(graph,plan,retained,budget); }
+  const bool indexed = plan.literals && !plan.literals->indexed_commits.empty();
+  if (plan.object_rest || indexed) budget.Array(retained, graph.ops.size());
+  if (plan.object_rest) PinObjectRests(graph, plan, retained, budget);
+  if (indexed) for (const auto& object : plan.literals->objects) {
+    budget.Step();
+    // These own definitions are part of an unfinished native array. Its
+    // allocation cannot become a language snapshot on an internal base read.
+    if (object.indexed_first) retained[object.allocation.value] = 1;
+  }
   // The first actual eager occurrence acquires initialization; later reads
   // retain its binding. Cross-block ownership remains the documented legacy
   // fast-path gap; this change does not expand that admission condition.
