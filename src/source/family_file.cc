@@ -549,7 +549,10 @@ class FamilyReader {
     MethodElapsed elapsed;
     try {
       MethodTiming timing(index_.methods[position.value].offset, elapsed);
-      auto function = ReadMethodBody(position, owner, mode, modules_input, inherited);
+      auto function = [&] {
+        const MethodPerformanceScope performance(MethodPhase::kRead);
+        return ReadMethodBody(position, owner, mode, modules_input, inherited);
+      }();
       timing.Finish();
       function.Elapsed() = elapsed;
       return function;

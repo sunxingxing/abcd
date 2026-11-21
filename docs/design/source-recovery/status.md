@@ -59,6 +59,11 @@
   `build/review/ordered-worktrees/entry-ability/build/review/` 的
   `entry-timing-comparison.json` 和 `entry-timing-regression-tests.log`。
 
+- `for…of` 试点从实际关闭与端口求解入口采集输入身份、构建及验证次数，
+  并在真实导出单条方法报告中拆分墙钟与线程 CPU。EntryAbility 的 3510287
+  在当前 Release 基线完整输出，初测 61 次关闭与 20 次端口求解。源码、清单和
+  位置表与无打点版本逐字节一致。参见 [性能回归](../performance-regressions.md)。
+
 ## 按 record 顺序恢复（2026-11-21）
 
 - 按 big.abc 原始 record 实体偏移递增处理。当前引擎重跑最前 20 条。

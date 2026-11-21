@@ -1,4 +1,5 @@
 #include "phased_parameter_defaults.h"
+#include "method_performance.h"
 #include "tree_semantics.h"
 
 #include <new>
@@ -169,6 +170,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifyExceptionTreeSemantics(
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     ExpressionConstants constants, analysis::SemanticBudget budget, TreeControlCheck control_check, TreeSemanticFailure* failure) {
+  const MethodPerformanceScope performance(MethodPhase::kTreeValidation);
   const auto staged = WithResultStages(exceptions, evaluation);
   auto result = VerifySemantics(graph, staged.control.skeleton, evaluation, tree, constants, budget, &staged,
       control_check, failure);

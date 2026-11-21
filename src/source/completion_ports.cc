@@ -1,4 +1,5 @@
 #include "completion_ports.h"
+#include "protocol_performance.h"
 
 #include <algorithm>
 #include <bit>
@@ -161,7 +162,10 @@ CompletionPorts Build(const abc::MethodBody& body, abc::ProfileId profile,
     const ValueProgram& graph, const PhasedValueInput& input,
     const ExceptionPlan& plan, const IteratorKeys& keys,
     const IteratorProtocolScan& scan, const ExceptionControlRegionFailure& refused,
-    SemanticBudget budget, SourceContract contract) {
+    SemanticBudget budget, SourceContract contract, bool verification) {
+  MethodPerformanceScope performance(MethodPhase::kPortSolve);
+  if (performance) performance.Analysis(ProtocolPerformanceInput(graph, input,
+      CompletionReplay::kAllProtocols, refused.region, &refused.exits), verification);
   Quota q(budget);
   Need(refused.kind == ExceptionControlError::kMultipleExits &&
       refused.region.value < plan.regions.size(), Error::kInput);
@@ -453,7 +457,21 @@ CompletionPorts Build(const abc::MethodBody& body, abc::ProfileId profile,
   const auto bytes = [](const auto& v) { return v.capacity() * sizeof(typename std::decay_t<decltype(v)>::value_type); };
   out.allocated_bytes = bytes(out.protection) + bytes(out.contexts) + bytes(out.entries) +
       bytes(out.range_members) + bytes(out.exits) + bytes(out.resumes) + bytes(out.wrappers) + bytes(out.members) + bytes(out.definitions) + bytes(out.payloads) + bytes(out.first_exit) + bytes(out.order) + bytes(out.gates) + bytes(out.closed) + bytes(out.qualified) + bytes(out.transitions) + bytes(out.roots);
-  out.work = q.Work(); return out;
+  out.work = q.Work();
+  performance.Measure({}, out.allocated_bytes, out.work);
+  return out;
+}
+std::variant<CompletionPorts, CompletionPortFailure> RunCompletionPorts(
+    const abc::MethodBody& b, abc::ProfileId p, const ValueProgram& g,
+    const PhasedValueInput& in, const ExceptionPlan& r, const IteratorKeys& k,
+    const IteratorProtocolScan& s, const ExceptionControlRegionFailure& f,
+    SemanticBudget budget, SourceContract contract, bool verification) {
+  try { return Build(b,p,g,in,r,k,s,f,budget,contract,verification); }
+  catch (const CompletionPortFailure& error) { return error; }
+  catch (const ControlError error) { return CompletionPortFailure{error == ControlError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit}; }
+  catch (const ExceptionControlError) { return CompletionPortFailure{Error::kProtection}; }
+  catch (const std::bad_alloc&) { return CompletionPortFailure{Error::kResourceLimit}; }
+  catch (const std::length_error&) { return CompletionPortFailure{Error::kResourceLimit}; }
 }
 }  // namespace
 std::variant<CompletionPorts, CompletionPortFailure> DeriveCompletionPorts(
@@ -461,12 +479,7 @@ std::variant<CompletionPorts, CompletionPortFailure> DeriveCompletionPorts(
     const PhasedValueInput& in, const ExceptionPlan& r, const IteratorKeys& k,
     const IteratorProtocolScan& s, const ExceptionControlRegionFailure& f,
     SemanticBudget budget, SourceContract contract) {
-  try { return Build(b,p,g,in,r,k,s,f,budget,contract); }
-  catch (const CompletionPortFailure& error) { return error; }
-  catch (const ControlError error) { return CompletionPortFailure{error == ControlError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit}; }
-  catch (const ExceptionControlError) { return CompletionPortFailure{Error::kProtection}; }
-  catch (const std::bad_alloc&) { return CompletionPortFailure{Error::kResourceLimit}; }
-  catch (const std::length_error&) { return CompletionPortFailure{Error::kResourceLimit}; }
+  return RunCompletionPorts(b,p,g,in,r,k,s,f,budget,contract,false);
 }
 std::variant<std::uint64_t, CompletionPortFailure> VerifyCompletionPorts(
     const abc::MethodBody& b, abc::ProfileId p, const ValueProgram& g,
@@ -475,7 +488,7 @@ std::variant<std::uint64_t, CompletionPortFailure> VerifyCompletionPorts(
     SemanticBudget budget, SourceContract contract) {
   const ExceptionControlRegionFailure original{ExceptionControlError::kMultipleExits,
       supplied.refused_region, supplied.refused_exits,supplied.activation};
-  auto built = DeriveCompletionPorts(b,p,g,in,r,k,s,original,budget,contract);
+  auto built = RunCompletionPorts(b,p,g,in,r,k,s,original,budget,contract,true);
   if (const auto* error = std::get_if<CompletionPortFailure>(&built)) return *error;
   const auto& expected = std::get<CompletionPorts>(built);
   const auto fail = [](Error e) { return CompletionPortFailure{e}; };

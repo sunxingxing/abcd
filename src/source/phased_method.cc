@@ -212,6 +212,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     std::span<const analysis::LanguageLoadFact> initialized_modules, const ModuleSlotSet* entry_modules,
     std::span<const analysis::PatternSite> patterns,
     const ExceptionControlRegionFailure* completion_retry,std::size_t retained_bytes,std::uint64_t retained_work) {
+  MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
     if (!IsSourceContract(context.Identity().contract)) return Error::kContract;

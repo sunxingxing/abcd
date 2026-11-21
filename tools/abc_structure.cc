@@ -11,6 +11,7 @@
 #include <optional>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 
 #include "abcd/source/source_contract.h"
 
@@ -25,6 +26,7 @@
 #include "process_limit.h"
 #include "source_cli_options.h"
 #include "record_failure_json.h"
+#include "../src/source/method_performance.h"
 
 namespace {
 using namespace abcd;
@@ -95,6 +97,67 @@ std::string Hex(const corpus::Sha256& hash) {
   }
   return result;
 }
+std::string_view PhaseName(source::MethodPhase phase) {
+  switch (phase) {
+    case source::MethodPhase::kMethod: return "method";
+    case source::MethodPhase::kRead: return "read";
+    case source::MethodPhase::kPrepare: return "prepare";
+    case source::MethodPhase::kEvaluation: return "evaluation";
+    case source::MethodPhase::kTree: return "tree";
+    case source::MethodPhase::kTreeValidation: return "tree_validation";
+    case source::MethodPhase::kControl: return "control";
+    case source::MethodPhase::kControlValidation: return "control_validation";
+    case source::MethodPhase::kCloseSolve: return "close_solve";
+    case source::MethodPhase::kPortSolve: return "port_solve";
+    case source::MethodPhase::kCloseReuse: return "close_reuse";
+  }
+  std::terminate();
+}
+struct MethodPerformanceReport {
+  std::vector<source::MethodPerformanceSample> samples;
+  bool dropped = false;
+  static void Collect(void* state, const source::MethodPerformanceSample& sample) noexcept {
+    auto& report = *static_cast<MethodPerformanceReport*>(state);
+    if (report.dropped) return;
+    try { report.samples.push_back(sample); }
+    catch (...) { report.dropped = true; }
+  }
+  void Write(const source::RouteInputIdentity& identity, abc::EntityOffset record,
+      abc::EntityOffset method, const source::RecordSourceResult& result) const {
+    auto rows = nlohmann::json::array();
+    std::unordered_map<const void*, std::size_t> flows, operations;
+    const auto optional = [](const auto& value) -> nlohmann::json {
+      if (value) return *value;
+      return nullptr;
+    };
+    for (const auto& event : samples) {
+      nlohmann::json row = {{"phase", PhaseName(event.phase)},
+        {"caller", event.caller ? nlohmann::json(PhaseName(*event.caller)) : nlohmann::json(nullptr)},
+        {"wall_ns", event.wall_ns}, {"exclusive_wall_ns", event.exclusive_wall_ns},
+        {"cpu_ns", optional(event.cpu_ns)}, {"exclusive_cpu_ns", optional(event.exclusive_cpu_ns)},
+        {"accounted_peak_bytes", optional(event.scratch_peak)}, {"retained_bytes", optional(event.retained_bytes)},
+        {"charged_work", optional(event.work)}};
+      if (const auto& input = event.input) {
+        row["verification"] = event.verification;
+        row["input"] = {{"flow", flows.try_emplace(input->flow, flows.size()).first->second},
+          {"operations", operations.try_emplace(input->operations, operations.size()).first->second},
+          {"ir_revision", input->ir}, {"cfg_revision", input->cfg},
+          {"nodes", input->nodes}, {"edges", input->edges}, {"values", input->values},
+          {"replay", input->replay}, {"guarded", input->guarded}, {"region", optional(input->region)},
+          {"first_exit", optional(input->first_exit)}, {"second_exit", optional(input->second_exit)}};
+      }
+      rows.push_back(std::move(row));
+    }
+    const auto* printed = std::get_if<source::PrintedSource>(&result);
+    const auto* refused = std::get_if<source::RouteRefusal>(&result);
+    const auto outcome = printed ? (printed->incomplete ? "incomplete" : "complete") :
+        refused && refused->failure.method_timeout ? "timeout" : "refused";
+    std::cerr << nlohmann::json{{"method_performance", method.value}, {"record", record.value},
+        {"source_status", outcome}, {"sha256", Hex(identity.file_hash)},
+        {"profile", static_cast<unsigned>(identity.profile)}, {"contract", static_cast<unsigned>(identity.contract)},
+        {"workers", 1}, {"dropped", dropped}, {"samples", rows}} << '\n';
+  }
+};
 // `--shard K/N`: export only records whose index is K modulo N, so N
 // processes can share one corpus file. Every record is still indexed.
 // `--entities FILE`: export only the listed record entities (decimal, one
@@ -102,7 +165,7 @@ std::string Hex(const corpus::Sha256& hash) {
 struct Shard { std::size_t index = 0, count = 1; std::vector<std::uint32_t> entities; };
 int Export(const std::filesystem::path& input,
            const std::filesystem::path& output, SourceMode mode, source::SourceContract contract,
-           const tools::ProcessLimit& limit, Shard shard) {
+           const tools::ProcessLimit& limit, Shard shard, std::optional<abc::EntityOffset> performance_method) {
   // The value-tree route is the only source route; without it only record
   // structure and declarations are exported.
   const bool emit_source = mode == SourceMode::kValueTree;
@@ -136,6 +199,12 @@ int Export(const std::filesystem::path& input,
   const auto looked_up = abc::MethodLookup::Build(index->methods);
   const auto* lookup = std::get_if<abc::MethodLookup>(&looked_up);
   if (!lookup) return Fail(ExportError::kIndex);
+  std::optional<abc::EntityOffset> performance_record;
+  if (performance_method) {
+    const auto method = lookup->Find(*performance_method);
+    if (!method) return Fail(ExportError::kArguments, performance_method->value);
+    performance_record = index->methods[method->value].owner_offset;
+  }
   const auto packed = abc::DetectFilePackaging(file, *header, *index);
   const auto* packaging = std::get_if<abc::FilePackaging>(&packed);
   if (!packaging) return Fail(ExportError::kPackaging);
@@ -374,10 +443,16 @@ int Export(const std::filesystem::path& input,
               record_manifest["planned_source"] = source_path;
               record_manifest["source_language"] = "arkts";
             }
-            const auto built = source::BuildRecordSource(
-                file, *header, *index, *lookup, record, *ready, *roles, {}, identity,
-                functions ? &*functions : nullptr, classes ? &*classes : nullptr,
-                nullptr, tools::ReportSlowMethod);
+            MethodPerformanceReport performance;
+            const auto built = [&] {
+              std::optional<source::MethodPerformanceSession> session;
+              if (performance_record == record.offset)
+                session.emplace(*performance_method, MethodPerformanceReport::Collect, &performance);
+              return source::BuildRecordSource(file, *header, *index, *lookup, record, *ready, *roles, {}, identity,
+                  functions ? &*functions : nullptr, classes ? &*classes : nullptr,
+                  nullptr, tools::ReportSlowMethod);
+            }();
+            if (performance_record == record.offset) performance.Write(identity, record.offset, *performance_method, built);
             // Out-of-band process faults stop the export; folded error codes
             // and budgets do not.
             const bool process_fault = tools::AllocationFailureObserved() ||
@@ -511,8 +586,9 @@ int main(int argc, char** argv) {
   SourceMode mode = SourceMode::kNone;
   unsigned modes = 0, source = 0;
   const auto removed = tools::FindRemovedSourceOption(argc, argv);
-  bool valid = argc >= 3 && argc <= 9 && !removed;
+  bool valid = argc >= 3 && argc <= 11 && !removed;
   Shard shard;
+  std::optional<abc::EntityOffset> performance_method;
   unsigned shards = 0;
   for (int i = 3; valid && i < argc; ++i) {
     const std::string_view option{argv[i]};
@@ -537,13 +613,22 @@ int main(int argc, char** argv) {
       std::sort(shard.entities.begin(), shard.entities.end());
       continue;
     }
+    if (option == "--performance-method" && i + 1 < argc && !performance_method) {
+      const std::string_view value = argv[++i];
+      std::uint32_t method = 0;
+      const auto end = value.data() + value.size();
+      const auto parsed = std::from_chars(value.data(), end, method);
+      valid = parsed.ec == std::errc{} && parsed.ptr == end;
+      if (valid) performance_method = abc::EntityOffset{method};
+      continue;
+    }
     ++modes;
     if (option == "--value-source") mode = SourceMode::kValueTree;
     else valid = false;
   }
   if (!valid || modes > 1 || source > 1 || shards > 1 ||
-      (source && mode != SourceMode::kValueTree)) {
-    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--value-source [--language-source]] [--shard K/N] [--entities FILE]\n"
+      ((source || performance_method) && mode != SourceMode::kValueTree)) {
+    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--value-source [--language-source]] [--shard K/N] [--entities FILE] [--performance-method ID]\n"
                  "  source recovery defaults to language-source; --language-source is an alias\n";
     if (removed) tools::ReportRemovedSourceOption(std::cerr, *removed);
     return Fail(ExportError::kArguments);
@@ -556,7 +641,7 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
   try {
-    return Export(argv[1], argv[2], mode, contract, limit, shard);
+    return Export(argv[1], argv[2], mode, contract, limit, shard, performance_method);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return EXIT_FAILURE;
