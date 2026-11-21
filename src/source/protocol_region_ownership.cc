@@ -4,6 +4,21 @@
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
+VerifiedProtocolRegionOwnership::BodyIdentity::BodyIdentity(const abc::MethodBody& body)
+    : instructions(body.instructions.data()), tries(body.tries.data()), handlers(body.handlers.data()),
+      instruction_count(body.instructions.size()), try_count(body.tries.size()), handler_count(body.handlers.size()) {}
+VerifiedProtocolRegionOwnership::InputIdentity::InputIdentity(const analysis::ValueProgram& graph,
+    const analysis::PhasedValueInput& input, const ExceptionPlan& plan)
+    : revision(graph.revision), cfg(graph.cfg_revision), operations(graph.ops.data()), edges(graph.edges.data()),
+      values(graph.values.data()), flow(&input.flow), ssa(&input.ssa), facts(input.values.Facts().data()),
+      guarded(input.values.GuardedPayloads().get()), regions(plan.regions.data()), transfers(plan.transfers.data()),
+      frame(input.frame) {}
+bool VerifiedProtocolRegionOwnership::MatchesPrepared(const abc::MethodBody& body,
+    const analysis::ValueProgram& graph, const analysis::PhasedValueInput& input, const ExceptionPlan& plan) const {
+  if (!prepared_) return false;
+  const BodyIdentity source(body);
+  return (body_ == source || retained_body_ == source) && input_ == InputIdentity(graph, input, plan);
+}
 std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
     const abc::MethodBody& body, abc::ProfileId profile, const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input, const ExceptionPlan& plan, IteratorKeys keys,
@@ -83,7 +98,10 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
     auto checked = VerifyCloseCompletion(body, profile, graph, input, plan, keys, scan, summary, quota.Remaining(), contract);
     if (const auto* failure = std::get_if<CloseCompletionFailure>(&checked)) return *failure;
     quota.Work(std::get<std::uint64_t>(checked));
-    return VerifiedProtocolRegionOwnership(std::move(summary),std::move(keys),std::move(scan),std::move(forwarding),profile,contract,budget.work-quota.RemainingWork());
+    return VerifiedProtocolRegionOwnership(std::move(summary), std::move(keys), std::move(scan),
+        std::move(forwarding), profile, contract, budget.work - quota.RemainingWork(),
+        VerifiedProtocolRegionOwnership::BodyIdentity(body),
+        VerifiedProtocolRegionOwnership::InputIdentity(graph, input, plan));
   } catch(ControlError error) {
     return CloseCompletionFailure{error==ControlError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kResourceLimit};
   } catch(const std::bad_alloc&) {return CloseCompletionFailure{CloseCompletionError::kResourceLimit};

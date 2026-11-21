@@ -1,5 +1,5 @@
 #include "exception_topology.h"
-#include "method_performance.h"
+#include "protocol_performance.h"
 #include "iterator_continuation.h"
 #include "for_of_scope.h"
 
@@ -35,6 +35,28 @@ void CheckInput(const abc::MethodBody& body, const ValueProgram& graph,
       case ExceptionPlanError::kBinding: case ExceptionPlanError::kTransfer: throw Error::kInput;
     }
   }
+  quota.Work(std::get<std::uint64_t>(checked));
+}
+void CheckProtocolOwnership(const abc::MethodBody& body, const ValueProgram& graph,
+    const PhasedValueInput& input, const ExceptionPlan& regions, const VerifiedProtocolRegionOwnership* protocols,
+    ControlQuota& quota) {
+  if (!protocols) return;
+  if (protocols->MatchesPrepared(body, graph, input, regions)) {
+    MethodPerformanceScope performance(MethodPhase::kCloseReuse);
+    if (performance) {
+      const auto& summary = protocols->Summary();
+      const auto* ports = summary.completion_ports.get();
+      performance.Analysis(ProtocolPerformanceInput(graph, input, summary.replay,
+          ports ? std::optional{ports->refused_region} : std::nullopt,
+          ports ? &ports->refused_exits : nullptr), false);
+    }
+    return;
+  }
+  const auto checked = VerifyCloseCompletion(body, protocols->Profile(), graph, input, regions,
+      protocols->Keys(), protocols->Scan(), protocols->Summary(), quota.Remaining(), protocols->Contract());
+  if (const auto* failure = std::get_if<CloseCompletionFailure>(&checked))
+    throw failure->kind == CloseCompletionError::kResourceLimit ? Error::kResourceLimit :
+        failure->kind == CloseCompletionError::kWorkLimit ? Error::kWorkLimit : Error::kStructure;
   quota.Work(std::get<std::uint64_t>(checked));
 }
 template <typename T> void Compare(const std::vector<T>& expected, const std::vector<T>& actual,
@@ -93,14 +115,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
   try {
     ControlQuota quota(budget);
     CheckInput(body, graph, input, regions, quota);
-    if(protocols) {
-      auto checked=VerifyCloseCompletion(body,protocols->Profile(),graph,input,regions,
-          protocols->Keys(),protocols->Scan(),protocols->Summary(),quota.Remaining(),protocols->Contract());
-      if(const auto* failure=std::get_if<CloseCompletionFailure>(&checked))
-        throw failure->kind==CloseCompletionError::kResourceLimit?Error::kResourceLimit:
-            failure->kind==CloseCompletionError::kWorkLimit?Error::kWorkLimit:Error::kStructure;
-      quota.Work(std::get<std::uint64_t>(checked));
-    }
+    CheckProtocolOwnership(body, graph, input, regions, protocols, quota);
     if (continuations) {
       Require(protocols != nullptr, Error::kInput);
       auto checked = VerifyIteratorContinuations(body, graph, input, regions, *protocols, *continuations, quota.Remaining());
@@ -239,14 +254,7 @@ std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
     const auto continuations = control.continuations;
     ControlQuota quota(budget);
     CheckInput(body, graph, input, regions, quota);
-    if(protocols) {
-      auto checked=VerifyCloseCompletion(body,protocols->Profile(),graph,input,regions,
-          protocols->Keys(),protocols->Scan(),protocols->Summary(),quota.Remaining(),protocols->Contract());
-      if(const auto* failure=std::get_if<CloseCompletionFailure>(&checked))
-        throw failure->kind==CloseCompletionError::kResourceLimit?Error::kResourceLimit:
-            failure->kind==CloseCompletionError::kWorkLimit?Error::kWorkLimit:Error::kStructure;
-      quota.Work(std::get<std::uint64_t>(checked));
-    }
+    CheckProtocolOwnership(body, graph, input, regions, protocols, quota);
     if (continuations) {
       Require(protocols != nullptr, Error::kInput);
       auto checked = VerifyIteratorContinuations(body, graph, input, regions, *protocols, *continuations, quota.Remaining());
