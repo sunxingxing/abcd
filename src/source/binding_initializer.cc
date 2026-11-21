@@ -287,6 +287,7 @@ class Initializers {
       RunStage();
     } while(schedule_.ReopenSemanticInputs());
     Reach(RecoveryBarrier::kGrammar);
+    if(!loops_.initializer_roots.empty())RunPass(Pass::kLoopInitializers);
     RunPass(Pass::kLoopDeclarations);
     RunPass(Pass::kDeclarationKinds);
     for (std::size_t i = 0; i < loops_.initializer_roots.size(); ++i) {
@@ -301,6 +302,7 @@ class Initializers {
   }
  private:
   using Pass=RecoveryPass;
+  enum class DeclarationPlacement {kStatement,kLoop};
   using ExpressionFacts=RecoveryExpressions;
   // All event-indexed and expression facts belong to one immutable projection.
   // A semantic commit destroys this aggregate, so adding an analysis cannot
@@ -397,7 +399,8 @@ class Initializers {
     RequireTree(owned_before<=budget_.ActiveBytes(),TreeStructureError::kOwnership);
     const auto fixed_bytes=budget_.ActiveBytes()-owned_before;
     switch(pass) {
-      case Pass::kDeclarations:Declarations();break;
+      case Pass::kDeclarations:Declarations(DeclarationPlacement::kStatement);break;
+      case Pass::kLoopInitializers:Declarations(DeclarationPlacement::kLoop);break;
       case Pass::kDeclarationKinds:DeclarationKinds();break;
       case Pass::kConstants:Constants();break;
       case Pass::kBindingValues:BindingValues();break;
@@ -459,10 +462,10 @@ class Initializers {
   }
   void BeginCommit() {
     (void)schedule_.Commit(changes_.Domains());
-    // Declaration kind is a proved spelling-only edit: identity, completed
-    // initialization and retained writes are unchanged. Transport that owner's
-    // revision, while commit-phase reads remain forbidden. A later semantic
-    // field in the same batch must still invalidate it (not just the first edit).
+    // Spelling and cached grammar indices leave completed initialization,
+    // ownership, and retained writes unchanged. Transport the current facts
+    // without permitting reads during commit. A later semantic edit in the
+    // same batch still invalidates them.
     if(RecoveryDomains{RecoveryDomain::kGrammar}.Contains(changes_.Domains())) {
       if(facts_)facts_->revision=schedule_.Revision();
       return;
@@ -528,10 +531,11 @@ class Initializers {
     budget_.Release(order_bytes);
     return candidates;
   }
-  void Declarations() {
+  void Declarations(DeclarationPlacement placement) {
     RequireAnalysis();
     const auto candidates=DeclarationCandidates();
     const auto extents=RetainedExtents();
+    const auto& flow=CurrentFlow();
     std::vector<DeclarationEdit> proposed;
     budget_.Array(proposed,uses_.size());std::size_t count=0;
     for (std::size_t i = 0; i < uses_.size(); ++i) {
@@ -540,7 +544,7 @@ class Initializers {
       std::optional<DeclarationSite> site;std::optional<ExprId> assignment;
       // This grammar action replaces a later assignment with initialization;
       // an existing lexical initializer already owns that binding completion.
-      const auto& binding=CurrentFlow().bindings[i];
+      const auto& binding=flow.bindings[i];
       if(!binding.declaration || binding.initialization==FlowDefinitionKind::kInitializer)continue;
       if(use.escaped) {
         // Transitional capture proof: child-cell observations are not fully
@@ -557,21 +561,19 @@ class Initializers {
       } else if(const auto& selected=candidates[i]) {
         site=selected->site;assignment=selected->assignment;
       }
-      if(!site || (use.escaped ? !LegacyConfined(use,site->container) :
+      if(!site || loops_.initializer_owners[site->statement.value].has_value()!=(placement==DeclarationPlacement::kLoop) ||
+          (use.escaped ? !LegacyConfined(use,site->container) :
           !Confined(extents[i],site->container)))continue;
       // Completion and lexical extent are independent obligations. Retain a
       // mutable binding here; final declaration spelling consumes later writes.
       proposed[count++] = {*site,
           {SymbolId{static_cast<std::uint32_t>(i)}, *assignment, DeclarationKind::kLet},*binding.declaration};
     }
-    // Grammar and allocation are part of the immutable declaration proposal.
-    // A prefix cannot declare a loop cell. Decide this before publishing any
-    // placement: later copy/effect removal must not promote an earlier prefix
-    // into a different environment. The final grammar pass consumes the same
-    // provider; it does not acquire authority to relocate a committed binding.
+    // A native for initializer declares a single suffix. Choose it when
+    // semantic root edits have settled, so retiring original declarations
+    // cannot leave a live prefix assignment without its cell.
     std::vector<std::uint8_t> prefix;
-    if(count && !loops_.initializer_roots.empty()) {
-      schedule_.RequireFact(RecoveryFact::kLoopEntries);
+    if(count && placement==DeclarationPlacement::kLoop) {
       const auto before=budget_.ActiveBytes();
       [&] {
         std::vector<std::optional<BindingInitializer>> trial;
@@ -579,10 +581,7 @@ class Initializers {
         std::copy(plan_.statements.begin(),plan_.statements.end(),trial.begin());
         for(std::size_t i=0;i<count;++i){budget_.Step();trial[proposed[i].previous.value].reset();trial[proposed[i].site.statement.value]=proposed[i].initializer;}
         auto candidate=BindingPlanView{plan_};candidate.statements=trial;
-        auto grammar=PlanLoopDeclarations(loops_,candidate,original_declarations_,budget_.Remaining());
-        if(const auto* error=std::get_if<TreeStructureError>(&grammar))throw *error;
-        const auto& entries=std::get<LoopDeclarations>(grammar);
-        budget_.Admit(entries.allocated_bytes,1);budget_.Step(entries.work);
+        const auto entries=LoopDeclarationsFor(candidate);
         budget_.Array(prefix,plan_.statements.size());
         for(const auto& entry:entries.entries){budget_.Step();if(!entry.loop)prefix[entry.statement.value]=1;}
       }();
@@ -646,6 +645,11 @@ class Initializers {
       auto view=BindingPlanView{plan_};view.statements=statements;view.omitted=omitted;
       view.declaration_values=values;view.declaration_completions=completions;
       auto trial=BuildProjectedFlow(view,sites);
+      for(const auto& edit:edits) {
+        budget_.Step();
+        const auto& binding=trial.flow.bindings[plan_.Storage(edit.initializer.symbol).value];
+        if(binding.declaration!=edit.site.statement)return;
+      }
       // Trial publication already solved lexical reads together with value,
       // effect and completion dependencies. Never reconstruct a second proof
       // here; statement and expression reads share the event certificate.
@@ -722,16 +726,13 @@ class Initializers {
     RequireAnalysis();
     if(loops_.initializer_roots.empty())return;
     const auto delta=LoopDeclarationsFor(plan_);
-    if(delta.starts.empty() && delta.demoted.empty() && delta.declarators.empty())return;
+    // The final declaration trial and grammar publication share the same
+    // projected roots. A proposed cell must survive that trial before its
+    // previous declaration is retired.
+    RequireTree(delta.demoted.empty(),TreeStructureError::kOwnership);
+    if(delta.starts.empty() && delta.declarators.empty())return;
 
     for(const auto& start:delta.starts){budget_.Step();Edit<RecoveryField::kLoopDeclarations>(start.loop,start.first);}
-    for(const auto root:delta.demoted) {
-      budget_.Step();Edit<RecoveryField::kDeclarations>(root,std::nullopt);
-      if(auto completion=plan_.declaration_completions[root.value]) {
-        completion->kind=DeclarationCompletionKind::kAssignUndefined;
-        Edit<RecoveryField::kDeclarationCompletions>(root,completion);
-      }
-    }
     for(const auto& declarator:delta.declarators) {
       budget_.Step();SetDeclarationKind(declarator.initializer,abcd::source::DeclarationKind::kLet);
       DiscardDeclaration(declarator.declaration);

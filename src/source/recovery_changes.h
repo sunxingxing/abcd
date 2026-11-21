@@ -61,7 +61,9 @@ ABCD_RECOVERY_FIELD(kDeclarations,statements,StmtId,RecoveryDomain::kDefinitions
 ABCD_RECOVERY_FIELD(kOmissions,omitted,StmtId,RecoveryDomain::kExecution,RecoveryDomain::kDefinitions,RecoveryDomain::kNames)
 ABCD_RECOVERY_FIELD(kStatementValues,statement_values,StmtId,RecoveryDomain::kExecution,RecoveryDomain::kDefinitions,RecoveryDomain::kNames)
 ABCD_RECOVERY_FIELD(kForwardedValues,forwarded_values,StmtId,RecoveryDomain::kValues,RecoveryDomain::kExecution)
-ABCD_RECOVERY_FIELD(kLoopDeclarations,loop_declarations,StmtId,RecoveryDomain::kDefinitions,RecoveryDomain::kNames)
+// The loop-entry planner derives ownership from the current roots. This
+// cached suffix index only publishes its result to the printer.
+ABCD_RECOVERY_FIELD(kLoopDeclarations,loop_declarations,StmtId,RecoveryDomain::kGrammar)
 ABCD_RECOVERY_FIELD(kLiterals,literals,SymbolId,RecoveryDomain::kValues)
 ABCD_RECOVERY_FIELD(kReadLiterals,read_literals,ExprId,RecoveryDomain::kValues)
 ABCD_RECOVERY_FIELD(kReadBindings,read_bindings,SymbolId,RecoveryDomain::kValues,RecoveryDomain::kNames)

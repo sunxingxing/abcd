@@ -9,7 +9,7 @@
 namespace abcd::source {
 enum class RecoveryPass {
   kDeclarations,kConstants,kBindingValues,kAliases,kStoredResults,kDeadDefinitions,kInitialValues,
-  kBindings,kSnapshots,kStorage,kStatementValues,kInertStatements,kInertOperands,kLoopDeclarations,kDeclarationKinds
+  kBindings,kSnapshots,kStorage,kStatementValues,kInertStatements,kInertOperands,kLoopInitializers,kLoopDeclarations,kDeclarationKinds
 };
 enum class RecoveryFact : std::uint8_t {kExpressions,kFlow,kLiveness,kDemand,kInitializations,kConstants,kCopies,kStatements,kCycles,kLoopEntries};
 class RecoveryFactSet {
@@ -64,6 +64,9 @@ struct RecoveryPassContract {
     case RecoveryPass::kInertStatements:return {{Fact::kStatements},Scope::kNormalization};
     case RecoveryPass::kInertOperands:
       return {{Fact::kExpressions},Scope::kNormalization};
+    // Moving a declaration into a native for group depends on the final
+    // semantic roots: a later retained expression can split that group.
+    case RecoveryPass::kLoopInitializers:return {{Fact::kFlow},Scope::kGrammar};
     case RecoveryPass::kLoopDeclarations:return {{Fact::kLoopEntries},Scope::kGrammar};
     // Grammar-only const spelling changes neither values nor completion.
     case RecoveryPass::kDeclarationKinds:return {{Fact::kFlow},Scope::kGrammar};
@@ -92,7 +95,7 @@ struct RecoveryPassContract {
   RecoveryDomains result{D::kValues,D::kExecution,D::kDefinitions,D::kStorage,D::kNames};
   switch(pass) {
     case RecoveryPass::kDeclarations:case RecoveryPass::kInitialValues:
-    case RecoveryPass::kStorage:case RecoveryPass::kLoopDeclarations:
+    case RecoveryPass::kStorage:case RecoveryPass::kLoopInitializers:case RecoveryPass::kLoopDeclarations:
     case RecoveryPass::kDeclarationKinds:result.Add({D::kGrammar});break;
     case RecoveryPass::kConstants:case RecoveryPass::kBindingValues:
     case RecoveryPass::kAliases:case RecoveryPass::kStoredResults:
@@ -110,7 +113,7 @@ struct RecoveryPassContract {
   switch(pass) {
     case RecoveryPass::kDeclarations:case RecoveryPass::kAliases:
     case RecoveryPass::kSnapshots:case RecoveryPass::kStorage:
-    case RecoveryPass::kLoopDeclarations:case RecoveryPass::kDeclarationKinds:
+    case RecoveryPass::kLoopInitializers:case RecoveryPass::kLoopDeclarations:case RecoveryPass::kDeclarationKinds:
       return RequiredFacts(pass);
     case RecoveryPass::kConstants:case RecoveryPass::kBindingValues:
     case RecoveryPass::kStoredResults:case RecoveryPass::kDeadDefinitions:
@@ -136,7 +139,7 @@ struct RecoveryPassContract {
       return {D::kValues,D::kExecution,D::kDefinitions,D::kStorage,D::kNames,D::kGrammar};
     case RecoveryPass::kLoopDeclarations:
       return {D::kValues,D::kExecution,D::kDefinitions,D::kNames,D::kGrammar};
-    case RecoveryPass::kDeclarations:case RecoveryPass::kStoredResults:
+    case RecoveryPass::kDeclarations:case RecoveryPass::kLoopInitializers:case RecoveryPass::kStoredResults:
     case RecoveryPass::kDeadDefinitions:case RecoveryPass::kBindings:
     case RecoveryPass::kSnapshots:case RecoveryPass::kStatementValues:
     case RecoveryPass::kInertStatements:case RecoveryPass::kInertOperands:

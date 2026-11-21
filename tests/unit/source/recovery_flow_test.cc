@@ -2871,17 +2871,18 @@ void InitializationInvalidation() {
       RecoveryPass::kAliases,RecoveryPass::kStoredResults,RecoveryPass::kDeadDefinitions,
       RecoveryPass::kInitialValues,RecoveryPass::kBindings,RecoveryPass::kSnapshots,
       RecoveryPass::kStorage,RecoveryPass::kInertStatements,RecoveryPass::kInertOperands,
-      RecoveryPass::kStatementValues,RecoveryPass::kLoopDeclarations,RecoveryPass::kDeclarationKinds};
+      RecoveryPass::kStatementValues,RecoveryPass::kLoopInitializers,RecoveryPass::kLoopDeclarations,RecoveryPass::kDeclarationKinds};
   for(const auto pass:obligations)for(bool commit:{false,true}) {
     TestRecoverySchedule schedule;
     if(pass==RecoveryPass::kDeclarations||pass==RecoveryPass::kAliases)cleanup(schedule);
+    const bool grammar=PassContract(pass).scope==RecoveryPassScope::kGrammar;
     if(pass==RecoveryPass::kSnapshots||pass==RecoveryPass::kStorage||
-        pass==RecoveryPass::kBindingValues||pass==RecoveryPass::kStatementValues||pass==RecoveryPass::kLoopDeclarations||pass==RecoveryPass::kDeclarationKinds) {
+        pass==RecoveryPass::kBindingValues||pass==RecoveryPass::kStatementValues||grammar) {
       cleanup(schedule);schedule.EnterStorage();
       if(pass!=RecoveryPass::kSnapshots&&pass!=RecoveryPass::kStorage) {
         schedule.Start(RecoveryPass::kSnapshots);Check(!schedule.Finish());schedule.EnterReadValues();
         if(pass!=RecoveryPass::kBindingValues) {
-          schedule.Start(RecoveryPass::kBindingValues);Check(!schedule.Finish());if(pass!=RecoveryPass::kStatementValues)schedule.EnterGrammar();
+          schedule.Start(RecoveryPass::kBindingValues);Check(!schedule.Finish());if(grammar)schedule.EnterGrammar();
         }
       }
     }
@@ -3068,6 +3069,7 @@ void PassContracts() {
   Check(!schedule.DemandCleanupNeeded());
   schedule.Start(RecoveryPass::kAliases);Check(!schedule.Finish());
   Check(!schedule.DemandCleanupNeeded());
+  Check(rejects([&]{schedule.Start(RecoveryPass::kLoopInitializers);}));
   Check(rejects([&]{schedule.Start(RecoveryPass::kLoopDeclarations);}));
   Check(rejects([&]{schedule.Start(RecoveryPass::kBindingValues);}));
   schedule.EnterStorage();
@@ -3089,6 +3091,9 @@ void PassContracts() {
   schedule.EnterGrammar();
   Check(rejects([&]{schedule.Start(RecoveryPass::kAliases);}));
   Check(rejects([&]{schedule.EnterStorage();}));
+  schedule.Start(RecoveryPass::kLoopInitializers);
+  schedule.RequireFact(RecoveryFact::kFlow);schedule.RequireFact(RecoveryFact::kLoopEntries);
+  Check(!schedule.Finish());
   schedule.Start(RecoveryPass::kLoopDeclarations);
   schedule.RequireFact(RecoveryFact::kLoopEntries);
   Check(rejects([&]{schedule.RequireFact(RecoveryFact::kFlow);}));

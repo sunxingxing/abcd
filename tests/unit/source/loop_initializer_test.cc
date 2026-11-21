@@ -40,6 +40,7 @@ struct Fixture {
     return Expr(CallExpr{Read(symbol), {first, argument ? 1U : 0U}, CallReference::kValue});
   }
   StmtId Store(unsigned symbol, ExprId value) { return Stmt(ExpressionStmt{Expr(AssignmentExpr{SymbolTarget{{symbol}}, value})}); }
+  Fixture() = default;
   Fixture(unsigned form, unsigned count, bool reverse) {
     tree.callable = form == 3 ? CallableKind::kAsyncFunction : form == 4 ? CallableKind::kGenerator : CallableKind::kFunction;
     tree.strictness = Strictness::kStrict; tree.parameter_scope = {0}; tree.body_scope = {1}; tree.body = {0};
@@ -146,6 +147,59 @@ struct Fixture {
     tree.body = remap(tree.body); loop = remap(loop); if (outside) outside = remap(*outside); std::reverse(tree.statements.begin(), tree.statements.end());
   }
 };
+void CoalescedLoopEntry(bool reverse, bool split, bool coupled, bool emit) {
+  // Retire the trailing index declaration in favor of either the enclosing
+  // slot or the loop state. Only the latter merge permits a native declaration.
+  Fixture fixture;
+  auto& tree=fixture.tree;
+  tree.callable=CallableKind::kFunction;tree.strictness=Strictness::kStrict;
+  tree.parameter_scope={0};tree.body_scope={1};
+  tree.scopes={{ScopeKind::kParameters,{}},{ScopeKind::kFunctionBody,ScopeId{0}}};
+  tree.origins={OriginalSite{{0},{0}}};
+  tree.names={u"initial",u"setup",u"report",u"step",u"mark",u"state",u"index",u"next"};
+  for(unsigned i=0;i<5;++i) {
+    tree.symbols.push_back({{0},{i},BindingKind::kParameter,DeclarationKind::kParameter,NameEvidence::kSynthesized,{}});
+    tree.parameters.push_back({{i},{},false});
+  }
+  std::vector<StmtId> roots;
+  for(unsigned i=5;i<8;++i) {
+    tree.symbols.push_back({{1},{i},BindingKind::kCompilerTemporary,DeclarationKind::kLet,NameEvidence::kSynthesized,TemporaryReason::kPhiJoin});
+    roots.push_back(fixture.Stmt(DeclarationStmt{{i},{}}));
+  }
+  roots.push_back(fixture.Store(7,fixture.Call(1,0)));
+  roots.push_back(fixture.Stmt(ExpressionStmt{fixture.Call(4)}));
+  roots.push_back(fixture.Stmt(ExpressionStmt{fixture.Call(2,7)}));
+  const auto entry=fixture.Scope({1});
+  const auto loop_scope=split?fixture.Scope(entry):entry;
+  fixture.loop=fixture.Stmt(LoopStmt{{},{}});
+  const auto body=fixture.Scope(loop_scope);
+  const auto ended=fixture.Expr(UnaryExpr{TreeUnary::kNot,fixture.Read(5)});
+  const auto leave=fixture.Block(fixture.Scope(body),{fixture.Stmt(BreakStmt{fixture.loop,{}})});
+  std::vector<StmtId> body_children{fixture.Stmt(IfStmt{ended,leave,{}})};
+  if(coupled) {
+    body_children.push_back(fixture.Stmt(ExpressionStmt{fixture.Call(2,5)}));
+    body_children.push_back(fixture.Store(6,fixture.Call(3,6)));
+    body_children.push_back(fixture.Store(5,fixture.Read(6)));
+  } else {
+    body_children.push_back(fixture.Store(7,fixture.Call(3,6)));
+    body_children.push_back(fixture.Stmt(ExpressionStmt{fixture.Call(2,5)}));
+    body_children.push_back(fixture.Store(5,fixture.Call(3,5)));
+    body_children.push_back(fixture.Store(6,fixture.Read(7)));
+  }
+  body_children.push_back(fixture.Stmt(ContinueStmt{fixture.loop,{}}));
+  const auto body_stmt=fixture.Block(body,body_children);
+  std::get<LoopStmt>(tree.statements[fixture.loop.value].statement).body=body_stmt;
+  const auto state=fixture.Store(5,fixture.Call(1,0)), index=fixture.Store(6,fixture.Read(5));
+  roots.push_back(split?fixture.Block(entry,{state,fixture.Block(loop_scope,{index,fixture.loop})}):
+      fixture.Block(entry,{state,index,fixture.loop}));
+  tree.body=fixture.Block({1},roots);
+  if(reverse)fixture.Reverse();
+  const auto loops=std::get<LoopSyntax>(PlanLoopSyntax(tree));
+  test::Check(loops.initializers[fixture.loop.value].has_value());
+  std::ostringstream source;
+  test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,source)));
+  if(emit)std::cout<<nlohmann::json{{"source",source.str()},{"coalescedEntry",true},{"coupled",coupled}}<<'\n';
+}
 std::uint64_t Native(unsigned form, unsigned count, bool reverse, bool emit) {
   Fixture fixture(form == 8 ? 1 : 0, count, false); auto& tree = fixture.tree;
   tree.symbols[6].kind = form == 6 ? BindingKind::kLocal : BindingKind::kCompilerTemporary;
@@ -588,6 +642,8 @@ int main(int argc, char** argv) {
     }
   }
   if(argc==2 && std::string_view(argv[1])=="--entry-projection")return 0;
+  for(bool reverse:{false,true})for(bool split:{false,true})for(bool coupled:{false,true})
+    CoalescedLoopEntry(reverse,split,coupled,argc>1);
   std::array<std::uint64_t, 3> small{}, large{};
   for (unsigned form = 0; form < 13; ++form) for (unsigned count : {0U, 1U, 200U, 201U, 400U, 800U}) for (bool reverse : {false, true}) {
     Fixture fixture(form, count, reverse); const auto planned = PlanLoopSyntax(fixture.tree);

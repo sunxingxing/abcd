@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {generatedSource as execFileSync} from '../support/source/generated_fixture.mjs';
 import {parseJavaScript} from './class_reference.mjs';
 const rows = execFileSync(process.argv[2], ['--emit'], {encoding: 'utf8', timeout: 60_000, maxBuffer: 32_000_000}).trim().split('\n').map(JSON.parse);
-assert.equal(rows.length, 276);
+assert.equal(rows.length, 284);
 const object = {}, symbol = Symbol('state'), failure = Symbol('throw');
 function reference(form, count) {
   const setup = form === 3 ? 'await setup(next)' : form === 4 ? 'yield setup(next)' : 'setup(next)';
@@ -52,8 +52,63 @@ function compare(actual, expected) {
   assert.equal(actual.requests.length,expected.requests.length);
   for(let i=0;i<actual.requests.length;i++)assert.ok(Object.is(actual.requests[i],expected.requests[i]));
 }
+function observeCoalescedEntry(fn, input, throwAt) {
+  const events = [];
+  const event = (name, value) => {
+    events.push([name, value]);
+    assert.ok(events.length < 100);
+    if (events.length === throwAt) throw failure;
+  };
+  try {
+    fn(input, value => { event('setup', value); return value; },
+      value => event('report', value), value => { event('step', value); return value - 1; },
+      () => event('mark'));
+    return { events };
+  } catch (error) {
+    return { events, error };
+  }
+}
+function coalescedEntryReference(coupled) {
+  return (initial, setup, report, step, mark) => {
+    let next = setup(initial);
+    mark();
+    report(next);
+    let state = setup(initial);
+    let index = state;
+    while (state) {
+      if (coupled) {
+        report(state);
+        index = step(index);
+        state = index;
+      } else {
+        next = step(index);
+        report(state);
+        state = step(state);
+        index = next;
+      }
+    }
+  };
+}
 let comparisons=0,mutations=0;
 for(const row of rows){
+  if (row.coalescedEntry) {
+    const compile = source => Function('"use strict"; const state = "outer"; return (' + source + ')')();
+    const actual = compile(row.source), expected = coalescedEntryReference(row.coupled);
+    for (const input of [0, 3]) {
+      const trace = observeCoalescedEntry(expected, input, Infinity);
+      for (const fault of [Infinity, ...trace.events.map((_, index) => index + 1)]) {
+        assert.deepEqual(observeCoalescedEntry(actual, input, fault), observeCoalescedEntry(expected, input, fault));
+        ++comparisons;
+      }
+    }
+    // Removing the local declaration must expose an observable write to the
+    // enclosing const, even though the mutated function still parses.
+    const changed = row.source.replace(/let state;\n|let (?=state =)/, '');
+    assert.notEqual(changed, row.source);
+    assert.ok(observeCoalescedEntry(compile(changed), 3, Infinity).error instanceof TypeError);
+    ++mutations;
+    continue;
+  }
   const binding=row.binding!==undefined;
   const generated=Function('return ('+row.source+')')(), original=binding?bindingReference(row.binding,row.count):reference(row.form,row.count);
   const pending=[parseJavaScript(row.source)], loops=[];
