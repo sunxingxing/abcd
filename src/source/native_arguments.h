@@ -3,6 +3,7 @@
 #include "tree_checks.h"
 
 namespace abcd::source {
+struct CellPlan;
 enum class NativeArgumentsError : std::uint8_t {
   kOwner, kMultiplicity, kEntry, kParameter, kShadowed, kCorrespondence
 };
@@ -13,12 +14,11 @@ struct NativeArgumentsProof {
   bool operator==(const NativeArgumentsProof&) const = default;
 };
 // Entry means the unique snapshot is reached by the invocation's single normal
-// prefix before user-observable events. No loop, handler or parameter rewrite
-// may manufacture entry provenance. Scratch is prepaid and shared by all slots.
+// prefix before user-observable events. Verified cells allocated within that
+// prefix can be accessed without observing the implicit arguments object.
+// The borrowed cell plan must already be verified against this graph.
 std::variant<NativeArgumentsProof,NativeArgumentsError> ProveNativeArguments(
-    const analysis::ValueProgram&, CallableKind, TreeCheckBudget&);
-bool VerifyNativeArguments(const analysis::ValueProgram&,CallableKind,
-    const NativeArgumentsProof&,TreeCheckBudget&);
+    const analysis::ValueProgram&, CallableKind, TreeCheckBudget&, const CellPlan* = nullptr);
 void VerifyNativeArgumentsNames(const FunctionTree&,TreeCheckBudget&);
 }  // namespace abcd::source
 #endif

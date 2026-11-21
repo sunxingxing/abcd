@@ -69,15 +69,6 @@ class OperandCheck {
       budget_.Step(std::get<std::uint64_t>(checked));
     }
     const auto super_rhs = SuperStoreRhsSafety(tree_, budget_);
-    bool native_snapshot=false;
-    for(const auto& node:tree_.expressions){budget_.Step();if(const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression))native_snapshot|=snapshot->form==ArgumentSnapshotForm::kNativeEntry;}
-    if(native_snapshot) {
-      RequireMeaning(NativeArguments(tree_.identity.contract)&&tree_.strictness==Strictness::kStrict,Error::kOperand);
-      const auto proof=ProveNativeArguments(graph_,tree_.callable,budget_);
-      RequireMeaning(std::holds_alternative<NativeArgumentsProof>(proof),Error::kOperand);
-      RequireMeaning(VerifyNativeArguments(graph_,tree_.callable,std::get<NativeArgumentsProof>(proof),budget_),Error::kOperand);
-      VerifyNativeArgumentsNames(tree_,budget_);
-    }
     const auto indexed = IndexCallArgumentUses(graph_, evaluation_, budget_.Remaining());
     if (const auto* error = std::get_if<CallPlanError>(&indexed)) {
       if (*error == CallPlanError::kResourceLimit) throw Error::kResourceLimit;
@@ -528,6 +519,15 @@ class OperandCheck {
           RequireMeaning(graph_.arguments && evaluation_.arguments == graph_.arguments &&
               snapshot.owner == tree_.owner && operation.slots == graph_.arguments->frame.parameters,
               Error::kOperand);
+          if (snapshot.form == ArgumentSnapshotForm::kNativeEntry) {
+            RequireMeaning(NativeArguments(tree_.identity.contract) && tree_.strictness == Strictness::kStrict,
+                Error::kOperand);
+            const auto result = ProveNativeArguments(graph_, tree_.callable, budget_,
+                evaluation_.cells ? &evaluation_.cells->cells : nullptr);
+            const auto* proof = std::get_if<NativeArgumentsProof>(&result);
+            RequireMeaning(proof && proof->snapshot == current_, Error::kOperand);
+            VerifyNativeArgumentsNames(tree_, budget_);
+          }
           Arguments(op, snapshot.slots, 0, operation.slots);
         } else if constexpr (std::is_same_v<T, analysis::ValueThisProperty>) {
           RequireMeaning(!IsArrowCallable(tree_.callable)&&tree_.callable!=CallableKind::kDerivedConstructor,Error::kThisPropertyScope);

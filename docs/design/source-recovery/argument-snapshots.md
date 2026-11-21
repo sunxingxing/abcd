@@ -42,6 +42,21 @@ changed is omitted, with unmapped snapshot identity/values checked by Node.
 No register/handler/branch normalization is counted as bytecode equality.
 The SDK string-export alias adaptation is applied by AST to both inputs.
 
+### Private lexical setup before the snapshot
+
+The entry proof also accepts nonthrowing lexical accesses whose cell storage
+resolves to a live environment allocation already visited on the unique normal
+prefix. It borrows the method's checked cell plan and keeps every access at its
+original position. A lexical access with extra effects, an incoming cell, a
+guard, an exception edge, or a changed argument slot still needs separate
+proof. Captured receiver, new target, and ordinary locals all use the same
+storage and effect check. The argument object remains owned by the strict
+invocation. See [FunctionDeclarationInstantiation](https://tc39.es/ecma262/2025/multipage/ordinary-and-exotic-objects-behaviours.html#sec-functiondeclarationinstantiation).
+
+`FunctionTree` selects the native form at the exact operation certified by
+the proof. Operand checking independently replays that proof once at the mapped
+snapshot. Neither stage rescans the expression arena to find or rewrite it.
+
 The exact source/ABC/SDK hashes and compile command are in the fixture build.json.
 The following sections retain the historical evidence and exact-factory route.
 
