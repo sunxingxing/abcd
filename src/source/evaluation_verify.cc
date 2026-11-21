@@ -204,7 +204,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     const auto& projection = std::get<ClassProjection>(projected);
     admit(projection.allocated_bytes, 1); step(projection.work);
-    Require(projection.owners == plan.class_projection.owners && projection.prototypes == plan.class_projection.prototypes,
+    step(projection.key_evaluations.size());
+    Require(projection.owners == plan.class_projection.owners && projection.prototypes == plan.class_projection.prototypes &&
+            projection.key_evaluations == plan.class_projection.key_evaluations,
         Error::kOwnership);
     auto members = ProjectEvaluationMembers(graph, projection.owners, plan.object_definitions, {bytes, work});
     if (const auto* error = std::get_if<MemberDefinitionError>(&members))
