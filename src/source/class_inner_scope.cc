@@ -189,7 +189,7 @@ ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
   } catch (const std::length_error&) { return TreeStructureError::kResourceLimit; }
 }
 void ClassInnerScopeProof::Project(FunctionTree& tree,
-    const analysis::ValueProgram& graph, const CellPlan& cells,
+    const analysis::ValueProgram& graph, const CellPlan* cells,
     const TreeFlow& flow, std::u16string_view name, TreeCheckBudget& q) const {
   const auto need = [](bool ok) { RequireTree(ok, TreeStructureError::kBinding); };
   need(tree.method == owner_.method && tree.identity == identity_ &&
@@ -198,19 +198,23 @@ void ClassInnerScopeProof::Project(FunctionTree& tree,
   // Resolve by ORIGINAL incoming address; CellId is used only to query this
   // unchanged plan's checked source binding, never across owners.
   std::optional<SymbolId> binding;
-  for (std::uint32_t c = 0; c < cells.cells.size(); ++c) {
-    q.Step();
-    const auto* address = std::get_if<IncomingCell>(&cells.cells[c].storage);
-    if (!address) continue;
-    q.Step(std::bit_width(Scope().requirements.size()) + 1);
-    if (!SelfStorage(*address)) continue;
-    need(!binding && c < flow.cells.size() && flow.cells[c]);
-    binding = *flow.cells[c];
-    for (std::uint32_t a = 0; a < cells.cells[c].count; ++a) {
+  if (cells) {
+    for (std::uint32_t c = 0; c < cells->cells.size(); ++c) {
       q.Step();
-      need(cells.accesses[cells.cells[c].first + a].kind == CellAccessKind::kLoad);
+      const auto& cell = cells->cells[c];
+      const auto* address = std::get_if<IncomingCell>(&cell.storage);
+      if (!address) continue;
+      q.Step(std::bit_width(Scope().requirements.size()) + 1);
+      if (!SelfStorage(*address)) continue;
+      need(!binding && c < flow.cells.size() && flow.cells[c]);
+      binding = *flow.cells[c];
+      for (std::uint32_t a = 0; a < cell.count; ++a) {
+        q.Step();
+        need(cells->accesses[cell.first + a].kind == CellAccessKind::kLoad);
+      }
     }
   }
+  // A family member can use the enclosure without capturing its class name.
   need(NeedsSelfBinding(q) == binding.has_value());
   if (!binding) return;
   need(binding->value < tree.symbols.size() &&

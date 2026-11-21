@@ -2619,9 +2619,9 @@ class TreeBuilder {
     if (!incoming_) return;
     if (incoming_->class_inner && !tree_.class_scope) {
       try {
-        Require(evaluation_.cells.has_value(), Error::kCapture);
         TreeCheckBudget q({bytes_,work_});
-        incoming_->class_inner->Project(tree_,graph_,evaluation_.cells->cells,
+        incoming_->class_inner->Project(tree_,graph_,
+                                       evaluation_.cells ? &evaluation_.cells->cells : nullptr,
                                        flow,incoming_->class_name,q);
         if (tree_.class_inner) {
           tree_.class_scope=incoming_->class_inner;

@@ -273,6 +273,42 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
       Check(exhausted);
     }
     const auto proof = p.initializer.tree.class_scope;
+    const auto project_without_cells = [&](const ClassSelfFamilyStamp& stamp) {
+      const auto& family = stamp.family
+          ? std::get<FamilyPreparation>(p.members.bodies[stamp.family - 1]).Input()
+          : p.initializer_family;
+      const auto& graph = family.members[stamp.member].function.Graph();
+      TreeCheckBudget budget({});
+      const auto selected = Take<std::shared_ptr<const ClassInnerScopeProof>>(
+          ClassInnerScopeProof::Select(proof, stamp.family, stamp.member, graph, budget));
+      FunctionTree tree;
+      tree.method = stamp.method;
+      tree.identity = selected->Identity();
+      try {
+        selected->Project(tree, graph, nullptr, TreeFlow{}, {}, budget);
+      } catch (TreeStructureError error) {
+        Check(error == TreeStructureError::kBinding);
+        return false;
+      }
+      Check(!tree.class_inner && !tree.class_scope && tree.scopes.empty());
+      return true;
+    };
+    // The same seal rejects a missing binding in the initializer and allows
+    // a member whose lexical requirements have no class-name binding.
+    Check(!project_without_cells(proof->Owner()));
+    const auto& scope = proof->Scope();
+    const auto independent = std::find_if(scope.owners.begin(), scope.owners.end(),
+        [&](const auto& stamp) {
+          const auto requirements = std::ranges::equal_range(scope.requirements,
+              std::pair{stamp.family, stamp.member}, {}, [](const auto& requirement) {
+                return std::pair{requirement.owner.family, requirement.owner.member};
+              });
+          return std::ranges::none_of(requirements,
+              [](const auto& requirement) {
+                return requirement.kind == ClassSelfRequirementKind::kClassInner;
+              });
+        });
+    Check(independent != scope.owners.end() && project_without_cells(*independent));
     p.initializer.tree.class_scope.reset();
     Check(std::holds_alternative<TreeStructureError>(
         VerifyTreeStructure(p.initializer.tree)));
