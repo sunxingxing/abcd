@@ -22,6 +22,8 @@ struct FamilyMember {
   std::optional<abc::EntityOffset> record;
   // Construction handoff, independently rederived before family publication.
   std::vector<CarriedCapture> carried;
+  // Verified incoming source carriers for forwarding to a descendant.
+  std::vector<CarriedCapture> source_carried;
 };
 struct FamilyParent { FamilyId function; ExprId expression; };
 // Construction diagnostics only, not transferable publication evidence.

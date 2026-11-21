@@ -5,6 +5,7 @@
 #include "../../../src/source/cell_lifetime.h"
 #include "../../../src/source/cell_evaluation.h"
 #include "../../../src/source/exception_tree.h"
+#include "../../../src/source/carried_declarations.h"
 
 #include <iostream>
 
@@ -226,8 +227,52 @@ void Native(unsigned width, bool copies, bool repeat = false) {
   std::cout << "native width=" << width << " copies=" << copies << " exact=" << lo << '/' << scopes.work << '\n';
 }
 
+void CarriedDeclarations() {
+  const SymbolId pending{0}, state{1};
+  const ScopeId loop_scope{2};
+  const TreeOriginId binding_origin{0}, allocation{1}, loop_origin{2}, restore{3};
+  const StmtId pending_decl{0}, seed{1}, declaration{2}, block{3}, loop{4};
+  FunctionTree tree;
+  tree.body_scope = {1};
+  tree.scopes = {{ScopeKind::kParameters, {}}, {ScopeKind::kFunctionBody, ScopeId{0}},
+      {ScopeKind::kBlock, tree.body_scope}};
+  tree.symbols = {{tree.body_scope, {0}, BindingKind::kCompilerTemporary, DeclarationKind::kLet,
+          NameEvidence::kSynthesized, TemporaryReason::kEnvironmentCarry},
+      {loop_scope, {1}, BindingKind::kLocal, DeclarationKind::kLet, NameEvidence::kSynthesized, {}}};
+  tree.origins = {BindingOrigin{pending}, OriginalSite{}, LoopOrigin{{5}}, OriginalSite{}};
+  const auto emit = [&](TreeExpression expression, TreeOriginId origin) {
+    const ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};
+    tree.expressions.push_back({std::move(expression), origin});
+    return id;
+  };
+  tree.statements.push_back({DeclarationStmt{pending, {}}, binding_origin});
+  tree.statements.push_back({ExpressionStmt{EmitCarriedSeed(pending, allocation, emit)}, allocation});
+  tree.statements.push_back({EmitCarriedDeclaration(state, pending, loop_origin, emit), loop_origin});
+  tree.statements.push_back({BlockStmt{loop_scope, 0, 1}, loop_origin});
+  tree.statements.push_back({LoopStmt{block}, loop_origin});
+  tree.children.push_back(declaration);
+  test::Check(VerifyCarriedPending(tree, pending_decl, pending));
+  test::Check(VerifyCarriedSeed(tree, seed, pending, allocation));
+  test::Check(VerifyCarriedDeclaration(tree, loop, 0, declaration, state, pending));
+  test::Check(!VerifyCarriedDeclaration(tree, loop, 1, declaration, state, pending));
+  test::Check(!VerifyCarriedSeed(tree, seed, pending, restore));
+  auto bad = tree;
+  bad.symbols[state.value].scope = tree.body_scope;
+  test::Check(!VerifyCarriedDeclaration(bad, loop, 0, declaration, state, pending));
+  bad = tree;
+  const auto& decl = std::get<DeclarationStmt>(bad.statements[declaration.value].statement);
+  bad.expressions[decl.initializer->value].expression = SymbolExpr{state};
+  test::Check(!VerifyCarriedDeclaration(bad, loop, 0, declaration, state, pending));
+  const auto saved = emit(SymbolExpr{state}, allocation);
+  const auto copy = emit(AssignmentExpr{SymbolTarget{pending}, saved}, restore);
+  test::Check(CarriedRestoreInput(tree, copy, pending, restore) == saved);
+  test::Check(!CarriedRestoreInput(tree, copy, state, restore));
+  test::Check(!CarriedRestoreInput(tree, copy, pending, allocation));
+}
+
 }
 int main() {
+  CarriedDeclarations();
   for (auto n : {1U, 200U, 201U, 400U, 800U}) { Run(n, false); Run(n, true); Native(n, false); Native(n, true); }
   Native(1, false, true); Native(1, true, true);
   auto reset = Make(1, false, true);

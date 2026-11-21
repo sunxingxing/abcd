@@ -1,4 +1,15 @@
 #include "../../../src/source/carried_slot.h"
+#include "../../../src/source/expression_forest.h"
+#include "../../../src/source/tree_constants.h"
+#include "../../../src/source/function_input.h"
+#include "../../../src/source/function_values.h"
+#include "../../support/analysis/ssa_fixture.h"
+#include "../../../src/analysis/guarded_reads.h"
+#include "../../../src/analysis/phased_value_import.h"
+#include "abcd/abc/call_type.h"
+#include "abcd/analysis/exception_captures.h"
+#include "abcd/analysis/lexical.h"
+#include "abcd/corpus/abc_file.h"
 #include "abcd/source/tree_printer.h"
 
 #include <cstdio>
@@ -192,6 +203,155 @@ void Store() {
   Check(CarriedSlotEffects(CarriedSlotAction::kWriteBinding).normal == (Effect::kEnvironmentRead | Effect::kLexicalWrite));
 }
 
+template<class T, class Variant>
+decltype(auto) Checked(Variant&& value, std::source_location where = std::source_location::current()) {
+  Check(std::holds_alternative<T>(value), where);
+  return std::get<T>(std::forward<Variant>(value));
+}
+
+void WritableChild(const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+                   abc::EntityOffset method, const abc::FrameLayout& frame, const abc::MethodBody& body) {
+  using namespace analysis;
+  const auto flow = Checked<ExceptionFlow>(BuildExceptionFlow(body, header.profile, frame.registers, {}, {}, &frame));
+  IdfQuota work{kDefaultSemanticWork};
+  const auto ssa = Checked<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
+  std::vector<EntryValueFact> entries;
+  for (std::uint32_t v = 0; v < ssa.Values().size(); ++v) {
+    const auto& value = ssa.Values()[v];
+    const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+    if (reg && std::holds_alternative<MethodEntry>(value.origin) && reg->value >= frame.locals)
+      entries.push_back({{v}, ValueKinds::Language()});
+  }
+  const auto environments = Checked<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto captures = Checked<ExceptionCaptures>(PlanExceptionCaptures(flow, environments));
+  IdfQuota value_work{kDefaultSemanticWork};
+  const auto values = Checked<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries, value_work, {},
+      PendingExceptionValues::kLanguage, captures.loads, {}, CallResultValues::kLanguage));
+  const auto proof = Checked<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values,
+      kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport));
+  const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
+  const auto graph = Checked<ValueProgram>(ImportPhasedValues(input));
+  Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, input)));
+  const auto guarded = Checked<GuardedReads>(ProveGuardedReads(graph));
+  Check(!guarded.reads.empty());
+  const auto plan = Checked<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kConditional,
+      {}, {}, {}, {}, ClosureWrites::kLanguage, {}, guarded.reads));
+  Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, plan)));
+  auto constants = Checked<TreeConstants>(ResolveTreeConstants(file, header, index, method, graph));
+  const auto sentinel = constants.texts.size();
+  constants.texts.push_back(u"pre-existing");
+  std::vector<OpId> guards;
+  for (const auto& pair : guarded.reads) guards.push_back(pair.guard);
+  std::sort(guards.begin(), guards.end());
+  auto duplicate = guards;
+  duplicate.insert(duplicate.begin(), guards.front());
+  Check(Checked<TreeConstantError>(ResolveNamedTdzConstants(file, header, index, method, graph,
+      duplicate, constants.operations, constants.texts)) == TreeConstantError::kGuardName);
+  Check(std::holds_alternative<NamedTdzConstantCost>(ResolveNamedTdzConstants(file, header, index,
+      method, graph, guards, constants.operations, constants.texts)));
+  Check(constants.texts[sentinel] == u"pre-existing");
+  for (const auto guard : guards) {
+    const auto& named = *Checked<std::shared_ptr<const NamedTdzConstant>>(constants.operations[guard.value]);
+    Check(*named.spelling == u"value" && constants.texts[named.name.value] == u"value");
+  }
+  constexpr FunctionOwnerId owner{1};
+  const CellId cells[]{*plan.cells->cells.operations[guarded.reads.front().read.value]};
+  const auto value_key = NameId{static_cast<std::uint32_t>(constants.names.size())};
+  constants.names.push_back(u"0");
+  auto projected = constants.View();
+  projected.carried_cells = CarriedExpressionCells{owner, graph.revision, graph.cfg_revision, cells, value_key};
+  auto result = BuildPhasedExpressionForest(graph, plan, frame.parameters, owner, projected,
+      {}, {}, RecoveryMode::kCompleteOnly, constants.names);
+  Check(std::holds_alternative<ExpressionForest>(result));
+  const auto& forest = Checked<ExpressionForest>(result);
+  unsigned stores = 0;
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    if (!std::holds_alternative<ValueLexicalStore>(graph.ops[i].operation)) continue;
+    ++stores;
+    auto expression = *forest.operations[i];
+    const auto expected_result = i < plan.assignment_consumers.size() && plan.assignment_consumers[i];
+    Check(!expected_result);
+    const auto& write = Checked<AssignmentExpr>(forest.expressions[expression.value].expression);
+    Check(Checked<SymbolTarget>(write.target).symbol == forest.bindings.cells[cells[0].value]);
+    const auto& wrapper = Checked<ObjectExpr>(forest.expressions[write.value.value].expression);
+    Check(wrapper.kind == AggregateKind::kArray && wrapper.properties.count == 1 &&
+        forest.properties[wrapper.properties.first].key == value_key);
+    const auto& payload = forest.expressions[forest.properties[wrapper.properties.first].value.value];
+    const auto operand = Checked<ValueId>(graph.uses[graph.ops[i].first_use.value].operand);
+    Check(Checked<SymbolExpr>(payload.expression).symbol == Checked<SymbolId>(forest.bindings.values[operand.value]));
+  }
+  Check(stores == 1);
+}
+
+void WritableAbc(const char* path) {
+  using namespace analysis;
+  auto file = Checked<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  const auto hash = Checked<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = Checked<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = Checked<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  std::size_t checked_writers = 0;
+  for (const auto& method : index.methods) {
+    if (!method.code) continue;
+    const auto call = Checked<abc::CallType>(abc::ReadCallType(*file, header, index, method.annotations));
+    const auto frame = Checked<abc::FrameLayout>(abc::BuildFrameLayout(
+        method.code->registers, method.code->arguments, abc::DecodeCallFlags(call.value)));
+    const auto body = Checked<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method.code));
+    bool allocated = false, writes = false;
+    for (const auto& instruction : body.instructions) {
+      const auto lifted = LiftLexicalInstruction(instruction.decoded, frame.registers);
+      allocated |= std::holds_alternative<PushEnvironment>(lifted);
+      writes |= std::holds_alternative<LexicalStore>(lifted);
+    }
+    // Fixture callback has an outer mutable slot and no local environment.
+    if (allocated || !writes) continue;
+    ++checked_writers;
+    WritableChild(*file, header, index, method.offset, frame, body);
+  }
+  Check(checked_writers == 1);
+}
+
+void ObservedAssignment() {
+  using namespace analysis;
+  const auto op = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
+  const auto body = test::Body({op(abc::Opcode::kLDA_V8), 0, op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),
+      0, op(abc::Opcode::kRETURN)});
+  const auto frame = Checked<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {}));
+  RouteInputIdentity identity;
+  identity.profile = abc::ProfileId::kDynamic1301;
+  const auto input = Checked<FunctionInput>(FunctionInput::Build(identity, {300}, {100},
+      body, frame, InputCaptureMode::kConditional));
+  const auto values = Checked<FunctionValues>(BuildFunctionValues(input, body, frame));
+  const auto& graph = values.graph;
+  const auto plan = Checked<EvaluationPlan>(BuildEvaluationPlan(graph, {}, IncomingCells::kConditional));
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
+  const auto store = std::find_if(graph.ops.begin(), graph.ops.end(),
+      [](const auto& op) { return std::holds_alternative<ValueLexicalStore>(op.operation); });
+  Check(store != graph.ops.end());
+  const auto id = static_cast<std::size_t>(store - graph.ops.begin());
+  Check(id < plan.assignment_consumers.size() && plan.assignment_consumers[id]);
+  const CellId cells[]{*plan.cells->cells.operations[id]};
+  constexpr FunctionOwnerId owner{1};
+  const std::u16string names[]{u"0"};
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  ExpressionConstants view{constants, std::size(names)};
+  view.carried_cells = CarriedExpressionCells{owner, graph.revision, graph.cfg_revision, cells, {0}};
+  const auto forest = Checked<ExpressionForest>(BuildExpressionForest(graph, plan, frame.parameters,
+      owner, view, {}, {}, RecoveryMode::kCompleteOnly, names));
+  const auto consumer = Checked<OpId>(graph.uses[plan.assignment_consumers[id]->value].owner);
+  const auto result = *forest.operations[id];
+  Check(forest.operations[consumer.value] == result);
+  const auto& projection = Checked<MemberExpr>(forest.expressions[result.value].expression);
+  const auto& assignment = Checked<AssignmentExpr>(forest.expressions[projection.base.value].expression);
+  Check(projection.key == MemberKey{NameId{0}} &&
+      Checked<SymbolTarget>(assignment.target).symbol == forest.bindings.cells[cells[0].value]);
+  const auto& wrapped = Checked<ObjectExpr>(forest.expressions[assignment.value.value].expression);
+  Check(wrapped.kind == AggregateKind::kArray && wrapped.properties.count == 1);
+  const auto& property = forest.properties[wrapped.properties.first];
+  const auto operand = Checked<ValueId>(graph.uses[store->first_use.value].operand);
+  Check(Checked<SymbolExpr>(forest.expressions[property.value.value].expression).symbol ==
+      Checked<SymbolId>(forest.bindings.values[operand.value]));
+}
+
 std::string Emit(std::string_view role) {
   Carrier carrier;
   if (role == "hole") return carrier.Print(carrier.HoleTest());
@@ -209,7 +369,9 @@ std::string Emit(std::string_view role) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--writable-abc") { WritableAbc(argv[2]); return 0; }
   if (argc == 2) { std::cout << Emit(argv[1]); return 0; }
   Guard();
   Store();
+  ObservedAssignment();
 }

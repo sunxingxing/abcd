@@ -272,8 +272,13 @@ single-element array for an initialized value. An array element preserves
 anonymous RHS naming. A write replaces the wrapper, so a saved wrapper keeps
 its payload when an old closure writes during a subsequent update. The guard
 uses the original spelling at the exact throwing expression. The source owner
-still needs to prove fresh scope entry, exact snapshot and restore placement,
-private storage, and projection of every read and write before publication.
+prepares one private pending binding per slot and resets it at each original
+initial allocation. The actual loop body declares the fresh local from that
+pending value. Tree correspondence checks the allocation statement, relative
+entry order, private uses, and the exact saved operand at the original restore.
+The original flow verifier still needs to couple the private wrapper's effects
+to the original lexical events and certify the complete child read/write chain
+before publishing this source.
 
 Nested iterator-close completion ports, including the service and DataDriver
 records, are separate work. No iterator ownership or completion policy is

@@ -29,10 +29,7 @@ class ConstantResolver {
       : file_(file), header_(header), index_(index), method_(method), graph_(graph),
         budget_(budget), bytes_(budget.bytes), work_(budget.work), signature_(signature), named_guards_(named_guards) {}
   TreeConstants Resolve() {
-    if (file_.Size() != header_.file_size || file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
-    if (graph_.ops.size() >= std::numeric_limits<std::uint32_t>::max()) throw Error::kResourceLimit;
-    Admit(1, sizeof(ConstantResolver));
-    if (named_guards_.size() > graph_.ops.size()) throw Error::kGuardName;
+    CheckInput();
     const auto maximum = std::numeric_limits<std::size_t>::max() - graph_.ops.size();
     if (signature_.size() > maximum || named_guards_.size() > maximum - signature_.size())
       throw Error::kResourceLimit;
@@ -101,6 +98,61 @@ class ConstantResolver {
                              : TextUse::kMember});
       }
     }
+    AppendNamedGuards();
+    ResolveUses(indexed_names, needs_number_type, result_.operations, result_.texts);
+    if (needs_number_type) {
+      result_.number_type_text = TextId{static_cast<std::uint32_t>(result_.texts.size())};
+      Copy(u"number", result_.texts);
+    }
+    if (needs_iter_result) {
+      const IterResultConstant keys{NameId{static_cast<std::uint32_t>(result_.names.size())},
+          NameId{static_cast<std::uint32_t>(result_.names.size() + 1)}};
+      Copy(u"value", result_.names); Copy(u"done", result_.names);
+      for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
+        Step();
+        if (graph_.ops[i].life == analysis::ValueLife::kLive &&
+            std::holds_alternative<analysis::ValueIterResult>(graph_.ops[i].operation))
+          result_.operations[i] = keys;
+      }
+    }
+    const auto objects = ResolveObjectConstants(file_, header_, index_, method_, graph_, result_, {bytes_, work_});
+    if (const auto* error = std::get_if<TreeConstantError>(&objects)) throw *error;
+    if (const auto* error = std::get_if<abc::MetadataError>(&objects)) throw *error;
+    const auto storage = std::get<ObjectConstantStorage>(objects);
+    Admit(storage.bytes, 1); Step(storage.work);
+    if (file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
+    result_.allocated_bytes = budget_.bytes - bytes_;
+    result_.work = budget_.work - work_;
+    result_.method = method_;
+    result_.value_revision = graph_.revision;
+    result_.cfg_revision = graph_.cfg_revision;
+    return std::move(result_);
+  }
+  NamedTdzConstantCost ResolveNamed(std::span<ExpressionConstant> operations,
+                                  std::vector<std::u16string>& texts) {
+    CheckInput();
+    if (operations.size() != graph_.ops.size()) throw Error::kGuardName;
+    std::optional<analysis::OpId> previous;
+    for (const auto guard : named_guards_) {
+      Step();
+      if (guard.value >= operations.size() || (previous && *previous >= guard) ||
+          !std::holds_alternative<std::monostate>(operations[guard.value])) throw Error::kGuardName;
+      previous = guard;
+    }
+    Reserve(uses_, named_guards_.size());
+    AppendNamedGuards();
+    ResolveUses(0, false, operations, texts, true);
+    if (file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
+    return {budget_.bytes - bytes_, budget_.work - work_};
+  }
+ private:
+  void CheckInput() {
+    if (file_.Size() != header_.file_size || file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
+    if (graph_.ops.size() >= std::numeric_limits<std::uint32_t>::max()) throw Error::kResourceLimit;
+    Admit(1, sizeof(ConstantResolver));
+    if (named_guards_.size() > graph_.ops.size()) throw Error::kGuardName;
+  }
+  void AppendNamedGuards() {
     for (const auto id : named_guards_) {
       Step();
       if (id.value >= graph_.ops.size()) throw Error::kGuardName;
@@ -109,6 +161,10 @@ class ConstantResolver {
       if (op.life != analysis::ValueLife::kLive || !guard || !guard->name) throw Error::kGuardName;
       uses_.push_back({*guard->name, id, TextUse::kNamedGuard});
     }
+  }
+  void ResolveUses(std::size_t indexed_names, bool needs_number_type,
+                   std::span<ExpressionConstant> operations,
+                   std::vector<std::u16string>& output_texts, bool late = false) {
     std::sort(uses_.begin(), uses_.end(), [&](const auto& a, const auto& b) {
       Step(); return std::get<abc::PoolIndex>(a.reference) < std::get<abc::PoolIndex>(b.reference);
     });
@@ -139,7 +195,14 @@ class ConstantResolver {
       else ++texts;
     }
     Reserve(result_.names, names + indexed_names);
-    Reserve(result_.texts, texts);
+    constexpr auto kMaxTextId = std::numeric_limits<std::uint32_t>::max();
+    if (output_texts.size() > kMaxTextId || texts > kMaxTextId - output_texts.size())
+      throw Error::kResourceLimit;
+    const auto text_size = output_texts.size() + texts;
+    if (!late || text_size > output_texts.capacity()) {
+      Reserve(output_texts, text_size);
+      if (late) Step(output_texts.size());  // Existing arena entries may move.
+    }
     for (std::size_t first = 0; first < uses_.size();) {
       Step();
       const auto entity = std::get<abc::EntityOffset>(uses_[first].reference);
@@ -163,11 +226,11 @@ class ConstantResolver {
             name = NameId{static_cast<std::uint32_t>(result_.names.size())};
             Copy(*text, result_.names);
           }
-          result_.operations[use.operation.value] = *name;
+          operations[use.operation.value] = *name;
         } else {
           if (!literal) {
-            literal = TextId{static_cast<std::uint32_t>(result_.texts.size())};
-            Copy(*text, result_.texts);
+            literal = TextId{static_cast<std::uint32_t>(output_texts.size())};
+            Copy(*text, output_texts);
           }
           if (use.use == TextUse::kNamedGuard) {
             constexpr auto kSharedOverhead = 2 * sizeof(void*) + alignof(std::max_align_t);
@@ -182,42 +245,14 @@ class ConstantResolver {
             }
             const auto& guard = std::get<analysis::ValueGuard>(graph_.ops[use.operation.value].operation);
             Admit(1, sizeof(NamedTdzConstant) + kSharedOverhead);
-            result_.operations[use.operation.value] = std::make_shared<const NamedTdzConstant>(
+            operations[use.operation.value] = std::make_shared<const NamedTdzConstant>(
                 NamedTdzConstant{*guard.name, *literal, guard_spelling});
-          } else result_.operations[use.operation.value] = *literal;
+          } else operations[use.operation.value] = *literal;
         }
       }
       first = end;
     }
-    if (needs_number_type) {
-      result_.number_type_text = TextId{static_cast<std::uint32_t>(result_.texts.size())};
-      Copy(u"number", result_.texts);
-    }
-    if (needs_iter_result) {
-      const IterResultConstant keys{NameId{static_cast<std::uint32_t>(result_.names.size())},
-          NameId{static_cast<std::uint32_t>(result_.names.size() + 1)}};
-      Copy(u"value", result_.names); Copy(u"done", result_.names);
-      for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
-        Step();
-        if (graph_.ops[i].life == analysis::ValueLife::kLive &&
-            std::holds_alternative<analysis::ValueIterResult>(graph_.ops[i].operation))
-          result_.operations[i] = keys;
-      }
-    }
-    const auto objects = ResolveObjectConstants(file_, header_, index_, method_, graph_, result_, {bytes_, work_});
-    if (const auto* error = std::get_if<TreeConstantError>(&objects)) throw *error;
-    if (const auto* error = std::get_if<abc::MetadataError>(&objects)) throw *error;
-    const auto storage = std::get<ObjectConstantStorage>(objects);
-    Admit(storage.bytes, 1); Step(storage.work);
-    if (file_.CheckUnchanged()) throw abc::MetadataError::kFileChanged;
-    result_.allocated_bytes = budget_.bytes - bytes_;
-    result_.work = budget_.work - work_;
-    result_.method = method_;
-    result_.value_revision = graph_.revision;
-    result_.cfg_revision = graph_.cfg_revision;
-    return std::move(result_);
   }
- private:
   void Step(std::uint64_t count = 1) {
     if (count > work_) throw Error::kWorkLimit;
     work_ -= count;
@@ -255,6 +290,19 @@ TreeConstantResult ResolveTreeConstants(const corpus::AbcFile& file,
     analysis::SemanticBudget budget, std::span<const SignatureString> signature,
     std::span<const analysis::OpId> named_guards) {
   try { return ConstantResolver(file, header, index, method, graph, budget, signature, named_guards).Resolve();
+  } catch (Error error) { return error;
+  } catch (abc::MetadataError error) { return error;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+std::variant<NamedTdzConstantCost, TreeConstantError, abc::MetadataError> ResolveNamedTdzConstants(
+    const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, abc::EntityOffset method,
+    const analysis::ValueProgram& graph, std::span<const analysis::OpId> guards,
+    std::span<ExpressionConstant> operations, std::vector<std::u16string>& texts,
+    analysis::SemanticBudget budget) {
+  if (guards.empty()) return NamedTdzConstantCost{};
+  try { return ConstantResolver(file, header, index, method, graph, budget, {}, guards).ResolveNamed(operations, texts);
   } catch (Error error) { return error;
   } catch (abc::MetadataError error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

@@ -325,6 +325,19 @@
   同版重新导出前 319 条，308 份完整源码及对应位置表逐字节一致，302 份
   mjs 通过语法检查，9 条仅结构，第 212 与 251 条仍拒绝。见
   `parallel-carry-integration-ctest.log`、`record-order-first319-parallel-carry-comparison.json`。
+- 跨轮源码树从实际控制循环取得位置。每个原始初始分配处重置私有待恢复值，
+  循环体入口以该值初始化新的 `let`，原始恢复 Store 使用同一个保存操作数。
+  构树校验独立核对声明、容器、待恢复值的私有引用及包装属性归属，操作数校验
+  复核原始 SSA 关系。显式准备模式使用只读原始图，拒绝从篡改的事实冒用拓扑。
+- 在隔离的显式模式复测中，第 212 条方法 3606359 和 late-capture、
+  writable-capture、writable-update 的六份 O0/O2 字节码均通过父级载体声明与
+  恢复操作数校验。第 212 条使用工作操作 1067 恢复，证据见
+  `carried-source-draft/actual-212-properties.log` 和 `fixture-*.log`。诊断在
+  原始源码发布门禁处返回拒绝。完整子闭包链和原始词法效果仍须在同一路线上验证。
+- 合并 Release 17 项定向 CTest 通过，含子闭包 O0/O2、规模和复用次数检查。
+  默认路线对前 319 条仍为 308 条完整、9 条仅结构和两条拒绝。308 份源码及
+  对应位置表逐字节一致，302 份 mjs 通过语法检查。证据见
+  `carried-source-draft/property-ctest.log`、`record-order-first319-carried-properties-comparison.json`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

@@ -229,7 +229,7 @@ target_sources(abcd_source PRIVATE src/source/environment_renewal_binding.cc
   src/source/environment_carry_placement.cc src/source/carried_lifetimes.cc)
 target_sources(abcd_source PRIVATE src/source/completion_ports.cc src/source/iterator_continuation.cc src/source/iterator_continuation_recovery.cc src/source/for_of_scope.cc src/source/for_of_scope_control.cc src/source/for_of_scope_recovery.cc)
 target_sources(abcd_source PRIVATE src/source/tree_constants.cc src/source/cell_names.cc)
-target_sources(abcd_source PRIVATE src/source/carried_slot.cc)
+target_sources(abcd_source PRIVATE src/source/carried_slot.cc src/source/carried_declarations.cc)
 target_sources(abcd_source PRIVATE src/source/syntax_resolution.cc)
 target_sources(abcd_source PRIVATE src/source/derived_value_states.cc src/source/implicit_constructor.cc src/source/constructor_forwarding.cc)
 target_sources(abcd_source PRIVATE src/source/effect_order.cc src/source/caller_exit.cc src/source/class_definitions.cc src/source/class_definition_projection.cc src/source/defined_member_context.cc src/source/class_initializers.cc src/source/class_initializer_projection.cc src/source/class_prototype.cc src/source/class_initializer_file.cc src/source/class_tree_context.cc src/source/constructor_tree_context.cc src/source/derived_projection.cc src/source/class_tree.cc)
@@ -1408,6 +1408,10 @@ if(BUILD_TESTING)
   add_executable(carried_slot_test tests/unit/source/carried_slot_test.cc)
   target_link_libraries(carried_slot_test PRIVATE abcd_source)
   add_test(NAME carried_slot_test COMMAND carried_slot_test)
+  foreach(optimization O0 O2)
+    add_test(NAME carried_slot_writable_${optimization}_test COMMAND carried_slot_test --writable-abc
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/environment_renewal/writable-capture-${optimization}.abc)
+  endforeach()
   if(ABCD_NODE_EXECUTABLE)
     add_test(NAME carried_slot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/carried_slot.mjs $<TARGET_FILE:carried_slot_test>

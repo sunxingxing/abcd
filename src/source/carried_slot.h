@@ -92,6 +92,10 @@ struct CarriedSlotStore {
   ExprId write;
   std::optional<ExprId> projected_result;
 };
+struct CarriedStoreOccurrence {
+  CarriedSlotStore syntax;
+  PropertyId property;
+};
 
 // Match the exact lexical binding, intrinsic shape and original provenance.
 // These are occurrence certificates, not lifetime, escape, or scope proofs.
@@ -108,6 +112,11 @@ struct CarriedSlotStore {
 [[nodiscard]] std::optional<CarriedSlotStore> VerifyCarriedSlotStore(
     const FunctionTree&, CarriedSlotBinding, ExprId expression, ExprId value,
     TreeOriginId origin, CarriedStoreResult);
+// Match a wrapper before checking the RHS's original operand. The property
+// census consumes only the property of this exact verified write.
+[[nodiscard]] std::optional<CarriedStoreOccurrence> InspectCarriedSlotStore(
+    const FunctionTree&, SymbolId state, ExprId expression, TreeOriginId origin,
+    CarriedStoreResult);
 [[nodiscard]] std::optional<CarriedSlotGuardedRead> VerifyCarriedSlotGuardedRead(
     const analysis::ValueProgram&, analysis::OpId guard, const ExpressionConstants&,
     const FunctionTree&, CarriedSlotBinding, ExprId expression,
