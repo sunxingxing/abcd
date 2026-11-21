@@ -5,8 +5,8 @@
     {
       "path": "tests/fixtures/isa/derived_phases/constructors-O0.abc",
       "source": "tests/fixtures/isa/derived_phases/constructors.js",
-      "sha256": "d6e909394be9fb3d13130b0b80d65b43e973f0600607b030290a70d824a1b848",
-      "source_sha256": "265ad4dc3485c2e3ac09dbe7cb8eab38c69e87365529677e86387509d01e34f2",
+      "sha256": "375ca43c208cb744e7f09d215d6a3986e7a33dd3b69412304e33e7034517f3f0",
+      "source_sha256": "8adc93c6ed32c544ad91571b65969482ae3745ad844cc44d6693ce56ce203014",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
@@ -22,8 +22,8 @@
     {
       "path": "tests/fixtures/isa/derived_phases/constructors-O2.abc",
       "source": "tests/fixtures/isa/derived_phases/constructors.js",
-      "sha256": "3c1a0083aded68882717b50d7be620a098584866172ad2440e8073f4fea2fbba",
-      "source_sha256": "265ad4dc3485c2e3ac09dbe7cb8eab38c69e87365529677e86387509d01e34f2",
+      "sha256": "41c4168c7c198235849ad5cc91422b382699a2fc012acd9a1ce887894d11f25b",
+      "source_sha256": "8adc93c6ed32c544ad91571b65969482ae3745ad844cc44d6693ce56ce203014",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
@@ -36,5 +36,22 @@
         "tests/fixtures/isa/derived_phases/constructors.js"
       ]
     }
-  ]
+  ],
+  "capture_store": {
+    "path": "tests/fixtures/isa/derived_phases/capture-store-O2.abc",
+    "source": "tests/fixtures/isa/derived_phases/capture_store.js",
+    "command": [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--extension=js",
+      "--record-name=derived_capture_store",
+      "--source-file=capture_store.js",
+      "--output=tests/fixtures/isa/derived_phases/capture-store-O2.abc",
+      "--opt-level=2",
+      "tests/fixtures/isa/derived_phases/capture_store.js"
+    ],
+    "source_sha256": "8f6eb50df1e6efeca6cfc26a596b941f1911ef7737b1cb443be6e77cb3ba05c9",
+    "sha256": "78a56ac6d910aa1883cb38141943ebb2c095dc26a1e345cd62385f7a8bb175a8"
+  }
 }

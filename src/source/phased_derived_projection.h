@@ -1,10 +1,19 @@
 #ifndef ABCD_SOURCE_PHASED_DERIVED_PROJECTION_H_
 #define ABCD_SOURCE_PHASED_DERIVED_PROJECTION_H_
 
+#include <algorithm>
+
 #include "derived_projection.h"
 
 namespace abcd::source {
 class FilePhasedFunction;
+struct CellPlan;
+struct FunctionBinding;
+struct ReceiverCapture {
+  analysis::OpId creation;
+  CellId cell;
+  auto operator<=>(const ReceiverCapture&) const = default;
+};
 // The immutable file owner supplies the original phase CFG and register SSA.
 // A successful Commit initializes the native receiver. Reads, returns and
 // nonthrowing guard anchors also require the original and working operands to
@@ -13,25 +22,35 @@ class PhasedDerivedProjection {
  public:
   [[nodiscard]] static std::variant<PhasedDerivedProjection, DerivedProjectionError> Prove(
       const FilePhasedFunction&, const FunctionContext&, analysis::SemanticBudget,
-      const DerivedCaptureInput* = nullptr);
+      const DerivedCaptureInput* = nullptr, const CellPlan* = nullptr,
+      std::span<const FunctionBinding> children = {});
 
   bool Matches(const FilePhasedFunction&, const analysis::ValueProgram&) const;
   std::span<const analysis::OpId> Calls() const { return calls_; }
   std::span<const analysis::OpId> Guards() const { return guards_; }
+  // A capture observes this allocation's initialized receiver, at this
+  // creation. Neither a CellId alone nor generic Language grants that fact.
+  bool CapturesReceiver(ReceiverCapture capture) const {
+    return std::ranges::binary_search(captures_, capture);
+  }
   std::size_t AllocatedBytes() const {
-    return sizeof(*this) + (calls_.capacity() + guards_.capacity()) * sizeof(analysis::OpId);
+    return sizeof(*this) + (calls_.capacity() + guards_.capacity()) * sizeof(analysis::OpId) +
+        captures_.capacity() * sizeof(ReceiverCapture);
   }
   std::uint64_t Work() const { return work_; }
 
  private:
-  PhasedDerivedProjection(const FilePhasedFunction& owner, DerivedProjection projection)
+  PhasedDerivedProjection(const FilePhasedFunction& owner, DerivedProjection projection,
+                         std::vector<ReceiverCapture> captures)
       : owner_(&owner), revision_(projection.revision), cfg_(projection.cfg_revision),
         calls_(std::move(projection.calls)), guards_(std::move(projection.guards)),
+        captures_(std::move(captures)),
         work_(projection.work) {}
   const FilePhasedFunction* owner_;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_;
   std::vector<analysis::OpId> calls_, guards_;
+  std::vector<ReceiverCapture> captures_;
   std::uint64_t work_;
 };
 }  // namespace abcd::source

@@ -18,6 +18,9 @@ const scenarios = {
   threeInitializers: (value, mode) => [mode, value],
   memberOrder: (value, mode, object, argument) => [value, object, argument],
   checkedReceiverArguments: (value, mode, object, argument) => [value, object, argument],
+  capturedReceiver: (value, mode, object, argument) => [value, object, argument],
+  capturedJoinedReceiver: (value, mode) => [mode === 1 ? value : mode],
+  capturedNestedReceiver: value => [value],
 };
 function observe(subclass, makeArgs, scenario) {
   const [mode, superError, visitorError, customReceiver, getError, argError, callError, receiverReadError] = scenario;
@@ -52,6 +55,11 @@ function observe(subclass, makeArgs, scenario) {
     if (visitorError && once) {
       once = false;
       throw userError;
+    }
+    if (typeof value === 'function') {
+      let captured = value;
+      while (typeof captured === 'function') captured = Reflect.apply(captured, {}, []);
+      events.push(['capture', captured === receiver ? 'receiver' : captured]);
     }
     if (!labels.has(value)) visited = value;
   }
@@ -129,7 +137,7 @@ try {
   assert.ok(fixture);
   const original = fs.readFileSync(new URL(fixture.path, root));
   // The pinned O0 constructor copies a1 (new.target) to unused v1.
-  const frameCopy = 0x75b;
+  const frameCopy = 0xa5b;
   const samePath = path.join(temporary, 'same-target.abc');
   fs.writeFileSync(samePath, rewriteInstruction(original, frameCopy, [0x44, 0x91], [0x44, 0x99]));
   assert.equal(exportRecord(samePath, path.join(temporary, 'same-target')).source_complete, true);
@@ -143,13 +151,32 @@ try {
   // A check after the getter now rejects an already-initialized receiver.
   // The same Reference corridor cannot absorb a real throwing guard.
   const guardPath = path.join(temporary, 'throwing-guard.abc');
-  fs.writeFileSync(guardPath, rewriteInstruction(original, 0xa11, [0xfe, 0x07, 0x00], [0xfe, 0x07, 0x01]));
+  fs.writeFileSync(guardPath, rewriteInstruction(original, 0xd11, [0xfe, 0x07, 0x00], [0xfe, 0x07, 0x01]));
   const guard = exportRecord(guardPath, path.join(temporary, 'throwing-guard'));
   assert.equal(guard.source_complete, false);
   assert.deepEqual(guard.source_failure.causes, [
     { domain: 'abcd::source::DerivedProjectionError', value: 3 }, // kOperand
   ]);
+
+  const store = manifest.capture_store;
+  const storeInput = fileURLToPath(new URL(store.path, root));
+  const storeBytes = fs.readFileSync(storeInput);
+  assert.equal(digest(storeBytes), store.sha256);
+  assert.equal(digest(fs.readFileSync(new URL(store.source, root))), store.source_sha256);
+  const originalStore = exportRecord(storeInput, path.join(temporary, 'original-store'));
+  assert.equal(originalStore.source_complete, true, JSON.stringify(originalStore.source_failure));
+  // The original writes the adjacent local after creating both closures.
+  // Redirect that write to the captured receiver. Creation-time equality
+  // alone would incorrectly discharge the child's guard.
+  const overwritePath = path.join(temporary, 'overwrite.abc');
+  fs.writeFileSync(overwritePath, rewriteInstruction(storeBytes, 0x393, [0x3d, 0x00], [0x3d, 0x10]));
+  const overwritten = exportRecord(overwritePath, path.join(temporary, 'overwrite'));
+  assert.equal(overwritten.source_complete, false);
+  assert.deepEqual(overwritten.source_failure.causes, [
+    { domain: 'abcd::source::FunctionTreeError', value: 1 },
+    { domain: 'abcd::source::ExpressionError', value: 4 },
+  ]);
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
 }
-console.log(JSON.stringify({ cases, bytecodeMutations: 3 }));
+console.log(JSON.stringify({ cases, bytecodeMutations: 4 }));
