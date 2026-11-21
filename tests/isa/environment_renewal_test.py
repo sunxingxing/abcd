@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Certified body-reset cells, including guarded cleanup and finally payloads."""
+"""Certified body reset and typed refusals for observed carried cells."""
 import json
 from pathlib import Path
 import subprocess
@@ -26,15 +26,14 @@ class EnvironmentRenewal(unittest.TestCase):
      out = Path(temporary) / str(i)
      subprocess.run([BUILD / 'abc_structure', abc, out, '--value-source'], check=True, capture_output=True)
      record = json.loads((out / 'manifest.json').read_text())['records'][-1]
-     if fixture['kind'] == 'header':
+     if fixture['kind'] in ('header', 'late-capture'):
       self.assertEqual(record['source_status'], 3, record)
-      causes = record['source_failure']['causes']
-      if fixture['kind'] == 'header':
-       for cause in ({'domain':'abcd::source::PhasedMethodError','value':2},
-                     {'domain':'abcd::analysis::EnvironmentFlowError','value':4},
-                     {'domain':'abcd::analysis::EnvironmentRenewalError','value':11}):
-        self.assertIn(cause, causes)
-       self.assertIn('pc', record['source_failure'])
+      failure = record['source_failure']
+      for cause in ({'domain':'abcd::source::PhasedMethodError','value':2},
+                    {'domain':'abcd::analysis::EnvironmentFlowError','value':4},
+                    {'domain':'abcd::analysis::EnvironmentRenewalError','value':11}):
+       self.assertIn(cause, failure['causes'])
+      self.assertIn('pc', failure)
       self.assertNotIn('source', record)
       continue
      self.assertEqual(record['source_status'], 0, record)

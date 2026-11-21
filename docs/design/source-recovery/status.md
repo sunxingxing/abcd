@@ -11758,3 +11758,21 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   独立验证在 O0、O2 和真实记录上拒绝缺少组合动作、异常目标变化、加入
   finalizer、缺少原始成员四类变体。相关 CTest 11 项通过。依赖样本
   目录的 CLI 测试使用主工作区的实际样本路径后通过。
+
+## CSCardSDK 的跨轮闭包绑定（2026-11-21）
+
+- `big.abc` 第 212 条 CSCardSDK（3605539）仍拒绝。方法 3606359 的 PC 3171
+  是旧环境分析的 handler 汇合点。新的环境证明实际拒绝在 PC 3074 创建
+  方法 3606497 的闭包。PC 3084 把闭包传给 `setOnFinish`，子方法 PC 80
+  读取第 1 个索引的 slot，PC 84 执行 Hole 检查。父方法 PC 3106 才写入该
+  slot。续轮从 PC 3137 读取上一轮的值，并在 PC 3154 写入新环境。
+- O0 与 O2 的最小编译样例均验证了同一类拒绝。按官方反汇编解释两份
+  ABC，各比较 1,280 条轨迹。首轮同步调用因 Hole 抛出 `ReferenceError`，
+  次轮可在当轮写入前读到上轮的值，延迟回调则读各自轮次的绑定。每个版本
+  有 500 条轨迹与直接执行配对 JS 不同，差异均与跨轮值可见有关。证据见
+  `build/review/ordered-worktrees/ability-stage/build/card-sdk-renewal/check-lifecycle.mjs`。
+  比较没有使用 Ark 设备。
+- 真实记录定向 Release 回执保留 `kAmbiguousJoin` / `kSourceScope`，
+  `environment_renewal_test` 与 `isa_environment_renewal_source_test` 均通过，
+  后者包含 O0/O2 新反例和已有 body reset、finally、fresh-entry 正例。生成
+  保留初始 Hole 检查及轮次值的可验证源码仍然待实现。
