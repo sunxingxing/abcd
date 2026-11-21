@@ -6,6 +6,25 @@
 
 namespace abcd::source {
 class FunctionContext;
+// Static source ownership of a carried slot. Each creation still captures the
+// actual live generation of that binding. Neither this lineage nor the source
+// symbol establishes which generation is current or whether it is initialized.
+struct CarriedCellOrigin {
+  CapturedSymbol binding;
+  CellId cell;
+  analysis::EnvironmentId family;
+  analysis::LexicalSlot slot;
+  bool operator==(const CarriedCellOrigin& other) const {
+    return binding == other.binding && cell == other.cell &&
+        family == other.family && slot.value == other.slot.value;
+  }
+};
+struct CarriedCapture {
+  CellId cell; // Child incoming cell.
+  CapturedSymbol target; // Actual immediate parent symbol, possibly an alias.
+  CarriedCellOrigin origin;
+  bool operator==(const CarriedCapture&) const = default;
+};
 // Borrowed, unchanged products of the common structure/flow/operand checks.
 // Revisions are necessary, not a substitute for those checks. In particular
 // ordinary FunctionExpr structure proves visibility at the creation site.
@@ -14,6 +33,7 @@ class FunctionContext;
 struct CaptureTree {
   const FunctionTree& tree;
   const TreeFlow& flow;
+  std::span<const CarriedCapture> carried{}; // Verified incoming rows, sorted by CellId.
 };
 // Resolve a creation in a verified parent without treating moved signature
 // operations as body evaluations. O(log(defaults)), constant scratch; adds work
@@ -79,7 +99,26 @@ struct IncomingCaptureTree {
   // capture check, so nested closures never alias a projected source cache.
   std::shared_ptr<const ClassInnerScopeProof> class_inner;
   std::u16string_view class_name;
+  std::span<const CarriedCapture> carried{}; // This child's rows, borrowed during construction.
 };
+struct CarriedCaptures {
+  std::vector<CarriedCapture> rows;
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
+};
+// Given the unchanged verified parent flow and creator-site cell proof,
+// propagate only the carried bindings captured at this creation. Incoming
+// lineage is accepted only from a previously checked parent edge. Local
+// lineage is derived from the parent's actual renewal and binding products.
+[[nodiscard]] std::variant<CarriedCaptures, CaptureTreeError> ProjectCarriedCaptures(
+    const CaptureCells&, CaptureTree parent, FunctionOwnerId child,
+    analysis::SemanticBudget = {}, const ClassCaptureAnchor* = nullptr);
+// Re-derive the handoff and compare the actual child alias and storage. Caller
+// independently checks the raw creation and all resulting reads and writes.
+[[nodiscard]] std::variant<TreeStorage, CaptureTreeError> VerifyCarriedCaptures(
+    const CaptureCells&, CaptureTree parent, CaptureTree child,
+    analysis::SemanticBudget = {}, const ClassCaptureAnchor* = nullptr);
+
 // A checked creator flow, not an allow flag: each requested store must own the
 // real lexical declaration. Does not grant an activation proof to recovery.
 [[nodiscard]] bool HasDeferredDeclaration(CaptureTree, CellId);

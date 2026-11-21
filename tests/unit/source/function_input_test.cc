@@ -10,6 +10,7 @@
 #include "../../../src/source/cell_default_proof.h"
 #include "../../../src/source/default_signature.h"
 #include "../../../src/source/tree_semantics.h"
+#include "abcd/analysis/environment_renewal.h"
 #include "abcd/source/value_stage.h"
 #include "analysis/ssa_fixture.h"
 
@@ -651,6 +652,94 @@ void SignatureCreationCapture(bool captured) {
   ++values.graph.revision.value;
   test::Check(std::get<CaptureCellFailure>(VerifyCaptureCells(Index(),parent_work,child_work,site,creation,cells))==CaptureCellError::kRevision);
 }
+void CarriedCaptureOwnership() {
+  constexpr abc::EntityOffset kGrandchild{400};
+  constexpr EnvironmentId family{2};
+  constexpr LexicalSlot slot{1};
+  constexpr CellId cell{0};
+  constexpr SymbolId binding{0}, other{1};
+  constexpr OpId creation{0};
+  const auto member = [&](FunctionOwnerId owner, abc::EntityOffset method,
+                          EnvironmentRef storage, BindingKind kind) {
+    FamilyMember result{};
+    result.tree.identity = Identity();
+    result.tree.owner = owner;
+    result.tree.method = method;
+    result.tree.names = {u"captured"};
+    const TreeSymbol symbol{{0}, {0}, kind, DeclarationKind::kLet, NameEvidence::kMetadata, {}};
+    // Same spelling and scope, different identity.
+    result.tree.symbols = {symbol, symbol};
+    result.flow.cells = {binding};
+    auto original = std::make_shared<OriginalFlow>();
+    original->identity = result.tree.identity;
+    original->method = method;
+    original->cells.emplace();
+    original->cells->bindings.push_back({{storage, slot}, binding, {0}, {}, {}});
+    result.flow.original = std::move(original);
+    return result;
+  };
+  auto outer = member({2}, kParent, family, BindingKind::kLocal);
+  auto inner = member({5}, kChild, CapturedDepth{0}, BindingKind::kCapture);
+  auto descendant = member({8}, kGrandchild, CapturedDepth{1}, BindingKind::kCapture);
+  const auto edge = [&](FamilyMember& parent, FamilyMember& child) {
+    parent.flow.expressions = {ExprId{0}};
+    parent.tree.expressions.push_back({FunctionExpr{child.tree.owner, {0, 1}}, {0}});
+    parent.tree.closure_captures = {binding};
+    child.tree.captures.push_back({binding, {parent.tree.owner, binding}});
+    CaptureCells result{Identity(), parent.tree.method, child.tree.method, {}, {}, {}, {}, creation, {}};
+    result.targets.push_back({cell, ParentCell{cell}});
+    return result;
+  };
+  const auto first = edge(outer, inner);
+  const auto next = edge(inner, descendant);
+  const auto capture = [](const FamilyMember& source) {
+    return CaptureTree{source.tree, source.flow, source.carried};
+  };
+  const auto ordinary = ProjectCarriedCaptures(first, capture(outer), inner.tree.owner);
+  test::Check(std::get<CarriedCaptures>(ordinary).rows.empty());
+
+  // This unit tests the handoff at its checked-flow boundary. Raw generation
+  // proof stays covered by environment_renewal_test.
+  auto original = std::make_shared<OriginalFlow>(*outer.flow.original);
+  auto renewal = std::make_shared<EnvironmentRenewalEvidence>();
+  renewal->proof.carries.push_back({family, slot.value, {4}});
+  original->environment_renewal = std::move(renewal);
+  outer.flow.original = std::move(original);
+  const CarriedCellOrigin origin{{outer.tree.owner, binding}, cell, family, slot};
+  inner.carried = std::get<CarriedCaptures>(ProjectCarriedCaptures(first, capture(outer), inner.tree.owner)).rows;
+  test::Check(inner.carried == std::vector<CarriedCapture>{{cell, {outer.tree.owner, binding}, origin}});
+  test::Check(std::holds_alternative<TreeStorage>(VerifyCarriedCaptures(first, capture(outer), capture(inner))));
+  descendant.carried = std::get<CarriedCaptures>(ProjectCarriedCaptures(next, capture(inner), descendant.tree.owner)).rows;
+  test::Check(descendant.carried == std::vector<CarriedCapture>{{cell, {inner.tree.owner, binding}, origin}});
+  test::Check(std::holds_alternative<TreeStorage>(VerifyCarriedCaptures(next, capture(inner), capture(descendant))));
+
+  auto forged = descendant;
+  forged.carried[0].origin.binding.owner = inner.tree.owner;
+  test::Check(std::get<CaptureTreeError>(VerifyCarriedCaptures(next, capture(inner), capture(forged))) ==
+      CaptureTreeError::kTarget);
+  forged = descendant;
+  forged.tree.captures[0].target.symbol = other;
+  test::Check(std::get<CaptureTreeError>(VerifyCarriedCaptures(next, capture(inner), capture(forged))) ==
+      CaptureTreeError::kTarget);
+  forged = descendant;
+  auto replacement_storage = std::make_shared<OriginalFlow>(*forged.flow.original);
+  replacement_storage->cells->bindings[0].storage.environment = family;
+  forged.flow.original = std::move(replacement_storage);
+  test::Check(std::get<CaptureTreeError>(VerifyCarriedCaptures(next, capture(inner), capture(forged))) ==
+      CaptureTreeError::kTarget);
+  auto rebound = outer;
+  rebound.tree.closure_captures[0] = other;
+  test::Check(std::get<CaptureTreeError>(ProjectCarriedCaptures(first, capture(rebound), inner.tree.owner)) ==
+      CaptureTreeError::kTarget);
+  auto wrong_creator = first;
+  ++wrong_creator.creation.value;
+  test::Check(std::get<CaptureTreeError>(ProjectCarriedCaptures(wrong_creator, capture(outer), inner.tree.owner)) ==
+      CaptureTreeError::kCreation);
+  auto stale = first;
+  ++stale.parent_revision.value;
+  test::Check(std::get<CaptureTreeError>(ProjectCarriedCaptures(stale, capture(outer), inner.tree.owner)) ==
+      CaptureTreeError::kRevision);
+}
 void CreationEvaluation(bool pop) {
   std::vector<std::uint8_t> code{kPush, 1, kFunction, 0, 0, 0, 0};
   if (pop) code.push_back(kPop);
@@ -685,7 +774,7 @@ void CreationEvaluation(bool pop) {
 int main() { StringCellDefault(); MethodCaptureCorrespondence();
   for (const auto count : {0U, 1U, 2U, 200U, 201U}) Occurrences(count);
   for (const auto count : {1U, 2U, 200U, 201U}) DistinctCells(static_cast<std::uint8_t>(count));
-  ForwardingAndChildren();
+  ForwardingAndChildren(); CarriedCaptureOwnership();
   ClosedAdmission();
   CreationEvaluation(false); CreationEvaluation(true);
   SignatureCreationCapture(false); SignatureCreationCapture(true);

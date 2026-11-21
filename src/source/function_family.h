@@ -20,6 +20,8 @@ struct FamilyMember {
   // File-backed factory provenance. Synthetic layout inputs may omit it, but
   // module publication must compare it with the actual destination record.
   std::optional<abc::EntityOffset> record;
+  // Construction handoff, independently rederived before family publication.
+  std::vector<CarriedCapture> carried;
 };
 struct FamilyParent { FamilyId function; ExprId expression; };
 // Construction diagnostics only, not transferable publication evidence.
