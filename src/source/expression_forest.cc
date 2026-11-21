@@ -1222,6 +1222,10 @@ class ForestBuilder {
     return Add(std::move(value), origin);
   }
   ExprId Combine(ExprId expression, TreeOriginId origin) {
+    // An identity lowered from its own literal already owns this site.
+    // Keep its single original origin so a displaced expression can identify
+    // the precise operation for a separately verified continuation retry.
+    if (forest_.expressions[expression.value].origin == origin) return expression;
     Require(forest_.origins.size() < forest_.origins.capacity() &&
             forest_.origin_parts.capacity() - forest_.origin_parts.size() >= 2,
             Error::kResourceLimit);

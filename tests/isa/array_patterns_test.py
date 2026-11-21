@@ -7,6 +7,7 @@ ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests/suppo
 from oracle_evidence import sha,record_node
 BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/array_patterns'
 HARNESS=ROOT/'tests/integration/array_patterns.mjs'
+LOOP_HARNESS=ROOT/'tests/integration/array_pattern_iterator_loop.mjs'
 class ArrayPatterns(unittest.TestCase):
  def test_sources(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
@@ -22,4 +23,22 @@ class ArrayPatterns(unittest.TestCase):
     observed=json.loads(subprocess.check_output(['node',HARNESS,source,emitted],text=True))
     self.assertGreaterEqual(observed['cases'],39)
     record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[HARNESS])
+
+ def test_optimized_iterator_loop(self):
+  fixture=json.loads((FIX/'manifest.json').read_text())['optimized_loop']
+  abc,source=(ROOT/fixture[key] for key in ('path','source'))
+  self.assertEqual(sha(abc),fixture['sha256'])
+  self.assertEqual(sha(source),fixture['source_sha256'])
+  with tempfile.TemporaryDirectory() as directory:
+   out=Path(directory)/'recovered'
+   subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+   record=json.loads((out/'manifest.json').read_text())['records'][-1]
+   self.assertEqual(record['source_status'],0,record)
+   emitted=out/record['source']
+   subprocess.run(['node','--check',emitted],check=True,capture_output=True)
+   self.assertIn('for (',emitted.read_text())
+   self.assertIn('] = ',emitted.read_text())
+   observed=json.loads(subprocess.check_output(['node',LOOP_HARNESS,source,emitted],text=True))
+   self.assertEqual(observed['cases'],1152)
+   record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[LOOP_HARNESS])
 if __name__=='__main__':unittest.main()

@@ -23,5 +23,22 @@
    "profile": 6
   }
  ],
- "note": "O0 only; register and hole targets without defaults (array-patterns.md increment 1)."
+ "note": "O0 cases cover register and hole targets. The default-optimized loop covers nested iterator step and close with register reuse.",
+ "optimized_loop": {
+  "source": "tests/fixtures/isa/array_patterns/optimized-loop.js",
+  "path": "tests/fixtures/isa/array_patterns/optimized-loop.abc",
+  "sha256": "3858c56dda6a9cdf703a31939dbb45dc3cac7e4f8d9c0bd358130538fc5644f1",
+  "source_sha256": "ce1372e2169311e419a7e42bf78f37ec76ff176d908154834acd7a777a071ad9",
+  "command": [
+   "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+   "--module",
+   "--merge-abc",
+   "--extension=js",
+   "--record-name=iterator_probe",
+   "--source-file=optimized-loop.js",
+   "--output=tests/fixtures/isa/array_patterns/optimized-loop.abc",
+   "tests/fixtures/isa/array_patterns/optimized-loop.js"
+  ],
+  "profile": 6
+ }
 }

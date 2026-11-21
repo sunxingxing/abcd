@@ -60,18 +60,30 @@
   `record-order-appinit-native.log` 和 `record-order-appinit-compiled.log`。
 - 下一条失败为 MigrateTsUtil（3505200）。方法 3506080 外层迭代中有
   两次消费同一内层迭代器的数组解构，后续 close 归类触发 `CloseEntryError::kLoop`。
-  实编译重现 `record-order-migrate-repro.js` 位于上述验证目录。默认优化重现
-  同一原因链，O0 完整输出。优化模板的原始步进和 close 归属仍待恢复。
+  实编译重现 `record-order-migrate-repro.js` 位于上述验证目录。旧版默认
+  优化重现同一原因链，O0 完整输出。
 - MigrateTsUtil 内层获取和缓存 `next` 的步骤现可由累加器、寄存器复制的
   同一值证明，实际方法走过 PC 101–105。旧前奏需要额外的 `LDA`。默认
-  优化版仍在 PC 118 进入首个步进时缺少结果合并证明。两个正常步进分别
-  在 PC 196 和 PC 274 前闭合，结果寄存器随步进而变，尚未折叠为源码。
+  优化版曾在 PC 118 进入首个步进时缺少结果合并证明。两个正常步进分别
+  在 PC 196 和 PC 274 前闭合，结果寄存器随步进而变。
   同一前 20 条保持 15 份完整，源码、位置表和其余诊断逐字节一致。
   `array_pattern_acquisition_test` 使用已编译输入的内存变体核对消除
   重读后的原边界与来源，并拒绝把其他寄存器当作接收者。原生 3/3，实编译
   回归 50/50。证据见 `migrate-acquisition-big.log`、
   `record-order-migrate-acq-first20-comparison.json` 和
   `migrate-acquisition-final-fixtures.log`。
+- 优化布局的 `IteratorStep` 和 `IteratorClose` 现按原始控制流重放。
+  步进保留结果写入、耗尽与抛错的区别，关闭验证 `return` 的取值、调用、
+  对象检查和原异常优先级。退出活跃性区分正常与异常写入。重复的同一
+  指令来源保留一个来源，使迭代耗尽的 `return false` 能触发原有的
+  continuation 证明。MigrateTsUtil 越过方法 3506080，当前诊断为
+  方法 3505486、原始 PC 0 的字面量恢复输入。前 20 条原 15 份完整源码和
+  位置表逐字节一致，11 份 mjs 通过语法检查。3506080 耗时 1172 ms
+  触发告警后完成。证据见 `record-order-migrate-protocol-first20-comparison.json`。
+- default 优化迭代样例完整输出并通过 1152 组 Node 行为对照，覆盖正常
+  返回、耗尽、getter 和调用抛错、返回非对象、原错误身份与嵌套关闭顺序。
+  数组解构、迭代出口、协议坐标和单方法超时的定向原生验证 7/7。
+  证据见 `migrate-final-native.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

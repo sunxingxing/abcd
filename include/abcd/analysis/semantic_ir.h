@@ -187,6 +187,7 @@ struct PatternSite {
   abc::CodeOffset pc;
   PatternAction action;
   abc::RegisterId record;
+  abc::Opcode anchor;
 };
 struct YieldValue {
   ScalarValue input;

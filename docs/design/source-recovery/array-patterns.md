@@ -62,8 +62,35 @@ inert instructions leave it in place. An unrelated read, effect, or control
 transfer leaves the occurrence unrecognized. Aliases join the existing
 normal and exceptional exit-liveness proof before any instructions are erased.
 The folding path retains the original acquisition anchor and one cached
-`next` lookup. Step results and close behavior still require the remaining
-protocol proof.
+`next` lookup. Step results and close behavior require their own proofs.
+
+### Optimized IteratorStep and IteratorClose
+
+The fallback for optimized regions replays typed scalar, control, call and
+property operations. Each step covers an already exhausted iterator, exhaustion,
+an element and throws from `next`, result validation, `done` and `value`. It
+checks the cached method and receiver, getter order, Boolean conversion and
+exception dispatch. A retained element store must receive the step value on
+every normal exit, including `undefined` on exhaustion. Close checks the
+equivalent outcomes for the `return` getter, call and result validation, as
+well as the original throw taking priority. The anchor keeps its original
+opcode, size and source PC. The lifter requires a matching fallthrough anchor
+and assigns the certified protocol effects.
+
+Exit liveness tracks normal and exceptional writes separately. An exceptional
+edge sees the frame before a potentially throwing instruction writes its
+result. Transparent copies from the incoming single-entry corridor can establish
+that a close-side restoration preserves an existing register value. The raw
+CFG still supplies interior entry and enclosing catch checks. Replay uses a
+constant number of protocol outcomes and indexed lookups over each region.
+Exit liveness reuses a bounded register bitset and walks CFG predecessors only
+when liveness changes. Candidate discovery and exit checks still run per fold.
+
+Pure local targets are the supported subset. Candidate discovery still needs
+an identifiable protected step continuation and the existing whole-fold
+entry and region boundaries. Defaults, rest, nested targets and effectful
+binding writes require separate proofs. The default-optimized loop fixture
+compares calls, getters, throws and small iterables against native JavaScript.
 
 ## Increment 1b (source)
 

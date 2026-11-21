@@ -653,14 +653,14 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
   if (next_pattern_ < patterns_.size() && patterns_[next_pattern_].pc < site.offset)
     return Fail(SemanticError::kMalformedInstruction, site.offset);
   if (next_pattern_ < patterns_.size() && patterns_[next_pattern_].pc == site.offset) {
-    // The placeholder keeps the original first instruction of the folded
-    // sequence: GETITERATOR for acquisition, `lda done` for a step/close.
+    // The certified first instruction also carries the normalized control edge.
+    // Its register effects are replaced by those of the protocol operation.
     const auto& pattern = patterns_[next_pattern_++];
     const auto opcode = site.decoded.opcode;
     const bool acquire = pattern.action == PatternAction::kAcquire;
-    if (pattern.record.value >= frame_size_ ||
-        (acquire ? opcode != abc::Opcode::kGETITERATOR_IMM8 && opcode != abc::Opcode::kGETITERATOR_IMM16
-                 : opcode != abc::Opcode::kLDA_V8))
+    if (pattern.record.value >= frame_size_ || pattern.anchor != opcode ||
+        site.branch_target || abc::GetControlTransfer(opcode) != ControlTransfer::kFallthrough ||
+        (acquire && opcode != Opcode::kGETITERATOR_IMM8 && opcode != Opcode::kGETITERATOR_IMM16))
       return Fail(SemanticError::kMalformedInstruction, site.offset);
     SemanticOperation operation = ArrayPatternOperation{pattern.action,
         acquire ? ScalarSlot{Accumulator{}} : ScalarSlot{pattern.record}};
