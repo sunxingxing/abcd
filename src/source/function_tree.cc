@@ -43,7 +43,11 @@ struct BlockDraft {
   std::optional<std::size_t> last;
   std::uint32_t count = 0;
 };
-struct RegionTask { ControlId control; std::size_t draft; };
+struct RegionTask {
+  ControlId control;
+  std::size_t draft;
+  std::optional<ControlId> stop = std::nullopt;
+};
 constexpr ScopeId kParameterScope{0};
 constexpr ScopeId kBodyScope{1};
 constexpr ScopeId kCaptureScope{2};
@@ -389,7 +393,7 @@ class TreeBuilder {
       const auto task = tasks_.back();
       tasks_.pop_back();
       std::optional<ControlId> next = task.control;
-      while (next) {
+      while (next && next != task.stop) {
         Step();
         const auto& region = control_.nodes[next->value];
         if (enumeration_ && next->value < exceptions_->control.units.size()) {
@@ -441,6 +445,7 @@ class TreeBuilder {
         }
         next = enumeration_ && enumeration_->continuations[next->value] ? enumeration_->continuations[next->value]->next : region.next;
       }
+      Require(!task.stop || next == task.stop, Error::kControl);
     }
     if (enumeration_) for (std::uint32_t o = 0; o < graph_.ops.size(); ++o) {
       Step(); if (enumeration_->forwarded_operations[o] && graph_.ops[o].life == analysis::ValueLife::kLive) {
@@ -667,9 +672,19 @@ class TreeBuilder {
     const auto module_scopes = syntax_.modules.empty() ? 0U : 1U;
     const auto self_scopes =
         (forest_.bindings.self ? 1U : 0U) + (class_input_ ? 1U : 0U);
-    Require(control_.nodes.size() <= (kMaxId - kFunctionScopes - capture_scopes - module_scopes - self_scopes) / kBranchArms,
+    bool decisions = false;
+    std::size_t region_prefixes = 0;
+    for (const auto& node : control_.nodes) {
+      Step();
+      if (!node.decision) continue;
+      decisions = true;
+      if (!exceptions_ && node.decision->prefix == DecisionPrefix::kRegion) ++region_prefixes;
+    }
+    const auto scope_limit = kMaxId - kFunctionScopes - capture_scopes - module_scopes - self_scopes;
+    Require(region_prefixes <= scope_limit &&
+        control_.nodes.size() <= (scope_limit - region_prefixes) / kBranchArms,
             Error::kResourceLimit);
-    const auto blocks = control_.nodes.size() * kBranchArms + 1;
+    const auto blocks = control_.nodes.size() * kBranchArms + region_prefixes + 1;
     const auto original_controls=exceptions_?exceptions_->control.units.size():graph_.blocks.size();
     Require(original_controls<=control_.nodes.size(),Error::kControl);
     const auto synthetic = control_.nodes.size() - original_controls;
@@ -690,8 +705,6 @@ class TreeBuilder {
             tree_.origins.size() <= kMaxId - symbols &&
             synthetic <= kMaxId - symbols - tree_.origins.size() &&
             tree_.expressions.size() <= kMaxId - symbols, Error::kResourceLimit);
-    bool decisions = false;
-    for (const auto& node : control_.nodes) { Step(); decisions |= node.decision.has_value(); }
     // Reserve every possible comma and logical link once. Per-root reserve(size
     // + 1) would repeatedly copy the expression arena on long predicate chains.
     std::size_t decision_expressions = 0;
@@ -1685,9 +1698,11 @@ class TreeBuilder {
         // A retained selection owns a real phi assignment. Keep that complete
         // event at its conditional statement point, just as other prefix roots;
         // do not fuse its multiple observations or replay its selected arm.
-        if (const auto* selected = DecisionSelection(node);
-            selected && evaluation_.operations[selected->branch.value].kind == EvaluationKind::kRoot)
+        const auto* selected = DecisionSelection(node);
+        if (selected && evaluation_.operations[selected->branch.value].kind == EvaluationKind::kRoot)
           return true;
+        if (next != predicate && part->decision->prefix == DecisionPrefix::kRegion &&
+            node.arms && !selected) return true;
         for (std::uint32_t i = 0; i < block.op_count; ++i) {
           Step(); const auto id = block.first_op.value + i;
           if (graph_.ops[id].life == analysis::ValueLife::kLive &&
@@ -1751,6 +1766,18 @@ class TreeBuilder {
       const auto predicate = part->decision->predicate.value_or(next);
       while (next != predicate) {
         Step(); const auto& linear = control_.nodes[next.value];
+        if (part->decision->prefix == DecisionPrefix::kRegion && linear.arms &&
+            !DecisionSelection(linear)) {
+          // A verified single-entry prefix can own ordinary statement arms.
+          // Keep their evaluation lazy under this guard and stop before the
+          // outer predicate, which still owns its original edge copies.
+          const ScopeId prefix_scope{static_cast<std::uint32_t>(tree_.scopes.size())};
+          tree_.scopes.push_back({ScopeKind::kBlock, drafts_[current].scope});
+          const auto prefix = Block(prefix_scope, here);
+          Append(current, drafts_[prefix].statement);
+          tasks_.push_back({next, prefix, predicate});
+          break;
+        }
         RequireDecisionContinuation(linear);
         EmitBlock(linear, current);
         next = *linear.next;

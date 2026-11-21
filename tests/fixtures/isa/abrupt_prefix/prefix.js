@@ -30,3 +30,15 @@ export function loop(v, g) {
   }
   return n;
 }
+export function comparison(o) {
+  if (o.a || (o.key === o.ref.tag && !(o.first === o.second && o.third === o.fourth && o.fifth === o.sixth))) {
+    return o.yes();
+  }
+  return o.no();
+}
+export function comparedValue(o) {
+  if (o.a || (o.b || o.c) || ((o.key === o.ref.tag && !(o.first === o.second && o.third === o.fourth && o.fifth === o.sixth)) === o.flag)) {
+    return o.yes();
+  }
+  return o.no();
+}
