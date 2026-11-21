@@ -717,9 +717,7 @@ class FamilyReader {
     const auto& recovery = *failure.class_self_initialization->recovery;
     const auto self = ClassCreator{parent}.Self();
     if (self && self->initialization.Evidence().call == call &&
-        recovery.kind == ClassSelfInitializationError::kRecoveryGate &&
-        (recovery.projection == ClassSelfInitializationFailure::Projection::kCaptureEnclosure ||
-         recovery.projection == ClassSelfInitializationFailure::Projection::kClassInitializationPorts)) {
+        recovery.kind == ClassSelfInitializationError::kRecoveryGate) {
       // Not published here: the creator tree discharges the outer requirements.
       Admit(self->allocated_bytes, 1); Step(self->work);
       return true;

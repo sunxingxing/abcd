@@ -20,11 +20,11 @@ class ClassSelfNestedCreator {
  private:
   friend class ClassFamilyInputs;
   ClassSelfNestedCreator(std::uint32_t family, std::uint32_t member, const analysis::ValueProgram& graph,
-                        const CreatorClasses& plan)
+                        CreatorClasses& plan)
       : family_(family), member_(member), graph_(&graph), plan_(&plan) {}
   std::uint32_t family_, member_;
   const analysis::ValueProgram* graph_;
-  const CreatorClasses* plan_;
+  CreatorClasses* plan_;
 };
 struct ClassSelfFamilyParent {
   std::uint32_t family, member;

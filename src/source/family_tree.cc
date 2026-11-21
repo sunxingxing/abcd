@@ -1471,7 +1471,8 @@ std::variant<FamilyCellCost, FamilyTreeFailure> RebindFamilyCellDemands(
 std::variant<FamilyCellCost, FamilyTreeFailure> FamilyTreeInput::RebindRequirements(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, std::span<const FamilyCellDemand> demands, analysis::SemanticBudget budget) {
-  if (!deferred_classes_) return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kContext};
+  if (!deferred_classes_ || family_.root_capture)
+    return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kContext};
   return RebindFamilyCellDemands(file, header, index, lookup, family_, demands, budget);
 }
 std::variant<FamilyCellCost, FamilyTreeFailure> FamilyTreeInput::BindCreator(
@@ -1479,7 +1480,9 @@ std::variant<FamilyCellCost, FamilyTreeFailure> FamilyTreeInput::BindCreator(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const FunctionContext& root, ClassCreator creator,
     const CaptureStorage* storage, analysis::SemanticBudget budget) {
-  if (deferred_classes_ || family_.members.empty() || !root.ClassContext())
+  // The root binding uses the fixed graph and demand plan; nested layout
+  // attachment is still required before this input can build syntax.
+  if (family_.members.empty() || !root.ClassContext())
     return FamilyTreeFailure{{0},FamilyTreeError::kContext};
   auto bound=BindClassRootCaptureCells(file,header,index,lookup,creator,
       family_.members.front().function.Capture(),root,budget,storage);
