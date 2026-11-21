@@ -421,7 +421,7 @@ struct EntryOrigin {};
 // provenance only; executable loop and transfer operands remain syntax IDs.
 struct LoopOrigin { analysis::WorkBlockId header; };
 // Lexical forward scope and normal terminal completion, distinct from loops.
-struct RegionOrigin { analysis::WorkBlockId entry; std::optional<analysis::WorkBlockId> target; };
+struct RegionOrigin { ControlId entry; std::optional<ControlId> target; };
 struct BlockExitOrigin { analysis::WorkBlockId block; };
 struct TryOrigin { analysis::TryId region; };
 struct BindingOrigin { SymbolId symbol; };

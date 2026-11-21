@@ -148,6 +148,14 @@ class FlowCheck {
         (exceptions ? exceptions->control.units.size() : graph.blocks.size()));
     flow_.first_control = {static_cast<std::uint32_t>(control.nodes.size() - flow_.controls.size())};
     budget.Array(flow_.control_statements, flow_.controls.size());
+    if (exceptions && !exceptions->control.inactive_forward_controls.empty()) {
+      budget.Array(flow_.inactive_controls, flow_.controls.size());
+      for (const auto inactive : exceptions->control.inactive_forward_controls) {
+        budget.Step();
+        Require(inactive.value >= flow_.first_control.value && inactive.value < control.nodes.size(), Error::kControl);
+        flow_.inactive_controls[inactive.value - flow_.first_control.value] = 1;
+      }
+    }
     if (!control.forwarding.empty()) budget.Array(flow_.forwarded_controls, flow_.controls.size());
     if(control.switches) {
       budget.Array(switch_entries_,graph.blocks.size());budget.Array(switch_tests_,graph.blocks.size());
@@ -419,7 +427,7 @@ class FlowCheck {
         }
         bool switched=false;std::optional<ControlId> switch_follow;
         const auto count = predicate ? 1U : source.op_count;
-        const auto first=forward_prefixes_.empty()?0:forward_prefixes_[node.block.value].value_or(0);
+        const auto first=exceptions_ || forward_prefixes_.empty()?0:forward_prefixes_[node.block.value].value_or(0);
         Operations(cursor,region,node,source,predicate,first,count,child,pending,switched,switch_follow);
         if(switched){cursor=switch_follow;continue;}
         if (!node.arms) NormalEdges(source, block, child);
@@ -2246,8 +2254,8 @@ class FlowCheck {
   }
   void Region(ControlId id,StmtId parent,std::uint32_t& child,std::size_t& pending) {
     const auto& block=sequences_.Block(parent);const auto& control=control_.nodes[id.value];
-    Require(!exceptions_ && control_.forward_regions,Error::kControl);
-    if(const auto* wrapper=std::get_if<RegionControl>(&control.synthetic); wrapper &&
+    Require(control_.forward_regions != nullptr,Error::kControl);
+    if(const auto* wrapper=std::get_if<RegionControl>(&control.synthetic); !exceptions_ && wrapper &&
         control_.forward_regions->regions[wrapper->scope.value].prefix && !forward_prefixes_[control.block.value]) {
       const auto& source=graph_.blocks[control.block.value];budget_.Step(source.op_count);
       const auto count=ForwardPrefixLength(graph_,control.block);forward_prefixes_[control.block.value]=count;
@@ -2265,22 +2273,28 @@ class FlowCheck {
     if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic)) {
       const auto& region=control_.forward_regions->regions[wrapper->scope.value];
       const auto* source=std::get_if<RegionOrigin>(&origin);
-      Require(std::holds_alternative<BlockStmt>(syntax.statement) && source && source->entry==node.block &&
-          source->target==region.target && !regions_[wrapper->scope.value],Error::kPlacement);
+      const auto target = region.target ? std::optional{ControlId{region.target->value}} : std::nullopt;
+      Require(std::holds_alternative<BlockStmt>(syntax.statement) && source && source->entry==ControlId{node.block.value} &&
+          source->target==target && !regions_[wrapper->scope.value],Error::kPlacement);
       regions_[wrapper->scope.value]=statement;
       Require(pending<tasks_.size(),Error::kResourceLimit);tasks_[pending++]={region.body,statement,0};return;
     }
     const auto& transfer=std::get<RegionTransfer>(node.synthetic);
     const auto* jump=std::get_if<BreakStmt>(&syntax.statement);
     Require(jump && regions_[transfer.scope.value] && jump->target==*regions_[transfer.scope.value],Error::kControl);
-    if(const auto* edge=std::get_if<analysis::EdgeId>(&transfer.source)) {
-      const auto* source=std::get_if<EdgeOrigin>(&origin);Require(source && source->edge==*edge,Error::kPlacement);
-    }else if(const auto* original=std::get_if<analysis::WorkBlockId>(&transfer.source)) {
+    const auto expected = RegionTransferOrigin(control_, transfer, exceptions_);
+    Require(expected.has_value(), Error::kPlacement);
+    if(const auto* edge=std::get_if<EdgeOrigin>(&*expected)) {
+      const auto* source=std::get_if<EdgeOrigin>(&origin);Require(source && source->edge==edge->edge,Error::kPlacement);
+    }else if(const auto* original=std::get_if<BlockExitOrigin>(&*expected)) {
       const auto* source=std::get_if<BlockExitOrigin>(&origin);
-      Require(source && source->block==*original,Error::kPlacement);
+      Require(source && source->block==original->block,Error::kPlacement);
+    }else if(const auto* owner=std::get_if<TryOrigin>(&*expected)) {
+      const auto* source=std::get_if<TryOrigin>(&origin);
+      Require(source && source->region==owner->region,Error::kPlacement);
     }else {
       const auto* source=std::get_if<LoopOrigin>(&origin);
-      Require(source && source->header==control_.loops[std::get<LoopId>(transfer.source).value].header,Error::kPlacement);
+      Require(source && source->header==std::get<LoopOrigin>(*expected).header,Error::kPlacement);
     }
   }
   void Loop(ControlId id, const BlockStmt& block, std::uint32_t& child,

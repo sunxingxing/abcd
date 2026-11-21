@@ -2443,8 +2443,8 @@ class TreeBuilder {
     tree_.operations.push_back({op, *loops_[loop.value]});
   }
   void EmitRegion(const ControlNode& node,std::size_t draft) {
-    Require(control_.forward_regions && !exceptions_,Error::kControl);
-    if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic); wrapper &&
+    Require(control_.forward_regions != nullptr,Error::kControl);
+    if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic); !exceptions_ && wrapper &&
         control_.forward_regions->regions[wrapper->scope.value].prefix && !forward_prefixes_[node.block.value]) {
       Step(graph_.blocks[node.block.value].op_count);
       const auto count=ForwardPrefixLength(graph_,node.block);forward_prefixes_[node.block.value]=count;
@@ -2454,7 +2454,8 @@ class TreeBuilder {
     const TreeOriginId origin{static_cast<std::uint32_t>(tree_.origins.size())};
     if(const auto* wrapper=std::get_if<RegionControl>(&node.synthetic)) {
       const auto& region=control_.forward_regions->regions[wrapper->scope.value];
-      tree_.origins.emplace_back(RegionOrigin{node.block,region.target});
+      tree_.origins.emplace_back(RegionOrigin{{node.block.value},
+          region.target ? std::optional{ControlId{region.target->value}} : std::nullopt});
       const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
       tree_.scopes.push_back({ScopeKind::kBlock,drafts_[draft].scope});
       const auto body=Block(scope,origin);
@@ -2466,9 +2467,9 @@ class TreeBuilder {
     Require(regions_[transfer.scope.value].has_value(),Error::kControl);
     // EmitBlock/Arm already emitted the exact source edge's assignments. This
     // statement only leaves the lexical region; it must not repeat those copies.
-    if(const auto* edge=std::get_if<analysis::EdgeId>(&transfer.source))tree_.origins.emplace_back(EdgeOrigin{*edge});
-    else if(const auto* block=std::get_if<analysis::WorkBlockId>(&transfer.source))tree_.origins.emplace_back(BlockExitOrigin{*block});
-    else tree_.origins.emplace_back(LoopOrigin{control_.loops[std::get<LoopId>(transfer.source).value].header});
+    const auto source = RegionTransferOrigin(control_, transfer, exceptions_);
+    Require(source.has_value(), Error::kOrigin);
+    tree_.origins.push_back(*source);
     Append(draft,Statement(BreakStmt{*regions_[transfer.scope.value]},origin));
   }
   void EmitLoop(ControlId id, const ControlNode& region, std::size_t draft) {

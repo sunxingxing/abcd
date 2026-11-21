@@ -17,7 +17,8 @@ class LoopControlBuilder {
   LoopControlBuilder(ControlGraphView graph, std::span<const ScopedControlEntry> roots,
       ControlLoopLayout forest, ControlQuota& quota)
       : graph_(graph), roots_(roots), forest_(std::move(forest)), quota_(quota) {}
-  ControlPlan Build(bool forward = false, std::span<const std::optional<LoopId>> backedges = {}) {
+  ControlPlan Build(bool forward = false, std::span<const std::optional<LoopId>> backedges = {},
+                    ControlFallback fallback = ControlFallback::kNone) {
     ResolveLoopExits(backedges);
     Units(forward);
     auto plan = [&] {
@@ -28,6 +29,22 @@ class LoopControlBuilder {
       try { return BuildControlSkeleton(ControlGraphView{ControlProjection{
           graph_.Revision(), graph_.CfgRevision(), vertices_, links_}}, entries_, quota_); }
       catch (ControlFailure failure) {
+        if (fallback == ControlFallback::kForward && failure.kind == Error::kCrossEntry) {
+          // Reuse the same loop projection. Exitless wrappers are terminal
+          // only in the forward layout, where they have no next destination.
+          for (std::uint32_t i = 0; i < forest_.loops.size(); ++i) {
+            quota_.Work();
+            if (!exits_[i]) vertices_[Wrapper({i}).value].termination = ControlTermination::kExitless;
+          }
+          try {
+            const auto roots = ForwardEntries();
+            auto projected = BuildForwardControlView(View(), roots, quota_);
+            VerifyForwardControlView(View(), roots, projected, quota_);
+            return projected;
+          } catch (Error error) {
+            if (error == Error::kResourceLimit || error == Error::kWorkLimit) throw;
+          }
+        }
         const auto locate = [&](ControlLocation& location) {
           if (const auto* loop = std::get_if<LoopControl>(&synthetic_[location.node])) {
             location.origin = ControlOriginKind::kLoop; location.source = loop->loop.value;
@@ -523,10 +540,16 @@ ControlPlan BuildLoopControl(ControlGraphView graph,
   return LoopControlBuilder(graph, scoped, std::move(layout), quota).Build(false, forest.backedges);
 }
 ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
-    ControlLoopLayout loops, ControlQuota& quota) {
+    ControlLoopLayout loops, ControlQuota& quota, ControlFallback fallback) {
   Require(loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
   quota.Admit(1, sizeof(LoopControlBuilder));
-  return LoopControlBuilder(graph, entries, std::move(loops), quota).Build();
+  return LoopControlBuilder(graph, entries, std::move(loops), quota).Build(false, {}, fallback);
+}
+void VerifyLoopForwardControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
+    ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota) {
+  Require(loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
+  quota.Admit(1, sizeof(LoopControlBuilder));
+  LoopControlBuilder(graph, entries, std::move(loops), quota).Verify(plan, {});
 }
 ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph, ControlQuota& quota) {
   Require(graph.phases.empty(), Error::kInvalidGraph);

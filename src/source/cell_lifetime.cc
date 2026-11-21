@@ -7,6 +7,7 @@
 
 #include "exception_tree.h"
 #include "for_of_emission.h"
+#include "forward_control.h"
 #include "switch_region.h"
 
 namespace abcd::source {
@@ -87,6 +88,11 @@ class Planner {
     Size(result.cells, cells_.cells.size());
     std::vector<Task> tasks; Reserve(tasks, capacity);
     std::vector<std::uint8_t> seen; Size(seen, control_.nodes.size());
+    if (exceptions_) for (const auto inactive : exceptions_->control.inactive_forward_controls) {
+      Step();
+      Require(inactive.value < seen.size() && !seen[inactive.value], Error::kControl);
+      seen[inactive.value] = 1;
+    }
     std::vector<std::optional<std::uint32_t>> switch_entries,switch_tests;
     if(control_.switches) {
       Size(switch_entries,graph_.blocks.size());Size(switch_tests,graph_.blocks.size());
@@ -140,6 +146,8 @@ class Planner {
         child(task.scope,CellIteratorScope{scope->protocol},view_->loops[scope->protocol.value].header);
       } else if (const auto* loop = std::get_if<LoopControl>(&node.synthetic)) {
         child(task.scope, CellLoopScope{loop->loop}, control_.loops[loop->loop.value].body);
+      } else if (const auto* forward = std::get_if<RegionControl>(&node.synthetic)) {
+        child(task.scope, CellForwardScope{forward->scope}, control_.forward_regions->regions[forward->scope.value].body);
       } else if (std::holds_alternative<std::monostate>(node.synthetic)) {
         if (exceptions_) {
           // Skeleton block IDs name projected units, never original work blocks.
