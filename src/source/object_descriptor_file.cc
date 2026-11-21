@@ -66,7 +66,9 @@ class Reader {
     for (const auto& site : result.sites) {
       Step();
       allocations.push_back(site.creation);
-      slots.push_back(site.key);
+      const auto* named = std::get_if<abc::PoolIndex>(&site.key);
+      if (!named) Fail(Error::kInput);
+      slots.push_back(*named);
     }
     const auto unique = [&]<class T>(std::vector<T>& ids) {
       std::sort(ids.begin(), ids.end(), [&](auto a, auto b) {
@@ -140,12 +142,13 @@ class Reader {
     }
     for (const auto& site : result.sites) {
       Step();
-      const auto key = std::lower_bound(keys.begin(), keys.end(), site.key,
+      const auto slot = std::get<abc::PoolIndex>(site.key);
+      const auto key = std::lower_bound(keys.begin(), keys.end(), slot,
                                         [&](const auto& key, auto slot) {
                                           Step();
                                           return key.slot < slot;
                                         });
-      if (key == keys.end() || key->slot != site.key) Fail(Error::kInput);
+      if (key == keys.end() || key->slot != slot) Fail(Error::kInput);
       const auto value = std::visit(
           [](const auto& member) -> ObjectDescriptorValue { return member; },
           site.members);

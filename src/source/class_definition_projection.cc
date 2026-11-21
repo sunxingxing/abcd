@@ -213,13 +213,26 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       };
       std::vector<Home> homes; reserve(homes, requested.size());
       std::vector<Definition> entries; reserve(entries, requested.size() + graph.ops.size());
+      struct ComputedHomes { bool prototype = false; bool constructor = false; };
+      std::vector<ComputedHomes> computed_homes;
       for (const auto& site : requested) {
         step();
         const auto home = identities.canonical[site.home.value];
         const auto placement = site.prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic;
         homes.push_back({home, site.creation, placement});
-        entries.push_back({site.definition, site.creation, home, placement, site.key, true,
-                           std::holds_alternative<ClassMethodDefinition>(site.members)});
+        if (const auto* key = std::get_if<abc::PoolIndex>(&site.key)) {
+          entries.push_back({site.definition, site.creation, home, placement, *key, true,
+                             std::holds_alternative<ClassMethodDefinition>(site.members)});
+        } else {
+          if (computed_homes.empty()) {
+            reserve(computed_homes, graph.ops.size());
+            step(graph.ops.size());
+            computed_homes.resize(graph.ops.size());
+          }
+          auto& computed = computed_homes[site.creation.value];
+          if (site.prototype) computed.prototype = true;
+          else computed.constructor = true;
+        }
       }
       std::sort(homes.begin(), homes.end(), [&](const auto& a, const auto& b) {
         step(); return a.value < b.value;
@@ -244,6 +257,13 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         const auto found = std::lower_bound(homes.begin(), homes.end(), home,
             [&](const auto& a, auto b) { step(); return a.value < b; });
         if (found == homes.end() || found->value != home) continue;
+        // A computed key can alias a named key on the same object, including
+        // when two independent reads supplied its fixed class prototype.
+        if (!computed_homes.empty()) {
+          const auto& computed = computed_homes[found->creation.value];
+          if (found->placement == abc::ClassPlacement::kPrototype ? computed.prototype : computed.constructor)
+            continue;
+        }
         entries.push_back({OpId{static_cast<std::uint32_t>(i)}, found->creation,
                            home, found->placement, write->name, false, false});
       }

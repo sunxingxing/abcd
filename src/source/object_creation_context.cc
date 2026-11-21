@@ -52,7 +52,9 @@ CreationTreeContext::ResolveObjectMembers(
     admit(keys.capacity() - definitions.size(), sizeof(Key));
     for (const auto& site : definitions) {
       step();
-      keys.push_back({site.key, {}});
+      const auto* named = std::get_if<abc::PoolIndex>(&site.key);
+      require(named, Error::kSite);
+      keys.push_back({*named, {}});
     }
     std::sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
       step();
@@ -92,12 +94,13 @@ CreationTreeContext::ResolveObjectMembers(
     result.members.reserve(count);
     admit(result.members.capacity() - count, sizeof(ObjectCreationMember));
     for (const auto& site : definitions) {
-      const auto key = std::lower_bound(keys.begin(), keys.end(), site.key,
+      const auto slot = std::get<abc::PoolIndex>(site.key);
+      const auto key = std::lower_bound(keys.begin(), keys.end(), slot,
                                         [&](const auto& key, auto slot) {
                                           step();
                                           return key.slot < slot;
                                         });
-      require(key != keys.end() && key->slot == site.key);
+      require(key != keys.end() && key->slot == slot);
       for (const auto& member : site.Methods()) {
         step();
         if (!member.operation) continue;
@@ -178,7 +181,7 @@ CreationTreeContext::ResolveObjectMembers(
         }
         context.object_ =
             ObjectDefinedMember{graph.revision,  site.creation, id,
-                                site.definition, site.key,      member.kind};
+                                site.definition, slot,         member.kind};
         result.members.push_back({id, std::move(context)});
       }
     }

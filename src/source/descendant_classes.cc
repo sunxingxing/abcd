@@ -14,7 +14,8 @@ class Preparation {
       : file(f),header(h),index(i),lookup(l),family(family),globals(globals),recovery(recovery),initial(budget),left(budget) {}
   FamilyId owner{};
   std::optional<analysis::OpId> operation;
-  [[noreturn]] void Fail(FamilyCreationCheck check) const {
+  [[noreturn]] void Fail(FamilyCreationCheck check,
+                        decltype(FamilyFileFailure::creation_cause) leaf = {}) const {
     const auto& function=family.members[owner.value].function;
     FamilyFileFailure cause{FamilyFileError::kCreation,function.Method()};
     FamilyCreationEvidence evidence{check,operation ? OperationLocation(function.Graph(),*operation,function.Method()):TreeLocation{}};
@@ -34,6 +35,7 @@ class Preparation {
         evidence.descendant_source=OperationLocation(graph,*graph.input.sites[incoming->site.value],creator.Method());
     }
     cause.family_creation=evidence;cause.root=evidence.root;cause.creation_pc=evidence.location.pc;
+    cause.creation_cause=std::move(leaf);
     throw FamilyTreeFailure{owner,std::move(cause)};
   }
   void Require(bool b,FamilyCreationCheck c) const {if(!b)Fail(c);}
@@ -56,7 +58,9 @@ class Preparation {
         if constexpr(requires{E::kResourceLimit;})if(e==E::kResourceLimit)throw FamilyTreeFailure{owner,FamilyTreeError::kResourceLimit};
         if constexpr(requires{E::kWorkLimit;})if(e==E::kWorkLimit)throw FamilyTreeFailure{owner,FamilyTreeError::kWorkLimit};
       }
-      Fail(FamilyCreationCheck::kClassPreparationInput);
+      if constexpr (std::is_constructible_v<decltype(FamilyFileFailure::creation_cause), E>)
+        Fail(FamilyCreationCheck::kClassPreparationInput, e);
+      else Fail(FamilyCreationCheck::kClassPreparationInput);
     }
     std::terminate();
   }

@@ -507,8 +507,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             if (error == T::kFileChanged) return fail(Error::kFileChanged);
           if constexpr (requires { T::kRead; })
             if (error == T::kRead) return fail(Error::kRead);
-          return RecordProgramFailure{Error::kClass, creation ?
+          RecordProgramFailure rejected{Error::kClass, creation ?
               std::optional<abc::CodeOffset>{graph.origins[graph.ops[creation->value].origin.value].pc} : std::nullopt};
+          if constexpr (std::is_same_v<T, ClassContextError>)
+            AppendFailureCause(rejected.causes, error);
+          return rejected;
         }
       };
       return std::visit([&](const auto& error) { return classify(classify, error); }, failure);

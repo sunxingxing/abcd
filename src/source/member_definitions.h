@@ -22,12 +22,17 @@ struct DefinitionOrder {
   std::uint32_t value = 0;
   auto operator<=>(const DefinitionOrder&) const = default;
 };
+struct ComputedMemberKey {
+  analysis::UseId use;
+  bool operator==(const ComputedMemberKey&) const = default;
+};
+using MemberDefinitionKey = std::variant<abc::PoolIndex, ComputedMemberKey>;
 struct MemberDefinitionSite {
   analysis::OpId creation;
   analysis::OpId definition;
   analysis::ValueId home;
   std::optional<analysis::OpId> prototype;
-  abc::PoolIndex key;
+  MemberDefinitionKey key;
   std::variant<AccessorDefinition, MethodDefinition> members;
   // CFG reverse-postorder position, not bytecode/operation-ID order. It only
   // orders syntax after the common effect/dominance projection succeeds.
@@ -59,7 +64,8 @@ enum class DefinitionReceiver : std::uint8_t { kClass, kObject };
 // permission to move effects. Object sites have a direct fresh object owner;
 // class sites may additionally name a prototype read. Neither route proves
 // absence of observation, property order, capture correctness or source syntax.
-// Name-setting and computed non-string keys remain representation gaps here.
+// Computed class sites retain the actual key use. Key conversion, collision
+// and source evaluation order are separate from method/home discovery.
 [[nodiscard]] std::variant<MemberDefinitionSites, MemberDefinitionError>
 FindMemberDefinitions(const analysis::ValueProgram&, DefinitionReceiver,
                       analysis::SemanticBudget = {});

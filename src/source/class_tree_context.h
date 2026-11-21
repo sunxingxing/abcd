@@ -12,7 +12,8 @@ namespace abcd::source {
 struct FileFunction;
 class ClassCreator;
 enum class ClassContextError : std::uint8_t {
-  kSite, kProfile, kRole, kKind, kName, kSignature, kResourceLimit, kWorkLimit
+  kSite, kProfile, kRole, kKind, kName, kSignature, kResourceLimit, kWorkLimit,
+  kComputedKey
 };
 struct ClassConstructorSite {
   abc::EntityOffset target;

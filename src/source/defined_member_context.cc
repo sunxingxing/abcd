@@ -35,6 +35,10 @@ ClassTreeContext::ResolveDefinedMember(
     const auto found = std::lower_bound(inventory.begin(), inventory.end(), definition,
         [&](const auto& site, auto id) { step(); return site.definition < id; });
     if (found == inventory.end() || found->definition != definition) return fail(Error::kSite);
+    const auto* named_key = std::get_if<abc::PoolIndex>(&found->key);
+    // The installation inventory retains the key occurrence. Publication
+    // requires that class syntax also own its evaluation, exception and order.
+    if (!named_key) return fail(Error::kComputedKey);
     const auto method_id = found->Method(kind);
     if (!method_id || method_id->value >= graph.ops.size() || definition.value >= graph.ops.size()) return fail(Error::kSite);
     const auto& operation = graph.ops[method_id->value];
@@ -98,7 +102,7 @@ ClassTreeContext::ResolveDefinedMember(
       const auto* prototype = std::get_if<analysis::ValueNamedRead>(&graph.ops[found->prototype->value].operation);
       if (!prototype || prototype->lookup != analysis::PropertyLookup::kObject || read(prototype->name) != u"prototype") return fail(Error::kName);
     }
-    auto name = read(found->key);
+    auto name = read(*named_key);
     // OH7 RuntimeStOwnByName preserves the function name/kind. Accessor
     // installation instead sets the kind whose lazy NameGetter adds get/set.
     // Both native forms need the actual method name to equal the property key;

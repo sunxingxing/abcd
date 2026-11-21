@@ -55,10 +55,17 @@ std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions
       require(result->op.value < graph.ops.size() && graph.ops[result->op.value].life == ValueLife::kLive);
       return result->op;
     };
-    const auto definition = [](const ValueOp& op) {
+    const auto computed_method = [&](const ValueOp& op) {
+      const auto* own = std::get_if<ValueComputedOwnWrite>(&op.operation);
+      // Class homes go through the pinned slow path that normalizes numeric
+      // names. Ordinary object homes can take a different name-setting path.
+      return receiver == DefinitionReceiver::kClass && own && own->kind == OwnWriteKind::kStore &&
+          own->name_setting == PropertyNameSetting::kPropertyKey;
+    };
+    const auto definition = [&](const ValueOp& op) {
       const auto* own = std::get_if<ValueOwnWrite>(&op.operation);
       return op.life == ValueLife::kLive && (std::holds_alternative<ValueDefineAccessor>(op.operation) ||
-          (own && own->kind == OwnWriteKind::kStore));
+          (own && own->kind == OwnWriteKind::kStore) || computed_method(op));
     };
     CallerExits exits(graph);
     const auto caller_exit = [&](OpId id) {
@@ -77,19 +84,17 @@ std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions
       step(); const auto& op = graph.ops[i];
       if (!definition(op)) continue;
       const bool accessor = std::holds_alternative<ValueDefineAccessor>(op.operation);
-      require(i <= UINT32_MAX && op.use_count == (accessor ? 5U : 2U) && op.result.has_value() == accessor);
+      const bool computed = computed_method(op);
+      require(i <= UINT32_MAX && op.use_count == (accessor ? 5U : computed ? 3U : 2U) &&
+          op.result.has_value() == accessor);
       const OpId id{static_cast<std::uint32_t>(i)};
       const auto& base = input(id, 0, OperandRole::kBase);
       const auto* home = std::get_if<ValueId>(&base);
       auto owner = producer(base);
       if (!home || !owner) continue;
-      abc::PoolIndex key{};
+      MemberDefinitionKey key;
       if (accessor) {
-        const auto key_op = producer(input(id, 1, OperandRole::kKey));
-        if (!key_op) continue;
-        const auto* name = std::get_if<ValueString>(&graph.ops[key_op->value].operation);
-        if (!name || name->kind != PoolTextKind::kString) continue;
-        key = name->string;
+        const auto& key_operand = input(id, 1, OperandRole::kKey);
         const ValueOperand* flag_value = &input(id, 4, OperandRole::kNameFlag, ReadPurpose::kProtocol);
         // Protocol reads intentionally retain SSA identity during simplification.
         // Inspect a pure defining literal copy without rewriting that occurrence.
@@ -98,7 +103,19 @@ std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions
             graph.ops[flag_op->value].use_count == 1 && CanErasePureOp(graph.ops[flag_op->value]))
           flag_value = &input(*flag_op, 0, OperandRole::kInput);
         const auto* flag = std::get_if<SpecialValue>(flag_value);
-        if (!flag || *flag != SpecialValue::kFalse) continue;
+        if (!flag) continue;
+        if (*flag == SpecialValue::kTrue && receiver == DefinitionReceiver::kClass) {
+          key = ComputedMemberKey{UseId{op.first_use.value + 1}};
+        } else if (*flag == SpecialValue::kFalse) {
+          const auto key_op = producer(key_operand);
+          if (!key_op) continue;
+          const auto* name = std::get_if<ValueString>(&graph.ops[key_op->value].operation);
+          if (!name || name->kind != PoolTextKind::kString) continue;
+          key = name->string;
+        } else continue;
+      } else if (computed) {
+        input(id, 1, OperandRole::kKey);
+        key = ComputedMemberKey{UseId{op.first_use.value + 1}};
       } else key = std::get<ValueOwnWrite>(op.operation).name;
       std::optional<OpId> prototype;
       if (const auto* read = std::get_if<ValueNamedRead>(&graph.ops[owner->value].operation);
@@ -120,7 +137,7 @@ std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions
       if (!matching_owner) continue;
       std::optional<OpId> methods[2]; bool valid = true;
       for (std::uint32_t n = 0; n < (accessor ? 2U : 1U); ++n) {
-        step(); const auto ordinal = accessor ? 2 + n : 1;
+        step(); const auto ordinal = accessor ? 2 + n : computed ? 2U : 1U;
         const auto& value = input(id, ordinal, accessor ? (n ? OperandRole::kSetter : OperandRole::kGetter) : OperandRole::kStoredValue);
         if (accessor) {
           // A phased graph materializes the literal through a pure copy.

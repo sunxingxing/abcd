@@ -373,8 +373,16 @@
       "source_status": 3,
       "causes": [
         {
-          "domain": "abcd::source::CreationContextError",
-          "value": 3
+          "domain": "abcd::source::FamilyFileError",
+          "value": 1
+        },
+        {
+          "domain": "abcd::source::FamilyCreationCheck",
+          "value": 13
+        },
+        {
+          "domain": "abcd::source::ClassContextError",
+          "value": 8
         }
       ]
     },
@@ -415,8 +423,16 @@
       "source_status": 3,
       "causes": [
         {
-          "domain": "abcd::source::CreationContextError",
-          "value": 3
+          "domain": "abcd::source::FamilyFileError",
+          "value": 1
+        },
+        {
+          "domain": "abcd::source::FamilyCreationCheck",
+          "value": 13
+        },
+        {
+          "domain": "abcd::source::ClassContextError",
+          "value": 8
         }
       ]
     }

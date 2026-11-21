@@ -1000,7 +1000,7 @@
   共用同一条规则。
   锁定运行时保留字符串、Symbol 和数字输入，其余输入用字符串偏好转换。
   测试覆盖 NaN、负零、Infinity、整数直通和内部 Hole 的保守处理。
-- 当前首个拒绝是类成员投影 `ClassInitializerError::kFlow`。PC 139 创建
+- 指令语义提升后的首个拒绝是类成员投影 `ClassInitializerError::kFlow`。PC 139 创建
   具名方法之前，PC 133 安装计算键方法。具名成员已被认领，计算键成员
   在现行定义表中没有归属，产生同一类的效果链断点。O0 和默认优化的
   混合成员样例复现同一检查。计算键方法、getter 和类字段样例均观察到
@@ -1018,6 +1018,32 @@
   第 395 行失败。证据见
   `ordered-640-719/710-header/` 的 `lifted-instructions.jsonl`、`trace.log`、
   `lifted719-comparison.json`、`property-key-matrix/`。完整源码仍待恢复。
+
+### 计算键成员的安装归属
+
+- 类的计算键方法、getter 和 setter 记录实际键操作数，并复用具名成员的
+  接收者、方法身份、定义顺序和未逃逸证明。同一指令安装的 getter/setter
+  共用一个键操作数。类安装已通过效果链验证，转换本身仍在原位置。
+  未知计算键可与同一类的具名键相撞。即使原型由两次独立读取获得，也保留
+  影响属性顺序的原始写入。普通对象的名称设置有不同运行时条件。
+- 第 710 条的计算键方法 PC 133 和 getter PC 162 均通过原类成员投影，
+  推进到类 PC 107 的
+  `ClassContextError::kComputedKey`。默认优化及 O0 的模块顶层和函数内
+  混合成员样例到达同一拒绝。记录及嵌套类报错均保留该类型原因。
+  还需证明源码 `[expr]` 接管原转换的次数、顺序和异常出口，并处理同一
+  转换结果被多处使用的情况。实编译类字段另有初始化环境和定义语义。
+- `extends` 的反例在两个优化级别都先调用计算键，再执行 `DefineClass`。
+  锁定 Ark 运行时在 `DefineClass` 查父类 `prototype` 并验证继承。实测
+  Node v25.7.0 也先计算键，JavaScriptCore 按规范先验证继承和读取原型。
+  键表达式有副作用时，仅用 Node 对照会漏掉这个顺序差异。
+  证据见 `property-key-matrix/heritage-{node,jsc}.jsonl` 和
+  [ECMAScript 2025 ClassDefinitionEvaluation](https://tc39.es/ecma262/2025/multipage/ecmascript-language-functions-and-classes.html#sec-runtime-semantics-classdefinitionevaluation)。
+- 定向前 719 条仍有 675 份完整源码，源码及两类位置表逐字节一致，
+  仅第 710 条的拒绝推进。10 项定向 CTest 和 SDK ISA 样例校验通过，
+  覆盖计算键方法、getter、setter、
+  同一键的双访问器、篡改键操作数，以及跨原型别名的覆盖反例。证据见
+  `ordered-640-719/710-header/members-final719-comparison.json` 和
+  同目录下的 `members-verified-trace.log`、`property-key-matrix/`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
