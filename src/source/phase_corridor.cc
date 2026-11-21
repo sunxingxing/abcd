@@ -73,8 +73,11 @@ bool PhaseCorridors::ConsumesOperands(const ValueOperation& operation) {
   return false;
 }
 bool PhaseCorridors::Event(const ValueOp& op, const OpEvaluation& placement) {
+  // Proven guards retain their raw origin/anchor, with neither a source
+  // observation nor a language effect in the native expression corridor.
   return op.life == ValueLife::kLive && placement.kind != EvaluationKind::kAlias &&
-      placement.kind != EvaluationKind::kElidedPure && placement.kind != EvaluationKind::kCellGuard && OrderedEvaluation(op);
+      placement.kind != EvaluationKind::kElidedPure && placement.kind != EvaluationKind::kCellGuard &&
+      placement.kind != EvaluationKind::kReceiverGuard && OrderedEvaluation(op);
 }
 PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget,
     PhaseLiteralIntervals literals, CheckedReadFusion checked)
@@ -179,7 +182,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
       const auto kind = plan.operations[owner->value].kind;
       if (graph.ops[owner->value].life != ValueLife::kLive ||
           kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure || kind == EvaluationKind::kCellGuard ||
-          kind == EvaluationKind::kPostfixUpdate) continue;
+          kind == EvaluationKind::kReceiverGuard || kind == EvaluationKind::kPostfixUpdate) continue;
       // Only the independently paired guard dependency is absorbed. Catch
       // snapshots and every other canonical use still prevent duplication.
       if (kind == EvaluationKind::kModuleGuard && !module_peers_.empty() &&

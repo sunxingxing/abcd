@@ -5,8 +5,8 @@
     {
       "path": "tests/fixtures/isa/derived_phases/constructors-O0.abc",
       "source": "tests/fixtures/isa/derived_phases/constructors.js",
-      "sha256": "5c63cb18e58acebcc188a773fe8ae4e7225abe40806100985e1408fe0c29f4ea",
-      "source_sha256": "4134dc3b5c3a258bc9c88b271de9527e826e74c9029fdbc3c20cc3340782dc5c",
+      "sha256": "d6e909394be9fb3d13130b0b80d65b43e973f0600607b030290a70d824a1b848",
+      "source_sha256": "265ad4dc3485c2e3ac09dbe7cb8eab38c69e87365529677e86387509d01e34f2",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
@@ -22,8 +22,8 @@
     {
       "path": "tests/fixtures/isa/derived_phases/constructors-O2.abc",
       "source": "tests/fixtures/isa/derived_phases/constructors.js",
-      "sha256": "b3511fc37a0f4ba873cfbb770dd30f3179dc49c9ff5371b42a890db04213a84a",
-      "source_sha256": "4134dc3b5c3a258bc9c88b271de9527e826e74c9029fdbc3c20cc3340782dc5c",
+      "sha256": "3c1a0083aded68882717b50d7be620a098584866172ad2440e8073f4fea2fbba",
+      "source_sha256": "265ad4dc3485c2e3ac09dbe7cb8eab38c69e87365529677e86387509d01e34f2",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
