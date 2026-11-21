@@ -312,6 +312,19 @@
   字节一致，302 份 mjs 通过语法检查，9 条仅结构，第 212 和 251 条仍拒绝。
   证据见 `carry-binding-ctest.log`、`record-order-first319-carry-binding-comparison.json` 和
   `source-carry-probe/projected-phases/incorrect-scope-behavior.log`。
+- 并行合入原始快照与恢复操作数（`fee3b2e6`）、私有槽位表达式
+  （`fd91065b`）和闭包创建点绑定（`eda16216`）。第 212 条方法 3606359 的
+  槽位 1 从 PC 3137 的 `v373` 取快照，PC 3154 使用保存值 `v379`，工作
+  图中恢复操作数为 `UseId 1096`。原始控制循环头为 PC 2977。
+- 私有槽位表达式在真实打印器的 JS 结果上完成 4,096 次行为比较并检出
+  3 个错误变体，保留真 `undefined`、匿名 RHS 名称和裸调用 receiver。
+  SDK O0/O2 的类型化解码复核精确带名 TDZ。闭包校验按实际创建点重推导
+  原始所有者、槽位与转发符号。实际源码生命周期和这些表达式仍待组合。
+- 主线 18 项定向 Release CTest 和原始环境 ISA 样例通过。合入前已能输出
+  `branch`，该样例已从历史拒绝断言改为执行行为对照和 TDZ 变异验证。
+  同版重新导出前 319 条，308 份完整源码及对应位置表逐字节一致，302 份
+  mjs 通过语法检查，9 条仅结构，第 212 与 251 条仍拒绝。见
+  `parallel-carry-integration-ctest.log`、`record-order-first319-parallel-carry-comparison.json`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 

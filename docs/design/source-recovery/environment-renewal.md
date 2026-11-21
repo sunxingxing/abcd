@@ -259,6 +259,22 @@ The source declaration can read a value already saved at the original
 snapshot. A proof that the new binding is unobserved before the header does
 not move that snapshot across the update.
 
+The working cell plan now records reset and carried bindings separately. A
+reset has an exact working initializer. A carried binding keeps its original
+observation witness and rejects a deferred declaration at the first store.
+The loop certificate maps each carried transfer to its raw snapshot, raw
+restoration Commit and retained working restore operand. Capture validation
+follows the actual creator edge and keeps the original family, slot and
+source symbol through each forwarding closure.
+
+The JavaScript expression component uses `void 0` for Hole and a private
+single-element array for an initialized value. An array element preserves
+anonymous RHS naming. A write replaces the wrapper, so a saved wrapper keeps
+its payload when an old closure writes during a subsequent update. The guard
+uses the original spelling at the exact throwing expression. The source owner
+still needs to prove fresh scope entry, exact snapshot and restore placement,
+private storage, and projection of every read and write before publication.
+
 Nested iterator-close completion ports, including the service and DataDriver
 records, are separate work. No iterator ownership or completion policy is
 changed here.
