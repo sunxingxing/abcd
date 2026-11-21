@@ -62,6 +62,16 @@
   两次消费同一内层迭代器的数组解构，后续 close 归类触发 `CloseEntryError::kLoop`。
   实编译重现 `record-order-migrate-repro.js` 位于上述验证目录。默认优化重现
   同一原因链，O0 完整输出。优化模板的原始步进和 close 归属仍待恢复。
+- MigrateTsUtil 内层获取和缓存 `next` 的步骤现可由累加器、寄存器复制的
+  同一值证明，实际方法走过 PC 101–105。旧前奏需要额外的 `LDA`。默认
+  优化版仍在 PC 118 进入首个步进时缺少结果合并证明。两个正常步进分别
+  在 PC 196 和 PC 274 前闭合，结果寄存器随步进而变，尚未折叠为源码。
+  同一前 20 条保持 15 份完整，源码、位置表和其余诊断逐字节一致。
+  `array_pattern_acquisition_test` 使用已编译输入的内存变体核对消除
+  重读后的原边界与来源，并拒绝把其他寄存器当作接收者。原生 3/3，实编译
+  回归 50/50。证据见 `migrate-acquisition-big.log`、
+  `record-order-migrate-acq-first20-comparison.json` 和
+  `migrate-acquisition-final-fixtures.log`。
 
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
