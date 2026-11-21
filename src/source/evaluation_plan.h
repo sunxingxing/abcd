@@ -264,6 +264,9 @@ struct EvaluationPlan {
   // objects and phased operand composition share the native forest/placement.
   // Original snapshots, external leaves, effects and catches remain checked.
   std::vector<std::optional<analysis::OpId>> logical_objects;
+  // Own-index definitions materialized together at the last commit. Unlike
+  // selection-owned literals, their already evaluated operands stay roots.
+  std::vector<std::optional<analysis::OpId>> retained_array_definitions;
   // Explicitly published selections whose arms contain a separately proved
   // native construction. Rebuild original arm outputs and whole-arm coverage
   // before source consumers see this representation; LogicalValue alone is
@@ -279,6 +282,21 @@ struct EvaluationPlan {
   std::vector<NaNProjection> integer_nans;
   std::optional<ClassSelfOrder> self_order;
 };
+inline std::optional<analysis::OpId> RetainedArrayOwner(
+    const EvaluationPlan& plan, analysis::OpId id) {
+  return id.value < plan.retained_array_definitions.size() ?
+      plan.retained_array_definitions[id.value] : std::nullopt;
+}
+inline std::optional<analysis::OpId> RetainedArrayCommitOwner(
+    const EvaluationPlan& plan, analysis::OpId id) {
+  const auto owner = RetainedArrayOwner(plan, id);
+  return owner && owner->value < plan.logical_objects.size() &&
+      plan.logical_objects[owner->value] == id ? owner : std::nullopt;
+}
+inline bool RetainedArrayAllocation(const EvaluationPlan& plan, analysis::OpId id) {
+  return id.value < plan.logical_objects.size() && plan.logical_objects[id.value] &&
+      RetainedArrayOwner(plan, *plan.logical_objects[id.value]) == id;
+}
 // A selection phi saved by its first test (`($v = a || b)?.c`): the selection
 // stays one expression and the other occurrences read its symbol.
 inline bool SavedSelection(const EvaluationPlan& plan, analysis::ValueId value) {

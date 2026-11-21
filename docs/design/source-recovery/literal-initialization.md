@@ -927,3 +927,37 @@ additional dependencies. Unproved native construction keeps the typed storage
 refusal. The existing language source object-spread premise applies. The
 descriptor and Proxy differential observations exercise generated and original
 JavaScript in Node under that premise.
+
+## Indexed array completion with saved operands
+
+A compiler can allocate a private array before converting the result of
+`length++`. Both the update and the own-index store read the converted old
+value. When the existing native owner proof detects this extra observation,
+the literal planner retries once with only the implicated standalone arrays
+staged. Their original ordered conversion and update remain executable
+source roots. Existing successful native placements take precedence.
+
+For normal flow, the completion placement uses the literal plan's original
+own-index cursor, private lifetime, escape, and activation proofs. A shared
+dominator proof checks that each definition follows the preceding definition
+and that every stored operand is available at the last commit. Operands
+from operations must have an existing source temporary, including a verified
+snapshot saved by a preceding independent root. When another staged
+array supplies an operand, its own completion must precede the consumer.
+The independent evaluator rebuilds the definition-to-allocation index. The
+tree emitter and verifier place the complete native array literal once, at
+the final original definition, retaining each original own-definition
+origin. Fresh private ordinary arrays have writable length and no observable
+intermediate identity. A dense `DefineOwnProperty` at a valid array index has
+no language-level failure for that receiver. Normal-flow admission also
+checks for selected handlers at the original events. The staged phased
+placement proof remains a separate domain.
+
+The fallback reuses the native verifier's canonical use census and performs
+one alternate literal-plan attempt and one normal-flow dominance verification.
+It indexes operations, array definitions and exception targets once and
+performs no per-array CFG walk. The pinned
+O0 and O2 fixture covers signed zero, other primitive lengths, BigInt,
+effectful and throwing numeric coercion, getter and proxy order, original
+exception identity, consumer receiver, and descriptors under an inherited
+indexed setter.

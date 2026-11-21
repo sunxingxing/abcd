@@ -929,6 +929,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         return EvaluationFailure{Error::kOwnership, witness};
       }
     }
+    if (flow == EvaluationFlow::kNormal && plan.literals) {
+      TreeCheckBudget arrays_budget({bytes, work});
+      BuildRetainedArrayCommits(graph, plan, arrays_budget);
+      admit(arrays_budget.Bytes(), 1); step(arrays_budget.Work());
+    }
     const auto checked = VerifyEvaluationForFlow(graph, plan, {bytes, work}, flow,for_of);
     if (const auto* error = std::get_if<EvaluationFailure>(&checked)) return *error;
     step(std::get<std::uint64_t>(checked));
@@ -968,6 +973,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.construction_branches.capacity() * sizeof(analysis::OpId) +
         plan.logical_objects.capacity() *
             sizeof(std::optional<analysis::OpId>) +
+        plan.retained_array_definitions.capacity() * sizeof(std::optional<analysis::OpId>) +
         plan.snapshot_operands.capacity() +
         plan.aliases.capacity() * sizeof(analysis::ValueId) +
         plan.functions.capacity() * sizeof(FunctionBinding) +

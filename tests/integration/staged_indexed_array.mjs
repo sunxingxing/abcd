@@ -93,4 +93,79 @@ console.log(JSON.stringify({cases,trace}));`);
   assert.notEqual(rejected.status, 0, 'inherited setter must detect Set substitution');
   assert.match(rejected.stderr, /inherited indexed setter observed/);
   console.log('234 staged indexed-array engine/original scenarios; own descriptors, hostile inherited setter, timing, throws, receiver, callee replacement and Set mutation passed');
+
+  const loadModule = async path => import('data:text/javascript;base64,' + readFileSync(path).toString('base64'));
+  const postfixSource = await loadModule(join(fixture, 'postfix_index.js'));
+  const originalError = {};
+  const observePostfix = (call, length, proxy, fails) => {
+    const trace = [];
+    const record = event => {
+      trace.push(event);
+      if (event === fails) throw originalError;
+    };
+    const base = {get length() { record('length'); return length; }};
+    const key = proxy ? new Proxy(base, {
+      get(target, name, receiver) {
+        record('proxy');
+        return Reflect.get(target, name, receiver);
+      },
+    }) : base;
+    const consume = function(actual, updated) {
+      assert.equal(this, undefined);
+      record('consume');
+      return [actual === key ? 'original' : [
+        Object.getPrototypeOf(actual) === Array.prototype,
+        Object.getOwnPropertyDescriptor(actual, '0'),
+        Object.getOwnPropertyDescriptor(actual, 'length'),
+      ], updated];
+    };
+    try { return [call(key, consume), trace]; }
+    catch (error) { return [error === originalError ? 'original exception' : String(error), trace]; }
+  };
+  const observeCoercion = (call, value, fails) => {
+    const trace = [];
+    const object = {
+      [Symbol.toPrimitive](hint) {
+        trace.push(hint);
+        if (fails) throw originalError;
+        return value;
+      },
+    };
+    try {
+      return [call(object, (array, updated) => {
+        trace.push('consume');
+        return [Object.getOwnPropertyDescriptor(array, '0'), updated];
+      }), trace];
+    } catch (error) {
+      return [error === originalError ? 'original exception' : error.constructor.name, trace];
+    }
+  };
+  for (const optimization of [0, 2]) {
+    const target = join(temporary, 'postfix-O' + optimization);
+    run(engine, [join(fixture, 'postfix_index-O' + optimization + '.abc'), target, '--value-source']);
+    const record = JSON.parse(readFileSync(join(target, 'manifest.json'))).records
+      .find(entry => entry.planned_source === 'sources/postfix_index.mjs');
+    assert.equal(record.source_complete, true, JSON.stringify(record.source_failure));
+    const {deferred, eager} = await loadModule(join(target, record.source));
+    const values = [undefined, null, false, true, 0, -0, NaN, Infinity, 1, -5, 0n, 1n, '', '0', '1', Symbol('length')];
+    for (const length of values) for (const proxy of [false, true])
+      for (const fails of [undefined, 'length', 'proxy', 'consume'])
+        assert.deepEqual(observePostfix(deferred, length, proxy, fails),
+                         observePostfix(postfixSource.deferred, length, proxy, fails));
+    for (const value of [-0, NaN, '40', 23n, Symbol('numeric')])
+      for (const fails of [false, true])
+        assert.deepEqual(observeCoercion(eager, value, fails),
+                         observeCoercion(postfixSource.eager, value, fails));
+    let setters = 0;
+    let own;
+    Object.defineProperty(Array.prototype, '0', {configurable: true, set() { ++setters; }});
+    try {
+      own = deferred({length: -0}, array => Object.getOwnPropertyDescriptor(array, '0'));
+    } finally {
+      delete Array.prototype[0];
+    }
+    assert.equal(setters, 0);
+    assert.deepEqual(own, {value: -0, enumerable: true, configurable: true, writable: true});
+  }
+  console.log('276 postfix array comparisons passed for O0 and O2, including coercion and own-index descriptors');
 } finally {rmSync(temporary, {recursive:true, force:true});}

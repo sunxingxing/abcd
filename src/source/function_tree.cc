@@ -1282,6 +1282,11 @@ class TreeBuilder {
       if (evaluation.kind == EvaluationKind::kInitializer) {
         Require(forest_.initializers[id.value].has_value(), Error::kOwnership);
         tree_.operations.push_back({id, *forest_.initializers[id.value]});
+        if (const auto owner = RetainedArrayCommitOwner(evaluation_, id)) {
+          Require(forest_.operations[owner->value].has_value(), Error::kOwnership);
+          const auto expression = RootExpression(*owner, *forest_.operations[owner->value]);
+          Append(draft, Statement(ExpressionStmt{expression}, {graph_.ops[owner->value].origin.value}));
+        }
         continue;
       }
       if (GuardedInput(evaluation_, id)) {
@@ -1344,7 +1349,7 @@ class TreeBuilder {
         tree_.operations.push_back({id, statement});
       } else {
         tree_.operations.push_back({id, *expression});
-        if (OwnedExpressionPrefix(id) ||
+        if (RetainedArrayAllocation(evaluation_, id) || OwnedExpressionPrefix(id) ||
             evaluation.kind == EvaluationKind::kInline ||
             (evaluation.kind == EvaluationKind::kPredicateSnapshot &&
              !(tree_.derived_protocol && op.result &&

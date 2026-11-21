@@ -11653,3 +11653,21 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   Callee-reassignment and indirect-eval-alias Node differentials pass.
   Syntax including partial files **527/564/80**, zero failures. Final executable
   output matches compiler-checked text; `git diff --check` passes. No commit/push.
+
+## seedrandom 的数组元素与后置自增（2026-11-21）
+
+- 原始顺序第 59 条 seedrandom（3536575）在方法 3536832 的 PC 86
+  转换旧数值，PC 90 递增该结果，PC 96 用同一个旧值写入私有数组。原来的
+  字面量表达式无法独占这次转换。普通控制流现先保留原有写回与数值顺序，
+  再在最后一次自有索引定义处由已保存的操作数构造数组。私有生存期、执行
+  顺序、操作数可用性和原始位置继续由独立验证检查。
+- 第 45–63 条 Release 定向批次由 11 条完整增至 12 条，另有 7 条跳过。
+  其余 18 条清单项保持一致，原有源码、入口位置和方法位置逐字节一致，
+  12 份 mjs 均通过语法检查。证据见
+  `build/review/ordered-worktrees/after-config/build/review/native-fallback-comparison.json`。
+- O0 和 O2 配对样例通过 276 组 Node 行为对照，覆盖共享转换、异常身份、
+  接收者、负零、BigInt 和继承的索引 setter。同一测试的原 234 组场景
+  通过，相关 CTest 7 项通过。`literal_plan_test` 在主线对照和这个
+  工作树均于第 1139 行失败。日志位于上述验证目录的
+  `native-fallback-node.log`、`native-fallback-tests.log` 和
+  `literal_plan_primary_baseline.log`。

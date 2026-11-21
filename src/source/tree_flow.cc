@@ -732,6 +732,18 @@ class FlowCheck {
       budget_.Step(); Require(tree_.symbols[symbol.value].temporary != TemporaryReason::kDecisionPredicate, Error::kSnapshot);
     }
   }
+  bool RetainedArrayStatement(analysis::OpId id, const BlockStmt& block, std::uint32_t& child) {
+    const auto owner = RetainedArrayCommitOwner(evaluation_, id);
+    if (!owner) return false;
+    Require(child < block.child_count, Error::kSequence);
+    const auto statement = sequences_.Child(block.first_child + child++);
+    const auto& node = tree_.statements[statement.value];
+    const auto* expression = std::get_if<ExpressionStmt>(&node.statement);
+    Require(expression && node.origin.value == graph_.ops[owner->value].origin.value, Error::kPlacement);
+    flow_.statements[owner->value] = statement;
+    RootExpression(*owner, expression->expression);
+    return true;
+  }
   void DecisionStatements(const ControlNode& node, StmtId parent, std::uint32_t& child,
       bool predicate) {
     const auto& source = DecisionBlock(node);
@@ -741,6 +753,7 @@ class FlowCheck {
       const auto& op = graph_.ops[id.value];
       if (op.life != analysis::ValueLife::kLive) continue;
       if (predicate && id == DecisionPredicate(node)) continue;
+      if (RetainedArrayAllocation(evaluation_, id) || RetainedArrayStatement(id, block, child)) continue;
       const auto kind = evaluation_.operations[id.value].kind;
       if (kind == EvaluationKind::kLogicalValue) {
         const auto* selection = DecisionSelection(node);
@@ -1876,7 +1889,8 @@ class FlowCheck {
           }
           if (exceptions_ && op.life == analysis::ValueLife::kLive)
             edges_->Stage(id, block, child);
-          if (op.life != analysis::ValueLife::kLive ||
+          if (op.life != analysis::ValueLife::kLive || RetainedArrayAllocation(evaluation_, id) ||
+              RetainedArrayStatement(id, block, child) ||
               (LiteralFieldPrefix(evaluation_, id) && !std::holds_alternative<analysis::ValueBranch>(op.operation)) ||
               (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
               (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]) ||
