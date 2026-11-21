@@ -28,9 +28,12 @@ const cases = {
   finallyOverrides: ['leave', 'raise', 'other', 'finally', 'override', 'tail'],
   awaitJoin: ['a', 'b', 'other', 'tail'],
   closureSwitch: ['a', 'b', 'c', 'default', 'branch', 'else', 'tail'],
+  directCaseExit: ['off', 'a', 'skip', 'b', 'd', 'default', 'tail'],
+  caseExitValues: ['off', 'seed', 'a', 'skip', 'b', 'd', 'default', 'tail'],
+  loopCaseExit: ['a', 'skip', 'b', 'd', 'tail'],
 };
 const opaqueKey = {[Symbol.toPrimitive]() { throw new Error('strict comparison coerced the key'); }};
-const keys = ['a', 'b', 'c', 'other', 'leave', 'raise', null, Symbol('key'), opaqueKey];
+const keys = ['a', 'b', 'c', 'd', 'e', 'other', 'leave', 'raise', null, Symbol('key'), opaqueKey];
 
 function valueFor(name) {
   if (!payloads.has(name)) payloads.set(name, Object.freeze({name}));
@@ -46,7 +49,7 @@ async function trace(fn, name, mode, key, branch, failure, reject) {
       if (reject) return Promise.reject(sentinel);
       throw sentinel;
     }
-    if (label === 'branch') return branch;
+    if (label === 'branch' || label === 'skip') return branch;
     if (label.startsWith('test-')) return args[0];
     if (name === 'awaitJoin') return Promise.resolve().then(() => {
       log.push(['settled', label]);

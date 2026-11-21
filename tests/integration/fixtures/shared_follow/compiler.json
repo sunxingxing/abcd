@@ -2,11 +2,11 @@
   "compiler": "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
   "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
   "source": "shared_follow.js",
-  "source_sha256": "9d9347fe5e2c06031f9c641f1878b06761491a1d66a9f8b79efaa73299c83a43",
+  "source_sha256": "23b9435b670e3fd8c91c7c0337950095d0027730e88c062033da188e5ce70dea",
   "fixtures": [
     {
       "path": "shared-follow-O0.abc",
-      "sha256": "7cd95c4c3dad8ff18a0f2d56b10fe166b7183ea704ff9d54ad29be9faad07d8a",
+      "sha256": "6f465d3b326436cc0820229fd623214c8490a8d366bd651d0c35baebd17ea85c",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
@@ -21,7 +21,7 @@
     },
     {
       "path": "shared-follow-O2.abc",
-      "sha256": "31a9422b095d786588577d16cd2808fbd922c1d965c36fb93d3984bc4a87c2b0",
+      "sha256": "38e87655d2fb540c09ba1643800ae7f1f61b4a7e68cd75b194de8d8de8552341",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
         "--module",

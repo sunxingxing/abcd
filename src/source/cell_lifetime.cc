@@ -125,7 +125,8 @@ class Planner {
           if(!proof.blocks[next.value]||proof.blocks[next.value]->region!=r||proof.blocks[next.value]->clause)break;at=next;
         }
         for(std::uint32_t c=region.first_clause;c<region.first_clause+region.clause_count;++c){Step();
-          if(const auto body=proof.clauses[c].body)child(scope,CellSwitchCaseScope{region.entry,c},ControlId{body->value});
+          if (const auto entry = SwitchClauseEntry(proof.clauses[c], graph_.blocks.size()))
+            child(scope,CellSwitchCaseScope{region.entry,c},*entry);
         }
         continue;
       }

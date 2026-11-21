@@ -457,6 +457,28 @@
   `first399-closed-copy-proof-comparison.json`、`328-closed-copy-proof-ctest.log`
   与 `exhaustion-fixtures/closed-proof-oracle.log`。
 
+## switch 的直接退出与第 376 条完整导出（2026-11-21）
+
+- CKAnimation（3706364）的方法 `updateStatusBasedOnInternalTime`
+  （3707559）有两条 case 匹配边直接到达 switch 后共同的返回块。
+  旧投影把该块同时放在 case 与 switch 后，造成同一 ExprId 两次归属。
+  现在按每条匹配边发射已验证的复制和 switch 退出，外围控制只发射一次
+  公共块。正文贯穿与未匹配边继续使用各自的原始边。树流和词法作用域
+  核对同一退出端口。
+- 定向 CTest 10/10。O0/O2 共有 18 份独立导出通过 14,256 次行为对照。
+  覆盖多个 case 直接跳到尾部、值传输、外层分支、循环、闭包以及抛错。
+  删除直接退出的 break 会误入下一 case，行为对照可检出。50、100、
+  200、201 个直接退出的 O2 夹具完整。try 包裹的同类夹具继续在异常
+  控制投影阶段给出有定位的归属拒绝。
+- 前 399 条复扫为 390 条完整、9 条仅结构、0 条拒绝。原 389 份
+  完整源码和位置表逐字节一致，384 份 mjs 通过语法检查。
+  第 400–479 条定向复扫为 79 条完整、1 条拒绝。第 408 条
+  AnimationUtils（3726265）的方法 3727804 在 PC 238 拒绝求值
+  活跃覆盖，保留消费位置 PC 413。证据见
+  `ordered-320-399/first399-verified-switch-exits-comparison.json`、
+  `376-verified-switch-exits-ctest.log`、`376-fixtures/oracle-final.log`
+  与 `ordered-400-479/baseline/manifest.json`。
+
 ## 条件参数前后的真实 TDZ 读取（2026-11-21）
 
 - 分阶段求值在原位置证明含 TDZ 读取的独立参数子树。调用引用与条件选择的

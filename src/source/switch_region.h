@@ -14,8 +14,16 @@ struct SwitchClause {
   std::optional<SwitchTest> test;
   // Empty adjacent labels do not claim their shared body's entry twice.
   std::optional<analysis::WorkBlockId> body;
+  // A matching edge may continue directly after the switch. Its case owns
+  // only the edge program and break, leaving the continuation with its owner.
+  std::optional<SwitchPort> entry_break;
   bool operator==(const SwitchClause&) const = default;
 };
+inline std::optional<ControlId> SwitchClauseEntry(const SwitchClause& clause, std::size_t original_nodes) {
+  if (clause.entry_break) return ControlId{static_cast<std::uint32_t>(original_nodes + clause.entry_break->port)};
+  if (clause.body) return ControlId{clause.body->value};
+  return std::nullopt;
+}
 struct SwitchRegion {
   analysis::WorkBlockId entry;
   std::optional<analysis::WorkBlockId> follow;
@@ -33,6 +41,7 @@ inline std::optional<ControlId> SwitchContinuation(const ControlPlan& plan,
 enum class SwitchPortKind : std::uint8_t {
   kMatch,
   kMiss,
+  kMatchBreak,
   kBreak,
   kFallThrough
 };
