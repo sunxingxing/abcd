@@ -331,6 +331,30 @@ class Proof {
       const auto cost=std::get<CompletionRelationCost>(verified);
       q_.memory.Observe(cost.peak_bytes);q_.Step(cost.work);
     }
+    NormalizeFrameReturns(c,r.outcomes->leaving);
+  }
+  void NormalizeFrameReturns(const DerivedClose& close,std::vector<CloseOutcomeLeaving>& exits) {
+    bool changed=false;
+    for(auto& exit:exits) {
+      q_.Step();
+      const auto& incoming=close.entries[exit.entry].entry.pending;
+      if(incoming.kind!=PendingCompletionKind::kReturn || exit.pending.kind!=incoming.kind ||
+          exit.pending.target!=incoming.target || exit.pending.payload==incoming.payload)continue;
+      const auto* earlier=std::get_if<SsaValueId>(&incoming.payload);
+      const auto* returned=std::get_if<SsaValueId>(&exit.pending.payload);
+      if(!earlier || !returned)continue;
+      const auto root=Identity(ValueId{earlier->value});
+      // A frame entry is one value for this activation even when its SSA
+      // copies cross a backedge. Equal instruction roots can be reexecuted.
+      if(Identity(ValueId{returned->value})!=root ||
+          !std::holds_alternative<MethodEntry>(in_.ssa.Values()[root.value].origin) ||
+          !g_.values[root.value].domain.IsLanguage())continue;
+      exit.pending.payload=incoming.payload;
+      changed=true;
+    }
+    if(!changed)return;
+    std::sort(exits.begin(),exits.end(),[&](const auto& a,const auto& b){q_.Step();return a<b;});
+    exits.erase(std::unique(exits.begin(),exits.end(),[&](const auto& a,const auto& b){q_.Step();return a==b;}),exits.end());
   }
   CloseObligationResult PriorityGap(const DerivedClose& c,std::uint32_t entry,ClosePriorityReason reason,
       std::optional<ExceptionNodeId> node={},std::optional<CloseOutcomeGap> gap={}) {

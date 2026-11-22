@@ -15,9 +15,41 @@ ExceptionNodeId Node(const ExceptionFlow& flow, unsigned pc, ExceptionPhase phas
     if(flow.nodes[n].phase==phase && flow.instructions[flow.nodes[n].instruction.value].pc.value==pc) return {n};
   Check(false);return {};
 }
-enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit };
+enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,
+  kFrameCarry,kChangingCarry };
 void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,SourceContract contract=kSourceContract) {
   auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file,file.header.profile,*method.code));
+  const bool carry=mutation==Mutation::kFrameCarry || mutation==Mutation::kChangingCarry;
+  if(carry) {
+    // Return the carried input in the fixture's normal return-close. A
+    // backedge copy creates a loop phi without changing the input identity.
+    constexpr unsigned kReturnLoad=246,kLatch=309;
+    constexpr std::uint8_t kInput=3;
+    const auto operand=mutation==Mutation::kFrameCarry?kInput:
+        static_cast<std::uint8_t>(method.code->registers+2); // receiver, a distinct entry value
+    auto copy=test::Body({static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8),kInput,operand}).instructions.front();
+    copy.offset={kLatch};
+    const auto shift=[&](std::uint32_t pc){return pc>kLatch?pc+copy.decoded.size:pc;};
+    for(auto& instruction:body.instructions) {
+      if(instruction.offset.value==kReturnLoad)instruction.decoded.operands[0].raw_bits=kInput;
+      if(instruction.offset.value>=kLatch)instruction.offset.value+=copy.decoded.size;
+      if(instruction.branch_target) {
+        instruction.branch_target->value=shift(instruction.branch_target->value);
+        instruction.decoded.branch_delta=std::int64_t(instruction.branch_target->value)-instruction.offset.value;
+      }
+    }
+    for(auto& region:body.tries) {
+      const auto end=shift(region.offset.value+region.length);
+      region.offset.value=shift(region.offset.value);region.length=end-region.offset.value;
+    }
+    for(auto& handler:body.handlers) {
+      const auto end=shift(handler.offset.value+handler.length);
+      handler.offset.value=shift(handler.offset.value);handler.length=end-handler.offset.value;
+    }
+    const auto at=std::lower_bound(body.instructions.begin(),body.instructions.end(),copy.offset,
+        [](const auto& instruction,auto pc){return instruction.offset<pc;});
+    body.instructions.insert(at,copy);
+  }
   if(mutation==Mutation::kSplitDone || mutation==Mutation::kCycleExit) {
     const auto end=body.instructions.back().offset.value+body.instructions.back().decoded.size;
     const auto at=std::find_if(body.instructions.begin(),body.instructions.end(),[](const auto& i){return i.offset.value==56;});
@@ -92,13 +124,23 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     return VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,budget,contract);
   };
   auto result=analyze();
-  if(mutation!=Mutation::kNone && mutation!=Mutation::kRegisters && mutation!=Mutation::kSplitDone) {
+  if(mutation!=Mutation::kNone && mutation!=Mutation::kRegisters && mutation!=Mutation::kSplitDone && !carry) {
     Check(std::holds_alternative<CloseCompletionFailure>(result));return;
   }
   if(const auto* f=std::get_if<CloseCompletionFailure>(&result)) {
     std::cerr<<"failure="<<unsigned(f->kind)<<" method="<<method.offset.value<<'\n';Check(false);
   }
   const auto& summary=std::get<CloseCompletionSummary>(result);
+  if(carry) {
+    const auto entry=std::find_if(summary.entries.begin(),summary.entries.end(),
+        [](const auto& e){return e.pending.kind==PendingCompletionKind::kReturn;});
+    Check(entry!=summary.entries.end());
+    const auto id=std::get<SsaValueId>(entry->pending.payload);
+    Check(std::holds_alternative<MethodEntry>(ssa.Values()[id.value].origin)==(mutation==Mutation::kFrameCarry));
+    Check(entry->obligations[static_cast<unsigned>(CloseObligation::kPriority)].state==CloseProofState::kVerified);
+    Check(std::holds_alternative<std::uint64_t>(verify(summary)));
+    return;
+  }
   if(ExternalExceptionNoHole(contract)==ExternalExceptionPolicy::kNoHoleV1)for(const auto& r:summary.regions) {
     Check(r.outcomes && !r.outcomes->events.empty());
     for(const auto& m:r.members)Check(m.role!=CloseMemberRole::kUnproved);
@@ -238,6 +280,10 @@ int main(int argc,char** argv) {
       Method({*file,header,index},method,0,Mutation::kNone,contract);
     Method({*file,header,index},method,0,Mutation::kRegisters);
     Method({*file,header,index},method,0,Mutation::kSplitDone);
+    if(method.offset.value==423) {
+      Method({*file,header,index},method,0,Mutation::kFrameCarry);
+      Method({*file,header,index},method,0,Mutation::kChangingCarry);
+    }
     for(auto mutation:{Mutation::kInitiallyClosed,Mutation::kReset,Mutation::kReceiver,Mutation::kInvertedDone,Mutation::kCycleExit})Method({*file,header,index},method,0,mutation);
     for(unsigned n:{200,201,400,800}) Method({*file,header,index},method,n,
         Mutation::kNone,SourceContract::kLanguageSourceV4);
