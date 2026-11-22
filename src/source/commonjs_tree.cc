@@ -10,6 +10,7 @@
 #include "family_tree.h"
 #include "method_timing.h"
 #include "record_print_sink.h"
+#include "record_host.h"
 
 namespace abcd::source {
 namespace {
@@ -65,7 +66,7 @@ RecordSourceResult BuildCommonJsTree(
     RouteInputIdentity identity, RecordProgramBudget budget,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites* functions,
-    const analysis::ClassMethodSites* classes) {
+    const analysis::ClassMethodSites* classes, const HostOperationBindings* host) {
   using Error = RecordProgramError;
   const auto& method = index.methods[entry.value];
   const auto fail = [&](Error error) {
@@ -94,9 +95,12 @@ RecordSourceResult BuildCommonJsTree(
     const FunctionContext root(EntryTreeContext{
         identity, entry, method.offset, *frame, RecordEntryKind::kCommonJs});
     const ModuleOwnerId owner{record.offset.value};
+    auto globals = RecordHostScope(host);
+    globals.enclosing_bindings = kHostBindings;
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions,
         entry, identity, {budget.bytes}, &context, &root, owner,
-        FamilyClassMode::kRetainDescendants, nullptr, {}, nullptr, classes);
+        FamilyClassMode::kRetainDescendants, nullptr, {}, nullptr, classes, nullptr,
+        ClassRootBinding::kBind, FamilySourceDestination::kUnspecified, SelectIteratorSurface(&globals));
     if (const auto* error = std::get_if<FamilyFileFailure>(&read))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     auto family = std::get<FileFamily>(std::move(read));
@@ -107,8 +111,6 @@ RecordSourceResult BuildCommonJsTree(
       if (ObservesLoaderFrame(function.Graph())) return fail(Error::kFrame);
       timing.Finish();
     }
-    GlobalScope globals{};
-    globals.enclosing_bindings = kHostBindings;
     auto built = BuildFileFamilyTrees(file, header, index, std::move(family),
         root, {budget.bytes}, &context, owner, &lookup,
         RecoveryMode::kCompleteOnly, nullptr, &globals);
@@ -120,6 +122,11 @@ RecordSourceResult BuildCommonJsTree(
     if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     if (kEnvelopeBytes > budget.output.bytes) return fail(Error::kOutputLimit);
+    struct PrintPass {
+      bool incomplete;
+      HostOperationSet host_operations;
+      bool operator==(const PrintPass&) const = default;
+    };
     const auto emit = [&](std::ostream& output, std::size_t scratch) {
       output << kPrefix;
       auto result = PrintFamilyDraft(tree, output,
@@ -136,21 +143,23 @@ RecordSourceResult BuildCommonJsTree(
       }
       output << ");\n";
       if (!output) throw TreePrintFailure{TreePrintError::kWrite};
-      return std::any_of(printed.members.begin(), printed.members.end(),
-                         [](const auto& member) { return member.incomplete; });
+      return PrintPass{std::any_of(printed.members.begin(), printed.members.end(),
+                         [](const auto& member) { return member.incomplete; }), printed.host_operations};
     };
     CountingSink count;
     std::ostream counting(&count);
-    const auto incomplete = emit(counting, budget.bytes);
+    const auto measure = emit(counting, budget.bytes);
     PrintMemory memory(budget.bytes);
     RecordPrintSink sink(memory, count.Bytes());
     std::ostream output(&sink);
-    if (emit(output, memory.Remaining()) != incomplete) return fail(Error::kValue);
+    const auto printed = emit(output, memory.Remaining());
+    if (printed != measure) return fail(Error::kValue);
     if (file.CheckUnchanged()) return fail(Error::kFileChanged);
     PrintedSource source;
     source.contract = identity.contract;
+    source.host_operations = RecordHostRequirements(printed.host_operations, globals, memory.Remaining());
     source.text = sink.Finish();
-    source.incomplete = incomplete;
+    source.incomplete = printed.incomplete;
     return source;
   } catch (const RecordProgramFailure& failure) {
     return failure;

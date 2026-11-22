@@ -3,6 +3,7 @@
 #include "tree_print_trace.h"
 #include "borrowed_print_trees.h"
 #include "record_print_sink.h"
+#include "record_host.h"
 #include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/source/counting_sink.h"
 #include "cell_names.h"
@@ -45,7 +46,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const RecordModuleContext& context, abc::MethodPosition entry,
     RouteInputIdentity identity, RecordProgramBudget budget, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
-    const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names, RecordPrintDiagnostics* diagnostics) {
+    const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names,
+    RecordPrintDiagnostics* diagnostics, const HostOperationBindings* host) {
   const auto record_limit=budget.bytes;
   using Error = RecordProgramError;
   const auto fail = [](Error kind) { return RecordProgramFailure{kind, {}}; };
@@ -162,7 +164,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     }
     std::optional<ConstructedFunction> entry_result;
     ConstructedFunction* result = nullptr;
-    GlobalScope class_scope{};
+    auto class_scope = RecordHostScope(host);
     bool needs_arkts = enclosure->Shared() || enclosure->HasLazy();
     if (identity.contract == SourceContract::kLanguageSourceV10)
       class_scope.family_destination = needs_arkts ? FamilySourceDestination::kArkTsModule :
@@ -179,7 +181,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions, entry, identity,
           {budget.bytes}, &context, entry_context ? &*entry_context : nullptr, owner,
           FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr, {},
-          class_scope.family_destination);
+          class_scope.family_destination, SelectIteratorSurface(&class_scope));
       if (const auto* error = std::get_if<FamilyFileFailure>(&read))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       family.emplace(std::get<FileFamily>(std::move(read)));
@@ -620,7 +622,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if (!VerifyDeferredCells(graph, *evaluation->cells, {budget.bytes}))
         return deferred_failure(DeferredCellError::kPlacement, &deferred.front());
     }
-    const auto view = constants->View();
+    auto view = constants->View();
+    view.host_receiver_calls = ResolveHostOperation(&class_scope, HostOperation::kCallReceiver).has_value();
     syntax.names = std::move(constants->names); syntax.texts = std::move(constants->texts);
     auto constructed = BuildFunctionTree(graph, *control, *evaluation, std::move(syntax), view, {budget.bytes});
     auto* built = std::get_if<ConstructedFunction>(&constructed);
@@ -951,7 +954,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       memory.Observe(proof.allocated_bytes);
       remaining_work -= proof.work;
     }
-    struct PrintPass {std::size_t bytes,peak;bool incomplete;bool arkts;};
+    struct PrintPass {std::size_t bytes,peak;bool incomplete;bool arkts;HostOperationSet host_operations;};
     const auto write=[&](std::ostream& output)->PrintPass {
     // Reserve the nested phase allowance before it can allocate. Its own
     // ledgers enforce that allowance. The lease ends only after every returned
@@ -980,6 +983,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       bool incomplete = false;
       bool arkts = needs_arkts;
       bool javascript_only = false;
+      HostOperationSet host_operations;
       std::size_t peak=0;std::uint64_t work=0;
       auto printed = [&]() -> std::variant<std::size_t, TreePrintFailure> {
         if (!module_family) {
@@ -990,6 +994,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           incomplete = positions.incomplete;
           arkts |= positions.arkts;
           javascript_only |= positions.javascript_only;
+          host_operations = positions.host_operations;
           peak = positions.allocated_bytes; work = positions.work;
           return positions.bytes;
         }
@@ -997,6 +1002,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             {budget.output.bytes - *prelude_bytes}, {scratch.Bytes(),remaining_work}, &class_scope, default_export);
         if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) return *error;
         const auto& positions = std::get<PrintedFamilyDraft>(emitted);
+        host_operations = positions.host_operations;
         incomplete = positions.members[module_family->root.value].incomplete;
         for (const auto& member : positions.members) {
           arkts |= member.arkts;
@@ -1076,7 +1082,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if(work>remaining_work||framing>remaining_work-work)
         throw RouteRefusal{FamilyRouteFailure(FamilyEmitFailure{TreePrintFailure{TreePrintError::kWorkLimit}})};
       remaining_work-=work+framing;
-      return PrintPass{bytes,peak,incomplete,arkts};
+      return PrintPass{bytes,peak,incomplete,arkts,host_operations};
     };
     CountingSink counter;std::ostream counted(&counter);
     TreePrintCensus census;
@@ -1105,13 +1111,15 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     }
     RecordPrintSink sink(memory,measure.bytes);std::ostream output(&sink);
     const auto printed=write(output);
-    if(printed.bytes!=measure.bytes||printed.incomplete!=measure.incomplete||printed.arkts!=measure.arkts)throw fail(Error::kValue);
+    if(printed.bytes!=measure.bytes||printed.incomplete!=measure.incomplete||printed.arkts!=measure.arkts||
+        printed.host_operations!=measure.host_operations)throw fail(Error::kValue);
     if (file.CheckUnchanged()) return fail(Error::kFileChanged);
     PrintedSource source;
     // The selected contract owns the entire recovered family, including partial
     // output. Do not relabel language-mode code with PrintedSource's legacy
     // default when transferring it across the common record boundary.
     source.contract = identity.contract;
+    source.host_operations = RecordHostRequirements(printed.host_operations, class_scope, memory.Remaining());
     source.text = sink.Finish();
     source.incomplete = printed.incomplete;source.arkts=printed.arkts;
     source.omitted_members = std::move(omitted_members);
@@ -1138,10 +1146,10 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
     const RecordModuleContext& context, abc::MethodPosition entry,
     RouteInputIdentity identity, RecordProgramBudget budget, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
-    const analysis::ClassMethodSites* classes, RecordPrintDiagnostics* diagnostics) {
+    const analysis::ClassMethodSites* classes, RecordPrintDiagnostics* diagnostics, const HostOperationBindings* host) {
   bool proposed = false;
   auto result = BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-      budget, lookup, roles, functions, classes, true, proposed, diagnostics);
+      budget, lookup, roles, functions, classes, true, proposed, diagnostics, host);
   if (!proposed || std::holds_alternative<PrintedSource>(result)) return result;
   // Metadata is a naming hint, not authority to capture a descendant's global.
   // A failed name-bearing tree is destroyed before this one bounded retry with
@@ -1156,7 +1164,7 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
   if (!retry) return result;
   bool unused = false;
   return BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-      budget, lookup, roles, functions, classes, false, unused, diagnostics);
+      budget, lookup, roles, functions, classes, false, unused, diagnostics, host);
 }
 
 }

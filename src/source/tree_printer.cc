@@ -463,7 +463,10 @@ class TreePrinter {
     if (fields) { printed_[current_] = 1; PushStaticBody(indent); }
     else Push(BeginFunction{});
     Drain();
-    for (std::size_t i = 0; i < family_->members.size(); ++i) { current_ = i; FinalizeNullishRanges(); }
+    for (std::size_t i = 0; i < family_->members.size(); ++i) {
+      current_ = i; FinalizeNullishRanges();
+      draft_.host_operations.Merge(Result().host_operations);
+    }
     if (fields) {
       current_ = family_->root.value;
       EndStaticBody(indent);
@@ -1064,6 +1067,7 @@ class TreePrinter {
     const auto& binding = HostBinding(operation);
     if (binding.empty()) throw Error::kUnsupportedContext;
     Append("(0, "); Identifier(binding); Append(")(");
+    Result().host_operations.Add(operation);
   }
   void Expression(ArgumentSnapshotExpr node) {
     if(node.form==ArgumentSnapshotForm::kNativeEntry){Append("arguments");return;}
@@ -1425,6 +1429,7 @@ class TreePrinter {
         Admit(retained.capacity() - next, sizeof(PrintedFunction));
       }
       function.enclosing_offset = written_ + offset;
+      Result().host_operations.Merge(function.host_operations);
       retained.push_back(std::move(function));
     };
     for (auto& member : positions.members)
@@ -1433,6 +1438,8 @@ class TreePrinter {
       const auto offset = positions.initializer->enclosing_offset;
       retain(std::move(*positions.initializer), offset);
     }
+    if (positions.instance_fields)
+      Result().host_operations.Merge(positions.instance_fields->host_operations);
     written_ += positions.bytes;
   }
   void Expression(FunctionExpr node, bool grouped, std::optional<std::u16string_view> declaration = {}) {

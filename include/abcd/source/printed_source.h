@@ -92,6 +92,12 @@ struct HostRealmRequirement {
   // ASCII lexical name, owned by the artifact, not a JS expression.
   std::string binding;
 };
+struct HostOperationRequirements {
+  // Owned ASCII binding names. Empty entries were not used by the source.
+  std::string acquire_iterator;
+  std::string check_object;
+  std::string call_receiver;
+};
 enum class VmSlotUse : std::uint8_t { kUnknown, kNone, kRequired };
 enum class RegisterUse : std::uint8_t { kUnused, kUsed };
 // A diagnostic only: neither the missing member nor its descendant is emitted.
@@ -140,6 +146,7 @@ struct PrintedSource {
   std::vector<OmittedClassMember> omitted_members;
   std::vector<std::shared_ptr<const FailureCauseChain>> omission_causes;
   std::vector<EnvironmentCleanupSite> environment_cleanup;
+  std::optional<HostOperationRequirements> host_operations;
 };
 enum class SourceForm : std::uint8_t { kFunction, kRecord };
 }  // namespace abcd::source

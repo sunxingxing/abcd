@@ -8,6 +8,7 @@
 #include "abcd/analysis/class_method_sites.h"
 #include "abcd/source/record_program.h"
 #include "abcd/source/printed_source.h"
+#include "abcd/source/iterator_host.h"
 #include "abcd/source/source_route.h"
 
 namespace abcd::source {
@@ -30,6 +31,9 @@ using RecordSourceResult = std::variant<PrintedSource, RecordProgramFailure, Rou
 // its separate allowance. The caller must stage publication and recheck file.
 // Creation indexes are built once per file and borrowed across records; a
 // record containing classes or created functions requires them.
+// The optional host bindings are borrowed from an embedding that guarantees
+// the specified immutable lexical capabilities at the destination. The
+// result owns the names it actually uses.
 [[nodiscard]] RecordSourceResult BuildRecordSource(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -39,6 +43,7 @@ using RecordSourceResult = std::variant<PrintedSource, RecordProgramFailure, Rou
     const analysis::FunctionCreationSites* functions = nullptr,
     const analysis::ClassMethodSites* classes = nullptr,
     RecordPrintDiagnostics* diagnostics = nullptr,
-    SlowMethodObserver slow_method = nullptr);
+    SlowMethodObserver slow_method = nullptr,
+    const HostOperationBindings* host = nullptr);
 }  // namespace abcd::source
 #endif

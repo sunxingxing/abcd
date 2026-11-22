@@ -14,6 +14,7 @@
 #include "record_array.h"
 
 namespace abcd::source {
+[[nodiscard]] IteratorSurface SelectIteratorSurface(const GlobalScope*);
 enum class ClassTreeError : std::uint8_t;
 // Record-owned analysis input. Native source placement still needs a checked
 // destination enclosure.
