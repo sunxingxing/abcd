@@ -85,18 +85,6 @@ class FamilyReader {
     }
     auto function = ReadMethod(root, owner, InputCaptureMode::kConditional,
                                root_modules, inherited ? &*inherited : nullptr);
-    if (function.Phase() && modules_ && classes == FamilyClassMode::kRetainRoot) {
-      const auto before = function.Phase()->AllocatedBytes();
-      auto qualified = function.Phase()->QualifyModuleCaptures(file_, header_, index_, lookup_,
-          index_.methods[root.value], *modules_, Remaining());
-      if (const auto* error = std::get_if<ModulePrefixError>(&qualified)) {
-        if (*error == ModulePrefixError::kResourceLimit) Fail(Error::kResourceLimit);
-        if (*error == ModulePrefixError::kWorkLimit) Fail(Error::kWorkLimit);
-        Fail(*error == ModulePrefixError::kChanged ? abc::MetadataError::kFileChanged : abc::MetadataError::kRead);
-      }
-      Admit(function.Phase()->AllocatedBytes() - before, 1);
-      Step(std::get<std::uint64_t>(qualified));
-    }
     if (!function.Phase() && modules_ && classes == FamilyClassMode::kRetainRoot) {
       auto qualified = ModuleCapturePrefix::Build(file_,header_,index_,lookup_,index_.methods[root.value],
           *modules_,function.Normal().input,Remaining());
@@ -642,7 +630,19 @@ class FamilyReader {
         Fail(*error);
       }
       auto function = std::get<FilePhasedFunction>(std::move(read));
-      Admit(function.AllocatedBytes(), 1); Step(function.Work()); return function;
+      Admit(function.AllocatedBytes(), 1); Step(function.Work());
+      const auto before = function.AllocatedBytes();
+      const auto* module_prefix = class_mode_ == FamilyClassMode::kRetainRoot ? modules_ : nullptr;
+      auto qualified = function.QualifyCapturePrefixes(file_, header_, index_, lookup_,
+          index_.methods[position.value], module_prefix, Remaining());
+      if (const auto* error = std::get_if<ModulePrefixError>(&qualified)) {
+        if (*error == ModulePrefixError::kResourceLimit) Fail(Error::kResourceLimit);
+        if (*error == ModulePrefixError::kWorkLimit) Fail(Error::kWorkLimit);
+        Fail(*error == ModulePrefixError::kChanged ? abc::MetadataError::kFileChanged : abc::MetadataError::kRead);
+      }
+      Admit(function.AllocatedBytes() - before, 1);
+      Step(std::get<std::uint64_t>(qualified));
+      return function;
     }
     auto read = ReadFunctionValues(file_, header_, index_, position, identity_,
         InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input,

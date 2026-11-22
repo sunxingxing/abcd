@@ -75,28 +75,26 @@ std::variant<CaptureCell, ScopeError> ExceptionScopeFacts::Rebase(
       });
   if (!entry || scope == locals.capture_scopes.begin() || (scope - 1)->cell.value != id ||
       entry >= (scope - 1)->end) {
-    // A qualified synchronous module owner proves its initializing Commit
-    // dominates every possible observer. This does not grant a Defined value
-    // or suppress any actual read/guard at this creation.
+    // The unexposed prefix proves the initializing Commit before any observer.
+    // This discharges future reads without granting a value at the creation.
     const auto& facts = locals.deferred_initializations;
     const auto found = std::lower_bound(facts.begin(), facts.end(), id,
         [](const auto& fact, auto cell) { return fact.cell.value < cell; });
-    if (domain != analysis::CaptureDomain::kDefined && locals.writes == analysis::ClosureWrites::kLanguage &&
-        id < plan.module_prefix_initializations.size() && plan.module_prefix_initializations[id] &&
-        found != facts.end() && found->cell.value == id && entry &&
-        entry >= found->begin && entry < found->end) {
-      const auto& prefix = *plan.module_prefix_initializations[id];
-      if (prefix.allocation == *plan.allocations[environment.value] && prefix.store == found->store)
-        return CaptureCell{cell};
-    }
-    // Guarded reads preserve their Hole throw; SourceAccess uses only the
-    // existing approved SourceTdz contract. Language/Defined stay strict.
+    const bool activation = found != facts.end() && found->cell.value == id && entry &&
+        entry >= found->begin && entry < found->end;
+    const auto unobserved = [&](const auto& prefixes) {
+      if (!activation || domain == analysis::CaptureDomain::kDefined ||
+          locals.writes != analysis::ClosureWrites::kLanguage || id >= prefixes.size() || !prefixes[id]) return false;
+      const auto& prefix = *prefixes[id];
+      return prefix.allocation == *plan.allocations[environment.value] && prefix.store == found->store;
+    };
+    if (unobserved(plan.module_prefix_initializations)) return CaptureCell{cell};
+    // Preserve the existing native declaration when the read can reproduce
+    // TDZ. The private prefix fills the remaining Language obligations.
     const bool guarded = domain == analysis::CaptureDomain::kGuarded ||
         (domain == analysis::CaptureDomain::kSourceAccess && source_tdz);
-    if (!deferred || !guarded) return Error::kInitialization;
-    if (found == facts.end() || found->cell.value != id || !entry ||
-        entry < found->begin || entry >= found->end) return Error::kInitialization;
-    *deferred = found->store;
+    if (deferred && guarded && activation) *deferred = found->store;
+    else if (!unobserved(plan.unexposed_initializations)) return Error::kInitialization;
   }
   // Completed Language stores do not imply a TDZ guard, immutability or a
   // frozen value. Keep Defined obligations closed until phase guard evidence.

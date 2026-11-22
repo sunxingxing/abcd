@@ -29,16 +29,18 @@ class ModuleCapturePrefix {
   const analysis::LocalCell* cells_ = nullptr;
   std::vector<std::optional<analysis::LocalAccessPlan::UnexposedInitialization>> prefixes_;
 };
-struct PhasedModuleCaptures {
+struct PhasedCapturePrefixes {
   std::vector<std::optional<analysis::LocalAccessPlan::UnexposedInitialization>> initializations;
   std::uint64_t work = 0;
   std::size_t bytes = 0;
+  bool module_publications = false;
 };
-// Qualify the original phase dominance facts against actual module/function
-// metadata. The caller retains this only in the unchanged, immutable owner.
-std::variant<PhasedModuleCaptures, ModulePrefixError> BuildPhasedModuleCaptures(
+// Qualify original phase dominance against potential observations of private
+// lexical environments. Only a qualified module entry can also publish to
+// its named module slots during the prefix.
+std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixes(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-    const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext&,
+    const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext*,
     const FilePhasedFunction&, analysis::SemanticBudget);
 }
 #endif

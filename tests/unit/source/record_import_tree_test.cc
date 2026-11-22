@@ -437,32 +437,39 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     }
     Check(std::holds_alternative<source::FilePhasedFunction>(phase_read));
     const auto& phase = std::get<source::FilePhasedFunction>(phase_read);
-    const auto phase_proof = source::BuildPhasedModuleCaptures(*file, header, index, lookup,
-        index.methods[0], context, phase, {});
-    Check(std::holds_alternative<source::PhasedModuleCaptures>(phase_proof));
-    const auto& captured = std::get<source::PhasedModuleCaptures>(phase_proof);
+    const auto phase_proof = source::BuildPhasedCapturePrefixes(*file, header, index, lookup,
+        index.methods[0], &context, phase, {});
+    Check(std::holds_alternative<source::PhasedCapturePrefixes>(phase_proof));
+    const auto& captured = std::get<source::PhasedCapturePrefixes>(phase_proof);
     const auto phase_has_proof = std::any_of(captured.initializations.begin(), captured.initializations.end(),
         [](const auto& value) { return value.has_value(); });
     Check(phase_has_proof == (mode == FixtureCase::kPublishedCapture || mode == FixtureCase::kPublishedCaptureV1));
     if (phase_has_proof) {
+      // Without qualification this module write could expose the closure
+      // before its private slot is initialized.
+      const auto private_only = source::BuildPhasedCapturePrefixes(*file, header, index, lookup,
+          index.methods[0], nullptr, phase, {});
+      const auto& private_prefixes = std::get<source::PhasedCapturePrefixes>(private_only).initializations;
+      Check(std::none_of(private_prefixes.begin(), private_prefixes.end(),
+          [](const auto& prefix) { return prefix.has_value(); }));
       analysis::SemanticBudget exact; exact.work = captured.work;
-      Check(std::holds_alternative<source::PhasedModuleCaptures>(source::BuildPhasedModuleCaptures(
-          *file, header, index, lookup, index.methods[0], context, phase, exact)));
+      Check(std::holds_alternative<source::PhasedCapturePrefixes>(source::BuildPhasedCapturePrefixes(
+          *file, header, index, lookup, index.methods[0], &context, phase, exact)));
       --exact.work;
-      Check(std::get<source::ModulePrefixError>(source::BuildPhasedModuleCaptures(
-          *file, header, index, lookup, index.methods[0], context, phase, exact)) == source::ModulePrefixError::kWorkLimit);
+      Check(std::get<source::ModulePrefixError>(source::BuildPhasedCapturePrefixes(
+          *file, header, index, lookup, index.methods[0], &context, phase, exact)) == source::ModulePrefixError::kWorkLimit);
       analysis::SemanticBudget empty; empty.bytes = 0;
-      Check(std::holds_alternative<source::ModulePrefixError>(source::BuildPhasedModuleCaptures(
-          *file, header, index, lookup, index.methods[0], context, phase, empty)));
+      Check(std::holds_alternative<source::ModulePrefixError>(source::BuildPhasedCapturePrefixes(
+          *file, header, index, lookup, index.methods[0], &context, phase, empty)));
       auto wrong = index.methods[0]; wrong.offset.value += 1;
-      const auto absent = source::BuildPhasedModuleCaptures(*file, header, index, lookup,
-          wrong, context, phase, {});
-      Check(std::get<source::PhasedModuleCaptures>(absent).initializations.empty());
+      const auto absent = source::BuildPhasedCapturePrefixes(*file, header, index, lookup,
+          wrong, &context, phase, {});
+      Check(std::get<source::PhasedCapturePrefixes>(absent).initializations.empty());
       wrong = index.methods[0];
       constexpr unsigned kFunctionKindShift = 8;
       wrong.access_flags = static_cast<std::uint32_t>(abc::FunctionKind::kConcurrent) << kFunctionKindShift;
-      Check(std::get<source::PhasedModuleCaptures>(source::BuildPhasedModuleCaptures(
-          *file, header, index, lookup, wrong, context, phase, {})).initializations.empty());
+      Check(std::get<source::PhasedCapturePrefixes>(source::BuildPhasedCapturePrefixes(
+          *file, header, index, lookup, wrong, &context, phase, {})).initializations.empty());
       if (capture_padding) std::cout << "phase capture instructions=" << capture_padding
           << " split=" << capture_split << " work=" << captured.work << " bytes=" << captured.bytes << '\n';
     }

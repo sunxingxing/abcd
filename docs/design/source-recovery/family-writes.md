@@ -54,6 +54,20 @@ order. The decoded deferred-capture fixture traverses file-family binding,
 common AST, capture/write verification, preparation and printing; its runtime
 test checks returned values and separate cell instances across calls.
 
+Phased owners use the original allocation and initializing-store Commit
+intervals already established by the exception-local analysis. One reachability
+walk from all local allocation Commits follows normal, exceptional and loop
+edges. Every potential observer reachable after an allocation must lie in the
+initializing Commit's dominance interval. Ordinary same-record function
+creation and writes to local VM storage are private. Only independently
+qualified synchronous module entries can also allow writes to their module
+slots before the initializing store. Unknown calls, publication and exits keep
+their original status as possible observers. The family capture verifier uses
+the resulting certificate from the unchanged owner and still verifies the
+actual captured cell and all transitive writes. This analysis is conservative
+about early effects from unrelated allocations. It uses one phase walk and
+logarithmic queries of the existing store and method indexes.
+
 ## Cost and Publication Boundary
 
 Phased file-family evaluation now forwards the retained `ExceptionLocals.writes`
