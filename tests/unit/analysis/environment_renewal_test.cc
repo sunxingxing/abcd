@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
 #include <iostream>
 #include <source_location>
 
@@ -29,6 +30,76 @@ T Take(std::variant<U...> v) {
   if (auto* p = std::get_if<T>(&v)) return std::move(*p);
   std::cerr << "unexpected alternative " << v.index() << '\n';
   std::abort();
+}
+void CheckFreshSeedAfterOuterBackedge() {
+  // A returning outer iteration reaches the next inner seed with the last
+  // inner generation retired. The replacement edge into the inner header
+  // still carries an active environment and must keep its original input.
+  using Op = abc::Opcode;
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](Op opcode, std::initializer_list<std::uint8_t> operands = {}) {
+    const auto start = bytes.size();
+    bytes.push_back(static_cast<std::uint8_t>(opcode));
+    bytes.insert(bytes.end(), operands);
+    return start;
+  };
+  const auto link = [&](std::size_t branch, std::size_t target) {
+    const auto delta = static_cast<std::ptrdiff_t>(target) - static_cast<std::ptrdiff_t>(branch);
+    Check(delta >= INT8_MIN && delta <= INT8_MAX);
+    bytes[branch + 1] = static_cast<std::uint8_t>(delta);
+  };
+  constexpr auto kOuterCondition = std::uint8_t{0};
+  constexpr auto kInnerCondition = std::uint8_t{1};
+  constexpr auto kSaved = std::uint8_t{2};
+  constexpr auto kSlot = std::uint8_t{0}; // depth 0, slot 0
+  const auto outer = emit(Op::kLDA_V8, {kOuterCondition});
+  const auto done = emit(Op::kJEQZ_IMM8, {0});
+  const auto seed = emit(Op::kNEWLEXENV_IMM8, {1});
+  emit(Op::kLDUNDEFINED);
+  emit(Op::kSTLEXVAR_IMM4_IMM4, {kSlot});
+  const auto inner = emit(Op::kLDA_V8, {kInnerCondition});
+  const auto leave = emit(Op::kJEQZ_IMM8, {0});
+  emit(Op::kLDLEXVAR_IMM4_IMM4, {kSlot});
+  emit(Op::kSTA_V8, {kSaved});
+  emit(Op::kPOPLEXENV);
+  const auto replacement = emit(Op::kNEWLEXENV_IMM8, {1});
+  emit(Op::kLDA_V8, {kSaved});
+  emit(Op::kSTLEXVAR_IMM4_IMM4, {kSlot});
+  link(emit(Op::kJMP_IMM8, {0}), inner);
+  link(leave, emit(Op::kPOPLEXENV));
+  link(emit(Op::kJMP_IMM8, {0}), outer);
+  link(done, emit(Op::kRETURNUNDEFINED));
+
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  abc::MethodBody body;
+  for (std::uint32_t pc = 0; pc < bytes.size();) {
+    const auto decoded = Take<abc::DecodedInstruction>(
+        abc::DecodeInstruction(std::span(bytes).subspan(pc), profile));
+    std::optional<abc::CodeOffset> target;
+    if (decoded.branch_delta)
+      target = abc::CodeOffset{static_cast<std::uint32_t>(std::int64_t(pc) + *decoded.branch_delta)};
+    body.instructions.push_back({{pc}, decoded, target});
+    pc += decoded.size;
+  }
+  constexpr auto registers = std::uint64_t{kSaved + 1};
+  const auto flow = Take<ExceptionFlow>(BuildExceptionFlow(body, profile, registers));
+  IdfQuota quota{kDefaultSemanticWork};
+  const auto ssa = Take<ExceptionSsa>(ExceptionSsa::Build(flow, registers, quota));
+  const auto proof = Take<EnvironmentRenewal>(ProveEnvironmentRenewal(
+      flow, ssa, EnvironmentRenewalResources::kExcluded));
+  const auto pc = [&](std::uint32_t node) { return flow.instructions[flow.nodes[node].instruction.value].pc.value; };
+  Check(proof.allocations.size() == 2 && proof.events.size() == 1 && proof.transfers.size() == 1);
+  Check(pc(proof.allocations.front().instruction) == seed);
+  Check(pc(proof.events.front().allocation.value) == replacement);
+  Check(proof.inputs.size() == 2);
+  for (const auto& input : proof.inputs) {
+    Check(pc(proof.tokens[input.phi.value].site) == inner);
+    Check(proof.tokens[input.value.value].kind == EnvironmentTokenKind::kAllocation);
+  }
+  Check(std::holds_alternative<EnvironmentFlow>(ProjectRenewedEnvironments(flow, ssa, proof)));
+  auto wrong = proof;
+  wrong.inputs.pop_back();
+  Check(std::holds_alternative<EnvironmentRenewalFailure>(VerifyEnvironmentRenewal(flow, ssa, wrong)));
 }
 ExceptionNodeId RestoreCommit(const ExceptionFlow& flow,
                               const EnvironmentTransfer& transfer) {
@@ -878,6 +949,7 @@ int main(int argc, char** argv) {
     }
   if (argc == 1) {
     Check(admitted >= 1 && refused == 0);
+    CheckFreshSeedAfterOuterBackedge();
     const auto fixtures = std::filesystem::path(path).parent_path();
     CheckObservableCarry(fixtures / "late-capture-O0.abc");
     CheckObservableCarry(fixtures / "late-capture-O2.abc");
