@@ -174,6 +174,9 @@ struct SemanticProofFailure {
   std::size_t allocated_bytes = 0;
   std::uint64_t work_units = 0;
   std::optional<InternalValueEvidence> internal_value;
+  // The normal route cannot express this guard's proved terminal completion.
+  // The phased reader must independently re-derive it before changing edges.
+  bool definite_named_tdz = false;
 };
 using SemanticProofResult = std::variant<SemanticProof,
                                          SemanticProofFailure>;

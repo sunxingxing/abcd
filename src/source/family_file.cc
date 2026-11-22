@@ -607,8 +607,7 @@ class FamilyReader {
     // The phase graph retains an original exceptional port even for a guard
     // which propagates to the caller. A native binding's implicit TDZ cannot
     // replace that guard once an enclosing generation uses private storage.
-    if (carried_environment || (regions && !cleanup_entry) ||
-        (owner && IsGeneratorCallable(owner->Callable()))) {
+    const auto read_phased = [&]() -> FamilyFunction {
       Require(owner != nullptr, Error::kOccurrence);
       Require(owner->Position() == position && owner->Target() == index_.methods[position.value].offset &&
           owner->Identity() == identity_, Error::kOccurrence);
@@ -643,13 +642,19 @@ class FamilyReader {
       Admit(function.AllocatedBytes() - before, 1);
       Step(std::get<std::uint64_t>(qualified));
       return function;
-    }
+    };
+    if (carried_environment || (regions && !cleanup_entry) ||
+        (owner && IsGeneratorCallable(owner->Callable()))) return read_phased();
     auto read = ReadFunctionValues(file_, header_, index_, position, identity_,
         InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input,
         cleanup_entry ? FunctionBodyMode::kCleanupEntry : FunctionBodyMode::kOriginal, inherited);
     if (auto* error = std::get_if<FunctionFileFailure>(&read)) {
       if (auto* input = std::get_if<FunctionInputFailure>(error))
         if (auto* failed = std::get_if<analysis::SemanticProofFailure>(&input->cause)) {
+          if (owner && failed->definite_named_tdz) {
+            Step(failed->work_units);
+            return read_phased();
+          }
           failed->allocated_bytes += budget_.bytes - bytes_;
           failed->work_units += budget_.work - work_;
         }

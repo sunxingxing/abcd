@@ -1678,6 +1678,12 @@ class ForestBuilder {
         Require(name && name->value < constants_.name_count, Error::kConstant);
         return Add(GlobalNameExpr{*name, operands[0], operation.operation}, origin);
       } else if constexpr (std::is_same_v<T, analysis::ValueThrow>) {
+        if (operation.kind == analysis::ThrowKind::kNamedTdz) {
+          const auto* name = std::get_if<std::shared_ptr<const NamedTdzConstant>>(&constant);
+          Require(operation.tdz_name && name && *name && (*name)->original == *operation.tdz_name,
+                  Error::kConstant);
+          return Add(NamedTdzExpr{(*name)->name}, origin);
+        }
         return analysis::ThrowsIntrinsicTypeError(operation.kind) ? Add(PatternFailureExpr{},origin) : operands[0];
       } else if constexpr (std::is_same_v<T, analysis::ValueObjectRest>) {
         throw Error::kOwnership; // Variadic Rest owns a separately admitted window.

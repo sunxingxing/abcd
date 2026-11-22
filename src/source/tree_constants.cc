@@ -69,6 +69,11 @@ class ConstantResolver {
         uses_.push_back({write->name, id, TextUse::kMember});
       else if (const auto* string = std::get_if<analysis::ValueString>(&op.operation))
         uses_.push_back({string->string, id, TextUse::kLiteral});
+      else if (const auto* thrown = std::get_if<analysis::ValueThrow>(&op.operation);
+               thrown && thrown->kind == analysis::ThrowKind::kNamedTdz) {
+        if (!thrown->tdz_name) throw Error::kGuardName;
+        uses_.push_back({*thrown->tdz_name, id, TextUse::kNamedGuard});
+      }
       else if (const auto* store = std::get_if<analysis::ValueGlobalWrite>(&op.operation))
         uses_.push_back({store->name, id, TextUse::kMember});
       else if (const auto* global = std::get_if<analysis::ValueGlobalRead>(&op.operation))
@@ -261,10 +266,12 @@ class ConstantResolver {
               guard_spelling = std::make_shared<const std::u16string>(*text);
               Admit(guard_spelling->capacity() - text->size(), sizeof(char16_t));
             }
-            const auto& guard = std::get<analysis::ValueGuard>(graph_.ops[use.operation.value].operation);
+            const auto& operation = graph_.ops[use.operation.value].operation;
+            const auto* guard = std::get_if<analysis::ValueGuard>(&operation);
+            const auto slot = guard ? *guard->name : *std::get<analysis::ValueThrow>(operation).tdz_name;
             Admit(1, sizeof(NamedTdzConstant) + kSharedOverhead);
             operations[use.operation.value] = std::make_shared<const NamedTdzConstant>(
-                NamedTdzConstant{*guard.name, *literal, guard_spelling});
+                NamedTdzConstant{slot, *literal, guard_spelling});
           } else operations[use.operation.value] = *literal;
         }
       }

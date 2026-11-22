@@ -297,7 +297,8 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
               argument_inputs.work + bound->instruction_visits + locals->work_units + initialization_work + quota.Consumed() +
                   body.instructions.size() + method.ssa.AllReads().size(),
               InternalValueEvidence{InternalReason(kinds), read.value, read.instruction, read.ordinal,
-                  method.ssa.Values()[read.value.value].origin, kinds}};
+              method.ssa.Values()[read.value.value].origin, kinds},
+              kinds == ValueKinds::Hole() && AccumulatorGuard(std::get_if<HoleGuard>(&operation))};
       }
     }
     const auto bytes = method.allocated_bytes +
