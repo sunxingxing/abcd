@@ -14,6 +14,8 @@
 #include <fstream>
 #endif
 #include "../../../src/source/for_of_evaluation.h"
+#include "../../../src/source/completion_ports.h"
+#include "../../../src/source/module_evaluation.h"
 #ifdef ABCD_TEST_FOR_OF_CELLS
 #include "../../../src/source/cell_lifetime.h"
 #endif
@@ -148,7 +150,7 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       test::Check(refused);
     };
     auto moved=flow;moved.awaits[0].pc.value+=1;stale(std::move(moved));
-    auto mode=flow;mode.awaits[0].mode_pc.value+=1;stale(std::move(mode));
+    auto bad_mode=flow;bad_mode.awaits[0].mode_pc.value+=1;stale(std::move(bad_mode));
     auto duplicate=flow;duplicate.awaits.push_back(duplicate.awaits.front());stale(std::move(duplicate));
 #endif
 
@@ -679,8 +681,46 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     std::cout<<"padding="<<padding<<" loops="<<protocol.loops.size()<<" work="<<protocol.work<<'\n';
   }catch(const Refused&){test::Check(false);}
 }
+void CheckCloseCopyCensus() {
+  ValueProgram graph;
+  graph.ops.resize(3);
+  graph.ops[0].result = ValueId{0};
+  graph.ops[1].operation = ValueCopy{};
+  graph.ops[1].result = ValueId{1};
+  graph.ops[1].normal = graph.ops[1].before_throw = LanguageEffect::kNone;
+  graph.ops[1].exceptional = ExceptionalCompletion::kImpossible;
+  graph.values.resize(2);
+  graph.values[0].origin = OpResult{{0}, {}};
+  graph.values[1].origin = OpResult{{1}, {}};
+  graph.uses.push_back({OpId{1}, OperandRole::kInput, ReadPurpose::kOperand, ValueId{0}});
+  graph.uses.push_back({OpId{2}, OperandRole::kArgument, ReadPurpose::kOperand, ValueId{0}});
+  EvaluationPlan plan;
+  plan.operations.resize(3);
+  plan.operations[1].kind = EvaluationKind::kForOfEvent;
+  auto& iteration = plan.for_of.emplace();
+  iteration.operations.resize(3);
+  iteration.operations[1] = ForOfMember{{0}, ForOfRole::kClose};
+  iteration.values.resize(2);  // The result is ordinary, e.g. a retained phi input.
+  iteration.uses.resize(2);
+  const auto census = [&] {
+    TreeCheckBudget budget({});
+    return IndexEvaluationUses(graph, plan, {}, std::vector<std::uint8_t>(3),
+                               {}, nullptr, {}, budget).front();
+  };
+  test::Check(census().multiple);
+  iteration.completion_ports = std::make_shared<CompletionPorts>();
+  auto use = census();
+  test::Check(!use.multiple && use.first == UseId{1});
+  graph.ops[1].exceptional = ExceptionalCompletion::kMayThrow;
+  test::Check(census().multiple);
+  graph.ops[1].exceptional = ExceptionalCompletion::kImpossible;
+  iteration.operations[1].reset();
+  test::Check(census().multiple);
+}
+
 int main(int argc,char**argv) {
   test::Check(argc>=2 && argc<=4);
+  CheckCloseCopyCensus();
 #ifdef ABCD_TEST_FOR_OF_DRAFT
   if(argc==4 && std::string_view(argv[3]).starts_with("--output="))draft_output=std::string_view(argv[3]).substr(std::string_view("--output=").size());
   if(argc==4 && std::string_view(argv[3])=="--private-relay") {

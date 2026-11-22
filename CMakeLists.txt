@@ -572,7 +572,8 @@ if(BUILD_TESTING)
     add_test(NAME isa_promise_copy_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/promise_copy_test.py)
     add_test(NAME isa_async_promise_copies_source_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/async_promise_copies_test.py)
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/async_promise_copies_test.py
+      --build ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME isa_statement_decision_copies_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/statement_decision_copies_test.py)
     add_test(NAME isa_captured_static_classes_source_test COMMAND ${Python3_EXECUTABLE}

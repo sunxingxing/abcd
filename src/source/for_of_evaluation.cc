@@ -311,14 +311,16 @@ bool IsForOfTransport(const ValueProgram& graph, const EvaluationPlan& plan, OpI
 }
 bool IsForOfProjectedUse(const ValueProgram& graph, const EvaluationPlan& plan, UseId id) {
   if (!plan.for_of) return false;
-  if (plan.for_of->completion_ports) return plan.for_of->uses[id.value].protocol.has_value();
+  const auto& protocol = *plan.for_of;
+  if (protocol.completion_ports && protocol.uses[id.value].protocol) return true;
   const auto* owner = std::get_if<OpId>(&graph.uses[id.value].owner);
   if (!owner || !ForOfOperation(plan, *owner)) return false;
   const auto& op = graph.ops[owner->value];
-  // Private copies have no source evaluation even after scheduling promotes
-  // their placement to kForOfEvent. A close without ports can still anchor
-  // an ordinary completion value at a physical use, such as its return.
-  return op.result && ForOfValue(plan, *op.result) &&
+  // With completion ports, ordinary uses of projected copies survive at
+  // their retained phi inputs or certified completion payloads. The raw
+  // copies themselves never add source reads. Without ports only private
+  // copies have that coverage.
+  return op.result && (protocol.completion_ports || ForOfValue(plan, *op.result)) &&
       std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op);
 }
 std::optional<EvaluationFailure> BuildForOfEvaluation(const ValueProgram& g,const ForOfEvaluationInput* i,EvaluationPlan& plan,SemanticBudget& left){
