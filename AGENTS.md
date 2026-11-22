@@ -78,6 +78,8 @@ authorized. Linked specialist contracts remain binding.
   under which an additional case can reuse the solution as written.
   For a recurring family, compare earlier fixes and check whether another
   stage still derives the same fact independently or loses it at a handoff.
+  When multiple stages need that fact, assign its proof to one analysis and
+  have downstream stages consume the same result across the handoff.
 - Reuse or extend the shared mechanism that owns the obligation. Verify the
   fix on representative cases with the same cause and on similar-looking
   cases that require different behavior. Use an independently compiled case
@@ -90,8 +92,9 @@ authorized. Linked specialist contracts remain binding.
   conditions and identify any remaining path that requires separate handling.
   If the cause is isolated, record the evidence that bounds it. Distinguish
   coverage proved at the repaired stage from end-to-end source verification.
-  Record plausible related gaps with the missing proof or representation that
-  prevents coverage.
+  Track any remaining common recovery gap separately from the verified record.
+  For each plausible related gap, name the missing proof or representation and
+  a representative case that can verify it when that gap is addressed.
   Keep the agreed record order and use targeted fixtures to test generality
   within each task.
 
