@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler] = process.argv.slice(2);
+const variants = {
+  two: `export function select(groups, make) {
+    for (const group of groups) for (const item of group) if (item) return make(item);
+  }`,
+  three: `export function select(groups, make) {
+    for (const outer of groups) for (const group of outer)
+      for (const item of group) if (item) return make(item);
+  }`,
+  copied: `export function select(groups, make) {
+    for (const group of groups) for (const item of group) {
+      if (item) {
+        const result = make(item);
+        const saved = result;
+        return saved;
+      }
+    }
+  }`,
+  protected: `export function select(groups, make) {
+    try {
+      for (const group of groups) for (const item of group) if (item) return make(item);
+    } catch (error) {
+      return error;
+    }
+  }`,
+};
+
+function trace(select, scenario, name) {
+  const events = [];
+  const failures = new Map();
+  let result;
+  let selected;
+  const make = value => {
+    events.push(['make', value]);
+    if (scenario.makeThrows) {
+      const failure = new Error('make');
+      failures.set(failure, 'make');
+      throw failure;
+    }
+    result = {value};
+    return result;
+  };
+  const wrap = (role, values, mode) => ({[Symbol.iterator]() {
+    events.push(['open', role]);
+    let index = 0;
+    const iterator = {next() {
+      assert.equal(this, iterator);
+      events.push(['next', role, index]);
+      return index < values.length ? {done: false, value: values[index++]} : {done: true};
+    }};
+    Object.defineProperty(iterator, 'return', {get() {
+      events.push(['get return', role]);
+      const fail = () => {
+        const failure = new Error(role);
+        failures.set(failure, role);
+        throw failure;
+      };
+      if (mode === 'getter') return fail();
+      if (mode === 'missing') return undefined;
+      return function () {
+        assert.equal(this, iterator);
+        events.push(['close', role]);
+        if (mode === 'call') return fail();
+        if (mode === 'primitive') return 7;
+        return {};
+      };
+    }});
+    return iterator;
+  }});
+  const groups = [wrap('earlier', [false, false], 'call'),
+    wrap('inner', scenario.noMatch ? [false] : [false, 'match', 'unused'], scenario.inner)];
+  const input = wrap('outer', name === 'three' ? [wrap('middle', groups, scenario.middle)] : groups,
+    scenario.outer);
+  let completion;
+  try {
+    selected = select(input, make);
+    completion = selected === undefined ? ['undefined'] : selected === result ? ['value', result.value]
+      : ['caught', failures.get(selected) ?? selected.name];
+  } catch (error) {
+    completion = ['throw', failures.get(error) ?? error.name];
+  }
+  return {completion, events};
+}
+
+const scratch = mkdtempSync(join(tmpdir(), 'abcd-iterator-close-return-'));
+let compared = 0;
+try {
+  for (const [name, source] of Object.entries(variants)) {
+    const input = join(scratch, name + '.js');
+    writeFileSync(input, source);
+    const expected = await import('data:text/javascript,' + encodeURIComponent(source));
+    for (const level of [0, 2]) {
+      const out = join(scratch, `${name}-O${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [out + '.abc', out, '--value-source']);
+      const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(item => item.source_status !== 2);
+      assert.equal(record.source_complete, true, `${name}/O${level}: ${JSON.stringify(record)}`);
+      const actual = await import(pathToFileURL(join(out, record.source)));
+      const modes = ['success', 'missing', 'getter', 'call', 'primitive'];
+      const middleModes = name === 'three' ? ['success', 'call'] : ['missing'];
+      for (const inner of modes) for (const outer of modes) {
+        for (const middle of middleModes) for (const makeThrows of [false, true]) {
+          const scenario = {inner, outer, middle, makeThrows};
+          assert.deepEqual(trace(actual.select, scenario, name), trace(expected.select, scenario, name),
+            `${name}/O${level} ${JSON.stringify(scenario)}`);
+          compared++;
+        }
+      }
+      const scenario = {inner: 'call', outer: 'call', middle: 'call', noMatch: true};
+      assert.deepEqual(trace(actual.select, scenario, name), trace(expected.select, scenario, name));
+      compared++;
+    }
+  }
+} finally {
+  rmSync(scratch, {recursive: true, force: true});
+}
+console.log(`${compared} nested iterator return behavior comparisons`);

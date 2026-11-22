@@ -2,6 +2,7 @@
 
 #include "loop_forest.h"
 #include "../analysis/idf_scratch.h"
+#include "../analysis/value_edits.h"
 #include "../analysis/value_phi.h"
 #include "abcd/abc/control_transfer.h"
 #include <algorithm>
@@ -37,6 +38,7 @@ struct Dependency {
   std::optional<ExceptionNodeId> first;
   std::optional<bool> boolean;
   ValueId root;
+  SsaValueId copy_root;
   bool when_false=false,when_true=true,converted=false;
 };
 std::optional<std::pair<bool,bool>> Predicate(const Dependency& d,UnaryOperator op) {
@@ -62,6 +64,11 @@ struct Continuation {
   ExceptionNodeId origin;
   std::optional<CompletionEdge> transfer;
   std::optional<ExceptionNodeId> close;
+  std::optional<SsaValueId> return_carrier;
+};
+struct ContinuationArrival {
+  CompletionEdge edge;
+  std::uint32_t order = 0;
 };
 struct CallFact {
   std::uint32_t count=0,arguments=0;
@@ -81,6 +88,7 @@ class Derivation {
         exhausted_(&q_.memory),success_(&q_.memory),value_read_(&q_.memory),value_ambiguous_(&q_.memory),calls_(&q_.memory),state_checked_(&q_.memory),
         value_stamps_(&q_.memory),guard_owner_(&q_.memory),region_offsets_(&q_.memory),region_index_(&q_.memory),
         close_guards_(&q_.memory),branch_aliases_(&q_.memory),alias_slots_(&q_.memory),boundaries_(&q_.memory),
+        continuation_arrivals_(&q_.memory),
         writes_(&q_.memory),read_offsets_(&q_.memory),phi_offsets_(&q_.memory),phi_values_(&q_.memory),
         mixed_advances_(&q_.memory),verify_(verify),replay_(replay) {
     // Dense loop/entry contexts are a resource refusal, not quadratic admitted
@@ -314,6 +322,8 @@ class Derivation {
         }
         Dependency d;d.root=ValueId{id};
         if(copy_[id])d=deps_[copy_[id]->value];
+        if(!copy_[id] || !std::holds_alternative<ValueCopy>(op->operation) || !CanErasePureOp(*op))
+          d.copy_root={id};
         if(op && std::holds_alternative<ValueCopy>(op->operation)) {
           const auto& operand=g_.uses[op->first_use.value].operand;
           if(const auto* s=std::get_if<SpecialValue>(&operand)) {
@@ -836,8 +846,14 @@ class Derivation {
     const auto stamp=Stamp();
     std::optional<ExceptionNodeId> continuation;
     auto completion_exit=exhausted;
+    if(continuation_arrivals_.empty()) {
+      q_.Step(in_.flow.nodes.size());
+      continuation_arrivals_.resize(in_.flow.nodes.size());
+    }
+    std::uint32_t order=0;
     for(;;) {
       q_.Step();q_.Require(stamps_[n.value]!=stamp,CloseEntryError::kContinuation,n);stamps_[n.value]=stamp;
+      continuation_arrivals_[n.value]={incoming,order++};
       // Derive the eventual completion through an enclosing close's bypass,
       // but cut this relation at its original entry. No enclosing effects are
       // absorbed or executed by this close. State/reference/priority of every
@@ -853,7 +869,9 @@ class Derivation {
           const auto exit=*exhausted_[next->protocol.value];
           completion_exit=Boundary(Node(exit.source).successors[exit.successor].target);
         }
-        n=GuardFor(next->read.before).bypass;continue;
+        const auto guard=GuardFor(next->read.before);
+        incoming=BypassEdge(guard);
+        n=guard.bypass;continue;
       }
       const auto& node=Node(n);const auto& instruction=Instruction(n);
       if(n==completion_exit)
@@ -861,9 +879,13 @@ class Derivation {
       if(node.phase==ExceptionPhase::kBefore) {
         if(const auto* ret=std::get_if<ReturnOperation>(&instruction.operation)) {
           CompletionPayload payload;
-          if(const auto value=Read(n,ret->value))payload=Canonical(*value);
+          std::optional<SsaValueId> carrier;
+          if(const auto value=Read(n,ret->value)) {
+            payload=Canonical(*value);
+            carrier=ReturnCarrier(*value,stamp,order);
+          }
           else q_.Require(std::get_if<SpecialValue>(&ret->value) && std::get<SpecialValue>(ret->value)==SpecialValue::kUndefined,CloseEntryError::kPayload,n);
-          return {{PendingCompletionKind::kReturn,payload,CompletionCaller{}},n,{},continuation};
+          return {{PendingCompletionKind::kReturn,payload,CompletionCaller{}},n,{},continuation,carrier};
         }
         if(const auto* thrown=std::get_if<ThrowOperation>(&instruction.operation);thrown&&thrown->kind==ThrowKind::kValue) {
           const auto value=Read(n,thrown->value);q_.Require(value.has_value(),CloseEntryError::kPayload,n);
@@ -883,6 +905,29 @@ class Derivation {
       incoming={n,0};n=next;
     }
   }
+  CompletionEdge BypassEdge(const Guard& guard) {
+    const auto& predicate=Node(guard.predicate);
+    for(std::uint8_t edge=0;edge<predicate.successor_count;++edge) {
+      q_.Step();
+      if(predicate.successors[edge].target==guard.bypass) return {guard.predicate,edge};
+    }
+    throw CloseEntryFailure{CloseEntryError::kGuard};
+  }
+  SsaValueId ReturnCarrier(SsaValueId value,std::uint32_t stamp,std::uint32_t limit) {
+    // Read the one input selected along the original bypass continuation.
+    // A phi outside that walk is state already carried into the close. Do
+    // not replace it with a merge of all arms or a recreated producer.
+    for(;;) {
+      q_.Step();
+      value=deps_[value.value].copy_root;
+      const auto* phi=std::get_if<PhiValue>(&in_.ssa.Values()[value.value].origin);
+      if(!phi || stamps_[phi->block.value]!=stamp) return value;
+      const auto arrival=continuation_arrivals_[phi->block.value];
+      if(arrival.order>=limit) return value;
+      limit=arrival.order;
+      value=IncomingValue(value,arrival.edge);
+    }
+  }
   PendingCompletion OnEntry(PendingCompletion pending, CompletionEdge edge) {
     const auto* payload = std::get_if<SsaValueId>(&pending.payload);
     if (!payload) return pending;
@@ -893,9 +938,13 @@ class Derivation {
     // The completion uses the destination phi AFTER the entry; its selected
     // operand exists on the incoming edge. Keep different incoming returns
     // distinct even when they share all of their close and return bytecode.
+    pending.payload=Canonical(IncomingValue(*payload,edge));
+    return pending;
+  }
+  SsaValueId IncomingValue(SsaValueId phi, CompletionEdge edge) {
     // RegisterSsa publishes inputs in (phi, source, successor) order.
     const auto inputs = in_.ssa.AllInputs();
-    const auto key = std::tuple{*payload, BlockId{edge.source.value}, edge.successor};
+    const auto key = std::tuple{phi, BlockId{edge.source.value}, edge.successor};
     const auto selected = std::lower_bound(inputs.begin(), inputs.end(), key,
         [&](const PhiInput& arm, const auto& wanted) {
           q_.Step();
@@ -904,12 +953,25 @@ class Derivation {
           return !from || std::tuple{from->source, from->successor} <
               std::tuple{std::get<1>(wanted), std::get<2>(wanted)};
         });
-    const auto* source = selected != inputs.end() && selected->phi == *payload
+    const auto* source = selected != inputs.end() && selected->phi == phi
         ? std::get_if<SsaEdge>(&selected->edge) : nullptr;
     q_.Require(source && source->source.value == edge.source.value && source->successor == edge.successor,
         CloseEntryError::kPayload, edge.source);
-    pending.payload = Canonical(selected->value);
-    return pending;
+    return selected->value;
+  }
+  std::optional<SsaValueId> ReturnBinding(const Continuation& completion,
+      const PendingCompletion& pending, CompletionEdge edge) const {
+    if (!completion.return_carrier || pending.payload == CompletionPayload{*completion.return_carrier})
+      return {};
+    const auto carrier = *completion.return_carrier;
+    const auto& origin = in_.ssa.Values()[carrier.value].origin;
+    if (pending.payload != CompletionPayload{Canonical(carrier)}) return {};
+    if (const auto* phi=std::get_if<PhiValue>(&origin); phi && !Dominates({phi->block.value},edge.source)) return {};
+    if (const auto* value=std::get_if<InstructionValue>(&origin); value && !Dominates({value->instruction.value},edge.source)) return {};
+    // This is the original return operand after removing only transparent
+    // copies. Its value exists before this close. Replay must still observe
+    // its identity on each exit after executing the intervening SSA writes.
+    return carrier;
   }
   void Exits(DerivedClose& close,TryId internal) {
     const auto stamp=Stamp();
@@ -1025,12 +1087,10 @@ class Derivation {
     const auto exit=iteration.exit;
     q_.Require(Dominates(success,guard.first),CloseEntryError::kExternalEntry,guard.first);
     State(region,guard,*acquisition_commit,advance);
-    std::uint8_t bypass_edge=0;
-    while(bypass_edge<Node(guard.predicate).successor_count && Node(guard.predicate).successors[bypass_edge].target!=guard.bypass)++bypass_edge;
-    q_.Require(bypass_edge<Node(guard.predicate).successor_count,CloseEntryError::kGuard);
-    const auto pending=Continue(guard.bypass,loop,exit,{guard.predicate,bypass_edge});
+    const auto bypass_edge=BypassEdge(guard);
+    const auto pending=Continue(guard.bypass,loop,exit,bypass_edge);
     DerivedClose close{region.protocol,region.read.operation,iteration,guard.predicate,guard.write,guard.storage};
-    close.guard_bypass={guard.predicate,bypass_edge};
+    close.guard_bypass=bypass_edge;
     close.continuation=pending.close;
     if(pending.pending.kind==PendingCompletionKind::kThrow) {
       const auto payload=std::get<SsaValueId>(pending.pending.payload);
@@ -1072,7 +1132,9 @@ class Derivation {
         if(!dom_.nodes[edge.source.value].begin)continue;
         q_.Require(Node(edge.source).successors[edge.successor].kind!=ExceptionArcKind::kException &&
             Dominates(success,edge.source),CloseEntryError::kExternalEntry,edge.source);
-        close.entries.push_back({{edge,OnEntry(pending.pending,edge)},pending.origin,{},pending.transfer});
+        auto completion = OnEntry(pending.pending, edge);
+        const auto binding = ReturnBinding(pending, completion, edge);
+        close.entries.push_back({{edge,std::move(completion),binding},pending.origin,{},pending.transfer});
       }
     }
     q_.Require(!close.entries.empty(),CloseEntryError::kExternalEntry,guard.first);
@@ -1114,6 +1176,7 @@ class Derivation {
   std::pmr::vector<AliasRange> branch_aliases_;
   std::pmr::vector<abc::RegisterId> alias_slots_;
   std::pmr::vector<std::optional<ExceptionNodeId>> boundaries_;
+  std::pmr::vector<ContinuationArrival> continuation_arrivals_;
   std::pmr::vector<std::optional<SsaValueId>> writes_;
   std::pmr::vector<std::uint32_t> read_offsets_,phi_offsets_;
   std::pmr::vector<SsaValueId> phi_values_;

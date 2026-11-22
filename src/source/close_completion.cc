@@ -371,9 +371,11 @@ class Proof {
       const auto first=std::lower_bound(exits.begin(),exits.end(),entry,
           [&](const CloseOutcomeLeaving& a,std::uint32_t b){q_.Step();return a.entry<b;});
       bool covered=false;std::optional<CloseObligationResult> missing;
+      const auto activation=replay_==CompletionReplay::kAllProtocols
+          ? CloseActivationProof::kCompletionPorts : CloseActivationProof::kStandalone;
       for(auto it=first;it!=exits.end() && it->entry==entry;++it) {
         q_.Step();covered=true;
-        if(const auto mismatch=ClosePriorityMismatch(pending,*it);mismatch && !missing) {
+        if(const auto mismatch=ClosePriorityMismatch(pending,*it,activation);mismatch && !missing) {
           const auto& outcome=it->outcome;
           missing=PriorityGap(c,entry,*mismatch,outcome.uncertain_at?outcome.uncertain_at:outcome.event,
               outcome.gap==CloseOutcomeGap::kNone?std::nullopt:std::optional{outcome.gap});
@@ -470,7 +472,7 @@ CloseCompletionFailure NativeCloseAdvanceFailure(const MixedIteratorAdvance& mix
   return {CloseCompletionError::kCompletion,cause.protocol,cause.read,{},cause.node,{},cause};
 }
 std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::PendingCompletion& entry,
-    const analysis::CloseOutcomeLeaving& leaving) {
+    const analysis::CloseOutcomeLeaving& leaving,CloseActivationProof activation) {
   using namespace analysis;
   if(entry.kind==PendingCompletionKind::kThrow)
     return leaving.pending==entry?std::nullopt:std::optional{ClosePriorityReason::kExpectedOriginal};
@@ -478,9 +480,13 @@ std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::Pending
   if(outcome.gap!=CloseOutcomeGap::kNone)return outcome.gap==CloseOutcomeGap::kSentinelPath?
       ClosePriorityReason::kSentinelPath:ClosePriorityReason::kOutcomeUnproved;
   switch(outcome.kind) {
-    // An already-closed normal exit needs a source continuation with no
-    // implicit close. The native for-of projection cannot provide one here.
-    case CloseOutcomeKind::kGuardBypass:return ClosePriorityReason::kGuardBypass;
+    case CloseOutcomeKind::kGuardBypass:
+      // A raw guard arm can be present before we know whether this close
+      // already ran. The full port graph rejects a reachable non-throw
+      // bypass; standalone recovery still has no such activation proof.
+      if(activation!=CloseActivationProof::kCompletionPorts || !outcome.BypassesGuard())
+        return ClosePriorityReason::kGuardBypass;
+      return leaving.pending==entry?std::nullopt:std::optional{ClosePriorityReason::kExpectedOriginal};
     case CloseOutcomeKind::kUncheckedReturn:case CloseOutcomeKind::kUnproved:
       return ClosePriorityReason::kOutcomeUnproved;
     case CloseOutcomeKind::kSuccessObject:case CloseOutcomeKind::kMissingOrNullish:

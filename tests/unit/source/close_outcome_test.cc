@@ -256,6 +256,16 @@ void PriorityTable() {
   for(const auto kind:{PendingCompletionKind::kBreak,PendingCompletionKind::kContinue,PendingCompletionKind::kReturn}) {
     PendingCompletion entry{kind,{},ExceptionNodeId{9}};
     if(kind==PendingCompletionKind::kReturn){entry.payload=SsaValueId{3};entry.target=CompletionCaller{};}
+    CloseOutcomeLeaving bypass{0,CompletionCallerExit{{12}},entry,
+        {CloseOutcomeKind::kGuardBypass,ExceptionNodeId{5},{}}};
+    Check(ClosePriorityMismatch(entry,bypass)==ClosePriorityReason::kGuardBypass);
+    Check(!ClosePriorityMismatch(entry,bypass,CloseActivationProof::kCompletionPorts));
+    bypass.pending.target=ExceptionNodeId{19};
+    Check(ClosePriorityMismatch(entry,bypass,CloseActivationProof::kCompletionPorts)==
+        ClosePriorityReason::kExpectedOriginal);
+    bypass.outcome.event.reset();
+    Check(ClosePriorityMismatch(entry,bypass,CloseActivationProof::kCompletionPorts)==
+        ClosePriorityReason::kGuardBypass);
     for(const auto outcome:{CloseOutcomeKind::kSuccessObject,CloseOutcomeKind::kMissingOrNullish,
         CloseOutcomeKind::kGetterThrow,CloseOutcomeKind::kCallThrow,CloseOutcomeKind::kPrimitiveResult}) {
       CloseOutcomeLeaving x{0,CompletionCallerExit{{12}},entry,{outcome,ExceptionNodeId{5},{}}};

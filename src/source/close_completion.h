@@ -23,8 +23,10 @@ enum class ClosePriorityReason : std::uint8_t {
 };
 // Priority-table transfer only. The outcome derivation must be verified before
 // this function can contribute to a certificate; it grants no provenance.
+enum class CloseActivationProof : std::uint8_t { kStandalone, kCompletionPorts };
 [[nodiscard]] std::optional<ClosePriorityReason> ClosePriorityMismatch(
-    const analysis::PendingCompletion&, const analysis::CloseOutcomeLeaving&);
+    const analysis::PendingCompletion&, const analysis::CloseOutcomeLeaving&,
+    CloseActivationProof = CloseActivationProof::kStandalone);
 enum class CloseOwnershipGap : std::uint8_t { kEventCoverage, kPrivateState, kRegionCoverage, kLiveOut, kUserTry, kPort, kRawFlow, kBodyIdentity, kBodyRange, kBodyDispatch, kBodyExit };
 struct CloseCompletionFailure {
   CloseCompletionError kind;
