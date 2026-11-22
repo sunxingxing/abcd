@@ -3,10 +3,13 @@
 #include "function_object.h"
 #include "receiver_cell.h"
 
+#include <algorithm>
 #include <bit>
+#include <tuple>
 #include <new>
 #include <stdexcept>
 #include "../analysis/value_edits.h"
+#include "../analysis/value_flow.h"
 #include "../analysis/value_phi.h"
 
 namespace abcd::source {
@@ -178,6 +181,96 @@ std::vector<std::optional<ValueId>> ReceiverSnapshots(
   }
   return snapshots;
 }
+// Repeated private copies of one unresolved phi/catch value can share the
+// earliest retained snapshot when its successful definition dominates the
+// later copy. The original phi/catch definition dominates both reads. Any
+// path that re-enters that definition and reaches the second read must also
+// execute the dominating copy again, so its value is from the same activation.
+std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& graph,
+    const EvaluationPlan& plan, const ValueIdentities& identities, const DominatorTree* dominators,
+    AliasQuota& quota) {
+  if (graph.phases.empty() || plan.exception_stage_domain != ExceptionStageDomain::kUniform ||
+      !plan.exceptions || !plan.phis) return {};
+  Require(plan.exceptions->staging.size() == plan.phis->copies.size(), Error::kOwnership);
+  std::vector<std::uint8_t> staged;
+  for (std::size_t i = 0; i < plan.phis->copies.size(); ++i) {
+    quota.Step();
+    if (!plan.exceptions->staging[i]) continue;
+    const auto* value = std::get_if<ValueId>(&plan.phis->copies[i].source);
+    if (!value) continue;
+    Require(value->value < graph.values.size(), Error::kOwnership);
+    if (staged.empty()) quota.Array(staged, graph.values.size());
+    staged[value->value] = 1;
+  }
+  if (staged.empty()) return {};
+  struct Copy { ValueId result; ValueId source; };
+  std::vector<Copy> copies;
+  for (const auto& op : graph.ops) {
+    quota.Step();
+    if (op.life != ValueLife::kLive || !op.result || !staged[op.result->value] ||
+        op.use_count != 1 || !std::holds_alternative<ValueCopy>(op.operation) ||
+        !CanErasePureOp(op)) continue;
+    const auto* source = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
+    if (!source || identities.canonical[op.result->value] != *source) continue;
+    const auto& definition = graph.values[source->value];
+    if (!definition.domain.IsLanguage() ||
+        (!std::holds_alternative<PhiDefinition>(definition.origin) &&
+         !std::holds_alternative<CatchDefinition>(definition.origin))) continue;
+    const auto id = std::get<OpResult>(graph.values[op.result->value].origin).op;
+    if (plan.operations[id.value].kind == EvaluationKind::kElidedPure ||
+        (ForOfOperation(plan, id) && !PayloadTransport(graph, plan, id))) continue;
+    if (copies.size() == copies.capacity()) {
+      const auto capacity = copies.empty() ? 1 : copies.size() * 2;
+      Require(capacity > copies.size() && capacity <= quota.Remaining().bytes / sizeof(Copy),
+              Error::kResourceLimit);
+      copies.reserve(capacity);
+      Require(copies.capacity() <= quota.Remaining().bytes / sizeof(Copy), Error::kResourceLimit);
+      quota.Admit(copies.capacity() * sizeof(Copy));
+    }
+    copies.push_back({*op.result, *source});
+  }
+  if (copies.size() < 2) return {};
+  DominatorTree local;
+  if (!dominators) {
+    auto checked = VerifyPhasedValueFlow(graph, quota.Remaining());
+    auto* flow = std::get_if<PhasedValueFlowProof>(&checked);
+    if (!flow) {
+      const auto error = std::get<ValueAvailabilityError>(checked);
+      throw error == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit :
+          error == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit : Error::kUnavailableValue;
+    }
+    quota.Admit(flow->allocated_bytes); quota.Step(flow->work);
+    local = std::move(flow->dominators);
+    dominators = &local;
+  }
+  const auto& order = *dominators;
+  const auto result = [&](const Copy& copy) -> const OpResult& {
+    return std::get<OpResult>(graph.values[copy.result.value].origin);
+  };
+  const auto key = [&](const Copy& copy) {
+    const auto& origin = result(copy);
+    const auto& op = graph.ops[origin.op.value];
+    return std::tuple{copy.source, order.nodes[origin.commit.value_or(op.block).value].begin, op.order, copy.result};
+  };
+  std::sort(copies.begin(), copies.end(), [&](const Copy& a, const Copy& b) {
+    quota.Step(); return key(a) < key(b);
+  });
+  std::vector<std::optional<ValueId>> retained;
+  auto first = copies.front();
+  for (const auto& copy : std::span{copies}.subspan(1)) {
+    quota.Step(); const auto& op = graph.ops[result(copy).op.value];
+    const auto& prior = graph.values[first.result.value];
+    const auto& current = graph.values[copy.result.value];
+    if (first.source != copy.source || !ValueAvailableAt(graph, order, first.result, op.block, op.order) ||
+        prior.domain.IsEmpty() || prior.domain.Join(current.domain) != current.domain) {
+      first = copy;
+      continue;
+    }
+    if (retained.empty()) quota.Array(retained, graph.values.size());
+    retained[copy.result.value] = first.result;
+  }
+  return retained;
+}
 enum class AliasVisit : std::uint8_t { kUnseen, kActive, kResolved };
 }  // namespace
 
@@ -205,7 +298,7 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
 
 std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
     const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget,
-    const CellEvaluation* literal_cells) {
+    const CellEvaluation* literal_cells, std::span<const std::optional<ValueId>> catch_snapshots) {
   try {
     Require(plan.operations.size() == graph.ops.size() &&
         plan.aliases.empty(), Error::kOwnership);
@@ -258,6 +351,16 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
       plan.aliases[i] = root;
       if(!std::holds_alternative<ValueCopyProperties>(graph.ops[result->op.value].operation))plan.operations[result->op.value].kind = EvaluationKind::kAlias;
     }
+    Require(catch_snapshots.empty() || catch_snapshots.size() == graph.values.size(), Error::kOwnership);
+    for (std::size_t i = 0; i < catch_snapshots.size(); ++i) {
+      quota.Step();
+      if (!catch_snapshots[i] || plan.aliases[i] != ValueId{static_cast<std::uint32_t>(i)}) continue;
+      const auto& origin = std::get<OpResult>(graph.values[i].origin);
+      if (plan.operations[origin.op.value].kind == EvaluationKind::kElidedPure) continue;
+      Require(catch_snapshots[i]->value < graph.values.size(), Error::kOwnership);
+      plan.aliases[i] = *catch_snapshots[i];
+      plan.operations[origin.op.value].kind = EvaluationKind::kAlias;
+    }
     // Functional-graph compression, as in value_simplify.cc. Each unresolved
     // vertex is visited once; no per-use/per-call walk down a copy chain.
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
@@ -283,13 +386,29 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 
+std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
+    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget budget) {
+  try {
+    AliasQuota quota(budget);
+    ValueIdentities computed;
+    if (!plan.cells) computed = IdentityFacts(graph, quota);
+    const auto& identities = plan.cells ? plan.cells->identities : computed;
+    auto values = DominatingSnapshots(graph, plan, identities, nullptr, quota);
+    return CatchSnapshotAliases{std::move(values), quota.Cost().work};
+  } catch (Error error) { return error; }
+    catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
-    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget) {
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
+    const analysis::DominatorTree* dominators) {
   try {
     Require(plan.aliases.size() == graph.values.size(), Error::kOwnership);
     AliasQuota quota(budget);
     const auto identities = IdentityFacts(graph, quota);
     const auto snapshots = ReceiverSnapshots(graph, plan, plan.cells ? &*plan.cells : nullptr, identities, quota);
+    std::optional<std::vector<std::optional<ValueId>>> retained;
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
       quota.Step();
       const auto root = plan.aliases[i];
@@ -312,13 +431,18 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       Require(result && (plan.operations[result->op.value].kind == EvaluationKind::kAlias || PayloadTransport(graph,plan,result->op) || std::holds_alternative<ValueCopyProperties>(graph.ops[result->op.value].operation)), Error::kOwnership);
       const auto& op = graph.ops[result->op.value];
       const auto source = AliasInput(graph, op);
-      Require(op.result == ValueId{static_cast<std::uint32_t>(i)} &&
-          ((source && plan.aliases[source->value] == root) ||
-           (identities.canonical[i] != ValueId{static_cast<std::uint32_t>(i)} &&
-            plan.aliases[identities.canonical[i].value] == root && SourceIdentityRoot(graph, root)) ||
-           (!snapshots.empty() && snapshots[result->op.value] == root)), Error::kOwnership);
+      Require(op.result == ValueId{static_cast<std::uint32_t>(i)}, Error::kOwnership);
+      if ((source && plan.aliases[source->value] == root) ||
+          (identities.canonical[i] != ValueId{static_cast<std::uint32_t>(i)} &&
+           plan.aliases[identities.canonical[i].value] == root && SourceIdentityRoot(graph, root)) ||
+          (!snapshots.empty() && snapshots[result->op.value] == root)) continue;
+      if (!retained) retained.emplace(DominatingSnapshots(graph, plan, identities, dominators, quota));
+      Require(!retained->empty() && (*retained)[i] && plan.aliases[(*retained)[i]->value] == root,
+              Error::kOwnership);
     }
     return quota.Cost().work;
   } catch (Error error) { return error; }
+    catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace abcd::source

@@ -1,8 +1,11 @@
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/phase_evaluation.h"
 #include "../../../src/source/call_plan.h"
+#include "../../../src/source/evaluation_aliases.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/exception_locals.h"
+
+#include <string_view>
 
 namespace {
 using namespace abcd;
@@ -241,8 +244,108 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
   // Include the planner's bounded retry, not just independent verification.
   return evaluation.work + std::get<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, evaluation, {})).work;
 }
+
+std::uint64_t CatchSnapshots(abc::ProfileId profile, std::uint32_t count, bool changed,
+                            bool split) {
+  const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
+  constexpr std::uint8_t kCurrent = 0, kSaved = 1, kCallee = 2, kArgument = 3;
+  constexpr std::uint8_t kFlag = 7, kFirst = 8, kSecond = 9, kPrior = 10, kOther = 11, kTarget = 12;
+  std::vector<std::uint8_t> bytes{
+      op(abc::Opcode::kLDA_V8), kFlag, op(abc::Opcode::kJEQZ_IMM8), 10,
+      op(abc::Opcode::kMOV_V8_V8), kCurrent, kFirst, op(abc::Opcode::kMOV_V8_V8), kSaved, kPrior,
+      op(abc::Opcode::kJMP_IMM8), 8,
+      op(abc::Opcode::kMOV_V8_V8), kCurrent, kSecond, op(abc::Opcode::kMOV_V8_V8), kSaved, kOther};
+  const auto read = [&](std::uint8_t name) {
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kTarget,
+        op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, name, 0});
+  };
+  const auto save = [&](std::uint8_t source) {
+    bytes.insert(bytes.end(), {op(abc::Opcode::kMOV_V8_V8), kSaved, source});
+  };
+  const auto begin = static_cast<std::uint32_t>(bytes.size());
+  read(0); // A throw here observes the first phi before either snapshot.
+  const auto first = static_cast<std::uint32_t>(bytes.size());
+  save(kCurrent);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    read(1);
+    save(kCurrent);
+  }
+  if (split) bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
+  read(2);
+  bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kCallee});
+  const auto last = static_cast<std::uint32_t>(bytes.size());
+  save(changed ? kSecond : kCurrent);
+  read(3);
+  bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument, op(abc::Opcode::kLDA_V8), kCallee,
+      op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8), 0, kTarget, kArgument, op(abc::Opcode::kRETURN)});
+  const auto end = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kSaved, op(abc::Opcode::kRETURN)});
+  auto body = test::Body(bytes);
+  abc::TryRegion region;
+  region.offset = {begin}; region.length = end - begin; region.handler_count = 1;
+  abc::CatchHandler handler;
+  handler.offset = {end}; handler.length = 3;
+  body.tries.push_back(region); body.handlers.push_back(handler);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 9, {true, true, false, true}));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
+  IdfQuota ssa_work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+  std::vector<EntryValueFact> entries;
+  for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
+    const auto& value = ssa.Values()[i];
+    const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+    if (reg && reg->value >= frame.locals && std::holds_alternative<MethodEntry>(value.origin))
+      entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
+  }
+  const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  IdfQuota value_work{kDefaultSemanticWork};
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
+      value_work, {}, PendingExceptionValues::kLanguage));
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
+  const PhasedValueInput input{flow, ssa, env, values, proof, frame};
+  const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
+  const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
+  const auto result_at = [&](std::uint32_t pc) {
+    for (const auto& item : graph.ops)
+      if (graph.origins[item.origin.value].pc.value == pc) return *item.result;
+    std::abort();
+  };
+  const auto initial = result_at(first);
+  const auto final = result_at(last);
+  test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
+  test::Check((evaluation.aliases[initial.value] == evaluation.aliases[final.value]) == !changed);
+  test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)) == !changed);
+  const auto work = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
+  auto forged = evaluation;
+  if (changed) {
+    forged.aliases[final.value] = evaluation.aliases[initial.value];
+  } else {
+    // These copies have equal inputs, but keeping the later assignment
+    // cannot serve the handler when the first property access throws.
+    for (auto& root : forged.aliases)
+      if (root == initial) root = final;
+    forged.operations[std::get<OpResult>(graph.values[initial.value].origin).op.value].kind = EvaluationKind::kAlias;
+    forged.operations[std::get<OpResult>(graph.values[final.value].origin).op.value].kind = EvaluationKind::kRoot;
+  }
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationAliases(graph, forged, {})));
+  return work + evaluation.work;
+}
 }  // namespace
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view{argv[1]} == "--catch-snapshots") {
+    for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
+                               abc::ProfileId::kDynamic1301}) {
+      CatchSnapshots(profile, 1, false, false);
+      CatchSnapshots(profile, 1, false, true);
+      CatchSnapshots(profile, 1, true, false);
+    }
+    const auto work = CatchSnapshots(abc::ProfileId::kDynamic1206, 200, false, false);
+    const auto adjacent = CatchSnapshots(abc::ProfileId::kDynamic1206, 201, false, true);
+    const auto scaled = CatchSnapshots(abc::ProfileId::kDynamic1206, 400, false, false);
+    test::Check(adjacent < work * 2 && scaled < adjacent * 3);
+    return 0;
+  }
+  test::Check(argc == 1);
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                             abc::ProfileId::kDynamic1301}) {
     Run(1, profile, Corridor::kLexical);
