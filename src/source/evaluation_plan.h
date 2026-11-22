@@ -247,6 +247,8 @@ struct EvaluationPlan {
   // Ascending execution roots whose final-ownership trees were composed across
   // committed selections (phase_composition.h). Each is independently re-proved.
   std::vector<analysis::OpId> phase_compositions;
+  // Subset of roots whose composition replays already sealed operand routes.
+  std::vector<analysis::OpId> phase_reference_replays;
   std::vector<LogicalReferenceRoute> logical_reference_routes;
   // Original operand sites whose saved producer moves into a straight-line
   // member argument together with a verified native literal.

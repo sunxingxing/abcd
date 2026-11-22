@@ -925,6 +925,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           ComposePhaseExpressions(graph, plan, selection_budget);
         }
         BuildComposedSelectionOperands(graph, plan, selection_budget);
+        if (ComposeNestedPhaseReferences(graph, plan, selection_budget))
+          BuildComposedSelectionOperands(graph, plan, selection_budget);
         try {
           plan.exception_emission = BuildExceptionCopyEmission(graph, plan, selection_budget);
         } catch (Error error) {
@@ -1019,6 +1021,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             sizeof(std::optional<analysis::UseId>) +
         plan.phase_prefixes.capacity() * sizeof(std::optional<analysis::OpId>) +
         (plan.phase_compositions.capacity() +
+         plan.phase_reference_replays.capacity() +
          plan.checked_compositions.capacity()) *
             sizeof(analysis::OpId) +
         plan.phase_transports.capacity() *
