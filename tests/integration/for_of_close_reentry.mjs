@@ -4,8 +4,9 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {checkReentry} from './for_of_close_reentry_oracle.mjs';
 
-const [structure, compiler] = process.argv.slice(2);
+const [structure, compiler, disassembler] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-close-reentry-'));
 const cases = [
   {name: 'inner-return', body: 'try { if (choose(x)) return saved; } catch (error) { report(x, error); }'},
@@ -26,11 +27,17 @@ try {
     }`;
     const input = join(directory, name + '.js');
     writeFileSync(input, code);
+    const source = disassembler && (await import('data:text/javascript,' + encodeURIComponent(code))).Example;
     for (const level of [0, 2]) {
       const output = join(directory, `${name}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         '--target-api-version=18', `--opt-level=${level}`, `--output=${abc}`, input]);
+      if (disassembler) {
+        const assembly = output + '.pa';
+        execFileSync(disassembler, ['--verbose', abc, assembly]);
+        checkReentry(readFileSync(assembly, 'utf8'), source.run, name, level);
+      }
       execFileSync(structure, [abc, output, '--value-source']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(entry => entry.source_status !== 2);
