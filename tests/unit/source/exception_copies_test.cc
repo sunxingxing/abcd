@@ -665,6 +665,64 @@ void MixedPlacements() {
   auto wrong = copies; wrong.flow = PhiFlow::kNormal;
   test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph, wrong)) == PhiCopyError::kFlow);
 }
+void ProjectedLoopCopies() {
+  using enum abc::Opcode;
+  const auto op=[](abc::Opcode code){return static_cast<std::uint8_t>(code);};
+  // Distinct entry values, a header at PC 4, and a two-location swap on its
+  // backedge. Only the source projection eliminates the three physical moves.
+  const auto body=test::Body({op(kMOV_V4_V4),0x60,op(kMOV_V4_V4),0x71,
+      op(kLDA_V8),8,op(kJEQZ_IMM8),10,
+      op(kMOV_V4_V4),0x02,op(kMOV_V4_V4),0x10,op(kMOV_V4_V4),0x21,
+      op(kJMP_IMM8),246,op(kLDA_V8),0,op(kRETURN)});
+  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,6,{}));
+  const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1206,
+      frame.registers,{}, {}, &frame));
+  IdfQuota work{kDefaultSemanticWork};
+  const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers,work));
+  std::vector<EntryValueFact> entries;
+  for(std::uint32_t i=0;i<ssa.Values().size();++i) {
+    const auto& value=ssa.Values()[i];
+    const auto* reg=std::get_if<abc::RegisterId>(&value.slot);
+    if(std::holds_alternative<MethodEntry>(value.origin) && reg && reg->value>=frame.locals)
+      entries.push_back({{i},ValueKinds::Language()});
+  }
+  const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,work));
+  const auto proof=std::get<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values));
+  const auto graph=std::get<ValueProgram>(ImportPhasedValues({flow,ssa,env,values,proof,frame}));
+  std::vector<ForOfUseDisposition> coverage(graph.uses.size());
+  unsigned projected=0;
+  for(std::size_t i=0;i<graph.uses.size();++i) {
+    const auto& use=graph.uses[i];
+    if(use.role!=OperandRole::kPhiInput)continue;
+    auto operand=use.operand;
+    while(const auto* value=std::get_if<ValueId>(&operand)) {
+      const auto* result=std::get_if<OpResult>(&graph.values[value->value].origin);
+      if(!result)break;
+      const auto& copy=graph.ops[result->op.value];
+      const auto pc=graph.origins[copy.origin.value].pc.value;
+      if(pc<8 || pc>=14)break;
+      test::Check(std::holds_alternative<ValueCopy>(copy.operation));
+      coverage[i].transport_source=copy.first_use;
+      operand=graph.uses[copy.first_use.value].operand;
+    }
+    projected+=coverage[i].transport_source.has_value();
+  }
+  test::Check(projected==2);
+  const auto raw=std::get<PhiCopies>(BuildPhasedPhiCopies(graph));
+  const auto source=std::get<PhiCopies>(BuildPhasedPhiCopies(graph,{},PhiDomain::kLanguage,nullptr,coverage));
+  test::Check(source.inputs==raw.inputs && source.bundles.size()==raw.bundles.size());
+  std::size_t cycles=0;
+  for(std::size_t b=0;b<source.bundles.size();++b)if(source.bundles[b].schedule.temporaries) {
+    ++cycles;
+    test::Check(raw.bundles[b].schedule.temporaries==0 && source.bundles[b].schedule.temporaries==1);
+    auto changed=source;
+    changed.bundles[b].schedule=raw.bundles[b].schedule;
+    test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph,changed,{},coverage))==PhiCopyError::kSchedule);
+  }
+  test::Check(cycles==1);
+  test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph,source))==PhiCopyError::kInput);
+}
 }  // namespace
 int main(int argc, char** argv) {
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
@@ -679,6 +737,7 @@ int main(int argc, char** argv) {
     Decoded(profile, ThrowingSite::kCall, emit_results ? &std::cout : nullptr, true);
   }
   MixedPlacements();
+  ProjectedLoopCopies();
   std::uint64_t prior = 0;
   for (const std::uint32_t count : {0U, 1U, 200U, 201U, 400U, 800U}) {
     const auto work = SnapshotContents(count);

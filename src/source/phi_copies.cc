@@ -50,7 +50,9 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
       budget.Step();
       const auto& use = graph.uses[result.inputs[i].value];
       if (i == 0 || !SameIncoming(*use.incoming, *graph.uses[result.inputs[i - 1].value].incoming)) ++bundles;
-      result.copies.push_back({std::get<analysis::ValueId>(use.owner), use.operand});
+      // Schedule the actual source locations before eliminating self copies or
+      // breaking cycles. inputs[i] still owns the original SSA occurrence.
+      result.copies.push_back({std::get<analysis::ValueId>(use.owner), PhiCopySource(graph, result.inputs[i], for_of)});
     }
     budget.Reserve(result.bundles, bundles);
     std::size_t schedule_bytes = 0;

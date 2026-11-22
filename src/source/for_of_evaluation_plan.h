@@ -14,6 +14,9 @@ struct ForOfEvaluationInput {
 };
 struct ForOfUseDisposition {
   std::optional<IteratorProtocolId> protocol;
+  // Retained phi input. The original use still names its incoming edge; this
+  // occurrence supplies its value through erased, verified register copies.
+  std::optional<analysis::UseId> transport_source;
   bool operator==(const ForOfUseDisposition&) const = default;
 };
 struct ForOfNativeOutput {
