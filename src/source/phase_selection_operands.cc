@@ -732,7 +732,7 @@ class OperandSelections {
     if (plan_.literal_arm_inputs.empty() || !plan_.literal_arm_inputs[root.value]) return root;
     if (literal_throwers_.empty()) {
       budget_.Array(literal_throwers_, graph_.ops.size());
-      const auto events = BuildLiteralEventView(graph_, *plan_.literals, budget_);
+      const auto events = BuildLiteralEventView(graph_, plan_, budget_);
       for (const auto& event : events.events) {
         budget_.Step();
         if (event && event->exception_exit && plan_.literal_arm_inputs[event->allocation.value])

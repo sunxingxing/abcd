@@ -51,7 +51,7 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
   }
   std::optional<LiteralEventView> literal_events;
   if (!evaluation.literal_arm_inputs.empty() || ArrayInitializations(evaluation))
-    literal_events = BuildLiteralEventView(graph, *evaluation.literals, budget);
+    literal_events = BuildLiteralEventView(graph, evaluation, budget);
   // tail is absent for a bare arm: the branch edge enters the join directly.
   struct Arm { std::optional<WorkBlockId> tail; EdgeId edge; SelectionOperand value; ValueId merged;
                std::optional<std::size_t> child = {}; std::size_t leaves = 1; };
@@ -245,7 +245,13 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
           if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
               IsForOfTransport(graph, evaluation, id) || IsForInTransport(graph, evaluation, id) ||
               std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) continue;
-          const auto root = roots[id.value];
+          auto root = roots[id.value];
+          if (kind == EvaluationKind::kCellGuard && evaluation.cells) {
+            if (const auto input = InitializedCellGuardInput(graph, *evaluation.cells, id)) {
+              const auto& read = std::get<OpResult>(graph.values[input->value].origin);
+              root = roots[read.op.value];
+            }
+          }
           if (root != branch && !(composed && predicate_roots[id.value] == branch) && !owns_condition(root, branch) &&
               (!composed || prefix_owner.empty() || prefix_owner[root.value] != branch)) return false;
         }

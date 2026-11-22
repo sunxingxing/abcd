@@ -133,7 +133,10 @@ authorized. Linked specialist contracts remain binding.
      the record is fixed.
 - Keep the agreed record order. Do the review within the current repair, and
   use targeted fixtures to exercise related cases together. Carry forward any
-  open questions with the evidence needed to resolve them.
+  open questions with the evidence needed to resolve them. When handing off an
+  unresolved issue, record the current answer to each of the four questions and
+  name the specific variant or recovery consumer still to verify. Reuse that
+  record when work resumes or the same obligation fails in another record.
 
 ## 2. Performance
 - Entire decompiler process peak memory must not exceed 1,000,000,000 bytes

@@ -19,7 +19,7 @@ bool ControlOnly(const ValueOp& op) {
 LiteralArmIndex::LiteralArmIndex(const ValueProgram& graph, const EvaluationPlan& plan,
     TreeCheckBudget& budget) : graph_(graph), plan_(plan), budget_(budget) {
   if (!plan.literals) throw LiteralEventError::kCorrespondence;
-  view_ = BuildLiteralEventView(graph, *plan.literals, budget);
+  view_ = BuildLiteralEventView(graph, plan, budget);
   const auto accept_flow = [&](auto checked) {
     if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
       if (*error == ValueAvailabilityError::kResourceLimit)
@@ -47,7 +47,7 @@ LiteralArmIndex::LiteralArmIndex(const ValueProgram& graph, const EvaluationPlan
   budget.Array(cursor_, graph.ops.size()); budget.Array(external_, graph.ops.size());
   budget.Array(escaped_, graph.ops.size()); budget.Array(cached_, graph.ops.size());
   budget.Array(prefix_, graph.blocks.size() + 2); budget.Array(blocks_, graph.blocks.size() + 1);
-  budget.Array(incoming_, graph.blocks.size()); budget.Array(indegree_, graph.blocks.size());
+  budget.Array(indegree_, graph.blocks.size());
   budget.Array(queue_, graph.blocks.size());
   if (!graph.phases.empty()) {
     phase_budget_.emplace(budget.Remaining());
@@ -79,10 +79,6 @@ LiteralArmIndex::LiteralArmIndex(const ValueProgram& graph, const EvaluationPlan
     budget.Step(); if (view_.events[i])
       members_[cursor_[view_.events[i]->allocation.value]++] = OpId{static_cast<std::uint32_t>(i)};
   }
-  for (const auto& edge : graph.edges) {
-    budget.Step();
-    if (edge.kind != FlowEdgeKind::kException) ++incoming_[edge.target.value];
-  }
   // The only external observation must be this original phi edge. LiteralPlan
   // separately proves nested use identities, no escape and definition order.
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
@@ -107,18 +103,23 @@ LiteralArmIndex::LiteralArmIndex(const ValueProgram& graph, const EvaluationPlan
 LiteralArmResult LiteralArmIndex::Prove(EdgeId entry, UseId phi) {
   budget_.Step();
   if (entry.value >= graph_.edges.size() || phi.value >= graph_.uses.size()) return LiteralArmError::kCorrespondence;
+  if (graph_.edges[entry.value].kind == FlowEdgeKind::kException) return LiteralArmError::kCorrespondence;
   const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[phi.value].operand);
   const auto* value = std::get_if<ValueId>(&operand);
   const auto* origin = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
   if (!origin || !counts_[origin->op.value]) return LiteralArmError::kCoverage;
   const auto root = origin->op;
   if (escaped_[root.value] || external_[root.value] != phi) return LiteralArmError::kEscape;
-  // A root has one source occurrence. A second boundary is not a second proof
-  // of that occurrence; reject instead of rescanning an overlapping region.
+  // One source occurrence has one entry block. Parallel predecessors reuse
+  // the block's proof while keeping the original edge for the caller.
   if (cached_[root.value]) {
     const auto* old = std::get_if<LiteralArmView>(&*cached_[root.value]);
-    if (old && old->entry != entry) return LiteralArmError::kCorrespondence;
-    return *cached_[root.value];
+    if (!old) return *cached_[root.value];
+    if (graph_.edges[old->entry.value].target != graph_.edges[entry.value].target)
+      return LiteralArmError::kCorrespondence;
+    auto proof = *old;
+    proof.entry = entry;
+    return proof;
   }
   auto result = Derive(root, entry, phi); cached_[root.value] = result; return result;
 }
@@ -135,7 +136,9 @@ LiteralArmResult LiteralArmIndex::Derive(OpId root, EdgeId entry, UseId phi) {
   const auto inside = [&](WorkBlockId block) {
     return dominators_.Dominates({start.value}, {block.value});
   };
-  if (!range.begin || incoming_[start.value] != 1 || !inside(tail) || inside(join)) return LiteralArmError::kCoverage;
+  // Incoming predicates may share one entry block. Dominance seals every
+  // interior block and the caller still proves which predicates enter it.
+  if (!range.begin || !inside(tail) || inside(join)) return LiteralArmError::kCoverage;
   if (prefix_[range.end] - prefix_[range.begin] != counts_[root.value]) return LiteralArmError::kCoverage;
   std::optional<OpId> thrower;
   for (auto i = first_[root.value]; i < first_[root.value + 1]; ++i) {
@@ -166,7 +169,10 @@ LiteralArmResult LiteralArmIndex::Derive(OpId root, EdgeId entry, UseId phi) {
     if (!block.edge_count) return LiteralArmError::kCoverage;
     for (std::uint32_t e = 0; e < block.edge_count; ++e) {
       budget_.Step(); const EdgeId id{block.first_edge.value + e}; const auto& edge = graph_.edges[id.value];
-      if (edge.kind == FlowEdgeKind::kException) continue;
+      if (edge.kind == FlowEdgeKind::kException) {
+        if (inside(edge.target)) return LiteralArmError::kCatchState;
+        continue;
+      }
       if (inside(edge.target)) ++indegree_[edge.target.value];
       else if (id != *exit) return LiteralArmError::kCoverage;
     }
@@ -178,8 +184,10 @@ LiteralArmResult LiteralArmIndex::Derive(OpId root, EdgeId entry, UseId phi) {
   while (begin < end) {
     budget_.Step(); const auto& block = graph_.blocks[queue_[begin++].value];
     for (std::uint32_t e = 0; e < block.edge_count; ++e) {
-      budget_.Step(); const auto target = graph_.edges[block.first_edge.value + e].target;
-      if (inside(target) && --indegree_[target.value] == 0) queue_[end++] = target;
+      budget_.Step();
+      const auto& edge = graph_.edges[block.first_edge.value + e];
+      if (edge.kind != FlowEdgeKind::kException && inside(edge.target) &&
+          --indegree_[edge.target.value] == 0) queue_[end++] = edge.target;
     }
   }
   if (end != range.end - range.begin) return LiteralArmError::kOrder;

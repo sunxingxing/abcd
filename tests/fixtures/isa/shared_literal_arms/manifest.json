@@ -1,0 +1,130 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "oracle_dependencies": [
+    {
+      "path": "tests/fixtures/isa/shared_literal_arms/dependency.js",
+      "sha256": "ba8f62024b19281df7af9ae148dbece3a95a01edf1ae880c7e887323d2bb284e"
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/shared_literal_arms/O0.abc",
+      "source": "tests/fixtures/isa/shared_literal_arms/source.js",
+      "sha256": "6ee9683782114c06b0a483605df36880e9132eb5874e283f8156c9cf401b5962",
+      "source_sha256": "76ece3ecad0ab126266d880cd4845a592c0acc488aba9488f63e01e9e30a5fe8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=shared_literal_arms",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/shared_literal_arms/O0.abc",
+        "tests/fixtures/isa/shared_literal_arms/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/shared_literal_arms/O2.abc",
+      "source": "tests/fixtures/isa/shared_literal_arms/source.js",
+      "sha256": "27f598a31cd295ab06d4046a3b5d0b7f1c167e9b0dfc7423071e2084d611a9d9",
+      "source_sha256": "76ece3ecad0ab126266d880cd4845a592c0acc488aba9488f63e01e9e30a5fe8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=shared_literal_arms",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/shared_literal_arms/O2.abc",
+        "tests/fixtures/isa/shared_literal_arms/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/shared_literal_arms/O0-three-paths.abc",
+      "source": "tests/fixtures/isa/shared_literal_arms/three_paths.js",
+      "sha256": "5245736ac3dc6866daeb0f2e6cfa564cfda7faa87ecd3d067e107d4fb4bd70fa",
+      "source_sha256": "2456133f7c903258eb66e8fe7a19510647b983fb2f58530c064901ca102ac062",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=shared_literal_arms",
+        "--source-file=three_paths.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/shared_literal_arms/O0-three-paths.abc",
+        "tests/fixtures/isa/shared_literal_arms/three_paths.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::EvaluationError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationObligation",
+            "value": 11
+          },
+          {
+            "domain": "abcd::source::LiteralError",
+            "value": 2
+          },
+          {
+            "domain": "abcd::source::EvaluationInputCheck",
+            "value": 8
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "evaluation": {
+          "input_check": 8,
+          "location": {
+            "block": 76,
+            "method": 510,
+            "operation": 38,
+            "pc": 117,
+            "working_pc": 93
+          },
+          "obligation": 11,
+          "placement": 1,
+          "plan_cause": {
+            "domain": "LiteralError",
+            "value": 2
+          },
+          "temporary": 0
+        },
+        "method": 510,
+        "pc": 117,
+        "reason": "tree_stage",
+        "working_pc": 93
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/shared_literal_arms/O2-three-paths.abc",
+      "source": "tests/fixtures/isa/shared_literal_arms/three_paths.js",
+      "sha256": "fb379a52a822c8aa3fcb6b6159f096d598b86d9392875174be5a5649c284784e",
+      "source_sha256": "2456133f7c903258eb66e8fe7a19510647b983fb2f58530c064901ca102ac062",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=shared_literal_arms",
+        "--source-file=three_paths.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/shared_literal_arms/O2-three-paths.abc",
+        "tests/fixtures/isa/shared_literal_arms/three_paths.js"
+      ]
+    }
+  ]
+}

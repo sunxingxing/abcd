@@ -41,7 +41,7 @@ class LiteralArmIndex {
   std::vector<std::size_t> counts_, prefix_, first_, cursor_;
   std::vector<analysis::OpId> members_;
   std::vector<analysis::WorkBlockId> blocks_, queue_;
-  std::vector<std::uint32_t> incoming_, indegree_;
+  std::vector<std::uint32_t> indegree_;
   std::vector<std::optional<analysis::UseId>> external_;
   std::vector<std::uint8_t> escaped_;
   std::vector<std::optional<LiteralArmResult>> cached_;

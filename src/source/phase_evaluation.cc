@@ -68,7 +68,7 @@ class ExpressionCatches {
     }
     if (!native) return;
     TreeCheckBudget census(budget.Remaining());
-    const auto events = BuildLiteralEventView(graph, *plan.literals, census);
+    const auto events = BuildLiteralEventView(graph, plan, census);
     budget.Charge(census.Bytes(), census.Work());
     for (const auto& event : events.events) {
       budget.Step();
