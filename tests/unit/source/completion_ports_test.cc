@@ -161,6 +161,21 @@ int main(int argc, char** argv) {
         std::cerr<<"member read="<<r.read.value<<" role="<<unsigned(m.role)<<'\n';
     }
     auto ports = Take<CompletionPorts>(std::move(derived));
+    if (argc == 1) {
+      // The first fixture's abrupt close can call return normally and
+      // immediately rethrow the incoming error without checking the result.
+      bool executed = false;
+      for (const auto& route : ports.qualified) {
+        for (auto i = route.first; i < route.first + route.count; ++i) {
+          const auto& leaving = ports.exits[ports.transitions[i].exit].original;
+          if (leaving.outcome.kind != CloseOutcomeKind::kUncheckedReturn) continue;
+          Check(route.executes && leaving.outcome.event.has_value() && !leaving.outcome.exception);
+          Check(leaving.pending == ports.entries[route.entry].original.pending);
+          executed = true;
+        }
+      }
+      Check(executed);
+    }
     std::cout << "method=" << method.offset.value << " entries=" << ports.entries.size()
               << " exits=" << ports.exits.size() << " resumes=" << ports.resumes.size()
               << " work=" << ports.work << " bytes=" << ports.allocated_bytes << " nodes=" << flow.nodes.size()

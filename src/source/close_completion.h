@@ -19,7 +19,7 @@ enum class CloseCompletionError : std::uint8_t {
 };
 enum class ClosePriorityReason : std::uint8_t {
   kOutcomeUnproved, kSentinelPath, kExpectedOriginal, kExpectedCloseError,
-  kExpectedTypeError, kMissingExit
+  kExpectedTypeError, kMissingExit, kGuardBypass
 };
 // Priority-table transfer only. The outcome derivation must be verified before
 // this function can contribute to a certificate; it grants no provenance.

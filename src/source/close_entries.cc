@@ -1007,6 +1007,7 @@ class Derivation {
     q_.Require(bypass_edge<Node(guard.predicate).successor_count,CloseEntryError::kGuard);
     const auto pending=Continue(guard.bypass,loop,exit,{guard.predicate,bypass_edge});
     DerivedClose close{region.protocol,region.read.operation,iteration,guard.predicate,guard.write,guard.storage};
+    close.guard_bypass={guard.predicate,bypass_edge};
     close.continuation=pending.close;
     if(pending.pending.kind==PendingCompletionKind::kThrow) {
       const auto payload=std::get<SsaValueId>(pending.pending.payload);
@@ -1135,7 +1136,8 @@ std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::Meth
     const auto& a=expected.closes[i];const auto& b=supplied.closes[i];
     if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
     if(a.protocol!=b.protocol || a.read!=b.read || a.iteration!=b.iteration || a.predicate!=b.predicate ||
-        a.state_write!=b.state_write || a.continuation!=b.continuation || a.precision!=b.precision || a.entries.size()!=b.entries.size() || a.exits.size()!=b.exits.size() ||
+        a.state_write!=b.state_write || a.state_slot!=b.state_slot || a.guard_bypass!=b.guard_bypass ||
+        a.continuation!=b.continuation || a.precision!=b.precision || a.entries.size()!=b.entries.size() || a.exits.size()!=b.exits.size() ||
         a.relation.arrivals.size()!=b.relation.arrivals.size() || a.relation.leaving.size()!=b.relation.leaving.size())
       return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
     for(std::size_t e=0;e<a.exits.size();++e) {
