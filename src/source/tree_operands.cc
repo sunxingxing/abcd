@@ -25,6 +25,7 @@
 #include "integer_nan.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
+#include "named_tdz.h"
 #include "native_arguments.h"
 #include "original_flow.h"
 #include "phase_evaluation.h"
@@ -602,6 +603,11 @@ class OperandCheck {
           for(std::uint32_t k=0;k<operation.keys;++k){budget_.Step();InputAt(k+1,tree_.arguments[rest.keys.first+k]);}
         } else if constexpr (std::is_same_v<T, analysis::ValueThrow>) {
           if(analysis::ThrowsIntrinsicTypeError(operation.kind)){Node<PatternFailureExpr>(expression);original_.operations[i].intrinsic_expression=expression;}
+          else if (operation.kind == analysis::ThrowKind::kNamedTdz) {
+            RequireMeaning(operation.tdz_name && !VerifyNamedTdzExpression(
+                graph_, current_, constants_, tree_, expression, *operation.tdz_name), Error::kConstant);
+            original_.operations[i].intrinsic_expression = expression;
+          }
           else InputAt(0,expression);
         } else if constexpr (std::is_same_v<T, analysis::ValueSuperCheck>) {
           RequireMeaning(

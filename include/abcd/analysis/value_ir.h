@@ -147,7 +147,11 @@ struct ValuePropertyRead { PropertyLookup lookup = PropertyLookup::kObject; bool
 struct ValueBranch { UnaryOperator predicate; bool operator==(const ValueBranch&) const = default; };
 struct ValueJump { bool operator==(const ValueJump&) const = default; };
 struct ValueReturn { bool operator==(const ValueReturn&) const = default; };
-struct ValueThrow { ThrowKind kind = ThrowKind::kValue; bool operator==(const ValueThrow&) const = default; };
+struct ValueThrow {
+  ThrowKind kind = ThrowKind::kValue;
+  std::optional<abc::PoolIndex> tdz_name = {};
+  bool operator==(const ValueThrow&) const = default;
+};
 struct ValueNop { bool operator==(const ValueNop&) const = default; };
 struct ValueDebugger { bool operator==(const ValueDebugger&) const = default; };
 struct ValueThisProperty { ThisPropertyKind kind; std::optional<abc::PoolIndex> name; bool operator==(const ValueThisProperty&) const = default; };

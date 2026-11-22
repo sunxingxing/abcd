@@ -108,6 +108,47 @@ class PhaseBudget {
  private:
   analysis::SemanticBudget initial_, remaining_;
 };
+// Prove completion on the original phase graph. The value solver follows
+// register copies and all reachable phi inputs. It gets no language, capture
+// or pending-exception premises for this proof.
+bool RefineNamedTdz(analysis::ExceptionFlow& flow, const analysis::ExceptionSsa& ssa,
+    PhaseBudget& quota) {
+  using namespace analysis;
+  auto budget = quota.Remaining();
+  if (ssa.AllocatedBytes() > budget.bytes) throw Error::kResourceLimit;
+  budget.bytes -= ssa.AllocatedBytes();
+  IdfQuota work{budget.work};
+  const auto facts = PhaseResult<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      flow, ssa, {}, work, {budget.bytes}), Error::kValues);
+  quota.Step(work.Consumed());
+  bool changed = false;
+  for (const auto& read : ssa.AllReads()) {
+    quota.Step();
+    if (facts.Facts()[read.value.value] != ValueKinds::Hole()) continue;
+    auto& before = flow.nodes[read.instruction.value];
+    auto& instruction = flow.instructions[before.instruction.value];
+    const auto* operation = std::get_if<HoleGuard>(&instruction.operation);
+    if (!AccumulatorGuard(operation)) continue;
+    if (read.ordinal != 0 || before.phase != ExceptionPhase::kBefore ||
+        !before.exception || before.exception->completion != ExceptionalCompletion::kMayThrow ||
+        before.successor_count != (before.exception->target ? 2U : 1U) ||
+        before.successors[0].kind != ExceptionArcKind::kNormal ||
+        flow.nodes[before.successors[0].target.value].phase != ExceptionPhase::kCommit ||
+        flow.nodes[before.successors[0].target.value].instruction != before.instruction)
+      throw Error::kInput;
+    const auto name = std::get<HoleNameSlot>(operation->name).slot;
+    instruction.operation = ThrowOperation{SpecialValue::kUndefined, ThrowKind::kNamedTdz, name};
+    instruction.effects.normal_registers = {};
+    instruction.effects.normal = LanguageEffect::kNone;
+    instruction.effects.exceptional = before.exception->completion = ExceptionalCompletion::kAlwaysThrow;
+    // Preserve the original handler and pending exception; remove only the
+    // proven impossible success edge. The caller rebuilds SSA before reuse.
+    --before.successor_count;
+    if (before.successor_count) before.successors[0] = before.successors[1];
+    changed = true;
+  }
+  return changed;
+}
 // Delegated analysis scratch is destroyed on return. Transfer only its live
 // result buffers into the owner ledger; peak_bytes includes exclusive scratch
 // grants and must never be mistaken for retained storage.
@@ -261,8 +302,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     }
     quota.Admit(std::get<ExceptionFlow>(flow_result).allocated_bytes);
     auto lifted = std::get<ExceptionFlow>(std::move(flow_result));
+    bool hole_marker = false, named_guard = false;
     for(std::size_t i=0;i<lifted.instructions.size();++i) {
       quota.Step();const auto& instruction=lifted.instructions[i];
+      hole_marker |= std::holds_alternative<LoadHole>(instruction.operation);
+      named_guard |= AccumulatorGuard(std::get_if<HoleGuard>(&instruction.operation));
       if(const auto* load=std::get_if<ModuleLoad>(&instruction.operation);load&&load->space==ModuleSpace::kExternal&&(load->domain==ModuleDomain::kSendable||context.ModuleDomain()==ModuleDomain::kSendable)) {
         if(SendableOutput(context.Identity().contract)!=SendableOutputPolicy::kArkDirectiveV1)
           return PhasedFlowFailure{Error::kInput,SemanticFailure{SemanticError::kUnsupportedInstruction,instruction.pc},context.Target(),source_pcs.empty()?instruction.pc:source_pcs[i],instruction.pc};
@@ -273,14 +317,23 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       if (i && source_pcs[i] <= source_pcs[i - 1]) return Error::kInput;
       lifted.instructions[i].origin = source_pcs[i];
     }
+    quota.Step(lifted.work_units);
+    const auto build_ssa = [&] {
+      IdfQuota work{quota.Remaining().work};
+      auto result = PhaseResult<ExceptionSsa>(ExceptionSsa::Build(lifted, frame.registers,
+          work, {quota.Remaining().bytes}), Error::kSsa);
+      quota.Step(work.Consumed());
+      return result;
+    };
+    std::optional<ExceptionSsa> ssa_value{build_ssa()};
+    if (hole_marker && named_guard && RefineNamedTdz(lifted, *ssa_value, quota)) {
+      ssa_value.reset();
+      ssa_value.emplace(build_ssa());
+    }
     auto flow_owner = quota.Shared<const ExceptionFlow>(std::move(lifted));
     const auto& flow = *flow_owner;
-    quota.Step(flow.work_units);
-    IdfQuota ssa_work{quota.Remaining().work};
-    auto ssa_value = PhaseResult<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers,
-        ssa_work, {quota.Remaining().bytes}), Error::kSsa);
-    quota.Admit(ssa_value.AllocatedBytes()); quota.Step(ssa_work.Consumed());
-    auto ssa_owner = quota.Shared<const ExceptionSsa>(std::move(ssa_value));
+    quota.Admit(ssa_value->AllocatedBytes());
+    auto ssa_owner = quota.Shared<const ExceptionSsa>(std::move(*ssa_value));
     const auto& ssa = *ssa_owner;
     auto environment_result =
         AnalyzeExceptionEnvironments(flow, {quota.Remaining().bytes});

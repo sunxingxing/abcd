@@ -140,7 +140,7 @@ ValueOperation Operation(const SemanticOperation& operation) {
     } else if constexpr (std::is_same_v<T, ReturnOperation>) {
       return ValueReturn{};
     } else if constexpr (std::is_same_v<T, ThrowOperation>) {
-      return ValueThrow{op.kind};
+      return ValueThrow{op.kind, op.tdz_name};
     } else if constexpr (std::is_same_v<T, ConcurrentNotification>) {
       return ValueConcurrentNotification{op.owner};
     } else if constexpr (std::is_same_v<T, NoOperation>) {

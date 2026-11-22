@@ -97,9 +97,14 @@ NormalFlow ReadFlow(const ValueProgram& graph, FlowQuota& quota,
       const auto& op = graph.ops[index];
       Require(op.block.value == b && op.order == order, Error::kInvalidGraph);
       if (op.life != ValueLife::kLive) continue;
-      if (std::holds_alternative<ValueThrow>(op.operation))
+      if (const auto* thrown = std::get_if<ValueThrow>(&op.operation)) {
         Require(op.exceptional == ExceptionalCompletion::kAlwaysThrow && !op.result &&
-            op.use_count == (std::get<ValueThrow>(op.operation).kind==ThrowKind::kValue ? 1U : 0U), Error::kInvalidTerminator);
+            op.use_count == (thrown->kind == ThrowKind::kValue ? 1U : 0U), Error::kInvalidTerminator);
+        const bool tdz = thrown->kind == ThrowKind::kNamedTdz;
+        Require(thrown->tdz_name.has_value() == tdz && (!tdz || (phased &&
+            op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kGuard)),
+            Error::kInvalidTerminator);
+      }
       if (last) {
         const auto& prior = graph.ops[last->value];
         Require(!std::holds_alternative<ValueReturn>(prior.operation) &&

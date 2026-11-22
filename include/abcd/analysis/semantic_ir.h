@@ -106,14 +106,14 @@ struct ReturnOperation {
 // kIntrinsicTypeError: pinned THROW_CONSTASSIGNMENT / THROW_NOTEXISTS create a
 // fresh realm TypeError (runtime_stubs-inl.h RuntimeThrowConstAssignment,
 // ThrowThrowNotExists); no user code runs and the message is not preserved.
-enum class ThrowKind : std::uint8_t { kValue, kPatternNonCoercible, kIntrinsicTypeError };
-// Both non-value kinds throw an intrinsic TypeError object.
+enum class ThrowKind : std::uint8_t { kValue, kPatternNonCoercible, kIntrinsicTypeError, kNamedTdz };
 constexpr bool ThrowsIntrinsicTypeError(ThrowKind kind) {
   return kind == ThrowKind::kPatternNonCoercible || kind == ThrowKind::kIntrinsicTypeError;
 }
 struct ThrowOperation {
   ScalarValue value;
   ThrowKind kind = ThrowKind::kValue;
+  std::optional<abc::PoolIndex> tdz_name = {};
 };
 struct NoOperation {};
 // Pinned DEBUGGER notifies the debugger without assigning accumulator state.
