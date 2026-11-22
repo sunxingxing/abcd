@@ -353,7 +353,7 @@ class Composition {
       // Reference, not only an argument of that Reference. Canonical use
       // identity (including the explicit receiver) and the same ordered/catch
       // equations above prove the native base read is evaluated once.
-      if (property && checked) {
+      if (property && checked && (!transitive_ || mode == Mode::kVerify || seed_[consumer.value])) {
         const auto placement = Placement(*property);
         repaired |= placement.kind == EvaluationKind::kInline && placement.consumer == op.first_use;
       }
@@ -409,9 +409,12 @@ class Composition {
           }
         }
       }
-      if (valid_[i] && (fresh_[i] || suffix) && (!transitive_ || seed_[i]) &&
-          (checked_mode_ ? checked_tree_[i] && repaired_[i] :
-           (selection_[i] || (transitive_ && RecoveredReference(id)))) && StatementRoot(id)) { roots.push_back(id); continue; }
+      // An inline Reference may be consumed by a comparison, another
+      // operand, or a phi input. Publish its verified execution root where
+      // the propagated repair is owned, even when that root is not a call.
+      const bool owns_repair = checked_mode_ ? checked_tree_[i] && repaired_[i] :
+          (!transitive_ || seed_[i]) && (selection_[i] || (transitive_ && RecoveredReference(id)));
+      if (valid_[i] && (fresh_[i] || suffix) && owns_repair && StatementRoot(id)) { roots.push_back(id); continue; }
       Withdraw(id);
     }
     if (pending) {

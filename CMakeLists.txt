@@ -1467,6 +1467,10 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/definite_tdz.mjs $<TARGET_FILE:abc_structure>
       "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/definite_tdz/source.js)
+    add_test(NAME checked_reference_root_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/checked_reference_root.mjs $<TARGET_FILE:abc_structure>
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/checked_reference_root/source.js)
   endif()
   add_executable(carried_slot_test tests/unit/source/carried_slot_test.cc)
   target_link_libraries(carried_slot_test PRIVATE abcd_source)
