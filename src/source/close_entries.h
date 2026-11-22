@@ -56,6 +56,7 @@ struct DerivedClose {
   std::vector<analysis::CompletionExit> exits;
   analysis::CompletionRelation relation;
   CloseEntryPrecision precision = CloseEntryPrecision::kConservativeSentinelValues;
+  analysis::CompletionEdge guard_bypass{};
 };
 struct CloseEntries {
   std::vector<DerivedClose> closes;

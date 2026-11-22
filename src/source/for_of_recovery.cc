@@ -189,9 +189,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     Close(f,close,budget);
   }
   // Resolve original completion cuts backwards through the acyclic port
-  // graph. An unobserved Throw transport performs ZERO native close events;
-  // this is checked from the independently replayed outcome, never from a
-  // handler interval or from its being compiler-generated.
+  // graph. A proved guard bypass performs zero native close events. The
+  // independently replayed original edge qualifies that Throw transport.
   std::pmr::vector<std::optional<FlowPoint>> routes(&scratch);
   const auto terminal=[&](const PendingCompletion& pending)->FlowPoint {
     Need(pending.kind==PendingCompletionKind::kThrow);
@@ -222,7 +221,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       for(auto p=route.first;p<route.first+route.count;++p) {
         budget.Step();const auto& transition=certificate->transitions[p];Need(transition.exit<certificate->exits.size());
         const auto& exit=certificate->exits[transition.exit];Need(exit.entry==route.entry);
-        Need(exit.original.outcome.kind==CloseOutcomeKind::kUnproved && exit.original.outcome.gap==CloseOutcomeGap::kNotObserved && exit.original.pending==entry.original.pending);
+        Need(exit.original.outcome.BypassesGuard() && exit.original.pending==entry.original.pending);
         std::optional<FlowPoint> target;
         if(transition.next){Need(*transition.next<routes.size());target=routes[*transition.next];Need(target);}
         else target=terminal(exit.original.pending);
@@ -260,8 +259,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         const auto transition=std::lower_bound(first_transition,last_transition,exit_id,
             [&](const auto& item,auto value){budget.Step();return item.exit<value;});
         if(transition==last_transition || transition->exit!=exit_id) {
-          Need(out.outcome.kind==CloseOutcomeKind::kUnproved && out.outcome.gap==CloseOutcomeGap::kNotObserved);
-          continue; // Certified false guard arm has no read/call/check event.
+          Need(out.outcome.BypassesGuard());
+          continue; // The already-closed arm has no read/call/check event.
         }
         const auto target=transition->next?routes[*transition->next]:std::optional{terminal(out.pending)};
         Need(target && *target==loop.thrown);
@@ -285,6 +284,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       case CloseOutcomeKind::kSuccessObject:case CloseOutcomeKind::kMissingOrNullish:Need(out.pending==port.pending);break;
       case CloseOutcomeKind::kGetterThrow:case CloseOutcomeKind::kCallThrow:Need(out.outcome.exception&&out.pending.kind==PendingCompletionKind::kThrow&&out.pending.payload==*out.outcome.exception);break;
       case CloseOutcomeKind::kPrimitiveResult:Need(out.pending.kind==PendingCompletionKind::kThrow);break;
+      case CloseOutcomeKind::kGuardBypass:case CloseOutcomeKind::kUncheckedReturn:
       case CloseOutcomeKind::kUnproved:Need(false);
     }
   }

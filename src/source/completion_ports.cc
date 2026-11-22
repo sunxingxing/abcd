@@ -98,11 +98,11 @@ void Qualify(CompletionPorts& out,std::size_t protocols,Quota& q) {
     out.qualified[at].first=static_cast<std::uint32_t>(out.transitions.size());
     for(auto p=out.first_exit[route.entry];p<out.first_exit[route.entry+1];++p) {
       q.Step();const auto& exit=out.exits[p];const auto& outcome=exit.original.outcome;
-      const bool observed=outcome.kind!=CloseOutcomeKind::kUnproved;
-      if(!observed)Need(outcome.gap==CloseOutcomeGap::kNotObserved,Error::kActivation);
-      if(observed!=route.executes)continue;
-      if(!observed)Need(outcome.gap==CloseOutcomeGap::kNotObserved &&
-          exit.original.pending==entry.original.pending,Error::kActivation);
+      const bool bypass=outcome.BypassesGuard();
+      Need(bypass || (outcome.kind!=CloseOutcomeKind::kUnproved && outcome.kind!=CloseOutcomeKind::kGuardBypass),
+          Error::kActivation);
+      if(bypass==route.executes)continue;
+      if(bypass)Need(exit.original.pending==entry.original.pending,Error::kActivation);
       std::optional<std::uint32_t> next;
       if(exit.next_entry)next=state(*exit.next_entry,closed);
       Need(out.transitions.size()<UINT32_MAX,Error::kResourceLimit);

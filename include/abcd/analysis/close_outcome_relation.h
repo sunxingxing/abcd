@@ -6,7 +6,8 @@
 
 namespace abcd::analysis {
 enum class CloseOutcomeKind : std::uint8_t {
-  kUnproved, kSuccessObject, kMissingOrNullish, kGetterThrow, kCallThrow, kPrimitiveResult
+  kUnproved, kSuccessObject, kMissingOrNullish, kGetterThrow, kCallThrow, kPrimitiveResult,
+  kGuardBypass, kUncheckedReturn
 };
 enum class CloseOutcomeGap : std::uint8_t {
   kNone, kNotObserved, kOtherException, kRepeatedEvent, kUnprovedResult, kSentinelPath
@@ -17,11 +18,18 @@ struct CloseOutcome {
   std::optional<CompletionPayload> exception;
   CloseOutcomeGap gap = CloseOutcomeGap::kNone;
   std::optional<ExceptionNodeId> uncertain_at;
+  [[nodiscard]] bool BypassesGuard() const {
+    return kind == CloseOutcomeKind::kGuardBypass && gap == CloseOutcomeGap::kNone &&
+        event.has_value() && !exception;
+  }
   auto operator<=>(const CloseOutcome&) const = default;
 };
 struct CloseOutcomeQuery {
   ExceptionNodeId read, call; // Original Before identities, not source expressions.
   ExternalExceptionPolicy exceptions = ExternalExceptionPolicy::kPinnedRuntime;
+  // The caller proves the guard's state. Replay proves which entry-qualified
+  // paths actually traverse this original arm before any read or call.
+  std::optional<CompletionEdge> guard_bypass;
   bool operator==(const CloseOutcomeQuery&) const = default;
 };
 struct CloseOutcomeLeaving {

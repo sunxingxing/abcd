@@ -97,6 +97,45 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     auto analyzed=AnalyzeCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits);
     Check(std::holds_alternative<CloseOutcomeRelation>(analyzed));
     const auto& relation=std::get<CloseOutcomeRelation>(analyzed);
+    if(method.offset.value==423 && mutation==Mutation::kNone &&
+        flow.instructions[flow.nodes[read.value].instruction.value].pc.value==271+padding) {
+      const auto& guard=flow.nodes[c.predicate.value];
+      Check(guard.successor_count==2);
+      const auto bypass=std::find_if(guard.successors.begin(),
+          guard.successors.begin()+guard.successor_count,
+          [](const auto& edge){return edge.kind==ExceptionArcKind::kTaken;});
+      Check(bypass!=guard.successors.begin()+guard.successor_count);
+      const CloseOutcomeQuery guarded{read,*call,ExternalExceptionPolicy::kPinnedRuntime,
+          CompletionEdge{c.predicate,static_cast<std::uint8_t>(bypass-guard.successors.begin())}};
+      Check(c.guard_bypass==guarded.guard_bypass);
+      const auto replay=AnalyzeCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,
+          guarded,incoming,c.exits);
+      Check(std::holds_alternative<CloseOutcomeRelation>(replay));
+      const auto& observed=std::get<CloseOutcomeRelation>(replay);
+      const auto skipped=std::find_if(observed.leaving.begin(),observed.leaving.end(),
+          [](const auto& exit){return exit.outcome.kind==CloseOutcomeKind::kGuardBypass;});
+      Check(skipped!=observed.leaving.end());
+      Check(skipped->outcome.gap==CloseOutcomeGap::kNone && skipped->outcome.event==c.predicate &&
+          !skipped->outcome.exception && skipped->pending==incoming[skipped->entry].pending);
+      Check(std::holds_alternative<CompletionRelationCost>(VerifyCloseOutcomeRelation(body,
+          file.header.profile,frame.registers,flow,ssa,guarded,incoming,c.exits,observed)));
+      auto wrong_arm=guarded;
+      wrong_arm.guard_bypass->successor=static_cast<std::uint8_t>(1-guarded.guard_bypass->successor);
+      Check(std::holds_alternative<CompletionRelationFailure>(VerifyCloseOutcomeRelation(body,
+          file.header.profile,frame.registers,flow,ssa,wrong_arm,incoming,c.exits,observed)));
+      auto wrong_entries=derived;
+      wrong_entries.closes[&c-derived.closes.data()].guard_bypass=*wrong_arm.guard_bypass;
+      Check(std::get<CloseEntryFailure>(VerifyCloseEntries(body,file.header.profile,graph,input,
+          regions,keys,scan,wrong_entries)).kind==CloseEntryError::kCorrespondence);
+      auto nonbranch=guarded;
+      nonbranch.guard_bypass=CompletionEdge{read,0};
+      Check(std::get<CompletionRelationFailure>(AnalyzeCloseOutcomeRelation(body,file.header.profile,
+          frame.registers,flow,ssa,nonbranch,incoming,c.exits)).kind==CompletionRelationError::kInput);
+      const PendingCompletion pending_return{PendingCompletionKind::kReturn,SsaValueId{3},CompletionCaller{}};
+      auto nonthrow=*skipped;
+      nonthrow.pending=pending_return;
+      Check(ClosePriorityMismatch(pending_return,nonthrow)==ClosePriorityReason::kGuardBypass);
+    }
     if(!padding && mutation==Mutation::kNone) {
       // Entry order cannot turn a path-local fact into an all-state proof.
       auto reversed=incoming;std::reverse(reversed.begin(),reversed.end());
@@ -107,11 +146,13 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     if(incoming.front().pending.kind!=PendingCompletionKind::kThrow)Check(!relation.comparisons.empty());
     const auto verified=VerifyCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits,relation);
     Check(std::holds_alternative<CompletionRelationCost>(verified));
-    std::array<bool,6> kinds{};
+    constexpr auto kNativeKinds=static_cast<unsigned>(CloseOutcomeKind::kPrimitiveResult);
+    std::array<bool,kNativeKinds+1> kinds{};
     std::vector<CompletionLeaving> projection;
     bool sentinel=false;
     for(const auto& x:relation.leaving) {
-      kinds[static_cast<unsigned>(x.outcome.kind)]=true;
+      const auto kind=static_cast<unsigned>(x.outcome.kind);
+      if(kind<kinds.size())kinds[kind]=true;
       sentinel|=x.outcome.gap==CloseOutcomeGap::kSentinelPath;
       projection.push_back({x.entry,x.exit,x.pending});
       if(x.outcome.kind==CloseOutcomeKind::kGetterThrow || x.outcome.kind==CloseOutcomeKind::kCallThrow ||

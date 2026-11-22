@@ -201,6 +201,15 @@ template<bool Outcomes> class Relation {
           !std::holds_alternative<NamedRead>(flow_.instructions[read.instruction.value].operation) ||
           !std::holds_alternative<ReceiverCall>(flow_.instructions[call.instruction.value].operation))
         Fail(CompletionRelationError::kInput);
+      if (const auto bypass = query_.guard_bypass) {
+        (void)Edge(CompletionExit{*bypass});
+        const auto& branch = flow_.nodes[bypass->source.value];
+        const auto kind = branch.successors[bypass->successor].kind;
+        if (branch.phase != ExceptionPhase::kCommit ||
+            !std::holds_alternative<BranchOperation>(flow_.instructions[branch.instruction.value].operation) ||
+            (kind != ExceptionArcKind::kTaken && kind != ExceptionArcKind::kFallthrough))
+          Fail(CompletionRelationError::kInput, bypass->source);
+      }
     }
   }
   CompletionRelationCost Verify(const Result& supplied) {
@@ -253,7 +262,9 @@ template<bool Outcomes> class Relation {
         root=values_.Set(root,base,value);root=values_.Set(root,*entry.binding,value);
       }
       const auto arc=Edge(CompletionExit{entry.edge});
-      Arrive({arc.first,e,root},arc.second);
+      State initial{arc.first,e,root};
+      if constexpr(Outcomes) ObserveGuardBypass(initial,CompletionExit{entry.edge});
+      Arrive(initial,arc.second);
     }
     std::size_t cursor=0;
     while(reverse ? !queue_.empty() : cursor<queue_.size()) {
@@ -303,7 +314,9 @@ template<bool Outcomes> class Relation {
         }
         State next_state=state;
         if constexpr(Outcomes) {
-          if(reverse)ObserveByEdge(next_state,exit);else Observe(next_state,exit);
+          if (!ObserveGuardBypass(next_state,exit)) {
+            if(reverse)ObserveByEdge(next_state,exit);else Observe(next_state,exit);
+          }
         }
         if(exits_.contains(exit)) {
           auto pending=entries_[state.entry].pending;
@@ -323,6 +336,12 @@ template<bool Outcomes> class Relation {
           CheckPending(pending);
           if constexpr(Outcomes) {
             auto outcome=next_state.trace.outcome;
+            const auto& incoming = entries_[state.entry].pending;
+            // A successful return call on an abrupt close can discard its
+            // result. The original Throw still leaves, but the call ran.
+            if (next_state.trace.stage == OutcomeStage::kCalled &&
+                incoming.kind == PendingCompletionKind::kThrow && pending == incoming)
+              outcome = {CloseOutcomeKind::kUncheckedReturn,query_.call};
             if(next_state.trace.sentinel) {
               outcome.gap=CloseOutcomeGap::kSentinelPath;outcome.uncertain_at=next_state.trace.sentinel;
             }
@@ -612,6 +631,19 @@ template<bool Outcomes> class Relation {
   void Unproved(State& state,CloseOutcomeGap gap,ExceptionNodeId event) requires(Outcomes) {
     state.trace.stage=OutcomeStage::kUnproved;
     state.trace.outcome={CloseOutcomeKind::kUnproved,event,{},gap};
+  }
+  bool ObserveGuardBypass(State& state,const CompletionExit& exit) requires(Outcomes) {
+    const auto* edge = std::get_if<CompletionEdge>(&exit);
+    if (!edge || !query_.guard_bypass || *edge != *query_.guard_bypass) return false;
+    auto& trace = state.trace;
+    if (trace.stage == OutcomeStage::kUnproved) return true;
+    if (trace.stage != OutcomeStage::kEntry) {
+      Unproved(state,CloseOutcomeGap::kRepeatedEvent,edge->source);
+      return true;
+    }
+    trace.stage = OutcomeStage::kFinished;
+    trace.outcome = {CloseOutcomeKind::kGuardBypass,edge->source};
+    return true;
   }
   void Observe(State& state,const CompletionExit& exit) requires(Outcomes) {
     const auto node=*raw_to_flow_[state.node];const auto& original=flow_.nodes[node.value];

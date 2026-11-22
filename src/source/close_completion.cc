@@ -310,7 +310,7 @@ class Proof {
     std::pmr::vector<CompletionEntry> incoming(&q_.memory);
     for(const auto& e:c.entries){q_.Step();incoming.push_back(e.entry);}
     const CloseOutcomeQuery query{g_.phases[g_.ops[c.read.value].block.value].input,
-        g_.phases[g_.ops[r.call->value].block.value].input,ExternalExceptionNoHole(contract_)};
+        g_.phases[g_.ops[r.call->value].block.value].input,ExternalExceptionNoHole(contract_),c.guard_bypass};
     auto result=AnalyzeCloseOutcomeRelation(body_,profile_,in_.frame.registers,in_.flow,in_.ssa,
         query,incoming,c.exits,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_});
     if(const auto* f=std::get_if<CompletionRelationFailure>(&result))
@@ -448,7 +448,11 @@ std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::Pending
   if(outcome.gap!=CloseOutcomeGap::kNone)return outcome.gap==CloseOutcomeGap::kSentinelPath?
       ClosePriorityReason::kSentinelPath:ClosePriorityReason::kOutcomeUnproved;
   switch(outcome.kind) {
-    case CloseOutcomeKind::kUnproved:return ClosePriorityReason::kOutcomeUnproved;
+    // An already-closed normal exit needs a source continuation with no
+    // implicit close. The native for-of projection cannot provide one here.
+    case CloseOutcomeKind::kGuardBypass:return ClosePriorityReason::kGuardBypass;
+    case CloseOutcomeKind::kUncheckedReturn:case CloseOutcomeKind::kUnproved:
+      return ClosePriorityReason::kOutcomeUnproved;
     case CloseOutcomeKind::kSuccessObject:case CloseOutcomeKind::kMissingOrNullish:
       return leaving.pending==entry?std::nullopt:std::optional{ClosePriorityReason::kExpectedOriginal};
     case CloseOutcomeKind::kGetterThrow:case CloseOutcomeKind::kCallThrow:
