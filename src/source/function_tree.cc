@@ -307,9 +307,8 @@ class TreeBuilder {
     tree_.parameter_form = syntax_.parameter_form;
     tree_.constructor_form = constants_.implicit_constructor ? ConstructorForm::kImplicit : ConstructorForm::kExplicit;
     if (!constants_.receiver_guards.empty()) {
-      Require(!exceptions_ || (constants_.phased_derived &&
-          tree_.callable == CallableKind::kDerivedConstructor),
-          Error::kOwnership);
+      if (exceptions_ && tree_.callable == CallableKind::kDerivedConstructor)
+        Require(constants_.phased_derived, Error::kOwnership);
       Admit(constants_.receiver_guards.size(), sizeof(analysis::OpId));
       tree_.receiver_guards.assign(constants_.receiver_guards.begin(), constants_.receiver_guards.end());
       for (std::size_t i = 0; i < tree_.receiver_guards.size(); ++i) {

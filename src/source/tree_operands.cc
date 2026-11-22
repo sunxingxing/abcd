@@ -255,6 +255,10 @@ class OperandCheck {
     }
     const auto* phased_derived = constants_.phased_derived;
     const auto* phase = constants_.class_creator.Phase();
+    if (!graph_.phases.empty() && !tree_.receiver_guards.empty())
+      RequireMeaning(phase && &phase->Phases().Graph() == &graph_ &&
+          tree_.identity == phase->Phases().Identity() && tree_.method == phase->Phases().Target(),
+          Error::kOperand);
     if (!graph_.phases.empty() && tree_.callable == CallableKind::kDerivedConstructor) {
       RequireMeaning(phase && phased_derived && phased_derived->Matches(*phase, graph_) &&
           tree_.identity == phase->Phases().Identity() && tree_.method == phase->Phases().Target() &&

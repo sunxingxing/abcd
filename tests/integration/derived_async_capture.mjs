@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler] = process.argv.slice(2);
+const directory = mkdtempSync(join(tmpdir(), 'abcd-derived-async-capture-'));
+const base = `
+export class Base {
+  constructor(record, value) {
+    record.push('super', value);
+    if (value < 0) throw record[0];
+    this.value = value;
+  }
+}
+`;
+const source = (body, state = '') => `${base}
+export class Derived extends Base {
+  constructor(record, schedule, value) {
+    super(record, value);
+    ${state}
+    this.install = async () => { ${body} };
+    record.push('installed', this.value);
+  }
+}
+`;
+
+function compile(name, level, code) {
+  const input = join(directory, `${name}.js`);
+  const output = join(directory, `${name}-O${level}`);
+  const abc = `${output}.abc`;
+  writeFileSync(input, code);
+  execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=12',
+    `--opt-level=${level}`, `--output=${abc}`, input]);
+  execFileSync(engine, [abc, output, '--value-source']);
+  const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+  const row = manifest.records.find(entry => entry.source_status !== 2);
+  assert.ok(row, `${name}-O${level} has no source result`);
+  return {row, output};
+}
+
+async function observe(Derived, value, reject) {
+  const marker = new Error('marker');
+  const log = [marker];
+  let result;
+  try {
+    const receiver = new Derived(log, () => {
+      log.push('schedule');
+      return reject ? Promise.reject(marker) : Promise.resolve();
+    }, value);
+    const invoke = receiver.install;
+    const pending = invoke();
+    log.push('suspended');
+    result = await pending;
+    if (typeof result === 'function') result = result();
+  } catch (error) {
+    assert.equal(error, marker);
+    result = 'original error';
+  }
+  return {log: log.slice(1), result};
+}
+
+try {
+  let comparisons = 0;
+  for (const [name, body] of [
+    ['await', 'await schedule(); return this.value;'],
+    ['nested', 'const load = async () => { await schedule(); return this.value; }; return await load();'],
+    ['private', 'const result = this.value; await schedule(); return () => result;'],
+    ['caught', 'try { await schedule(); } catch (error) { record.push(error === record[0]); } return this.value;'],
+  ]) {
+    const code = source(body);
+    const {Derived: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    for (const level of [0, 2]) {
+      const {row, output} = compile(name, level, code);
+      assert.ok(row.source_complete, `${name}-O${level} ${JSON.stringify(row.source_failure)}`);
+      const {Derived: recovered} = await import(pathToFileURL(join(output, row.source)));
+      for (const value of [-1, 0, 7]) for (const reject of [false, true]) {
+        assert.deepEqual(await observe(recovered, value, reject), await observe(original, value, reject),
+          `${name}-O${level} value=${value} reject=${reject}`);
+        comparisons++;
+      }
+    }
+  }
+  for (const [name, body] of [
+    ['writable', 'await schedule(); state = this.value; return state;'],
+    ['writable-in-handler', 'try { await schedule(); } catch (_) { state = this.value; } return state;'],
+    ['writable-in-descendant', 'await schedule(); return () => { state = this.value; return state; };'],
+  ]) {
+    for (const level of [0, 2]) {
+      const {row} = compile(name, level, source(body, 'let state = 0;'));
+      assert.equal(row.source_status, 3, `${name}-O${level} must retain unproved captured writes`);
+      assert.equal(row.source_failure?.causes[0].domain, 'abcd::source::DerivedProjectionError');
+    }
+  }
+  console.log(`Derived async captures: ${comparisons} behavior comparisons passed`);
+} finally {
+  rmSync(directory, {recursive: true, force: true});
+}

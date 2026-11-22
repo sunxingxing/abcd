@@ -5,6 +5,9 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+
+#include "abcd/analysis/coroutine.h"
+#include "capture_flow.h"
 #include "semantic_lifter.h"
 
 namespace abcd::analysis {
@@ -18,12 +21,33 @@ ExceptionNodeId Commit(std::size_t instruction) {
   return {static_cast<std::uint32_t>(instruction * kInstructionPhases + 1)};
 }
 SemanticFailure Resource() { return {SemanticError::kResourceLimit, {}}; }
+enum class FlowUse { kSource, kCapture };
+
+std::optional<SemanticInstruction> ObserveCoroutine(
+    const abc::BodyInstruction& site, std::uint64_t frame_size) {
+  const auto coroutine = LiftCoroutineInstruction(site.decoded, frame_size);
+  if (std::holds_alternative<CoroutineError>(coroutine)) return {};
+  const auto lifted = LiftRegisterEffect(site.decoded, frame_size);
+  const auto* registers = std::get_if<RegisterEffect>(&lifted);
+  if (!registers) return {};
+  SemanticEffects effects{*registers};
+  if (const auto* transfer = std::get_if<CoroutineTransfer>(&coroutine)) {
+    effects.exceptional = ExceptionalCompletion::kMayThrow;
+    if (transfer->kind == CoroutineTransferKind::kSuspend) {
+      // The result delivered to the caller is not a write in the saved
+      // frame. Pinned GeneratorReEnterInterpreter restores its saved registers,
+      // accumulator and lexical environment on the resume edge.
+      effects.normal_registers.write.reset();
+    }
+  }
+  return SemanticInstruction{site.offset, NoOperation{}, effects};
 }
 
-ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
+ExceptionFlowResult Build(const abc::MethodBody& body,
     abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
     std::span<const AwaitSite> awaits, const abc::FrameLayout* frame,
-    std::span<const YieldSite> yields, std::span<const PatternSite> patterns) {
+    std::span<const YieldSite> yields, std::span<const PatternSite> patterns,
+    FlowUse use) {
   if (frame && frame->registers != frame_size)
     return SemanticFailure{SemanticError::kMalformedInstruction, {}};
   auto normal = BuildNormalFlow(body, {budget.bytes});
@@ -78,9 +102,18 @@ ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
     detail::SemanticLifter lifter{profile, frame_size, awaits, frame, yields, patterns};
     for (std::size_t i = 0; i < count; ++i) {
       charge();
-      auto lifted = lifter.Lift(body.instructions[i]);
-      if (const auto* failure = std::get_if<SemanticFailure>(&lifted)) return *failure;
-      result.instructions.push_back(std::get<SemanticInstruction>(std::move(lifted)));
+      const auto& site = body.instructions[i];
+      auto lifted = lifter.Lift(site);
+      if (const auto* failure = std::get_if<SemanticFailure>(&lifted)) {
+        if (use != FlowUse::kCapture ||
+            failure->kind != SemanticError::kUnsupportedInstruction)
+          return *failure;
+        const auto observation = ObserveCoroutine(site, frame_size);
+        if (!observation) return *failure;
+        result.instructions.push_back(*observation);
+      } else {
+        result.instructions.push_back(std::get<SemanticInstruction>(std::move(lifted)));
+      }
       const InstructionId instruction{static_cast<std::uint32_t>(i)};
       result.nodes.push_back({instruction, ExceptionPhase::kBefore});
       result.nodes.push_back({instruction, ExceptionPhase::kCommit});
@@ -133,7 +166,7 @@ ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
         connect(Commit(i), Before(i + 1), ExceptionArcKind::kFallthrough);
       for (std::size_t e = 0; e < block.successor_count; ++e) {
         const auto& edge = block.successors[e];
-        if (edge.kind == FlowEdgeKind::kResume)
+        if (edge.kind == FlowEdgeKind::kResume && use != FlowUse::kCapture)
           return SemanticFailure{SemanticError::kUnsupportedInstruction, block.end};
         connect(Commit(end - 1), Before(graph.blocks[edge.target.value].first_instruction),
             edge.kind == FlowEdgeKind::kTaken ? ExceptionArcKind::kTaken
@@ -150,5 +183,20 @@ ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
     return SemanticFailure{SemanticError::kSsa, {}, SsaError::kWorkLimit};
   } catch (const std::bad_alloc&) { return Resource();
   } catch (const std::length_error&) { return Resource(); }
+}
+}  // namespace
+
+ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
+    abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
+    std::span<const AwaitSite> awaits, const abc::FrameLayout* frame,
+    std::span<const YieldSite> yields, std::span<const PatternSite> patterns) {
+  return Build(body, profile, frame_size, budget, awaits, frame, yields,
+               patterns, FlowUse::kSource);
+}
+
+ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,
+    abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget) {
+  return Build(body, profile, frame_size, budget, {}, nullptr, {}, {},
+               FlowUse::kCapture);
 }
 }  // namespace abcd::analysis

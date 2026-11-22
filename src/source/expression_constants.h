@@ -74,8 +74,8 @@ struct ExpressionConstants {
   std::size_t text_count = 0;
   std::optional<TextId> number_type_text;
   std::span<const ConstantProperty> properties;
-  // Same-owner ProjectDerivedConstructor result, revalidated after defaults.
-  // Sorted original guard IDs; these become anchors, never JS this reads.
+  // Sorted guards proved by the constructor or transported by an exact
+  // family capture edge. These become anchors; they do not read JS this.
   std::span<const analysis::OpId> receiver_guards;
   // Only retained during construction; semantic verification reproves this
   // exact owner/input/work pair before any immutable family is published.
