@@ -5,6 +5,7 @@
 #include "flow_dominance.h"
 #include "flow_motion.h"
 #include "flow_definitions.h"
+#include "flow_cycles.h"
 #include "exception_copy_emission.h"
 
 namespace abcd::source {
@@ -66,10 +67,12 @@ void VerifyResultStageCounts(const RecoveryFlow& flow, std::vector<ResultStageBo
   }
 }
 }  // namespace
-std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, TreeCheckBudget& budget) {
+std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, TreeCheckBudget& budget,
+    const FunctionTree* tree, const LegacyFlowProjection* projection) {
   using Error = TreeStructureError;
   const auto need = [](bool ok) { RequireTree(ok, Error::kOwnership); };
-  if (!flow.original || flow.original->exception_stages.empty()) return {};
+  if (!flow.original || (flow.original->exception_stages.empty() &&
+      flow.original->close_exception_stages.empty())) return {};
   // Index the shared typed route proof once; never scan exits per saved slot.
   // The joint solver still carries each excluded conversion's current input
   // provenance into its handler. Absence of an action by itself proves nothing.
@@ -106,8 +109,17 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   struct Expected { LiveBinding query; FlowDefinitionId definition; };
   std::vector<Expected> expected_states;
   std::vector<LiveBinding> state_queries;
-  budget.Array(expected_states, flow.original->exception_stages.size());
-  budget.Array(state_queries, flow.original->exception_stages.size());
+  const auto demand = flow.original->exception_stages.size() + flow.original->close_exception_stages.size();
+  budget.Array(expected_states, demand);
+  budget.Array(state_queries, demand);
+  std::vector<std::optional<std::uint32_t>> iteration_failures;
+  if (!flow.original->close_exception_stages.empty()) {
+    budget.Array(iteration_failures, flow.original->operations.size());
+    for (std::uint32_t i = 0; i < flow.original->exceptional_exits.size(); ++i) {
+      budget.Step();
+      iteration_failures[flow.original->exceptional_exits[i].op.value] = i;
+    }
+  }
   std::size_t state_count = 0;
   for (std::size_t d = 0; d < flow.definitions.size(); ++d) {
     budget.Step(); const auto& definition = flow.definitions[d];
@@ -228,6 +240,57 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
     need(handler && action->exceptions.thrown == *handler && !action->exceptions.finalizer);
   }
+  for (const auto& stage : flow.original->close_exception_stages) {
+    budget.Step(); need(flow.original->iterations.has_value());
+    const auto& iterations = *flow.original->iterations;
+    need(stage.unit.value < iterations.view.closes.size() && iterations.view.closes[stage.unit.value]);
+    const auto& close = *iterations.view.closes[stage.unit.value];
+    const auto& edge = flow.original->edges[close.edge.value];
+    std::optional<FlowPoint> before;
+    if (edge.kind == analysis::FlowEdgeKind::kException) {
+      const auto op = flow.original->phases[edge.source.value].operation;
+      need(op && iteration_failures[op->value]);
+      const auto& failure = flow.original_exceptions[*iteration_failures[op->value]];
+      need(failure.has_value());
+      const auto* actual = std::get_if<FlowIterationException>(&*failure);
+      if (!actual) {
+        need(std::holds_alternative<FlowExcludedNumberFailure>(*failure) ||
+            std::holds_alternative<FlowExcludedGuardFailure>(*failure) ||
+            std::holds_alternative<FlowExcludedResourceFailure>(*failure));
+        continue;
+      }
+      need(actual->protocol == close.protocol && actual->before);
+      before = actual->before;
+    } else {
+      need(stage.unit.value < iterations.closes.size() && iterations.closes[stage.unit.value]);
+      const auto statement = *iterations.closes[stage.unit.value];
+      need(statement.value < flow.statements.size());
+      before = flow.statements[statement.value];
+    }
+    need(stage.assignment.value < definitions.size());
+    const auto id = definitions[stage.assignment.value];
+    need(id.has_value());
+    const auto& definition = flow.definitions[id->value];
+    need(definition.original != nullptr && flow.original->definitions[stage.assignment.value].has_value());
+    const auto* saved = std::get_if<OriginalSavedDefinition>(&definition.original->origin);
+    const auto* expected = std::get_if<OriginalSavedDefinition>(
+        &flow.original->definitions[stage.assignment.value]->origin);
+    need(saved && expected && SameStageOperand(saved->operand, expected->operand));
+    if (edge.kind == analysis::FlowEdgeKind::kException) {
+      const auto* placement = std::get_if<analysis::OpId>(&saved->placement);
+      need(placement && flow.original->phases[edge.source.value].operation == *placement);
+    } else {
+      const auto* incoming = std::get_if<analysis::IncomingKey>(&saved->placement);
+      const auto* placement = incoming ? std::get_if<analysis::EdgeId>(incoming) : nullptr;
+      need(placement && *placement == close.edge);
+    }
+    const auto& binding = flow.bindings[definition.binding.value];
+    need(binding.exposure == FlowBindingExposure::kPrivate && !binding.MayBeChangedByUserCode());
+    need(order.Dominates(definition.point, *before));
+    const LiveBinding query{*before, definition.binding};
+    state_queries[state_count] = query;
+    expected_states[state_count++] = {query, *id};
+  }
   // Correspondence precedes the joint initialization solve. Count proofs use
   // its executable completions, just like before-expression stage counts.
   flow.result_stage_boundaries = std::move(result_boundaries);
@@ -251,9 +314,68 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   }
   const auto less = [&](const Expected& a, const Expected& b) { budget.Step(); return a.query < b.query; };
   std::sort(observed.begin(), observed.end(), less);
-  for (const auto expected : expected_states) {
-    budget.Step(); const auto range = std::equal_range(observed.begin(), observed.end(), expected, less);
-    need(range.second - range.first == 1 && range.first->definition == expected.definition);
+  // Newly projected close stores can refresh an existing slot before a loop
+  // returns to an implicit step. A second definition is equivalent only when
+  // both saves captured the same value, including the same dynamic producer.
+  std::optional<FlowCycles> cycles;
+  const auto input_definition = [&](const FlowDefinition& definition) -> std::optional<FlowDefinitionId> {
+    if (!definition.original) return {};
+    const auto input = definition.original->input;
+    if (input.value >= flow.actions.size() || !flow.actions[input.value]) return {};
+    const auto point = flow.actions[input.value]->before;
+    const auto read = flow.events[point.value].read;
+    if (!read) return {};
+    const Expected query{{point, *read}, {}};
+    const auto range = std::equal_range(observed.begin(), observed.end(), query, less);
+    return range.second - range.first == 1 ? std::optional{range.first->definition} : std::nullopt;
+  };
+  const auto canonical = [&](const analysis::ValueOperand& operand) -> analysis::ValueOperand {
+    const auto* value = std::get_if<analysis::ValueId>(&operand);
+    if (!value || flow.original->canonical_values.empty()) return operand;
+    return flow.original->canonical_values[value->value];
+  };
+  const auto input_literal = [&](const FlowDefinition& definition) -> std::optional<PrimitiveId> {
+    if (!tree || !projection || !definition.original) return {};
+    const auto input = definition.original->input;
+    if (input.value >= tree->expressions.size()) return {};
+    const auto* symbol = std::get_if<SymbolExpr>(&tree->expressions[input.value].expression);
+    return symbol ? projection->ReadLiteral(input, symbol->symbol) : std::nullopt;
+  };
+  const auto same_saved_value = [&](FlowDefinitionId a, FlowDefinitionId b) {
+    if (a == b) return true;
+    if (flow.original->close_exception_stages.empty()) return false;
+    const auto& left = flow.definitions[a.value];
+    const auto& right = flow.definitions[b.value];
+    if (!left.original || !right.original) return false;
+    const auto* x = std::get_if<OriginalSavedDefinition>(&left.original->origin);
+    const auto* y = std::get_if<OriginalSavedDefinition>(&right.original->origin);
+    if (!x || !y) return false;
+    const auto value = canonical(x->operand);
+    if (!SameStageOperand(value, canonical(y->operand))) return false;
+    if (!std::holds_alternative<analysis::ValueId>(value)) return true;
+    const auto literal = input_literal(left);
+    if (literal && literal == input_literal(right)) return true;
+    const auto input = input_definition(left);
+    if (!input || input != input_definition(right)) return false;
+    if (!cycles) {
+      auto built = AnalyzeFlowCycles(flow, budget.Remaining());
+      if (const auto* error = std::get_if<Error>(&built)) throw *error;
+      cycles = std::get<FlowCycles>(std::move(built));
+      budget.Admit(cycles->allocated_bytes, 1); budget.Step(cycles->work);
+    }
+    return !cycles->cyclic[flow.definitions[input->value].point.value];
+  };
+  std::sort(expected_states.begin(), expected_states.end(), less);
+  for (std::size_t i = 0; i < expected_states.size();) {
+    budget.Step(); const auto expected = expected_states[i++];
+    while (i < expected_states.size() && expected_states[i].query == expected.query) {
+      budget.Step(); need(same_saved_value(expected_states[i++].definition, expected.definition));
+    }
+    const auto range = std::equal_range(observed.begin(), observed.end(), expected, less);
+    need(range.first != range.second);
+    for (auto fact = range.first; fact != range.second; ++fact) {
+      budget.Step(); need(same_saved_value(fact->definition, expected.definition));
+    }
   }
   std::vector<FlowStageBoundary> result; budget.Array(result, query_count);
   for (std::size_t i = 0; i < query_count; ++i) {

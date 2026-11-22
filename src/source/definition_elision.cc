@@ -26,14 +26,18 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
   try {
     TreeCheckBudget budget(allowance);DefinitionElisions result;
     std::vector<std::uint8_t> staged, retained_regions;
-    if(flow.original&&!flow.original->exception_stages.empty()) {
+    if(flow.original && (!flow.original->exception_stages.empty() || !flow.original->close_exception_stages.empty())) {
       budget.Array(staged,flow.bindings.size());budget.Array(retained_regions,flow.discarded.size());
     }
-    if(flow.original)for(const auto& stage:flow.original->exception_stages) {
-      budget.Step();RequireTree(stage.assignment.value<flow.original->definitions.size(),TreeStructureError::kOwnership);
-      const auto& definition=flow.original->definitions[stage.assignment.value];
+    const auto stage_live = [&](ExprId assignment) {
+      budget.Step();RequireTree(assignment.value<flow.original->definitions.size(),TreeStructureError::kOwnership);
+      const auto& definition=flow.original->definitions[assignment.value];
       RequireTree(definition && definition->binding.value<staged.size(),TreeStructureError::kOwnership);
       staged[definition->binding.value]=1;
+    };
+    if (flow.original) {
+      for (const auto& stage : flow.original->exception_stages) stage_live(stage.assignment);
+      for (const auto& stage : flow.original->close_exception_stages) stage_live(stage.assignment);
     }
     // Shared staging is a live proof obligation even when source effect
     // refinement removes a coarse throw edge. Retiring its writes requires

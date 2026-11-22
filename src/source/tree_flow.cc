@@ -293,7 +293,7 @@ class FlowCheck {
     if (control_.forward_regions && (enumeration_ || iteration_))
       budget_.Array(forward_activations_, tree_.scopes.size());
     edges_.emplace(graph_, evaluation_, tree_, flow_, declared_, assigned_, budget_, sequences_,
-        iteration_ ? &iteration_->exit_copies : nullptr);
+        iteration_ ? &*iteration_ : nullptr);
     IndexPlacements();
     edges_->IndexResults();
     ModulePairs();
@@ -325,6 +325,9 @@ class FlowCheck {
           const auto& unit = exceptions_->control.units[cursor->value];
           if(const auto* close=std::get_if<ProtocolCloseUnit>(&unit)) {
             Require(iteration_ && iteration_->closes[cursor->value],Error::kControl);
+            const auto& stages = iteration_->close_stages;
+            if (!stages.transfers.empty() && stages.transfers[cursor->value])
+              edges_->StageClose(*cursor, block, child);
             if(close->pending.kind==analysis::PendingCompletionKind::kReturn || close->pending.kind==analysis::PendingCompletionKind::kThrow) {
               Require(child<block.child_count,Error::kSequence);const auto statement=sequences_.Child(block.first_child+child++);
               const auto& syntax=tree_.statements[statement.value].statement;
@@ -1979,7 +1982,7 @@ class FlowCheck {
     Require(count == tree_.properties.size(), Error::kPlacement);
   }
   void IterationPayload(const ForOfExitPayload& expected,ExprId id) {
-    if(iteration_ && (iteration_->completion_ports || iteration_->continuations) && !sealing_iteration_payloads_) {
+    if(iteration_ && (iteration_->completion_ports || iteration_->continuations || !iteration_->close_stages.transfers.empty()) && !sealing_iteration_payloads_) {
       // Control traversal schedules arms after their join. Defer identity
       // queries until ALL actual phi/catch/snapshot assignments are witnessed;
       // no successful builder binding is borrowed and no check is dropped.
@@ -2420,7 +2423,14 @@ class FlowCheck {
           std::optional<TreeOrigin>{EdgeOrigin{*edge}};
       if(!expected && iteration_ && edge->value<control_.edges.size()) {
         const auto owner=control_.edges[edge->value].owner;
-        if(owner.value<iteration_->closes.size() && iteration_->closes[owner.value])expected=EdgeOrigin{iteration_->closes[owner.value]->edge};
+        if(owner.value<iteration_->closes.size() && iteration_->closes[owner.value]) {
+          expected=EdgeOrigin{iteration_->closes[owner.value]->edge};
+          const auto& transfers=iteration_->close_stages.transfers;
+          if (!transfers.empty() && transfers[owner.value]) {
+            Require(!flow_.for_of->closes[owner.value], Error::kPlacement);
+            flow_.for_of->closes[owner.value]=statement;
+          }
+        }
       }
       Require(expected.has_value(), Error::kPlacement);
       if (const auto* original = std::get_if<EdgeOrigin>(&*expected)) {

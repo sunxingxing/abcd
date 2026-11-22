@@ -320,18 +320,20 @@ static std::variant<TreeStorage,TreeStructureError> VerifyInitialProtocolRecover
     for(auto& effect:effects){budget.Step();effect=ExpressionEvaluation::kRequired;}
     LegacyFlowProjection projection{aliases,literals,replacements,omitted,effects,normal};projection.original=&original;
     std::vector<std::uint8_t> private_snapshots;
-    if (!original.exception_stages.empty()) {
+    if (!original.exception_stages.empty() || !original.close_exception_stages.empty()) {
       budget.Array(private_snapshots, tree.symbols.size());
-      for (const auto& stage : original.exception_stages) {
+      const auto private_stage = [&](ExprId assignment) {
         budget.Step();
-        Need(stage.assignment.value < original.definitions.size());
-        const auto& definition = original.definitions[stage.assignment.value];
+        Need(assignment.value < original.definitions.size());
+        const auto& definition = original.definitions[assignment.value];
         Need(definition && definition->binding.value < tree.symbols.size());
         const auto& symbol = tree.symbols[definition->binding.value];
         Need(symbol.kind == BindingKind::kCompilerTemporary &&
             symbol.temporary == TemporaryReason::kExceptionSnapshot);
         private_snapshots[definition->binding.value] = 1;
-      }
+      };
+      for (const auto& stage : original.exception_stages) private_stage(stage.assignment);
+      for (const auto& stage : original.close_exception_stages) private_stage(stage.assignment);
       // TreeEdgeFlow already bound these slots to their original catch phis.
       // The shared cell analysis still checks that they cannot escape.
       projection.private_bindings = private_snapshots;

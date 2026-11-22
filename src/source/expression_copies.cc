@@ -18,21 +18,21 @@ class CopyExpressions {
                   FunctionOwnerId owner, CallableKind callable,
                   std::uint64_t work,
                   std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results,
-                  const ForOfExitCopies* iterator_exits)
+                  const ForOfEmissionView* iteration)
       : graph_(graph),
         evaluation_(evaluation),
         forest_(forest),
         owner_(owner),
         callable_(callable),
         work_(work),
-        selected_edges_(selected_edges), results_(results), iterator_exits_(iterator_exits) {}
+        selected_edges_(selected_edges), results_(results), iteration_(iteration) {}
   void Append() {
     if (!evaluation_.phis) return;
     for (std::size_t b = 0; b < evaluation_.phis->bundles.size(); ++b) {
       Step();
       const auto& bundle = evaluation_.phis->bundles[b];
       const auto* edge = std::get_if<analysis::EdgeId>(&bundle.incoming);
-      if (edge && iterator_exits_ && iterator_exits_->Suppresses(*edge)) continue;
+      if (edge && iteration_ && iteration_->exit_copies.Suppresses(*edge)) continue;
       if (edge && !selected_edges_.empty() && selected_edges_[edge->value]) continue;
       if (evaluation_.exceptions) {
         if (const auto* placement = std::get_if<ThrowCopies>(&evaluation_.exceptions->placements[b])) {
@@ -81,8 +81,12 @@ class CopyExpressions {
       Push(forest_.edges, EdgeExpressions{bundle.incoming, first,
           static_cast<std::uint32_t>(bundle.schedule.steps.size())});
     }
+    if (iteration_ && !iteration_->close_stages.before.empty()) CloseStages();
     if (evaluation_.exceptions)
-      for (const auto& commit : evaluation_.exceptions->commits) Commit(commit);
+      for (const auto& commit : evaluation_.exceptions->commits) {
+        if (iteration_ && iteration_->exit_copies.Private(commit.first)) continue;
+        Commit(commit);
+      }
   }
   std::uint64_t Remaining() const { return work_; }
  private:
@@ -222,6 +226,31 @@ class CopyExpressions {
     Push(forest_.throws, ThrowExpressions{placement, first,
         static_cast<std::uint32_t>(forest_.throw_assignments.size())-first});
   }
+  void CloseStages() {
+    const auto& plan = iteration_->close_stages;
+    const auto emit = [&](ControlId unit, std::optional<analysis::OpId> operation) {
+      const auto& range = plan.entries[unit.value];
+      const auto& close = *iteration_->closes[unit.value];
+      const auto origin = Origin(EdgeOrigin{close.edge});
+      const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
+      for (auto i = range.first; i < range.first + range.count; ++i) {
+        Step();
+        const auto& row = plan.assignments[i];
+        const auto source = Operand(row.source, origin);
+        const auto root = Add(AssignmentExpr{SymbolTarget{SlotSymbol(row.slot)}, source}, origin);
+        if (operation) Push(forest_.throw_assignments, root);
+        else forest_.close_assignments[i] = root;
+      }
+      if (operation) Push(forest_.throws, ThrowExpressions{
+          {close.edge, *operation, graph_.edges[close.edge.value].target}, first, range.count});
+    };
+    for (std::uint32_t i = 0; i < plan.before.size(); ++i) {
+      Step(); if (const auto unit = plan.before[i]) emit(*unit, analysis::OpId{i});
+    }
+    for (std::uint32_t i = 0; i < plan.transfers.size(); ++i) {
+      Step(); if (plan.transfers[i]) emit(ControlId{i}, {});
+    }
+  }
   void Commit(const CatchCommit& commit) {
     Step();
     Require(commit.block.value < graph_.blocks.size() &&
@@ -249,17 +278,17 @@ class CopyExpressions {
   std::uint64_t work_;
   std::span<const std::uint8_t> selected_edges_;
   const ExceptionResultStageIndex* results_;
-  const ForOfExitCopies* iterator_exits_;
+  const ForOfEmissionView* iteration_;
 };
 }  // namespace
 std::variant<std::uint64_t, ExpressionFailure> AppendCopyExpressions(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     ExpressionForest& forest, FunctionOwnerId owner, CallableKind callable,
     std::uint64_t work, std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results,
-    const ForOfExitCopies* iterator_exits) {
+    const ForOfEmissionView* iteration) {
   try {
     CopyExpressions builder(graph, evaluation, forest, owner, callable, work,
-                            selected_edges, results, iterator_exits);
+                            selected_edges, results, iteration);
     builder.Append();
     return work - builder.Remaining();
   } catch (Error error) { return error; }

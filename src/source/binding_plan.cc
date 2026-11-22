@@ -239,6 +239,7 @@ std::variant<BindingPlan, BindingError> BuildBindings(
         continue;
       }
       if (const auto* phi = std::get_if<PhiDefinition>(&value.origin)) {
+        if (iterator_exits && iterator_exits->Private(ValueId{static_cast<std::uint32_t>(i)})) continue;
         if ((!evaluation.aliases.empty() && evaluation.aliases[i] != ValueId{static_cast<std::uint32_t>(i)}) ||
             (!evaluation.logical_values.empty() && evaluation.logical_values[i] && !SavedSelection(evaluation, ValueId{static_cast<std::uint32_t>(i)}))) continue;
         if (!evaluation.phis) return Error::kLivePhi;
@@ -345,6 +346,7 @@ std::variant<BindingPlan, BindingError> BuildBindings(
     for (std::size_t i = 0; i < slot_count; ++i) {
       if (work == 0) return Error::kWorkLimit;
       --work;
+      if (iterator_exits && iterator_exits->Private(CatchSlotId{static_cast<std::uint32_t>(i)})) continue;
       plan.catch_slots[i] = SymbolId{static_cast<std::uint32_t>(plan.symbols.size())};
       plan.symbols.emplace_back(CatchSlotBinding{CatchSlotId{static_cast<std::uint32_t>(i)}});
     }

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [structure, semantic, compiler] = process.argv.slice(2);
+const [structure, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-close-exception-edges-'));
 const returnLoop = 'for (const v of iterable) { if (check(v)) { result = change(v); return result; } }';
 const bodies = {
@@ -14,20 +14,65 @@ const bodies = {
   'two-exits': 'for (const v of iterable) { if (check(v)) { result = change(v); return result; } if (check(v)) return result; }',
   'conditional': 'for (const v of iterable) { const yes = check(v); if (yes && check(v)) { result = change(v); return result; } }',
   'break': 'for (const v of iterable) { if (check(v)) { result = change(v); break; } } log(result);',
+  'throw': 'for (const v of iterable) { if (check(v)) { result = change(v); throw result; } }',
 };
-// Pinned dynamic ISA noteq. The compiler compares its private close sentinel
-// before dispatching the real failure to the same handler.
-const notEqual = 0x10;
+const bodyError = new Error('body');
+const closeError = new Error('close');
+const initialValue = Object.freeze({from: 'before iteration'});
+
+function trace(run, count, selected, failure, outcome) {
+  const events = [];
+  let index = 0;
+  const step = action => {
+    events.push(action);
+    if (action === failure) throw bodyError;
+  };
+  const iterable = {[Symbol.iterator]() {
+    step('acquire');
+    const iterator = {get next() {
+      step('get next');
+      return function () {
+        assert.equal(this, iterator);
+        step(`next ${index}`);
+        return index < count ? {value: ++index, done: false} : {done: true};
+      };
+    }};
+    if (outcome !== 'missing') Object.defineProperty(iterator, 'return', {get() {
+      step('get return');
+      if (outcome === 'getter error') throw closeError;
+      if (outcome === 'null') return null;
+      return function () {
+        assert.equal(this, iterator);
+        step('call return');
+        if (outcome === 'call error') throw closeError;
+        return outcome === 'primitive' ? 7 : {};
+      };
+    }});
+    return iterator;
+  }};
+  const observed = value => value === bodyError ? 'original body error'
+    : value === closeError ? 'original close error'
+      : value === initialValue ? 'original result object'
+        : value instanceof Error ? value.name : value;
+  const result = run(iterable, value => { step(`check ${value}`); return value === selected; },
+    value => { step(`change ${value}`); return `saved ${value}`; },
+    value => events.push(['reported', observed(value)]),
+    () => { step('initial'); return initialValue; });
+  return {events, result: observed(result)};
+}
 
 try {
-  for (const [name, body] of Object.entries(bodies)) {
-    const input = join(root, name + '.js');
-    const code = `export function run(iterable, check, change, log) {
-      let result = null; try { ${body} } catch (e) { return result; } return result;
+  for (const [name, body] of Object.entries(bodies)) for (const computed of [false, true]) {
+    const fixture = computed ? `${name}-computed` : name;
+    const input = join(root, fixture + '.js');
+    const code = `export function run(iterable, check, change, log${computed ? ', initial' : ''}) {
+      let result = ${computed ? 'initial()' : 'null'};
+      try { ${body} } catch (e) { return result; } return result;
     }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
     writeFileSync(input, code);
     for (const api of [12, 18]) for (const level of [0, 2]) {
-      const label = `${name}-${api}-O${level}`;
+      const label = `${fixture}-${api}-O${level}`;
       const output = join(root, label);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -35,31 +80,13 @@ try {
       execFileSync(structure, [abc, output, '--value-source']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(entry => entry.source_status !== 2);
-      if (record.source_complete) {
-        const {run} = await import(pathToFileURL(join(output, record.source)));
-        const error = {};
-        for (const failure of [undefined, 'getter', 'call']) {
-          const log = [];
-          const iterable = {[Symbol.iterator]() {
-            return {next() { return {done: false, value: 7}; }, get return() {
-              if (failure === 'getter') throw error;
-              return () => { if (failure === 'call') throw error; return {}; };
-            }};
-          }};
-          assert.equal(run(iterable, () => true, x => x + 1, value => log.push(value)), 8, label);
-          if (name === 'nested' && failure) assert.deepEqual(log, [error], label);
-        }
-        continue;
-      }
-      const {method, tree} = record.source_failure;
-      assert.ok(tree?.census && Number.isInteger(tree.location.edge), `${label} ${JSON.stringify(record.source_failure)}`);
-      const instructions = execFileSync(semantic, [abc, String(method), '--instructions'], {encoding: 'utf8'})
-        .trim().split('\n').map(line => JSON.parse(line));
-      const failure = instructions.find(item => item.pc === tree.location.pc);
-      assert.ok(failure?.exception_edge?.explicit_throw, `${label} ${JSON.stringify(failure)}`);
-      const handler = failure.exception_edge.handler_pc;
-      assert.ok(instructions.some(item => item.pc < failure.pc && item.opcode === notEqual &&
-        item.exception_edge?.handler_pc === handler), label);
+      assert.ok(record.source_complete, `${label} ${JSON.stringify(record)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const count of [0, 1, 3]) for (const selected of [1, 2, 4])
+        for (const failure of [undefined, 'acquire', 'get next', 'next 1', 'check 1', 'change 1', 'change 2'])
+          for (const outcome of ['missing', 'null', 'object', 'primitive', 'getter error', 'call error'])
+            assert.deepEqual(trace(run, count, selected, failure, outcome),
+              trace(original, count, selected, failure, outcome), `${label} ${count} ${selected} ${failure} ${outcome}`);
     }
   }
 } finally {

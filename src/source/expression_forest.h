@@ -41,6 +41,7 @@ struct ExpressionForest {
   // operations holds the stored value and this the declared symbol.
   std::vector<std::optional<SymbolId>> initializations;
   std::vector<std::optional<ExprId>> for_of_exits;
+  std::vector<ExprId> close_assignments; // ForOfCloseStages ordinal; transfer writes only.
   // Flat, exclusively owned assignment roots, in each verified copy schedule's
   // order. These are not operation expressions: statement assembly places them
   // on the exact edge (including empty arms), or once at MethodEntry before the

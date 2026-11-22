@@ -758,6 +758,8 @@ class TreeBuilder {
     statements += break_scopes;
     Require(forest_.throw_assignments.size() <= kMaxId - statements, Error::kResourceLimit);
     statements += forest_.throw_assignments.size();
+    Require(forest_.close_assignments.size() <= kMaxId - statements, Error::kResourceLimit);
+    statements += forest_.close_assignments.size();
     Require(forest_.catch_assignments.size() <= kMaxId - statements, Error::kResourceLimit);
     statements += forest_.catch_assignments.size();
     Require(carried_bindings <= kMaxId - statements &&
@@ -2145,6 +2147,11 @@ class TreeBuilder {
     if (std::holds_alternative<TryExitUnit>(unit)) return;
     if(const auto* close=std::get_if<ProtocolCloseUnit>(&unit)) {
       Require(iteration_ && iteration_->closes[id.value],Error::kControl);
+      const auto& stages = iteration_->close_stages;
+      if (!stages.transfers.empty() && stages.transfers[id.value]) {
+        const auto& range = stages.entries[id.value];
+        EmitAssignments(forest_.close_assignments, range.first, range.count, draft);
+      }
       if(close->pending.kind==analysis::PendingCompletionKind::kReturn || close->pending.kind==analysis::PendingCompletionKind::kThrow) {
         Require(id.value<forest_.for_of_exits.size() && forest_.for_of_exits[id.value],Error::kBinding);
         const auto value=*forest_.for_of_exits[id.value];const auto origin=tree_.expressions[value.value].origin;
