@@ -237,6 +237,9 @@ class CompiledSources(unittest.TestCase):
  def test_class_overload_writes(self):
   self.check_optional_call_fixture('class_overload_writes')
 
+ def test_class_prototype_copies(self):
+  self.check_optional_call_fixture('class_prototype_copies')
+
  def test_selected_array_spread(self):
   self.check_optional_call_fixture('selected_array_spread')
 
