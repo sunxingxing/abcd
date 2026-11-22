@@ -332,8 +332,20 @@ class OperandCheck {
     original_.member_updates.reserve(MemberUpdates(evaluation_).updates.size());
     budget_.Admit(original_.member_updates.capacity()-MemberUpdates(evaluation_).updates.size(), sizeof(OriginalMemberUpdate));
     std::size_t numeric_count = 0;
-    for (const auto& placement : evaluation_.operations) {
-      budget_.Step(); numeric_count += placement.kind == EvaluationKind::kPostfixUpdate;
+    std::size_t unobserved_stores = 0;
+    for (std::size_t i = 0; i < evaluation_.operations.size(); ++i) {
+      budget_.Step();
+      const auto kind = evaluation_.operations[i].kind;
+      numeric_count += kind == EvaluationKind::kPostfixUpdate;
+      unobserved_stores += kind == EvaluationKind::kElidedPure &&
+          std::holds_alternative<analysis::ValueLexicalStore>(graph_.ops[i].operation);
+    }
+    if (unobserved_stores) {
+      RequireMeaning(original_.cells.has_value(), Error::kOperand);
+      auto& stores = original_.cells->unobserved_stores;
+      budget_.Admit(unobserved_stores, sizeof(analysis::OpId));
+      stores.reserve(unobserved_stores);
+      budget_.Admit(stores.capacity() - unobserved_stores, sizeof(analysis::OpId));
     }
     budget_.Admit(numeric_count, sizeof(OriginalNumericUpdate));
     original_.numeric_updates.reserve(numeric_count);
@@ -341,6 +353,11 @@ class OperandCheck {
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step();
       const auto& op = graph_.ops[i];
+      if (evaluation_.operations[i].kind == EvaluationKind::kElidedPure &&
+          std::holds_alternative<analysis::ValueLexicalStore>(op.operation)) {
+        original_.cells->unobserved_stores.push_back({static_cast<std::uint32_t>(i)});
+        continue;
+      }
       if (MemberUpdateIntrinsic(evaluation_, {static_cast<std::uint32_t>(i)})) continue;
       if (original_.iterations && original_.iterations->operations[i]) continue;
       if ((!original_.enumeration_operations.empty() && original_.enumeration_operations[i]) ||

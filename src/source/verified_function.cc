@@ -479,7 +479,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
         evaluation->cells ? evaluation->cells->environments.get() : nullptr};
     auto census = phased ? BuildPhasedFunctionAbi(graph, *evaluation, function->tree,
         context->Frame(), context->Length(), budget.Remaining(),for_of?&*for_of:nullptr, &rest_input) :
-        BuildFunctionAbi(graph, function->tree, context->Frame(), context->Length(), budget.Remaining(), &rest_input);
+        BuildFunctionAbi(graph, function->tree, context->Frame(), context->Length(), budget.Remaining(),
+                         &rest_input, evaluation);
     auto* abi = std::get_if<ConstructedAbi>(&census);
     if (!abi) {
       const auto error = std::get<FunctionAbiError>(census);

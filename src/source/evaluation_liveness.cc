@@ -113,6 +113,27 @@ bool CanElideEvaluation(const analysis::ValueProgram& graph,
   // alone cannot authorize erasing either member of that combined event.
   if (GuardedPeer(plan, id)) return false;
   if (CanErasePureOp(op)) return true;
+  // A raw callable ABI read can be transported through compiler-private
+  // lexical storage even where source has no callable self binding. Exact
+  // cell identity and complete observation coverage discharge the write.
+  // Keep ordinary language-valued writes in the source projection.
+  if (plan.cells && plan.cell_coverage == EvaluationPlan::CellCoverage::kFamily &&
+      op.exceptional == ExceptionalCompletion::kImpossible &&
+      op.before_throw == LanguageEffect::kNone &&
+      op.normal == (LanguageEffect::kEnvironmentRead | LanguageEffect::kLexicalWrite) &&
+      std::holds_alternative<ValueLexicalStore>(op.operation)) {
+    const auto& scope = *plan.cells;
+    const auto cell_id = scope.cells.operations[id.value];
+    if (!cell_id || FindRenewedCell(scope.cells, *cell_id) ||
+        (cell_id->value < scope.deferred.size() && scope.deferred[cell_id->value])) return false;
+    const auto& cell = scope.cells.cells[cell_id->value];
+    if (cell.observed || !std::holds_alternative<AllocatedCell>(cell.storage)) return false;
+    const auto* value = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
+    if (!value) return false;
+    const auto& definition = graph.values[scope.identities.canonical[value->value].value];
+    const auto* entry = std::get_if<EntryDefinition>(&definition.origin);
+    return entry && std::holds_alternative<CallableEntry>(*entry);
+  }
   // A lexical read invokes no user code. Its initialized-cell witness also
   // excludes observing a TDZ/hole; enclosing capture obligations still apply.
   if (!plan.cells || !std::holds_alternative<ValueLexicalLoad>(op.operation) ||

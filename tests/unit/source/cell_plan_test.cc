@@ -3,6 +3,7 @@
 #include "../../../src/source/cell_initialization.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/evaluation_aliases.h"
+#include "../../../src/source/evaluation_liveness.h"
 #include "../../../src/source/expression_forest.h"
 #include "abcd/analysis/value_simplify.h"
 #include "abcd/analysis/value_import.h"
@@ -443,6 +444,45 @@ void ForwardedStorage() {
     }
   }
 }
+void UnobservedCallableStore() {
+  const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
+  const auto frame = std::get<abc::FrameLayout>(
+      abc::BuildFrameLayout(1, 1, {false, false, false, true}));
+  for (const bool copied : {false, true}) {
+    for (const bool observed : {false, true}) {
+      std::vector<std::uint8_t> code{op(abc::Opcode::kNEWLEXENV_IMM8), 1};
+      if (copied) code.insert(code.end(), {op(abc::Opcode::kMOV_V4_V4), 0x10});
+      code.insert(code.end(), {op(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(copied ? 0 : 1),
+          op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0});
+      if (observed) code.insert(code.end(), {op(abc::Opcode::kLDLEXVAR_IMM4_IMM4), 0});
+      code.insert(code.end(), {op(abc::Opcode::kPOPLEXENV), op(observed ? abc::Opcode::kRETURN : abc::Opcode::kRETURNUNDEFINED)});
+      const auto body = test::Body(code);
+      const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, frame.registers));
+      const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers, frame.locals));
+      const auto graph = std::get<ValueProgram>(ImportNormalValues(body, input, proof, frame));
+      const auto raw = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+      const auto& cells = raw.cells->cells;
+      test::Check(cells.cells.size() == 1 && cells.cells.front().observed == observed);
+      const auto store = cells.accesses.front().operation;
+      test::Check(!CanElideEvaluation(graph, raw, store));
+      auto family = raw;
+      family.cell_coverage = EvaluationPlan::CellCoverage::kFamily;
+      test::Check(CanElideEvaluation(graph, family, store) == !observed);
+      if (!observed)
+        test::Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, family, {})) &&
+            family.operations[store.value].kind == EvaluationKind::kElidedPure);
+      const CellStorage demand = cells.cells.front().storage;
+      auto demanded = std::get<EvaluationPlan>(BuildEvaluationPlan(
+          graph, {}, IncomingCells::kReject, {}, {}, {}, {}, ClosureWrites::kUnknown,
+          {}, {}, {}, nullptr, {}, {}, nullptr, {}, {}, {&demand, 1},
+          EvaluationPlan::CellCoverage::kFamily));
+      test::Check(demanded.cells->cells.cells.front().observed &&
+          !CanElideEvaluation(graph, demanded, store));
+      demanded.cells->cells.cells.front().observed = false;
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, demanded)));
+    }
+  }
+}
 }  // namespace
 int main() {
   std::uint64_t previous = 0;
@@ -458,4 +498,5 @@ int main() {
   FieldReceiverSnapshots(2, false, true, false);
   FieldReceiverSnapshots(2, true, false, true);
   DeferredScope(false); DeferredScope(true); Incoming(); Iteration(); ClosurePremise(); ReadSnapshot(); ForwardedStorage();
+  UnobservedCallableStore();
 }

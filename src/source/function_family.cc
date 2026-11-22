@@ -30,7 +30,8 @@ class Quota {
 }  // namespace
 
 std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(
-    std::vector<FamilyMember> members, FunctionOwnerId root, analysis::SemanticBudget budget) {
+    std::vector<FamilyMember> members, FunctionOwnerId root, analysis::SemanticBudget budget,
+    std::span<const CapturedReceiverIdentity> receivers) {
   try {
     Quota quota(budget);
     Require(!members.empty() && members.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kRoot);
@@ -132,7 +133,7 @@ std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(
         visits[id.value] = Visit::kDone; result.order.push_back(id);
       }
     }
-    const auto super = VerifyFamilySuper(result, quota.Remaining());
+    const auto super = VerifyFamilySuper(result, quota.Remaining(), receivers);
     if (const auto* error = std::get_if<FamilyError>(&super)) return *error;
     quota.Step(std::get<analysis::SemanticBudget>(super).work);
     result.allocated_bytes = result.parents.capacity() * sizeof(std::optional<FamilyParent>) +

@@ -14,10 +14,11 @@ inline bool LexicalSuperReceiver(const FunctionTree& tree, ExprId base) {
 }
 // Requires structurally/semantically checked trees, capture aliases and family
 // layout. Does not replace those premises or file-backed creation-kind checks.
-// Sparse monotone identity constraints join EVERY source write, including
-// descendant closures/classes. A captured binding may stand for lexical this
-// only if all its possible values have the same enclosing receiver identity.
+// The file-backed caller may supply original-creation receiver identities
+// ordered by function and capture symbol. They include all descendant writes.
+// Other captures use the sparse identity join over all source writes.
 [[nodiscard]] std::variant<analysis::SemanticBudget, FamilyError> VerifyFamilySuper(
-    const ConstructedFamily&, analysis::SemanticBudget = {});
+    const ConstructedFamily&, analysis::SemanticBudget = {},
+    std::span<const CapturedReceiverIdentity> receivers = {});
 }
 #endif

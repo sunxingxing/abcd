@@ -28,7 +28,12 @@ struct Obligation { FunctionOwnerId function, home; ExprId receiver; };
 class Check {
  public:
   explicit Check(analysis::SemanticBudget budget) : budget_(budget) {}
-  analysis::SemanticBudget Run(const ConstructedFamily& family) {
+  analysis::SemanticBudget Run(const ConstructedFamily& family,
+      std::span<const CapturedReceiverIdentity> receivers) {
+    for (std::size_t i = 1; i < receivers.size(); ++i) {
+      budget_.Step();
+      Require(receivers[i - 1].Key() < receivers[i].Key(), Error::kSuperReceiver);
+    }
     std::vector<std::optional<FunctionOwnerId>> homes;
     budget_.Array(homes, family.members.size());
     Require(family.order.size() == family.members.size() &&
@@ -58,6 +63,16 @@ class Check {
         }
         if (receiver) {
           Require(LexicalSuperReceiver(tree, *receiver), Error::kSuperReceiver);
+          if (!receivers.empty()) {
+            const auto symbol = std::get<SymbolExpr>(tree.expressions[receiver->value].expression).symbol;
+            const auto key = std::pair(tree.owner, symbol);
+            const auto found = std::lower_bound(receivers.begin(), receivers.end(), key,
+                [&](const auto& proof, auto target) { budget_.Step(); return proof.Key() < target; });
+            if (found != receivers.end() && found->Key() == key) {
+              Require(found->receiver == *homes[id.value], Error::kSuperReceiver);
+              continue;
+            }
+          }
           Push(obligations_, Obligation{tree.owner, *homes[id.value], *receiver});
         }
       }
@@ -351,8 +366,9 @@ class Check {
 };
 }  // namespace
 std::variant<analysis::SemanticBudget, FamilyError> VerifyFamilySuper(
-    const ConstructedFamily& family, analysis::SemanticBudget budget) {
-  try { return Check(budget).Run(family); }
+    const ConstructedFamily& family, analysis::SemanticBudget budget,
+    std::span<const CapturedReceiverIdentity> receivers) {
+  try { return Check(budget).Run(family, receivers); }
   catch (FamilyError error) { return error; }
   catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit :

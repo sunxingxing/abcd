@@ -55,6 +55,15 @@ enum class FamilyError : std::uint8_t {
   kRoot, kOwner, kMissingChild, kMultipleParents, kCycle, kCapture,
   kResourceLimit, kWorkLimit, kHomeObject, kSuperReceiver
 };
+// File-backed capture proof, translated to a checked tree symbol at its actual
+// creation. The receiver is guaranteed for this capture, not for the parent
+// storage before its successful initialization.
+struct CapturedReceiverIdentity {
+  FunctionOwnerId function;
+  SymbolId symbol;
+  FunctionOwnerId receiver;
+  auto Key() const { return std::pair(function, symbol); }
+};
 // Takes ownership of unchanged common tree/flow and checked capture products.
 // Caller admits their full storage (including moved vector capacity) alongside
 // this call's additional layout/scratch allowance. No per-edge graph replay.
@@ -64,6 +73,7 @@ enum class FamilyError : std::uint8_t {
 // complete child flow. Its body remains incomplete; captured gaps are rejected.
 [[nodiscard]] std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(
     std::vector<FamilyMember> members, FunctionOwnerId root,
-    analysis::SemanticBudget budget = {});
+    analysis::SemanticBudget budget = {},
+    std::span<const CapturedReceiverIdentity> receivers = {});
 }  // namespace abcd::source
 #endif
