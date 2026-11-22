@@ -166,7 +166,7 @@ class Composition {
     budget.Array(valid_, graph.ops.size()); budget.Array(events_, graph.ops.size());
     budget.Array(selection_, graph.ops.size()); budget.Array(fresh_, graph.ops.size());
     budget.Array(checked_tree_, checked_mode_ ? graph.ops.size() : 0);
-    budget.Array(repaired_, checked_mode_ ? graph.ops.size() : 0);
+    budget.Array(repaired_, (checked_mode_ || transitive_) ? graph.ops.size() : 0);
     budget.Array(seed_, (checked_mode_ || transitive_) ? graph.ops.size() : 0);
     budget.Array(checked_source_, checked_mode_ ? graph.ops.size() : 0);
     budget.Array(failures_, checked_mode_ ? graph.ops.size() : 0);
@@ -337,8 +337,11 @@ class Composition {
       }
       if (checked_mode_) {
         checked |= checked_tree_[producer.value] != 0;
-        repaired |= repaired_[producer.value] != 0;
       }
+      // A reference repair belongs to the root that already evaluates the
+      // call, which may be an await, comparison, or other enclosing operand.
+      // Propagate only across edges accepted by the order and catch proof.
+      if (!repaired_.empty()) repaired |= repaired_[producer.value] != 0;
       if (link.added) {
         overlay_[producer.value] = use; added_[producer.value] = 1; fresh = true;
         if (snapshot_reads_) saved_[producer.value] = !corridors_.FuseSemantics(producer, consumer, use).has_value();
@@ -360,8 +363,11 @@ class Composition {
         const auto placement = Placement(*property);
         repaired |= placement.kind == EvaluationKind::kInline && placement.consumer == op.first_use;
       }
-      checked_tree_[consumer.value] = checked; repaired_[consumer.value] = repaired;
+      checked_tree_[consumer.value] = checked;
+    } else if (transitive_ && (mode == Mode::kVerify || seed_[consumer.value])) {
+      repaired |= RecoveredReference(consumer);
     }
+    if (!repaired_.empty()) repaired_[consumer.value] = repaired;
     if (transitive_) {
       if (may_throw) {
         if (subtree_thrower && !corridors_.SameCatch(*subtree_thrower, consumer)) return fail();
@@ -416,7 +422,7 @@ class Composition {
       // operand, or a phi input. Publish its verified execution root where
       // the propagated repair is owned, even when that root is not a call.
       const bool owns_repair = checked_mode_ ? checked_tree_[i] && (repaired_[i] || CheckedField(id)) :
-          (!transitive_ || seed_[i]) && (selection_[i] || (transitive_ && RecoveredReference(id)));
+          transitive_ ? repaired_[i] || (seed_[i] && selection_[i]) : selection_[i];
       if (valid_[i] && (fresh_[i] || suffix) && owns_repair && StatementRoot(id)) { roots.push_back(id); continue; }
       Withdraw(id);
     }
@@ -485,7 +491,7 @@ class Composition {
       Require(checked_tree_[root.value]);
     } else {
       Require(checked_mode_ ? checked_tree_[root.value] && (repaired_[root.value] || CheckedField(root)) :
-          selection_[root.value] != 0 || RecoveredReference(root));
+          selection_[root.value] != 0 || (!repaired_.empty() && repaired_[root.value]));
     }
     return nodes_;
   }
