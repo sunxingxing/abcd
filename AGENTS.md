@@ -72,9 +72,11 @@ authorized. Linked specialist contracts remain binding.
   records once their shared cause is verified.
   Run the four checks below before choosing a fix and confirm the answers with
   evidence before closing the issue. Identify the first failing stage and the
-  semantic, ownership, or resource obligation it violates. Identify other
-  recovery paths that rely on the same obligation, even when their diagnostics
-  differ. A newly exposed failure after a fix is subject to the same review.
+  semantic, ownership, or resource obligation it violates. Trace that
+  obligation from the analysis that establishes it to the recovery paths that
+  consume it, even when their diagnostics differ. Compare their proof conditions
+  before deciding whether to extend the shared mechanism. A newly exposed
+  failure after a fix is subject to the same review.
 - Consider other language constructs, combinations of control paths, and
   equivalent compiler lowerings that could expose the same cause. Use targeted
   variants that change one relevant condition at a time to establish where the
@@ -105,8 +107,9 @@ authorized. Linked specialist contracts remain binding.
   verification notes, with evidence for each answer.
 
   1. **Is the cause shared?** Identify the first violated obligation and the
-     other paths that depend on it. If the cause is isolated, record the
-     evidence that bounds it.
+     other paths that depend on it. Before calling the cause isolated, check
+     the closest equivalent lowering or recovery path and record what rules
+     out the same cause there.
   2. **Where else could it occur?** Record the language constructs, control
      paths, compiler lowerings, or resource conditions that could expose it.
   3. **What can reuse the fix as written?** State the applicability conditions
