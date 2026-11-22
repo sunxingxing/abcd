@@ -874,11 +874,9 @@ class Composition {
       if (span.state == SpanState::kReady || span.state == SpanState::kRefused) { --depth; continue; }
       if (span.state == SpanState::kUnseen) {
         span.state = SpanState::kActive;
+        if (!region.complete_phi) { span.state = SpanState::kRefused; continue; }
         const auto thrower = RegionThrower(at);
-        if (!region.keep_input || !region.evaluate_input || *region.keep_input == *region.evaluate_input ||
-            graph_.edges[region.keep_input->value].target != region.join ||
-            graph_.edges[region.evaluate_input->value].target != region.join ||
-            incoming_[region.join.value] != 2 || !thrower || !merge_throw(span, *thrower)) {
+        if (!thrower || !merge_throw(span, *thrower)) {
           span.state = SpanState::kRefused; continue;
         }
         span.begin = {region.header, graph_.blocks[region.header.value].op_count};
@@ -915,16 +913,25 @@ class Composition {
     const auto& region = regions_[index];
     std::optional<OpId> thrower;
     ++stamp_; queue_.clear();
+    // A complete selection may have nested arms feeding the same phi.
+    // Count original edges to its join while checking every covered throw.
+    // An incoming edge from outside the selection still forbids absorption.
+    std::size_t join_entries = 0;
+    const auto follow = [&](WorkBlockId target) {
+      if (target == region.join) { ++join_entries; return true; }
+      if (queue_.size() == queue_.capacity()) return false;
+      queue_.push_back(target);
+      return true;
+    };
     const auto& header = graph_.blocks[region.header.value];
     for (std::uint32_t e = 0; e < header.edge_count; ++e) {
       budget_.Step(); const auto& edge = graph_.edges[header.first_edge.value + e];
       if (edge.kind == FlowEdgeKind::kException) continue;
-      if (queue_.size() == queue_.capacity()) return std::nullopt;
-      queue_.push_back(edge.target);
+      if (!follow(edge.target)) return std::nullopt;
     }
     for (std::size_t at = 0; at < queue_.size(); ++at) {
       budget_.Step(); const auto block = queue_[at];
-      if (block == region.join || visited_[block.value] == stamp_) continue;
+      if (visited_[block.value] == stamp_) continue;
       visited_[block.value] = stamp_;
       const auto& work = graph_.blocks[block.value];
       for (std::uint32_t i = 0; i < work.op_count; ++i) {
@@ -938,11 +945,12 @@ class Composition {
       for (std::uint32_t e = 0; e < work.edge_count; ++e) {
         budget_.Step(); const auto& edge = graph_.edges[work.first_edge.value + e];
         if (edge.kind == FlowEdgeKind::kException) continue;
-        if (queue_.size() == queue_.capacity()) return std::nullopt;
-        exits = true; queue_.push_back(edge.target);
+        if (!follow(edge.target)) return std::nullopt;
+        exits = true;
       }
       if (!exits) return std::nullopt;
     }
+    if (join_entries != incoming_[region.join.value]) return std::nullopt;
     region_state_[index] = 1; region_throw_[index] = thrower;
     return thrower;
   }
