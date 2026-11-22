@@ -503,7 +503,16 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           return std::visit([&](const auto& nested) { return self(self, nested); }, error.cause);
         else if constexpr (std::is_same_v<T, ModuleReadFailure>)
           return std::visit([&](const auto& nested) { return self(self, nested); }, error.reason);
-        else if constexpr (std::is_same_v<T, FunctionValueFailure>) return RouteRefusal{error.cause};
+        else if constexpr (std::is_same_v<T, FunctionInputFailure>) {
+          // The initializer's input proof owns the inner method and PC.
+          // A creator PC is only a fallback when neither coordinate is known.
+          auto rejected = fail_with(Error::kClass, error);
+          if (!rejected.method && !rejected.pc && creation) {
+            rejected.method = index.methods[entry.value].offset;
+            rejected.pc = graph.origins[graph.ops[creation->value].origin.value].pc;
+          }
+          return rejected;
+        } else if constexpr (std::is_same_v<T, FunctionValueFailure>) return RouteRefusal{error.cause};
         else if constexpr (requires { error.kind; }) return self(self, error.kind);
         else {
           if constexpr (requires { T::kResourceLimit; })
@@ -517,7 +526,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             if (error == T::kRead) return fail(Error::kRead);
           RecordProgramFailure rejected{Error::kClass, creation ?
               std::optional<abc::CodeOffset>{graph.origins[graph.ops[creation->value].origin.value].pc} : std::nullopt};
-          if constexpr (std::is_same_v<T, ClassContextError>)
+          if constexpr (std::is_enum_v<T>)
             AppendFailureCause(rejected.causes, error);
           return rejected;
         }
