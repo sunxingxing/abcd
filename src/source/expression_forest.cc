@@ -128,9 +128,10 @@ class ForestBuilder {
     Require(evaluation_.receiver_guards.size() == constants_.receiver_guards.size() &&
         std::equal(evaluation_.receiver_guards.begin(), evaluation_.receiver_guards.end(), constants_.receiver_guards.begin()), Error::kOwnership);
     Admit(1, sizeof(ExpressionForest));
+    const auto receiver_calls = constants_.host_receiver_calls ? ReceiverCallMode::kAllowHost : ReceiverCallMode::kNative;
     auto calls = forest_.bindings.flow == EvaluationFlow::kNormal
-        ? BuildCallPlan(graph_, evaluation_, {bytes_, work_},iteration_input_)
-        : BuildPhasedCallPlan(graph_, evaluation_, {bytes_, work_},iteration_input_);
+        ? BuildCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, receiver_calls)
+        : BuildPhasedCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, receiver_calls);
     auto* call_plan = std::get_if<CallPlan>(&calls);
     if (!call_plan) {
       const auto error = std::get<CallPlanFailure>(calls);
@@ -1194,8 +1195,11 @@ class ForestBuilder {
   }
   ExprId Call(const analysis::ValueOp& op, const CallBinding& binding, TreeOriginId origin) {
     const bool member = std::holds_alternative<MemberCall>(binding);
+    const bool hosted = std::holds_alternative<HostedReceiverCall>(binding);
     const bool guarded = member && std::get<MemberCall>(binding).guarded;
     const auto callee = Use(op.first_use, origin);
+    std::optional<ExprId> receiver;
+    if (hosted) receiver = Use(analysis::UseId{op.first_use.value + 1}, origin);
     const auto spread = member ? std::get<MemberCall>(binding).array :
         (std::holds_alternative<ValueCall>(binding) ? std::get<ValueCall>(binding).array : std::nullopt);
     if (spread) {
@@ -1227,7 +1231,7 @@ class ForestBuilder {
     // node for the raw receiver occurrence or evaluate that base a second time.
     constexpr std::uint32_t kValuePrefix = 1;
     constexpr std::uint32_t kMemberPrefix = 2;
-    const auto prefix = member ? kMemberPrefix : kValuePrefix;
+    const auto prefix = (member || hosted) ? kMemberPrefix : kValuePrefix;
     const ArgumentRange arguments{static_cast<std::uint32_t>(forest_.arguments.size()), op.use_count - prefix};
     for (std::uint32_t ordinal = prefix; ordinal < op.use_count; ++ordinal) {
       Step();
@@ -1236,6 +1240,7 @@ class ForestBuilder {
     }
     if (std::holds_alternative<ConstructCall>(binding))
       return Add(ConstructExpr{callee, arguments}, origin);
+    if (receiver) return Add(HostReceiverCallExpr{callee, *receiver, arguments}, origin);
     if (guarded) Require(std::holds_alternative<SymbolExpr>(forest_.expressions[callee.value].expression), Error::kOwnership);
     return Add(CallExpr{callee, arguments, guarded ? CallReference::kGuardedMember :
         member ? CallReference::kMember : CallReference::kValue}, origin);

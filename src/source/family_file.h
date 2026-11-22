@@ -156,6 +156,7 @@ struct FamilyFileFailure {
     const analysis::ClassMethodSites* class_sites = nullptr,
     const CaptureStorage* root_storage = nullptr,
     ClassRootBinding root_binding = ClassRootBinding::kBind,
-    FamilySourceDestination destination = FamilySourceDestination::kUnspecified);
+    FamilySourceDestination destination = FamilySourceDestination::kUnspecified,
+    IteratorSurface iterator_surface = IteratorSurface::kNative);
 }  // namespace abcd::source
 #endif

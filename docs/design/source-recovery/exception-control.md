@@ -1056,6 +1056,31 @@ uses, and refuses before writing source if any required binding is missing or
 shadowed. The embedding supplies these capabilities. The default CLI still
 uses the original native iterator proof and existing incomplete-source route.
 
+## Explicit receiver calls at the source boundary
+
+The ordinary call plan first attempts to recover a native member reference.
+If the saved callable is not that property's live reference, or the original
+receiver cannot be represented by that reference, a destination can supply an
+immutable `HostReceiverCallBinding` from the original realm. This supplies
+the normalized `ValueInvoke` with an explicit receiver and register arguments.
+The pinned adapter covers fixed and range `CALLTHIS` forms, including their
+wide encodings. Array apply has a separate argument-list proof and ABI.
+
+The emitted call passes the original callee and receiver followed by a fresh
+dense array of the original argument values in order. The host consumes the
+array without making it observable, reading mutable builtins or looking up
+the callee again. The tree verifier matches each operand to its original use
+and retains the original call's exceptional dispatch and success commit.
+The source contract excludes exhaustion of the private array allocation.
+This follows the ordinary-call source contract for non-callable errors. It
+does not add a promise to preserve VM diagnostic wording.
+
+Both iterator operations and explicit receiver calls use the same lexical
+destination checks. A proved mixed saved callee refutes native iteration. A
+destination supplying acquisition, object check, and explicit receiver call
+capabilities can then select the original lexical try continuations. Each
+raw operation remains subject to its own operand correspondence check.
+
 ## Multiple-exit refusal evidence (Round 55, step 0 only)
 
 `ExceptionControlRegionFailure` keeps the existing `kMultipleExits` enum and

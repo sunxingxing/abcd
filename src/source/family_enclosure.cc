@@ -18,7 +18,7 @@ struct BindingInterval { std::u16string_view name; std::size_t begin; std::size_
 struct ModuleName { std::u16string_view name; ModuleSymbol target; FamilyId member; NameId id; };
 struct ScopeCursor { std::size_t scope; std::size_t next; };
 enum class EnclosureExtent : std::uint8_t { kFamily, kDestination };
-enum class BindingTarget : std::uint8_t { kGlobal, kRealm, kSymbolConstructor, kArgumentSnapshot, kIterator };
+enum class BindingTarget : std::uint8_t { kGlobal, kRealm, kSymbolConstructor, kArgumentSnapshot, kHostOperation };
 class EnclosureCheck {
  public:
   EnclosureCheck(const ConstructedFamily& family, analysis::SemanticBudget budget,
@@ -198,11 +198,11 @@ class EnclosureCheck {
           }
           continue;
         }
-        if (const auto* host = std::get_if<HostIteratorExpr>(&expression)) {
+        if (const auto operation = HostOperationOf(expression)) {
           if (extent_ == EnclosureExtent::kDestination) {
-            const auto binding = ResolveIteratorBinding(scope_, host->operation);
+            const auto binding = ResolveHostOperation(scope_, *operation);
             Require(binding.has_value(), Error::kMissingContext);
-            Destination(*binding, BindingTarget::kIterator);
+            Destination(*binding, BindingTarget::kHostOperation);
             Require(!scope_->module_enclosure || !Contains(scope_->module_enclosure->SortedNames(), *binding),
                 Error::kShadowedGlobal);
             Require(!Shadows(bindings_, *binding, point), Error::kShadowedGlobal);
@@ -301,7 +301,7 @@ class EnclosureCheck {
         (target == BindingTarget::kSymbolConstructor || !scope_->symbol_binding || !Equal(name, scope_->symbol_binding->name)) &&
         (target == BindingTarget::kArgumentSnapshot || !scope_->argument_snapshot_binding ||
             !Equal(name, scope_->argument_snapshot_binding->name)) &&
-        (target == BindingTarget::kIterator || !IsIteratorBindingName(scope_, name)),
+        (target == BindingTarget::kHostOperation || !IsHostOperationName(scope_, name)),
         Error::kShadowedGlobal);
   }
   void WalkScopes(std::size_t root) {

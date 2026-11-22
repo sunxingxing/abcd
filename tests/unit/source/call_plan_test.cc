@@ -106,6 +106,36 @@ void NonProperty() {
       failure.reference->kind == CallReferenceError::kNotPropertyResult &&
       failure.reference->call == call && !failure.reference->property && !failure.reference->placement);
 }
+void HostedReceiver(bool read_property, bool matching_receiver, bool reuse_callee) {
+  Fixture fixture;
+  ValueId callee{0};
+  if (read_property) {
+    fixture.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}});
+    callee = ValueId{2};
+  }
+  const auto call = fixture.Add(ValueInvoke{InvokeReceiver::kExplicit, 2}, true,
+      {{OperandRole::kCallee, callee},
+       {OperandRole::kReceiver, ValueId{matching_receiver ? 0U : 1U}},
+       {OperandRole::kArgument, ValueId{1}},
+       {OperandRole::kArgument, ValueId{0}}});
+  if (reuse_callee)
+    fixture.Add(ValueInvoke{InvokeReceiver::kUndefined, 0}, true, {{OperandRole::kCallee, callee}});
+  const auto evaluation = fixture.Evaluation();
+  constexpr auto hosted = ReceiverCallMode::kAllowHost;
+  auto result = BuildCallPlan(fixture.graph, evaluation, {}, nullptr, hosted);
+  const auto& plan = std::get<CallPlan>(result);
+  if (read_property && matching_receiver && !reuse_callee) {
+    Check(std::holds_alternative<MemberCall>(plan.operations[call.value]));
+    return;
+  }
+  Check(std::holds_alternative<HostedReceiverCall>(plan.operations[call.value]));
+  Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(fixture.graph, evaluation, plan, {}, nullptr, hosted)));
+  Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, plan)) == CallPlanError::kBinding);
+  auto forged = plan;
+  forged.operations[call.value] = ValueCall{};
+  Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, forged, {}, nullptr, hosted)) ==
+      CallPlanError::kBinding);
+}
 void ValueAndConstruction() {
   Fixture fixture;
   fixture.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}});
@@ -130,4 +160,8 @@ int main() {
   Member(false, true);
   ValueAndConstruction();
   NonProperty();
+  HostedReceiver(false, false, false);
+  HostedReceiver(true, false, false);
+  HostedReceiver(true, true, true);
+  HostedReceiver(true, true, false);
 }

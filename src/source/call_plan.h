@@ -31,7 +31,11 @@ struct ConstructCall {
   std::optional<analysis::OpId> array;
   std::optional<analysis::OpId> constructor;
 };
-using CallBinding = std::variant<NoCall, ValueCall, MemberCall, ConstructCall>;
+// The VM supplies the callee, receiver, and register arguments as separate
+// inputs. The destination must certify a host primitive before requesting this.
+struct HostedReceiverCall {};
+enum class ReceiverCallMode : std::uint8_t { kNative, kAllowHost };
+using CallBinding = std::variant<NoCall, ValueCall, MemberCall, ConstructCall, HostedReceiverCall>;
 struct CallPlan {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
@@ -66,19 +70,23 @@ struct CallArgumentUses {
 // Value calls must print indirect-call syntax even if their identifier is eval.
 [[nodiscard]] std::variant<CallPlan, CallPlanFailure> BuildCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr);
+    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
+    ReceiverCallMode mode = ReceiverCallMode::kNative);
 // Checks supplied binding records, not a regenerated plan. Does not replace
 // final AST operand/receiver and generated-order correspondence checks.
 [[nodiscard]] std::variant<std::uint64_t, CallPlanFailure> VerifyCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    const CallPlan& plan, analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr);
+    const CallPlan& plan, analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
+    ReceiverCallMode mode = ReceiverCallMode::kNative);
 // Same call/reference checks with verified phased evaluation. In particular,
 // an explicit receiver does not permit a .call lookup or getter re-evaluation.
 [[nodiscard]] std::variant<CallPlan, CallPlanFailure> BuildPhasedCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr);
+    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
+    ReceiverCallMode mode = ReceiverCallMode::kNative);
 [[nodiscard]] std::variant<std::uint64_t, CallPlanFailure> VerifyPhasedCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    const CallPlan& plan, analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr);
+    const CallPlan& plan, analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
+    ReceiverCallMode mode = ReceiverCallMode::kNative);
 }  // namespace abcd::source
 #endif

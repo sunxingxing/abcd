@@ -180,10 +180,15 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
         Require(record_modules.owner == module_owner &&
             record_modules.context->ForOwner(file, record) == module, Error::kModules);
     }
+    const auto iterator_surface =
+        ResolveHostOperation(destination.globals, HostOperation::kAcquireIterator) &&
+        ResolveHostOperation(destination.globals, HostOperation::kCheckObject) &&
+        ResolveHostOperation(destination.globals, HostOperation::kCallReceiver)
+        ? IteratorSurface::kAllowHost : IteratorSurface::kNative;
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, sites, root.Position(), root.Identity(),
         budget.Left(), modules, &root, module_owner, class_mode, root_modules, destination.first_owner,
         creator, class_sites, creator_storage, root_binding,
-        enclosure ? destination.globals->family_destination : FamilySourceDestination::kUnspecified);
+        enclosure ? destination.globals->family_destination : FamilySourceDestination::kUnspecified, iterator_surface);
     if (auto* failed = std::get_if<FamilyFileFailure>(&read)) {
       if (auto* phase = std::get_if<PhasedFileFailure>(&failed->cause))
         if (auto* input = std::get_if<PhasedInputFailure>(phase)) {

@@ -262,10 +262,26 @@ OpId ApplyConstructor(const ValueProgram& graph, const EvaluationPlan& evaluatio
       DirectFunctionObject(graph.ops[result->op.value].operation).has_value(), Error::kConstructorIdentity);
   return result->op;
 }
+bool CanHost(const ValueInvoke& invoke, ReceiverCallMode mode) {
+  return mode == ReceiverCallMode::kAllowHost && invoke.receiver == InvokeReceiver::kExplicit &&
+      invoke.form == CallArgumentForm::kRegisters;
+}
+void CheckHostedOperands(const ValueProgram& graph, const ValueOp& op, const ValueInvoke& invoke, CallBudget& quota) {
+  constexpr std::uint32_t kPrefix = 2;  // Callee followed by the explicit receiver.
+  Require(op.use_count >= kPrefix && op.use_count - kPrefix == invoke.arguments &&
+      graph.uses[op.first_use.value].role == OperandRole::kCallee &&
+      graph.uses[op.first_use.value + 1].role == OperandRole::kReceiver, Error::kBinding);
+  for (std::uint32_t i = kPrefix; i < op.use_count; ++i) {
+    quota.Step();
+    Require(graph.uses[op.first_use.value + i].role == OperandRole::kArgument, Error::kBinding);
+  }
+}
 std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* iteration);
+    const EvaluationPlan& evaluation, const CallPlan& plan, SemanticBudget budget, EvaluationFlow flow,
+    const ForOfEvaluationInput* iteration, ReceiverCallMode mode, std::span<CallBinding> alternatives = {});
 std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* iteration) {
+    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, EvaluationFlow flow,
+    const ForOfEvaluationInput* iteration, ReceiverCallMode mode) {
   try {
     CallBudget checked(budget);
     checked.Evaluation(graph, evaluation, flow, iteration);
@@ -297,8 +313,12 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
       const auto& callee = graph.uses[op.first_use.value];
       const auto resolved = ResolveEvaluationOperand(evaluation, callee.operand);
       const auto* value = std::get_if<ValueId>(&resolved);
+      const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+      if (CanHost(*invoke, mode) && (!result || !Property(graph.ops[result->op.value].operation))) {
+        plan.operations[i] = HostedReceiverCall{};
+        continue;
+      }
       Require(value != nullptr, Error::kCallee);
-      const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin);
       if (!result || !Property(graph.ops[result->op.value].operation))
         ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, {},
             CallReferenceError::kNotPropertyResult);
@@ -309,7 +329,7 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
     }
     // Independent checking below validates the proposed property/receiver
     // association, including the suppressed raw receiver occurrence.
-    const auto verified = VerifyCalls(graph, evaluation, plan, checked.Remaining(), flow, iteration);
+    const auto verified = VerifyCalls(graph, evaluation, plan, checked.Remaining(), flow, iteration, mode, plan.operations);
     if (const auto* error = std::get_if<CallPlanFailure>(&verified)) return *error;
     checked.Step(std::get<std::uint64_t>(verified));
     plan.allocated_bytes = sizeof(CallPlan) + plan.operations.capacity() * sizeof(CallBinding);
@@ -322,7 +342,8 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
 }
 
 std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* iteration) {
+    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, EvaluationFlow flow,
+    const ForOfEvaluationInput* iteration, ReceiverCallMode mode, std::span<CallBinding> alternatives) {
   try {
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(plan.operations.size() == graph.ops.size(), Error::kBinding);
@@ -371,6 +392,12 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
         const auto* value = std::get_if<ValueCall>(&binding);
         Require(value && value->eval == EvalMode::kIndirect && value->array == spread, Error::kBinding); continue;
       }
+      const bool may_host = CanHost(*invoke, mode);
+      if (std::holds_alternative<HostedReceiverCall>(binding)) {
+        Require(may_host, Error::kBinding);
+        CheckHostedOperands(graph, op, *invoke, checked);
+        continue;
+      }
       const auto* member = std::get_if<MemberCall>(&binding);
       Require(member && member->array == spread && member->property.value < graph.ops.size() &&
           member->receiver.value == op.first_use.value + 1, Error::kBinding);
@@ -384,18 +411,25 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
       const bool inline_read = MemberReferenceInline(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property);
       Require(!member->guarded || (!inline_read &&
           GuardedSnapshot(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property, checked)), Error::kBinding);
-      if (!inline_read && !member->guarded)
-        ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property,
-            CallReferenceError::kNotInline);
-      Require(SameValue(ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand),
-          *property.result), Error::kCallee);
-      const auto receiver = ResolveEvaluationOperand(evaluation, graph.uses[member->receiver.value].operand);
-      const auto base = ResolveEvaluationOperand(evaluation, graph.uses[property.first_use.value].operand);
-      // Native Reference identity may pass through either retained or inline
-      // copies. SSA equations prove only the candidate value equality; actual
-      // source availability and mutable phi reads remain final flow obligations.
-      Require(same_identity(base, receiver) && StableReceiver(graph, evaluation, receiver, property.first_use),
-          Error::kReceiver);
+      const bool native_reference = inline_read || member->guarded;
+      if (!native_reference) {
+        if (!may_host || alternatives.empty())
+          ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property,
+              CallReferenceError::kNotInline);
+      } else {
+        Require(SameValue(ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand),
+            *property.result), Error::kCallee);
+        const auto receiver = ResolveEvaluationOperand(evaluation, graph.uses[member->receiver.value].operand);
+        const auto base = ResolveEvaluationOperand(evaluation, graph.uses[property.first_use.value].operand);
+        // Native Reference identity may pass through retained or inline copies.
+        // Actual source availability remains a final flow obligation.
+        if (same_identity(base, receiver) && StableReceiver(graph, evaluation, receiver, property.first_use)) continue;
+        Require(may_host && !alternatives.empty(), Error::kReceiver);
+      }
+      // Only plan construction may replace a failed native reference. Its
+      // already-verified evaluation and the raw operand order remain the same.
+      CheckHostedOperands(graph, op, *invoke, checked);
+      alternatives[i] = HostedReceiverCall{};
     }
     return checked.Work();
   } catch (const CallPlanFailure& failure) { return failure;
@@ -425,19 +459,19 @@ std::variant<CallArgumentUses, CallPlanError> IndexCallArgumentUses(
   } catch (const std::length_error&) { return CallPlanError::kResourceLimit; }
 }
 std::variant<CallPlan, CallPlanFailure> BuildCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration) {
-  return BuildCalls(graph, evaluation, budget, EvaluationFlow::kNormal, iteration);
+    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, ReceiverCallMode mode) {
+  return BuildCalls(graph, evaluation, budget, EvaluationFlow::kNormal, iteration, mode);
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration) {
-  return VerifyCalls(graph, evaluation, plan, budget, EvaluationFlow::kNormal, iteration);
+    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, ReceiverCallMode mode) {
+  return VerifyCalls(graph, evaluation, plan, budget, EvaluationFlow::kNormal, iteration, mode);
 }
 std::variant<CallPlan, CallPlanFailure> BuildPhasedCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration) {
-  return BuildCalls(graph, evaluation, budget, EvaluationFlow::kPhased, iteration);
+    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, ReceiverCallMode mode) {
+  return BuildCalls(graph, evaluation, budget, EvaluationFlow::kPhased, iteration, mode);
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyPhasedCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration) {
-  return VerifyCalls(graph, evaluation, plan, budget, EvaluationFlow::kPhased, iteration);
+    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, ReceiverCallMode mode) {
+  return VerifyCalls(graph, evaluation, plan, budget, EvaluationFlow::kPhased, iteration, mode);
 }
 }  // namespace abcd::source

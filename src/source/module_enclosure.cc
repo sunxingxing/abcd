@@ -198,7 +198,7 @@ std::variant<ModuleDestination, ModuleEnclosureError> VerifyModuleDestination(
           (!scope->realm_binding || !budget.Equal(name, scope->realm_binding->name)) &&
           (!scope->symbol_binding || !budget.Equal(name, scope->symbol_binding->name)) &&
           (!scope->argument_snapshot_binding || !budget.Equal(name, scope->argument_snapshot_binding->name)) &&
-          !IsIteratorBindingName(scope, name), Error::kShadowed);
+          !IsHostOperationName(scope, name), Error::kShadowed);
     }
     for(const auto& node:tree.expressions) {
       budget.Step();if(const auto* read=std::get_if<SymbolExpr>(&node.expression)) {

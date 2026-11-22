@@ -79,6 +79,11 @@ void Operators() {
   Check(ReadableOperandGrouping(UpdateExpr{{0},UpdateDirection::kIncrement,UpdateResult::kPostfix},{PostfixContext::kMemberBase}));
   Check(ReadableOperandGrouping(UpdateExpr{{0},UpdateDirection::kIncrement,UpdateResult::kPostfix},{PostfixContext::kCallCallee}));
   Check(ReadableOperandGrouping(AssignmentExpr{SymbolTarget{{0}},a},{PostfixContext::kMemberBase}));
+  for (const auto child : {TreeExpression{HostReceiverCallExpr{a, b, {}}},
+                           TreeExpression{HostIteratorExpr{IteratorHostOperation::kAcquire, a}}}) {
+    Check(ReadableOperandGrouping(child, {PostfixContext::kConstructor}));
+    Check(ReadableGrouping(child, {{PostfixContext::kConstructor}}).Parenthesized());
+  }
   Check(!ReadableOperandGrouping(AssignmentExpr{SymbolTarget{{0}},a},{ExpressionGrammar::kAssignmentValue}));
   Check(ReadableOperandGrouping(EmptyObjectExpr{},{ExpressionGrammar::kUnknown}));
   Check(StatementIdentifierGrouping(u"let",{{PostfixContext::kMemberBase},true}));

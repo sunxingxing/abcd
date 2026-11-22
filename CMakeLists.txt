@@ -1327,11 +1327,14 @@ if(BUILD_TESTING)
   add_test(NAME class_tree_context_test COMMAND class_tree_context_test)
   add_test(NAME catch_payload_loop_source_test COMMAND class_tree_context_test --catch-payload-loop)
   add_test(NAME hosted_iterator_source_test COMMAND class_tree_context_test --hosted-iterator)
+  add_test(NAME hosted_receiver_call_source_test COMMAND class_tree_context_test --hosted-call)
   if(ABCD_NODE_EXECUTABLE)
     add_test(NAME catch_payload_loop_behavior_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/catch_payload_loop.mjs $<TARGET_FILE:class_tree_context_test>)
     add_test(NAME hosted_iterator_behavior_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/hosted_iterator.mjs $<TARGET_FILE:class_tree_context_test>)
+    add_test(NAME hosted_receiver_call_behavior_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/hosted_receiver_call.mjs $<TARGET_FILE:class_tree_context_test>)
   endif()
   add_executable(module_completion_positions_test tests/unit/source/module_completion_positions_test.cc tools/tree_position_json.cc)
   target_link_libraries(module_completion_positions_test PRIVATE abcd_source abcd_json)

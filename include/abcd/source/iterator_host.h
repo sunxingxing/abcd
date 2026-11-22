@@ -6,6 +6,7 @@
 
 namespace abcd::source {
 enum class IteratorHostOperation : std::uint8_t { kAcquire, kCheckObject };
+enum class HostOperation : std::uint8_t { kAcquireIterator, kCheckObject, kCallReceiver };
 
 // Immutable lexical bindings in the original ABC realm. Each binding must
 // supply the corresponding pinned OpenHarmony-v7.0-Release instruction,
@@ -17,5 +18,11 @@ struct HostIteratorBindings {
   std::u16string_view acquire;
   std::u16string_view check_object;
 };
+// Immutable lexical primitive in the original realm. It invokes the saved
+// callee with the explicit receiver and the elements of a private, dense
+// argument list. It does not expose or retain the list, consult mutable
+// builtins, or look a property up on the receiver. Preserve the invocation's
+// normal result and abrupt completion under the ordinary call source contract.
+struct HostReceiverCallBinding { std::u16string_view name; };
 }  // namespace abcd::source
 #endif

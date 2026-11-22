@@ -57,7 +57,7 @@ enum class ExceptionShape {
   kReceiverResult, kAsyncAwait, kGeneratorYield, kGeneratorCatch, kBufferedLexical, kBufferedArrayLexical, kNestedLiteral, kNestedCall,
   kNestedNegate, kNestedBitNot, kNestedDeadRead, kNestedDeadArray,
   kLiteralArgument, kLiteralArrayArgument, kLiteralArguments, kGuardedCatchLoop, kUnguardedCatchLoop,
-  kIteratorHostAcquire, kIteratorHostCheck
+  kIteratorHostAcquire, kIteratorHostCheck, kHostCallValue, kHostCallSaved, kHostCallRange
 };
 void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof = false,
          bool object_initializer = false, bool snapshot = false, std::ostream* evidence = nullptr,
@@ -74,6 +74,8 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   const bool generator = exception == ExceptionShape::kGeneratorYield || exception == ExceptionShape::kGeneratorCatch;
   const bool generator_catch = exception == ExceptionShape::kGeneratorCatch;
   const bool hosted_iterator = exception == ExceptionShape::kIteratorHostAcquire || exception == ExceptionShape::kIteratorHostCheck;
+  const bool hosted_call = exception == ExceptionShape::kHostCallValue ||
+      exception == ExceptionShape::kHostCallSaved || exception == ExceptionShape::kHostCallRange;
   constexpr unsigned kFunctionKindShift = 8, kByteBits = 8;
   constexpr std::uint32_t kPool = 64, kOwner = 80, kLiteral = 128, kCaller = 256,
       kConstructor = 300, kMember = 350, kCallerCode = 400, kMemberCode = 430, kName = 500;
@@ -182,6 +184,30 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       if (exception == ExceptionShape::kIteratorHostCheck) {
         constexpr auto kCheck = static_cast<std::uint16_t>(abc::Opcode::kTHROW_IFNOTOBJECT_PREF_V8);
         code.insert(code.end(), {kStore, kLocal, static_cast<std::uint8_t>(kCheck), kCheck >> 8, kLocal, kLoad, kLocal});
+      }
+      code.push_back(kReturn);
+      const auto handler = static_cast<std::uint8_t>(code.size());
+      code.push_back(kReturn);
+      member = {kLocals, kArgs, static_cast<std::uint8_t>(code.size()), kSingleTry};
+      member.insert(member.end(), code.begin(), code.end());
+      member.insert(member.end(), {0, handler, kSingleTry, kCatchAll, handler, 1});
+    }
+    if (hosted_call) {
+      constexpr std::uint8_t kCallee = 3, kLocals = 4, kArgs = 4, kThis = kLocals + 2, kValue = kLocals + 3;
+      constexpr std::uint8_t kCache = 0, kReceiverCopy = 0, kFirstCopy = 1, kSecondCopy = 2;
+      std::vector<std::uint8_t> code{kLoad, kValue};
+      if (exception == ExceptionShape::kHostCallValue) {
+        code.insert(code.end(), {op(abc::Opcode::kCALLTHIS0_IMM8_V8), kCache, kThis});
+      } else {
+        code.insert(code.end(), {op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), kCache, kNamePool, 0, kStore, kCallee,
+            kLoad, kValue, op(abc::Opcode::kCALLARG0_IMM8), kCache});
+        if (exception == ExceptionShape::kHostCallRange) {
+          code.insert(code.end(), {kLoad, kThis, kStore, kReceiverCopy,
+              kLoad, kValue, kStore, kFirstCopy, kLoad, kThis, kStore, kSecondCopy, kLoad, kCallee,
+              op(abc::Opcode::kCALLTHISRANGE_IMM8_IMM8_V8), kCache, 2, kReceiverCopy});
+        } else {
+          code.insert(code.end(), {kLoad, kCallee, op(abc::Opcode::kCALLTHIS2_IMM8_V8_V8_V8), kCache, kThis, kValue, kThis});
+        }
       }
       code.push_back(kReturn);
       const auto handler = static_cast<std::uint8_t>(code.size());
@@ -755,6 +781,62 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     const FunctionContext owner{std::get<ClassTreeContext>(ClassTreeContext::Resolve(
         file, header, index, lookup, roles, sites, range.first, identity))};
     const auto decoded = std::get<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *index.methods[2].code));
+    if (hosted_call) {
+      const HostReceiverCallBinding host{u"arkCallReceiver"};
+      GlobalScope globals{}; globals.receiver_call_binding = &host;
+      const FamilyDestination destination{Strictness::kStrict, &globals, FunctionFragment::kClassMember};
+      const auto method = std::get<PhasedMethod>(PhasedMethod::Build(owner, decoded));
+      auto syntax = std::get<ResolvedSyntax>(ResolveFunctionSyntax(file, header, index, owner, decoded, method.Graph(), {1}));
+      auto constants = syntax.View();
+      constants.host_receiver_calls = true;
+      const auto input = method.TreeInput(decoded);
+      const auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(method.Graph(), input, method.Evaluation(),
+          std::move(syntax.syntax), constants));
+      auto forged = draft.tree;
+      bool found_call = false;
+      for (auto& node : forged.expressions) {
+        auto* call = std::get_if<HostReceiverCallExpr>(&node.expression);
+        if (!call) continue;
+        Check(!found_call);
+        found_call = true;
+        std::swap(call->callee, call->receiver);
+        Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(method.Graph(), input,
+            method.Evaluation(), forged, constants)));
+        std::swap(call->callee, call->receiver);
+        if (call->arguments.count == 2) {
+          std::swap(forged.arguments[call->arguments.first], forged.arguments[call->arguments.first + 1]);
+          Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(method.Graph(), input,
+              method.Evaluation(), forged, constants)));
+        }
+      }
+      Check(found_call);
+      auto result = PreparedFamily::PrepareClass(file, header, index, lookup, roles,
+          functions, sites, range.first, identity, destination);
+      const auto& prepared = std::get<PreparedFamily>(result);
+      std::ostringstream out;
+      const auto output = prepared.PrintDraft(destination, out);
+      const auto& artifact = std::get<PrintedFamilyDraft>(output).members.front();
+      Check(!artifact.incomplete && artifact.receiver_call_binding == host.name);
+      if (evidence) *evidence << nlohmann::json{{"source", out.str()},
+          {"saved", exception != ExceptionShape::kHostCallValue}}.dump() << '\n';
+      std::ostringstream no_source;
+      const auto reject = [&] {
+        Check(!std::holds_alternative<PrintedFamilyDraft>(prepared.PrintDraft(destination, no_source)));
+        Check(no_source.str().empty());
+      };
+      globals.receiver_call_binding = nullptr;
+      reject();
+      globals.receiver_call_binding = &host;
+      const std::array<std::string_view, 1> shadow{"arkCallReceiver"};
+      globals.enclosing_bindings = shadow;
+      reject();
+      globals.enclosing_bindings = {};
+      const HostIteratorBindings aliased{host.name, u"arkCheckObject"};
+      globals.iterator_bindings = &aliased;
+      reject();
+      Check(unlink(path) == 0);
+      return;
+    }
     if (hosted_iterator) {
       const bool check = exception == ExceptionShape::kIteratorHostCheck;
       const HostIteratorBindings host{u"arkAcquireIterator", u"arkCheckObject"};
@@ -1548,6 +1630,11 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--hosted-iterator") {
     Run(DefaultEncoding::kNone, false, false, false, &std::cout, ExceptionShape::kIteratorHostAcquire);
     Run(DefaultEncoding::kNone, false, false, false, &std::cout, ExceptionShape::kIteratorHostCheck);
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--hosted-call") {
+    for (auto shape : {ExceptionShape::kHostCallValue, ExceptionShape::kHostCallSaved, ExceptionShape::kHostCallRange})
+      Run(DefaultEncoding::kNone, false, false, false, &std::cout, shape);
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--snapshot-json") {

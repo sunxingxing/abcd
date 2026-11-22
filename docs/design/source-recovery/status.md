@@ -15004,3 +15004,33 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - Release 定向 CTest 37 项中 35 项通过。两项原生 `for…of` 成员测试仍在基线的
   `for_of_iteration_test.cc:203` 失败。作用域测试同步 `090a4b70` 的全局读取
   规则，继续拒绝隐式 `arguments` 并允许读取 `eval`。见 `final-ctest.log`。
+
+### 用同一调用计划恢复已保存的 callee 和原接收者
+
+1. **根因是否共用。** 原调用计划将显式接收者调用的源码表示限定为成员引用。
+   `AlogUtil.getFileName` 的 PC 151 执行同一调用，但 callee 可能来自缓存
+   的 `.next` 或先前读到的 `.return`。旧计划的 `kNotPropertyResult`
+   拒绝与跨其他求值保留的 getter 结果、实参接收者和属性 base 不同的情况
+   共用这个表示缺口。
+2. **哪里还会触发。** 验证了参数直接携带 callable、属性读取后的赋值和
+   副作用、额外使用同一 callee、不同 receiver、固定零/两个参数以及 range
+   形式和拷贝寄存器。行为对照还覆盖 getter、居间调用和目标调用抛出，
+   callable proxy、非 callable、误读 `.call`/`.apply` 及替换公共
+   `Reflect.apply`。
+3. **哪些前提下可直接复用。** 原始指令须已归一为显式接收者和寄存器参数，
+   目的作用域须提供原 realm 的不可变调用原语。三个锁定 ISA 样例完整发射，
+   固定参数与 range 等价体得到相同源码，并通过 39 组 Node 行为对照。
+   树校验拒绝调换 callee 和 receiver 或参数顺序。目的作用域校验拒绝绑定
+   缺失、遮蔽及与迭代原语重名。数组 apply 仍使用独立的参数列表证明。
+4. **是否由同一机制覆盖。** 普通和分阶段路径走同一调用计划，优先保留
+   已证明的成员引用。显式形式消费求值计划中相同的原操作数，发射复用原有
+   宿主词法核验，不新增按 opcode 或样本匹配的分支。真实 record 的探针
+   提供了三个原语，越过 PC 151，随后拒绝于源码树的 forward-label
+   transfer 来源。该阶段证据位于 `build/review/hosted-call/real-host/`，
+   完整方法输出仍待后续控制来源与语义验证。
+
+- 默认前 1,679 条重新导出的清单和 4,998 个源码及位置产物与原基线逐字节
+  一致。1,665 条完整、9 条仅结构、4 条拒绝、1 条部分恢复。
+- Release 定向 CTest 48 项中 46 项通过。两项用户 `try` 原生迭代测试仍在
+  `for_of_iteration_test.cc:203` 失败。日志位于
+  `build/review/hosted-call/regression-ctest.log`。
