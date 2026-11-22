@@ -2,6 +2,7 @@
 #include "abcd/analysis/coroutine.h"
 #include "analysis/ssa_fixture.h"
 
+#include <algorithm>
 #include <vector>
 
 using namespace abcd;
@@ -47,6 +48,55 @@ bool Shape(const std::vector<std::uint8_t>& bytes) {
   const auto* failure = std::get_if<AwaitRegionFailure>(&found);
   return failure && failure->kind == AwaitRegionError::kUnsupportedShape;
 }
+void ResumeContinuations(std::uint8_t throw_mode) {
+  using Opcode = abc::Opcode;
+  const std::vector<std::uint8_t> prelude{
+      Op(Opcode::kNOP), Op(Opcode::kLDA_V8), 6};
+  const auto retarget = [&](std::vector<std::uint8_t> code, std::uint32_t target) {
+    const auto body = test::Body(code);
+    const auto branch = std::ranges::find_if(body.instructions, [](const auto& site) {
+      return site.decoded.opcode == Opcode::kJEQZ_IMM8;
+    });
+    test::Check(branch != body.instructions.end());
+    code[branch->offset.value + 1] =
+        static_cast<std::uint8_t>(std::int64_t{target} - branch->offset.value);
+    return test::Body(code);
+  };
+  const std::vector<std::uint8_t> next{
+      Op(Opcode::kNOP), Op(Opcode::kLDA_V8), 1};
+  const auto backward = retarget(Protocol(prelude, Literal(throw_mode), next), 0);
+  test::Check(FindFarAwaitBranches(backward, kFrame).size() == 1);
+  const auto interior = retarget(Protocol(prelude, Literal(throw_mode), next),
+                                 prelude.size() + 4);
+  test::Check(FindFarAwaitBranches(interior, kFrame).empty());
+  const std::vector<std::uint8_t> read_acc{
+      Op(Opcode::kNOP), Op(Opcode::kSTA_V8), 6};
+  // An adjacent jump is the normalized carrier for either external branch
+  // direction. Prove the actual target, including a transparent prefix.
+  const auto relay = [&](const std::vector<std::uint8_t>& before) {
+    auto code = Protocol(before, Literal(throw_mode),
+        {Op(Opcode::kJMP_IMM8), 0, Op(Opcode::kLDUNDEFINED)});
+    const auto body = test::Body(code);
+    const auto jump = std::ranges::find_if(body.instructions, [](const auto& site) {
+      return site.decoded.opcode == Opcode::kJMP_IMM8;
+    });
+    test::Check(jump != body.instructions.end());
+    code[jump->offset.value + 1] = static_cast<std::uint8_t>(-std::int64_t{jump->offset.value});
+    return code;
+  };
+  test::Check(Accepted(relay(prelude)));
+  test::Check(Shape(relay(read_acc)));
+  test::Check(Shape(Protocol({}, Literal(throw_mode), read_acc)));
+  for (const unsigned count : {200U, 201U, 400U, 800U}) {
+    std::vector<std::uint8_t> chain;
+    for (unsigned i = 0; i < count; ++i)
+      chain.insert(chain.end(), {Op(Opcode::kJMP_IMM8), 2});
+    chain.insert(chain.end(), next.begin(), next.end());
+    test::Check(Accepted(Protocol({}, Literal(throw_mode), chain)));
+    chain[chain.size() - 2] = Op(Opcode::kSTA_V8);
+    test::Check(Shape(Protocol({}, Literal(throw_mode), chain)));
+  }
+}
 }  // namespace
 
 int main() {
@@ -68,5 +118,6 @@ int main() {
   // The continuation may overwrite the accumulator, never read the comparison.
   test::Check(Accepted(Protocol({}, Literal(one), Literal(0))));
   test::Check(Shape(Protocol({}, Literal(one), {Op(abc::Opcode::kSTA_V8), 3})));
+  ResumeContinuations(one);
   return 0;
 }

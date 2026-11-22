@@ -586,9 +586,11 @@ std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const s
   if (sites.empty()) return std::nullopt;
   const auto gone = [&](std::size_t i) { return !removed.empty() && removed[i]; };
   std::vector<std::size_t> inserted(sites.size(), sites.size());  // throw -> branch
-  for (const auto& join : joins) {
+  for (std::size_t j = 0; j < joins.size(); ++j) {
+    const auto& join = joins[j];
     if (join.branch >= sites.size() || join.reject >= sites.size() || gone(join.branch) ||
-        gone(join.reject) || inserted[join.reject] != sites.size())
+        gone(join.reject) || inserted[join.reject] != sites.size() ||
+        (j && joins[j - 1].branch >= join.branch))
       return std::nullopt;
     inserted[join.reject] = join.branch;
   }
@@ -617,15 +619,17 @@ std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const s
   Normalized out;
   out.body.instructions.reserve(sites.size() + joins.size());
   out.original.reserve(sites.size() + joins.size());
+  auto join = joins.begin();
   for (std::size_t i = 0; i < sites.size(); ++i) {
     if (gone(i)) continue;
     auto site = sites[i];
     site.offset = next[i];
     if (!edit(site)) return std::nullopt;
     if (site.branch_target) {
-      const auto join = std::find_if(joins.begin(), joins.end(), [&](const auto& j) { return j.branch == i; });
-      const auto target = join != joins.end() ? std::optional{join_jump[i]} : map(site.branch_target->value);
+      const bool relocated = join != joins.end() && join->branch == i;
+      const auto target = relocated ? std::optional{join_jump[i]} : map(site.branch_target->value);
       if (!target || !Retarget(site, *target)) return std::nullopt;
+      if (relocated) ++join;
     }
     out.body.instructions.push_back(site);
     out.original.push_back(sites[i].offset);
@@ -647,6 +651,7 @@ std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const s
     out.body.instructions.push_back(jump);
     out.original.push_back(sites[i].offset);
   }
+  if (join != joins.end()) return std::nullopt;
   out.body.tries = body.tries;
   for (auto& region : out.body.tries) {
     const auto begin = map(region.offset.value);
