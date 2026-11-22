@@ -424,15 +424,20 @@ struct Builder {
       }
     Need(!out.events.empty(), Error::kSourceScope);
   }
-  std::vector<std::optional<SsaValueId>> ScalarRoots() {
+  struct ScalarIdentities {
+    std::vector<std::uint32_t> heads, next, targets;
+    std::vector<std::optional<SsaValueId>> roots;
+  };
+  ScalarIdentities IndexScalars() {
     // Directed copy/phi equations: an unrelated mixed phi must not equate
     // its distinct inputs. The three-point lattice changes at most twice.
     const auto count = values.Values().size();
-    std::vector<std::uint32_t> heads, next, targets, pending;
+    ScalarIdentities index;
+    auto& [heads, next, targets, roots] = index;
+    std::vector<std::uint32_t> pending;
     enum class Identity : std::uint8_t { kUnknown, kValue, kMixed };
     std::vector<std::uint8_t> derived;
     std::vector<Identity> kind;
-    std::vector<std::optional<SsaValueId>> roots;
     q.Size(heads, count);
     std::fill(heads.begin(), heads.end(), UINT32_MAX);
     q.Size(derived, count);
@@ -490,7 +495,7 @@ struct Builder {
     }
     for (std::uint32_t v = 0; v < count; ++v)
       if (kind[v] != Identity::kValue) roots[v].reset();
-    return roots;
+    return index;
   }
   EnvironmentRef Ref(std::uint32_t n) const {
     if (*depth[n] == 0) return CapturedDepth{0};
@@ -618,8 +623,7 @@ struct Builder {
       }
     }
   }
-  void Transfers() {
-    const auto roots = ScalarRoots();
+  void Transfers(std::span<const std::optional<SsaValueId>> roots) {
     q.Size(transfer, f.instructions.size());
     std::vector<std::optional<std::uint32_t>> by_token;
     q.Size(by_token, out.tokens.size());
@@ -1019,9 +1023,12 @@ struct Builder {
       Need(!out.initializers[i], Error::kInitialization);
       out.initializers[i] = r;
     }
+  }
+  void CloseTransfers(const ScalarIdentities& index) {
+    using Key = std::pair<std::uint32_t, std::uint16_t>;
+    const auto& [heads, next, targets, roots] = index;
     // Transfer values are private binding transport. No other use may consume
     // them, even when a register name is reused in a later iteration.
-    const auto roots = ScalarRoots();
     std::vector<std::uint8_t> copied;
     q.Size(copied, values.Values().size());
     for (const auto& t : out.transfers) {
@@ -1040,15 +1047,58 @@ struct Builder {
                      EnvironmentRenewalRole::kTransferStore,
              Error::kCoverage, Pc(n));
       }
+    if (out.resets.empty()) return;
+    std::vector<SsaValueId> pending;
+    q.Size(out.reset_values, roots.size());
+    q.Reserve(pending, roots.size());
+    const auto mark = [&](SsaValueId value) {
+      q.Step();
+      if (out.reset_values[value.value]) return;
+      out.reset_values[value.value] = 1;
+      pending.push_back(value);
+    };
+    const auto key = [](const EnvironmentReset& reset) { return Key{reset.family.value, reset.slot}; };
     for (const auto& t : out.transfers) {
       const Key cell{out.events[t.event].old_environment.value, t.old_slot};
-      const auto key = [](const EnvironmentReset& reset) { return Key{reset.family.value, reset.slot}; };
       const auto reset = std::lower_bound(out.resets.begin(), out.resets.end(), cell,
           [&](const EnvironmentReset& reset, Key expected) { q.Step(); return key(reset) < expected; });
       q.Step();
       if (reset == out.resets.end() || key(*reset) != cell) continue;
-      out.coverage[f.nodes[t.read.value].instruction.value] = EnvironmentRenewalRole::kResetSnapshot;
-      out.coverage[f.nodes[t.store.value].instruction.value] = EnvironmentRenewalRole::kResetRestore;
+      const auto read = f.nodes[t.read.value].instruction;
+      const auto store = f.nodes[t.store.value].instruction;
+      const auto check_access = [&](InstructionId site, LanguageEffect access, ExceptionNodeId before) {
+        const auto& effects = f.instructions[site.value].effects;
+        Need(effects.normal == (LanguageEffect::kEnvironmentRead | access) &&
+            effects.before_throw == LanguageEffect::kNone &&
+            effects.exceptional == ExceptionalCompletion::kImpossible, Error::kCoverage, Pc(before.value));
+      };
+      check_access(read, LanguageEffect::kLexicalRead, t.read);
+      check_access(store, LanguageEffect::kLexicalWrite, t.store);
+      out.coverage[read.value] = EnvironmentRenewalRole::kResetSnapshot;
+      out.coverage[store.value] = EnvironmentRenewalRole::kResetRestore;
+      const auto value = values.Write(commits[read.value]);
+      Need(value.has_value(), Error::kCopyValue);
+      mark(*value);
+    }
+    // A mixed phi is not an exact identity but can still carry the snapshot.
+    for (std::size_t at = 0; at < pending.size(); ++at)
+      for (auto edge = heads[pending[at].value]; edge != UINT32_MAX; edge = next[edge])
+        mark(SsaValueId{targets[edge]});
+    for (const auto& read : values.AllReads()) {
+      q.Step();
+      if (!out.reset_values[read.value.value]) continue;
+      const auto node = read.instruction.value;
+      const auto site = f.nodes[node].instruction;
+      auto& role = out.coverage[site.value];
+      if (role == EnvironmentRenewalRole::kResetRestore) continue;
+      const auto* copy = std::get_if<ScalarAssignment>(&Op(node));
+      const auto result = values.Write(commits[site.value]);
+      const auto& effects = f.instructions[site.value].effects;
+      Need(copy && std::holds_alternative<ScalarValue>(copy->expression) && result &&
+          out.reset_values[result->value] && effects.normal == LanguageEffect::kNone &&
+          effects.before_throw == LanguageEffect::kNone &&
+          effects.exceptional == ExceptionalCompletion::kImpossible, Error::kCoverage, Pc(node));
+      role = EnvironmentRenewalRole::kResetCopy;
     }
   }
   EnvironmentRenewal Run() {
@@ -1056,7 +1106,8 @@ struct Builder {
     auto tokens = Tokens();
     Correspondence(tokens);
     Bindings();
-    Transfers();
+    const auto scalars = IndexScalars();
+    Transfers(scalars.roots);
     // Moving private allocation to body binding activation changes resource
     // completion timing. Only the source owner's existing exclusion permits
     // that projection, even when an exceptional completion leaves the graph.
@@ -1065,6 +1116,7 @@ struct Builder {
     // Classify slots and check closed use separately from topology. Family
     // agreement alone cannot erase any transfer or establish a declaration.
     ClassifySlots();
+    CloseTransfers(scalars);
     out.work = q.Work();
     const auto bytes = [](const auto& v) {
       return v.capacity() *
@@ -1076,7 +1128,7 @@ struct Builder {
         bytes(out.events) + bytes(out.transfers) + bytes(out.resets) +
         bytes(out.carries) + bytes(out.restore_frontiers) +
         bytes(out.initializers) + bytes(out.excluded) +
-        bytes(out.coverage);
+        bytes(out.coverage) + bytes(out.reset_values);
     return std::move(out);
   }
 };
@@ -1101,7 +1153,7 @@ namespace {
 bool Same(const EnvironmentRenewal& a, const EnvironmentRenewal& b) {
   if (a.resources != b.resources || a.tokens != b.tokens ||
       a.current != b.current || a.excluded != b.excluded ||
-      a.coverage != b.coverage || a.families != b.families ||
+      a.coverage != b.coverage || a.reset_values != b.reset_values || a.families != b.families ||
       a.carries != b.carries || a.restore_frontiers != b.restore_frontiers ||
       a.initializers != b.initializers || a.inputs.size() != b.inputs.size() ||
       a.definitions.size() != b.definitions.size() ||
@@ -1216,7 +1268,7 @@ std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyEnvironmentRenewal(
                            proof.transfers.size() + proof.resets.size() +
                            proof.carries.size() + proof.restore_frontiers.size() +
                            proof.excluded.size() +
-                           proof.coverage.size();
+                           proof.coverage.size() + proof.reset_values.size();
   if (comparisons > budget.work - result.work)
     return EnvironmentRenewalFailure{Error::kWorkLimit};
   return result.work + comparisons;

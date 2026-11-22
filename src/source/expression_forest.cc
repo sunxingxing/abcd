@@ -319,7 +319,7 @@ class ForestBuilder {
     for (const auto& origin : graph_.origins) {
       Step();
       Require(origin.disposition != analysis::OriginDisposition::kCombined, Error::kOrigin);
-      if (origin.disposition == analysis::OriginDisposition::kElidedPure)
+      if (analysis::IsElidedOrigin(origin.disposition))
         forest_.origins.emplace_back(ElidedOrigin{origin.site, origin.pc, origin.original});
       else
         forest_.origins.emplace_back(OriginalSite{origin.site, origin.pc, origin.original});

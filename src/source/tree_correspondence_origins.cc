@@ -43,7 +43,7 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
     if (original.disposition == analysis::OriginDisposition::kRetained) {
       const auto* site = std::get_if<OriginalSite>(&tree.origins[i]);
       RequireMeaning(site && SameSite(*site, original), Error::kOrigin);
-    } else if (original.disposition == analysis::OriginDisposition::kElidedPure) {
+    } else if (analysis::IsElidedOrigin(original.disposition)) {
       const auto* site = std::get_if<ElidedOrigin>(&tree.origins[i]);
       RequireMeaning(site && SameSite(*site, original), Error::kOrigin);
     } else throw Error::kOrigin;

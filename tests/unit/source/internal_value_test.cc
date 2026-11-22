@@ -75,7 +75,9 @@ void Diagnostic() {
       tools::DescribeRecordFailure(f,entry);
       Check(manifest["source_failure"]["internal_value"]==entry["source_internal_value"]);
       PrintedSource partial;partial.incomplete=true;
-      partial.omitted_members.push_back({{1},{2},{42},SemanticProofError::kInternalValue,{0},abc::CodeOffset{17},{},{},{},{},e});
+      partial.omitted_members.push_back({.constructor = {1}, .member = {2}, .method = {42},
+          .cause = SemanticProofError::kInternalValue, .pc = abc::CodeOffset{0},
+          .working_pc = abc::CodeOffset{17}, .internal_value = e});
       tools::DescribeRecordFailure(std::move(partial),omitted);
       Check(omitted["source_omitted_members"][0]["internal_value"]==j);
       Check(omitted["source_omitted_members"][0]["causes"]==entry["source_causes"]);

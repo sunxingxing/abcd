@@ -82,7 +82,7 @@ class SourceIndex {
         const auto kind = cleanup ? cleanup->Kind({origin.site.value}) : std::nullopt;
         if (kind) target = CleanupInstruction{*kind};
         else target = UnreachableInstruction{};
-      } else if (origin.disposition == analysis::OriginDisposition::kElidedPure) {
+      } else if (analysis::IsElidedOrigin(origin.disposition)) {
         Require(op.life == analysis::ValueLife::kRemoved && !target, Error::kPlacement);
         const auto* source = std::get_if<ElidedOrigin>(&tree_origin);
         Require(source && Same(*source, origin), Error::kOrigin);

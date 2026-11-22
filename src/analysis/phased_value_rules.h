@@ -5,6 +5,7 @@
 #include "phased_value_import.h"
 #include "operand_view.h"
 
+namespace abcd::analysis { struct EnvironmentRenewal; }
 namespace abcd::analysis::detail {
 using PhaseError = ValueImportError;
 inline void RequirePhase(bool condition, PhaseError error,
@@ -42,6 +43,7 @@ OperandView PhaseOperands(const SemanticInstruction& instruction, PhaseQuota& qu
 // Traverses every kind of successor from entry; environment absence is checked
 // against this topology, never used as a reachability oracle.
 std::vector<PhaseReachability> CheckPhaseInput(const PhasedValueInput& input, PhaseQuota& quota);
+const EnvironmentRenewal* ResetProjection(const PhasedValueInput& input, PhaseQuota& quota);
 ValueOperand PhaseLiteral(const ScalarValue& value);
 }  // namespace abcd::analysis::detail
 #endif

@@ -54,7 +54,10 @@ enum class OperandRole : std::uint8_t {
 };
 enum class ReadPurpose : std::uint8_t { kOperand, kProtocol };
 enum class ValueLife : std::uint8_t { kLive, kRemoved };
-enum class OriginDisposition : std::uint8_t { kRetained, kElidedPure, kCombined };
+enum class OriginDisposition : std::uint8_t { kRetained, kElidedPure, kCombined, kElidedResetTransport };
+constexpr bool IsElidedOrigin(OriginDisposition disposition) {
+  return disposition == OriginDisposition::kElidedPure || disposition == OriginDisposition::kElidedResetTransport;
+}
 struct ValueOrigin {
   InputSiteId site;
   abc::CodeOffset pc;
