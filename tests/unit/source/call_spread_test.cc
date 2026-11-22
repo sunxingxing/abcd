@@ -153,7 +153,29 @@ void Constructors() {
     std::cout<<"construct "<<n<<" split="<<split<<" bytes="<<low<<" call_work="<<plan.work<<'\n';
   }
 }
+void ReceiverConstants() {
+  Fixture fixture;
+  fixture.Add(ValueCopy{}, true, {{OperandRole::kInput, SpecialValue::kUndefined}});
+  fixture.Add(ValueInvoke{InvokeReceiver::kExplicit, 1, CallArgumentForm::kApplyArray},
+      true, {{OperandRole::kCallee, SpecialValue::kUndefined},
+             {OperandRole::kReceiver, ValueId{0}},
+             {OperandRole::kArgument, SpecialValue::kUndefined}});
+  auto& graph = fixture.graph;
+  EvaluationPlan plan;
+  plan.operations = {{EvaluationKind::kRoot, {}, TemporaryReason::kEffectSnapshot}, {}};
+  const auto classify = [&] { return HasUndefinedApplyReceiver(graph, plan, graph.ops[1]); };
+  Check(classify());
+  graph.uses[0].operand = SpecialValue::kNull;
+  Check(!classify());
+  graph.uses[0].operand = SpecialValue::kUndefined;
+  graph.ops[0].exceptional = ExceptionalCompletion::kMayThrow;
+  Check(!classify());
+  graph.ops[0].exceptional = ExceptionalCompletion::kImpossible;
+  plan.operations[0] = {EvaluationKind::kInline, UseId{2}, {}};
+  Check(!classify());
+}
 int main() {
+  ReceiverConstants();
   Constructors();
   for (const auto& entry : kSourceContracts) {
     const auto c = entry.contract;
@@ -192,14 +214,6 @@ int main() {
     forged.operations[sample.graph.ops.size()-2]={EvaluationKind::kArrayCursor,{},{}};
     Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(sample.graph,forged)));
     auto calls=BuildCallPlan(sample.graph,evaluation);
-    if(split) {
-      // The existing normal-flow scheduler retains effectful cross-block
-      // roots. Construction/copy identity is verified, but publication keeps
-      // the typed order refusal rather than overriding that scheduler.
-      Check(std::holds_alternative<CallPlanFailure>(calls));
-      Check(std::get<CallSpreadError>(std::get<CallPlanFailure>(calls).cause)==CallSpreadError::kOrder);
-      continue;
-    }
     if(const auto* error=std::get_if<CallPlanFailure>(&calls)) std::cerr<<"call "<<unsigned(error->kind)<<" cause="<<(std::holds_alternative<CallSpreadError>(error->cause)?unsigned(std::get<CallSpreadError>(error->cause)):999)<<"\n";
     Check(std::holds_alternative<CallPlan>(calls));
     auto plan=std::get<CallPlan>(calls);

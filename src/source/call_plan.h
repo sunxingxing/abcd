@@ -5,6 +5,10 @@
 #include "abcd/source/call_reference.h"
 
 namespace abcd::source {
+// Native value syntax supplies undefined. Omission requires an exact constant
+// and an operand with no independent source evaluation to preserve.
+[[nodiscard]] bool HasUndefinedApplyReceiver(const analysis::ValueProgram&,
+    const EvaluationPlan&, const analysis::ValueOp&);
 // Native binding obligation shared by scheduling and fresh call verification.
 // Protocol-owned calls and undefined-receiver apply remain NoCall/value calls;
 // property identity, receiver stability and total order still need their proofs.

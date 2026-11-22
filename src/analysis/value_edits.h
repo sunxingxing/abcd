@@ -21,6 +21,9 @@ enum class ValueEditError : std::uint8_t {
 [[nodiscard]] std::optional<ValueEditError> ErasePureOp(
     ValueProgram& candidate, OpId op);
 [[nodiscard]] bool CanErasePureOp(const ValueOp& op);
+// Exact primitive of a live, effect-free SSA copy. Source placement still
+// owns availability, materialization and whether an observation can be omitted.
+[[nodiscard]] std::optional<ValueOperand> ImmediateCopyOperand(const ValueProgram&, OpId);
 // Read-only identity through pure register copies: follow live, effect-free
 // single-operand ValueCopy producers to the first non-copy value. Phased graphs
 // keep these copies (their import correspondence forbids edits); simplified
