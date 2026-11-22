@@ -71,11 +71,12 @@ authorized. Linked specialist contracts remain binding.
   ownership, or resource obligation it violates. Identify other recovery paths
   that rely on the same obligation, even when their diagnostics differ.
 - Consider other language constructs, combinations of control paths, and
-  equivalent compiler lowerings that could expose the same cause. For each
-  representative variant, check whether it shares the same missing proof,
-  whether the proof is lost at a different stage, or whether it requires a
-  different language or VM rule. Identify the semantic or resource conditions
-  under which an additional case can reuse the solution as written.
+  equivalent compiler lowerings that could expose the same cause. Use targeted
+  variants that change one relevant condition at a time to establish where the
+  shared proof applies. Compare the earliest failing obligation across those
+  variants, including cases with the same diagnostic. Identify the semantic or
+  resource conditions under which an additional case can reuse the solution as
+  written and which cases require a different language or VM rule.
   If an earlier fix addressed the same obligation, explain why this case
   escaped its coverage and check whether that gap can recur at another
   consumer. Look for stages that still derive the fact independently or
