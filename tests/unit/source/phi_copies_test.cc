@@ -1,6 +1,7 @@
 #include "../../../src/source/phi_copies.h"
 #include "../../../src/source/binding_plan.h"
 #include "../../../src/source/expression_forest.h"
+#include "../../../src/source/evaluation_liveness.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/tree_checks.h"
@@ -164,6 +165,72 @@ void EntryAndScaling() {
       --budget.work;
       Check(std::get<PhiCopyError>(BuildPhiCopies(graph, budget)) == PhiCopyError::kWorkLimit);
     }
+  }
+}
+void IdentityReadLiveness() {
+  constexpr ValueId param{0}, producer{1}, copy{2}, merged{3};
+  for (const bool identity : {false, true}) {
+    ValueProgram graph;
+    graph.blocks = {{{0}, 3, {0}, 2}, {{3}, 1, {2}, 0}};
+    graph.edges = {{{0}, {1}, FlowEdgeKind::kTaken, 0}, {{0}, {1}, FlowEdgeKind::kFallthrough, 1}};
+    graph.values = {{EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}},
+        {OpResult{{0}}, ValueKinds::Language(), {}}, {OpResult{{1}}, ValueKinds::Language(), {}},
+        {PhiDefinition{{1}}, ValueKinds::Language(), {}}};
+    graph.ops = {{ValueUnary{UnaryOperator::kToBoolean}, {0}, 0, {0}, 1, producer,
+        LanguageEffect::kNone, LanguageEffect::kNone, ExceptionalCompletion::kImpossible, {0}},
+        {ValueCopy{}, {0}, 1, {1}, 1, copy,
+            LanguageEffect::kNone, LanguageEffect::kNone, ExceptionalCompletion::kImpossible, {1}},
+        {ValueBranch{UnaryOperator::kToBoolean}, {0}, 2, {2}, 1, {},
+            LanguageEffect::kNone, LanguageEffect::kNone, ExceptionalCompletion::kImpossible, {2}},
+        {ValueReturn{}, {1}, 0, {3}, 1, {},
+            LanguageEffect::kNone, LanguageEffect::kNone, ExceptionalCompletion::kImpossible, {3}}};
+    Append(graph, {OpId{0}, OperandRole::kInput, ReadPurpose::kOperand, param});
+    Append(graph, {OpId{1}, OperandRole::kInput, ReadPurpose::kOperand, producer});
+    Append(graph, {OpId{2}, OperandRole::kCondition, ReadPurpose::kOperand, param});
+    Append(graph, {OpId{3}, OperandRole::kReturnValue, ReadPurpose::kOperand, merged});
+    Append(graph, {merged, OperandRole::kPhiInput, ReadPurpose::kOperand, copy, IncomingKey{EdgeId{0}}});
+    Append(graph, {merged, OperandRole::kPhiInput, ReadPurpose::kOperand, identity ? producer : param,
+        IncomingKey{EdgeId{1}}});
+    EvaluationPlan evaluation{};
+    evaluation.operations.resize(graph.ops.size(), {EvaluationKind::kRoot});
+    evaluation.phis = Plan(graph);
+    Check(evaluation.phis->IdentityRoot(merged) == (identity ? std::optional{producer} : std::nullopt));
+    Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, evaluation, {})));
+    Check(evaluation.operations[0].kind == EvaluationKind::kRoot);
+    Check(evaluation.operations[1].kind == (identity ? EvaluationKind::kElidedPure : EvaluationKind::kRoot));
+    Check(std::holds_alternative<std::uint64_t>(VerifyElidedPureEvaluations(graph, evaluation, {})));
+    if (identity) {
+      auto altered = evaluation;
+      altered.phis->identity_roots[merged.value] = param;
+      Check(std::get<PhiCopyError>(VerifyPhiCopies(graph, *altered.phis)) == PhiCopyError::kInput);
+      evaluation.operations[0].kind = EvaluationKind::kElidedPure;
+    } else evaluation.operations[1].kind = EvaluationKind::kElidedPure;
+    Check(std::get<EvaluationFailure>(VerifyElidedPureEvaluations(graph, evaluation, {})) == EvaluationError::kOwnership);
+    if (identity) continue;
+    const UseId copied_input{4};
+    evaluation.for_of.emplace();
+    evaluation.for_of->uses.resize(graph.uses.size());
+    evaluation.for_of->uses[copied_input.value].protocol = IteratorProtocolId{0};
+    Check(!PhiInputDemand(graph, evaluation, copied_input));
+    // A protocol-owned input still needs physical exception staging when
+    // the exception plan did not certify its projection on that edge.
+    graph.edges[0].kind = FlowEdgeKind::kException;
+    evaluation.exceptions.emplace();
+    const auto staged = PhiInputDemand(graph, evaluation, copied_input);
+    Check(staged && std::get<ValueId>(*staged) == copy);
+    evaluation.exceptions->projection = ExceptionCopyProjection::kForOfClose;
+    Check(!PhiInputDemand(graph, evaluation, copied_input));
+    // That same value can be observed by a source completion even when its
+    // original phi occurrence is only a private VM snapshot.
+    Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, evaluation, {})));
+    Check(evaluation.operations[1].kind == EvaluationKind::kElidedPure);
+    evaluation.for_of->outputs.push_back({copy, copied_input});
+    Check(std::get<EvaluationFailure>(VerifyElidedPureEvaluations(graph, evaluation, {})) == EvaluationError::kOwnership);
+    evaluation.operations.assign(graph.ops.size(), {EvaluationKind::kRoot});
+    Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, evaluation, {})));
+    Check(evaluation.operations[0].kind == EvaluationKind::kRoot);
+    Check(evaluation.operations[1].kind == EvaluationKind::kRoot);
+    Check(std::holds_alternative<std::uint64_t>(VerifyElidedPureEvaluations(graph, evaluation, {})));
   }
 }
 void PhiInputSnapshot() {
@@ -584,4 +651,4 @@ void DiamondSyntax() {
       changed, {constants, 2})) == TreeSemanticError::kFlow);
 }
 }  // namespace
-int main() { Mutations(); EntryAndScaling(); PhiInputSnapshot(); EdgeSyntax(); DiamondSyntax(); }
+int main() { Mutations(); EntryAndScaling(); IdentityReadLiveness(); PhiInputSnapshot(); EdgeSyntax(); DiamondSyntax(); }

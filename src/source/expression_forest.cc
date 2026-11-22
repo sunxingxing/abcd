@@ -8,6 +8,7 @@
 #include "receiver_cell.h"
 #include "recovery_scratch.h"
 #include "for_of_emission.h"
+#include "for_of_evaluation.h"
 #include "expression_copies.h"
 #include "result_stage_expressions.h"
 #include "class_tree.h"
@@ -583,9 +584,10 @@ class ForestBuilder {
     if(iteration_view_) {
       Reserve(forest_.for_of_exits,iteration_view_->closes.size());forest_.for_of_exits.resize(iteration_view_->closes.size());
       for(std::size_t n=0;n<iteration_view_->closes.size();++n){Step();const auto& close=iteration_view_->closes[n];
-        if(!close || !close->payload || (close->pending.kind!=analysis::PendingCompletionKind::kReturn && close->pending.kind!=analysis::PendingCompletionKind::kThrow))continue;
+        if(!close || !close->payload)continue;
         const auto& edge=graph_.edges[close->edge.value];
-        if(edge.kind==analysis::FlowEdgeKind::kException || iteration_view_->close_blocks[edge.source.value])continue;
+        if (!HasExplicitForOfPayload(close->pending.kind, edge.kind == analysis::FlowEdgeKind::kException,
+            iteration_view_->close_blocks[edge.source.value])) continue;
         const auto b=edge.source;
         Require(graph_.phases[b.value].operation.has_value(),Error::kOrigin);
         const auto origin=graph_.ops[graph_.phases[b.value].operation->value].origin;

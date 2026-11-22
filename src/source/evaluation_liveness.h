@@ -4,6 +4,10 @@
 #include "evaluation_plan.h"
 
 namespace abcd::source {
+// Source demand after phi projection. Native-owned copies can have no source
+// read, while the original use remains available to the exception proof.
+std::optional<analysis::ValueOperand> PhiInputDemand(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::UseId use);
 // Representation fact after original availability/phi-copy verification: a
 // value already has stable source storage and can be read without replaying
 // its producer. This is not dominance or permission to move its definition.
@@ -28,13 +32,13 @@ struct EvaluationLivenessCost {
   std::uint64_t work;
 };
 // Internal: requires freshly verified availability/uses and a sized empty plan.
-// Preserve the immutable input graph. All phi operands are roots, including
-// exceptional snapshots; eliminating phis requires its own rewrite certificate.
+// Preserve the immutable input graph. Material phi copies remain roots,
+// including exceptional snapshots. Identity reads use the certified binding.
 [[nodiscard]] std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
     const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget);
 // Independently check a proposed dead subgraph before its operands stop counting
 // as literal observations. Requires fresh value availability/use integrity.
-// No observable operation or retained/phi consumer may enter the dead closure.
+// No observable operation, retained input or identity root may enter the dead closure.
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget);
 }  // namespace abcd::source

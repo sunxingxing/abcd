@@ -7,6 +7,10 @@ std::optional<EvaluationFailure> BuildForOfEvaluation(const analysis::ValueProgr
     const ForOfEvaluationInput*,EvaluationPlan&,analysis::SemanticBudget&);
 std::variant<std::uint64_t,EvaluationFailure> VerifyForOfEvaluation(const analysis::ValueProgram&,
     const ForOfEvaluationInput*,const EvaluationPlan&,analysis::SemanticBudget);
+inline bool HasExplicitForOfPayload(analysis::PendingCompletionKind kind, bool exception_edge, bool inside_close) {
+  using Kind = analysis::PendingCompletionKind;
+  return !exception_edge && !inside_close && (kind == Kind::kReturn || kind == Kind::kThrow);
+}
 inline bool ForOfOperation(const EvaluationPlan& p,analysis::OpId id) {
   return p.for_of && id.value<p.for_of->operations.size() && p.for_of->operations[id.value].has_value();
 }
