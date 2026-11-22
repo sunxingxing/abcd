@@ -33,10 +33,13 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     q.Require(phase && !headers[phase->block.value], ForInError::kExit);
     headers[phase->block.value] = LoopId{l};
   }
-  auto summarized = AnalyzeExceptionForwarding(g, q.Remaining());
-  if (const auto* error = std::get_if<ForInFailure>(&summarized)) throw *error;
-  const auto& forwarding = std::get<ExceptionForwarding>(summarized);
-  q.memory.Retain(forwarding.allocated_bytes); q.Step(forwarding.work);
+  ExceptionForwarding forwarding;
+  if (!plan.forwarding.empty()) {
+    auto summarized = AnalyzeExceptionForwarding(g, q.Remaining());
+    if (const auto* error = std::get_if<ForInFailure>(&summarized)) throw *error;
+    forwarding = std::get<ExceptionForwarding>(std::move(summarized));
+    q.memory.Retain(forwarding.allocated_bytes); q.Step(forwarding.work);
+  }
   std::pmr::vector<std::optional<std::uint32_t>> acquisitions(g.ops.size(), {}, &q.memory);
   for (std::uint32_t i = 0; i < plan.loops.size(); ++i) {
     q.Step(); const auto& loop = plan.loops[i]; const auto& event = events.loops[i];
@@ -55,11 +58,13 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     q.Require(body, ForInError::kExit);
     EnumerationException exception = PhysicalCatch{event.acquisition.exceptional_exit};
     const auto& exit = g.exceptional_exits[event.acquisition.exceptional_exit.value];
-    if (exit.handler) {
+    const auto& advance = g.exceptional_exits[event.advance.exceptional_exit.value];
+    if (exit.handler != advance.handler) {
+      q.Require(exit.handler.has_value() && !forwarding.blocks.empty(), ForInError::kCatchState);
       const auto h = exit.handler->entry;
       q.Require(h.value < forwarding.blocks.size() && forwarding.blocks[h.value], ForInError::kExceptionCorrespondence);
       const auto& f = *forwarding.blocks[h.value];
-      q.Require(!f.destination, ForInError::kCatchState);
+      q.Require(f.destination == advance.handler, ForInError::kCatchState);
       exception = ForwardedExceptionRoute{event.acquisition.exceptional_exit, h, f.payload, f.destination};
       acquisitions[loop.acquisition.value] = i;
     }
@@ -73,9 +78,9 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     if (!source || source->value >= control.arcs.size() || control.arcs[source->value].edge != plan.loops[i].done_edge)
       result.loops[i].exhaustion_only = false;
   }
-  // Protected scopes are indexed by instruction. A mixed protected region is
-  // not erased: each non-protocol throw entry would need its own source catch.
-  // This first adapter refuses that staging, rather than forwarding it too.
+  // Protected scopes are indexed by instruction. Each throwing operation in a
+  // removed wrapper must use its same-payload route. Its handler is checked
+  // separately, including the terminal rethrow's own destination.
   for (const auto& exit : g.exceptional_exits) {
     q.Step(); if (!exit.handler) continue;
     const auto op = exit.op; const auto site = g.phases[g.ops[op.value].block.value].instruction.value;
@@ -90,7 +95,7 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     q.Step(); if (!exit.handler) continue;
     const auto site = g.phases[g.ops[exit.op.value].block.value].instruction.value;
     const auto scope = regions.layout.scopes[site];
-    if (scope && result.forwarded_regions[scope->region.value]) {
+    if (scope && scope->part == CatchPart::kProtected && result.forwarded_regions[scope->region.value]) {
       q.witness.operation = exit.op;
       // Another throwing operation protected by the same transparent region
       // (e.g. the RHS property read) is re-raised unchanged to the forward's
@@ -143,7 +148,13 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
       for (std::uint32_t o = 0; o < block.op_count; ++o) { q.Step(); result.forwarded_operations[block.first_op.value + o] = i; }
       for (std::uint32_t e = 0; e < block.edge_count; ++e) {
         q.Step(); const auto& edge = g.edges[block.first_edge.value + e];
-        q.Require(edge.kind != FlowEdgeKind::kException, ForInError::kExceptionCorrespondence);
+        if (edge.kind == FlowEdgeKind::kException) {
+          // The universal forwarding summary already proves this terminal
+          // rethrow. Its destination keeps its own physical catch scope.
+          q.Require(route.destination && edge.target == route.destination->entry,
+              ForInError::kExceptionCorrespondence);
+          continue;
+        }
         if (!queued[edge.target.value]) { queued[edge.target.value] = 1; pending.push_back(edge.target); }
       }
     }
@@ -177,12 +188,28 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
     q.Require(evaluation.for_in && view.loops.size() == evaluation.for_in->loops.size());
     std::pmr::vector<std::optional<std::uint32_t>> done(g.edges.size(), {}, &q.memory);
     for (std::uint32_t l = 0; l < view.loops.size(); ++l) {
-      q.Step(); done[evaluation.for_in->loops[l].done_edge.value] = l;
+      q.Step(); const auto& loop = evaluation.for_in->loops[l];
+      done[loop.done_edge.value] = l;
     }
     if (evaluation.phis) for (std::size_t b = 0; b < evaluation.phis->bundles.size(); ++b) {
       q.Step(); const auto& bundle = evaluation.phis->bundles[b];
       const auto* edge = std::get_if<EdgeId>(&bundle.incoming); if (!edge) continue;
       q.witness.edge = *edge;
+      if (evaluation.exceptions) if (const auto* caught = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[b])) {
+        q.Require(caught->operation.value < evaluation.for_in->operations.size(), ForInError::kCorrespondence);
+        if (const auto member = evaluation.for_in->operations[caught->operation.value]) {
+          q.Require(member->loop < evaluation.for_in->loops.size(), ForInError::kCorrespondence);
+          const auto& loop = evaluation.for_in->loops[member->loop];
+          if (caught->operation == loop.acquisition || caught->operation == loop.advance) {
+            q.witness.acquisition = loop.acquisition;
+            q.witness.operation = caught->operation;
+            // Neither implicit event has an independent staging slot.
+            q.Step(bundle.count);
+            q.Require(StagedCopyCount(*evaluation.exceptions, *evaluation.phis, b) == 0,
+                ForInError::kCatchState);
+          }
+        }
+      }
       if (done[edge->value] && !view.loops[*done[edge->value]].exhaustion_only) {
         q.witness.acquisition = evaluation.for_in->loops[*done[edge->value]].acquisition;
         q.Require(bundle.schedule.steps.empty(), ForInError::kExit);

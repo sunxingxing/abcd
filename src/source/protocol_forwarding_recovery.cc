@@ -1,4 +1,5 @@
 #include "recovery_flow.h"
+#include "forwarded_exclusion.h"
 #include "recovery_scratch.h"
 #include <algorithm>
 namespace abcd::source {
@@ -96,22 +97,7 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
     if(f.operations[exit.op.value]){const auto r=*f.operations[exit.op.value];Need(raw.operations[exit.op.value].forwarding_throw);flow.original_exceptions[e]=FlowForwardedTryDispatch{e,r};}
     else if(f.exits[e]) {
       const auto r=*f.exits[e];Need(exit.handler && targets[r.value]);
-      const auto& op=raw.operations[exit.op.value];
-      // Completions without a source action keep their own typed exclusion,
-      // as on the unforwarded route; the target is the forward's resolution.
-      if(flow.original_exceptions[e] && std::holds_alternative<FlowExcludedResourceFailure>(*flow.original_exceptions[e]))continue;
-      if(op.number_identity) {
-        const auto input=FindFlowOriginalNumberIdentity(flow,exit.op);Need(input);
-        flow.original_exceptions[e]=FlowExcludedNumberFailure{input->expression,input->input,*targets[r.value]};continue;
-      }
-      if(op.initialized_guard) {
-        const auto input=FindFlowOriginalGuard(flow,exit.op);Need(input);
-        Need(input->expression.value<flow.actions.size() && flow.actions[input->expression.value]);
-        const auto& action=*flow.actions[input->expression.value];
-        Need(action.exceptions.thrown==*targets[r.value] && !action.exceptions.finalizer);
-        flow.original_exceptions[e]=FlowExcludedGuardFailure{input->expression,input->entry,*targets[r.value]};
-        flow.original_exception_evaluations[e]=action.before;continue;
-      }
+      if (RecoverForwardedExclusion(flow, e, *targets[r.value])) continue;
       FlowPoint before;
       if (flow.original_actions[exit.op.value]) {
         const auto& a=*flow.original_actions[exit.op.value];
