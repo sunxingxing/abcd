@@ -79,6 +79,16 @@ later logical projection invalidates a selected occurrence. Existing local /
 phased admission boundaries are unchanged; this does not claim all shared-value
 placement or cross-control-flow assignment problems are solved.
 
+For normal selection expressions, the first-read verifier now consumes the
+selection regions already checked by logical evaluation. It enters a selected
+phi at its exact consumer operand. Inside that expression it follows the
+original predicate, additional decision predicates and owned arm producers.
+An arm expression's original incoming edge and destination must match its
+placement. The selection proofs establish path membership and effect order.
+The first-read verifier checks the assignment against that operand order and
+requires every attached operation to be visited. It builds one linear index
+over operations and selection members with no per-value traversal.
+
 `evaluation_plan_test` covers competing nested saves, safely moving an outer
 expression, intervening effects, forged late initialization, exact work budgets,
 and 1/200/201/400/800 independent and single-heap observations. Internal repeated
