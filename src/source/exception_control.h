@@ -41,7 +41,7 @@ struct TryControlRegion {
   ControlId wrapper;
   ControlId body;
   ControlId handler;
-  std::optional<analysis::WorkBlockId> exit;
+  std::optional<analysis::WorkBlockId> exit;  // Unique implicit continuation, if any.
   bool operator==(const TryControlRegion&) const = default;
 };
 struct IteratorContinuationProof;
@@ -77,13 +77,9 @@ enum class ExceptionControlError : std::uint8_t {
   kInput, kRevision, kRegion, kCrossEntry, kMultipleExits, kCycle, kStructure,
   kWorkLimit, kResourceLimit
 };
-// Reuses common postdominator/region and natural-loop discovery. A single normal exit
-// target per try is required after enclosing-loop transfers and effect-free
-// exit corridors are projected; returns/throws need no synthetic normal exit. Jump corridors keep
-// original blocks, edge copies and PC anchors; semantic catch scopes never move.
-// Reducible projected loops use the same wrappers/transfers as normal control;
-// irreducible regions and more general completion transfers remain typed refusals.
-// Not source proof.
+// The native iterator proof still requests the original single-continuation
+// obstruction. Ordinary control may use enclosing labels for multiple exits.
+enum class TryExitMode : std::uint8_t { kLexical, kSingleContinuation };
 struct ExceptionControlFailure {
   ExceptionControlError kind;
   ControlFailure cause;
@@ -100,11 +96,13 @@ struct ExceptionControlRegionFailure {
     analysis::SemanticBudget budget = {},
     const VerifiedProtocolRegionOwnership* protocols = nullptr,
     std::shared_ptr<const IteratorContinuationProof> continuations = {},
-    std::shared_ptr<const SinglePassScopes> single_pass = {});
+    std::shared_ptr<const SinglePassScopes> single_pass = {},
+    TryExitMode exit_mode = TryExitMode::kLexical);
 [[nodiscard]] std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input, const ExceptionPlan& regions,
     const ExceptionControl& control, analysis::SemanticBudget budget = {},
-    const VerifiedProtocolRegionOwnership* protocols = nullptr);
+    const VerifiedProtocolRegionOwnership* protocols = nullptr,
+    TryExitMode exit_mode = TryExitMode::kLexical);
 }  // namespace abcd::source
 #endif

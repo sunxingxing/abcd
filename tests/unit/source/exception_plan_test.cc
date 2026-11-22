@@ -2,6 +2,7 @@
 #include "../../../src/source/exception_control.h"
 #include "../../../src/source/completion_ports.h"
 #include "../../../src/source/exception_tree.h"
+#include "../../../src/source/forward_control.h"
 #include "../../../src/source/tree_flow.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/family_print.h"
@@ -330,7 +331,8 @@ void DecodedControl(const abc::MethodBody& body, abc::ProfileId profile,
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
   const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
   if (expected) {
-    const auto rejected = BuildExceptionControl(body, graph, input, regions);
+    const auto rejected = BuildExceptionControl(body, graph, input, regions, {}, nullptr, {}, {},
+        TryExitMode::kSingleContinuation);
     if (*expected == ExceptionControlError::kMultipleExits) {
       const auto& failure = std::get<ExceptionControlRegionFailure>(rejected);
       test::Check(failure.kind == *expected && failure.exception_region.has_value());
@@ -357,7 +359,27 @@ void DecodedControl(const abc::MethodBody& body, abc::ProfileId profile,
         test::Check(exit.pc == flow.instructions[site].origin.value_or(flow.instructions[site].pc));
         test::Check(exit.working_pc == flow.instructions[site].pc);
       }
-      test::Check(std::get<ExceptionControlError>(VerifyExceptionControl(body, graph, input, regions, {})) == *expected);
+      test::Check(std::get<ExceptionControlError>(VerifyExceptionControl(body, graph, input, regions, {}, {},
+          nullptr, TryExitMode::kSingleContinuation)) == *expected);
+      const auto lexical = BuildExceptionControl(body, graph, input, regions);
+      test::Check(std::holds_alternative<ExceptionControl>(lexical));
+      const auto& control = std::get<ExceptionControl>(lexical);
+      test::Check(control.skeleton.forward_regions != nullptr);
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionControl(body, graph, input, regions, control)));
+      auto changed = control;
+      std::size_t labelled_exits = 0;
+      for (auto& node : changed.skeleton.nodes) {
+        auto* transfer = std::get_if<RegionTransfer>(&node.synthetic);
+        if (!transfer || transfer->scope.value >= control.skeleton.forward_regions->layout.scopes.size()) continue;
+        const auto* source = std::get_if<WorkBlockId>(&transfer->source);
+        if (!source || source->value >= control.units.size() ||
+            !std::holds_alternative<TryExitUnit>(control.units[source->value])) continue;
+        ++labelled_exits;
+        transfer->scope = control.skeleton.forward_regions->outer;
+      }
+      test::Check(labelled_exits >= failure.exits.size());
+      test::Check(std::holds_alternative<ExceptionControlError>(
+          VerifyExceptionControl(body, graph, input, regions, changed)));
     } else {
       test::Check(std::get<ExceptionControlError>(rejected) == *expected);
     }

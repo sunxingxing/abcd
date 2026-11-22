@@ -196,7 +196,7 @@ int main(int argc, char** argv) {
     const auto scan = Take<IteratorProtocolScan>(
         ScanIteratorProtocols(graph, input, plan, keys));
     const auto refused = Take<ExceptionControlRegionFailure>(
-        BuildExceptionControl(body, graph, input, plan));
+        BuildExceptionControl(body, graph, input, plan, {}, nullptr, {}, {}, TryExitMode::kSingleContinuation));
     Check(refused.kind == ExceptionControlError::kMultipleExits);
     auto derived = DeriveCompletionPorts(body, header.profile, graph, input,
                                          plan, keys, scan, refused);

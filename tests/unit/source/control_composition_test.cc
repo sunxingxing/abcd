@@ -89,7 +89,7 @@ void SharedTryLoopExits() {
     const ValueProgram graph;
     ControlQuota quota{{}};
     const auto before = quota.RemainingWork();
-    ComposeExceptionLoops(topology, {{&region, 1}, {&layout, 1}}, graph, quota);
+    ComposeExceptionLoops(topology, {{&region, 1}, {&layout, 1}}, graph, quota, TryExitMode::kLexical);
     const auto work = before - quota.RemainingWork();
     if (count == 201 || count == 800) test::Check(work < previous * 3);
     previous = work;

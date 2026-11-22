@@ -749,7 +749,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       } else return PhaseError(std::get<IteratorScanFailure>(scanned),Error::kControl);
     }
     std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
-    auto controlled = BuildExceptionControl(body, imported.graph, input, regions, quota.Remaining(), protocols ? &*protocols : nullptr);
+    // Keep the obstruction available to native iterator recovery. An explicit
+    // iterator surface also needs operation-level admission for raw calls.
+    const auto exit_mode = acquisition ? TryExitMode::kSingleContinuation : TryExitMode::kLexical;
+    auto controlled = BuildExceptionControl(body, imported.graph, input, regions, quota.Remaining(),
+        protocols ? &*protocols : nullptr, {}, {}, exit_mode);
     if(const auto* refused=std::get_if<ExceptionControlRegionFailure>(&controlled);
         refused && refused->kind==ExceptionControlError::kMultipleExits && acquisition && binding) {
       const auto original=*refused;

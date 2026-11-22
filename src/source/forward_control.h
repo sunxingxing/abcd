@@ -20,9 +20,11 @@ struct ForwardRegions {
 // The plan remains qualified by the borrowed view. Projected block/arc
 // indices must be mapped by its owner before normal-source publication.
 [[nodiscard]] ControlPlan BuildForwardControlView(ControlGraphView graph,
-    std::span<const ControlNodeId> entries,ControlQuota& quota);
+    std::span<const ControlNodeId> entries,ControlQuota& quota,
+    std::span<const NestedForwardTransfer> transfers = {});
 void VerifyForwardControlView(ControlGraphView graph,std::span<const ControlNodeId> entries,
-    const ControlPlan& plan,ControlQuota& quota);
+    const ControlPlan& plan,ControlQuota& quota,
+    std::span<const NestedForwardTransfer> transfers = {});
 [[nodiscard]] ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph,ControlQuota& quota);
 void VerifyLoopForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan,ControlQuota& quota);
 // Normal single-entry DAG only. Does not alter original blocks, operations,

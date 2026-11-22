@@ -6,7 +6,7 @@ const isObject = value => value !== null && (typeof value === 'object' || typeof
 const implicitParameters = 3; // Function, new.target and receiver precede the fixture's arguments.
 const replayStepLimit = 1000;
 
-// Replay only this fixture's SDK disassembly. The engine and the recovered
+// Replay a fixture's SDK disassembly. The engine and the recovered
 // source never supply the operations, exception intervals, or register reads.
 function readMethod(assembly) {
   const method = assembly.match(/^\.function any [^\n]*#run\([^\n]*\n([\s\S]*?)^}/m)?.[1];
@@ -51,8 +51,10 @@ function replay({code, target, handlers}, args, calls) {
       case 'ldhole': acc = hole; break;
       case 'ldtrue': acc = true; break;
       case 'ldfalse': acc = false; break;
+      case 'ldai': acc = Number.parseInt(x, 16); break;
       case 'eq': acc = equal(read(y), acc); break;
       case 'noteq': acc = !equal(read(y), acc); break;
+      case 'stricteq': acc = read(y) === acc; break;
       case 'callruntime.istrue': acc = !!acc; break;
       case 'callruntime.isfalse': acc = !acc; break;
       case 'getiterator': {
@@ -62,6 +64,7 @@ function replay({code, target, handlers}, args, calls) {
       }
       case 'ldobjbyname': acc = acc[JSON.parse(y)]; break;
       case 'callthis0': calls.push({pc: current, callee: acc}); acc = apply(acc, read(y), []); break;
+      case 'callarg0': acc = apply(acc, undefined, []); break;
       case 'callarg1': acc = apply(acc, undefined, [read(y)]); break;
       case 'callargs2': acc = apply(acc, undefined, [read(y), read(z)]); break;
       case 'throw.ifnotobject': if (!isObject(read(x))) throw new TypeError(); break;
@@ -78,6 +81,11 @@ function replay({code, target, handlers}, args, calls) {
     }
   }
   assert.fail('Fixture replay did not terminate');
+}
+
+export function sdkFixtureReplay(assembly) {
+  const program = readMethod(assembly);
+  return (...args) => replay(program, args, []);
 }
 
 function equal(left, right) {

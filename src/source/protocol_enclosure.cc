@@ -180,7 +180,7 @@ class Enclosure {
     std::size_t rcount=0;
     for(const auto r:plan_.layout.source_order){q_.Work();if(Ordinary(r)){order[rcount++]=r;if(parents_[r.value])regions_layout[r.value].parent=CatchScope{parents_[r.value]->region,parents_[r.value]->part};else regions_layout[r.value].parent.reset();}}
     out_.mapping.region_roles=std::move(base_.mapping.region_roles);
-    ComposeExceptionLoops(out_,{order,regions_layout},graph_,q_);
+    ComposeExceptionLoops(out_,{order,regions_layout},graph_,q_,TryExitMode::kSingleContinuation);
     return std::move(out_);
   }
  private:

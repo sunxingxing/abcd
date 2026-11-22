@@ -15,6 +15,15 @@ struct ControlLoopLayout {
   std::vector<std::optional<LoopId>> owners;
 };
 enum class ControlFallback : std::uint8_t { kNone, kForward };
+// A nested exit orders its continuation at the enclosing statement. The
+// concrete transfer still originates in the nested statement's component.
+struct NestedForwardExit {
+  ControlNodeId anchor, target;
+};
+struct NestedForwardTransfer {
+  ControlNodeId source;
+  NestedForwardExit exit;
+};
 // Shared invocation budget, including failed acyclic attempts. A skeleton is a
 // candidate; only final verification against the original CFG certifies it.
 class ControlQuota {
@@ -68,9 +77,11 @@ void VerifyControlSkeleton(ControlGraphView graph, std::span<const ControlId> en
     std::span<const ControlNodeId> entries, ControlQuota& quota);
 [[nodiscard]] ControlPlan BuildLoopControl(ControlGraphView graph,
     std::span<const ScopedControlEntry> entries, ControlLoopLayout loops, ControlQuota& quota,
-    ControlFallback fallback = ControlFallback::kNone);
+    ControlFallback fallback = ControlFallback::kNone,
+    std::span<const NestedForwardTransfer> transfers = {});
 void VerifyLoopForwardControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
-    ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota);
+    ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota,
+    std::span<const NestedForwardTransfer> transfers = {});
 void VerifyControlRegions(ControlGraphView graph, std::span<const ControlNodeId> entries,
     const ControlPlan& plan, ControlQuota& quota);
 void VerifyControlRegions(ControlGraphView graph, std::span<const ScopedControlEntry> entries,

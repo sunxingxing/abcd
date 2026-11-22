@@ -151,7 +151,8 @@ int main(int argc, char** argv) {
       Take<std::uint64_t>(VerifyExceptionControl(frozen.body, phased.Graph(), frozen.input,
           frozen.regions, frozen.control, {}, &frozen.ownership));
     }
-    const auto refused = Take<ExceptionControlRegionFailure>(BuildExceptionControl(body, graph, input, plan));
+    const auto refused = Take<ExceptionControlRegionFailure>(BuildExceptionControl(body, graph, input, plan,
+        {}, nullptr, {}, {}, TryExitMode::kSingleContinuation));
     Check(refused.kind == ExceptionControlError::kMultipleExits);
     auto derived=DeriveCompletionPorts(body, header.profile, graph, input, plan,keys,scan,refused);
     if(const auto* f=std::get_if<CompletionPortFailure>(&derived);f && f->edge) {
