@@ -27,6 +27,7 @@ struct PrintedFunction {
   };
   struct SymbolBinding { std::u16string name; };
   struct ArgumentSnapshotBinding { std::u16string name; ArgumentSnapshotAbi abi; };
+  struct IteratorBindings { std::u16string acquire, check_object; };
   struct ModuleBinding { abc::EntityOffset record; ModuleOwnerId owner; };
   RouteInputIdentity identity;
   abc::EntityOffset method;
@@ -62,6 +63,7 @@ struct PrintedFunction {
   std::optional<RealmBinding> realm_binding;
   std::optional<SymbolBinding> symbol_binding;
   std::optional<ArgumentSnapshotBinding> argument_snapshot_binding;
+  std::optional<IteratorBindings> iterator_bindings;
   std::optional<ModuleBinding> module_binding;
 };
 // A class-body fragment from a straight-line initializer. Native module imports

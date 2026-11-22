@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include "abcd/source/iterator_host.h"
 #include "abcd/source/source_contract.h"
 
 namespace abcd::analysis {
@@ -76,6 +77,7 @@ struct GlobalScope {
   // A script marker or a language flag alone cannot authorize global stores.
   const ScriptScopeProof* script_scope = nullptr;
   FamilySourceDestination family_destination = FamilySourceDestination::kUnspecified;
+  const HostIteratorBindings* iterator_bindings = nullptr;
 };
 
 struct RealmBindingView {
@@ -88,6 +90,9 @@ struct RealmBindingView {
     const GlobalScope* scope);
 [[nodiscard]] std::optional<std::u16string_view> ResolveSymbolBinding(const GlobalScope* scope);
 [[nodiscard]] std::optional<std::u16string_view> ResolveArgumentSnapshotBinding(const GlobalScope* scope);
+[[nodiscard]] std::optional<std::u16string_view> ResolveIteratorBinding(
+    const GlobalScope* scope, IteratorHostOperation operation);
+[[nodiscard]] bool IsIteratorBindingName(const GlobalScope* scope, std::u16string_view name);
 
 [[nodiscard]] std::string_view ImportBinding(const GlobalScope* scope,
                                              std::size_t slot);

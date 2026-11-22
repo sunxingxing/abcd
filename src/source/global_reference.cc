@@ -17,6 +17,22 @@ std::optional<std::u16string_view> ResolveSymbolBinding(const GlobalScope* scope
   if (!scope || !scope->symbol_binding || !IsSourceIdentifier(scope->symbol_binding->name)) return {};
   return scope->symbol_binding->name;
 }
+std::optional<std::u16string_view> ResolveIteratorBinding(const GlobalScope* scope, IteratorHostOperation operation) {
+  if (!scope || !scope->iterator_bindings) return {};
+  const auto& bindings = *scope->iterator_bindings;
+  if (bindings.acquire == bindings.check_object) return {};
+  std::u16string_view name;
+  switch (operation) {
+    case IteratorHostOperation::kAcquire: name = bindings.acquire; break;
+    case IteratorHostOperation::kCheckObject: name = bindings.check_object; break;
+  }
+  if (name.empty() || !IsSourceReferenceIdentifier(name) || name == u"arguments" || name == u"eval") return {};
+  return name;
+}
+bool IsIteratorBindingName(const GlobalScope* scope, std::u16string_view name) {
+  return scope && scope->iterator_bindings && !name.empty() &&
+      (name == scope->iterator_bindings->acquire || name == scope->iterator_bindings->check_object);
+}
 std::optional<RealmBindingView> ResolveRealmBinding(const GlobalScope* scope) {
   if (!scope) return {};
   if (scope->realm_binding) {
@@ -70,7 +86,8 @@ bool AllowsGlobalReference(std::u16string_view name, GlobalScope scope) {
       name.starts_with(u"MethodSelf") ||
       (scope.realm_binding && name == scope.realm_binding->name) ||
       (scope.symbol_binding && name == scope.symbol_binding->name) ||
-      (scope.argument_snapshot_binding && name == scope.argument_snapshot_binding->name))
+      (scope.argument_snapshot_binding && name == scope.argument_snapshot_binding->name) ||
+      IsIteratorBindingName(&scope, name))
     return false;
   if (ContainsAscii(scope.enclosing_bindings, name) ||
       ContainsAscii(scope.record_bindings, name) ||

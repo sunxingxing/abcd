@@ -490,6 +490,14 @@ class StructureCheck {
         RequireTree(expression.operation == TreeLogical::kAnd || expression.operation == TreeLogical::kOr ||
                     expression.operation == TreeLogical::kNullish,
                     Error::kUnsupportedSyntax);
+      } else if constexpr (std::is_same_v<T, HostIteratorExpr>) {
+        RequireTree(expression.operation == IteratorHostOperation::kAcquire ||
+            expression.operation == IteratorHostOperation::kCheckObject, Error::kUnsupportedSyntax);
+        if (destination_) {
+          const auto binding = ResolveIteratorBinding(destination_, expression.operation);
+          RequireTree(binding.has_value(), Error::kBinding);
+          scopes_.FreeReference(*binding);
+        }
       } else if constexpr (std::is_same_v<T, ArgumentSnapshotExpr>) {
         RequireTree(expression.form==ArgumentSnapshotForm::kNativeEntry || expression.form==ArgumentSnapshotForm::kExactFactory,Error::kUnsupportedSyntax);
         if(expression.form==ArgumentSnapshotForm::kNativeEntry) {
@@ -864,7 +872,8 @@ class StructureCheck {
         using T = std::decay_t<decltype(node)>;
         if constexpr (std::is_same_v<T, GlobalNameExpr>) { if(node.value)add(*node.value); }
         else if constexpr (std::is_same_v<T, MemberExpr> || std::is_same_v<T, DeleteExpr>) { add(node.base); key(node.key); }
-        else if constexpr (std::is_same_v<T, UnaryExpr> || std::is_same_v<T, AwaitExpr> || std::is_same_v<T, YieldExpr>) add(node.operand);
+        else if constexpr (std::is_same_v<T, UnaryExpr> || std::is_same_v<T, AwaitExpr> || std::is_same_v<T, YieldExpr> ||
+                           std::is_same_v<T, HostIteratorExpr>) add(node.operand);
         else if constexpr (std::is_same_v<T, BinaryExpr> || std::is_same_v<T, LogicalExpr> || std::is_same_v<T, SequenceExpr>) {
           add(node.left); add(node.right);
         } else if constexpr (std::is_same_v<T, ConditionalExpr>) {
@@ -995,6 +1004,9 @@ class StructureCheck {
             RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(binding->name);
           } else if (std::holds_alternative<SymbolConstructorExpr>(node.expression)) {
             const auto binding = ResolveSymbolBinding(destination_);
+            RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(*binding);
+          } else if (const auto* host = std::get_if<HostIteratorExpr>(&node.expression)) {
+            const auto binding = ResolveIteratorBinding(destination_, host->operation);
             RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(*binding);
           } else if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression); snapshot && snapshot->form==ArgumentSnapshotForm::kExactFactory) {
             const auto binding = ResolveArgumentSnapshotBinding(destination_);

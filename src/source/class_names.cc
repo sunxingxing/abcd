@@ -341,6 +341,10 @@ class NamePlan {
     if (std::holds_alternative<SymbolConstructorExpr>(expression)) {
       const auto binding = ResolveSymbolBinding(scope_); if (binding) Reference(*binding, 0); else Unknown();
     }
+    if (const auto* host = std::get_if<HostIteratorExpr>(&expression)) {
+      const auto binding = ResolveIteratorBinding(scope_, host->operation);
+      if (binding) Reference(*binding, 0); else Unknown();
+    }
     if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&expression); snapshot && snapshot->form==ArgumentSnapshotForm::kExactFactory) {
       const auto binding = ResolveArgumentSnapshotBinding(scope_); if (binding) Reference(*binding, 0); else Unknown();
     }

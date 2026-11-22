@@ -1231,10 +1231,15 @@ class OperandCheck {
             const auto expression = tree_.arguments[created.keys.first + index];
             RequireMeaning(flow_.expressions[keys[index].conversion.value] == expression, Error::kOperand);
           }
+        } else if constexpr (std::is_same_v<T, analysis::ValueIteratorAcquire> ||
+                             std::is_same_v<T, analysis::ValueObjectCheck>) {
+          constexpr auto kind = std::is_same_v<T, analysis::ValueIteratorAcquire>
+              ? IteratorHostOperation::kAcquire : IteratorHostOperation::kCheckObject;
+          const auto& host = Node<HostIteratorExpr>(expression);
+          RequireMeaning(host.operation == kind, Error::kOperator);
+          InputAt(0, host.operand);
         } else {
           static_assert(
-              std::is_same_v<T, analysis::ValueIteratorAcquire> ||
-              std::is_same_v<T, analysis::ValueObjectCheck> ||
               std::is_same_v<T, analysis::ValueEnumeration> ||
               std::is_same_v<T, analysis::ValueArraySpread> ||
               std::is_same_v<T, analysis::ValueSuperCall> ||

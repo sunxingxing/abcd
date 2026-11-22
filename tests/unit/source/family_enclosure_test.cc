@@ -156,6 +156,10 @@ void DestinationCases() {
   Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyDestination(family, &empty)));
   shadowed();
   family.members.back().tree.names[0] = u"eval";
+  // Free reads of eval are legal. The call proof separately excludes
+  // inventing a direct eval reference when printing a call occurrence.
+  Check(std::get<FamilyEnclosure>(VerifyFamilyDestination(family, &empty)).global_reads == 1);
+  family.members.back().tree.names[0] = u"arguments";
   Check(std::get<FamilyEnclosureFailure>(VerifyFamilyDestination(family, &empty)).kind == FamilyEnclosureError::kStructure);
   family.members.back().tree = Tree(1);
   Check(std::get<FamilyEnclosure>(VerifyFamilyDestination(family, nullptr)).global_reads == 0);
@@ -242,4 +246,30 @@ void ModuleScopes() {
   }
 }
 }  // namespace
-int main() { ScopeCases(); Bounds(); DestinationCases(); ModuleScopes(); }
+void IteratorDestinations() {
+  for (const auto operation : {IteratorHostOperation::kAcquire, IteratorHostOperation::kCheckObject}) {
+    auto family = Chain(2);
+    auto& child = family.members.back().tree;
+    child.expressions[0].expression = HostIteratorExpr{operation, {1}};
+    child.expressions.push_back({TreeLiteral{UndefinedLiteral{}}, {0}});
+    const bool acquire = operation == IteratorHostOperation::kAcquire;
+    const HostIteratorBindings host{acquire ? u"target" : u"acquire", acquire ? u"check" : u"target"};
+    GlobalScope scope{};
+    scope.iterator_bindings = &host;
+    Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyDestination(family, &scope)));
+    Check(std::get<FamilyEnclosureFailure>(VerifyFamilyDestination(family, nullptr)).kind ==
+        FamilyEnclosureError::kMissingContext);
+    auto& parent = family.members.front().tree;
+    Local(parent, {1});
+    parent.statements[0].statement = BlockStmt{{1}, 0, 2}; parent.children = {{1}, {2}};
+    // A declaration later in the parent still owns the lexical name at the
+    // child's creation site, including its TDZ.
+    Check(std::get<FamilyEnclosureFailure>(VerifyFamilyDestination(family, &scope)).kind ==
+        FamilyEnclosureError::kShadowedGlobal);
+    parent.scopes.push_back({ScopeKind::kBlock, ScopeId{1}}); parent.symbols.front().scope = {2};
+    parent.statements.push_back({BlockStmt{{2}, 2, 1}, {0}}); parent.children = {{3}, {1}, {2}};
+    Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyDestination(family, &scope)));
+  }
+}
+
+int main() { ScopeCases(); Bounds(); DestinationCases(); ModuleScopes(); IteratorDestinations(); }
