@@ -4,7 +4,8 @@
 namespace abcd::source {
 // Index closed nested paths from original normal CFG/phi edges. Partial children
 // retain their shared phi identity; executable placement needs operand/scope proof.
+// Existing arm candidates let predicate ownership account for kept observations.
 std::vector<SelectionRegion> NestedPhaseSelections(const analysis::ValueProgram&,
-    const EvaluationPlan&, TreeCheckBudget&);
+    const EvaluationPlan&, std::span<const SelectionRegion> candidates, TreeCheckBudget&);
 }
 #endif

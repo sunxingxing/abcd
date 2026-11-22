@@ -502,6 +502,12 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
     for (std::size_t b = graph.blocks.size(); b-- > 0;) if (!header_regions[b]) consider(b, true);
     if (result.size() == before) break;
   }
+  // A prefix can feed both a branch predicate and that branch's exact phi
+  // edge. Keep incomplete candidates in the ownership input until the nested
+  // walk decides which families cover every incoming edge.
+  const auto candidates = evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
+      ? std::span<const SelectionRegion>{result} : std::span<const SelectionRegion>{};
+  auto nested = NestedPhaseSelections(graph, evaluation, candidates, budget);
   {
     std::size_t kept = 0;
     for (std::size_t i = 0; i < result.size(); ++i) {
@@ -511,7 +517,6 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
     }
     result.resize(kept);
   }
-  auto nested = NestedPhaseSelections(graph, evaluation, budget);
   if (!nested.empty()) {
     std::vector<std::uint8_t> claimed; budget.Array(claimed, graph.values.size());
     for (const auto& region : nested) { budget.Step(); claimed[region.merged.value] = 1; }

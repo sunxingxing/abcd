@@ -20,6 +20,13 @@ const variants = {
   nestedAwait: `return owner.write(key, (await supplier.read(await supplier.first())) || '');`,
   twoSelections: `return owner.write((await supplier.first()) ?? 'first fallback', (${awaited}) || '');`,
 };
+const afterAwait = {
+  splitShortCircuit: `return await root.receiver.write(gate ? false : (flags.selected || false));`,
+  caughtShortCircuit: `try { return await root.receiver.write(gate ? false : (flags.selected || false)); }
+    catch (error) { return error; }`,
+  distinctArms: `return await root.receiver.write(gate ? null : flags.skip ? 0 : (flags.selected || false));`,
+  computedAfterAwait: `return await root.receiver[key](gate ? false : (flags.selected || false));`,
+};
 
 async function observe(run, name, value, failure) {
   const events = [];
@@ -82,11 +89,49 @@ async function observe(run, name, value, failure) {
   }
 }
 
+async function observeAfterAwait(run, gate, value, failure) {
+  const events = [];
+  const error = new Error('original error');
+  const note = event => {
+    events.push(event);
+    if (event === failure) throw error;
+  };
+  const receiver = {
+    get write() {
+      note('callee getter');
+      if (failure === 'noncallable') return 1;
+      return function (argument) {
+        assert.equal(this, receiver);
+        note('call');
+        return argument;
+      };
+    },
+  };
+  const root = {get receiver() { note('base getter'); return receiver; }};
+  const flags = {
+    get skip() { note('second test'); return value === null; },
+    get selected() { note('argument getter'); return value; },
+  };
+  const key = {[Symbol.toPrimitive]() { note('coerce key'); return 'write'; }};
+  const prior = async () => { note('prior await'); return gate; };
+  try {
+    const result = await run(root, flags, prior, key);
+    return {events, result: result === error ? 'original' : result instanceof TypeError ? 'TypeError' : result};
+  } catch (thrown) {
+    assert.ok(thrown === error || thrown instanceof TypeError);
+    return {events, thrown: thrown === error ? 'original' : 'TypeError'};
+  }
+}
+
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-await-selection-arguments-'));
 let compared = 0;
 try {
-  const source = Object.entries(variants).map(([name, body]) =>
-    `export async function ${name}(owner, supplier, key, extra) { ${body} }`).join('\n');
+  const source = [
+    ...Object.entries(variants).map(([name, body]) =>
+      `export async function ${name}(owner, supplier, key, extra) { ${body} }`),
+    ...Object.entries(afterAwait).map(([name, body]) =>
+      `export async function ${name}(root, flags, prior, key) { const gate = await prior(); ${body} }`),
+  ].join('\n');
   const input = join(scratch, 'await_selections.js');
   writeFileSync(input, source);
   const expected = await import('data:text/javascript,' + encodeURIComponent(source));
@@ -106,6 +151,18 @@ try {
           assert.deepEqual(await observe(actual[name], name, value, failure),
             await observe(expected[name], name, value, failure), `${name}/O${level}, ${typeof value}, ${failure}`);
           compared++;
+        }
+      }
+    }
+    for (const name of Object.keys(afterAwait)) {
+      for (const gate of [undefined, 0, 1, false, true, {}, Symbol('gate')]) {
+        for (const value of [undefined, null, false, 0, -0, NaN, '', 'selected', {}, Symbol('selected')]) {
+          for (const failure of [undefined, 'prior await', 'base getter', 'coerce key', 'callee getter', 'second test',
+            'argument getter', 'call', 'noncallable']) {
+            assert.deepEqual(await observeAfterAwait(actual[name], gate, value, failure),
+              await observeAfterAwait(expected[name], gate, value, failure), `${name}/O${level}, ${typeof gate}, ${typeof value}, ${failure}`);
+            compared++;
+          }
         }
       }
     }
