@@ -15703,4 +15703,11 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `nested-runtime.log`、`trace-worklist-details.log`、`permission-utils-smoke.log`、
   `worklist-regression.log`、`baseline-class-regressions.log` 和 `compiled-sources.log`。
 - 下一条为第 1,993 条 `Bundle2HAppDelegate`，方法 4989388 原始 PC 763。
-  调用引用证明拒绝保留的属性读取，求值计划中读取为 243、调用为 259。
+  原始 PC 721 保存接收者，PC 727 取成员，参数经 PC 738 和 756 两个判断。
+  两条短路路径分别产生 `false`，都汇入调用参数。跟踪显示参数选择分支 247、
+  255 未进入分阶段选择候选，属性读取因此留在独立根。当前条件链发现要求各测试
+  的短路边指向同一个块。这一布局有不同的写回块和同一个参数汇合。
+  API 12/18、O0/O2 下的 84 组参数变体中有 28 组复现调用拒绝，56 组完整，
+  其中 28 组普通函数对照全部完整。证据位于 `build/review/bundle2h-app-delegate/`
+  的 `method-4989388-isa.txt`、`repro.jsonl`、`trace-big.log` 和
+  `trace-nested-or-async-O2-api18.log`。
