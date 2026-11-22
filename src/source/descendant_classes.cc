@@ -3,6 +3,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include "class_family_inputs.h"
 #include "module_aliases.h"
 namespace abcd::source {
 namespace {
@@ -136,6 +137,82 @@ class Preparation {
       if(aliases) for(const auto& name:aliases->names)Reference(result,name);
     }
   }
+  void PrepareMembers(DescendantClasses& result, ClassPreparation& preparation) {
+    bool nested_members = false;
+    for (const auto& body : preparation.bodies) {
+      Step();
+      if (const auto* member = std::get_if<FamilyPreparation>(&body))
+        for (const auto& input : member->Input().members) {
+          Step(); nested_members |= !input.classes.empty();
+        }
+    }
+    if (!nested_members) {
+      for (const auto& body : preparation.bodies)
+        if (const auto* member = std::get_if<FamilyPreparation>(&body)) References(result, *member);
+      return;
+    }
+    ClassSelfInitializationFailure failed{ClassSelfInitializationError::kScope};
+    try {
+      ClassFamilyInputs inputs(file, header, index, lookup, *family.class_roles,
+          *family.class_functions, *family.class_sites, {}, left, failed, globals, recovery);
+      const auto families = inputs.ReadMembers(preparation);
+      auto nested = inputs.BindNested();
+      const auto direct = inputs.DirectRoots();
+      Require(direct < families.size() && nested.owner_counts.size() == families.size(),
+          FamilyCreationCheck::kClassNestedPreparation);
+      const auto first_name = result.references.size();
+      for (const auto* member : inputs.Preparations()) References(result, *member);
+      // A shared index reserves deep references in every ancestor without
+      // copying a descendant's names or scanning its graph at each depth.
+      Admit(1, sizeof(std::vector<std::u16string>) + sizeof(std::shared_ptr<const std::vector<std::u16string>>) +
+          alignof(std::max_align_t));
+      auto names = std::make_shared<std::vector<std::u16string>>();
+      Reserve(*names, result.references.size() - first_name);
+      for (const auto& reference : std::span{result.references}.subspan(first_name)) {
+        Step(reference.name.size() + 1);
+        Admit(reference.name.size() + 1, sizeof(char16_t));
+        names->push_back(reference.name);
+        Admit(names->back().capacity() - reference.name.size(), sizeof(char16_t));
+      }
+      const auto compare = [&](const auto& a, const auto& b) {
+        Step(std::min(a.size(), b.size()) + 1); return a.compare(b);
+      };
+      std::sort(names->begin(), names->end(), [&](const auto& a, const auto& b) { return compare(a, b) < 0; });
+      names->erase(std::unique(names->begin(), names->end(), [&](const auto& a, const auto& b) {
+        return compare(a, b) == 0;
+      }), names->end());
+      std::vector<std::optional<FunctionOwnerId>> starts;
+      Reserve(starts, direct);
+      std::uint64_t extra = 0;
+      for (std::size_t i = 0; i < direct; ++i) {
+        Step();
+        const auto start = families[i].family.first_owner.value + extra;
+        if (start > UINT32_MAX || nested.owner_counts[i] > std::uint64_t{UINT32_MAX} + 1 - start)
+          throw FamilyTreeFailure{owner, FamilyTreeError::kResourceLimit};
+        starts.push_back(FunctionOwnerId{static_cast<std::uint32_t>(start)});
+        extra += nested.owner_counts[i] - families[i].family.members.size();
+      }
+      if (extra > std::uint64_t{UINT32_MAX} + 1 - preparation.next_owner)
+        throw FamilyTreeFailure{owner, FamilyTreeError::kResourceLimit};
+      auto placements = PlaceNestedClassOwners(families, nested, starts, {}, left, failed, names);
+      for (std::size_t i = 0; i < direct; ++i) {
+        Step();
+        auto& placed = placements[i];
+        Require(placed.first && placed.next == placed.classes.owner_end, FamilyCreationCheck::kClassNestedPreparation);
+        Account(Take<FamilyCellCost>(inputs.Preparations()[i]->PlaceClassOwners(*placed.first,
+            std::move(placed.classes), {}, left)));
+      }
+      preparation.next_owner += extra;
+    } catch (const ClassSelfInitializationFailure& error) {
+      Resources(error);
+      const auto root = family.members[owner.value].function.Method();
+      FamilyFileFailure cause{FamilyFileError::kCreation, error.location.method.value_or(root)};
+      cause.root = root;
+      cause.creation_pc = error.location.pc;
+      cause.family_creation = FamilyCreationEvidence{FamilyCreationCheck::kClassNestedPreparation, error.location};
+      throw FamilyTreeFailure{owner, std::move(cause)};
+    }
+  }
   DescendantClasses Build(bool entry){
     DescendantClasses result;
     std::size_t count=0;
@@ -155,7 +232,24 @@ class Preparation {
       for(const auto& task:plan.tasks){Step();operation=task.operation;
       }
       if(next>UINT32_MAX)throw FamilyTreeFailure{owner,FamilyTreeError::kResourceLimit};
-      Account(Take<CreatorClassCost>(PrepareCreatorClasses(input,plan,globals,{static_cast<std::uint32_t>(next)},recovery,left,ClassRootBinding::kRequirements)));
+      // Read each class's direct roots first, then visit their class edges on
+      // the same explicit worklist used by static initialization.
+      auto task_start = next;
+      for (auto& task : plan.tasks) {
+        Step(); operation = task.operation;
+        if (task_start > UINT32_MAX) throw FamilyTreeFailure{owner, FamilyTreeError::kResourceLimit};
+        auto prepared = Take<ClassPreparation>(PrepareClassTree(file, header, index, lookup,
+            input.roles, input.functions, input.classes, input.creator, task.operation,
+            input.identity, globals, left, task.initializer, task.definitions,
+            {static_cast<std::uint32_t>(task_start)}, recovery, input.storage, ClassRootBinding::kRequirements,
+            plan.initialization_projection ? &*plan.initialization_projection : nullptr, {},
+            FamilyClassMode::kRetainDescendants));
+        Account(prepared);
+        PrepareMembers(result, prepared);
+        task.owners = ClassOwnerRange{task_start, prepared.next_owner};
+        task_start = prepared.next_owner;
+        task.preparation.emplace(std::move(prepared));
+      }
       auto summary=Take<CreatorClassDemands>(CollectCreatorClassDemands(input,plan,owner,left));Account(summary);
       // Creator declarations are never mutated here: a requirement is admitted
       // only when the existing creator storage binds it unchanged.
@@ -172,8 +266,6 @@ class Preparation {
       // body's deferred declarations are discharged by the creator's family
       // tree (MarkDeferredCells), as for ordinary children. A demand the
       // creator cannot satisfy still fails binding as kClassCaptureRequirements.
-      for(const auto& task:plan.tasks)for(const auto& body:task.preparation->bodies)
-        if(const auto* prepared=std::get_if<FamilyPreparation>(&body))References(result,*prepared);
       Account(Take<CreatorClassCost>(VerifyCreatorClassOwners(plan,{static_cast<std::uint32_t>(next)},left)));
       if(!plan.tasks.empty())next=plan.tasks.back().owners->end;
       result.creators[owner.value].emplace(std::move(plan));

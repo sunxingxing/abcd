@@ -7,6 +7,9 @@ namespace abcd::source {
 struct DescendantClasses {
   std::vector<std::optional<CreatorClasses>> creators;
   std::vector<NameReference> references;
+  // One immutable index for nested member families. Any name used in this
+  // class subtree is unavailable as a generated binding in its builders.
+  std::shared_ptr<const std::vector<std::u16string>> ambient_names;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   std::uint64_t owner_end = 0;

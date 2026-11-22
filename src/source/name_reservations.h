@@ -20,8 +20,14 @@ struct NameReservations {
   std::span<const NameReference> references;
   FunctionOwnerId first;
   std::size_t count;
+  std::span<const std::u16string> ambient;
   template <class Step>
   bool Contains(std::u16string_view name, Step step) const {
+    if (std::binary_search(ambient.begin(), ambient.end(), name,
+        [&](std::u16string_view left, std::u16string_view right) {
+          step(std::min(left.size(), right.size()) + 1);
+          return left < right;
+        })) return true;
     if (!count) return false;
     const auto found = std::lower_bound(references.begin(), references.end(), name,
         [&](const NameReference& reference, std::u16string_view text) {

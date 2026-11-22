@@ -4164,7 +4164,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/cell_parameter_defaults/defaults.abc)
       add_test(NAME descendant_class_refusals_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/descendant_class_refusals.mjs
-        $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
+        $<TARGET_FILE:abc_structure>
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/creator_classes)
       add_test(NAME descendant_classes_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/descendant_classes.mjs
@@ -4178,6 +4178,9 @@ if(BUILD_TESTING)
       if(EXISTS "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME class_static_closure_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_static_closure.mjs
+          $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
+        add_test(NAME nested_class_capture_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_class_capture.mjs
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME concurrent_async_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/concurrent_async.mjs

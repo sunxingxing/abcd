@@ -669,7 +669,9 @@ class FamilyTrees {
       if (carried_value_key) constants.carried_cells.emplace(CarriedExpressionCells{
           family.Owner(member_), graph.revision, graph.cfg_revision,
           carried_cells, *carried_value_key, source_carried});
-      const NameReservations reserved{references_, family.Owner(member_), subtree_end_[i] - i};
+      const NameReservations reserved{references_, family.Owner(member_), subtree_end_[i] - i,
+          class_plans.ambient_names ? std::span<const std::u16string>{*class_plans.ambient_names}
+                                    : std::span<const std::u16string>{}};
       constants.name_reservations = &reserved;
       constants.receiver_guards = guards;
       if (phase) constants.class_creator = *phase;

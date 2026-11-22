@@ -15664,3 +15664,43 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `composed-baseline.log`、`composed-fixed.log`、`variants-fixed.jsonl`、
   `snapshot-2000-comparison.json` 和 `snapshot-regression-ctest.log`。
   下一条的证据位于 `build/review/permission-utils/`。
+
+## 普通类成员的嵌套类捕获与归属（2026-11-23）
+
+1. **根因是否共用。** 第 1,981 条 `PermissionUtils` 的成员 4981228 和
+   4981257 分别在原始 PC 193、86 创建局部类。创建点和布局均可识别，普通
+   类成员的需求准备在解析下一层时拒绝。静态初始化器的 `member_nested`
+   回归已证明同类跨层捕获，普通类成员此前没有接入其工作栈。
+2. **哪里还会触发。** SDK API 12/18、O0/O2 下，40 个变体从拒绝变为完整，
+   覆盖实例成员、同级类、三层捕获、共享可变变量、名称遮蔽、全局名碰撞、
+   `try`、`await` 和类名递归。40 个变体执行生成源码，与原源码的返回值和类名
+   对照一致。另一组的 32 个先前已完整的普通或类成员变体保留 96 份逐字节相同的
+   源码和位置产物，4 个多层 `classInInnerClass` 变体由拒绝变完整。
+3. **哪些前提下可直接复用。** 工作栈使用原始创建点和已准备的函数族，将后代
+   的词法需求逐层传回。只有实际创建者的存储和位置均能满足需求时才绑定。
+   `nested_class_capture_cli_test` 实编译检查静态和实例成员中的多层读写、共享与独立
+   状态、同级分支、全局名保留，以及晚初始化前的读写均抛出 `ReferenceError`。
+   提前返回导致同名局部变量永远没有初始化的反例，在四个编译配置中保留拒绝。
+   该路径的最早叶因是 `ScopeError::kInitialization`。它需要在源码中表达
+   逃逸后仍未初始化的正确词法单元，不能使用同名外层单元。
+4. **是否由同一机制覆盖。** 静态初始化器与普通类成员共用
+   `ClassFamilyInputs` 和 `PlaceNestedClassOwners`。工作栈从叶到根合并需求，
+   再按各创建点绑定。归属范围由同一份子树计数分配，发布前核对实际拥有者。
+   普通成员共享排序后的自由名称索引，避免在每层重扫后代的图。
+   旧 `member_nested`、`initializer_nested` 和相关写入、超时测试已复验。
+   带实例字段的 4 个拒绝已进入独立的构造器求值缺口，移去外层类后同样复现。
+   另记录更深静态初始化器的调用帧、普通闭包创建局部类的 `kClassCaptureRequirements`
+   前置拒绝及 `for…of` 中的保留成员调用引用，分别见 `tdz-probes/initializer.js`、
+   `matrix/functionThenClass.js` 和 `tdz-probes/loop.js`。
+
+- 前 2,000 条为 1,988 条完整、9 条仅结构、1 条部分输出、2 条拒绝。只有
+  `PermissionUtils` 改变状态，5,964 份既有产物逐字节一致，37 份 mjs 通过语法
+  检查。真实输出的 Node 模拟运行检查两份回调的捕获隔离、能力缺失路径及热修复守卫。
+  定向运行耗时 118.60 秒，峰值 RSS 262,881,280 字节。
+- Release 定向 CTest 42/46，4 项失败在 `d859ba72` 基线上复现。固定实编译
+  套件 49/49。`heritage.abc` 的隐式派生构造器在基线已完整，更新旧断言以验证
+  转发实参。证据位于 `build/review/permission-utils/` 的 `snapshot-2000-comparison.json`、
+  `nested-runtime.log`、`trace-worklist-details.log`、`permission-utils-smoke.log`、
+  `worklist-regression.log`、`baseline-class-regressions.log` 和 `compiled-sources.log`。
+- 下一条为第 1,993 条 `Bundle2HAppDelegate`，方法 4989388 原始 PC 763。
+  调用引用证明拒绝保留的属性读取，求值计划中读取为 243、调用为 259。
