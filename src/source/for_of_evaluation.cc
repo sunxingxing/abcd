@@ -309,6 +309,18 @@ bool IsForOfTransport(const ValueProgram& graph, const EvaluationPlan& plan, OpI
   return ForOfOperation(plan, id) && plan.for_of->operations[id.value]->role == ForOfRole::kTransport &&
       CanErasePureOp(graph.ops[id.value]);
 }
+bool IsForOfProjectedUse(const ValueProgram& graph, const EvaluationPlan& plan, UseId id) {
+  if (!plan.for_of) return false;
+  if (plan.for_of->completion_ports) return plan.for_of->uses[id.value].protocol.has_value();
+  const auto* owner = std::get_if<OpId>(&graph.uses[id.value].owner);
+  if (!owner || !ForOfOperation(plan, *owner)) return false;
+  const auto& op = graph.ops[owner->value];
+  // Private copies have no source evaluation even after scheduling promotes
+  // their placement to kForOfEvent. A close without ports can still anchor
+  // an ordinary completion value at a physical use, such as its return.
+  return op.result && ForOfValue(plan, *op.result) &&
+      std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op);
+}
 std::optional<EvaluationFailure> BuildForOfEvaluation(const ValueProgram& g,const ForOfEvaluationInput* i,EvaluationPlan& plan,SemanticBudget& left){
   if(!i)return {};auto built=BuildForOfEvaluationPlan(g,*i,left);if(const auto* f=std::get_if<ForOfIterationFailure>(&built)){auto failure=ForOfEvaluationFailure(g,*f);if(i->ownership.Summary().completion_ports)failure.evaluation.protocol_region=i->ownership.Summary().completion_ports->activation;return failure;}
   plan.for_of=std::get<ForOfEvaluationPlan>(std::move(built));left.bytes-=plan.for_of->allocated_bytes;left.work-=plan.for_of->work;return {};
