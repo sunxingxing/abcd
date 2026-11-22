@@ -96,6 +96,14 @@ inline analysis::ValueOperand PhiCopySource(const analysis::ValueProgram& graph,
   }
   return graph.uses[input.value].operand;
 }
+inline ParallelCopy ScheduledPhiCopy(ParallelCopy copy,
+    std::span<const std::optional<analysis::ValueId>> aliases) {
+  // A native alias reads the anchor's actual storage. Count that dependency
+  // before scheduling so a parallel write cannot clobber the old value.
+  if (const auto* source = std::get_if<analysis::ValueId>(&copy.source); source && !aliases.empty())
+    if (const auto anchor = aliases[source->value]) copy.source = *anchor;
+  return copy;
+}
 inline void CheckPhiDomain(const analysis::ValueProgram& graph, const analysis::OperandUse& use,
     PhiDomain domain) {
   const auto admitted = [domain](analysis::ValueKinds kinds) {

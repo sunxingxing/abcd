@@ -298,6 +298,78 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
   return native_phi_aliases.empty() ? std::nullopt : native_phi_aliases[value.value];
 }
 
+namespace {
+enum class PhiActivation : std::uint8_t { kOther, kNeedsInput, kCurrent, kRejected };
+
+std::vector<PhiActivation> IndexPhiActivations(const ValueProgram& graph,
+    std::span<const ValueId> identities, const DominatorTree& dominators,
+    const FlowCycles& cycles, TreeCheckBudget& budget) {
+  std::vector<PhiActivation> activation;
+  std::vector<ValueId> rejected;
+  budget.Array(activation, graph.values.size());
+  budget.Array(rejected, graph.values.size());
+  std::size_t count = 0;
+  const auto reject = [&](ValueId value) {
+    activation[value.value] = PhiActivation::kRejected;
+    rejected[count++] = value;
+  };
+  const auto destination = [&](const OperandUse& use) -> std::optional<ValueId> {
+    if (const auto* phi = std::get_if<ValueId>(&use.owner)) return *phi;
+    return graph.ops[std::get<OpId>(use.owner).value].result;
+  };
+  // A new execution of the anchor cannot reach a use without reexecuting its
+  // strictly dominated definition. Otherwise the entry-to-anchor path avoiding
+  // that definition would also bypass it on the way to this use. Checked SSA
+  // availability applies this argument to predecessor edges for phi inputs.
+  // Definitions in the anchor block itself can observe the previous activation.
+  for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
+    budget.Step();
+    const auto root = identities[i];
+    const auto* anchor = std::get_if<PhiDefinition>(&graph.values[root.value].origin);
+    if (root.value == i || !anchor || !cycles.cyclic[anchor->block.value] ||
+        graph.values[i].life != ValueLife::kLive) continue;
+    const auto& origin = graph.values[i].origin;
+    std::optional<WorkBlockId> block;
+    if (const auto* phi = std::get_if<PhiDefinition>(&origin)) block = phi->block;
+    else if (const auto* result = std::get_if<OpResult>(&origin)) {
+      const auto& op = graph.ops[result->op.value];
+      if (std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op)) block = result->commit;
+    }
+    if (block && *block != anchor->block && ValueAvailableAt(graph, dominators, root, *block, 0))
+      activation[i] = PhiActivation::kNeedsInput;
+  }
+  // Every equation must carry this activation. Propagate a failing input to
+  // its users once, including cyclic equations, without a walk per candidate.
+  for (const auto& use : graph.uses) {
+    budget.Step(); if (use.life != ValueLife::kLive) continue;
+    const auto target = destination(use);
+    if (!target) continue;
+    auto& state = activation[target->value];
+    if (state != PhiActivation::kNeedsInput && state != PhiActivation::kCurrent) continue;
+    const auto root = identities[target->value];
+    const auto* input = std::get_if<ValueId>(&use.operand);
+    if ((std::holds_alternative<ValueId>(use.owner) && !use.incoming) ||
+        !input || identities[input->value] != root || (*input != root &&
+        activation[input->value] == PhiActivation::kOther)) reject(*target);
+    else state = PhiActivation::kCurrent;
+  }
+  for (std::uint32_t i = 0; i < activation.size(); ++i) {
+    budget.Step(); if (activation[i] == PhiActivation::kNeedsInput) reject(ValueId{i});
+  }
+  for (std::size_t i = 0; i < count; ++i) {
+    for (auto id = graph.values[rejected[i].value].first_use; id; id = graph.uses[id->value].next) {
+      budget.Step(); const auto& use = graph.uses[id->value];
+      if (use.life != ValueLife::kLive) continue;
+      const auto target = destination(use);
+      if (target && activation[target->value] == PhiActivation::kCurrent) reject(*target);
+    }
+  }
+  const auto bytes = rejected.capacity() * sizeof(ValueId);
+  std::vector<ValueId>{}.swap(rejected); budget.Release(bytes);
+  return activation;
+}
+}  // namespace
+
 std::vector<std::optional<analysis::ValueId>> IndexNativePhiAliases(const analysis::ValueProgram& graph,
     std::span<const analysis::ValueId> identities, const analysis::DominatorTree& dominators,
     TreeCheckBudget& budget, std::span<const ForOfUseDisposition> for_of) {
@@ -316,6 +388,7 @@ std::vector<std::optional<analysis::ValueId>> IndexNativePhiAliases(const analys
     native[phi->value].protocol |= placement.protocol.has_value();
   }
   std::optional<FlowCycles> cycles;
+  std::vector<PhiActivation> activation;
   for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
     budget.Step(); const auto& definition = graph.values[i];
     const auto* phi = std::get_if<PhiDefinition>(&definition.origin);
@@ -342,10 +415,10 @@ std::vector<std::optional<analysis::ValueId>> IndexNativePhiAliases(const analys
       budget.Admit(cycles->allocated_bytes, 1); budget.Step(cycles->work);
       budget.Release(cycles->allocated_bytes - retained);
     }
-    // A copy cycle can preserve a previous value of the same SSA definition.
-    // Only a nonrepeatable anchor makes every reaching identity the same
-    // runtime value. Include exceptional re-entry in the cycle graph.
-    if (cycles->cyclic[source->block.value]) continue;
+    if (cycles->cyclic[source->block.value]) {
+      if (activation.empty()) activation = IndexPhiActivations(graph, identities, dominators, *cycles, budget);
+      if (activation[i] != PhiActivation::kCurrent) continue;
+    }
     if (aliases.empty()) budget.Array(aliases, graph.values.size());
     aliases[i] = root;
   }

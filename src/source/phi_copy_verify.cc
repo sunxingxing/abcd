@@ -67,7 +67,10 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
         const bool identity = SourcePhiAlias(graph, identities, plan.copies[i].destination, native_phi_aliases).has_value();
         RequirePhiCopy(plan.projection[i] == (of ? PhiCopyUse::kForOfProtocol : consumed ? PhiCopyUse::kForInProtocol :
             identity ? PhiCopyUse::kIdentity : PhiCopyUse::kRetained),PhiCopyError::kInput);
-        if (!consumed && !identity) { effective.push_back(plan.copies[i]); expression_input = input; }
+        if (!consumed && !identity) {
+          effective.push_back(ScheduledPhiCopy(plan.copies[i], native_phi_aliases));
+          expression_input = input;
+        }
       }
       if (effective.size() != 1) expression_input.reset();
       RequirePhiCopy(bundle.expression_input == expression_input,PhiCopyError::kInput);
