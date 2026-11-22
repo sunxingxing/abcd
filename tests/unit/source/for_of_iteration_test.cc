@@ -51,7 +51,9 @@ template<class T,class...U>T Take(std::variant<U...> value,const char* stage) {
     if constexpr(requires{f.pc;}) {if constexpr(requires{f.pc.value;})std::cout<<" pc="<<f.pc.value;else if(f.pc)std::cout<<" pc="<<f.pc->value;}
   },value);std::cout<<'\n';throw Refused{};
 }
-void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0,bool split=false,bool expected_gap=false,bool protocol_only=false) {
+enum class CaseMode { kFull, kOwnershipGap, kProtocolOnly, kPrivateRelay };
+void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0,bool split=false,
+          CaseMode mode=CaseMode::kFull) {
   try {
     auto file=Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path),"file");
     auto hash=Take<corpus::FileFingerprint>(file->Fingerprint(),"fingerprint");
@@ -181,7 +183,7 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
           if(f.edge)std::cerr<<" edge-node="<<f.edge->source.value<<"/"<<unsigned(f.edge->successor);
           std::cerr<<'\n';
         }
-    if(expected_gap){test::Check(std::holds_alternative<CloseCompletionFailure>(sealed));const auto& f=std::get<CloseCompletionFailure>(sealed);test::Check(f.kind==CloseCompletionError::kOwnership);std::cout<<"live-out fixture retains CloseCompletionError::kOwnership\n";return;}
+    if(mode==CaseMode::kOwnershipGap){test::Check(std::holds_alternative<CloseCompletionFailure>(sealed));const auto& f=std::get<CloseCompletionFailure>(sealed);test::Check(f.kind==CloseCompletionError::kOwnership);std::cout<<"live-out fixture retains CloseCompletionError::kOwnership\n";return;}
     auto owner=Take<VerifiedProtocolRegionOwnership>(std::move(sealed),"seal");
     if(!owner.Forwarding().regions.empty()) {
       const auto& f=owner.Forwarding();
@@ -306,7 +308,7 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
         test::Check(std::holds_alternative<ForOfIterationFailure>(VerifyForOfEvaluationPlan(graph,source,forged_disposition)));body_use=true;
       }
     test::Check(body_use);
-    if(!protocol_only) {
+    if(mode!=CaseMode::kProtocolOnly) {
     auto full=BuildPhasedEvaluationPlan(graph,{},IncomingCells::kConditional,{},{},{},{},ClosureWrites::kLanguage,{},{},&source);
     if(const auto* f=std::get_if<EvaluationFailure>(&full)){std::cerr<<"evaluation kind="<<unsigned(f->kind)<<" obligation="<<unsigned(f->evaluation.obligation);if(f->evaluation.location.operation)std::cerr<<" op="<<f->evaluation.location.operation->value;if(f->evaluation.location.pc)std::cerr<<" pc="<<f->evaluation.location.pc->value;std::cerr<<'\n';}
     auto evaluation=Take<EvaluationPlan>(std::move(full),"evaluation");
@@ -384,6 +386,29 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     test::Check(std::holds_alternative<ForOfIterationFailure>(VerifyForOfEmissionView(graph,source,*evaluation.for_of,forged_view)));
     forged_view=view;test::Check(!forged_view.ports.empty());forged_view.ports.pop_back();
     test::Check(std::holds_alternative<ForOfIterationFailure>(VerifyForOfEmissionView(graph,source,*evaluation.for_of,forged_view)));
+    const auto relay = std::find_if(view.throw_routes.begin(), view.throw_routes.end(),
+        [](const auto& route) { return route && route->continuation; });
+    if (mode == CaseMode::kPrivateRelay) test::Check(relay != view.throw_routes.end());
+    if (relay != view.throw_routes.end()) {
+      const auto i = static_cast<std::size_t>(relay - view.throw_routes.begin());
+      const auto& output = view.ports[i].outcome;
+      const auto& next = *view.closes[(*relay)->continuation->value];
+      test::Check(next.entry == std::get<CompletionEdge>(output.exit));
+      test::Check(next.pending.kind == PendingCompletionKind::kThrow);
+      test::Check(!(*relay)->handler || !view.close_blocks[(*relay)->handler->value]);
+      for (auto child = next.first_port; child < next.first_port + next.port_count; ++child) {
+        test::Check(view.throw_routes[child] && view.throw_routes[child]->handler == (*relay)->handler);
+      }
+      forged_view = view;
+      forged_view.throw_routes[i]->continuation.reset();
+      test::Check(std::holds_alternative<ForOfIterationFailure>(
+          VerifyForOfEmissionView(graph, source, *evaluation.for_of, forged_view)));
+      forged_view = view;
+      forged_view.throw_routes[i]->handler = WorkBlockId{UINT32_MAX};
+      test::Check(std::holds_alternative<ForOfIterationFailure>(
+          VerifyForOfEmissionView(graph, source, *evaluation.for_of, forged_view)));
+      std::cout << "verified private close relay\n";
+    }
     if(!view.forwarding.regions.empty()) {
       forged_view=view;const auto r=std::find_if(forged_view.forwarding.regions.begin(),forged_view.forwarding.regions.end(),[](const auto& f){return f.has_value();})-forged_view.forwarding.regions.begin();
       forged_view.forwarding.regions[r]->payload={UINT32_MAX};
@@ -658,9 +683,21 @@ int main(int argc,char**argv) {
   test::Check(argc>=2 && argc<=4);
 #ifdef ABCD_TEST_FOR_OF_DRAFT
   if(argc==4 && std::string_view(argv[3]).starts_with("--output="))draft_output=std::string_view(argv[3]).substr(std::string_view("--output=").size());
+  if(argc==4 && std::string_view(argv[3])=="--private-relay") {
+    const auto entity = std::stoul(argv[2]);
+    Case(argv[1], 0, entity, 0, false, CaseMode::kPrivateRelay);
+    Case(argv[1], 0, entity, 1, false, CaseMode::kPrivateRelay);
+    Case(argv[1], 0, entity, 0, true, CaseMode::kPrivateRelay);
+    return 0;
+  }
 #endif
   if(argc==4 && std::string_view(argv[3])=="--variants") {Case(argv[1],0,std::stoul(argv[2]),1);Case(argv[1],0,std::stoul(argv[2]),0,true);return 0;}
   if(argc==4 && std::string_view(argv[3])=="--scale") {for(unsigned padding:{200U,201U,400U,800U})Case(argv[1],padding,std::stoul(argv[2]));return 0;}
-  if(argc>=3)Case(argv[1],0,std::stoul(argv[2]),0,false,argc==4 && std::string_view(argv[3])=="--expect-ownership-gap",argc==4 && std::string_view(argv[3])=="--protocol-only");
+  if (argc >= 3) {
+    auto mode = CaseMode::kFull;
+    if (argc == 4 && std::string_view(argv[3]) == "--expect-ownership-gap") mode = CaseMode::kOwnershipGap;
+    if (argc == 4 && std::string_view(argv[3]) == "--protocol-only") mode = CaseMode::kProtocolOnly;
+    Case(argv[1], 0, std::stoul(argv[2]), 0, false, mode);
+  }
   else {for(unsigned padding:{0,200,201,400,800})Case(argv[1],padding);Case(argv[1],0,451,1);Case(argv[1],0,451,0,true);}
 }

@@ -21,6 +21,105 @@ struct Quota {
   SemanticBudget Remaining()const{return {memory.Available(),left};}
   template<class T>void Array(std::vector<T>& v,std::size_t n){Require(n<=UINT32_MAX && n<=memory.Available()/sizeof(T),Error::kResourceLimit);Step(n);memory.Retain(n*sizeof(T));v.resize(n);memory.Retain((v.capacity()-n)*sizeof(T));}
 };
+void IndexPrivateThrowRoutes(const ValueProgram& graph,
+    std::span<const std::optional<WorkBlockId>> raw_blocks, ForOfEmissionView& view, Quota& quota) {
+  if (view.completion_ports) return;
+  const auto handler = [&](const PendingCompletion& pending) -> std::optional<WorkBlockId> {
+    const auto* node = std::get_if<ExceptionNodeId>(&pending.target);
+    if (!node) return {};
+    quota.Require(node->value < raw_blocks.size() && raw_blocks[node->value]);
+    return raw_blocks[node->value];
+  };
+  bool relay = false;
+  for (const auto& port : view.ports) {
+    quota.Step();
+    if (port.outcome.pending.kind != PendingCompletionKind::kThrow) continue;
+    const auto target = handler(port.outcome.pending);
+    if (target && view.close_blocks[target->value]) { relay = true; break; }
+  }
+  if (!relay) return;
+
+  // The local close relation is already verified. Keep its exact edge and
+  // every possible outcome while resolving adjacent private throw handlers.
+  // In particular, sharing an iterator identity alone supplies no terminal
+  // handler or proof that the second region's observable events are skipped.
+  struct Entry {
+    std::uint32_t unresolved = 0;
+    std::optional<std::uint32_t> predecessors;
+    std::optional<ForOfThrowRoute> terminal;
+  };
+  struct Predecessor { ControlId unit; std::optional<std::uint32_t> next; };
+  std::pmr::vector<Entry> entries(view.closes.size(), {}, &quota.memory);
+  std::pmr::vector<Predecessor> predecessors(view.ports.size(), {}, &quota.memory);
+  std::pmr::vector<std::optional<ControlId>> by_edge(graph.edges.size(), {}, &quota.memory);
+  std::pmr::vector<ControlId> ready(&quota.memory);
+  quota.Array(view.throw_routes, view.ports.size());
+  for (std::uint32_t i = 0; i < view.closes.size(); ++i) {
+    quota.Step();
+    if (!view.closes[i] || view.closes[i]->pending.kind != PendingCompletionKind::kThrow) continue;
+    const auto edge = view.closes[i]->edge;
+    quota.Require(!by_edge[edge.value]);
+    by_edge[edge.value] = ControlId{i};
+  }
+  const auto join = [&](ControlId unit, const ForOfThrowRoute& route) {
+    if (view.closes[unit.value]->pending.kind != PendingCompletionKind::kThrow) return;
+    auto& target = entries[unit.value].terminal;
+    quota.Require(!target || target->handler == route.handler);
+    target = ForOfThrowRoute{{}, route.handler};
+  };
+  for (std::uint32_t i = 0; i < view.ports.size(); ++i) {
+    quota.Step();
+    const auto& port = view.ports[i];
+    if (port.outcome.pending.kind != PendingCompletionKind::kThrow) continue;
+    const ControlId unit{port.unit.value};
+    const auto target = handler(port.outcome.pending);
+    if (!target || !view.close_blocks[target->value]) {
+      view.throw_routes[i] = ForOfThrowRoute{{}, target};
+      join(unit, *view.throw_routes[i]);
+      continue;
+    }
+    const auto* cut = std::get_if<CompletionEdge>(&port.outcome.exit);
+    quota.Require(cut && cut->source.value < raw_blocks.size() && raw_blocks[cut->source.value]);
+    const auto& block = graph.blocks[raw_blocks[cut->source.value]->value];
+    std::optional<ControlId> next;
+    for (std::uint32_t j = 0; j < block.edge_count; ++j) {
+      quota.Step();
+      const auto edge = block.first_edge.value + j;
+      const auto& original = graph.edges[edge];
+      if (original.successor == cut->successor && original.kind == FlowEdgeKind::kException &&
+          original.target == *target) next = by_edge[edge];
+    }
+    quota.Require(next && view.closes[next->value]->entry == *cut &&
+        view.closes[next->value]->protocol == port.protocol);
+    auto& child = entries[next->value];
+    predecessors[i] = {unit, child.predecessors};
+    child.predecessors = i;
+    view.throw_routes[i] = ForOfThrowRoute{next, {}};
+    ++entries[unit.value].unresolved;
+  }
+  for (std::uint32_t i = 0; i < entries.size(); ++i) {
+    quota.Step();
+    const auto& entry = entries[i];
+    if (!entry.unresolved && entry.predecessors) ready.push_back(ControlId{i});
+  }
+  while (!ready.empty()) {
+    quota.Step();
+    const auto unit = ready.back();
+    ready.pop_back();
+    const auto& entry = entries[unit.value];
+    quota.Require(entry.terminal);
+    for (auto port = entry.predecessors; port; port = predecessors[*port].next) {
+      quota.Step();
+      const auto owner = predecessors[*port].unit;
+      auto& route = *view.throw_routes[*port];
+      route.handler = entry.terminal->handler;
+      join(owner, route);
+      auto& previous = entries[owner.value];
+      if (!--previous.unresolved && previous.predecessors) ready.push_back(owner);
+    }
+  }
+  for (const auto& entry : entries) { quota.Step(); quota.Require(!entry.unresolved); }
+}
 void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& source,
     const EvaluationPlan& evaluation, std::span<const std::optional<WorkBlockId>> raw_blocks,
     ForOfEmissionView& view, Quota& quota) {
@@ -423,9 +522,11 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     out.closes[n]=ForOfEmissionClose{unit->protocol,unit->entry,unit->pending,first,count-first,*edge,payload};
   }
   q.Require(count==out.ports.size());
+  IndexPrivateThrowRoutes(g, raw_blocks, out, q);
   if (evaluation) IndexExitCopies(g, source, *evaluation, raw_blocks, out, q);
   out.allocated_bytes=out.loops.capacity()*sizeof(ForOfEmissionLoop)+out.wrappers.capacity()*sizeof(out.wrappers[0])+out.closes.capacity()*sizeof(out.closes[0])+out.ports.capacity()*sizeof(ForOfClosePort)+out.close_blocks.capacity()+out.forwarding.regions.capacity()*sizeof(out.forwarding.regions[0])+(out.forwarding.blocks.capacity()+out.forwarding.operations.capacity()+out.forwarding.exits.capacity())*sizeof(std::optional<TryId>);
-  out.allocated_bytes += out.exit_copies.offsets.capacity() * sizeof(std::uint32_t) +
+  out.allocated_bytes += out.throw_routes.capacity() * sizeof(out.throw_routes[0]) +
+      out.exit_copies.offsets.capacity() * sizeof(std::uint32_t) +
       out.exit_copies.routes.capacity() * sizeof(ForOfBreakCopies) +
       out.exit_copies.transfers.capacity() * sizeof(out.exit_copies.transfers[0]) +
       out.exit_copies.edges.capacity() * sizeof(ForOfCopyPlacement);
@@ -443,14 +544,14 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEmissionView(
     const analysis::ValueProgram& g,const ForOfEvaluationInput& i,const ForOfEvaluationPlan& p,
     const ForOfEmissionView& view,analysis::SemanticBudget b, const EvaluationPlan* evaluation) {
   auto built=BuildForOfEmissionView(g,i,p,b,evaluation);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;
-  const auto& actual=std::get<ForOfEmissionView>(built);const auto cost=view.loops.size()+view.wrappers.size()+view.closes.size()+view.ports.size()+view.close_blocks.size()+view.forwarding.regions.size()+view.forwarding.blocks.size()+view.forwarding.operations.size()+view.forwarding.exits.size();
+  const auto& actual=std::get<ForOfEmissionView>(built);const auto cost=view.loops.size()+view.wrappers.size()+view.closes.size()+view.ports.size()+view.close_blocks.size()+view.throw_routes.size()+view.forwarding.regions.size()+view.forwarding.blocks.size()+view.forwarding.operations.size()+view.forwarding.exits.size();
   const auto& copies = view.exit_copies;
   // Lexical lifetime verification checks the control view with no phi plan.
   // Copy placement is checked only against its additional evaluation input.
   const auto copy_cost = evaluation ? copies.offsets.size() + copies.routes.size() +
       copies.transfers.size() + copies.edges.size() : 0;
   if(cost>b.work-actual.work || copy_cost>b.work-actual.work-cost)return ForOfIterationFailure{Error::kWorkLimit};
-  if(actual.single_pass!=view.single_pass || actual.continuations!=view.continuations || actual.completion_ports!=view.completion_ports || !(actual.forwarding==view.forwarding) || actual.loops!=view.loops || actual.wrappers!=view.wrappers || actual.closes!=view.closes || actual.ports!=view.ports || actual.close_blocks!=view.close_blocks || (evaluation && actual.exit_copies!=copies))return ForOfIterationFailure{Error::kCorrespondence};
+  if(actual.single_pass!=view.single_pass || actual.continuations!=view.continuations || actual.completion_ports!=view.completion_ports || !(actual.forwarding==view.forwarding) || actual.loops!=view.loops || actual.wrappers!=view.wrappers || actual.closes!=view.closes || actual.ports!=view.ports || actual.close_blocks!=view.close_blocks || actual.throw_routes!=view.throw_routes || (evaluation && actual.exit_copies!=copies))return ForOfIterationFailure{Error::kCorrespondence};
   return actual.work+cost+copy_cost;
 }
 }
