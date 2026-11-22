@@ -138,7 +138,7 @@ class FamilyReader {
         // an unfinished body and bypass the worklist's cycle check.
         if (class_mode_ != FamilyClassMode::kRetainDescendants) {
           if (!parent.Phase()) SelfOrder(member.function.Normal(), cursor.member);
-          else PhasedSelfOrder(*member.function.Phase(), cursor.member);
+          else SelfOrder(*member.function.Phase(), cursor.member);
         }
         const ClassCreator creator = parent.Phase()
                                          ? ClassCreator{*parent.Phase()}
@@ -664,133 +664,76 @@ class FamilyReader {
     Admit(function.allocated_bytes, 1);
     return function;
   }
-  void SelfOrder(FileFunction& parent,FamilyId creator) {
-    const auto& values = parent.values;
-    if (!values.cells || !values.environments || values.initializers.calls.empty()) return;
-    auto found = FindClassSelfStores(values.graph,*values.environments,*values.cells,values.initializers.calls,Remaining());
-    if (const auto* error = std::get_if<ClassSelfError>(&found)) Fail(*error);
-    const auto& candidates = std::get<ClassSelfStores>(found);
-    Admit(candidates.allocated_bytes,1); Step(candidates.work);
-    if (candidates.stores.empty()) return;
-    std::vector<std::optional<std::size_t>> calls;
-    Grow(calls,values.graph.ops.size()); Step(values.graph.ops.size()); calls.resize(values.graph.ops.size());
-    for (std::size_t i = 0; i < values.initializers.calls.size(); ++i) { Step(1); calls[values.initializers.calls[i].call.value] = i; }
-    std::vector<ClassInitializerFunction> bodies;
-    std::vector<ClassInitializerWitness> witnesses;
-    std::vector<MethodConstants> constants;
-    Grow(constants, candidates.stores.size());
-    Grow(bodies,candidates.stores.size()); Grow(witnesses,candidates.stores.size());
-    for (const auto& store : candidates.stores) {
-      Step(1);
-      if (!calls[store.initializer.value]) {
-        auto failure = FamilyFileFailure{Error::kCreation, method_, parent_, pc_, root_};
-        failure.family_creation = FamilyCreationEvidence{FamilyCreationCheck::kSelfInitializer,
-            OperationLocation(values.graph, store.initializer, parent.input.Method())};
-        failure.family_creation->root = root_;
+  // One census for the creator, with one proof for each private self store.
+  // The Closed reader and the whole-family proof discharge the same obligation.
+  // Success of either continues the census; the order is published only after
+  // every occurrence has been checked.
+  template <class Parent>
+  void SelfOrder(Parent& parent, FamilyId creator_id) {
+    const ClassCreator creator{parent};
+    if (creator.SelfOrder() || !creator.Cells() || !creator.Environments() ||
+        creator.Initializers().empty()) return;
+    const ClassSelfOrder::ReadWitness read = [&](const ClassInitializerCall& call,
+        const ClassSelfOrder::CheckWitness& check, analysis::SemanticBudget& left) {
+      const auto charge = [&](std::size_t bytes, std::uint64_t work) {
+        Require(bytes <= left.bytes, Error::kResourceLimit);
+        Require(work <= left.work, Error::kWorkLimit);
+        left.bytes -= bytes;
+        left.work -= work;
+      };
+      if (auto loaded = ReadClassInitializerFunction(file_, header_, index_, lookup_, roles_, sites_,
+              creator, call, left, modules_);
+          std::holds_alternative<ClassInitializerFunction>(loaded)) {
+        const auto& body = std::get<ClassInitializerFunction>(loaded);
+        charge(body.function.allocated_bytes, 0);
+        charge(body.context.AllocatedBytes(), body.context.Work());
+        const MethodConstants constants(file_, header_, index_, body.function.input.Method(),
+                                        abc::StringBudget{left.bytes});
+        const auto error = check({call, body, &constants});
+        if (!error) return;
+        if (*error != ClassSelfOrderError::kObservation) Fail(*error);
+        auto failure = FamilyFileFailure{*error, method_, parent_, pc_, root_};
+        if (ConsumeClassSelf(failure, parent, call, creator_id, left)) return;
+        throw failure;
+      } else {
+        auto failure = FamilyFileFailure{std::get<ClassInitializerReadFailure>(loaded),
+                                         method_, parent_, pc_, root_};
+        if (ConsumeClassSelf(failure, parent, call, creator_id, left)) return;
         throw failure;
       }
-      const auto& call = values.initializers.calls[*calls[store.initializer.value]];
-      auto loaded = ReadClassInitializerFunction(file_,header_,index_,lookup_,roles_,sites_,parent,call,Remaining(),modules_);
-      if (const auto* error = std::get_if<ClassInitializerReadFailure>(&loaded)) {
-        auto failure=FamilyFileFailure{*error,method_,parent_,pc_,root_};
-        if (ConsumeClassSelf(failure, parent, call, creator)) return;
-        throw failure;
-      }
-      auto body = std::get<ClassInitializerFunction>(std::move(loaded));
-      Admit(body.function.allocated_bytes,1); Admit(body.context.AllocatedBytes(),1); Step(body.context.Work());
-      bodies.push_back(std::move(body));
-      constants.emplace_back(file_, header_, index_, bodies.back().function.input.Method(), abc::StringBudget{bytes_});
-      witnesses.push_back({call, bodies.back(), &constants.back()});
-    }
-    parent.self_order.emplace(FinishSelfOrder(parent, creator, [&](std::optional<ClassInitializerCall>* observation) {
-      return ClassSelfOrder::Build(parent, witnesses, Remaining(), observation);
-    }));
-    Admit(parent.self_order->AllocatedBytes(),1); Step(parent.self_order->Work());
+    };
+    auto checked = ClassSelfOrder::Build(creator, Remaining(), read);
+    if (const auto* error = std::get_if<ClassSelfOrderError>(&checked)) Fail(*error);
+    auto order = std::get<ClassSelfOrder>(std::move(checked));
+    Admit(order.AllocatedBytes(), 1); Step(order.Work());
+    if (order.Stores(creator.Graph()).empty()) return;
+    if constexpr (std::is_same_v<Parent, FileFunction>) parent.self_order.emplace(std::move(order));
+    else parent.SetSelfOrder(std::move(order));
   }
-  // The whole-family proof can discharge an initializer's observations or
-  // captures when the lightweight Closed route cannot. It must bind to the
-  // very occurrence being recovered and its final creator-tree destination.
-  template <class Creator>
-  bool ConsumeClassSelf(FamilyFileFailure& failure, Creator& parent,
-      const ClassInitializerCall& call, FamilyId creator) {
+  // A scoped proof still needs its actual creator tree to bind outer captures.
+  template <class Parent>
+  bool ConsumeClassSelf(FamilyFileFailure& failure, Parent& parent,
+      const ClassInitializerCall& call, FamilyId creator, analysis::SemanticBudget& left) {
     if (!class_sites_) return false;
     failure.class_self_initialization = ConsumeClassSelfInitialization(
         file_, header_, index_, lookup_, roles_, sites_, *class_sites_,
         parent, call, {*root_, result_.first_owner, {creator.value}},
-        Remaining(), {modules_, module_owner_});
+        left, {modules_, module_owner_});
     if (!failure.class_self_initialization->recovery) return false;
     const auto& recovery = *failure.class_self_initialization->recovery;
-    const auto self = ClassCreator{parent}.Self();
+    const auto* self = ClassCreator{parent}.Self(call.creation);
     if (self && self->initialization.Evidence().call == call &&
         recovery.kind == ClassSelfInitializationError::kRecoveryGate) {
-      // Not published here: the creator tree discharges the outer requirements.
-      Admit(self->allocated_bytes, 1); Step(self->work);
+      Require(self->allocated_bytes <= left.bytes, Error::kResourceLimit);
+      Require(self->work <= left.work, Error::kWorkLimit);
+      left.bytes -= self->allocated_bytes;
+      left.work -= self->work;
       return true;
     }
     if (recovery.kind == ClassSelfInitializationError::kRecoveryGate) failure.cause = ClassSelfError::kRecoveryGate;
     else if (recovery.kind == ClassSelfInitializationError::kResourceLimit) failure.cause = ClassSelfError::kResourceLimit;
     else if (recovery.kind == ClassSelfInitializationError::kWorkLimit) failure.cause = ClassSelfError::kWorkLimit;
     return false;
-  }
-  template <class Creator, class Build>
-  ClassSelfOrder FinishSelfOrder(Creator& parent, FamilyId creator, Build build) {
-    std::optional<ClassInitializerCall> observation;
-    auto checked = build(&observation);
-    if (const auto* error = std::get_if<ClassSelfOrderError>(&checked);
-        error && *error == ClassSelfOrderError::kObservation && observation && !ClassCreator{parent}.Self()) {
-      auto failure = FamilyFileFailure{*error, method_, parent_, pc_, root_};
-      if (!ConsumeClassSelf(failure, parent, *observation, creator)) throw failure;
-      // The sealed occurrence remains distinct from every other initializer.
-      // Recheck the census with its proof instead of discarding other stores.
-      checked = build(nullptr);
-    }
-    if (const auto* error = std::get_if<ClassSelfOrderError>(&checked)) Fail(*error);
-    return std::get<ClassSelfOrder>(std::move(checked));
-  }
-  void PhasedSelfOrder(FilePhasedFunction& phase, FamilyId creator_id) {
-    if (phase.SelfOrder()) return;
-    const ClassCreator creator{phase};
-    if (!creator.Cells() || !creator.Environments() || creator.Initializers().empty()) return;
-    auto found = FindClassSelfStores(creator.Graph(), *creator.Environments(), *creator.Cells(),
-        creator.Initializers(), Remaining());
-    if (const auto* error = std::get_if<ClassSelfError>(&found)) Fail(*error);
-    const auto& candidates = std::get<ClassSelfStores>(found);
-    Admit(candidates.allocated_bytes, 1); Step(candidates.work);
-    if (candidates.stores.empty()) return;
-    const auto calls = creator.Initializers();
-    std::vector<ClassInitializerFunction> bodies;
-    std::vector<ClassInitializerWitness> witnesses;
-    std::vector<MethodConstants> constants;
-    Grow(constants, candidates.stores.size());
-    Grow(bodies, candidates.stores.size()); Grow(witnesses, candidates.stores.size());
-    for (const auto& store : candidates.stores) {
-      Step(std::bit_width(calls.size()) + 1);
-      const auto call = std::find_if(calls.begin(), calls.end(), [&](const auto& item) { return item.call == store.initializer; });
-      if (call == calls.end()) {
-        auto failure = FamilyFileFailure{Error::kCreation, method_, parent_, pc_, root_};
-        failure.family_creation = FamilyCreationEvidence{FamilyCreationCheck::kSelfInitializer,
-            OperationLocation(creator.Graph(), store.initializer, creator.Method())};
-        failure.family_creation->root = root_;
-        throw failure;
-      }
-      auto loaded = ReadClassInitializerFunction(file_, header_, index_, lookup_, roles_, sites_, creator, *call,
-          Remaining(), modules_);
-      if (const auto* error = std::get_if<ClassInitializerReadFailure>(&loaded)) {
-        auto failure = FamilyFileFailure{*error, method_, parent_, pc_, root_};
-        if (ConsumeClassSelf(failure, phase, *call, creator_id)) return;
-        throw failure;
-      }
-      auto body = std::get<ClassInitializerFunction>(std::move(loaded));
-      Admit(body.function.allocated_bytes, 1); Admit(body.context.AllocatedBytes(), 1); Step(body.context.Work());
-      bodies.push_back(std::move(body));
-      constants.emplace_back(file_, header_, index_, bodies.back().function.input.Method(), abc::StringBudget{bytes_});
-      witnesses.push_back({*call, bodies.back(), &constants.back()});
-    }
-    auto order = FinishSelfOrder(phase, creator_id, [&](std::optional<ClassInitializerCall>* observation) {
-      return ClassSelfOrder::Build(creator, witnesses, Remaining(), nullptr, observation);
-    });
-    Admit(order.AllocatedBytes(), 1); Step(order.Work());
-    phase.SetSelfOrder(std::move(order));
   }
   void ObjectDescriptors(FileFamilyMember& member) {
     const auto& graph = member.function.Graph();

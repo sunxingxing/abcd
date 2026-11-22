@@ -24,6 +24,22 @@ const read = ({record, output}) => {
   return import(pathToFileURL(join(output, record.source)));
 };
 
+const siblingClasses = middle => `
+  export class First {
+    static own = First;
+    static trace = globalThis.mark('first');
+  }
+  export class Second {
+    ${middle}
+    static trace = globalThis.mark('second');
+  }
+  export class Third {
+    static own = Third;
+    static first = First.own;
+    static trace = globalThis.mark('third');
+  }
+`;
+
 try {
   for (const optimization of [0, 2]) {
     const suffix = '-O' + optimization;
@@ -64,6 +80,45 @@ try {
       await assert.rejects(read(late), ReferenceError);
     else
       assert.equal(late.record.source_status, 3);
+
+    // Static bodies that refer to their own class need scoped proofs. A
+    // Closed body in the same creator must also get its order certified.
+    for (const [name, middle] of [
+      ['scoped', 'static own = Second;'],
+      ['mixed', 'static read() { return Second; }'],
+    ]) {
+      const exported = exportModule(name + suffix, siblingClasses(middle), optimization);
+      assert.ok(exported.record?.source_complete, JSON.stringify(exported.record));
+      const url = pathToFileURL(join(exported.output, exported.record.source));
+      const order = ['first', 'second', 'third'];
+      for (const stop of ['', ...order]) {
+        const seen = [];
+        const failure = new Error(stop);
+        globalThis.mark = value => {
+          seen.push(value);
+          if (value === stop) throw failure;
+          return seen.length;
+        };
+        try {
+          url.searchParams.set('stop', stop);
+          const module = import(url.href);
+          if (stop) {
+            await assert.rejects(module, error => error === failure);
+            assert.deepEqual(seen, order.slice(0, order.indexOf(stop) + 1));
+          } else {
+            const {First, Second, Third} = await module;
+            assert.deepEqual(seen, order);
+            assert.deepEqual([First.trace, Second.trace, Third.trace], [1, 2, 3]);
+            assert.equal(First.own, First);
+            assert.equal(name === 'mixed' ? Second.read() : Second.own, Second);
+            assert.equal(Third.own, Third);
+            assert.equal(Third.first, First);
+          }
+        } finally {
+          delete globalThis.mark;
+        }
+      }
+    }
   }
 } finally {
   rmSync(root, {recursive: true, force: true});

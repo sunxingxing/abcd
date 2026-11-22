@@ -30,6 +30,7 @@ struct ClassSelfDeferred {
   EvaluationPlan evaluation;
   ClassSelfInitializationDiagnostic diagnostic;
   ClassSelfNestedFamilies nested;
+  ClassSelfOrder order;
   std::vector<ClassSelfOuterBinding> bindings;
   std::optional<TreeFlow> flow;
   ClassSelfInitializationCost enclosure_cost;

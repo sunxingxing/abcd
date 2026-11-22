@@ -79,7 +79,7 @@ class ClassCreator {
   std::span<const ClassInstanceInitializer> Instances() const;
   std::span<const analysis::InstructionId> Children() const;
   const ClassSelfOrder* SelfOrder() const;
-  std::shared_ptr<ClassSelfDeferred> Self() const;
+  ClassSelfDeferred* Self(analysis::OpId creation) const;
   const analysis::ValueEnvironments* Environments() const;
   const CellPlan* Cells() const;
   std::optional<analysis::InstructionId> FindSite(

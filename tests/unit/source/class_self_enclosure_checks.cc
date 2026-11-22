@@ -39,8 +39,13 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
                              const analysis::FunctionCreationSites& functions,
                              const analysis::ClassMethodSites& classes,
                              FileFunction& creator, bool expect_tdz_gate) {
-  if (!creator.class_self) return;
-  auto& p = *creator.class_self;
+  const auto self = std::find_if(creator.class_self.begin(), creator.class_self.end(),
+                                 [](const auto& entry) { return entry != nullptr; });
+  if (self == creator.class_self.end()) return;
+  auto& p = **self;
+  // This adapter consumes one occurrence directly. The family reader normally
+  // joins its order with the other occurrences before building the creator.
+  creator.self_order.emplace(p.order);
   const auto& graph = creator.values.graph;
   const auto& raw = p.initialization.Evidence();
   auto constants = Take<TreeConstants>(

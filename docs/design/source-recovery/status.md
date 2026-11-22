@@ -2044,6 +2044,40 @@
   1002-literal-forests-baseline.log,1002-field-values-red.log,1002-runtime.log,
   1002-probes/field-values-comparison.json,verified1079-field-values-comparison.json}`。
 
+## 第 1,012 条的同一创建者内多类初始化（2026-11-22）
+
+- `TraceMonitorConstants`（4072815）已输出完整源码。模块入口 4073074 的三组
+  类创建、自绑定写入和静态初始化调用分别位于 PC 62/73/88、110/121/136
+  和 158/169/184。三组私有写入均通过候选检查。旧读取在第一份整族证明
+  成功后提前结束，只发布第一组顺序证明，后面的 PC 121 写入被类投影判作
+  初始化前逃逸。外层诊断位置为首次类创建 PC 62。
+- 普通和异常相位创建者共用一次候选表汇总。闭合体检查与整族证明都按原始
+  创建操作归属，每个调用消费其自己的词法槽、类值和安装顺序。完成全部候选
+  后才发布创建者顺序。下游按创建操作取对应成员和初始化树，继续使用原有
+  外层捕获绑定和异常验证。
+- 两组独立编译的三兄弟类用例覆盖纯整族证明、闭合体与整族证明混用、
+  自绑定身份和读取先前完成的类。O0/O2 共 16 项 Node 场景验证初始化顺序、
+  各组抛出时的异常身份及未执行的后续初始化。原二进制复现拒绝。真实记录
+  通过 `node --check` 和 21 项带依赖替身的行为检查，覆盖两个 ID 表、配置
+  缓存和失败回退、热补丁入口及第二个类初始化抛出。
+- 闭包函数内的同类组合已越过顺序拒绝。捕获外层参数的静态初始化仍到达
+  `kCaptureEnclosure`，只调用全局函数的变体到达 `TreeSemanticError::kOperand`。
+  两者各有独立 O0/O2 探针供后续阶段验证。24 类独立模块探针完整。48 和
+  96 类触及内部值语义拒绝，200/201/400 类触及内存上限。单类范围证明仍会
+  重建创建者级效果和作用域事实，需要共享索引及按使用链读取才能验证大规模
+  多类组合。现有资源限制继续生效。
+- 定向 CTest 30/33。三项失败用改动前二进制复现。`closed_class_fields_test`
+  在 Release 下段错误，`class_initializer_file_test` 在第 395 行断言失败，
+  `class_initializer_composition_source_test` 的计算键反例原因链断言失败。
+- 前 1,079 条为 1,062 条完整、9 条仅结构、8 条拒绝。旧 1,061 份完整源码、
+  入口位置和方法位置逐字节一致。下一条为第 1,038 条 `ImageUtil`（4087144），
+  异步方法 `arrayBufferToLocalPath`（4087600）的原始 PC 978、工作 PC 897
+  报成员调用引用跨区快照。
+- 证据见 `ordered-920-999/{1012-debug-observer.log,1012-runtime.log,
+  1012-sibling-before.log,1012-ctest-final.log,1012-baseline-unit.log,
+  1012-composition-baseline.log,1012-probes/,1012-scale/,
+  verified1079-class-census-comparison.json}`。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配

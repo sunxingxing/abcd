@@ -477,8 +477,19 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
                 completed |= port.kind == ClassSelfPortKind::kCompletedClass;
               }
               result.scope_view = scope;
-              const bool retain = (scope.public_commits || completed) && !parent.Self();
+              const bool retain = (scope.public_commits || completed) && !parent.Self(call.creation);
               if (retain) {
+                auto& self = normal ? normal->class_self : phased->ClassSelf();
+                require(call.creation.value < graph.ops.size(), Error::kOccurrence);
+                // Deferred proofs belong to creation occurrences, even when
+                // two occurrences execute the same static-initializer body.
+                if (self.empty()) {
+                  using Entry = decltype(normal->class_self)::value_type;
+                  admit(graph.ops.size(), sizeof(Entry));
+                  step(graph.ops.size());
+                  self.resize(graph.ops.size());
+                  admit(self.capacity() - self.size(), sizeof(Entry));
+                }
                 auto nested_families = owned.BindNested();
                 auto deferred = std::allocate_shared<ClassSelfDeferred>(
                     DeferredAllocator<ClassSelfDeferred>{budget},
@@ -487,15 +498,10 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
                     std::move(std::get<ClassSelfInitializationProof>(derived)),
                     std::move(std::get<ClassSelfScopeProof>(scoped)),
                     std::move(draft.initializer), std::move(draft.evaluation),
-                    result, std::move(nested_families));
+                    result, std::move(nested_families), std::move(draft.order));
                 deferred->allocated_bytes = initial.bytes - budget.bytes;
                 deferred->work = initial.work - budget.work;
-                if (normal) normal->class_self = std::move(deferred);
-                else phased->SetSelf(std::move(deferred));
-              }
-              if (!nested || retain) {
-                if (normal) normal->self_order.emplace(std::move(draft.order));
-                else phased->SetSelfOrder(std::move(draft.order));
+                self[call.creation.value] = std::move(deferred);
               }
             }
           }
