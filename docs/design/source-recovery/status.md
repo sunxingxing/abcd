@@ -15749,4 +15749,11 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `after-await-final.log`、`check-extras.log`、`phase-selection-regression.log`
   及 `baseline-phase-tests.log`。
 - 下一条为第 1,997 条 `Bundle2HNativeModule/index`，实体 4993085，
-  方法 4993725 的字面量求值计划拒绝 `LiteralError` 值 4。
+  方法 4993725 在 PC 516 分配数组，PC 522 首次写入时需要 catch 快照。
+  原生字面量融合在此返回 `LiteralError::kObserved`。API 12/18、O0/O2 的
+  独立数组和同一方法两次创建数组共 8 组复现；对象、缓冲数组和无需该快照的
+  对照保持完整。试验保留分段写入后，现有全图支配检查确认 PC 544 的最终写入
+  先于三个真实异常观察。此后拒绝移到 `kLiteralStagedStorage`，需要证明分阶段
+  数组的独立存储、写入与快照能一起发布。该记录仍拒绝。证据位于
+  `build/review/bundle2h-native-module/` 的 `trace-copies.log`、
+  `literal-repro.jsonl` 和 `trial-exception.log`。
