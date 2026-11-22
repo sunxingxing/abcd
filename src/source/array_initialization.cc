@@ -208,16 +208,17 @@ class Construction {
     Census(result);
     if (supplied) {
       b_.Step(result.arrays.size() + result.steps.size() + result.owners.size() +
-          result.nested.size() + result.guards.size());
+          result.nested.size() + result.guards.size() + result.repeated_immediates.size());
       Require(supplied->revision == g_.revision && supplied->cfg_revision == g_.cfg_revision &&
           supplied->contract == contract_ && supplied->arrays == result.arrays &&
           supplied->steps == result.steps && supplied->owners == result.owners &&
-          supplied->nested == result.nested && supplied->guards == result.guards, Error::kCorrespondence);
+          supplied->nested == result.nested && supplied->guards == result.guards &&
+          supplied->repeated_immediates == result.repeated_immediates, Error::kCorrespondence);
     }
     result.allocated_bytes = sizeof(result) + result.arrays.capacity() * sizeof(ArrayInitialization) +
         result.steps.capacity() * sizeof(ArrayInitializationStep) + result.owners.capacity() * sizeof(std::optional<OpId>) + result.metadata.buffers.capacity() * sizeof(std::optional<std::uint32_t>) + result.metadata.length_reads.capacity();
     result.allocated_bytes += result.nested.capacity() * sizeof(std::optional<UseId>) +
-        result.guards.capacity() * sizeof(std::optional<OpId>);
+        result.guards.capacity() * sizeof(std::optional<OpId>) + result.repeated_immediates.capacity();
     result.peak_bytes = b_.Bytes(); result.work = b_.Work(); return result;
   }
  private:
@@ -396,14 +397,17 @@ class Construction {
     }
     throw Error::kCursor;
   }
-  bool Early(const ValueOperand& input, OpId allocation) const {
+  bool Early(const ValueOperand& input, OpId allocation, ArrayInitializationPlan* plan = nullptr) {
     if (const auto* id = std::get_if<ValueId>(&input)) {
       const auto value = Canonical(*id); const auto& at = g_.ops[allocation.value];
+      if (g_.values[value.value].domain.IsLanguage() &&
+          ValueAvailableAt(g_, effects_.dominators, value, at.block, at.order)) return true;
       const auto* origin = std::get_if<OpResult>(&g_.values[value.value].origin);
-      if (origin && std::holds_alternative<ValueCopy>(g_.ops[origin->op.value].operation) &&
-          !std::holds_alternative<ValueId>(Input(g_.ops[origin->op.value], 0))) return true;
-      return g_.values[value.value].domain.IsLanguage() &&
-          ValueAvailableAt(g_, effects_.dominators, value, at.block, at.order);
+      if (!origin || !ImmediateCopyOperand(g_, origin->op)) return false;
+      if (plan) {
+        if (plan->repeated_immediates.empty()) b_.Array(plan->repeated_immediates, g_.ops.size());
+        plan->repeated_immediates[origin->op.value] = 1;
+      }
     }
     return true;
   }
@@ -438,7 +442,7 @@ class Construction {
     std::size_t count = 0;
     const auto own = [&](UseId use, OpId array) {
       b_.Step(); const auto& input = g_.uses[use.value].operand;
-      if (Early(input, array)) return;
+      if (Early(input, array, &plan)) return;
       const auto* value = std::get_if<ValueId>(&input);
       Require(value != nullptr, Error::kOperand);
       const auto canonical = Canonical(*value);
@@ -453,7 +457,13 @@ class Construction {
       switch (shape->source) {
         case SourceEvaluation::kPure: Require(CanErasePureOp(op), Error::kOperand); break;
         case SourceEvaluation::kDirect: case SourceEvaluation::kSnapshotInputs: break;
-        case SourceEvaluation::kInvocation: case SourceEvaluation::kSuspending:
+        case SourceEvaluation::kSuspending:
+          // The phased graph keeps original resume and abrupt-completion
+          // edges. The ordered construction proof below must consume the
+          // suspension once, with unchanged dispatch and no catch staging.
+          Require(evaluation_ && !g_.phases.empty(), Error::kOperand);
+          break;
+        case SourceEvaluation::kInvocation:
         case SourceEvaluation::kUnsupported: throw Error::kOperand;
       }
       Require(!plan.nested[id.value], Error::kSharedOperand);

@@ -517,6 +517,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       const auto placement = BeforeLogicalFusion(graph, plan, i);
       const bool repeated = plan.literals && i < plan.literals->repeated_immediates.size() &&
           plan.literals->repeated_immediates[i];
+      if (const auto* arrays = ArrayInitializations(plan);
+          arrays && i < arrays->repeated_immediates.size() && arrays->repeated_immediates[i])
+        Require(repeated, Error::kOwnership);
       if (repeated) Require(placement.kind == EvaluationKind::kElidedPure, Error::kOwnership);
       if(MemberUpdateIntrinsic(plan,{static_cast<std::uint32_t>(i)})){visits[i]=EvaluationVisit::kDone;continue;}
       if (!plan.normal_expressions.empty() && plan.normal_expressions[i]) {
