@@ -151,6 +151,9 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     if (const auto* owner = std::get_if<OpId>(&use.owner)) {
       const auto placement = BeforeLogicalFusion(graph, plan, owner->value).kind;
       if (placement == EvaluationKind::kAlias || placement == EvaluationKind::kElidedPure) continue;
+      // Receiver projection already discharged this VM guard. Its retained
+      // origin is not a second source observation of the operand's root.
+      if (placement == EvaluationKind::kReceiverGuard) continue;
       if (!regions.empty() && placement == EvaluationKind::kCellGuard &&
           plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) continue;
       const auto root = roots[owner->value];
@@ -235,7 +238,7 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     }
   }
   auto built = BuildEffectOrder(graph, budget.Remaining(),
-      effect_roots.empty() ? roots : std::span<const OpId>{effect_roots}, anchors);
+      effect_roots.empty() ? roots : std::span<const OpId>{effect_roots}, anchors, plan.receiver_guards);
   if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
     if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
     if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;

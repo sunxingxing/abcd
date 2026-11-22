@@ -50,6 +50,12 @@ async function observe(Derived, value, reject) {
       log.push('schedule');
       return reject ? Promise.reject(marker) : Promise.resolve();
     }, value);
+    Object.defineProperty(receiver, 'details', {
+      get() {
+        log.push('details');
+        return value === 0 ? null : {name: 'detail'};
+      },
+    });
     const invoke = receiver.install;
     const pending = invoke();
     log.push('suspended');
@@ -138,6 +144,8 @@ try {
     ['writable-in-handler', 'try { await schedule(); } catch (_) { state = this.value; } return state;', 'let state = 0;'],
     ['writable-in-descendant', 'await schedule(); return () => { state = this.value; return state; };', 'let state = 0;'],
     ['private-writer', 'let local = 0; await schedule(); return () => { local = this.value; return local; };'],
+    ['guarded-reference', `try { await schedule(); } catch (error) { record.push(error === record[0]); }
+      return record.push('value:' + value + this.details?.name + this.value);`],
   ]) {
     const code = source(body, state);
     const {Derived: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);

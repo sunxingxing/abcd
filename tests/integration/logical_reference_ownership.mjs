@@ -14,6 +14,17 @@ const variants = {
     target.emit(state.first?.head, state.table?.[key]?.selected?.code || '0', key);
     return target.emit(state.last?.label, state.table?.[key]?.selected?.id || '1');`,
   nestedCall: `return target.emit(state.first?.head, select(state.table?.[key]?.selected?.code || '0'), key);`,
+  phasedPrefix: `
+    try {
+      return target.emit('prefix:' + select('left') + state.table?.[key]?.selected?.code);
+    } catch (error) { return recover(error); }`,
+  phasedSuffix: `
+    try {
+      return target.emit(state.table?.[key]?.selected?.code + select('suffix'));
+    } catch (error) { return recover(error); }`,
+  phasedAfterJoin: `
+    try { select('before'); } catch (error) { recover(error); }
+    return target.emit('prefix:' + state.table?.[key]?.selected?.code + select('suffix'));`,
 };
 
 function observe(send, shape, code, fault) {
@@ -38,10 +49,17 @@ function observe(send, shape, code, fault) {
   const target = {get emit() {
     return at('emit', function (...args) {
       events.push(['invocation', this === target, ...args.map(describe)]);
-      return args[1];
+      return at('call', args[1]);
     });
   }};
-  try { events.push(['result', send(target, state, key, value => at('select', [value]))]); }
+  const select = value => {
+    if (fault === 'replace') Object.defineProperty(target, 'emit', {
+      value: () => at('replacement'),
+    });
+    return at('select', [value]);
+  };
+  const recover = error => at('recover', ['caught', error.name, error === failure]);
+  try { events.push(['result', send(target, state, key, select, recover)]); }
   catch (error) { events.push(['throw', error.name, error === failure]); }
   return events;
 }
@@ -49,7 +67,7 @@ function observe(send, shape, code, fault) {
 try {
   let cases = 0;
   for (const [name, body] of Object.entries(variants)) {
-    const source = `export function send(target, state, key, select) { ${body} }`;
+    const source = `export function send(target, state, key, select, recover) { ${body} }`;
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).send;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
@@ -61,11 +79,11 @@ try {
       execFileSync(engine, [abc, output, '--value-source']);
       const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
       const record = records.find(item => item.source_status !== 2);
-      assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
+      assert.ok(record?.source_complete, `${name}-O${optimization} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).send;
       for (const shape of ['all present', 'no first', 'no table', 'no row', 'no selected'])
         for (const code of [undefined, null, false, 0, '', 'ok'])
-          for (const fault of [null, 'emit', 'head', 'key', 'entry', 'code', 'select', 'label']) {
+          for (const fault of [null, 'emit', 'head', 'key', 'entry', 'code', 'select', 'label', 'call', 'replace']) {
             assert.deepEqual(observe(actual, shape, code, fault), observe(expected, shape, code, fault),
               `${name}/O${optimization}/${shape}/${String(code)}/${fault}`);
             cases++;
