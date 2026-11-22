@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler] = process.argv.slice(2);
+const root = mkdtempSync(join(tmpdir(), 'abcd-logical-reference-ownership-'));
+const variants = {
+  fallback: `return target.emit(state.first?.head, state.table?.[key]?.selected?.code || '0', key);`,
+  nullish: `return target.emit(state.first?.head, state.table?.[key]?.selected?.code ?? '0', key);`,
+  repeated: `
+    target.emit(state.first?.head, state.table?.[key]?.selected?.code || '0', key);
+    return target.emit(state.last?.label, state.table?.[key]?.selected?.id || '1');`,
+  nestedCall: `return target.emit(state.first?.head, select(state.table?.[key]?.selected?.code || '0'), key);`,
+};
+
+function observe(send, shape, code, fault) {
+  const events = [];
+  const failure = new Error('sentinel');
+  function at(name, value) {
+    events.push(name);
+    if (name === fault) throw failure;
+    return value;
+  }
+  const key = {[Symbol.toPrimitive]() { return at('key', 'entry'); }};
+  const selected = {get code() { return at('code', code); }, get id() { return at('id', code); }};
+  const row = {get selected() { return at('selected', shape === 'no selected' ? null : selected); }};
+  const table = {get entry() { return at('entry', shape === 'no row' ? null : row); }};
+  const first = {get head() { return at('head', 'head'); }};
+  const state = {
+    get first() { return at('first', shape === 'no first' ? null : first); },
+    get table() { return at('table', shape === 'no table' ? null : table); },
+    get last() { return at('last', {get label() { return at('label', 'last'); }}); },
+  };
+  const describe = value => value === key ? '<key>' : value;
+  const target = {get emit() {
+    return at('emit', function (...args) {
+      events.push(['invocation', this === target, ...args.map(describe)]);
+      return args[1];
+    });
+  }};
+  try { events.push(['result', send(target, state, key, value => at('select', [value]))]); }
+  catch (error) { events.push(['throw', error.name, error === failure]); }
+  return events;
+}
+
+try {
+  let cases = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const source = `export function send(target, state, key, select) { ${body} }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).send;
+    const input = join(root, name + '.js');
+    writeFileSync(input, source);
+    for (const optimization of [0, 2]) {
+      const output = join(root, `${name}-O${optimization}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=12',
+        `--opt-level=${optimization}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source']);
+      const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
+      const record = records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
+      const actual = (await import(pathToFileURL(join(output, record.source)))).send;
+      for (const shape of ['all present', 'no first', 'no table', 'no row', 'no selected'])
+        for (const code of [undefined, null, false, 0, '', 'ok'])
+          for (const fault of [null, 'emit', 'head', 'key', 'entry', 'code', 'select', 'label']) {
+            assert.deepEqual(observe(actual, shape, code, fault), observe(expected, shape, code, fault),
+              `${name}/O${optimization}/${shape}/${String(code)}/${fault}`);
+            cases++;
+          }
+    }
+  }
+  console.log(JSON.stringify({cases}));
+} finally {
+  rmSync(root, {recursive: true, force: true});
+}

@@ -1992,10 +1992,34 @@
   各自的求值或控制缺口，继续保留对应拒绝。
 - 前 999 条定向复扫为 989 条完整、9 条仅结构、1 条拒绝。原 988 条完整源码
   及两类位置表逐字节一致。按顺序下一条为第 988 条 `CSStockCardView`（4045966），
-  方法 4047496 的 PC 373 在逻辑选择转发登记的覆盖校验中拒绝。
+  方法 4047496 的逻辑选择归属校验拒绝，旧诊断位置为 PC 373。
 - 证据位于 `ordered-920-999/{962-transport-final-tests.log,962-transport-isa-current.log,
   962-registered-test.log,962-transport-red.log,962-runtime.log,
   962-probes/transport-comparison.json,verified999-transport-comparison.json}`。
+
+## 第 988 条的逻辑选择归属（2026-11-22）
+
+- `CSStockCardView`（4045966）已输出完整源码。`checkAndSendCardEvent`
+  （4047496）在 PC 187 的选择已经归入 PC 287 的成员调用求值序列，原先的
+  局部选择登记仍保留。PC 373 来自后续选择的残留诊断上下文。
+- 普通引用构建和联合选择引用构建统一按最终引用路径发布归属。只有路径已
+  证明属于调用主体或由其拥有的前缀，才移除对应局部登记。独立前缀、原始
+  读取、真假判断和保留边继续由既有证明约束。验证核对选择的确切调用，避免
+  另一条已存在的调用路径为它提供覆盖。归属收集按原始操作和已发布路径的
+  总长度线性扫描，不增加额外图重建。
+- 24 份 O0/O2 独立探针均完整，新增十份。已有十四份源码与位置表逐字节一致。
+  四类独立实编译用例通过 1,920 项 Node 差分，覆盖可选链、逻辑或、空值合并、
+  嵌套调用和连续调用，核对 getter、键转换、异常先后、假值与接收者。真实
+  记录通过语法检查及 13 项带鸿蒙依赖替身的调用检查。定向测试通过 7/7。
+  扩展的 `logical_reference_routes_test` 仍在 200 字段字面量用例的第 93 行失败，已用
+  改动前的 a603780e 单独重建，得到相同的排程数和操作诊断。
+- 前 999 条为 990 条完整、9 条仅结构，原 989 份完整源码和两类位置表逐字节
+  一致。扩展至前 1,079 条为 1,060 条完整、9 条仅结构、10 条拒绝。下一条为
+  第 1,002 条 `StockDetailVM`（4064798），异步方法 `forceReRender`（4065639）
+  的树操作数校验拒绝。
+- 证据位于 `ordered-920-999/{988-owner-witness-stderr.log,988-owner-final-tests.log,
+  988-routes-head-test.log,988-owner-node.log,988-runtime.log,988-probes/owner-comparison.json,
+  verified1079-owner-final-comparison.json}`。
 
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
