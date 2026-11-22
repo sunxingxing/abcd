@@ -1263,11 +1263,19 @@ class FamilyTrees {
               if (*error == DefaultBodyError::kResourceLimit ||
                   *error == DefaultBodyError::kWorkLimit)
                 throw FamilyTreeFailure{member_, *error};
-              goto length_marker;
+              auto expressions = Take<DefaultCandidates, DefaultCandidateError>(
+                  FindParameterExpressionCandidates(values.graph, parameters, length,
+                                                    left_, &*values.cells));
+              Account(expressions);
+              if (!expressions.values.empty())
+                attempt(DefaultBody::BuildExpressions(values.graph, parameters,
+                    expressions, length, left_));
+              if (!projected) goto length_marker;
+            } else {
+              // Signature and body creation ownership are checked independently;
+              // parameter scope still rejects inaccessible body-local captures.
+              projected.emplace(std::get<DefaultBody>(std::move(joint)));
             }
-            // Signature and body creation ownership are checked independently;
-            // parameter scope still rejects inaccessible body-local captures.
-            projected.emplace(std::get<DefaultBody>(std::move(joint)));
           } else
             attempt(DefaultBody::BuildCell(
                     values.graph, *values.environments, *values.cells,

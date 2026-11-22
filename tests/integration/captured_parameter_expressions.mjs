@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler] = process.argv.slice(2);
+const cases = {
+  receiver: `export class Widget {
+    button(key, options = this.theme.options) { return () => [this, key, options]; }
+  }`,
+  earlier: `export function button(key, options = key.theme.options) {
+    return () => [key, options];
+  }`,
+  trailing: `export function button(key, options = key.theme.options, tail) {
+    return () => [key, options, tail];
+  }`,
+  module: `export const theme = {};
+    export function button(key, options = theme.options) { return () => [key, options]; }
+  `,
+  serial: `export function button(root, state = root.state, options = state.theme.options) {
+    return () => [state, options];
+  }`,
+  call: `export class Widget {
+    button(key, options = this.theme.options(key)) { return () => [this, key, options]; }
+  }`,
+  newTarget: `export function Button(key, options = new.target.theme.options) {
+    return () => [new.target, key, options];
+  }`,
+};
+
+function observe(mod, name, provided, value, fault) {
+  const events = [];
+  const failure = new Error('default initializer failed');
+  const at = (where, result) => {
+    events.push(where);
+    if (where === fault) throw failure;
+    return result;
+  };
+  const constructor = mod.Button;
+  const receiver = constructor ?? (mod.Widget && new mod.Widget());
+  const state = {};
+  const root = {get state() { return at('state', state); }};
+  const theme = mod.theme ?? {};
+  Object.defineProperty(theme, 'options', {
+    configurable: true,
+    get() {
+      if (name !== 'call') return at('options', 42);
+      return at('options', function (key) {
+        assert.equal(this, theme);
+        assert.equal(key, root);
+        return at('call', 42);
+      });
+    },
+  });
+  Object.defineProperty(receiver ?? (name === 'serial' ? state : root), 'theme', {
+    configurable: true,
+    get() { return at('theme', theme); },
+  });
+  const button = constructor ?? (receiver ? receiver.button : mod.button);
+  const args = name === 'serial' ? [root, undefined] : [root];
+  if (provided) {
+    args.push(value);
+    if (name === 'trailing') args.push('tail');
+  }
+  try {
+    const closure = constructor ? Reflect.construct(button, args) : Reflect.apply(button, receiver, args);
+    const captured = closure().map(item => item === root ? 'root' :
+      item === receiver && receiver ? 'receiver' : item === state ? 'state' : item);
+    return {length: button.length, captured, events};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {threw: true, events};
+  }
+}
+
+const scratch = mkdtempSync(join(tmpdir(), 'abcd-captured-parameter-expressions-'));
+try {
+  let compared = 0;
+  for (const [name, source] of Object.entries(cases)) {
+    const expected = await import('data:text/javascript,' + encodeURIComponent(source));
+    const input = join(scratch, name + '.js');
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const output = join(scratch, name + '-O' + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const actual = await import(pathToFileURL(join(output, record.source)));
+      for (const [provided, value] of [[false], [true, undefined], [true, null], [true, 0]]) {
+        for (const fault of [null, 'state', 'theme', 'options', 'call']) {
+          assert.deepEqual(observe(actual, name, provided, value, fault),
+            observe(expected, name, provided, value, fault), `${name}/O${level}/${fault}`);
+          ++compared;
+        }
+      }
+    }
+  }
+  console.log(JSON.stringify({compared}));
+} finally {
+  rmSync(scratch, {recursive: true, force: true});
+}

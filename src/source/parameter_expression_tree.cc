@@ -65,6 +65,22 @@ bool SameLiteral(const TreeExpression& node, const ValueOperand& v) {
       },
       *actual);
 }
+TreeExpression ParameterCellRead(const FunctionTree& tree, const ValueProgram& graph, ValueId value) {
+  Need(value.value < graph.values.size());
+  const auto* entry = std::get_if<EntryDefinition>(&graph.values[value.value].origin);
+  Need(entry != nullptr);
+  if (const auto* formal = std::get_if<ParameterEntry>(entry)) {
+    Need(formal->index < tree.parameters.size());
+    return SymbolExpr{tree.parameters[formal->index].symbol};
+  }
+  Need(!IsArrowCallable(tree.callable));
+  if (std::holds_alternative<ReceiverEntry>(*entry)) {
+    Need(tree.callable != CallableKind::kDerivedConstructor);
+    return ThisExpr{tree.owner};
+  }
+  Need(std::holds_alternative<NewTargetEntry>(*entry) && NativeNewTarget(tree.identity.contract));
+  return NewTargetExpr{tree.owner};
+}
 TreeUnary Unary(UnaryOperator u) {
   switch (u) {
     case UnaryOperator::kNegate:
@@ -173,6 +189,7 @@ class ParameterTreeBuilder {
     clone(c.defaults, proof.defaults);
     clone(c.events, proof.events);
     clone(c.exceptions, proof.exceptions);
+    clone(c.cell_reads, proof.cell_reads);
     q.Array(source->operations_, g.ops.size());
     q.Array(source->roots_, tree.parameters.size());
     q.Array(source->names_, g.ops.size());
@@ -238,8 +255,7 @@ class ParameterTreeBuilder {
                                             return a.parameter < p;
                                           }) -
                          proof.defaults.begin()];
-      if (e.operation == d.comparison || e.operation == d.branch ||
-          e.operation == d.undefined ||
+      if (d.IsTest(e.operation) || d.IsCellCommit(e.operation) ||
           std::holds_alternative<ValueJump>(op.operation))
         continue;
       const auto use = [&](std::uint32_t n) -> const ValueOperand& {
@@ -307,10 +323,13 @@ class ParameterTreeBuilder {
         source->bindings_[e.operation.value] = symbol->second;
         node = SymbolExpr{symbol->second, module->loading, module->domain};
       } else if (std::holds_alternative<ValueLexicalLoad>(op.operation)) {
-        Need(e.operation.value < captures.size() &&
-             captures[e.operation.value]);
-        source->bindings_[e.operation.value] = captures[e.operation.value];
-        node = SymbolExpr{*captures[e.operation.value]};
+        if (!c.cell_reads.empty() && c.cell_reads[e.operation.value])
+          node = ParameterCellRead(tree, g, *c.cell_reads[e.operation.value]);
+        else {
+          Need(e.operation.value < captures.size() && captures[e.operation.value]);
+          source->bindings_[e.operation.value] = captures[e.operation.value];
+          node = SymbolExpr{*captures[e.operation.value]};
+        }
       } else if (const auto* invoke = std::get_if<ValueInvoke>(&op.operation)) {
         // The member callee is the read's own MemberExpr; its base already
         // owns the receiver occurrence (verified by the proof).
@@ -552,7 +571,21 @@ void VerifyParameterExpressionTree(const FunctionTree& tree,
     else if (const auto* array = std::get_if<ValueArrayAllocation>(&op.operation))
       Need(!array->literal && op.use_count == 0 &&
            std::holds_alternative<EmptyArrayExpr>(syntax));
-    else if (std::holds_alternative<ValueModuleRead>(op.operation) ||
+    else if (std::holds_alternative<ValueLexicalLoad>(op.operation) &&
+             !c.cell_reads.empty() && c.cell_reads[opid.value]) {
+      const auto expected = ParameterCellRead(tree, g, *c.cell_reads[opid.value]);
+      if (const auto* symbol = std::get_if<SymbolExpr>(&expected)) {
+        const auto* actual = std::get_if<SymbolExpr>(&syntax);
+        Need(actual && actual->symbol == symbol->symbol && actual->loading == symbol->loading &&
+             actual->domain == symbol->domain);
+      } else if (std::holds_alternative<ThisExpr>(expected)) {
+        const auto* actual = std::get_if<ThisExpr>(&syntax);
+        Need(actual && actual->owner == tree.owner);
+      } else {
+        const auto* actual = std::get_if<NewTargetExpr>(&syntax);
+        Need(actual && actual->owner == tree.owner && actual->form == NewTargetForm::kAbiEntry);
+      }
+    } else if (std::holds_alternative<ValueModuleRead>(op.operation) ||
              std::holds_alternative<ValueLexicalLoad>(op.operation)) {
       const auto* actual = std::get_if<SymbolExpr>(&syntax);
       Need(actual && s.Bindings()[opid.value] == actual->symbol &&
