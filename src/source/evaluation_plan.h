@@ -210,6 +210,10 @@ struct EvaluationPlan {
   std::vector<ClassDefinitionSite> class_definitions;
   std::vector<ClassPrototypeRead> class_prototype_reads;
   analysis::ClosureWrites closure_writes = analysis::ClosureWrites::kUnknown;
+  // A family publication owner must match every original capture occurrence
+  // and supply direct, forwarded, class and signature demands before opting in.
+  enum class CellCoverage : std::uint8_t { kAccesses, kFamily };
+  CellCoverage cell_coverage = CellCoverage::kAccesses;
   // Conditional protocol obligation: the same derived owner, or actual capture
   // edges to its preserved receiver cells. The family factory discharges this
   // against unchanged input/work pairs after default recovery, never Language alone.
@@ -654,7 +658,8 @@ BuildEvaluationPlan(
     const DerivedNativeProtocol* derived = nullptr,
     std::span<const DeferredCellInitialization> declarations = {},
     std::span<const MemberDefinitionSite> object_definitions = {},
-    std::span<const CellStorage> binding_demands = {});
+    std::span<const CellStorage> binding_demands = {},
+    EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses);
 // Iteratively expands the proposed forest in the declared input order, checking
 // exact ordered occurrences and availability. Cross-phase expressions require
 // contiguous effect intervals and equal catch snapshots at their final roots.
@@ -679,7 +684,8 @@ BuildEvaluationPlan(
     std::span<const DeferredCellInitialization> declarations = {},
     std::span<const MemberDefinitionSite> object_definitions = {},
     std::span<const analysis::OpId> receiver_guards = {},
-    PhaseSelectionPlacement selection_placement = PhaseSelectionPlacement::kExpression);
+    PhaseSelectionPlacement selection_placement = PhaseSelectionPlacement::kExpression,
+    EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses);
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* for_of = nullptr);

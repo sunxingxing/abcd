@@ -82,6 +82,9 @@ struct OriginalCellReference {CellId cell;CellAccessKind kind;ExprId expression;
 struct OriginalCells {
   std::vector<OriginalCellBinding> bindings; // CellId indexed.
   std::vector<std::optional<OriginalCellReference>> references; // OpId indexed.
+  // Successful, unobserved local writes discharged by the verified evaluation.
+  // Retain original OpIds for the independent raw-instruction store census.
+  std::vector<analysis::OpId> unobserved_stores;
 };
 // Source-only carry storage. Populated by the independent allocation, loop
 // and use verifier. `cells->bindings[cell]` owns the captured local symbol.

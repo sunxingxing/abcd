@@ -225,6 +225,7 @@ std::variant<std::uint64_t, CellError> VerifyPlan(
           cell.count <= plan.accesses.size() - next, Error::kCoverage);
       Require(c == 0 || Key(plan.cells[c - 1].storage) < Key(cell.storage), Error::kStorage);
       std::optional<analysis::OpId> previous;
+      bool observed = demanded[c] != 0;
       for (std::uint32_t i = 0; i < cell.count; ++i) {
         quota.Step(); const auto& access = plan.accesses[next++];
         Require(access.operation.value < graph.ops.size() && !seen[access.operation.value] &&
@@ -235,8 +236,10 @@ std::variant<std::uint64_t, CellError> VerifyPlan(
           const auto& use = graph.uses[op.first_use.value];
           Require(use.role == analysis::OperandRole::kStoredValue && use.purpose == analysis::ReadPurpose::kOperand, Error::kAccess);
         }
+        observed |= access.kind == CellAccessKind::kLoad;
         seen[access.operation.value] = 1; previous = access.operation;
       }
+      Require(cell.observed == observed, Error::kCoverage);
     }
     Require(next == plan.accesses.size(), Error::kCoverage);
     for (const auto& binding : environments.flow.bindings) {
@@ -316,8 +319,10 @@ std::variant<CellPlan, CellError> BuildPlan(
       quota.Step(); const auto& candidate = candidates[i];
       if (i == 0 || Key(candidates[i - 1].storage) != Key(candidate.storage))
         plan.cells[count++] = {candidate.storage, static_cast<std::uint32_t>(access), 0};
+      auto& cell = plan.cells[count - 1];
+      cell.observed |= !candidate.access || candidate.access->kind == CellAccessKind::kLoad;
       if (!candidate.access) continue;
-      ++plan.cells[count - 1].count; plan.accesses[access++] = *candidate.access;
+      ++cell.count; plan.accesses[access++] = *candidate.access;
       plan.operations[candidate.access->operation.value] = CellId{static_cast<std::uint32_t>(count - 1)};
     }
     plan.allocations = std::move(allocations);

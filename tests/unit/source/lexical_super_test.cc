@@ -1,5 +1,6 @@
 #include "../../../src/source/lexical_super.h"
 #include "../../../src/source/class_tree.h"
+#include <array>
 #include <cstdlib>
 #include <iostream>
 #include <source_location>
@@ -80,6 +81,19 @@ int main() {
   f = Make(); f.members[1].tree.callable = CallableKind::kFunction; Check(!Pass(f));
   f = Make(); f.members[1].tree.captures[0].target.owner = {91}; Check(!Pass(f));
   f = Make(); f.members[0].tree.expressions[0].expression = TreeLiteral{UndefinedLiteral{}}; Check(!Pass(f));
+  // A proven creation-time identity can coexist with an earlier raw store.
+  // Exercise the consumer separately from the file-backed capture producer.
+  f = Make(3);
+  f.members[0].tree.callable = CallableKind::kDerivedConstructor;
+  f.members[0].tree.expressions[0].expression = TreeLiteral{UndefinedLiteral{}};
+  const auto admits = [&](std::span<const CapturedReceiverIdentity> proof) {
+    return std::holds_alternative<analysis::SemanticBudget>(VerifyFamilySuper(f, {}, proof));
+  };
+  std::array<CapturedReceiverIdentity, 2> proofs{{{{1}, {0}, {0}}, {{2}, {0}, {0}}}};
+  Check(!Pass(f) && admits(proofs));
+  Check(!admits(std::span(proofs).first(1)));
+  proofs[1].receiver = {1};
+  Check(!admits(proofs));
   // A descendant store aliases the parent cell, even when the receiver read
   // belongs to a different sibling. It is not an immutable captured value.
   f = Make(3); f.parents[2] = FamilyParent{{0}, {0}};

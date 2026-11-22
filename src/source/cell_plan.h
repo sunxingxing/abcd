@@ -23,6 +23,9 @@ struct Cell {
   CellStorage storage;
   std::uint32_t first;
   std::uint32_t count;
+  // Includes direct reads and every supplied capture/signature obligation.
+  // Absence describes the complete family only when its owner proves coverage.
+  bool observed = false;
 };
 // A descendant's entry-slot requirement at a real function creation. This is
 // storage topology only: the family must establish the child's demand and the

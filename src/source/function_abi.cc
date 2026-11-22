@@ -25,7 +25,7 @@ class AbiBuilder {
       : graph_(graph), tree_(tree), frame_(frame), initial_(budget), remaining_(budget), evaluation_(evaluation),for_of_(for_of), rest_(rest) {}
   ConstructedAbi Build(std::uint32_t length) {
     Require(graph_.revision == tree_.value_revision && graph_.cfg_revision == tree_.cfg_revision, Error::kRevision);
-    if (evaluation_) {
+    if (evaluation_ && evaluation_->flow == EvaluationFlow::kPhased) {
       const auto verified = VerifyPhasedEvaluationPlan(graph_, *evaluation_, remaining_,for_of_);
       if (const auto* error = std::get_if<EvaluationFailure>(&verified)) {
         if (*error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
@@ -33,6 +33,13 @@ class AbiBuilder {
         throw Error::kEvaluation;
       }
       Step(std::get<std::uint64_t>(verified));
+    }
+    if (evaluation_) {
+      Require(evaluation_->revision == graph_.revision &&
+          evaluation_->cfg_revision == graph_.cfg_revision &&
+          evaluation_->operations.size() == graph_.ops.size() &&
+          (evaluation_->aliases.empty() || evaluation_->aliases.size() == graph_.values.size()),
+          Error::kEvaluation);
     }
     if (tree_.class_scope) {
       TreeCheckBudget q(remaining_);
@@ -153,7 +160,9 @@ class AbiBuilder {
       const auto* id = std::get_if<analysis::ValueId>(&use.operand);
       if (!id) continue;
       Require(id->value < graph_.values.size(), Error::kEntry);
-      const auto& definition = graph_.values[evaluation_ ? ResolveEvaluationValue(*evaluation_, *id).value : id->value];
+      const auto canonical = evaluation_ ? ResolveEvaluationValue(*evaluation_, *id) : *id;
+      Require(canonical.value < graph_.values.size(), Error::kEvaluation);
+      const auto& definition = graph_.values[canonical.value];
       Require(definition.life == analysis::ValueLife::kLive, Error::kEntry);
       if (const auto* entry = std::get_if<analysis::EntryDefinition>(&definition.origin)) {
         const auto* owner = std::get_if<analysis::OpId>(&use.owner);
@@ -393,8 +402,10 @@ class AbiBuilder {
 std::variant<ConstructedAbi, FunctionAbiError> BuildFunctionAbi(
     const analysis::ValueProgram& graph, const FunctionTree& tree,
     const abc::FrameLayout& frame, std::uint32_t length,
-    analysis::SemanticBudget budget, const RestAbiInput* rest) {
-  try { return AbiBuilder(graph, tree, frame, budget, nullptr, nullptr, rest).Build(length);
+    analysis::SemanticBudget budget, const RestAbiInput* rest,
+    const EvaluationPlan* verified_normal) {
+  if (verified_normal && verified_normal->flow != EvaluationFlow::kNormal) return Error::kEvaluation;
+  try { return AbiBuilder(graph, tree, frame, budget, verified_normal, nullptr, rest).Build(length);
   } catch (TreeStructureError e) {
     return e == TreeStructureError::kWorkLimit       ? Error::kWorkLimit
            : e == TreeStructureError::kResourceLimit ? Error::kResourceLimit
@@ -410,6 +421,7 @@ std::variant<ConstructedAbi, FunctionAbiError> BuildFunctionAbi(
 std::variant<ConstructedAbi, FunctionAbiError> BuildPhasedFunctionAbi(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, const FunctionTree& tree,
     const abc::FrameLayout& frame, std::uint32_t length, analysis::SemanticBudget budget,const ForOfEvaluationInput* for_of, const RestAbiInput* rest) {
+  if (evaluation.flow != EvaluationFlow::kPhased) return Error::kEvaluation;
   try { return AbiBuilder(graph, tree, frame, budget, &evaluation,for_of,rest).Build(length);
   } catch (TreeStructureError e) {
     return e == TreeStructureError::kWorkLimit       ? Error::kWorkLimit

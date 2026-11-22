@@ -227,6 +227,7 @@ class FamilyTrees {
     ReferenceNames(family, entry.has_value(), class_plans.references);
     Reserve(receiver_cells_, family.members.size()); receiver_cells_.resize(family.members.size());
     Reserve(receiver_scopes_, family.members.size()); receiver_scopes_.resize(family.members.size());
+    std::vector<CapturedReceiverIdentity> receiver_captures;
     // External requests were collected before the creator AST was frozen. The
     // checked creator declaration, not preparation alone, discharges them here.
     std::vector<std::vector<DeferredCellInitialization>> deferred;
@@ -578,6 +579,10 @@ class FamilyTrees {
             *function.Defaults(), member.children, *default_functions, left_)));
         body_functions = default_functions->body;
       }
+      // Rebind has fixed ordinary and signature demands. Prepared classes
+      // contribute their external demands before syntax is constructed.
+      const auto cell_coverage = !has_descendant_classes || recovery_ == RecoveryMode::kCompleteOnly
+          ? EvaluationPlan::CellCoverage::kFamily : EvaluationPlan::CellCoverage::kAccesses;
       auto evaluated =
           phase
               ? BuildPhasedEvaluationPlan(graph, left_,
@@ -591,7 +596,8 @@ class FamilyTrees {
                                           for_of ? &*for_of : nullptr,
                                           phase->SelfOrder(),
                                           phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
-                                          control.forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression)
+                                          control.forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression,
+                                          cell_coverage)
               : BuildEvaluationPlan(
                     graph, left_,
                     i == 0 && !family.root_capture
@@ -608,7 +614,8 @@ class FamilyTrees {
                                            named_prototypes->reads)
                                      : std::span<const ClassPrototypeRead>{},
                     array_source,
-                    derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings);
+                    derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings,
+                    cell_coverage);
       if (array_error) Fail(*array_error);
       MethodTiming::Checkpoint();
       if(auto* error=std::get_if<EvaluationFailure>(&evaluated);error&&error->evaluation.concurrent&&context.Concurrent()) {
@@ -802,7 +809,8 @@ class FamilyTrees {
           phase ? phase->Phases().CellEnvironments() :
           (function.Normal().values.environments ? &*function.Normal().values.environments : nullptr)};
       auto abi_result = phase ? BuildPhasedFunctionAbi(graph, evaluation, constructed.tree,
-          context.Frame(), context.Length(), left_,for_of?&*for_of:nullptr, &rest_input) : BuildFunctionAbi(graph, constructed.tree, context.Frame(), context.Length(), left_, &rest_input);
+          context.Frame(), context.Length(), left_,for_of?&*for_of:nullptr, &rest_input) :
+          BuildFunctionAbi(graph, constructed.tree, context.Frame(), context.Length(), left_, &rest_input, &evaluation);
       // Evidence only, after the original refusal. Never spend analysis budget
       // or change the plan of a successful function; never replace its first cause.
       if (const auto* error = std::get_if<FunctionAbiError>(&abi_result);
@@ -846,12 +854,31 @@ class FamilyTrees {
       Account(sources);
       timing.Finish();
       std::optional<CaptureCells> cells;
-      if (member.incoming) cells.emplace(std::move(member.incoming->cells));
+      if (member.incoming) {
+        const auto& proved = receiver_cells_[i];
+        if (constructed.tree.home_object == HomeObjectBinding::kLexicalClass) {
+          for (const auto& target : member.incoming->cells.targets) {
+            Step(1);
+            if (target.child.value >= proved.size() || !proved[target.child.value]) continue;
+            Require(target.child.value < flow.cells.size() && flow.cells[target.child.value],
+                FamilyTreeError::kContext);
+            if (receiver_captures.size() == receiver_captures.capacity())
+              Reserve(receiver_captures, receiver_captures.capacity() * 2 + 1);
+            receiver_captures.push_back({constructed.tree.owner,
+                *flow.cells[target.child.value], *proved[target.child.value]});
+          }
+        }
+        cells.emplace(std::move(member.incoming->cells));
+      }
       trees.push_back({std::move(constructed.tree), std::move(flow), std::move(cells),
                        std::move(abi.abi), std::move(sources), function.Record(),
                        std::move(carried.rows), std::move(source_carried)});
     }
-    auto result = Take<ConstructedFamily, FamilyError>(BuildFunctionFamily(std::move(trees), family.Owner(FileFamily::kRoot), left_));
+    std::sort(receiver_captures.begin(), receiver_captures.end(), [&](const auto& a, const auto& b) {
+      Step(1); return a.Key() < b.Key();
+    });
+    auto result = Take<ConstructedFamily, FamilyError>(BuildFunctionFamily(
+        std::move(trees), family.Owner(FileFamily::kRoot), left_, receiver_captures));
     Account(result);
     result.owner_count = std::max(std::uint64_t{family.members.size()}, class_plans.owner_end > family.first_owner.value ? class_plans.owner_end-family.first_owner.value : 0);
     result.root_capture = std::move(family.root_capture);
@@ -1025,7 +1052,8 @@ class FamilyTrees {
       Reserve(receivers, cells->cells.size()); receivers.resize(cells->cells.size());
     }
     if (derived) for (const auto cell : derived->receiver_cells) {
-      Step(1); Require(cell.value < receivers.size(), FamilyTreeError::kContext); receivers[cell.value] = true;
+      Step(1); Require(cell.value < receivers.size(), FamilyTreeError::kContext);
+      receivers[cell.value] = family.Owner(FamilyId{static_cast<std::uint32_t>(owner)});
     }
     if (derived && !derived->receiver_initializations.empty()) {
       const auto& input = member.function.Normal().input.Input();
@@ -1084,7 +1112,8 @@ class FamilyTrees {
               edge.cells.creation == *edge.phase_operation &&
               phased_parent->Matches(*parent_function.Phase(), parent_function.Graph()),
               FamilyTreeError::kContext);
-          receivers[target.child.value] = phased_parent->CapturesReceiver({*edge.phase_operation, source->cell});
+          if (phased_parent->CapturesReceiver({*edge.phase_operation, source->cell}))
+            receivers[target.child.value] = family.Owner(edge.parent);
         }
         if (source && entry && !receivers[target.child.value]) {
           Step(1 + std::bit_width(scopes.cells.size()));
@@ -1093,7 +1122,7 @@ class FamilyTrees {
           if (scope != scopes.cells.end() && scope->initialized.cell == source->cell &&
               (scope->block != *creation_block || scope->initialized.store < edge.site) &&
               scope->begin <= *entry && *entry < scope->end)
-            receivers[target.child.value] = true;
+            receivers[target.child.value] = family.Owner(edge.parent);
         }
       }
     }
@@ -1429,7 +1458,7 @@ class FamilyTrees {
   FamilyId member_{0};
   std::optional<std::size_t> default_candidates_;
   bool defaults_proved_ = false;
-  std::vector<std::vector<std::uint8_t>> receiver_cells_;
+  std::vector<std::vector<std::optional<FunctionOwnerId>>> receiver_cells_;
   std::vector<ReceiverScopes> receiver_scopes_;
 };
 

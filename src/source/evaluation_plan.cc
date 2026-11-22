@@ -61,7 +61,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     bool postfix = false, bool* postfix_marked = nullptr,
     std::span<const analysis::OpId> postfix_skip = {},
     std::vector<analysis::OpId>* postfix_unplaced = nullptr,
-    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {}) {
+    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {},
+    EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses) {
   EvaluationEvidence witness;
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness}; };
   auto work = budget.work; auto bytes = budget.bytes;
@@ -102,6 +103,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           std::holds_alternative<analysis::PhiDefinition>(value.origin);
     }
     EvaluationPlan plan{graph.revision, graph.cfg_revision, {}};
+    plan.cell_coverage = cell_coverage;
     plan.flow = flow;
     plan.phase_prefix_domain = phased_prefixes;
     plan.phase_selection_placement = selection_placement;
@@ -1119,7 +1121,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     ExceptionStageDomain staging = ExceptionStageDomain::kOriginal,
     std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
     std::span<const CellStorage> binding_demands = {},
-    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {}) {
+    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {},
+    EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses) {
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
@@ -1156,7 +1159,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
       &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
-      &cost, &precise, postfix, &marked, {}, &unplaced, catch_snapshots);
+      &cost, &precise, postfix, &marked, {}, &unplaced, catch_snapshots, cell_coverage);
   std::uint64_t used = 0, attempts = 1;
   for (bool skip = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
@@ -1180,7 +1183,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
         entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
         &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
         retry, retry ? &marked : nullptr, retry ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{},
-        nullptr, catch_snapshots);
+        nullptr, catch_snapshots, cell_coverage);
     if (!retry) break;
   }
   const std::uint64_t left = shares - attempts + 1;
@@ -1201,7 +1204,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
-      false, nullptr, {}, nullptr, catch_snapshots);
+      false, nullptr, {}, nullptr, catch_snapshots, cell_coverage);
   if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
@@ -1277,12 +1280,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationPlan(
     ArraySourceInput arrays, const DerivedNativeProtocol* derived,
     std::span<const DeferredCellInitialization> declarations,
     std::span<const MemberDefinitionSite> object_definitions,
-    std::span<const CellStorage> binding_demands) {
+    std::span<const CellStorage> binding_demands,
+    EvaluationPlan::CellCoverage cell_coverage) {
   return BuildEvaluation(
       graph, declarations, object_definitions, budget, incoming, functions, modules, EvaluationFlow::kNormal,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, self_order, prototype_reads, arrays, {}, nullptr, derived, PhasePrefixDomain::kPredicate,
-      PhaseSelectionPlacement::kExpression, ExceptionStageDomain::kOriginal, nullptr, nullptr, binding_demands);
+      PhaseSelectionPlacement::kExpression, ExceptionStageDomain::kOriginal, nullptr, nullptr, binding_demands, {}, cell_coverage);
 }
 std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget, IncomingCells incoming,
@@ -1292,7 +1296,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     std::span<const DeferredCellInitialization> declarations,
     std::span<const MemberDefinitionSite> object_definitions,
     std::span<const analysis::OpId> receiver_guards,
-    PhaseSelectionPlacement selection_placement) {
+    PhaseSelectionPlacement selection_placement, EvaluationPlan::CellCoverage cell_coverage) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   auto remaining = budget;
   {
@@ -1300,7 +1304,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     auto original = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
         EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
         self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kPredicate,
-        selection_placement, ExceptionStageDomain::kOriginal, &original_work);
+        selection_placement, ExceptionStageDomain::kOriginal, &original_work, nullptr, {}, {}, cell_coverage);
     auto* plan = std::get_if<EvaluationPlan>(&original);
     if (!plan) {
       const auto& error = std::get<EvaluationFailure>(original);
@@ -1333,7 +1337,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   }
   auto expanded = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
       EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
-      self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement);
+      self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
+      ExceptionStageDomain::kOriginal, nullptr, nullptr, {}, {}, cell_coverage);
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
   if (!prior) return expanded;
   if (prior->work > remaining.work) return Error::kWorkLimit;
@@ -1369,7 +1374,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   auto staged = BuildEvaluation(graph, declarations, object_definitions, {remaining.bytes - prior->allocated_bytes, allowance},
       incoming, functions, modules, EvaluationFlow::kPhased, demands, initializers,
       closure_writes, definitions, receiver_guards, {}, self_order, {}, arrays, guarded, for_of, nullptr,
-      PhasePrefixDomain::kSelection, selection_placement, ExceptionStageDomain::kUniform, &stage_work, &exact_stage_cost);
+      PhasePrefixDomain::kSelection, selection_placement, ExceptionStageDomain::kUniform, &stage_work, &exact_stage_cost,
+      {}, {}, cell_coverage);
   if (auto* plan = std::get_if<EvaluationPlan>(&staged)) {
     plan->work = budget.work - remaining.work + plan->work * 2;
     const auto bytes = budget.bytes - prior->allocated_bytes;
@@ -1414,7 +1420,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     auto alternative = BuildEvaluation(graph, declarations, object_definitions, left, incoming, functions,
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
         {}, self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
-        ExceptionStageDomain::kUniform, &spent, nullptr, {}, aliases.values);
+        ExceptionStageDomain::kUniform, &spent, nullptr, {}, aliases.values, cell_coverage);
     if (auto* alternate = std::get_if<EvaluationPlan>(&alternative);
         alternate && MemberProperty(graph, *alternate, missing->call) == missing->property &&
         represented(*alternate, missing->call, missing->property)) {

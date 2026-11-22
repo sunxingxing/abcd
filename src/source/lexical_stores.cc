@@ -112,6 +112,17 @@ class StoreCheck {
       const auto& origin = graph_.origins[op.origin.value];
       Require(origin.site.value == i && origin.pc == *pc_ && origin.original == instructions_[i].origin &&
           origin.disposition == analysis::OriginDisposition::kRetained, Error::kStore);
+      if (flow.original && flow.original->cells && !flow.original->cells->unobserved_stores.empty()) {
+        const auto& omitted = flow.original->cells->unobserved_stores;
+        Step(1 + std::bit_width(omitted.size()));
+        if (std::binary_search(omitted.begin(), omitted.end(), *operation)) {
+          Require(!captured && !carried && !flow.expressions[operation->value] &&
+              !flow.statements[operation->value], Error::kStore);
+          static_cast<void>(StoreStorage(i, *operation, false));
+          ++retained;
+          continue;
+        }
+      }
       Step(1 + std::bit_width(consumed_.size()));
       if (std::binary_search(consumed_.begin(), consumed_.end(), *operation,
               [](analysis::OpId a, analysis::OpId b) { return a.value < b.value; })) {
@@ -329,8 +340,9 @@ class StoreCheck {
     const auto* y = std::get_if<AllocatedCell>(&b);
     return y && x.allocation == y->allocation && x.slot.value == y->slot.value;
   }
-  CellId Correspondence(std::size_t site, analysis::OpId operation,
-                        bool captured) {
+  analysis::LexicalBinding StoreStorage(std::size_t site, analysis::OpId operation,
+                                       bool captured) {
+    Require(cells_ && cells_->operations[operation.value], Error::kStore);
     if (!indexed_) IndexCorrespondence();
     const auto& original = *target_.flow.original;
     const auto& states = *original.environments;
@@ -366,16 +378,20 @@ class StoreCheck {
                 std::holds_alternative<IncomingCell>(storage) == captured &&
                 SameStorage(storage, Storage(*output, output_allocations_)),
             Error::kStore);
+    return *output;
+  }
+  CellId Correspondence(std::size_t site, analysis::OpId operation, bool captured) {
+    const auto output = StoreStorage(site, operation, captured);
     // The final reference supplies a final-plan CellId only after its storage
     // and original operation have been independently joined above.
-    const auto& cells = *original.cells;
+    const auto& cells = *target_.flow.original->cells;
     Require(operation.value < cells.references.size(), Error::kStore);
     if (const auto* carried = Carried(operation)) {
       const auto cell = carried->cell;
       Require(cell.value < cells.bindings.size() && cell.value < target_.flow.cells.size(), Error::kStore);
       const auto& binding = cells.bindings[cell.value];
-      Require(binding.storage.environment == output->environment &&
-          binding.storage.slot.value == output->slot.value &&
+      Require(binding.storage.environment == output.environment &&
+          binding.storage.slot.value == output.slot.value &&
           target_.flow.cells[cell.value] == binding.binding, Error::kStore);
       return cell;
     }
@@ -393,8 +409,8 @@ class StoreCheck {
                   found->value < target_.flow.cells.size(),
               Error::kStore);
       const auto& binding = cells.bindings[found->value];
-      Require(binding.storage.environment == output->environment &&
-                  binding.storage.slot.value == output->slot.value &&
+      Require(binding.storage.environment == output.environment &&
+                  binding.storage.slot.value == output.slot.value &&
                   target_.flow.cells[found->value] == binding.binding,
               Error::kStore);
       return *found;
@@ -409,8 +425,8 @@ class StoreCheck {
                 reference->cell.value < cells.bindings.size(),
             Error::kStore);
     const auto& binding = cells.bindings[reference->cell.value];
-    Require(binding.storage.environment == output->environment &&
-                binding.storage.slot.value == output->slot.value &&
+    Require(binding.storage.environment == output.environment &&
+                binding.storage.slot.value == output.slot.value &&
                 reference->cell.value < target_.flow.cells.size() &&
                 target_.flow.cells[reference->cell.value] == binding.binding,
             Error::kStore);
