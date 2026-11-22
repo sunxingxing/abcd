@@ -1094,8 +1094,18 @@ class TreePrinter {
   }
   void Expression(PatternFailureExpr) { Append("({} = null)"); }
   void Expression(NamedTdzExpr node) {
-    Result().javascript_only = true;
     const auto& name = Tree().texts[node.name.value];
+    if (scope_ && scope_->family_destination == FamilySourceDestination::kArkTsModule) {
+      // A legal lexical closure reads the named binding before its declaration
+      // initializes it. This invokes only a private callback and triggers the
+      // VM's own named TDZ, including when the public ReferenceError is replaced.
+      const auto read = name == u"$tdzRead" ? "$tdzRead1" : "$tdzRead";
+      Append("((() => { const "); Append(read);
+      Append(" = () => "); Identifier(name); Append("; "); Append(read);
+      Append("(); let "); Identifier(name); Append(" = 0; })())");
+      return;
+    }
+    Result().javascript_only = true;
     Append("(class "); Identifier(name); Append(" extends "); Identifier(name); Append(" {})");
   }
   void Expression(ObjectRestExpr) { throw Error::kUnsupportedContext; }
@@ -2082,7 +2092,8 @@ class TreePrinter {
     Push(BlockCursor{at.id, 0, at.depth});
   }
   void StatementNode(const DeclarationStmt& node, Statement at) {
-    if (Tree().symbols[node.symbol.value].temporary == TemporaryReason::kEnvironmentCarry)
+    if (Tree().symbols[node.symbol.value].temporary == TemporaryReason::kEnvironmentCarry &&
+        !(scope_ && IsModuleFamilyDestination(scope_->family_destination)))
       Result().javascript_only = true;
     if(const auto target=Initializers().undefined_stores[at.id.value]) {
       Name(*target);Append(" = void 0;");return;
