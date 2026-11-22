@@ -727,7 +727,7 @@ class TreeBuilder {
       exhaustion_scopes += !loop.exhaustion_only;
     }
     if (enumeration_) for (const auto& loop : enumeration_->loops) {
-      Step(); exhaustion_scopes += loop.exhaustion.has_value();
+      Step(); exhaustion_scopes += loop.NeedsExhaustionScope(true);
     }
     for (const auto& node : control_.nodes) {
       Step();
@@ -1519,7 +1519,7 @@ class TreeBuilder {
         // Verified key/enumerator transport belongs to the native loop even
         // inside a lazy condition. Keep its original occurrence mapping; it
         // does not acquire an independent eager expression at this boundary.
-        Require(analysis::CanErasePureOp(op), Error::kOwnership);
+        Require(IsForInTransport(graph_, evaluation_, id), Error::kOwnership);
         EmitEnumeration(id, draft); continue;
       }
       // An initialized guard owns only its original boundary. The checked,
@@ -2175,8 +2175,6 @@ class TreeBuilder {
       if (enumeration_) if (const auto member = evaluation_.for_in->operations[phase.operation->value];
           member && member->role == ForInRole::kDecision) {
         const auto& protocol = evaluation_.for_in->loops[member->loop];
-        const auto& loop = enumeration_->loops[member->loop];
-        if (!loop.exhaustion_only && !loop.exhaustion) RequireNoCopies(protocol.done_edge);
         EmitEdge(protocol.body_edge, draft); return;
       }
       if(iteration_)if(const auto m=evaluation_.for_of->operations[phase.operation->value];m && m->role==ForOfRole::kDecision){EmitEdge(iteration_->loops[m->protocol.value].success,draft);return;}
@@ -2453,7 +2451,7 @@ class TreeBuilder {
       Require(key && forest_.operations[op.value] && !loops_[loop.value], Error::kBinding);
       const TreeOriginId origin{graph_.ops[op.value].origin.value};
       auto parent = drafts_[draft].scope;
-      if (placement.exhaustion) {
+      if (placement.NeedsExhaustionScope(HasCopies(protocol.done_edge))) {
         const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
         tree_.scopes.push_back({ScopeKind::kBlock, parent});
         enumeration_exhaustion_drafts_[member.loop] = Block(scope, origin);
@@ -2535,7 +2533,7 @@ class TreeBuilder {
         if (scope) Append(draft, drafts_[*scope].statement);
         const auto target = scope.value_or(draft);
         Append(target, *loops_[wrapper->loop.value]);
-        if (placement.exhaustion_only || scope) EmitEdge(evaluation_.for_in->loops[i].done_edge, target);
+        EmitEdge(evaluation_.for_in->loops[i].done_edge, target);
         if (placement.exhaustion) tasks_.push_back({*placement.exhaustion, target});
         tasks_.push_back({loop.body, *enumeration_drafts_[i]}); return;
       }

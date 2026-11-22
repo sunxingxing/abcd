@@ -22,6 +22,7 @@
 #include "environment_renewal_binding.h"
 #include "exception_tree.h"
 #include "for_in_emission.h"
+#include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
 #include "guarded_catch_verification.h"
 #include "literal_field_forest.h"
@@ -412,7 +413,7 @@ class FlowCheck {
             Require(child < block.child_count && enumeration_scopes_[i] == NativeActivation(block.scope), Error::kSequence);
             const auto next = sequences_.Child(block.first_child + child++);
             const auto exhausted = evaluation_.for_in->loops[i].done_edge;
-            if (placement.exhaustion) {
+            if (placement.NeedsExhaustionScope(edges_->HasCopies(exhausted))) {
               const auto& scope = sequences_.Block(next);
               Require(tree_.statements[next.value].origin == tree_.statements[statement.value].origin &&
                   tree_.scopes[scope.scope.value].parent == block.scope && scope.child_count &&
@@ -420,11 +421,13 @@ class FlowCheck {
               flow_.enumerations[i].exhaustion_scope = next;
               std::uint32_t after = 1;
               edges_->Consume(exhausted, scope, after);
-              Require(pending < tasks_.size(), Error::kResourceLimit);
-              tasks_[pending++] = {*placement.exhaustion, next, after};
+              if (placement.exhaustion) {
+                Require(pending < tasks_.size(), Error::kResourceLimit);
+                tasks_[pending++] = {*placement.exhaustion, next, after};
+              } else Require(after == scope.child_count, Error::kSequence);
             } else {
               Require(next == statement, Error::kSequence);
-              if (placement.exhaustion_only) edges_->Consume(exhausted, block, child);
+              edges_->Consume(exhausted, block, child);
             }
             const auto offset = cursor->value - flow_.first_control.value;
             flow_.enumeration_controls[offset] = EnumerationControl::kLoop;
@@ -721,7 +724,7 @@ class FlowCheck {
       // IndexPlacements bound this occurrence to the verified native loop.
       // A lazy expression may carry pure protocol transport, never a second
       // acquisition/advance event or an effectful statement in that position.
-      Require((for_of ? IsForOfTransport(graph_, evaluation_, op) : analysis::CanErasePureOp(original)) &&
+      Require((for_of ? IsForOfTransport(graph_, evaluation_, op) : IsForInTransport(graph_, evaluation_, op)) &&
           std::holds_alternative<StmtId>(placement) &&
           flow_.statements[op.value] == std::get<StmtId>(placement), Error::kPlacement);
       return;
@@ -2153,14 +2156,8 @@ class FlowCheck {
       // header or a body call. Forwarding never invents catch snapshots.
       edges_->Stage(id, block, child);
     }
-    if (member.role == ForInRole::kDecision && commit) {
-      const auto& placement = enumeration_->loops[member.loop];
-      if (!placement.exhaustion_only && !placement.exhaustion) {
-        Require(!edges_->HasCopies(event.key.exhausted), Error::kSequence);
-        edges_->Consume(event.key.exhausted, block, child);
-      }
+    if (member.role == ForInRole::kDecision && commit)
       edges_->Consume(event.key.success, block, child);
-    }
   }
   void Operations(std::optional<ControlId> cursor,TreeRegion region,const ControlNode& node,
       const analysis::WorkBlock& source,std::optional<analysis::OpId> predicate,

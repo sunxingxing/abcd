@@ -56,3 +56,38 @@ export function earlySuccess(input, options, skip) {
   }
   return false;
 }
+
+export function assignNamed(output, options, input, prefix) {
+  for (const key in input) {
+    const value = input[key];
+    output.push(prefix + ('format' in options ? options.format(value, key, input, output) : value) + '!');
+  }
+}
+
+export function assignComputed(output, options, input, prefix, method) {
+  try {
+    for (const key in input) {
+      const value = input[key];
+      output[method](prefix + ('format' in options ? options.format(value, key, input, output) : value) + '!');
+    }
+  } catch (error) { return error; }
+}
+
+export function lastOrMatch(input, initial, alternate) {
+  let result = initial;
+  for (const key in input) {
+    if (input[key]) { result = alternate(key); break; }
+    result = key;
+  }
+  return result;
+}
+
+export function lastOrFirst(input, initial, alternate, stop) {
+  let result = initial;
+  for (const key in input) {
+    if (input[key]) { result = alternate(key); break; }
+    result = key;
+    if (stop(key)) break;
+  }
+  return result;
+}

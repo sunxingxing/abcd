@@ -192,11 +192,6 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
   detail::ForInQuota q(budget);
   try {
     q.Require(evaluation.for_in && view.loops.size() == evaluation.for_in->loops.size());
-    std::pmr::vector<std::optional<std::uint32_t>> done(g.edges.size(), {}, &q.memory);
-    for (std::uint32_t l = 0; l < view.loops.size(); ++l) {
-      q.Step(); const auto& loop = evaluation.for_in->loops[l];
-      done[loop.done_edge.value] = l;
-    }
     if (evaluation.phis) for (std::size_t b = 0; b < evaluation.phis->bundles.size(); ++b) {
       q.Step(); const auto& bundle = evaluation.phis->bundles[b];
       const auto* edge = std::get_if<EdgeId>(&bundle.incoming); if (!edge) continue;
@@ -215,11 +210,6 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
                 ForInError::kCatchState);
           }
         }
-      }
-      if (done[edge->value] && !view.loops[*done[edge->value]].exhaustion_only &&
-          !view.loops[*done[edge->value]].exhaustion) {
-        q.witness.acquisition = evaluation.for_in->loops[*done[edge->value]].acquisition;
-        q.Require(bundle.schedule.steps.empty(), ForInError::kExit);
       }
       const auto& original = g.edges[edge->value];
       if (view.forwarded_blocks[original.source.value] || view.forwarded_blocks[original.target.value]) {

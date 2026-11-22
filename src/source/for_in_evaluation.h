@@ -7,6 +7,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyForInEvaluation(
     const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget);
 std::optional<EvaluationFailure> BuildForInEvaluation(
     const analysis::ValueProgram&, EvaluationPlan&, analysis::SemanticBudget&);
+bool IsForInTransport(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId);
 inline bool ForInOperation(const EvaluationPlan& p, analysis::OpId id) {
   return p.for_in && id.value < p.for_in->operations.size() && p.for_in->operations[id.value].has_value();
 }

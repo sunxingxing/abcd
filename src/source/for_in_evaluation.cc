@@ -1,5 +1,11 @@
 #include "for_in_evaluation.h"
+#include "../analysis/value_edits.h"
 namespace abcd::source {
+bool IsForInTransport(const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::OpId id) {
+  // The native loop owns these register observations. Acquisition, advance,
+  // and the done branch remain explicit control/effect boundaries.
+  return ForInOperation(plan, id) && analysis::CanErasePureOp(graph.ops[id.value]);
+}
 EvaluationFailure ForInEvaluationFailure(const analysis::ValueProgram& graph, ForInFailure failure) {
   const auto kind = failure.kind == ForInError::kResourceLimit ? EvaluationError::kResourceLimit :
       failure.kind == ForInError::kWorkLimit ? EvaluationError::kWorkLimit : EvaluationError::kUnsupportedOperation;

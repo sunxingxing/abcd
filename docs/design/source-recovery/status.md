@@ -1737,8 +1737,42 @@
   证据位于 `798-tree-census/exhaustion799-comparison.json` 和
   `798-tree-census/exhaustion-final-ctest.log`。
 - 第 798 条已通过原 PC 200 的控制归属验证，记录仍拒绝。后续阻塞在
-  方法 3967420 的 PC 501，诊断为 `CallReferenceError::kPropertyPlacement`，
-  成员引用受 `TemporaryReason::kEffectSnapshot` 约束。
+  方法 3967420 的 PC 501，诊断为 `CallReferenceError::kNotInline`，
+  成员引用受 `TemporaryReason::kCrossRegionValue` 约束。
+
+### 枚举键复制与耗尽边赋值
+
+- `js2xml` 已完整输出。方法 3967420 的 PC 471 将已绑定的枚举键复制到
+  回调参数。条件表达式发现原先把这条已归属原生循环的纯复制当成分支
+  内的独立求值，使 PC 501 的调用无法保留 PC 406 的成员引用。现在条件
+  分支、嵌套路径及调用前缀复用原生循环的归属证明。适用条件是已有协议
+  归属且操作可安全消去其独立求值，真实获取、推进、分支和异常仍由原
+  控制与效果证明负责。节点编号、回调参数位置和属性名不参与判断。
+- 随后方法 3967504 的枚举耗尽边 40 有非空 phi 复制，并与显式 `break`
+  共用后继。已有的耗尽标记块也承载这类边赋值，显式退出保留自己的复制
+  并跳过该标记块内的耗尽复制。独立树流校验以原始入边核对赋值顺序、
+  位置和提前退出目标，沿用 `for…of` 已验证的同类源码放置方式。
+- O0/O2 Node 对照通过 1,200 次，其中新增 520 次，覆盖命名和计算成员、
+  getter、接收者、条件改写成员观察时机、保护体、空枚举、一个或两个
+  提前退出、自然耗尽和异常身份。原 `key_break.abc` 通过两种 CLI 入口
+  的 112 次对照。带真实 TDZ 的条件分支探针 `cap0011` 仍在调用引用处
+  拒绝，其试验计划能发现分支，但还未完成 checked read 归属的发布证明。
+- 前 799 条定向复扫为 790 条完整、9 条仅结构。原 789 份源码及两类位置
+  表逐字节一致，清单仅变化第 798 条。`js2xml.mjs` 通过 Node 语法检查。
+  用同一 ABC 导出的两个依赖在 Node 中运行了紧凑、展开、属性回调、异常
+  身份和空输入探针。证据目录为 `798-tree-census/pc501/`，包含
+  `complete799-comparison.json`、`js2xml-runtime.log` 和回归测试日志。
+- 当前构建的 21 项定向 CTest 通过。扩展测试中的 6 项 `for…of` 转发变异在
+  已有 `for_of_iteration_test.cc:201`
+  断言失败，旧 `for_of_draft_test` 二进制可复现。固定编译集使用当前
+  Release 工具直接运行，49 个测试方法有 4 个样本失败，分别是
+  `nested_nullish_arguments` 和 `argument_selection_trees` 的两种配置。
+  这四份清单与耗尽复制修复前的二进制一致，样本均没有 `for…in`。
+- 第 800–839 条 Release 定向扫描为 37 条完整、3 条拒绝。下一条是第
+  801 条 `xml2js`（3968140）。方法 3968355 的 PC 77 `ldhole` 经复制到
+  PC 80 `throw.undefinedifholewithname`，在生成 Value IR 前被拒绝。
+  `ordered-800-839/hole-read.js` 的 API 12 O0/O2 样例复现相同的
+  `SemanticProofError::kInternalValue` 和 `InternalValueReason::kHole`。
 
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
