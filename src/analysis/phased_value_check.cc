@@ -2,6 +2,7 @@
 
 #include <new>
 #include <stdexcept>
+#include "abcd/analysis/environment_renewal.h"
 #include "phased_value_rules.h"
 #include "value_flow.h"
 
@@ -100,14 +101,15 @@ void CheckPhases(const ValueProgram& graph, const ExceptionFlow& flow,
   }
   RequirePhase(exits == graph.exceptional_exits.size() && operations == graph.ops.size(), Error::kInputMismatch);
 }
-void CheckDefinitions(const ValueProgram& graph, const PhasedValueInput& input, PhaseQuota& quota) {
+void CheckDefinitions(const ValueProgram& graph, const PhasedValueInput& input,
+                      const EnvironmentRenewal* reset, PhaseQuota& quota) {
   const auto values = input.ssa.Values();
   for (std::size_t v = 0; v < values.size(); ++v) {
     quota.Work();
     const auto& source = values[v];
     const auto& target = graph.values[v];
     RequirePhase(graph.input.values[v].value == v && target.domain == input.values.Facts()[v] &&
-        target.life == ValueLife::kLive, Error::kInputMismatch);
+        target.life == (reset && reset->reset_values[v] ? ValueLife::kRemoved : ValueLife::kLive), Error::kInputMismatch);
     if (const auto* result = std::get_if<InstructionValue>(&source.origin)) {
       RequirePhase(result->instruction.value < input.flow.nodes.size(), Error::kInputMismatch);
       const auto& phase = graph.phases[result->instruction.value];
@@ -134,7 +136,8 @@ void CheckDefinitions(const ValueProgram& graph, const PhasedValueInput& input, 
     }
   }
 }
-void CheckOperands(const ValueProgram& graph, const PhasedValueInput& input, PhaseQuota& quota) {
+void CheckOperands(const ValueProgram& graph, const PhasedValueInput& input,
+                   const EnvironmentRenewal* reset, PhaseQuota& quota) {
   const auto reads = input.ssa.AllReads();
   const auto values = input.ssa.Values();
   std::size_t cursor = 0;
@@ -144,9 +147,11 @@ void CheckOperands(const ValueProgram& graph, const PhasedValueInput& input, Pha
     const auto& op = graph.ops[i];
     const auto& instruction = input.flow.instructions[i];
     const auto& origin = graph.origins[i];
+    const bool projected = reset && reset->ResetTransport(InstructionId{static_cast<std::uint32_t>(i)});
     RequirePhase(graph.input.sites[i] == OpId{static_cast<std::uint32_t>(i)} &&
         origin.site.value == i && origin.pc == instruction.pc && origin.original == instruction.origin &&
-        origin.disposition == OriginDisposition::kRetained && op.origin.value == i &&
+        origin.disposition == (projected ? OriginDisposition::kElidedResetTransport : OriginDisposition::kRetained) &&
+        op.origin.value == i &&
         op.first_use.value == uses, Error::kInputMismatch, instruction.pc);
     if (graph.phases[op.block.value].reachability == PhaseReachability::kUnreachable) {
       RequirePhase(op.life == ValueLife::kRemoved && std::holds_alternative<ValueNop>(op.operation) &&
@@ -155,7 +160,9 @@ void CheckOperands(const ValueProgram& graph, const PhasedValueInput& input, Pha
           op.exception_cause == ExceptionCause::kUnclassified, Error::kInputMismatch, instruction.pc);
       continue;
     }
-    RequirePhase(op.life == ValueLife::kLive && op.operation == ImportValueOperation(instruction.operation) &&
+    RequirePhase(op.life == (projected ? ValueLife::kRemoved : ValueLife::kLive) &&
+        (!projected || instruction.effects.exceptional == ExceptionalCompletion::kImpossible) &&
+        op.operation == ImportValueOperation(instruction.operation) &&
         op.normal == instruction.effects.normal && op.before_throw == instruction.effects.before_throw &&
         op.exceptional == instruction.effects.exceptional && op.exception_cause == instruction.effects.exception_cause && op.first_use.value == uses,
         Error::kInputMismatch, instruction.pc);
@@ -171,7 +178,7 @@ void CheckOperands(const ValueProgram& graph, const PhasedValueInput& input, Pha
       RequirePhase(uses < graph.uses.size(), Error::kOperandMismatch);
       const auto& use = graph.uses[uses++];
       RequirePhase(std::get_if<OpId>(&use.owner) && std::get<OpId>(use.owner).value == i &&
-          use.role == expected->role && use.purpose == expected->purpose && !use.incoming,
+          use.role == expected->role && use.purpose == expected->purpose && !use.incoming && use.life == op.life,
           Error::kOperandMismatch);
       if (expected->read_ordinal) {
         RequirePhase(cursor < reads.size(), Error::kInputMismatch);
@@ -199,7 +206,7 @@ void CheckOperands(const ValueProgram& graph, const PhasedValueInput& input, Pha
     const auto* value = std::get_if<ValueId>(&use.operand);
     RequirePhase(owner && owner->value == incoming.phi.value && value && value->value == incoming.value.value &&
         use.incoming && !use.input && use.role == OperandRole::kPhiInput &&
-        use.purpose == ReadPurpose::kOperand &&
+        use.purpose == ReadPurpose::kOperand && use.life == graph.values[owner->value].life &&
         SameSlot(values[incoming.phi.value].slot, values[incoming.value.value].slot), Error::kInvalidPhi);
     if (const auto* edge = std::get_if<SsaEdge>(&incoming.edge)) {
       RequirePhase(edge->source.value < graph.blocks.size(), Error::kInvalidPhi);
@@ -217,6 +224,7 @@ std::variant<PhasedImportProof, ValueImportFailure> VerifyImportedPhases(
   try {
     PhaseQuota quota{budget};
     const auto reachable = CheckPhaseInput(input, quota);
+    const auto* reset = ResetProjection(input, quota);
     RequirePhase(graph.environment_renewal == input.environments.renewal,
                  Error::kInputMismatch);
     RequirePhase(graph.guarded_catches == input.proof.guarded, Error::kInputMismatch);
@@ -229,8 +237,8 @@ std::variant<PhasedImportProof, ValueImportFailure> VerifyImportedPhases(
     quota.Admit(1, sizeof(OperandView));
     CheckAvailability(graph, quota);
     CheckPhases(graph, input.flow, reachable, quota);
-    CheckDefinitions(graph, input, quota);
-    CheckOperands(graph, input, quota);
+    CheckDefinitions(graph, input, reset, quota);
+    CheckOperands(graph, input, reset, quota);
     return PhasedImportProof{budget.work - quota.Remaining().work, budget.bytes - quota.Remaining().bytes};
   } catch (const ValueImportFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return ValueImportFailure{Error::kResourceLimit, {}};

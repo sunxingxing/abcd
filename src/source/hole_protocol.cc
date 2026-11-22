@@ -154,7 +154,7 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
       const auto& op = graph.ops[i];
       Require(op.first_use.value <= graph.uses.size() &&
               op.use_count <= graph.uses.size() - op.first_use.value);
-      if(owned_op(i)) continue;
+      if (op.life != ValueLife::kLive || owned_op(i)) continue;
       const auto* binary = std::get_if<ValueBinary>(&op.operation);
       if (!binary || op.use_count != 2) continue;
       const bool equal = binary->op == BinaryOperator::kEqual ||
@@ -247,6 +247,7 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
           UseId{static_cast<std::uint32_t>(&use - graph.uses.data())},
           std::get_if<ValueId>(&use.operand) ? std::optional{std::get<ValueId>(use.operand)} : std::nullopt});
       step();
+      if (use.life != ValueLife::kLive) continue;
       const auto* value = std::get_if<ValueId>(&use.operand);
       if (!value) continue;
       Require(value->value < graph.values.size());

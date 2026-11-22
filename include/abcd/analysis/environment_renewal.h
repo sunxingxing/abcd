@@ -101,7 +101,8 @@ enum class EnvironmentRenewalRole : std::uint8_t {
   // A transport into a reset slot preserves the old raw payload, but does
   // not initialize a source binding. Its payload may still be Hole.
   kResetSnapshot,
-  kResetRestore
+  kResetRestore,
+  kResetCopy
 };
 struct EnvironmentRenewal {
   std::vector<EnvironmentToken> tokens;
@@ -123,6 +124,14 @@ struct EnvironmentRenewal {
   std::vector<std::optional<std::uint32_t>> initializers;
   std::vector<EnvironmentExcludedResource> excluded;
   std::vector<EnvironmentRenewalRole> coverage;  // instruction-indexed
+  // Scalar SSA definitions whose uses close over the certified reset stores.
+  std::vector<std::uint8_t> reset_values;
+  bool ResetTransport(InstructionId site) const {
+    if (site.value >= coverage.size()) return false;
+    const auto role = coverage[site.value];
+    return role == EnvironmentRenewalRole::kResetSnapshot ||
+        role == EnvironmentRenewalRole::kResetRestore || role == EnvironmentRenewalRole::kResetCopy;
+  }
   EnvironmentRenewalResources resources;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;

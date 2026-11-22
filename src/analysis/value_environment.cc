@@ -187,7 +187,13 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
             Error::kBinding);
     const auto op = *graph.input.sites[instruction];
     Require(op.value < graph.ops.size(), Error::kBinding);
-    const auto operation = Operation(graph.ops[op.value]);
+    const auto& access = graph.ops[op.value];
+    if (access.life == ValueLife::kRemoved && access.origin.value < graph.origins.size() &&
+        graph.origins[access.origin.value].disposition == OriginDisposition::kElidedResetTransport) {
+      Require(owner.proof.ResetTransport(InstructionId{instruction}), Error::kBinding);
+      continue;
+    }
+    const auto operation = Operation(access);
     const LexicalAddress* address = nullptr;
     if (const auto* load = std::get_if<LexicalLoad>(&operation))
       address = &load->address;

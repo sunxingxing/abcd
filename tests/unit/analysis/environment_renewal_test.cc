@@ -12,6 +12,7 @@
 #include "abcd/analysis/exception_locals.h"
 #include "abcd/corpus/abc_file.h"
 #include "abcd/source/async_completion.h"
+#include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/environment_carry_placement.h"
 #include "../../../src/source/original_flow.h"
 #include "abcd/source/source_tree.h"
@@ -33,7 +34,8 @@ T Take(std::variant<U...> v) {
   std::cerr << "unexpected alternative " << v.index() << '\n';
   std::abort();
 }
-void CheckFreshSeedAfterOuterBackedge(bool conditional_store = false) {
+enum class ResetVariant { kAlwaysInitialize, kConditional, kObserveMixedPhi };
+void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwaysInitialize) {
   // A returning outer iteration reaches the next inner seed with the last
   // inner generation retired. The replacement edge into the inner header
   // still carries an active environment and must keep its original input.
@@ -54,7 +56,9 @@ void CheckFreshSeedAfterOuterBackedge(bool conditional_store = false) {
   constexpr auto kInnerCondition = std::uint8_t{1};
   constexpr auto kSaved = std::uint8_t{2};
   constexpr auto kInitialize = std::uint8_t{3};
+  constexpr auto kMixed = std::uint8_t{4};
   constexpr auto kSlot = std::uint8_t{0}; // depth 0, slot 0
+  const bool conditional_store = variant != ResetVariant::kAlwaysInitialize;
   const auto outer = emit(Op::kLDA_V8, {kOuterCondition});
   const auto done = emit(Op::kJEQZ_IMM8, {0});
   const auto seed = emit(Op::kNEWLEXENV_IMM8, {1});
@@ -78,8 +82,24 @@ void CheckFreshSeedAfterOuterBackedge(bool conditional_store = false) {
   const auto replacement = emit(Op::kNEWLEXENV_IMM8, {1});
   emit(Op::kLDA_V8, {kSaved});
   emit(Op::kSTLEXVAR_IMM4_IMM4, {kSlot});
+  std::optional<std::size_t> observe_mixed;
+  if (conditional_store) {
+    // A mixed phi may carry a reset snapshot despite having no exact root.
+    // Its unused scalar transport can disappear; a predicate consuming it
+    // is an observable use of the original representation.
+    emit(Op::kLDA_V8, {kInitialize});
+    const auto literal = emit(Op::kJEQZ_IMM8, {0});
+    emit(Op::kLDA_V8, {kSaved});
+    const auto take_saved = emit(Op::kJMP_IMM8, {0});
+    link(literal, emit(Op::kLDUNDEFINED));
+    link(take_saved, emit(Op::kSTA_V8, {kMixed}));
+    if (variant == ResetVariant::kObserveMixedPhi)
+      observe_mixed = emit(Op::kJEQZ_IMM8, {0});
+  }
   link(emit(Op::kJMP_IMM8, {0}), inner);
-  link(leave, emit(Op::kPOPLEXENV));
+  const auto departure = emit(Op::kPOPLEXENV);
+  link(leave, departure);
+  if (observe_mixed) link(*observe_mixed, departure);
   link(emit(Op::kJMP_IMM8, {0}), outer);
   link(done, emit(Op::kRETURNUNDEFINED));
 
@@ -94,7 +114,7 @@ void CheckFreshSeedAfterOuterBackedge(bool conditional_store = false) {
     body.instructions.push_back({{pc}, decoded, target});
     pc += decoded.size;
   }
-  const auto registers = std::uint64_t{conditional_store ? kInitialize : kSaved} + 1;
+  const auto registers = std::uint64_t{conditional_store ? kMixed : kSaved} + 1;
   auto flow_owner = std::make_shared<const ExceptionFlow>(
       Take<ExceptionFlow>(BuildExceptionFlow(body, profile, registers)));
   const auto& flow = *flow_owner;
@@ -102,8 +122,13 @@ void CheckFreshSeedAfterOuterBackedge(bool conditional_store = false) {
   auto ssa_owner = std::make_shared<const ExceptionSsa>(
       Take<ExceptionSsa>(ExceptionSsa::Build(flow, registers, quota)));
   const auto& ssa = *ssa_owner;
-  const auto proof = Take<EnvironmentRenewal>(ProveEnvironmentRenewal(
-      flow, ssa, EnvironmentRenewalResources::kExcluded));
+  auto renewal = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded);
+  if (observe_mixed) {
+    const auto failure = Take<EnvironmentRenewalFailure>(std::move(renewal));
+    Check(failure.kind == EnvironmentRenewalError::kCoverage && failure.pc.value == *observe_mixed);
+    return;
+  }
+  const auto proof = Take<EnvironmentRenewal>(std::move(renewal));
   const auto pc = [&](std::uint32_t node) { return flow.instructions[flow.nodes[node].instruction.value].pc.value; };
   Check(proof.allocations.size() == 2 && proof.events.size() == 1 && proof.transfers.size() == 1);
   Check(pc(proof.allocations.front().instruction) == seed);
@@ -148,10 +173,21 @@ void CheckFreshSeedAfterOuterBackedge(bool conditional_store = false) {
       value_work, {}, PendingExceptionValues::kLanguage, locals.loads));
   const auto saved = ssa.Write(locals.loads[0].commit);
   Check(saved && values.Facts()[saved->value] == ValueKinds::Language().Join(ValueKinds::Hole()));
-  Check(std::holds_alternative<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments,
-      values, kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport)));
+  const auto inputs = Take<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments,
+      values, kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport));
   Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(flow, ssa, environments,
       values)).kind == ExceptionInputError::kInternalValue);
+  const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(registers, 0, {}));
+  const PhasedValueInput input{flow, ssa, environments, values, inputs, frame};
+  auto graph = Take<ValueProgram>(ImportPhasedValues(input));
+  Check(graph.values[saved->value].domain == values.Facts()[saved->value]);
+  Check(graph.values[saved->value].life == ValueLife::kRemoved && !graph.values[saved->value].first_use);
+  Check(graph.ops[read_site.value].life == ValueLife::kRemoved && graph.ops[store_site.value].life == ValueLife::kRemoved);
+  Check(std::any_of(graph.values.begin(), graph.values.end(), [](const auto& value) {
+    return value.life == ValueLife::kRemoved && std::holds_alternative<PhiDefinition>(value.origin);
+  }));
+  graph.origins[store_site.value].disposition = OriginDisposition::kElidedPure;
+  Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(graph, input)));
 }
 ExceptionNodeId RestoreCommit(const ExceptionFlow& flow,
                               const EnvironmentTransfer& transfer) {
@@ -1002,7 +1038,8 @@ int main(int argc, char** argv) {
   if (argc == 1) {
     Check(admitted >= 1 && refused == 0);
     CheckFreshSeedAfterOuterBackedge();
-    CheckFreshSeedAfterOuterBackedge(true);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kConditional);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kObserveMixedPhi);
     const auto fixtures = std::filesystem::path(path).parent_path();
     CheckObservableCarry(fixtures / "late-capture-O0.abc");
     CheckObservableCarry(fixtures / "late-capture-O2.abc");

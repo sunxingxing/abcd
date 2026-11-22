@@ -2,6 +2,7 @@
 
 #include <new>
 #include <stdexcept>
+#include "abcd/analysis/environment_renewal.h"
 #include "phased_value_rules.h"
 
 namespace abcd::analysis {
@@ -10,7 +11,7 @@ using namespace detail;
 using Error = ValueImportError;
 void LinkUse(ValueProgram& graph, OperandUse use) {
   const UseId id{static_cast<std::uint32_t>(graph.uses.size())};
-  if (const auto* value = std::get_if<ValueId>(&use.operand)) {
+  if (const auto* value = std::get_if<ValueId>(&use.operand); value && use.life == ValueLife::kLive) {
     RequirePhase(value->value < graph.values.size(), Error::kInputMismatch);
     auto& definition = graph.values[value->value];
     use.next = definition.first_use;
@@ -25,6 +26,7 @@ std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
   try {
     PhaseQuota quota{budget};
     const auto reachable = CheckPhaseInput(input, quota);
+    const auto* reset = ResetProjection(input, quota);
     const auto& flow = input.flow;
     const auto values = input.ssa.Values();
     RequirePhase(!flow.instructions.empty(), Error::kInvalidGraph);
@@ -86,15 +88,19 @@ std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
       if (node.phase != ExceptionPhase::kBefore) continue;
       RequirePhase(op.value == graph.ops.size(), Error::kInputMismatch, instruction.pc);
       graph.input.sites[op.value] = op;
+      const bool projected = reset && reset->ResetTransport(node.instruction);
+      RequirePhase(!projected || (live && !node.exception &&
+          instruction.effects.exceptional == ExceptionalCompletion::kImpossible), Error::kInputMismatch);
       // Normalized async retains file provenance independently of working PC.
       // This does not admit raw suspension: operation import still controls it.
-      graph.origins.push_back({{op.value}, instruction.pc, instruction.origin});
+      graph.origins.push_back({{op.value}, instruction.pc, instruction.origin,
+          projected ? OriginDisposition::kElidedResetTransport : OriginDisposition::kRetained});
       graph.ops.push_back({live ? ImportValueOperation(instruction.operation) : ValueOperation{ValueNop{}},
           block, 0, {}, 0, {},
           live ? instruction.effects.normal : LanguageEffect::kNone,
           live ? instruction.effects.before_throw : LanguageEffect::kNone,
           live ? instruction.effects.exceptional : ExceptionalCompletion::kImpossible, {op.value},
-          live ? ValueLife::kLive : ValueLife::kRemoved,
+          live && !projected ? ValueLife::kLive : ValueLife::kRemoved,
           live ? instruction.effects.exception_cause : ExceptionCause::kUnclassified});
       if (live && node.exception) {
         std::optional<ValueHandler> handler;
@@ -115,6 +121,7 @@ std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
       quota.Work();
       const auto& value = values[v];
       ValueDefinition definition{ImportEntryValue(value.slot, input.frame), input.values.Facts()[v], {}};
+      if (reset && reset->reset_values[v]) definition.life = ValueLife::kRemoved;
       if (const auto* result = std::get_if<InstructionValue>(&value.origin)) {
         RequirePhase(result->instruction.value < flow.nodes.size(), Error::kInputMismatch);
         RequirePhase(reachable[result->instruction.value] == PhaseReachability::kReachable, Error::kInputMismatch);
@@ -145,7 +152,7 @@ std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
       auto& op = graph.ops[i];
       const auto& instruction = flow.instructions[i];
       op.first_use = {static_cast<std::uint32_t>(graph.uses.size())};
-      if (op.life == ValueLife::kRemoved) continue;
+      if (reachable[op.block.value] != PhaseReachability::kReachable) continue;
       const auto operands = PhaseOperands(instruction, quota);
       for (std::uint32_t ordinal = 0; ordinal < operands.Count(); ++ordinal) {
         quota.Work();
@@ -163,7 +170,7 @@ std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
           occurrence = InputRead{{static_cast<std::uint32_t>(i)}, read.ordinal};
         } else value = PhaseLiteral(operand->value);
         LinkUse(graph, {OpId{static_cast<std::uint32_t>(i)}, operand->role, operand->purpose,
-            value, {}, occurrence, {}, {}});
+            value, {}, occurrence, {}, {}, op.life});
         ++op.use_count;
       }
     }
@@ -178,7 +185,7 @@ std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
         key = EdgeId{source.first_edge.value + edge->successor};
       }
       LinkUse(graph, {ValueId{incoming.phi.value}, OperandRole::kPhiInput, ReadPurpose::kOperand,
-          ValueId{incoming.value.value}, key, {}, {}, {}});
+          ValueId{incoming.value.value}, key, {}, {}, {}, graph.values[incoming.phi.value].life});
     }
     const auto verified = VerifyImportedPhases(graph, input, quota.Remaining());
     if (const auto* error = std::get_if<ValueImportFailure>(&verified)) return *error;

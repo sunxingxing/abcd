@@ -84,6 +84,22 @@ class StoreCheck {
         ++result_.signature; continue;
       }
       const auto operation = graph_.input.sites[i];
+      if (operation && operation->value < graph_.ops.size() &&
+          graph_.ops[operation->value].origin.value < graph_.origins.size() &&
+          graph_.origins[graph_.ops[operation->value].origin.value].disposition ==
+              analysis::OriginDisposition::kElidedResetTransport) {
+        const auto& op = graph_.ops[operation->value];
+        const auto& owner = graph_.environment_renewal;
+        const auto& origin = graph_.origins[op.origin.value];
+        Require(!captured && owner && owner == input_environments_->renewal &&
+            i < owner->proof.coverage.size() && owner->proof.coverage[i] == analysis::EnvironmentRenewalRole::kResetRestore &&
+            origin.site.value == i && origin.pc == *pc_ && origin.original == instructions_[i].origin &&
+            op.life == analysis::ValueLife::kRemoved && cells_ && !cells_->operations[operation->value] &&
+            std::holds_alternative<analysis::ValueLexicalStore>(op.operation) && operation->value < flow.expressions.size() &&
+            operation->value < flow.statements.size() && !flow.expressions[operation->value] &&
+            !flow.statements[operation->value], Error::kStore);
+        continue;
+      }
       const auto* carried = operation ? Carried(*operation) : nullptr;
       const bool restore = carried && carried->kind == OriginalCarriedAccessKind::kRestore;
       if (restore) {

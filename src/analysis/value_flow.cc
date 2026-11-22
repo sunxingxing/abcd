@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "abcd/analysis/dominators.h"
+#include "abcd/analysis/environment_renewal.h"
 
 namespace abcd::analysis {
 namespace {
@@ -82,7 +83,12 @@ NormalFlow ReadFlow(const ValueProgram& graph, FlowQuota& quota,
       }
       if (phase->operation) {
         const auto& op = graph.ops[phase->operation->value];
-        Require((op.life == ValueLife::kLive || phase->reachability == PhaseReachability::kUnreachable) &&
+        const bool reset = graph.environment_renewal &&
+            graph.environment_renewal->proof.ResetTransport(InstructionId{phase->instruction.value}) &&
+            op.origin.value < graph.origins.size() &&
+            graph.origins[op.origin.value].disposition == OriginDisposition::kElidedResetTransport &&
+            op.exceptional == ExceptionalCompletion::kImpossible;
+        Require((op.life == ValueLife::kLive || phase->reachability == PhaseReachability::kUnreachable || reset) &&
             op.origin.value < graph.origins.size() &&
             graph.origins[op.origin.value].site == phase->instruction &&
             op.block.value < graph.phases.size(), Error::kInvalidGraph);
