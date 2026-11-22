@@ -214,9 +214,9 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(
     }
     // Layout retains actual wire order. Projection/movement is a separate
     // parent-tree obligation; a metadata inventory grants no executable body.
+    const auto* self = creator.Self(operation);
     if (initializer && !definitions.empty() &&
-        (!creator.Self() ||
-         creator.Self()->initialization.Evidence().call != *initializer)) {
+        (!self || self->initialization.Evidence().call != *initializer)) {
       // A normal private installation corridor can compose with a static
       // initializer without a self cell. Recompute its original effects and
       // every pre-initialization observation; layout alone grants no movement.
@@ -271,11 +271,10 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(
     }
     if (initializer) {
       if (initializer->creation != operation) return ClassTreeFailure{Error::kCreation};
-      if (creator.Self() &&
-          creator.Self()->initialization.Evidence().call == *initializer) {
+      if (self && self->initialization.Evidence().call == *initializer) {
         auto checked =
             VerifyDeferredClassSelf(file, header, index, lookup, roles, classes,
-                                    creator, *creator.Self(), budget);
+                                    creator, *self, budget);
         if (const auto* error =
                 std::get_if<ClassSelfInitializationFailure>(&checked)) {
           if (error->kind == ClassSelfInitializationError::kResourceLimit)
@@ -400,7 +399,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
             roles, functions, creator, definition.site.definition, method.kind, identity, budget)));
       }
     if (initializer) {
-      const auto self = creator.Self();
+      const auto* self = creator.Self(operation);
       const auto initializer_owners = self && self->initialization.Evidence().call == *initializer
           ? self->InitializerOwners() : 1;
       if (initializer_owners > SIZE_MAX) throw ClassTreeFailure{Error::kResourceLimit};

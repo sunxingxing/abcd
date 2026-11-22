@@ -64,8 +64,8 @@ class FilePhasedFunction {
   const ModuleSlotSet& InitializedModulesBefore(analysis::InstructionId creation) const;
   const ClassSelfOrder* SelfOrder() const;
   void SetSelfOrder(ClassSelfOrder order);
-  std::shared_ptr<ClassSelfDeferred> Self() const;
-  void SetSelf(std::shared_ptr<ClassSelfDeferred> self);
+  std::span<const std::shared_ptr<ClassSelfDeferred>> ClassSelf() const;
+  std::vector<std::shared_ptr<ClassSelfDeferred>>& ClassSelf();
   abc::EntityOffset Record() const;
   std::size_t AllocatedBytes() const;
   // Decoded instruction-byte charge plus phase/local recorded work. Metadata

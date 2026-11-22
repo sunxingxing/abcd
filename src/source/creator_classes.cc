@@ -441,10 +441,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
       q.Require(task.owners && ValidClassOwnerRange(*task.owners,next) && task.preparation,Error::kCreation);
       std::optional<ClassStaticFields> certified_initializer;
       std::optional<ClassSelfInitializationDiagnostic> class_diagnostic;
-      if (parent && input.creator.Self() &&
-          input.creator.Self()->initialization.Evidence().call.creation ==
-              task.operation) {
-        auto& retained = *input.creator.Self();
+      if (auto* self = input.creator.Self(task.operation); parent && self) {
+        auto& retained = *self;
         q.Require(task.preparation->initializer_owners == retained.InitializerOwners() &&
                       task.preparation->initializer_owners > 0, Error::kCreation);
         auto diagnostic = BindDeferredClassSelf(

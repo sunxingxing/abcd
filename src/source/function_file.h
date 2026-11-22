@@ -25,7 +25,7 @@ struct FileFunction {
   std::optional<ClassSelfOrder> self_order;
   // Owned occurrence preparation, consumed only with the real creator tree.
   // It grants no source publication or initialized outer capture.
-  std::shared_ptr<ClassSelfDeferred> class_self;
+  std::vector<std::shared_ptr<ClassSelfDeferred>> class_self;
 };
 enum class FunctionFileError : std::uint8_t { kIdentity, kMethod, kChanged, kResourceLimit };
 using FunctionFileFailure = std::variant<FunctionFileError, abc::BodyFailure,

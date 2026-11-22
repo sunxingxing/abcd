@@ -66,8 +66,10 @@ const ClassSelfOrder* ClassCreator::SelfOrder() const {
   if (Phase()) return Phase()->SelfOrder();
   return Normal() && Normal()->self_order ? &*Normal()->self_order : nullptr;
 }
-std::shared_ptr<ClassSelfDeferred> ClassCreator::Self() const {
-  return Phase() ? Phase()->Self() : Normal() ? Normal()->class_self : nullptr;
+ClassSelfDeferred* ClassCreator::Self(analysis::OpId creation) const {
+  const auto entries = Phase() ? Phase()->ClassSelf() :
+      Normal() ? std::span{Normal()->class_self} : std::span<const std::shared_ptr<ClassSelfDeferred>>{};
+  return creation.value < entries.size() ? entries[creation.value].get() : nullptr;
 }
 const analysis::ValueEnvironments* ClassCreator::Environments() const {
   return Phase()                         ? Phase()->Phases().CellEnvironments()

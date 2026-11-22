@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_CLASS_SELF_ORDER_H_
 #define ABCD_SOURCE_CLASS_SELF_ORDER_H_
+#include <functional>
 #include "abcd/analysis/semantic_validation.h"
 #include "abcd/source/class_inner_binding.h"
 #include "class_self.h"
@@ -33,16 +34,15 @@ class ClassSelfOrder {
   ClassSelfOrder& operator=(const ClassSelfOrder&) = default;
   ClassSelfOrder(ClassSelfOrder&&) noexcept = default;
   ClassSelfOrder& operator=(ClassSelfOrder&&) noexcept = default;
-  // `observation` identifies the exact initializer needing the whole-family
-  // proof when the Closed observation check cannot certify it.
-  static std::variant<ClassSelfOrder, ClassSelfOrderError> Build(const FileFunction&,
-      std::span<const ClassInitializerWitness>, analysis::SemanticBudget = {},
-      std::optional<ClassInitializerCall>* observation = nullptr);
-  // Same stores and witnesses for any creator. Phased creators (normal ==
-  // nullptr) publish no LocalAccessPlan prefixes.
-  static std::variant<ClassSelfOrder, ClassSelfOrderError> Build(const ClassCreator&,
-      std::span<const ClassInitializerWitness>, analysis::SemanticBudget, const FileFunction* normal,
-      std::optional<ClassInitializerCall>* observation = nullptr);
+  static std::variant<ClassSelfOrder, ClassSelfOrderError> Build(
+      const FileFunction&, std::span<const ClassInitializerWitness>,
+      analysis::SemanticBudget = {});
+  using CheckWitness = std::function<std::optional<ClassSelfOrderError>(const ClassInitializerWitness&)>;
+  // The reader supplies a checked Closed body or retains a scoped proof of
+  // this exact occurrence. It may propagate its own typed file failure.
+  using ReadWitness = std::function<void(const ClassInitializerCall&, const CheckWitness&, analysis::SemanticBudget&)>;
+  static std::variant<ClassSelfOrder, ClassSelfOrderError> Build(
+      const ClassCreator&, analysis::SemanticBudget, const ReadWitness&);
   static std::variant<ClassSelfOrder, ClassSelfOrderError> BindInitialization(
       const ClassSelfInitializationInput&, const ClassSelfInitialization&,
       const ClassSelfScope&, analysis::SemanticBudget = {});
@@ -58,6 +58,9 @@ class ClassSelfOrder {
   std::uint64_t Work() const { return work_; }
  private:
   ClassSelfOrder() = default;
+  static std::variant<ClassSelfOrder, ClassSelfOrderError> Build(
+      const ClassCreator&, std::span<const ClassInitializerWitness>,
+      analysis::SemanticBudget, const ReadWitness*);
   std::vector<ClassSelfStore> stores_;
   std::vector<analysis::OpId> installations_;
   std::vector<std::optional<analysis::LocalAccessPlan::UnexposedInitialization>> prefixes_;
@@ -69,7 +72,6 @@ class ClassSelfOrder {
   analysis::CfgRevision cfg_;
   std::size_t operation_count_ = 0, value_count_ = 0, bytes_ = 0;
   std::uint64_t work_ = 0;
-  std::optional<ClassInnerBinding> class_inner_;
 };
 }  // namespace abcd::source
 #endif
