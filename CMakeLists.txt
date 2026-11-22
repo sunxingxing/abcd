@@ -1578,6 +1578,10 @@ if(BUILD_TESTING)
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_async_members.mjs $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization/async_members.js)
+        add_test(NAME class_self_phased_outer_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_phased_outer.mjs $<TARGET_FILE:abc_structure>
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization/phased_outer.js)
       endif()
       add_test(NAME class_self_consumption_source_test COMMAND ${Python3_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_consumption.py"

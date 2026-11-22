@@ -439,6 +439,12 @@ VerifyDeferredCaptureTree must still prove declaration-at-store fulfilment.
 Consequently a late outer declaration without that proof remains
 `kCaptureEnclosure`; the new `outer_tdz` fixture checks this negative case.
 
+Phased creators use the same enclosure path. The initializer's verified
+creation operation identifies its working Before node. The existing phased
+capture binder checks that occurrence, cell initialization and write domain.
+The class enclosure then joins the proved cell to the source symbol and
+verifies fulfillment of the declaration in the parent tree before publication.
+
 `VerifyClassSelfEnclosure` independently reconstructs those targets, re-verifies
 the raw/scope certificate, checks aliases/domains/names and original occurrence,
 and runs the existing class draft and enclosing structure verifiers. ClassTree

@@ -9,6 +9,7 @@
 #include "descendant_classes.h"
 #include "family_tree.h"
 #include "module_aliases.h"
+#include "phased_capture_cells.h"
 #include "tree_constants.h"
 #include "tree_structure.h"
 
@@ -203,51 +204,54 @@ std::vector<OuterTarget> ResolveTargets(
                 parent.tree.value_revision == graph.revision &&
                 parent.tree.cfg_revision == graph.cfg_revision,
             Error::kOccurrence);
-  if (!creator.Normal()) {
-    // Phased creator: no outer capture binding yet, so an initializer reading
-    // an enclosing variable keeps its typed refusal.
-    for (const auto& requirement : scope.requirements) {
-      q.Step();
-      q.Require(requirement.owner.family || requirement.owner.member ||
-                    requirement.kind != ClassSelfRequirementKind::kOuter,
-                Error::kStorage);
-    }
-    return {};
-  }
-  const auto& normal = *creator.Normal();
+  if (creator.Phase() && !std::any_of(scope.requirements.begin(), scope.requirements.end(),
+          [&](const auto& requirement) {
+            q.Step();
+            return !requirement.owner.family && !requirement.owner.member &&
+                requirement.kind == ClassSelfRequirementKind::kOuter;
+          })) return {};
   const analysis::InstructionId site{
       graph.origins[graph.ops[raw.call.method.value].origin.value].site.value};
-  auto creation = q.Take<analysis::CreationBinding>(
-      analysis::BindCreation(file, header, index, lookup,
-                             normal.input.Method(), normal.body,
-                             normal.input.Proof().environments, site.value),
-      Error::kOccurrence);
-  q.Require(creation.target.position == p.context.Position() &&
-                p.context.CreationSite() &&
-                creation.creation == p.context.CreationSite()->creation,
-            Error::kOccurrence);
-  const CaptureFunction original{
-      normal.input,
-      normal.values,
-      storage,
-      normal.module_capture_prefix ? &*normal.module_capture_prefix : nullptr,
-      nullptr,
-      normal.self_order ? &*normal.self_order : nullptr};
-  auto cells =
-      q.Take<CaptureCells>(BindCaptureCells(index, original, child.Capture(),
-                                            site, creation, q.left),
-                           Error::kStorage);
-  q.Admit(cells.allocated_bytes);
-  q.Step(cells.work);
-  q.Step(
-      q.Take<std::uint64_t>(VerifyCaptureCells(index, original, child.Capture(),
-                                               site, creation, cells, q.left),
-                            Error::kStorage));
+  q.Require(p.context.CreationSite() != nullptr, Error::kOccurrence);
+  const auto* source = storage ? &storage->cells : creator.Cells();
+  const auto cells = [&] {
+    if (const auto* phase = creator.Phase()) {
+      // The working Before node supplies the actual lexical environment.
+      // The shared phased binder verifies that site against the file occurrence.
+      const auto block = graph.ops[raw.call.method.value].block;
+      q.Require(block.value < graph.phases.size(), Error::kOccurrence);
+      const auto input = phase->Phases().TreeInput(phase->Body());
+      const auto binding = q.Take<analysis::CreationBinding>(
+          analysis::BindExceptionCreation(file, header, index, lookup, creator.Method(), phase->Body(),
+              input.input.flow, input.input.environments, graph.phases[block.value].input), Error::kOccurrence);
+      const PhasedCreationSite creation{raw.call.method, site, binding};
+      auto bound = q.Take<CaptureCells>(BindPhasedCaptureCells(index, lookup, phase->Phases(), phase->Body(),
+          phase->Locals(), creation, child.Capture(), p.context, q.left, source), Error::kStorage);
+      q.Admit(bound.allocated_bytes);
+      q.Step(bound.work);
+      q.Step(q.Take<std::uint64_t>(VerifyPhasedCaptureCells(index, lookup, phase->Phases(), phase->Body(),
+          phase->Locals(), creation, child.Capture(), p.context, bound, q.left, source), Error::kStorage));
+      return bound;
+    }
+    const auto& normal = *creator.Normal();
+    auto creation = q.Take<analysis::CreationBinding>(
+        analysis::BindCreation(file, header, index, lookup, normal.input.Method(), normal.body,
+                               normal.input.Proof().environments, site.value), Error::kOccurrence);
+    q.Require(creation.target.position == p.context.Position() &&
+                  creation.creation == p.context.CreationSite()->creation, Error::kOccurrence);
+    const CaptureFunction original{normal.input, normal.values, storage,
+        normal.module_capture_prefix ? &*normal.module_capture_prefix : nullptr, nullptr,
+        normal.self_order ? &*normal.self_order : nullptr};
+    auto bound = q.Take<CaptureCells>(
+        BindCaptureCells(index, original, child.Capture(), site, creation, q.left), Error::kStorage);
+    q.Admit(bound.allocated_bytes);
+    q.Step(bound.work);
+    q.Step(q.Take<std::uint64_t>(VerifyCaptureCells(index, original, child.Capture(),
+        site, creation, bound, q.left), Error::kStorage));
+    return bound;
+  }();
   q.Step(q.Take<std::uint64_t>(VerifyDeferredCaptureTree(cells, parent, q.left),
                                Error::kScope));
-  const auto* source = storage                ? &storage->cells
-                       : normal.values.cells ? &*normal.values.cells
-                                             : nullptr;
   const auto& bindings = parent.flow.original && parent.flow.original->cells
                              ? parent.flow.original->cells->bindings
                              : parent.flow.cell_bindings;

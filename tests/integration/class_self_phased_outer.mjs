@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler, fixture] = process.argv.slice(2);
+const directory = mkdtempSync(join(tmpdir(), 'abcd-class-self-outer-'));
+
+function observe({C, events, replace, factory}, shouldThrow) {
+  const original = C.captured;
+  const replacement = {id: 15};
+  assert.equal(C.self, C);
+  assert.equal(C.later(), original);
+  replace(replacement);
+  assert.equal(C.captured, original);
+  assert.equal(C.later(), replacement);
+
+  const trace = [], marker = {};
+  const one = factory(replacement, error => {
+    trace.push(error === marker ? 'original exception' : 'first call');
+    if (shouldThrow && error === undefined) throw marker;
+  });
+  const two = factory(undefined, () => trace.push('second factory'));
+  assert.equal(one.self, one);
+  assert.equal(two.self, two);
+  assert.notEqual(one, two);
+  assert.equal(one.captured, replacement);
+  assert.equal(two.captured, undefined);
+  one.replace(original);
+  assert.equal(one.later(), original);
+  assert.equal(one.captured, replacement);
+  assert.equal(two.later(), undefined);
+  return {events, trace, original, replacement};
+}
+
+try {
+  let compared = 0;
+  const reference = readFileSync(fixture, 'utf8');
+  for (const level of [0, 2]) {
+    const output = join(directory, `O${level}`), abc = output + '.abc';
+    execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${abc}`, fixture]);
+    execFileSync(engine, [abc, output, '--value-source']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const [record] = records.filter(row => row.source_status !== 2);
+    assert.equal(record?.source_complete, true, JSON.stringify(record));
+    const emitted = pathToFileURL(join(output, record.source));
+    for (const shouldThrow of [false, true]) {
+      const query = `#O${level}-throw-${shouldThrow}`;
+      const expected = await import('data:text/javascript,' + encodeURIComponent(reference) + query);
+      const actual = await import(emitted.href + query);
+      assert.deepEqual(observe(actual, shouldThrow), observe(expected, shouldThrow));
+      ++compared;
+    }
+  }
+  console.log(`${compared} phased outer capture comparisons`);
+} finally { rmSync(directory, {recursive: true, force: true}); }
