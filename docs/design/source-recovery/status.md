@@ -15166,3 +15166,16 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   仅第 1,666 条清单变化，已有 5,001 个源码和位置文件逐字节一致。证据见
   `build/review/default-rest/` 的 `default-1679-summary.json`、`real-smoke.log`、
   `integration-final.log`、`boundaries.log` 和 `regression-ctest.log`。
+
+### 第 1,670 条的嵌套迭代返回复现
+
+- `DeviceConfigUtils.parseLevelManuModelVer` 的关闭路径已定位到
+  `ClosePriorityReason::kExpectedOriginal`。PC 1107 的关闭成功后仍返回调用方，
+  但入口待返回值 SSA 422 和出口 SSA 44 只在值身份索引里共享来源 422。
+  现有归一化只对方法入口值接受这种别名。现场仍需要证明关闭期间保留的是同一次求值。
+- 独立编译双层 `for…of` 并从内层 `return make(j)`，O0 完整导出，O2 在
+  同一个义务失败。关闭成功后的 SSA 39 与入口 SSA 151 同源。单层循环的
+  循环外求值、循环内求值和外层 `try` 包裹用例在 O0/O2 完整导出。
+  内层用户 `try/catch` 的另一用例较早拒绝于 `CloseEntryError`，保留独立诊断。
+  证据位于 `build/review/default-rest/record-1670-return.log`、
+  `device-fixtures/nested-trace.log` 和 `device-fixtures.log`。
