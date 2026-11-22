@@ -22,7 +22,8 @@ enum class OrderedDomain { kLanguageEffects, kSelectedEvents };
 std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
     std::span<const analysis::OpId> execution_owners,
-    std::span<const ExecutionAnchor> anchors, OrderedDomain domain) {
+    std::span<const ExecutionAnchor> anchors, OrderedDomain domain,
+    std::span<const analysis::OpId> receiver_guards = {}) {
   using namespace analysis;
   using Error = ValueAvailabilityError;
   const auto initial = budget;
@@ -47,8 +48,20 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     for (const auto owner : execution_owners) {
       step(); require(owner.value < graph.ops.size() && execution_owners[owner.value] == owner);
     }
+    std::vector<std::uint8_t> discharged;
+    if (!receiver_guards.empty()) {
+      size(discharged, graph.ops.size());
+      for (std::size_t i = 0; i < receiver_guards.size(); ++i) {
+        step(); const auto site = receiver_guards[i];
+        require(site.value < graph.ops.size() &&
+            (!i || receiver_guards[i - 1] < site) &&
+            std::holds_alternative<ValueSuperCheck>(graph.ops[site.value].operation));
+        discharged[site.value] = 1;
+      }
+    }
     const auto ordered = [&](OpId id) {
-      return ((domain == OrderedDomain::kLanguageEffects && HasOrderedEffect(graph.ops[id.value])) ||
+      return ((domain == OrderedDomain::kLanguageEffects && HasOrderedEffect(graph.ops[id.value]) &&
+               (discharged.empty() || !discharged[id.value])) ||
           (!anchors.empty() && anchors[id.value] == ExecutionAnchor::kRequired)) &&
           (execution_owners.empty() || execution_owners[id.value] == id);
     };
@@ -269,8 +282,10 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildOrder(
 std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
     std::span<const analysis::OpId> owners,
-    std::span<const ExecutionAnchor> anchors) {
-  return BuildOrder(graph, budget, owners, anchors, OrderedDomain::kLanguageEffects);
+    std::span<const ExecutionAnchor> anchors,
+    std::span<const analysis::OpId> receiver_guards) {
+  return BuildOrder(graph, budget, owners, anchors, OrderedDomain::kLanguageEffects,
+                    receiver_guards);
 }
 std::variant<ExecutionAnchorOrder, analysis::ValueAvailabilityError>
 BuildExecutionAnchorOrder(const analysis::ValueProgram& graph,

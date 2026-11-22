@@ -55,9 +55,12 @@ BuildExecutionAnchorOrder(const analysis::ValueProgram&,
 // and catch obligations; this projection alone never authorizes folding effects.
 // Required anchors expose caller-selected execution points in the same must-reach
 // equations, even if pure. They prove count/order, never invent language effects.
+// receiver_guards are sorted sites discharged by the owning receiver proof.
+// Their original anchors and full-flow dominance are retained.
 [[nodiscard]] std::variant<EffectOrder, analysis::ValueAvailabilityError>
 BuildEffectOrder(const analysis::ValueProgram&, analysis::SemanticBudget = {},
     std::span<const analysis::OpId> execution_owners = {},
-    std::span<const ExecutionAnchor> anchors = {});
+    std::span<const ExecutionAnchor> anchors = {},
+    std::span<const analysis::OpId> receiver_guards = {});
 }
 #endif

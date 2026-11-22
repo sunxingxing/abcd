@@ -62,6 +62,71 @@ async function observe(Derived, value, reject) {
   return {log: log.slice(1), result};
 }
 
+const referenceSource = (argumentsSource, caught) => `
+export class Base {
+  constructor(engine, config) { this.engine = engine; this.config = config; }
+}
+export class Derived extends Base {
+  constructor(engine, config, publish) {
+    super(engine, config);
+    this.install = async () => {
+      ${caught ? 'try {' : ''}
+      await this.engine.scene.load(${argumentsSource});
+      ${caught ? '} catch (error) { this.config.onError(error); }' : ''}
+      return this.config.value;
+    };
+    publish(this.install);
+  }
+}
+`;
+
+async function observeReference(Derived, fault) {
+  const log = [];
+  const marker = new Error(fault);
+  const event = (label, value) => {
+    log.push(label);
+    if (label === fault) throw marker;
+    return value;
+  };
+  const scene = {
+    get load() {
+      return event('lookup', function (...args) {
+        assert.equal(this, scene);
+        event('invoke');
+        log.push(args);
+        return fault === 'reject' ? Promise.reject(marker) : Promise.resolve();
+      });
+    },
+  };
+  const engine = {get scene() { return event('scene', scene); }};
+  const config = {
+    get width() {
+      Object.defineProperty(scene, 'load', {value() { assert.fail('Repeated member lookup'); }});
+      return event('width', 30);
+    },
+    get height() { return event('height', 10); },
+    get name() { return event('name', 'scene-name'); },
+    get extra() { return event('extra', 42); },
+    get value() { return event('result', 7); },
+    onError(error) {
+      assert.equal(this, config);
+      assert.equal(error, marker);
+      log.push('caught');
+    },
+  };
+  let callback;
+  const instance = new Derived(engine, config, value => { callback = value; });
+  assert.equal(callback, instance.install);
+  let result;
+  try {
+    result = await callback();
+  } catch (error) {
+    assert.equal(error, marker);
+    result = 'original error';
+  }
+  return {log, result};
+}
+
 try {
   let comparisons = 0;
   for (const [name, body] of [
@@ -95,6 +160,26 @@ try {
     }
   }
   console.log(`Derived async captures: ${comparisons} behavior comparisons passed`);
+  let referenceComparisons = 0;
+  for (const [name, argument, caught] of [
+    ['reference-direct', '{width: this.config.width, height: this.config.height, name: this.config.name}', false],
+    ['reference-nested', '{options: {width: this.config.width, height: this.config.height}, name: this.config.name}', false],
+    ['reference-siblings', '{options: {width: this.config.width}, name: this.config.name}, {height: this.config.height, extra: this.config.extra}', true],
+  ]) {
+    const code = referenceSource(argument, caught);
+    const {Derived: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    for (const level of [0, 2]) {
+      const {row, output} = compile(name, level, code);
+      assert.ok(row.source_complete, `${name}-O${level} ${JSON.stringify(row.source_failure)}`);
+      const {Derived: recovered} = await import(pathToFileURL(join(output, row.source)));
+      for (const fault of ['', 'scene', 'lookup', 'width', 'height', 'name', 'extra', 'invoke', 'reject', 'result']) {
+        assert.deepEqual(await observeReference(recovered, fault), await observeReference(original, fault),
+          `${name}-O${level} fault=${fault}`);
+        referenceComparisons++;
+      }
+    }
+  }
+  console.log(`Derived async member references: ${referenceComparisons} behavior comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
