@@ -233,7 +233,9 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   }
   // B's immutable entry-qualified ports must agree with the standard native
   // completion priority. A close-error identity is not the pending payload.
-  for(const auto& port:native.events.ports){
+  Need(native.view.throw_routes.empty() || native.view.throw_routes.size() == native.events.ports.size());
+  for (std::size_t i = 0; i < native.events.ports.size(); ++i) {
+    const auto& port = native.events.ports[i];
     budget.Step();Need(port.protocol.value<native.loops.size()&&port.unit.value<native.view.closes.size()&&native.view.closes[port.unit.value]);
     const auto& original=*native.view.closes[port.unit.value];Need(original.protocol==port.protocol&&original.entry==port.entry&&original.pending==port.pending);
     const auto& out=port.outcome;Need(!ClosePriorityMismatch(port.pending,out));
@@ -263,21 +265,15 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         }
         const auto target=transition->next?routes[*transition->next]:std::optional{terminal(out.pending)};
         Need(target && *target==loop.thrown);
+      } else if (native.view.throw_routes.empty()) {
+        Need(terminal(out.pending) == loop.thrown);
       } else {
-      if(const auto* target=std::get_if<ExceptionNodeId>(&out.pending.target)) {
-        Need(target->value<raw_blocks.size() && raw_blocks[target->value]);
-        const auto block=*raw_blocks[target->value];
-        if(native.view.close_blocks[block.value]) {
-          // A failed non-Throw close can enter this activation's already-
-          // closed body handler. Its independent close certificate owns the
-          // current-completion propagation; it is never a user catch.
-          Need(native.close_members[block.value] && native.close_members[block.value]->protocol==port.protocol);
-        } else {
-          Need(raw.phases[block.value].phase==ExceptionPhase::kCatch);
-          const auto handler=FindOriginalPhase(f,block,ExceptionPhase::kCatch);
-          Need(handler && *handler==loop.thrown);
-        }
-      } else Need(loop.thrown==f.terminal);
+        const auto& route = native.view.throw_routes[i]; Need(route);
+        if (const auto block = route->handler) {
+          Need(block->value < raw.phases.size() && raw.phases[block->value].phase == ExceptionPhase::kCatch);
+          const auto handler = FindOriginalPhase(f, *block, ExceptionPhase::kCatch);
+          Need(handler && *handler == loop.thrown);
+        } else Need(loop.thrown == f.terminal);
       }
     }
     if(port.pending.kind==PendingCompletionKind::kThrow){

@@ -28,6 +28,13 @@ struct ForOfEmissionClose {
   std::optional<ForOfExitPayload> payload;
   bool operator==(const ForOfEmissionClose&) const = default;
 };
+struct ForOfThrowRoute {
+  // The original completion edge starts this private close entry. Absence
+  // denotes a terminal port; its handler is absent only for a caller exit.
+  std::optional<ControlId> continuation;
+  std::optional<analysis::WorkBlockId> handler;
+  bool operator==(const ForOfThrowRoute&) const = default;
+};
 enum class ForOfCopyPlacement : std::uint8_t { kOriginal, kAfterClose, kEquivalentExit, kUnreachable };
 struct ForOfBreakCopies {
   ControlId transfer;
@@ -66,6 +73,9 @@ struct ForOfEmissionView {
   std::vector<std::optional<ForOfEmissionClose>> closes;
   std::vector<ForOfClosePort> ports;
   std::vector<std::uint8_t> close_blocks;
+  // Port indexed. CompletionPorts already supplies the qualified routes for
+  // methods with multiple activation contexts.
+  std::vector<std::optional<ForOfThrowRoute>> throw_routes;
   ForOfExitCopies exit_copies;
   std::size_t allocated_bytes=0, peak_bytes=0;
   std::uint64_t work=0;

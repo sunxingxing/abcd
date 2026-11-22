@@ -1162,7 +1162,7 @@ if(BUILD_TESTING)
   add_test(NAME for_of_user_try_member_variants_test COMMAND for_of_evaluation_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/member.abc" 425 --variants)
   add_test(NAME for_of_user_try_draft_test COMMAND for_of_draft_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/main.abc" 419)
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/main.abc" 419 --private-relay)
   add_test(NAME for_of_user_try_scale_test COMMAND for_of_evaluation_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/main.abc" 419 --scale)
   add_test(NAME for_of_user_try_variants_test COMMAND for_of_evaluation_test
