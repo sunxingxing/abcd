@@ -16,12 +16,12 @@ struct Interval {
   std::size_t count = 0, end = 0;
   bool has_snapshot = false;
 };
-// The selection proof retains the original sites of additional predicates
-// and arm expressions. They follow the predicate at its operand position,
-// rather than running as separate roots in block arena order.
-class SelectionUses {
+// Selections and native literals execute their owned operations at the
+// enclosing expression. Consume the existing certificates so their reads
+// appear at that position, including literals nested inside a selected arm.
+class ProjectedChildren {
  public:
-  SelectionUses(const ValueProgram& graph, const EvaluationPlan& plan,
+  ProjectedChildren(const ValueProgram& graph, const EvaluationPlan& plan,
       std::span<const SelectionRegion> regions, TreeCheckBudget& budget) {
     if (regions.empty()) return;
     std::vector<const SelectionRegion*> by_branch;
@@ -32,6 +32,12 @@ class SelectionUses {
     budget.Array(children_, graph.ops.size());
     budget.Array(pending, regions.size());
     std::size_t queued = 0, count = 0;
+    const auto attach = [&](OpId parent, OpId child) {
+      budget.Step();
+      Require(child.value < graph.ops.size() && child != parent && !attached_[child.value] && count < children_.size());
+      attached_[child.value] = 1;
+      children_[count++] = child;
+    };
     for (const auto& region : regions) {
       budget.Step();
       by_branch[region.branch.value] = &region;
@@ -42,21 +48,16 @@ class SelectionUses {
       const auto id = pending[i];
       const auto& region = *by_branch[id.value];
       const auto first = count;
-      const auto attach = [&](OpId child) {
-        Require(child.value < graph.ops.size() && child != id && !attached_[child.value] && count < children_.size());
-        attached_[child.value] = 1;
-        children_[count++] = child;
-      };
       for (const auto& condition : region.conditions) {
         budget.Step();
-        if (condition.branch != id) attach(condition.branch);
+        if (condition.branch != id) attach(id, condition.branch);
       }
       const auto arm = [&](const SelectionOperand& operand, std::optional<EdgeId> edge) {
         budget.Step();
         if (const auto* selection = std::get_if<SelectionChild>(&operand)) {
           const auto* child = by_branch[selection->branch.value];
           Require(child && child->parent == id);
-          attach(selection->branch);
+          attach(id, selection->branch);
           if (plan.logical_values[child->merged.value] != child->branch) {
             Require(queued < pending.size());
             pending[queued++] = child->branch;
@@ -76,11 +77,28 @@ class SelectionUses {
         Require(placement.consumer->value < graph.uses.size());
         const auto& use = graph.uses[placement.consumer->value];
         const auto* incoming = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
-        if (incoming && edge == *incoming && use.owner == decltype(use.owner){region.merged}) attach(*producer);
+        if (incoming && edge == *incoming && use.owner == decltype(use.owner){region.merged}) attach(id, *producer);
       };
       if (region.consequent) arm(*region.consequent, region.keep_input);
       arm(region.right, region.evaluate_input);
       ranges_[id.value] = {first, count - first};
+    }
+    if (!plan.literals) return;
+    for (const auto& object : plan.literals->objects) {
+      budget.Step();
+      if (object.form != LiteralForm::kExpression) continue;
+      const auto first = count;
+      for (std::uint32_t i = 0; i < object.count; ++i)
+        attach(object.allocation, plan.literals->definitions[object.first + i]);
+      ranges_[object.allocation.value] = {first, count - first};
+    }
+    if (const auto* arrays = ArrayInitializations(plan)) for (const auto& array : arrays->arrays) {
+      budget.Step(); const auto first = count;
+      for (std::uint32_t i = 0; i < array.count; ++i) {
+        budget.Step(); const auto& step = arrays->steps[array.first + i];
+        if (step.value) attach(array.allocation, step.operation);
+      }
+      ranges_[array.allocation.value] = {first, count - first};
     }
   }
   bool Attached(OpId id) const { return !attached_.empty() && attached_[id.value]; }
@@ -109,7 +127,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
   std::vector<Frame> stack; std::vector<Visit> visits; std::vector<UseId> ordered;
   budget.Array(stack, graph.ops.size()); budget.Array(visits, graph.ops.size());
   budget.Array(ordered, graph.uses.size());
-  const SelectionUses selections(graph, plan, regions, budget);
+  const ProjectedChildren children(graph, plan, regions, budget);
   const auto placement_at = [&](std::size_t i) {
     return projected ? plan.operations[i] : BeforeLogicalFusion(graph, plan, i);
   };
@@ -126,6 +144,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
   const auto owned = [&](OpId op) {
     const auto placement = placement_at(op.value);
     if (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kPredicateSnapshot) return true;
+    if (!regions.empty() && placement.kind == EvaluationKind::kNestedLiteral) return true;
     return placement.kind == EvaluationKind::kLogicalValue && placement.consumer &&
         placement.consumer->value < graph.uses.size() &&
         std::holds_alternative<OpId>(graph.uses[placement.consumer->value].owner) &&
@@ -140,7 +159,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     const OpId root{static_cast<std::uint32_t>(i)};
-    if (graph.ops[i].life != ValueLife::kLive || owned(root) || selections.Attached(root)) continue;
+    if (graph.ops[i].life != ValueLife::kLive || owned(root) || children.Attached(root)) continue;
     witness = EvaluationAt(graph, plan, root, EvaluationObligation::kDuplicateVisit);
     std::size_t depth = 0; enter(root, depth);
     while (depth) {
@@ -155,9 +174,9 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
           Require(placement.kind == EvaluationKind::kInline && placement.consumer == key.key);
           enter(key.conversion, depth);
         } else {
-          const auto children = selections.Children(frame.operation);
+          const auto owned_children = children.Children(frame.operation);
           const auto child = ordinal - keys.size();
-          if (child < children.size()) enter(children[child], depth);
+          if (child < owned_children.size()) enter(owned_children[child], depth);
           else { visits[frame.operation.value] = Visit::kDone; --depth; }
         }
         continue;
@@ -184,7 +203,9 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
   if (!regions.empty()) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     const OpId id{static_cast<std::uint32_t>(i)};
-    if (!selections.Attached(id) && plan.operations[i].kind != EvaluationKind::kLogicalValue) continue;
+    const auto placement = plan.operations[i].kind;
+    if (!children.Attached(id) && placement != EvaluationKind::kLogicalValue &&
+        placement != EvaluationKind::kNestedLiteral) continue;
     witness = EvaluationAt(graph, plan, id, EvaluationObligation::kLiveCoverage);
     Require(visits[i] == Visit::kDone);
   }

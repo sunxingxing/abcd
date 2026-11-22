@@ -15627,3 +15627,38 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `loop-snapshot-2000-comparison.json`、`loop-regression-final.log`、
   `loop-nesting-baseline-final.log`、`loop-nesting-fixed.log` 和
   `loop-layouts-fixed.jsonl`。下一条的证据位于 `build/review/convert-utils/`。
+
+## 选择表达式中字面量的快照读取顺序（2026-11-23）
+
+1. **根因是否共用。** 第 1,977 条 `ConvertUtils` 的方法 4979376 在 PC 112
+   保存调用结果，PC 118 读取长度。在 PC 132 的分支中，PC 141 读取同一值
+   以求数组元素。快照校验把数组子表达式当作独立根，在遍历合并后的分支
+   之前先枚举 PC 141。旧的选择顺序证明已识别分支，还缺少字面量子成员归属。
+2. **哪里还会触发。** 普通函数中，普通调用、调用链、带捕获的箭头参数、
+   无捕获箭头和传入回调都在 API 12/18、O0/O2 复现，20 组由拒绝变完整。
+   20 组 `try` 对照原已完整，源码和两类位置文件共 60 份逐字节一致。
+   固定回归涵盖数组中对象、对象中数组、数组作为选择分支再传给调用，
+   并复验既有快照用例。原版拒绝，新版通过 1,120 组行为对照。
+3. **哪些前提下可直接复用。** 仅将在已校验字面量计划中归属明确的定义与
+   嵌套操作随表达式遍历。保留原先的独立语句和内部游标。验证 getter 抛错、
+   接收者、只求值被选分支、原调用次数及可观察顺序。
+4. **是否由同一机制覆盖。** `OrderedUses` 通过同一遍历消费选择分支、原生
+   数组和对象的所有权。它沿既有 `LiteralPlan` 的定义与嵌套输入读取，保持
+   快照的初始化检查。附到表达式的操作必须在该遍历中实际到达。
+
+- 默认前 2,000 条为 1,987 条完整、9 条仅结构、1 条部分输出、3 条拒绝。
+  只有第 1,977 条改变状态，5,961 份既有产物逐字节一致，36 份 mjs 通过
+  语法检查。定向运行耗时 131.01 秒，峰值 RSS 268,926,976 字节。
+- 实编译套件 49/49。Release 定向 CTest 165/179，13 项既有失败，另 1 项
+  因依赖的既有失败未运行。额外对比 `snapshot_optional_test` 和
+  `eager_snapshot_test` 的基线，分别在位置检查和原快照数量断言处复现。
+- 下一条是第 1,981 条 `PermissionUtils`。`checkBluetoothPermissionAsync`
+  在 PC 193 以 `defineclasswithbuffer` 创建局部类。该类的创建与布局证明
+  已通过，类成员需求准备过程仍在 `kClassNestedPreparation` 拒绝。独立
+  SDK 样例中，公有类的方法仅创建一层局部类可恢复，两层嵌套在四个编译配置
+  复现同一原因。已支持的 class-self 初始化路径有后代准备工作栈，需继续
+  核对普通类成员的捕获、绑定与发布是否能复用。
+- 证据位于 `build/review/convert-utils/` 的 `trace-big.log`、
+  `composed-baseline.log`、`composed-fixed.log`、`variants-fixed.jsonl`、
+  `snapshot-2000-comparison.json` 和 `snapshot-regression-ctest.log`。
+  下一条的证据位于 `build/review/permission-utils/`。

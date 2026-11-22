@@ -18,3 +18,18 @@ export function conditionalWrite(record, key, choose) {
   const value = choose() ? (saved = record[key]).a : saved;
   return [value, saved?.d];
 }
+
+export function arrayArm(record, key) {
+  const item = record[key];
+  return item.flag ? [item.b, {label: item.c}].join('') : item.d;
+}
+
+export function objectArm(record, key) {
+  const item = record[key];
+  return item.flag ? {prefix: item.b, nested: [item.c, item.d]} : {fallback: item.c};
+}
+
+export function arrayArgument(record, key, run) {
+  const item = record[key];
+  return run(item.flag ? [item.b, item.c] : item.d);
+}
