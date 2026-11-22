@@ -15827,7 +15827,7 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
    正常结果保存的 `Composition` 在已完成的选择计划上复用同一份引用证据，
    `VerifyResultSavedExpressions` 重走同一事件证明。初始放置仍以独立
    的选择前缀和引用归属为边界。把交接提前的试验让 `MarsDataJson` 的正常保存
-   验证在 `EvaluationError::kCatchState` 失败，并改变 `AntCaptchaClient`、
+   验证在 `EvaluationError::kOrder` 失败，并改变 `AntCaptchaClient`、
    `APOneKeyStopManager` 的产物。保留已完成计划作为交接边界后，这三条的
    定向产物恢复逐字节一致。初始放置合并多个选择计划的约束仍单独跟踪。
 
@@ -15852,3 +15852,46 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   记录的 `PlanBindingInitializers` 报 `kOwnership`。证据位于
   `build/review/cs-wallet-image-download/` 的 `instructions.txt`、`trace-big.log`、
   `trace-vars-big.log`、`repro-baseline.jsonl` 和 `repro-trial.jsonl`。
+
+## 数组展开的共享异常快照与私有游标（2026-11-23）
+
+1. **根因是否共用。** 第 2,036 条的展开初始化和第 1,997 条的原生字面量
+   需要同一项证明。非抛出分配吸收的抛出点必须在合法的源表达式入口共享
+   快照。前者在 `ArrayInitialization` 提前拒绝。试验放开这一处后，变量
+   投影在 PC 418 的 `.length` 停止。它是已验证的私有数组游标，源码没有
+   独立的抛出动作；普通迭代、成员读取和调用仍有实际抛出点。
+2. **哪里还会触发。** 72 个 API 12/18、O0/O2 变体由 8 条完整增至 52 条，
+   原有 24 份产物逐字节一致。新增覆盖混合元素、两次展开、直接和计算成员
+   调用、普通 `length` getter、`for…of` 内调用展开，以及 `try/catch/finally`。
+   `literal_catch_snapshots_source_test` 的 3,840 组新对照检查迭代、接收者、
+   外层迭代器关闭、抛出身份、快照及原型迭代器读取。`finally` 副本抛错有一项
+   SDK 源码与字节码差异。四个配置均把两条返回路径的清理副本放在仍受保护
+   的范围内，抛错会走向下一处理器。此场景的测试预期来自原始异常边，其他
+   场景使用 Node 运行原始 JS 对照。
+3. **哪些前提下可直接复用。** 初始化的效果顺序、数组私有、游标用途、同一
+   处理器和同一快照均由现有证明核对。写入、取值、展开及调用继续验证实际
+   派发和暂存定义。中途更新状态的四个展开反例保留 `kSharedOperand`。
+   余下 16 个拒绝来自嵌套对象的字面量归属、条件展开输入、完成数组由后续
+   异常观察和暂停点的阶段边界，分别有独立变体和叶因记录。
+4. **是否由同一机制覆盖。** 数组初始化复用第 1,997 条的公共暂存计划；
+   `VerifyArrayInitializations` 成功后才将私有游标证明交给 `OriginalFlow`。
+   普通异常、转发和迭代器关闭共用该不可抛出证明，并保留其它异常边和对应
+   的处理器状态。`for…of` 的四个变体在加入关闭路径的证明消费后才完整。
+   核对本轮测试的 `length` getter 仍然可抛且能读取正确快照。
+
+- 前 2,050 条为 2,039 条完整、9 条仅结构、1 条部分输出、1 条拒绝。
+  仅第 2,036 条改变状态，6,117 份既有产物逐字节一致，86 份 mjs 语法检查
+  均通过。前 2,000 条耗时 126.30 秒，峰值 RSS 为 260,276,224 字节；随后
+  50 条为 15.20 秒和 152,600,576 字节。通过替代平台导入验证真实 `isApng`
+  的数据样本、原方法读取顺序、单次迭代和异常处理。
+- 定向 CTest 13/13，固定实编译套件 49/49。证据位于
+  `build/review/cs-wallet-image-download/` 的 `trace-stage-big.log`、`repro-final.jsonl`、
+  `extra-final.jsonl`、`finally-*-isa.jsonl`、`final-2000-comparison.json`、
+  `final-2001-2050-comparison.json`、`final-ctest.log`、`spread-differential.log` 和
+  `record-smoke.log`。
+- 第 2,046 条 `B2HEventChannelUtil`（5032140），方法 5032595，是这段的
+  下一条拒绝。`EvaluationError::kOrder` 来自 `VerifyPhaseCompositions` 对
+  求值计划的重放。PC 335 的词法读取（操作 135）安排为内联，但同时落在
+  普通组合重放的排除索引中，导致重放拒绝。
+  证据位于 `build/review/b2h-event-channel/` 的 `instructions.txt`、
+  `lldb-order.log` 和 `order-big.log`。

@@ -19,6 +19,48 @@ export function ${name}(first, next, consume, x) {
 }`;
 const source = Object.entries(cases).map(([name, body]) => catchCase(name, body)).join('\n');
 const crossingSource = catchCase('crossing', 'return [x, state = first(), next()];');
+const spreadCases = {
+  spread: 'return [...input.values()];',
+  mixed: 'return [input.head(), ...input.values(), input.tail()];',
+  twice: 'return [...input.values(), ...input.values()];',
+  applied: 'return input.emit(input.head(), ...input.values(), input.tail());',
+  computed: 'return input[key](...input.values());',
+  length: 'return [...input.values(), input.length];',
+  cleanup: 'return [...input.values()];',
+  loop: 'for (const value of input.outer()) input.emit(value, ...input.values()); return state;',
+};
+const spreadSource = Object.entries(spreadCases).map(([name, body]) => `
+export function ${name}(input, first, key) {
+  let state;
+  try { state = first(); ${body} } catch (error) { return {state, error}; }
+  ${name === 'cleanup' ? 'finally { input.cleanup(); }' : ''}
+}`).join('\n');
+const crossingSpreadSource = `export function run(input, first) {
+  let state;
+  try { return [...(state = first()), ...input.values()]; } catch (error) { return {state, error}; }
+}`;
+
+// The pinned compiler puts the cleanup copies on the two return paths inside
+// their original try ranges. A throw from either copy follows its encoded
+// catch entry, including the last cleanup copy on the rethrow path.
+function compiledCleanup(input, first) {
+  let state;
+  try {
+    try {
+      state = first();
+      const result = [...input.values()];
+      input.cleanup();
+      return result;
+    } catch (error) {
+      const result = {state, error};
+      input.cleanup();
+      return result;
+    }
+  } catch (error) {
+    input.cleanup();
+    throw error;
+  }
+}
 
 function observe(fn, value, failure, inheritedSetter) {
   const error = new Error('original exception');
@@ -50,6 +92,85 @@ function observe(fn, value, failure, inheritedSetter) {
   return {events, result, descriptors: Object.getOwnPropertyDescriptors(result), same: result === consumed};
 }
 
+function observeSpread(fn, mode, fault, shadowIterator) {
+  const error = new Error('original exception');
+  const state = {saved: true, [Symbol.iterator]() { return {next: () => ({done: true})}; }};
+  let events = '', arraysIterated = 0;
+  const at = (event, value) => {
+    events += `${event} `;
+    if (fault === event) throw error;
+    return value;
+  };
+  const values = {
+    get [Symbol.iterator]() {
+      return at('iterator-get', mode === 'noniterable' ? undefined : function () {
+        assert.equal(this, values);
+        let n = 0;
+        return at('iterator-call', {
+          get next() {
+            return at('next-get', function () {
+              const index = n++;
+              return at(`next${index}`, {
+                get done() { return at(`done${index}`, mode === 'empty' || index === 2); },
+                get value() { return at(`value${index}`, index === 0 ? -0 : NaN); },
+              });
+            });
+          },
+          return() { return at('close', {}); },
+        });
+      });
+    },
+  };
+  const input = {
+    head() { assert.equal(this, input); return at('head', 7); },
+    tail() { assert.equal(this, input); return at('tail', 9); },
+    cleanup() { assert.equal(this, input); at('cleanup', undefined); },
+    outer() {
+      let done = false;
+      return {[Symbol.iterator]() {
+        return at('outer-iterator', {
+          next() {
+            const result = at('outer-next', {done, value: 13});
+            done = true;
+            return result;
+          },
+          return() { return at('outer-close', {}); },
+        });
+      }};
+    },
+    get length() { return at('length', 11); },
+    get values() { return at('values-get', function () {
+      assert.equal(this, input);
+      Object.defineProperty(input, 'emit', {get() { throw new Error('member was reread'); }});
+      return at('values-call', values);
+    }); },
+    get emit() { return at('member', function (...args) {
+      assert.equal(this, input);
+      return at('call', args);
+    }); },
+  };
+  const key = {[Symbol.toPrimitive]() { return at('key', 'emit'); }};
+  const original = Object.getOwnPropertyDescriptor(Array.prototype, Symbol.iterator);
+  let result, thrown;
+  try {
+    if (shadowIterator) Object.defineProperty(Array.prototype, Symbol.iterator, {
+      configurable: true, get() { ++arraysIterated; throw error; },
+    });
+    result = fn(input, () => at('first', state), key);
+  } catch (failure) {
+    thrown = failure;
+  } finally {
+    if (shadowIterator) Object.defineProperty(Array.prototype, Symbol.iterator, original);
+  }
+  assert.equal(arraysIterated, 0);
+  if (thrown) { assert.equal(thrown, error); return {events, thrown: true}; }
+  if (Array.isArray(result)) return {events, result, properties: Object.getOwnPropertyDescriptors(result)};
+  if (result === state) return {events, returned: 'state'};
+  assert.ok(result.error === error || result.error instanceof TypeError);
+  assert.ok(result.state === undefined || result.state === state);
+  return {events, error: result.error === error ? 'original' : 'TypeError', initialized: result.state === state};
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-literal-catch-'));
 function decompile(name, text, api, optimize) {
   const input = join(directory, `${name}.js`);
@@ -66,7 +187,9 @@ function decompile(name, text, api, optimize) {
 try {
   const oracle = await import('data:text/javascript,' + encodeURIComponent(source));
   const crossingOracle = await import('data:text/javascript,' + encodeURIComponent(crossingSource));
-  let comparisons = 0;
+  const spreadOracle = await import('data:text/javascript,' + encodeURIComponent(spreadSource));
+  const crossingSpreadOracle = await import('data:text/javascript,' + encodeURIComponent(crossingSpreadSource));
+  let comparisons = 0, spreadComparisons = 0;
   for (const api of [12, 18]) for (const optimize of [0, 2]) {
     const {output, row} = decompile('literals', source, api, optimize);
     assert.ok(row?.source_complete && row.method_positions, JSON.stringify(row));
@@ -99,8 +222,40 @@ try {
       assert.equal(crossing.row?.source_failure?.evaluation?.input_check,
         literalStagedStorage, JSON.stringify(crossing.row));
     }
+
+    const spreads = decompile('spreads', spreadSource, api, optimize);
+    assert.ok(spreads.row?.source_complete && spreads.row.method_positions, JSON.stringify(spreads.row));
+    const spreadActual = await import(pathToFileURL(join(spreads.output, spreads.row.source)).href);
+    for (const name of Object.keys(spreadCases)) for (const mode of ['filled', 'empty', 'noniterable']) {
+      for (const fault of [undefined, 'first', 'head', 'tail', 'member', 'key', 'values-get', 'values-call',
+        'iterator-get', 'iterator-call', 'next-get', 'next0', 'next1', 'done0', 'value0', 'length', 'call', 'cleanup',
+        'outer-iterator', 'outer-next']) {
+        const expected = name === 'cleanup' && fault === 'cleanup' ? compiledCleanup : spreadOracle[name];
+        for (const shadow of [false, true]) {
+          assert.deepEqual(observeSpread(spreadActual[name], mode, fault, shadow),
+            observeSpread(expected, mode, fault, shadow), `${name} API${api} O${optimize} ${mode} ${fault}`);
+          ++spreadComparisons;
+        }
+      }
+    }
+    const crossingSpread = decompile('crossing-spread', crossingSpreadSource, api, optimize);
+    assert.equal(observeSpread(crossingSpreadOracle.run, 'filled', 'first', true).initialized, false);
+    assert.equal(observeSpread(crossingSpreadOracle.run, 'filled', 'values-get', true).initialized, true);
+    if (crossingSpread.row?.source_complete) {
+      const recovered = await import(pathToFileURL(join(crossingSpread.output, crossingSpread.row.source)).href);
+      for (const fault of [undefined, 'first', 'values-get']) {
+        assert.deepEqual(observeSpread(recovered.run, 'filled', fault, true),
+          observeSpread(crossingSpreadOracle.run, 'filled', fault, true));
+      }
+    } else {
+      const sharedOperand = 11; // ArrayInitializationError::kSharedOperand
+      assert.ok(crossingSpread.row?.source_failure?.causes.some(cause =>
+        cause.domain === 'abcd::source::ArrayInitializationError' && cause.value === sharedOperand),
+      JSON.stringify(crossingSpread.row));
+    }
   }
   console.log(`${comparisons} native literal catch comparisons and four crossing snapshot checks`);
+  console.log(`${spreadComparisons} native spread catch comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

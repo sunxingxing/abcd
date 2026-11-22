@@ -72,6 +72,11 @@ class OperandCheck {
         throw Error::kOperand;
       }
       budget_.Step(std::get<std::uint64_t>(checked));
+      for (const auto& step : arrays->steps) {
+        budget_.Step();
+        if (step.kind == ArrayStepKind::kLength || step.kind == ArrayStepKind::kAdvance)
+          original_.operations[step.operation.value].private_array_cursor = true;
+      }
     }
     const auto super_rhs = SuperStoreRhsSafety(tree_, budget_);
     const auto indexed = IndexCallArgumentUses(graph_, evaluation_, budget_.Remaining());

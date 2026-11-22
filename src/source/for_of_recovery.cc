@@ -1,6 +1,7 @@
 #include "recovery_flow.h"
 #include "recovery_scratch.h"
 #include "flow_dominance.h"
+#include "forwarded_exclusion.h"
 #include "completion_ports.h"
 #include "iterator_continuation.h"
 namespace abcd::source {
@@ -327,9 +328,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     Need(owner);const auto statement=native.statements[owner->value];const auto& p=*f.iterations[statement.value];const auto& close=f.iteration_closes[p.throw_close];
     const auto member=native.operations[exit.op.value];
     if(!member) {
-      if(f.original_exceptions[e] && std::holds_alternative<FlowExcludedResourceFailure>(*f.original_exceptions[e])) {
-        // Projection proved the cause (e.g. a body scope's environment
-        // allocation) and the contract excludes it; no action is asserted.
+      if(f.original_exceptions[e] && IsUnconditionalExceptionExclusion(*f.original_exceptions[e])) {
+        // Preserve a verified exclusion without creating a cleanup action.
       } else if(raw.operations[exit.op.value].number_identity) {
         const auto input=FindFlowOriginalNumberIdentity(f,exit.op);Need(input);
         f.original_exceptions[e]=FlowExcludedNumberFailure{input->expression,input->input,close.entry};

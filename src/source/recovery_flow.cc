@@ -1153,6 +1153,9 @@ class FlowBuilder {
       RequireTree(exit.op.value<result.original->operations.size(),Error::kOwnership);
       const auto& operation=result.original->operations[exit.op.value];
       if(operation.life!=analysis::ValueLife::kLive)continue;
+      if (operation.private_array_cursor) {
+        route=FlowExcludedArrayCursorFailure{};continue;
+      }
       if(!result.original->exception_causes.empty()&&
           result.original->exception_causes[i]==analysis::ExceptionCause::kResourceExhaustion) {
         // The input adapter proves the cause; the explicit source contract

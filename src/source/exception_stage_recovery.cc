@@ -7,6 +7,7 @@
 #include "flow_definitions.h"
 #include "flow_cycles.h"
 #include "exception_copy_emission.h"
+#include "forwarded_exclusion.h"
 
 namespace abcd::source {
 namespace {
@@ -165,6 +166,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
         edge.source.value < flow.original->phases.size() &&
         flow.original->phases[edge.source.value].operation == stage.operation);
     need(stage.operation.value < number_routes.size());
+    if (flow.original->operations[stage.operation.value].private_array_cursor) continue;
     if (const auto* number = number_routes[stage.operation.value]) {
       const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
       need(handler && number->target == *handler);
@@ -256,7 +258,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       if (!actual) {
         need(std::holds_alternative<FlowExcludedNumberFailure>(*failure) ||
             std::holds_alternative<FlowExcludedGuardFailure>(*failure) ||
-            std::holds_alternative<FlowExcludedResourceFailure>(*failure));
+            IsUnconditionalExceptionExclusion(*failure));
         continue;
       }
       need(actual->protocol == close.protocol && actual->before);

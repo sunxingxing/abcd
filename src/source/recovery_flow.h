@@ -312,6 +312,9 @@ struct FlowForwardedException {FlowPoint before,thrown; ForInExceptionExitId exi
 // distinct from both a mapped route and missing evidence prevents borrowing
 // a declaration/scope entry as the VM allocation action.
 struct FlowExcludedResourceFailure {};
+// The array proof established an own length on an unescaped allocation or
+// an advance of its numeric cursor. Neither can execute user code.
+struct FlowExcludedArrayCursorFailure {};
 // This exclusion is conditional on the current input's provenance. The joint
 // solver carries both its value and completion dependencies into the handler;
 // changing initialization, occurrence or cell identity withdraws raw catch caps.
@@ -322,7 +325,7 @@ struct FlowExcludedNumberFailure {ExprId value;std::optional<FlowPoint> input;Fl
 enum class FlowIterationFailureKind : std::uint8_t { kStep, kCloseRead, kCloseCall, kCloseCheck, kPrivate };
 struct FlowIterationException {IteratorProtocolId protocol;std::uint32_t original_exit;std::optional<FlowPoint> before;FlowPoint thrown;FlowIterationFailureKind kind=FlowIterationFailureKind::kStep;};
 struct FlowForwardedTryDispatch {std::uint32_t exit;analysis::TryId region;};
-using FlowOriginalFailure=std::variant<FlowOriginalException,FlowForwardedException,FlowForwardedTryDispatch,FlowExcludedResourceFailure,FlowExcludedGuardFailure,FlowIterationException,FlowExcludedNumberFailure>;
+using FlowOriginalFailure=std::variant<FlowOriginalException,FlowForwardedException,FlowForwardedTryDispatch,FlowExcludedResourceFailure,FlowExcludedGuardFailure,FlowIterationException,FlowExcludedNumberFailure,FlowExcludedArrayCursorFailure>;
 enum class FlowOriginalRouteCoverage : std::uint8_t {kUnmodeled,kComplete};
 struct FlowReference {
   FlowPoint point;
