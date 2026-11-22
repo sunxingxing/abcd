@@ -291,7 +291,7 @@ std::variant<CreatorClassDemands, CreatorClassFailure> CollectCreatorClassDemand
       q.Step();q.operation=task.operation;
       const auto* family=std::get_if<FamilyPreparation>(&body);if(!family) continue;
       const auto& context=family->Context();
-      q.Require(context.ClassContext() && context.Identity()==input.identity,Error::kCreation);
+      q.Require(context.HasClassCaptureRoot() && context.Identity()==input.identity,Error::kCreation);
       const auto* constructor=context.ConstructorSite();const auto* member=context.ClassSite();
       const auto* function=context.CreationSite();
       q.Require(constructor || member || function,Error::kCreation);
@@ -362,7 +362,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClassOwners(
       for(const auto& body:prepared.bodies) {
         q.Step();if(const auto* family=std::get_if<FamilyPreparation>(&body)) next+=family->OwnerCount();
       }
-      q.Require((prepared.initializer_owners != 0) == (task.initializer != nullptr), Error::kCreation);
+      q.Require((prepared.initializer_owners != 0 || prepared.static_field_family) ==
+          (task.initializer != nullptr), Error::kCreation);
       next += prepared.initializer_owners;
       q.Require(next==task.owners->end && next==prepared.next_owner,Error::kCreation);
     }
@@ -406,6 +407,9 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyFinishedClassOwners(
             for (const auto& member : members->members) add_tree(member.tree);
           else add_tree(tree.initializer->Tree());
         }
+        if (tree.instance_fields)
+          if (const auto* members = tree.instance_fields->Family())
+            for (const auto& member : members->members) add_tree(member.tree);
       };
       add_class(*task.tree);
       while(!stack.empty()){
@@ -535,6 +539,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
       for(const auto& site:definition.definitions)for(const auto& gap:site.omissions)
         if(gap && gap->later_body)next+=gap->later_body->reserved_owners;
       if (definition.initializer) next += definition.initializer->OwnerCount();
+      if (definition.instance_fields && definition.instance_fields->Family())
+        next += definition.instance_fields->OwnerCount();
       q.Require(next==task.owners->end,Error::kCreation);
       *task.tree=std::move(definition);
     }

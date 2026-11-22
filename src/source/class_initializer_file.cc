@@ -81,22 +81,29 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIni
       file, header, index, lookup, roles, sites, parent, call, budget), budget, modules, mode);
 }
 
+std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceInitializerContext(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
+    const analysis::FunctionCreationSites& sites, const FileFunction& parent,
+    const ClassInstanceInitializer& instance, analysis::SemanticBudget budget) {
+  using Error = ClassInitializerError;
+  const auto& values = parent.values;
+  const auto instances = InstanceInitializersAt(values.initializers.instances, instance.creation);
+  const auto found = std::lower_bound(instances.begin(), instances.end(), instance.method,
+      [](const auto& item, auto method) { return item.method < method; });
+  if (values.initializers.revision != values.graph.revision ||
+      found == instances.end() || *found != instance)
+    return ClassInitializerReadFailure{Error::kInput};
+  return ResolveInitializer(file, header, index, lookup, roles,
+      sites, ClassCreator{parent}, {instance.creation, instance.method, ClassInitializerKind::kInstance}, budget);
+}
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassInstanceInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const FileFunction& parent,
     const ClassInstanceInitializer& instance, analysis::SemanticBudget budget, const RecordModuleContext* modules,
     InputCaptureMode mode) {
-  using Error = ClassInitializerError;
-  const auto& values = parent.values;
-  const auto& instances = values.initializers.instances;
-  const auto found = std::lower_bound(instances.begin(), instances.end(), instance.method,
-      [](const auto& item, auto method) { return item.method < method; });
-  if (values.initializers.revision != values.graph.revision ||
-      found == instances.end() || *found != instance)
-    return ClassInitializerReadFailure{Error::kInput};
-  return ReadInitializer(file, header, index, ResolveInitializer(file, header, index, lookup, roles,
-      sites, ClassCreator{parent}, {instance.creation, instance.method, ClassInitializerKind::kInstance}, budget),
-      budget, modules, mode);
+  return ReadInitializer(file, header, index, ResolveClassInstanceInitializerContext(
+      file, header, index, lookup, roles, sites, parent, instance, budget), budget, modules, mode);
 }
 }  // namespace abcd::source

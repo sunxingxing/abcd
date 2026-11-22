@@ -296,9 +296,9 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   }
   // The stored instance initializer is installed between the class store and
   // the static initializer; no user code runs in that closure creation.
-  for (const auto& instance : input.creator.Instances()) {
+  q.Step(2 * (std::bit_width(input.creator.Instances().size()) + 1));
+  for (const auto& instance : InstanceInitializersAt(input.creator.Instances(), raw.call.creation)) {
     q.Step();
-    if (instance.creation != raw.call.creation) continue;
     include(instance.method);
     include(instance.store);
   }

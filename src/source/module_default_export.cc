@@ -144,6 +144,10 @@ std::variant<DefaultExportCheck, TreePrintFailure> CheckModuleDefaultExport(
             if (const auto* family = definition.initializer->Family()) add_family(*family);
             else add_tree(definition.initializer->Tree());
           }
+          if (definition.instance_fields) {
+            if (const auto* family = definition.instance_fields->Family()) add_family(*family);
+            else add_tree(definition.instance_fields->Tree());
+          }
         }
       }
     }

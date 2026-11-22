@@ -35,6 +35,7 @@ std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions
       admit(calls.allocated_bytes, 1); step(calls.work);
       admit(calls.instances.size(), sizeof(OpId)); instance_methods.reserve(calls.instances.size());
       for (const auto& instance : calls.instances) { step(); instance_methods.push_back(instance.method); }
+      std::sort(instance_methods.begin(), instance_methods.end(), [&](OpId a, OpId b) { step(); return a < b; });
     }
     const auto input = [&](OpId id, std::uint32_t ordinal, OperandRole role, ReadPurpose purpose = ReadPurpose::kOperand) -> const ValueOperand& {
       require(id.value < graph.ops.size()); const auto& op = graph.ops[id.value];

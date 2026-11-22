@@ -58,6 +58,10 @@ class FamilyPreparation {
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, ClassCreator, const CaptureStorage*,
       analysis::SemanticBudget = {});
+  std::variant<std::pair<FunctionContext, ConstructedFamily>, FamilyPrepareFailure> BuildFields(
+      const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+      const abc::MethodLookup&, FamilyDestination, ClassCreator,
+      const CaptureStorage*, analysis::SemanticBudget) &&;
   bool RequirementsOnly() const { return requirements_only_; }
   const CaptureCells* RootCapture() const {
     const auto& capture = input_.Input().root_capture; return capture ? &*capture : nullptr;

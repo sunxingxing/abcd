@@ -1013,15 +1013,14 @@ class StructureCheck {
     for (const auto& member : definition.members) if (member) family(*member);
     for (const auto& site : definition.definitions)
       for (const auto& member : site.bodies) if (member) family(*member);
-    if (definition.initializer && !definition.class_self &&
-        !definition.initializer->Tree().captures.empty()) {
-      captures(definition.initializer->Tree());
-      outer_references(definition.initializer->Tree());
-    }
-    if (definition.instance_fields && !definition.instance_fields->tree.captures.empty()) {
-      captures(definition.instance_fields->tree);
-      outer_references(definition.instance_fields->tree);
-    }
+    const auto fields = [&](const ClassFieldBody& body) {
+      if (!body.Tree().captures.empty()) captures(body.Tree());
+      if (const auto* family = body.Family()) {
+        for (const auto& member : family->members) outer_references(member.tree);
+      } else if (!body.Tree().captures.empty()) outer_references(body.Tree());
+    };
+    if (definition.initializer && !definition.class_self) fields(*definition.initializer);
+    if (definition.instance_fields) fields(*definition.instance_fields);
   }
   const FunctionTree& tree_;
   TreeCheckBudget& budget_;

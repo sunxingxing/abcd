@@ -107,9 +107,9 @@ ClassTreeContext::ResolveConstructor(
     admit(context.name_.capacity() + 1, sizeof(char16_t));
     // A stored instance initializer of THIS creation, written in the very
     // environment the constructor closes over (its depth-0 slot at entry).
-    for (const auto& instance : creator.Instances()) {
+    step(2 * (std::bit_width(creator.Instances().size()) + 1));
+    for (const auto& instance : InstanceInitializersAt(creator.Instances(), operation)) {
       step(1);
-      if (instance.creation != operation) continue;
       const auto* environments = creator.Environments();
       if (context.instance_initializer_ || instance.slot.depth.value != 0 || !environments ||
           instance.store.value >= environments->flow.before.size() ||
