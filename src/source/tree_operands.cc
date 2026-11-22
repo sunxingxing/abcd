@@ -912,14 +912,7 @@ class OperandCheck {
           input_position_ = IsStagedLiteral(
               evaluation_.literals ? &*evaluation_.literals : nullptr, current_)
               ? InputPosition::kOperand : InputPosition::kInitializer;
-          auto value=property.value;
-          if(i<evaluation_.literal_fields.fields.size()) {
-            const auto range=evaluation_.literal_fields.fields[i];
-            for(std::size_t p=0;p<range.count;++p){
-              budget_.Step();const auto& sequence=Node<SequenceExpr>(value);value=sequence.right;
-            }
-          }
-          InputAt(1, value);
+          InputAt(1, property.value);
           input_position_ = previous;
         } else if constexpr (std::is_same_v<T, analysis::ValueString>) {
           const auto* text = std::get_if<TextId>(&constants_.operations[i]);

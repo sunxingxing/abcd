@@ -1905,7 +1905,8 @@ class FlowCheck {
         Require(tree_.properties[actual->value].origin.value == graph_.ops[id.value].origin.value, Error::kPlacement);
         if(id.value<evaluation_.literal_fields.fields.size()) {
           const auto range=evaluation_.literal_fields.fields[id.value];
-          auto value=tree_.properties[actual->value].value;
+          const auto property_value=tree_.properties[actual->value].value;
+          auto value=property_value;
           for(std::size_t p=0;p<range.count;++p){
             budget_.Step();const auto root=evaluation_.literal_fields.prefixes[range.first+p];
             const auto& node=tree_.expressions[value.value];const auto* sequence=std::get_if<SequenceExpr>(&node.expression);
@@ -1919,6 +1920,13 @@ class FlowCheck {
               Require(flow_.phis[merged.value]==target->symbol,Error::kSnapshot);
             } else RootExpression(root,sequence->left);
             value=sequence->right;
+          }
+          if(range.count) {
+            // The prefix has its own verified operations. Consumers of the
+            // field operand need the value it yields, preserving provenance.
+            if(flow_.staged_values.empty())budget_.Array(flow_.staged_values,tree_.expressions.size());
+            Require(!flow_.staged_values[property_value.value],Error::kPlacement);
+            flow_.staged_values[property_value.value]=StageValue(value);
           }
         }
       }

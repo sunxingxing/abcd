@@ -2021,6 +2021,29 @@
   988-routes-head-test.log,988-owner-node.log,988-runtime.log,988-probes/owner-comparison.json,
   verified1079-owner-final-comparison.json}`。
 
+## 第 1,002 条的字面量字段值（2026-11-22）
+
+- `StockDetailVM`（4064798）已输出完整源码。`forceReRender`（4065639）中，
+  索引字段在经过等待结果的前置保存后写入空值合并的结果。流程校验识别了
+  前置序列和末尾的实际值。操作数校验只在名称字段上做二次拆解，索引字段和
+  展开字段交来完整序列时被当作不同值拒绝。
+- 字面量流程校验现在使用现有的阶段值索引发布已检查的字段值。位置、动作顺序、
+  保存目标和原始操作归属先由原证明核验。索引保留末尾的值对应，名称、索引、
+  计算键和展开共用操作数入口。只在实际有前缀时写入索引，后续比对为常数工作。
+- 22 份独立 O0/O2 编译探针有 15 份完整，12 份新增。原三份源码和两类位置表
+  逐字节一致。480 项 Node 差分覆盖多个等待、数组索引、对象展开、真假值保留、
+  接收者、getter、拒绝顺序和本地 `catch`。动态键、嵌套对象和条件分支内挂起的
+  既有字面量规划或调用引用缺口仍有代表用例。真实记录通过语法检查和 10 项
+  带鸿蒙依赖替身的验证，覆盖高度计算、短路拒绝和后续卡片生成顺序。
+- 定向 CTest 12/13。`literal_field_forests_source_test` 的 TDZ 反例继续拒绝。
+  该测试的原因链断言在改动前和改动后均失败，实际原因链一致。
+- 前 1,079 条为 1,061 条完整、9 条仅结构、9 条拒绝。原 1,060 份完整源码及
+  两类位置表逐字节一致。按顺序下一条为第 1,012 条 `TraceMonitorConstants`
+  （4072815），入口 4073074 的 PC 62 报类初始化流程失败。
+- 证据见 `ordered-920-999/{1002-prefix-witness-stderr.log,1002-field-values-tests.log,
+  1002-literal-forests-baseline.log,1002-field-values-red.log,1002-runtime.log,
+  1002-probes/field-values-comparison.json,verified1079-field-values-comparison.json}`。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配
