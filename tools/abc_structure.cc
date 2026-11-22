@@ -545,6 +545,13 @@ int Export(const std::filesystem::path& input,
               record_manifest["source_contract"] = source::SourceContractName(artifact->contract);
               if (artifact->host_realm)
                 record_manifest["host_realm_binding"] = artifact->host_realm->binding;
+              if (const auto& operations = artifact->host_operations) {
+                nlohmann::json bindings = nlohmann::json::object();
+                if (!operations->acquire_iterator.empty()) bindings["acquire_iterator"] = operations->acquire_iterator;
+                if (!operations->check_object.empty()) bindings["check_object"] = operations->check_object;
+                if (!operations->call_receiver.empty()) bindings["call_receiver"] = operations->call_receiver;
+                record_manifest["host_operations"] = std::move(bindings);
+              }
             } else {
               record_manifest["source_status"] = static_cast<unsigned>(SourceStatus::kProgram);
               tools::DescribeRecordFailure(built, record_manifest);

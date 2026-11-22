@@ -1085,6 +1085,15 @@ destination supplying acquisition, object check, and explicit receiver call
 capabilities can then select the original lexical try continuations. Each
 raw operation remains subject to its own operand correspondence check.
 
+`BuildRecordSource` accepts optional `HostOperationBindings` from the
+embedding. Modules, scripts, and CommonJS pass the same destination
+capabilities through family preparation and printing. The existing lexical
+checks still apply to each emitted reference. The count and write passes
+compare the set of emitted host operations, including nested class bodies.
+`PrintedSource::host_operations` owns the names actually used by the output.
+The structure manifest serializes those names when present. Ordinary CLI
+exports have no host capability provider.
+
 ## Multiple-exit refusal evidence (Round 55, step 0 only)
 
 `ExceptionControlRegionFailure` keeps the existing `kMultipleExits` enum and

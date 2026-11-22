@@ -7,6 +7,20 @@
 namespace abcd::source {
 enum class IteratorHostOperation : std::uint8_t { kAcquire, kCheckObject };
 enum class HostOperation : std::uint8_t { kAcquireIterator, kCheckObject, kCallReceiver };
+class HostOperationSet {
+ public:
+  void Add(HostOperation operation) { bits_ |= Bit(operation); }
+  void Merge(HostOperationSet other) { bits_ |= other.bits_; }
+  [[nodiscard]] bool Contains(HostOperation operation) const { return (bits_ & Bit(operation)) != 0; }
+  [[nodiscard]] bool Empty() const { return bits_ == 0; }
+  bool operator==(const HostOperationSet&) const = default;
+
+ private:
+  static constexpr unsigned Bit(HostOperation operation) {
+    return 1U << static_cast<unsigned>(operation);
+  }
+  unsigned bits_ = 0;
+};
 
 // Immutable lexical bindings in the original ABC realm. Each binding must
 // supply the corresponding pinned OpenHarmony-v7.0-Release instruction,
@@ -24,5 +38,10 @@ struct HostIteratorBindings {
 // builtins, or look a property up on the receiver. Preserve the invocation's
 // normal result and abrupt completion under the ordinary call source contract.
 struct HostReceiverCallBinding { std::u16string_view name; };
+// Supplied by the embedding for the destination of a record export.
+struct HostOperationBindings {
+  HostIteratorBindings iterator{};
+  HostReceiverCallBinding receiver_call{};
+};
 }  // namespace abcd::source
 #endif

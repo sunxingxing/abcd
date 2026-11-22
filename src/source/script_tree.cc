@@ -9,6 +9,7 @@
 #include "family_route_failure.h"
 #include "family_tree.h"
 #include "record_print_sink.h"
+#include "record_host.h"
 #include "script_scope.h"
 #include "tree_globals.h"
 namespace abcd::source {
@@ -19,7 +20,7 @@ RecordSourceResult BuildScriptTree(
     RouteInputIdentity identity, RecordProgramBudget budget,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites* functions,
-    const analysis::ClassMethodSites* classes) {
+    const analysis::ClassMethodSites* classes, const HostOperationBindings* host) {
   using E = RecordProgramError;
   const auto fail = [](E error) { return RecordProgramFailure{error, {}}; };
   const auto script_fail = [&](ScriptScopeError error) {
@@ -52,10 +53,12 @@ RecordSourceResult BuildScriptTree(
         throw script_fail(ScriptScopeError::kResourceLimit);
       budget.bytes -= bytes;
     };
+    auto globals = RecordHostScope(host);
     auto read = ReadFunctionFamily(
         file, header, index, lookup, roles, *functions, entry, identity,
         {budget.bytes}, &context, nullptr, {record.offset.value},
-        FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes);
+        FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr,
+        ClassRootBinding::kBind, FamilySourceDestination::kUnspecified, SelectIteratorSurface(&globals));
     if (const auto* error = std::get_if<FamilyFileFailure>(&read))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     auto family = std::get<FileFamily>(std::move(read));
@@ -105,7 +108,6 @@ RecordSourceResult BuildScriptTree(
       return !HasClassPrototypeKey(site, constants.View(), constants.names,
                                    constants.texts);
     });
-    GlobalScope globals{};
     FunctionSyntax syntax{};
     syntax.identity = identity;
     syntax.method = index.methods[entry.value].offset;
@@ -170,9 +172,11 @@ RecordSourceResult BuildScriptTree(
     }
     syntax.names = constants.names;
     syntax.texts = constants.texts;
+    auto view = constants.View();
+    view.host_receiver_calls = ResolveHostOperation(&globals, HostOperation::kCallReceiver).has_value();
     auto built =
         BuildFunctionTree(graph, control, evaluation, std::move(syntax),
-                          constants.View(), {budget.bytes});
+                          view, {budget.bytes});
     if (const auto* error = std::get_if<FunctionTreeFailure>(&built))
       return RouteRefusal{FamilyRouteFailure(*error)};
     auto root = std::get<ConstructedFunction>(std::move(built));
@@ -201,7 +205,7 @@ RecordSourceResult BuildScriptTree(
     }
     if (!creator.tasks.empty()) {
       auto verified = VerifyTreeSemantics(graph, control, evaluation, root.tree,
-                                          constants.View(), {budget.bytes});
+                                          view, {budget.bytes});
       if (const auto* error = std::get_if<TreeSemanticError>(&verified)) {
         auto result = fail(E::kValue);
         AppendFailureCause(result.causes, *error);
@@ -228,28 +232,38 @@ RecordSourceResult BuildScriptTree(
     auto destination = VerifyFamilyDestination(tree, &globals, {budget.bytes});
     if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
-    const auto write = [&](std::ostream& output) {
+    struct PrintPass {
+      std::size_t bytes, allocated_bytes;
+      bool incomplete;
+      HostOperationSet host_operations;
+    };
+    const auto write = [&](std::ostream& output, std::size_t scratch) {
       auto printed = PrintScriptFamilyDraft(tree, output, budget.output,
-                                            {budget.bytes}, &globals);
+                                            {scratch}, &globals);
       if (const auto* error = std::get_if<TreePrintFailure>(&printed))
         throw *error;
-      return std::get<PrintedFamilyDraft>(std::move(printed));
+      const auto& result = std::get<PrintedFamilyDraft>(printed);
+      const bool incomplete = std::any_of(result.members.begin(), result.members.end(),
+          [](const auto& member) { return member.incomplete; });
+      return PrintPass{result.bytes, result.allocated_bytes, incomplete, result.host_operations};
     };
     CountingSink count;
     std::ostream counting(&count);
-    auto measure = write(counting);
-    retain(measure.allocated_bytes);
+    const auto measure = write(counting, budget.bytes);
     PrintMemory memory(budget.bytes);
+    memory.Observe(measure.allocated_bytes);
     RecordPrintSink sink(memory, count.Bytes());
     std::ostream output(&sink);
-    auto printed = write(output);
+    const auto printed = write(output, memory.Remaining());
     if (printed.bytes != measure.bytes || file.CheckUnchanged())
       return fail(E::kFileChanged);
+    if (printed.incomplete != measure.incomplete ||
+        printed.host_operations != measure.host_operations) return fail(E::kValue);
     PrintedSource source;
     source.contract = identity.contract;
+    source.host_operations = RecordHostRequirements(printed.host_operations, globals, memory.Remaining());
     source.text = sink.Finish();
-    for (const auto& member : printed.members)
-      source.incomplete |= member.incomplete;
+    source.incomplete = printed.incomplete;
     return source;
   } catch (const RecordProgramFailure& failure) {
     return failure;

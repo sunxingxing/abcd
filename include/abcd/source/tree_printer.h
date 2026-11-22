@@ -65,6 +65,7 @@ struct PrintedFunction {
   std::optional<ArgumentSnapshotBinding> argument_snapshot_binding;
   std::optional<IteratorBindings> iterator_bindings;
   std::optional<std::u16string> receiver_call_binding;
+  HostOperationSet host_operations;
   std::optional<ModuleBinding> module_binding;
 };
 // A class-body fragment from a straight-line initializer. Native module imports

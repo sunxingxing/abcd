@@ -30,6 +30,8 @@ int main(int argc, char** argv) {
   constexpr std::uint32_t kTargetCode = 400;
   constexpr std::uint32_t kConstructCode = 600;
   constexpr std::uint32_t kUnknownArgumentCode = 700;
+  constexpr std::uint32_t kAcquireCode = 740;
+  constexpr std::uint32_t kReceiverCode = 760;
   constexpr std::uint32_t kName = 500;
   constexpr std::size_t kFixtureBytes = 1024;
   constexpr std::uint32_t kTypes = 800;
@@ -82,6 +84,17 @@ int main(int argc, char** argv) {
   unknown_argument[13] = 2;
   std::copy(unknown_argument.begin(), unknown_argument.end(),
             bytes.begin() + kUnknownArgumentCode);
+  constexpr auto kAcquire = static_cast<std::uint8_t>(abc::Opcode::kGETITERATOR_IMM8);
+  constexpr auto kReceiverCall = static_cast<std::uint8_t>(abc::Opcode::kCALLTHIS0_IMM8_V8);
+  constexpr std::uint8_t kThis = 2, kAcquireBytes = 5, kReceiverBytes = 6;
+  constexpr std::array<std::uint8_t, kCodeHeaderBytes + kAcquireBytes> acquire_body{
+      kEmpty, kTargetArguments, kAcquireBytes, kEmpty,
+      kLoadRegister, kEntryArguments, kAcquire, kEmpty, kReturn};
+  constexpr std::array<std::uint8_t, kCodeHeaderBytes + kReceiverBytes> receiver_body{
+      kEmpty, kTargetArguments, kReceiverBytes, kEmpty,
+      kLoadRegister, kEntryArguments, kReceiverCall, kEmpty, kThis, kReturn};
+  std::copy(acquire_body.begin(), acquire_body.end(), bytes.begin() + kAcquireCode);
+  std::copy(receiver_body.begin(), receiver_body.end(), bytes.begin() + kReceiverCode);
   constexpr std::string_view kNameText = "identity";
   bytes[kName] = (kNameText.size() << kStringLengthShift) | kAsciiFlag;
   std::copy(kNameText.begin(), kNameText.end(), bytes.begin() + kName + 1);
@@ -146,7 +159,8 @@ int main(int argc, char** argv) {
   // All published fixtures use the production value-tree record route. A
   // legacy writer pass cannot certify family expansion or route identity.
   const auto build = [&](const abc::Header& current_header,
-                         const abc::MetadataIndex& current_index) {
+                         const abc::MetadataIndex& current_index,
+                         const source::HostOperationBindings* host = nullptr) {
     const auto lookup = std::get<abc::MethodLookup>(
         abc::MethodLookup::Build(current_index.methods));
     const auto roles = std::get<analysis::MethodRoleIndex>(
@@ -161,7 +175,7 @@ int main(int argc, char** argv) {
     identity.abc_version = current_header.version;
     identity.file_size = current_header.file_size;
     return source::BuildRecordSource(file, current_header, current_index, lookup, record,
-        context, roles, {}, identity, &functions);
+        context, roles, {}, identity, &functions, nullptr, nullptr, nullptr, host);
   };
   const auto printed = [](const source::RecordSourceResult& result) {
     if (!std::holds_alternative<source::PrintedSource>(result)) {
@@ -176,6 +190,30 @@ int main(int argc, char** argv) {
     return std::string(text.text.View());
   };
   const auto source_text = printed(build(header, index));
+  std::u16string acquire_name = u"fixtureAcquire";
+  const source::HostOperationBindings host{{acquire_name, u"fixtureCheck"}, {u"fixtureCall"}};
+  const auto unused = build(header, index, &host);
+  Check(printed(unused) == source_text && !std::get<source::PrintedSource>(unused).host_operations);
+  auto hosted_index = index;
+  hosted_index.methods[1].code = abc::CodeInfo{{kAcquireCode}, {kAcquireCode + kCodeHeaderBytes},
+      0, kTargetArguments, kAcquireBytes, 0};
+  Check(!std::holds_alternative<source::PrintedSource>(build(header, hosted_index)));
+  auto acquired = build(header, hosted_index, &host);
+  acquire_name.front() = u'X';
+  Check(printed(acquired).find("(0, fixtureAcquire)(") != std::string::npos);
+  const auto& acquisitions = std::get<source::PrintedSource>(acquired).host_operations;
+  Check(acquisitions && acquisitions->acquire_iterator == "fixtureAcquire" &&
+      acquisitions->check_object.empty() && acquisitions->call_receiver.empty());
+  const source::HostOperationBindings collision{{u"identity", u"fixtureCheck"}, {u"fixtureCall"}};
+  Check(!std::holds_alternative<source::PrintedSource>(build(header, hosted_index, &collision)));
+  hosted_index.methods[1].code = abc::CodeInfo{{kReceiverCode}, {kReceiverCode + kCodeHeaderBytes},
+      0, kTargetArguments, kReceiverBytes, 0};
+  Check(!std::holds_alternative<source::PrintedSource>(build(header, hosted_index)));
+  const auto invoked = build(header, hosted_index, &host);
+  Check(printed(invoked).find("(0, fixtureCall)(") != std::string::npos);
+  const auto& invocations = std::get<source::PrintedSource>(invoked).host_operations;
+  Check(invocations && invocations->call_receiver == "fixtureCall" &&
+      invocations->acquire_iterator.empty() && invocations->check_object.empty());
   auto async_index = index;
   async_index.methods[1].access_flags =
       static_cast<std::uint32_t>(abc::FunctionKind::kAsync)

@@ -24,6 +24,7 @@ struct PrintedFamilyDraft {
   std::size_t bytes = 0;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  HostOperationSet host_operations;
 };
 // Internal diagnostic syntax only, NOT executable publication. Requires fresh
 // unchanged shared family/tree/capture products. Root/global/module enclosure,

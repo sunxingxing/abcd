@@ -10,6 +10,7 @@
 
 #include "abcd/analysis/transparent_rethrow.h"
 #include "abcd/corpus/abc_file.h"
+#include "abcd/source/global_reference.h"
 #include "class_self_deferred.h"
 #include "class_self_initialization_file.h"
 #include "creator_classes.h"
@@ -837,5 +838,11 @@ std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
   } catch (const FamilyFileFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}};
   } catch (const std::length_error&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}}; }
+}
+IteratorSurface SelectIteratorSurface(const GlobalScope* scope) {
+  return ResolveHostOperation(scope, HostOperation::kAcquireIterator) &&
+      ResolveHostOperation(scope, HostOperation::kCheckObject) &&
+      ResolveHostOperation(scope, HostOperation::kCallReceiver)
+      ? IteratorSurface::kAllowHost : IteratorSurface::kNative;
 }
 }  // namespace abcd::source
