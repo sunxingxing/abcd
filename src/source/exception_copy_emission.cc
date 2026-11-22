@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "effect_order.h"
+#include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
 #include "logical_regions.h"
 #include "phase_predicate_prefix.h"
@@ -41,11 +42,10 @@ bool HasNativeSnapshot(const EvaluationPlan& plan, TreeCheckBudget& budget) {
   }
   return false;
 }
-void AddNativeSnapshotOwners(const EvaluationPlan& plan,
+std::vector<std::uint8_t> MatchNativeSnapshots(const ForOfEvaluationPlan& iteration,
     std::span<const std::optional<std::uint32_t>> snapshots,
-    std::span<OpId> owners, TreeCheckBudget& budget) {
-  if (!plan.for_of) return;
-  const auto& loops = plan.for_of->identity.loops;
+    TreeCheckBudget& budget) {
+  const auto& loops = iteration.identity.loops;
   std::vector<std::uint8_t> compatible;
   budget.Array(compatible, loops.size());
   for (const auto& loop : loops) {
@@ -53,21 +53,21 @@ void AddNativeSnapshotOwners(const EvaluationPlan& plan,
     const auto snapshot = snapshots[loop.acquisition.value];
     compatible[loop.protocol.value] = snapshot && *snapshot != kEmptySnapshot;
   }
-  const auto& events = plan.for_of->events.events;
-  for (const auto& event : events) {
+  for (const auto& event : iteration.events.events) {
     budget.Step();
     const auto acquire = loops[event.protocol.value].acquisition;
     if (event.exception_exit && snapshots[event.operation.value] != snapshots[acquire.value])
       compatible[event.protocol.value] = false;
   }
-  // A native acquisition has an explicit source boundary. Later implicit
-  // iterator events can read that private save only with the same raw slot
-  // and operand. Reaching definitions at the real source events are checked
-  // independently, including a later step on a backedge.
-  for (const auto& event : events) {
-    budget.Step();
-    if (compatible[event.protocol.value]) owners[event.operation.value] = loops[event.protocol.value].acquisition;
-  }
+  return compatible;
+}
+ValueOperand SnapshotOperand(const EvaluationPlan& plan, std::size_t copy,
+    std::span<const std::optional<ValueId>> equivalents) {
+  const auto source = ResolveEvaluationOperand(plan, plan.phis->copies[copy].source);
+  if (const auto* value = std::get_if<ValueId>(&source);
+      value && !equivalents.empty() && equivalents[value->value])
+    return ResolveEvaluationOperand(plan, *equivalents[value->value]);
+  return source;
 }
 // A pure eager inline operand has no independent execution point after the
 // schedule has proved its relocation. Its old SSA definition must not pull a
@@ -163,7 +163,8 @@ std::size_t ExceptionCopyEmission::AllocatedBytes() const {
 namespace {
 template<bool Contents>
 auto SnapshotIndex(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<const ExceptionResultStageStatus> normal = {}) {
+    std::span<const ExceptionResultStageStatus> normal = {},
+    std::span<const std::optional<ValueId>> equivalents = {}) {
   using Id = std::conditional_t<Contents, ExceptionSnapshotId, std::uint32_t>;
   using Result = std::conditional_t<Contents, ExceptionSnapshotIndex, std::vector<std::optional<Id>>>;
   Result result;
@@ -195,7 +196,7 @@ auto SnapshotIndex(const ValueProgram& graph, const EvaluationPlan& plan, TreeCh
       budget.Step(); const auto copy = bundle.first + j;
       if (Ordinary(plan, copy) && (normal.empty() ||
           normal[plan.exceptions->staging[copy]->value] != ExceptionResultStageStatus::kProven)) cells.push_back({*plan.exceptions->staging[copy],
-          ResolveEvaluationOperand(plan, plan.phis->copies[copy].source)});
+          SnapshotOperand(plan, copy, equivalents)});
     }
     std::sort(cells.begin() + first, cells.end(), [&](const auto& a, const auto& b) {
       budget.Step(); return a.slot < b.slot;
@@ -285,7 +286,6 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     for (std::uint32_t i = 0; i < owners.size(); ++i) { budget.Step(); owners[i] = OpId{i}; }
   }
   const auto snapshots = IndexExceptionSnapshots(graph, plan, budget);
-  if (native) AddNativeSnapshotOwners(plan, snapshots, owners, budget);
   auto built = BuildEffectOrder(graph, budget.Remaining());
   if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
     if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
@@ -294,6 +294,52 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
   }
   const auto& order = std::get<EffectOrder>(built);
   budget.Admit(order.allocated_bytes, 1); budget.Step(order.work);
+  CatchSnapshotAliases equivalents;
+  std::vector<std::optional<std::uint32_t>> equivalent_snapshots;
+  std::vector<std::uint8_t> equivalent_roots;
+  if (native) {
+    const auto& iteration = *plan.for_of;
+    const auto& loops = iteration.identity.loops;
+    const auto original = MatchNativeSnapshots(iteration, snapshots, budget);
+    bool needs_equivalents = false;
+    for (const auto& event : iteration.events.events) {
+      budget.Step(); const auto protocol = event.protocol.value;
+      const auto acquire = loops[protocol].acquisition;
+      const auto snapshot = snapshots[event.operation.value];
+      if (original[protocol]) owners[event.operation.value] = acquire;
+      else needs_equivalents |= event.operation != acquire && snapshot && *snapshot != kEmptySnapshot;
+    }
+    if (needs_equivalents) {
+      auto aliases = BuildCatchSnapshotAliases(graph, plan, budget.Remaining(), &order.dominators);
+      if (const auto* failure = std::get_if<EvaluationFailure>(&aliases)) throw failure->kind;
+      equivalents = std::move(std::get<CatchSnapshotAliases>(aliases));
+      budget.Step(equivalents.work);
+      budget.Admit(equivalents.checked_bytes, 1);
+      budget.Release(equivalents.checked_bytes - equivalents.values.capacity() *
+          sizeof(decltype(equivalents.values)::value_type));
+      if (!equivalents.values.empty()) {
+        equivalent_snapshots = SnapshotIndex<false>(graph, plan, budget, {}, equivalents.values);
+        const auto equivalent = MatchNativeSnapshots(iteration, equivalent_snapshots, budget);
+        budget.Array(equivalent_roots, graph.ops.size());
+        // Acquisition has the source save point for these implicit events.
+        // Keep raw slot coverage and check reaching definitions at every
+        // step, including a new iteration reached through a backedge.
+        for (const auto& event : iteration.events.events) {
+          budget.Step(); const auto protocol = event.protocol.value;
+          if (original[protocol] || !equivalent[protocol]) continue;
+          const auto acquire = loops[protocol].acquisition;
+          equivalent_roots[acquire.value] = 1;
+          owners[event.operation.value] = acquire;
+        }
+      }
+    }
+  }
+  const auto uses_equivalents = [&](OpId root) {
+    return !equivalent_roots.empty() && equivalent_roots[root.value];
+  };
+  const auto signature = [&](OpId root, OpId operation) {
+    return (uses_equivalents(root) ? equivalent_snapshots : snapshots)[operation.value];
+  };
   std::vector<std::optional<std::uint32_t>> group_of;
   std::vector<std::optional<OpId>> entries;
   std::vector<std::uint8_t> needed;
@@ -333,7 +379,8 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
       for (std::uint32_t j = 0; j < bundle.count; ++j) {
         budget.Step(); const auto copy = bundle.first + j;
         if (!Ordinary(plan, copy)) continue;
-        const auto source = ResolveEvaluationOperand(plan, plan.phis->copies[copy].source);
+        const auto source = SnapshotOperand(plan, copy, uses_equivalents(root)
+            ? std::span<const std::optional<ValueId>>{equivalents.values} : std::span<const std::optional<ValueId>>{});
         if (const auto* value = std::get_if<ValueId>(&source))
           Require(HasRetainedEvaluationValue(graph, plan, *value) &&
               ValueAvailableAt(graph, order.dominators, *value, start.block, start.order));
@@ -345,7 +392,8 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     }
     const auto& shared = result.groups[*group];
     const auto& representative = std::get<ThrowCopies>(plan.exceptions->placements[shared.bundle]);
-    Require(shared.handler == stage->handler && snapshots[representative.operation.value] == snapshots[stage->operation.value]);
+    Require(shared.handler == stage->handler &&
+        signature(root, representative.operation) == signature(root, stage->operation));
     result.bundles[b] = group;
     // Find each slot in the representative's sorted index, with exact source
     // equality independently guaranteed by the interned snapshot signature.
@@ -388,7 +436,8 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
       Require(shared.root == OpId{static_cast<std::uint32_t>(i)});
     if (op.exceptional == ExceptionalCompletion::kImpossible) continue;
     const auto& representative = std::get<ThrowCopies>(plan.exceptions->placements[shared.bundle]);
-    Require(snapshots[i] && snapshots[i] == snapshots[representative.operation.value]);
+    const auto snapshot = signature(shared.root, OpId{static_cast<std::uint32_t>(i)});
+    Require(snapshot && snapshot == signature(shared.root, representative.operation));
   }
   return result;
 }

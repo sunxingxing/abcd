@@ -187,10 +187,9 @@ std::vector<std::optional<ValueId>> ReceiverSnapshots(
 // path that re-enters that definition and reaches the second read must also
 // execute the dominating copy again, so its value is from the same activation.
 std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& graph,
-    const EvaluationPlan& plan, const ValueIdentities& identities, const DominatorTree* dominators,
+    const EvaluationPlan& plan, std::span<const ValueId> identities, const DominatorTree* dominators,
     AliasQuota& quota) {
-  if (graph.phases.empty() || plan.exception_stage_domain != ExceptionStageDomain::kUniform ||
-      !plan.exceptions || !plan.phis) return {};
+  if (graph.phases.empty() || !plan.exceptions || !plan.phis) return {};
   Require(plan.exceptions->staging.size() == plan.phis->copies.size(), Error::kOwnership);
   std::vector<std::uint8_t> staged;
   for (std::size_t i = 0; i < plan.phis->copies.size(); ++i) {
@@ -211,7 +210,7 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
         op.use_count != 1 || !std::holds_alternative<ValueCopy>(op.operation) ||
         !CanErasePureOp(op)) continue;
     const auto* source = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
-    if (!source || identities.canonical[op.result->value] != *source) continue;
+    if (!source || identities[op.result->value] != *source) continue;
     const auto& definition = graph.values[source->value];
     if (!definition.domain.IsLanguage() ||
         (!std::holds_alternative<PhiDefinition>(definition.origin) &&
@@ -387,14 +386,25 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
 }
 
 std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
-    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget budget) {
+    const ValueProgram& graph, const EvaluationPlan& plan, SemanticBudget budget,
+    const DominatorTree* dominators) {
   try {
     AliasQuota quota(budget);
     ValueIdentities computed;
-    if (!plan.cells) computed = IdentityFacts(graph, quota);
-    const auto& identities = plan.cells ? plan.cells->identities : computed;
-    auto values = DominatingSnapshots(graph, plan, identities, nullptr, quota);
-    return CatchSnapshotAliases{std::move(values), quota.Cost().work};
+    std::span<const ValueId> identities;
+    if (plan.cells) identities = plan.cells->identities.canonical;
+    else if (plan.for_of) {
+      const auto& iteration = plan.for_of->identity;
+      Require(iteration.revision == graph.revision && iteration.cfg_revision == graph.cfg_revision, Error::kRevision);
+      identities = iteration.canonical;
+    } else {
+      computed = IdentityFacts(graph, quota);
+      identities = computed.canonical;
+    }
+    Require(identities.size() == graph.values.size(), Error::kOwnership);
+    auto values = DominatingSnapshots(graph, plan, identities, dominators, quota);
+    const auto cost = quota.Cost();
+    return CatchSnapshotAliases{std::move(values), cost.work, cost.bytes};
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -436,8 +446,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
           (identities.canonical[i] != ValueId{static_cast<std::uint32_t>(i)} &&
            plan.aliases[identities.canonical[i].value] == root && SourceIdentityRoot(graph, root)) ||
           (!snapshots.empty() && snapshots[result->op.value] == root)) continue;
-      if (!retained) retained.emplace(DominatingSnapshots(graph, plan, identities, dominators, quota));
-      Require(!retained->empty() && (*retained)[i] && plan.aliases[(*retained)[i]->value] == root,
+      if (!retained && plan.exception_stage_domain == ExceptionStageDomain::kUniform)
+        retained.emplace(DominatingSnapshots(graph, plan, identities.canonical, dominators, quota));
+      Require(retained && !retained->empty() && (*retained)[i] && plan.aliases[(*retained)[i]->value] == root,
               Error::kOwnership);
     }
     return quota.Cost().work;

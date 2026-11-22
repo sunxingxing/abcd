@@ -24,11 +24,13 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
 struct CatchSnapshotAliases {
   std::vector<std::optional<analysis::ValueId>> values;
   std::uint64_t work = 0;
+  std::size_t checked_bytes = 0;
 };
-// Discovery on a verified original schedule. Only staged exceptional copies
-// receive candidates, and the rebuilt plan still verifies every alias.
+// Only staged exceptional copies can reuse a dominating materialization of
+// the same phi/catch value. The caller may supply already checked dominance.
 [[nodiscard]] std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
-    const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget);
+    const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget,
+    const analysis::DominatorTree* dominators = nullptr);
 // Checks local copy equations/flat roots and independently recomputes anchored
 // phi/copy SCC identities against the original graph. No layout certificates.
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
