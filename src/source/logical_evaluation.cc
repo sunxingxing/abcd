@@ -2199,8 +2199,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
   Require(plan.linear_reference_operands.empty() || (plan.flow == EvaluationFlow::kNormal &&
       plan.linear_reference_operands.size() == graph.ops.size() && !plan.logical_reference_routes.empty()));
-  VerifyPredicateSnapshots(graph, plan, budget, class_keys);
   if (plan.flow == EvaluationFlow::kPhased) {
+    VerifyPredicateSnapshots(graph, plan, budget, class_keys);
     Require(plan.local_joint_values.empty() && plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() &&
         plan.construction_branches.empty() && plan.retained_array_definitions.empty());
     VerifyPhaseSelectionOperands(graph, plan, budget);
@@ -2229,6 +2229,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   }
   Require(plan.logical_values.empty() || (plan.flow == EvaluationFlow::kNormal && plan.logical_values.size() == graph.values.size()));
   if (plan.logical_values.empty()) {
+    VerifyPredicateSnapshots(graph, plan, budget, class_keys);
     Require(plan.local_joint_values.empty() && plan.construction_branches.empty() && plan.logical_reference_routes.empty() &&
         plan.joint_selection_uses.empty() && plan.saved_selections.empty());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -2502,5 +2503,6 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     if (i < plan.linear_reference_operands.size() && plan.linear_reference_operands[i])
       Require(plan.operations[i] == OpEvaluation{EvaluationKind::kInline, plan.linear_reference_operands[i], {}} && consumed[i]);
   }
+  VerifyPredicateSnapshots(graph, plan, budget, class_keys, regions);
 }
 }

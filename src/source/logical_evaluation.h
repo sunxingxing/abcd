@@ -26,7 +26,8 @@ void BuildPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, Tre
 // the guard's null/undefined tests and this call's callee (through moves).
 bool PhasedGuardedCallee(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId property, analysis::OpId call);
 void CommitPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&, const ClassKeyOperands* = nullptr);
-void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&, const ClassKeyOperands* = nullptr);
+void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&,
+    const ClassKeyOperands* = nullptr, std::span<const SelectionRegion> = {});
 // The builder starts from a freshly constructed local forest. Its backwards
 // choices are checked by independent forward interval equations; the original
 // local forest, conditional arms and all incoming copies remain checked too.
