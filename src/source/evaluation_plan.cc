@@ -464,6 +464,29 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       plan.literals->arrays = std::move(arrays);
       admit(plan.literals->allocated_bytes, 1); step(plan.literals->work);
       if (plan.literals->arrays) {
+        const auto& array_immediates = plan.literals->arrays->repeated_immediates;
+        if (!array_immediates.empty()) {
+          auto& repeated = plan.literals->repeated_immediates;
+          auto& nested = plan.literals->nested;
+          if (repeated.empty()) {
+            admit(graph.ops.size(), sizeof(std::uint8_t));
+            repeated.resize(graph.ops.size());
+            admit(repeated.capacity() - graph.ops.size(), sizeof(std::uint8_t));
+            plan.literals->allocated_bytes += repeated.capacity();
+          }
+          if (nested.empty()) {
+            admit(graph.ops.size(), sizeof(std::optional<analysis::UseId>));
+            nested.resize(graph.ops.size());
+            admit(nested.capacity() - graph.ops.size(), sizeof(std::optional<analysis::UseId>));
+            plan.literals->allocated_bytes += nested.capacity() * sizeof(std::optional<analysis::UseId>);
+          }
+          for (std::size_t i = 0; i < array_immediates.size(); ++i) {
+            step();
+            if (!array_immediates[i]) continue;
+            repeated[i] = 1;
+            nested[i].reset();
+          }
+        }
         // A sealed spread expression consumes its private cursor arguments.
         // Recompute source liveness before assigning roots and phi arms.
         const auto live = ElidePureEvaluations(graph, plan, {bytes, work});

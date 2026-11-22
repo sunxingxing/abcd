@@ -54,6 +54,9 @@ struct ArrayInitializationPlan {
   // Unique syntax consumers of late RHS expressions; guard peers retain their events.
   std::vector<std::optional<analysis::UseId>> nested;
   std::vector<std::optional<analysis::OpId>> guards;
+  // Late primitive copies replay as literals rather than reading a snapshot
+  // that did not yet exist at allocation. OpId-indexed, empty if unused.
+  std::vector<std::uint8_t> repeated_immediates;
   std::size_t allocated_bytes = 0, peak_bytes = 0;
   std::uint64_t work = 0;
 };
