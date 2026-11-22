@@ -15711,3 +15711,42 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   其中 28 组普通函数对照全部完整。证据位于 `build/review/bundle2h-app-delegate/`
   的 `method-4989388-isa.txt`、`repro.jsonl`、`trace-big.log` 和
   `trace-nested-or-async-O2-api18.log`。
+
+## 分阶段嵌套选择的谓词与保留值（2026-11-23）
+
+1. **根因是否共用。** 第 1,993 条 `Bundle2HAppDelegate` 的内层分支 255
+   已发现参数 phi 的两条输入，外层分支 247 补齐第三条。属性读取 252 同时
+   供内层谓词和保留值边使用。旧嵌套路径发现只传入标量谓词，谓词归属索引
+   因缺失该 phi 边而无法把读取交给内层选择，随后成员引用 243/259 校验拒绝。
+   实编译的 `nested-or`、`conditional` 和 `try` 变体复现了这项前置缺失。
+2. **哪里还会触发。** 共 116 组 API 12/18、O0/O2 变体，原先 56 组完整，
+   现为 96 组。新覆盖三层和多出口、不同短路结果、计算属性名、两个实参、
+   实参内 `await` 和后续闭包捕获。原 56 组的 168 份源码与位置表逐字节一致。
+   几何规模 2/4/8/16/32/64/100/200/201 个条件均完整，200 与 201 条件
+   的单次导出观察为 112.13 和 105.35 ms。
+3. **哪些前提下可直接复用。** 该读取的原始观察须经现有反向使用方程归到同一
+   选择，嵌套路径须覆盖各自的原始 phi 边。`await_selection_arguments_source_test`
+   共 7,900 次行为对照，检查 getter 顺序、原接收者、短路不读、属性键转换和
+   异常身份。不同短路结果的对照保留 `null`、`0` 和实际选中值。额外 12,580
+   次对照包含多出口、实参暂停和结果闭包。
+4. **是否由同一机制覆盖。** 嵌套路径发现将未裁剪的候选交给现有
+   `IndexPhasePredicatePrefixes`。分阶段选择域使用与 `OperandSelections`
+   一致的谓词和 phi 所有权；标量域继续只使用标量谓词。位置、求值次数、异常
+   和最终源码流仍独立校验。旧 `nested_reference_selections` 和普通调用对照
+   已复验。16 个 O0 变体仍拒绝，分别涉及内层结果通过独立中间 phi 后再交给
+   外层，以及提前取得 callee 后存在尚未合并的谓词事件（`kPrefixEvent`）。
+   4 个逗号左侧含独立调用的变体仍缺少该事件可嵌入对应分支的证明。代表输入与
+   定位在 `fixed-paths-nested-or-async-O0-api18.log`、
+   `fixed-paths-and-async-O0-api18.log` 和 `extras/effect.js`。
+
+- 前 2,000 条为 1,989 条完整、9 条仅结构、1 条部分输出、1 条拒绝。只有
+  `Bundle2HAppDelegate` 改变状态，5,967 份既有产物逐字节一致，38 份 mjs
+  通过语法检查。定向运行耗时 140.15 秒、峰值 RSS 274,448,384 字节。
+- 固定实编译套件 49/49。Release 定向 CTest 81/90，8 项失败在 `9ef28dc4`
+  基线上复现，另 1 项因依赖的失败未运行。证据位于
+  `build/review/bundle2h-app-delegate/` 的 `snapshot-2000-comparison.json`、
+  `scope-repro.jsonl`、`extra-fixed.jsonl`、`scale-probe.log`、
+  `after-await-final.log`、`check-extras.log`、`phase-selection-regression.log`
+  及 `baseline-phase-tests.log`。
+- 下一条为第 1,997 条 `Bundle2HNativeModule/index`，实体 4993085，
+  方法 4993725 的字面量求值计划拒绝 `LiteralError` 值 4。

@@ -20,7 +20,7 @@ bool InertSelectionOperation(const ValueOp& op) {
 // execution/catch admission remains with the common operand analysis.
 }  // namespace
 std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan, std::span<const SelectionRegion> candidates, TreeCheckBudget& budget) {
   struct Path {
     ValueId value;
     std::optional<WorkBlockId> tail;  // absent for a bare branch edge into the join
@@ -47,7 +47,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   budget.Array(prefix_owner, graph.ops.size());
   const ReferenceArguments references(graph, plan, budget);
   const auto roots = IndexPhaseInlineRoots(graph, plan, budget);
-  const auto prefixes = IndexPhasePredicatePrefixes(graph, plan, roots, budget);
+  const auto prefixes = IndexPhasePredicatePrefixes(graph, plan, roots, budget, candidates);
   for (std::size_t b = 0; b < prefixes.ranges.size(); ++b) {
     budget.Step(); const auto range = prefixes.ranges[b];
     for (std::size_t i = 0; i < range.count; ++i) {
