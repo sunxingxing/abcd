@@ -1,5 +1,6 @@
 #include "evaluation_aliases.h"
 #include "for_of_evaluation.h"
+#include "flow_cycles.h"
 #include "function_object.h"
 #include "receiver_cell.h"
 
@@ -286,13 +287,54 @@ bool SourceIdentityRoot(const analysis::ValueProgram& graph, analysis::ValueId r
   return std::holds_alternative<OpResult>(value.origin);
 }
 std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& graph,
-    std::span<const analysis::ValueId> identities, analysis::ValueId value) {
+    std::span<const analysis::ValueId> identities, analysis::ValueId value,
+    std::span<const std::optional<analysis::ValueId>> catch_aliases) {
   using namespace analysis;
   if (identities.empty() || graph.values[value.value].life != ValueLife::kLive) return {};
   const auto* phi = std::get_if<PhiDefinition>(&graph.values[value.value].origin);
   if (!phi) return {};
   const auto root = identities[value.value];
-  return root != value && SourceIdentityRoot(graph, root) ? std::optional{root} : std::nullopt;
+  if (root != value && SourceIdentityRoot(graph, root)) return root;
+  return catch_aliases.empty() ? std::nullopt : catch_aliases[value.value];
+}
+
+std::vector<std::optional<analysis::ValueId>> IndexCatchPhiAliases(const analysis::ValueProgram& graph,
+    std::span<const analysis::ValueId> identities, const analysis::DominatorTree& dominators,
+    TreeCheckBudget& budget) {
+  std::vector<std::optional<ValueId>> aliases;
+  if (graph.phases.empty()) return aliases;
+  std::optional<FlowCycles> cycles;
+  for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
+    budget.Step(); const auto& definition = graph.values[i];
+    const auto* phi = std::get_if<PhiDefinition>(&definition.origin);
+    if (!phi || definition.life != ValueLife::kLive || graph.phases[phi->block.value].phase != ExceptionPhase::kCatch)
+      continue;
+    const auto root = identities[i];
+    if (root.value == i) continue;
+    const auto& anchor = graph.values[root.value];
+    const auto* source = std::get_if<PhiDefinition>(&anchor.origin);
+    // The reused binding comes from the ordinary flow, where a native
+    // iterator cannot absorb its defining catch entry.
+    if (!source || graph.phases[source->block.value].phase == ExceptionPhase::kCatch ||
+        anchor.life != ValueLife::kLive || !anchor.domain.IsLanguage() ||
+        !ValueAvailableAt(graph, dominators, root, phi->block, 0)) continue;
+    if (!cycles) {
+      auto checked = AnalyzeFlowCycles(graph, budget.Remaining());
+      if (const auto* error = std::get_if<TreeStructureError>(&checked)) throw *error;
+      cycles = std::get<FlowCycles>(std::move(checked));
+      const auto retained = cycles->cyclic.capacity()*sizeof(std::uint8_t) +
+          cycles->components.capacity()*sizeof(FlowComponentId);
+      budget.Admit(cycles->allocated_bytes, 1); budget.Step(cycles->work);
+      budget.Release(cycles->allocated_bytes - retained);
+    }
+    // A copy cycle can preserve a previous value of the same SSA definition.
+    // Only a nonrepeatable anchor makes every reaching identity the same
+    // runtime value. Include exceptional re-entry in the cycle graph.
+    if (cycles->cyclic[source->block.value]) continue;
+    if (aliases.empty()) budget.Array(aliases, graph.values.size());
+    aliases[i] = root;
+  }
+  return aliases;
 }
 
 std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
@@ -325,6 +367,8 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
     const auto& identities = cells ? cells->identities : computed;
     Require(identities.canonical.size()==graph.values.size(),Error::kOwnership);
     const auto snapshots = ReceiverSnapshots(graph, plan, cells, identities, quota);
+    const auto catch_aliases = plan.phis ? std::span<const std::optional<ValueId>>{plan.phis->catch_aliases}
+                                      : std::span<const std::optional<ValueId>>{};
     for (std::size_t i=0;i<graph.values.size();++i) {
       quota.Step(); const ValueId value{static_cast<std::uint32_t>(i)};
       if ((plan.for_in && plan.for_in->values[i]) || ForOfValue(plan,{static_cast<std::uint32_t>(i)})) {
@@ -332,7 +376,7 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
         // phi location. This identity does not create a key or enumerator symbol.
         plan.aliases[i] = identities.canonical[i]; continue;
       }
-      if (const auto root = SourcePhiAlias(graph, identities.canonical, value)) {
+      if (const auto root = SourcePhiAlias(graph, identities.canonical, value, catch_aliases)) {
         plan.aliases[i] = *root; continue;
       }
       const auto* result = std::get_if<OpResult>(&graph.values[i].origin);
@@ -418,6 +462,14 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     AliasQuota quota(budget);
     const auto identities = IdentityFacts(graph, quota);
     const auto snapshots = ReceiverSnapshots(graph, plan, plan.cells ? &*plan.cells : nullptr, identities, quota);
+    const auto catch_aliases = plan.phis ? std::span{plan.phis->catch_aliases} : std::span<const std::optional<ValueId>>{};
+    if (!catch_aliases.empty()) {
+      Require(plan.for_of && dominators != nullptr, Error::kOwnership);
+      TreeCheckBudget budget(quota.Remaining());
+      const auto expected = IndexCatchPhiAliases(graph, identities.canonical, *dominators, budget);
+      quota.Admit(budget.Bytes()); quota.Step(budget.Work()); quota.Step(expected.size());
+      Require(std::ranges::equal(expected, catch_aliases), Error::kOwnership);
+    }
     std::optional<std::vector<std::optional<ValueId>>> retained;
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
       quota.Step();
@@ -430,7 +482,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       const auto* result = std::get_if<OpResult>(&graph.values[i].origin);
       if (std::holds_alternative<PhiDefinition>(graph.values[i].origin)) {
         const ValueId value{static_cast<std::uint32_t>(i)};
-        const auto source = SourcePhiAlias(graph, identities.canonical, value);
+        const auto source = SourcePhiAlias(graph, identities.canonical, value, catch_aliases);
         Require(root == (source ? plan.aliases[source->value] : value), Error::kOwnership);
         continue;
       }
@@ -453,6 +505,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     }
     return quota.Cost().work;
   } catch (Error error) { return error; }
+    catch (TreeStructureError error) {
+      return error == TreeStructureError::kResourceLimit ? Error::kResourceLimit :
+          error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+    }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }

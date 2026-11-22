@@ -15,5 +15,7 @@ struct FlowCycles {
 // calls/coercions/suspension are inert. No per-region or per-binding graph walk.
 [[nodiscard]] std::variant<FlowCycles,TreeStructureError> AnalyzeFlowCycles(
     const RecoveryFlow&,analysis::SemanticBudget = {});
+[[nodiscard]] std::variant<FlowCycles,TreeStructureError> AnalyzeFlowCycles(
+    const analysis::ValueProgram&,analysis::SemanticBudget = {});
 }
 #endif

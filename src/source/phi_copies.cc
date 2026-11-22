@@ -13,7 +13,7 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
     PhiDomain domain = PhiDomain::kLanguage, const ForInPlan* for_in = nullptr, std::span<const ForOfUseDisposition> for_of = {}) {
   try {
     CopyBudget budget(allowance);
-    CheckPhiFlow(graph, budget, flow);
+    const auto dominators = CheckPhiFlow(graph, budget, flow, !for_of.empty());
     RequirePhiCopy(graph.uses.size() <= std::numeric_limits<std::uint32_t>::max(), PhiCopyError::kResourceLimit);
     std::size_t count = 0;
     for (const auto& use : graph.uses) { budget.Step(); count += PhiInput(use); }
@@ -57,6 +57,9 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
     budget.Reserve(result.bundles, bundles);
     std::size_t schedule_bytes = 0;
     const auto identities = PhiIdentities(graph,budget);
+    // Native iteration can absorb a transparent catch. A catch whose value
+    // is already available in an ordinary binding needs no hidden write.
+    if (!for_of.empty()) result.catch_aliases = CatchPhiAliases(graph, identities, dominators, budget);
     budget.Array(result.projection,count);
     std::vector<ParallelCopy> effective; budget.Reserve(effective,count);
     for (std::size_t first = 0; first < count;) {
@@ -71,7 +74,7 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
         if (for_in && for_in->uses[result.inputs[i].value]) {
           result.projection[i] = PhiCopyUse::kForInProtocol; continue;
         }
-        if (SourcePhiAlias(graph,identities,result.copies[i].destination)) {
+        if (SourcePhiAlias(graph, identities, result.copies[i].destination, result.catch_aliases)) {
           result.projection[i] = PhiCopyUse::kIdentity; continue;
         }
         effective.push_back(result.copies[i]); expression_input = result.inputs[i];
@@ -91,6 +94,7 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
     result.allocated_bytes = sizeof(result) + schedule_bytes +
         (result.inputs.capacity() + result.for_in_inputs.capacity()+result.for_of_inputs.capacity()) * sizeof(analysis::UseId) + result.copies.capacity() * sizeof(ParallelCopy) +
         result.projection.capacity() * sizeof(PhiCopyUse) +
+        result.catch_aliases.capacity() * sizeof(std::optional<analysis::ValueId>) +
         result.bundles.capacity() * sizeof(PhiBundle);
     result.work = budget.Work();
     return result;

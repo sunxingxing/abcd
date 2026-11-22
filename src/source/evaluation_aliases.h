@@ -14,7 +14,11 @@ struct EvaluationAliasCost {
 bool IsIdentityPhiInput(const EvaluationPlan& plan, const analysis::OperandUse& use);
 bool SourceIdentityRoot(const analysis::ValueProgram& graph, analysis::ValueId root);
 std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& graph,
-    std::span<const analysis::ValueId> identities, analysis::ValueId value);
+    std::span<const analysis::ValueId> identities, analysis::ValueId value,
+    std::span<const std::optional<analysis::ValueId>> catch_aliases = {});
+[[nodiscard]] std::vector<std::optional<analysis::ValueId>> IndexCatchPhiAliases(
+    const analysis::ValueProgram&, std::span<const analysis::ValueId>,
+    const analysis::DominatorTree&, TreeCheckBudget&);
 // Internal, after fresh availability/use checking and liveness projection.
 // Changes only the local plan under construction; discard it on failure.
 [[nodiscard]] std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(

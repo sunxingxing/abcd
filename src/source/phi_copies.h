@@ -36,7 +36,9 @@ struct PhiCopies {
   // identity graph. They have no source parallel-copy destination or symbol.
   std::vector<analysis::UseId> for_in_inputs;
   std::vector<analysis::UseId> for_of_inputs;
-
+  // Catch reads whose canonical phi is available and assigned at most once
+  // per invocation. Read that existing binding instead of staging a new one.
+  std::vector<std::optional<analysis::ValueId>> catch_aliases;
 };
 enum class PhiCopyError : std::uint8_t {
   kRevision, kFlow, kDomain, kInput, kBundle, kSchedule, kResourceLimit, kWorkLimit

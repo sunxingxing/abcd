@@ -14,10 +14,14 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
     RequirePhiCopy(plan.flow == flow, PhiCopyError::kFlow);
     RequirePhiCopy(plan.domain == PhiDomain::kLanguage ||
         (flow == PhiFlow::kPhased && plan.domain == PhiDomain::kHoleTransport), PhiCopyError::kDomain);
-    CheckPhiFlow(graph, budget, flow);
+    const auto dominators = CheckPhiFlow(graph, budget, flow, !for_of.empty());
     RequirePhiCopy(plan.inputs.size() == plan.copies.size(), PhiCopyError::kInput);
     RequirePhiCopy(plan.projection.size() == plan.copies.size(),PhiCopyError::kInput);
     const auto identities = PhiIdentities(graph,budget);
+    const auto catch_aliases = for_of.empty() ? std::vector<std::optional<analysis::ValueId>>{}
+                                              : CatchPhiAliases(graph, identities, dominators, budget);
+    budget.Step(catch_aliases.size());
+    RequirePhiCopy(catch_aliases == plan.catch_aliases, PhiCopyError::kInput);
     std::optional<ForInPlan> protocol;
     if (!plan.for_in_inputs.empty()) {
       auto built = BuildForInPlan(graph,budget.Remaining());
@@ -60,7 +64,7 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
         if (!consumed) CheckPhiDomain(graph, use, plan.domain);
         RequirePhiCopy(std::get<analysis::ValueId>(use.owner) == plan.copies[i].destination &&
             SameCopyValue(PhiCopySource(graph, input, for_of), plan.copies[i].source), PhiCopyError::kInput);
-        const bool identity = SourcePhiAlias(graph,identities,plan.copies[i].destination).has_value();
+        const bool identity = SourcePhiAlias(graph, identities, plan.copies[i].destination, catch_aliases).has_value();
         RequirePhiCopy(plan.projection[i] == (of ? PhiCopyUse::kForOfProtocol : consumed ? PhiCopyUse::kForInProtocol :
             identity ? PhiCopyUse::kIdentity : PhiCopyUse::kRetained),PhiCopyError::kInput);
         if (!consumed && !identity) { effective.push_back(plan.copies[i]); expression_input = input; }
