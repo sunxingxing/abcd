@@ -88,6 +88,55 @@ void Append(ValueProgram& graph, OperandUse use) {
   value.first_use = id;
   graph.uses.push_back(use);
 }
+std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_entry) {
+  constexpr WorkBlockId entry{0}, anchor{1};
+  constexpr ValueId initial{0}, next{1}, root{2};
+  const WorkBlockId last{length+1};
+  ValueProgram graph;
+  graph.blocks.resize(length+2);
+  graph.phases.resize(graph.blocks.size());
+  graph.values = {{EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}},
+      {EntryDefinition{ParameterEntry{1}}, ValueKinds::Language(), {}},
+      {PhiDefinition{anchor}, ValueKinds::Language(), {}}};
+  graph.edges.push_back({entry, anchor, FlowEdgeKind::kFallthrough, 0});
+  Append(graph, {root, OperandRole::kPhiInput, ReadPurpose::kOperand, initial, IncomingKey{EdgeId{0}}});
+  for (std::uint32_t i = anchor.value; i < last.value; ++i) {
+    const auto target = WorkBlockId{i+1};
+    const auto kind = catch_entry && target == last ? FlowEdgeKind::kException : FlowEdgeKind::kFallthrough;
+    graph.edges.push_back({{i}, target, kind, 0});
+    graph.values.push_back({PhiDefinition{target}, ValueKinds::Language(), {}});
+    Append(graph, {ValueId{i+2}, OperandRole::kPhiInput, ReadPurpose::kOperand,
+        ValueId{i+1}, IncomingKey{EdgeId{i}}});
+  }
+  if (catch_entry) graph.phases[last.value].phase = ExceptionPhase::kCatch;
+  graph.edges.push_back({last, anchor, FlowEdgeKind::kTaken, 0});
+  Append(graph, {root, OperandRole::kPhiInput, ReadPurpose::kOperand, next,
+      IncomingKey{EdgeId{length+1}}});
+  if (bypass) graph.edges.push_back({entry, {2}, FlowEdgeKind::kTaken, 1});
+  std::vector<std::uint32_t> offsets(graph.blocks.size()+1);
+  std::vector<BlockId> successors;
+  for (std::uint32_t i = 0; i < graph.blocks.size(); ++i) {
+    if (i == entry.value && bypass) successors.push_back({2});
+    successors.push_back({i == last.value ? anchor.value : i+1});
+    offsets[i+1] = static_cast<std::uint32_t>(successors.size());
+  }
+  const auto order = std::get<DominatorTree>(BuildDominators({offsets, successors}));
+  // Independent of storage projection, all the original value equations in
+  // the chain have one root. With a bypass, dominance must still refuse reuse.
+  const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(graph)).canonical;
+  test::Check(identities[root.value] == root && identities.back() == root);
+  std::vector<ForOfUseDisposition> uses(graph.uses.size());
+  for (std::size_t i = 0; i < graph.uses.size(); ++i)
+    uses[i].implicit_close = std::get<ValueId>(graph.uses[i].owner) != root;
+  TreeCheckBudget budget({});
+  const auto aliases = IndexNativePhiAliases(graph, identities, order, budget, uses);
+  if (bypass) test::Check(aliases.empty());
+  else {
+    test::Check(aliases.size() == graph.values.size());
+    for (std::size_t v = root.value+1; v < aliases.size(); ++v) test::Check(aliases[v] == root);
+  }
+  return budget.Work();
+}
 ValueProgram ReadAndCatch(std::uint32_t count) {
   ValueProgram graph;
   graph.blocks = {{{0}, 1, {0}, 2}, {{1}, 0, {2}, 1},
@@ -796,6 +845,13 @@ int main(int argc, char** argv) {
   MixedPlacements();
   ProjectedLoopCopies();
   NativePhiAliasActivation();
+  NativePhiAliasChain(3, true, true);
+  std::uint64_t previous_activation = 0;
+  for (const auto length : {200U, 201U, 400U, 800U}) {
+    const auto work = NativePhiAliasChain(length, false, true);
+    if (previous_activation) test::Check(work < previous_activation * 3);
+    previous_activation = work;
+  }
   std::uint64_t prior = 0;
   for (const std::uint32_t count : {0U, 1U, 200U, 201U, 400U, 800U}) {
     const auto work = SnapshotContents(count);

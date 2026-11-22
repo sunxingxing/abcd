@@ -77,7 +77,8 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
         if (SourcePhiAlias(graph, identities, result.copies[i].destination, result.native_phi_aliases)) {
           result.projection[i] = PhiCopyUse::kIdentity; continue;
         }
-        effective.push_back(result.copies[i]); expression_input = result.inputs[i];
+        effective.push_back(ScheduledPhiCopy(result.copies[i], result.native_phi_aliases));
+        expression_input = result.inputs[i];
       }
       if (effective.size() != 1) expression_input.reset();
       auto built = BuildEdgeCopies(effective, budget.Remaining());

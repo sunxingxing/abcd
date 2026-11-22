@@ -16075,3 +16075,44 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   phi 的下游需求与完成端口的归属。证据见 `build/review/cm-dist-cloud-stages/`
   的 `trace-placement.log`、`trace-orphan-phi.log`、`recheck-baseline.log`、`confirmed-ctest.log`、
   `final-compiled-sources.log`、`probe-behavior.log` 和 `final-2500-comparison.json`。
+
+## CMDistCloud 关闭合流的循环内绑定复用（2026-11-23）
+
+1. **根因是否共用。** 方法 5134437 的原始 PC 7036 保留复制进入关闭内部
+   合流 152，经关闭出口进入普通合流 166，最后在 PC 8348 被条件判断读取。
+   合流 152、139、Catch 合流 230 和纯复制都传递外部普通合流 127。
+   之前的 `IndexNativePhiAliases` 只接受函数调用中至多执行一次的合流根。
+   第 1,643 条曾为隐式关闭与 Catch 接入同一证明，本次补上每次循环激活
+   可复用同一绑定的情况。
+2. **哪里还会触发。** 自然循环、异常重入、多个关闭入边以及内部 Catch 后
+   再合流都需证明每条边携带当前激活的值。SDK API 12/18、O0/O2 的 28 个
+   变体覆盖 `break`、`return`、条件、`finally`、闭包、`switch` 和多处
+   退出。四个 O2 变体由拒绝变为完整，16 个完整变体通过 5,760 次 Node
+   对照，包括 1,440 次新恢复行为。两个此前完整的 `return` 变体减少了
+   冗余异常暂存，行为与原始源码一致。另 12 个变体仍在各自既有阶段拒绝。
+3. **哪些前提下可直接复用。** 传输链的每个合流或纯复制定义须由普通合流根
+   严格支配，且每个输入携带同一根的当前激活。原始 SSA 可用性证明定义支配
+   其所有用点，包括合流的入边。若根再次执行，任何到下游用点的路径都须
+   重新经过对应的传输定义。绕过定义、缺少输入、根只有协议存储的对照保留
+   独立绑定。200、201、400、800 节点的连续传输链验证工作量比例。
+4. **是否由同一机制覆盖。** `IndexNativePhiAliases` 继续发布共用的绑定映射，
+   先消费既有身份、支配与 CFG 循环证明，再对可重复执行的根按用点传播拒绝。
+   全部值和用点只索引一次，每个失败值至多入队一次。并行复制用锚点的实际
+   读位置排程，以保留同一条边上覆盖写入之前的旧值。原始合流输入和异常
+   归属仍由独立验证核对，只有执行计划采用映射。
+
+- 重建 `abc_structure`、`abc_semantic`。异常复制、结果暂存、phi 复制三项
+  定向 CTest 通过，新的循环传输链断言在链接 `aad16484` 的别名分析时失败。
+  固定实编译套件 49/49。方法 5134437 的树草稿通过构建及语义校验，包含
+  159 条树语句和 2,856 个原操作归属。
+- 前 2,500 条为 2,480 条完整、9 条仅结构、1 条部分和 10 条拒绝。仅第
+  2,204 条的首个失败位置变化，7,443 份既有产物逐字节一致，421 份 mjs
+  通过语法检查。两段耗时分别为 129.07 秒和 40.97 秒，峰值 RSS 分别为
+  261,292,032 和 233,357,312 字节。
+- 同一记录接下来报告另一异步方法 `requestRpc`（5134321）在求值阶段的
+  `kResourceLimit`。读取阶段成功准备了相位体，下一步定位求值哪个分配或
+  保留状态触发限额。验证产物在 `build/review/cm-dist-cloud-phi/`，包括
+  `trace-dominance.log`、`trace-verified-draft.log`、`sdk-probes.jsonl`、
+  `sdk-behavior.log`、`direct-ctest.log`、`baseline-test.log`、
+  `final-compiled-sources.log`、`final-2500-comparison.json`、`method-memory.log`
+  和 `memory-performance.log`。
