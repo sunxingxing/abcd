@@ -78,10 +78,12 @@ void VerifyControlSkeleton(ControlGraphView graph, std::span<const ControlId> en
 [[nodiscard]] ControlPlan BuildLoopControl(ControlGraphView graph,
     std::span<const ScopedControlEntry> entries, ControlLoopLayout loops, ControlQuota& quota,
     ControlFallback fallback = ControlFallback::kNone,
-    std::span<const NestedForwardTransfer> transfers = {});
+    std::span<const NestedForwardTransfer> transfers = {},
+    std::span<const LoopExitConstraint> constraints = {});
 void VerifyLoopForwardControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota,
-    std::span<const NestedForwardTransfer> transfers = {});
+    std::span<const NestedForwardTransfer> transfers = {},
+    std::span<const LoopExitConstraint> constraints = {});
 void VerifyControlRegions(ControlGraphView graph, std::span<const ControlNodeId> entries,
     const ControlPlan& plan, ControlQuota& quota);
 void VerifyControlRegions(ControlGraphView graph, std::span<const ScopedControlEntry> entries,

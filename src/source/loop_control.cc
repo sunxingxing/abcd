@@ -15,8 +15,10 @@ struct LoopVisit { LoopId loop; bool leave; };
 class LoopControlBuilder {
  public:
   LoopControlBuilder(ControlGraphView graph, std::span<const ScopedControlEntry> roots,
-      ControlLoopLayout forest, ControlQuota& quota, std::span<const NestedForwardTransfer> transfers = {})
-      : graph_(graph), roots_(roots), forest_(std::move(forest)), quota_(quota), transfers_(transfers) {}
+      ControlLoopLayout forest, ControlQuota& quota, std::span<const NestedForwardTransfer> transfers = {},
+      std::span<const LoopExitConstraint> constraints = {})
+      : graph_(graph), roots_(roots), forest_(std::move(forest)), quota_(quota), transfers_(transfers),
+        constraints_(constraints) {}
   ControlPlan Build(bool forward = false, std::span<const std::optional<LoopId>> backedges = {},
                     ControlFallback fallback = ControlFallback::kNone) {
     forward = forward || !transfers_.empty();
@@ -107,17 +109,16 @@ class LoopControlBuilder {
     IndexLoops();
     try { Exits(); }
     catch (Error error) {
-      if (error != Error::kLoopExits || backedges.empty()) throw;
-      if (NestExitLoops(backedges)) {
+      if (error != Error::kLoopExits) throw;
+      if (!backedges.empty() && NestExitLoops(backedges)) {
         quota_.Work(heads_.size());
         std::fill(heads_.begin(), heads_.end(), std::nullopt);
         IndexLoops();
       }
-      // Natural nesting can already be correct while different exits of a
-      // child still converge at a continuation in its parent.
+      // Natural and projected loops share the same proof of exit prefix ownership.
       quota_.Work(exits_.size());
       std::fill(exits_.begin(), exits_.end(), std::nullopt);
-      ExtendNestedExits();
+      ConvergeExits();
       std::vector<std::uint8_t> conflicts;
       quota_.Size(conflicts, exits_.size());
       Exits(conflicts);
@@ -126,12 +127,13 @@ class LoopControlBuilder {
         return conflict != 0;
       });
       if (needs_nesting) {
-        Require(NestDominatedExitLoops(conflicts), Error::kLoopExits);
+        // A projected exception scope has fixed lexical nesting.
+        Require(!backedges.empty() && NestDominatedExitLoops(conflicts), Error::kLoopExits);
         quota_.Work(heads_.size() + exits_.size());
         std::fill(heads_.begin(), heads_.end(), std::nullopt);
         std::fill(exits_.begin(), exits_.end(), std::nullopt);
         IndexLoops();
-        ExtendNestedExits();
+        ConvergeExits();
         Exits();
       }
     }
@@ -367,7 +369,7 @@ class LoopControlBuilder {
     }
     return changed;
   }
-  void ExtendNestedExits() {
+  void ConvergeExits() {
     std::vector<std::optional<EnclosingLoopExit>> enclosing_exits;
     quota_.Size(enclosing_exits, graph_.ArcCount());
     for (std::uint32_t e = 0; e < graph_.ArcCount(); ++e) {
@@ -388,7 +390,7 @@ class LoopControlBuilder {
       quota_.Work();
       entries[i] = roots_[i].node;
     }
-    ExtendLoopExitCorridors(graph_, entries, forest_, quota_, {}, enclosing_exits);
+    ExtendLoopExitCorridors(graph_, entries, forest_, quota_, constraints_, enclosing_exits);
   }
   void Exit(LoopId loop, ControlNodeId target, std::span<std::uint8_t> conflicts) {
     auto& exit = exits_[loop.value];
@@ -512,6 +514,7 @@ class LoopControlBuilder {
   ControlLoopLayout forest_;
   ControlQuota& quota_;
   std::span<const NestedForwardTransfer> transfers_;
+  std::span<const LoopExitConstraint> constraints_;
   std::vector<ControlVertex> vertices_;
   std::vector<ControlLink> links_;
   std::vector<LoopInterval> intervals_;
@@ -563,17 +566,17 @@ ControlPlan BuildLoopControl(ControlGraphView graph,
 }
 ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, ControlQuota& quota, ControlFallback fallback,
-    std::span<const NestedForwardTransfer> transfers) {
+    std::span<const NestedForwardTransfer> transfers, std::span<const LoopExitConstraint> constraints) {
   Require(loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
   quota.Admit(1, sizeof(LoopControlBuilder));
-  return LoopControlBuilder(graph, entries, std::move(loops), quota, transfers).Build(false, {}, fallback);
+  return LoopControlBuilder(graph, entries, std::move(loops), quota, transfers, constraints).Build(false, {}, fallback);
 }
 void VerifyLoopForwardControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota,
-    std::span<const NestedForwardTransfer> transfers) {
+    std::span<const NestedForwardTransfer> transfers, std::span<const LoopExitConstraint> constraints) {
   Require(loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
   quota.Admit(1, sizeof(LoopControlBuilder));
-  LoopControlBuilder(graph, entries, std::move(loops), quota, transfers).Verify(plan, {});
+  LoopControlBuilder(graph, entries, std::move(loops), quota, transfers, constraints).Verify(plan, {});
 }
 ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph, ControlQuota& quota) {
   Require(graph.phases.empty(), Error::kInvalidGraph);

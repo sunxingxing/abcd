@@ -101,10 +101,11 @@ class Composition {
       quota_.Work(); Require(loop.header.value < t_.blocks.size());
     }
     t_.loops = {std::move(forest.loops), std::move(forest.owners)};
-    const auto cuts = t_.mapping.continuations ? IteratorContinuationConstraints(
-        graph_, t_.mapping, *t_.mapping.continuations, quota_) : std::vector<LoopExitConstraint>{};
+    // Both endpoints are real phases, whose node IDs survive compaction.
+    if (t_.mapping.continuations) t_.loop_exit_constraints = IteratorContinuationConstraints(
+        graph_, t_.mapping, *t_.mapping.continuations, quota_);
     ExtendLoopExitCorridors(ControlGraphView{ControlProjection{
-        graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots, t_.loops, quota_, cuts);
+        graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots, t_.loops, quota_, t_.loop_exit_constraints);
     t_.loops.owners.resize(t_.blocks.size());
   }
   void Inherit() {
