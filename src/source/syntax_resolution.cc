@@ -141,14 +141,14 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
       if (op.life != analysis::ValueLife::kLive) continue;
       const auto* rest = std::get_if<analysis::ValueRestArguments>(&op.operation);
       if (!rest) continue;
-      Require(!rest_argument && rest->first_argument == context.Length() &&
-          static_cast<std::uint32_t>(rest->first_argument) + 1 == frame.parameters, Error::kParameters);
       rest_argument = rest->first_argument;
+      break;
     }
     if (rest_argument) {
       // Hoist only an allocation owned by this argument frame. CFG effects
       // and SSA origins establish this; compiler copy order and local numbers
       // do not define native rest. Independent arrays/scalar slots stay distinct.
+      // The ABI verifies source length after default initializers are attached.
       RestOwnershipFailure location;
       const auto ownership =
           ProveRestOwnership(graph, body, frame, *rest_argument, {bytes, work},

@@ -1,4 +1,5 @@
 #include "original_flow.h"
+#include "parameter_recovery.h"
 #include "phased_parameter_defaults.h"
 #include "recovery_flow.h"
 
@@ -284,31 +285,7 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
        flow.original->phased_defaults == tree.phased_defaults &&
        flow.parameter_defaults.size() ==
            c.defaults.size() + (c.length_marker ? 1 : 0));
-  std::vector<std::optional<FlowPoint>> commits, starts;
-  std::vector<std::optional<std::uint32_t>> ordinals;
-  q.Array(commits, tree.parameters.size());
-  q.Array(starts, tree.parameters.size());
-  q.Array(ordinals, tree.symbols.size());
-  for (std::uint32_t i = 0; i < tree.parameters.size(); ++i) {
-    q.Step();
-    const auto symbol = tree.parameters[i].symbol;
-    Need(symbol.value < ordinals.size() && !ordinals[symbol.value]);
-    ordinals[symbol.value] = i;
-  }
-  for (const auto& definition : flow.definitions) {
-    q.Step();
-    if (definition.kind != FlowDefinitionKind::kParameter) continue;
-    Need(definition.binding.value < ordinals.size() &&
-         ordinals[definition.binding.value]);
-    const auto i = *ordinals[definition.binding.value];
-    Need(!commits[i]);
-    commits[i] = starts[i] = definition.point;
-  }
-  for (const auto& port : flow.parameter_defaults) {
-    q.Step();
-    Need(port.parameter.value < starts.size());
-    starts[port.parameter.value] = port.argument;
-  }
+  const auto boundaries = IndexParameterFlow(tree, flow, q);
   const auto edges =
       [&](FlowPoint from,
           std::initializer_list<std::pair<FlowPoint, FlowCompletion>>
@@ -352,10 +329,10 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
                             FlowCompletion::kTaken}});
     edges(ports.provided, {{ports.initialized, FlowCompletion::kNormal}});
     edges(ports.missing, {{ports.initialized, FlowCompletion::kNormal}});
-    Need(commits[ordinal] == ports.initialized);
+    Need(boundaries[ordinal].commit == ports.initialized);
     if (ordinal) {
-      Need(commits[ordinal - 1].has_value());
-      edges(*commits[ordinal - 1], {{ports.argument, FlowCompletion::kNormal}});
+      Need(boundaries[ordinal - 1].commit.has_value());
+      edges(*boundaries[ordinal - 1].commit, {{ports.argument, FlowCompletion::kNormal}});
     } else {
       auto point = flow.entry;
       for (std::size_t visited = 0; point != ports.argument; ++visited) {
@@ -375,10 +352,10 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
         point = next.to;
       }
     }
-    if (ordinal + 1 < starts.size()) {
-      Need(starts[ordinal + 1].has_value());
+    if (ordinal + 1 < boundaries.size()) {
+      Need(boundaries[ordinal + 1].start.has_value());
       edges(ports.initialized,
-            {{*starts[ordinal + 1], FlowCompletion::kNormal}});
+            {{*boundaries[ordinal + 1].start, FlowCompletion::kNormal}});
     } else {
       Need(tree.body.value < flow.statements.size());
       edges(ports.initialized,

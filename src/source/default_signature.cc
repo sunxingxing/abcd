@@ -64,7 +64,7 @@ std::variant<DefaultSignatureProof, DefaultSignatureError> BuildDefaultSignature
                                    checked.Bytes(), checked.Work()};
     }
     for (const auto& parameter : tree.parameters) {
-      checked.Step(); Require(!parameter.initializer && !parameter.rest, Error::kParameter);
+      checked.Step(); Require(!parameter.initializer, Error::kParameter);
     }
     std::optional<SymbolId> captured_symbol;
     if (const auto* binding = body.Capture()) {
@@ -112,7 +112,8 @@ std::variant<DefaultSignatureProof, DefaultSignatureError> BuildDefaultSignature
     Grow(tree.signature, body.Signature().Operations().size(), checked);
     for (const auto& candidate : body.Signature().Defaults()) {
       checked.Step();
-      Require(candidate.parameter < tree.parameters.size() && candidate.initializer.value < graph.ops.size(),
+      Require(candidate.parameter < tree.parameters.size() &&
+          !tree.parameters[candidate.parameter].rest && candidate.initializer.value < graph.ops.size(),
               Error::kParameter);
       const auto origin = graph.ops[candidate.initializer.value].origin;
       const ExprId expression{static_cast<std::uint32_t>(tree.expressions.size())};

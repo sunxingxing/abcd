@@ -11,6 +11,72 @@ template<class E> void Failure(E error, E resource, E work) {
   throw error==resource?TreeStructureError::kResourceLimit:error==work?TreeStructureError::kWorkLimit:kInvalid;
 }
 }
+std::vector<ParameterFlowBoundary> IndexParameterFlow(
+    const FunctionTree& tree, const RecoveryFlow& flow, TreeCheckBudget& budget) {
+  std::vector<std::optional<std::uint32_t>> ordinals;
+  std::vector<ParameterFlowBoundary> boundaries;
+  budget.Array(ordinals, tree.symbols.size());
+  budget.Array(boundaries, tree.parameters.size());
+  for (std::uint32_t i = 0; i < tree.parameters.size(); ++i) {
+    budget.Step();
+    const auto symbol = tree.parameters[i].symbol;
+    Require(symbol.value < ordinals.size() && !ordinals[symbol.value]);
+    ordinals[symbol.value] = i;
+  }
+  for (const auto& definition : flow.definitions) {
+    budget.Step();
+    const bool rest = definition.kind == FlowDefinitionKind::kRestParameter;
+    if (!rest && definition.kind != FlowDefinitionKind::kParameter) continue;
+    Require(definition.binding.value < ordinals.size() && ordinals[definition.binding.value]);
+    const auto i = *ordinals[definition.binding.value];
+    auto& boundary = boundaries[i];
+    Require(!boundary.commit && rest == tree.parameters[i].rest);
+    boundary.commit = definition.point;
+    if (!rest && !tree.parameters[i].initializer) boundary.start = definition.point;
+  }
+  for (const auto& port : flow.parameter_defaults) {
+    budget.Step();
+    Require(port.parameter.value < boundaries.size());
+    auto& boundary = boundaries[port.parameter.value];
+    const auto& parameter = tree.parameters[port.parameter.value];
+    Require(!boundary.start && boundary.commit == port.initialized &&
+        !parameter.rest && parameter.initializer == port.initializer);
+    boundary.start = port.argument;
+  }
+  for (const auto& port : flow.invocation_values) {
+    budget.Step();
+    Require(port.parameter.value < boundaries.size() &&
+        port.definition.value < flow.definitions.size() && port.creation.value < flow.events.size());
+    auto& boundary = boundaries[port.parameter.value];
+    const auto& parameter = tree.parameters[port.parameter.value];
+    const auto& definition = flow.definitions[port.definition.value];
+    const auto& creation = flow.events[port.creation.value];
+    Require(!boundary.start && parameter.rest && !parameter.initializer &&
+        definition.kind == FlowDefinitionKind::kRestParameter &&
+        definition.binding == parameter.symbol && boundary.commit == definition.point &&
+        creation.kind == FlowEventKind::kEvaluation && creation.entry_evaluation &&
+        !creation.owner && !creation.definition && creation.effects);
+    bool normal = false;
+    bool thrown = false;
+    for (auto at = creation.outgoing; at;) {
+      budget.Step();
+      Require(*at < flow.edges.size());
+      const auto& edge = flow.edges[*at];
+      Require(edge.from == port.creation);
+      if (edge.completion == FlowCompletion::kNormal) {
+        Require(!normal && edge.to == definition.point);
+        normal = true;
+      } else {
+        Require(!thrown && edge.completion == FlowCompletion::kThrow && edge.to == flow.terminal);
+        thrown = true;
+      }
+      at = edge.outgoing;
+    }
+    Require(normal && thrown == (creation.effects->exceptional == analysis::ExceptionalCompletion::kMayThrow));
+    boundary.start = port.creation;
+  }
+  return boundaries;
+}
 void VerifyParameterDefaultInput(const FunctionTree& tree,
     const OriginalParameterDefaults& source, TreeCheckBudget& budget) {
   Require(source.input && source.formal_count==tree.parameters.size());
@@ -154,16 +220,7 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
     // A source alias never proves distinct original cell identities.
     Require(!binding_cells[binding.binding.value]);binding_cells[binding.binding.value]=&binding;
   }
-  std::vector<std::optional<FlowPoint>> commits,starts;
-  budget.Array(commits,tree.parameters.size());budget.Array(starts,tree.parameters.size());
-  std::vector<std::optional<std::uint32_t>> ordinals;budget.Array(ordinals,tree.symbols.size());
-  for(std::uint32_t i=0;i<tree.parameters.size();++i){budget.Step();Require(tree.parameters[i].symbol.value<ordinals.size());Require(!ordinals[tree.parameters[i].symbol.value]);ordinals[tree.parameters[i].symbol.value]=i;}
-  for(const auto& definition:flow.definitions) {
-    budget.Step();if(definition.kind!=FlowDefinitionKind::kParameter)continue;
-    Require(definition.binding.value<ordinals.size()&&ordinals[definition.binding.value]);const auto i=*ordinals[definition.binding.value];
-    Require(!commits[i]);commits[i]=starts[i]=definition.point;
-  }
-  for(const auto& port:flow.parameter_defaults){budget.Step();Require(port.parameter.value<starts.size());starts[port.parameter.value]=port.argument;}
+  const auto boundaries = IndexParameterFlow(tree, flow, budget);
   // Exact outgoing sets prove branch exclusivity, no extra commits, and that
   // the missing-path read cannot enter a body handler. Use graph adjacency.
   const auto edges=[&](FlowPoint from,std::initializer_list<std::pair<FlowPoint,FlowCompletion>> expected) {
@@ -213,15 +270,15 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
     Require(port.initialized.value<flow.events.size()&&flow.events[port.initialized.value].definition.has_value());
     const auto definition=*flow.events[port.initialized.value].definition;
     Require(definition.value<flow.definitions.size()&&flow.definitions[definition.value].binding==input.parameter&&flow.definitions[definition.value].kind==FlowDefinitionKind::kParameter);
-    Require(commits[port.parameter.value]==port.initialized);
+    Require(boundaries[port.parameter.value].commit==port.initialized);
     for(auto point:{port.argument,port.decision,port.provided,port.missing}) {
       Require(point.value<flow.events.size());const auto& e=flow.events[point.value];
       Require(e.kind==FlowEventKind::kControl&&!e.read&&!e.definition&&!e.expression&&!e.effects);
     }
     const auto ordinal=port.parameter.value;
-    if(ordinal){Require(commits[ordinal-1].has_value());edges(*commits[ordinal-1],{{port.argument,FlowCompletion::kNormal}});}
+    if(ordinal){Require(boundaries[ordinal-1].commit.has_value());edges(*boundaries[ordinal-1].commit,{{port.argument,FlowCompletion::kNormal}});}
     else edges(flow.entry,{{port.argument,FlowCompletion::kNormal}});
-    if(ordinal+1<starts.size()){Require(starts[ordinal+1].has_value());edges(port.initialized,{{*starts[ordinal+1],FlowCompletion::kNormal}});}
+    if(ordinal+1<boundaries.size()){Require(boundaries[ordinal+1].start.has_value());edges(port.initialized,{{*boundaries[ordinal+1].start,FlowCompletion::kNormal}});}
     else edges(port.initialized,{{flow.statements[tree.body.value],FlowCompletion::kNormal}});
     edges(port.argument,{{port.decision,FlowCompletion::kNormal}});
     edges(port.decision,{{port.provided,FlowCompletion::kNotTaken},{flow.expressions[input.initializer.value],FlowCompletion::kTaken}});

@@ -476,8 +476,14 @@ class FlowBuilder {
     VerifyForOfRecovery(tree_,result,budget_);
     VerifyProtocolForwardingRecovery(tree_,result,budget_);
     result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_);
-    BuildParameterExpressionPorts(tree_, result, budget_);
-    VerifyParameterDefaultFlow(tree_,result,budget_);
+    // The expression port builder already runs the same check and publishes
+    // its result for this flow. The verifier remains available for edits.
+    RequireTree(!tree_.parameter_expressions || !tree_.phased_defaults,
+                Error::kOwnership);
+    if (tree_.parameter_expressions)
+      BuildParameterExpressionPorts(tree_, result, budget_);
+    else
+      VerifyParameterDefaultFlow(tree_, result, budget_);
     VerifyClassInitializationRecovery(tree_, result, budget_);
     IndexOriginalEvaluationDemand(result,budget_);
     result.allocated_bytes=budget_.Bytes();

@@ -82,15 +82,16 @@ class AbiBuilder {
     Array(formals_, tree_.symbols.size());
     result_.length = length;
     std::uint32_t source_length = frame_.parameters;
+    bool has_defaults = false;
+    bool has_rest = false;
     for (std::size_t i = 0; i < tree_.parameters.size(); ++i) {
       Step();
       const auto& parameter = tree_.parameters[i];
       Require(parameter.symbol.value < formals_.size(), Error::kParameter);
       if (parameter.rest) {
-        Require(i + 1 == tree_.parameters.size() && !parameter.initializer &&
-            result_.layout == ParameterLayout::kSimple, Error::kParameter);
-        result_.layout = ParameterLayout::kRest;
-        source_length = static_cast<std::uint32_t>(i);
+        Require(i + 1 == tree_.parameters.size() && !parameter.initializer, Error::kParameter);
+        if (!has_defaults) source_length = static_cast<std::uint32_t>(i);
+        has_rest = true;
       }
       if (parameter.initializer) {
         Require(parameter.initializer->value < tree_.expressions.size(), Error::kParameter);
@@ -107,14 +108,18 @@ class AbiBuilder {
                  tree_.symbols[captured->symbol.value].kind ==
                      BindingKind::kCapture),
             Error::kParameter);
-        if (result_.layout == ParameterLayout::kSimple) source_length = static_cast<std::uint32_t>(i);
-        result_.layout = ParameterLayout::kLiteralDefaults;
+        if (!has_defaults) source_length = static_cast<std::uint32_t>(i);
+        has_defaults = true;
       }
       Require(!formals_[parameter.symbol.value] &&
           tree_.symbols[parameter.symbol.value].kind == BindingKind::kParameter, Error::kParameter);
       formals_[parameter.symbol.value] = static_cast<std::uint32_t>(i);
       result_.parameters[i].symbol = parameter.symbol;
     }
+    if (has_rest)
+      result_.layout = has_defaults ? ParameterLayout::kDefaultsAndRest : ParameterLayout::kRest;
+    else if (has_defaults)
+      result_.layout = ParameterLayout::kLiteralDefaults;
     Require(tree_.ImplicitConstructor() ? (tree_.callable == CallableKind::kDerivedConstructor && length == 0) :
         length == source_length, Error::kLength);
     // SSA uses carry already-simplified entry identities. Do not count removed
@@ -218,7 +223,7 @@ class AbiBuilder {
       }
       if (op.life == analysis::ValueLife::kLive)
         if (const auto* rest = std::get_if<analysis::ValueRestArguments>(&op.operation)) {
-          Require(!invocation_rest && result_.layout == ParameterLayout::kRest &&
+          Require(!invocation_rest && has_rest &&
               rest->first_argument + 1U == tree_.parameters.size() && op.use_count == 0, Error::kParameter);
           Increment(rest_reads);
         }

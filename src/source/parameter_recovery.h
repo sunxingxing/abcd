@@ -3,6 +3,13 @@
 #include "default_signature.h"
 #include "recovery_flow.h"
 namespace abcd::source {
+struct ParameterFlowBoundary {
+  std::optional<FlowPoint> start, commit;
+};
+// A formal can start with an argument test, an invocation allocation, or its
+// binding commit. All default checks use the same invocation boundaries.
+std::vector<ParameterFlowBoundary> IndexParameterFlow(
+    const FunctionTree&, const RecoveryFlow&, TreeCheckBudget&);
 std::variant<DefaultSignatureProof, DefaultSignatureError> RetainParameterDefaults(
     const DefaultBody&, const FunctionTree&, TreeFlow&, const DefaultSignatureContext&,
     analysis::SemanticBudget);
