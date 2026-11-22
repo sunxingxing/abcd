@@ -51,12 +51,13 @@ inline analysis::DominatorTree CheckPhiFlow(const analysis::ValueProgram& graph,
   if (error == analysis::ValueAvailabilityError::kWorkLimit) throw PhiCopyError::kWorkLimit;
   throw PhiCopyError::kFlow;
 }
-inline std::vector<std::optional<analysis::ValueId>> CatchPhiAliases(
+inline std::vector<std::optional<analysis::ValueId>> NativePhiAliases(
     const analysis::ValueProgram& graph, std::span<const analysis::ValueId> identities,
-    const analysis::DominatorTree& dominators, CopyBudget& budget) {
+    const analysis::DominatorTree& dominators, CopyBudget& budget,
+    std::span<const ForOfUseDisposition> for_of) {
   TreeCheckBudget checked(budget.Remaining());
   try {
-    auto aliases = IndexCatchPhiAliases(graph, identities, dominators, checked);
+    auto aliases = IndexNativePhiAliases(graph, identities, dominators, checked, for_of);
     budget.Step(checked.Work()); budget.Admit(checked.Bytes(), 1);
     return aliases;
   } catch (TreeStructureError error) {

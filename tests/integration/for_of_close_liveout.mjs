@@ -14,8 +14,13 @@ const bodies = {
   'continue-throw': 'if (!choose(item)) continue; result = transform(item); throw result;',
   'loop-carried': 'if (choose(item)) { result = transform(item); continue; } return result;',
 };
+const stableInitializers = {
+  'stable-break': 'let result = choose(null) ? transform(null) : null;',
+  'stable-split-break': 'let result; if (choose(null)) result = transform(null); else result = transform(0);',
+};
+for (const name of Object.keys(stableInitializers)) bodies[name] = 'if (!choose(item)) continue; break;';
 
-function trace(run, selected, failure) {
+function trace(run, selected, failure, initialize) {
   const events = [];
   const step = name => {
     events.push(name);
@@ -40,19 +45,26 @@ function trace(run, selected, failure) {
       },
     };
   }};
-  const result = run(iterable, item => { step(`choose ${item}`); return item === selected; },
-    item => { step(`transform ${item}`); return `saved ${item}`; },
-    error => events.push(['caught', error]));
-  return {events, result};
+  try {
+    const result = run(iterable, item => { step(`choose ${item}`); return item === null ? initialize : item === selected; },
+      item => { step(`transform ${item}`); return `saved ${item}`; },
+      error => events.push(['caught', error]));
+    return {events, result};
+  } catch (thrown) {
+    assert.equal(thrown, failure);
+    return {events, thrown};
+  }
 }
 
+let stableComparisons = 0;
 try {
   for (const [name, body] of Object.entries(bodies)) {
+    const initial = stableInitializers[name];
     for (const readsSavedValue of [false, true]) {
       const observed = readsSavedValue ? 'result' : 'error';
       const source = `export class Probe {
         static run(iterable, choose, transform, report) {
-          let result = null;
+          ${initial ?? 'let result = null;'}
           try { for (const item of iterable) { ${body} } }
           catch (error) { report(error); return ${observed}; }
           return result;
@@ -72,11 +84,18 @@ try {
         const record = manifest.records.find(entry => entry.source_status !== 2);
         if (record.source_complete) {
           const {Probe} = await import(pathToFileURL(join(output, record.source)));
-          for (const selected of [-1, 1, 2])
-            for (const failure of [null, 'acquire', 'read next', 'next 0', 'next 1',
-              'done 1', 'value 2', 'transform 1', 'read return', 'close'])
-              assert.deepEqual(trace(Probe.run, selected, failure), trace(expected, selected, failure), label);
+          const failures = [null, 'acquire', 'read next', 'next 0', 'next 1',
+            'done 1', 'value 2', 'transform 1', 'read return', 'close'];
+          if (initial) failures.push('choose null', 'transform null', 'transform 0');
+          for (const initialize of initial ? [false, true] : [false])
+            for (const selected of [-1, 1, 2])
+              for (const failure of failures) {
+                assert.deepEqual(trace(Probe.run, selected, failure, initialize),
+                  trace(expected, selected, failure, initialize), label);
+                if (initial) ++stableComparisons;
+              }
         } else {
+          assert.ok(!initial, `${label} ${JSON.stringify(record.source_failure)}`);
           // A retained value must get past copy planning. If native exception
           // staging still refuses, report the original unplaced throw edge.
           assert.ok(readsSavedValue, `${label} ${JSON.stringify(record.source_failure)}`);
@@ -94,6 +113,7 @@ try {
       }
     }
   }
+  console.log(`${stableComparisons} comparisons of stable bindings across native close`);
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

@@ -57,9 +57,9 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
     budget.Reserve(result.bundles, bundles);
     std::size_t schedule_bytes = 0;
     const auto identities = PhiIdentities(graph,budget);
-    // Native iteration can absorb a transparent catch. A catch whose value
-    // is already available in an ordinary binding needs no hidden write.
-    if (!for_of.empty()) result.catch_aliases = CatchPhiAliases(graph, identities, dominators, budget);
+    // Native iteration can absorb ordinary close phases and transparent
+    // catches. A proved ordinary binding needs no additional hidden write.
+    if (!for_of.empty()) result.native_phi_aliases = NativePhiAliases(graph, identities, dominators, budget, for_of);
     budget.Array(result.projection,count);
     std::vector<ParallelCopy> effective; budget.Reserve(effective,count);
     for (std::size_t first = 0; first < count;) {
@@ -74,7 +74,7 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
         if (for_in && for_in->uses[result.inputs[i].value]) {
           result.projection[i] = PhiCopyUse::kForInProtocol; continue;
         }
-        if (SourcePhiAlias(graph, identities, result.copies[i].destination, result.catch_aliases)) {
+        if (SourcePhiAlias(graph, identities, result.copies[i].destination, result.native_phi_aliases)) {
           result.projection[i] = PhiCopyUse::kIdentity; continue;
         }
         effective.push_back(result.copies[i]); expression_input = result.inputs[i];
@@ -94,7 +94,7 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
     result.allocated_bytes = sizeof(result) + schedule_bytes +
         (result.inputs.capacity() + result.for_in_inputs.capacity()+result.for_of_inputs.capacity()) * sizeof(analysis::UseId) + result.copies.capacity() * sizeof(ParallelCopy) +
         result.projection.capacity() * sizeof(PhiCopyUse) +
-        result.catch_aliases.capacity() * sizeof(std::optional<analysis::ValueId>) +
+        result.native_phi_aliases.capacity() * sizeof(std::optional<analysis::ValueId>) +
         result.bundles.capacity() * sizeof(PhiBundle);
     result.work = budget.Work();
     return result;
