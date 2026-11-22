@@ -69,14 +69,18 @@ class LoopControlBuilder {
   // Re-derive projection semantics from immutable CFG/loop analyses, then
   // check the published mapping before independent lexical/arc verification.
   // Never certify a candidate by rerunning its layout builder.
+  void VerifyStructured(const ControlPlan& plan) {
+    ResolveLoopExits({});
+    CheckLoopMapping(plan);
+    VerifyControlRegions(graph_, roots_, plan, quota_);
+  }
   void Verify(const ControlPlan& plan, std::span<const std::optional<LoopId>> backedges) {
     ResolveLoopExits(backedges);
     Units(true);
     Require(plan.view==graph_.Kind() && plan.forward_regions && plan.forwarding.empty() && !plan.switches,Error::kInvalidGraph);
     const auto roots=ForwardEntries();
     const auto transfers = ForwardTransfers();
-    Require(plan.loops.size()==forest_.loops.size(),Error::kInvalidGraph);
-    for(std::uint32_t i=0;i<plan.loops.size();++i){quota_.Work();Require(plan.loops[i]==Loop(i,plan),Error::kInvalidGraph);}
+    CheckLoopMapping(plan);
     ControlPlan shadow;shadow.view=ControlViewKind::kProjection;shadow.revision=plan.revision;
     shadow.cfg_revision=plan.cfg_revision;shadow.entry=plan.entry;
     const auto copy=[&](auto& out,const auto& in){quota_.Size(out,in.size());quota_.Work(in.size());std::copy(in.begin(),in.end(),out.begin());};
@@ -105,6 +109,12 @@ class LoopControlBuilder {
     VerifyForwardControlView(View(),roots,shadow,quota_,transfers);
   }
  private:
+  void CheckLoopMapping(const ControlPlan& plan) {
+    Require(plan.loops.size() == forest_.loops.size(), Error::kInvalidGraph);
+    for (std::uint32_t i = 0; i < plan.loops.size(); ++i) {
+      quota_.Work(); Require(plan.loops[i] == Loop(i, plan), Error::kInvalidGraph);
+    }
+  }
   void ResolveLoopExits(std::span<const std::optional<LoopId>> backedges) {
     IndexLoops();
     try { Exits(); }
@@ -127,8 +137,7 @@ class LoopControlBuilder {
         return conflict != 0;
       });
       if (needs_nesting) {
-        // A projected exception scope has fixed lexical nesting.
-        Require(!backedges.empty() && NestDominatedExitLoops(conflicts), Error::kLoopExits);
+        Require(NestDominatedExitLoops(conflicts), Error::kLoopExits);
         quota_.Work(heads_.size() + exits_.size());
         std::fill(heads_.begin(), heads_.end(), std::nullopt);
         std::fill(exits_.begin(), exits_.end(), std::nullopt);
@@ -344,28 +353,48 @@ class LoopControlBuilder {
     // An exit-only sequence may contain several natural loops separated by
     // corridors. Original dominance excludes independent entries across the
     // whole sequence before the corridor census assigns individual blocks.
-    // Loop IDs descend in dominator preorder. Visit each header once, then
-    // require the ordinary edge and lexical checks for the proposed layout.
-    std::vector<LoopId> scopes;
-    quota_.Size(scopes, forest_.loops.size());
+    // A projected catch can remap loop IDs independently of their original
+    // dominance intervals. Visit the intervals, then check the new ownership
+    // against every original edge and scoped entry.
+    const auto count = forest_.loops.size();
+    std::vector<LoopId> scopes, order;
+    quota_.Size(scopes, count); quota_.Size(order, count);
+    for (std::uint32_t i = 0; i < count; ++i) { quota_.Work(); order[i] = {i}; }
+    std::sort(order.begin(), order.end(), [&](LoopId a, LoopId b) {
+      quota_.Work(); return forest_.loops[a.value].dominance_begin < forest_.loops[b.value].dominance_begin;
+    });
     std::size_t depth = 0;
-    bool changed = false;
-    for (std::size_t i = forest_.loops.size(); i-- > 0;) {
+    bool changed = false, reordered = false;
+    for (const auto loop : order) {
       quota_.Work();
-      const LoopId loop{static_cast<std::uint32_t>(i)};
-      auto& layout = forest_.loops[i];
+      auto& layout = forest_.loops[loop.value];
       while (depth && layout.dominance_begin >= forest_.loops[scopes[depth - 1].value].dominance_end) {
         quota_.Work();
         --depth;
       }
       if (depth) {
         const auto enclosing = scopes[depth - 1];
-        if (!Encloses(enclosing, loop) && (!layout.parent || Encloses(*layout.parent, enclosing))) {
+        if (!Encloses(enclosing, loop) && !Encloses(loop, enclosing) &&
+            (!layout.parent || Encloses(*layout.parent, enclosing))) {
           layout.parent = enclosing;
           changed = true;
+          reordered |= enclosing < loop;
         }
       }
-      if (conflicts[i]) scopes[depth++] = loop;
+      if (conflicts[loop.value]) scopes[depth++] = loop;
+    }
+    if (reordered) {
+      const auto remap = OrderLoopParents(forest_, quota_);
+      quota_.Size(ordered_roots_, roots_.size());
+      for (std::size_t i = 0; i < roots_.size(); ++i) {
+        quota_.Work();
+        ordered_roots_[i] = roots_[i];
+        if (const auto scope = roots_[i].scope) {
+          Require(scope->value < remap.size(), Error::kInvalidGraph);
+          ordered_roots_[i].scope = remap[scope->value];
+        }
+      }
+      roots_ = ordered_roots_;
     }
     return changed;
   }
@@ -511,6 +540,7 @@ class LoopControlBuilder {
   }
   ControlGraphView graph_;
   std::span<const ScopedControlEntry> roots_;
+  std::vector<ScopedControlEntry> ordered_roots_;
   ControlLoopLayout forest_;
   ControlQuota& quota_;
   std::span<const NestedForwardTransfer> transfers_;
@@ -549,6 +579,47 @@ LoopForest DiscoverLoopLayout(ControlGraphView graph, std::span<const ControlNod
 }
 }  // namespace
 
+std::vector<LoopId> OrderLoopParents(ControlLoopLayout& layout, ControlQuota& quota) {
+  const auto count = layout.loops.size();
+  std::vector<std::size_t> children;
+  std::vector<LoopId> order, remap;
+  quota.Size(children, count); quota.Size(order, count); quota.Size(remap, count);
+  for (const auto& loop : layout.loops) {
+    quota.Work();
+    if (loop.parent) {
+      Require(loop.parent->value < count, Error::kInvalidGraph);
+      ++children[loop.parent->value];
+    }
+  }
+  std::size_t first = 0, last = 0;
+  for (std::uint32_t i = 0; i < count; ++i) {
+    quota.Work(); if (children[i] == 0) order[last++] = {i};
+  }
+  while (first < last) {
+    quota.Work();
+    const auto id = order[first];
+    remap[id.value] = {static_cast<std::uint32_t>(first++)};
+    const auto parent = layout.loops[id.value].parent;
+    if (parent && --children[parent->value] == 0) order[last++] = *parent;
+  }
+  Require(last == count, Error::kInvalidGraph);
+  std::vector<NaturalLoop> loops;
+  quota.Size(loops, count);
+  for (std::size_t i = 0; i < count; ++i) {
+    quota.Work(); loops[i] = layout.loops[order[i].value];
+    if (loops[i].parent) loops[i].parent = remap[loops[i].parent->value];
+  }
+  for (auto& owner : layout.owners) {
+    quota.Work();
+    if (owner) {
+      Require(owner->value < count, Error::kInvalidGraph);
+      owner = remap[owner->value];
+    }
+  }
+  layout.loops = std::move(loops);
+  return remap;
+}
+
 ControlPlan BuildLoopControl(const analysis::ValueProgram& graph, ControlQuota& quota) {
   Require(graph.phases.empty(), Error::kInvalidGraph);
   constexpr ControlNodeId root{0};
@@ -570,6 +641,24 @@ ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedContr
   Require(loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
   quota.Admit(1, sizeof(LoopControlBuilder));
   return LoopControlBuilder(graph, entries, std::move(loops), quota, transfers, constraints).Build(false, {}, fallback);
+}
+void VerifyScopedLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
+    ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota,
+    std::span<const LoopExitConstraint> constraints) {
+  Require(!plan.forward_regions && plan.loops.size() == loops.loops.size() &&
+      loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
+  const bool original = std::equal(plan.loops.begin(), plan.loops.end(), loops.loops.begin(),
+      [&](const ControlLoop& actual, const NaturalLoop& expected) {
+        quota.Work();
+        return actual.header.value == expected.header.value && actual.parent == expected.parent;
+      });
+  // Replay the exit proof only for a proposed refinement of the input forest.
+  if (original) {
+    VerifyControlRegions(graph, entries, plan, quota);
+    return;
+  }
+  quota.Admit(1, sizeof(LoopControlBuilder));
+  LoopControlBuilder(graph, entries, std::move(loops), quota, {}, constraints).VerifyStructured(plan);
 }
 void VerifyLoopForwardControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota,

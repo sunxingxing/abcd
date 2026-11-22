@@ -43,3 +43,38 @@ export function withoutFor(test, visit) {
   }
   visit(12);
 }
+
+export function protectedScan(test, visit) {
+  try {
+    outer: for (let i = 0; test(0); ++i) {
+      if (!test(2)) continue;
+      for (let j = 0; test(4); ++j) {
+        visit(4);
+        if (test(5)) break outer;
+      }
+      visit(8);
+      break;
+    }
+    return visit(12);
+  } catch (error) {
+    visit(15);
+    throw error;
+  }
+}
+
+export async function protectedAwait(test, visit) {
+  try {
+    await visit(16);
+    while (test(0)) {
+      if (test(2)) {
+        while (test(4)) visit(4);
+        if (test(6)) return visit(8);
+        break;
+      }
+    }
+    return visit(12);
+  } catch (error) {
+    visit(15);
+    throw error;
+  }
+}

@@ -323,6 +323,66 @@ void DominatedExitLoopChain() {
     }
   }
 }
+void ProjectedExitLoopNesting() {
+  using Kind = analysis::FlowEdgeKind;
+  constexpr ControlNodeId outer{0}, inner{3}, continuation{5}, handler{6};
+  const std::vector<ControlVertex> nodes{
+      {{0}, 2}, {{2}, 2}, {{4}, 1}, {{5}, 2}, {{7}, 1}, {{8}, 0},
+      {{8}, 0, ControlTermination::kAbrupt}};
+  const std::vector<ControlLink> arcs{
+      {outer, {1}, Kind::kTaken, 0}, {outer, continuation, Kind::kFallthrough, 1},
+      {{1}, {2}, Kind::kTaken, 0}, {{1}, inner, Kind::kFallthrough, 1},
+      {{2}, outer, Kind::kTaken, 0},
+      {inner, {4}, Kind::kTaken, 0}, {inner, continuation, Kind::kFallthrough, 1},
+      {{4}, inner, Kind::kTaken, 0}};
+  const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
+  const std::array roots{outer, handler};
+  const auto forest = std::get<LoopForest>(BuildLoopForest(graph, roots));
+  test::Check(forest.loops.size() == 2 && !forest.loops[0].parent && !forest.loops[1].parent);
+  for (const bool permute : {false, true}) {
+    ControlLoopLayout input{forest.loops, forest.owners};
+    if (permute) {
+      std::swap(input.loops[0], input.loops[1]);
+      for (auto& owner : input.owners) if (owner) owner = LoopId{1 - owner->value};
+    }
+    // The separate handler starts in the inherited outer scope. Its scope
+    // must follow the parent remap when the input IDs are permuted.
+    const auto scope = input.owners[outer.value];
+    input.owners[handler.value] = scope;
+    const std::array scoped{ScopedControlEntry{outer, {}}, ScopedControlEntry{handler, scope}};
+    ControlQuota quota{{}};
+    const auto plan = BuildLoopControl(graph, scoped, input, quota);
+    test::Check(plan.loops.size() == 2 && plan.loops[0].header.value == inner.value &&
+        plan.loops[0].parent == LoopId{1} && plan.loops[1].header.value == outer.value &&
+        plan.loops[1].exit == analysis::WorkBlockId{continuation.value});
+    VerifyScopedLoopControl(graph, scoped, input, plan, quota);
+    auto changed = plan;
+    changed.loops[1].exit = analysis::WorkBlockId{handler.value};
+    bool rejected = false;
+    try { VerifyScopedLoopControl(graph, scoped, input, changed, quota); }
+    catch (ControlError error) { rejected = error == ControlError::kInvalidGraph; }
+    test::Check(rejected);
+  }
+  // A second entry into the would-be inner loop invalidates dominance. The
+  // catch scope must not be moved into a loop which it can bypass.
+  auto entered_nodes = nodes;
+  auto entered_arcs = arcs;
+  entered_nodes[handler.value] = {{static_cast<std::uint32_t>(arcs.size())}, 1};
+  entered_arcs.push_back({handler, inner, Kind::kTaken, 0});
+  const ControlGraphView entered{ControlProjection{{}, {}, entered_nodes, entered_arcs}};
+  auto entered_forest = std::get<LoopForest>(BuildLoopForest(entered, roots));
+  const std::array independent{ScopedControlEntry{outer, {}}, ScopedControlEntry{handler, {}}};
+  ControlQuota quota{{}};
+  bool rejected = false;
+  try {
+    (void)BuildLoopControl(entered, independent,
+        {std::move(entered_forest.loops), std::move(entered_forest.owners)}, quota);
+  } catch (ControlError error) {
+    rejected = error == ControlError::kLoopExits;
+  }
+  test::Check(rejected);
+}
+
 std::string EarlyTerminal(abc::ProfileId profile, bool raised) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
@@ -481,6 +541,7 @@ int main(int argc, char** argv) {
   NestedSharedExitContinuation();
   ProjectedSharedExitContinuation();
   DominatedExitLoopChain();
+  ProjectedExitLoopNesting();
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
   if (emit) std::cout << "export const functions = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
