@@ -12,6 +12,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <tuple>
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -113,35 +114,43 @@ class Construction {
       b_.Step(); if (arrays_[i]) { ++arrays; anchors[i] = ExecutionAnchor::kRequired; }
       if (result.owners[i]) { ++steps; anchors[i] = ExecutionAnchor::kRequired; }
     }
-    // First recover storage/cursor order independently of RHS syntax. This
-    // graph ignores unrelated effects only for structural discovery: the full
-    // effect/catch proof below remains mandatory before publication.
-    auto selected = BuildExecutionAnchorOrder(g_, anchors, b_.Remaining());
-    if (const auto* error = std::get_if<ValueAvailabilityError>(&selected))
-      throw *error == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit :
-          *error == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kOrder;
-    const auto& order = std::get<ExecutionAnchorOrder>(selected);
-    b_.Admit(order.allocated_bytes); b_.Step(order.work);
-    std::vector<std::uint32_t> counts; b_.Array(counts, g_.ops.size());
-    for (const auto owner : result.owners) { b_.Step(); if (owner) ++counts[owner->value]; }
+    // Within one array, each successful definition must dominate the next.
+    // Group all writes using one dominance index, then prove must-execute and
+    // effect order for the composed expression in Replay. Another array's
+    // allocation between two writes is not part of this array's cursor.
+    std::vector<OpId> storage_order; b_.Array(storage_order, steps);
+    std::size_t storage_size = 0;
+    for (std::uint32_t i = 0; i < result.owners.size(); ++i) {
+      b_.Step(); if (result.owners[i]) storage_order[storage_size++] = OpId{i};
+    }
+    const auto key = [&](OpId id) {
+      const auto& op = g_.ops[id.value];
+      return std::tuple{*result.owners[id.value], effects_.dominators.nodes[op.block.value].begin, op.order};
+    };
+    std::sort(storage_order.begin(), storage_order.end(), [&](OpId left, OpId right) {
+      b_.Step(); return key(left) < key(right);
+    });
     b_.Array(result.arrays, arrays); b_.Array(result.steps, steps);
+    b_.Array(array_indices_, g_.ops.size());
     std::size_t group = 0, step = 0;
     for (std::size_t i = 0; i < arrays_.size(); ++i) {
       b_.Step(); if (!arrays_[i]) continue;
       const OpId allocation{static_cast<std::uint32_t>(i)};
       const auto prefix = Prefix(allocation);
-      result.arrays[group++] = {allocation, static_cast<std::uint32_t>(step), counts[i], prefix};
+      array_indices_[i] = group;
+      auto& array = result.arrays[group++];
+      array = {allocation, static_cast<std::uint32_t>(step), 0, prefix};
       ArrayCursor current{{}, prefix}; auto previous = allocation;
-      for (std::uint32_t n = 0; n < counts[i]; ++n) {
-        b_.Step(); const auto next = order.next[previous.value];
-        Require(next && result.owners[next->value] == allocation, Error::kOrder);
-        const auto& op = g_.ops[next->value];
-        ArrayInitializationStep item{*next, ArrayStepKind::kElement, current, current, {}};
+      while (step < steps && result.owners[storage_order[step].value] == allocation) {
+        b_.Step(); const auto next = storage_order[step];
+        const auto& op = g_.ops[next.value];
+        Require(effects_.Before(g_, previous, op.block, op.order), Error::kOrder);
+        ArrayInitializationStep item{next, ArrayStepKind::kElement, current, current, {}};
         if (std::holds_alternative<ValueArraySpread>(op.operation)) {
           Require(Cursor(Input(op, 1)) == current, Error::kCursor);
           item.kind = ArrayStepKind::kSpread; item.value = UseId{op.first_use.value + 2};
-          current = {*next, 0}; cursors_[Canonical(*op.result).value] = current;
-        } else if (Length(*next)) {
+          current = {next, 0}; cursors_[Canonical(*op.result).value] = current;
+        } else if (Length(next)) {
           Require(op.use_count == 1 && op.result, Error::kDefinition);
           Role(op, 0, OperandRole::kBase); item.kind = ArrayStepKind::kLength;
           cursors_[Canonical(*op.result).value] = current;
@@ -157,7 +166,7 @@ class Construction {
           Require(!op.result && op.use_count == (indexed ? 2U : 3U), Error::kDefinition);
           Role(op, 0, OperandRole::kBase);
           if (indexed) {
-            auto element = IndexedArrayElement(g_, *next, current);
+            auto element = IndexedArrayElement(g_, next, current);
             if (const auto* error = std::get_if<Error>(&element)) throw *error;
             item = std::get<ArrayInitializationStep>(element);
             current = item.after;
@@ -173,7 +182,7 @@ class Construction {
           }
         }
         item.after = current;
-        result.steps[step++] = item; previous = *next;
+        result.steps[step++] = item; ++array.count; previous = next;
       }
       finals_[i] = previous;
     }
@@ -196,13 +205,8 @@ class Construction {
       corridors.emplace(g_, *evaluation_, *phase_budget, PhaseLiteralIntervals::kExclude);
     }
     for (const auto& array : result.arrays) {
-      InitializationOrder sequence{array.allocation, {},
-          g_.ops[array.allocation.value].exceptional == ExceptionalCompletion::kImpossible};
-      for (std::uint32_t n = 0; n < array.count; ++n) {
-        b_.Step(); const auto& item = result.steps[array.first + n];
-        if (item.value) Consume(*item.value, result, sequence, corridors ? &*corridors : nullptr);
-        Event(item.operation, sequence, corridors ? &*corridors : nullptr);
-      }
+      b_.Step();
+      if (!result.nested[array.allocation.value]) Replay(array, result, corridors ? &*corridors : nullptr);
     }
     if (phase_budget) { b_.Admit(phase_budget->Cost().bytes); b_.Step(phase_budget->Cost().work); }
     Census(result);
@@ -508,6 +512,7 @@ class Construction {
         const auto& op = g_.ops[user->value]; if (op.life != ValueLife::kLive || Elided(*user)) continue;
         if (op.result && std::holds_alternative<ValueCopy>(op.operation) && Canonical(*op.result) == canonical) continue;
         if (plan.guards[origin->op.value] == *user) continue;
+        if (plan.owners[user->value] == origin->op && u == op.first_use.value) continue;
         if (plan.nested[user->value] && Receiver({static_cast<std::uint32_t>(u)})) continue;
       } else if (const auto* phi = std::get_if<ValueId>(&use.owner); phi && Canonical(*phi) == canonical) continue;
       Require(*plan.nested[origin->op.value] == UseId{static_cast<std::uint32_t>(u)}, Error::kSharedOperand);
@@ -534,23 +539,41 @@ class Construction {
     }
     sequence.previous = id;
   }
-  void Consume(UseId use, const ArrayInitializationPlan& plan, InitializationOrder& sequence,
+  void Replay(const ArrayInitialization& root, const ArrayInitializationPlan& plan,
       PhaseCorridors* corridors) {
+    InitializationOrder sequence{root.allocation, {},
+        g_.ops[root.allocation.value].exceptional == ExceptionalCompletion::kImpossible};
     std::size_t size = 0;
+    const auto schedule = [&](OpId operation, bool ready) {
+      Require(size < stack_.size(), Error::kResourceLimit);
+      stack_[size++] = {operation, ready};
+    };
     const auto push = [&](UseId input) {
       const auto* value = std::get_if<ValueId>(&g_.uses[input.value].operand); if (!value) return;
       const auto* origin = std::get_if<OpResult>(&g_.values[Canonical(*value).value].origin);
       if (!origin || plan.nested[origin->op.value] != input) return;
-      Require(size < stack_.size(), Error::kResourceLimit); stack_[size++] = {origin->op, false};
+      schedule(origin->op, false);
     };
-    push(use);
+    const auto push_steps = [&](const ArrayInitialization& array) {
+      for (std::uint32_t n = array.count; n-- > 0;) {
+        b_.Step(); const auto& step = plan.steps[array.first + n];
+        schedule(step.operation, true);
+        if (step.value) push(*step.value);
+      }
+    };
+    // Every owned producer has one use and is dominated by its containing
+    // allocation. Replay each event once across the whole nested expression.
+    push_steps(root);
     while (size) {
       b_.Step(); const auto item = stack_[--size]; const auto id = item.operation;
       if (item.finish) {
         Event(id, sequence, corridors);
         if (plan.guards[id.value]) Event(*plan.guards[id.value], sequence, corridors);
+      } else if (arrays_[id.value]) {
+        Event(id, sequence, corridors);
+        push_steps(plan.arrays[array_indices_[id.value]]);
       } else {
-        Require(size < stack_.size(), Error::kResourceLimit); stack_[size++] = {id, true};
+        schedule(id, true);
         const auto& op = g_.ops[id.value];
         for (std::uint32_t n = op.use_count; n-- > 0;) {
           b_.Step(); const UseId input{op.first_use.value + n}; if (!Receiver(input)) push(input);
@@ -591,6 +614,7 @@ class Construction {
   std::vector<Visit> stack_;
   std::vector<std::optional<OpId>> guard_reads_, operand_arrays_;
   std::vector<std::uint8_t> arrays_;
+  std::vector<std::size_t> array_indices_;
   std::vector<std::optional<OpId>> cursor_owners_, finals_;
   std::vector<std::optional<ArrayCursor>> cursors_;
 };

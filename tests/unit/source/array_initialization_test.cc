@@ -354,6 +354,67 @@ void AnchorBranches() {
   sample.graph.edges[3].target = {2};
   Check(!std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)).next[0]);
 }
+void NestedArrays() {
+  const auto make = [](std::uint32_t depth, bool split, bool observe) {
+    Fixture f;
+    f.graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+    std::vector<ValueId> arrays;
+    for (std::uint32_t i = 0; i < depth; ++i) {
+      f.Add(ValueArrayAllocation{}, true, {});
+      f.graph.ops.back().normal = LanguageEffect::kAllocation;
+      arrays.push_back(*f.graph.ops.back().result);
+    }
+    for (std::uint32_t i = depth; i-- > 0;) {
+      const bool has_child = i + 1 < depth;
+      if (has_child) {
+        f.Add(ValueIndexedWrite{0, std::nullopt}, false,
+            {{OperandRole::kBase, arrays[i]}, {OperandRole::kStoredValue, arrays[i + 1]}});
+        f.graph.ops.back().normal = LanguageEffect::kHeapWrite;
+      }
+      f.Add(ValueArraySpread{}, true, {{OperandRole::kDestination, arrays[i]},
+          {OperandRole::kIndex, abcd::analysis::IntegerLiteral{has_child ? 1 : 0}},
+          {OperandRole::kSource, ValueId{0}}});
+      f.graph.ops.back().normal = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
+    }
+    f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, arrays[observe ? 1 : 0]}});
+    f.graph.blocks = {{{0}, static_cast<std::uint32_t>(f.graph.ops.size()), {0}, 0}};
+    if (split) {
+      f.graph.blocks.clear();
+      for (std::uint32_t i = 0; i < f.graph.ops.size(); ++i) {
+        const bool has_next = i + 1 < f.graph.ops.size();
+        f.graph.blocks.push_back({{i}, 1, {i}, static_cast<std::uint8_t>(has_next)});
+        f.graph.ops[i].block = {i};
+        f.graph.ops[i].order = 0;
+        if (has_next) f.graph.edges.push_back({{i}, {i + 1}, FlowEdgeKind::kFallthrough, 0});
+      }
+    }
+    Sample sample{std::move(f.graph)};
+    sample.constants.resize(sample.graph.ops.size());
+    return sample;
+  };
+  for (bool split : {false, true}) {
+    for (std::uint32_t depth : {2U, 3U, 200U, 201U, 400U, 800U}) {
+      const auto sample = make(depth, split, false);
+      auto result = BuildArrayInitializations(sample.graph, kSourceContract, sample.Constants(), sample.names);
+      Check(std::holds_alternative<ArrayInitializationPlan>(result));
+      const auto& proof = std::get<ArrayInitializationPlan>(result);
+      Check(proof.arrays.size() == depth && proof.steps.size() == 2 * depth - 1);
+      Check(!proof.nested.front());
+      for (std::uint32_t i = 1; i < depth; ++i) {
+        const auto& store = proof.steps[proof.arrays[i - 1].first];
+        Check(store.value && proof.nested[i] == store.value);
+      }
+      Check(std::holds_alternative<std::uint64_t>(VerifyArrayInitializations(sample.graph, proof,
+          kSourceContract, sample.Constants(), sample.names)));
+      std::cout << depth << " split=" << split << " nested_array_work=" << proof.work << '\n';
+    }
+  }
+  const auto observed = make(2, false, true);
+  const auto result = BuildArrayInitializations(observed.graph, kSourceContract,
+      observed.Constants(), observed.names);
+  Check(std::get<ArrayInitializationError>(result) == ArrayInitializationError::kSharedOperand);
+}
+
 void AnchorOrder() {
   std::uint64_t previous = 0;
   for (unsigned count : {1U, 200U, 201U, 400U, 800U}) {
@@ -504,6 +565,7 @@ int main() {
 
   AnchorBranches();
   AnchorOrder();
+  NestedArrays();
   LateCounterexamples();
   Trees();
   Counterexamples();
