@@ -32,8 +32,18 @@ programs.arrow = `export const select = values => { ${prefix} ${loop} ${suffix} 
 programs.callback = `export function select(values, invoke) {
   return invoke(() => { ${prefix} ${loop} ${suffix} });
 }`;
+programs.spreadCall = `export function select(values, finish) {
+  const out = [];
+  for (const key of values) out.push('-' + key);
+  return finish(3, ...out);
+}`;
+programs.spreadMethod = `export function select(values, finish) {
+  const out = new Array();
+  for (var key of values) out.push('-' + key);
+  try { return finish.accept(...out); } catch (error) { return error.name; }
+}`;
 
-function observe(select, keys, outcome, enabled) {
+function observe(select, keys, outcome, enabled, name) {
   const events = [];
   const bodyError = new Error('body');
   const closeError = new Error('close');
@@ -68,7 +78,15 @@ function observe(select, keys, outcome, enabled) {
     return iterator;
   }};
   try {
-    return {result: select(values, enabled), events};
+    const finish = function (...args) {
+      events.push(['finish', this === finish, this === undefined, args]);
+      return args;
+    };
+    finish.accept = finish;
+    let argument = enabled;
+    if (name === 'callback') argument = callback => callback();
+    if (name === 'spreadCall' || name === 'spreadMethod') argument = finish;
+    return {result: select(values, argument), events};
   } catch (error) {
     return {thrown: error === bodyError ? 'body' : error === closeError ? 'close' : error.name, events};
   }
@@ -95,8 +113,7 @@ try {
         ['a', 'return'], ['a', 'bodyError'], ['bodyError', '']])
         for (const outcome of ['object', 'missing', 'null', 'primitive', 'getter throws', 'call throws'])
           for (const enabled of (name === 'bypass' ? [true, false] : [true])) {
-            const argument = name === 'callback' ? callback => callback() : enabled;
-            assert.deepEqual(observe(actual, keys, outcome, argument), observe(expected, keys, outcome, argument),
+            assert.deepEqual(observe(actual, keys, outcome, enabled, name), observe(expected, keys, outcome, enabled, name),
               `${name}/api${api}/O${level}/${JSON.stringify(keys)}/${outcome}/${enabled}`);
             cases++;
           }

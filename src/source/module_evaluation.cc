@@ -3,6 +3,7 @@
 #include "assignment_values.h"
 #include "phase_evaluation.h"
 #include "evaluation_aliases.h"
+#include "for_of_evaluation.h"
 #include "tree_checks.h"
 #include <bit>
 
@@ -20,10 +21,12 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
   std::vector<EvaluationUses> result; budget.Array(result,graph.ops.size());
   for (std::size_t i=0;i<graph.uses.size();++i) {
     budget.Step(); const auto& use = graph.uses[i];
-    if(TemplateHidden(plan,{static_cast<std::uint32_t>(i)}))continue;
-    if (MemberUpdateWire(plan,{static_cast<std::uint32_t>(i)})) continue;
-    if ((plan.concurrent && plan.concurrent->uses[i]) || use.life != ValueLife::kLive || IsIdentityPhiInput(plan,use) || (plan.for_in && plan.for_in->uses[i]) || (plan.for_of && plan.for_of->completion_ports && plan.for_of->uses[i].protocol)) continue;
-    const auto producer = EvaluationProducer(graph, plan, UseId{static_cast<std::uint32_t>(i)});
+    const auto use_id = UseId{static_cast<std::uint32_t>(i)};
+    if (TemplateHidden(plan, use_id) || MemberUpdateWire(plan, use_id)) continue;
+    if ((plan.concurrent && plan.concurrent->uses[i]) || use.life != ValueLife::kLive ||
+        IsIdentityPhiInput(plan, use) || (plan.for_in && plan.for_in->uses[i]) ||
+        IsForOfProjectedUse(graph, plan, use_id)) continue;
+    const auto producer = EvaluationProducer(graph, plan, use_id);
     if (!producer) continue;
     const auto id = *producer;
     // The conversion's native `x++` performs the absorbed load itself.
@@ -49,7 +52,7 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
     if (IsMemberReceiver(graph,plan,use)) continue;
     auto& occurrence = result[id.value];
     if (occurrence.first) occurrence.multiple = true;
-    else occurrence.first = UseId{static_cast<std::uint32_t>(i)};
+    else occurrence.first = use_id;
   }
   if(plan.for_of && plan.for_of->completion_ports)for(const auto& output:plan.for_of->outputs) {
     budget.Step();const auto operand=ResolveEvaluationOperand(plan,ValueOperand{output.value});

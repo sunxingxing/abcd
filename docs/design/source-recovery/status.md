@@ -15451,3 +15451,37 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据见 `build/review/shared-iterator-exit/` 下的 `fixture-before.log`、
   `fixture-final.log`、`matrix-final.log`、`regression-ctest.log`、
   `record-final/manifest.json` 和 `final-1959-summary.json`。
+
+## 迭代器私有复制的源码使用计数（2026-11-23）
+
+1. **根因是否共用。** 第 1,950 条 `TrustedEngine` 的方法 4963582 在原始
+   PC 154 生成关闭标志。规划时不计入两条已消除的寄存器复制，校验时则因
+   它们已归为原生迭代器事件而重新计入。两次使用计数对同一个值提出了不同的
+   临时变量要求。SDK 独立编译的 `for…of` 后参数展开在 O0 和 O2 均复现。
+2. **哪里还会触发。** 普通函数及类方法、带 `var` 或 `const` 的迭代、
+   剩余参数、`continue`、外层条件、调用端 `try/catch` 和成员调用均已验证。
+   200 份 SDK 编译组合中，136 份由拒绝变为完整，48 份仍完整。带第二次数组
+   展开的 8 份和带用户 `finally` 的 8 份分别停在独立的数组和关闭义务。
+3. **哪些前提下可直接复用。** 迭代器证明须拥有原操作及其私有结果，值复制
+   须可擦除。关闭路径的真实返回值仍需计算使用位置。试验中仅按协议归属跳过
+   所有内部使用会破坏 `returnNullish/O2` 和 `continue-return-error/O2`，
+   二者均用最终方案通过回归。
+4. **是否由同一机制覆盖。** 公共 `IndexEvaluationUses` 在规划和校验时读取
+   `IsForOfProjectedUse`。有完成端口时沿用已证明的协议使用与显式返回值输入，
+   其余情况依据迭代器所有权与擦除证明排除私有复制，证据来自同一份迭代器计划。
+   每个使用的检查为常量时间，无新增索引或数据流遍历。
+
+- Release 构建成功，迭代器和完成路径 CTest 46/46。持久回归通过 2,592 组
+  Node 对照，验证调用参数及接收者、迭代顺序、关闭和异常。136 份独立编译
+  样例另通过 8,160 组 Node 对照，最终版本与对照所用产物逐字节一致。相邻的
+  6 项 CTest 中 5 项通过。`literal_call_source_test` 在本次及修改前重建的
+  基线均失败于第 1,139 行。
+- 默认前 1,959 条为 1,948 条完整、9 条仅结构、1 条部分输出和 1 条拒绝。
+  第 1,950 条是唯一状态变化，新增 mjs 通过 Node 语法检查。5,844 个既有
+  源码、部分源码和位置文件保持逐字节一致。真实应用环境未运行。
+- `BluetoothExtension` 是下一条拒绝记录，序号 1,956，方法 4969464
+  单条复跑仍在求值规划报内存限制。临时探针显示该次规划收到 1,487,066
+  字节可用额度，拒绝发生前求值阶段墙钟约 0.81 ms。证据见 `build/review/trusted-engine/`
+  下 `accepted-1959-summary.json`、`matrix-accepted.jsonl`、
+  `matrix-behavior.log`、`regression-ctest.log`、`literal-baseline.log`，
+  以及 `build/review/bluetooth-extension/` 的 `profile.log` 和 `trace-budget.log`。
