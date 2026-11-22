@@ -14904,3 +14904,43 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   对比证据见 `nested-forward-layout-1679-summary.json`，编译复现见
   `build/review/nested-forward-layout-sdk/`，测试见
   `build/review/nested-forward-layout-final-checks.log`。
+
+### 真实 `try` 出口接入前向布局
+
+1. **根因是否共用。** 第一处限制是异常投影用单一正常续接代表整条 `try`。
+   普通 `try/catch` 的 SDK O0 和 O2 均在旧二进制触发该拒绝，两个版本现在
+   都完整导出。真实 `getFileName` 的原始控制也通过独立校验。保护区 0 的
+   PC 538 和 PC 543 两条原始边抵达 PC 546，PC 609 抵达 PC 614。保护区 2
+   的另外三条原始边分别抵达 PC 719 或 PC 723。
+2. **哪里还会触发。** 7 组编译样例覆盖三个出口共用尾部、循环中的 `try`、
+   `try` 中的循环、穿过父 `try`、相邻分支直接进入尾部、跨出口携带值和
+   `finally`。14 份导出文件通过 5,670 组以 SDK 反汇编为基准的 Node 对照，
+   比较原始抛出值身份、处理器归属、复制所携带的值、求值次数和顺序。150 组
+   `finally` 轨迹与直接运行配对 JS 不同。SDK 将一部分清理调用放在内层
+   `try` 的保护范围内，对照保留实际字节码的异常分发。
+3. **哪些前提下可直接复用。** 当前向目标与外层锚点同属可验证的组件时，
+   实际出口使用同一标签布局。跨父保护区先抵达直接父出口，再按父作用域
+   路由。源码先执行原边里的赋值，再执行跳转。测试覆盖缺失或篡改标签、
+   跨错组件、环、资源不足与分段后的长走廊。样例具备端到端源码证据，
+   真实 `getFileName` 达到控制校验证据。
+4. **是否由同一机制覆盖。** 异常投影从原始 `TryExitUnit` 派生源出口、
+   外层锚点与目标。循环投影复用普通入口校验，前向布局复用原有标签块与
+   `RegionTransfer`。校验从原图重建关系，篡改真实出口指向的标签会被拒绝。
+   原生迭代证明保留单续接查询。显式路线的定向探查越过控制阶段，在求值
+   输入处得到 `HoleProtocolError::kEscape`。见证值 234 是 PC 638 的
+   catch 载荷。该处理器在当前输入抽象中接收 PC 596 可能携带 Hole 的显式
+   抛出。原有 `kGuardedNonHole` 复测保持同一拒绝。单独给输入绑定原始 flow
+   和 SSA，并选用现有 `kGuardedCatchPayload` 后，原始控制与 Hole 传递均通过
+   校验。生产路线仍需把该证明接入显式恢复。原始迭代获取和调用接收者仍需
+   源语义证明。
+
+- 前 1,679 条生产清单、完整和部分源码及两类位置表逐字节一致。当前为
+  1,665 条完整、9 条仅结构、4 条拒绝、1 条部分恢复。`AlogUtil` 仍只省略
+  `getFileName`。证据见 `try-nested-transfers-1679-summary.json`、
+  `build/review/try-nested-transfers-alogutil.log` 和
+  `build/review/try-nested-transfers-sdk/` 下的 `explicit-alogutil/manifest.json`、
+  `probe-hole.log` 及 `probe-activation-hole.log`。
+- Release 定向 CTest 36 项通过 34 项。两项用户 `try` 成员测试在基线和此次
+  均于 `for_of_iteration_test.cc:203` 失败。生产 `getFileName` 仍仅运行
+  一次 `close_solve`。日志见 `build/review/try-nested-transfers-final-ctest.log`
+  和 `build/review/try-nested-transfers-sdk/production-alogutil.log`。

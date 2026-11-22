@@ -13,13 +13,13 @@ struct Interval { std::size_t begin = 0, end = 0; };
 struct Visit { LoopId loop; bool leave; };
 
 // Try summaries participate in ordinary dominance/loop discovery. Their
-// alternatives are NOT source branches: actual body/handler exits carry the
-// transfer, and only a unique ordinary continuation survives on the wrapper.
+// alternatives are ordering summaries. Actual body/handler exits carry each
+// transfer. A wrapper has at most one implicit continuation.
 class Composition {
  public:
   Composition(ExceptionTopology& topology, TryLoopLayout regions,
-      const ValueProgram& graph, ControlQuota& quota)
-      : t_(topology), regions_(regions), graph_(graph), quota_(quota) {}
+      const ValueProgram& graph, ControlQuota& quota, TryExitMode mode)
+      : t_(topology), regions_(regions), graph_(graph), quota_(quota), mode_(mode) {}
   void Run() {
     Discover(); Inherit(); IndexLoops(); Route(); Compact();
   }
@@ -228,29 +228,45 @@ class Composition {
       Require(!source);
       source = edge.source;
     }
-    std::vector<std::vector<bool>> abrupt;
-    quota_.Size(abrupt, t_.ports.size());
+    struct PortRoute { ControlNodeId continuation; bool abrupt; };
+    std::vector<std::vector<PortRoute>> routes;
+    std::vector<std::uint8_t> multiple;
+    quota_.Size(routes, t_.ports.size());
+    quota_.Size(multiple, t_.ports.size());
     // Resolve a summary leaving nested tries using its parent's indexed port,
     // not an ancestor walk per CFG edge. Parent summaries precede children.
     for (const auto region : regions_.order) {
-      quota_.Work(); auto& ports = t_.ports[region.value];
-      quota_.Size(abrupt[region.value], ports.size());
+      quota_.Work(); const auto& ports = t_.ports[region.value];
+      auto& routing = routes[region.value];
+      quota_.Size(routing, ports.size());
       const auto scope = inherited_[region.value];
       auto& planned = *t_.mapping.regions[region.value];
       for (std::size_t p = 0; p < ports.size(); ++p) {
-        quota_.Work(); auto& port = ports[p];
+        quota_.Work(); const auto& port = ports[p];
         const auto immediate = port.destination;
+        auto continuation = immediate;
         if (const auto* exit = std::get_if<TryExitUnit>(&t_.mapping.units[immediate.value]))
-          port.destination = t_.ports[exit->region.value][Port(exit->region, port.target)].destination;
-        Require(!std::holds_alternative<TryExitUnit>(t_.mapping.units[port.destination.value]));
-        const auto header = headers_[port.destination.value];
+          continuation = routes[exit->region.value][Port(exit->region, port.target)].continuation;
+        Require(!std::holds_alternative<TryExitUnit>(t_.mapping.units[continuation.value]));
+        const auto header = headers_[continuation.value];
         const bool transfer = scope && ((header && Contains(*header, scope)) ||
-            !Contains(*scope, t_.loops.owners[port.destination.value]));
-        abrupt[region.value][p] = transfer;
+            !Contains(*scope, t_.loops.owners[continuation.value]));
+        routing[p] = {continuation, transfer};
         if (!transfer) {
-          if(planned.exit) MultipleExits(region,*planned.exit,port.target);
-          planned.exit = port.target; destinations_[planned.wrapper.value] = immediate;
+          if (planned.exit) {
+            if (mode_ == TryExitMode::kSingleContinuation) MultipleExits(region,*planned.exit,port.target);
+            multiple[region.value] = 1;
+          } else {
+            planned.exit = port.target;
+            destinations_[planned.wrapper.value] = immediate;
+          }
         }
+      }
+      if (multiple[region.value]) {
+        planned.exit.reset();
+        destinations_[planned.wrapper.value].reset();
+        t_.blocks[planned.wrapper.value].termination = ControlTermination::kExitless;
+        if (nested_destinations_.empty()) quota_.Size(nested_destinations_, t_.blocks.size());
       }
     }
     for (std::size_t n = 0; n < t_.mapping.units.size(); ++n) {
@@ -258,12 +274,23 @@ class Composition {
       if (!exit) continue;
       const auto port = Port(exit->region, exit->target);
       auto& completion = t_.ports[exit->region.value][port];
-      if (!abrupt[exit->region.value][port]) {
+      const auto& route = routes[exit->region.value][port];
+      if (!route.abrupt) {
         auto source = incoming_source[n];
         if (const auto* child = std::get_if<TryId>(&exit->source)) {
           const auto wrapper = t_.mapping.regions[child->value]->wrapper;
-          if (destinations_[wrapper.value] == ControlNodeId{static_cast<std::uint32_t>(n)})
+          if (multiple[exit->region.value] ||
+              destinations_[wrapper.value] == ControlNodeId{static_cast<std::uint32_t>(n)})
             source = ControlNodeId{wrapper.value};
+        }
+        if (multiple[exit->region.value]) {
+          // Preserve the immediate parent port. It may re-route the exit at
+          // its own lexical boundary. An inner loop leaves via this label,
+          // rather than acquiring a synthetic ordinary loop continuation.
+          Require(source.has_value());
+          t_.loops.owners[n] = t_.loops.owners[source->value];
+          nested_destinations_[n] = completion.destination;
+          continue;
         }
         const auto owner = source ? t_.loops.owners[source->value] : std::nullopt;
         if (!owner || Contains(*owner, t_.loops.owners[n])) continue;
@@ -278,7 +305,7 @@ class Composition {
         } else representative = ControlNodeId{static_cast<std::uint32_t>(n)};
         continue;
       }
-      destinations_[n] = completion.destination;
+      destinations_[n] = route.continuation;
       // Preserve the actual source loop for an exit inside a nested arm loop.
       // Normal ports remain arm terminals; abrupt ports become shared transfers.
       if (const auto* edge = std::get_if<EdgeId>(&exit->source)) {
@@ -301,6 +328,23 @@ class Composition {
     quota_.Size(incoming, t_.blocks.size()); quota_.Size(remap, t_.blocks.size());
     for (const auto& edge : t_.edges) { quota_.Work(); ++incoming[representative(edge.target).value]; }
     for (const auto target : destinations_) { quota_.Work(); if (target) ++incoming[representative(*target).value]; }
+    if (!nested_destinations_.empty()) {
+      // A child label can lead to a parent port. Activate that summary only
+      // for a reachable source, once per node, so unused parent ports vanish.
+      std::vector<std::uint32_t> pending;
+      quota_.Size(pending, incoming.size());
+      std::size_t ready = 0;
+      for (std::uint32_t n = 0; n < incoming.size(); ++n) {
+        quota_.Work();
+        if (incoming[n] && nested_destinations_[n]) pending[ready++] = n;
+      }
+      for (std::size_t i = 0; i < ready; ++i) {
+        quota_.Work();
+        const auto target = representative(*nested_destinations_[pending[i]]).value;
+        if (incoming[target]++ == 0 && nested_destinations_[target]) pending[ready++] = target;
+      }
+      quota_.Size(t_.nested_transfers, ready);
+    }
     std::uint32_t count = 0;
     std::size_t arcs = t_.edges.size();
     for (std::size_t n = 0; n < remap.size(); ++n) {
@@ -316,6 +360,7 @@ class Composition {
     std::vector<ControlArc> origins;
     quota_.Size(nodes, count); quota_.Size(edges, arcs); quota_.Size(origins, arcs);
     std::uint32_t edge_count = 0;
+    std::size_t transfers = 0;
     for (std::size_t n = 0; n < remap.size(); ++n) {
       quota_.Work(); if (!remap[n]) continue;
       const auto id = *remap[n]; auto& node = nodes[id.value]; node.first_arc = {edge_count};
@@ -333,10 +378,17 @@ class Composition {
         add(t_.edges[index].target, t_.edges[index].kind, t_.mapping.arcs[index]);
       }
       if (destinations_[n]) add(*destinations_[n], FlowEdgeKind::kTaken, {origins_[n]});
+      if (!nested_destinations_.empty() && nested_destinations_[n]) {
+        const auto& exit = std::get<TryExitUnit>(t_.mapping.units[n]);
+        const auto anchor = t_.mapping.regions[exit.region.value]->wrapper;
+        const auto target = remap[representative(*nested_destinations_[n]).value];
+        Require(target && transfers < t_.nested_transfers.size());
+        t_.nested_transfers[transfers++] = {id, {{anchor.value}, *target}};
+      }
       t_.mapping.units[id.value] = t_.mapping.units[n];
       t_.loops.owners[id.value] = t_.loops.owners[n]; t_.owners[id.value] = t_.owners[n];
     }
-    Require(edge_count == edges.size());
+    Require(edge_count == edges.size() && transfers == t_.nested_transfers.size());
     // Headers and roots lie in the stable real-phase/try-wrapper prefix.
     t_.mapping.units.resize(count); t_.loops.owners.resize(count); t_.owners.resize(count);
     t_.blocks = std::move(nodes); t_.edges = std::move(edges); t_.mapping.arcs = std::move(origins);
@@ -345,14 +397,15 @@ class Composition {
   TryLoopLayout regions_;
   const ValueProgram& graph_;
   ControlQuota& quota_;
+  TryExitMode mode_;
   std::vector<std::optional<LoopId>> inherited_, headers_;
   std::vector<Interval> intervals_;
-  std::vector<std::optional<ControlNodeId>> destinations_, normal_aliases_;
+  std::vector<std::optional<ControlNodeId>> destinations_, normal_aliases_, nested_destinations_;
   std::vector<std::optional<EdgeId>> origins_;
 };
 }  // namespace
 void ComposeExceptionLoops(ExceptionTopology& topology, TryLoopLayout regions,
-    const ValueProgram& graph, ControlQuota& quota) {
-  Composition(topology, regions, graph, quota).Run();
+    const ValueProgram& graph, ControlQuota& quota, TryExitMode mode) {
+  Composition(topology, regions, graph, quota, mode).Run();
 }
 }  // namespace abcd::source

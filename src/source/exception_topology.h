@@ -19,6 +19,7 @@ struct ExceptionTopology {
   std::vector<std::optional<analysis::TryId>> owners;
   std::vector<std::vector<TryControlPort>> ports;
   std::vector<ScopedControlEntry> scoped_entries;
+  std::vector<NestedForwardTransfer> nested_transfers;
   ControlLoopLayout loops;
   ExceptionControl mapping;
 };
@@ -26,7 +27,7 @@ std::vector<std::optional<analysis::CatchScope>> ProjectExceptionScopes(
     const analysis::ValueProgram&, const ExceptionPlan&,
     std::span<const std::uint8_t> retained, ControlQuota&);
 ExceptionTopology ProjectExceptionControl(const analysis::ValueProgram& graph,
-    const ExceptionPlan& regions, ControlQuota& quota);
+    const ExceptionPlan& regions, ControlQuota& quota, TryExitMode);
 ExceptionTopology ProjectProtocolControl(const analysis::ValueProgram&, const ExceptionPlan&,
     const analysis::PhasedValueInput&, const VerifiedProtocolRegionOwnership&, ControlQuota&,
     std::shared_ptr<const IteratorContinuationProof> = {});
@@ -41,6 +42,6 @@ struct TryLoopLayout {
   std::span<const analysis::CatchRegion> regions;
 };
 void ComposeExceptionLoops(ExceptionTopology& topology, TryLoopLayout regions,
-    const analysis::ValueProgram& graph, ControlQuota& quota);
+    const analysis::ValueProgram& graph, ControlQuota& quota, TryExitMode);
 }  // namespace abcd::source
 #endif

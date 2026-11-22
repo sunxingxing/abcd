@@ -15,16 +15,20 @@ struct LoopVisit { LoopId loop; bool leave; };
 class LoopControlBuilder {
  public:
   LoopControlBuilder(ControlGraphView graph, std::span<const ScopedControlEntry> roots,
-      ControlLoopLayout forest, ControlQuota& quota)
-      : graph_(graph), roots_(roots), forest_(std::move(forest)), quota_(quota) {}
+      ControlLoopLayout forest, ControlQuota& quota, std::span<const NestedForwardTransfer> transfers = {})
+      : graph_(graph), roots_(roots), forest_(std::move(forest)), quota_(quota), transfers_(transfers) {}
   ControlPlan Build(bool forward = false, std::span<const std::optional<LoopId>> backedges = {},
                     ControlFallback fallback = ControlFallback::kNone) {
+    forward = forward || !transfers_.empty();
     ResolveLoopExits(backedges);
     Units(forward);
     auto plan = [&] {
       if(forward) {
         const auto roots=ForwardEntries();
-        return BuildForwardControlView(View(),roots,quota_);
+        const auto transfers = ForwardTransfers();
+        auto projected = BuildForwardControlView(View(), roots, quota_, transfers);
+        if (!transfers.empty()) VerifyForwardControlView(View(), roots, projected, quota_, transfers);
+        return projected;
       }
       try { return BuildControlSkeleton(ControlGraphView{ControlProjection{
           graph_.Revision(), graph_.CfgRevision(), vertices_, links_}}, entries_, quota_); }
@@ -68,7 +72,7 @@ class LoopControlBuilder {
     Units(true);
     Require(plan.view==graph_.Kind() && plan.forward_regions && plan.forwarding.empty() && !plan.switches,Error::kInvalidGraph);
     const auto roots=ForwardEntries();
-    VerifyForwardComponents(View(),roots,plan.forward_regions->layout,plan.forward_regions->components,quota_);
+    const auto transfers = ForwardTransfers();
     Require(plan.loops.size()==forest_.loops.size(),Error::kInvalidGraph);
     for(std::uint32_t i=0;i<plan.loops.size();++i){quota_.Work();Require(plan.loops[i]==Loop(i,plan),Error::kInvalidGraph);}
     ControlPlan shadow;shadow.view=ControlViewKind::kProjection;shadow.revision=plan.revision;
@@ -96,7 +100,7 @@ class LoopControlBuilder {
       quota_.Work();const auto& link=links_[e];const auto& node=shadow.nodes[link.source.value];
       shadow.edges[e]={{e},{link.source.value},node.next?EdgePlacement::kNext:EdgePlacement::kJoin};
     }
-    VerifyForwardControlView(View(),roots,shadow,quota_);
+    VerifyForwardControlView(View(),roots,shadow,quota_,transfers);
   }
  private:
   void ResolveLoopExits(std::span<const std::optional<LoopId>> backedges) {
@@ -136,6 +140,20 @@ class LoopControlBuilder {
   std::vector<ControlNodeId> ForwardEntries() {
     std::vector<ControlNodeId> result;quota_.Size(result,entries_.size());
     for(std::uint32_t i=0;i<entries_.size();++i){quota_.Work();result[i]={entries_[i].value};}return result;
+  }
+  std::vector<NestedForwardTransfer> ForwardTransfers() {
+    std::vector<NestedForwardTransfer> result;
+    quota_.Size(result, transfers_.size());
+    for (std::size_t i = 0; i < transfers_.size(); ++i) {
+      quota_.Work();
+      const auto& transfer = transfers_[i];
+      const auto anchor = transfer.exit.anchor;
+      Require(anchor.value < graph_.NodeCount() && transfer.exit.target.value < graph_.NodeCount(),
+          Error::kInvalidGraph);
+      const auto target = EntryTarget(transfer.exit.target, forest_.owners[anchor.value]);
+      result[i] = {transfer.source, {anchor, {target.value}}};
+    }
+    return result;
   }
   analysis::WorkBlockId Anchor(std::uint32_t id) const {
     Require(id<synthetic_.size(),Error::kInvalidGraph);
@@ -424,6 +442,9 @@ class LoopControlBuilder {
       Require(exits_[owner.value] == block, Error::kLoopExits);
       return Transfer(owner, LoopTransferKind::kBreak, source);
     }
+    return EntryTarget(block, scope);
+  }
+  ControlId EntryTarget(ControlNodeId block, std::optional<LoopId> scope) const {
     if (forest_.owners[block.value] == scope) return {block.value};
     const auto loop = headers_[block.value];
     Require(loop && forest_.loops[loop->value].parent == scope, Error::kCrossEntry);
@@ -490,6 +511,7 @@ class LoopControlBuilder {
   std::span<const ScopedControlEntry> roots_;
   ControlLoopLayout forest_;
   ControlQuota& quota_;
+  std::span<const NestedForwardTransfer> transfers_;
   std::vector<ControlVertex> vertices_;
   std::vector<ControlLink> links_;
   std::vector<LoopInterval> intervals_;
@@ -540,16 +562,18 @@ ControlPlan BuildLoopControl(ControlGraphView graph,
   return LoopControlBuilder(graph, scoped, std::move(layout), quota).Build(false, forest.backedges);
 }
 ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
-    ControlLoopLayout loops, ControlQuota& quota, ControlFallback fallback) {
+    ControlLoopLayout loops, ControlQuota& quota, ControlFallback fallback,
+    std::span<const NestedForwardTransfer> transfers) {
   Require(loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
   quota.Admit(1, sizeof(LoopControlBuilder));
-  return LoopControlBuilder(graph, entries, std::move(loops), quota).Build(false, {}, fallback);
+  return LoopControlBuilder(graph, entries, std::move(loops), quota, transfers).Build(false, {}, fallback);
 }
 void VerifyLoopForwardControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
-    ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota) {
+    ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota,
+    std::span<const NestedForwardTransfer> transfers) {
   Require(loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
   quota.Admit(1, sizeof(LoopControlBuilder));
-  LoopControlBuilder(graph, entries, std::move(loops), quota).Verify(plan, {});
+  LoopControlBuilder(graph, entries, std::move(loops), quota, transfers).Verify(plan, {});
 }
 ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph, ControlQuota& quota) {
   Require(graph.phases.empty(), Error::kInvalidGraph);

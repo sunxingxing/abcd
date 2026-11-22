@@ -5,9 +5,44 @@ namespace abcd::source {
 namespace {
 void Require(bool condition){if(!condition)throw ControlError::kInvalidGraph;}
 template<class T> std::size_t Storage(const std::vector<T>& values){return values.capacity()*sizeof(T);}
+// The lexical anchor orders its enclosing component. The source terminal,
+// in a separate component, is where the explicit break actually executes.
+class ForwardTransfers {
+ public:
+  ForwardTransfers(ControlGraphView view, std::span<const NestedForwardTransfer> transfers,
+      ControlQuota& quota) {
+    if (transfers.empty()) return;
+    quota.Size(targets_, view.NodeCount());
+    quota.Size(exits, transfers.size());
+    for (std::size_t i = 0; i < transfers.size(); ++i) {
+      quota.Work();
+      const auto& transfer = transfers[i];
+      Require(transfer.source.value < targets_.size() && transfer.source != transfer.exit.anchor &&
+          transfer.source != transfer.exit.target && !targets_[transfer.source.value]);
+      const auto node = view.Node(transfer.source);
+      Require(!node.arc_count && node.termination == ControlTermination::kNormal);
+      targets_[transfer.source.value] = transfer.exit.target;
+      exits[i] = transfer.exit;
+    }
+  }
+
+  ForwardScopeId Scope(ControlNodeId source, const ForwardLayout& layout, ForwardScopeId outer) const {
+    if (targets_.empty() || !targets_[source.value]) return outer;
+    const auto target = *targets_[source.value];
+    Require(target.value < layout.targets.size() && layout.targets[target.value].has_value());
+    return *layout.targets[target.value];
+  }
+
+  std::vector<NestedForwardExit> exits;
+
+ private:
+  std::vector<std::optional<ControlNodeId>> targets_;
+};
 }
-ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const ControlNodeId> entries,ControlQuota& quota) {
-  ForwardRegions regions;auto forest=BuildForwardForestLayout(view,entries,quota);
+ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const ControlNodeId> entries,
+    ControlQuota& quota, std::span<const NestedForwardTransfer> transfers) {
+  const ForwardTransfers nested(view, transfers, quota);
+  ForwardRegions regions;auto forest=BuildForwardForestLayout(view,entries,quota,nested.exits);
   regions.layout=std::move(forest.layout);regions.components=std::move(forest.components);
   const auto size=view.NodeCount(),scopes=regions.layout.scopes.size(),roots=entries.size();
   Require(size+scopes+roots<=std::numeric_limits<std::uint32_t>::max());
@@ -66,7 +101,7 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
       }
     }
     if(!original.arc_count && original.termination==ControlTermination::kNormal)
-      append(transfer(active[0],analysis::WorkBlockId{id.value},{id.value}));
+      append(transfer(nested.Scope(id, regions.layout, active[0]),analysis::WorkBlockId{id.value},{id.value}));
   }
   Require(depth==1);plan.nodes.resize(count);
   for(std::uint32_t e=0;e<view.ArcCount();++e) {
@@ -82,12 +117,13 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
   plan.forward_regions=std::make_shared<ForwardRegions>(std::move(regions));return plan;
 }
 void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeId> entries,
-    const ControlPlan& plan,ControlQuota& quota) {
+    const ControlPlan& plan,ControlQuota& quota,std::span<const NestedForwardTransfer> transfers) {
   Require(plan.forward_regions && plan.view==view.Kind() &&
       plan.revision==view.Revision() && plan.cfg_revision==view.CfgRevision() &&
       plan.loops.empty() && plan.forwarding.empty() && !plan.switches && plan.edges.size()==view.ArcCount());
   const auto& regions=*plan.forward_regions;const auto& layout=regions.layout;
-  VerifyForwardComponents(view,entries,layout,regions.components,quota);
+  const ForwardTransfers nested(view, transfers, quota);
+  VerifyForwardComponents(view,entries,layout,regions.components,quota,nested.exits);
   const auto size=view.NodeCount(),scopes=layout.scopes.size(),roots=entries.size();
   Require(regions.regions.size()==scopes+roots && regions.entries.size()==roots && regions.outer.value==scopes &&
       plan.entry==regions.regions[scopes].wrapper && plan.nodes.size()>=size+scopes+roots);
@@ -155,7 +191,7 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
           // Components are contiguous in the verified order; the active root
           // is carried by the traversal, not rediscovered by a per-node scan.
           Require(active_root.has_value());
-          port(*node.next,*active_root,analysis::WorkBlockId{id.value},{id.value});ends=true;
+          port(*node.next,nested.Scope({id.value},layout,*active_root),analysis::WorkBlockId{id.value},{id.value});ends=true;
         }
       }
       ++rank;cursor=ends?std::nullopt:node.next;

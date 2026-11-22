@@ -200,7 +200,8 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   const auto count=std::uint64_t(graph.blocks.size())+graph.edges.size()+plan.regions.size()+1;
   Need(count<=UINT32_MAX,Error::kResourceLimit);
   const auto grant=std::min(q.Remaining().work,kControlWorkPerInput*count*(1+std::bit_width(count)));
-  auto legacy=BuildExceptionControl(body,graph,input,plan,{q.Remaining().bytes,grant});
+  auto legacy=BuildExceptionControl(body,graph,input,plan,{q.Remaining().bytes,grant},
+      nullptr, {}, {}, TryExitMode::kSingleContinuation);
   q.Step(grant);
   if(const auto limit=LimitCause(legacy))throw CompletionPortFailure{*limit};
   const auto* original=std::get_if<ExceptionControlRegionFailure>(&legacy);

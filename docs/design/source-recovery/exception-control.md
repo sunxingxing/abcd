@@ -150,8 +150,9 @@ This is forwarding normalization, not general multiple-completion lowering.
 
 Inspect each normal edge once. If it leaves its innermost region, record that
 region's normal exit target. Propagate child exit summaries once in reverse
-outer-before-inner order. Multiple distinct exit targets are a typed refusal;
-return/throw paths do not require normal continuations.
+outer-before-inner order. Distinct normal exits can use forward labels. The
+single-continuation query used by native iterator proof keeps its typed
+obstruction. Return and throw do not require normal continuations.
 
 Index region entries by `(parent scope, original protected entry block)`.
 Target resolution either stays in the same scope, enters the immediate nested
@@ -1024,10 +1025,17 @@ component and that the label is open at the anchor. The borrowed exit index
 costs O(V + X) work and storage for V projected vertices and X nested exits.
 The index is allocated only when nested exits are present.
 
-Exception projection still needs to bind each real arm exit to the appropriate
-anchor and continuation, including through enclosing loops and tries. The
-concrete transfer belongs at that arm exit after the original edge copies. Its
-source tree must preserve intervening cleanup and original exception dispatch.
+Exception projection binds explicit transfers to their original arm exits.
+A transfer with an immediate parent port reaches that port so it can leave the
+parent using its own scope. When the exit occurs in an inner loop, the terminal
+retains the source loop's ownership. The loop projection remaps the destination
+through the same entry check as an ordinary edge. These forward summaries do
+not create executable edges. The concrete break is emitted after the original
+edge copies, and the independent control verifier reconstructs its target from
+the immutable input. Protected operations, handlers and cleanup retain their
+original exception dispatch. The native iterator proof can request a single
+implicit continuation and use the original multiple-exit witness for protocol
+analysis. A general lexical layout is available without that native constraint.
 
 ## Multiple-exit refusal evidence (Round 55, step 0 only)
 

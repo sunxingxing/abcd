@@ -155,12 +155,14 @@ void CheckProjection(const ValueProgram& graph, ExceptionTopology& topology,
                      const ExceptionControl& actual, ControlQuota& quota) {
   const ControlGraphView view{ControlProjection{graph.revision, graph.cfg_revision, topology.blocks, topology.edges}};
   Require(actual.skeleton.loops.size() == topology.loops.loops.size(), Error::kStructure);
+  Require(topology.nested_transfers.empty() || actual.skeleton.forward_regions, Error::kStructure);
   if (actual.skeleton.forward_regions) {
     if (actual.skeleton.loops.empty()) {
       const auto roots = Roots(topology, quota);
-      VerifyForwardControlView(view, roots, actual.skeleton, quota);
+      VerifyForwardControlView(view, roots, actual.skeleton, quota, topology.nested_transfers);
     } else {
-      VerifyLoopForwardControl(view, topology.scoped_entries, std::move(topology.loops), actual.skeleton, quota);
+      VerifyLoopForwardControl(view, topology.scoped_entries, std::move(topology.loops), actual.skeleton,
+          quota, topology.nested_transfers);
     }
     ForwardEntries(graph, topology, actual.skeleton, quota);
   } else if (actual.skeleton.loops.empty()) VerifyControlSkeleton(view, topology.entries, actual.skeleton, quota);
@@ -188,7 +190,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     const PhasedValueInput& input, const ExceptionPlan& regions, SemanticBudget budget,
     const VerifiedProtocolRegionOwnership* protocols,
     std::shared_ptr<const IteratorContinuationProof> continuations,
-    std::shared_ptr<const SinglePassScopes> single_pass) {
+    std::shared_ptr<const SinglePassScopes> single_pass, TryExitMode exit_mode) {
   const MethodPerformanceScope performance(MethodPhase::kControl);
   try {
     ControlQuota quota(budget);
@@ -203,7 +205,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
       quota.Work(std::get<std::uint64_t>(checked));
     }
     auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,quota,continuations):
-        ProjectExceptionControl(graph, regions, quota);
+        ProjectExceptionControl(graph, regions, quota, exit_mode);
     const ControlGraphView view{ControlProjection{graph.revision, graph.cfg_revision, topology.blocks, topology.edges}};
     const bool discover_protocol_loops = protocols && topology.ports.empty();
     if (discover_protocol_loops) {
@@ -216,7 +218,14 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     auto skeleton = [&] {
       try {
         if (!topology.loops.loops.empty())
-          return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), quota, fallback);
+          return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), quota,
+              fallback, topology.nested_transfers);
+        if (!topology.nested_transfers.empty()) {
+          const auto roots = Roots(topology, quota);
+          auto forward = BuildForwardControlView(view, roots, quota, topology.nested_transfers);
+          VerifyForwardControlView(view, roots, forward, quota, topology.nested_transfers);
+          return forward;
+        }
         try { return BuildControlSkeleton(view, topology.entries, quota); }
         catch (const ControlFailure& failure) {
           if (fallback != ControlFallback::kForward || failure.kind != ControlError::kCrossEntry) throw;
@@ -318,7 +327,7 @@ std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
     const abc::MethodBody& body, const ValueProgram& graph,
     const PhasedValueInput& input, const ExceptionPlan& regions,
     const ExceptionControl& control, SemanticBudget budget,
-    const VerifiedProtocolRegionOwnership* protocols) {
+    const VerifiedProtocolRegionOwnership* protocols, TryExitMode exit_mode) {
   const MethodPerformanceScope performance(MethodPhase::kControlValidation);
   try {
     if(control.single_pass) {
@@ -349,7 +358,7 @@ std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
       quota.Work(std::get<std::uint64_t>(checked));
     }
     auto topology = protocols?ProjectProtocolControl(graph,regions,input,*protocols,quota,continuations):
-        ProjectExceptionControl(graph, regions, quota);
+        ProjectExceptionControl(graph, regions, quota, exit_mode);
     if (control.skeleton.forward_regions && protocols && topology.ports.empty()) {
       const ControlGraphView view{ControlProjection{graph.revision,graph.cfg_revision,topology.blocks,topology.edges}};
       const auto roots = Roots(topology, quota);

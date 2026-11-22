@@ -2,6 +2,7 @@
 #include "../../../src/source/close_completion.h"
 #include "../../../src/source/exception_control.h"
 #include "../../../src/source/for_of_evaluation.h"
+#include "../../../src/source/forward_control.h"
 #include "../../../src/source/exception_forwarding.h"
 #include "abcd/source/async_completion.h"
 #include "abcd/analysis/exception_locals.h"
@@ -38,7 +39,12 @@ int main(int argc,char**argv) {
     auto file=Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]),"file");
     auto hash=Take<corpus::FileFingerprint>(file->Fingerprint(),"fingerprint");
     auto header=Take<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size),hash.size),"header");
-    auto index=Take<abc::MetadataIndex>(abc::BuildMetadataIndex(*file,header),"metadata");
+    const bool nested_control = argc > 3 && std::string_view(argv[3]) == "--nested-control";
+    abc::MetadataBudget metadata_budget;
+    // The sample method is tiny compared with the whole file's metadata.
+    constexpr std::size_t kCorpusIndexBytes = 256 * 1024 * 1024;
+    if (nested_control) metadata_budget.bytes = kCorpusIndexBytes;
+    auto index=Take<abc::MetadataIndex>(abc::BuildMetadataIndex(*file,header,metadata_budget),"metadata");
     if(std::string_view(argv[2])=="--acquisitions") {
       std::size_t methods=0,refused=0,acquisitions=0;
       for(const auto& m:index.methods)if(m.code) {
@@ -112,6 +118,34 @@ int main(int argc,char**argv) {
     PhasedValueInput input{flow,ssa,env,values,proof,frame};
     auto graph=Take<ValueProgram>(ImportPhasedValues(input),"import");
     auto plan=Take<ExceptionPlan>(BuildExceptionPlan(body,graph,input),"plan");
+    if (nested_control) {
+      const auto control = Take<ExceptionControl>(BuildExceptionControl(body, graph, input, plan), "control");
+      (void)Take<std::uint64_t>(VerifyExceptionControl(body, graph, input, plan, control), "verify-control");
+      test::Check(control.skeleton.forward_regions != nullptr);
+      const auto& forward = *control.skeleton.forward_regions;
+      const auto pc = [&](WorkBlockId block) {
+        return flow.instructions[graph.phases[block.value].instruction.value].pc.value;
+      };
+      for (const auto& node : control.skeleton.nodes) {
+        const auto* jump = std::get_if<RegionTransfer>(&node.synthetic);
+        if (!jump || jump->scope.value >= forward.layout.scopes.size()) continue;
+        const auto* source = std::get_if<WorkBlockId>(&jump->source);
+        if (!source || source->value >= control.units.size()) continue;
+        const auto* port = std::get_if<TryExitUnit>(&control.units[source->value]);
+        if (!port) continue;
+        const auto target = forward.regions[jump->scope.value].target;
+        test::Check(target && target->value < control.units.size());
+        std::cout << "verified nested exit try=" << port->region.value
+                  << " target-pc=" << pc(port->target);
+        if (const auto* edge = std::get_if<EdgeId>(&port->source)) {
+          const auto& original = graph.edges[edge->value];
+          test::Check(original.target == port->target);
+          std::cout << " source-pc=" << pc(original.source) << " edge=" << edge->value;
+        }
+        std::cout << '\n';
+      }
+      return 0;
+    }
     if(argc>3 && std::string_view(argv[3])=="--boundary")for(std::uint32_t t=0;t<plan.layout.regions.size();++t) {
       const auto& r=plan.layout.regions[t];
       std::cout<<"plan-try="<<t<<" body="<<flow.instructions[r.body.begin.value].pc.value<<" handler="<<flow.instructions[r.handler.begin.value].pc.value<<" inactive="<<r.inactive.has_value()<<'\n';
