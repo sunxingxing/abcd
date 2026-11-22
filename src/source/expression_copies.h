@@ -5,7 +5,7 @@
 
 namespace abcd::source {
 struct ExceptionResultStageIndex;
-struct ForOfExitCopies;
+struct ForOfEmissionView;
 // Internal construction step after verified evaluation/binding and capacity
 // admission. Appends exclusively owned copy expressions and synthetic origins;
 // Transfers checked phi-expression ownership; selected logical edges are
@@ -18,6 +18,6 @@ AppendCopyExpressions(const analysis::ValueProgram& graph,
                       CallableKind callable, std::uint64_t work,
                       std::span<const std::uint8_t> selected_edges = {},
                       const ExceptionResultStageIndex* results = nullptr,
-                      const ForOfExitCopies* iterator_exits = nullptr);
+                      const ForOfEmissionView* iteration = nullptr);
 }  // namespace abcd::source
 #endif

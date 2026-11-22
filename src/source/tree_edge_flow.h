@@ -16,12 +16,13 @@ class TreeEdgeFlow {
   TreeEdgeFlow(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
       const FunctionTree& tree, TreeFlow& flow, std::vector<std::uint8_t>& declared,
       std::vector<std::uint8_t>& assigned, TreeCheckBudget& budget,
-      const CompletionTreeView& sequences, const ForOfExitCopies* iterator_exits = nullptr);
+      const CompletionTreeView& sequences, const ForOfEmissionView* iteration = nullptr);
   void Consume(analysis::IncomingKey incoming, const BlockStmt& block, std::uint32_t& child);
   void Decision(analysis::EdgeId incoming, ExprId expression, bool result);
   void Select(analysis::EdgeId incoming, analysis::ValueId phi, std::optional<SymbolId> target, ExprId value);
   void Stage(analysis::OpId operation, const BlockStmt& block, std::uint32_t& child,
       ExprId* sequence = nullptr);
+  void StageClose(ControlId, const BlockStmt&, std::uint32_t&, ExprId* = nullptr);
   void EmbeddedStages();
   void IndexResults();
   void BindResults();
@@ -48,11 +49,12 @@ class TreeEdgeFlow {
   std::vector<std::uint8_t>& declared_;
   std::vector<std::uint8_t>& assigned_;
   TreeCheckBudget& budget_;
+  const ForOfEmissionView* iteration_;
   std::vector<std::optional<std::size_t>> bundles_;
   std::vector<std::uint8_t> visited_;
   std::optional<std::size_t> entry_;
   std::vector<std::optional<std::size_t>> throws_, catches_;
-  std::vector<std::uint8_t> committed_, shared_staged_, embedded_staged_;
+  std::vector<std::uint8_t> committed_, shared_staged_, embedded_staged_, close_staged_, embedded_closes_;
 };
 }  // namespace abcd::source
 #endif

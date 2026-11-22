@@ -1614,6 +1614,28 @@ class OperandCheck {
       }
     }
     RequireMeaning(covered == original_.exception_stages.size(), Error::kOperand);
+    if (!flow_.close_assignments.empty()) {
+      RequireMeaning(original_.iterations.has_value(), Error::kOperand);
+      const auto& plan = original_.iterations->view.close_stages;
+      std::size_t count = 0;
+      for (const auto at : flow_.close_assignments) { budget_.Step(); count += at.has_value(); }
+      budget_.Array(original_.close_exception_stages, count);
+      std::size_t placed = 0;
+      const auto check = [&](ControlId unit) {
+        const auto& range = plan.entries[unit.value];
+        for (auto i = range.first; i < range.first + range.count; ++i) {
+          budget_.Step();
+          const auto at = flow_.close_assignments[i];
+          RequireMeaning(at.has_value() && placed < count, Error::kOperand);
+          origin_ = tree_.expressions[at->value].origin;
+          Input(plan.assignments[i].source, Node<AssignmentExpr>(*at).value);
+          original_.close_exception_stages[placed++] = {unit, *at};
+        }
+      };
+      for (const auto unit : plan.before) { budget_.Step(); if (unit) check(*unit); }
+      for (std::uint32_t i = 0; i < plan.transfers.size(); ++i) { budget_.Step(); if (plan.transfers[i]) check(ControlId{i}); }
+      RequireMeaning(placed == count, Error::kOperand);
+    }
   }
   void Arguments(const analysis::ValueOp& op, ArgumentRange arguments,
       std::uint32_t prefix, std::uint32_t count) {

@@ -475,7 +475,7 @@ class FlowBuilder {
     VerifyForInRecovery(tree_, result, budget_);
     VerifyForOfRecovery(tree_,result,budget_);
     VerifyProtocolForwardingRecovery(tree_,result,budget_);
-    result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_);
+    result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_);
     BuildParameterExpressionPorts(tree_, result, budget_);
     VerifyParameterDefaultFlow(tree_,result,budget_);
     VerifyClassInitializationRecovery(tree_, result, budget_);

@@ -14,9 +14,14 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, const FunctionTree& tree, TreeFlow& flow,
     std::vector<std::uint8_t>& declared, std::vector<std::uint8_t>& assigned,
     TreeCheckBudget& budget, const CompletionTreeView& sequences,
-    const ForOfExitCopies* iterator_exits)
+    const ForOfEmissionView* iteration)
     : graph_(graph), evaluation_(evaluation), tree_(tree), sequences_(sequences), flow_(flow),
-      declared_(declared), assigned_(assigned), budget_(budget) {
+      declared_(declared), assigned_(assigned), budget_(budget), iteration_(iteration) {
+  if (iteration_ && !iteration_->close_stages.before.empty()) {
+    budget.Array(flow.close_assignments, iteration_->close_stages.assignments.size());
+    budget.Array(close_staged_, iteration_->close_stages.entries.size());
+    budget.Array(embedded_closes_, iteration_->close_stages.entries.size());
+  }
   budget.Array(flow.shared_stages, evaluation.exception_emission.assignments.size());
   budget.Array(shared_staged_, evaluation.exception_emission.groups.size());
   budget.Array(embedded_staged_, evaluation.exception_emission.groups.size());
@@ -36,7 +41,8 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
       const auto& commit = evaluation.exceptions->commits[i];
       Require(!catches_[commit.block.value], TreeFlowError::kControl);
       catches_[commit.block.value] = i;
-      budget.Array(flow.catch_commits[i], commit.count);
+      if (!iteration_ || !iteration_->exit_copies.Private(commit.first))
+        budget.Array(flow.catch_commits[i], commit.count);
     }
   }
   for (std::size_t i = 0; i < evaluation.phis->bundles.size(); ++i) {
@@ -52,7 +58,7 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
     }
     auto& copies = flow.copies[i];
     copies.incoming = bundle.incoming;
-    if (edge && iterator_exits && iterator_exits->Suppresses(*edge)) continue;
+    if (edge && iteration_ && iteration_->exit_copies.Suppresses(*edge)) continue;
     if (evaluation.exceptions) {
       if (const auto* stage = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[i])) {
         bool ordinary=false;
@@ -308,6 +314,9 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
           OriginalSavedDefinition{expected.source, group.entry}, symbol, assignment.value};
     }
   }
+  if (iteration_ && !iteration_->close_stages.before.empty())
+    if (const auto unit = iteration_->close_stages.before[operation.value])
+      StageClose(*unit, block, child, sequence);
   if (throws_.empty() || !throws_[operation.value]) return;
   const auto index = *throws_[operation.value];
   if (flow_.copies[index].embedded_stage) return;
@@ -331,9 +340,40 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
   }
 }
 
+void TreeEdgeFlow::StageClose(ControlId unit, const BlockStmt& block, std::uint32_t& child, ExprId* sequence) {
+  budget_.Step();
+  const auto& close = *iteration_->closes[unit.value];
+  const auto& range = iteration_->close_stages.entries[unit.value];
+  if (embedded_closes_[unit.value]) return;
+  Require(!close_staged_[unit.value], TreeFlowError::kSequence);
+  close_staged_[unit.value] = 1;
+  const analysis::IncomingKey incoming{close.edge};
+  for (auto i = range.first; i < range.first + range.count; ++i) {
+    budget_.Step();
+    ExprId expression;
+    if (sequence) {
+      const auto* comma = std::get_if<SequenceExpr>(&tree_.expressions[sequence->value].expression);
+      Require(comma, TreeFlowError::kSequence);
+      expression = comma->left; *sequence = comma->right;
+      CheckAssignment(incoming, expression, false);
+    } else expression = Assignment(incoming, block, child);
+    const auto& assignment = std::get<AssignmentExpr>(tree_.expressions[expression.value].expression);
+    const auto symbol = std::get<SymbolTarget>(assignment.target).symbol;
+    const auto& row = iteration_->close_stages.assignments[i];
+    Bind(flow_.catch_slots[row.slot.value], symbol, TemporaryReason::kExceptionSnapshot);
+    const auto& edge = graph_.edges[close.edge.value];
+    const auto op = edge.kind == analysis::FlowEdgeKind::kException ?
+        graph_.phases[edge.source.value].operation : std::nullopt;
+    flow_.close_assignments[i] = expression;
+    flow_.definitions[expression.value] = OriginalSourceDefinition{
+        op ? OriginalSavedDefinition{row.source, *op} : OriginalSavedDefinition{row.source, incoming},
+        symbol, assignment.value};
+  }
+}
+
 void TreeEdgeFlow::EmbeddedStages() {
   const auto& emission = evaluation_.exception_emission;
-  if (emission.groups.empty() && std::none_of(throws_.begin(), throws_.end(), [&](const auto& local) {
+  if (close_staged_.empty() && emission.groups.empty() && std::none_of(throws_.begin(), throws_.end(), [&](const auto& local) {
         budget_.Step(); return local.has_value();
       })) return;
   std::vector<std::optional<ExprId>> parents;
@@ -348,16 +388,15 @@ void TreeEdgeFlow::EmbeddedStages() {
     });
   }
   const auto recover = [&](analysis::OpId operation, analysis::OpId entry,
-                           std::size_t bundle, std::size_t count) {
+                           analysis::EdgeId edge, std::size_t count) {
     budget_.Step(); const auto root = flow_.expressions[operation.value]; if (!root || !count) return false;
     auto outer = *root;
     const auto parent = parents[outer.value];
     if (!parent) return false;
     const auto* first = std::get_if<SequenceExpr>(&tree_.expressions[parent->value].expression);
     if (!first || first->right != outer || tree_.expressions[parent->value].origin.value != graph_.ops[operation.value].origin.value) return false;
-    const auto& placement = std::get<ThrowCopies>(evaluation_.exceptions->placements[bundle]);
     const auto* origin = std::get_if<EdgeOrigin>(&tree_.origins[tree_.expressions[first->left.value].origin.value]);
-    if (!origin || origin->edge != placement.edge) return false;
+    if (!origin || origin->edge != edge) return false;
     for (std::size_t i = 0; i < count; ++i) {
       budget_.Step(); Require(parents[outer.value] && !repeated[outer.value], TreeFlowError::kPlacement);
       const auto enclosing = *parents[outer.value];
@@ -375,13 +414,20 @@ void TreeEdgeFlow::EmbeddedStages() {
   };
   for (std::size_t g = 0; g < emission.groups.size(); ++g) {
     budget_.Step(); const auto& group = emission.groups[g];
-    if (recover(group.root, group.entry, group.bundle, SharedCount(group))) embedded_staged_[g] = 1;
+    if (recover(group.root, group.entry, std::get<ThrowCopies>(evaluation_.exceptions->placements[group.bundle]).edge, SharedCount(group))) embedded_staged_[g] = 1;
   }
   for (std::size_t i = 0; i < throws_.size(); ++i) {
     budget_.Step(); if (!throws_[i]) continue;
     const auto bundle = *throws_[i]; const analysis::OpId operation{static_cast<std::uint32_t>(i)};
-    if (recover(operation, operation, bundle, flow_.copies[bundle].expressions.size()))
+    if (recover(operation, operation, std::get<ThrowCopies>(evaluation_.exceptions->placements[bundle]).edge, flow_.copies[bundle].expressions.size()))
       flow_.copies[bundle].embedded_stage = true;
+  }
+  if (iteration_) for (std::uint32_t i = 0; i < iteration_->close_stages.before.size(); ++i) {
+    budget_.Step(); const auto unit = iteration_->close_stages.before[i];
+    if (!unit) continue;
+    const analysis::OpId operation{i};
+    if (recover(operation, operation, iteration_->closes[unit->value]->edge,
+        iteration_->close_stages.entries[unit->value].count)) embedded_closes_[unit->value] = 1;
   }
 }
 
@@ -445,7 +491,7 @@ void TreeEdgeFlow::ProtocolOwned(const ForOfEmissionView& view) {
   }
   if(evaluation_.exceptions)for(std::size_t c=0;c<evaluation_.exceptions->commits.size();++c) {
     budget_.Step();const auto& commit=evaluation_.exceptions->commits[c];if(!view.close_blocks[commit.block.value])continue;
-    Require(commit.count==0,TreeFlowError::kSequence);committed_[c]=1;
+    Require(commit.count==0 || view.exit_copies.Private(commit.first),TreeFlowError::kSequence);committed_[c]=1;
   }
 }
 void TreeEdgeFlow::Finish() {
@@ -459,15 +505,26 @@ void TreeEdgeFlow::Finish() {
   for (const auto visited : committed_) {
     budget_.Step(); Require(visited, TreeFlowError::kSequence);
   }
-  for (const auto slot : flow_.catch_slots) {
-    budget_.Step(); Require(slot.has_value(), TreeFlowError::kSnapshot);
+  for (std::uint32_t i = 0; i < flow_.catch_slots.size(); ++i) {
+    budget_.Step();
+    Require(flow_.catch_slots[i].has_value() != (iteration_ && iteration_->exit_copies.Private(CatchSlotId{i})),
+        TreeFlowError::kSnapshot);
+  }
+  if (iteration_) {
+    const auto& stage = iteration_->close_stages;
+    for (const auto unit : stage.before) {
+      budget_.Step(); if (unit) Require(close_staged_[unit->value], TreeFlowError::kSequence);
+    }
+    for (std::size_t i = 0; i < stage.transfers.size(); ++i) {
+      budget_.Step(); if (stage.transfers[i]) Require(close_staged_[i], TreeFlowError::kSequence);
+    }
   }
   for (std::size_t i = 0; i < graph_.values.size(); ++i) {
     budget_.Step();
     const auto& value = graph_.values[i];
     const bool phi = (evaluation_.aliases.empty() || evaluation_.aliases[i] == analysis::ValueId{static_cast<std::uint32_t>(i)}) && value.life == analysis::ValueLife::kLive &&
         std::holds_alternative<analysis::PhiDefinition>(value.origin);
-    Require(flow_.phis[i].has_value() == (phi && (!evaluation_.for_in || !evaluation_.for_in->values[i]) && !ForOfValue(evaluation_,{static_cast<std::uint32_t>(i)}) && (evaluation_.logical_values.empty() || !evaluation_.logical_values[i] || SavedSelection(evaluation_,{static_cast<std::uint32_t>(i)}))), TreeFlowError::kSnapshot);
+    Require(flow_.phis[i].has_value() == (phi && (!iteration_ || !iteration_->exit_copies.Private(analysis::ValueId{static_cast<std::uint32_t>(i)})) && (!evaluation_.for_in || !evaluation_.for_in->values[i]) && !ForOfValue(evaluation_,{static_cast<std::uint32_t>(i)}) && (evaluation_.logical_values.empty() || !evaluation_.logical_values[i] || SavedSelection(evaluation_,{static_cast<std::uint32_t>(i)}))), TreeFlowError::kSnapshot);
   }
 }
 }  // namespace abcd::source

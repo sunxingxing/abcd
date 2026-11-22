@@ -112,7 +112,7 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
         !visited[origin.value], Error::kOrigin);
     visited[origin.value] = 1;
   }
-  if (!flow.copies.empty() || !flow.catch_commits.empty() || !flow.shared_stages.empty())
+  if (!flow.copies.empty() || !flow.catch_commits.empty() || !flow.shared_stages.empty() || !flow.close_assignments.empty())
     budget.Array(edge_expressions, tree.expressions.size());
   const auto mark_copy = [&](ExprId root) {
     const auto& assignment = std::get<AssignmentExpr>(tree.expressions[root.value].expression);
@@ -146,6 +146,9 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
       RequireMeaning(origin && origin->edge == placement.edge, Error::kOrigin);
       mark_copy(root);
     }
+  }
+  for (const auto root : flow.close_assignments) {
+    budget.Step(); if (root) mark_copy(*root);
   }
   for (const auto& commit : flow.catch_commits) {
     budget.Step();

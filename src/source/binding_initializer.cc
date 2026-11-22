@@ -109,10 +109,14 @@ class Initializers {
     // Shared exception stages are physical prefix writes. Eliminating their
     // storage would require the deferred catch-entry/bypass certificate; do
     // not let ordinary copy/slot cleanup silently invent that projection.
-    if (original_) for (const auto& stage : original_->exception_stages) {
-      budget.Step(); const auto& definition = original_->definitions[stage.assignment.value];
+    const auto require_snapshot = [&](ExprId assignment) {
+      budget.Step(); const auto& definition = original_->definitions[assignment.value];
       RequireTree(definition.has_value(), TreeStructureError::kOwnership);
       uses_[definition->binding.value].required_snapshot = true;
+    };
+    if (original_) {
+      for (const auto& stage : original_->exception_stages) require_snapshot(stage.assignment);
+      for (const auto& stage : original_->close_exception_stages) require_snapshot(stage.assignment);
     }
   }
   BindingInitializers Run() {

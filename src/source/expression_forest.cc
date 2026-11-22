@@ -233,6 +233,10 @@ class ForestBuilder {
         else normal_copies += count;
       }
     }
+    const auto projected = iteration_view_ && !iteration_view_->close_stages.before.empty() ?
+        iteration_view_->close_stages.assignments.size() : 0;
+    Require(projected <= kMaxId - copies, Error::kResourceLimit);
+    copies += projected;
     const auto catch_copies = evaluation_.exceptions ? evaluation_.exceptions->slots.size() : 0;
     const auto commits = evaluation_.exceptions ? evaluation_.exceptions->commits.size() : 0;
     Require(catch_copies <= kMaxId - copies, Error::kResourceLimit);
@@ -275,11 +279,14 @@ class ForestBuilder {
     Require(normal_saves <= kMaxId - ordinary_nodes, Error::kResourceLimit);
     Reserve(forest_.expressions, ordinary_nodes + normal_saves);
     Reserve(forest_.arguments, graph_.uses.size() + indexed_arguments + buffered_properties);
-    Reserve(forest_.origins, graph_.origins.size() + graph_.ops.size() + bundles + commits);
+    const auto copy_origins = graph_.origins.size() + graph_.ops.size() + bundles + commits;
+    Require(projected <= kMaxId - copy_origins, Error::kResourceLimit);
+    Reserve(forest_.origins, copy_origins + projected);
     Reserve(forest_.edge_assignments, normal_copies);
     Reserve(forest_.edges, bundles - staged_bundles);
-    Reserve(forest_.throw_assignments, staged_copies);
-    Reserve(forest_.throws, staged_bundles);
+    Reserve(forest_.throw_assignments, staged_copies + projected);
+    Reserve(forest_.throws, staged_bundles + projected);
+    Reserve(forest_.close_assignments, projected); forest_.close_assignments.resize(projected);
     Reserve(forest_.catch_assignments, catch_copies);
     Reserve(forest_.catches, commits);
     Reserve(forest_.origin_parts, graph_.ops.size() * kOriginPartsPerOperation);
@@ -569,7 +576,7 @@ class ForestBuilder {
     }
     const auto copied = AppendCopyExpressions(
         graph_, evaluation_, forest_, owner_, callable_, work_, selected_edges,
-        result_index_ ? &*result_index_ : nullptr, iteration_view_ ? &iteration_view_->exit_copies : nullptr);
+        result_index_ ? &*result_index_ : nullptr, iteration_view_);
     if (const auto* error = std::get_if<ExpressionFailure>(&copied)) throw error->kind;
     Step(std::get<std::uint64_t>(copied));
     if(iteration_view_) {

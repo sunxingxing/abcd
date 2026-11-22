@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_FOR_OF_EMISSION_H_
 #define ABCD_SOURCE_FOR_OF_EMISSION_H_
+#include "exception_copy_emission.h"
 #include "for_of_evaluation_plan.h"
 namespace abcd::source {
 struct EvaluationPlan;
@@ -33,9 +34,25 @@ struct ForOfThrowRoute {
   // denotes a terminal port; its handler is absent only for a caller exit.
   std::optional<ControlId> continuation;
   std::optional<analysis::WorkBlockId> handler;
+  std::optional<analysis::EdgeId> edge;
   bool operator==(const ForOfThrowRoute&) const = default;
 };
-enum class ForOfCopyPlacement : std::uint8_t { kOriginal, kAfterClose, kEquivalentExit, kUnreachable };
+enum class ForOfCloseStageProof : std::uint8_t { kNoDemand, kUnproved, kVerified };
+struct ForOfCloseStageRange {
+  ForOfCloseStageProof proof = ForOfCloseStageProof::kNoDemand;
+  std::uint32_t first = 0, count = 0;
+  bool operator==(const ForOfCloseStageRange&) const = default;
+};
+struct ForOfCloseStages {
+  std::vector<ForOfCloseStageRange> entries;
+  std::vector<StageAssignment> assignments;
+  std::vector<std::optional<ControlId>> before;
+  std::vector<std::uint8_t> transfers;
+  bool operator==(const ForOfCloseStages&) const = default;
+};
+enum class ForOfCopyPlacement : std::uint8_t {
+  kOriginal, kAfterClose, kEquivalentExit, kUnreachable, kCloseSnapshot
+};
 struct ForOfBreakCopies {
   ControlId transfer;
   analysis::EdgeId edge;
@@ -47,6 +64,7 @@ struct ForOfExitCopies {
   std::vector<ForOfBreakCopies> routes;
   std::vector<std::optional<std::uint32_t>> transfers;
   std::vector<ForOfCopyPlacement> edges;
+  std::vector<std::uint8_t> private_slots, private_phis;
   bool operator==(const ForOfExitCopies&) const = default;
   std::optional<std::uint32_t> Transfer(ControlId id) const {
     return transfers.empty() ? std::nullopt : transfers[id.value];
@@ -57,8 +75,10 @@ struct ForOfExitCopies {
   bool Suppresses(analysis::EdgeId edge) const {
     const auto placement = Placement(edge);
     return placement == ForOfCopyPlacement::kEquivalentExit ||
-        placement == ForOfCopyPlacement::kUnreachable;
+        placement == ForOfCopyPlacement::kUnreachable || placement == ForOfCopyPlacement::kCloseSnapshot;
   }
+  bool Private(CatchSlotId slot) const { return !private_slots.empty() && private_slots[slot.value]; }
+  bool Private(analysis::ValueId phi) const { return !private_phis.empty() && private_phis[phi.value]; }
   std::uint32_t First(std::uint32_t protocol) const {
     return offsets.empty() ? 0 : offsets[protocol];
   }
@@ -76,6 +96,9 @@ struct ForOfEmissionView {
   // Port indexed. CompletionPorts already supplies the qualified routes for
   // methods with multiple activation contexts.
   std::vector<std::optional<ForOfThrowRoute>> throw_routes;
+  // Handler slot values transported to each raw close entry. These prove
+  // operand identity at that edge, independently of physical source placement.
+  ForOfCloseStages close_stages;
   ForOfExitCopies exit_copies;
   std::size_t allocated_bytes=0, peak_bytes=0;
   std::uint64_t work=0;
