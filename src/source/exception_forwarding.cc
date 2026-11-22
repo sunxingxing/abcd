@@ -116,7 +116,27 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     size(out.regions,plan.regions.size());size(out.blocks,g.blocks.size());size(out.operations,g.ops.size());size(out.exits,g.exceptional_exits.size());
     std::pmr::vector<std::optional<TryId>> handlers(g.blocks.size(),{},&q.memory);
     std::pmr::vector<std::uint8_t> terminal(g.blocks.size(),0,&q.memory);
-    if(!retained.empty())for(std::uint32_t r=0;r<retained.size();++r){q.Step();if(retained[r]){q.Require(owned[r] && plan.regions[r].binding);terminal[plan.regions[r].binding->block.value]=1;}}
+    bool has_enclosing_catch = false;
+    for (std::uint32_t r = 0; r < retained.size(); ++r) {
+      q.Step(); if (!retained[r]) continue;
+      const auto& binding = plan.regions[r].binding;
+      q.Require(owned[r] && binding && binding->block.value < terminal.size());
+      terminal[binding->block.value] = 1;
+      has_enclosing_catch = true;
+    }
+    std::pmr::vector<std::uint8_t> varying_snapshots(&q.memory);
+    if (has_enclosing_catch) {
+      q.Step(g.blocks.size());
+      varying_snapshots.resize(g.blocks.size());
+      for (std::uint32_t v = 0; v < g.values.size(); ++v) {
+        q.Step(); const auto& value = g.values[v];
+        if (value.life != ValueLife::kLive || ids.canonical[v] != ValueId{v}) continue;
+        const auto* phi = std::get_if<PhiDefinition>(&value.origin);
+        if (!phi) continue;
+        q.Require(phi->block.value < terminal.size());
+        if (terminal[phi->block.value]) varying_snapshots[phi->block.value] = 1;
+      }
+    }
     // A forward may also end in a protocol-owned handler whose every entry the
     // caller's close boundary has proved (entry coverage), e.g. a loop-body
     // scope cleanup rethrowing into the for-of close.
@@ -163,6 +183,15 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       q.Require(handler.value<summary.blocks.size() && summary.blocks[handler.value],ForInError::kExceptionCorrespondence);
       const auto f=*summary.blocks[handler.value];
       q.Require(region.binding->value.value<ids.canonical.size() && ids.canonical[region.binding->value.value]==f.payload,ForInError::kExceptionCorrespondence);
+      // The rethrow's original Before point owns the incoming operand of a
+      // path-dependent catch slot. Keep that owner until a source projection
+      // proves the same state at every incoming exceptional completion.
+      if (f.destination) q.Require(f.destination->entry.value < g.blocks.size());
+      if (!varying_snapshots.empty() && f.destination && varying_snapshots[f.destination->entry.value] &&
+          disjoint(layout.body) && disjoint(layout.handler)) {
+        terminal[handler.value] = 1;
+        continue;
+      }
       out.regions[r]=f;
       if(!handlers[handler.value]){handlers[handler.value]=TryId{r};out.blocks[handler.value]=TryId{r};queue.push_back(handler);}
       else q.Require(out.regions[handlers[handler.value]->value]==out.regions[r],ForInError::kExceptionCorrespondence);
