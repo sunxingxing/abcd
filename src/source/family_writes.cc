@@ -378,32 +378,34 @@ class WriteCheck {
     Require(tree.identity == source.function.Identity() && tree.method == source.function.Target(), Error::kOwner);
     Require(source.locals.writes == analysis::ClosureWrites::kLanguage, Error::kDomain);
   }
-  void ExternalModules(const ModuleSlotSet& entry,
-                       std::span<const InputModuleRead> reads) {
-    Require(external_ && external_->creator.Phase(), Error::kOwner);
-    const auto [method, pc] = InheritedModuleInput::Origin(external_->owner);
-    Require(method == external_->creator.Method(), Error::kOwner);
-    const auto site = external_->creator.Site(external_->owner);
+  void InheritedModules(ClassCreator creator, const FunctionContext& owner,
+                        const ModuleSlotSet& entry, std::span<const InputModuleRead> reads) {
+    Require(creator.Phase(), Error::kOwner);
+    const auto [method, pc] = InheritedModuleInput::Origin(owner);
+    Require(method == creator.Method(), Error::kOwner);
+    const auto site = creator.Site(owner);
     Require(site.has_value(), Error::kOwner);
     const auto checked =
-        VerifyInheritedModuleReads(external_->creator.Phase()->InitializedModulesBefore(*site),
+        VerifyInheritedModuleReads(creator.Phase()->InitializedModulesBefore(*site),
                                    method, pc, entry, reads, left_);
     if (const auto* error = std::get_if<FunctionInputError>(&checked))
       Fail(*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit
                                                     : Error::kOwner);
     Step(std::get<std::uint64_t>(checked));
   }
+  void InitializerRoot(abc::EntityOffset method) {
+    const auto& root = trees_.members.front().tree;
+    Require(root.class_scope.get() == &initializer_->scope &&
+        initializer_->scope.Owner().family == 0 && initializer_->scope.Owner().member == 0 &&
+        initializer_->context.Target() == method &&
+        initializer_->scope.Creator() == initializer_->creator.Method(), Error::kCapture);
+    TreeCheckBudget check(left_);
+    VerifyClassInnerScope(root, check);
+    Admit(check.Bytes(), 1); Step(check.Work());
+  }
   void ClosedRoot(CaptureFunction source) {
-    if (initializer_) {
-      const auto& root = trees_.members.front().tree;
-      Require(root.class_scope.get() == &initializer_->scope &&
-          initializer_->scope.Owner().family == 0 && initializer_->scope.Owner().member == 0 &&
-          initializer_->context.Target() == source.input.Method() &&
-          initializer_->scope.Creator() == initializer_->creator.Method(), Error::kCapture);
-      TreeCheckBudget check(left_);
-      VerifyClassInnerScope(root, check);
-      Admit(check.Bytes(), 1); Step(check.Work());
-    } else Require(trees_.root_capture || CaptureChild(source).Input().Captures().empty(), Error::kCapture);
+    if (initializer_) InitializerRoot(source.input.Method());
+    else Require(trees_.root_capture || CaptureChild(source).Input().Captures().empty(), Error::kCapture);
     if (const auto* family = std::get_if<const FileFamily*>(&inputs_); family && (*family)->root_modules) {
       const auto& parent = *(*family)->root_modules;
       const auto check = VerifyInitializedModuleReads(parent.parent, parent.creation, source.input, left_);
@@ -411,25 +413,21 @@ class WriteCheck {
         Fail(*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit : Error::kOwner);
       Step(std::get<std::uint64_t>(check));
     } else if (external_ && external_->creator.Phase()) {
-      ExternalModules(source.input.EntryModules(),
-                      source.input.InitializedModuleReads());
+      InheritedModules(external_->creator, external_->owner, source.input.EntryModules(),
+                       source.input.InitializedModuleReads());
     } else if (initializer_ && initializer_->creator.Phase()) {
-      const auto site = initializer_->creator.Site(initializer_->context);
-      Require(site.has_value(), Error::kOwner);
-      const auto [method, pc] = InheritedModuleInput::Origin(initializer_->context);
-      Require(method == initializer_->creator.Method(), Error::kOwner);
-      const auto checked = VerifyInheritedModuleReads(
-          initializer_->creator.Phase()->InitializedModulesBefore(*site), method, pc,
-          source.input.EntryModules(), source.input.InitializedModuleReads(), left_);
-      if (const auto* error = std::get_if<FunctionInputError>(&checked))
-        Fail(*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit : Error::kOwner);
-      Step(std::get<std::uint64_t>(checked));
+      InheritedModules(initializer_->creator, initializer_->context, source.input.EntryModules(),
+                       source.input.InitializedModuleReads());
     } else
       Require(source.input.InitializedModuleReads().empty() &&
                   !source.input.HasInheritedModules(),
               Error::kOwner);
   }
   void ClosedRoot(PhasedFamilyInput source) {
+    if (initializer_) {
+      Require(source.owner && source.owner->MatchesOwner(initializer_->context), Error::kOwner);
+      InitializerRoot(source.function.Target());
+    }
     if (const auto* family = std::get_if<const FileFamily*>(&inputs_); family && (*family)->root_modules) {
       Require(source.owner != nullptr, Error::kOwner);
       const auto& parent = *(*family)->root_modules;
@@ -439,8 +437,11 @@ class WriteCheck {
       Step(std::get<std::uint64_t>(check));
     } else if (external_ && external_->creator.Phase()) {
       Require(source.owner != nullptr, Error::kOwner);
-      ExternalModules(source.owner->EntryModules(),
-                      source.owner->InitializedModuleReads());
+      InheritedModules(external_->creator, external_->owner, source.owner->EntryModules(),
+                       source.owner->InitializedModuleReads());
+    } else if (initializer_ && initializer_->creator.Phase()) {
+      InheritedModules(initializer_->creator, initializer_->context, source.owner->EntryModules(),
+                       source.owner->InitializedModuleReads());
     } else if (source.owner && source.owner->IsModuleEntry()) {
       // The module entry proves its own local-load premises over its exception
       // flow. Recompute them independently and require the exact same facts.
@@ -464,6 +465,7 @@ class WriteCheck {
                    (source.owner->InitializedModuleReads().empty() &&
                     source.owner->EntryModules().Empty())),
               Error::kOwner);
+    if (initializer_) return;  // Its incoming cells were checked by the sealed initializer scope.
     if (source.storage) Require(trees_.root_capture || source.storage->uses.empty(), Error::kCapture);
     for (const auto& binding : source.function.TreeInput(source.body).input.environments.bindings) {
       Step(); Require(trees_.root_capture || !std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment), Error::kCapture);

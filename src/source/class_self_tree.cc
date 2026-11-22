@@ -136,12 +136,16 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput& input,
             Error::kCorrespondence);
       }
     }
-    q.Step(q.Take<std::uint64_t>(
-        VerifyEvaluationPlan(graph, evaluation, q.left),
-        Error::kCorrespondence));
+    const auto* phase = function.Phase();
+    const auto iteration = phase ? phase->Phases().ForOfInput() : std::nullopt;
+    const auto* for_of = iteration ? &*iteration : nullptr;
+    // The binding builder verifies the evaluation plan for this flow before
+    // producing its layout. The initializer compares the incoming cells below.
+    const auto parameters = input.families[0].context.Frame().parameters;
     const auto bindings = q.Take<BindingPlan>(
-        BuildBindingPlan(graph, evaluation, function.Normal().frame.parameters,
-                         q.left),
+        phase ? BuildPhasedBindingPlan(graph, evaluation, parameters, q.left,
+                                        ParameterForm::kFrameFormals, nullptr, for_of)
+              : BuildBindingPlan(graph, evaluation, parameters, q.left),
         Error::kCorrespondence);
     q.Admit(bindings.allocated_bytes);
     q.Step(bindings.work);
@@ -350,9 +354,9 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
     q.Step(order.Work());
     const auto& family = input.families[0].family;
     const auto& function = family.members[0].function;
-    q.Require(!function.Phase(), Error::kScope);
-    const auto& body = function.Normal();
-    q.failure.initializer = body.input.Method();
+    const auto* phase = function.Phase();
+    const auto& graph = function.Graph();
+    q.failure.initializer = function.Method();
     ClassTreeInitialization initialization{{},
                                            scope.binding,
                                            {},
@@ -382,34 +386,50 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
     layout.initializer_site = raw.call;
     auto syntax = q.Take<ResolvedSyntax>(
         ResolveFunctionSyntax(input.file, input.header, input.index,
-                              input.families[0].context, body.body,
-                              body.values.graph, family.Owner({0}), q.left),
+                              input.families[0].context, function.Body(),
+                              graph, family.Owner({0}), q.left),
         Error::kName);
     q.Admit(syntax.allocated_bytes);
     q.Step(syntax.work);
     if (const auto* classes = InitializerClasses(input)) {
       for (const auto& task : classes->tasks) {
         q.Step();
-        q.failure.location = OperationLocation(body.values.graph, task.operation, function.Method());
+        q.failure.location = OperationLocation(graph, task.operation, function.Method());
         q.Require(task.operation.value < syntax.operations.size(), Error::kOccurrence);
         syntax.operations[task.operation.value] = task.tree;
       }
     }
-    std::optional<ModuleAliases> aliases;
-    if (modules) {
-      aliases.emplace(q.Take<ModuleAliases>(
+    std::optional<ModuleAliases> normal_aliases;
+    const auto* aliases = phase ? phase->Phases().Modules() : nullptr;
+    if (!phase && modules) {
+      const auto& body = function.Normal();
+      normal_aliases.emplace(q.Take<ModuleAliases>(
           BindModuleAliases(
               input.file, input.header, input.index, body.input, body.values,
               *modules, {},
               NameId{static_cast<std::uint32_t>(syntax.syntax.names.size())},
               q.left),
           Error::kScope));
-      q.Admit(aliases->allocated_bytes);
-      q.Step(aliases->work);
+      q.Admit(normal_aliases->allocated_bytes);
+      q.Step(normal_aliases->work);
+      aliases = &*normal_aliases;
+    }
+    if (aliases) {
+      q.Require(syntax.syntax.names.size() <= UINT32_MAX &&
+                    aliases->first_name.value <= syntax.syntax.names.size() &&
+                    aliases->names.size() <= UINT32_MAX - syntax.syntax.names.size(),
+                Error::kResourceLimit);
+      const auto name_offset = static_cast<std::uint32_t>(syntax.syntax.names.size()) - aliases->first_name.value;
       q.Reserve(syntax.syntax.modules, aliases->aliases.size());
-      for (const auto& alias : aliases->aliases) {
+      for (auto alias : aliases->aliases) {
         q.Step();
+        alias.name.value += name_offset;
         syntax.syntax.modules.push_back(alias);
+      }
+      for (const auto& write : aliases->writes) {
+        q.Step();
+        q.Require(write.operation.value < syntax.operations.size() && !write.binding.initialize, Error::kScope);
+        syntax.operations[write.operation.value] = write.binding;
       }
       const auto count = syntax.syntax.names.size() + aliases->names.size();
       q.Admit(count, sizeof(std::u16string));
@@ -433,15 +453,18 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
     syntax.syntax.names.push_back(layout.name);
     q.Admit(syntax.syntax.names.back().capacity() - layout.name.size(),
             sizeof(char16_t));
-    const auto control = q.Take<ControlPlan>(
-        BuildControlPlan(body.values.graph, q.left), Error::kCorrespondence);
-    q.Admit(control.allocated_bytes);
-    q.Step(control.work);
+    std::optional<ControlPlan> normal_control;
+    if (!phase) {
+      normal_control.emplace(q.Take<ControlPlan>(BuildControlPlan(graph, q.left), Error::kCorrespondence));
+      q.Admit(normal_control->allocated_bytes);
+      q.Step(normal_control->work);
+    }
+    const auto& control = phase ? phase->Phases().TreeInput(phase->Body()).control.skeleton : *normal_control;
     const auto* storage = function.Cells();
     std::optional<ClassPrototypeReads> prototypes;
-    if (InitializerClasses(input)) {
+    if (!phase && InitializerClasses(input)) {
       prototypes.emplace(q.Take<ClassPrototypeReads>(
-          FindClassPrototypeReads(body.values.graph, q.left), Error::kCorrespondence));
+          FindClassPrototypeReads(graph, q.left), Error::kCorrespondence));
       q.Admit(prototypes->allocated_bytes);
       q.Step(prototypes->work);
       std::erase_if(prototypes->reads, [&](const auto& read) {
@@ -449,28 +472,32 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
         return !HasClassPrototypeKey(read, syntax.View(), syntax.syntax.names, syntax.syntax.texts);
       });
     }
+    const auto module_evaluations = aliases ? std::span<const ModuleEvaluation>(aliases->evaluations)
+                                            : std::span<const ModuleEvaluation>{};
+    const auto cell_demands = storage ? std::span<const CellDemand>(storage->demands) : std::span<const CellDemand>{};
+    const auto arrays = ArraySourceInput{function.Identity().contract, syntax.View(), syntax.syntax.names};
+    const auto iteration = phase ? phase->Phases().ForOfInput() : std::nullopt;
     auto evaluation = q.Take<EvaluationPlan>(
-        BuildEvaluationPlan(
-            body.values.graph, q.left, IncomingCells::kConditional,
-            family.members[0].children,
-            aliases ? std::span<const ModuleEvaluation>(aliases->evaluations)
-                    : std::span<const ModuleEvaluation>{},
-            storage ? std::span<const CellDemand>(storage->demands)
-                    : std::span<const CellDemand>{},
-            {}, ClosureWrites::kLanguage, body.values.definitions.sites, {},
+        phase ? BuildPhasedEvaluationPlan(graph, q.left, IncomingCells::kConditional,
+            family.members[0].children, module_evaluations, cell_demands,
+            phase->Phases().Classes().initializers, phase->Locals().writes, arrays, {},
+            iteration ? &*iteration : nullptr, phase->SelfOrder(), phase->Phases().Classes().definitions,
+            {}, {}, {}, control.forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression)
+        : BuildEvaluationPlan(
+            graph, q.left, IncomingCells::kConditional, family.members[0].children, module_evaluations, cell_demands,
+            {}, ClosureWrites::kLanguage, function.Normal().values.definitions.sites, {},
             storage ? std::span<const IncomingCell>(storage->entry_demands)
                     : std::span<const IncomingCell>{},
             nullptr, prototypes ? std::span<const ClassPrototypeRead>(prototypes->reads)
                                 : std::span<const ClassPrototypeRead>{},
-            {body.input.Identity().contract, syntax.View(),
-             syntax.syntax.names}),
+            arrays),
         Error::kCorrespondence);
     q.Admit(evaluation.allocated_bytes);
     q.Step(evaluation.work);
     const ClassInitializerTreeInput source{input, raw, scope, 0, 0, class_name};
     const auto constants = syntax.View();
     auto tree = q.Take<ClassInitializerTreeDraft>(
-        BuildClassInitializerTreeDraft(body.values.graph, control, evaluation,
+        BuildClassInitializerTreeDraft(graph, control, evaluation,
                                        std::move(syntax.syntax), constants,
                                        source, q.left),
         Error::kScope);

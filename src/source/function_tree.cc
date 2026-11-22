@@ -2826,9 +2826,16 @@ BuildClassInitializerTreeDraft(const analysis::ValueProgram& graph,
         syntax.owner != family.Owner(FamilyId{input.member}) ||
         syntax.method != family.members[input.member].function.Method())
       return Error::kCapture;
+    const auto* phase = family.members[input.member].function.Phase();
+    std::optional<ExceptionTreeInput> exceptions;
+    if (phase) {
+      auto original = phase->Phases().TreeInput(phase->Body());
+      if (&original.control.skeleton != &control) return Error::kControl;
+      exceptions.emplace(WithResultStages(original, evaluation));
+    }
     auto built =
         TreeBuilder(graph, control, evaluation, std::move(syntax), constants,
-                    budget, nullptr, nullptr, RecoveryMode::kCompleteOnly,
+                    budget, nullptr, exceptions ? &*exceptions : nullptr, RecoveryMode::kCompleteOnly,
                     TreeBuildPurpose::kClassInitializerDraft, &input)
             .Build();
     if (!built.class_bindings) return Error::kBinding;

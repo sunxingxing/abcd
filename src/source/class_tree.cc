@@ -405,7 +405,10 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       }
     const auto read_fields = [&](FunctionContext context) {
       step(std::bit_width(functions.Size()) + 1);
-      if (!functions.HasCreations(context.Target())) return false;
+      const auto& method = index.methods[context.Position().value];
+      // A protected initializer needs the family reader's original exception
+      // input even when it has no child creations.
+      if (!functions.HasCreations(context.Target()) && !(method.code && method.code->try_count)) return false;
       if (result.next_owner > UINT32_MAX) throw ClassTreeFailure{Error::kResourceLimit};
       std::optional<ParentModuleInput> modules;
       if (const auto* normal = creator.Normal()) {
