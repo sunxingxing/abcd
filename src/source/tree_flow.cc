@@ -32,6 +32,7 @@
 #include "switch_region.h"
 #include "switch_syntax.h"
 #include "tree_checks.h"
+#include "recovery_scratch.h"
 #include "tree_edge_flow.h"
 
 namespace abcd::source {
@@ -46,10 +47,17 @@ struct TreeRegion {
   std::optional<ControlId> stop = std::nullopt;
 };
 class FlowCheck {
-  std::vector<std::optional<std::uint32_t>> switch_entries_, switch_tests_;
-  std::vector<std::optional<StmtId>> switch_statements_;
+  // Verification-only tables never enter the published TreeFlow. Keep them
+  // charged until teardown and let their allocator return the actual bytes.
+  RecoveryScratch scratch_;
+  template <class T> void ScratchArray(std::pmr::vector<T>& values, std::size_t count) {
+    budget_.Step(count);
+    values.resize(count);
+  }
+  std::pmr::vector<std::optional<std::uint32_t>> switch_entries_{&scratch_}, switch_tests_{&scratch_};
+  std::pmr::vector<std::optional<StmtId>> switch_statements_{&scratch_};
   struct IterationPayloadCheck {ForOfExitPayload expected;ExprId expression;TreeLocation location;};
-  std::vector<IterationPayloadCheck> iteration_payloads_;
+  std::pmr::vector<IterationPayloadCheck> iteration_payloads_{&scratch_};
   std::size_t iteration_payload_count_=0;
   bool sealing_iteration_payloads_=false;
   mutable TreeLocation location_;
@@ -68,7 +76,7 @@ class FlowCheck {
       TreeCheckBudget& budget, const CompletionTreeView& sequences,
       std::span<const ScopeId> expression_scopes,
       const ExceptionTreeInput* exceptions, const CarriedExpressionCells* incoming)
-      : graph_(graph), control_(control), evaluation_(evaluation), tree_(tree), budget_(budget),
+      : scratch_(budget), graph_(graph), control_(control), evaluation_(evaluation), tree_(tree), budget_(budget),
         exceptions_(exceptions), incoming_carriers_(incoming), sequences_(sequences), expression_scopes_(expression_scopes) {
     VerifyRenewalTopologyInput(graph, budget);
     VerifyGuardedCatchInput(graph.guarded_catches, budget);
@@ -79,7 +87,7 @@ class FlowCheck {
       Require(CheckDerivedNativeProtocol(graph, *tree.derived_protocol,
                                          [&] { budget.Step(); }),
               Error::kPlacement);
-    budget.Array(placements_, graph.ops.size());
+    ScratchArray(placements_, graph.ops.size());
     budget.Array(flow_.expressions, graph.ops.size());
     budget.Array(flow_.statements, graph.ops.size());
     budget.Array(flow_.initializers, graph.ops.size());
@@ -95,7 +103,7 @@ class FlowCheck {
     }
     budget.Array(assigned_, tree.symbols.size());
     budget.Array(declared_, tree.symbols.size());
-    budget.Array(written_, tree.symbols.size());
+    ScratchArray(written_, tree.symbols.size());
     // Source parameter writes would invalidate an entry-bound SSA value.
     // One census covers all assignment/update occurrences, independent of CFG
     // layout. Rebinding cells is handled by their distinct storage as before.
@@ -107,9 +115,9 @@ class FlowCheck {
       if (const auto* update = std::get_if<UpdateExpr>(&expression.expression))
         written_[update->symbol.value] = 1;
     }
-    budget.Array(tasks_, control.nodes.size());
-    budget.Array(loops_, control.loops.size());
-    if(control.forward_regions){budget.Array(regions_,control.forward_regions->regions.size());budget.Array(forward_prefixes_,graph.blocks.size());}
+    ScratchArray(tasks_, control.nodes.size());
+    ScratchArray(loops_, control.loops.size());
+    if(control.forward_regions){ScratchArray(regions_,control.forward_regions->regions.size());ScratchArray(forward_prefixes_,graph.blocks.size());}
     if (exceptions) {
       budget.Array(flow_.catch_parameters, graph.values.size());
       budget.Array(flow_.tries, exceptions->regions.regions.size());
@@ -139,7 +147,7 @@ class FlowCheck {
         flow_.edge_controls[edge.value]=predicate;
       }
     }
-    budget.Array(decision_branches_, graph.ops.size());
+    ScratchArray(decision_branches_, graph.ops.size());
     for (const auto& node : control.nodes) {
       budget.Step(); if (!node.decision) continue;
       const auto predicate = node.decision->predicate.value_or(node.decision->evaluate);
@@ -159,8 +167,8 @@ class FlowCheck {
     }
     if (!control.forwarding.empty()) budget.Array(flow_.forwarded_controls, flow_.controls.size());
     if(control.switches) {
-      budget.Array(switch_entries_,graph.blocks.size());budget.Array(switch_tests_,graph.blocks.size());
-      budget.Array(switch_statements_,control.switches->regions.size());budget.Array(flow_.switch_controls,flow_.controls.size());
+      ScratchArray(switch_entries_,graph.blocks.size());ScratchArray(switch_tests_,graph.blocks.size());
+      ScratchArray(switch_statements_,control.switches->regions.size());budget.Array(flow_.switch_controls,flow_.controls.size());
       for(std::uint32_t p=0;p<control.switches->ports.size();++p){budget.Step();const auto kind=control.switches->ports[p].kind;if(kind==SwitchPortKind::kMatch||kind==SwitchPortKind::kMiss)flow_.switch_controls[p]=1;}
       for(std::uint32_t r=0;r<control.switches->regions.size();++r){budget.Step();switch_entries_[control.switches->regions[r].entry.value]=r;}
       for(std::uint32_t c=0;c<control.switches->clauses.size();++c)if(const auto&t=control.switches->clauses[c].test){budget.Step();switch_tests_[t->block.value]=c;decision_branches_[t->branch.value]=1;}
@@ -171,13 +179,13 @@ class FlowCheck {
           exceptions ? &exceptions->control : nullptr);
       selection_bytes_ = budget.ActiveBytes() - before_selection;
       if (!logicals_.empty()) {
-        budget.Array(logical_branches_, graph.ops.size());
+        ScratchArray(logical_branches_, graph.ops.size());
         budget.Array(flow_.logical_operations, graph.ops.size());
         budget.Array(flow_.selection_truths, graph.ops.size());
         budget.Array(flow_.conditional_operations, graph.ops.size());
         budget.Array(flow_.branch_predicates, graph.ops.size());
-        budget.Array(conditional_tasks_, logicals_.size());
-        budget.Array(original_prefixes_, graph.ops.size());
+        ScratchArray(conditional_tasks_, logicals_.size());
+        ScratchArray(original_prefixes_, graph.ops.size());
         for (std::size_t i = 0; i < logicals_.size(); ++i) {
           logical_branches_[logicals_[i].branch.value] = i;
           if (logicals_[i].original_prefix) for (const auto prefix : *logicals_[i].original_prefix) {
@@ -226,7 +234,7 @@ class FlowCheck {
         throw Error::kControl;
       }
       iteration_=std::get<ForOfEmissionView>(std::move(view));budget_.Admit(iteration_->allocated_bytes,1);budget_.Step(iteration_->work);
-      budget_.Array(iteration_statements_,iteration_->loops.size());budget_.Array(iteration_scopes_,iteration_->loops.size());
+      ScratchArray(iteration_statements_,iteration_->loops.size());ScratchArray(iteration_scopes_,iteration_->loops.size());
       flow_.for_of.emplace();budget_.Array(flow_.for_of->statements,iteration_->loops.size());budget_.Array(flow_.for_of->closes,iteration_->closes.size());
       budget_.Array(flow_.for_of->controls,flow_.controls.size());
       budget_.Array(flow_.for_of->exhaustion_scopes,iteration_->loops.size());
@@ -248,7 +256,7 @@ class FlowCheck {
       }
       deferred_scopes_.emplace(std::get<CellLifetimes>(std::move(scopes)));
       budget_.Admit(deferred_scopes_->allocated_bytes, 1); budget_.Step(deferred_scopes_->work);
-      budget_.Array(deferred_scope_blocks_, deferred_scopes_->scopes.size());
+      ScratchArray(deferred_scope_blocks_, deferred_scopes_->scopes.size());
       if (has_carried) {
         Require(exceptions_, Error::kControl);
         const auto& plan = *evaluation_.cells;
@@ -261,10 +269,10 @@ class FlowCheck {
         }
         carried_.emplace(std::get<CarriedLifetimes>(std::move(scheduled)));
         budget_.Admit(carried_->allocated_bytes, 1); budget_.Step(carried_->work);
-        budget_.Array(carry_pending_, carried_->cells.size());
+        ScratchArray(carry_pending_, carried_->cells.size());
         budget_.Array(flow_.carried_declarations, carried_->loop_cells.size());
         budget_.Array(flow_.carried_seeds, carried_->seed_cells.size());
-        budget_.Array(carry_pending_uses_, tree_.expressions.size());
+        ScratchArray(carry_pending_uses_, tree_.expressions.size());
       }
     }
     if (evaluation_.for_in) {
@@ -286,8 +294,8 @@ class FlowCheck {
         throw Error::kControl;
       }
       budget_.Step(std::get<std::uint64_t>(copies));
-      budget_.Array(enumeration_statements_, enumeration_->loops.size());
-      budget_.Array(enumeration_scopes_, enumeration_->loops.size());
+      ScratchArray(enumeration_statements_, enumeration_->loops.size());
+      ScratchArray(enumeration_scopes_, enumeration_->loops.size());
       budget_.Array(flow_.enumerations, enumeration_->loops.size());
       budget_.Array(flow_.enumeration_controls,flow_.controls.size());
       AccountForwardedHandlerControls();
@@ -829,7 +837,7 @@ class FlowCheck {
   }
   void StatementDecision(const ControlNode& root, StmtId wrapper, std::size_t& pending) {
     Require(root.decision && root.arms, Error::kControl);
-    if (decision_expressions_.empty()) budget_.Array(decision_expressions_, tree_.expressions.size());
+    if (decision_expressions_.empty()) ScratchArray(decision_expressions_, tree_.expressions.size());
     const auto& top = sequences_.Block(wrapper);
     Require(top.child_count != 0, Error::kSequence);
     const auto declaration_id = sequences_.Child(top.first_child);
@@ -1613,7 +1621,7 @@ class FlowCheck {
         // No declaration here: its first store directly in this same block
         // statement declares it (DeferredDeclaration) and binds its symbol.
         Require(!flow_.cells[index], Error::kPlacement);
-        if (deferred_blocks_.empty()) budget_.Array(deferred_blocks_, cells.size());
+        if (deferred_blocks_.empty()) ScratchArray(deferred_blocks_, cells.size());
         Require(!deferred_blocks_[index], Error::kPlacement);
         deferred_blocks_[index] = owner;
         continue;
@@ -1990,7 +1998,7 @@ class FlowCheck {
       // Control traversal schedules arms after their join. Defer identity
       // queries until ALL actual phi/catch/snapshot assignments are witnessed;
       // no successful builder binding is borrowed and no check is dropped.
-      if(iteration_payloads_.empty())budget_.Array(iteration_payloads_,graph_.ops.size()+control_.nodes.size());
+      if(iteration_payloads_.empty())ScratchArray(iteration_payloads_,graph_.ops.size()+control_.nodes.size());
       Require(iteration_payload_count_<iteration_payloads_.size(),Error::kResourceLimit);
       iteration_payloads_[iteration_payload_count_++]={expected,id,location_};return;
     }
@@ -2321,7 +2329,7 @@ class FlowCheck {
   }
   void InheritNativeActivation(ScopeId scope, ScopeId parent) {
     if (!enumeration_ && !iteration_) return;
-    if (native_activations_.empty()) budget_.Array(native_activations_, tree_.scopes.size());
+    if (native_activations_.empty()) ScratchArray(native_activations_, tree_.scopes.size());
     Require(scope.value < native_activations_.size() && !native_activations_[scope.value] &&
         tree_.scopes[scope.value].parent == parent, Error::kControl);
     native_activations_[scope.value] = NativeActivation(parent);
@@ -2927,20 +2935,20 @@ class FlowCheck {
   TreeCheckBudget& budget_;
   const ExceptionTreeInput* exceptions_;
   std::optional<ForOfEmissionView> iteration_;
-  std::vector<std::optional<StmtId>> iteration_statements_;
-  std::vector<std::optional<ScopeId>> iteration_scopes_;
+  std::pmr::vector<std::optional<StmtId>> iteration_statements_{&scratch_};
+  std::pmr::vector<std::optional<ScopeId>> iteration_scopes_{&scratch_};
   std::optional<ForInEmissionView> enumeration_;
-  std::vector<std::optional<StmtId>> enumeration_statements_;
-  std::vector<std::optional<ScopeId>> enumeration_scopes_;
-  std::vector<std::optional<ScopeId>> native_activations_;
+  std::pmr::vector<std::optional<StmtId>> enumeration_statements_{&scratch_};
+  std::pmr::vector<std::optional<ScopeId>> enumeration_scopes_{&scratch_};
+  std::pmr::vector<std::optional<ScopeId>> native_activations_{&scratch_};
   // Per deferred cell: original allocation block. Narrowing additionally
   // checks the independently derived private scope on either route.
-  std::vector<std::optional<StmtId>> deferred_blocks_;
+  std::pmr::vector<std::optional<StmtId>> deferred_blocks_{&scratch_};
   std::optional<CellLifetimes> deferred_scopes_;
-  std::vector<std::optional<StmtId>> deferred_scope_blocks_;
+  std::pmr::vector<std::optional<StmtId>> deferred_scope_blocks_{&scratch_};
   std::optional<CarriedLifetimes> carried_;
-  std::vector<std::optional<SymbolId>> carry_pending_;
-  std::vector<std::uint8_t> carry_pending_uses_;
+  std::pmr::vector<std::optional<SymbolId>> carry_pending_{&scratch_};
+  std::pmr::vector<std::uint8_t> carry_pending_uses_{&scratch_};
   std::size_t next_carry_declaration_ = 0;
   std::size_t next_carry_seed_ = 0;
   const CarriedExpressionCells* incoming_carriers_;
@@ -2948,20 +2956,20 @@ class FlowCheck {
   std::span<const ScopeId> expression_scopes_;
   TreeFlow flow_;
   struct ConditionalTask { std::size_t region = 0; ExprId expression; std::optional<SymbolId> target; };
-  std::vector<ConditionalTask> conditional_tasks_;
+  std::pmr::vector<ConditionalTask> conditional_tasks_{&scratch_};
   std::vector<SelectionRegion> logicals_;
   std::size_t selection_bytes_ = 0;
-  std::vector<std::optional<std::size_t>> logical_branches_;
-  std::vector<std::uint8_t> original_prefixes_;
-  std::vector<std::uint8_t> decision_branches_;
-  std::vector<std::uint8_t> decision_expressions_;
-  std::vector<std::optional<std::size_t>> placements_;
+  std::pmr::vector<std::optional<std::size_t>> logical_branches_{&scratch_};
+  std::pmr::vector<std::uint8_t> original_prefixes_{&scratch_};
+  std::pmr::vector<std::uint8_t> decision_branches_{&scratch_};
+  std::pmr::vector<std::uint8_t> decision_expressions_{&scratch_};
+  std::pmr::vector<std::optional<std::size_t>> placements_{&scratch_};
   std::vector<std::uint8_t> assigned_;
   std::vector<std::uint8_t> declared_;
-  std::vector<std::uint8_t> written_;
-  std::vector<TreeRegion> tasks_;
-  std::vector<std::optional<StmtId>> loops_, regions_;
-  std::vector<std::optional<std::uint32_t>> forward_prefixes_;
+  std::pmr::vector<std::uint8_t> written_{&scratch_};
+  std::pmr::vector<TreeRegion> tasks_{&scratch_};
+  std::pmr::vector<std::optional<StmtId>> loops_{&scratch_}, regions_{&scratch_};
+  std::pmr::vector<std::optional<std::uint32_t>> forward_prefixes_{&scratch_};
   std::optional<TreeEdgeFlow> edges_;
 };
 
@@ -3058,8 +3066,16 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
       completions = std::get<CompletionPlan>(std::move(result));
     }
     const CompletionTreeView sequences(tree, completions, checked);
-    auto result = FlowCheck(graph, control, evaluation, tree, checked, sequences,
-        syntax.expression_scopes, exceptions, incoming).Run();
+    std::size_t live_before_teardown;
+    auto result = [&] {
+      FlowCheck check(graph, control, evaluation, tree, checked, sequences,
+                      syntax.expression_scopes, exceptions, incoming);
+      auto flow = check.Run();
+      live_before_teardown = checked.ActiveBytes();
+      return flow;
+    }();
+    // The verifier's private arrays were destroyed after moving out TreeFlow.
+    result.released_bytes += live_before_teardown - checked.ActiveBytes() + sizeof(FlowCheck);
     // The structural verifier's scope map was borrowed only during FlowCheck.
     result.released_bytes += syntax.allocated_bytes - syntax.input_bytes;
     return result;

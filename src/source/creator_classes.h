@@ -56,7 +56,13 @@ struct CreatorClassFailure {
   std::optional<analysis::OpId> operation;
 };
 struct CreatorClassDemands { std::vector<FamilyCellDemand> demands; std::size_t allocated_bytes = 0; std::uint64_t work = 0; };
-struct CreatorClassCost { std::size_t allocated_bytes; std::uint64_t work; };
+struct CreatorClassCost {
+  std::size_t allocated_bytes;
+  std::uint64_t work;
+  // Finishing consumes these private arenas from the earlier preparation.
+  // Only a caller that still holds that earlier charge can return it.
+  std::size_t released_input_bytes = 0;
+};
 [[nodiscard]] std::variant<CreatorClasses, CreatorClassFailure> DiscoverCreatorClasses(
     const CreatorClassInput&, analysis::SemanticBudget = {});
 // Re-resolves original pool identities and checks complete occurrence coverage.

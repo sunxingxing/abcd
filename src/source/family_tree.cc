@@ -68,6 +68,7 @@ class FamilyTrees {
     Require(family.members.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
     Require(family.members.size() - 1 <= std::numeric_limits<std::uint32_t>::max() - family.first_owner.value,
         FamilyTreeError::kResourceLimit);
+    const auto prebuilt_entry_bytes = entry ? entry->flow.RetainedBytes() : 0;
     DescendantClasses own_classes;
     auto& class_plans=prepared_classes?*prepared_classes:own_classes;
     const bool has_descendant_classes=std::any_of(family.members.begin()+(entry?1:0),family.members.end(),
@@ -78,6 +79,16 @@ class FamilyTrees {
       if(const auto* error=std::get_if<FamilyTreeFailure>(&prepared))throw *error;
       class_plans=std::get<DescendantClasses>(std::move(prepared));Account(class_plans);
     }
+    auto local_class_bytes = own_classes.allocated_bytes;
+    const auto account_finished_classes = [&](const CreatorClassCost& cost) {
+      Account(cost);
+      // A borrowed class plan was admitted by its preparation caller.
+      if (!prepared_classes) {
+        Require(cost.released_input_bytes <= local_class_bytes, FamilyTreeError::kResourceLimit);
+        local_class_bytes -= cost.released_input_bytes;
+        left_.bytes += cost.released_input_bytes;
+      }
+    };
     Reserve(syntaxes_, family.members.size()); syntaxes_.resize(family.members.size());
     Reserve(normal_aliases_, family.members.size()); normal_aliases_.resize(family.members.size());
     for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
@@ -328,7 +339,7 @@ class FamilyTrees {
             file_, header_, index_, *lookup_, family, member_, *class_plans.creators.front(),
             globals, parent, recovery_, left_);
         if (auto* error = std::get_if<FamilyTreeFailure>(&finished)) throw *error;
-        Account(std::get<CreatorClassCost>(finished));
+        account_finished_classes(std::get<CreatorClassCost>(finished));
       }
       const auto& function = family.members.front().function;
       Require((initializer || !function.Phase()) && !family.members.front().incoming && !entry->incoming &&
@@ -369,6 +380,16 @@ class FamilyTrees {
           FamilyTreeError::kContext);
       carrying |= has_carried_topology;
       Require(context.Identity() == function.Identity() && context.Target() == function.Method(), FamilyTreeError::kContext);
+      // The family retains the admitted tree and its correspondence. The
+      // member's original syntax inputs and control/alias plans die here.
+      struct MemberCharge {
+        std::size_t& available;
+        std::size_t bytes = 0;
+        ~MemberCharge() { available += bytes; }
+      } inputs_charge{left_.bytes, syntaxes_[i].allocated_bytes};
+      auto local_aliases = std::move(normal_aliases_[i]);
+      normal_aliases_[i].reset();
+      if (local_aliases) inputs_charge.bytes += local_aliases->allocated_bytes;
       auto syntax = std::move(syntaxes_[i]);
       // Pinned DEFINEFUNC copies the current function's home. Only an actual
       // arrow inherits it in source; the family checker proves receiver identity.
@@ -385,7 +406,7 @@ class FamilyTrees {
           syntax.syntax.home_object = HomeObjectBinding::kLexicalClass;
       }
       const ModuleAliases* aliases = phase ? phase->Phases().Modules() :
-          (normal_aliases_[i] ? &*normal_aliases_[i] : nullptr);
+          (local_aliases ? &*local_aliases : nullptr);
       std::optional<DerivedProjection> derived;
       std::optional<PhasedDerivedProjection> phased_derived;
       std::optional<DerivedCaptureInput> derived_captures;
@@ -427,7 +448,10 @@ class FamilyTrees {
       if (!phase) { auto built = BuildControlPlan(graph, left_);
         if (const auto* failure = std::get_if<ControlFailure>(&built)) throw FamilyTreeFailure{member_, *failure};
         if (const auto* error = std::get_if<ControlError>(&built)) throw FamilyTreeFailure{member_, *error};
-        normal_control.emplace(std::get<ControlPlan>(std::move(built))); Account(*normal_control); }
+        normal_control.emplace(std::get<ControlPlan>(std::move(built)));
+        Account(*normal_control);
+        inputs_charge.bytes += normal_control->allocated_bytes;
+      }
       const auto& control = phase ? phase->Phases().Control() : *normal_control;
       const auto module_evaluations = aliases ? std::span<const ModuleEvaluation>(aliases->evaluations) : std::span<const ModuleEvaluation>{};
       const auto bindings = member.function.Cells() ? std::span<const CellStorage>(member.function.Cells()->binding_demands) : std::span<const CellStorage>{};
@@ -626,11 +650,7 @@ class FamilyTrees {
       // The member keeps its tree and flow, while the evaluation plan dies
       // at the end of this iteration. Keep its charge through verification
       // and ABI recovery, and then return it to the family.
-      struct EvaluationCharge {
-        std::size_t& available;
-        std::size_t bytes = 0;
-        ~EvaluationCharge() { available += bytes; }
-      } evaluation_charge{left_.bytes};
+      MemberCharge evaluation_charge{left_.bytes};
       auto evaluation = Take<EvaluationPlan, EvaluationFailure>(std::move(evaluated));
       Account(evaluation);
       evaluation_charge.bytes = evaluation.allocated_bytes;
@@ -748,7 +768,7 @@ class FamilyTrees {
         const CaptureTree parent{constructed.tree, *constructed.flow, carried.rows, source_carried};
         auto finished=FinishDescendantClasses(file_,header_,index_,*lookup_,family,member_,*class_plans.creators[i],globals,parent,recovery_,left_);
         if(const auto* error=std::get_if<FamilyTreeFailure>(&finished))throw *error;
-        Account(std::get<CreatorClassCost>(finished));
+        account_finished_classes(std::get<CreatorClassCost>(finished));
         auto checked = Take<TreeSemantics, TreeSemanticError>(
             phase ? VerifyExceptionTreeSemantics(
                         graph, phase->Phases().TreeInput(phase->Body()),
@@ -784,23 +804,26 @@ class FamilyTrees {
         TreeCheckBudget q(left_);
         BuildPhasedDefaultSignature(phase->ParameterDefaults(), graph,
                                    constructed.tree, constants, q);
-        Admit(q.Bytes(), 1); Step(q.Work());
+        Step(q.Work());
+        RetireDefaultBodyProof(constructed);
         auto semantics = Take<TreeSemantics, TreeSemanticError>(VerifyExceptionTreeSemantics(
             graph, phase->Phases().TreeInput(phase->Body()), evaluation,
             constructed.tree, constants, left_));
-        Account(semantics); constructed.flow = std::move(semantics.flow);
+        Admit(semantics.flow.RetainedBytes(), 1); Step(semantics.work);
+        constructed.flow = std::move(semantics.flow);
       }
       if (family.members[i].function.Defaults()) {
         const DefaultSignatureContext capture{control, evaluation, &constants,
                                               aliases, default_functions ?
             std::span<const SignatureFunctionBinding>(default_functions->signature) :
             std::span<const SignatureFunctionBinding>{}};
+        RetireDefaultBodyProof(constructed);
         auto signature = Take<DefaultSignatureProof, DefaultSignatureError>(
             BuildDefaultSignature(*family.members[i].function.Defaults(), constructed.tree, left_, &capture));
-        Account(signature);
+        Step(signature.work);
         auto semantics = Take<TreeSemantics, TreeSemanticError>(VerifyTreeSemantics(
             graph, control, evaluation, constructed.tree, constants, left_));
-        Account(semantics);
+        Admit(semantics.flow.RetainedBytes(), 1); Step(semantics.work);
         constructed.flow = std::move(semantics.flow);
         if(family.members[i].function.Defaults()->CellParameters()) {
           auto retained=Take<DefaultSignatureProof,DefaultSignatureError>(RetainParameterDefaults(
@@ -899,7 +922,16 @@ class FamilyTrees {
     result.owner_count = std::max(std::uint64_t{family.members.size()}, class_plans.owner_end > family.first_owner.value ? class_plans.owner_end-family.first_owner.value : 0);
     result.root_capture = std::move(family.root_capture);
     family.root_capture.reset();
-    const auto enclosure = VerifyFamilyEnclosure(result, left_);
+    // The verified flow includes the prebuilt entry's tree storage, held by
+    // the caller. This builder holds the other members' storage charges.
+    std::optional<AdmittedFamilyTrees> admitted;
+    if (!entry || prebuilt_entry_bytes) {
+      const auto local = initial_.bytes - left_.bytes;
+      Require(prebuilt_entry_bytes <= std::numeric_limits<std::size_t>::max() - local,
+              FamilyTreeError::kResourceLimit);
+      admitted = AdmittedFamilyTrees{local + prebuilt_entry_bytes};
+    }
+    const auto enclosure = VerifyFamilyEnclosure(result, left_, admitted);
     if (const auto* failure = std::get_if<FamilyEnclosureFailure>(&enclosure)) {
       member_ = failure->member; Fail(*failure);
     }
@@ -929,6 +961,15 @@ class FamilyTrees {
     return result;
   } catch (const MethodTimeout& timeout) { Fail(timeout); }
  private:
+  void RetireDefaultBodyProof(ConstructedFunction& function) {
+    // Signature migration invalidates the old body's correspondence. Retire
+    // that owner before checking the final tree. Its report includes the tree
+    // input once, which the next signature/body check admits again.
+    Require(function.flow.has_value(), FamilyTreeError::kContext);
+    const auto bytes = function.flow->RetainedBytes();
+    function.flow.reset();
+    left_.bytes += bytes;
+  }
   bool CarriedDeferredCandidate(const FileFamily& family, std::size_t parent,
                                 const DeferredCellInitialization& request) {
     if (!IsModuleFamilyDestination(family.destination)) return false;

@@ -1,5 +1,6 @@
 #include "tree_print_trace.h"
 #include "family_enclosure.h"
+#include "borrowed_print_trees.h"
 
 #include <algorithm>
 #include <limits>
@@ -364,19 +365,40 @@ class EnclosureCheck {
   std::vector<BindingInterval> locals_;
   std::vector<ModuleName> modules_;
 };
-}  // namespace
-std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyFamilyEnclosure(
-    const ConstructedFamily& family, analysis::SemanticBudget budget) {
-  try { return EnclosureCheck(family, budget).Run();
+std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyEnclosure(
+    const ConstructedFamily& family, analysis::SemanticBudget budget,
+    EnclosureExtent extent, const GlobalScope* scope, ModuleRole root_role,
+    std::optional<AdmittedFamilyTrees> admitted) {
+  try {
+    if (!admitted || family.members.empty())
+      return EnclosureCheck(family, budget, extent, scope, root_role).Run();
+    PrintMemory held(admitted->bytes);
+    auto owner = held.Reserve(admitted->bytes);
+    PrintMemory scratch(budget.bytes);
+    BorrowedPrintTrees inputs(nullptr, &family, owner, scratch, budget);
+    auto result = EnclosureCheck(family, {scratch.Remaining(), budget.work - inputs.Work()},
+                                 extent, scope, root_role).Run();
+    result.allocated_bytes += scratch.Live();
+    result.work += inputs.Work();
+    return result;
   } catch (const FamilyEnclosureFailure& failure) { return failure;
+  } catch (const TreePrintFailure& failure) {
+    return FamilyEnclosureFailure{
+        failure == TreePrintError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit,
+        family.root, {}};
   } catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0); return FamilyEnclosureFailure{Error::kResourceLimit, {0}, {}};
   } catch (const std::length_error&) { PrintCharge(TreePrintBudgetKind::kCapacityOverflow,{},0,0); return FamilyEnclosureFailure{Error::kResourceLimit, {0}, {}}; }
 }
+}  // namespace
+std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyFamilyEnclosure(
+    const ConstructedFamily& family, analysis::SemanticBudget budget,
+    std::optional<AdmittedFamilyTrees> admitted) {
+  return VerifyEnclosure(family, budget, EnclosureExtent::kFamily, nullptr,
+                         ModuleRole::kReader, admitted);
+}
 std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyFamilyDestination(
-    const ConstructedFamily& family, const GlobalScope* scope, analysis::SemanticBudget budget, ModuleRole root_role) {
-  try { return EnclosureCheck(family, budget, EnclosureExtent::kDestination, scope, root_role).Run();
-  } catch (const FamilyEnclosureFailure& failure) { return failure;
-  } catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0); return FamilyEnclosureFailure{Error::kResourceLimit, {0}, {}};
-  } catch (const std::length_error&) { PrintCharge(TreePrintBudgetKind::kCapacityOverflow,{},0,0); return FamilyEnclosureFailure{Error::kResourceLimit, {0}, {}}; }
+    const ConstructedFamily& family, const GlobalScope* scope, analysis::SemanticBudget budget,
+    ModuleRole root_role, std::optional<AdmittedFamilyTrees> admitted) {
+  return VerifyEnclosure(family, budget, EnclosureExtent::kDestination, scope, root_role, admitted);
 }
 }  // namespace abcd::source

@@ -297,6 +297,9 @@ class CompiledSources(unittest.TestCase):
  def test_nested_selection_suffix(self):
   self.check_optional_call_fixture('nested_selection_suffix')
 
+ def test_large_default_family(self):
+  self.check_optional_call_fixture('large_default_family')
+
  def test_phased_spread_arguments(self):
   self.check_optional_call_fixture('phased_spread_arguments')
 

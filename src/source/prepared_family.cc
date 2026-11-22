@@ -386,8 +386,11 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
       }
     }
     const auto enclosure = Take<FamilyEnclosure, FamilyEnclosureFailure>(
-        VerifyFamilyDestination(family, destination.globals, budget.Left()));
-    budget.Account(enclosure.allocated_bytes, enclosure.work);
+        VerifyFamilyDestination(family, destination.globals, budget.Left(),
+            ModuleRole::kReader, AdmittedFamilyTrees{family.allocated_bytes}));
+    // The destination checker has released its private indexes. The family
+    // stays charged to its owner as it is moved into PreparedFamily.
+    budget.Account(0, enclosure.work);
     Require(receipts.size() == family.members.size(), Error::kReceipt);
     for (std::size_t i = 0; i < family.members.size(); ++i) {
       budget.Account(0, 1);

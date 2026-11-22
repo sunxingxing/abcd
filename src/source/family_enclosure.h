@@ -26,6 +26,9 @@ struct FamilyEnclosure {
   // Still-live input without an external owning charge. Not checker scratch.
   std::size_t input_bytes = 0;
 };
+// Caller still holds this charge for the family's actual tree owners.
+// The checker measures and borrows those identities against the charge.
+struct AdmittedFamilyTrees { std::size_t bytes; };
 // Checks actual creation-point lexical ancestry, including block scopes and
 // TDZ bindings, not a union of all parent locals. Original trees remain intact.
 // Requires fresh family layout/capture products and rechecks tree structure.
@@ -35,7 +38,8 @@ struct FamilyEnclosure {
 // Module aliases must agree across owners and cannot hide ancestor locals.
 // Their synthetic scope is not a newly declared binding at child creation.
 [[nodiscard]] std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyFamilyEnclosure(
-    const ConstructedFamily& family, analysis::SemanticBudget budget = {});
+    const ConstructedFamily& family, analysis::SemanticBudget budget = {},
+    std::optional<AdmittedFamilyTrees> admitted = {});
 // Additionally checks the caller-proven complete destination enclosure. Null
 // admits only a family without global/realm reads, never an assumed empty enclosure.
 // Borrowed sorted indexes follow GlobalScope's contract; recheck on embedding.
@@ -45,6 +49,7 @@ struct FamilyEnclosure {
 // Initializer role applies only to the actual family root; children remain readers.
 [[nodiscard]] std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyFamilyDestination(
     const ConstructedFamily& family, const GlobalScope* scope,
-    analysis::SemanticBudget budget = {}, ModuleRole root_role = ModuleRole::kReader);
+    analysis::SemanticBudget budget = {}, ModuleRole root_role = ModuleRole::kReader,
+    std::optional<AdmittedFamilyTrees> admitted = {});
 }  // namespace abcd::source
 #endif

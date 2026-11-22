@@ -154,12 +154,8 @@
    ],
    "source_sha256": "dca80d543c663591a83e03db194265331dcca474955226a1d8d54fcf6e104d1b",
    "sha256": "89f1f1d1e28200258e519ce9fe201f8eeded4a23135f90cea24bf51753111694",
-   "profile": 6,
-   "refusal": {
-    "domain": "abcd::source::RestOwnershipError",
-    "value": 0
-   }
+   "profile": 6
   }
  ],
- "note": "O0. Nonthrowing phased defaults and a refused effectful initializer."
+ "note": "O0. Nonthrowing phased defaults, rest parameters, and an effectful initializer kept in the body."
 }
