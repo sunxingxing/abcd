@@ -8,12 +8,12 @@
 
 #include "abcd/analysis/semantic_ir.h"
 #include "abcd/analysis/linear_lexicals.h"
+#include "capture_writes.h"
 
 namespace abcd::analysis {
 namespace {
-auto Key(LocalCell cell) {
-  return std::tuple(cell.environment.value, cell.slot.value);
-}
+constexpr std::uint8_t kKnownWriter = 1;
+constexpr std::uint8_t kUnknownCapture = 2;
 }  // namespace
 
 std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
@@ -61,11 +61,11 @@ std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
     }
     std::sort(cells.begin(), cells.end(), [&](auto a, auto b) {
       charge();
-      return Key(a) < Key(b);
+      return LocalCellKey(a) < LocalCellKey(b);
     });
     cells.erase(std::unique(cells.begin(), cells.end(), [&](auto a, auto b) {
       charge();
-      return Key(a) == Key(b);
+      return LocalCellKey(a) == LocalCellKey(b);
     }), cells.end());
     if (cells.size() > UINT32_MAX ||
         body.instructions.size() > UINT32_MAX ||
@@ -88,6 +88,7 @@ std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
     if (environment_values.capacity() > budget.bytes) return Error::kResourceLimit;
     budget.bytes -= environment_values.capacity();
     std::optional<InstructionId> unpreserved_capture;
+    std::vector<std::uint8_t> capture_writes;
     std::size_t preservation = 0;
     for (std::size_t i = 1; i < preserved.size(); ++i)
       if (preserved[i - 1].pc >= preserved[i].pc) return Error::kInstruction;
@@ -120,16 +121,29 @@ std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
                            std::holds_alternative<ClassCreation>(operation) ||
                            std::holds_alternative<BufferedObjectCreation>(operation) ||
                            std::holds_alternative<BufferedArrayCreation>(operation);
-      bool read_only = false;
+      const CapturePreservation* effect = nullptr;
       if (preservation < preserved.size() && preserved[preservation].pc <= instruction.offset) {
         if (!capture || preserved[preservation].pc != instruction.offset)
           return Error::kInstruction;
-        ++preservation;
-        read_only = true;
+        effect = &preserved[preservation++];
       }
-      if (!unpreserved_capture && capture && !read_only)
-        unpreserved_capture = InstructionId{static_cast<std::uint32_t>(i)};
-      if (capture && !read_only) read_states[i] = LocalReadState::kCapture;
+      if (capture && bound->before[i]) {
+        if (!effect) {
+          if (!unpreserved_capture) unpreserved_capture = InstructionId{static_cast<std::uint32_t>(i)};
+          read_states[i] = LocalReadState::kUnknownCapture;
+        } else if (!effect->writes.empty() && !cells.empty()) {
+          if (capture_writes.empty()) {
+            if (cells.size() > budget.bytes) return Error::kResourceLimit;
+            capture_writes.resize(cells.size());
+            if (capture_writes.capacity() > budget.bytes) return Error::kResourceLimit;
+            budget.bytes -= capture_writes.capacity();
+          }
+          if (!MarkCaptureWrites(bound->environments, *bound->before[i],
+                                 effect->writes, cells, capture_writes, charge))
+            return Error::kEnvironment;
+          read_states[i] = LocalReadState::kKnownWriter;
+        }
+      }
       if (binding >= bound->bindings.size() || bound->bindings[binding].instruction != i)
         continue;
       const auto& site = bound->bindings[binding++];
@@ -137,8 +151,8 @@ std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
       if (!owner) continue;
       const LocalCell cell{*owner, site.binding.slot};
       const auto found = std::lower_bound(cells.begin(), cells.end(), cell,
-          [&](auto a, auto b) { charge(); return Key(a) < Key(b); });
-      if (found == cells.end() || Key(*found) != Key(cell)) return Error::kEnvironment;
+          [&](auto a, auto b) { charge(); return LocalCellKey(a) < LocalCellKey(b); });
+      if (found == cells.end() || LocalCellKey(*found) != LocalCellKey(cell)) return Error::kEnvironment;
       const abc::RegisterId slot{static_cast<std::uint32_t>(found - cells.begin())};
       if (std::holds_alternative<LexicalLoad>(operation)) {
         sites[i].effect.reads[0] = slot;
@@ -154,21 +168,26 @@ std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
     std::vector<std::uint8_t> exposed(graph.blocks.size());
     if (exposed.capacity() > budget.bytes) return Error::kResourceLimit;
     budget.bytes -= exposed.capacity();
-    // A single Boolean transfer per reachable block/site. A creation on any
-    // predecessor invalidates later cell reads, including backwards layouts;
-    // preserved creation sites leave the state unchanged. No per-cell walk.
+    // The reachable DAG carries exposure to unknown and known writers in one
+    // pass. The method-wide union bounds known writes after any such writer.
+    // This may conservatively join unrelated paths, with no per-cell CFG walk.
     std::uint32_t rank = 0;
     for (const auto id : order.blocks) {
       charge(); const auto& block = graph.blocks[id.value];
-      bool captured = exposed[id.value];
+      auto captured = exposed[id.value];
       if (block.first_instruction > sites.size() ||
           block.instruction_count > sites.size() - block.first_instruction) return Error::kInstruction;
       for (std::size_t i = block.first_instruction;
           i < std::size_t(block.first_instruction) + block.instruction_count; ++i) {
-        charge(); const bool capture = read_states[i] == LocalReadState::kCapture;
-        read_states[i] = captured ? LocalReadState::kExposed : LocalReadState::kPreserved;
+        charge();
+        const auto read = sites[i].effect.read_count && !capture_writes.empty() &&
+            capture_writes[std::get<abc::RegisterId>(sites[i].effect.reads[0]).value];
+        const auto barrier = read_states[i];
+        const bool exposed_read = (captured & kUnknownCapture) || ((captured & kKnownWriter) && read);
+        read_states[i] = exposed_read ? LocalReadState::kExposed : LocalReadState::kPreserved;
         site_order[i] = InstructionRank{rank++};
-        captured |= capture;
+        if (barrier == LocalReadState::kUnknownCapture) captured |= kUnknownCapture;
+        if (barrier == LocalReadState::kKnownWriter) captured |= kKnownWriter;
       }
       for (std::size_t e = 0; e < block.successor_count; ++e) {
         charge(); exposed[block.successors[e].target.value] |= captured;
@@ -191,6 +210,28 @@ std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
         if (environment_values[input.value.value]) return Error::kEnvironment;
       }
     }
+    std::vector<LocalCaptureWrite> written;
+    if (!capture_writes.empty()) {
+      std::size_t count = 0;
+      for (auto writes : capture_writes) { charge(); count += writes; }
+      if (count > budget.bytes / sizeof(LocalCaptureWrite)) return Error::kResourceLimit;
+      written.reserve(count);
+      if (written.capacity() > budget.bytes / sizeof(LocalCaptureWrite)) return Error::kResourceLimit;
+      budget.bytes -= written.capacity() * sizeof(LocalCaptureWrite);
+      for (std::size_t c = 0; c < cells.size(); ++c) {
+        charge();
+        if (!capture_writes[c]) continue;
+        const auto& cell = cells[c];
+        if (cell.environment.value >= bound->allocations.size()) return Error::kEnvironment;
+        const auto& allocation = bound->allocations[cell.environment.value];
+        if (allocation.environment != cell.environment) return Error::kEnvironment;
+        written.push_back({InstructionId{allocation.instruction}, cell.slot});
+      }
+      std::sort(written.begin(), written.end(), [&](const auto& a, const auto& b) {
+        charge();
+        return std::tie(a.allocation.value, a.slot.value) < std::tie(b.allocation.value, b.slot.value);
+      });
+    }
     IdfQuota quota{remaining_work};
     auto built = RegisterSsa::BuildSites(sites, graph, cells.size(), quota, budget);
     auto* values = std::get_if<RegisterSsa>(&built);
@@ -208,7 +249,8 @@ std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
       return Error::kResourceLimit;  // SsaError has only byte/work exhaustion.
     }
     charge(quota.Consumed());
-    return LocalSsa{std::move(*values), unpreserved_capture, std::move(read_states), std::move(site_order), work - remaining_work};
+    return LocalSsa{std::move(*values), unpreserved_capture, std::move(written),
+                    std::move(read_states), std::move(site_order), work - remaining_work};
   } catch (LocalSsaError error) {
     return error;
   } catch (const std::bad_alloc&) {

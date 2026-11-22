@@ -11,11 +11,14 @@ struct CapturePreservations {
   std::vector<analysis::CapturePreservation> sites;
   std::uint64_t work_units = 0;
   std::size_t AllocatedBytes() const {
-    return sites.capacity() * sizeof(analysis::CapturePreservation);
+    auto bytes = sites.capacity() * sizeof(analysis::CapturePreservation);
+    for (const auto& site : sites)
+      bytes += site.writes.capacity() * sizeof(analysis::CapturedSlot);
+    return bytes;
   }
 };
-// Inspect reachable child templates once per target, then propagate unknown
-// effects through reverse dependencies. No source text or sidecar evidence.
+// Inspect reachable child templates once per target. Propagate captured writes
+// and unknown effects through actual creation contexts. No source inputs.
 // State storage indexes reachable targets only; unrelated file methods do not
 // induce a per-constructor census. Target queries use a bounded balanced index.
 // Unsupported children yield no certificate; resource exhaustion is explicit.

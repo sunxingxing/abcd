@@ -221,7 +221,9 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
         if (!captures || preserved[preservation].pc != method.instructions[i].pc)
           return SemanticProofFailure{SemanticProofError::kEnvironment,
                                        preserved[preservation].pc};
-        read_only = true;
+        // This initialization plan still tracks exposure by environment.
+        // A known writer remains an exposure barrier here.
+        read_only = preserved[preservation].writes.empty();
         ++preservation;
       }
       if (captures && !read_only) {

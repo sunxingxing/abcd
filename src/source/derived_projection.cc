@@ -216,7 +216,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     result.guards.reserve(guard_count);
     Require(result.guards.capacity() <= budget.bytes / sizeof(OpId), Error::kResourceLimit);
     budget.bytes -= result.guards.capacity() * sizeof(OpId);
-    if (captures && states.captures_preserved && function.values.cells) {
+    if (captures && states.capture_writes_known && function.values.cells) {
       const auto& cells = *function.values.cells;
       Require(function.values.environments.has_value(), Error::kOrigin);
       const auto verified = VerifyCellPlan(graph, *function.values.environments, cells, budget);
@@ -244,7 +244,20 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       };
       for (std::size_t c = 0; c < cells.cells.size(); ++c) {
         step(); const auto& cell = cells.cells[c];
-        if (!std::holds_alternative<AllocatedCell>(cell.storage)) continue;
+        const auto* local = std::get_if<AllocatedCell>(&cell.storage);
+        if (!local) continue;
+        if (!states.capture_writes.empty()) {
+          Require(local->allocation.value < graph.ops.size(), Error::kOrigin);
+          const auto origin = graph.ops[local->allocation.value].origin;
+          Require(origin.value < graph.origins.size(), Error::kOrigin);
+          const auto key = std::tuple(graph.origins[origin.value].site.value, local->slot.value);
+          const auto write = std::lower_bound(states.capture_writes.begin(), states.capture_writes.end(), key,
+              [&](const auto& a, auto b) {
+                step(); return std::tuple(a.allocation.value, a.slot.value) < b;
+              });
+          if (write != states.capture_writes.end() &&
+              std::tuple(write->allocation.value, write->slot.value) == key) continue;
+        }
         bool stored = false, receiver = true;
         std::optional<InstructionRank> last_other;
         for (const auto& access : std::span(cells.accesses).subspan(cell.first, cell.count)) {

@@ -237,7 +237,9 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
     admit(equations.Bytes(), 1);
     states.resize(values);
     return DerivedValueStates{std::move(states), initial.bytes - budget.bytes, initial.work - budget.work,
-        locals && !locals->unpreserved_capture, locals ? std::move(locals->site_order) :
+        locals && !locals->unpreserved_capture,
+        locals ? std::move(locals->capture_writes) : std::vector<LocalCaptureWrite>{},
+        locals ? std::move(locals->site_order) :
             std::vector<std::optional<InstructionRank>>{}};
   } catch (Error error) { return error; }
     catch (TreeStructureError error) {
