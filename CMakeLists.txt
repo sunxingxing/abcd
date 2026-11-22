@@ -2993,6 +2993,10 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/committed_selection_composition.mjs
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+      add_test(NAME await_selection_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/await_selection_arguments.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
       add_test(NAME conditional_argument_arithmetic_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/conditional_argument_arithmetic.mjs
         $<TARGET_FILE:abc_structure>

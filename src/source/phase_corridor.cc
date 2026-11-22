@@ -331,6 +331,13 @@ bool PhaseCorridors::HasCatchCopies(OpId operation) const {
   const auto bundle = throws_[EvaluationThrowSite(plan_, operation).value];
   return bundle && StagedCopyCount(*plan_.exceptions, *plan_.phis, *bundle) != 0;
 }
+bool PhaseCorridors::EmbeddableSuspension(OpId operation) const {
+  // A resumed await result can be a value in either an operand or a prefix
+  // snapshot. ExceptionCopyEmission cannot yet span a suspension's catch
+  // copies, and yield still requires its independent completion routes.
+  return std::holds_alternative<ValueAwait>(graph_.ops[operation.value].operation) &&
+      !HasCatchCopies(operation);
+}
 std::optional<bool> PhaseCorridors::FuseSemantics(OpId producer, OpId consumer, UseId use) const {
   return FusionSemantics(producer, consumer, use, false);
 }
@@ -361,15 +368,8 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
       !EvaluationMayThrow(graph_, plan_, producer) && child.result &&
       graph_.values[child.result->value].domain.IsLanguage();
   const bool closed = pure && child.use_count == 0 && shape->Count() == 0;
-  // Native await can occupy its one operand occurrence when the common
-  // corridor, effect order and final-root catch proof hold. This grants value
-  // fusion, not the separate prefix-snapshot or phi-input placement contract.
-  const bool await_operand = std::holds_alternative<ValueAwait>(child.operation);
-  // ExceptionCopyEmission currently publishes only non-suspending groups.
-  // A suspension with catch copies keeps its own staging boundary until that
-  // representation supports resumption. This is an emission gap, not a JS
-  // restriction; preserve the independently executable root in both domains.
-  if (shape && shape->source == SourceEvaluation::kSuspending && HasCatchCopies(producer))
+  const bool suspending = shape && shape->source == SourceEvaluation::kSuspending;
+  if (suspending && !EmbeddableSuspension(producer))
     return std::nullopt;
   const bool assignment = AssignmentProducer(plan_, use) == producer &&
       (MemberUpdateAt(plan_,producer) || (shape && shape->assignment_result &&
@@ -378,7 +378,7 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
   // composition checks the original ordered events. Neither proof needs an
   // additional numeric-ID ordering condition here.
   if (child.life != ValueLife::kLive ||
-      (!child.result && !assignment) || (!Expression(child.operation) && !closed && !assignment && !await_operand) ||
+      (!child.result && !assignment) || (!Expression(child.operation) && !closed && !assignment && !suspending) ||
       (!Expression(parent.operation) && !ConsumesOperands(parent.operation))) return std::nullopt;
   if (!assignment && !saved) {
     const auto& uses = uses_[child.result->value];
