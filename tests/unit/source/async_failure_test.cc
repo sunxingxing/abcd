@@ -2,7 +2,9 @@
 #include "../../../src/source/async_failure_json.h"
 #include "../../../tools/record_failure_json.h"
 #include "../../../src/source/async_handlers.h"
+#include "../../../src/source/register_copy_facts.h"
 #include "../../support/analysis/ssa_fixture.h"
+#include "abcd/analysis/coroutine.h"
 #include <iostream>
 using namespace abcd;
 using namespace abcd::source;
@@ -25,6 +27,94 @@ abc::MethodBody Body(unsigned n=0) {
 const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,1,{}));
 AsyncCompletion Run(const abc::MethodBody& body,std::size_t bytes=SemanticBudget{}.bytes) {
   return ProveAsyncCompletion(body,frame,bytes,nullptr,nullptr,abc::ProfileId::kDynamic1206,ResourceFailureScope::kExcluded);
+}
+void AwaitSpillCopies() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto layout = std::get<abc::FrameLayout>(abc::BuildFrameLayout(8, 1, {}));
+  const auto proof = [&](std::vector<std::uint8_t> prefix, bool accepted) {
+    std::vector<std::uint8_t> code{byte(Op::kASYNCFUNCTIONENTER), byte(Op::kSTA_V8), 0};
+    code.insert(code.end(), prefix.begin(), prefix.end());
+    const auto await_pc = abc::CodeOffset{static_cast<std::uint32_t>(code.size())};
+    const auto spill_pc = abc::CodeOffset{await_pc.value + 2};
+    constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+    code.insert(code.end(), {
+        byte(Op::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0,
+        byte(Op::kMOV_V8_V8), 5, 4,
+        byte(Op::kSUSPENDGENERATOR_V8), 0,
+        byte(Op::kMOV_V8_V8), 5, 4,
+        byte(Op::kLDA_V8), 0, byte(Op::kRESUMEGENERATOR), byte(Op::kSTA_V8), 1,
+        byte(Op::kLDA_V8), 0, byte(Op::kGETRESUMEMODE), byte(Op::kSTA_V8), 2,
+        byte(Op::kLDAI_IMM32), static_cast<std::uint8_t>(CoroutineResumeMode::kThrow), 0, 0, 0,
+        byte(Op::kEQ_IMM8_V8), 0, 2, byte(Op::kJEQZ_IMM8), 6,
+        byte(Op::kLDA_V8), 1, static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8),
+        byte(Op::kLDA_V8), 1, byte(Op::kASYNCFUNCTIONRESOLVE_V8), 0, byte(Op::kRETURN)});
+    const auto handler = static_cast<std::uint32_t>(code.size());
+    code.insert(code.end(), {byte(Op::kSTA_V8), 2, byte(Op::kASYNCFUNCTIONREJECT_V8), 0, byte(Op::kRETURN)});
+    auto body = test::Body(code);
+    body.tries = Body().tries;
+    body.tries[0].length = handler - body.tries[0].offset.value;
+    body.handlers = Body().handlers;
+    body.handlers[0].offset = {handler};
+    std::vector<abc::CodeOffset> origins;
+    std::vector<AwaitSite> awaits;
+    const auto result = ProveAsyncCompletion(body, layout, SemanticBudget{}.bytes, &origins,
+        &awaits, abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
+    if (accepted) {
+      test::Check(std::holds_alternative<abc::MethodBody>(result));
+      test::Check(awaits.size() == 1 && awaits.front().origin.await == await_pc);
+      test::Check(std::find(origins.begin(), origins.end(), spill_pc) == origins.end());
+    } else {
+      const auto* failure = std::get_if<AsyncCompletionFailure>(&result);
+      test::Check(failure && failure->async.check == AsyncCompletionCheck::kAwaitRegion &&
+          failure->async.location.pc == await_pc);
+    }
+  };
+  // Accumulator loads leave the register identity intact.
+  proof({byte(Op::kMOV_V8_V8), 5, 4, byte(Op::kLDA_V8), 4}, true);
+  // Incoming branch arms need only agree on equality of the slots.
+  const auto branch = [&](std::uint8_t right_source) {
+    return std::vector<std::uint8_t>{byte(Op::kLDA_V8), 6, byte(Op::kJEQZ_IMM8), 7,
+      byte(Op::kMOV_V8_V8), 5, 4, byte(Op::kJMP_IMM8), 5,
+      byte(Op::kMOV_V8_V8), 5, right_source, byte(Op::kLDA_V8), 4};
+  };
+  proof(branch(4), true);
+  proof(branch(6), false);
+  // A second prelude copy overwrites a former member of an equality class.
+  proof({byte(Op::kLDUNDEFINED), byte(Op::kMOV_V8_V8), 5, 4, byte(Op::kMOV_V8_V8), 4, 6}, false);
+  for (const auto count : {200U, 201U, 400U, 800U}) {
+    std::vector<std::uint8_t> copies;
+    for (unsigned i = 0; i < count; ++i)
+      copies.insert(copies.end(), {byte(Op::kMOV_V8_V8), 5, 4});
+    copies.insert(copies.end(), {byte(Op::kLDA_V8), 4});
+    proof(std::move(copies), true);
+  }
+}
+void RegisterCopiesAtCatch() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  // A user call may throw a different value than its incoming accumulator.
+  // The handler inherits v4/v5 from Before, but receives a new accumulator.
+  for (const std::uint8_t destination : {4, 6}) {
+    auto body = test::Body({byte(Op::kMOV_V8_V8), 5, 4,
+        byte(Op::kMOV_V8_V8), destination, 6,
+        byte(Op::kLDA_V8), 5, byte(Op::kCALLARG0_IMM8), 0, byte(Op::kRETURN),
+        byte(Op::kMOV_V8_V8), 5, 4, byte(Op::kSTA_V8), 5, byte(Op::kRETURNUNDEFINED)});
+    const auto handler = body.instructions[5].offset;
+    abc::TryRegion region;
+    region.offset = body.instructions[3].offset;
+    region.length = body.instructions[4].offset.value - region.offset.value;
+    region.handler_count = 1;
+    abc::CatchHandler catch_block;
+    catch_block.offset = handler;
+    catch_block.length = body.instructions.back().offset.value + body.instructions.back().decoded.size - handler.value;
+    body.tries = {region}; body.handlers = {catch_block};
+    const std::array<std::uint8_t, 8> selected{0, 0, 0, 0, 0, 1, 1, 0};
+    const auto facts = ProveRedundantRegisterCopies(body, abc::ProfileId::kDynamic1206,
+        8, selected, SemanticBudget{}.bytes);
+    test::Check(facts.size() == selected.size());
+    test::Check(facts[5] == (destination == 6) && !facts[6]);
+  }
 }
 void RoundTrip(AsyncCompletionFailure error) {
   const auto route=FamilyRouteFailure(FamilyPrepareFailure{FamilyFileFailure{PhasedFileFailure{error}}});
@@ -49,6 +139,8 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 }
 int main() {
+  AwaitSpillCopies();
+  RegisterCopiesAtCatch();
   // A real refused relocation must retain its semantic leaf through the file,
   // family and CLI envelopes; resource leaves keep the file-level convention.
   const auto relocation_body = Body();
