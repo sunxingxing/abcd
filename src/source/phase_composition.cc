@@ -307,7 +307,7 @@ class Composition {
         }
       }
       if ((!MemberUpdateAt(plan_,producer) && !LiteralAtom(producer) && excluded_[producer.value]) ||
-          Owned(producer) || !valid_[producer.value] ||
+          Owned(producer, use) || !valid_[producer.value] ||
           (!MemberUpdateAt(plan_,producer) && !LiteralAtom(producer) && !Transport(producer) &&
            !Fusable(producer, consumer, use))) {
         if (link.added) continue;  // An eligible root keeps its snapshot.
@@ -655,9 +655,14 @@ class Composition {
     }
     return BeforeResultComposition(plan_, op.value);
   }
-  bool Owned(OpId producer) const {
+  // Result-saved composition extends a completed selection schedule. Replay
+  // an existing Reference at its certified operand, with the surrounding
+  // order and snapshot checks. During initial placement the selection still
+  // owns its operands and prefixes as a separate proof.
+  bool Owned(OpId producer, std::optional<UseId> input = {}) const {
     return (producer.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[producer.value]) ||
-        (producer.value < plan_.phase_references.size() && plan_.phase_references[producer.value]);
+        (producer.value < plan_.phase_references.size() && plan_.phase_references[producer.value] &&
+         (!snapshot_reads_ || plan_.phase_references[producer.value] != input));
   }
   bool Transport(OpId producer) const {
     return producer.value < plan_.phase_transports.size() && plan_.phase_transports[producer.value];

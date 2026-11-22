@@ -15803,3 +15803,52 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   真实方法中使成员读取成为独立根的条件。证据见
   `build/review/native-component/` 的 `method-5000010-isa.txt`、
   `trace-big.log` 和 `repro.jsonl`。
+
+## 正常结果保存复用已证明的成员引用（2026-11-23）
+
+1. **根因是否共用。** 第 2,006 条 `NativeComponent/index` 的方法 5000010
+   在 PC 358 读外层 callee，PC 477 调用。外层参数经过两个选择及 PC 450、
+   458 的内层调用和两次加法。选择计划已将操作 153 绑定到调用 177 的 callee
+   使用 180。组合阶段却因它已有选择归属拒绝已绑定的操作数，拒绝经 177、180、
+   181、184 传到 187。原接收者和 callee 存在，缺口在两个阶段交接
+   同一个使用位置。实编译的 `moduleCatch` 和 `catchRethrow` 的 O2 版本
+   复现此限制。
+2. **哪里还会触发。** 40 个 SDK 变体覆盖 API 12/18、O0/O2、导入和局部
+   接收者、短路后续调用、受保护调用及 `catch` 后续接着调用。30 组原本完整，
+   修复后 34 组完整，90 份既有源码与位置产物逐字节一致。余下 6 个 O0
+   拒绝仍没有提交同一套选择证明。`moduleNest` 和 `catchRethrow` 的跟踪出现
+   `kScope`，`moduleCatch` 的最终组合只见普通汇合，没有已提交的选区。
+3. **哪些前提下可直接复用。** 必须存在同一个原始 `UseId` 的已验证内联
+   引用。组合继续检查该事件的实际顺序、值可用性和异常快照。新增 176 组
+   行为对照覆盖 getter、早退、`?.` 的空值短路、`||` 的假值回退、迭代、
+   字符串求值和异常身份。第一实参替换接收者属性后，调用必须仍使用先前
+   取得的函数和原接收者。修改前的 `protectedCall` 拒绝，修改后通过。
+4. **是否由同一机制覆盖。** 选择计划继续负责生成与验证 `phase_references`，
+   正常结果保存的 `Composition` 在已完成的选择计划上复用同一份引用证据，
+   `VerifyResultSavedExpressions` 重走同一事件证明。初始放置仍以独立
+   的选择前缀和引用归属为边界。把交接提前的试验让 `MarsDataJson` 的正常保存
+   验证在 `EvaluationError::kCatchState` 失败，并改变 `AntCaptchaClient`、
+   `APOneKeyStopManager` 的产物。保留已完成计划作为交接边界后，这三条的
+   定向产物恢复逐字节一致。初始放置合并多个选择计划的约束仍单独跟踪。
+
+- 前 2,050 条为 2,038 条完整、9 条仅结构、1 条部分输出、2 条拒绝。
+  仅第 2,006 条改变状态，6,114 份既有产物逐字节一致，85 份 mjs 通过语法
+  检查。前 2,000 条导出耗时 125.05 秒，峰值 RSS 262,144,000 字节；随后
+  50 条为 13.16 秒和 151,977,984 字节。替换平台导入后，实际记录通过
+  `register` 与 `genWidgetCreators` 的求值顺序、接收者、缓存和异常冒烟检查。
+- 定向 CTest 10/10，固定实编译套件 49/49。证据位于
+  `build/review/native-component/` 的 `interval-big.log`、`composed-red.log`、
+  `module-final.jsonl`、`o0-moduleCatch.log`、`affected-big.log`、
+  `final-2000-comparison.json`、`final-2001-2050-comparison.json`、`record-smoke.log`、
+  `final-reference-ctest.log` 和 `final-compiled-sources.log`。
+- 下一条为第 2,036 条 `CSWalletImageDownloadHandler`，方法 5018256。
+  PC 371 创建数组，PC 377 的第一个元素求值事件因需要 `catch` 暂存被
+  `ArrayInitializationError::kCatchStaging` 拒绝。该数组用于 PC 413 的展开
+  与 PC 424 的 `APPLY`。跟踪显示数组内 PC 377–418 的八个抛出点都要求
+  同一快照。与第 1,997 条共享快照归属义务，此次更早在展开数组初始化证明
+  中失败。28 个 SDK 变体中，16 个保护内字面量和调用展开复现，8 个无保护的
+  对照完整，4 个中途改变状态的变体进入独立的 `kSharedOperand`。只在试验
+  构建放开暂存门槛后，真实记录和 16 个同因变体仍在源码变量投影拒绝；真实
+  记录的 `PlanBindingInitializers` 报 `kOwnership`。证据位于
+  `build/review/cs-wallet-image-download/` 的 `instructions.txt`、`trace-big.log`、
+  `trace-vars-big.log`、`repro-baseline.jsonl` 和 `repro-trial.jsonl`。
