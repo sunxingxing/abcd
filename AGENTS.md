@@ -108,6 +108,10 @@ authorized. Linked specialist contracts remain binding.
   check the relevant obligation. If a case cannot reach end-to-end verification,
   keep a regression at the first stage that can test the obligation and record
   the remaining integration gap.
+  When a fix changes a shared proof or its consumers, compare a relevant set of
+  previously verified records with the last verified baseline. Investigate any
+  loss of coverage or unexplained artifact change before closing the issue. Use
+  targeted checks or an agreed batch for this comparison.
 - Before closing each issue, answer these questions in the existing
   verification notes, with links to the analysis and regression evidence for
   each answer. A record's `complete` status does not close this review.
@@ -127,8 +131,9 @@ authorized. Linked specialist contracts remain binding.
      cover a related case yet, record the missing proof or representation and
      a representative case for future verification. Keep that gap tracked after
      the record is fixed.
-- Keep the agreed record order and use targeted fixtures to test generality
-  within each task.
+- Keep the agreed record order. Do the review within the current repair, and
+  use targeted fixtures to exercise related cases together. Carry forward any
+  open questions with the evidence needed to resolve them.
 
 ## 2. Performance
 - Entire decompiler process peak memory must not exceed 1,000,000,000 bytes
