@@ -17,6 +17,7 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     std::shared_ptr<const ExceptionFlow> flow_owner, std::shared_ptr<const ExceptionSsa> ssa_owner) {
   using Error = ValueFlowError;
   using Kind = detail::ValueRuleKind;
+  enum class LoadSeed : std::uint8_t { kNone, kLanguage, kLexicalSnapshot };
   const auto invalid = [] { return ValueFlowFailure{Error::kInvalidSsa, {}, {}}; };
   const auto same_slot = [](ScalarSlot left, ScalarSlot right) {
     const auto* a = std::get_if<abc::RegisterId>(&left);
@@ -36,7 +37,7 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     std::pmr::vector<detail::ValueNode> nodes(count, {}, &memory);
     std::pmr::vector<ValueKinds> facts(count, {}, &memory);
     std::pmr::vector<std::uint8_t> marked(count, 0, &memory);
-    std::pmr::vector<std::uint8_t> trusted{&memory};
+    std::pmr::vector<LoadSeed> trusted{&memory};
     if (!loads.empty()) trusted.resize(count);
     for (const auto& load : loads) {
       charge();
@@ -48,12 +49,18 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
           node.instruction.value >= flow.instructions.size())
         return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
       const auto& operation = flow.instructions[node.instruction.value].operation;
+      auto seed = LoadSeed::kLanguage;
       switch (load.proof) {
         case ExceptionLoadProof::kLanguage: break;
         case ExceptionLoadProof::kCallerGuardedModule:
         case ExceptionLoadProof::kCatchGuardedModule:
           if (!std::holds_alternative<ModuleLoad>(operation))
             return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
+          break;
+        case ExceptionLoadProof::kLexicalResetSnapshot:
+          if (!std::holds_alternative<LexicalLoad>(operation))
+            return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
+          seed = LoadSeed::kLexicalSnapshot;
           break;
       }
       const auto value = ssa.Write(load.commit);
@@ -64,9 +71,9 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
       const auto* origin = std::get_if<InstructionValue>(&ssa.Values()[value->value].origin);
       if (!origin || origin->instruction != site)
         return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
-      if (trusted[value->value])
+      if (trusted[value->value] != LoadSeed::kNone)
         return ValueFlowFailure{Error::kDuplicateLoadFact, site, {}};
-      trusted[value->value] = 1;
+      trusted[value->value] = seed;
     }
     std::pmr::vector<detail::ValueDependency> edges{&memory};
     std::pmr::vector<std::optional<ExceptionNodeId>> before(flow.instructions.size(), {}, &memory);
@@ -171,8 +178,9 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
         // load's exception edge or upgrade the handler's pending exception.
         // Guarded facts are conditional lowered-pair values: their original
         // Hole state is discarded on caller exit or overwritten at Catch.
-        if (!trusted.empty() && trusted[i]) {
-          facts[i] = ValueKinds::Language();
+        if (!trusted.empty() && trusted[i] != LoadSeed::kNone) {
+          facts[i] = trusted[i] == LoadSeed::kLanguage ? ValueKinds::Language() :
+              ValueKinds::Language().Join(ValueKinds::Hole());
           continue;
         }
         const auto described = detail::DescribeRegisterValue(

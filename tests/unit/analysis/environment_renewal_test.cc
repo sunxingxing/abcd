@@ -8,6 +8,8 @@
 #include <source_location>
 
 #include "abcd/abc/call_type.h"
+#include "abcd/analysis/exception_inputs.h"
+#include "abcd/analysis/exception_locals.h"
 #include "abcd/corpus/abc_file.h"
 #include "abcd/source/async_completion.h"
 #include "../../../src/source/environment_carry_placement.h"
@@ -31,7 +33,7 @@ T Take(std::variant<U...> v) {
   std::cerr << "unexpected alternative " << v.index() << '\n';
   std::abort();
 }
-void CheckFreshSeedAfterOuterBackedge() {
+void CheckFreshSeedAfterOuterBackedge(bool conditional_store = false) {
   // A returning outer iteration reaches the next inner seed with the last
   // inner generation retired. The replacement edge into the inner header
   // still carries an active environment and must keep its original input.
@@ -51,15 +53,26 @@ void CheckFreshSeedAfterOuterBackedge() {
   constexpr auto kOuterCondition = std::uint8_t{0};
   constexpr auto kInnerCondition = std::uint8_t{1};
   constexpr auto kSaved = std::uint8_t{2};
+  constexpr auto kInitialize = std::uint8_t{3};
   constexpr auto kSlot = std::uint8_t{0}; // depth 0, slot 0
   const auto outer = emit(Op::kLDA_V8, {kOuterCondition});
   const auto done = emit(Op::kJEQZ_IMM8, {0});
   const auto seed = emit(Op::kNEWLEXENV_IMM8, {1});
-  emit(Op::kLDUNDEFINED);
-  emit(Op::kSTLEXVAR_IMM4_IMM4, {kSlot});
+  if (!conditional_store) {
+    emit(Op::kLDUNDEFINED);
+    emit(Op::kSTLEXVAR_IMM4_IMM4, {kSlot});
+  }
   const auto inner = emit(Op::kLDA_V8, {kInnerCondition});
   const auto leave = emit(Op::kJEQZ_IMM8, {0});
-  emit(Op::kLDLEXVAR_IMM4_IMM4, {kSlot});
+  std::optional<std::size_t> skip;
+  if (conditional_store) {
+    emit(Op::kLDA_V8, {kInitialize});
+    skip = emit(Op::kJEQZ_IMM8, {0});
+    emit(Op::kLDUNDEFINED);
+    emit(Op::kSTLEXVAR_IMM4_IMM4, {kSlot});
+  }
+  const auto snapshot = emit(Op::kLDLEXVAR_IMM4_IMM4, {kSlot});
+  if (skip) link(*skip, snapshot);
   emit(Op::kSTA_V8, {kSaved});
   emit(Op::kPOPLEXENV);
   const auto replacement = emit(Op::kNEWLEXENV_IMM8, {1});
@@ -81,10 +94,14 @@ void CheckFreshSeedAfterOuterBackedge() {
     body.instructions.push_back({{pc}, decoded, target});
     pc += decoded.size;
   }
-  constexpr auto registers = std::uint64_t{kSaved + 1};
-  const auto flow = Take<ExceptionFlow>(BuildExceptionFlow(body, profile, registers));
+  const auto registers = std::uint64_t{conditional_store ? kInitialize : kSaved} + 1;
+  auto flow_owner = std::make_shared<const ExceptionFlow>(
+      Take<ExceptionFlow>(BuildExceptionFlow(body, profile, registers)));
+  const auto& flow = *flow_owner;
   IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = Take<ExceptionSsa>(ExceptionSsa::Build(flow, registers, quota));
+  auto ssa_owner = std::make_shared<const ExceptionSsa>(
+      Take<ExceptionSsa>(ExceptionSsa::Build(flow, registers, quota)));
+  const auto& ssa = *ssa_owner;
   const auto proof = Take<EnvironmentRenewal>(ProveEnvironmentRenewal(
       flow, ssa, EnvironmentRenewalResources::kExcluded));
   const auto pc = [&](std::uint32_t node) { return flow.instructions[flow.nodes[node].instruction.value].pc.value; };
@@ -100,6 +117,41 @@ void CheckFreshSeedAfterOuterBackedge() {
   auto wrong = proof;
   wrong.inputs.pop_back();
   Check(std::holds_alternative<EnvironmentRenewalFailure>(VerifyEnvironmentRenewal(flow, ssa, wrong)));
+  if (!conditional_store) return;
+  const auto& transfer = proof.transfers.front();
+  const auto read_site = flow.nodes[transfer.read.value].instruction;
+  const auto store_site = flow.nodes[transfer.store.value].instruction;
+  Check(proof.coverage[read_site.value] == EnvironmentRenewalRole::kResetSnapshot);
+  Check(proof.coverage[store_site.value] == EnvironmentRenewalRole::kResetRestore);
+  wrong = proof;
+  wrong.coverage[read_site.value] = EnvironmentRenewalRole::kTransferRead;
+  Check(std::get<EnvironmentRenewalFailure>(VerifyEnvironmentRenewal(flow, ssa, wrong)).kind ==
+        EnvironmentRenewalError::kCoverage);
+  auto environments = Take<EnvironmentFlow>(ProjectRenewedEnvironments(flow, ssa, proof));
+  environments.renewal = std::make_shared<const EnvironmentRenewalEvidence>(flow_owner, ssa_owner, proof);
+  auto checked_locals = ProveExceptionLocals(flow, environments, {}, {}, ClosureWrites::kLanguage);
+  if (const auto* failure = std::get_if<ExceptionLocalFailure>(&checked_locals))
+    std::cerr << "lexical proof " << int(failure->kind) << " at PC " << failure->pc.value << '\n';
+  const auto locals = Take<ExceptionLocals>(std::move(checked_locals));
+  Check(locals.loads.size() == 1 && pc(locals.loads[0].commit.value) == snapshot);
+  Check(locals.loads[0].proof == ExceptionLoadProof::kLexicalResetSnapshot);
+  Check(locals.deferred_initializations.size() == 1 &&
+        locals.deferred_initializations[0].store == flow.nodes[proof.resets.front().initializer.value].instruction &&
+        locals.deferred_initializations[0].store != store_site);
+  std::vector<EntryValueFact> entries;
+  for (std::uint32_t v = 0; v < ssa.Values().size(); ++v)
+    if (std::holds_alternative<MethodEntry>(ssa.Values()[v].origin) &&
+        std::holds_alternative<abc::RegisterId>(ssa.Values()[v].slot))
+      entries.push_back({{v}, ValueKinds::Language()});
+  IdfQuota value_work{kDefaultSemanticWork};
+  const auto values = Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
+      value_work, {}, PendingExceptionValues::kLanguage, locals.loads));
+  const auto saved = ssa.Write(locals.loads[0].commit);
+  Check(saved && values.Facts()[saved->value] == ValueKinds::Language().Join(ValueKinds::Hole()));
+  Check(std::holds_alternative<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments,
+      values, kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport)));
+  Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(flow, ssa, environments,
+      values)).kind == ExceptionInputError::kInternalValue);
 }
 ExceptionNodeId RestoreCommit(const ExceptionFlow& flow,
                               const EnvironmentTransfer& transfer) {
@@ -950,6 +1002,7 @@ int main(int argc, char** argv) {
   if (argc == 1) {
     Check(admitted >= 1 && refused == 0);
     CheckFreshSeedAfterOuterBackedge();
+    CheckFreshSeedAfterOuterBackedge(true);
     const auto fixtures = std::filesystem::path(path).parent_path();
     CheckObservableCarry(fixtures / "late-capture-O0.abc");
     CheckObservableCarry(fixtures / "late-capture-O2.abc");

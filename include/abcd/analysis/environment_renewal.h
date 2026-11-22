@@ -97,7 +97,11 @@ enum class EnvironmentRenewalRole : std::uint8_t {
   kAllocation,
   kDeparture,
   kTransferRead,
-  kTransferStore
+  kTransferStore,
+  // A transport into a reset slot preserves the old raw payload, but does
+  // not initialize a source binding. Its payload may still be Hole.
+  kResetSnapshot,
+  kResetRestore
 };
 struct EnvironmentRenewal {
   std::vector<EnvironmentToken> tokens;
