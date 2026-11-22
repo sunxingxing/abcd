@@ -65,7 +65,7 @@ class FamilyReader {
     result_.class_roles=&roles_; result_.class_functions=&sites_; result_.class_sites=class_sites;
     Require(root.value < index_.methods.size(), Error::kMethod);
     const auto& entry = index_.methods[root.value];
-    if (destination == FamilySourceDestination::kJavaScriptModule &&
+    if (IsModuleFamilyDestination(destination) &&
         identity_.contract == SourceContract::kLanguageSourceV10 && modules_ &&
         modules_->ForOwner(file_, entry.owner_offset))
       result_.destination = destination;
@@ -613,7 +613,7 @@ class FamilyReader {
           owner->Identity() == identity_, Error::kOccurrence);
       std::optional<PhasedModuleBinding> modules;
       if (modules_) modules.emplace(PhasedModuleBinding{file_, header_, index_, *modules_, module_owner_});
-      const auto carry = result_.destination == FamilySourceDestination::kJavaScriptModule
+      const auto carry = IsModuleFamilyDestination(result_.destination)
           ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
       auto read = FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
           modules ? &*modules : nullptr, mode, modules_input, inherited, carry);

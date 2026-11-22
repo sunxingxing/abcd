@@ -364,7 +364,7 @@ class FamilyTrees {
       } else Require(lookup_ && phase->MatchesOwner(context), FamilyTreeError::kContext);
       const auto& graph = function.Graph();
       const bool has_carried_topology = graph.environment_renewal && graph.environment_renewal->CarriedTopology();
-      Require(!has_carried_topology || family.destination == FamilySourceDestination::kJavaScriptModule,
+      Require(!has_carried_topology || IsModuleFamilyDestination(family.destination),
           FamilyTreeError::kContext);
       carrying |= has_carried_topology;
       Require(context.Identity() == function.Identity() && context.Target() == function.Method(), FamilyTreeError::kContext);
@@ -479,7 +479,7 @@ class FamilyTrees {
         for (const auto& capture : incoming->carried) {
           Step(1);
           if (!PhysicalCarrier(*incoming, capture)) continue;
-          Require(family.destination == FamilySourceDestination::kJavaScriptModule, FamilyTreeError::kContext);
+          Require(IsModuleFamilyDestination(family.destination), FamilyTreeError::kContext);
           carrying = true;
           if (source_carried.empty()) {
             Reserve(source_carried, incoming->carried.size());
@@ -489,8 +489,8 @@ class FamilyTrees {
           carried_cells.push_back(capture.cell);
         }
         if (!carried_cells.empty()) {
-          // PhysicalCarrier is produced only for an explicitly admitted JS
-          // destination. This key is an intrinsic array index, not metadata.
+          // PhysicalCarrier requires an enclosing module's complete binding
+          // proof. This key is an intrinsic array index, not metadata.
           auto& names = syntax.syntax.names;
           const auto found = std::find_if(names.begin(), names.end(), [&](const auto& name) {
             Step(1); return name == u"0";
@@ -888,7 +888,7 @@ class FamilyTrees {
  private:
   bool CarriedDeferredCandidate(const FileFamily& family, std::size_t parent,
                                 const DeferredCellInitialization& request) {
-    if (family.destination != FamilySourceDestination::kJavaScriptModule) return false;
+    if (!IsModuleFamilyDestination(family.destination)) return false;
     const auto& function = family.members[parent].function;
     const auto& owner = function.Graph().environment_renewal;
     const auto* cells = function.Cells();

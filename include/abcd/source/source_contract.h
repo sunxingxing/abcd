@@ -18,9 +18,16 @@ enum class SourceContract : std::uint8_t {
   kLanguageSourceV7 = 14, kLanguageSourceV8 = 15, kLanguageSourceV9 = 16,
   kLanguageSourceV10 = 17
 };
-// The enclosing record may select JavaScript-specific source syntax. The
-// final printer must check this premise against the complete emitted record.
-enum class FamilySourceDestination : std::uint8_t { kUnspecified, kJavaScriptModule };
+// Only a checked enclosing module can publish source that depends on the
+// complete family and its bindings. The destination also selects native
+// syntax at the printer's language boundary.
+enum class FamilySourceDestination : std::uint8_t {
+  kUnspecified, kJavaScriptModule, kArkTsModule
+};
+constexpr bool IsModuleFamilyDestination(FamilySourceDestination destination) {
+  return destination == FamilySourceDestination::kJavaScriptModule ||
+         destination == FamilySourceDestination::kArkTsModule;
+}
 // Provenance of an actual binding, independent of the source target contract.
 enum class RealmBindingOrigin : std::uint8_t { kExplicitHost, kStableGlobalThis };
 // Resource observability remains an independent proof input.

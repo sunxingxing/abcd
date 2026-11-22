@@ -163,9 +163,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     std::optional<ConstructedFunction> entry_result;
     ConstructedFunction* result = nullptr;
     GlobalScope class_scope{};
-    if (identity.contract == SourceContract::kLanguageSourceV10 &&
-        !enclosure->Shared() && !enclosure->HasLazy())
-      class_scope.family_destination = FamilySourceDestination::kJavaScriptModule;
+    bool needs_arkts = enclosure->Shared() || enclosure->HasLazy();
+    if (identity.contract == SourceContract::kLanguageSourceV10)
+      class_scope.family_destination = needs_arkts ? FamilySourceDestination::kArkTsModule :
+          FamilySourceDestination::kJavaScriptModule;
     std::optional<ConstructedFamily> module_family;
     // class_scope.record_bindings borrows these until printing completes.
     std::vector<std::string> lexical_names;
@@ -843,11 +844,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     };
     if (module_family) queue_family(*module_family); else queue_tree(result->tree);
     for (std::size_t cursor = 0; cursor < omission_trees.size(); ++cursor) {
+      needs_arkts |= omission_trees[cursor]->sendable.has_value();
       for (const auto& expression : omission_trees[cursor]->expressions) {
         omission_step();
         const auto* cls = std::get_if<ClassExpr>(&expression.expression);
         if (!cls || !cls->definition) continue;
         const auto& definition = *cls->definition;
+        needs_arkts |= bool(definition.sendable);
         const auto append = [&](const ClassMemberOmission& gap) {
           omission_step(); grow_omissions(omitted_members);
           OmittedClassMember item{definition.creation.target, gap.root, gap.method,
@@ -916,6 +919,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         }
       }
     }
+    if (needs_arkts && IsModuleFamilyDestination(class_scope.family_destination))
+      class_scope.family_destination = FamilySourceDestination::kArkTsModule;
     // The immutable root/family and class owners were retained above. This
     // mirror never grants more bytes: the original record ledger keeps that
     // charge until its owners die. Reuse the census of exact trees, including
@@ -970,7 +975,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       // Lazy module declarations also require the ArkTS frontend. Choose its
       // module-name grammar before emitting exports, not only the file suffix.
       bool incomplete = false;
-      bool arkts = enclosure->Shared() || enclosure->HasLazy();
+      bool arkts = needs_arkts;
       bool javascript_only = false;
       std::size_t peak=0;std::uint64_t work=0;
       auto printed = [&]() -> std::variant<std::size_t, TreePrintFailure> {
