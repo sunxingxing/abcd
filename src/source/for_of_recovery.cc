@@ -7,10 +7,13 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 template<class T>void Need(const T& value){RequireTree(bool(value),TreeStructureError::kOwnership);}
+FlowPoint ArcTarget(const RecoveryFlow& f,FlowPoint a,FlowCompletion k,TreeCheckBudget& budget){
+  Need(a.value<f.events.size());std::optional<FlowPoint> found;
+  for(auto e=f.events[a.value].outgoing;e;e=f.edges[*e].outgoing){budget.Step();const auto& edge=f.edges[*e];if(edge.completion==k){Need(!found);found=edge.to;}}
+  Need(found);return *found;
+}
 void Arc(const RecoveryFlow& f,FlowPoint a,FlowPoint b,FlowCompletion k,TreeCheckBudget& budget){
-  Need(a.value<f.events.size()&&b.value<f.events.size());bool found=false;
-  for(auto e=f.events[a.value].outgoing;e;e=f.edges[*e].outgoing){budget.Step();const auto& edge=f.edges[*e];if(edge.completion==k){Need(!found&&edge.to==b);found=true;}}
-  Need(found);
+  Need(b.value<f.events.size() && ArcTarget(f,a,k,budget)==b);
 }
 // Replayed for initial and every trial flow. Immutable original ports do not
 // authorize a moved source action, a different native iterator or a new target.
@@ -397,18 +400,36 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     budget.Step();Need(exit.loop<native.statements.size()&&exit.statement.value<tree.statements.size());
     const auto statement=native.statements[exit.loop];const auto& p=*f.iterations[statement.value];const auto& node=tree.statements[exit.statement.value];Need(node.origin==exit.origin);
     Need(f.statement_semantics[exit.statement.value]&&f.statement_semantics[exit.statement.value]->completion==FlowStatementCompletion::kJump);
-    if(exit.kind==LoopTransferKind::kContinue){const auto* jump=std::get_if<ContinueStmt>(&node.statement);Need(jump&&jump->target==statement);Arc(f,f.statements[exit.statement.value],p.events[2].before,FlowCompletion::kJump,budget);}
-    else {
+    const bool continues=exit.kind==LoopTransferKind::kContinue;
+    const auto from=f.statements[exit.statement.value];
+    const auto parent=enclosing[exit.statement.value];
+    auto target=p.events[2].before;
+    if(continues) {
+      const auto* jump=std::get_if<ContinueStmt>(&node.statement);Need(jump&&jump->target==statement);
+      if(!certificate || parent==statement) {
+        Arc(f,from,target,FlowCompletion::kJump,budget);
+        continue;
+      }
+    } else {
       const auto* jump=std::get_if<BreakStmt>(&node.statement);
       Need(jump);
-      const auto target = jump->target == statement ? p.exit : scope_exit(jump->target);
-      std::optional<FlowPoint> entry;for(auto e=f.events[f.statements[exit.statement.value].value].outgoing;e;e=f.edges[*e].outgoing){budget.Step();if(f.edges[*e].completion==FlowCompletion::kJump){Need(!entry);entry=f.edges[*e].to;}}
-      Need(entry&&entry->value<close_entries.size()&&close_entries[entry->value]);const auto& c=f.iteration_closes[*close_entries[entry->value]];
-      if(certificate) {
-        Need(enclosing[exit.statement.value] && c.loop==*enclosing[exit.statement.value] && c.pending==PendingCompletionKind::kBreak);
-        const auto& tail=tails[*close_entries[entry->value]];Need(tail && tail->loop==statement && tail->target==target);
-      } else Need(c.loop==statement&&c.pending==PendingCompletionKind::kBreak&&c.target==target&&c.thrown==p.thrown);
+      target=jump->target==statement?p.exit:scope_exit(jump->target);
     }
+    const auto entry=ArcTarget(f,from,FlowCompletion::kJump,budget);
+    Need(entry.value<close_entries.size()&&close_entries[entry.value]);
+    const auto close=*close_entries[entry.value];const auto& c=f.iteration_closes[close];
+    const auto pending=continues?PendingCompletionKind::kContinue:PendingCompletionKind::kBreak;
+    Need(c.pending==pending);
+    if(!certificate) {
+      Need(c.loop==statement && c.target==target && c.thrown==p.thrown);
+      continue;
+    }
+    // The common chain closes each exited iterator in order. A continue to
+    // an outer loop stops before that loop; a break closes its own target.
+    Need(parent && c.loop==*parent);
+    const auto& tail=tails[close];Need(tail && tail->target==target);
+    if(continues)Need(f.iterations[tail->loop.value]->enclosing==statement);
+    else Need(tail->loop==statement);
   }
   // The binding is available before PutValue, not merely after a successful
   // assignment. Proven initialization also closes the possible TDZ failure.

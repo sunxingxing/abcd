@@ -11,19 +11,50 @@ namespace {
 constexpr auto kProfile=abc::ProfileId::kDynamic1206;
 constexpr std::uint64_t kFrame=32;
 enum class Change { kNone,kDeadCopy,kDeadCopyChain,kLiveCopyChain,kLiveOut,kAccLiveOut,kKilled,kExternalEntry,kUserTry,kForgedUserTry,kDropExit,kWrapperTail,kWrapperEffect };
-void Case(unsigned padding,Change change) {
+void Case(unsigned padding,Change change,bool relocated_tail=false) {
   // Entry nop; private guard write; private code; port; continuation. These
   // are raw boundary unit tests, not claimed iterator acquisition evidence.
-  std::vector<std::uint8_t> bytes{0xd5,0x02,0x61,0};
+  std::vector<std::uint8_t> bytes{0xd5};
   const bool wrapped=change==Change::kWrapperTail || change==Change::kWrapperEffect;
+  unsigned entry_pc=0;
+  unsigned early_tail_pc=0;
+  unsigned early_exit_pc=0;
+  unsigned effect_pc=0;
+  const auto emit_jump=[&] {
+    const auto pc=static_cast<unsigned>(bytes.size());
+    bytes.insert(bytes.end(),{0x4e,0,0}); // jmp imm16
+    return pc;
+  };
+  const auto target=[&](unsigned from,unsigned to) {
+    const auto offset=static_cast<std::uint16_t>(to-from);
+    bytes[from+1]=static_cast<std::uint8_t>(offset);
+    bytes[from+2]=static_cast<std::uint8_t>(offset>>8);
+  };
+  if(relocated_tail) {
+    Check(wrapped);
+    entry_pc=emit_jump();
+    early_tail_pc=static_cast<unsigned>(bytes.size());
+    bytes.insert(bytes.end(),{0x44,0x21});
+    effect_pc=static_cast<unsigned>(bytes.size());
+    if(change==Change::kWrapperEffect)bytes.insert(bytes.end(),{0x29,0});
+    early_exit_pc=emit_jump();
+    target(entry_pc,static_cast<unsigned>(bytes.size()));
+  }
+  auto first_pc=static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(),{0x02,0x61,0});
   const auto boundary_pc=static_cast<unsigned>(bytes.size());
   // The separate loop wrapper ends before register-only restores. Replacing
   // one tail operation with a call must still require protection evidence.
   if(wrapped)bytes.insert(bytes.end(),{0x44,0x21,0x44,0x12});
-  const auto effect_pc=static_cast<unsigned>(bytes.size());
-  if(change==Change::kWrapperEffect)bytes.insert(bytes.end(),{0x29,0});
+  if(!relocated_tail && change==Change::kWrapperEffect) {
+    effect_pc=static_cast<unsigned>(bytes.size());
+    bytes.insert(bytes.end(),{0x29,0});
+  }
   bytes.insert(bytes.end(),padding+1,0xd5);
+  if(relocated_tail)target(emit_jump(),early_tail_pc);
   const auto port_pc=static_cast<unsigned>(bytes.size());
+  if(relocated_tail)target(early_exit_pc,port_pc);
+  auto last_pc=relocated_tail?early_exit_pc:port_pc-1;
   if(change==Change::kKilled){bytes.push_back(0x02);bytes.push_back(0x61);bytes.push_back(0);}
   if(change==Change::kDeadCopy || change==Change::kDeadCopyChain || change==Change::kLiveCopyChain || change==Change::kLiveOut || change==Change::kKilled){bytes.push_back(0x60);bytes.push_back(0);}
   if(change==Change::kDeadCopyChain || change==Change::kLiveCopyChain)bytes.insert(bytes.end(),{0x61,1,0x60,1});
@@ -33,14 +64,14 @@ void Case(unsigned padding,Change change) {
   if(protected_body)bytes.insert(bytes.end(),{0x61,1,0x65});
   auto body=test::Body(bytes);
   if(protected_body) {
-    abc::TryRegion user;user.offset={1};user.length=wrapped?boundary_pc-1:1;user.handler_count=1;
+    abc::TryRegion user;user.offset={first_pc};user.length=wrapped?boundary_pc-first_pc:1;user.handler_count=1;
     abc::CatchHandler handler;handler.offset={handler_pc};handler.length=3;
     body.tries.push_back(user);body.handlers.push_back(handler);
   }
   if(change==Change::kExternalEntry) {
     // A live bypass goes into the middle of the private region.
     std::vector<std::uint8_t> extra{0x4f,5,0x02,0x61,0,0xd5,0xd5,0x65};
-    body=test::Body(extra);
+    body=test::Body(extra);first_pc=2;last_pc=6;
   }
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,kProfile,kFrame));
   IdfQuota work{kDefaultSemanticWork};
@@ -49,11 +80,9 @@ void Case(unsigned padding,Change change) {
     for(std::uint32_t n=0;n<flow.nodes.size();++n)if(flow.nodes[n].phase==phase && flow.instructions[flow.nodes[n].instruction.value].pc.value==pc)return ExceptionNodeId{n};
     Check(false);return ExceptionNodeId{};
   };
-  const unsigned first_pc=change==Change::kExternalEntry?2:1;
-  const unsigned last_pc=change==Change::kExternalEntry?6:port_pc-1;
   const auto first=node(first_pc,ExceptionPhase::kBefore);
   const auto last=node(last_pc,ExceptionPhase::kCommit);
-  CompletionEdge entry{node(0,ExceptionPhase::kCommit),0};
+  CompletionEdge entry{node(entry_pc,ExceptionPhase::kCommit),0};
   if(change==Change::kExternalEntry) {
     const auto& source=flow.nodes[entry.source.value];
     for(std::uint8_t e=0;e<source.successor_count;++e)if(source.successors[e].target==first)entry.successor=e;
@@ -147,6 +176,7 @@ void MissingExceptionEdge() {
 int main() {
   MissingExceptionEdge();
   Case(0,Change::kWrapperTail);Case(0,Change::kWrapperEffect);
+  Case(0,Change::kWrapperTail,true);Case(0,Change::kWrapperEffect,true);
   for(const auto change:{Change::kNone,Change::kDeadCopy,Change::kDeadCopyChain,Change::kLiveCopyChain,Change::kLiveOut,Change::kAccLiveOut,Change::kKilled,Change::kExternalEntry,Change::kUserTry,Change::kForgedUserTry,Change::kDropExit})Case(0,change);
-  for(unsigned n:{200,201,400,800}){Case(n,Change::kNone);Case(n,Change::kDeadCopyChain);Case(n,Change::kLiveCopyChain);Case(n,Change::kWrapperTail);}
+  for(unsigned n:{200,201,400,800}){Case(n,Change::kNone);Case(n,Change::kDeadCopyChain);Case(n,Change::kLiveCopyChain);Case(n,Change::kWrapperTail);Case(n,Change::kWrapperTail,true);}
 }
