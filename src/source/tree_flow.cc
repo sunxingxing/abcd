@@ -2055,7 +2055,8 @@ class FlowCheck {
     const auto next = sequences_.Child(block.first_child+child++);
     const auto& exits = iteration_->exit_copies;
     const auto first = exits.First(i), end = exits.First(i + 1);
-    if (first != end || (!loop.exhaustion_only && edges_->HasCopies(loop.exhausted))) {
+    if (first != end || !exits.Exhaustion(i).empty() ||
+        (!loop.exhaustion_only && edges_->HasCopies(loop.exhausted))) {
       flow_.for_of->exhaustion_scopes[i] = next;
       const auto nested = [&](StmtId id, ScopeId parent) -> const BlockStmt& {
         const auto& scope = sequences_.Block(id);
@@ -2073,6 +2074,7 @@ class FlowCheck {
       Require(sequences_.Child(scope->first_child) == statement, Error::kSequence);
       std::uint32_t copy = 1;
       edges_->Consume(loop.exhausted, *scope, copy);
+      for (const auto edge : exits.Exhaustion(i)) edges_->Consume(edge, *scope, copy, true);
       for (auto r = first; r < end; ++r) {
         budget_.Step();
         Require(copy < scope->child_count, Error::kSequence);

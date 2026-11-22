@@ -169,9 +169,9 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
           Require(target && target->value<raw.size() && raw[target->value]);
           auto destination=*target;
           if(unit.pending.kind==PendingCompletionKind::kBreak) {
-            // Native break and exhaustion share the SAME source continuation.
-            // Keep its original empty corridor rather than jumping past it
-            // and creating two lexical loop exits after block splitting.
+            // Keep one lexical loop exit at the original exhaustion entry.
+            // Emission retains each route's original copies: the exhaustion
+            // corridor must not overwrite values delivered by native break.
             Require(unit.protocol.value<summary.iterations.size());
             const auto& iteration=summary.iterations[unit.protocol.value];
             if(destination==iteration.exit) {

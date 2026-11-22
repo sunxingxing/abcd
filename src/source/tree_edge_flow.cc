@@ -167,7 +167,13 @@ void TreeEdgeFlow::Bind(std::optional<SymbolId>& binding, SymbolId symbol,
 }
 
 void TreeEdgeFlow::Consume(analysis::IncomingKey incoming, const BlockStmt& block,
-    std::uint32_t& child) {
+    std::uint32_t& child, bool on_exhaustion) {
+  const auto* edge = std::get_if<analysis::EdgeId>(&incoming);
+  Require(!edge || edge->value < graph_.edges.size(), TreeFlowError::kControl);
+  const bool placed = edge && iteration_ &&
+      iteration_->exit_copies.Placement(*edge) == ForOfCopyPlacement::kOnExhaustion;
+  if (placed && !on_exhaustion) return;
+  Require(!on_exhaustion || placed, TreeFlowError::kSequence);
   ConsumeImpl(incoming, block, child, nullptr);
 }
 void TreeEdgeFlow::Decision(analysis::EdgeId incoming, ExprId expression, bool result) {

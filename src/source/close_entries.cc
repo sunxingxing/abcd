@@ -826,21 +826,57 @@ class Derivation {
     q_.Require(call.count==1 && call.arguments==0 && call.receiver &&
         call.receiver->value==scan_.candidates[region.protocol.value].iterator.value,CloseEntryError::kAcquisition,region.read.before);
   }
-  ExceptionNodeId Boundary(ExceptionNodeId n) {
-    const auto stamp=Stamp();std::pmr::vector<ExceptionNodeId> path(&q_.memory);ExceptionNodeId result;
-    for(;;) {
-      q_.Step();if(boundaries_[n.value]){result=*boundaries_[n.value];break;}
-      q_.Require(stamps_[n.value]!=stamp,CloseEntryError::kContinuation,n);stamps_[n.value]=stamp;
-      path.push_back(n);const auto& node=Node(n);const auto& effect=Instruction(n).effects;
-      const auto transfer=abc::GetControlTransfer(body_.instructions[node.instruction.value].decoded.opcode);
-      const auto& registers=effect.normal_registers;
-      if(!transfer || (*transfer!=abc::ControlTransfer::kFallthrough && *transfer!=abc::ControlTransfer::kJump) ||
-          effect.exceptional!=ExceptionalCompletion::kImpossible || effect.normal!=LanguageEffect::kNone ||
-          effect.before_throw!=LanguageEffect::kNone || registers.read_count || registers.range || registers.write ||
-          node.successor_count!=1) {result=n;break;}
-      n=node.successors[0].target;
+  bool BoundaryTransport(ExceptionNodeId n) const {
+    const auto& node=Node(n);
+    if(node.phase==ExceptionPhase::kCatch || node.successor_count!=1 ||
+        node.successors[0].kind==ExceptionArcKind::kException) return false;
+    const auto& instruction=Instruction(n);
+    const auto transfer=abc::GetControlTransfer(body_.instructions[node.instruction.value].decoded.opcode);
+    const auto& effect=instruction.effects;
+    if(!transfer || (*transfer!=abc::ControlTransfer::kFallthrough && *transfer!=abc::ControlTransfer::kJump) ||
+        effect.exceptional!=ExceptionalCompletion::kImpossible || effect.normal!=LanguageEffect::kNone ||
+        effect.before_throw!=LanguageEffect::kNone) return false;
+    const auto& registers=effect.normal_registers;
+    if(!registers.read_count && !registers.range && !registers.write) return true;
+    const auto* assignment=std::get_if<ScalarAssignment>(&instruction.operation);
+    const auto* value=assignment?std::get_if<ScalarValue>(&assignment->expression):nullptr;
+    return value && (std::holds_alternative<abc::RegisterId>(*value) || std::holds_alternative<Accumulator>(*value));
+  }
+  bool SharedBoundary(ExceptionNodeId n) {
+    bool reached=false;
+    for(auto i=pred_offsets_[n.value];i<pred_offsets_[n.value+1];++i) {
+      q_.Step();
+      if(!dom_.nodes[preds_[i].source.value].begin) continue;
+      if(reached) return true;
+      reached=true;
     }
-    for(auto node:path){q_.Step();boundaries_[node.value]=result;}return result;
+    return false;
+  }
+  ExceptionNodeId Boundary(ExceptionNodeId n) {
+    const auto stamp=Stamp();
+    std::pmr::vector<ExceptionNodeId> path(&q_.memory);
+    for(;;) {
+      q_.Step();
+      if(boundaries_[n.value]) break;
+      q_.Require(stamps_[n.value]!=stamp,CloseEntryError::kContinuation,n);
+      stamps_[n.value]=stamp;
+      if(!BoundaryTransport(n)) {
+        boundaries_[n.value]=n;
+        break;
+      }
+      path.push_back(n);
+      n=Node(n).successors[0].target;
+    }
+    auto result=*boundaries_[n.value];
+    // A copy still belongs to its original incoming edge. Stop at the first
+    // reachable join so shared code retains its own scope and phi inputs.
+    // Cache backwards once the transport path is known to be acyclic.
+    for(auto node=path.rbegin();node!=path.rend();++node) {
+      q_.Step();
+      if(SharedBoundary(*node)) result=*node;
+      boundaries_[node->value]=result;
+    }
+    return result;
   }
   Continuation Continue(ExceptionNodeId n,std::optional<LoopId> loop,ExceptionNodeId exhausted,CompletionEdge incoming) {
     const auto stamp=Stamp();
@@ -990,7 +1026,7 @@ class Derivation {
       auto n=Node(close.iteration.exhausted.source).successors[close.iteration.exhausted.successor].target;
       // Only the actual exhaustion corridor is shared. A private jump after
       // a close is still a member of that close, even if it reaches the same
-      // final target. Boundary proves this corridor has no reads/writes/effects.
+      // final target. The exhaustion corridor retains its own register copies.
       while(n!=close.iteration.exit) {
         q_.Step();q_.Require(Boundary(n)==close.iteration.exit && Node(n).successor_count==1,
             CloseEntryError::kContinuation,n);
@@ -1008,10 +1044,8 @@ class Derivation {
         q_.Step();const auto& edge=node.successors[e];
         const bool external=edge.kind==ExceptionArcKind::kException &&
           (!node.exception || !node.exception->target || node.exception->target->region!=internal);
-        // A shared continuation may start with pure, register-free jumps or
-        // no-ops (including split blocks). Cut BEFORE that corridor: it is
-        // ordinary control also reachable from exhaustion, never close code.
-        // Boundary memoizes only nonthrowing, effect/read/write-free transport.
+        // Cut before the exhaustion corridor. Its jumps and copies belong to
+        // ordinary control; close-only copies keep their original SSA uses.
         const bool completion=edge.kind!=ExceptionArcKind::kException && std::holds_alternative<ExceptionNodeId>(target) &&
           (edge.target==std::get<ExceptionNodeId>(target) ||
            (q_.Step(1+std::bit_width(shared.size())),shared.contains(edge.target)));
