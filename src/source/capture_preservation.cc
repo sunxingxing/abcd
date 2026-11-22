@@ -14,6 +14,7 @@
 #include "abcd/abc/method_target.h"
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_ssa.h"
+#include "../analysis/capture_flow.h"
 
 namespace abcd::source {
 namespace {
@@ -337,6 +338,11 @@ class CaptureProof {
     scratch.Take(body->tries.capacity() * sizeof(abc::TryRegion));
     scratch.Take(body->handlers.capacity() * sizeof(abc::CatchHandler));
     if (!body->tries.empty()) return InspectException(target, *body, frame);
+    for (const auto& site : body->instructions) {
+      Charge();
+      if (abc::GetControlTransfer(site.decoded.opcode) == abc::ControlTransfer::kSuspend)
+        return InspectException(target, *body, frame);
+    }
     const auto lifted = analysis::BuildSemanticMethod(*body, constants_.header.profile,
                                                       frame, {bytes_, work_});
     const auto* method = std::get_if<analysis::SemanticMethod>(&lifted);
@@ -361,8 +367,8 @@ class CaptureProof {
   }
   bool InspectException(abc::MethodPosition target, const abc::MethodBody& body,
                         std::uint64_t frame) {
-    const auto built = analysis::BuildExceptionFlow(body, constants_.header.profile,
-                                                   frame, {bytes_, work_});
+    const auto built = analysis::BuildCaptureFlow(body, constants_.header.profile,
+                                                 frame, {bytes_, work_});
     const auto* flow = std::get_if<analysis::ExceptionFlow>(&built);
     if (!flow) {
       std::visit([](const auto& error) {

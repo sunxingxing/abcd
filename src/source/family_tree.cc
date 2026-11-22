@@ -1016,8 +1016,10 @@ class FamilyTrees {
       std::span<const std::optional<PhasedDerivedProjection>> phased_receivers) {
     const auto& member = family.members[owner];
     const auto* cells = member.function.Cells();
+    const auto* phase = member.function.Phase();
     const bool base = callable == CallableKind::kBaseConstructor;
-    if (member.function.Phase() || (!cells && !base)) return {};
+    if (callable == CallableKind::kDerivedConstructor && phase) return {};
+    if (!cells && !base) return {};
     auto& receivers = receiver_cells_[owner];
     if (cells) {
       Reserve(receivers, cells->cells.size()); receivers.resize(cells->cells.size());
@@ -1097,6 +1099,11 @@ class FamilyTrees {
     }
     if (derived) return {};
     const auto& graph = member.function.Graph();
+    const std::span<const analysis::SemanticInstruction> original_instructions = phase
+        ? std::span<const analysis::SemanticInstruction>{
+              phase->Phases().TreeInput(phase->Body()).input.flow.instructions}
+        : std::span<const analysis::SemanticInstruction>{
+              member.function.Normal().input.Input().instructions};
     std::size_t count = 0;
     for (const auto& op : graph.ops) { Step(1); count += std::holds_alternative<analysis::ValueSuperCheck>(op.operation); }
     std::vector<analysis::OpId> guards; Reserve(guards, count);
@@ -1116,9 +1123,11 @@ class FamilyTrees {
       }
       Require(op.origin.value < graph.origins.size(), FamilyTreeError::kContext);
       const auto& origin = graph.origins[op.origin.value];
-      const auto& input = member.function.Normal().input.Input();
-      Require(origin.site.value < input.instructions.size(), FamilyTreeError::kContext);
-      const auto& original = input.instructions[origin.site.value];
+      Require(origin.site.value < original_instructions.size() &&
+          origin.site.value < graph.input.sites.size() &&
+          graph.input.sites[origin.site.value] == analysis::OpId{static_cast<std::uint32_t>(i)},
+          FamilyTreeError::kContext);
+      const auto& original = original_instructions[origin.site.value];
       const auto* original_check = std::get_if<analysis::SuperCheck>(&original.operation);
       Require(original_check && original_check->kind == analysis::SuperCheckKind::kRequireInitialized && origin.pc == original.pc &&
           origin.original == original.origin && origin.disposition == analysis::OriginDisposition::kRetained &&
