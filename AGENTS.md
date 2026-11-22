@@ -103,8 +103,14 @@ authorized. Linked specialist contracts remain binding.
   repaired invariant or check the relevant observable behavior. Successful source
   generation alone does not establish semantic coverage. Recheck previously
   verified cases affected by changes to the shared mechanism.
+  When changing a shared mechanism, keep an equivalent case and a semantic
+  counterexample in the existing regression suites. Reuse cases that already
+  check the relevant obligation. If a case cannot reach end-to-end verification,
+  keep a regression at the first stage that can test the obligation and record
+  the remaining integration gap.
 - Before closing each issue, answer these questions in the existing
-  verification notes, with evidence for each answer.
+  verification notes, with links to the analysis and regression evidence for
+  each answer. A record's `complete` status does not close this review.
 
   1. **Is the cause shared?** Identify the first violated obligation and the
      other paths that depend on it. Before calling the cause isolated, check
