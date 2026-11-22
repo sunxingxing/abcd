@@ -105,8 +105,11 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   // Operand ownership is checked separately by the phase expression/selection
   // analyses. The projected effect chain proves allocation/definition count and
   // order; original full-flow dominance still owns leaves and observations.
+  // Family receiver proofs discharge guard events in both this interval and
+  // the eventual argument expression. Keep the receiver loads themselves.
   const auto roots = Owners(graph, plan, budget);
-  auto built = BuildEffectOrder(graph, budget.Remaining(), roots);
+  auto built = BuildEffectOrder(graph, budget.Remaining(), roots, {},
+                                plan.receiver_guards);
   if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
     if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
     if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
@@ -190,7 +193,9 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const auto allocation = event_owner(roots[i]);
-    if (!allocation || !HasOrderedEffect(graph.ops[i])) continue;
+    if (!allocation || plan.operations[i].kind == EvaluationKind::kReceiverGuard ||
+        !HasOrderedEffect(graph.ops[i]))
+      continue;
     const auto id = OpId{static_cast<std::uint32_t>(i)};
     if (graph.ops[i].exceptional != ExceptionalCompletion::kMayThrow ||
         (plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
@@ -219,7 +224,9 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     std::optional<OpId> owner;
     if (const auto* op = std::get_if<OpId>(&use.owner)) {
       const auto kind = plan.operations[op->value].kind;
-      if (graph.ops[op->value].life != ValueLife::kLive || kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure) continue;
+      if (graph.ops[op->value].life != ValueLife::kLive ||
+          kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
+          kind == EvaluationKind::kReceiverGuard) continue;
       owner = roots[op->value];
       if (allocations[op->value] && use.role == OperandRole::kBase && u == graph.ops[op->value].first_use.value) continue;
     } else owner = root_of(std::get<ValueId>(use.owner));
