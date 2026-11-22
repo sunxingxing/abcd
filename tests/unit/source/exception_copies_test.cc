@@ -25,7 +25,7 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-void CatchAliasActivation() {
+void NativePhiAliasActivation() {
   enum class Flow { kSingle, kBackedge, kExceptionalReentry, kBypass };
   constexpr WorkBlockId entry{0}, anchor{1}, operation{2}, caught{3};
   constexpr ValueId root{0}, alias{1};
@@ -54,9 +54,30 @@ void CatchAliasActivation() {
     // the root can reexecute or an exceptional path bypasses its assignment.
     constexpr std::array identities{root, root};
     TreeCheckBudget budget({});
-    const auto aliases = IndexCatchPhiAliases(graph, identities, order, budget);
+    const auto aliases = IndexNativePhiAliases(graph, identities, order, budget);
     if (flow == Flow::kSingle) test::Check(aliases.size() == graph.values.size() && aliases[alias.value] == root);
     else test::Check(aliases.empty());
+
+    graph.phases[caught.value].phase = ExceptionPhase::kBefore;
+    graph.edges[2].kind = FlowEdgeKind::kFallthrough;
+    graph.uses = {{root, OperandRole::kPhiInput, ReadPurpose::kOperand},
+        {alias, OperandRole::kPhiInput, ReadPurpose::kOperand}};
+    std::array<ForOfUseDisposition, 2> uses{};
+    TreeCheckBudget ordinary_budget({});
+    test::Check(IndexNativePhiAliases(graph, identities, order, ordinary_budget, uses).empty());
+    uses[1].implicit_close = true;
+    TreeCheckBudget close_budget({});
+    const auto close = IndexNativePhiAliases(graph, identities, order, close_budget, uses);
+    if (flow == Flow::kSingle) test::Check(close.size() == graph.values.size() && close[alias.value] == root);
+    else test::Check(close.empty());
+
+    uses[0].implicit_close = true;
+    TreeCheckBudget hidden_anchor_budget({});
+    test::Check(IndexNativePhiAliases(graph, identities, order, hidden_anchor_budget, uses).empty());
+    uses[0].implicit_close = false;
+    uses[0].protocol = IteratorProtocolId{0};
+    TreeCheckBudget native_anchor_budget({});
+    test::Check(IndexNativePhiAliases(graph, identities, order, native_anchor_budget, uses).empty());
   }
 }
 void Append(ValueProgram& graph, OperandUse use) {
@@ -774,7 +795,7 @@ int main(int argc, char** argv) {
   }
   MixedPlacements();
   ProjectedLoopCopies();
-  CatchAliasActivation();
+  NativePhiAliasActivation();
   std::uint64_t prior = 0;
   for (const std::uint32_t count : {0U, 1U, 200U, 201U, 400U, 800U}) {
     const auto work = SnapshotContents(count);
