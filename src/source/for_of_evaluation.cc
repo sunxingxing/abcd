@@ -171,6 +171,57 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     p.uses[u].protocol=member.protocol;
   }
 }
+std::optional<UseId> CloseCopySource(const ValueProgram& graph,
+    const ForOfEvaluationPlan& plan, ValueId value) {
+  if (plan.values[value.value] || plan.bindings[value.value] ||
+      !graph.values[value.value].domain.IsLanguage()) return {};
+  const auto* origin = std::get_if<OpResult>(&graph.values[value.value].origin);
+  if (!origin || !plan.operations[origin->op.value]) return {};
+  const auto& op = graph.ops[origin->op.value];
+  if (op.life != ValueLife::kLive || op.result != value || op.use_count != 1 ||
+      !std::holds_alternative<ValueCopy>(op.operation) || !CanErasePureOp(op)) return {};
+  const auto& input = graph.uses[op.first_use.value];
+  if (input.life != ValueLife::kLive || input.role != OperandRole::kInput ||
+      input.purpose != ReadPurpose::kOperand) return {};
+  if (const auto* from = std::get_if<ValueId>(&input.operand);
+      from && (!graph.values[from->value].domain.IsLanguage() ||
+          graph.values[from->value].domain.Join(graph.values[value.value].domain) != graph.values[value.value].domain)) return {};
+  return op.first_use;
+}
+void IndexCloseCopySources(const ValueProgram& graph, ForOfEvaluationPlan& plan, Quota& quota) {
+  std::pmr::vector<std::optional<UseId>> resolved(&quota.memory);
+  std::pmr::vector<ValueId> path(&quota.memory);
+  for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
+    quota.Step();
+    const auto& use = graph.uses[i];
+    if (plan.uses[i].protocol || use.life != ValueLife::kLive ||
+        use.role != OperandRole::kPhiInput || !std::holds_alternative<ValueId>(use.owner)) continue;
+    const auto* value = std::get_if<ValueId>(&use.operand);
+    if (!value) continue;
+    auto source = CloseCopySource(graph, plan, *value);
+    if (!source) continue;
+    if (resolved.empty()) { quota.Step(graph.values.size()); resolved.resize(graph.values.size()); }
+    path.clear();
+    auto cursor = *value;
+    // The graph certifies availability at every original operand use. Follow
+    // only these copy definitions, leaving phis and source bindings as roots.
+    // Memoize shared suffixes so each copied value is resolved once.
+    for (;;) {
+      quota.Step();
+      if (resolved[cursor.value]) { source = resolved[cursor.value]; break; }
+      quota.Require(path.size() < graph.values.size());
+      path.push_back(cursor);
+      const auto* next = std::get_if<ValueId>(&graph.uses[source->value].operand);
+      if (!next) break;
+      const auto next_source = CloseCopySource(graph, plan, *next);
+      if (!next_source) break;
+      cursor = *next;
+      source = next_source;
+    }
+    for (const auto copy : path) { quota.Step(); resolved[copy.value] = source; }
+    plan.uses[i].transport_source = source;
+  }
+}
 }
 std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan(
     const ValueProgram& g,const ForOfEvaluationInput& i,SemanticBudget budget) {
@@ -196,6 +247,7 @@ std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan
       auto& owner=p.bindings[definition.value.value];
       q.Require(!owner || *owner==definition.protocol);owner=definition.protocol;
     }
+    IndexCloseCopySources(g,p,q);
     p.allocated_bytes=p.identity.allocated_bytes+p.iteration.allocated_bytes+p.events.allocated_bytes+(p.operations.capacity()+p.values.capacity())*sizeof(std::optional<ForOfMember>)+p.uses.capacity()*sizeof(ForOfUseDisposition)+p.bindings.capacity()*sizeof(std::optional<IteratorProtocolId>)+p.outputs.capacity()*sizeof(ForOfNativeOutput);p.work=q.initial-q.left;return p;
   }catch(const ForOfIterationFailure& f){return f;}catch(const std::bad_alloc&){return ForOfIterationFailure{Error::kResourceLimit};}catch(const std::length_error&){return ForOfIterationFailure{Error::kResourceLimit};}
 }

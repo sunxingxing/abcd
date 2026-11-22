@@ -59,7 +59,7 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
         const bool consumed = of || (protocol && protocol->uses[input.value].has_value());
         if (!consumed) CheckPhiDomain(graph, use, plan.domain);
         RequirePhiCopy(std::get<analysis::ValueId>(use.owner) == plan.copies[i].destination &&
-            SameCopyValue(use.operand, plan.copies[i].source), PhiCopyError::kInput);
+            SameCopyValue(PhiCopySource(graph, input, for_of), plan.copies[i].source), PhiCopyError::kInput);
         const bool identity = SourcePhiAlias(graph,identities,plan.copies[i].destination).has_value();
         RequirePhiCopy(plan.projection[i] == (of ? PhiCopyUse::kForOfProtocol : consumed ? PhiCopyUse::kForInProtocol :
             identity ? PhiCopyUse::kIdentity : PhiCopyUse::kRetained),PhiCopyError::kInput);

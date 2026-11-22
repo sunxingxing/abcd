@@ -66,6 +66,17 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
 inline bool PhiInput(const analysis::OperandUse& use) {
   return use.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueId>(use.owner);
 }
+inline analysis::ValueOperand PhiCopySource(const analysis::ValueProgram& graph,
+    analysis::UseId input, std::span<const ForOfUseDisposition> for_of) {
+  if (!for_of.empty()) {
+    const auto& disposition = for_of[input.value];
+    if (const auto source = disposition.transport_source) {
+      RequirePhiCopy(!disposition.protocol && source->value < graph.uses.size(), PhiCopyError::kInput);
+      return graph.uses[source->value].operand;
+    }
+  }
+  return graph.uses[input.value].operand;
+}
 inline void CheckPhiDomain(const analysis::ValueProgram& graph, const analysis::OperandUse& use,
     PhiDomain domain) {
   const auto admitted = [domain](analysis::ValueKinds kinds) {

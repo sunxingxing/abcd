@@ -1974,6 +1974,29 @@
   962-final-tests-fast.log,962-isa-current.log,962-probes/matrix-comparison.json,
   962-value-witness-stderr.log,verified999-wrapper-tail-comparison.json}`。
 
+### 第 962 条的完整源码与复制验证
+
+- `InternalRoute` 已输出完整源码。原生关闭的求值证明为仍需发布的 phi 输入
+  保留其搬运来源。只有已证明由协议拥有、无可观察效果且维持值域的复制可被
+  追溯。到达实际的 phi、原生迭代绑定或普通生产者即停止。来源索引按原始
+  使用点保留，记忆化扫描消除重复追溯，时间和空间与使用点及复制链规模线性相关。
+- 边复制在排程前取用已证明的输入，同时保留原始边和输入编号。校验从同一份
+  已核验的来源重建期望值。原始图派生的两位置交换用例验证搬运消去后仍需一个
+  循环临时量，并拒绝沿用未投影的排程。
+- 定向 CTest 通过 20/20，完成端口 ISA 源码对照以当前构建单独运行通过。
+  外层 `continue` 及其复制链变体的 O0/O2 源码通过 1,152 项 Node 差分，覆盖
+  自然耗尽、关闭先于后续迭代、接收者、值身份和异常优先级。真实记录的源码
+  通过 Node 语法检查及 14 项带鸿蒙依赖替身的路由行为测试。共 20 份独立编译
+  探针有 9 份完整输出，新增两份 O2，原七份完整产物逐字节一致。合成交换通过
+  排程层验证。独立 O0/O2 的循环交换、三值轮转、带用户 catch 和嵌套路径仍有
+  各自的求值或控制缺口，继续保留对应拒绝。
+- 前 999 条定向复扫为 989 条完整、9 条仅结构、1 条拒绝。原 988 条完整源码
+  及两类位置表逐字节一致。按顺序下一条为第 988 条 `CSStockCardView`（4045966），
+  方法 4047496 的 PC 373 在逻辑选择转发登记的覆盖校验中拒绝。
+- 证据位于 `ordered-920-999/{962-transport-final-tests.log,962-transport-isa-current.log,
+  962-registered-test.log,962-transport-red.log,962-runtime.log,
+  962-probes/transport-comparison.json,verified999-transport-comparison.json}`。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配
