@@ -3133,6 +3133,39 @@
   下的 `final-ctest.log`、`final-differential.log`、`variants-summary.json` 与
   `reentry-diagnostic.log`。
 
+### 第 1,643 条的显式迭代重入行为
+
+1. **根因是否共用。** `getFileName` 的 `.return` 读取在 PC 501，成功后 PC 505
+   改写缓存方法，PC 520 的调用失败可由内部 handler 恢复并回到 PC 151。读取
+   抛错时保留旧的 `.next`，调用或对象检查抛错时保留新的 `.return`。缓存定义来自
+   不同成功边，差异可由调用次数、接收者、异常身份和最终值观察。
+2. **哪里还会触发。** SDK O0/O2 实编译涵盖 `return`、`break`、内部 catch 后
+   `continue`、嵌套 catch，以及没有内部 catch 和只在循环外捕获的对照。新回归在
+   Node 中从 SDK 反汇编独立回放该夹具的方法，按原 catch 表顺序处理异常。96 组
+   对照包括 getter 抛错、调用抛错、非对象结果、再次调用失败、重入后再次尝试离开、
+   `undefined`、`null` 和正常关闭。这些是夹具指令回放和源码行为比对。
+3. **哪些前提下可直接复用。** 显式 `while` 参考模型用同一个可写方法绑定和关闭
+   状态，跟随原始异常范围，64 组内部重入对照与指令回放一致。关闭 getter 失败时
+   不能提交新的方法值。保留旧 `.next` 或忘记 `closed` 更新的模型变异均被检出。
+   模型的报告回调不会抛出，`Reflect.apply` 由测试提供。生产恢复仍须验证原始接收者
+   的调用能力、异常范围和退出目标，并保留真实可能抛出的处理器行为。
+4. **是否由同一机制覆盖。** 构建显式控制前先复用原始 SSA、关闭保护范围和完成边。
+   调用保留读到的函数和值接收者，所有恢复路径沿同一状态更新规则验证。临时诊断
+   允许混合调用参与关闭边界发现，真实记录与两种优化级别的夹具都进入下一层关闭
+   优先级验证。目标是区分未观察到关闭证据与经状态证明的关闭跳过，并为显式源码保留
+   原始退出，不能把这种可观察的重入折叠成原生 `for…of`。真实方法在 PC 480 已有
+   `closed` 为真时进入 PC 611 的跳过边。诊断记录了 PC 471 的 `Return` 进入、
+   PC 501 的读取及 `kNotObserved`，源码层仍需验证各出口对应。
+
+- `for_of_close_reentry_source_test` 和 `for_of_close_reentry_bytecode_test` 通过。
+  扩展定向 CTest 通过 28/30，`for_of_user_try_member_draft_test` 和
+  `for_of_user_try_member_variants_test` 在使用基线生产代码重建后仍在
+  `for_of_iteration_test.cc:203` 失败。实际 `AlogUtil` 复导出仍是 `INCOMPLETE`，
+  部分源码与前轮逐字节一致并通过语法检查，仅省略 PC 151 所在 `getFileName`。
+  证据见 `1643-close-entry/explicit-reentry/` 下的 `ctest.log`、
+  `current-actual/manifest.json`、`priority-actual.log`、`priority-O0.log`、
+  `priority-O2.log`、`keep-next.log` 和 `forget-closed.log`。临时诊断未进入生产代码。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配
