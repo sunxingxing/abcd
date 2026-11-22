@@ -16202,3 +16202,41 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   方法 5210855 的底层拒绝已定位到 `ProveExceptionLocals` 在工作 PC 285
   报出的 `ExceptionLocalError::kUninitialized`，见
   `build/review/cashier-web-next/trace-values-pc.log`。
+
+## CashierWebPage 的词法环境快照值域（2026-11-23）
+
+1. **根因是否共用。** 方法 5210855 的 PC 285 从旧环境取得 slot 0，PC 289
+   退出，PC 290 成功分配新环境后，PC 294 恢复该快照。已有证书将此 slot
+   归类为每轮重新初始化，初始化语句位于 PC 250。PC 217 直接进入 PC 285
+   的分支绕开 PC 250，因此快照可能携带 Hole。原始词法分析把快照当成需要
+   当前源码绑定的普通读取，错误地要求 PC 250 支配 PC 285。证书及阶段
+   对照见 `build/review/cashier-web-next/trace-renewal.log`。
+2. **哪里还会触发。** API 12/18、O0/O2 的 64 个独立编译变体涵盖循环中
+   的 `continue`、标签退出、条件块、提前捕获、普通初始化及 `try/catch`。
+   `continue`、标签退出和条件块的 24 个变体复现了同一个相位准备拒绝，
+   本次均进到 `CellEvaluationError::kInitialization`。20 个原本完整的
+   变体的源码和双位置表逐字节一致，8 个提前创建闭包且可能读到旧值的
+   变体保留原拒绝。证据在 `build/review/cashier-web-next/sdk/`。
+3. **哪些前提下可直接复用。** 仅当已经重放环境更新证明、成功配对快照与
+   恢复，且对应 slot 的每个实际观察都由当轮初始化保障，才允许把缺少
+   支配写入的快照导入为 `Language | Hole`。锁定运行时的
+   `ObjectFactory::NewLexicalEnv` 用 Hole 初始化新槽位。恢复的 Commit
+   不增加普通初始化覆盖，也不参与延迟声明的初始化写入选择。普通读取和
+   需保留的跨轮绑定继续使用原约束。单测验证
+   分支跳过写入、篡改读取归属及语言值输入域反例。新断言在旧实现复现
+   `kUninitialized`，修复后在 Hole 传输入域通过，在语言值输入域拒绝。
+4. **是否由同一机制覆盖。** `EnvironmentRenewal` 在已有按绑定分类的证书中
+   发布 `kResetSnapshot` 和 `kResetRestore`，由词法分析和相位值域分析使用。
+   按槽位查找在现有有序表执行，每笔传输至多一次二分查询。原始相位和
+   异常边保留。实际方法在源码单元初始化报告 `CellInitializationError::kDomain`
+   后仍拒绝。该阶段需消费同一证书，验证快照和恢复的传输闭合，包括穿过
+   复制及合流的用途，并消除超出源码绑定作用域的私有传输。
+
+- 定向 CTest 5/5，固定编译与行为测试 50/50。100、200、201、400、800
+  个编译槽位的规模校验通过。前 2,500 条仍为 2,482 条完整、9 条仅结构、
+  1 条部分恢复、8 条拒绝。第 2,308、2,309 条的首个拒绝阶段推进，状态一致。
+  7,449 份既有产物逐字节一致，421 份 mjs 语法校验通过。两段分别耗时
+  125.55、38.54 秒，峰值 RSS 为 268,681,216、219,267,072 字节。
+  验证产物在 `build/review/cashier-web-next/final/`，
+  含 `ctest.log`、`fixed-sources.log`、`scale.log`、记录回执和批次对照。
+  `native/trace-init.log` 保留底层值域定位。

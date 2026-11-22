@@ -8,7 +8,7 @@ namespace abcd::analysis {
 enum class ExceptionThrowRefinement : std::uint8_t { kNone, kGuardedNonHole, kGuardedCatchPayload };
 enum class PendingExceptionValues : std::uint8_t { kUnknown, kLanguage };
 enum class ExceptionLoadProof : std::uint8_t {
-  kLanguage, kCallerGuardedModule, kCatchGuardedModule
+  kLanguage, kCallerGuardedModule, kCatchGuardedModule, kLexicalResetSnapshot
 };
 struct ExceptionLoadFact {
   // Must name a reachable lexical/module load's Commit node. kLanguage is an
@@ -16,6 +16,8 @@ struct ExceptionLoadFact {
   ExceptionNodeId commit;
   // Guarded module facts describe the LOWERED pair, not the raw load
   // (which may return Hole). The owner must emit its certified fused read.
+  // A lexical reset snapshot retains Language | Hole on the raw load.
+  // Its renewal owner verifies storage and source use separately.
   ExceptionLoadProof proof = ExceptionLoadProof::kLanguage;
 };
 struct ExceptionPendingFact {

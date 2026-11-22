@@ -1040,6 +1040,16 @@ struct Builder {
                      EnvironmentRenewalRole::kTransferStore,
              Error::kCoverage, Pc(n));
       }
+    for (const auto& t : out.transfers) {
+      const Key cell{out.events[t.event].old_environment.value, t.old_slot};
+      const auto key = [](const EnvironmentReset& reset) { return Key{reset.family.value, reset.slot}; };
+      const auto reset = std::lower_bound(out.resets.begin(), out.resets.end(), cell,
+          [&](const EnvironmentReset& reset, Key expected) { q.Step(); return key(reset) < expected; });
+      q.Step();
+      if (reset == out.resets.end() || key(*reset) != cell) continue;
+      out.coverage[f.nodes[t.read.value].instruction.value] = EnvironmentRenewalRole::kResetSnapshot;
+      out.coverage[f.nodes[t.store.value].instruction.value] = EnvironmentRenewalRole::kResetRestore;
+    }
   }
   EnvironmentRenewal Run() {
     Graph();

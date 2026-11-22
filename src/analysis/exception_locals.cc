@@ -193,6 +193,10 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       if (found == plan.cells.end() || LocalCellKey(*found) != LocalCellKey(key)) throw fail(Error::kInvalidEnvironment);
       return LocalCellId{static_cast<std::uint32_t>(found - plan.cells.begin())};
     };
+    const auto role = [&](InstructionId site) {
+      return environments.renewal ? environments.renewal->proof.coverage[site.value] :
+          EnvironmentRenewalRole::kOrdinary;
+    };
     for (const auto& binding : environments.bindings) {
       charge();
       if (!std::holds_alternative<EnvironmentId>(binding.binding.environment)) continue;
@@ -210,6 +214,7 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       plan.accesses.push_back({node.instruction, cell, store ? LocalAccessKind::kStore : LocalAccessKind::kLoad});
       if (!store) continue;
       plan.stores.push_back({cell, node.instruction});
+      if (role(node.instruction) == EnvironmentRenewalRole::kResetRestore) continue;
       const auto commit = commits[node.instruction.value]->value;
       if (dominance->Dominates(BlockId{allocations[owner]->value}, BlockId{commit})) {
         const auto& scope = dominance->nodes[commit];
@@ -244,9 +249,12 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       const auto key = std::tuple(cell.value, point);
       const auto found = std::upper_bound(stores.begin(), stores.end(), key,
           [&](auto a, const auto& b) { charge(); return a < std::tuple(b.cell.value, b.begin); });
-      if (!point || found == stores.begin() || (found - 1)->cell.value != cell.value ||
-          point >= (found - 1)->end) return fail(Error::kUninitialized, instruction.pc);
-      result.loads.push_back({*commits[node.instruction.value]});
+      const bool initialized = point && found != stores.begin() && (found - 1)->cell.value == cell.value &&
+          point < (found - 1)->end;
+      if (!initialized && role(node.instruction) != EnvironmentRenewalRole::kResetSnapshot)
+        return fail(Error::kUninitialized, instruction.pc);
+      result.loads.push_back({*commits[node.instruction.value], initialized ? ExceptionLoadProof::kLanguage :
+          ExceptionLoadProof::kLexicalResetSnapshot});
     }
     std::sort(plan.stores.begin(), plan.stores.end(), [&](auto a, auto b) {
       charge();
@@ -264,24 +272,28 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       charge(); const auto first = i++;
       while (i < plan.stores.size() && plan.stores[i].cell.value == plan.stores[first].cell.value) { charge(); ++i; }
       if (writes != ClosureWrites::kLanguage) continue;
-      std::size_t chosen = first;
+      std::optional<std::size_t> chosen;
       bool committed = true;
       for (std::size_t k = first; k < i; ++k) {
         charge();
-        if (!commits[plan.stores[k].instruction.value]) { committed = false; break; }
-        if (dominance->nodes[commits[plan.stores[k].instruction.value]->value].begin <
-            dominance->nodes[commits[plan.stores[chosen].instruction.value]->value].begin) chosen = k;
+        const auto site = plan.stores[k].instruction;
+        if (role(site) == EnvironmentRenewalRole::kResetRestore) continue;
+        if (!commits[site.value]) { committed = false; break; }
+        if (!chosen || dominance->nodes[commits[site.value]->value].begin <
+            dominance->nodes[commits[plan.stores[*chosen].instruction.value]->value].begin) chosen = k;
       }
-      if (!committed) continue;
+      if (!committed || !chosen) continue;
       bool dominates_all = true;
       for (std::size_t k = first; k < i && dominates_all; ++k) {
         charge();
-        if (k != chosen && !dominance->Dominates({commits[plan.stores[chosen].instruction.value]->value},
-                                                  {commits[plan.stores[k].instruction.value]->value}))
+        const auto site = plan.stores[k].instruction;
+        if (k != *chosen && role(site) != EnvironmentRenewalRole::kResetRestore &&
+            !dominance->Dominates({commits[plan.stores[*chosen].instruction.value]->value},
+                                  {commits[site.value]->value}))
           dominates_all = false;
       }
       if (!dominates_all) continue;
-      const auto& store = plan.stores[chosen];
+      const auto& store = plan.stores[*chosen];
       const auto owner = plan.cells[store.cell.value].environment.value;
       if (!allocations[owner] || !commits[store.instruction.value]) continue;
       const auto a = allocations[owner]->value, c = commits[store.instruction.value]->value;
