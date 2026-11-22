@@ -26,24 +26,48 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     ForOfEmissionView& view, Quota& quota) {
   if (!evaluation.phis) return;
   const auto& phis = *evaluation.phis;
-  const auto boundary = [&](EdgeId id) {
+  const auto normal_boundary = [&](EdgeId id) {
     const auto& edge = graph.edges[id.value];
     return (edge.kind == FlowEdgeKind::kTaken || edge.kind == FlowEdgeKind::kFallthrough) &&
         view.close_blocks[edge.source.value] &&
         !view.close_blocks[edge.target.value];
   };
+  const auto staged_throw = [&](std::size_t bundle, EdgeId id) {
+    const auto& edge = graph.edges[id.value];
+    if (!evaluation.exceptions || edge.kind != FlowEdgeKind::kException ||
+        !view.close_blocks[edge.source.value]) return false;
+    // This pass projects individual edge stages. A shared prefix or an
+    // earlier result save owns a separate coverage relation.
+    if (!evaluation.exception_emission.bundles.empty() &&
+        evaluation.exception_emission.bundles[bundle]) return false;
+    const auto& copies = phis.bundles[bundle];
+    bool local_stage = false;
+    for (std::size_t i = copies.first; i < std::size_t(copies.first) + copies.count; ++i) {
+      quota.Step();
+      const auto slot = evaluation.exceptions->staging[i];
+      if (!slot) continue;
+      if (evaluation.result_saved &&
+          evaluation.result_saved->stages.slots[slot->value] == ExceptionResultStageStatus::kProven)
+        return false;
+      local_stage = true;
+    }
+    return local_stage;
+  };
   bool has_copies = false;
-  for (const auto& bundle : phis.bundles) {
+  bool has_throw_copies = false;
+  for (std::size_t i = 0; i < phis.bundles.size(); ++i) {
     quota.Step();
+    const auto& bundle = phis.bundles[i];
     const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
-    if (edge && !bundle.schedule.steps.empty() && boundary(*edge)) { has_copies = true; break; }
+    if (!edge) continue;
+    if (!has_copies) has_copies = !bundle.schedule.steps.empty() && normal_boundary(*edge);
+    if (!has_throw_copies) has_throw_copies = staged_throw(i, *edge);
+    if (has_copies && has_throw_copies) break;
   }
-  if (!has_copies) return;
+  if (!has_copies && !has_throw_copies) return;
   auto& result = view.exit_copies;
   const auto& control = source.control;
-  quota.Array(result.edges, graph.edges.size());
-  quota.Array(result.offsets, view.loops.size() + 1);
-  quota.Array(result.transfers, control.skeleton.nodes.size());
+  if (has_copies) quota.Array(result.edges, graph.edges.size());
   std::pmr::vector<const PhiBundle*> bundles(graph.edges.size(), nullptr, &quota.memory);
   for (const auto& bundle : phis.bundles) {
     quota.Step();
@@ -75,8 +99,24 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     const bool complete = proof && proof->entry_coverage == CloseProofState::kVerified &&
         proof->port_coverage == CloseProofState::kVerified;
     for (const auto& edge : region.edges) if (const auto id = original_edge(edge)) {
+      if (graph.edges[id->value].kind == FlowEdgeKind::kException) continue;
       if (!complete) raw[id->value] = RawExit::kPossible;
       else if (raw[id->value] == RawExit::kUnproved) raw[id->value] = RawExit::kCovered;
+    }
+    // An exception inside a close can enter another close's handler. A
+    // boundary test alone misses it. Use every region's proof of the actual
+    // Before event, and retain any edge with a possible original outcome.
+    if (has_throw_copies) for (const auto& member : region.members) {
+      quota.Step();
+      if (!raw_blocks[member.node.value]) continue;
+      const auto& block = graph.blocks[raw_blocks[member.node.value]->value];
+      for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+        quota.Step(); const auto edge = block.first_edge.value + i;
+        if (graph.edges[edge].kind != FlowEdgeKind::kException || raw[edge] == RawExit::kPossible) continue;
+        const bool excluded = complete && (member.role == CloseMemberRole::kComparison ||
+            member.role == CloseMemberRole::kInfeasible);
+        raw[edge] = excluded ? RawExit::kCovered : RawExit::kPossible;
+      }
     }
     if (proof) for (const auto& port : proof->ports) { quota.Step(); mark_possible(port); }
     if (region.outcomes)
@@ -94,10 +134,17 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
   }
   for (std::size_t e = 0; e < bundles.size(); ++e) {
     quota.Step();
-    if (bundles[e] && !bundles[e]->schedule.steps.empty() && raw[e] == RawExit::kCovered &&
-        boundary(EdgeId{static_cast<std::uint32_t>(e)}))
+    if (!bundles[e] || raw[e] != RawExit::kCovered) continue;
+    const EdgeId id{static_cast<std::uint32_t>(e)};
+    if ((!bundles[e]->schedule.steps.empty() && normal_boundary(id)) ||
+        staged_throw(static_cast<std::size_t>(bundles[e] - phis.bundles.data()), id)) {
+      if (result.edges.empty()) quota.Array(result.edges, graph.edges.size());
       result.edges[e] = ForOfCopyPlacement::kUnreachable;
+    }
   }
+  if (!has_copies) return;
+  quota.Array(result.offsets, view.loops.size() + 1);
+  quota.Array(result.transfers, control.skeleton.nodes.size());
 
   std::optional<ValueIdentities> identities;
   const auto canonical = [&](ValueOperand operand) -> ValueOperand {
@@ -211,7 +258,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       if (port.pending != close->pending) continue;
       const auto* exit = std::get_if<CompletionEdge>(&port.exit);
       const auto id = exit ? original_edge(*exit) : std::nullopt;
-      if (!id || !boundary(*id) || (port.outcome.kind != CloseOutcomeKind::kMissingOrNullish &&
+      if (!id || !normal_boundary(*id) || (port.outcome.kind != CloseOutcomeKind::kMissingOrNullish &&
           port.outcome.kind != CloseOutcomeKind::kSuccessObject)) { modeled = false; continue; }
       outcomes.push_back(*id);
       if (bundles[id->value] && !bundles[id->value]->schedule.steps.empty() &&
