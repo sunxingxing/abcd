@@ -276,8 +276,7 @@ class Preparation {
   CreatorClassCost Finish(FamilyId id,CreatorClasses& plan,const CaptureTree& parent){
     owner=id;const auto input=Input();Require(!plan.tasks.empty() && plan.tasks.front().owners,FamilyCreationCheck::kClassCompletion);
     const auto first=plan.tasks.front().owners->begin;Require(first<=UINT32_MAX,FamilyCreationCheck::kClassCompletion);
-    Account(Take<CreatorClassCost>(FinishCreatorClasses(input,plan,globals,{static_cast<std::uint32_t>(first)},&parent,recovery,left)));
-    return {initial.bytes-left.bytes,initial.work-left.work};
+    return Take<CreatorClassCost>(FinishCreatorClasses(input,plan,globals,{static_cast<std::uint32_t>(first)},&parent,recovery,left));
   }
  private:
   const corpus::AbcFile& file;const abc::Header& header;const abc::MetadataIndex& index;const abc::MethodLookup& lookup;

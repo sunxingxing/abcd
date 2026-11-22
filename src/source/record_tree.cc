@@ -538,6 +538,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     };
     std::optional<CreatorClassInput> class_input;
     CreatorClasses creator_classes;
+    std::size_t class_preparation_bytes = 0;
     if (!function->values.classes.classes.empty()) {
       if (!functions || !classes) return fail(Error::kClass);
       class_input.emplace(CreatorClassInput{file,header,index,lookup,roles,*functions,*classes,*function,identity,
@@ -554,7 +555,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           {static_cast<std::uint32_t>(first)},RecoveryMode::kAllowPartial,{budget.bytes});
       if(const auto* failure=std::get_if<CreatorClassFailure>(&prepared))
         return class_failure(failure->cause,failure->operation);
-      retain(std::get<CreatorClassCost>(prepared).allocated_bytes);
+      class_preparation_bytes = std::get<CreatorClassCost>(prepared).allocated_bytes;
+      retain(class_preparation_bytes);
     }
     auto& pending_classes=creator_classes.tasks;
     std::vector<DeferredCellInitialization> deferred;
@@ -688,7 +690,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           RecoveryMode::kAllowPartial,{budget.bytes});
       if(const auto* failure=std::get_if<CreatorClassFailure>(&finished))
         return class_failure(failure->cause,failure->operation);
-      retain(std::get<CreatorClassCost>(finished).allocated_bytes);
+      const auto& cost = std::get<CreatorClassCost>(finished);
+      retain(cost.allocated_bytes);
+      if (cost.released_input_bytes > class_preparation_bytes) return fail(Error::kRecordBudget);
+      budget.bytes += cost.released_input_bytes;
     }
     if (!pending_classes.empty()) {
       // The provisional parent check cannot certify bodies. Recheck actual

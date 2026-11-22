@@ -122,6 +122,7 @@ RecordSourceResult BuildScriptTree(
         *classes, function,
         identity, {index.methods[entry.value].offset, family.first_owner, {0}}};
     CreatorClasses creator;
+    std::size_t class_preparation_bytes = 0;
     if (!function.values.classes.classes.empty()) {
       if (!classes) return fail(E::kClass);
       auto discovered = DiscoverCreatorClasses(class_input, {budget.bytes});
@@ -137,7 +138,8 @@ RecordSourceResult BuildScriptTree(
           RecoveryMode::kCompleteOnly, {budget.bytes});
       if (const auto* error = std::get_if<CreatorClassFailure>(&prepared))
         return class_failure(*error);
-      retain(std::get<CreatorClassCost>(prepared).allocated_bytes);
+      class_preparation_bytes = std::get<CreatorClassCost>(prepared).allocated_bytes;
+      retain(class_preparation_bytes);
     }
     const auto* cells = family.members.front().function.Cells();
     const auto demands = cells ? std::span<const CellDemand>(cells->demands)
@@ -201,7 +203,10 @@ RecordSourceResult BuildScriptTree(
           RecoveryMode::kCompleteOnly, {budget.bytes});
       if (const auto* error = std::get_if<CreatorClassFailure>(&finished))
         return class_failure(*error);
-      retain(std::get<CreatorClassCost>(finished).allocated_bytes);
+      const auto& cost = std::get<CreatorClassCost>(finished);
+      retain(cost.allocated_bytes);
+      if (cost.released_input_bytes > class_preparation_bytes) return fail(E::kRecordBudget);
+      budget.bytes += cost.released_input_bytes;
     }
     if (!creator.tasks.empty()) {
       auto verified = VerifyTreeSemantics(graph, control, evaluation, root.tree,

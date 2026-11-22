@@ -439,10 +439,26 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
       throw *failure;
     q.Step(std::get<CreatorClassCost>(checked).work);
     std::uint64_t next=first_owner.value;
+    std::size_t released_input_bytes = 0;
     for (auto& task:plan.tasks) {
       q.Step();
       q.operation = task.operation;
       q.Require(task.owners && ValidClassOwnerRange(*task.owners,next) && task.preparation,Error::kCreation);
+      const auto& preparation = *task.preparation;
+      auto retained = preparation.allocated_bytes;
+      const auto release = [&](std::size_t count, std::size_t width) {
+        q.Require(count <= retained / width, Error::kResourceLimit);
+        retained -= count * width;
+      };
+      release(preparation.bodies.capacity(), sizeof(decltype(preparation.bodies)::value_type));
+      for (const auto& body : preparation.bodies) {
+        q.Step();
+        if (const auto* family = std::get_if<FamilyPreparation>(&body))
+          release(family->Input().released_bytes, 1);
+      }
+      const auto consumed = preparation.allocated_bytes - retained;
+      q.Require(consumed <= std::numeric_limits<std::size_t>::max() - released_input_bytes,
+                Error::kResourceLimit);
       std::optional<ClassStaticFields> certified_initializer;
       std::optional<ClassSelfInitializationDiagnostic> class_diagnostic;
       if (auto* self = input.creator.Self(task.operation); parent && self) {
@@ -543,6 +559,10 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
         next += definition.instance_fields->OwnerCount();
       q.Require(next==task.owners->end,Error::kCreation);
       *task.tree=std::move(definition);
+      // Moved syntax and shared certificates remain charged. The reader's
+      // private arenas and the preparation's body slots now die together.
+      task.preparation.reset();
+      released_input_bytes += consumed;
     }
     if (!plan.enclosing_owner_check) {
       const auto owners = VerifyFinishedClassOwners(plan, first_owner, q.Left());
@@ -551,7 +571,9 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
       q.Admit(cost.allocated_bytes);
       q.Step(cost.work);
     }
-    return q.Cost();
+    auto cost = q.Cost();
+    cost.released_input_bytes = released_input_bytes;
+    return cost;
   });
 }
 }
