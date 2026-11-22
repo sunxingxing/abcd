@@ -179,7 +179,29 @@ void Contexts() {
     tree.symbols[0].name = {0}; shadowed(empty);
   }
   tree = Tree(); tree.names[0] = u"eval";
-  Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &empty)) == TreeGlobalError::kName);
+  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  Check(std::holds_alternative<TreeGlobals>(VerifyTreeGlobals(tree, &empty)));
+  std::ostringstream output;
+  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, &empty)));
+  Check(output.str().find("return eval;") != std::string::npos);
+  auto call_tree = tree;
+  call_tree.expressions.push_back({CallExpr{{0}, {0, 0}, CallReference::kValue}, {0}});
+  call_tree.statements[1].statement = ReturnStmt{ExprId{1}};
+  std::ostringstream call_output;
+  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(call_tree, call_output, {}, {}, &empty)));
+  Check(call_output.str().find("return (0, eval)();") != std::string::npos);
+  const std::array<std::string_view, 1> eval_binding{"eval"};
+  scope = {}; scope.enclosing_bindings = eval_binding; shadowed(scope);
+  using abcd::analysis::GlobalOp;
+  for (const auto op : {GlobalOp::kWriteName, GlobalOp::kWriteVar,
+                       GlobalOp::kInitConst, GlobalOp::kInitMutable}) {
+    Check(IsGlobalNameIdentifier(u"ordinary", op));
+    Check(!IsGlobalNameIdentifier(u"eval", op));
+  }
+  for (const auto name : {u"arguments", u"class", u"await", u"x-y"}) {
+    tree.names[0] = name;
+    Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &empty)) == TreeGlobalError::kName);
+  }
   tree = Tree();
   std::get<GlobalNameExpr>(tree.expressions[0].expression).name = {99};
   Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &empty)) == TreeGlobalError::kName);

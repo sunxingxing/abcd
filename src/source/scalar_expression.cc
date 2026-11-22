@@ -13,7 +13,7 @@ namespace {
 using namespace analysis;
 
 template <class Char>
-bool Identifier(std::basic_string_view<Char> name) {
+bool ReferenceIdentifier(std::basic_string_view<Char> name) {
   const auto start = [](Char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
            c == '$';
@@ -21,12 +21,11 @@ bool Identifier(std::basic_string_view<Char> name) {
   if (name.empty() || !start(name.front())) return false;
   for (const Char c : name)
     if (!start(c) && !(c >= '0' && c <= '9')) return false;
-  // Lexical output boundary, not semantic dispatch. Conservatively exclude
-  // strict/module reserved words and restricted binding identifiers.
+  // ECMA-262 §13.1, strict/module IdentifierReference spelling.
   constexpr std::string_view reserved[]{
-      "arguments", "await",      "break",     "case",    "catch",      "class",
+      "await",     "break",      "case",      "catch",   "class",
       "const",     "continue",   "debugger",  "default", "delete",     "do",
-      "else",      "enum",       "eval",      "export",  "extends",    "false",
+      "else",      "enum",       "export",    "extends", "false",
       "finally",   "for",        "function",  "if",      "implements", "import",
       "in",        "instanceof", "interface", "let",     "new",        "null",
       "package",   "private",    "protected", "public",  "return",     "static",
@@ -37,6 +36,15 @@ bool Identifier(std::basic_string_view<Char> name) {
       [](auto left, auto right) {
         return std::lexicographical_compare(left.begin(), left.end(),
                                             right.begin(), right.end());
+      });
+}
+
+template <class Char>
+bool Identifier(std::basic_string_view<Char> name) {
+  constexpr std::string_view restricted[]{"arguments", "eval"};
+  return ReferenceIdentifier(name) &&
+      std::none_of(std::begin(restricted), std::end(restricted), [&](std::string_view word) {
+        return std::equal(name.begin(), name.end(), word.begin(), word.end());
       });
 }
 
@@ -314,6 +322,7 @@ class ExpressionWriter {
   std::optional<EmitError> error_;
 };
 }  // namespace
+bool IsSourceReferenceIdentifier(std::u16string_view name) { return ReferenceIdentifier(name); }
 bool IsSourceIdentifier(std::string_view name) { return Identifier(name); }
 bool IsSourceIdentifier(std::u16string_view name) { return Identifier(name); }
 
