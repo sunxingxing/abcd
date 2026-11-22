@@ -1467,12 +1467,19 @@ class OperandCheck {
       budget_.Step(); result_coverage += copy.has_value();
     }
     budget_.Array(original_.exception_stages, shared_coverage + local_coverage + result_coverage);
+    // Evaluation verification rebuilds equivalence to each original copy.
+    // Check each physical write once and preserve every covered throw below.
+    for (std::size_t i = 0; i < emission.assignments.size(); ++i) {
+      budget_.Step(); const auto& assignment = emission.assignments[i];
+      if (flow_.result_stages && flow_.result_stages->saved_slots[assignment.slot.value]) continue;
+      const auto root = flow_.shared_stages[i];
+      origin_ = tree_.expressions[root.value].origin;
+      Input(assignment.source, Node<AssignmentExpr>(root).value);
+    }
     std::size_t covered = 0;
     for (const auto& cover : emission.coverage) {
       budget_.Step(); if (result_copy(cover.copy)) continue;
       const auto root = flow_.shared_stages[cover.assignment];
-      origin_ = tree_.expressions[root.value].origin;
-      Input(evaluation_.phis->copies[cover.copy].source, Node<AssignmentExpr>(root).value);
       const auto& group = emission.groups[cover.group];
       RequireMeaning(flow_.expressions[group.root.value].has_value(), Error::kOperand);
       original_.exception_stages[covered++] = {root, *flow_.expressions[group.root.value],

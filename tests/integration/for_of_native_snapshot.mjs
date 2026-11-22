@@ -13,6 +13,11 @@ const cases = [
   {name: 'conditional', body: 'if (visit(null)) { for (const item of iterable) {} }'},
   {name: 'two-loops', body: 'for (const item of iterable) {} result = finish(); for (const item of iterable) {}'},
   {name: 'nested-catch', body: 'for (const item of iterable) { try { visit(item); } catch (error) { last = error; } }'},
+  {name: 'selected-snapshot', initialize: 'let result = enterLoop ? finish() : visit(0);',
+    body: 'visit(null); for (const item of iterable) {}', tail: 'return visit(3);'},
+  {name: 'split-snapshot', initialize: 'let result; if (enterLoop) result = finish(); else result = visit(0);',
+    body: 'visit(null); for (const item of iterable) {} result = visit(1); for (const item of iterable) {}',
+    tail: 'return visit(3);'},
   {name: 'changed-backedge', body: 'for (const item of iterable) { result = item; visit(item); }', varying: true},
 ];
 
@@ -44,19 +49,24 @@ function trace(run, failure, enterLoop, length) {
     return iterator;
   }};
   let finishes = 0;
-  const result = run(iterable,
-    value => { event(`visit:${value}`); return enterLoop; },
-    () => { event(`finish:${++finishes}`); return `saved:${finishes}`; });
-  return {events, result: result === error ? 'caught value' : result};
+  try {
+    const result = run(iterable,
+      value => { event(`visit:${value}`); return enterLoop; },
+      () => { event(`finish:${++finishes}`); return `saved:${finishes}`; }, enterLoop);
+    return {events, result: result === error ? 'caught value' : result};
+  } catch (thrown) {
+    if (thrown !== error) throw thrown;
+    return {events, threw: true};
+  }
 }
 
 let comparisons = 0;
 try {
-  for (const {name, body, varying = false} of cases) {
-    const code = `export function run(iterable, visit, finish) {
-      let result = null;
+  for (const {name, body, initialize = 'let result = null;', tail = 'result = finish(); visit(result);', varying = false} of cases) {
+    const code = `export function run(iterable, visit, finish, enterLoop) {
+      ${initialize}
       let last = null;
-      try { ${body} result = finish(); visit(result); }
+      try { ${body} ${tail} }
       catch (error) { return result; }
       return last;
     }`;
@@ -82,7 +92,7 @@ try {
       for (const length of [0, 2])
         for (const enterLoop of [false, true])
           for (const failure of [undefined, 'acquire:1', 'next-get:1', 'next:1:0', 'next:1:1',
-            'done:1:0', 'value:1:1', 'next-get:2', 'next:2:1', 'visit:1', 'finish:1',
+            'done:1:0', 'value:1:1', 'next-get:2', 'next:2:1', 'done:2:0', 'visit:0', 'visit:1', 'visit:3', 'finish:1',
             'finish:2', 'visit:saved:1', 'visit:saved:2']) {
             assert.deepEqual(trace(run, failure, enterLoop, length), trace(expected, failure, enterLoop, length), label);
             ++comparisons;
