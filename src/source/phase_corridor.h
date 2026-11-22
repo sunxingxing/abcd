@@ -66,6 +66,9 @@ class PhaseCorridors {
   // Compare selected dispatch of original throw events, including uncaught exits.
   bool SameDispatch(analysis::OpId producer, analysis::OpId root) const;
   bool HasCatchCopies(analysis::OpId operation) const;
+  // Whether the current expression surface can carry this suspension. The
+  // caller still proves its original execution order, uses and dispatch.
+  bool EmbeddableSuspension(analysis::OpId operation) const;
   std::optional<analysis::OpId> ModuleGuardRead(analysis::OpId guard) const {
     if (module_peers_.empty() || plan_.operations[guard.value].kind != EvaluationKind::kModuleGuard)
       return {};

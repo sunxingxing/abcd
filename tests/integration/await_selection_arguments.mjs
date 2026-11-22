@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler] = process.argv.slice(2);
+const awaited = 'await supplier.read()';
+const variants = {
+  disjunction: `return owner.write(key, (${awaited}) || '');`,
+  nullish: `return owner.write(key, (${awaited}) ?? 'fallback');`,
+  conjunction: `return owner.write(key, (${awaited}) && extra());`,
+  conditional: `return owner.write(key, (${awaited}) ? 1 : 2);`,
+  computed: `return owner[key]('computed', (${awaited}) || '');`,
+  caught: `try { return owner.write(key, (${awaited}) || ''); } catch (error) { return error; }`,
+  earlierArgument: `return owner.write(extra(), (${awaited}) || '');`,
+  twoAwaits: `return owner.write(await supplier.first(), (${awaited}) || '');`,
+  laterAwait: `return owner.write((${awaited}) || '', await supplier.first());`,
+  nestedAwait: `return owner.write(key, (await supplier.read(await supplier.first())) || '');`,
+  twoSelections: `return owner.write((await supplier.first()) ?? 'first fallback', (${awaited}) || '');`,
+};
+
+async function observe(run, name, value, failure) {
+  const events = [];
+  const error = new Error('original error');
+  const note = event => {
+    events.push(event);
+    if (event === failure) throw error;
+  };
+  function write(...args) {
+    assert.equal(this, owner);
+    note('call');
+    return args;
+  }
+  const owner = {};
+  Object.defineProperty(owner, 'write', {configurable: true, get() {
+    assert.equal(this, owner);
+    note('callee getter');
+    return failure === 'noncallable' ? 1 : write;
+  }});
+  const key = name === 'computed' ? {
+    [Symbol.toPrimitive]() { note('coerce key'); return 'write'; },
+  } : 'named';
+  const supplier = {
+    first() {
+      assert.equal(this, supplier);
+      note('first argument');
+      return {then(resolve) { note('first resumption'); resolve('first'); }};
+    },
+    get read() {
+      assert.equal(this, supplier);
+      note('supplier getter');
+      return function (...args) {
+        assert.equal(this, supplier);
+        assert.deepEqual(args, name === 'nestedAwait' ? ['first'] : []);
+        note('supplier call');
+        return {get then() {
+          note('then getter');
+          return function (resolve, reject) {
+            note('then call');
+            queueMicrotask(() => {
+              events.push('replace callee');
+              Object.defineProperty(owner, 'write', {value: () => assert.fail('callee read after suspension')});
+              if (failure === 'reject') reject(error);
+              else resolve(value);
+            });
+          };
+        }};
+      };
+    },
+  };
+  function extra() { note('extra'); return 'extra'; }
+  try {
+    const result = await run(owner, supplier, key, extra);
+    if (Array.isArray(result)) return {events, result};
+    assert.ok(result === error || result instanceof TypeError);
+    return {events, caught: result === error ? 'original' : 'TypeError'};
+  } catch (thrown) {
+    assert.ok(thrown === error || thrown instanceof TypeError);
+    return {events, thrown: thrown === error ? 'original' : 'TypeError'};
+  }
+}
+
+const scratch = mkdtempSync(join(tmpdir(), 'abcd-await-selection-arguments-'));
+let compared = 0;
+try {
+  const source = Object.entries(variants).map(([name, body]) =>
+    `export async function ${name}(owner, supplier, key, extra) { ${body} }`).join('\n');
+  const input = join(scratch, 'await_selections.js');
+  writeFileSync(input, source);
+  const expected = await import('data:text/javascript,' + encodeURIComponent(source));
+  for (const level of [0, 2]) {
+    const out = join(scratch, `O${level}`);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${out}.abc`, input]);
+    execFileSync(engine, [`${out}.abc`, out, '--value-source']);
+    const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+    const [record] = manifest.records.filter(row => row.source_status !== 2);
+    assert.equal(record.source_complete, true, `O${level}: ${JSON.stringify(record.source_failure)}`);
+    const actual = await import(pathToFileURL(join(out, record.source)));
+    for (const name of Object.keys(variants)) {
+      for (const value of [undefined, null, false, 0, -0, NaN, '', 'resumed', {}, Symbol('value')]) {
+        for (const failure of [undefined, 'callee getter', 'coerce key', 'extra', 'first argument', 'first resumption',
+          'supplier getter', 'supplier call', 'then getter', 'then call', 'reject', 'call', 'noncallable']) {
+          assert.deepEqual(await observe(actual[name], name, value, failure),
+            await observe(expected[name], name, value, failure), `${name}/O${level}, ${typeof value}, ${failure}`);
+          compared++;
+        }
+      }
+    }
+  }
+} finally {
+  rmSync(scratch, {recursive: true, force: true});
+}
+console.log(`${compared} awaited selection argument behavior comparisons`);

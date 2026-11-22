@@ -15315,3 +15315,35 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `variant-matrix.log`、`fixture-final.log`、`sdk-parse.log`、
   `record-smoke.log`、`regression-ctest.log`、`regression-baseline.log`、
   `default-1759-summary.json` 和三个后续区间的清单。
+
+## 调用参数选择前缀中的原生 await（2026-11-23）
+
+1. **根因是否共用。** `AntCaptchaClient.verify` 在 PC 771 读取 callee，
+   PC 799 挂起，PC 838 调用。恢复值参与短路测试，并可成为实参，因此现有
+   唯一使用内联不能承载该值。选择前缀在已验证的正常通道和异常派发上拒绝
+   保存 `await` 结果。独立 O0/O2 字节码的命名成员和计算成员调用复现同一
+   `kPrefixEvent`，实际拒绝操作是 `ValueAwait`，没有 catch 暂存副本。
+2. **哪里还会触发。** `||`、`??`、`&&`、三元测试、多个连续或嵌套
+   `await`、两个选择实参、相邻普通求值及外层 `catch` 均可共享该路径。
+   直接使用 await 和提前在成员读取前保存 await 的对照已能导出。挂起位于
+   选中 arm、本地 catch 暂存副本、跨选择额外观察结果和生成器恢复仍有
+   独立的准入或表示约束。
+3. **哪些前提下可直接复用。** 已归一的 await 须无跨挂起的 catch 暂存
+   副本。调用前缀须维持单入口、原始求值顺序、已保存的结果及同一异常派发。
+   新增 2,860 组 O0/O2 对照检查接收者、计算键、选择惰性、恢复期间替换
+   callee、then getter 或调用抛错、拒绝及调用异常。需要保留 catch 状态
+   的独立 O0/O2 反例仍拒绝，证明该表示边界有效。
+4. **是否由同一机制覆盖。** 相位通道持有挂起表达式的准入，普通操作数
+   融合和调用选择前缀共用。前缀仍使用已有快照赋值、效果闭包及独立
+   重放，保留 RHS 和每个消费位置的原始事实。
+
+- `AntCaptchaClient.mjs` 默认完整导出并通过 Node 语法检查。Release 定向
+  CTest 43/44，唯一失败在未修改的求值实现上同样发生于
+  `guarded_reference_arms_test.cc:249`。四组固定编译家族的八份 ABC
+  复验通过，共 5,986 组既有 Node 行为对照。
+- 默认前 1,959 条为 1,945 条完整、9 条仅结构、1 条部分输出和 4 条拒绝。
+  5,835 个既有源码及位置文件逐字节一致，只有第 1,905 条的清单变化。
+  下一处拒绝位于第 1,929 条 `CaptchaDialog` 的方法 4953469。
+- 证据位于 `build/review/ant-captcha/` 的 `prototype-real.log`、
+  `exact-matrix.log`、`fixture-final.log`、`fixed-source.log`、
+  `regression-ctest.log`、`regression-baseline.log` 及 `default-1959-summary.json`。

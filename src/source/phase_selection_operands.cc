@@ -1179,7 +1179,8 @@ class OperandSelections {
         if (const auto input = EarlierOperand(id, call, limit, checked)) {
           record(id, *input, checked); continue;
         }
-        if (kind != EvaluationKind::kRoot || !op.result || !PhaseCorridors::Expression(op.operation) ||
+        if (kind != EvaluationKind::kRoot || !op.result ||
+            (!PhaseCorridors::Expression(op.operation) && !corridors_.EmbeddableSuspension(id)) ||
             callees_[op.result->value] || count >= prefix_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
         prefix_[count++] = id;
       }
