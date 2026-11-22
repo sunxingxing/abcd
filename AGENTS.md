@@ -63,13 +63,15 @@ authorized. Linked specialist contracts remain binding.
   against docs/design/source-recovery/shape-restrictions-audit.md; exercise
   equivalent register/copy/block variations and adverse semantic cases.
 
-### Required generality review for every big.abc issue
+### Required generality review for every `big.abc` decompilation issue
 
 - Apply this review to every decompilation issue found in `big.abc`, including
   wrong or partial output, explicit refusals, timeouts, and memory exhaustion.
-  Before choosing a fix, identify the first failing stage and the semantic,
-  ownership, or resource obligation it violates. Identify other recovery paths
-  that rely on the same obligation, even when their diagnostics differ.
+  Run the four checks below before choosing a fix and confirm the answers with
+  evidence before closing the issue. Identify the first failing stage and the
+  semantic, ownership, or resource obligation it violates. Identify other
+  recovery paths that rely on the same obligation, even when their diagnostics
+  differ. A newly exposed failure after a fix is subject to the same review.
 - Consider other language constructs, combinations of control paths, and
   equivalent compiler lowerings that could expose the same cause. Use targeted
   variants that change one relevant condition at a time to establish where the
@@ -109,9 +111,10 @@ authorized. Linked specialist contracts remain binding.
      Distinguish verification at the repaired stage from end-to-end source
      verification.
   4. **Does one mechanism cover the shared cause?** Name the owning analysis
-     and how its consumers use the same result. For each remaining related
-     gap, record the missing proof or representation and a representative case
-     for future verification. Keep that gap tracked after the record is fixed.
+     and how its consumers use the same result. If the common mechanism cannot
+     cover a related case yet, record the missing proof or representation and
+     a representative case for future verification. Keep that gap tracked after
+     the record is fixed.
 - Keep the agreed record order and use targeted fixtures to test generality
   within each task.
 
