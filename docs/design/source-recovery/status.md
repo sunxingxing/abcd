@@ -15516,3 +15516,40 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `trial-eval-release.log`、`compact-budgets.jsonl`、`generated-families-behavior.log`、
   `regression-ctest.log`、`candidate-1959-comparison.json`、`trace-limit-site.log` 及
   `diagnostic-double-record-output/manifest.json`。
+
+## 树流校验归还选择分析临时存储（2026-11-23）
+
+1. **根因是否共用。** `BluetoothExtension` 方法 4968855 在字面量字段
+   森林检查前只剩 36,640 字节，下一次请求 245,024 字节。向前追查发现
+   先前方法的树流把条件选择分析及结构校验的临时存储计为保留产物。
+   在扩大记录额度的定位运行中，97 次树流核验累计有 39,744,661 字节
+   来自选择分析。候选区域和索引只存活于同一份 `FlowCheck`。
+2. **哪里还会触发。** 36 组独立 SDK 样例覆盖 16、64、128 个闭包，普通
+   函数与类方法，以及条件表达式、空值合并和组合表达式的 O0/O2 编译。
+   4 组在默认额度下由内存拒绝变为完整，14 组原有完整产物逐字节一致。
+   其余 18 组仍在读取、树构建或族校验时报资源限制，保留相应诊断。
+3. **哪些前提下可直接复用。** 只有已销毁的选择候选、索引及结构校验
+   临时存储可退回，实际源码树和经验证的树流证据继续计费。新增原生断言
+   核对保留容量包含源码树，并验证仅提供保留容量时，带异常路径的独立
+   校验仍拒绝。工作计费与现有额度沿用原策略。
+4. **是否由同一机制覆盖。** 普通和分阶段校验共用 `VerifyFlow`，统一
+   报告核验用量和已释放容量。语义核验和构建交接消费这份报告，覆盖普通
+   方法、异常路径及迭代器草稿。该变化只在已有所有权交接处扣除已销毁
+   存储，使用常量大小的记账状态。
+
+- `BluetoothExtension.mjs` 在默认额度下完整导出，且通过 Node 语法检查。
+  单条与顺序复跑产物一致。124,047 字节源码及两份位置文件，与使用
+  152、160、192、256、320 MiB 诊断额度的五组完整产物逐字节一致。
+  独立 SDK 样例通过 6,912 组 Node 行为对照，真实应用环境未运行。
+- Release 构建通过。定向 CTest 85/86。`phased_liveness_test` 在
+  `kDynamic1202` 的 `kCallable` 样例中于绑定阶段收到 `BindingPlan`，
+  测试期望 `BindingError`。LLDB 确认失败发生在进入树流校验之前。
+- 默认前 1,959 条为 1,949 条完整、9 条仅结构和 1 条部分输出，
+  5,847 份既有源码、部分源码和位置文件逐字节一致。第 1,956 条是唯一
+  状态变化。另验证第 1,960 至 2,000 条，35 条完整、6 条拒绝，33 份 mjs
+  通过语法检查。下一条拒绝是第 1,963 条 `Bluetooth` 的方法 4973172，
+  原始 PC 517，评估失败义务 `kLiteralStagedStorage`。
+- 证据见 `build/review/bluetooth-extension/` 下的 `trace-selection.log`、
+  `trace-tree-flow.log`、`selection-families.jsonl`、
+  `selection-families-behavior.log`、`tree-flow-verification/` 及
+  `tree-flow-1959-comparison.json`。

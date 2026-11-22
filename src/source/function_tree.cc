@@ -519,6 +519,7 @@ class TreeBuilder {
       Require(std::holds_alternative<TreeStorage>(measured),Error::kResourceLimit);
       const auto storage=std::get<TreeStorage>(measured);Step(storage.work);
       Require(storage.bytes<=budget_.bytes-bytes_,Error::kResourceLimit);
+      released_bytes_=budget_.bytes-bytes_-storage.bytes;
       TreeLocation location;
       auto checked=VerifyExceptionTreeFlow(graph_,*exceptions_,evaluation_,tree_,{bytes_+storage.bytes,work_},TreeControlCheck::kReuseInBuild,&location);
       if(const auto* e=std::get_if<TreeFlowError>(&checked)) {
@@ -528,7 +529,8 @@ class TreeBuilder {
       }
       flow_=std::get<TreeFlow>(std::move(checked));Require(flow_->allocated_bytes>=storage.bytes,Error::kSemantics);
       Admit(flow_->allocated_bytes-storage.bytes,1);Step(flow_->work);
-      return {std::move(tree_),budget_.bytes-bytes_,budget_.work-work_,std::move(flow_)};
+      released_bytes_+=flow_->released_bytes;
+      return FinishFunction();
     }
     if (enumeration_) {
       CheckSemantics();
@@ -2630,8 +2632,7 @@ class TreeBuilder {
     Require(storage->bytes <= budget_.bytes - bytes_, Error::kResourceLimit);
     // At this handoff the syntax is the only retained product of assembly.
     // Shared inputs (including class definitions) were admitted by the caller.
-    // Keep the entire subsequent verification charge for now: it includes the
-    // flow and may also attach class-scope evidence or replace correspondence.
+    // Verification can add retained flow, class scope and temporary checks.
     released_bytes_ = budget_.bytes - bytes_ - storage->bytes;
     TreeSemanticFailure semantic_failure;
     auto checked = exceptions_
@@ -2656,6 +2657,7 @@ class TreeBuilder {
     Admit(semantics->allocated_bytes - storage->bytes, 1);
     Step(semantics->work);
     CheckCaptures(semantics->flow);
+    released_bytes_ += semantics->flow.released_bytes;
     flow_ = std::move(semantics->flow);
   }
 

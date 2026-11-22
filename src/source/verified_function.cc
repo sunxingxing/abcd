@@ -500,11 +500,9 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     PreparationBudget retained(allowance);
     retained.Admit(1, sizeof(Storage));
     retained.Admit(context->AllocatedBytes(), 1);
-    if (!function->flow || function->flow->allocated_bytes < tree_storage->bytes) throw Error::kTree;
-    // Flow verification charged this same tree plus its owned correspondence
-    // and scratch. Retain that conservative bound without counting the tree
-    // twice; no mutable graph or evaluation plan survives preparation.
-    retained.Admit(function->flow->allocated_bytes, 1);
+    if (!function->flow || function->flow->RetainedBytes() < tree_storage->bytes) throw Error::kTree;
+    // The flow's retained charge already includes the tree.
+    retained.Admit(function->flow->RetainedBytes(), 1);
     retained.Arena(abi->abi.parameters);
     const auto retained_bytes = allowance.bytes - retained.Remaining().bytes;
     if (file.CheckUnchanged()) throw Error::kFileChanged;

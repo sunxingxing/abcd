@@ -134,6 +134,10 @@ struct TreeFlow {
   std::shared_ptr<const OriginalFlow> original;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  // The admission peak includes checked tree input and verifier scratch.
+  // Only the tree input and surviving proof need to remain charged on return.
+  std::size_t released_bytes = 0;
+  [[nodiscard]] std::size_t RetainedBytes() const { return allocated_bytes - released_bytes; }
 };
 // Requires admitted/verified input IR. Checks actual tree sequences and arm
 // ownership against normal ControlPlan and EvaluationPlan. Does not yet prove

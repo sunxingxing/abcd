@@ -154,7 +154,13 @@ std::uint64_t Run(unsigned arguments, unsigned copies, abc::ProfileId profile, F
   const auto& tree = std::get<ExceptionFunctionDraft>(built).tree;
   test::Check(tree.recovery_issues.empty());
   test::Check(std::holds_alternative<TreeSemantics>(VerifyExceptionTreeSemantics(graph, context, evaluation, tree, resolved)));
-  test::Check(std::holds_alternative<TreeFlow>(VerifyExceptionTreeFlow(graph, context, evaluation, tree)));
+  const auto checked_flow = std::get<TreeFlow>(VerifyExceptionTreeFlow(graph, context, evaluation, tree));
+  const auto structure = std::get<TreeStructure>(VerifyTreeStructure(tree));
+  test::Check(checked_flow.released_bytes > structure.allocated_bytes - structure.input_bytes);
+  test::Check(checked_flow.RetainedBytes() >= structure.input_bytes);
+  // The completed proof fits in less memory than the live checker requires.
+  test::Check(std::get<TreeFlowError>(VerifyExceptionTreeFlow(graph, context, evaluation, tree,
+      {checked_flow.RetainedBytes()})) == TreeFlowError::kResourceLimit);
   std::ostringstream output;
   test::Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   if (print) std::cout << output.str();

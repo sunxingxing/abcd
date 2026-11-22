@@ -166,8 +166,10 @@ class FlowCheck {
       for(std::uint32_t c=0;c<control.switches->clauses.size();++c)if(const auto&t=control.switches->clauses[c].test){budget.Step();switch_tests_[t->block.value]=c;decision_branches_[t->branch.value]=1;}
     }
     if (evaluation.phis) {
+      const auto before_selection = budget.ActiveBytes();
       logicals_ = FindSelectionExpressions(graph, control, evaluation, budget,
           exceptions ? &exceptions->control : nullptr);
+      selection_bytes_ = budget.ActiveBytes() - before_selection;
       if (!logicals_.empty()) {
         budget.Array(logical_branches_, graph.ops.size());
         budget.Array(flow_.logical_operations, graph.ops.size());
@@ -547,6 +549,9 @@ class FlowCheck {
     flow_.cfg_revision = graph_.cfg_revision;
     flow_.allocated_bytes = budget_.Bytes();
     flow_.work = budget_.Work();
+    // Selection discovery belongs to this checker. The returned flow records
+    // verified placements and never retains the candidate regions or indexes.
+    flow_.released_bytes = budget_.Bytes() - budget_.ActiveBytes() + selection_bytes_;
     if (enumeration_) {
       flow_.forwarded_operations = std::move(enumeration_->forwarded_operations);
       flow_.forwarded_blocks = std::move(enumeration_->forwarded_blocks);
@@ -2945,6 +2950,7 @@ class FlowCheck {
   struct ConditionalTask { std::size_t region = 0; ExprId expression; std::optional<SymbolId> target; };
   std::vector<ConditionalTask> conditional_tasks_;
   std::vector<SelectionRegion> logicals_;
+  std::size_t selection_bytes_ = 0;
   std::vector<std::optional<std::size_t>> logical_branches_;
   std::vector<std::uint8_t> original_prefixes_;
   std::vector<std::uint8_t> decision_branches_;
@@ -3010,10 +3016,9 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
       return Error::kStructure;
     }
     TreeCheckBudget checked(budget);
-    // Keep completed verifier scratch conservatively charged; it is not an
-    // excuse to give each independent check a fresh method-wide work allowance.
-    checked.Admit(std::get<TreeStructure>(structure).allocated_bytes, 1);
-    checked.Step(std::get<TreeStructure>(structure).work);
+    const auto& syntax = std::get<TreeStructure>(structure);
+    checked.Admit(syntax.allocated_bytes, 1);
+    checked.Step(syntax.work);
     if (exceptions && control_check == TreeControlCheck::kFresh) {
       const auto regions = VerifyExceptionControl(exceptions->body, graph, exceptions->input,
           exceptions->regions, exceptions->control, checked.Remaining(), exceptions->for_of?&exceptions->for_of->ownership:nullptr);
@@ -3053,8 +3058,11 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
       completions = std::get<CompletionPlan>(std::move(result));
     }
     const CompletionTreeView sequences(tree, completions, checked);
-    return FlowCheck(graph, control, evaluation, tree, checked, sequences,
-        std::get<TreeStructure>(structure).expression_scopes, exceptions, incoming).Run();
+    auto result = FlowCheck(graph, control, evaluation, tree, checked, sequences,
+        syntax.expression_scopes, exceptions, incoming).Run();
+    // The structural verifier's scope map was borrowed only during FlowCheck.
+    result.released_bytes += syntax.allocated_bytes - syntax.input_bytes;
+    return result;
   } catch (const FlowFailure& failure) {
     if (failure_location) *failure_location = failure.location;
     return failure.kind;

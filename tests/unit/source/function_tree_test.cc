@@ -734,6 +734,9 @@ void OriginalSelectionResults(bool emit=false) {
     Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(fixture.graph,fixture.graph.revision)));
     fixture.constants.resize(fixture.graph.ops.size());
     auto built=std::get<ConstructedFunction>(fixture.Build());
+    const auto structure = std::get<TreeStructure>(VerifyTreeStructure(built.tree));
+    Check(built.flow->RetainedBytes() >= structure.input_bytes);
+    Check(built.RetainedBytes() >= built.flow->RetainedBytes());
     if(reverse)fixture.ReverseArenas(built);
     const auto& tree=built.tree;const auto& original=*built.flow->original;
     BindingInitializers plan;const auto b=tree.symbols.size(),x=tree.expressions.size(),st=tree.statements.size();
