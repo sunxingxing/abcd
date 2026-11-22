@@ -14,8 +14,7 @@ struct ClassTree;
 // One class-creation expression, with optional native static fields whose
 // actual invocation is projected by the enclosing tree. Decorators, export
 // stores and surrounding captures remain outside. Members keep wire order.
-struct ClassStaticFields {
-  ClassInitializerCall call;
+struct ClassFieldBody {
   FunctionContext context;
   struct Body {
     FunctionTree tree;
@@ -24,12 +23,12 @@ struct ClassStaticFields {
     std::optional<CaptureCells> captures;
   };
   std::variant<Body, ConstructedFamily> source;
-  ClassStaticFields(ClassInitializerCall call, FunctionContext context, FunctionTree tree,
+  ClassFieldBody(FunctionContext context, FunctionTree tree,
       abc::EntityOffset record, TreeFlow flow = {}, std::optional<CaptureCells> captures = {})
-      : call(call), context(std::move(context)),
+      : context(std::move(context)),
         source(Body{std::move(tree), record, std::move(flow), std::move(captures)}) {}
-  ClassStaticFields(ClassInitializerCall call, FunctionContext context, ConstructedFamily family)
-      : call(call), context(std::move(context)), source(std::move(family)) {}
+  ClassFieldBody(FunctionContext context, ConstructedFamily family)
+      : context(std::move(context)), source(std::move(family)) {}
   const ConstructedFamily* Family() const { return std::get_if<ConstructedFamily>(&source); }
   const FunctionTree& Tree() const {
     if (const auto* family = Family()) return family->members[family->root.value].tree;
@@ -40,16 +39,29 @@ struct ClassStaticFields {
     return std::get<Body>(source).flow;
   }
   std::size_t OwnerCount() const { const auto* family = Family(); return family ? family->OwnerCount() : 1; }
+  const CaptureCells* Captures() const {
+    const auto* family = Family();
+    const auto& captures = family ? family->root_capture : std::get<Body>(source).captures;
+    return captures ? &*captures : nullptr;
+  }
+};
+struct ClassStaticFields : ClassFieldBody {
+  ClassInitializerCall call;
+  ClassStaticFields(ClassInitializerCall call, FunctionContext context, FunctionTree tree,
+      abc::EntityOffset record, TreeFlow flow = {}, std::optional<CaptureCells> captures = {})
+      : ClassFieldBody(std::move(context), std::move(tree), record, std::move(flow), std::move(captures)), call(call) {}
+  ClassStaticFields(ClassInitializerCall call, FunctionContext context, ConstructedFamily family)
+      : ClassFieldBody(std::move(context), std::move(family)), call(call) {}
 };
 // Native instance fields from a certified stored instance initializer. Its
 // constructor event is consumed by the constructor's entry projection.
-struct ClassInstanceFields {
+struct ClassInstanceFields : ClassFieldBody {
   ClassInstanceInitializer site;
-  FunctionContext context;
-  FunctionTree tree;
-  abc::EntityOffset record;
-  TreeFlow flow;
-  std::optional<CaptureCells> captures;
+  ClassInstanceFields(ClassInstanceInitializer site, FunctionContext context, FunctionTree tree,
+      abc::EntityOffset record, TreeFlow flow, std::optional<CaptureCells> captures)
+      : ClassFieldBody(std::move(context), std::move(tree), record, std::move(flow), std::move(captures)), site(site) {}
+  ClassInstanceFields(ClassInstanceInitializer site, FunctionContext context, ConstructedFamily family)
+      : ClassFieldBody(std::move(context), std::move(family)), site(site) {}
 };
 // Actual unpublished syntax, not another raw-analysis diagnostic. In particular
 // ordinary captured cells remain unresolved requirements, never fake aliases.
@@ -228,6 +240,8 @@ struct ClassPreparation {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   std::size_t initializer_owners = 0;
+  bool static_field_family = false;
+  bool instance_field_family = false;
 };
 [[nodiscard]] std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,

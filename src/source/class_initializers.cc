@@ -13,6 +13,11 @@ using namespace analysis;
 using Error = ClassInitializerError;
 void Require(bool condition, Error error = Error::kInput) { if (!condition) throw error; }
 }
+std::span<const ClassInstanceInitializer> InstanceInitializersAt(
+    std::span<const ClassInstanceInitializer> instances, analysis::OpId creation) {
+  const auto range = std::ranges::equal_range(instances, creation, {}, &ClassInstanceInitializer::creation);
+  return {range.begin(), range.end()};
+}
 std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerCalls(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
   const auto initial = budget;
@@ -183,6 +188,9 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
       admit(count, sizeof(ClassInstanceInitializer)); result.instances.reserve(count);
       admit(result.instances.capacity() - count, sizeof(ClassInstanceInitializer));
       for (std::uint32_t i = 0; i < graph.ops.size(); ++i) { step(); if (auto found = candidate(i)) result.instances.push_back(*found); }
+      std::sort(result.instances.begin(), result.instances.end(), [&](const auto& a, const auto& b) {
+        step(); return std::pair{a.creation, a.method} < std::pair{b.creation, b.method};
+      });
     }
     result.allocated_bytes = initial.bytes - budget.bytes;
     result.work = initial.work - budget.work;

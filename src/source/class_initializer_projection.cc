@@ -36,6 +36,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     std::vector<OpId> home_consumers;
     admit(instances.size(), sizeof(OpId)); home_consumers.reserve(instances.size());
     for (const auto& instance : instances) { step(); home_consumers.push_back(instance.method); }
+    std::sort(home_consumers.begin(), home_consumers.end(), [&](OpId a, OpId b) { step(); return a < b; });
     auto member_result =
         ProjectClassDefinitions(graph, definitions, budget, self_order, home_consumers);
     if (const auto* error = std::get_if<ClassDefinitionError>(&member_result)) {

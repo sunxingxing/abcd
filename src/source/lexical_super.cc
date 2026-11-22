@@ -92,7 +92,13 @@ class Check {
             }
           } else AddTree(cls.initializer->Tree(), cls.initializer->Flow().original.get());
         }
-        if (cls.instance_fields) AddTree(cls.instance_fields->tree, cls.instance_fields->flow.original.get());
+        if (cls.instance_fields) {
+          if (const auto* family = cls.instance_fields->Family()) {
+            for (const auto& member : family->members) {
+              budget_.Step(); AddTree(member.tree, member.flow.original.get());
+            }
+          } else AddTree(cls.instance_fields->Tree(), cls.instance_fields->Flow().original.get());
+        }
       }
     }
     std::sort(trees_.begin(), trees_.end(), [&](const auto& a, const auto& b) {

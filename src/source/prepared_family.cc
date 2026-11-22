@@ -35,7 +35,8 @@ namespace {
 using Error = FamilyPrepareError;
 void Require(bool ok, Error error) { if (!ok) throw FamilyPrepareFailure{error}; }
 void CheckPlacement(const FunctionContext& root, FamilyDestination destination) {
-  const auto expected = root.ClassContext() ? FunctionFragment::kClassMember : FunctionFragment::kFunctionExpression;
+  const auto expected = root.InitializerSite() ? FunctionFragment::kStaticFields :
+      root.ClassContext() ? FunctionFragment::kClassMember : FunctionFragment::kFunctionExpression;
   Require(destination.fragment == expected, Error::kPlacement);
 }
 template<class T, class E> T Take(std::variant<T, E> result) {
@@ -245,6 +246,30 @@ FamilyPreparation::BindCreator(const corpus::AbcFile& file,
   if (const auto* error=std::get_if<FamilyTreeFailure>(&bound)) return FamilyPrepareFailure{*error};
   requirements_only_=false;
   return std::get<FamilyCellCost>(bound);
+}
+std::variant<std::pair<FunctionContext, ConstructedFamily>, FamilyPrepareFailure>
+FamilyPreparation::BuildFields(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
+    FamilyDestination destination, ClassCreator creator, const CaptureStorage* storage,
+    analysis::SemanticBudget budget) && {
+  try {
+    Require(root_.InitializerSite() && !requirements_only_ &&
+        input_.Input().first_owner == destination.first_owner, Error::kPlacement);
+    CheckPlacement(root_, destination);
+    const auto* globals = destination.globals;
+    const auto* enclosure = globals ? globals->module_enclosure : nullptr;
+    std::optional<ExternalFamilyCapture> external;
+    if (destination.captures)
+      external.emplace(ExternalFamilyCapture{creator, *destination.captures, storage,
+          destination.class_inner, destination.class_family, destination.class_name});
+    auto built = Take<ConstructedFamily, FamilyTreeFailure>(std::move(input_).Build(
+        file, header, index, root_, budget, enclosure ? &enclosure->Context() : nullptr,
+        enclosure ? enclosure->Owner() : ModuleOwnerId{}, &lookup, RecoveryMode::kCompleteOnly,
+        external ? &*external : nullptr, globals));
+    return std::pair{std::move(root_), std::move(built)};
+  } catch (const FamilyPrepareFailure& failure) { return failure;
+  } catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit};
+  } catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
 }
 std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     const corpus::AbcFile& file, const abc::Header& header,

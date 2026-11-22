@@ -30,10 +30,12 @@ struct ClassInstanceInitializer {
 struct ClassInitializerCalls {
   analysis::IrRevision revision;
   std::vector<ClassInitializerCall> calls;
-  std::vector<ClassInstanceInitializer> instances;  // Sorted by method.
+  std::vector<ClassInstanceInitializer> instances;  // Sorted by (creation, method).
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
+[[nodiscard]] std::span<const ClassInstanceInitializer> InstanceInitializersAt(
+    std::span<const ClassInstanceInitializer>, analysis::OpId creation);
 enum class ClassInitializerError : std::uint8_t { kInput, kFlow, kResourceLimit, kWorkLimit };
 // Fresh simplified normal IR. Identify a nonescaping zero-argument method's
 // single call on its own class home object. Fresh common SSA availability proves

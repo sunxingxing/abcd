@@ -43,7 +43,7 @@ class FamilyTrees {
     // Keep the original family-stage resource gate before any nested pass.
     Admit(1, sizeof(FamilyTrees));
     Require(!family.members.empty(), FamilyTreeError::kContext);
-    Require(!family.root_capture || (creator && root && root->ClassContext() && lookup_), FamilyTreeError::kContext);
+    Require(!family.root_capture || (creator && root && root->HasClassCaptureRoot() && lookup_), FamilyTreeError::kContext);
     ProjectDefaults(family, root);
     Rebind(family);
     if (family.root_capture) {
@@ -64,7 +64,7 @@ class FamilyTrees {
       const ExternalFamilyCapture* external = nullptr, const GlobalScope* globals = nullptr,
       DescendantClasses* prepared_classes = nullptr, const ClassInitializerFamilyRoot* initializer = nullptr) try {
     Require(!family.members.empty() && (root != nullptr) != entry.has_value(), FamilyTreeError::kContext);
-    Require(!family.root_capture || (external && root && root->ClassContext() && lookup_), FamilyTreeError::kContext);
+    Require(!family.root_capture || (external && root && root->HasClassCaptureRoot() && lookup_), FamilyTreeError::kContext);
     Require(family.members.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
     Require(family.members.size() - 1 <= std::numeric_limits<std::uint32_t>::max() - family.first_owner.value,
         FamilyTreeError::kResourceLimit);
@@ -873,7 +873,7 @@ class FamilyTrees {
       return result;
     }
     std::optional<ClassRootWriteInput> root_writes;
-    if (result.root_capture) root_writes.emplace(ClassRootWriteInput{
+    if (external && (result.root_capture || (root && root->InitializerSite()))) root_writes.emplace(ClassRootWriteInput{
         file_, header_, *lookup_, external->creator, *root, external->source, external->storage});
     const auto writes = VerifyFamilyWrites(index_, family, result, left_, lookup_, root_writes ? &*root_writes : nullptr, initializer);
     if (const auto* failure = std::get_if<FamilyWriteFailure>(&writes)) {
@@ -1547,7 +1547,7 @@ std::variant<FamilyCellCost, FamilyTreeFailure> FamilyTreeInput::BindCreator(
     const CaptureStorage* storage, analysis::SemanticBudget budget) {
   // The root binding uses the fixed graph and demand plan; nested layout
   // attachment is still required before this input can build syntax.
-  if (family_.members.empty() || !root.ClassContext())
+  if (family_.members.empty() || !root.HasClassCaptureRoot())
     return FamilyTreeFailure{{0},FamilyTreeError::kContext};
   auto bound=BindClassRootCaptureCells(file,header,index,lookup,creator,
       family_.members.front().function.Capture(),root,budget,storage);

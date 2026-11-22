@@ -365,10 +365,13 @@ class TreePrinter {
     }
   }
   PrintedFamilyDraft Draft(std::size_t indent = 0, bool module = false,
-      std::optional<ModuleDefaultExport> default_export = {}, bool script = false, bool fields = false) {
+      std::optional<ModuleDefaultExport> default_export = {}, bool script = false, bool fields = false,
+      bool instance = false, bool initializer_captures = false) {
     default_export_ = default_export;
     script_body_ = script;
     static_fields_ = fields;
+    instance_fields_ = instance;
+    initializer_captures_ = initializer_captures;
     module_body_ = module || script || fields;
     if (family_->root.value >= family_->members.size() ||
         (fields && family_->parents.size() != family_->members.size())) throw Error::kUnsupportedContext;
@@ -3011,6 +3014,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     bool member_gaps = !tree.omissions.empty();
     auto count = tree.members.size() + 1;
     if (tree.initializer && tree.initializer->Family()) ++count;
+    if (tree.instance_fields && tree.instance_fields->Family()) ++count;
     for (const auto& accessor : tree.definitions) {
       if (!budget.work) {PrintCharge(TreePrintBudgetKind::kWork,1,budget.work,initial.work);return trace.Capture(Failure::kWorkLimit);}
       --budget.work; count += accessor.bodies[0].has_value() + accessor.bodies[1].has_value();
@@ -3226,13 +3230,14 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       }
     }
     if (next_key != keys.count) throw Failure::kUnsupportedContext;
-    if (tree.initializer) {
-      const auto& initializer = *tree.initializer;
-      const auto* site = initializer.context.CreationSite();
-      if (!site || initializer.Tree().identity != tree.identity || initializer.Tree().method != site->target ||
-          site->creator != tree.creation.creator || initializer.context.Callable() != CallableKind::kMethod)
+    const auto fields = [&](const ClassFieldBody& body, bool instance) {
+      const auto* site = body.context.CreationSite();
+      const auto kind = instance ? ClassInitializerKind::kInstance : ClassInitializerKind::kStatic;
+      if (!site || body.Tree().identity != tree.identity || body.Tree().method != site->target ||
+          site->creator != tree.creation.creator || body.context.Callable() != CallableKind::kMethod ||
+          !body.context.InitializerSite() || body.context.InitializerSite()->kind != kind)
         throw Failure::kUnsupportedContext;
-      const auto globals_check = VerifyTreeGlobals(initializer.Tree(), globals, budget);
+      const auto globals_check = VerifyTreeGlobals(body.Tree(), globals, budget);
       const auto* checked = std::get_if<TreeGlobals>(&globals_check);
       if (!checked) {
         const auto error = std::get<TreeGlobalError>(globals_check);
@@ -3243,9 +3248,19 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (checked->allocated_bytes > budget.bytes) {PrintByteCharge(checked->allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
       if (checked->work > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,checked->work,budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
       budget.bytes -= checked->allocated_bytes; budget.work -= checked->work;
-      if (const auto* family = initializer.Family()) {
+      if (const auto* family = body.Family()) {
+        if (const auto* captures = body.Captures()) {
+          if (!parent) throw Failure::kUnsupportedContext;
+          const auto verified = VerifyClassCaptureDestination(*captures, body.Tree(), *parent, body.context, budget);
+          if (const auto* error = std::get_if<CaptureTreeError>(&verified)) {
+            if (*error == CaptureTreeError::kResourceLimit) throw Failure::kResourceLimit;
+            if (*error == CaptureTreeError::kWorkLimit) throw Failure::kWorkLimit;
+            throw Failure::kUnsupportedContext;
+          }
+          budget.work -= std::get<std::uint64_t>(verified);
+        }
         auto positions = TreePrinter(*family, output, {limit.bytes - result.bytes}, budget,
-            nullptr, globals, prepared).Draft(indent + 1, false, {}, false, true);
+            nullptr, globals, prepared).Draft(indent + 1, false, {}, false, true, instance, body.Captures() != nullptr);
         if (positions.allocated_bytes > budget.bytes) throw Failure::kResourceLimit;
         if (positions.work > budget.work) throw Failure::kWorkLimit;
         budget.bytes -= positions.allocated_bytes;
@@ -3259,10 +3274,10 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         }
         result.members.push_back({offset, std::move(positions)});
       } else {
-        const auto& body = std::get<ClassStaticFields::Body>(initializer.source);
-        auto printed = PrintFields(body.tree, output, {limit.bytes - result.bytes}, budget,
-            indent + 1, globals, body.record, body.flow.original.get(), false,
-            body.captures ? &*body.captures : nullptr, parent, &initializer.context);
+        const auto& single = std::get<ClassFieldBody::Body>(body.source);
+        auto printed = PrintFields(single.tree, output, {limit.bytes - result.bytes}, budget,
+            indent + 1, globals, single.record, single.flow.original.get(), instance,
+            body.Captures(), parent, &body.context);
         if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
         auto positions = std::get<PrintedFunction>(std::move(printed));
         if (positions.allocated_bytes > budget.bytes) {PrintByteCharge(positions.allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
@@ -3271,39 +3286,15 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         positions.enclosing_offset = result.bytes; result.bytes += positions.bytes;
         result.arkts |= positions.arkts;
         result.javascript_only |= positions.javascript_only;
-        result.initializer = std::move(positions);
+        auto& destination = instance ? result.instance_fields : result.initializer;
+        destination = std::move(positions);
       }
-    }
+    };
+    if (tree.initializer) fields(*tree.initializer, false);
     if (tree.instance_fields) {
-      const auto& fields = *tree.instance_fields;
-      const auto* site = fields.context.CreationSite();
-      if (!site || fields.tree.identity != tree.identity || fields.tree.method != site->target ||
-          site->creator != tree.creation.creator || fields.context.Callable() != CallableKind::kMethod ||
-          fields.site.creation != tree.operation || !tree.constructor)
+      if (tree.instance_fields->site.creation != tree.operation || !tree.constructor)
         throw Failure::kUnsupportedContext;
-      const auto globals_check = VerifyTreeGlobals(fields.tree, globals, budget);
-      const auto* checked = std::get_if<TreeGlobals>(&globals_check);
-      if (!checked) {
-        const auto error = std::get<TreeGlobalError>(globals_check);
-        if (error == TreeGlobalError::kResourceLimit) throw Failure::kResourceLimit;
-        if (error == TreeGlobalError::kWorkLimit) throw Failure::kWorkLimit;
-        throw Failure::kUnsupportedContext;
-      }
-      if (checked->allocated_bytes > budget.bytes) {PrintByteCharge(checked->allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
-      if (checked->work > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,checked->work,budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
-      budget.bytes -= checked->allocated_bytes; budget.work -= checked->work;
-      auto printed = PrintFields(fields.tree, output, {limit.bytes - result.bytes}, budget,
-          indent + 1, globals, fields.record, fields.flow.original.get(), true,
-          fields.captures ? &*fields.captures : nullptr, parent, &fields.context);
-      if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
-      auto positions = std::get<PrintedFunction>(std::move(printed));
-      if (positions.allocated_bytes > budget.bytes) {PrintByteCharge(positions.allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
-      if (positions.work > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,positions.work,budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
-      budget.bytes -= positions.allocated_bytes; budget.work -= positions.work;
-      positions.enclosing_offset = result.bytes; result.bytes += positions.bytes;
-      result.arkts |= positions.arkts;
-      result.javascript_only |= positions.javascript_only;
-      result.instance_fields = std::move(positions);
+      fields(*tree.instance_fields, true);
     }
     for (std::size_t i = 0; i < indent; ++i) append("  ");
     append("}");

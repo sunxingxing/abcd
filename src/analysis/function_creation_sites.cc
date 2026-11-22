@@ -143,11 +143,19 @@ std::span<const FunctionSiteId> FunctionCreationSites::FindLiteral(
   const auto less = [&](FunctionSiteId id) {
     const auto& site = sites_[id.value]; return std::tuple{site.creator, site.pc};
   };
-  const auto first = std::lower_bound(literals_.begin(), literals_.end(), key,
+  const auto first = std::lower_bound(creator_order_.begin(), creator_order_.end(), key,
       [&](FunctionSiteId id, const auto& wanted) { return less(id) < wanted; });
-  const auto end = std::upper_bound(first, literals_.end(), key,
-      [&](const auto& wanted, FunctionSiteId id) { return wanted < less(id); });
-  return {literals_.data() + (first - literals_.begin()), static_cast<std::size_t>(end - first)};
+  const auto end = std::lower_bound(first, creator_order_.end(), std::tuple{creator, pc, kNoLiteralProperty},
+      [&](FunctionSiteId id, const auto& wanted) {
+        const auto& site = sites_[id.value];
+        return std::tuple{site.creator, site.pc, site.property} < wanted;
+      });
+  return std::span(creator_order_).subspan(first - creator_order_.begin(), end - first);
+}
+bool FunctionCreationSites::HasCreations(abc::EntityOffset creator) const {
+  const auto first = std::lower_bound(creator_order_.begin(), creator_order_.end(), creator,
+      [&](FunctionSiteId id, auto wanted) { return sites_[id.value].creator < wanted; });
+  return first != creator_order_.end() && sites_[first->value].creator == creator;
 }
 std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::Build(
     const corpus::AbcFile& file, const abc::Header& header,
@@ -197,17 +205,14 @@ std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::
       return std::tuple{a.target, a.creator, a.pc, a.property} <
              std::tuple{b.target, b.creator, b.pc, b.property};
     });
-    std::size_t literals = 0;
-    for (const auto& site : result.sites_) { scan.Step(); literals += site.property != kNoLiteralProperty; }
-    scan.Admit(literals, sizeof(FunctionSiteId));
-    result.literals_.reserve(literals);
-    scan.Admit(result.literals_.capacity() - literals, sizeof(FunctionSiteId));
+    scan.Admit(count, sizeof(FunctionSiteId));
+    result.creator_order_.reserve(count);
+    scan.Admit(result.creator_order_.capacity() - count, sizeof(FunctionSiteId));
     for (std::size_t i = 0; i < result.sites_.size(); ++i) {
       scan.Step();
-      if (result.sites_[i].property != kNoLiteralProperty)
-        result.literals_.push_back({static_cast<std::uint32_t>(i)});
+      result.creator_order_.push_back({static_cast<std::uint32_t>(i)});
     }
-    std::sort(result.literals_.begin(), result.literals_.end(), [&](auto a, auto b) {
+    std::sort(result.creator_order_.begin(), result.creator_order_.end(), [&](auto a, auto b) {
       scan.Step();
       const auto& x = result.sites_[a.value]; const auto& y = result.sites_[b.value];
       return std::tuple{x.creator, x.pc, x.property} < std::tuple{y.creator, y.pc, y.property};

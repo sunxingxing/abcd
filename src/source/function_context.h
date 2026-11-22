@@ -65,6 +65,7 @@ class FunctionContext {
   }
   const ClassTreeContext* ClassContext() const { return std::get_if<ClassTreeContext>(&context_); }
   const std::optional<ClassInitializerOccurrence>& InitializerSite() const { return initializer_; }
+  bool HasClassCaptureRoot() const { return ClassContext() || InitializerSite(); }
   const analysis::ClassMethodSite* ClassSite() const {
     const auto* context = std::get_if<ClassTreeContext>(&context_);
     return context && !context->Constructor() && !context->DefinedMember() ? &context->Site() : nullptr;

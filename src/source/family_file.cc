@@ -434,7 +434,7 @@ class FamilyReader {
     method_ = result_.members.front().function.Method(); parent_.reset(); pc_.reset();
     // Borrow the actual creator only for this synchronous binding. Root evidence
     // owns its stamps/cell map; a class root never becomes an ordinary family edge.
-    if (!creator || !owner || !owner->ClassContext())
+    if (!creator || !owner || !owner->HasClassCaptureRoot())
       Fail(CaptureEvaluationFailure{CaptureEvaluationError::kOuterCapture});
     parent_ = creator.Method();
     if (const auto* site = owner->CreationSite()) pc_ = site->pc;

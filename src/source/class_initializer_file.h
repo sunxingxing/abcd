@@ -17,6 +17,11 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const ClassCreator&, const ClassInitializerCall&,
     analysis::SemanticBudget = {});
+[[nodiscard]] std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceInitializerContext(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    const abc::MethodLookup&, const analysis::MethodRoleIndex&,
+    const analysis::FunctionCreationSites&, const FileFunction&, const ClassInstanceInitializer&,
+    analysis::SemanticBudget = {});
 // Fresh unchanged parent (normal or phased creator) and same-file indexes. Bind the indexed call to the
 // actual DEFINEMETHOD occurrence, then read its body through FunctionInput and
 // FunctionValues with initialized dynamic this. No statement/body substitution.

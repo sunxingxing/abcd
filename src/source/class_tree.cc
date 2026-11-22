@@ -27,7 +27,8 @@ std::variant<ClassParentScope, ClassTreeError> CheckClassParentScope(
     if (tree.initializer_site || !tree.definitions.empty() || !tree.BodiesPrepared())
       return ClassParentScope{false, initial - work};
     if (tree.instance_fields &&
-        (!tree.instance_fields->tree.captures.empty() || !tree.instance_fields->tree.modules.empty()))
+        (tree.instance_fields->Family() || !tree.instance_fields->Tree().captures.empty() ||
+         !tree.instance_fields->Tree().modules.empty()))
       return ClassParentScope{false, initial - work};
     const auto independent = [&](const PreparedFamily& prepared) {
       step(); const auto& family = prepared.Family();
@@ -329,7 +330,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     result.layout = Take<ClassTree>(BuildClassLayout(file, header, index, lookup, roles, classes,
         creator, operation, identity, budget, initializer, definitions, shared_projection));
     admit(result.layout.allocated_bytes, 1); step(result.layout.work);
-    std::size_t count = 1 + result.layout.member_sites.size();
+    std::size_t count = 1 + result.layout.member_sites.size() + (initializer != nullptr) + !creator.Instances().empty();
     for (const auto& definition : result.layout.definitions)
       for (const auto& method : definition.site.Methods()) { step(1); count += method.operation.has_value(); }
     admit(count, sizeof(decltype(result.bodies)::value_type)); result.bodies.reserve(count);
@@ -398,16 +399,51 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
         step(1); read(Take<ClassTreeContext>(ClassTreeContext::ResolveDefinedMember(file, header, index, lookup,
             roles, functions, creator, definition.site.definition, method.kind, identity, budget)));
       }
+    const auto read_fields = [&](FunctionContext context) {
+      step(std::bit_width(functions.Size()) + 1);
+      if (!functions.HasCreations(context.Target())) return false;
+      if (result.next_owner > UINT32_MAX) throw ClassTreeFailure{Error::kResourceLimit};
+      std::optional<ParentModuleInput> modules;
+      if (const auto* normal = creator.Normal()) {
+        step(std::bit_width(creator.Instructions().size()) + 1);
+        const auto site = creator.Site(context);
+        if (!site) throw ClassTreeFailure{Error::kCreation};
+        modules.emplace(ParentModuleInput{normal->input, *site});
+      }
+      const FamilyDestination destination{Strictness::kStrict, globals, FunctionFragment::kStaticFields,
+          {static_cast<std::uint32_t>(result.next_owner)}};
+      auto body = Take<FamilyPreparation>(FamilyPreparation::Read(file, header, index, lookup,
+          roles, functions, std::move(context), destination, budget, RecoveryMode::kCompleteOnly,
+          modules ? &*modules : nullptr, creator, &classes, creator_storage, root_binding,
+          record_modules, class_mode));
+      admit(body.AllocatedBytes(), 1); step(body.Work());
+      result.next_owner += body.OwnerCount();
+      result.bodies.emplace_back(std::move(body));
+      return true;
+    };
     if (initializer) {
       const auto* self = creator.Self(operation);
-      const auto initializer_owners = self && self->initialization.Evidence().call == *initializer
-          ? self->InitializerOwners() : 1;
+      const bool certified = self && self->initialization.Evidence().call == *initializer;
+      if (!certified) {
+        auto context = Take<FunctionContext>(ResolveClassInitializerContext(file, header, index,
+            lookup, roles, functions, creator, *initializer, budget));
+        result.static_field_family = read_fields(std::move(context));
+      }
+      const auto initializer_owners = certified ? self->InitializerOwners() : !result.static_field_family;
       if (initializer_owners > SIZE_MAX) throw ClassTreeFailure{Error::kResourceLimit};
       result.initializer_owners = static_cast<std::size_t>(initializer_owners);
-      if (!result.initializer_owners || result.next_owner > UINT32_MAX ||
+      if (result.next_owner > std::uint64_t{UINT32_MAX} + 1 ||
           result.initializer_owners > std::uint64_t{UINT32_MAX} + 1 - result.next_owner)
         throw ClassTreeFailure{Error::kResourceLimit};
       result.next_owner += result.initializer_owners;
+    }
+    step(2 * (std::bit_width(creator.Instances().size()) + 1));
+    for (const auto& instance : InstanceInitializersAt(creator.Instances(), operation)) {
+      step(1);
+      if (result.instance_field_family) throw ClassTreeFailure{Error::kCreation};
+      auto context = Take<FunctionContext>(ResolveClassInstanceInitializerContext(file, header, index,
+          lookup, roles, functions, *creator.Normal(), instance, budget));
+      result.instance_field_family = read_fields(std::move(context));
     }
     if (result.next_owner > std::uint64_t{UINT32_MAX} + 1) throw ClassTreeFailure{Error::kResourceLimit};
     result.allocated_bytes = initial.bytes - budget.bytes; result.work = initial.work - budget.work;
@@ -632,7 +668,20 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         definition.bodies[i] = std::move(member);
       }
     }
-    if (preparation && prepared_body != preparation->bodies.size()) throw ClassTreeFailure{Error::kMember};
+    const auto finish_fields = [&] {
+      if (!preparation || prepared_body >= preparation->bodies.size())
+        throw ClassTreeFailure{Error::kMember};
+      auto& input = preparation->bodies[prepared_body++];
+      if (const auto* error = std::get_if<FamilyPrepareFailure>(&input)) throw ClassTreeFailure{*error};
+      auto target = destination();
+      target.fragment = FunctionFragment::kStaticFields;
+      auto fields = Take<std::pair<FunctionContext, ConstructedFamily>>(
+          std::move(std::get<FamilyPreparation>(input)).BuildFields(file, header, index,
+              lookup, target, creator, creator_storage, budget));
+      admit(fields.second.allocated_bytes, 1); step(fields.second.work);
+      next_owner += fields.second.OwnerCount();
+      return fields;
+    };
     // One initializer body (static or instance) to its field tree and flow.
     const auto build_fields = [&](ClassInitializerFunction& body,
                                   std::optional<CaptureCells>& captures) -> ConstructedFunction {
@@ -721,6 +770,9 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
           throw ClassTreeFailure{Error::kCreation};
         fields.emplace(std::move(*certified_initializer));
         next_owner += fields->OwnerCount();
+      } else if (preparation && preparation->static_field_family) {
+        auto [context, family] = finish_fields();
+        fields.emplace(*initializer, std::move(context), std::move(family));
       } else {
         auto body = Take<ClassInitializerFunction>(ReadClassInitializerFunction(
             file, header, index, lookup, roles, functions, creator,
@@ -738,12 +790,34 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
             body.function.input.Record(), std::move(*built.flow), std::move(captures)};
       }
     }
+    const auto check_instance_home = [&](const ClassInstanceInitializer& instance,
+                                         const analysis::ValueProgram& graph) {
+      if (instance.prototype_home) return;
+      for (const auto& op : graph.ops) {
+        step(1);
+        const auto super_lookup = std::visit([](const auto& operation) {
+          if constexpr (requires { { operation.lookup == analysis::PropertyLookup::kSuper } -> std::convertible_to<bool>; })
+            return operation.lookup == analysis::PropertyLookup::kSuper;
+          else return false;
+        }, op.operation);
+        if (op.life == analysis::ValueLife::kLive && super_lookup) throw ClassTreeFailure{Error::kCreation};
+      }
+    };
     // A stored instance initializer this creation owns is printed as native
     // fields or the class is refused; it is never silently dropped.
-    for (const auto& instance : creator.Instances()) {
+    step(2 * (std::bit_width(creator.Instances().size()) + 1));
+    for (const auto& instance : InstanceInitializersAt(creator.Instances(), operation)) {
       step(1);
-      if (instance.creation != operation) continue;
       if (tree.instance_fields) throw ClassTreeFailure{Error::kCreation};
+      if (preparation && preparation->instance_field_family) {
+        if (prepared_body >= preparation->bodies.size()) throw ClassTreeFailure{Error::kMember};
+        const auto* prepared = std::get_if<FamilyPreparation>(&preparation->bodies[prepared_body]);
+        if (!prepared) throw ClassTreeFailure{Error::kMember};
+        check_instance_home(instance, prepared->Input().members.front().function.Graph());
+        auto [context, family] = finish_fields();
+        tree.instance_fields.emplace(instance, std::move(context), std::move(family));
+        continue;
+      }
       auto body = Take<ClassInitializerFunction>(ReadClassInstanceInitializer(
           file, header, index, lookup, roles, functions, *creator.Normal(),
           instance, budget,
@@ -753,20 +827,13 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       admit(body.function.allocated_bytes, 1);
       admit(body.context.AllocatedBytes(), 1);
       step(body.context.Work());
-      if (!instance.prototype_home)
-        for (const auto& op : body.function.values.graph.ops) {
-          step(1);
-          const auto super_lookup = std::visit([](const auto& operation) {
-            if constexpr (requires { { operation.lookup == analysis::PropertyLookup::kSuper } -> std::convertible_to<bool>; }) return operation.lookup == analysis::PropertyLookup::kSuper;
-            else return false;
-          }, op.operation);
-          if (op.life == analysis::ValueLife::kLive && super_lookup) throw ClassTreeFailure{Error::kCreation};
-        }
+      check_instance_home(instance, body.function.values.graph);
       std::optional<CaptureCells> captures;
       auto built = build_fields(body, captures);
       tree.instance_fields = ClassInstanceFields{instance, std::move(body.context), std::move(built.tree),
           body.function.input.Record(), std::move(*built.flow), std::move(captures)};
     }
+    if (preparation && prepared_body != preparation->bodies.size()) throw ClassTreeFailure{Error::kMember};
     if (file.CheckUnchanged()) return ClassTreeFailure{abc::MetadataError::kFileChanged};
     tree.initializer = std::move(fields);
     if(tree.sendable) {

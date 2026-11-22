@@ -338,9 +338,9 @@ CaptureTarget Rebase(const CaptureParent& parent, analysis::OpId creation, Incom
   Require(binding != nullptr, Error::kBinding);
   // A certified instance-initializer slot of this class has no source binding:
   // its only reader is the constructor entry event consumed by class syntax.
-  for (const auto& instance : parent.instances) {
+  quota.Step(2 * (std::bit_width(parent.instances.size()) + 1));
+  for (const auto& instance : InstanceInitializersAt(parent.instances, creation)) {
     quota.Step();
-    if (instance.creation != creation) continue;
     const auto slot = flow.environments.ResolveCapture(*flow.before[creation.value], analysis::CapturedDepth{0}, instance.slot.slot);
     const auto* private_slot = std::get_if<analysis::LexicalBinding>(&slot);
     Require(private_slot && !(private_slot->environment == binding->environment &&
