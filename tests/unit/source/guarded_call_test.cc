@@ -124,6 +124,7 @@ auto Run(std::size_t count, bool copies = false, bool split = false,
     const auto rejected = [&](const auto& changed) { test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed))); };
     const auto& pair = reads.reads.front();
     auto changed = plan; changed.checked_compositions.clear(); rejected(changed);
+    changed = plan; changed.phase_compositions = plan.checked_compositions; rejected(changed);
     changed = plan; changed.checked_compositions.push_back(changed.checked_compositions.front()); rejected(changed);
     changed = plan; changed.guarded_reads.clear(); rejected(changed);
     changed = plan; changed.guarded_reads.push_back(pair); rejected(changed);
