@@ -183,6 +183,7 @@ class Proof {
       }
       plan.uses[u]=member;
     }
+    plan.canonical = std::move(ids.canonical);
   }
  private:
   const ValueProgram& g;const PhasedValueInput& in;Quota& q;
@@ -212,7 +213,8 @@ std::variant<ForOfIdentityIndex,ForOfIdentityFailure> IndexForOfIdentities(const
     Proof proof(graph,input,q);proof.Index(ownership.Keys(),ownership.Summary());
     proof.Build(result,ownership.Scan(),ownership.Summary().iterations);
     result.allocated_bytes=result.loops.capacity()*sizeof(ForOfLoop)+
-      (result.operations.capacity()+result.values.capacity()+result.uses.capacity())*sizeof(std::optional<ForOfMember>);
+      (result.operations.capacity()+result.values.capacity()+result.uses.capacity())*sizeof(std::optional<ForOfMember>)+
+      result.canonical.capacity()*sizeof(ValueId);
     result.peak_bytes=q.memory.Peak();result.work=q.initial-q.left;return result;
   } catch(const ForOfIdentityFailure& f){return f;}
     catch(const std::bad_alloc&){return ForOfIdentityFailure{ForOfIdentityError::kResourceLimit};}
@@ -224,10 +226,11 @@ std::variant<std::uint64_t,ForOfIdentityFailure> VerifyForOfIdentityIndex(const 
   auto built=IndexForOfIdentities(body,graph,input,regions,control,owner,contract,budget);
   if(const auto* f=std::get_if<ForOfIdentityFailure>(&built))return *f;
   const auto& expected=std::get<ForOfIdentityIndex>(built);
-  const auto comparisons=std::uint64_t{expected.loops.size()}+expected.operations.size()+expected.values.size()+expected.uses.size()+1;
+  const auto comparisons=std::uint64_t{expected.loops.size()}+expected.operations.size()+expected.values.size()+expected.uses.size()+expected.canonical.size()+1;
   if(comparisons>budget.work-expected.work)return ForOfIdentityFailure{ForOfIdentityError::kWorkLimit};
   if(plan.revision!=graph.revision || plan.cfg_revision!=graph.cfg_revision || plan.loops!=expected.loops ||
-      plan.operations!=expected.operations || plan.values!=expected.values || plan.uses!=expected.uses)return ForOfIdentityFailure{ForOfIdentityError::kCorrespondence};
+      plan.operations!=expected.operations || plan.values!=expected.values || plan.uses!=expected.uses ||
+      plan.canonical!=expected.canonical)return ForOfIdentityFailure{ForOfIdentityError::kCorrespondence};
   return expected.work+comparisons;
 }
 }  // namespace abcd::source

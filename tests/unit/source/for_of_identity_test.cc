@@ -121,6 +121,9 @@ void Case(const char* path,unsigned padding,unsigned entity=451) {
     wrong=protocol;wrong.operations[wrong.loops[0].check.value].reset();reject(std::move(wrong));
     wrong=protocol;wrong.uses.clear();reject(std::move(wrong));
     wrong=protocol;wrong.values[wrong.loops[0].iterator.value].reset();reject(std::move(wrong));
+    wrong=protocol;
+    wrong.canonical[wrong.loops[0].iterator.value]=wrong.loops[0].result;
+    reject(std::move(wrong));
     const auto build=[&](SemanticBudget b){return IndexForOfIdentities(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4,b);};
     Take<ForOfIdentityIndex>(build({SemanticBudget{}.bytes,protocol.work}),"exact-work");
     auto low_work=build({SemanticBudget{}.bytes,protocol.work-1});
