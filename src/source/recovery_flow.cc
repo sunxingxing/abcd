@@ -472,10 +472,10 @@ class FlowBuilder {
     result.source_names=std::move(names.index);
     ResolveObjectInstallationActions(tree_, result, budget_);
     ProjectOriginal();
-    result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_);
     VerifyForInRecovery(tree_, result, budget_);
     VerifyForOfRecovery(tree_,result,budget_);
     VerifyProtocolForwardingRecovery(tree_,result,budget_);
+    result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_);
     BuildParameterExpressionPorts(tree_, result, budget_);
     VerifyParameterDefaultFlow(tree_,result,budget_);
     VerifyClassInitializationRecovery(tree_, result, budget_);
