@@ -107,6 +107,59 @@ function observe(make, mode) {
   }
 }
 
+const selectedArgument = 'sink.emit(input.tag, "prefix" + JSON.stringify(Array.from(input.value?.read() || [])) + "suffix");';
+const composedCalls = {
+  protectedCall: `try { ${selectedArgument} } catch (error) { return error; }`,
+  afterCatch: `if (early()) { try { return input.read?.(); } catch (error) { throw error; } } ${selectedArgument}`,
+};
+
+function observeCall(run, bind, mode, fault) {
+  const events = [];
+  const error = new Error('sentinel');
+  const at = (site, result) => {
+    events.push(site);
+    if (site === fault) throw error;
+    return result;
+  };
+  const receiver = {};
+  Object.defineProperty(receiver, 'emit', {configurable: true, get() {
+    assert.equal(this, receiver);
+    if (fault === 'noncallable') return at('outer getter', 1);
+    return at('outer getter', function (tag, encoded) {
+      assert.equal(this, receiver);
+      at('outer call', undefined);
+      events.push([tag, encoded]);
+    });
+  }});
+  bind(receiver);
+  const selected = {
+    get read() {
+      return at('inner getter', function () {
+        assert.equal(this, selected);
+        const iterable = {[Symbol.iterator]() {
+          return at('iterator', [{toJSON() { return at('serialize', 7); }}][Symbol.iterator]());
+        }};
+        return at('inner call', mode === 'falsy' ? false : iterable);
+      });
+    },
+  };
+  const input = {
+    get tag() {
+      Object.defineProperty(receiver, 'emit', {get: () => assert.fail('outer member read after first argument')});
+      return at('tag', 'label');
+    },
+    get value() { return at('optional base', mode === 'absent' ? null : selected); },
+    read() { return at('early call', 'early'); },
+  };
+  const classify = result => result === error ? 'sentinel' : result instanceof TypeError ? 'TypeError' : result;
+  try {
+    return {events, returned: classify(run(input, () => mode === 'early'))};
+  } catch (thrown) {
+    assert.ok(thrown === error || thrown instanceof TypeError);
+    return {events, thrown: classify(thrown)};
+  }
+}
+
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-committed-selection-'));
 let compared = 0;
 try {
@@ -134,6 +187,35 @@ try {
         'next', 'equal', 'close getter', 'close call']) {
         assert.deepEqual(observe(actual.make, mode), observe(expected.make, mode), `${name}/O${level} ${mode}`);
         compared++;
+      }
+    }
+  }
+  const dependency = join(scratch, 'dep.js');
+  writeFileSync(dependency, 'export let sink; export function bind(value) { sink = value; }');
+  const {bind} = await import(pathToFileURL(dependency));
+  for (const [name, body] of Object.entries(composedCalls)) {
+    const input = join(scratch, `${name}.js`);
+    writeFileSync(input, `import {sink} from './dep.js'; export function run(input, early) { ${body} }`);
+    const expected = (await import(pathToFileURL(input))).run;
+    for (const api of [12, 18]) {
+      const output = join(scratch, `${name}-api${api}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        '--opt-level=2', `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete && record.method_positions, `${name}/API${api} ${JSON.stringify(record?.source_failure)}`);
+      const module = pathToFileURL(join(output, record.source));
+      writeFileSync(new URL('dep.js', module), `export {sink} from ${JSON.stringify(pathToFileURL(dependency).href)};`);
+      const actual = (await import(module)).run;
+      for (const mode of ['present', 'absent', 'falsy', 'early']) {
+        for (const fault of [undefined, 'outer getter', 'tag', 'optional base', 'inner getter', 'inner call',
+          'iterator', 'serialize', 'outer call', 'noncallable', 'early call']) {
+          assert.deepEqual(observeCall(actual, bind, mode, fault), observeCall(expected, bind, mode, fault),
+            `${name}/API${api} ${mode} ${fault}`);
+          ++compared;
+        }
       }
     }
   }
