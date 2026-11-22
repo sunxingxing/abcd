@@ -490,11 +490,14 @@ class StructureCheck {
         RequireTree(expression.operation == TreeLogical::kAnd || expression.operation == TreeLogical::kOr ||
                     expression.operation == TreeLogical::kNullish,
                     Error::kUnsupportedSyntax);
-      } else if constexpr (std::is_same_v<T, HostIteratorExpr>) {
-        RequireTree(expression.operation == IteratorHostOperation::kAcquire ||
-            expression.operation == IteratorHostOperation::kCheckObject, Error::kUnsupportedSyntax);
+      } else if constexpr (std::is_same_v<T, HostIteratorExpr> || std::is_same_v<T, HostReceiverCallExpr>) {
+        const auto operation = HostOperationOf(node.expression);
+        RequireTree(operation.has_value(), Error::kUnsupportedSyntax);
+        if constexpr (std::is_same_v<T, HostReceiverCallExpr>)
+          RequireTree(expression.arguments.first <= tree_.arguments.size() &&
+              expression.arguments.count <= tree_.arguments.size() - expression.arguments.first, Error::kRange);
         if (destination_) {
-          const auto binding = ResolveIteratorBinding(destination_, expression.operation);
+          const auto binding = ResolveHostOperation(destination_, *operation);
           RequireTree(binding.has_value(), Error::kBinding);
           scopes_.FreeReference(*binding);
         }
@@ -823,6 +826,8 @@ class StructureCheck {
         if (frame.next_child == 1) { ++frame.next_child; return *call->array_arguments; }
         return {};
       }
+      if (const auto* call = std::get_if<HostReceiverCallExpr>(&syntax))
+        return NextCall(frame, call->callee, call->arguments, call->receiver);
       if (const auto* construct = std::get_if<ConstructExpr>(&syntax)) {
         if (const auto* arguments = std::get_if<ArgumentRange>(&construct->arguments))
           return NextCall(frame, construct->constructor, *arguments);
@@ -894,7 +899,7 @@ class StructureCheck {
                         std::is_same_v<T, SymbolConstructorExpr> ||
                         std::is_same_v<T, ArgumentSnapshotExpr> ||
                         std::is_same_v<T, DynamicImportExpr> || std::is_same_v<T, ArrayPatternExpr> || std::is_same_v<T, NewTargetExpr> || std::is_same_v<T, ThisExpr> || std::is_same_v<T, CallExpr> ||
-                        std::is_same_v<T, ConstructExpr> || std::is_same_v<T, SuperCallExpr> || std::is_same_v<T, EmptyArrayExpr> ||
+                        std::is_same_v<T, ConstructExpr> || std::is_same_v<T, HostReceiverCallExpr> || std::is_same_v<T, SuperCallExpr> || std::is_same_v<T, EmptyArrayExpr> ||
                         std::is_same_v<T, EmptyObjectExpr> || std::is_same_v<T, ObjectExpr> || std::is_same_v<T, ArrayExpr> || std::is_same_v<T, ArrayElement> || std::is_same_v<T, FunctionExpr>);
         }
       }, tree_.expressions[expression->value].expression);
@@ -934,11 +939,13 @@ class StructureCheck {
     return children[frame.next_child++];
   }
 
-  std::optional<SyntaxNode> NextCall(SyntaxFrame& frame, ExprId callee, ArgumentRange arguments) {
+  std::optional<SyntaxNode> NextCall(SyntaxFrame& frame, ExprId callee, ArgumentRange arguments,
+                                    std::optional<ExprId> receiver = {}) {
     // Stream siblings just like block children; a wide call does not grow the
     // traversal stack. Every argument arena slot must be uniquely owned.
     if (frame.next_child == 0) { ++frame.next_child; return callee; }
-    const auto ordinal = frame.next_child - 1;
+    if (receiver && frame.next_child == 1) { ++frame.next_child; return *receiver; }
+    const auto ordinal = frame.next_child - 1 - receiver.has_value();
     if (ordinal == arguments.count) return {};
     const auto slot = arguments.first + ordinal;
     RequireTree(!arguments_[slot], Error::kOwnership);
@@ -1005,8 +1012,8 @@ class StructureCheck {
           } else if (std::holds_alternative<SymbolConstructorExpr>(node.expression)) {
             const auto binding = ResolveSymbolBinding(destination_);
             RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(*binding);
-          } else if (const auto* host = std::get_if<HostIteratorExpr>(&node.expression)) {
-            const auto binding = ResolveIteratorBinding(destination_, host->operation);
+          } else if (const auto operation = HostOperationOf(node.expression)) {
+            const auto binding = ResolveHostOperation(destination_, *operation);
             RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(*binding);
           } else if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression); snapshot && snapshot->form==ArgumentSnapshotForm::kExactFactory) {
             const auto binding = ResolveArgumentSnapshotBinding(destination_);

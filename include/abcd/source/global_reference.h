@@ -78,6 +78,7 @@ struct GlobalScope {
   const ScriptScopeProof* script_scope = nullptr;
   FamilySourceDestination family_destination = FamilySourceDestination::kUnspecified;
   const HostIteratorBindings* iterator_bindings = nullptr;
+  const HostReceiverCallBinding* receiver_call_binding = nullptr;
 };
 
 struct RealmBindingView {
@@ -93,6 +94,9 @@ struct RealmBindingView {
 [[nodiscard]] std::optional<std::u16string_view> ResolveIteratorBinding(
     const GlobalScope* scope, IteratorHostOperation operation);
 [[nodiscard]] bool IsIteratorBindingName(const GlobalScope* scope, std::u16string_view name);
+[[nodiscard]] std::optional<std::u16string_view> ResolveHostOperation(
+    const GlobalScope* scope, HostOperation operation);
+[[nodiscard]] bool IsHostOperationName(const GlobalScope* scope, std::u16string_view name);
 
 [[nodiscard]] std::string_view ImportBinding(const GlobalScope* scope,
                                              std::size_t slot);

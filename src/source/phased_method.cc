@@ -279,7 +279,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     std::span<const analysis::LanguageLoadFact> initialized_modules, const ModuleSlotSet* entry_modules,
     std::span<const analysis::PatternSite> patterns,
     const ExceptionControlRegionFailure* completion_retry, std::size_t retained_bytes,
-    std::uint64_t retained_work, analysis::EnvironmentCarryMode carry) {
+    std::uint64_t retained_work, analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -739,13 +739,15 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       } else return PhaseError(std::get<IteratorScanFailure>(scanned),Error::kControl);
     }
     std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
-    // Keep the obstruction available to native iterator recovery. An explicit
-    // iterator surface also needs operation-level admission for raw calls.
-    const auto exit_mode = acquisition ? TryExitMode::kSingleContinuation : TryExitMode::kLexical;
+    // A mixed saved callee disproves native iteration. A destination with
+    // exact raw-operation bindings can retain the original try boundaries and
+    // use the ordinary lexical control verifier.
+    const bool explicit_iteration = mixed_advance && iterator_surface == IteratorSurface::kAllowHost;
+    const auto exit_mode = acquisition && !explicit_iteration ? TryExitMode::kSingleContinuation : TryExitMode::kLexical;
     auto controlled = BuildExceptionControl(body, imported.graph, input, regions, quota.Remaining(),
         protocols ? &*protocols : nullptr, {}, {}, exit_mode);
     if(const auto* refused=std::get_if<ExceptionControlRegionFailure>(&controlled);
-        refused && refused->kind==ExceptionControlError::kMultipleExits && acquisition && binding) {
+        refused && refused->kind==ExceptionControlError::kMultipleExits && acquisition && binding && !explicit_iteration) {
       const auto original=*refused;
       if(completion_retry && (completion_retry->region!=original.region || completion_retry->exits!=original.exits)) {
         auto failed=PhasedControlFailure{Error::kControl,*completion_retry,context.Target(),{},{},input_gap};
@@ -782,7 +784,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         // every legacy owner stays live and charged until the retry returns.
         return Build(context,body,quota.Remaining(),binding,capture_mode,writes,awaits,
             source_pcs,yields,initialized_modules,entry_modules,patterns,&original,
-            retained_bytes+quota.Bytes(),retained_work+quota.Work(),carry);
+            retained_bytes+quota.Bytes(),retained_work+quota.Work(),carry,iterator_surface);
       }
       // Legacy sealing consumes its candidate buffers. Retry discovery is
       // charged separately while the immutable legacy input owners stay live.

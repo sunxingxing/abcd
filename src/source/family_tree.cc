@@ -656,6 +656,7 @@ class FamilyTrees {
         Admit(q.Bytes(), 1); Step(q.Work());
       }
       auto constants = syntax.View();
+      constants.host_receiver_calls = ResolveHostOperation(globals, HostOperation::kCallReceiver).has_value();
       if (carried_value_key) constants.carried_cells.emplace(CarriedExpressionCells{
           family.Owner(member_), graph.revision, graph.cfg_revision,
           carried_cells, *carried_value_key, source_carried});

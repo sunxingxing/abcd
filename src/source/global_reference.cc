@@ -26,12 +26,30 @@ std::optional<std::u16string_view> ResolveIteratorBinding(const GlobalScope* sco
     case IteratorHostOperation::kAcquire: name = bindings.acquire; break;
     case IteratorHostOperation::kCheckObject: name = bindings.check_object; break;
   }
-  if (name.empty() || !IsSourceReferenceIdentifier(name) || name == u"arguments" || name == u"eval") return {};
+  if (name.empty() || !IsSourceReferenceIdentifier(name) || name == u"arguments" || name == u"eval" ||
+      (scope->receiver_call_binding && name == scope->receiver_call_binding->name)) return {};
   return name;
 }
 bool IsIteratorBindingName(const GlobalScope* scope, std::u16string_view name) {
   return scope && scope->iterator_bindings && !name.empty() &&
       (name == scope->iterator_bindings->acquire || name == scope->iterator_bindings->check_object);
+}
+std::optional<std::u16string_view> ResolveHostOperation(const GlobalScope* scope, HostOperation operation) {
+  switch (operation) {
+    case HostOperation::kAcquireIterator: return ResolveIteratorBinding(scope, IteratorHostOperation::kAcquire);
+    case HostOperation::kCheckObject: return ResolveIteratorBinding(scope, IteratorHostOperation::kCheckObject);
+    case HostOperation::kCallReceiver:
+      if (!scope || !scope->receiver_call_binding) return {};
+      const auto name = scope->receiver_call_binding->name;
+      if (!IsSourceReferenceIdentifier(name) || name == u"arguments" || name == u"eval" ||
+          IsIteratorBindingName(scope, name)) return {};
+      return name;
+  }
+  return {};
+}
+bool IsHostOperationName(const GlobalScope* scope, std::u16string_view name) {
+  return IsIteratorBindingName(scope, name) ||
+      (scope && scope->receiver_call_binding && !name.empty() && name == scope->receiver_call_binding->name);
 }
 std::optional<RealmBindingView> ResolveRealmBinding(const GlobalScope* scope) {
   if (!scope) return {};
@@ -87,7 +105,7 @@ bool AllowsGlobalReference(std::u16string_view name, GlobalScope scope) {
       (scope.realm_binding && name == scope.realm_binding->name) ||
       (scope.symbol_binding && name == scope.symbol_binding->name) ||
       (scope.argument_snapshot_binding && name == scope.argument_snapshot_binding->name) ||
-      IsIteratorBindingName(&scope, name))
+      IsHostOperationName(&scope, name))
     return false;
   if (ContainsAscii(scope.enclosing_bindings, name) ||
       ContainsAscii(scope.record_bindings, name) ||

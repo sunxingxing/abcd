@@ -378,7 +378,7 @@ class AbiBuilder {
     static_assert((std::is_same_v<T, RegExpExpr> || std::is_same_v<T, TemplateObjectExpr>) || std::is_same_v<T, ObjectRestExpr> || std::is_same_v<T, PatternFailureExpr> || std::is_same_v<T, NamedTdzExpr> || std::is_same_v<T, MemberMutationExpr> || std::is_same_v<T, DynamicImportExpr> || std::is_same_v<T, ArrayPatternExpr> || std::is_same_v<T, NewTargetExpr> || std::is_same_v<T, BigIntExpr> || std::is_same_v<T, TreeLiteral> || std::is_same_v<T, MemberExpr> || std::is_same_v<T, DeleteExpr> ||
         std::is_same_v<T, GlobalNameExpr> ||
         std::is_same_v<T, RealmObjectExpr> ||
-        std::is_same_v<T, SymbolConstructorExpr> || std::is_same_v<T, HostIteratorExpr> ||
+        std::is_same_v<T, SymbolConstructorExpr> || std::is_same_v<T, HostIteratorExpr> || std::is_same_v<T, HostReceiverCallExpr> ||
         std::is_same_v<T, UnaryExpr> || std::is_same_v<T, AwaitExpr> || std::is_same_v<T, YieldExpr> || std::is_same_v<T, BinaryExpr> ||
         std::is_same_v<T, SequenceExpr> || std::is_same_v<T, LogicalExpr> || std::is_same_v<T, ConditionalExpr> || std::is_same_v<T, CallExpr> ||
         std::is_same_v<T, ConstructExpr> || std::is_same_v<T, SuperCallExpr> || std::is_same_v<T, EmptyArrayExpr> ||

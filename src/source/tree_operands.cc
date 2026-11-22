@@ -960,10 +960,19 @@ class OperandCheck {
           RequireMeaning(operation.range_semantics == analysis::RangeCallSemantics::kCommon ||
               WideRangeCalls(tree_.identity.contract), Error::kUnsupportedOperation);
           original_.operations[i].intrinsic_expression=expression;
-          const auto& call = Node<CallExpr>(expression);
-          InputAt(0, call.callee);
           constexpr std::uint32_t kValuePrefix = 1;
           constexpr std::uint32_t kMemberPrefix = 2;
+          if (const auto* host = std::get_if<HostReceiverCallExpr>(&tree_.expressions[expression.value].expression)) {
+            RequireMeaning(constants_.host_receiver_calls && operation.receiver == analysis::InvokeReceiver::kExplicit &&
+                operation.form == analysis::CallArgumentForm::kRegisters &&
+                op.use_count >= kMemberPrefix && operation.arguments == op.use_count - kMemberPrefix, Error::kOperand);
+            InputAt(0, host->callee);
+            InputAt(1, host->receiver);
+            Arguments(op, host->arguments, kMemberPrefix, operation.arguments);
+            return;
+          }
+          const auto& call = Node<CallExpr>(expression);
+          InputAt(0, call.callee);
           if (operation.form == analysis::CallArgumentForm::kApplyArray) {
             RequireMeaning(CallSpread(tree_.identity.contract) == CallSpreadSemantics::kPrivateArgumentsV1 &&
                 op.use_count == 3 && operation.arguments == 1 && call.array_arguments && call.arguments.count == 0,

@@ -58,9 +58,10 @@ class FamilyReader {
                   const analysis::ClassMethodSites* class_sites,
                   const CaptureStorage* root_storage,
                   ClassRootBinding root_binding,
-                  FamilySourceDestination destination) {
+                  FamilySourceDestination destination, IteratorSurface iterator_surface) {
     class_sites_ = class_sites;
     class_mode_ = classes;
+    iterator_surface_ = iterator_surface;
     result_.first_owner = first_owner;
     result_.class_roles=&roles_; result_.class_functions=&sites_; result_.class_sites=class_sites;
     Require(root.value < index_.methods.size(), Error::kMethod);
@@ -616,7 +617,7 @@ class FamilyReader {
       const auto carry = IsModuleFamilyDestination(result_.destination)
           ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
       auto read = FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
-          modules ? &*modules : nullptr, mode, modules_input, inherited, carry);
+          modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_);
       if (auto* error = std::get_if<PhasedFileFailure>(&read)) {
         if (auto* failed = std::get_if<PhasedInputFailure>(error)) {
           failed->allocated_bytes += budget_.bytes - bytes_;
@@ -810,6 +811,7 @@ class FamilyReader {
   const analysis::ClassMethodSites* class_sites_ = nullptr;
   FileFamily result_;
   FamilyClassMode class_mode_ = FamilyClassMode::kReject;
+  IteratorSurface iterator_surface_ = IteratorSurface::kNative;
   std::vector<FamilyCursor> stack_;
   std::set<abc::MethodPosition,std::less<abc::MethodPosition>,ActiveAllocator<abc::MethodPosition>> active_;
   std::optional<abc::EntityOffset> method_;
@@ -829,9 +831,9 @@ std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
     const ParentModuleInput* root_modules, FunctionOwnerId first_owner,
     ClassCreator root_creator, const analysis::ClassMethodSites* class_sites,
     const CaptureStorage* root_storage, ClassRootBinding root_binding,
-    FamilySourceDestination destination) {
+    FamilySourceDestination destination, IteratorSurface iterator_surface) {
   try { return FamilyReader(file, header, index, lookup, roles, sites, identity, budget, modules, module_owner).Read(
-      root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding, destination);
+      root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding, destination, iterator_surface);
   } catch (const FamilyFileFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}};
   } catch (const std::length_error&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}}; }
