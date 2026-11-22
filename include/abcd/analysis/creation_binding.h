@@ -16,10 +16,6 @@ struct OrdinaryCapture {
 // chain. The generated sendable module's separate environment is unresolved.
 struct SendableCapture {};
 using CreationCapture = std::variant<OrdinaryCapture, SendableCapture>;
-struct CapturedSlot {
-  CapturedDepth depth;
-  LexicalSlot slot;
-};
 // A use obligation, not part of cell identity. Rebase the cell without
 // weakening this requirement; initialization alone proves only Language.
 // A local unexposed-prefix proof may establish Language before any child can

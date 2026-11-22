@@ -19,7 +19,7 @@ using namespace abcd::analysis;
 void Check(bool value, const std::source_location& at = std::source_location::current()) {
   if (!value) { std::cerr << "check failed at " << at.line() << '\n'; std::abort(); }
 }
-enum class Child { kReadOnly, kWrite, kEscape };
+enum class Child { kReadOnly, kWrite, kWriteOtherCell, kEscape };
 enum class CellBranch { kNone, kReceiver, kMixed };
 enum class CaptureScenario { kReceiver, kUndefined, kForwarded, kUninitializedGuard,
   kInitialUndefined, kEarlyCreation, kBranchInitialization };
@@ -37,12 +37,17 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
       kUndefined = 0x00, kLexLoad = 0x3c, kLexStore = 0x3d, kDefine = 0x33,
       kSuper = 0x32, kCheckPrefix = 0xfe, kSuperCheck = 7;
   constexpr std::uint8_t kReceiver = 6, kArgument = 7, kSavedReceiver = 1, kResult = 0;
+  constexpr auto kOtherCell = std::uint8_t{1 << 4}; // slot 1, depth 0.
   std::vector<std::uint8_t> constructor{
       static_cast<std::uint8_t>(abc::Opcode::kNEWLEXENV_IMM8), 1,
       static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8), kSavedReceiver, kReceiver,
       kSuper, 0, 1, kArgument, kStore, kResult};
   if (guarded) constructor.insert(constructor.end(), {kLoad, kSavedReceiver, kCheckPrefix, kSuperCheck, 1});
   constructor.insert(constructor.end(), {kLoad, kResult, kStore, kReceiver, kLoad, kReceiver, kLexStore, 0});
+  if (child == Child::kWriteOtherCell) {
+    constructor[1] = 2;
+    constructor.insert(constructor.end(), {kUndefined, kLexStore, kOtherCell});
+  }
   if (scenario == CaptureScenario::kInitialUndefined || scenario == CaptureScenario::kForwarded ||
       scenario == CaptureScenario::kEarlyCreation) {
     constructor.insert(constructor.begin() + 2, {kLoad, kReceiver, kLexStore, 0});
@@ -159,6 +164,8 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     descendant.push_back(kReturn);
   }
   if (child == Child::kWrite) descendant.insert(descendant.begin(), {kUndefined, kLexStore, 0});
+  if (child == Child::kWriteOtherCell)
+    descendant.insert(descendant.begin(), {kUndefined, kLexStore, kOtherCell});
   if (child == Child::kEscape) descendant.insert(descendant.begin(), {0xfc, 0x00});
   const std::vector<std::uint8_t> caller{kLoad, 4, kStore, 0, 0x35, 0, 0, 0, 1, 0, 1, 0, 0, kReturn};
   const auto child_code = kConstructorCode + static_cast<std::uint32_t>(constructor.size()) + 32;
@@ -268,7 +275,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   }
   const DerivedCaptureInput captures{file, header, index, lookup};
   const auto projected = ProjectDerivedConstructor(function, context, {}, &captures);
-  if (child != Child::kReadOnly || branch == CellBranch::kMixed) {
+  if (child == Child::kWrite || child == Child::kEscape || branch == CellBranch::kMixed) {
     if (const auto* error = std::get_if<DerivedProjectionError>(&projected))
       Check(*error == DerivedProjectionError::kProtocol);
     else {
@@ -314,6 +321,11 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   }
   MethodConstants constants(file, header, index, context.Target(), {});
   const auto preserved = std::get<CapturePreservations>(ProveCapturePreservation(function.body, constants, &lookup, {}));
+  if (child == Child::kWriteOtherCell) {
+    Check(preserved.sites.size() == 1 && preserved.sites.front().writes.size() == 1);
+    const auto write = preserved.sites.front().writes.front();
+    Check(write.depth.value == 0 && write.slot.value == 1);
+  }
   const auto classified = BuildDerivedValueStates(function, protocol.call, preserved.sites, {});
   Check(std::holds_alternative<DerivedValueStates>(classified));
   const auto work = std::get<DerivedValueStates>(classified).work;
@@ -531,6 +543,11 @@ int main(int argc, char** argv) {
       if (count > 201) Check(work < previous * 3); previous = work;
     }
     Run(profile, 1, Child::kWrite, false); Run(profile, 1, Child::kEscape, false);
+    Run(profile, 1, Child::kWriteOtherCell, false);
+    Run(profile, 1, Child::kWriteOtherCell, false, CellBranch::kNone, false, true,
+        CaptureScenario::kForwarded);
+    Run(profile, 1, Child::kWrite, false, CellBranch::kNone, false, true,
+        CaptureScenario::kForwarded);
     Run(profile, 1, Child::kReadOnly, false, CellBranch::kReceiver);
     Run(profile, 1, Child::kReadOnly, false, CellBranch::kMixed);
     Run(profile, 1, Child::kReadOnly, false, CellBranch::kNone, true);

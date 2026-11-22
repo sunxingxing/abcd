@@ -7,16 +7,24 @@
 
 namespace abcd::analysis {
 enum class LocalSsaError { kControlFlow, kEnvironment, kInstruction, kResourceLimit };
-enum class LocalReadState : std::uint8_t { kUnreachable, kPreserved, kExposed, kCapture };
+enum class LocalReadState : std::uint8_t {
+  kUnreachable, kPreserved, kExposed, kUnknownCapture, kKnownWriter
+};
+struct LocalCaptureWrite {
+  InstructionId allocation;
+  LexicalSlot slot;
+};
 struct LocalSsa {
   // RegisterId here indexes local cells, NOT VM registers. InstructionValue
   // and read coordinates still index the original unchanged body. Entries are
   // unknown initial cell contents; a store definition denotes its VM input.
   RegisterSsa values;
-  // An unpreserved creation witness, never a temporal boundary for reads.
+  // An unknown creation witness, never a temporal boundary for reads.
   std::optional<InstructionId> unpreserved_capture;
-  // True only before any reachable unpreserved creation. Original site order
-  // is a coordinate, not a temporal proof across different CFG blocks.
+  // Sorted by original allocation instruction and slot. This is a lifetime
+  // bound on known writes, not a claim about when a closure executes.
+  std::vector<LocalCaptureWrite> capture_writes;
+  // Original site order is a coordinate, not a temporal proof across blocks.
   std::vector<LocalReadState> read_states;
   // Reachable DAG linearization, including order inside each block. A lower
   // rank proves a site cannot execute after a higher-ranked site. It does not
@@ -28,7 +36,8 @@ struct LocalSsa {
   }
   [[nodiscard]] std::size_t AllocatedBytes() const {
     return values.AllocatedBytes() + read_states.capacity() * sizeof(LocalReadState) +
-        site_order.capacity() * sizeof(std::optional<InstructionRank>);
+        site_order.capacity() * sizeof(std::optional<InstructionRank>) +
+        capture_writes.capacity() * sizeof(LocalCaptureWrite);
   }
 };
 
@@ -36,7 +45,7 @@ struct LocalSsa {
 // executes at most once, so distinct environment/slot pairs are distinct SSA
 // bindings without synthetic allocation writes. No handlers or actual cycles;
 // physical backward jumps are permitted by the common graph ordering proof.
-// Sorted same-body preserved certificates exempt proven read-only creations.
+// Sorted same-body certificates bound writes from known creations by cell.
 // Consumers query PreservesRead: the graph records
 // explicit stores only, NOT closure writes. Captured incoming cells are not
 // promoted. Unsupported semantic operations and exposed environment identities

@@ -22,6 +22,14 @@ struct CapturedDepth {
   std::uint32_t value = 0;
   auto operator<=>(const CapturedDepth&) const = default;
 };
+struct CapturedSlot {
+  CapturedDepth depth;
+  LexicalSlot slot;
+};
+struct CaptureChain {
+  std::uint32_t locals;
+  CapturedDepth outer;
+};
 using EnvironmentRef = std::variant<CapturedDepth, EnvironmentId>;
 struct EnvironmentDefinition {
   EnvironmentRef parent;
@@ -74,6 +82,9 @@ class EnvironmentIndex {
   // identity.
   [[nodiscard]] std::variant<LexicalBinding, EnvironmentError> ResolveCapture(
       EnvironmentRef current, CapturedDepth depth, LexicalSlot slot) const;
+  // The local prefix is private to this invocation. The remaining chain is
+  // relative to the invocation's entry and can be composed through creators.
+  [[nodiscard]] std::optional<CaptureChain> Chain(EnvironmentRef current) const;
   [[nodiscard]] const EnvironmentDefinition* Find(EnvironmentId id) const;
   [[nodiscard]] std::size_t Size() const;
   [[nodiscard]] std::size_t AllocatedBytes() const;

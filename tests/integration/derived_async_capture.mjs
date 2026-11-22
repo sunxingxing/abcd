@@ -129,13 +129,17 @@ async function observeReference(Derived, fault) {
 
 try {
   let comparisons = 0;
-  for (const [name, body] of [
+  for (const [name, body, state] of [
     ['await', 'await schedule(); return this.value;'],
     ['nested', 'const load = async () => { await schedule(); return this.value; }; return await load();'],
     ['private', 'const result = this.value; await schedule(); return () => result;'],
     ['caught', 'try { await schedule(); } catch (error) { record.push(error === record[0]); } return this.value;'],
+    ['writable', 'await schedule(); state = this.value; return state;', 'let state = 0;'],
+    ['writable-in-handler', 'try { await schedule(); } catch (_) { state = this.value; } return state;', 'let state = 0;'],
+    ['writable-in-descendant', 'await schedule(); return () => { state = this.value; return state; };', 'let state = 0;'],
+    ['private-writer', 'let local = 0; await schedule(); return () => { local = this.value; return local; };'],
   ]) {
-    const code = source(body);
+    const code = source(body, state);
     const {Derived: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
     for (const level of [0, 2]) {
       const {row, output} = compile(name, level, code);
@@ -146,17 +150,6 @@ try {
           `${name}-O${level} value=${value} reject=${reject}`);
         comparisons++;
       }
-    }
-  }
-  for (const [name, body] of [
-    ['writable', 'await schedule(); state = this.value; return state;'],
-    ['writable-in-handler', 'try { await schedule(); } catch (_) { state = this.value; } return state;'],
-    ['writable-in-descendant', 'await schedule(); return () => { state = this.value; return state; };'],
-  ]) {
-    for (const level of [0, 2]) {
-      const {row} = compile(name, level, source(body, 'let state = 0;'));
-      assert.equal(row.source_status, 3, `${name}-O${level} must retain unproved captured writes`);
-      assert.equal(row.source_failure?.causes[0].domain, 'abcd::source::DerivedProjectionError');
     }
   }
   console.log(`Derived async captures: ${comparisons} behavior comparisons passed`);

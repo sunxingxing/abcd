@@ -17,7 +17,8 @@ struct DerivedValueStates {
   std::vector<DerivedValueState> values;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
-  bool captures_preserved = false;
+  bool capture_writes_known = false;
+  std::vector<analysis::LocalCaptureWrite> capture_writes;
   std::vector<std::optional<analysis::InstructionRank>> site_order;
 };
 // Same original input and current work graph. Caller independently inspected

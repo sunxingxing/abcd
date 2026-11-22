@@ -99,6 +99,13 @@ std::variant<LexicalBinding, EnvironmentError> EnvironmentIndex::ResolveCapture(
 const EnvironmentDefinition* EnvironmentIndex::Find(EnvironmentId id) const {
   return id.value < Size() ? &nodes_[id.value].definition : nullptr;
 }
+std::optional<CaptureChain> EnvironmentIndex::Chain(EnvironmentRef current) const {
+  if (const auto* outer = std::get_if<CapturedDepth>(&current))
+    return CaptureChain{0, *outer};
+  const auto id = std::get<EnvironmentId>(current).value;
+  if (id >= Size()) return {};
+  return CaptureChain{nodes_[id].height, nodes_[id].capture};
+}
 std::size_t EnvironmentIndex::Size() const {
   // Default moves transfer the allocation. A moved-from index has no local
   // identities even though its scalar size member may retain the old value.
