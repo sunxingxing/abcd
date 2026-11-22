@@ -7,6 +7,7 @@
 #include "effect_order.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
+#include "literal_event_view.h"
 #include "logical_regions.h"
 #include "phase_predicate_prefix.h"
 
@@ -81,11 +82,53 @@ bool StagingBoundary(const ValueProgram& graph, const EvaluationPlan& plan, OpId
       shape->control != ControlEvaluation::kNone ||
       (shape->source != SourceEvaluation::kDirect && shape->source != SourceEvaluation::kPure);
 }
+// A nonthrowing native allocation has no original save point. When its
+// initializer absorbs a staged throw, carry that save to the expression entry.
+// Throwing allocations already have an exception port in the regular planner.
+std::vector<std::optional<OpId>> LiteralStageOwners(const ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget) try {
+  std::vector<std::optional<OpId>> owners;
+  if (!plan.literals || plan.exceptions->slots.empty()) return owners;
+  const auto active = budget.ActiveBytes();
+  {
+    bool native = ArrayInitializations(plan) != nullptr;
+    for (const auto& object : plan.literals->objects) {
+      budget.Step(); native |= object.form == LiteralForm::kExpression;
+    }
+    if (!native) return owners;
+    const auto literals = BuildLiteralEventView(graph, *plan.literals, budget);
+    std::vector<std::uint8_t> needed;
+    for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
+      budget.Step();
+      const auto* stage = std::get_if<ThrowCopies>(&plan.exceptions->placements[b]);
+      if (!stage) continue;
+      const auto& event = literals.events[stage->operation.value];
+      if (!event || event->allocation == event->operation ||
+          graph.ops[event->allocation.value].exceptional != ExceptionalCompletion::kImpossible) continue;
+      budget.Step(plan.phis->bundles[b].count);
+      if (!StagedCopyCount(*plan.exceptions, *plan.phis, b)) continue;
+      if (needed.empty()) budget.Array(needed, graph.ops.size());
+      needed[event->allocation.value] = 1;
+    }
+    if (!needed.empty()) {
+      budget.Array(owners, graph.ops.size());
+      for (const auto& event : literals.events) {
+        budget.Step();
+        if (event && event->operation != event->allocation && needed[event->allocation.value])
+          owners[event->operation.value] = event->allocation;
+      }
+    }
+  }
+  budget.Release(budget.ActiveBytes() - active - owners.capacity() * sizeof(std::optional<OpId>));
+  return owners;
+} catch (LiteralEventError) {
+  throw EvaluationError::kOwnership;
+}
 // Inline ownership alone excludes selected arms/prefixes. Add their verified
 // source enclosures, then resolve this functional forest once (no CFG walks
 // per variable or expression). Selection/control verifiers still own execution.
 std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
-                         TreeCheckBudget& budget) {
+    std::span<const std::optional<OpId>> literal_owners, TreeCheckBudget& budget) {
   auto roots = IndexPhaseInlineRoots(graph, plan, budget);
   std::vector<OpId> parents;
   budget.Array(parents, graph.ops.size());
@@ -133,6 +176,9 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
       if (const auto* value = std::get_if<ValueId>(arm))
         if (const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin)) enclose(result->op);
     }
+  }
+  for (std::size_t i = 0; i < literal_owners.size(); ++i) {
+    budget.Step(); if (literal_owners[i]) parents[i] = *literal_owners[i];
   }
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<Visit> state;
@@ -277,10 +323,27 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
   if (!plan.exceptions) return result;
   const bool uniform = plan.exception_stage_domain == ExceptionStageDomain::kUniform;
   const bool native = HasNativeSnapshot(plan, budget);
-  if (!uniform && !native) return result;
+  const auto literal_owners = LiteralStageOwners(graph, plan, budget);
+  if (!uniform && !native && literal_owners.empty()) return result;
   Require(plan.flow == EvaluationFlow::kPhased);
   std::vector<OpId> owners;
-  if (uniform) owners = Owners(graph, plan, budget);
+  if (uniform || !literal_owners.empty()) {
+    owners = Owners(graph, plan, literal_owners, budget);
+    if (!uniform) {
+      // Preserve independent saves in the original staging domain. A literal
+      // still follows its actual final expression owner when it is composed.
+      const auto active = budget.ActiveBytes();
+      std::vector<std::uint8_t> affected;
+      budget.Array(affected, graph.ops.size());
+      for (const auto allocation : literal_owners) {
+        budget.Step(); if (allocation) affected[owners[allocation->value].value] = 1;
+      }
+      for (std::uint32_t i = 0; i < owners.size(); ++i) {
+        budget.Step(); if (!affected[owners[i].value]) owners[i] = OpId{i};
+      }
+      budget.Release(budget.ActiveBytes() - active);
+    }
+  }
   else {
     budget.Array(owners, graph.ops.size());
     for (std::uint32_t i = 0; i < owners.size(); ++i) { budget.Step(); owners[i] = OpId{i}; }

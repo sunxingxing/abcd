@@ -294,10 +294,15 @@ class LiteralPath {
     const auto* edge = std::get_if<analysis::EdgeId>(&*use.incoming);
     if (!edge) return false;
     const auto& flow = graph_.edges[edge->value];
-    // No catch snapshot of a partially initialized object. Even if the only
-    // remaining throw is resource exhaustion, keep this boundary conservative.
-    return flow.kind != analysis::FlowEdgeKind::kException &&
-        effects_.Before(graph_, Id(last), flow.source, graph_.blocks[flow.source.value].op_count);
+    if (flow.kind == analysis::FlowEdgeKind::kException) {
+      // The handler sees the value at Before, so the final write's Commit
+      // must precede the actual throwing operation on the full graph.
+      if (!evaluation_) return false;
+      const auto& phase = graph_.phases[flow.source.value];
+      return phase.phase == analysis::ExceptionPhase::kBefore && phase.operation &&
+          Before(last, graph_.ops[phase.operation->value]);
+    }
+    return effects_.Before(graph_, Id(last), flow.source, graph_.blocks[flow.source.value].op_count);
   }
  private:
   analysis::OpId Id(const analysis::ValueOp& op) const {
@@ -660,11 +665,11 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
       // A nonthrowing allocation has no catch signature. Its first real throw
       // anchors the initializer's signature; original lexical try ownership is
       // independently checked by TreeFlow against actual expression scopes.
-      // Until staging can precede this allocation, every folded throw must be
-      // unstaged. Never execute a native initializer before its catch copies.
+      // The common exception emission proof saves a uniform snapshot before
+      // evaluating the aggregate and covers each of its original throw edges.
       if (!catch_site) {
         Require(graph.ops[stack[0].value].exceptional == analysis::ExceptionalCompletion::kImpossible &&
-            phases->SameCatch(site, site) && !phases->HasCatchCopies(site), Error::kObserved);
+            phases->SameCatch(site, site), Error::kObserved);
         catch_site = site;
       } else Require(phases->SameCatch(site, *catch_site), Error::kObserved);
     }

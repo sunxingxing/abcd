@@ -15757,3 +15757,49 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   数组的独立存储、写入与快照能一起发布。该记录仍拒绝。证据位于
   `build/review/bundle2h-native-module/` 的 `trace-copies.log`、
   `literal-repro.jsonl` 和 `trial-exception.log`。
+
+## 原生字面量的异常快照与完成后的观察（2026-11-23）
+
+1. **根因是否共用。** 第 1,997 条 `Bundle2HNativeModule/index` 的方法
+   4993725 在 PC 516 创建不抛出语言异常的数组，PC 522 开始执行有异常边的
+   自有元素写入。旧字面量检查因首个抛出点含有 `catch` 暂存而拒绝。数组内
+   的抛出点实际需要同一快照。API 12/18、O0/O2 下，单次和两次创建数组的
+   8 组变体复现。只放开字面量验证会生成错误源码，`next()` 抛出时，旧的
+   输出路径会让处理器读到 `undefined`，而原程序已经更新了状态。
+2. **哪里还会触发。** 复验单个字面量、顺序创建、嵌套字面量、读到完全初始化
+   数组的异常路径、数组原型存在索引 setter，以及模块守卫在字面量之前和
+   之内分别触发 TDZ。32 个 SDK 变体从 20 条完整增至 28 条，原有 60 份源码
+   与位置产物逐字节一致。另检查 8/16/32/64/100/200/201 个元素，不同抛出
+   点观察到的状态、异常身份和元素求值顺序均符合预期。200 和 201 元素的
+   单次导出为 86.69 和 86.47 毫秒。
+3. **哪些前提下可直接复用。** 抛出点须派发到同一处理器、要求相同快照，且
+   暂存值在表达式实际入口已可用。异常观察发生在原抛出指令的 `Before`，
+   必须由最后一次写入的 `Commit` 支配。真实方法的 PC 544 先于 PC 553、
+   559、563 三个异常观察。`literal_catch_snapshots_source_test` 的 1,152 次
+   对照检查异常身份、状态、求值顺序、数组元素描述符和原型 setter。初始化
+   中途修改处理器读取的状态时，两个快照不同，四个编译配置继续在
+   `kLiteralStagedStorage` 拒绝。跨保护边界的数组变体仍由树流校验拒绝。
+4. **是否由同一机制覆盖。** `BuildLiteralEventView` 提供原始事件归属，
+   `BuildExceptionCopyEmission` 负责选入口、验证快照、证实值可用性并逐条
+   记录原始边覆盖，写入完成后的观察沿用 `EffectOrder`。新增入口只用于分配
+   本身没有异常端口而初始化吸收了暂存点的字面量。有原始异常端口的分配
+   继续由现有路径处理。早期试验扩展到这类分配时改变了三条旧记录的产物，
+   收回该扩展后逐字节一致。非一致快照仍需能够表达阶段间原生自有元素写入
+   的源码表示，普通索引赋值会改变原型 setter 行为。
+
+- 前 2,000 条为 1,990 条完整、9 条仅结构、1 条部分输出。只有第 1,997 条
+  改变状态，5,970 份既有源码与位置产物逐字节一致，39 份 mjs 通过语法
+  检查。定向运行耗时 122.83 秒，峰值 RSS 为 266,387,456 字节。
+- 固定实编译套件 49/49。定向 CTest 20/22，`literal_arm_view_test` 和
+  `literal_plan_test` 在 `d673fb75` 同一断言失败。模块字面量回归增加了
+  分配前读旧快照、初始化中读新快照的 TDZ 检查。证据位于
+  `build/review/bundle2h-native-module/` 的 `final-snapshot-2000-comparison.json`、
+  `final-native-matrix.jsonl`、`literal-catch-final.log`、`scale-catch.log`、
+  `final-native-catch-ctest.log`、`baseline-native-tests.log` 和 `scoped-compiled-sources.log`。
+- 第 2,001–2,050 条定向导出为 47 条完整、3 条拒绝。按顺序下一条为
+  第 2,006 条 `NativeComponent/index`，实体 4999636，方法 5000010。
+  PC 358 读取最终调用的成员，PC 477 才调用。中间有第二个属性读取和两个
+  列入选择计划的实参分支。32 组单独和嵌套调用的 SDK 对照均完整，尚未复现
+  真实方法中使成员读取成为独立根的条件。证据见
+  `build/review/native-component/` 的 `method-5000010-isa.txt`、
+  `trace-big.log` 和 `repro.jsonl`。
