@@ -231,6 +231,17 @@ class OperandSelections {
       input = *users.first;
     }
   }
+  bool RetainedBeforeReference(const SelectionRegion& region, OpId consumer) {
+    const auto& operation = graph_.ops[consumer.value];
+    if (!std::holds_alternative<ValueInvoke>(operation.operation) ||
+        !HasRetainedEvaluationValue(graph_, plan_, region.merged)) return false;
+    const auto callee = ResolveEvaluationOperand(plan_, graph_.uses[operation.first_use.value].operand);
+    const auto* value = std::get_if<ValueId>(&callee);
+    const auto* read = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
+    if (!read) return false;
+    const auto& at = graph_.ops[read->op.value];
+    return ValueAvailableAt(graph_, Availability(), region.merged, at.block, at.order);
+  }
   std::optional<OperandSelection> Operand(const SelectionRegion& region, std::size_t index) {
     if (region.parent || !region.complete_phi) return {};
     const auto& users = uses_[region.merged.value];
@@ -311,20 +322,8 @@ class OperandSelections {
     }
     const bool member_argument = use.role == OperandRole::kArgument &&
         std::holds_alternative<ValueInvoke>(operation.operation);
-    if (member_argument) {
-      const auto callee = ResolveEvaluationOperand(plan_, graph_.uses[operation.first_use.value].operand);
-      const auto* value = std::get_if<ValueId>(&callee);
-      const auto* read = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
-      if (read) {
-        const auto& at = graph_.ops[read->op.value];
-        // A selection already computed before the callee is a retained input,
-        // not part of the call's argument-evaluation interval. Keep its binding
-        // at the original join; otherwise operand order could pull it across a
-        // getter or make it invalidate the later, independently owned arguments.
-        if (ValueAvailableAt(graph_, Availability(),
-                             region.merged, at.block, at.order)) return {};
-      }
-    }
+    // A selected value saved before the callee remains an original binding.
+    if (member_argument && RetainedBeforeReference(region, *consumer)) return {};
     if (!member_argument && !PhaseCorridors::ConsumesOperands(operation.operation)) {
       Refuse(*consumer, CallRouteGate::kConsumerShape); return {};
     }
@@ -397,7 +396,19 @@ class OperandSelections {
       budget_.Step(); auto& group = groups[i];
       group.parent = branches[roots_[operands[group.first].consumer.value].value];
       if (group.parent) {
-        group.sibling = groups[*group.parent].child; groups[*group.parent].child = i;
+        auto& parent = groups[*group.parent];
+        const auto consumer = operands[parent.first].consumer;
+        // A later predicate can read a selection already saved before the
+        // enclosing Reference. Its original phi owns the earlier effects
+        // and catches. Only dependent evaluations inside the interval must
+        // publish together.
+        if (std::all_of(operands.begin() + group.first, operands.begin() + group.end, [&](const auto& item) {
+              budget_.Step(); return RetainedBeforeReference(regions[item.region], consumer);
+            })) {
+          group.parent.reset();
+          continue;
+        }
+        group.sibling = parent.child; parent.child = i;
       } else queue[finish++] = i;
     }
     if (!calls.empty()) {
