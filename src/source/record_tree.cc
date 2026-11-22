@@ -855,7 +855,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           omission_step(); grow_omissions(omitted_members);
           OmittedClassMember item{definition.creation.target, gap.root, gap.method,
               std::visit([](const auto& proof) -> decltype(OmittedClassMember::cause) {
-                if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedControlFailure>) return proof.input_gap->cause.kind;
+                if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedControlFailure>) {
+                  if (proof.input_gap) return proof.input_gap->cause.kind;
+                  return std::get<ExceptionControlRegionFailure>(proof.cause).kind;
+                }
                 else return proof.kind;
               }, gap.failure),
               gap.Pc(), gap.working_pc, gap.parent, gap.creation_pc, {}, {}};
