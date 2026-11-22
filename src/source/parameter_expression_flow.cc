@@ -241,8 +241,11 @@ struct Check {
                                 q.Step();
                                 return a.parameter < p;
                               });
-        Need(e.operation == d.comparison || e.operation == d.branch ||
-             e.operation == d.undefined);
+        if (d.IsCellCommit(e.operation)) {
+          port.stage = ParameterEventStage::kCellCommit;
+          port.before = p.missing;
+          port.commit = p.initialized;
+        } else Need(d.IsTest(e.operation));
       }
       events[event++] = port;
     }

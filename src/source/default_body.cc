@@ -466,12 +466,21 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     body.length_ = length;
     const auto& cert = body.Expressions()->Evidence();
     std::vector<std::optional<OpId>> guards;
+    std::vector<std::uint8_t> cell_tests;
+    if (!cert.cell_reads.empty()) {
+      q.Array(cell_tests, original.ops.size());
+      for (const auto& d : cert.defaults) { q.Step(); if (d.cell) cell_tests[d.cell->test.value] = 1; }
+    }
+    const auto capture_load = [&](OpId id) {
+      return std::holds_alternative<ValueLexicalLoad>(original.ops[id.value].operation) &&
+          (cell_tests.empty() || (!cell_tests[id.value] && !cert.cell_reads[id.value]));
+    };
     q.Array(guards, original.values.size());
     std::size_t count = 0;
     for (const auto& e : cert.events) {
       q.Step();
       const auto& op = original.ops[e.operation.value];
-      if (std::holds_alternative<ValueLexicalLoad>(op.operation)) ++count;
+      if (capture_load(e.operation)) ++count;
       if (std::holds_alternative<ValueGuard>(op.operation)) {
         const auto* value =
             std::get_if<ValueId>(&original.uses[op.first_use.value].operand);
@@ -507,7 +516,7 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
         q.Step();
         const auto& op = original.ops[e.operation.value];
         const auto* load = std::get_if<ValueLexicalLoad>(&op.operation);
-        if (!load) continue;
+        if (!capture_load(e.operation)) continue;
         Require(cells.operations[e.operation.value].has_value());
         const auto* incoming = std::get_if<IncomingCell>(
             &cells.cells[cells.operations[e.operation.value]->value].storage);
@@ -543,6 +552,7 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
     clone(input->certificate.defaults, cert.defaults);
     clone(input->certificate.events, cert.events);
     clone(input->certificate.exceptions, cert.exceptions);
+    clone(input->certificate.cell_reads, cert.cell_reads);
     body.expression_input_ = std::move(input);
     body.allocated_bytes_ += q.Bytes();
     body.work_ += q.Work();

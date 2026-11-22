@@ -13,6 +13,7 @@ struct Discovery {
   const ValueProgram& g;
   const ParameterPlan& p;
   TreeCheckBudget q;
+  const CellPlan* cells;
   std::vector<std::uint32_t> pred, arm_generation;
   std::vector<std::uint8_t> seen;
   std::vector<std::optional<UseId>> phi_heads, phi_next;
@@ -40,15 +41,18 @@ struct Discovery {
       const auto& block = g.blocks[header.value];
       for (std::uint32_t n = 0; n < block.op_count; ++n) {
         q.Step();
-        if (header.value == 0 && block.first_op.value + n < prefix_end) continue;
-        const auto& op = g.ops[block.first_op.value + n];
+        const OpId id{block.first_op.value + n};
+        if ((header.value == 0 && id.value < prefix_end) ||
+            (cells && entry.value == 0 && ParameterEnvironmentOperation(g, id, p.formals.size()))) continue;
+        const auto& op = g.ops[id.value];
         if (op.life != ValueLife::kLive ||
             std::holds_alternative<ValueNop>(op.operation))
           continue;
         if (!std::holds_alternative<ValueCopy>(op.operation) &&
             !std::holds_alternative<ValueBinary>(op.operation) &&
             !std::holds_alternative<ValueJump>(op.operation) &&
-            !std::holds_alternative<ValueBranch>(op.operation))
+            !std::holds_alternative<ValueBranch>(op.operation) &&
+            !(cells && std::holds_alternative<ValueLexicalLoad>(op.operation)))
           return {};
         branch = &op;
       }
@@ -89,6 +93,22 @@ struct Discovery {
                                              : is_undefined(rhs) ? &lhs
                                                                  : nullptr);
     if (!value || value->value >= g.values.size()) return {};
+    std::optional<CellId> target;
+    std::optional<DefaultCellStorage> storage;
+    if (cells) {
+      const auto* load = std::get_if<OpResult>(&g.values[value->value].origin);
+      if (load && cells->operations[load->op.value] &&
+          std::holds_alternative<ValueLexicalLoad>(g.ops[load->op.value].operation)) {
+        target = cells->operations[load->op.value];
+        const auto& cell = cells->cells[target->value];
+        if (!cell.count || !std::holds_alternative<AllocatedCell>(cell.storage)) return {};
+        const auto& first = cells->accesses[cell.first];
+        if (first.kind != CellAccessKind::kStore || g.ops[first.operation.value].use_count != 1) return {};
+        value = std::get_if<ValueId>(&Operand(g.ops[first.operation.value], 0));
+        if (!value || value->value >= g.values.size()) return {};
+        storage = DefaultCellStorage{first.operation, load->op, {}};
+      }
+    }
     const auto* origin =
         std::get_if<EntryDefinition>(&g.values[value->value].origin);
     const auto* parameter =
@@ -109,7 +129,7 @@ struct Discovery {
       return {};
     auto at = arm;
     std::optional<EdgeId> merge;
-    std::optional<OpId> last_result;
+    std::optional<OpId> last_result, commit;
     while (at != join) {
       q.Step();
       if (at.value >= g.blocks.size() || seen[at.value] || pred[at.value] != 1)
@@ -123,11 +143,16 @@ struct Discovery {
         const auto id = OpId{current.first_op.value + n};
         const auto& op = g.ops[id.value];
         if (op.life == ValueLife::kLive && op.result) last_result = id;
+        if (target && cells->operations[id.value] == target &&
+            std::holds_alternative<ValueLexicalStore>(op.operation)) {
+          if (commit || op.use_count != 1) return {};
+          commit = id;
+        }
       }
       merge = current.first_edge;
       at = g.edges[merge->value].target;
     }
-    if (!merge) return {};
+    if (!merge || (storage && !commit)) return {};
     const auto compare =
                    OpId{static_cast<std::uint32_t>(comparison - g.ops.data())},
                test = OpId{static_cast<std::uint32_t>(branch - g.ops.data())};
@@ -155,7 +180,9 @@ struct Discovery {
         }
       }
     if (merged && !fallback) return {};
-    ValueOperand result = merged ? g.uses[fallback->value].operand
+    if (storage && merged) return {};
+    ValueOperand result = storage ? Operand(g.ops[commit->value], 0)
+                          : merged ? g.uses[fallback->value].operand
                           : last_result
                               ? ValueOperand{*g.ops[last_result->value].result}
                               : ValueOperand{SpecialValue::kUndefined};
@@ -181,11 +208,17 @@ struct Discovery {
         {}};
     if (!local) candidate.input = fallback;
     candidate.prologue = entry;
+    if (storage) {
+      storage->commit = *commit;
+      candidate.cell = storage;
+    }
     return candidate;
   }
   DefaultCandidates Run(std::uint32_t length) {
     Need(p.revision == g.revision && p.cfg_revision == g.cfg_revision,
          E::kRevision);
+    Need(!cells || (cells->revision == g.revision && cells->cfg_revision == g.cfg_revision &&
+                    cells->operations.size() == g.ops.size()), E::kRevision);
     q.Array(pred, g.blocks.size());
     q.Array(seen, g.blocks.size());
     q.Array(arm_generation, g.blocks.size());
@@ -238,9 +271,9 @@ struct Discovery {
 std::variant<DefaultCandidates, DefaultCandidateError>
 FindParameterExpressionCandidates(const analysis::ValueProgram& g,
                                   const ParameterPlan& p, std::uint32_t length,
-                                  analysis::SemanticBudget b) {
+                                  analysis::SemanticBudget b, const CellPlan* cells) {
   try {
-    return Discovery{g, p, TreeCheckBudget{b}}.Run(length);
+    return Discovery{g, p, TreeCheckBudget{b}, cells}.Run(length);
   } catch (ParameterExpressionFailure e) {
     return e.kind == E::kRevision ? DefaultCandidateError::kRevision
                                   : DefaultCandidateError::kInvalidGraph;
@@ -252,8 +285,19 @@ FindParameterExpressionCandidates(const analysis::ValueProgram& g,
     return DefaultCandidateError::kResourceLimit;
   }
 }
-std::uint32_t ParameterEnvironmentPrefixEnd(const ValueProgram& g,
-                                            std::uint32_t length) {
+bool ParameterEnvironmentOperation(const ValueProgram& g, OpId id, std::uint32_t formals) {
+  const auto& op = g.ops[id.value];
+  if (op.life != ValueLife::kLive) return false;
+  if (std::holds_alternative<ValueEnvironmentPush>(op.operation)) return !op.use_count;
+  if (!std::holds_alternative<ValueLexicalStore>(op.operation) || op.use_count != 1 ||
+      op.first_use.value >= g.uses.size()) return false;
+  const auto* stored = std::get_if<ValueId>(&g.uses[op.first_use.value].operand);
+  const auto* entry = stored && stored->value < g.values.size()
+      ? std::get_if<EntryDefinition>(&g.values[stored->value].origin) : nullptr;
+  const auto* parameter = entry ? std::get_if<ParameterEntry>(entry) : nullptr;
+  return entry && !std::holds_alternative<UnknownEntry>(*entry) && (!parameter || parameter->index < formals);
+}
+std::uint32_t ParameterEnvironmentPrefixEnd(const ValueProgram& g, std::uint32_t length) {
   if (g.blocks.empty()) return 0;
   const auto& block = g.blocks[0];
   auto end = block.first_op.value;
@@ -264,17 +308,7 @@ std::uint32_t ParameterEnvironmentPrefixEnd(const ValueProgram& g,
     if (op.life != ValueLife::kLive || std::holds_alternative<ValueNop>(op.operation)) {
       continue;
     }
-    bool prologue = std::holds_alternative<ValueEnvironmentPush>(op.operation) && !op.use_count;
-    if (std::holds_alternative<ValueLexicalStore>(op.operation) && op.use_count == 1 &&
-        op.first_use.value < g.uses.size()) {
-      const auto* stored = std::get_if<ValueId>(&g.uses[op.first_use.value].operand);
-      const auto* entry = stored && stored->value < g.values.size()
-          ? std::get_if<EntryDefinition>(&g.values[stored->value].origin) : nullptr;
-      const auto* parameter = entry ? std::get_if<ParameterEntry>(entry) : nullptr;
-      prologue = entry && !std::holds_alternative<UnknownEntry>(*entry) &&
-          (!parameter || parameter->index < length);
-    }
-    if (!prologue) break;
+    if (!ParameterEnvironmentOperation(g, OpId{id}, length)) break;
     end = id + 1;
   }
   return end;

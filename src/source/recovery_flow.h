@@ -87,7 +87,7 @@ struct FlowEnumeration {
 };
 // Commits are path qualified; only initialized commits define the formal in
 // the residual. The raw argument value has no fabricated source ExprId.
-enum class ParameterEventStage : std::uint8_t { kTest, kInitializer, kGuard };
+enum class ParameterEventStage : std::uint8_t { kTest, kInitializer, kGuard, kCellCommit };
 enum class ParameterExceptionPort : std::uint8_t {
   kNone,
   kCaller,

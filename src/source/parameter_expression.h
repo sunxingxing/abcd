@@ -29,6 +29,10 @@ struct ParameterExpressionCertificate {
   std::vector<DefaultCandidate> defaults;
   std::vector<DefaultOpPlacement> events;
   std::vector<analysis::ValueExceptionalExit> exceptions;
+  // Original lexical read -> private entry binding, indexed by operation
+  // when a default uses the allocated-cell protocol. Incoming cells keep
+  // their ordinary capture binding and have no entry here.
+  std::vector<std::optional<analysis::ValueId>> cell_reads;
 };
 struct ParameterExpressionInput {
   std::shared_ptr<const analysis::ValueProgram> graph;
@@ -53,6 +57,10 @@ struct ParameterRegions {
 // there is none).
 std::uint32_t ParameterEnvironmentPrefixEnd(const analysis::ValueProgram&,
                                             std::uint32_t length);
+// Candidate entry action. For captured formals the verifier separately ties
+// every retained store to the exact allocated cell and initialization proof.
+bool ParameterEnvironmentOperation(const analysis::ValueProgram&, analysis::OpId,
+                                   std::uint32_t formals);
 std::variant<ParameterRegions, ParameterExpressionFailure>
 DeriveParameterRegions(const analysis::ValueProgram&,
                        std::span<const DefaultCandidate>,

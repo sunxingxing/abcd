@@ -4,6 +4,12 @@
 #include "parameter_plan.h"
 
 namespace abcd::source {
+struct CellPlan;
+// A captured formal's original storage protocol. The initial store remains
+// in the residual body, where its operand denotes the initialized formal.
+struct DefaultCellStorage {
+  analysis::OpId initial, test, commit;
+};
 struct DefaultCandidate {
   std::uint32_t parameter;
   analysis::ValueId entry;
@@ -28,6 +34,12 @@ struct DefaultCandidate {
   // A missing-edge initialized-parameter value, with no physical expression op.
   std::optional<analysis::UseId> input;
   std::optional<analysis::WorkBlockId> prologue;
+  std::optional<DefaultCellStorage> cell;
+  bool IsTest(analysis::OpId op) const {
+    return op == comparison || op == branch || op == undefined ||
+        (cell && op == cell->test);
+  }
+  bool IsCellCommit(analysis::OpId op) const { return cell && op == cell->commit; }
 };
 // A nonliteral boundary, not a migrated default. Captured-cell scope, guard,
 // initializer environment and source ownership still need separate proof.
@@ -61,6 +73,7 @@ FindDefaultCandidates(const analysis::ValueProgram& graph,
 [[nodiscard]] std::variant<DefaultCandidates, DefaultCandidateError>
 FindParameterExpressionCandidates(const analysis::ValueProgram&,
                                   const ParameterPlan&, std::uint32_t length,
-                                  analysis::SemanticBudget budget = {});
+                                  analysis::SemanticBudget budget = {},
+                                  const CellPlan* cells = nullptr);
 }  // namespace abcd::source
 #endif

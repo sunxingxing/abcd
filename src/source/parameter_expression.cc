@@ -43,6 +43,8 @@ struct Check {
             return OperandRole::kCondition;
           else if constexpr (std::is_same_v<T, ValueGuard>)
             return OperandRole::kGuardValue;
+          else if constexpr (std::is_same_v<T, ValueLexicalStore>)
+            return OperandRole::kStoredValue;
           else if constexpr (std::is_same_v<T, ValueInvoke>)
             return n == 0 ? OperandRole::kCallee
                  : n == 1 && kind.receiver == InvokeReceiver::kExplicit ? OperandRole::kReceiver
@@ -100,7 +102,82 @@ struct Check {
   std::vector<std::uint32_t> pred, uses, guards, exits, ranks;
   std::vector<std::optional<OpId>> guard_ops;
   std::vector<ParameterRegionRole> roles;
-  ParameterExpressionCost Run() {
+  std::optional<CellPlan> cells;
+  std::vector<std::optional<std::uint32_t>> cell_defaults;
+  std::vector<std::uint32_t> region_order;
+  bool EntryOperation(OpId id) {
+    if (region_order.empty() || id.value >= g.ops.size()) return false;
+    const auto block = g.ops[id.value].block;
+    return blocks[block.value] == 0 && roles[block.value] == ParameterRegionRole::kTest &&
+        ParameterEnvironmentOperation(g, id, c.formals);
+  }
+  bool Before(OpId a, OpId b) {
+    const auto& x = g.ops[a.value];
+    const auto& y = g.ops[b.value];
+    return x.block == y.block ? x.order < y.order :
+        region_order[x.block.value] < region_order[y.block.value];
+  }
+  std::optional<CellId> CellAt(OpId op) {
+    Need(cells && op.value < cells->operations.size(), E::kScope);
+    return cells->operations[op.value];
+  }
+  const CellPlan& Cells() {
+    if (cells) return *cells;
+    auto env = BuildValueEnvironments(g, q.Remaining());
+    if (const auto* e = std::get_if<ValueEnvironmentError>(&env)) {
+      Need(*e != ValueEnvironmentError::kResourceLimit, E::kResourceLimit);
+      Need(*e != ValueEnvironmentError::kWorkLimit, E::kWorkLimit);
+      Need(false, E::kScope);
+    }
+    const auto& environments = std::get<ValueEnvironments>(env);
+    q.Admit(environments.allocated_bytes, 1);
+    q.Step(environments.work);
+    auto plan = BuildCellPlan(g, environments, q.Remaining());
+    if (const auto* e = std::get_if<CellError>(&plan)) {
+      Need(*e != CellError::kResourceLimit, E::kResourceLimit);
+      Need(*e != CellError::kWorkLimit, E::kWorkLimit);
+      Need(false, E::kScope);
+    }
+    cells.emplace(std::get<CellPlan>(std::move(plan)));
+    q.Admit(cells->allocated_bytes, 1);
+    q.Step(cells->work);
+    return *cells;
+  }
+  bool Store(OpId id, const ValueOperand& value) {
+    const auto& op = g.ops[id.value];
+    return op.life == ValueLife::kLive && !op.result && op.use_count == 1 &&
+        std::holds_alternative<ValueLexicalStore>(op.operation) &&
+        Equal(Use(op, 0).operand, value) &&
+        op.normal == (LanguageEffect::kLexicalWrite | LanguageEffect::kEnvironmentRead) &&
+        op.before_throw == LanguageEffect::kNone &&
+        op.exceptional == ExceptionalCompletion::kImpossible;
+  }
+  std::optional<ValueId> LocalRead(OpId read, std::uint32_t parameter) {
+    const auto cell = CellAt(read);
+    Need(cell.has_value(), E::kScope);
+    const auto& slot = cells->cells[cell->value];
+    if (std::holds_alternative<IncomingCell>(slot.storage)) return {};
+    Need(!cell_defaults.empty() && slot.count, E::kScope);
+    const auto initial = cells->accesses[slot.first].operation;
+    Need(EntryOperation(initial) && Before(initial, read), E::kScope);
+    const auto& store = g.ops[initial.value];
+    const auto* value = store.use_count == 1 ? std::get_if<ValueId>(&Use(store, 0).operand) : nullptr;
+    Need(value && value->value < g.values.size() && Store(initial, *value), E::kScope);
+    const auto& definition = g.values[value->value];
+    const auto* entry = std::get_if<EntryDefinition>(&definition.origin);
+    Need(entry && definition.domain.IsLanguage(), E::kScope);
+    if (const auto* formal = std::get_if<ParameterEntry>(entry)) {
+      Need(formal->index < parameter && parameters.formals[formal->index].entry == *value, E::kScope);
+      if (entries[value->value])
+        Need(cell_defaults[cell->value] == entries[value->value], E::kScope);
+    } else {
+      Need(std::holds_alternative<ReceiverEntry>(*entry) ||
+           std::holds_alternative<NewTargetEntry>(*entry), E::kScope);
+    }
+    Need(!guards[g.ops[read.value].result->value], E::kScope);
+    return *value;
+  }
+  ParameterExpressionCost Run(std::vector<std::optional<ValueId>>* cell_reads = nullptr) {
     Need(g.phases.empty(), E::kControl);
     Need(parameters.revision == g.revision &&
              parameters.cfg_revision == g.cfg_revision &&
@@ -136,6 +213,21 @@ struct Check {
       blocks[r.block.value] = r.parameter;
       roles[r.block.value] = r.role;
     }
+    const bool has_cell_defaults = std::any_of(c.defaults.begin(), c.defaults.end(), [&](const auto& d) {
+      q.Step(); return d.cell.has_value();
+    });
+    const auto prefix_end = ParameterEnvironmentPrefixEnd(g, c.length);
+    if (has_cell_defaults) {
+      q.Array(cell_defaults, Cells().cells.size());
+      q.Array(region_order, g.blocks.size());
+      for (std::uint32_t i = 0; i < regions.blocks.size(); ++i) {
+        q.Step(); region_order[regions.blocks[i].block.value] = i + 1;
+      }
+      if (cell_reads) q.Array(*cell_reads, g.ops.size());
+      else Need(c.cell_reads.size() == g.ops.size(), E::kScope);
+    } else {
+      Need(c.cell_reads.empty(), E::kScope);
+    }
     std::optional<std::uint32_t> previous;
     for (std::uint32_t i = 0; i < c.defaults.size(); ++i) {
       q.Step();
@@ -164,6 +256,31 @@ struct Check {
       }
       Need(d.comparison.value < g.ops.size() && d.branch.value < g.ops.size() &&
            d.initializer.value < g.ops.size());
+      ValueOperand tested = d.entry;
+      if (d.cell) {
+        const auto storage = *d.cell;
+        Need(!d.merged && !d.input && EntryOperation(storage.initial) &&
+             storage.test.value < g.ops.size() && storage.commit.value < g.ops.size(), E::kScope);
+        const auto cell = CellAt(storage.initial);
+        Need(cell && CellAt(storage.test) == cell && CellAt(storage.commit) == cell &&
+             !cell_defaults[cell->value], E::kScope);
+        const auto& slot = cells->cells[cell->value];
+        Need(std::holds_alternative<AllocatedCell>(slot.storage) && slot.count &&
+             cells->accesses[slot.first].operation == storage.initial &&
+             Store(storage.initial, d.entry) && Store(storage.commit, d.fallback), E::kScope);
+        cell_defaults[cell->value] = i;
+        const auto& load = g.ops[storage.test.value];
+        const auto& commit = g.ops[storage.commit.value];
+        Need(load.life == ValueLife::kLive && load.result && !load.use_count &&
+             std::holds_alternative<ValueLexicalLoad>(load.operation) &&
+             load.normal == (LanguageEffect::kLexicalRead | LanguageEffect::kEnvironmentRead) &&
+             load.before_throw == LanguageEffect::kNone && load.exceptional == ExceptionalCompletion::kImpossible &&
+             blocks[load.block.value] == i && roles[load.block.value] == ParameterRegionRole::kTest &&
+             blocks[commit.block.value] == i && roles[commit.block.value] == ParameterRegionRole::kInitializer &&
+             Before(storage.initial, storage.test),
+             E::kScope);
+        tested = *load.result;
+      }
       const auto& test = g.ops[d.comparison.value];
       const auto& branch = g.ops[d.branch.value];
       const auto* binary = std::get_if<ValueBinary>(&test.operation);
@@ -189,9 +306,9 @@ struct Check {
              E::kControl);
         undefined = *op.result;
       }
-      Need((Equal(Use(test, 0).operand, d.entry) &&
+      Need((Equal(Use(test, 0).operand, tested) &&
             Equal(Use(test, 1).operand, undefined)) ||
-               (Equal(Use(test, 1).operand, d.entry) &&
+               (Equal(Use(test, 1).operand, tested) &&
                 Equal(Use(test, 0).operand, undefined)),
            E::kControl);
       Need(branch.block == d.header && branch.use_count == 1 && b &&
@@ -241,16 +358,29 @@ struct Check {
     // One operation census reconstructs the entire owned set; certificate flags
     // cannot hide an observable prefix or an unrelated arm event.
     std::size_t event = 0;
-    const auto prefix_end = ParameterEnvironmentPrefixEnd(g, c.length);
     for (const auto& r : regions.blocks)
       for (std::uint32_t n = 0; n < g.blocks[r.block.value].op_count; ++n) {
         q.Step();
         const auto i = g.blocks[r.block.value].first_op.value + n;
         const auto& op = g.ops[i];
         if (op.life != ValueLife::kLive ||
-            std::holds_alternative<ValueNop>(op.operation) ||
-            (r.block.value == 0 && i < prefix_end))
+            std::holds_alternative<ValueNop>(op.operation))
           continue;
+        if (EntryOperation(OpId{i})) {
+          if (std::holds_alternative<ValueLexicalStore>(op.operation)) {
+            const auto cell = CellAt(OpId{i});
+            Need(cell.has_value(), E::kScope);
+            const auto& slot = cells->cells[cell->value];
+            const auto value = std::get<ValueId>(Use(op, 0).operand);
+            Need(std::holds_alternative<AllocatedCell>(slot.storage) && slot.count &&
+                 cells->accesses[slot.first].operation == OpId{i} && Store(OpId{i}, value), E::kScope);
+            if (entries[value.value])
+              Need(c.defaults[*entries[value.value]].cell &&
+                   c.defaults[*entries[value.value]].cell->initial == OpId{i}, E::kScope);
+          }
+          continue;
+        }
+        if (!has_cell_defaults && r.block.value == 0 && i < prefix_end) continue;
         const auto owner = *blocks[op.block.value];
         const auto& d = c.defaults[owner];
         failure.parameter = d.parameter;
@@ -261,14 +391,14 @@ struct Check {
         ranks[i] = event++;
         owners[i] = owner;
         if (r.role == ParameterRegionRole::kTest) {
-          Need(d.comparison == OpId{i} || d.branch == OpId{i} ||
-                   d.undefined == OpId{i} ||
+          Need(d.IsTest(OpId{i}) ||
                    (std::holds_alternative<ValueJump>(op.operation) &&
                     op.use_count == 0 && op.normal == LanguageEffect::kNone &&
                     op.exceptional == ExceptionalCompletion::kImpossible),
                E::kOrder);
           continue;
         }
+        if (d.IsCellCommit(OpId{i})) continue;
         if (d.input)
           Need(std::holds_alternative<ValueJump>(op.operation), E::kExpression);
         const bool pure = op.normal == LanguageEffect::kNone &&
@@ -395,6 +525,8 @@ struct Check {
         const auto i = *owners[from->op.value];
         const auto& d = c.defaults[i];
         const auto& producer = g.ops[from->op.value];
+        if (d.cell && from->op == d.cell->test)
+          Need(to && *to == d.comparison, E::kEscape);
         if (own_phi) {
           Need(*merged[phi->value] == i && Equal(u.operand, d.fallback),
                E::kEscape);
@@ -434,7 +566,8 @@ struct Check {
       }
       if (entries[v->value]) {
         const auto i = *entries[v->value];
-        Need((to && c.defaults[i].comparison == *to) ||
+        const auto& d = c.defaults[i];
+        Need((to && (d.cell ? d.cell->initial : d.comparison) == *to) ||
                  (own_phi && *merged[phi->value] == i),
              E::kEscape);
       }
@@ -444,6 +577,10 @@ struct Check {
       Need(phi_inputs[i] == (c.defaults[i].merged ? 3U : 0U), E::kControl);
       const auto& d = c.defaults[i];
       Need(ranks[d.comparison.value] < ranks[d.branch.value], E::kOrder);
+      if (d.cell) {
+        Need(ranks[d.cell->test.value] < ranks[d.comparison.value] &&
+             uses[g.ops[d.cell->test.value].result->value] == 1, E::kOrder);
+      }
       if (d.undefined)
         Need(ranks[d.undefined->value] < ranks[d.comparison.value], E::kOrder);
     }
@@ -458,7 +595,7 @@ struct Check {
       failure.parameter = d.parameter;
       failure.operation = OpId{id};
       Need(uses[op.result->value] ==
-               (d.merged || id != d.initializer.value ? 1U : 0U),
+               (d.merged || d.cell || id != d.initializer.value ? 1U : 0U),
            E::kEscape);
       // Migration must not hide an internal/unproved arithmetic result from
       // the ordinary semantic gate. Binding loads are qualified separately by
@@ -537,6 +674,11 @@ struct Check {
       if (roles[op.block.value] != ParameterRegionRole::kInitializer ||
           std::holds_alternative<ValueJump>(op.operation))
         continue;
+      const auto& d = c.defaults[*owners[e.operation.value]];
+      if (d.cell) {
+        if (d.cell->commit == e.operation) continue;
+        Need(ranks[e.operation.value] < ranks[d.cell->commit.value], E::kOrder);
+      }
       Need(ordered_index < ordered.size() &&
                ordered[ordered_index++] == e.operation,
            E::kOrder);
@@ -554,36 +696,28 @@ struct Check {
                  guards[op.result->value] == 1,
              E::kScope);
     }
+    std::size_t local_reads = 0;
     if (lexical) {
-      auto env = BuildValueEnvironments(g, q.Remaining());
-      if (const auto* e = std::get_if<ValueEnvironmentError>(&env)) {
-        Need(*e != ValueEnvironmentError::kResourceLimit, E::kResourceLimit);
-        Need(*e != ValueEnvironmentError::kWorkLimit, E::kWorkLimit);
-        Need(false, E::kScope);
-      }
-      const auto& environments = std::get<ValueEnvironments>(env);
-      q.Admit(environments.allocated_bytes, 1);
-      q.Step(environments.work);
-      auto plan = BuildCellPlan(g, environments, q.Remaining());
-      if (const auto* e = std::get_if<CellError>(&plan)) {
-        Need(*e != CellError::kResourceLimit, E::kResourceLimit);
-        Need(*e != CellError::kWorkLimit, E::kWorkLimit);
-        Need(false, E::kScope);
-      }
-      const auto& cells = std::get<CellPlan>(plan);
-      q.Admit(cells.allocated_bytes, 1);
-      q.Step(cells.work);
+      Cells();
       for (const auto& e : c.events) {
         q.Step();
-        if (std::holds_alternative<ValueLexicalLoad>(
-                g.ops[e.operation.value].operation)) {
-          Need(cells.operations[e.operation.value] &&
-                   std::holds_alternative<IncomingCell>(
-                       cells.cells[cells.operations[e.operation.value]->value]
-                           .storage),
-               E::kScope);
+        const auto& op = g.ops[e.operation.value];
+        if (roles[op.block.value] == ParameterRegionRole::kInitializer &&
+            std::holds_alternative<ValueLexicalLoad>(op.operation)) {
+          failure.operation = e.operation; failure.parameter = e.parameter;
+          const auto value = LocalRead(e.operation, e.parameter);
+          if (!has_cell_defaults) Need(!value, E::kScope);
+          else if (cell_reads) (*cell_reads)[e.operation.value] = value;
+          else Need(c.cell_reads[e.operation.value] == value, E::kScope);
+          local_reads += value.has_value();
         }
       }
+    }
+    if (!cell_reads && has_cell_defaults) {
+      for (const auto read : c.cell_reads) {
+        q.Step(); if (read) { Need(local_reads != 0, E::kScope); --local_reads; }
+      }
+      Need(!local_reads, E::kScope);
     }
     std::size_t exception = 0;
     for (const auto& e : g.exceptional_exits) {
@@ -657,11 +791,15 @@ ParameterExpressionProof::Build(const ValueProgram& g,
     std::vector<std::uint8_t> moved;
     q.Array(moved, g.ops.size());
     // The environment prologue stays in the residual body (never an event).
+    const bool has_cells = std::any_of(candidates.values.begin(), candidates.values.end(),
+        [&](const auto& d) { q.Step(); return d.cell.has_value(); });
     const auto prefix_end = ParameterEnvironmentPrefixEnd(g, length);
     const auto event_op = [&](const ParameterRegionBlock& r, std::uint32_t i) {
       const auto& op = g.ops[i];
       return op.life == ValueLife::kLive && !std::holds_alternative<ValueNop>(op.operation) &&
-          !(r.block.value == 0 && i < prefix_end);
+          !(has_cells ? (r.parameter == 0 && r.role == ParameterRegionRole::kTest &&
+                         ParameterEnvironmentOperation(g, OpId{i}, parameters.formals.size()))
+                     : (r.block.value == 0 && i < prefix_end));
     };
     std::size_t count = 0;
     for (const auto& r : regions.blocks)
@@ -693,14 +831,14 @@ ParameterExpressionProof::Build(const ValueProgram& g,
       if (moved[e.op.value]) p.evidence_.exceptions[count++] = e;
     }
 
-    auto checked =
-        VerifyParameterExpressions(g, parameters, p.evidence_, q.Remaining());
-    if (auto* e = std::get_if<ParameterExpressionFailure>(&checked)) return *e;
-    auto cost = std::get<ParameterExpressionCost>(checked);
+    const auto cost = Check{g, parameters, p.evidence_, TreeCheckBudget{q.Remaining()}}
+        .Run(&p.evidence_.cell_reads);
     q.Admit(cost.allocated_bytes, 1);
     q.Step(cost.work);
     p.cost_ = {q.Bytes(), q.Work()};
     return p;
+  } catch (ParameterExpressionFailure e) {
+    return e;
   } catch (TreeStructureError e) {
     return ParameterExpressionFailure{e == TreeStructureError::kWorkLimit
                                           ? E::kWorkLimit
