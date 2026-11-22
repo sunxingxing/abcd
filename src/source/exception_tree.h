@@ -66,6 +66,9 @@ inline std::optional<TreeOrigin> RegionTransferOrigin(const ControlPlan& plan,
     if (!exceptions) return BlockExitOrigin{*terminal};
     if (terminal->value >= exceptions->control.units.size()) return {};
     const auto& unit = exceptions->control.units[terminal->value];
+    // An entire try can complete into an enclosing forward label just like
+    // one of its exit ports. Neither terminal owns an additional VM edge.
+    if (const auto* wrapper = std::get_if<TryControlUnit>(&unit)) return TryOrigin{wrapper->region};
     if (const auto* exit = std::get_if<TryExitUnit>(&unit)) return TryOrigin{exit->region};
     if (const auto* phase = std::get_if<PhaseControlUnit>(&unit)) return BlockExitOrigin{phase->block};
     return {};
