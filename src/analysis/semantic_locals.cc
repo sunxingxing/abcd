@@ -343,21 +343,7 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
           plan.initializations.push_back({store.cell, store.instruction, b, scope.begin, scope.end});
       }
     }
-    if (acyclic || !plan.initializations.empty()) {
-      std::sort(plan.initializations.begin(), plan.initializations.end(), [&](const auto& a, const auto& b) {
-        charge(); return std::tuple(a.cell.value, a.begin, a.store.value) < std::tuple(b.cell.value, b.begin, b.store.value);
-      });
-      // Dominator regions nest or are disjoint. Keep each cell's outermost
-      // regions; equal regions retain the earliest in-block store. No address
-      // comparison chooses between different blocks or forwards a cell value.
-      std::size_t kept = 0;
-      for (const auto fact : plan.initializations) {
-        charge();
-        if (kept && plan.initializations[kept - 1].cell.value == fact.cell.value && fact.begin < plan.initializations[kept - 1].end) continue;
-        plan.initializations[kept++] = fact;
-      }
-      plan.initializations.resize(kept);
-    }
+    if (!cyclic_gap) CompactLocalInitializations(plan.initializations, charge);
     if (acyclic) {
       const auto size = [&](auto& vector, std::size_t n) {
         using T = typename std::decay_t<decltype(vector)>::value_type;

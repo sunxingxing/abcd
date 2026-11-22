@@ -107,6 +107,13 @@ load/guard 这一对。子函数原有的 Language 前提和 guard 消除（`Ini
 本次激活中第一个执行的写入。异常路径（`ExceptionScopeFacts`）对所有 domain 都保持严格初始化。
 `kLanguage` 用法和子函数写入的处理不变。子函数写入的 VM store 不检查 TDZ，所以仍然拒绝。
 
+**普通输入的跨块 Guarded 路径（2026-11-22）**。共享的局部初始化索引
+把每次写入归到支配它的首次写入，保留覆盖数量。捕获校验要求同一个区域
+覆盖该槽的全部写入，并核对分配先于创建和初始化。后续写入按赋值恢复；
+分支各自首次初始化时保留各自的事实。工作 IR 与树独立校验首次写入的
+成功位置、作用域和激活次数。循环和非循环输入使用同一次区域归并，
+查询按 cell 索引完成。
+
 **传递与发射**：
 - `CaptureBinding.deferred` 记录 store。
 - `CaptureCells.deferred` 把它解析为父函数的 `CellId` 和 live store `OpId`，由

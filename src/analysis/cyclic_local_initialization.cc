@@ -1,7 +1,7 @@
 #include "cyclic_local_initialization.h"
+#include "semantic_locals.h"
 #include <algorithm>
 #include <bit>
-#include <tuple>
 namespace abcd::analysis {
 std::variant<std::uint64_t, SemanticProofFailure> ProveCyclicLocalInitialization(
     const SemanticMethod& method, LocalAccessPlan& plan,
@@ -46,16 +46,7 @@ std::variant<std::uint64_t, SemanticProofFailure> ProveCyclicLocalInitialization
     if (scope.begin && dominance->Dominates(a, s) && (a != s || *allocation < store.instruction))
       plan.initializations.push_back({store.cell, store.instruction, s, scope.begin, scope.end});
   }
-  std::sort(plan.initializations.begin(), plan.initializations.end(), [&](const auto& a, const auto& b) {
-    step(); return std::tuple(a.cell.value, a.begin, a.store.value) < std::tuple(b.cell.value, b.begin, b.store.value);
-  });
-  std::size_t kept = 0;
-  for (const auto fact : plan.initializations) {
-    step();
-    if (kept && plan.initializations[kept-1].cell.value == fact.cell.value && fact.begin < plan.initializations[kept-1].end) continue;
-    plan.initializations[kept++] = fact;
-  }
-  plan.initializations.resize(kept);
+  CompactLocalInitializations(plan.initializations, step);
   for (const auto& access : plan.accesses) {
     step(); if (access.kind != LocalAccessKind::kLoad) continue;
     const auto allocation = allocations[plan.cells[access.cell.value].environment.value];

@@ -71,5 +71,64 @@ void Run(unsigned count,bool copy,bool loop=false){
  test::Check(std::holds_alternative<CaptureFailure>(BuildCapturePlan(unknown,input.creation,creation,uses)));
  std::cout<<"activation blocks="<<(loop?1:count)<<" uses="<<count<<" copy="<<copy<<" loop="<<loop<<" exact="<<plan.allocated_bytes<<'/'<<plan.work<<'\n';
 }
+
+void MultipleStores(bool disjoint) {
+  // Both variants capture before initialization. In the first, the first
+  // store follows the conditional and dominates the later update. In the
+  // second, either arm can initialize the same cell.
+  std::vector<std::uint8_t> code;
+  const auto emit = [&](abc::Opcode opcode, std::initializer_list<std::uint8_t> operands = {}) {
+    code.push_back(static_cast<std::uint8_t>(opcode));
+    code.insert(code.end(), operands);
+  };
+  const auto store = [&] {
+    emit(abc::Opcode::kLDUNDEFINED);
+    emit(abc::Opcode::kSTLEXVAR_IMM4_IMM4,{0});
+  };
+  const auto bind = [&](std::size_t branch) {
+    code[branch + 1] = static_cast<std::uint8_t>(code.size() - branch);
+  };
+  emit(abc::Opcode::kNEWLEXENV_IMM8,{1});
+  emit(abc::Opcode::kDEFINEFUNC_IMM8_ID16_IMM8,{0,0,0,0});
+  emit(abc::Opcode::kLDA_V8,{0});
+  const auto alternate=code.size();
+  emit(abc::Opcode::kJEQZ_IMM8,{0});
+  if (disjoint) store();
+  else emit(abc::Opcode::kDEBUGGER);
+  const auto join=code.size();
+  emit(abc::Opcode::kJMP_IMM8,{0});
+  bind(alternate);
+  if (disjoint) store();
+  bind(join);
+  if (!disjoint) {
+    store();
+    const auto update=code.size();
+    emit(abc::Opcode::kJMP_IMM8,{0});
+    bind(update);
+    store();
+  }
+  emit(abc::Opcode::kRETURNUNDEFINED);
+  auto body=test::Body(code);
+  auto method=std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,3));
+  auto proof=std::get<SemanticProof>(VerifySemanticSource(body,method,3,0,{}, {}, {},ClosureWrites::kLanguage));
+  const auto creation=InstructionId{1};
+  const CreationBinding binding{method.instructions[creation.value].pc,
+      std::get<FunctionCreation>(method.instructions[creation.value].operation),
+      {{0},{}},OrdinaryCapture{EnvironmentId{0}}};
+  const CaptureUse use{{{0},{0}},CaptureDomain::kGuarded};
+  const ScopeFacts scope(method,proof);
+  const auto result=BuildCapturePlan(scope,creation,binding,{&use,1});
+  if (disjoint) {
+    test::Check(std::get<CaptureFailure>(result).cause==decltype(CaptureFailure::cause){ScopeError::kInitialization});
+    return;
+  }
+  test::Check(std::holds_alternative<CapturePlan>(result));
+  const auto& plan=std::get<CapturePlan>(result);
+  test::Check(proof.locals.stores.size()==2 &&
+      plan.bindings.front().deferred==proof.locals.stores.front().instruction);
+  auto forged=plan;
+  forged.bindings.front().deferred=proof.locals.stores.back().instruction;
+  test::Check(std::get<CaptureFailure>(VerifyCapturePlan(scope,creation,binding,{&use,1},forged))==CaptureError::kBinding);
 }
-int main(){for(unsigned n:{1U,200U,201U,400U,800U}){Run(n,false);Run(n,true);}Run(1,false,true);Make(1,false,false,true);}
+}
+int main(){for(unsigned n:{1U,200U,201U,400U,800U}){Run(n,false);Run(n,true);}Run(1,false,true);Make(1,false,false,true);MultipleStores(true);MultipleStores(false);}

@@ -64,6 +64,8 @@ struct LocalInitialization {
   BlockId block;
   std::uint32_t begin;
   std::uint32_t end;
+  // All original stores covered by this outermost dominance region.
+  std::uint32_t covered_stores = 1;
 };
 struct CaptureGuard {
   LocalCellId cell;
