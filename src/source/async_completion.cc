@@ -18,6 +18,8 @@
 #include "abcd/analysis/register_effect.h"
 #include "abcd/analysis/semantic_ir.h"
 #include "async_handlers.h"
+#include "method_timing.h"
+#include "register_copy_facts.h"
 
 namespace abcd::source {
 namespace {
@@ -744,40 +746,31 @@ std::optional<Normalized> DropEmptyTries(const abc::MethodBody& body) {
   }
   return Rebuild(trimmed, removed, {}, [](abc::BodyInstruction&) { return true; });
 }
-// A for-of keeps its close state in handler registers and re-copies it before
-// every instruction that can throw, including inside the await protocol. A
-// copy there repeating one made just before the await, with neither register
-// written since, stores the value the register already has.
-std::optional<Normalized> RemoveAwaitSpills(const abc::MethodBody& body, std::uint32_t registers) {
+// Only sites that can disrupt the existing protocol reader are candidates.
+// Their erasure depends solely on the all-path register equality proof, not
+// on adjacency to the await, spill slots, or the enclosing source construct.
+std::optional<Normalized> RemoveAwaitSpills(const abc::MethodBody& body, abc::ProfileId profile,
+                                           std::uint32_t registers, std::size_t bytes) {
   const auto& sites = body.instructions;
-  std::vector<std::uint8_t> removed(sites.size());
+  if (sites.size() > bytes) return std::nullopt;
+  std::vector<std::uint8_t> selected(sites.size());
+  if (selected.capacity() > bytes) return std::nullopt;
   bool any = false;
+  std::size_t remaining = 0;
   for (std::size_t i = 0; i < sites.size(); ++i) {
+    MethodTiming::Poll();
     const auto lifted = analysis::LiftCoroutineInstruction(sites[i].decoded, registers);
     const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&lifted);
-    if (!transfer || transfer->kind != analysis::CoroutineTransferKind::kAwait) continue;
-    std::vector<std::pair<abc::RegisterId, abc::RegisterId>> held;
-    for (auto back = i; back-- > 0;) {
-      const auto move = RegisterMove(sites[back], registers);
-      if (!move) break;
-      held.push_back(*move);
-    }
-    std::size_t steps = 0;
-    for (auto at = i + 1; at < sites.size() && steps + 1 < analysis::kAwaitProtocolInstructions && !held.empty(); ++at) {
-      if (const auto move = RegisterMove(sites[at], registers);
-          move && std::find(held.begin(), held.end(), *move) != held.end()) {
-        removed[at] = 1; any = true; continue;
-      }
-      ++steps;
-      const auto effect = analysis::LiftRegisterEffect(sites[at].decoded, registers);
-      const auto* known = std::get_if<analysis::RegisterEffect>(&effect);
-      if (!known) break;
-      if (known->write)
-        if (const auto* written = std::get_if<abc::RegisterId>(&*known->write))
-          std::erase_if(held, [&](const auto& pair) { return pair.first == *written || pair.second == *written; });
-    }
+    if (transfer && transfer->kind == analysis::CoroutineTransferKind::kAwait) {
+      remaining = analysis::kAwaitProtocolInstructions - 1;
+    } else if (remaining && RegisterMove(sites[i], registers)) {
+      selected[i] = 1; any = true;
+    } else if (remaining) --remaining;
   }
   if (!any) return std::nullopt;
+  const auto removed = ProveRedundantRegisterCopies(body, profile, registers, selected,
+                                                     bytes - selected.capacity());
+  if (std::ranges::none_of(removed, [](auto copy) { return copy != 0; })) return std::nullopt;
   return Rebuild(body, removed, {}, [](abc::BodyInstruction&) { return true; });
 }
 // Spills between a resolve and its return are dead: nothing after them can
@@ -1106,7 +1099,8 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
         compacted = std::move(promise);
       }
     if (waits)
-      if (auto spills = RemoveAwaitSpills(compacted ? compacted->body : body, frame.registers)) {
+      if (auto spills = RemoveAwaitSpills(compacted ? compacted->body : body, profile,
+                                          frame.registers, bytes - scratch)) {
         if (compacted)
           for (auto& pc : spills->original) {
             const auto& code = compacted->body.instructions;
