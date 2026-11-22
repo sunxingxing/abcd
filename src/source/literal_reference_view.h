@@ -14,7 +14,7 @@ struct LiteralReferenceView {
   std::optional<std::size_t> linear_events;
   bool operator==(const LiteralReferenceView&) const = default;
 };
-enum class LiteralReferenceDomain { kMemberCalls, kEagerArguments };
+enum class LiteralReferenceDomain { kMemberCalls, kEagerArguments, kNativeExpressions };
 // Requires independent LiteralPlan/selection/object verification. Reconstructs
 // the outer forest's effect chain, sole observation, nesting and every catch.
 [[nodiscard]] std::vector<std::optional<LiteralReferenceView>>

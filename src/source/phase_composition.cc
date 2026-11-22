@@ -60,12 +60,15 @@ class Composition {
       budget.Array(saved_, graph.ops.size());
     }
     regions_ = FindPhasedPhiSelections(graph, plan, budget);
-    if (!checked) {
+    if (!checked || transitive) {
       // The transitive pass repairs a retained member Reference across a
       // complete argument tree. The initial pass keeps its original schedule
       // for independent construction expressions.
-      const auto domain = transitive ? LiteralReferenceDomain::kEagerArguments :
-          LiteralReferenceDomain::kMemberCalls;
+      // A checked operand tree may consume independently proved native
+      // literals. Its replay must not depend on the staged forest that will
+      // in turn consume this checked tree.
+      const auto domain = checked ? LiteralReferenceDomain::kNativeExpressions :
+          transitive ? LiteralReferenceDomain::kEagerArguments : LiteralReferenceDomain::kMemberCalls;
       literal_atoms_ = IndexLiteralReferences(graph, plan, budget, &literal_members_, domain);
     }
     const auto roots = IndexPhaseInlineRoots(graph, plan, budget);
@@ -412,7 +415,7 @@ class Composition {
       // An inline Reference may be consumed by a comparison, another
       // operand, or a phi input. Publish its verified execution root where
       // the propagated repair is owned, even when that root is not a call.
-      const bool owns_repair = checked_mode_ ? checked_tree_[i] && repaired_[i] :
+      const bool owns_repair = checked_mode_ ? checked_tree_[i] && (repaired_[i] || CheckedField(id)) :
           (!transitive_ || seed_[i]) && (selection_[i] || (transitive_ && RecoveredReference(id)));
       if (valid_[i] && (fresh_[i] || suffix) && owns_repair && StatementRoot(id)) { roots.push_back(id); continue; }
       Withdraw(id);
@@ -481,7 +484,7 @@ class Composition {
     } else if (reference == ReferenceProof::kEarlierArgument) {
       Require(checked_tree_[root.value]);
     } else {
-      Require(checked_mode_ ? checked_tree_[root.value] && repaired_[root.value] :
+      Require(checked_mode_ ? checked_tree_[root.value] && (repaired_[root.value] || CheckedField(root)) :
           selection_[root.value] != 0 || RecoveredReference(root));
     }
     return nodes_;
@@ -520,6 +523,9 @@ class Composition {
           (i<plan_.literal_fields.members.size() && plan_.literal_fields.members[i]==owner));
       mask[i] = 1;
     }
+  }
+  std::optional<OpId> LiteralOwner(OpId id) const {
+    return id.value < literal_members_.size() ? literal_members_[id.value] : std::nullopt;
   }
   OpEvaluation Proposed(OpId producer) const { return Placement(producer); }
   void Load(std::span<const ResultSavedOperand> operands) {
@@ -609,13 +615,20 @@ class Composition {
     return BeforeResultComposition(plan_, branch.value).kind == EvaluationKind::kLogicalValue &&
         (branch.value >= plan_.phase_children.size() || !plan_.phase_children[branch.value]);
   }
+  bool CheckedField(OpId id) const {
+    // A field may own a checked operand even if its member References
+    // already have a valid callee and receiver. The order/dispatch equations
+    // still prove the complete RHS up to its private definition.
+    return checked_mode_ && transitive_ && IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, id);
+  }
   bool StatementRoot(OpId id) const {
     const auto& op = graph_.ops[id.value];
     const auto& placement = BeforeResultComposition(plan_, id.value);
     return op.life == ValueLife::kLive &&
         (placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kPhiInput ||
-         (placement.kind == EvaluationKind::kInitializer && id.value < plan_.literal_fields.members.size() &&
-          plan_.literal_fields.members[id.value] && IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr,id))) &&
+         (placement.kind == EvaluationKind::kInitializer && (CheckedField(id) ||
+          (id.value < plan_.literal_fields.members.size() && plan_.literal_fields.members[id.value] &&
+           IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr,id))))) &&
         (PhaseCorridors::Expression(op.operation) || PhaseCorridors::ConsumesOperands(op.operation));
   }
   bool RecoveredReference(OpId call) const {
@@ -1114,13 +1127,6 @@ void ComposePhaseExpressions(const ValueProgram& graph, EvaluationPlan& plan, Tr
       HasUnmetReference(graph, plan, budget)) ComposePhasePass(graph, plan, budget, true);
 }
 static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget, bool transitive) {
-  if (plan.flow != EvaluationFlow::kPhased || plan.guarded_reads.empty()) return;
-  bool needed = false;
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); const OpId call{static_cast<std::uint32_t>(i)};
-    if (const auto property = MemberProperty(graph, plan, call)) needed |= !MemberReferenceInline(graph, plan, call, *property);
-  }
-  if (!needed) return; // Stable plans never acquire new names or placements.
   std::vector<std::pair<OpId, UseId>> edges;
   budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
   budget.Admit(edges.capacity() - graph.ops.size(), sizeof(std::pair<OpId, UseId>));
@@ -1163,9 +1169,17 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   plan.checked_compositions = std::move(previous);
 }
 void ComposeCheckedCalls(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
-  ComposeCheckedPass(graph, plan, budget, false);
-  if (plan.flow == EvaluationFlow::kPhased && !plan.guarded_reads.empty() &&
-      HasUnmetReference(graph, plan, budget)) ComposeCheckedPass(graph, plan, budget, true);
+  if (plan.flow != EvaluationFlow::kPhased || plan.guarded_reads.empty()) return;
+  const bool references = HasUnmetReference(graph, plan, budget);
+  if (references) ComposeCheckedPass(graph, plan, budget, false);
+  const bool fields = plan.literals && std::any_of(plan.literals->objects.begin(), plan.literals->objects.end(),
+      [&](const ObjectInit& object) {
+        budget.Step();
+        return object.form == LiteralForm::kStatements &&
+            (plan.logical_objects.empty() || !plan.logical_objects[object.allocation.value]);
+      });
+  if (fields || (references && HasUnmetReference(graph, plan, budget)))
+    ComposeCheckedPass(graph, plan, budget, true);
 }
 std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, const EvaluationPlan& plan,
     TreeCheckBudget& budget) {
@@ -1215,13 +1229,20 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
       Require(!input || input->value < graph.uses.size());
       const auto reference = input && graph.uses[input->value].role == OperandRole::kArgument ?
           ReferenceProof::kEarlierArgument : ReferenceProof::kComplete;
+      const auto literal = proof.LiteralOwner(root);
+      // A regular composition can consume the complete staged literal while
+      // this proof owns its checked RHS. Overlap is justified by the same
+      // verified literal owner, never by a second execution of the subtree.
+      const auto covered = [&](OpId id) { return literal && mask[literal->value] && proof.LiteralOwner(id) == literal; };
       for (const auto node : checked.Verify(root, observations, cut, reference)) {
         budget.Step();
         const auto enclosing = node.value < plan.literal_fields.members.size() ? plan.literal_fields.members[node.value] : std::nullopt;
-        Require(!mask[node.value] || (enclosing && mask[enclosing->value])); mask[node.value] = 1;
+        Require(!mask[node.value] || covered(node) || (enclosing && mask[enclosing->value])); mask[node.value] = 1;
         if (GuardedInput(plan, node)) {
           const auto guard = *GuardedPeer(plan, node);
-          Require(!mask[guard.value] || (enclosing && guard.value < plan.literal_fields.members.size() && plan.literal_fields.members[guard.value] == enclosing)); mask[guard.value] = 1;
+          Require(!mask[guard.value] || covered(guard) ||
+              (enclosing && guard.value < plan.literal_fields.members.size() && plan.literal_fields.members[guard.value] == enclosing));
+          mask[guard.value] = 1;
         }
       }
     }
