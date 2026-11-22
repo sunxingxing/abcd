@@ -68,7 +68,13 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
       exception = ForwardedExceptionRoute{event.acquisition.exceptional_exit, h, f.payload, f.destination};
       acquisitions[loop.acquisition.value] = i;
     }
-    result.loops.push_back({id, decision, body, exception});
+    auto exhausted = g.edges[loop.done_edge.value].kind == FlowEdgeKind::kTaken
+        ? node.arms->taken : node.arms->fallthrough;
+    // A synthetic loop transfer already represents the implicit exhaustion
+    // edge. An owned arm may additionally contain original source actions.
+    if (exhausted && std::holds_alternative<LoopTransfer>(control.skeleton.nodes[exhausted->value].synthetic))
+      exhausted.reset();
+    result.loops.push_back({id, decision, body, exception, true, exhausted});
   }
   for (const auto& node : control.skeleton.nodes) {
     q.Step(); const auto* transfer = std::get_if<LoopTransfer>(&node.synthetic);
@@ -210,7 +216,8 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
           }
         }
       }
-      if (done[edge->value] && !view.loops[*done[edge->value]].exhaustion_only) {
+      if (done[edge->value] && !view.loops[*done[edge->value]].exhaustion_only &&
+          !view.loops[*done[edge->value]].exhaustion) {
         q.witness.acquisition = evaluation.for_in->loops[*done[edge->value]].acquisition;
         q.Require(bundle.schedule.steps.empty(), ForInError::kExit);
       }

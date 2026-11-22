@@ -38,3 +38,21 @@ export function iterator(groups, visit) {
     }
   }
 }
+export function earlySuccess(input, options, skip) {
+  for (const key in input) {
+    if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
+    if (key === 'count' || key === 'space' || key === 'raw' || key === 'empty') return true;
+    switch (key) {
+      case 'text':
+        if (options.text && !skip) return true;
+        break;
+      case 'cdata':
+        if (options.cdata && !skip) return true;
+        break;
+      case 'instruction':
+        if (options.instruction && !skip) return true;
+        break;
+    }
+  }
+  return false;
+}

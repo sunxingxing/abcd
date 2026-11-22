@@ -53,6 +53,28 @@ function observe(fn, input, mode) {
   return events;
 }
 
+function observeEarlySuccess(fn, keys, matching, skip, failure) {
+  const events = [];
+  const marker = new RangeError('marker');
+  const event = name => {
+    events.push(name);
+    if (name === failure) throw marker;
+  };
+  const target = Object.assign(Object.create({ count: true }), Object.fromEntries(keys.map(key => [key, true])));
+  const input = new Proxy(target, {
+    ownKeys(target) { event('acquire'); return Reflect.ownKeys(target); },
+    getOwnPropertyDescriptor(target, key) { event(`key ${key}`); return Reflect.getOwnPropertyDescriptor(target, key); },
+  });
+  const options = {
+    get text() { event('text'); return matching === 'text'; },
+    get cdata() { event('cdata'); return matching === 'cdata'; },
+    get instruction() { event('instruction'); return matching === 'instruction'; },
+  };
+  try { events.push(['return', fn(input, options, skip)]); }
+  catch (error) { events.push(['throw', error.name, error === marker]); }
+  return events;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-enumeration-exhaustion-'));
 try {
   const source = join(directory, 'oracle.mjs');
@@ -72,6 +94,16 @@ try {
       assert.deepEqual(observe(actual[method], input, mode), observe(expected[method], input, mode),
         `O${level} ${method} ${JSON.stringify(input)} ${mode}`);
       ++comparisons;
+    }
+    for (const keys of [[], ['text'], ['cdata', 'instruction'], ['raw', 'text'], ['miss', 'text', 'cdata', 'instruction']]) {
+      for (const matching of [undefined, 'text', 'cdata', 'instruction']) for (const skip of [false, true]) {
+        for (const failure of [undefined, 'acquire', 'key text', 'text', 'cdata', 'instruction']) {
+          const args = [keys, matching, skip, failure];
+          assert.deepEqual(observeEarlySuccess(actual.earlySuccess, ...args), observeEarlySuccess(expected.earlySuccess, ...args),
+            `O${level} earlySuccess ${keys} ${matching} ${skip} ${failure}`);
+          ++comparisons;
+        }
+      }
     }
   }
   console.log(`${comparisons} enumeration exhaustion trace comparisons`);

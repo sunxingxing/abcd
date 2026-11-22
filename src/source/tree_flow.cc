@@ -408,9 +408,24 @@ class FlowCheck {
             Require(enumeration_statements_[i].has_value() && loops_[wrapper->loop.value].has_value(), Error::kControl);
             const auto statement = *enumeration_statements_[i];
             const auto& syntax = std::get<ForInStmt>(tree_.statements[statement.value].statement);
-            Require(child < block.child_count && sequences_.Child(block.first_child + child++) == statement &&
-                enumeration_scopes_[i] == NativeActivation(block.scope), Error::kSequence);
-            if (enumeration_->loops[i].exhaustion_only) edges_->Consume(evaluation_.for_in->loops[i].done_edge, block, child);
+            const auto& placement = enumeration_->loops[i];
+            Require(child < block.child_count && enumeration_scopes_[i] == NativeActivation(block.scope), Error::kSequence);
+            const auto next = sequences_.Child(block.first_child + child++);
+            const auto exhausted = evaluation_.for_in->loops[i].done_edge;
+            if (placement.exhaustion) {
+              const auto& scope = sequences_.Block(next);
+              Require(tree_.statements[next.value].origin == tree_.statements[statement.value].origin &&
+                  tree_.scopes[scope.scope.value].parent == block.scope && scope.child_count &&
+                  sequences_.Child(scope.first_child) == statement, Error::kSequence);
+              flow_.enumerations[i].exhaustion_scope = next;
+              std::uint32_t after = 1;
+              edges_->Consume(exhausted, scope, after);
+              Require(pending < tasks_.size(), Error::kResourceLimit);
+              tasks_[pending++] = {*placement.exhaustion, next, after};
+            } else {
+              Require(next == statement, Error::kSequence);
+              if (placement.exhaustion_only) edges_->Consume(exhausted, block, child);
+            }
             const auto offset = cursor->value - flow_.first_control.value;
             flow_.enumeration_controls[offset] = EnumerationControl::kLoop;
             flow_.controls[offset] = tree_.statements[statement.value].origin; flow_.control_statements[offset] = statement;
@@ -2139,7 +2154,8 @@ class FlowCheck {
       edges_->Stage(id, block, child);
     }
     if (member.role == ForInRole::kDecision && commit) {
-      if (!enumeration_->loops[member.loop].exhaustion_only) {
+      const auto& placement = enumeration_->loops[member.loop];
+      if (!placement.exhaustion_only && !placement.exhaustion) {
         Require(!edges_->HasCopies(event.key.exhausted), Error::kSequence);
         edges_->Consume(event.key.exhausted, block, child);
       }
@@ -2382,6 +2398,8 @@ class FlowCheck {
         auto exit = *target;
         if (iteration_) if (const auto native = iteration_->wrappers[transfer.loop.value])
           exit = IterationBreakTarget(*native,id);
+        if (enumeration_) if (const auto native = enumeration_->wrappers[transfer.loop.value])
+          exit = flow_.enumerations[*native].exhaustion_scope.value_or(exit);
         Require(jump && jump->target == exit, Error::kControl);
         break;
       }

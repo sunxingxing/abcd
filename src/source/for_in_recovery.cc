@@ -64,6 +64,12 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     const auto* syntax=std::get_if<ForInStmt>(&tree.statements[original.statement.value].statement);
     Need(syntax && syntax->binding==ForInBinding::kAssignment && syntax->object==original.object && syntax->key==original.key);
     const auto& p=*flow.enumerations[original.statement.value]; const auto& events=original.original;
+    if (const auto scope = original.exhaustion_scope) {
+      Need(scope->value < tree.statements.size() && scope->value < flow.statement_semantics.size() &&
+          flow.statement_semantics[scope->value] && flow.statement_semantics[original.statement.value] &&
+          flow.statement_semantics[original.statement.value]->parent == scope &&
+          std::holds_alternative<BlockStmt>(tree.statements[scope->value].statement));
+    }
     for (const auto point : {p.acquire_before,p.acquire_commit,p.next_before,p.next_commit,
                             p.done,p.key_write,p.key_commit,p.body,p.exit,p.thrown})
       Need(point.value < flow.events.size());
@@ -160,10 +166,19 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     budget.Step();Need(exit.loop<raw.enumerations.size() && exit.statement.value<tree.statements.size());
     const auto& original=raw.enumerations[exit.loop];const auto& p=*flow.enumerations[original.statement.value];
     const auto& node=tree.statements[exit.statement.value];Need(node.origin==exit.origin);
+    auto target = p.exit;
     if(exit.kind==LoopTransferKind::kContinue) {
       const auto* jump=std::get_if<ContinueStmt>(&node.statement);Need(jump&&jump->target==original.statement);
-    } else {const auto* jump=std::get_if<BreakStmt>(&node.statement);Need(jump&&jump->target==original.statement);}
-    Arc(flow,flow.statements[exit.statement.value],exit.kind==LoopTransferKind::kContinue?p.next_before:p.exit,FlowCompletion::kJump,budget);
+      target = p.next_before;
+    } else {
+      const auto* jump=std::get_if<BreakStmt>(&node.statement);
+      Need(jump && jump->target == original.exhaustion_scope.value_or(original.statement));
+      if (const auto scope = original.exhaustion_scope) {
+        const auto exit = flow.statement_semantics[scope->value]->normal_exit;
+        Need(exit.has_value()); target = *exit;
+      }
+    }
+    Arc(flow,flow.statements[exit.statement.value],target,FlowCompletion::kJump,budget);
   }
   // Universal termination and same-payload forwarding: reverse Kahn over the
   // certified subgraph, checking raw effects and EVERY incoming entry anew.
