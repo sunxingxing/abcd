@@ -74,6 +74,7 @@ std::span<const SelectionRegion> PrefixRegions(PhasePrefixDomain domain,
 }
 class OperandSelections {
  public:
+  enum class Mode { kDiscover, kReplay };
   OperandSelections(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
       std::span<const SelectionRegion> regions)
       : graph_(graph), plan_(plan), budget_(budget), phase_budget_(budget.Remaining()),
@@ -330,7 +331,7 @@ class OperandSelections {
     return OperandSelection{index, *consumer, input, transport};
   }
   std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions,
-      std::span<const std::optional<WorkBlockId>> argument_joins = {}) {
+      std::span<const std::optional<WorkBlockId>> argument_joins = {}, Mode mode = Mode::kDiscover) {
     regions_ = regions; headers_.clear();
     prefix_calls_.clear();
     budget_.Array(selection_branches_, graph_.ops.size());
@@ -344,8 +345,15 @@ class OperandSelections {
     std::vector<OperandSelection> operands;
     budget_.Admit(regions.size(), sizeof(OperandSelection)); operands.reserve(regions.size());
     budget_.Admit(operands.capacity() - regions.size(), sizeof(OperandSelection));
+    std::vector<std::uint8_t> committed;
+    if (mode == Mode::kReplay) committed = IndexCommittedBranches();
     for (std::size_t i = 0; i < regions.size(); ++i) {
-      budget_.Step(); if (auto input = Operand(regions[i], i)) {
+      budget_.Step();
+      // Replay the published placement before grouping dependencies. An
+      // uncommitted operand can change another group's execution owner.
+      // All regions still participate in proving arms, scope and order.
+      if (mode == Mode::kReplay && !committed[regions[i].branch.value]) continue;
+      if (auto input = Operand(regions[i], i)) {
         operands.push_back(*input);
         // A saved selection nests in its guard's tests like a chained test.
         if (input->saved || ChainedTest(regions[i], input->consumer, &graph_.uses[input->input.value])) {
@@ -615,8 +623,7 @@ class OperandSelections {
     // Root predicate snapshots remain before the original branch; only child
     // prefixes are carried inside their original selected arms. Actual source
     // control binding and ExpressionScopes independently prove the same catch.
-    std::vector<std::uint8_t> owned; budget_.Array(owned, graph_.ops.size());
-    for (const auto& entry : plan_.phase_selections) { budget_.Step(); owned[entry.branch.value] = 1; }
+    auto owned = IndexCommittedBranches();
     for (std::size_t i = 0; i < regions.size(); ++i) {
       budget_.Step(); const auto& root = regions[i];
       if (root.parent || !root.complete_phi || owned[root.branch.value]) continue;
@@ -645,6 +652,16 @@ class OperandSelections {
       }
     }
     return selected;
+  }
+  std::vector<std::uint8_t> IndexCommittedBranches() {
+    std::vector<std::uint8_t> committed;
+    budget_.Array(committed, graph_.ops.size());
+    for (const auto& entry : plan_.phase_selections) {
+      budget_.Step();
+      Require(entry.branch.value < committed.size() && !committed[entry.branch.value]);
+      committed[entry.branch.value] = 1;
+    }
+    return committed;
   }
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
       std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input) {
@@ -1466,7 +1483,8 @@ static bool RetainSealedSelections(const EvaluationPlan& plan,
 // only an identical result up to each selection's execution owner, which
 // legitimately moves to the composed root; then adopt those owners.
 bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
-  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return plan.phase_selections.empty();
+  if (plan.phase_selections.empty()) return true;
+  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
   OperandSelections proof(graph, plan, budget, regions);
   std::vector<std::optional<WorkBlockId>> joins;
@@ -1476,7 +1494,7 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     IncludeSealedJoins(plan, joins, budget);
     break;
   }
-  auto operands = proof.CheckAll(regions, joins);
+  auto operands = proof.CheckAll(regions, joins, OperandSelections::Mode::kReplay);
   proof.Account();
   if (!RetainSealedSelections(plan, operands, budget)) return false;
   for (std::size_t i = 0; i < operands.size(); ++i) {
@@ -1523,7 +1541,7 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
     joins[selected.input->value] = selected.composed_join;
   }
   OperandSelections proof(graph, plan, budget, regions);
-  auto expected_operands = proof.CheckAll(regions, joins);
+  auto expected_operands = proof.CheckAll(regions, joins, OperandSelections::Mode::kReplay);
   Require(RetainSealedSelections(plan, expected_operands, budget));
   enum class BranchPlacement : std::uint8_t { kNone, kValue, kArm };
   std::vector<BranchPlacement> branches;
