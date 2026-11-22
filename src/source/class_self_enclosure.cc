@@ -507,38 +507,47 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
       p.bindings.push_back(target.binding);
     }
     tree.capture_requirements.clear();
+    const auto& function = p.initializer_family.members[0].function;
+    const auto* phase = function.Phase();
     if (module_enclosure && !tree.modules.empty()) {
-      const auto& member = p.initializer_family.members[0].function.Normal();
       q.Require(
           module_enclosure->Identity() == tree.identity &&
-              module_enclosure->Context().record() == member.input.Record(),
+              module_enclosure->Context().record() == function.Record(),
           Error::kScope);
-      auto aliases = q.Take<ModuleAliases>(
-          BindModuleAliases(f, h, i, member.input, member.values,
-                            module_enclosure->Context(),
-                            module_enclosure->Owner(), {}, q.left),
-          Error::kScope);
-      q.Admit(aliases.allocated_bytes);
-      q.Step(aliases.work);
-      q.Require(aliases.evaluations.size() == p.evaluation.modules.size() &&
-                    aliases.aliases.size() == tree.modules.size(),
-                Error::kScope);
-      for (std::size_t n = 0; n < aliases.evaluations.size(); ++n) {
-        q.Step();
-        auto& old = p.evaluation.modules[n];
-        const auto& actual = aliases.evaluations[n];
-        q.Require(old.pair == actual.pair && old.read == actual.read &&
-                      old.target.symbol == actual.target.symbol,
+      if (phase) {
+        const auto* aliases = phase->Phases().Modules();
+        q.Require(aliases && aliases->owner == module_enclosure->Owner(), Error::kScope);
+        q.Step(q.Take<std::uint64_t>(
+            VerifyModuleAliasTree(*aliases, p.evaluation, tree, q.left), Error::kScope));
+      } else {
+        const auto& member = function.Normal();
+        auto aliases = q.Take<ModuleAliases>(
+            BindModuleAliases(f, h, i, member.input, member.values,
+                              module_enclosure->Context(),
+                              module_enclosure->Owner(), {}, q.left),
+            Error::kScope);
+        q.Admit(aliases.allocated_bytes);
+        q.Step(aliases.work);
+        q.Require(aliases.evaluations.size() == p.evaluation.modules.size() &&
+                      aliases.aliases.size() == tree.modules.size(),
                   Error::kScope);
-        old.target = actual.target;
+        for (std::size_t n = 0; n < aliases.evaluations.size(); ++n) {
+          q.Step();
+          auto& old = p.evaluation.modules[n];
+          const auto& actual = aliases.evaluations[n];
+          q.Require(old.pair == actual.pair && old.read == actual.read &&
+                        old.target.symbol == actual.target.symbol,
+                    Error::kScope);
+          old.target = actual.target;
+        }
+        for (auto& alias : tree.modules) {
+          q.Step();
+          alias.target.owner = module_enclosure->Owner();
+        }
+        q.Step(q.Take<std::uint64_t>(
+            VerifyModuleAliasTree(aliases, p.evaluation, tree, q.left),
+            Error::kScope));
       }
-      for (auto& alias : tree.modules) {
-        q.Step();
-        alias.target.owner = module_enclosure->Owner();
-      }
-      q.Step(q.Take<std::uint64_t>(
-          VerifyModuleAliasTree(aliases, p.evaluation, tree, q.left),
-          Error::kScope));
     }
 
     q.Require(
@@ -589,7 +598,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     q.failure.location = OperationLocation(
         creator.Graph(), p.initialization.Evidence().call.call,
         creator.Method());
-    const auto& graph = p.initializer_family.members[0].function.Graph();
+    const auto& graph = function.Graph();
     auto constants = q.Take<TreeConstants>(
         ResolveTreeConstants(f, h, i, p.context.Target(), graph, q.left),
         Error::kCorrespondence);
@@ -602,16 +611,32 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
         constants.operations[task.operation.value] = task.tree;
       }
     }
-    auto control = q.Take<ControlPlan>(BuildControlPlan(graph, q.left),
-                                       Error::kCorrespondence);
-    q.Admit(control.allocated_bytes);
-    q.Step(control.work);
+    std::optional<ControlPlan> control;
+    std::optional<ExceptionTreeInput> exceptions;
+    if (phase) {
+      exceptions.emplace(phase->Phases().TreeInput(phase->Body()));
+      if (const auto* aliases = phase->Phases().Modules()) {
+        for (const auto& store : aliases->writes) {
+          q.Step();
+          q.Require(store.operation.value < constants.operations.size(), Error::kCorrespondence);
+          constants.operations[store.operation.value] = store.binding;
+        }
+      }
+    } else {
+      control.emplace(q.Take<ControlPlan>(BuildControlPlan(graph, q.left), Error::kCorrespondence));
+      q.Admit(control->allocated_bytes);
+      q.Step(control->work);
+    }
     auto names = constants.View();
     names.name_count = tree.names.size();
     names.text_count = tree.texts.size();
-    auto semantics = q.Take<TreeSemantics>(
-        VerifyTreeSemantics(graph, control, p.evaluation, tree, names, q.left),
-        Error::kCorrespondence);
+    const auto verify = [&](const FunctionTree& syntax) {
+      return q.Take<TreeSemantics>(
+          exceptions ? VerifyExceptionTreeSemantics(graph, *exceptions, p.evaluation, syntax, names, q.left)
+                     : VerifyTreeSemantics(graph, *control, p.evaluation, syntax, names, q.left),
+          Error::kCorrespondence);
+    };
+    auto semantics = verify(tree);
     q.Admit(semantics.allocated_bytes);
     q.Step(semantics.work);
     if (p.InitializerOwners() == 1) {
@@ -639,9 +664,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
       q.Require(p.family->OwnerCount() == p.InitializerOwners(), Error::kScope);
       if (nested) {
         auto& member = p.family->members[p.family->root.value];
-        auto verified = q.Take<TreeSemantics>(
-            VerifyTreeSemantics(graph, control, p.evaluation, member.tree, names, q.left),
-            Error::kCorrespondence);
+        auto verified = verify(member.tree);
         q.Admit(verified.allocated_bytes);
         q.Step(verified.work);
         member.flow = std::move(verified.flow);

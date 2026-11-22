@@ -34,12 +34,13 @@ inline bool IsReceiverOperand(const analysis::ValueProgram& graph, const analysi
   return producer.life == analysis::ValueLife::kLive && producer.result == *value &&
       std::holds_alternative<analysis::ValueFrameThis>(producer.operation);
 }
-// A direct initialized receiver field is an ordered definition, not a fresh
-// object-literal property. Syntax must preserve DefineOwnProperty semantics.
+// The initialized receiver identity is the same in ordinary and phased IR.
+// The surrounding tree still proves evaluation order, exceptional dispatch
+// and placement in a class field destination.
 inline bool IsReceiverField(const analysis::ValueProgram& graph, const analysis::ValueOp& op,
     std::span<const analysis::ValueId> aliases = {}) {
   const auto* field = std::get_if<analysis::ValueOwnWrite>(&op.operation);
-  if (!graph.phases.empty() || !field || field->kind != analysis::OwnWriteKind::kDefineField ||
+  if (!field || field->kind != analysis::OwnWriteKind::kDefineField ||
       op.use_count != 2 || op.first_use.value >= graph.uses.size()) return false;
   const auto& base = graph.uses[op.first_use.value];
   if (base.role != analysis::OperandRole::kBase) return false;

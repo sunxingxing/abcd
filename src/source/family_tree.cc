@@ -331,7 +331,7 @@ class FamilyTrees {
         Account(std::get<CreatorClassCost>(finished));
       }
       const auto& function = family.members.front().function;
-      Require(!function.Phase() && !family.members.front().incoming && !entry->incoming &&
+      Require((initializer || !function.Phase()) && !family.members.front().incoming && !entry->incoming &&
           entry->tree.owner == family.Owner(FileFamily::kRoot) &&
           entry->tree.identity == function.Identity() && entry->tree.method == function.Method() &&
           entry->record == function.Record(), FamilyTreeError::kContext);
