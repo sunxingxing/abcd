@@ -513,7 +513,6 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       if (reg && reg->value >= frame.locals && std::holds_alternative<MethodEntry>(value.origin))
         entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
     }
-    IdfQuota value_work{quota.Remaining().work};
     // Guarded module facts apply to the certified pair, never the raw load.
     // Preserve its source correspondence below before any evaluation/publication.
     // Local load facts require completed-store dominance. EVERY store is
@@ -521,77 +520,69 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     // about default undefined initialization. Conditional captured loads retain
     // their original occurrences in FilePhasedFunction; each parent must bind
     // them to initialized cells and complete-family writes close that premise.
-    auto values = PhaseResult<ExceptionValueFlow>(
-        ExceptionValueFlow::Build(
-            flow, ssa, entries, value_work, {quota.Remaining().bytes},
-            kSourcePendingExceptions, loads, {}, kSourceCallResults, receiver,
-            kSourceArithmetic,
-            (environments.renewal || completion_retry)
-                ? ExceptionThrowRefinement::kGuardedCatchPayload
-                : ExceptionThrowRefinement::kNone,
-            binding &&
-                    context.Position().value < binding->index.methods.size() &&
-                    binding->index.methods[context.Position().value]
-                            .owner_offset == binding->record.record() &&
-                    binding->record.Attributes(binding->file,
-                                               binding->record.record()) &&
-                    !binding->record.ForOwner(binding->file,
-                                              binding->record.record()) &&
-                    GlobalScripts(context.Identity().contract)
-                ? GlobalReadValues::kLanguage
-                : GlobalReadValues::kUnknown,
-            (environments.renewal || completion_retry) ? flow_owner : nullptr,
-            (environments.renewal || completion_retry) ? ssa_owner : nullptr),
+    const auto globals = binding && context.Position().value < binding->index.methods.size() &&
+        binding->index.methods[context.Position().value].owner_offset == binding->record.record() &&
+        binding->record.Attributes(binding->file, binding->record.record()) &&
+        !binding->record.ForOwner(binding->file, binding->record.record()) && GlobalScripts(context.Identity().contract)
+        ? GlobalReadValues::kLanguage : GlobalReadValues::kUnknown;
+    const auto build_values = [&](ExceptionThrowRefinement refinement, IdfQuota& work) {
+      const bool owner = refinement == ExceptionThrowRefinement::kGuardedCatchPayload;
+      return ExceptionValueFlow::Build(flow, ssa, entries, work, {quota.Remaining().bytes},
+          kSourcePendingExceptions, loads, {}, kSourceCallResults, receiver, kSourceArithmetic,
+          refinement, globals, owner ? flow_owner : nullptr, owner ? ssa_owner : nullptr);
+    };
+    IdfQuota value_work{quota.Remaining().work};
+    auto values = PhaseResult<ExceptionValueFlow>(build_values(environments.renewal || completion_retry
+        ? ExceptionThrowRefinement::kGuardedCatchPayload : ExceptionThrowRefinement::kNone, value_work),
         Error::kValues);
     quota.Admit(values.AllocatedBytes()); quota.Step(value_work.Consumed());
     const auto arguments = frame.extra_arguments ? std::optional{ArgumentFrameFact{frame}} : std::nullopt;
-    auto verified = VerifyExceptionInputs(flow, ssa, environments, values, quota.Remaining().work,
-        arguments ? &*arguments : nullptr, ExceptionInputDomain::kHoleTransport, initialized);
+    const auto verify_inputs = [&] {
+      return VerifyExceptionInputs(flow, ssa, environments, values, quota.Remaining().work,
+          arguments ? &*arguments : nullptr, ExceptionInputDomain::kHoleTransport, initialized,
+          quota.Remaining().bytes);
+    };
+    auto verified = verify_inputs();
     std::optional<PhasedInputFailure> input_gap;
-    // A payload that is only forwarded passes the transport domain, but a Hole
-    // in a Catch value is refused later. Refine exactly as for a failed read.
-    bool hole_payload = false;
-    if (std::holds_alternative<ExceptionInputProof>(verified))
-      for (std::size_t i = 0; i < ssa.Values().size() && !hole_payload; ++i) {
+    // Transport verification allows Hole. Source evaluation requires a used
+    // catch binding to be a language value, including when carried by a phi.
+    const auto needs_refinement = [&] {
+      if (values.GuardedPayloads()) return false;
+      if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified))
+        return failure->kind == ExceptionInputError::kInternalValue;
+      if (body.tries.empty()) return false;
+      const auto hole_catch = [&](const auto& use) {
         quota.Step();
-        const auto* written = std::get_if<InstructionValue>(&ssa.Values()[i].origin);
-        hole_payload = written && flow.nodes[written->instruction.value].phase == ExceptionPhase::kCatch &&
-            values.Facts()[i].Contains(VmValueKind::kHole);
-      }
-    const auto* failure = std::get_if<ExceptionInputFailure>(&verified);
-    if (hole_payload || (failure && failure->kind == ExceptionInputError::kInternalValue)) {
+        const auto id = use.value.value;
+        if (!values.Facts()[id].Contains(VmValueKind::kHole)) return false;
+        const auto* written = std::get_if<InstructionValue>(&ssa.Values()[id].origin);
+        return written && flow.nodes[written->instruction.value].phase == ExceptionPhase::kCatch;
+      };
+      return std::ranges::any_of(ssa.AllReads(), hole_catch) || std::ranges::any_of(ssa.AllInputs(), hole_catch);
+    };
+    if (needs_refinement()) {
       // Preserve every successful plan. A caught explicit throw may carry a
       // branch-proven subset of its unrefined SSA domain; never upgrade loads,
       // pending external exceptions, or the value's other uses globally.
-      if (failure) {
+      if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified)) {
         input_gap = PhasedInputFailure{*failure, quota.Bytes(), quota.Work() + failure->work_units, failure->pc};
-        quota.Step(failure->work_units);
       }
+      quota.Step(std::visit([](const auto& result) { return result.work_units; }, verified));
       IdfQuota refined_work{quota.Remaining().work};
-      auto refined = PhaseResult<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-          refined_work, {quota.Remaining().bytes}, kSourcePendingExceptions, loads, {},
-          kSourceCallResults, receiver, kSourceArithmetic,
-          ExceptionThrowRefinement::kGuardedNonHole,
-          binding && context.Position().value < binding->index.methods.size() && binding->index.methods[context.Position().value].owner_offset == binding->record.record() && binding->record.Attributes(binding->file,binding->record.record()) && !binding->record.ForOwner(binding->file,binding->record.record()) && GlobalScripts(context.Identity().contract) ? GlobalReadValues::kLanguage : GlobalReadValues::kUnknown), Error::kValues);
+      auto refined = PhaseResult<ExceptionValueFlow>(
+          build_values(ExceptionThrowRefinement::kGuardedNonHole, refined_work), Error::kValues);
       quota.Admit(refined.AllocatedBytes()); quota.Step(refined_work.Consumed());
       values = std::move(refined);
-      verified = VerifyExceptionInputs(flow, ssa, environments, values, quota.Remaining().work,
-          arguments ? &*arguments : nullptr, ExceptionInputDomain::kHoleTransport, initialized);
+      verified = verify_inputs();
     }
-    if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified);
-        failure && failure->kind == ExceptionInputError::kInternalValue) {
-      // Legacy-first: only the two existing input proofs' refusal reaches
-      // activation-safe edge facts. Successful source projections are untouched.
-      quota.Step(failure->work_units);
+    if (needs_refinement()) {
+      // The small throw proof can miss a guarded exception on a loop lap or
+      // after a phi. Hand off the activation-safe proof with the imported IR.
+      quota.Step(std::visit([](const auto& result) { return result.work_units; }, verified));
       IdfQuota current_work{quota.Remaining().work};
-      auto current = ExceptionValueFlow::Build(flow, ssa, entries, current_work,
-          {quota.Remaining().bytes}, kSourcePendingExceptions, loads, {},
-          kSourceCallResults, receiver, kSourceArithmetic,
-          ExceptionThrowRefinement::kGuardedCatchPayload,
-          binding && context.Position().value < binding->index.methods.size() && binding->index.methods[context.Position().value].owner_offset == binding->record.record() && binding->record.Attributes(binding->file,binding->record.record()) && !binding->record.ForOwner(binding->file,binding->record.record()) && GlobalScripts(context.Identity().contract) ? GlobalReadValues::kLanguage : GlobalReadValues::kUnknown,
-          flow_owner, ssa_owner);
+      auto current = build_values(ExceptionThrowRefinement::kGuardedCatchPayload, current_work);
       if (const auto* error = std::get_if<ValueFlowFailure>(&current)) {
-        if (error->throw_domain) {
+        if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified); error->throw_domain && failure) {
           auto cause = *failure; cause.throw_domain = error->throw_domain;
           const auto working = cause.pc;
           if (cause.node && cause.node->value < flow.nodes.size()) {
@@ -606,8 +597,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       quota.Step(current_work.Consumed());
       values = std::get<ExceptionValueFlow>(std::move(current));
       quota.Admit(values.AllocatedBytes());
-      verified = VerifyExceptionInputs(flow, ssa, environments, values, quota.Remaining().work,
-          arguments ? &*arguments : nullptr, ExceptionInputDomain::kHoleTransport, initialized, quota.Remaining().bytes);
+      verified = verify_inputs();
     }
     if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified)) {
       auto original = *failure;

@@ -55,7 +55,7 @@ enum class ExceptionShape {
   kReceiverArgument, kReceiverPair, kReceiverNumericPair, kReceiverTypeof, kLiteral, kLexical,
   kReceiverResult, kAsyncAwait, kGeneratorYield, kGeneratorCatch, kBufferedLexical, kBufferedArrayLexical, kNestedLiteral, kNestedCall,
   kNestedNegate, kNestedBitNot, kNestedDeadRead, kNestedDeadArray,
-  kLiteralArgument, kLiteralArrayArgument, kLiteralArguments
+  kLiteralArgument, kLiteralArrayArgument, kLiteralArguments, kGuardedCatchLoop, kUnguardedCatchLoop
 };
 void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof = false,
          bool object_initializer = false, bool snapshot = false, std::ostream* evidence = nullptr,
@@ -173,6 +173,46 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
         op(abc::Opcode::kCALLARG0_IMM8), 0, op(abc::Opcode::kJEQZ_IMM8), kBranchDelta,
         op(abc::Opcode::kLDTRUE), kReturn, op(abc::Opcode::kLDFALSE), kReturn, kReturn,
         0, kProtectedBytes, kSingleTry, kCatchAll, kProtectedBytes, 1};
+    if (exception == ExceptionShape::kGuardedCatchLoop || exception == ExceptionShape::kUnguardedCatchLoop) {
+      constexpr std::uint8_t kLocals = 3, kArgs = 4, kChoose = kLocals + 3;
+      constexpr std::uint8_t kInput = 0, kPayload = 1, kScratch = 2, kInlineCache = 0;
+      std::vector<std::uint8_t> code;
+      const auto emit = [&](std::initializer_list<std::uint8_t> bytes) {
+        const auto pc = static_cast<std::uint8_t>(code.size());
+        code.insert(code.end(), bytes);
+        return pc;
+      };
+      const auto jump = [&](std::uint8_t at, std::uint8_t to) {
+        const int delta = int(to) - at;
+        Check(delta >= INT8_MIN && delta <= INT8_MAX);
+        code[at + 1] = static_cast<std::uint8_t>(delta);
+      };
+      const auto loop = emit({kLoad, kChoose, op(abc::Opcode::kCALLARG0_IMM8), kInlineCache,
+          kStore, kInput, op(abc::Opcode::kLDUNDEFINED), op(abc::Opcode::kSTRICTEQ_IMM8_V8), kInlineCache, kInput});
+      const auto pick_hole = emit({op(abc::Opcode::kJNEZ_IMM8), 0});
+      emit({kLoad, kInput});
+      const auto pick_input = emit({op(abc::Opcode::kJMP_IMM8), 0});
+      const auto hole = emit({op(abc::Opcode::kLDHOLE)});
+      const auto join = emit({kStore, kPayload, op(abc::Opcode::kLDHOLE), kStore, kScratch,
+          kLoad, kPayload, op(abc::Opcode::kNOTEQ_IMM8_V8), kInlineCache, kScratch});
+      const auto branch = emit({op(abc::Opcode::kJEQZ_IMM8), 0});
+      const auto load_throw = emit({kLoad, kPayload});
+      const auto throwing = emit({op(abc::Opcode::kTHROW_PREF_NONE), 0});
+      const auto done = emit({op(abc::Opcode::kRETURNUNDEFINED)});
+      const auto handler = emit({kStore, kScratch, kLoad, kChoose, op(abc::Opcode::kCALLARG1_IMM8_V8),
+          kInlineCache, kScratch, kStore, kInput, op(abc::Opcode::kLDFALSE),
+          op(abc::Opcode::kSTRICTEQ_IMM8_V8), kInlineCache, kInput});
+      const auto back = emit({op(abc::Opcode::kJNEZ_IMM8), 0});
+      emit({kLoad, kScratch, kReturn});
+      jump(pick_hole, hole);
+      jump(pick_input, join);
+      jump(branch, exception == ExceptionShape::kGuardedCatchLoop ? done : load_throw);
+      jump(back, loop);
+      member = {kLocals, kArgs, static_cast<std::uint8_t>(code.size()), kSingleTry};
+      member.insert(member.end(), code.begin(), code.end());
+      member.insert(member.end(), {throwing, static_cast<std::uint8_t>(done - throwing), kSingleTry,
+          kCatchAll, handler, static_cast<std::uint8_t>(code.size() - handler)});
+    }
     if (exception == ExceptionShape::kDeadCopies) {
       // Unused callable/new-target copies precede the real branch/call/catch.
       // Keep ABI entries real: these cannot be printed as undefined locals.
@@ -698,6 +738,40 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     const FunctionContext owner{std::get<ClassTreeContext>(ClassTreeContext::Resolve(
         file, header, index, lookup, roles, sites, range.first, identity))};
     const auto decoded = std::get<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *index.methods[2].code));
+    if (exception == ExceptionShape::kGuardedCatchLoop || exception == ExceptionShape::kUnguardedCatchLoop) {
+      auto prepared = PhasedBody::Build(owner, decoded);
+      Check(std::holds_alternative<PhasedBody>(prepared));
+      auto& phase = std::get<PhasedBody>(prepared);
+      const auto& graph = phase.Graph();
+      const auto input = phase.TreeInput(decoded);
+      const auto guarded = exception == ExceptionShape::kGuardedCatchLoop;
+      Check(graph.guarded_catches && graph.guarded_catches == input.input.proof.guarded);
+      bool observed = false;
+      for (const auto& value : graph.values) {
+        if (!std::holds_alternative<analysis::CatchDefinition>(value.origin)) continue;
+        Check(value.domain.IsLanguage() == guarded);
+        observed = true;
+      }
+      Check(observed);
+      auto evaluated = PhasedMethod::Evaluate(std::move(phase));
+      Check(std::holds_alternative<PhasedMethod>(evaluated) == guarded);
+      if (guarded) {
+        const FamilyDestination destination{Strictness::kStrict, nullptr, FunctionFragment::kClassMember};
+        auto full = PreparedFamily::PrepareClass(file, header, index, lookup, roles,
+            functions, sites, range.first, identity, destination);
+        Check(std::holds_alternative<PreparedFamily>(full));
+        std::ostringstream out;
+        auto printed = std::get<PreparedFamily>(full).PrintDraft(destination, out);
+        Check(std::holds_alternative<PrintedFamilyDraft>(printed));
+        Check(!std::get<PrintedFamilyDraft>(printed).members.front().incomplete);
+        if (evidence) *evidence << nlohmann::json{{"source", out.str()}}.dump() << '\n';
+      } else {
+        const auto& failure = std::get<EvaluationFailure>(evaluated);
+        Check(std::get<HoleProtocolError>(failure.evaluation.plan_cause) == HoleProtocolError::kEscape);
+      }
+      Check(unlink(path) == 0);
+      return;
+    }
     if (buffered) {
       // The file-family path alone discharges the primitive-buffer write
       // barrier. A standalone Unknown premise is deliberately insufficient.
@@ -1390,6 +1464,11 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && std::string_view(argv[1]) == "--exception-json") {
     Run(DefaultEncoding::kNone, false, false, false, &std::cout, ExceptionShape::kBranch);
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--catch-payload-loop") {
+    Run(DefaultEncoding::kNone, false, false, false, &std::cout, ExceptionShape::kGuardedCatchLoop);
+    Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kUnguardedCatchLoop);
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--snapshot-json") {
