@@ -36,9 +36,13 @@ struct PhiCopies {
   // identity graph. They have no source parallel-copy destination or symbol.
   std::vector<analysis::UseId> for_in_inputs;
   std::vector<analysis::UseId> for_of_inputs;
-  // Catch and native-close reads whose canonical phi is available and assigned
-  // at most once per invocation. Use that existing ordinary binding.
-  std::vector<std::optional<analysis::ValueId>> native_phi_aliases;
+  // The identity proof replaces original input occurrences with a read of
+  // this existing value. Liveness and scheduling consume the same root.
+  std::vector<std::optional<analysis::ValueId>> identity_roots;
+  bool has_native_identity_roots = false;
+  std::optional<analysis::ValueId> IdentityRoot(analysis::ValueId value) const {
+    return value.value < identity_roots.size() ? identity_roots[value.value] : std::nullopt;
+  }
 };
 enum class PhiCopyError : std::uint8_t {
   kRevision, kFlow, kDomain, kInput, kBundle, kSchedule, kResourceLimit, kWorkLimit

@@ -77,6 +77,22 @@ inline std::vector<analysis::ValueId> PhiIdentities(const analysis::ValueProgram
   budget.Admit(result.allocated_bytes,1); budget.Step(result.work);
   return std::move(result.canonical);
 }
+inline std::vector<std::optional<analysis::ValueId>> PhiIdentityRoots(
+    const analysis::ValueProgram& graph, std::span<const analysis::ValueId> identities,
+    const analysis::DominatorTree& dominators, CopyBudget& budget,
+    std::span<const ForOfUseDisposition> for_of, bool& has_native) {
+  auto roots = for_of.empty() ? std::vector<std::optional<analysis::ValueId>>{} :
+      NativePhiAliases(graph, identities, dominators, budget, for_of);
+  has_native = !roots.empty();
+  for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
+    budget.Step();
+    if (const auto source = SourcePhiAlias(graph, identities, analysis::ValueId{i}, roots)) {
+      if (roots.empty()) budget.Array(roots, graph.values.size());
+      roots[i] = source;
+    }
+  }
+  return roots;
+}
 // Shared implementation behind explicit normal/phased entry points. The mode
 // is checked against both the graph proof and retained plan, not caller text.
 std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
@@ -98,7 +114,7 @@ inline analysis::ValueOperand PhiCopySource(const analysis::ValueProgram& graph,
 }
 inline ParallelCopy ScheduledPhiCopy(ParallelCopy copy,
     std::span<const std::optional<analysis::ValueId>> aliases) {
-  // A native alias reads the anchor's actual storage. Count that dependency
+  // An alias reads the anchor's actual storage. Count that dependency
   // before scheduling so a parallel write cannot clobber the old value.
   if (const auto* source = std::get_if<analysis::ValueId>(&copy.source); source && !aliases.empty())
     if (const auto anchor = aliases[source->value]) copy.source = *anchor;

@@ -455,8 +455,6 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
     const auto& identities = cells ? cells->identities : computed;
     Require(identities.canonical.size()==graph.values.size(),Error::kOwnership);
     const auto snapshots = ReceiverSnapshots(graph, plan, cells, identities, quota);
-    const auto native_phi_aliases = plan.phis ? std::span<const std::optional<ValueId>>{plan.phis->native_phi_aliases}
-                                      : std::span<const std::optional<ValueId>>{};
     for (std::size_t i=0;i<graph.values.size();++i) {
       quota.Step(); const ValueId value{static_cast<std::uint32_t>(i)};
       if ((plan.for_in && plan.for_in->values[i]) || ForOfValue(plan,{static_cast<std::uint32_t>(i)})) {
@@ -464,7 +462,7 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
         // phi location. This identity does not create a key or enumerator symbol.
         plan.aliases[i] = identities.canonical[i]; continue;
       }
-      if (const auto root = SourcePhiAlias(graph, identities.canonical, value, native_phi_aliases)) {
+      if (const auto root = plan.phis ? plan.phis->IdentityRoot(value) : SourcePhiAlias(graph, identities.canonical, value)) {
         plan.aliases[i] = *root; continue;
       }
       const auto* result = std::get_if<OpResult>(&graph.values[i].origin);
@@ -550,14 +548,15 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     AliasQuota quota(budget);
     const auto identities = IdentityFacts(graph, quota);
     const auto snapshots = ReceiverSnapshots(graph, plan, plan.cells ? &*plan.cells : nullptr, identities, quota);
-    const auto native_phi_aliases = plan.phis ? std::span{plan.phis->native_phi_aliases} : std::span<const std::optional<ValueId>>{};
-    if (!native_phi_aliases.empty()) {
+    std::vector<std::optional<ValueId>> native_phi_aliases;
+    if (plan.phis && plan.phis->has_native_identity_roots) {
       Require(plan.for_of && dominators != nullptr, Error::kOwnership);
       TreeCheckBudget budget(quota.Remaining());
-      const auto expected = IndexNativePhiAliases(graph, identities.canonical, *dominators, budget, plan.for_of->uses);
-      quota.Admit(budget.Bytes()); quota.Step(budget.Work()); quota.Step(expected.size());
-      Require(std::ranges::equal(expected, native_phi_aliases), Error::kOwnership);
+      native_phi_aliases = IndexNativePhiAliases(graph, identities.canonical, *dominators, budget, plan.for_of->uses);
+      quota.Admit(budget.Bytes()); quota.Step(budget.Work());
+      Require(!native_phi_aliases.empty(), Error::kOwnership);
     }
+    Require(!plan.phis || plan.phis->identity_roots.empty() || plan.phis->identity_roots.size() == graph.values.size(), Error::kOwnership);
     std::optional<std::vector<std::optional<ValueId>>> retained;
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
       quota.Step();
@@ -571,6 +570,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       if (std::holds_alternative<PhiDefinition>(graph.values[i].origin)) {
         const ValueId value{static_cast<std::uint32_t>(i)};
         const auto source = SourcePhiAlias(graph, identities.canonical, value, native_phi_aliases);
+        Require(!plan.phis || source == plan.phis->IdentityRoot(value), Error::kOwnership);
         Require(root == (source ? plan.aliases[source->value] : value), Error::kOwnership);
         continue;
       }

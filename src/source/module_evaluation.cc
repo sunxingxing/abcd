@@ -54,7 +54,7 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
     if (occurrence.first) occurrence.multiple = true;
     else occurrence.first = use_id;
   }
-  if(plan.for_of && plan.for_of->completion_ports)for(const auto& output:plan.for_of->outputs) {
+  if(plan.for_of)for(const auto& output:plan.for_of->outputs) {
     budget.Step();const auto operand=ResolveEvaluationOperand(plan,ValueOperand{output.value});
     const auto* value=std::get_if<ValueId>(&operand);const auto* root=value?std::get_if<OpResult>(&graph.values[value->value].origin):nullptr;
     if(!root)continue;

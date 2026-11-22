@@ -10,6 +10,7 @@
 #include "checked_read_event.h"
 #include "numeric_update.h"
 #include "derived_native_protocol.h"
+#include "edge_copy_index.h"
 #include "environment_renewal_binding.h"
 #include "evaluation_aliases.h"
 #include "evaluation_failure.h"
@@ -133,7 +134,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     analysis::DominatorTree dominators;
     const bool needs_order = plan.exception_stage_domain == ExceptionStageDomain::kUniform ||
-        (plan.phis && !plan.phis->native_phi_aliases.empty());
+        (plan.phis && plan.phis->has_native_identity_roots);
     auto* retained_order = needs_order ? &dominators : nullptr;
     const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, retained_order);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
@@ -300,7 +301,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto normalized = VerifyIntegerNaNs(graph, plan, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
     step(std::get<std::uint64_t>(normalized));
-    if (plan.for_of || (flow == EvaluationFlow::kNormal && ArrayInitializations(plan))) {
+    if (plan.for_of || (plan.phis && !plan.phis->identity_roots.empty()) ||
+        (flow == EvaluationFlow::kNormal && ArrayInitializations(plan))) {
       const auto live = VerifyElidedPureEvaluations(graph, plan, {bytes, work});
       if (const auto* error = std::get_if<EvaluationFailure>(&live)) return *error;
       step(std::get<std::uint64_t>(live));
@@ -612,12 +614,15 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         Require(CanElideEvaluation(graph, plan, analysis::OpId{static_cast<std::uint32_t>(i)}) &&
             !placement.consumer && !placement.temporary, Error::kOwnership);
         // Independent local closure check, not a rerun of the mark algorithm.
-        // Retained consumers and every phi/snapshot must keep their producer.
+        // Retained consumers and physical snapshots must keep their producer.
         if (op.result && !repeated) {
           for (auto use = graph.values[op.result->value].first_use; use;
                use = graph.uses[use->value].next) {
             step();
-            const auto* owner = std::get_if<analysis::OpId>(&graph.uses[use->value].owner);
+            const auto& occurrence = graph.uses[use->value];
+            const auto demand = PhiInputDemand(graph, plan, *use);
+            if (!demand || !SameCopyValue(*demand, occurrence.operand)) continue;
+            const auto* owner = std::get_if<analysis::OpId>(&occurrence.owner);
             witness.use = *use;
             const bool protocol_use = IsArrayCursorInput(graph, plan, graph.uses[use->value]) ||
                 (owner && ForOfOperation(plan, *owner));

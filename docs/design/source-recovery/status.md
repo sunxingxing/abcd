@@ -16158,3 +16158,47 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/cm-dist-cloud-sparse/` 下的 `final-record/`、`record-smoke.log`、
   `baseline-test.log`、`direct-ctest.log`、`final-compiled-sources.log` 服务于
   状态复核，逐字节比较见 `final-2500-comparison.json`。
+
+## CMCardService 的合流读取与关闭完成值（2026-11-23）
+
+1. **根因是否共用。** 异步方法 `queryTemplate`（5137219）的成员调用在
+   PC 594 拒绝。选择分支内的 PC 572 只给依赖同一绑定的异常合流复制寄存器。
+   `PhiCopies` 已证明两者同一，活跃性仍把原始复制当作源码读取，导致惰性
+   参数无法组成选择表达式。PC 1395 随后暴露了同一交接问题，PC 948 的
+   寄存器复制仅供已投影的迭代器关闭使用。记录对照还揭示一处反向遗漏，
+   第 1,044 条 `MarsDataJson` 和第 1,670 条 `DeviceConfigUtils` 的完成
+   语句从关闭证明取出值，旧版关闭路径没有将该读取交给活跃性。首次失败
+   均在表达式树读取该值，取值位置由 `regressions/trace-caller.log` 确认。
+2. **哪里还会触发。** 同样的交接发生在成员、计算属性和可选调用的参数跨
+   `try`、`await` 或迭代器关闭时，也发生在纯值跨普通合流、异常快照和
+   `return`、`throw` 完成边时。API 12/18、O0/O2 的 384 个独立编译变体
+   组合上述条件，在基线及本次均完整，输出逐字节一致，27,648 次 Node 对照
+   核对惰性分支、接收者、参数顺序、迭代器关闭和抛出结果。真实记录和
+   `IdentityReadLiveness` 分别验证此次拒绝及其最小化证据。
+3. **哪些前提下可直接复用。** 等值合流读取经验证的同一根。输入值可能变化
+   时仍读取真实输入。协议所属的异常复制只有在异常计划覆盖该投影时才能省略。
+   源码会执行的关闭完成语句继续读取实际值，即使原始用点属于私有传输。
+   定向测试检查保留值、协议异常未获覆盖、伪造绑定、缺失完成值等反例。
+   实编译关闭载荷的 O0 和默认优化两份产物均完整。`CMCardService` 适配
+   宿主导入后通过七条 Node 路径，覆盖参数求值期间替换成员后仍调用先前
+   读取的函数、接收者以及关闭异常与原异常的优先关系。
+4. **是否由同一机制覆盖。** phi 构建与校验共享 `PhiIdentityRoots` 规则，
+   由复制计划发布已保留的根。`PhiInputDemand` 将该根及现有协议归属交给
+   活跃性构建和验证。关闭分析把原有端口和显式完成路径的载荷发布为同一份
+   `ForOfNativeOutput`，活跃性、读取计数和关闭表达式采用相同的完成条件。
+   操作归属保持贯穿读取计数和建树。值与用点索引、关闭边检查均按图规模线性执行。
+
+- 定向 CTest 13/13，固定实编译测试 49/49。前 2,500 条为 2,482 条完整、
+  9 条仅结构、1 条部分、8 条拒绝。仅第 2,206 条改变状态。7,446 份既有
+  产物中 7,425 份逐字节一致，20 份完整源码仅重编号局部绑定，按词法作用域
+  核对定义与引用均一一对应。另一份为部分恢复的 `AlogUtil.mjs`，其
+  `modifyModelMap` 简化可选调用并通过 192 次行为对照。421 份 mjs 通过
+  语法检查。两段耗时 132.01、44.76 秒，峰值 RSS 264,077,312、222,494,720
+  字节。
+- 产物位于 `build/review/cm-card-service/verified/`，包括 `record/`、
+  `record-smoke.log`、`direct-ctest-final.log`、`compiled-sources.log`、
+  `behavior-probes.log`、`final-2500-comparison.json`、`alpha-check.log`
+  和 `compare-alog.log`。下一条是第 2,308 条 `CashierWebPage`（5209018）。
+  方法 5210855 的底层拒绝已定位到 `ProveExceptionLocals` 在工作 PC 285
+  报出的 `ExceptionLocalError::kUninitialized`，见
+  `build/review/cashier-web-next/trace-values-pc.log`。

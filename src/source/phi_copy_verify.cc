@@ -18,10 +18,10 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
     RequirePhiCopy(plan.inputs.size() == plan.copies.size(), PhiCopyError::kInput);
     RequirePhiCopy(plan.projection.size() == plan.copies.size(),PhiCopyError::kInput);
     const auto identities = PhiIdentities(graph,budget);
-    const auto native_phi_aliases = for_of.empty() ? std::vector<std::optional<analysis::ValueId>>{}
-                                              : NativePhiAliases(graph, identities, dominators, budget, for_of);
-    budget.Step(native_phi_aliases.size());
-    RequirePhiCopy(native_phi_aliases == plan.native_phi_aliases, PhiCopyError::kInput);
+    bool has_native = false;
+    const auto roots = PhiIdentityRoots(graph, identities, dominators, budget, for_of, has_native);
+    budget.Step(roots.size());
+    RequirePhiCopy(roots == plan.identity_roots && has_native == plan.has_native_identity_roots, PhiCopyError::kInput);
     std::optional<ForInPlan> protocol;
     if (!plan.for_in_inputs.empty()) {
       auto built = BuildForInPlan(graph,budget.Remaining());
@@ -64,11 +64,11 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
         if (!consumed) CheckPhiDomain(graph, use, plan.domain);
         RequirePhiCopy(std::get<analysis::ValueId>(use.owner) == plan.copies[i].destination &&
             SameCopyValue(PhiCopySource(graph, input, for_of), plan.copies[i].source), PhiCopyError::kInput);
-        const bool identity = SourcePhiAlias(graph, identities, plan.copies[i].destination, native_phi_aliases).has_value();
+        const bool identity = plan.IdentityRoot(plan.copies[i].destination).has_value();
         RequirePhiCopy(plan.projection[i] == (of ? PhiCopyUse::kForOfProtocol : consumed ? PhiCopyUse::kForInProtocol :
             identity ? PhiCopyUse::kIdentity : PhiCopyUse::kRetained),PhiCopyError::kInput);
         if (!consumed && !identity) {
-          effective.push_back(ScheduledPhiCopy(plan.copies[i], native_phi_aliases));
+          effective.push_back(ScheduledPhiCopy(plan.copies[i], roots));
           expression_input = input;
         }
       }

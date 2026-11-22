@@ -62,19 +62,56 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
         (!inline_closes || !CanErasePureOp(g.ops[o->value])) &&
         (source.ownership.Forwarding().operations.empty() || !source.ownership.Forwarding().operations[o->value]))keep(*v);
   }
-  if(ports) {
-    std::pmr::vector<std::optional<UseId>> first_output(g.values.size(),{},&q.memory);
-    std::pmr::vector<std::uint8_t> selected(g.values.size(),0,&q.memory);
-    for(std::uint32_t u=0;u<g.uses.size();++u) {
-      q.Step();const auto& use=g.uses[u];if(use.life==ValueLife::kLive)
-        if(const auto* value=std::get_if<ValueId>(&use.operand);value && !first_output[value->value])first_output[value->value]=UseId{u};
+  {
+    std::pmr::vector<SsaValueId> payloads(&q.memory);
+    if (ports) for (const auto& entry : ports->entries) {
+      q.Step();
+      if (entry.disposition != CompletionPortDisposition::kAction ||
+          entry.original.pending.kind != PendingCompletionKind::kReturn) continue;
+      if (const auto* payload = std::get_if<SsaValueId>(&entry.original.pending.payload)) payloads.push_back(*payload);
     }
-    q.memory.Retain(ports->entries.size()*sizeof(ForOfNativeOutput));p.outputs.reserve(ports->entries.size());q.memory.Retain((p.outputs.capacity()-ports->entries.size())*sizeof(ForOfNativeOutput));
-    for(const auto& entry:ports->entries) {
-      q.Step();if(entry.disposition!=CompletionPortDisposition::kAction || entry.original.pending.kind!=PendingCompletionKind::kReturn)continue;
-      if(const auto* payload=std::get_if<SsaValueId>(&entry.original.pending.payload)) {
-        const auto value=g.input.values[payload->value];if(selected[value.value])continue;selected[value.value]=1;
-        q.Require(first_output[value.value].has_value());p.outputs.push_back({value,*first_output[value.value]});
+    std::pmr::vector<std::uint8_t> close_nodes(&q.memory);
+    for (const auto& item : source.control.units) {
+      q.Step(); const auto* unit = std::get_if<ProtocolCloseUnit>(&item);
+      if (!unit) continue;
+      const auto* payload = std::get_if<SsaValueId>(&unit->pending.payload);
+      if (!payload) continue;
+      if (close_nodes.empty()) {
+        q.Step(source.input.flow.nodes.size()); close_nodes.resize(source.input.flow.nodes.size());
+        for (const auto& region : source.ownership.Summary().regions) for (const auto& member : region.members) {
+          q.Step(); q.Require(member.node.value < close_nodes.size()); close_nodes[member.node.value] = 1;
+        }
+      }
+      q.Require(unit->entry.source.value < close_nodes.size());
+      const auto& entry = source.input.flow.nodes[unit->entry.source.value];
+      q.Require(unit->entry.successor < entry.successor_count);
+      if (HasExplicitForOfPayload(unit->pending.kind,
+          entry.successors[unit->entry.successor].kind == ExceptionArcKind::kException,
+          close_nodes[unit->entry.source.value])) payloads.push_back(*payload);
+    }
+    if (!payloads.empty()) {
+      // Bind each native payload to an original occurrence. The source use
+      // survives even when the VM occurrence only transports private state.
+      q.Step(2 * g.values.size());
+      std::pmr::vector<std::optional<UseId>> first_use(g.values.size(), {}, &q.memory);
+      std::pmr::vector<std::uint8_t> selected(g.values.size(), 0, &q.memory);
+      for (std::uint32_t i = 0; i < g.uses.size(); ++i) {
+        q.Step(); const auto& use = g.uses[i];
+        if (use.life != ValueLife::kLive) continue;
+        if (const auto* value = std::get_if<ValueId>(&use.operand); value && !first_use[value->value])
+          first_use[value->value] = UseId{i};
+      }
+      q.Retain(payloads.size() * sizeof(ForOfNativeOutput));
+      p.outputs.reserve(payloads.size());
+      q.Retain((p.outputs.capacity() - payloads.size()) * sizeof(ForOfNativeOutput));
+      for (const auto payload : payloads) {
+        q.Step(); q.Require(payload.value < g.input.values.size());
+        const auto value = g.input.values[payload.value];
+        if (selected[value.value]) continue;
+        q.Require(first_use[value.value].has_value());
+        p.outputs.push_back({value, *first_use[value.value]});
+        keep(value);
+        selected[value.value] = 1;
       }
     }
   }

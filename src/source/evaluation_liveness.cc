@@ -1,5 +1,7 @@
 #include "evaluation_liveness.h"
+#include "edge_copy_index.h"
 #include "evaluation_aliases.h"
+#include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
 
 #include <new>
@@ -10,6 +12,23 @@
 #include "../analysis/value_edits.h"
 
 namespace abcd::source {
+std::optional<analysis::ValueOperand> PhiInputDemand(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::UseId id) {
+  using namespace analysis;
+  const auto& use = graph.uses[id.value];
+  const auto* target = std::get_if<ValueId>(&use.owner);
+  if (!target || !plan.phis) return use.operand;
+  const auto projection = plan.for_of && plan.for_of->uses[id.value].protocol ? PhiCopyUse::kForOfProtocol :
+      plan.for_in && plan.for_in->uses[id.value] ? PhiCopyUse::kForInProtocol : PhiCopyUse::kRetained;
+  if (projection != PhiCopyUse::kRetained) {
+    const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+    if (!edge || graph.edges[edge->value].kind != FlowEdgeKind::kException ||
+        (plan.exceptions && ConsumedCopyUse(plan.exceptions->projection, projection))) return {};
+    return use.operand;
+  }
+  if (const auto root = plan.phis->IdentityRoot(*target)) return ValueOperand{*root};
+  return use.operand;
+}
 bool HasRetainedEvaluationValue(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, analysis::ValueId id) {
   return RetainedEvaluationLifetime(graph, plan, id).has_value();
@@ -174,13 +193,25 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
       if (plan.operations[read.value].kind == EvaluationKind::kElidedPure) return Error::kOwnership;
     }
     work -= recovery.Work();
+    if (plan.for_of) for (const auto& output : plan.for_of->outputs) {
+      step();
+      const auto input = ResolveEvaluationOperand(plan, ValueOperand{output.value});
+      const auto* value = std::get_if<ValueId>(&input);
+      const auto* producer = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+      if (producer && plan.operations[producer->op.value].kind == EvaluationKind::kElidedPure) return Error::kOwnership;
+    }
     // Local closure certificate, O(ops + uses), independent of the builder's
-    // backwards root worklist. A phi/catch copy remains a real observation.
-    for (const auto& use : graph.uses) {
+    // backwards root worklist. Identity copies observe only the binding
+    // retained by the phi proof; material copies keep their original read.
+    for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
+      const auto& use = graph.uses[i];
       step(); if (use.life != ValueLife::kLive) continue;
       const auto* owner = std::get_if<OpId>(&use.owner);
       if (ArrayInitializations(plan) && owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
-      const auto input = ArrayInitializations(plan) ? ResolveEvaluationOperand(plan, use.operand) : use.operand;
+      const auto demand = PhiInputDemand(graph, plan, UseId{i});
+      if (!demand) continue;
+      const auto input = ArrayInitializations(plan) || !SameCopyValue(*demand, use.operand) ?
+          ResolveEvaluationOperand(plan, *demand) : *demand;
       if (plan.literals && RepeatedLiteralOperand(graph, &*plan.literals, input)) continue;
       const auto* value = std::get_if<ValueId>(&input);
       const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
@@ -238,8 +269,8 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
     admit(recovery.Bytes(), 1);
     if (recovery.Work() > left.work) throw Error::kWorkLimit;
     left.work -= recovery.Work();
-    // Classical backwards mark from observable roots, O(ops + uses). Every
-    // phi input is conservatively observable to the current edge-copy plan.
+    // Classical backwards mark from observable roots, O(ops + uses). An
+    // identity input demands its retained value, not a VM snapshot copy.
     // Discharged guards do not observe their operand. Never drop a getter,
     // coercion, call, throw, environment mutation or control event.
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -250,10 +281,13 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
           !CanElideEvaluation(graph, plan, OpId{static_cast<std::uint32_t>(i)}))
         mark({static_cast<std::uint32_t>(i)});
     }
-    for (const auto& use : graph.uses) {
-      step();
-      if (use.life == ValueLife::kLive && std::holds_alternative<ValueId>(use.owner))
-        operand(use.operand);
+    for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
+      step(); const auto& use = graph.uses[i];
+      if (use.life != ValueLife::kLive || !std::holds_alternative<ValueId>(use.owner)) continue;
+      if (const auto demand = PhiInputDemand(graph, plan, UseId{i})) operand(*demand);
+    }
+    if (plan.for_of) for (const auto& output : plan.for_of->outputs) {
+      step(); operand(ValueOperand{output.value});
     }
     for (std::size_t next = 0; next < pending.size(); ++next) {
       step();
@@ -266,9 +300,14 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step();
+      const OpId id{static_cast<std::uint32_t>(i)};
+      // A verified native event keeps its placement through the later
+      // evaluation census. Classifying it as dead here would hide its
+      // remaining reads until the protocol overwrites that classification.
       if (graph.ops[i].life == ValueLife::kLive && !retained[i] &&
           plan.operations[i].kind != EvaluationKind::kAlias &&
-          CanElideEvaluation(graph, plan, OpId{static_cast<std::uint32_t>(i)}))
+          !ForOfOperation(plan, id) && !ForInOperation(plan, id) &&
+          CanElideEvaluation(graph, plan, id))
         plan.operations[i].kind = EvaluationKind::kElidedPure;
     }
     return EvaluationLivenessCost{budget.bytes - left.bytes, budget.work - left.work};
