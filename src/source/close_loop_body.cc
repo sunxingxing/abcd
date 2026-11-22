@@ -172,11 +172,7 @@ class Body {
   template<class T>void Reserve(std::vector<T>& out,std::size_t count){if(count>memory_.Available()/sizeof(T))throw std::bad_alloc();memory_.Retain(count*sizeof(T));out.reserve(count);memory_.Retain((out.capacity()-count)*sizeof(T));}
   template<class T>void Sort(std::pmr::vector<T>& v){std::sort(v.begin(),v.end(),[&](const T&a,const T&b){Step();return a<b;});}
   bool Transparent(ExceptionNodeId id) {
-    Step();const auto& node=Node(id);const auto& op=Instruction(id);
-    if(node.successor_count!=1 || node.successors[0].kind==ExceptionArcKind::kException || node.phase==ExceptionPhase::kCatch ||
-        op.effects.exceptional!=ExceptionalCompletion::kImpossible || op.effects.normal!=LanguageEffect::kNone || op.effects.before_throw!=LanguageEffect::kNone ||
-        std::holds_alternative<ReturnOperation>(op.operation) || std::holds_alternative<ThrowOperation>(op.operation))return false;
-    return true;
+    Step();return IsCloseTransport(flow_,id);
   }
   bool Port(CompletionEdge edge) {
     Step(1+std::bit_width(ports_.size()));
@@ -284,6 +280,14 @@ class Body {
   std::pmr::vector<InstructionId> nested_{&memory_};
   DominatorTree owned_dom_;const DominatorTree* dom_=nullptr;bool reverse_;CloseProtectedRange* out_=nullptr;
 };
+}
+bool IsCloseTransport(const ExceptionFlow& flow,ExceptionNodeId id) {
+  const auto& node=flow.nodes[id.value];
+  const auto& op=flow.instructions[node.instruction.value];
+  return node.successor_count==1 && node.successors[0].kind!=ExceptionArcKind::kException &&
+      node.phase!=ExceptionPhase::kCatch && op.effects.exceptional==ExceptionalCompletion::kImpossible &&
+      op.effects.normal==LanguageEffect::kNone && op.effects.before_throw==LanguageEffect::kNone &&
+      !std::holds_alternative<ReturnOperation>(op.operation) && !std::holds_alternative<ThrowOperation>(op.operation);
 }
 std::variant<CloseProtectedRange,CloseCompletionFailure> ProveCloseLoopBody(const ExceptionFlow& flow,
     const ExceptionPlan& plan,const DerivedClose& close,TryId region,SemanticBudget budget,bool reverse,const CloseBodyIndex* shared) {
