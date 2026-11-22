@@ -28,11 +28,18 @@ void Control(const abc::MethodBody& body, const ValueProgram& graph,
   test::Check(control.regions.size() == regions.regions.size());
   test::Check(control.units.size() <= control.skeleton.nodes.size());
   test::Check(control.arcs.size() == control.skeleton.edges.size());
+  const ExceptionTreeInput tree_input{body, input, regions, control};
   for (std::size_t r = 0; r < control.regions.size(); ++r) {
     const auto& region = *control.regions[r];
     test::Check(std::get<TryControlUnit>(control.units[region.wrapper.value]).region == TryId{static_cast<std::uint32_t>(r)});
     test::Check(std::get<PhaseControlUnit>(control.units[region.handler.value]).block ==
         regions.regions[r].binding->block);
+    // A labelled terminal may follow the normal completion of a whole try
+    // wrapper. The terminal belongs to that try, with no additional VM edge.
+    const auto terminal = RegionTransferOrigin(control.skeleton,
+        RegionTransfer{{}, WorkBlockId{region.wrapper.value}}, &tree_input);
+    const auto* origin = terminal ? std::get_if<TryOrigin>(&*terminal) : nullptr;
+    test::Check(origin && origin->region == TryId{static_cast<std::uint32_t>(r)});
   }
   std::size_t normal = 0;
   std::vector<bool> seen(graph.edges.size());

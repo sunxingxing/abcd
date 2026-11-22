@@ -15034,3 +15034,29 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - Release 定向 CTest 48 项中 46 项通过。两项用户 `try` 原生迭代测试仍在
   `for_of_iteration_test.cc:203` 失败。日志位于
   `build/review/hosted-call/regression-ctest.log`。
+
+### 整段 try 完成后的标签转移
+
+1. **根因是否共用。** `getFileName` 的前向标签有一处从整段 `try` 正常
+   完成后退出。控制投影已经验证目标和路径，源码树的来源映射遗漏了
+   `TryControlUnit`。这个缺口属于所有使用该终结点的前向布局。
+2. **哪里还会触发。** `try/catch` 正常汇合后跨外层标签时可出现同类转移。
+   测试同时复验了从普通块、真实边和显式 try 出口进入前向标签的变体，
+   包括 SDK O0/O2 的多目标、共享尾部、嵌套循环和清理行为。
+3. **哪些前提下可直接复用。** 经过控制验证的标签转移须确实来自整段
+   `try` 的终结点。单位测试在三个字节码 profile 下验证对应的 `TryId`，
+   并继续运行真实边、出口及篡改控制图的验证。
+4. **是否由同一机制覆盖。** `RegionTransferOrigin` 由树构建和独立流
+   校验共用。标签语句使用 `TryOrigin`，原始边上的值复制仍执行一次。
+
+- 真实第 1,643 条定向构建提供三个宿主原语后，清单标记
+  `source_complete=true`，`AlogUtil.mjs` 通过 Node 语法检查。8 组带
+  文件接口替身的真实源码运行检查，覆盖空输入、缓存 next、非对象结果、
+  原始异常身份和 close 首次抛出后复用已保存的 return。后者只读取一次
+  `.return`，调用两次且接收者相同。真实系统模块及 Ark 设备执行仍待验证。
+  此处的默认入口和方法位置表仍为空。证据位于
+  `build/review/hosted-call/real-host-with-origin/` 和 `real-host-smoke.log`。
+- 当前默认导出前 1,679 条的清单和 4,998 个源码及位置产物逐字节一致。
+  默认解析仍在部分源码中省略 `getFileName`，因为 CLI 没有注入这些
+  宿主能力。Release 定向 CTest 48 项中 46 项通过，上述两项基线失败
+  同位置复现。证据位于 `build/review/hosted-call/origin-default-1679-summary.json`。

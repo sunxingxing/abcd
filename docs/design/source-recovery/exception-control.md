@@ -1036,6 +1036,10 @@ the immutable input. Protected operations, handlers and cleanup retain their
 original exception dispatch. The native iterator proof can request a single
 implicit continuation and use the original multiple-exit witness for protocol
 analysis. A general lexical layout is available without that native constraint.
+When a label transfer starts at the normal completion of an entire try
+wrapper, its source origin identifies that try. The same origin rule covers
+terminal try exit ports. The transfer introduces no VM edge and executes no
+additional edge copies.
 
 ## Explicit iterator operations at the source boundary
 
