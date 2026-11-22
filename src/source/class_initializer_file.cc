@@ -1,4 +1,5 @@
 #include "class_initializer_file.h"
+#include "phased_function_file.h"
 #include <algorithm>
 namespace abcd::source {
 struct ClassInitializerContextAccess {
@@ -38,7 +39,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
 }
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
-    std::variant<FunctionContext, ClassInitializerReadFailure> resolved,
+    const ClassCreator& parent, std::variant<FunctionContext, ClassInitializerReadFailure> resolved,
     analysis::SemanticBudget budget, const RecordModuleContext* modules, InputCaptureMode mode) {
   using Error = ClassInitializerError;
   if (const auto* failure = std::get_if<ClassInitializerReadFailure>(&resolved)) return *failure;
@@ -47,10 +48,30 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitiali
   budget.bytes -= context.AllocatedBytes();
   if (context.Work() > budget.work) return ClassInitializerReadFailure{Error::kWorkLimit};
   budget.work -= context.Work();
+  const auto site = parent.Site(context);
+  if (!site) return ClassInitializerReadFailure{Error::kInput};
+  const auto* normal = parent.Normal();
+  // The immutable slot-state ledger is keyed by allocation, so it is sound
+  // for an immediate static call and for a later instance initialization.
+  const auto entry = normal && !normal->input.InitializedModulesBefore(*site).Empty()
+      ? std::optional<ParentModuleInput>{{normal->input, *site}} : std::nullopt;
+  const auto inherited = parent.Phase() ? parent.Phase()->ModuleInputBefore(*site) : std::nullopt;
   auto loaded = ReadFunctionValues(file, header, index, context.Position(), context.Identity(),
-      mode, budget, modules, &context);
+      mode, budget, modules, &context, entry ? &*entry : nullptr, FunctionBodyMode::kOriginal,
+      inherited ? &*inherited : nullptr);
   if (const auto* failure = std::get_if<FunctionFileFailure>(&loaded)) return ClassInitializerReadFailure{*failure};
-  return ClassInitializerFunction{std::move(context), std::get<FileFunction>(std::move(loaded))};
+  auto function = std::get<FileFunction>(std::move(loaded));
+  std::uint64_t module_work = 0;
+  if (entry || inherited) {
+    budget.bytes -= function.allocated_bytes;
+    const auto checked = entry ? VerifyInitializedModuleReads(entry->parent, *site, function.input, budget)
+        : VerifyInheritedModuleReads(inherited->slots, inherited->creator, inherited->pc,
+            function.input.EntryModules(), function.input.InitializedModuleReads(), budget);
+    if (const auto* error = std::get_if<FunctionInputError>(&checked))
+      return ClassInitializerReadFailure{*error == FunctionInputError::kWorkLimit ? Error::kWorkLimit : Error::kInput};
+    module_work = std::get<std::uint64_t>(checked);
+  }
+  return ClassInitializerFunction{std::move(context), std::move(function), module_work};
 }
 }  // namespace
 
@@ -77,7 +98,7 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIni
     const analysis::FunctionCreationSites& sites, const ClassCreator& parent,
     const ClassInitializerCall& call, analysis::SemanticBudget budget, const RecordModuleContext* modules,
     InputCaptureMode mode) {
-  return ReadInitializer(file, header, index, ResolveClassInitializerContext(
+  return ReadInitializer(file, header, index, parent, ResolveClassInitializerContext(
       file, header, index, lookup, roles, sites, parent, call, budget), budget, modules, mode);
 }
 
@@ -103,7 +124,7 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIns
     const analysis::FunctionCreationSites& sites, const FileFunction& parent,
     const ClassInstanceInitializer& instance, analysis::SemanticBudget budget, const RecordModuleContext* modules,
     InputCaptureMode mode) {
-  return ReadInitializer(file, header, index, ResolveClassInstanceInitializerContext(
+  return ReadInitializer(file, header, index, parent, ResolveClassInstanceInitializerContext(
       file, header, index, lookup, roles, sites, parent, instance, budget), budget, modules, mode);
 }
 }  // namespace abcd::source

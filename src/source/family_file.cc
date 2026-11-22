@@ -75,16 +75,8 @@ class FamilyReader {
     root_ = method_;
     Admit(1, sizeof(FamilyReader));
     Step(); // Preserve the family-stage work gate before reading any child input.
-    std::optional<InheritedModuleInput> inherited;
     const auto root_site = root_creator.Phase() && owner ? root_creator.Site(*owner) : std::nullopt;
-    if (root_site && !root_creator.Phase()->InitializedModulesBefore(*root_site).Empty()) {
-      const auto site = root_site;
-      const auto& instruction = root_creator.Instructions()[site->value];
-      inherited.emplace(InheritedModuleInput{
-          root_creator.Phase()->InitializedModulesBefore(*site), identity_,
-          index_.methods[root.value].owner_offset, root_creator.Method(),
-          instruction.origin.value_or(instruction.pc)});
-    }
+    const auto inherited = root_site ? root_creator.Phase()->ModuleInputBefore(*root_site) : std::nullopt;
     auto function = ReadMethod(root, owner, InputCaptureMode::kConditional,
                                root_modules, inherited ? &*inherited : nullptr);
     if (!function.Phase() && modules_ && classes == FamilyClassMode::kRetainRoot) {
@@ -358,10 +350,7 @@ class FamilyReader {
       Require(index_.methods[target.value].code.has_value(), Error::kMethod);
       const auto module_input = !parent.Phase()
           ? std::optional<ParentModuleInput>{{parent.Normal().input, site}} : std::nullopt;
-      // A phased creator hands on the slots initialized before this creation.
-      const auto inherited = parent.Phase() && !parent.Phase()->InitializedModulesBefore(site).Empty()
-          ? std::optional<InheritedModuleInput>{{parent.Phase()->InitializedModulesBefore(site), identity_,
-                index_.methods[target.value].owner_offset, *parent_, *pc_}} : std::nullopt;
+      const auto inherited = parent.Phase() ? parent.Phase()->ModuleInputBefore(site) : std::nullopt;
       const auto& renewal = parent.Graph().environment_renewal;
       const bool carried_environment = cursor.carried_environment || (renewal && renewal->CarriedTopology());
       auto child = ReadMethod(target, &context, InputCaptureMode::kConditional,
@@ -688,7 +677,7 @@ class FamilyReader {
           std::holds_alternative<ClassInitializerFunction>(loaded)) {
         const auto& body = std::get<ClassInitializerFunction>(loaded);
         charge(body.function.allocated_bytes, 0);
-        charge(body.context.AllocatedBytes(), body.context.Work());
+        charge(body.context.AllocatedBytes(), body.Work());
         const MethodConstants constants(file_, header_, index_, body.function.input.Method(),
                                         abc::StringBudget{left.bytes});
         const auto error = check({call, body, &constants});

@@ -66,6 +66,13 @@ int main(int argc, char** argv) {
   test::Check(at != constructor.Input().instructions.end());
   const InstructionId creation{static_cast<std::uint32_t>(at - constructor.Input().instructions.begin())};
   const ParentModuleInput inherited{constructor, creation};
+  // A closed lexical environment still consumes a verified module edge.
+  const auto read_one = test::Body({0x7d, 0, 0x64});
+  const auto closed = std::get<FunctionInput>(FunctionInput::Build(identity, arrow.Target(), constructor.Record(),
+      read_one, arrow.Frame(), InputCaptureMode::kClosed, {}, &arrow, &inherited));
+  test::Check(closed.Captures().empty() && closed.Proof().closure_writes == ClosureWrites::kUnknown);
+  test::Check(closed.InitializedModuleReads().size() == 1);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyInitializedModuleReads(constructor, creation, closed)));
   const auto record = std::find_if(index.records.begin(), index.records.end(),
       [&](const auto& value) { return value.offset == constructor.Record(); });
   test::Check(record != index.records.end());
@@ -137,10 +144,11 @@ int main(int argc, char** argv) {
   const auto late_constructor = std::get<FunctionInput>(FunctionInput::Build(identity, target.offset, target.owner_offset,
       body, context.Frame(), InputCaptureMode::kConditional, {}, &context, &late_input));
   const ParentModuleInput uninitialized{late_constructor, creation};
-  const auto raw = test::Body({0x7d, 0, 0x64});
-  const auto rejected = FunctionInput::Build(identity, arrow.Target(), constructor.Record(), raw,
-      arrow.Frame(), InputCaptureMode::kConditional, {}, &arrow, &uninitialized);
-  test::Check(std::get<SemanticProofFailure>(std::get<FunctionInputFailure>(rejected).cause).kind == SemanticProofError::kInternalValue);
+  for (const auto mode : {InputCaptureMode::kConditional, InputCaptureMode::kClosed}) {
+    const auto rejected = FunctionInput::Build(identity, arrow.Target(), constructor.Record(), read_one,
+        arrow.Frame(), mode, {}, &arrow, &uninitialized);
+    test::Check(std::get<SemanticProofFailure>(std::get<FunctionInputFailure>(rejected).cause).kind == SemanticProofError::kInternalValue);
+  }
   auto changed = creator.body;
   auto& changed_class = changed.instructions[site.value].decoded;
   ++changed_class.operands[0].raw_bits; // Same PC, changed class allocation.

@@ -125,10 +125,9 @@ struct ParentModuleInput {
   const FunctionInput& parent;
   analysis::InstructionId creation;
 };
-// A phased creator cannot prove its own module stores before a creation. It
-// passes only the slot set certified at ITS OWN creation: a module slot never
-// returns to Hole once a verified Language value is stored, so that set still
-// holds at every later child creation. Premises carry no store backlink.
+// A phased creator passes its verified slot set before this creation, including
+// inherited slots. Premises carry no store backlink. Lexical capture mode is
+// independent of either kind of module premise.
 struct InheritedModuleInput {
   const ModuleSlotSet& slots;
   RouteInputIdentity identity;
@@ -144,8 +143,8 @@ struct InheritedModuleInput {
 std::variant<std::uint64_t, FunctionInputError> VerifyInitializedModuleReads(
     const FunctionInput& parent, analysis::InstructionId creation,
     const FunctionInput& child, analysis::SemanticBudget budget = {});
-// Phased-parent edge: the child's entry set equals the parent's own entry set
-// and every premise names this parent creation with no store backlink.
+// Phased-parent edge: the child's entry set equals the verified slot set at
+// the parent creation and every premise names that occurrence.
 std::variant<std::uint64_t, FunctionInputError> VerifyInheritedModuleReads(
     const ModuleSlotSet& parent_entry, abc::EntityOffset creator, abc::CodeOffset pc,
     const ModuleSlotSet& child_entry, std::span<const InputModuleRead> premises,

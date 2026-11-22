@@ -15378,3 +15378,41 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `APOneKeyStopManager` 的方法 4956653，原始 PC 29。
 - 证据位于 `build/review/captcha-dialog/` 的 `fixture-red.log`、
   `regression-ctest.log`、`record/manifest.json` 和 `default-1959-summary.json`。
+
+## 类字段初始化器继承模块槽证明（2026-11-23）
+
+1. **根因是否共用。** `APOneKeyStopManager` 的方法 4956653 在 PC 27
+   读本地模块槽 2，PC 29 将该值用作属性接收者。父方法 4956421 在
+   PC 53 已完成槽 2 的写入，在 PC 112 创建初始化器。独立读取字段
+   初始化器时没有交接这条模块槽证明，输入将接收者判为混合值。普通
+   creator 的静态字段和带用户异常路径的 creator 在 SDK O0/O2 都能
+   用不带 Hole guard 的枚举读取独立复现。
+2. **哪里还会触发。** 同一问题可出现在独立读取的静态或存储型实例
+   初始化器。含子函数的静态初始化器和构造器族已有模块槽交接。访问
+   接收者上的 getter、用户 catch 创建类、类自身引用及闭包中的延后
+   读取均纳入同一轮对照。
+3. **哪些前提下可直接复用。** 只传入已验证、本文件同记录的真实创建
+   位置之前必然初始化的槽集合。初始化槽可保存 `undefined`，因此保留
+   提前访问此类值的属性异常。原生验证中未初始化的槽在两种词法捕获
+   模式都保持拒绝，已有显式 guard 保持原路线。独立 O0/O2 样例共通过
+   32 次 Node 行为对照。枚举的 JS 参照按 SDK 的运行时赋值和动态
+   属性读取编写，保留 getter 顺序、异常值和后续写入的可见性。
+4. **是否由同一机制覆盖。** `FunctionInput` 的词法捕获模式与模块
+   槽初始化证明各自验证。普通和分阶段 creator 继续使用各自产生的
+   同一份创建点槽集合。家族读取和独立字段读取共用分阶段交接，字段
+   读入后用已有模块边界验证器核验真实创建身份及读证明。无需重新
+   扫描父方法，也未改写词法 TDZ 判定。
+
+- Release 定向 CTest 36/39。`class_initializer_composition_source_test`
+  的 computed 反例在修复前二进制上同样失败。`class_initializer_file_test`
+  和复用其二进制的 `static_fields_source_test` 仍在既有 Immersive
+  第 395 行逻辑放置断言失败。
+- 默认前 1,959 条仍为 1,946 条完整、9 条仅结构、1 条部分输出、3 条拒绝。
+  5,841 个既有源码及位置文件逐字节一致。第 1,932 条通过原 PC 29 的
+  值证明，接下来拒绝于方法 4956624 的 `CloseEntryError::kContinuation`。
+  临时追踪定位到迭代器耗尽路径在 PC 355 有复制，关闭路径则经 PC 351
+  的复制和 PC 353 的跳转。两路在 PC 357 汇合，求值推进到 PC 359，
+  当前退出分析仍尝试到达耗尽路径上的 PC 355。
+- 证据见 `build/review/one-key-stop/` 下的 `fixture-before.log`、
+  `fixture-final.log`、`initializer-composition-before.log`、
+  `regression-ctest.log`、`default-1959-summary.json` 和 `trace-next.log`。
