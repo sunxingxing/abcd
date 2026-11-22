@@ -196,12 +196,12 @@ class Construction {
       corridors.emplace(g_, *evaluation_, *phase_budget, PhaseLiteralIntervals::kExclude);
     }
     for (const auto& array : result.arrays) {
-      auto previous = array.allocation;
-      std::optional<OpId> throwing;
+      InitializationOrder sequence{array.allocation, {},
+          g_.ops[array.allocation.value].exceptional == ExceptionalCompletion::kImpossible};
       for (std::uint32_t n = 0; n < array.count; ++n) {
         b_.Step(); const auto& item = result.steps[array.first + n];
-        if (item.value) Consume(*item.value, result, previous, throwing, corridors ? &*corridors : nullptr);
-        Event(item.operation, previous, throwing, corridors ? &*corridors : nullptr);
+        if (item.value) Consume(*item.value, result, sequence, corridors ? &*corridors : nullptr);
+        Event(item.operation, sequence, corridors ? &*corridors : nullptr);
       }
     }
     if (phase_budget) { b_.Admit(phase_budget->Cost().bytes); b_.Step(phase_budget->Cost().work); }
@@ -460,7 +460,7 @@ class Construction {
         case SourceEvaluation::kSuspending:
           // The phased graph keeps original resume and abrupt-completion
           // edges. The ordered construction proof below must consume the
-          // suspension once, with unchanged dispatch and no catch staging.
+          // suspension once, with unchanged dispatch and staging boundaries.
           Require(evaluation_ && !g_.phases.empty(), Error::kOperand);
           break;
         case SourceEvaluation::kInvocation:
@@ -515,18 +515,27 @@ class Construction {
     // Store only actually consumed guard peers in the certificate.
     for (std::size_t i = 0; i < plan.guards.size(); ++i) { b_.Step(); if (!plan.nested[i]) plan.guards[i].reset(); }
   }
-  void Event(OpId id, OpId& previous, std::optional<OpId>& throwing, PhaseCorridors* corridors) {
-    b_.Step(); Require(effects_.after[previous.value] == id &&
-        effects_.before[id.value] == EffectPredecessor{previous}, Error::kOrder);
+  struct InitializationOrder {
+    OpId previous;
+    std::optional<OpId> throwing;
+    bool share_catch;
+  };
+  void Event(OpId id, InitializationOrder& sequence, PhaseCorridors* corridors) {
+    b_.Step(); Require(effects_.after[sequence.previous.value] == id &&
+        effects_.before[id.value] == EffectPredecessor{sequence.previous}, Error::kOrder);
     if (corridors && g_.ops[id.value].exceptional == ExceptionalCompletion::kMayThrow) {
-      Require(!corridors->HasCatchCopies(id), Error::kCatchStaging);
-      if (throwing) Require(corridors->SameCatch(*throwing, id), Error::kCatch);
-      else throwing = id;
+      // For a nonthrowing allocation, the common literal stage planner can
+      // save one snapshot before the expression's original first event.
+      if (corridors->HasCatchCopies(id))
+        Require(sequence.share_catch && corridors->SameCatch(sequence.throwing.value_or(id), id),
+            Error::kCatchStaging);
+      else if (sequence.throwing) Require(corridors->SameCatch(*sequence.throwing, id), Error::kCatch);
+      if (!sequence.throwing) sequence.throwing = id;
     }
-    previous = id;
+    sequence.previous = id;
   }
-  void Consume(UseId use, const ArrayInitializationPlan& plan, OpId& previous,
-      std::optional<OpId>& throwing, PhaseCorridors* corridors) {
+  void Consume(UseId use, const ArrayInitializationPlan& plan, InitializationOrder& sequence,
+      PhaseCorridors* corridors) {
     std::size_t size = 0;
     const auto push = [&](UseId input) {
       const auto* value = std::get_if<ValueId>(&g_.uses[input.value].operand); if (!value) return;
@@ -538,8 +547,8 @@ class Construction {
     while (size) {
       b_.Step(); const auto item = stack_[--size]; const auto id = item.operation;
       if (item.finish) {
-        Event(id, previous, throwing, corridors);
-        if (plan.guards[id.value]) Event(*plan.guards[id.value], previous, throwing, corridors);
+        Event(id, sequence, corridors);
+        if (plan.guards[id.value]) Event(*plan.guards[id.value], sequence, corridors);
       } else {
         Require(size < stack_.size(), Error::kResourceLimit); stack_[size++] = {id, true};
         const auto& op = g_.ops[id.value];

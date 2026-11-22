@@ -4,13 +4,18 @@
 #include "recovery_flow.h"
 
 namespace abcd::source {
+inline bool IsUnconditionalExceptionExclusion(const FlowOriginalFailure& route) {
+  return std::holds_alternative<FlowExcludedResourceFailure>(route) ||
+      std::holds_alternative<FlowExcludedArrayCursorFailure>(route);
+}
+
 // A forwarded raw exit may already be proved impossible under the source
 // contract. Preserve that proof at the resolved target instead of inventing
 // an action for the removed guard or conversion.
 inline bool RecoverForwardedExclusion(RecoveryFlow& flow, std::size_t exit,
                                       FlowPoint target) {
   auto& route = flow.original_exceptions[exit];
-  if (route && std::holds_alternative<FlowExcludedResourceFailure>(*route)) return true;
+  if (route && IsUnconditionalExceptionExclusion(*route)) return true;
   const auto operation = flow.original->exceptional_exits[exit].op;
   const auto& raw = flow.original->operations[operation.value];
   if (raw.number_identity) {

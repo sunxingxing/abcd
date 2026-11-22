@@ -232,6 +232,8 @@ struct OriginalOperation {
   // not a source effect; anywhere else its environment write stays ordinary.
   bool scope_pop = false;
   std::optional<analysis::EnumerationAction> enumeration;
+  // Verified length/read or numeric advance of a private array initializer.
+  bool private_array_cursor = false;
 
 };
 // Operand evidence stays occurrence-specific. Never join it with operation
