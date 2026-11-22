@@ -12,6 +12,7 @@
 #include "abcd/source/class_inner_binding.h"
 #include "abcd/source/concurrent_directive.h"
 #include "abcd/source/evaluation_kind.h"
+#include "abcd/source/iterator_host.h"
 #include "abcd/source/source_ids.h"
 #include "abcd/source/source_route.h"
 
@@ -316,6 +317,7 @@ struct DataProperty {
 // print it; ordinary function expression output must refuse it.
 struct FieldDefinitionExpr { ExprId receiver; NameId name; ExprId value; };
 struct DynamicImportExpr { ExprId specifier; };
+struct HostIteratorExpr { IteratorHostOperation operation; ExprId operand; };
 // One certified array-pattern protocol action (array-patterns.md): acquire
 // reads the iterable, step/close read the private pattern record. Prints only
 // inside the verified contiguous ArrayPatternSurface as native `[t, ...] = e`.
@@ -324,7 +326,7 @@ using TreeExpression = std::variant<TreeLiteral, SymbolExpr, GlobalNameExpr, Rea
     SymbolConstructorExpr, ThisExpr, MemberExpr,
                                     UnaryExpr, AwaitExpr, YieldExpr, BinaryExpr, LogicalExpr, ConditionalExpr, AssignmentExpr, UpdateExpr, SequenceExpr,
                                     CallExpr, ConstructExpr, EmptyArrayExpr, EmptyObjectExpr, ObjectExpr, FunctionExpr,
-                                    ArgumentSnapshotExpr, ClassExpr, FieldDefinitionExpr, SuperCallExpr, ArrayExpr, ArrayElement, DeleteExpr, MemberMutationExpr, BigIntExpr, NewTargetExpr, ObjectRestExpr, PatternFailureExpr, RegExpExpr, TemplateObjectExpr, DynamicImportExpr, ArrayPatternExpr, NamedTdzExpr>;
+                                    ArgumentSnapshotExpr, ClassExpr, FieldDefinitionExpr, SuperCallExpr, ArrayExpr, ArrayElement, DeleteExpr, MemberMutationExpr, BigIntExpr, NewTargetExpr, ObjectRestExpr, PatternFailureExpr, RegExpExpr, TemplateObjectExpr, DynamicImportExpr, ArrayPatternExpr, NamedTdzExpr, HostIteratorExpr>;
 struct ExprNode { TreeExpression expression; TreeOriginId origin; };
 struct LabelId { std::uint32_t value; auto operator<=>(const LabelId&) const = default; };
 struct BlockStmt {

@@ -9,6 +9,7 @@
 #include "../../../src/source/family_writes.h"
 #include "../../../src/source/module_aliases.h"
 #include "../../../src/source/syntax_resolution.h"
+#include "../../../src/source/tree_semantics.h"
 #include "abcd/source/verified_function.h"
 #include "abcd/source/module_enclosure.h"
 #include "abcd/source/tree_printer.h"
@@ -55,7 +56,8 @@ enum class ExceptionShape {
   kReceiverArgument, kReceiverPair, kReceiverNumericPair, kReceiverTypeof, kLiteral, kLexical,
   kReceiverResult, kAsyncAwait, kGeneratorYield, kGeneratorCatch, kBufferedLexical, kBufferedArrayLexical, kNestedLiteral, kNestedCall,
   kNestedNegate, kNestedBitNot, kNestedDeadRead, kNestedDeadArray,
-  kLiteralArgument, kLiteralArrayArgument, kLiteralArguments, kGuardedCatchLoop, kUnguardedCatchLoop
+  kLiteralArgument, kLiteralArrayArgument, kLiteralArguments, kGuardedCatchLoop, kUnguardedCatchLoop,
+  kIteratorHostAcquire, kIteratorHostCheck
 };
 void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof = false,
          bool object_initializer = false, bool snapshot = false, std::ostream* evidence = nullptr,
@@ -71,6 +73,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   const bool defaults = encoding != DefaultEncoding::kNone;
   const bool generator = exception == ExceptionShape::kGeneratorYield || exception == ExceptionShape::kGeneratorCatch;
   const bool generator_catch = exception == ExceptionShape::kGeneratorCatch;
+  const bool hosted_iterator = exception == ExceptionShape::kIteratorHostAcquire || exception == ExceptionShape::kIteratorHostCheck;
   constexpr unsigned kFunctionKindShift = 8, kByteBits = 8;
   constexpr std::uint32_t kPool = 64, kOwner = 80, kLiteral = 128, kCaller = 256,
       kConstructor = 300, kMember = 350, kCallerCode = 400, kMemberCode = 430, kName = 500;
@@ -173,6 +176,20 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
         op(abc::Opcode::kCALLARG0_IMM8), 0, op(abc::Opcode::kJEQZ_IMM8), kBranchDelta,
         op(abc::Opcode::kLDTRUE), kReturn, op(abc::Opcode::kLDFALSE), kReturn, kReturn,
         0, kProtectedBytes, kSingleTry, kCatchAll, kProtectedBytes, 1};
+    if (hosted_iterator) {
+      constexpr std::uint8_t kLocal = 0, kLocals = 1, kArgs = 4, kValue = kLocals + 3, kInlineCache = 0;
+      std::vector<std::uint8_t> code{kLoad, kValue, op(abc::Opcode::kGETITERATOR_IMM8), kInlineCache};
+      if (exception == ExceptionShape::kIteratorHostCheck) {
+        constexpr auto kCheck = static_cast<std::uint16_t>(abc::Opcode::kTHROW_IFNOTOBJECT_PREF_V8);
+        code.insert(code.end(), {kStore, kLocal, static_cast<std::uint8_t>(kCheck), kCheck >> 8, kLocal, kLoad, kLocal});
+      }
+      code.push_back(kReturn);
+      const auto handler = static_cast<std::uint8_t>(code.size());
+      code.push_back(kReturn);
+      member = {kLocals, kArgs, static_cast<std::uint8_t>(code.size()), kSingleTry};
+      member.insert(member.end(), code.begin(), code.end());
+      member.insert(member.end(), {0, handler, kSingleTry, kCatchAll, handler, 1});
+    }
     if (exception == ExceptionShape::kGuardedCatchLoop || exception == ExceptionShape::kUnguardedCatchLoop) {
       constexpr std::uint8_t kLocals = 3, kArgs = 4, kChoose = kLocals + 3;
       constexpr std::uint8_t kInput = 0, kPayload = 1, kScratch = 2, kInlineCache = 0;
@@ -738,6 +755,63 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     const FunctionContext owner{std::get<ClassTreeContext>(ClassTreeContext::Resolve(
         file, header, index, lookup, roles, sites, range.first, identity))};
     const auto decoded = std::get<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *index.methods[2].code));
+    if (hosted_iterator) {
+      const bool check = exception == ExceptionShape::kIteratorHostCheck;
+      const HostIteratorBindings host{u"arkAcquireIterator", u"arkCheckObject"};
+      const auto method = std::get<PhasedMethod>(PhasedMethod::Build(owner, decoded));
+      auto syntax = std::get<ResolvedSyntax>(ResolveFunctionSyntax(file, header, index, owner, decoded, method.Graph(), {1}));
+      const auto constants = syntax.View();
+      const auto input = method.TreeInput(decoded);
+      auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(method.Graph(), input,
+          method.Evaluation(), std::move(syntax.syntax), constants));
+      auto forged = draft.tree;
+      bool replaced = false;
+      for (auto& node : forged.expressions) {
+        auto* operation = std::get_if<HostIteratorExpr>(&node.expression);
+        if (!operation || operation->operation != IteratorHostOperation::kAcquire) continue;
+        operation->operation = IteratorHostOperation::kCheckObject;
+        replaced = true;
+        break;
+      }
+      Check(replaced);
+      Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(method.Graph(), input,
+          method.Evaluation(), forged, constants)));
+      GlobalScope globals{}; globals.iterator_bindings = &host;
+      const FamilyDestination destination{Strictness::kStrict, &globals, FunctionFragment::kClassMember};
+      auto result = PreparedFamily::PrepareClass(file, header, index, lookup, roles,
+          functions, sites, range.first, identity, destination);
+      Check(std::holds_alternative<PreparedFamily>(result));
+      const auto& prepared = std::get<PreparedFamily>(result);
+      std::ostringstream out;
+      const auto output = prepared.PrintDraft(destination, out);
+      Check(std::holds_alternative<PrintedFamilyDraft>(output));
+      const auto& artifact = std::get<PrintedFamilyDraft>(output).members.front();
+      Check(!artifact.incomplete && artifact.iterator_bindings && artifact.iterator_bindings->acquire == host.acquire);
+      Check(artifact.iterator_bindings->check_object == (check ? host.check_object : u""));
+      if (evidence) *evidence << nlohmann::json{{"source", out.str()}, {"check", check}}.dump() << '\n';
+      auto rejected = destination;
+      std::ostringstream no_source;
+      const auto refuse = [&] {
+        Check(!std::holds_alternative<PrintedFamilyDraft>(prepared.PrintDraft(rejected, no_source)));
+        Check(no_source.str().empty());
+      };
+      rejected.globals = nullptr;
+      refuse();
+      rejected.globals = &globals;
+      const std::array<std::string_view, 1> shadow{ "arkAcquireIterator" };
+      globals.enclosing_bindings = shadow;
+      refuse();
+      globals.enclosing_bindings = {};
+      const HostIteratorBindings aliased{host.acquire, host.acquire};
+      globals.iterator_bindings = &aliased;
+      refuse();
+      const HostIteratorBindings partial{host.acquire, {}};
+      globals.iterator_bindings = &partial;
+      if (check) refuse();
+      else Check(std::holds_alternative<PrintedFamilyDraft>(prepared.PrintDraft(rejected, no_source)));
+      Check(unlink(path) == 0);
+      return;
+    }
     if (exception == ExceptionShape::kGuardedCatchLoop || exception == ExceptionShape::kUnguardedCatchLoop) {
       auto prepared = PhasedBody::Build(owner, decoded);
       Check(std::holds_alternative<PhasedBody>(prepared));
@@ -1469,6 +1543,11 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--catch-payload-loop") {
     Run(DefaultEncoding::kNone, false, false, false, &std::cout, ExceptionShape::kGuardedCatchLoop);
     Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kUnguardedCatchLoop);
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--hosted-iterator") {
+    Run(DefaultEncoding::kNone, false, false, false, &std::cout, ExceptionShape::kIteratorHostAcquire);
+    Run(DefaultEncoding::kNone, false, false, false, &std::cout, ExceptionShape::kIteratorHostCheck);
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--snapshot-json") {

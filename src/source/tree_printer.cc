@@ -192,6 +192,7 @@ class TreePrinter {
       if (std::holds_alternative<FunctionExpr>(expression.expression)) throw Error::kUnsupportedContext;
       if (std::holds_alternative<RealmObjectExpr>(expression.expression)) RecordRealm();
       if (std::holds_alternative<SymbolConstructorExpr>(expression.expression)) RecordSymbol();
+      if (const auto* host = std::get_if<HostIteratorExpr>(&expression.expression)) RecordIterator(host->operation);
       if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&expression.expression)) RecordArgumentSnapshot(snapshot->form);
     }
     Result().identity = Tree().identity;
@@ -274,6 +275,7 @@ class TreePrinter {
       if (std::holds_alternative<FunctionExpr>(node.expression)) throw Error::kUnsupportedContext;
       if (std::holds_alternative<RealmObjectExpr>(node.expression)) RecordRealm();
       if (std::holds_alternative<SymbolConstructorExpr>(node.expression)) RecordSymbol();
+      if (const auto* host = std::get_if<HostIteratorExpr>(&node.expression)) RecordIterator(host->operation);
       if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression)) {
         if (fields) throw Error::kUnsupportedContext;
         RecordArgumentSnapshot(snapshot->form);
@@ -429,6 +431,7 @@ class TreePrinter {
         Step();
         if (std::holds_alternative<RealmObjectExpr>(node.expression)) RecordRealm();
         if (std::holds_alternative<SymbolConstructorExpr>(node.expression)) RecordSymbol();
+        if (const auto* host = std::get_if<HostIteratorExpr>(&node.expression)) RecordIterator(host->operation);
         if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression)) {
           if (StaticBody()) throw Error::kUnsupportedContext;
           RecordArgumentSnapshot(snapshot->form);
@@ -728,6 +731,26 @@ class TreePrinter {
     Admit(Result().symbol_binding->name.capacity() - binding->size(), sizeof(char16_t));
   }
   bool ClassRoot() const { return class_root_ && current_ == family_->root.value; }
+  std::u16string& IteratorBinding(IteratorHostOperation operation) {
+    if (!Result().iterator_bindings) throw Error::kUnsupportedContext;
+    auto& bindings = *Result().iterator_bindings;
+    switch (operation) {
+      case IteratorHostOperation::kAcquire: return bindings.acquire;
+      case IteratorHostOperation::kCheckObject: return bindings.check_object;
+    }
+    throw Error::kUnsupportedContext;
+  }
+  void RecordIterator(IteratorHostOperation operation) {
+    has_external_binding_ = true;
+    if (!Result().iterator_bindings) Result().iterator_bindings.emplace();
+    auto& stored = IteratorBinding(operation);
+    if (!stored.empty()) return;
+    const auto name = ResolveIteratorBinding(scope_, operation);
+    if (!name) throw Error::kUnsupportedContext;
+    Step(name->size()); Admit(name->size(), sizeof(char16_t));
+    stored.assign(*name);
+    Admit(stored.capacity() - name->size(), sizeof(char16_t));
+  }
   void RecordArgumentSnapshot(ArgumentSnapshotForm form) {
     if(form==ArgumentSnapshotForm::kNativeEntry)return;
     has_external_binding_ = true;
@@ -1016,6 +1039,13 @@ class TreePrinter {
     Identifier(Result().symbol_binding->name);
   }
   void Expression(ThisExpr) { Append("this"); }
+  void Expression(HostIteratorExpr node) {
+    const auto& binding = IteratorBinding(node.operation);
+    if (binding.empty()) throw Error::kUnsupportedContext;
+    Append("(0, "); Identifier(binding); Append(")(");
+    Push(std::string_view(")"));
+    Push(ExpressionOperand{node.operand, {ExpressionGrammar::kAssignmentValue}});
+  }
   void Expression(ArgumentSnapshotExpr node) {
     if(node.form==ArgumentSnapshotForm::kNativeEntry){Append("arguments");return;}
     if (!Result().argument_snapshot_binding) throw Error::kUnsupportedContext;

@@ -130,7 +130,8 @@ ExpressionPrecedence TreeExpressionPrecedence(const TreeExpression& node) {
     }
     else if constexpr (std::is_same_v<T, UpdateExpr>) return value.result == UpdateResult::kPostfix ? P::kPostfix : P::kUnary;
     else if constexpr (std::is_same_v<T, MemberExpr> || std::is_same_v<T, CallExpr> ||
-                       std::is_same_v<T, DynamicImportExpr> || std::is_same_v<T, ConstructExpr> || std::is_same_v<T, SuperCallExpr>) return P::kPostfix;
+                       std::is_same_v<T, DynamicImportExpr> || std::is_same_v<T, HostIteratorExpr> ||
+                       std::is_same_v<T, ConstructExpr> || std::is_same_v<T, SuperCallExpr>) return P::kPostfix;
     else if constexpr (std::is_same_v<T, FieldDefinitionExpr> || std::is_same_v<T, ArrayElement>) return P::kLowest;
     else {
       static_assert((std::is_same_v<T, RegExpExpr> || std::is_same_v<T, TemplateObjectExpr>) || std::is_same_v<T, ObjectRestExpr> || std::is_same_v<T, ArrayPatternExpr> || std::is_same_v<T, PatternFailureExpr> || std::is_same_v<T, NamedTdzExpr> || std::is_same_v<T, NewTargetExpr> || std::is_same_v<T, BigIntExpr> || std::is_same_v<T, TreeLiteral> || std::is_same_v<T, SymbolExpr> ||

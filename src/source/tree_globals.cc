@@ -21,6 +21,7 @@ class GlobalCheck {
       Step(); globals |= std::holds_alternative<GlobalNameExpr>(node.expression) ||
           std::holds_alternative<RealmObjectExpr>(node.expression) ||
           std::holds_alternative<SymbolConstructorExpr>(node.expression) ||
+          std::holds_alternative<HostIteratorExpr>(node.expression) ||
           (std::holds_alternative<ArgumentSnapshotExpr>(node.expression) && std::get<ArgumentSnapshotExpr>(node.expression).form==ArgumentSnapshotForm::kExactFactory);
     }
     if (!globals) return Result();
@@ -32,8 +33,9 @@ class GlobalCheck {
       const auto* global = std::get_if<GlobalNameExpr>(&node.expression);
       const bool realm = std::holds_alternative<RealmObjectExpr>(node.expression);
       const bool symbol = std::holds_alternative<SymbolConstructorExpr>(node.expression);
+      const auto* iterator = std::get_if<HostIteratorExpr>(&node.expression);
       const bool snapshot = (std::holds_alternative<ArgumentSnapshotExpr>(node.expression) && std::get<ArgumentSnapshotExpr>(node.expression).form==ArgumentSnapshotForm::kExactFactory);
-      if (!global && !realm && !symbol && !snapshot) continue;
+      if (!global && !realm && !symbol && !snapshot && !iterator) continue;
       std::u16string_view name;
       if (realm) {
         if (scope->realm_binding) Step(scope->realm_binding->name.size());
@@ -50,6 +52,10 @@ class GlobalCheck {
         const auto binding = ResolveArgumentSnapshotBinding(scope);
         Require(binding.has_value(), Error::kMissingContext);
         name = *binding;
+      } else if (iterator) {
+        const auto binding = ResolveIteratorBinding(scope, iterator->operation);
+        Require(binding.has_value(), Error::kMissingContext);
+        name = *binding;
       } else {
         Require(global->name.value < tree.names.size(), Error::kName);
         name = tree.names[global->name.value];
@@ -62,7 +68,8 @@ class GlobalCheck {
           !Equal(name, scope->class_binding) && !Equal(name, scope->self_binding) &&
           (realm || !scope->realm_binding || !Equal(name, scope->realm_binding->name)) &&
           (symbol || !scope->symbol_binding || !Equal(name, scope->symbol_binding->name)) &&
-          (snapshot || !scope->argument_snapshot_binding || !Equal(name, scope->argument_snapshot_binding->name)), Error::kShadowed);
+          (snapshot || !scope->argument_snapshot_binding || !Equal(name, scope->argument_snapshot_binding->name)) &&
+          (iterator || !IsIteratorBindingName(scope, name)), Error::kShadowed);
     }
     // The shared iterative traversal owns syntax occurrences and active lexical
     // scope. Recheck at publication rather than trusting a stale scope report.

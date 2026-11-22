@@ -1037,6 +1037,25 @@ original exception dispatch. The native iterator proof can request a single
 implicit continuation and use the original multiple-exit witness for protocol
 analysis. A general lexical layout is available without that native constraint.
 
+## Explicit iterator operations at the source boundary
+
+`ValueIteratorAcquire` and `ValueObjectCheck` can use `HostIteratorExpr`.
+The source checker binds its operation and input to the original instruction.
+The usual schedule retains the success commit of acquisition and the throwing
+point of each operation. `HostIteratorBindings` uses the same destination and
+lexical ancestry checks as the other immutable host bindings.
+
+The acquisition capability implements `RuntimeGetIterator` from the locked
+OpenHarmony runtime. It gets the original realm's well-known iterator symbol
+property once, returns a non-callable property value, and invokes a callable
+one with the original receiver. The object-check capability implements
+`RuntimeThrowIfNotObject`, with the original realm's TypeError and message.
+Original throw dispatch and catches remain observable. Publication resolves
+both operation identities independently, retains the bindings it actually
+uses, and refuses before writing source if any required binding is missing or
+shadowed. The embedding supplies these capabilities. The default CLI still
+uses the original native iterator proof and existing incomplete-source route.
+
 ## Multiple-exit refusal evidence (Round 55, step 0 only)
 
 `ExceptionControlRegionFailure` keeps the existing `kMultipleExits` enum and

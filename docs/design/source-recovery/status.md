@@ -14974,3 +14974,33 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   及 `explicit-candidate/manifest.json`。
 - Release 定向 CTest 41 项中 39 项通过。两项用户 `try` 成员测试仍在基线的
   `for_of_iteration_test.cc:203` 失败，见 `final-ctest.log`。
+
+### 显式迭代获取与对象检查
+
+1. **根因是否共用。** 原始 `GETITERATOR` 和 `throw.ifnotobject` 已经进入
+   同一求值 IR，缺口在源码表示。`getFileName` 的 PC 136 在旧显式构建停于
+   `ValueIteratorAcquire`。单独获取、获取后检查及异常处理均可以使用同一宿主
+   绑定核验。依照锁定的 Ark runtime，获取可直接返回不可调用的属性值，
+   对象检查是另一条独立的异常操作。
+2. **哪里还会触发。** 同步迭代协议的编译、优化或组合方式可以留下独立获取
+   或检查。用例覆盖属性 getter、原始 `this`、非 callable 结果、可调用函数
+   结果、getter 与调用抛出、检查的 TypeError 和公共 `Symbol`/`Reflect.apply`
+   被替换。独立作用域用例覆盖父作用域 TDZ 遮蔽、兄弟作用域、缺少绑定及
+   两个原语配到同名绑定。
+3. **哪些前提下可直接复用。** 调用方提供与原始 Ark realm 相符的不可变词法绑定。
+   原操作只消费一次已验证的输入，成功值或异常仍走原边。两个方法用锁定 ISA
+   fixture 完整发射，通过 86 组 Node 行为对照。Node 测试使用捕获原语的宿主
+   实现，验证源码按约定调用及保持恢复语义。树校验拒绝把获取替换成检查。
+4. **是否由同一机制覆盖。** 两条指令共用 `HostIteratorExpr`、求值排程、
+   操作/操作数校验和已声明的宿主绑定验证。绑定缺失时，发射在写入前拒绝。
+   真实方法的显式定向构建越过 PC 136，到 PC 151 拒绝了 `ValueInvoke`，原因是
+   当前调用计划无法把保存并合流的 callee 还原为成员读取。后续需能独立证明及
+   发射这次调用的已保存 callee、原始 receiver 和参数。
+
+- 前 1,679 条默认产物与基线逐字节一致。仍为 1,665 条完整、9 条仅结构、
+  4 条拒绝、1 条部分恢复。`AlogUtil` 仍只省略 `getFileName`。证据见
+  `explicit-iterator-host-1679-summary.json` 和 `build/review/explicit-iterator-host/`
+  下的 `source.jsonl` 与 `actual-explicit/manifest.json`。
+- Release 定向 CTest 37 项中 35 项通过。两项原生 `for…of` 成员测试仍在基线的
+  `for_of_iteration_test.cc:203` 失败。作用域测试同步 `090a4b70` 的全局读取
+  规则，继续拒绝隐式 `arguments` 并允许读取 `eval`。见 `final-ctest.log`。
