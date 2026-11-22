@@ -422,8 +422,8 @@ void VerifyParameterExpressionTree(const FunctionTree& tree,
        tree.signature.size() == c.events.size());
   for (std::uint32_t i = 0; i < tree.parameters.size(); ++i) {
     q.Step();
-    Need(!tree.parameters[i].rest &&
-         tree.parameters[i].initializer == s.Roots()[i]);
+    Need(tree.parameters[i].initializer == s.Roots()[i] &&
+         (!s.Roots()[i] || !tree.parameters[i].rest));
   }
   std::vector<std::optional<std::uint32_t>> formals;
   std::vector<ModuleEvaluation> modules;

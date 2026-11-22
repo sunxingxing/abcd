@@ -110,6 +110,7 @@ class SignatureCheck {
       const auto& parameter = tree_.parameters[i];
       Require(parameter.initializer.has_value() == (formals[i] != nullptr), Error::kParameter);
       if (!formals[i]) continue;
+      Require(!parameter.rest, Error::kParameter);
       const auto id = *parameter.initializer;
       const auto& node = tree_.expressions[id.value]; // Structure verified first.
       const auto* literal = std::get_if<TreeLiteral>(&node.expression);

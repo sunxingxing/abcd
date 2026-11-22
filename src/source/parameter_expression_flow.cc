@@ -18,7 +18,6 @@ struct Check {
   TreeCheckBudget& q;
   const ParameterExpressionSource& source;
   std::vector<std::optional<std::size_t>> ports, guards;
-  std::vector<std::optional<FlowPoint>> definitions;
   std::vector<FlowParameterExpressionEvent> events;
   std::vector<std::uint8_t> visited;
   std::vector<std::size_t> ranks;
@@ -56,7 +55,6 @@ struct Check {
     const auto& g = source.Input();
     q.Array(ports, c.formals);
     q.Array(guards, g.ops.size());
-    q.Array(definitions, c.formals);
     q.Array(visited, flow.events.size());
     q.Array(ranks, flow.events.size());
     std::size_t rank = 0;
@@ -67,20 +65,7 @@ struct Check {
       ports[p.parameter.value] = i;
     }
     Need(flow.parameter_defaults.size() == c.defaults.size());
-    std::vector<std::optional<std::uint32_t>> ordinals;
-    q.Array(ordinals, tree.symbols.size());
-    for (std::uint32_t i = 0; i < tree.parameters.size(); ++i) {
-      q.Step();
-      ordinals[tree.parameters[i].symbol.value] = i;
-    }
-    for (const auto& d : flow.definitions) {
-      q.Step();
-      if (d.kind != FlowDefinitionKind::kParameter) continue;
-      Need(d.binding.value < ordinals.size() && ordinals[d.binding.value]);
-      const auto p = *ordinals[d.binding.value];
-      Need(!definitions[p]);
-      definitions[p] = d.point;
-    }
+    const auto boundaries = IndexParameterFlow(tree, flow, q);
     for (std::size_t i = 0; i < flow.parameter_guards.size(); ++i) {
       q.Step();
       const auto& guard = flow.parameter_guards[i];
@@ -102,7 +87,7 @@ struct Check {
       const auto& p = flow.parameter_defaults[*ports[d.parameter]];
       Need(p.initializer == *source.Roots()[d.parameter] &&
            p.caller_exception == flow.terminal &&
-           definitions[d.parameter] == p.initialized);
+           boundaries[d.parameter].commit == p.initialized);
       if (d.input) {
         // A direct earlier-parameter read is an original phi-input use, not a
         // fabricated value operation. Recheck its actual native read event.
@@ -123,17 +108,15 @@ struct Check {
       Edges(p.provided, {{p.initialized, FlowCompletion::kNormal}});
       Edges(p.missing, {{p.initialized, FlowCompletion::kNormal}});
       if (d.parameter) {
-        Need(definitions[d.parameter - 1]);
-        Edges(*definitions[d.parameter - 1],
+        Need(boundaries[d.parameter - 1].commit);
+        Edges(*boundaries[d.parameter - 1].commit,
               {{p.argument, FlowCompletion::kNormal}});
       } else
         Edges(flow.entry, {{p.argument, FlowCompletion::kNormal}});
       if (d.parameter + 1 < c.formals) {
-        const auto next =
-            ports[d.parameter + 1]
-                ? flow.parameter_defaults[*ports[d.parameter + 1]].argument
-                : *definitions[d.parameter + 1];
-        Edges(p.initialized, {{next, FlowCompletion::kNormal}});
+        const auto next = boundaries[d.parameter + 1].start;
+        Need(next);
+        Edges(p.initialized, {{*next, FlowCompletion::kNormal}});
       } else
         Edges(p.initialized,
               {{flow.statements[tree.body.value], FlowCompletion::kNormal}});
