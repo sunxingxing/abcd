@@ -474,6 +474,7 @@ class Composition {
   }
   // Verifier: expands the listed root's actual tree, then requires every node
   // to compose with all of its owned children. Returns the tree's members.
+  void ReplayReferences(bool reuse) { replay_references_ = reuse; }
   std::span<const OpId> Verify(OpId root, std::span<std::optional<WorkBlockId>> argument_joins = {},
       std::optional<UseId> prefix_end = {}, ReferenceProof reference = ReferenceProof::kComplete) {
     Require(root.value < graph_.ops.size() && !valid_[root.value]);
@@ -676,14 +677,14 @@ class Composition {
     }
     return BeforeResultComposition(plan_, op.value);
   }
-  // Result-saved composition extends a completed selection schedule. Replay
-  // an existing Reference at its certified operand, with the surrounding
-  // order and snapshot checks. During initial placement the selection still
-  // owns its operands and prefixes as a separate proof.
+  // Transitive composition extends a completed selection schedule. It can
+  // replay a sealed Reference at that exact use, subject to the same ordered
+  // event and catch checks as any other operand. Prefix roots still execute
+  // under the selection that owns them.
   bool Owned(OpId producer, std::optional<UseId> input = {}) const {
     return (producer.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[producer.value]) ||
         (producer.value < plan_.phase_references.size() && plan_.phase_references[producer.value] &&
-         (!snapshot_reads_ || plan_.phase_references[producer.value] != input));
+         ((!replay_references_ && !snapshot_reads_) || plan_.phase_references[producer.value] != input));
   }
   bool Transport(OpId producer) const {
     return producer.value < plan_.phase_transports.size() && plan_.phase_transports[producer.value];
@@ -801,12 +802,13 @@ class Composition {
     const auto result = EvaluationProducer(graph_, plan_, use);
     if (!result) return {};
     const auto producer = *result;
-    if (prefix_root_ == consumer && use <= prefix_end_ && producer.value < plan_.phase_transports.size() &&
+    if ((replay_references_ || (prefix_root_ == consumer && use <= prefix_end_)) &&
+        producer.value < plan_.phase_transports.size() &&
         plan_.phase_transports[producer.value] == use) {
       if (before_cut) return {};
       // An independently proved phi transport can be assigned after a later
-      // argument has executed. The selected value itself still completes at
-      // its join, which is the boundary the suffix must observe.
+      // argument has executed. Compose at the original selected join so the
+      // reverse operand traversal uses the same boundary through nested calls.
       const auto& copy = graph_.ops[producer.value];
       Require(copy.use_count == 1);
       const auto carried = ResolveEvaluationOperand(plan_, graph_.uses[copy.first_use.value].operand);
@@ -996,6 +998,7 @@ class Composition {
   std::uint64_t accounted_work_ = 0;
   bool checked_mode_;
   bool transitive_;
+  bool replay_references_ = false;
   std::optional<OpId> prefix_root_;
   UseId prefix_end_{};
   std::vector<std::optional<OpId>> thrower_;
@@ -1100,17 +1103,25 @@ std::vector<std::uint8_t> VerifyResultSavedExpressions(const ValueProgram& graph
   for (const auto& operand : proposal.operands) { budget.Step(); Require(covered[operand.producer.value]); }
   proof.Account(); return covered;
 }
-static void ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget, bool transitive) {
-  if (plan.flow != EvaluationFlow::kPhased || (!transitive && plan.phase_selections.empty() && MemberUpdates(plan).updates.empty() && plan.literal_fields.objects.empty())) return;
+static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    bool transitive, bool replay_references = false) {
+  if (plan.flow != EvaluationFlow::kPhased || (!transitive && plan.phase_selections.empty() && MemberUpdates(plan).updates.empty() && plan.literal_fields.objects.empty())) return false;
   std::vector<std::pair<OpId, UseId>> edges;
   budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
   budget.Admit(edges.capacity() - graph.ops.size(), sizeof(std::pair<OpId, UseId>));
   std::vector<OpId> roots;
+  std::vector<OpId> replays;
   {
     Composition proof(graph, plan, budget, false, transitive);
+    proof.ReplayReferences(replay_references);
     roots = proof.Build(edges);
     proof.Account();
-    if (roots.empty()) return;
+    if (roots.empty()) return false;
+    if (replay_references) {
+      budget.Array(replays, roots.size());
+      budget.Step(roots.size());
+      std::copy(roots.begin(), roots.end(), replays.begin());
+    }
     roots = proof.MergeRoots(plan.phase_compositions, std::move(roots));
   }
   std::vector<OpEvaluation> original;
@@ -1124,10 +1135,14 @@ static void ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
   plan.phase_compositions = std::move(roots);
   // Conservative gate: the selection proof must accept exactly the same
   // regions, owners, prefixes and references; only execution may change.
-  if (RefreshPhaseSelectionExecutions(graph, plan, budget)) return;
+  if (RefreshPhaseSelectionExecutions(graph, plan, budget)) {
+    if (replay_references) plan.phase_reference_replays = std::move(replays);
+    return true;
+  }
   for (std::size_t i = 0; i < edges.size(); ++i) { budget.Step(); plan.operations[edges[i].first.value] = original[i]; }
   if(previous.empty())plan.phase_compositions.clear();
   else plan.phase_compositions=std::move(previous);
+  return false;
 }
 static bool HasUnmetReference(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   bool unmet = false;
@@ -1151,7 +1166,11 @@ std::vector<std::optional<WorkBlockId>> IndexComposedArgumentJoins(const ValuePr
   budget.Array(joins, graph.uses.size());
   Composition proof(graph, plan, budget, false, true);
   for (const auto root : plan.phase_compositions) {
-    budget.Step(); if (needed(root)) proof.Verify(root, joins);
+    budget.Step();
+    if (!needed(root)) continue;
+    budget.Step(std::bit_width(plan.phase_reference_replays.size()));
+    proof.ReplayReferences(std::binary_search(plan.phase_reference_replays.begin(), plan.phase_reference_replays.end(), root));
+    proof.Verify(root, joins);
   }
   proof.Account();
   return joins;
@@ -1163,6 +1182,15 @@ void ComposePhaseExpressions(const ValueProgram& graph, EvaluationPlan& plan, Tr
   // of whether that expression also contains a selection or literal.
   if (plan.flow == EvaluationFlow::kPhased &&
       HasUnmetReference(graph, plan, budget)) ComposePhasePass(graph, plan, budget, true);
+}
+bool ComposeNestedPhaseReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements ||
+      !std::any_of(plan.phase_selections.begin(), plan.phase_selections.end(), [&](const auto& selection) {
+        budget.Step();
+        const auto* reference = std::get_if<PhaseCallReference>(&selection.owner);
+        return reference && BeforeLogicalFusion(graph, plan, reference->call.value).kind == EvaluationKind::kInline;
+      }) || !HasUnmetReference(graph, plan, budget)) return false;
+  return ComposePhasePass(graph, plan, budget, true, true);
 }
 static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget, bool transitive) {
   std::vector<std::pair<OpId, UseId>> edges;
@@ -1233,6 +1261,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     TreeCheckBudget& budget) {
   std::vector<std::uint8_t> mask;
   if (plan.phase_compositions.empty() && plan.checked_compositions.empty()) {
+    Require(plan.phase_reference_replays.empty());
     for (const auto& selected : plan.phase_selections) {
       budget.Step(); Require(!selected.composed_join);
     }
@@ -1255,15 +1284,20 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     prefix_ends[reference->call.value] = selected.input;
   }
   Composition proof(graph, plan, budget, false, true);
+  auto replay = plan.phase_reference_replays.begin();
   for (std::size_t i = 0; i < plan.phase_compositions.size(); ++i) {
     budget.Step(); const auto root = plan.phase_compositions[i];
     Require(root.value < graph.ops.size() && (!i || plan.phase_compositions[i - 1] < root));
     const auto cut = prefix_ends.empty() ? std::nullopt : prefix_ends[root.value];
     const auto observations = cut ? std::span(joins) : std::span<std::optional<WorkBlockId>>{};
+    const bool reuse = replay != plan.phase_reference_replays.end() && *replay == root;
+    if (reuse) ++replay;
+    proof.ReplayReferences(reuse);
     for (const auto node : proof.Verify(root, observations, cut)) {
       budget.Step(); Require(!mask[node.value]); mask[node.value] = 1;
     }
   }
+  Require(replay == plan.phase_reference_replays.end());
   proof.MaskLiteralMembers(mask);
   proof.Account();
   if (!plan.checked_compositions.empty()) {
