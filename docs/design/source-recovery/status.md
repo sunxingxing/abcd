@@ -16116,3 +16116,45 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `sdk-behavior.log`、`direct-ctest.log`、`baseline-test.log`、
   `final-compiled-sources.log`、`final-2500-comparison.json`、`method-memory.log`
   和 `memory-performance.log`。
+
+## CMDistCloud 的嵌套选择内存占用（2026-11-23）
+
+1. **根因是否共用。** `requestRpc` 的求值在 `VerifyPhaseSelectionOperands`
+   重放嵌套选择时，`NestedPhaseSelections` 为全部 6,019 个相位块预留
+   `SelectionRegion`。求值验证收到 15,774,589 字节，选择校验入口为
+   3,652,158 字节，预留处剩余 86,362 字节，发生 2,985,424 字节请求失败。
+   内存需求被整个 CFG 的块数放大。已有平面选择分析按可产生候选的分支预算。
+2. **哪里还会触发。** 大方法中的 `Before`、`Commit`、透明复制、异常、关闭
+   和挂起路径都能增加相位块数量。直接回归在保持没有选择候选的前提下，把
+   透明路径扩至 200、201、400、800 个块。实编译嵌套引用和保留选择用例继续
+   验证有真实嵌套候选时的求值顺序、接收者和异常结果。
+3. **哪些前提下可直接复用。** 候选使用索引引用，容量增长后仍对应原来的区域。
+   扩容同时计入新旧两份缓冲，释放旧缓冲后归还其占用，峰值仍受同一预算
+   控制。只有实际进入候选集合的区域需要分配槽。关闭、异常和普通控制边的
+   验证仍由原证明承担。`phase_composition_test` 的约束在 `aad16484` 上
+   触发资源异常，本次通过。
+4. **是否由同一机制覆盖。** 发现和校验共用 `NestedPhaseSelections` 的候选
+   存储，区域引用、候选和拒绝条件沿用原机制。区域数组按发现数几何增长，
+   容量与实际候选数成比例。按块或边索引的轻量路径表仍用线性空间。
+
+- `CMDistCloud` 第 2,204 条完整，生成 `CMDistCloud.ets` 和两类位置表。
+  `requestRpc` 相位表达式校验通过，方法采样求值约 72 毫秒，建树约 218 毫秒。
+  Node 使用宿主桩替换导入，检查 `updateTimeCDN` 的嵌套匹配、耗尽、循环体
+  及关闭异常，以及 `requestRpc` 的空入参、登录拒绝、空结果、原对象拒绝。
+  这八条运行路径和适配后源码语法检查通过。
+- 定向 CTest 7/9，另两项 `for_of_selection` 测试在本次及链接
+  `aad16484` 的基线均在转发变异断言 `for_of_iteration_test.cc:205` 失败。
+  固定实编译套件 49/49。前 2,500 条为 2,481 条完整、9 条仅结构、1 条
+  部分和 9 条拒绝。仅第 2,204 条改变状态。7,443 份既有产物逐字节一致，
+  421 份定向 mjs 通过语法检查。前 2,000 条耗时 129.90 秒，峰值 RSS
+  247,398,400 字节。随后 500 条耗时 43.17 秒，峰值 RSS 222,838,784 字节。
+- 下一条第 2,206 条 `CMCardService`（5136724）的异步方法 5137219
+  在 PC 594 的 `CALLTHIS1` 报 `CallReferenceError`。原始 PC 484 读取成员
+  后保存到 v13，随后另一个对象的属性读取经过 null/undefined 分支产生参数
+  v8，PC 594 用 v12 作接收者。这条路径需继续证明已读取成员与惰性参数的
+  顺序和异常归属。字节码见 `build/review/cm-card-service-next/method-named.txt`。
+- 内存定位记录在 `build/review/cm-dist-cloud-phi/` 下的 `eval-budget-2.log`、
+  `eval-verify.log` 和 `phase-budget-2.log`。最终产物和证据在
+  `build/review/cm-dist-cloud-sparse/` 下的 `final-record/`、`record-smoke.log`、
+  `baseline-test.log`、`direct-ctest.log`、`final-compiled-sources.log` 服务于
+  状态复核，逐字节比较见 `final-2500-comparison.json`。

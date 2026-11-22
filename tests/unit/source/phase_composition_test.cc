@@ -9,6 +9,7 @@
 #include "../../../src/source/flow_motion.h"
 #include "../../../src/source/exception_stage_recovery.h"
 #include "../../../src/source/logical_evaluation.h"
+#include "../../../src/source/phased_selection_paths.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/arithmetic_semantics.h"
 
@@ -33,6 +34,25 @@ enum class Variant {
   kChain,     // A chain of Binaries over the selection, each split by a foreign getter.
   kPureChain  // A run of pure (non-event) typeof wrappers over the selection's Binary.
 };
+void SparseNestedSelectionStorage() {
+  for (const auto count : {200U, 201U, 400U, 800U}) {
+    ValueProgram graph;
+    graph.blocks.resize(count);
+    graph.phases.resize(count);
+    for (std::uint32_t i = 0; i + 1 < count; ++i) {
+      graph.blocks[i].first_edge = EdgeId{i};
+      graph.blocks[i].edge_count = 1;
+      graph.edges.push_back({{i}, {i + 1}, FlowEdgeKind::kFallthrough, 0});
+    }
+    EvaluationPlan plan{};
+    plan.flow = EvaluationFlow::kPhased;
+    plan.phis.emplace();
+    // Dense path bookkeeping fits in the space previously reserved for even
+    // an empty region result. A longer transparent corridor adds no region.
+    TreeCheckBudget budget({count * sizeof(SelectionRegion)});
+    test::Check(NestedPhaseSelections(graph, plan, {}, budget).empty());
+  }
+}
 void SelectionMeets() {
   for (bool reverse : {false, true}) {
     std::uint64_t previous = 0;
@@ -747,6 +767,7 @@ int main() {
     early_work = work;
   }
   SelectionScopeDomains();
+  SparseNestedSelectionStorage();
   SelectionMeets();
   PredicateAncestry();
   BoundaryCounts();

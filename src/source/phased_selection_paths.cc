@@ -76,8 +76,6 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     }
   }
   std::vector<SelectionRegion> regions;
-  budget.Admit(graph.blocks.size(), sizeof(SelectionRegion)); regions.reserve(graph.blocks.size());
-  budget.Admit(regions.capacity() - graph.blocks.size(), sizeof(SelectionRegion));
   const auto accepts = [&](WorkBlockId block, const Path& path) {
     const auto& range = graph.blocks[block.value];
     const auto child = path.child ? std::optional{regions[*path.child].branch} : std::nullopt;
@@ -173,6 +171,15 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     region.consequent = yes->operand; region.complete_phi = count == leaves[yes->value.value];
     budget.Array(region.conditions, 1); region.conditions[0] = {branch, true};
     const Path closed{yes->value, block_id, yes->join, {}, SelectionChild{branch}, count, regions.size()};
+    // A phase-block index is dense. The much larger region rows are needed
+    // only for discovered candidates. Child indices survive vector growth.
+    if (regions.size() == regions.capacity()) {
+      const auto old = regions.capacity();
+      const auto wanted = old ? old + std::min(old, graph.blocks.size() - old) : 1;
+      budget.Admit(wanted, sizeof(SelectionRegion)); regions.reserve(wanted);
+      budget.Admit(regions.capacity() - wanted, sizeof(SelectionRegion));
+      budget.Release(old * sizeof(SelectionRegion));
+    }
     regions.push_back(std::move(region));
     if (!accepts(block_id, closed)) { regions.pop_back(); continue; }
     for (const auto* arm : {&*yes, &*no}) {
@@ -183,6 +190,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   }
   // Flat discovery remains the compatibility path. Return closed nested
   // families, retaining partial children solely under their actual parent.
+  if (regions.empty()) return regions;
   std::vector<std::uint8_t> kept; budget.Array(kept, regions.size());
   std::vector<std::optional<std::size_t>> branch_indices; budget.Array(branch_indices, graph.ops.size());
   for (std::size_t i = 0; i < regions.size(); ++i) { budget.Step(); branch_indices[regions[i].branch.value] = i; }
