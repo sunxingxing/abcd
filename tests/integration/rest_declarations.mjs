@@ -47,12 +47,20 @@ console.log(JSON.stringify(results));`);
  assert.notEqual(mutation,source);const mutant=join(dir,'mutant.mjs');writeFileSync(mutant,mutation);
  const detected=spawnSync(process.execPath,[runner,mutant],{encoding:'utf8'});
  assert.ok(detected.status!==0||detected.stdout!==expected,'ordinary parameter substituted for rest must be observed');
- // The requested captured-rest example has a distinct, existing raw-scalar
- // staging use. Keep its typed refusal rather than assume that value is dead.
- const negative=exported(join(fixture,'captured_rest.abc'),join(dir,'negative'));
- assert.equal(negative.source_status,3);assert.deepEqual(negative.source_failure.causes.map(c=>[c.domain,c.value]),[
-  ['abcd::source::SyntaxResolutionError',1],['abcd::source::RestOwnershipError',2]]);
- assert.ok(negative.source_failure.pc!==undefined);
+ // The original scalar is staged in a private cell and overwritten before
+ // any capturing helper can observe it. Check the emitted closure results.
+ const captureOut=join(dir,'captured'),capture=exported(join(fixture,'captured_rest.abc'),captureOut);
+ assert.equal(capture.source_status,0,JSON.stringify(capture));
+ const captured=await import(join(captureOut,capture.source));
+ const marker={};
+ for (const args of [[],[undefined],[null,false,marker]]) {
+  for (const name of ['find','captured','recursive','independent']) assert.equal(captured[name].length,1);
+  assert.deepEqual(captured.find(marker,...args),args);
+  assert.deepEqual(captured.recursive(3,...args),args);
+  assert.deepEqual(captured.captured(marker,...args),[marker,marker,args]);
+  const [rest,object]=captured.independent(marker,...args);
+  assert.strictEqual(object,marker);assert.deepEqual(rest,args);assert.notEqual(rest,captured.find(marker,...args));
+ }
  // Compare the signature against the pinned compiler, using identical real
  // exports. String export aliases are adapted to identifier aliases only.
  if(mode==='--round-trip') {
@@ -72,5 +80,5 @@ console.log(JSON.stringify(results));`);
   assert.deepEqual(rest(instructions(abc,before)),[1]);assert.deepEqual(rest(instructions(recompiled,after)),[1]);
  }
  }
- console.log('48 engine/original rest scenarios; freshness, length 1, helpers, captures, getters/throws and signature mutation; captured-rest raw-scalar refusal preserved'+(mode==='--round-trip'?'; 3 signature round-trips keep COPYRESTARGS(1) / 2 formal slots':''));
+ console.log('48 engine/original rest scenarios; freshness, length 1, helpers, captures, getters/throws and signature mutation; captured-rest retains the private overwrite'+(mode==='--round-trip'?'; 3 signature round-trips keep COPYRESTARGS(1) / 2 formal slots':''));
 } finally {rmSync(dir,{recursive:true,force:true});}

@@ -24,8 +24,9 @@ struct RestOwnership {
   std::uint64_t work;
   std::vector<RestDeclarationEvent> declarations;
 };
-// Verified normal or phased IR and its original body/frame. Native rest hoists
-// one array allocation only across unobservable argument transport or verified
+// Verified normal or phased IR and its original body/frame. Use the graph's
+// original-site provenance to check physical writes across normalization.
+// Native rest hoists one allocation across unobservable argument transport or verified
 // private declaration instantiation. Residual declaration/capture order is
 // unchanged. Private scalar stores require same-cell rest overwrite before
 // observation. Other original scalar uses, slot overwrites, snapshots and

@@ -25,6 +25,29 @@ void Run(std::size_t gap, bool physical = false, bool observable = false) {
     test::Check(std::get<RestOwnershipError>(ProveRestOwnership(values.graph, body, frame, 0, {0, cost.work})) == RestOwnershipError::kResourceLimit);
   }
 }
+void ProjectedPrefix(bool writes_argument) {
+  const auto op = [](abc::Opcode value) {return static_cast<std::uint8_t>(value);};
+  const auto frame = std::get<abc::FrameLayout>(
+      abc::BuildFrameLayout(2, 4, {true, true, true, true}));
+  const std::vector<std::uint8_t> retained{
+      op(abc::Opcode::kCOPYRESTARGS_IMM8), 0, op(abc::Opcode::kRETURN)};
+  auto decoded = std::vector<std::uint8_t>{op(abc::Opcode::kMOV_V8_V8),
+      static_cast<std::uint8_t>(writes_argument ? frame.first_parameter.value : 0), 1};
+  decoded.insert(decoded.end(), retained.begin(), retained.end());
+  const auto original = test::Body(decoded);
+  const auto working = test::Body(retained);
+  RouteInputIdentity identity{}; identity.profile = abc::ProfileId::kDynamic1206;
+  const auto input = std::get<FunctionInput>(FunctionInput::Build(
+      identity, {}, {}, working, frame, InputCaptureMode::kClosed));
+  auto values = std::get<FunctionValues>(BuildFunctionValues(input, working, frame));
+  for (auto& origin : values.graph.origins)
+    origin.original = original.instructions[origin.site.value + 1].offset;
+  const auto proof = ProveRestOwnership(values.graph, original, frame, 0);
+  if (writes_argument)
+    test::Check(std::get<RestOwnershipError>(proof) == RestOwnershipError::kArgumentUse);
+  else
+    test::Check(std::holds_alternative<RestOwnership>(proof));
+}
 enum class Change { kNone, kInvoke, kEscape, kArgument, kRead, kExit };
 void Declarations(std::size_t count, Change change = Change::kNone, bool split = false) {
   const auto op = [](abc::Opcode value) {
@@ -191,6 +214,8 @@ void Overwrites(std::size_t count, bool split = false,
 }
 }  // namespace
 int main() {
+  ProjectedPrefix(false);
+  ProjectedPrefix(true);
   for (auto count : {1U, 200U, 201U, 400U, 800U}) {
     Overwrites(count);
     Overwrites(count, true);

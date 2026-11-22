@@ -32,8 +32,10 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
         failure->operation = operation;
         if (operation && operation->value < graph.ops.size()) {
           const auto origin = graph.ops[operation->value].origin;
-          if (origin.value < graph.origins.size())
-            failure->pc = graph.origins[origin.value].pc;
+          if (origin.value < graph.origins.size()) {
+            const auto& site = graph.origins[origin.value];
+            failure->pc = site.original.value_or(site.pc);
+          }
         }
       }
       throw kind;
@@ -182,24 +184,60 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
         refuse(Error::kOrder, id);
       }
     }
-    // Original physical slots are implicit COPYRESTARGS inputs. Check writes
-    // against original instruction coordinates, rather than printed bindings.
+    // COPYRESTARGS reads the original physical slot implicitly. Find writes
+    // in the decoded body and join them to the working CFG by provenance:
+    // async and other normalizers may remove or rebase instruction sites.
     const auto physical = *window->At(first);
-    if (graph.input.sites.size() != body.instructions.size()) return Error::kFrame;
-    for (std::size_t i = 0; i < body.instructions.size(); ++i) {
-      step(); const auto& instruction = body.instructions[i];
-      const auto mapped = graph.input.sites[i];
-      if (!mapped || mapped->value >= graph.ops.size()) continue;
-      const auto& op = graph.ops[mapped->value];
-      if (!before[op.block.value] || (op.block == rest.block && op.order >= rest.order)) continue;
+    struct ArgumentWrite { abc::CodeOffset pc; bool mapped = false; };
+    std::vector<ArgumentWrite> writes;
+    for (const auto& instruction : body.instructions) {
+      step();
       const auto accesses = abc::GetRegisterAccesses(instruction.decoded, frame.registers);
-      const auto* known = std::get_if<abc::RegisterAccesses>(&accesses); if (!known) return Error::kFrame;
+      const auto* known = std::get_if<abc::RegisterAccesses>(&accesses);
+      if (!known) return Error::kFrame;
       for (std::size_t i = 0; i < known->count; ++i) {
         step(); const auto& range = known->windows[i];
-        if (range.access != abc::OperandAccess::kRead &&
-            physical.value >= range.first.value &&
-            physical.value - range.first.value < range.count)
+        if (range.access == abc::OperandAccess::kRead ||
+            physical.value < range.first.value ||
+            physical.value - range.first.value >= range.count) continue;
+        if (writes.size() == writes.capacity()) {
+          const auto growth = std::min(body.instructions.size() - writes.size(),
+                                       std::max(std::size_t{1}, writes.size()));
+          const auto capacity = writes.size() + growth;
+          admit(capacity, sizeof(ArgumentWrite));
+          writes.reserve(capacity);
+          admit(writes.capacity() - capacity, sizeof(ArgumentWrite));
+        }
+        writes.push_back({instruction.offset});
+        break;
+      }
+    }
+    if (!writes.empty()) {
+      for (const auto mapped : graph.input.sites) {
+        step();
+        if (!mapped) continue;
+        if (mapped->value >= graph.ops.size()) return Error::kFrame;
+        const auto& op = graph.ops[mapped->value];
+        if (op.origin.value >= graph.origins.size()) return Error::kFrame;
+        const auto& origin = graph.origins[op.origin.value];
+        const auto pc = origin.original.value_or(origin.pc);
+        const auto write = std::lower_bound(writes.begin(), writes.end(), pc,
+            [&](const ArgumentWrite& candidate, abc::CodeOffset site) {
+              step();
+              return candidate.pc < site;
+            });
+        if (write == writes.end() || write->pc != pc) continue;
+        if (before[op.block.value] && (op.block != rest.block || op.order < rest.order))
           refuse(Error::kArgumentUse, *mapped);
+        write->mapped = true;
+      }
+      for (const auto& write : writes) {
+        step();
+        // Once a write is absent from the working CFG, that graph cannot
+        // prove it was outside the prefix of this implicit frame read.
+        if (write.mapped) continue;
+        if (failure) *failure = {Error::kArgumentUse, {}, write.pc};
+        return Error::kArgumentUse;
       }
     }
     // Follow the last declared scalar's transparent def-use transports once.
