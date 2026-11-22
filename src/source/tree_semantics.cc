@@ -92,6 +92,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     }
     TreeCheckBudget checked(budget);
     checked.Admit(flow->allocated_bytes, 1);
+    checked.Release(flow->released_bytes);
     checked.Step(flow->work);
     auto original=RetainOriginalFlow(graph,tree,*flow,checked);
     if (tree.parameter_expressions) {
@@ -229,6 +230,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     IndexOriginalInputs(*original,checked);
     flow->original=std::move(original);
     flow->allocated_bytes=checked.Bytes();
+    flow->released_bytes=checked.Bytes()-checked.ActiveBytes();
     return TreeSemantics{graph.revision, graph.cfg_revision, checked.Bytes(), checked.Work(), std::move(*flow)};
   } catch (Error error) { return error;
   } catch (TreeStructureError error) {
