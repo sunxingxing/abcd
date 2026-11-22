@@ -899,6 +899,7 @@ class ForestBuilder {
       const auto& op = graph_.ops[i]; const TreeOriginId origin{op.origin.value};
       Require(!forest_.operations[i], Error::kOwnership);
       if (GuardedInput(evaluation_, id)) CheckedLoad(id, origin);
+      else if (const auto* array = ArrayLiteralFor(evaluation_, id)) forest_.operations[i] = Array(*array, origin);
       else if (objects_[i]) forest_.operations[i] = Object(evaluation_.literals->objects[*objects_[i]], origin);
       else if (!std::holds_alternative<NoCall>(forest_.calls.operations[i]))
         forest_.operations[i] = Call(op, forest_.calls.operations[i], origin);
