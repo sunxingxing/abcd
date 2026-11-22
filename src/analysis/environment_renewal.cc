@@ -238,15 +238,52 @@ struct Builder {
     q.Admit(result->AllocatedBytes());
     return std::move(*result);
   }
+  std::vector<std::uint8_t> ActiveTokens(const RegisterSsa& s) {
+    std::vector<std::uint8_t> active;
+    std::vector<SsaValueId> pending;
+    q.Size(active, s.Values().size());
+    q.Reserve(pending, active.size());
+    const auto mark = [&](SsaValueId value) {
+      Need(value.value < active.size(), Error::kActivation);
+      if (active[value.value]) return;
+      active[value.value] = 1;
+      pending.push_back(value);
+    };
+    for (std::uint32_t n = 0; n < f.nodes.size(); ++n) {
+      q.Step();
+      if (!depth[n]) continue;
+      const auto reads = s.Reads({n});
+      Need(!reads.empty(), Error::kActivation);
+      const auto current = reads.front().value;
+      out.current[n] = EnvironmentTokenId{current.value};
+      mark(current);
+    }
+    // A push reads its parent as the current environment. Its other
+    // synthetic read only checks for a previously departed generation.
+    // Walking back from actual current tokens must not treat that stale
+    // read as an observation that can join two active bindings.
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      q.Step();
+      const auto value = pending[i];
+      if (!std::holds_alternative<PhiValue>(s.Values()[value.value].origin)) continue;
+      for (const auto& input : s.Inputs(value)) {
+        q.Step();
+        mark(input.value);
+      }
+    }
+    return active;
+  }
   void Correspondence(const RegisterSsa& s) {
     q.Size(out.tokens, s.Values().size());
     q.Size(out.current, f.nodes.size());
     q.Reserve(out.inputs, s.AllInputs().size());
     q.Reserve(out.definitions, f.instructions.size());
     q.Reserve(out.allocations, f.instructions.size());
+    const auto active = ActiveTokens(s);
     Union families(s.Values().size(), q);
     for (const auto& input : s.AllInputs()) {
       q.Step();
+      if (!active[input.phi.value]) continue;
       const auto* edge = std::get_if<SsaEdge>(&input.edge);
       Need(edge != nullptr, Error::kActivation);
       families.Join(input.phi.value, input.value.value);
@@ -332,10 +369,7 @@ struct Builder {
     for (std::uint32_t n = 0; n < f.nodes.size(); ++n)
       if (depth[n]) {
         q.Step();
-        const auto reads = s.Reads({n});
-        Need(!reads.empty(), Error::kActivation);
-        out.current[n] = EnvironmentTokenId{reads[0].value.value};
-        Need(*depth[n] == 0 || token_family[reads[0].value.value].has_value(),
+        Need(*depth[n] == 0 || token_family[out.current[n]->value].has_value(),
              Error::kActivation, Pc(n));
         if (Commit(n) && std::holds_alternative<PopEnvironment>(Op(n)))
           out.coverage[f.nodes[n].instruction.value] =

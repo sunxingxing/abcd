@@ -101,6 +101,8 @@ enum class EnvironmentRenewalRole : std::uint8_t {
 };
 struct EnvironmentRenewal {
   std::vector<EnvironmentToken> tokens;
+  // Original phi operands reachable backwards from current tokens. A retired
+  // token read only by the replacement probe cannot join binding families.
   std::vector<EnvironmentTokenInput> inputs;
   std::vector<std::optional<EnvironmentTokenId>> current;
   // Physical definitions remain distinct, including replacement allocations.
