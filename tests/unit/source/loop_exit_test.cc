@@ -197,6 +197,63 @@ void NestedSharedExitContinuation() {
     }
   }
 }
+void ProjectedSharedExitContinuation() {
+  enum class Boundary { kLoopOnly, kForeignEntry, kPinnedContinuation, kPinnedPrefix };
+  constexpr ControlNodeId entry{0}, header{1}, test{2}, latch{3}, prefix{4}, continuation{5};
+  constexpr std::uint32_t split = continuation.value + 1;
+  const ScopedControlEntry root{entry, {}};
+  const auto fallthrough = analysis::FlowEdgeKind::kFallthrough;
+  std::optional<std::uint64_t> work_400;
+  for (const auto splits : {1U, 200U, 201U, 400U, 800U}) {
+    for (const auto boundary : {Boundary::kLoopOnly, Boundary::kForeignEntry,
+          Boundary::kPinnedContinuation, Boundary::kPinnedPrefix}) {
+      std::vector<ControlVertex> nodes(split + splits);
+      std::vector<ControlLink> arcs;
+      for (std::uint32_t b = 0; b < nodes.size(); ++b) {
+        auto& node = nodes[b];
+        node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+        const auto add = [&](ControlNodeId target) {
+          const auto slot = node.arc_count++;
+          arcs.push_back({{b}, target, slot ? fallthrough : analysis::FlowEdgeKind::kTaken, slot});
+        };
+        if (b == entry.value) { add(header); add(boundary == Boundary::kForeignEntry ? prefix : continuation); }
+        else if (b == header.value) { add(test); add(prefix); }
+        else if (b == test.value) { add(latch); add(prefix); }
+        else if (b == latch.value) { add(header); add(continuation); }
+        else if (b == prefix.value) add({split});
+        else if (b == continuation.value) node.termination = ControlTermination::kAbrupt;
+        else add(b + 1 == nodes.size() ? continuation : ControlNodeId{b + 1});
+      }
+      ControlLoopLayout layout;
+      layout.loops.push_back({header, {}});
+      layout.owners.resize(nodes.size());
+      for (const auto node : {header, test, latch}) layout.owners[node.value] = LoopId{0};
+      const ControlGraphView view{ControlProjection{{}, {}, nodes, arcs}};
+      std::vector<LoopExitConstraint> constraints;
+      if (boundary == Boundary::kPinnedContinuation) constraints.push_back({header, latch, fallthrough});
+      if (boundary == Boundary::kPinnedPrefix) constraints.push_back({header, header, fallthrough});
+      ControlQuota quota{{}};
+      const auto before = quota.RemainingWork();
+      if (boundary == Boundary::kForeignEntry || boundary == Boundary::kPinnedPrefix) {
+        bool refused = false;
+        try { (void)BuildLoopControl(view, {&root, 1}, std::move(layout), quota,
+            ControlFallback::kNone, {}, constraints); }
+        catch (ControlError error) { refused = error == ControlError::kLoopExits; }
+        test::Check(refused);
+        continue;
+      }
+      const auto plan = BuildLoopControl(view, {&root, 1}, std::move(layout), quota,
+          ControlFallback::kNone, {}, constraints);
+      const auto work = before - quota.RemainingWork();
+      if (boundary == Boundary::kLoopOnly) {
+        if (splits == 400) work_400 = work;
+        if (splits == 800) test::Check(work_400 && work < 3 * *work_400);
+      }
+      test::Check(plan.loops.size() == 1 && plan.loops.front().exit == analysis::WorkBlockId{continuation.value});
+      VerifyControlRegions(view, {&root, 1}, plan, quota);
+    }
+  }
+}
 void DominatedExitLoopChain() {
   constexpr ControlNodeId entry{0}, outer{1}, entry_test{2}, inner{3},
       inner_latch{4}, first_child{5}, child_latch{6}, outer_latch{7}, terminal{8};
@@ -422,6 +479,7 @@ int main(int argc, char** argv) {
   SharedExitCorridor(false);
   SharedExitCorridor(true);
   NestedSharedExitContinuation();
+  ProjectedSharedExitContinuation();
   DominatedExitLoopChain();
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
   if (emit) std::cout << "export const functions = [\n";

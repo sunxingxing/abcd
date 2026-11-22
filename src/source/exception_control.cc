@@ -142,9 +142,9 @@ void ProtocolLoopLayout(const ValueProgram& graph, ControlGraphView view,
   quota.Admit(forest.allocated_bytes, 1);
   if (forest.loops.empty()) return;
   topology.loops = {std::move(forest.loops), std::move(forest.owners)};
-  const auto cuts = continuations ? IteratorContinuationConstraints(graph, topology.mapping, *continuations, quota)
-                                 : std::vector<LoopExitConstraint>{};
-  ExtendLoopExitCorridors(view, roots, topology.loops, quota, cuts);
+  if (continuations) topology.loop_exit_constraints = IteratorContinuationConstraints(
+      graph, topology.mapping, *continuations, quota);
+  ExtendLoopExitCorridors(view, roots, topology.loops, quota, topology.loop_exit_constraints);
   quota.Size(topology.scoped_entries, roots.size());
   for (std::size_t i = 0; i < roots.size(); ++i) {
     quota.Work();
@@ -162,7 +162,7 @@ void CheckProjection(const ValueProgram& graph, ExceptionTopology& topology,
       VerifyForwardControlView(view, roots, actual.skeleton, quota, topology.nested_transfers);
     } else {
       VerifyLoopForwardControl(view, topology.scoped_entries, std::move(topology.loops), actual.skeleton,
-          quota, topology.nested_transfers);
+          quota, topology.nested_transfers, topology.loop_exit_constraints);
     }
     ForwardEntries(graph, topology, actual.skeleton, quota);
   } else if (actual.skeleton.loops.empty()) VerifyControlSkeleton(view, topology.entries, actual.skeleton, quota);
@@ -219,7 +219,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
       try {
         if (!topology.loops.loops.empty())
           return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), quota,
-              fallback, topology.nested_transfers);
+              fallback, topology.nested_transfers, topology.loop_exit_constraints);
         if (!topology.nested_transfers.empty()) {
           const auto roots = Roots(topology, quota);
           auto forward = BuildForwardControlView(view, roots, quota, topology.nested_transfers);

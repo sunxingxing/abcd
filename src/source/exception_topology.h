@@ -20,6 +20,7 @@ struct ExceptionTopology {
   std::vector<std::vector<TryControlPort>> ports;
   std::vector<ScopedControlEntry> scoped_entries;
   std::vector<NestedForwardTransfer> nested_transfers;
+  std::vector<LoopExitConstraint> loop_exit_constraints;
   ControlLoopLayout loops;
   ExceptionControl mapping;
 };
