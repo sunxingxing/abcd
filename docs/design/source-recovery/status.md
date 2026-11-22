@@ -2619,6 +2619,20 @@
   成员调用引用证明。证据见 `ordered-1160-1239/` 下的
   `phased-class-capture-comparison.json` 和 `1171-enclosure/`。
 
+## 第 1,187 条的成员调用与条件算术参数（2026-11-22）
+
+- `NumberKeyboard` 的箭头方法 4250023 在 PC 204 读取成员函数，
+  保存于寄存器 1。参数跨多个空值选择和算术操作，PC 357 的
+  `mul2` 形成最终参数，PC 364 的 `callthis1` 使用最初的
+  成员值与接收者。求值计划把成员读保留为跨区域临时值，最终
+  调用校验缺少已证实的内联成员引用。
+- 独立样例 `receiver.resize((condition ? left + optional : right +
+  optional * (amount ?? 0)) * (scale ?? 1))` 的 SDK O0/O2 均复现
+  `CallReferenceError::kNotInline`。需要核对现有成员引用证明
+  能否跨算术组合承接这些选择，并验证读取成员早于参数求值、
+  参数的短路与强制转换、异常顺序和原接收者。证据位于
+  `ordered-1160-1239/1187-reference/`。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配
