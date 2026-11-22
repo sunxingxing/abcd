@@ -2109,6 +2109,27 @@
   1038-native-baseline.log,1038-targeted-tests.log,1038-independent-final.log,
   1038-runtime.log,verified1079-snapshot-alias-final-comparison.json}`。
 
+## 第 1,044 条的迭代器关闭入口载荷（2026-11-22）
+
+- `MarsDataJson`（4090388）的匿名方法 4090688 有两条提前返回边共用迭代器
+  关闭代码。PC 214 与 PC 219 的提交边进入 PC 221，返回载荷在这里由 SSA
+  `phi` 合并。旧入口推导把合并值用于它尚未定义的入边，公共完成关系在检查
+  入边可用性时拒绝了该证据。
+- 关闭入口推导通过现有 SSA 输入按边取得载荷，只对入口定义的 `phi` 做映射。
+  可用性、进入 `phi` 后的载荷和退出值由原公共完成关系验证。映射按已排序输入
+  查找，不依赖 `phi` 的入边数量、源语言写法或寄存器分配。
+- 独立 O0/O2 样例覆盖 `??`、条件表达式、带可选链的求值以及外层 `catch`。
+  Node 对比包含 getter 求值顺序、返回对象身份、迭代器接收者和异常优先级。
+  定向 CTest 10/10 通过，迭代器关闭集成测试执行 3,456 项对比。旧引擎在
+  `returnNullish/O2` 因同一载荷证据拒绝。嵌套迭代器的独立完成口缺口仍保留。
+- 前 1,079 条复扫仍为 1,063 条完整、9 条仅结构、7 条拒绝。已完整的
+  1,063 份源码及两类位置表均逐字节一致。第 1,044 条已通过关闭载荷证明，
+  现阻塞于 `convertTextNodeToSprite`（4091127）PC 980 的 `kLiteralStagedStorage`。
+  此问题可由 `try` 内的嵌套对象与数组独立在 O0/O2 复现。移出 `try` 后
+  同一构造完整恢复。第 1,044 条的源码验收仍待此项修复。
+- 证据见 `ordered-920-999/{1044-entry-baseline-test.log,1044-entry-tests.log,
+  1044-entry-after,1044-nested-literal-probes,verified1079-close-entry-comparison.json}`。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配
