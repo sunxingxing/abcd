@@ -14944,3 +14944,33 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   均于 `for_of_iteration_test.cc:203` 失败。生产 `getFileName` 仍仅运行
   一次 `close_solve`。日志见 `build/review/try-nested-transfers-final-ctest.log`
   和 `build/review/try-nested-transfers-sdk/production-alogutil.log`。
+
+### 已使用 catch 载荷的证明交接
+
+1. **根因是否共用。** 传输输入校验允许在 SSA 中携带 Hole。原先即使后续
+   求值会拒绝已使用的 catch 绑定，准备阶段也只在传输输入失败时才请求支持
+   循环激活和 phi 的载荷证明。第 1,643 条 PC 638 的 catch 明确复现这一
+   断点。普通循环中的受守卫合流和回边也复现同一问题。
+2. **哪里还会触发。** 只要某种 lowering 让 catch 载荷通过读取或 phi 输入
+   参与后续求值，守卫与抛出在同一循环就可能超出较轻证明的范围。新用例
+   覆盖循环续入、两个 phi 来源、回调抛值和绕开守卫的反例。反例保留 Hole
+   并得到 `kEscape`，正例完整发射类方法并通过 288 组 Node 对照。SDK API
+   18 的原有 O0 样例另通过 216 组，O2 的迭代器关闭拒绝与基线一致。
+3. **哪些前提下可直接复用。** 原始 SSA 已验证，相关 catch 仍有被读取或携带的
+   Hole 载荷，且原有较轻证明尚未排除它。证明检查每条实际进入 catch 的抛出
+   边，条件、值及其激活保持匹配。原抛出值的其他使用保持自己的值域。资源
+   消耗在同一个方法额度下计入，包括被替换的输入验证。
+4. **是否由同一机制覆盖。** 准备阶段使用现有 `kGuardedCatchPayload`，保留
+   同一份绑定原始 flow 和 SSA 的证书供 IR 和求值验证消费。已有完整证书时
+   跳过再分析。真实生产 `getFileName` 的 `close_solve` 现在消费
+   `guarded=true` 的输入，调用次数仍为一。定向构建切到显式控制路线后，越过
+   PC 638 的载荷检查，在 PC 136 的 `ValueIteratorAcquire` 得到求值表示
+   拒绝。显式迭代获取与保留接收者的调用仍需各自的运行语义证明。
+
+- 前 1,679 条保持 1,665 条完整、9 条仅结构、4 条拒绝、1 条部分恢复，完整
+  清单、已发布源码和两类位置表均逐字节一致。`AlogUtil` 仍只省略
+  `getFileName`。证据见 `catch-payload-handoff-1679-summary.json` 和
+  `build/review/catch-payload-handoff/` 下的 `production.log`、`red.log`
+  及 `explicit-candidate/manifest.json`。
+- Release 定向 CTest 41 项中 39 项通过。两项用户 `try` 成员测试仍在基线的
+  `for_of_iteration_test.cc:203` 失败，见 `final-ctest.log`。
