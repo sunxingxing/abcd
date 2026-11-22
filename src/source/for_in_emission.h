@@ -26,6 +26,9 @@ struct ForInEmissionLoop {
   std::optional<ControlId> body;
   EnumerationException acquisition;
   bool exhaustion_only = true;
+  // Control exclusively owned by the exhaustion arm. A native loop executes
+  // it after exhausting, before the wrapper's shared continuation.
+  std::optional<ControlId> exhaustion;
   bool operator==(const ForInEmissionLoop&) const = default;
 };
 // A borrowed control interpretation. Original nodes, arcs and LoopIds stay

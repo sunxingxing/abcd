@@ -346,7 +346,12 @@ class TreeBuilder {
     tree_.origin_parts = std::move(forest_.origin_parts);
     Reserve();
     EmbedSelectionStages();
-    if (enumeration_) { Grow(enumeration_drafts_, enumeration_->loops.size()); enumeration_drafts_.resize(enumeration_->loops.size()); Grow(enumeration_parents_, enumeration_->loops.size()); enumeration_parents_.resize(enumeration_->loops.size()); }
+    if (enumeration_) {
+      const auto count = enumeration_->loops.size();
+      Grow(enumeration_drafts_, count); enumeration_drafts_.resize(count);
+      Grow(enumeration_parents_, count); enumeration_parents_.resize(count);
+      Grow(enumeration_exhaustion_drafts_, count); enumeration_exhaustion_drafts_.resize(count);
+    }
     if(iteration_) {
       Grow(iteration_drafts_,iteration_->loops.size());iteration_drafts_.resize(iteration_->loops.size());
       Grow(iteration_parents_,iteration_->loops.size());iteration_parents_.resize(iteration_->loops.size());
@@ -720,6 +725,9 @@ class TreeBuilder {
     if (iteration_) for (const auto& loop : iteration_->loops) {
       Step();
       exhaustion_scopes += !loop.exhaustion_only;
+    }
+    if (enumeration_) for (const auto& loop : enumeration_->loops) {
+      Step(); exhaustion_scopes += loop.exhaustion.has_value();
     }
     for (const auto& node : control_.nodes) {
       Step();
@@ -2167,7 +2175,8 @@ class TreeBuilder {
       if (enumeration_) if (const auto member = evaluation_.for_in->operations[phase.operation->value];
           member && member->role == ForInRole::kDecision) {
         const auto& protocol = evaluation_.for_in->loops[member->loop];
-        if (!enumeration_->loops[member->loop].exhaustion_only) RequireNoCopies(protocol.done_edge);
+        const auto& loop = enumeration_->loops[member->loop];
+        if (!loop.exhaustion_only && !loop.exhaustion) RequireNoCopies(protocol.done_edge);
         EmitEdge(protocol.body_edge, draft); return;
       }
       if(iteration_)if(const auto m=evaluation_.for_of->operations[phase.operation->value];m && m->role==ForOfRole::kDecision){EmitEdge(iteration_->loops[m->protocol.value].success,draft);return;}
@@ -2437,13 +2446,21 @@ class TreeBuilder {
   void EmitEnumeration(analysis::OpId op, std::size_t draft) {
     const auto member = *evaluation_.for_in->operations[op.value];
     const auto& protocol = evaluation_.for_in->loops[member.loop];
-    const auto loop = enumeration_->loops[member.loop].loop;
+    const auto& placement = enumeration_->loops[member.loop];
+    const auto loop = placement.loop;
     if (op == protocol.acquisition) {
       const auto key = std::get_if<SymbolId>(&forest_.bindings.values[protocol.key.value]);
       Require(key && forest_.operations[op.value] && !loops_[loop.value], Error::kBinding);
       const TreeOriginId origin{graph_.ops[op.value].origin.value};
+      auto parent = drafts_[draft].scope;
+      if (placement.exhaustion) {
+        const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
+        tree_.scopes.push_back({ScopeKind::kBlock, parent});
+        enumeration_exhaustion_drafts_[member.loop] = Block(scope, origin);
+        parent = scope;
+      }
       const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-      tree_.scopes.push_back({ScopeKind::kBlock, drafts_[draft].scope});
+      tree_.scopes.push_back({ScopeKind::kBlock, parent});
       const auto body = Block(scope, origin);
       const auto statement = Statement(ForInStmt{*forest_.operations[op.value], *key, drafts_[body].statement}, origin);
       enumeration_drafts_[member.loop] = body; enumeration_parents_[member.loop] = draft; loops_[loop.value] = statement;
@@ -2511,10 +2528,15 @@ class TreeBuilder {
       if (enumeration_ && enumeration_->wrappers[wrapper->loop.value]) {
         Require(!carried_ || carried_->LoopCells(wrapper->loop).empty(), Error::kBinding);
         const auto i = *enumeration_->wrappers[wrapper->loop.value];
+        const auto& placement = enumeration_->loops[i];
         Require(enumeration_drafts_[i] && enumeration_parents_[i], Error::kControl);
-        PlaceNativeLoop(*enumeration_parents_[i], draft, *enumeration_drafts_[i]);
-        Append(draft, *loops_[wrapper->loop.value]);
-        if (enumeration_->loops[i].exhaustion_only) EmitEdge(evaluation_.for_in->loops[i].done_edge, draft);
+        const auto scope = enumeration_exhaustion_drafts_[i];
+        PlaceNativeLoop(*enumeration_parents_[i], draft, scope.value_or(*enumeration_drafts_[i]));
+        if (scope) Append(draft, drafts_[*scope].statement);
+        const auto target = scope.value_or(draft);
+        Append(target, *loops_[wrapper->loop.value]);
+        if (placement.exhaustion_only || scope) EmitEdge(evaluation_.for_in->loops[i].done_edge, target);
+        if (placement.exhaustion) tasks_.push_back({*placement.exhaustion, target});
         tasks_.push_back({loop.body, *enumeration_drafts_[i]}); return;
       }
       const auto header = exceptions_ ? ExceptionNodeBlock(*exceptions_, {loop.header.value}) :
@@ -2556,6 +2578,8 @@ class TreeBuilder {
         auto exit = target;
         if (iteration_) if (const auto native = iteration_->wrappers[transfer.loop.value])
           exit = IterationBreakTarget(*native,id);
+        if (enumeration_) if (const auto native = enumeration_->wrappers[transfer.loop.value])
+          if (const auto scope = enumeration_exhaustion_drafts_[*native]) exit = drafts_[*scope].statement;
         Append(draft, Statement(BreakStmt{exit}, origin));
         break;
       }
@@ -2716,7 +2740,7 @@ class TreeBuilder {
   std::vector<std::optional<StmtId>> single_pass_statements_;
   std::vector<std::uint8_t> iteration_recorded_;
   std::optional<ForInEmissionView> enumeration_;
-  std::vector<std::optional<std::size_t>> enumeration_drafts_, enumeration_parents_;
+  std::vector<std::optional<std::size_t>> enumeration_drafts_, enumeration_parents_, enumeration_exhaustion_drafts_;
   std::vector<std::optional<std::uint32_t>> switch_entries_, switch_tests_;
   std::vector<std::optional<StmtId>> switch_statements_;
   std::vector<BlockDraft> drafts_;
