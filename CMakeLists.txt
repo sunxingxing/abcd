@@ -1569,6 +1569,12 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization/outer_tdz.abc" --tdz-gate)
   if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
     if(ABCD_BUILD_TOOLS)
+      if(ABCD_NODE_EXECUTABLE)
+        add_test(NAME class_self_async_members_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_async_members.mjs $<TARGET_FILE:abc_structure>
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization/async_members.js)
+      endif()
       add_test(NAME class_self_consumption_source_test COMMAND ${Python3_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_consumption.py"
         $<TARGET_FILE:abc_structure>

@@ -633,6 +633,27 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
           q.Require(access.kind == CellAccessKind::kLoad, Error::kWrite);
           const auto& read = g.ops[access.operation.value];
           q.Require(read.result.has_value(), Error::kGuard);
+          if (const auto* phase = function.Phase()) {
+            // The phased input already retains the exact read/guard pair and
+            // successful Commit. CaptureDomain describes the binder's input
+            // requirement, which can be SourceAccess after coroutine cleanup.
+            const auto& guarded = phase->GuardedReads();
+            q.Require(guarded.revision == g.revision && guarded.cfg_revision == g.cfg_revision,
+                      Error::kCorrespondence);
+            const auto pair = std::lower_bound(guarded.reads.begin(), guarded.reads.end(),
+                access.operation, [&](const auto& candidate, OpId id) {
+                  q.Step();
+                  return candidate.read < id;
+                });
+            q.Require(pair != guarded.reads.end() && pair->read == access.operation &&
+                          pair->value == *read.result,
+                      Error::kGuard);
+            q.failure.guard = pair->guard;
+            q.Append(result.reads,
+                     ClassSelfRead{static_cast<std::uint32_t>(f), static_cast<std::uint32_t>(m),
+                                   pair->read, pair->guard, pair->value, pair->handler});
+            continue;
+          }
           const auto instruction = g.origins[read.origin.value].site;
           const auto reads = source_input.CaptureAccesses();
           const auto uses = source_input.Captures();
@@ -688,8 +709,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                     Error::kGuard);
           const auto* exception = exceptions[guard->value];
           q.Require(guard_op.exceptional == ExceptionalCompletion::kMayThrow &&
-                        exception &&
-                        (!function.Phase() ? !exception->handler : true) &&
+                        exception && !exception->handler &&
                         exception->origin == guard_op.origin &&
                         exception->before_throw == guard_op.before_throw,
                     Error::kCatchState);
