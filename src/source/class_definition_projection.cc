@@ -1,9 +1,9 @@
 #include <algorithm>
-#include <functional>
 #include <new>
 #include <stdexcept>
 
 #include "../analysis/value_edits.h"
+#include "../analysis/copy_observations.h"
 #include "../analysis/value_phi.h"
 #include <tuple>
 #include "cell_evaluation.h"
@@ -347,15 +347,16 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       auto& corridor = corridors[owner(i)->value];
       require(!corridor.tail, Error::kFlow); corridor.tail = OpId{static_cast<std::uint32_t>(i)};
     }
-    // Pure register copies (kept by phased graphs) are not observations:
-    // their own uses are. They stay evaluation aliases of their sources.
-    const auto pure_copy = [&](OpId id) {
-      const auto& op = graph.ops[id.value];
-      return !graph.phases.empty() && op.life == ValueLife::kLive && op.result &&
-          std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op);
+    const auto observe = [&](ValueId root, auto&& visitor) {
+      const auto checked = VisitCopyObservations(graph, root, budget, visitor);
+      if (const auto* error = std::get_if<ValueSimplifyError>(&checked)) {
+        if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
+        if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
+        throw Error::kFlow;
+      }
+      step(std::get<std::uint64_t>(checked));
     };
-    std::function<void(const OperandUse&, OpId, OpId)> completed;
-    completed = [&](const OperandUse& use, OpId creation, OpId end) {
+    const auto completed = [&](const OperandUse& use, OpId creation, OpId end) {
       WorkBlockId block; std::uint32_t position;
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
         require(owner->value < graph.ops.size(), Error::kFlow);
@@ -363,13 +364,6 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             (!private_stores.empty() &&
              private_stores[owner->value] == creation))
           return;
-        if (pure_copy(*owner)) {
-          for (auto next = graph.values[graph.ops[owner->value].result->value].first_use; next;
-               next = graph.uses[next->value].next) {
-            step(); completed(graph.uses[next->value], creation, end);
-          }
-          return;
-        }
         const auto& observer = graph.ops[owner->value];
         block = observer.block; position = observer.order;
       } else {
@@ -387,30 +381,21 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       const auto& creation = graph.ops[i];
       require(corridor.tail == corridor.last && HasOrderedEffect(creation), Error::kFlow);
       require(creation.result.has_value());
-      for (auto use = graph.values[creation.result->value].first_use; use; use = graph.uses[use->value].next) {
-        step(); completed(graph.uses[use->value], OpId{static_cast<std::uint32_t>(i)}, *corridor.last);
-      }
+      observe(*creation.result, [&](UseId, const OperandUse& use) {
+        completed(use, OpId{static_cast<std::uint32_t>(i)}, *corridor.last);
+      });
     }
     for (const auto prototype : result.prototypes) {
       step(); const auto& op = graph.ops[prototype.value]; require(op.result.has_value());
       const auto creation = result.owners[prototype.value]; require(creation.has_value());
       const auto end = *corridors[creation->value].last;
       bool retain = false;
-      // Pure register copies (phased graphs keep them) are no observation;
-      // their own uses are, exactly as for the class value above.
-      std::vector<ValueId> aliases{*op.result};
-      admit(1, sizeof(ValueId));
-      for (std::size_t next_alias = 0; next_alias < aliases.size(); ++next_alias)
-      for (auto use = graph.values[aliases[next_alias].value].first_use; use; use = graph.uses[use->value].next) {
-        step(); const auto& occurrence = graph.uses[use->value];
-        const auto* owner = std::get_if<OpId>(&occurrence.owner);
-        if (owner && result.owners[owner->value] == creation) continue;
-        if (owner && pure_copy(*owner)) {
-          admit(1, sizeof(ValueId)); aliases.push_back(*graph.ops[owner->value].result); continue;
-        }
-        completed(occurrence, *creation, end);
+      observe(*op.result, [&](UseId, const OperandUse& use) {
+        const auto* owner = std::get_if<OpId>(&use.owner);
+        if (owner && result.owners[owner->value] == creation) return;
+        completed(use, *creation, end);
         retain = true;
-      }
+      });
       // A later ordinary method may share this prototype. Keep its actual read
       // and SSA identity rather than erase a live value or duplicate the class.
       // The adapter still proves the fresh class's builtin prototype property.

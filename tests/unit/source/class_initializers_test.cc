@@ -37,6 +37,50 @@ ValueProgram ImportKeyPhases(const abc::MethodBody& body, abc::ProfileId profile
   test::Check(std::holds_alternative<ValueProgram>(imported));
   return std::get<ValueProgram>(std::move(imported));
 }
+void PhasedPrototypeObservations() {
+  enum class Publication { kNone, kBeforeInstallation, kAfterInstallation };
+  for (const auto publication : {Publication::kNone, Publication::kBeforeInstallation,
+                                 Publication::kAfterInstallation}) {
+    std::vector<std::uint8_t> bytes;
+    const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
+    const auto load = [&](std::uint8_t reg) { op(abc::Opcode::kLDA_V8); bytes.push_back(reg); };
+    const auto save = [&](std::uint8_t reg) { op(abc::Opcode::kSTA_V8); bytes.push_back(reg); };
+    const auto publish = [&] {
+      load(3); op(abc::Opcode::kSTMODULEVAR_IMM8); bytes.push_back(0);
+    };
+    op(abc::Opcode::kLDHOLE); save(0);
+    op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8);
+    bytes.insert(bytes.end(), {0, 7, 0, 9, 0, 0, 0, 0}); save(1);
+    load(1); op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);
+    bytes.insert(bytes.end(), {0, 13, 0}); save(2);
+    load(2); save(3);
+    if (publication == Publication::kBeforeInstallation) publish();
+    load(3); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8);
+    bytes.insert(bytes.end(), {0, 11, 0, 0}); save(4);
+    op(abc::Opcode::kLDUNDEFINED); save(5);
+    op(abc::Opcode::kLDA_STR_ID16); bytes.insert(bytes.end(), {15, 0}); save(6);
+    op(abc::Opcode::kLDFALSE);
+    op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
+    bytes.insert(bytes.end(), {2, 6, 4, 5});
+    if (publication == Publication::kAfterInstallation) publish();
+    op(abc::Opcode::kRETURNUNDEFINED);
+
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(7, 0, {}));
+    const auto graph = ImportKeyPhases(test::Body(bytes), abc::ProfileId::kDynamic1206, frame);
+    const auto sites = std::get<ClassDefinitionSites>(FindClassDefinitions(graph));
+    test::Check(sites.sites.size() == 1 && sites.sites.front().prototype);
+    const auto& site = sites.sites.front();
+    const auto projected = ProjectClassDefinitions(graph, sites.sites);
+    if (publication == Publication::kBeforeInstallation) {
+      test::Check(std::get<ClassDefinitionError>(projected) == ClassDefinitionError::kFlow);
+      continue;
+    }
+    const auto& owners = std::get<ClassDefinitionProjection>(projected).owners;
+    test::Check(owners[site.definition.value] == site.creation);
+    const auto expected = publication == Publication::kNone ? std::optional{site.creation} : std::nullopt;
+    test::Check(owners[site.prototype->value] == expected);
+  }
+}
 std::uint64_t ComputedKeys(KeyCase change, unsigned classes = 1) {
   std::vector<std::uint8_t> bytes;
   const auto op = [&](abc::Opcode code, bool prefixed = false) {
@@ -722,6 +766,7 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
 }
 int main(int argc, char** argv) {
   if (argc == 1) {
+    PhasedPrototypeObservations();
     for (const auto change : {KeyCase::kCopies, KeyCase::kBranchEffects, KeyCase::kLoop, KeyCase::kReversed,
         KeyCase::kObserved, KeyCase::kShared, KeyCase::kImplicit, KeyCase::kBypass, KeyCase::kProtected}) ComputedKeys(change);
     std::uint64_t previous = 0;

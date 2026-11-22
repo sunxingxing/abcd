@@ -11,6 +11,7 @@
 #include "effect_order.h"
 #include "family_file.h"
 #include "tree_constants.h"
+#include "../analysis/copy_observations.h"
 
 namespace abcd::source {
 namespace {
@@ -329,24 +330,18 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
                                    constants->texts),
               Error::kName);
     q.Require(op.result.has_value(), Error::kCorrespondence);
-    for (auto u = graph.values[op.result->value].first_use; u;
-         u = graph.uses[u->value].next) {
-      q.Step();
-      if (graph.uses[u->value].life != ValueLife::kLive) continue;
-      const auto* consumer = std::get_if<OpId>(&graph.uses[u->value].owner);
-      // An unread register copy (`sta v` of an unused prototype) observes nothing.
-      if (consumer && std::holds_alternative<ValueCopy>(graph.ops[consumer->value].operation) &&
-          graph.ops[consumer->value].result) {
-        bool read = false;
-        for (auto c = graph.values[graph.ops[consumer->value].result->value].first_use; c && !read;
-             c = graph.uses[c->value].next) {
-          q.Step();
-          read = graph.uses[c->value].life == ValueLife::kLive;
-        }
-        if (!read) continue;
-      }
-      q.Require(consumer && corridor[consumer->value], Error::kOrder);
-    }
+    q.failure.location = OperationLocation(graph, read.read, raw.creator);
+    const auto uses = VisitCopyObservations(graph, *op.result, q.left,
+        [&](UseId id, const OperandUse& use) {
+          const auto* consumer = std::get_if<OpId>(&use.owner);
+          if (consumer && corridor[consumer->value]) return;
+          if (consumer) q.failure.location = OperationLocation(graph, *consumer, raw.creator);
+          q.failure.use = id;
+          q.Require(false, Error::kOrder);
+        });
+    const auto* work = std::get_if<std::uint64_t>(&uses);
+    q.Require(work, ClassSelfResource(uses).value_or(Error::kOrder));
+    q.Step(*work);
     include(read.read);
   }
   // Pinned RuntimeDefineGetterSetterByValue installs descriptors without
