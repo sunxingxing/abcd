@@ -831,23 +831,6 @@ class OperandSelections {
     }
     return valid;
   }
-  bool CertifiedLiteralCondition(const SelectionRegion& region) const {
-    if (plan_.literal_arm_inputs.empty() || !region.consequent) return false;
-    for (const auto* arm : {&region.right, &*region.consequent}) {
-      const auto* value = std::get_if<ValueId>(arm);
-      const auto* origin =
-          value ? std::get_if<OpResult>(&graph_.values[value->value].origin)
-                : nullptr;
-      if (!origin || origin->op.value >= plan_.literal_arm_inputs.size())
-        continue;
-      const auto input = plan_.literal_arm_inputs[origin->op.value];
-      if (!input) continue;
-      const auto& use = graph_.uses[input->value];
-      const auto* merged = std::get_if<ValueId>(&use.owner);
-      if (merged && *merged == region.merged) return true;
-    }
-    return false;
-  }
   std::optional<std::size_t> PredicatePrefix(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer) {
     const auto range = predicates_.ranges[region.branch.value];
     std::size_t count = 0, retained = 0;
@@ -861,11 +844,9 @@ class OperandSelections {
       if (!adjacent && placement == Placement::kConsumer) {
         // Keep materialized values at their original roots. Only the
         // contiguous suffix can move into the conditional's consumer.
-        // Each omitted root is checked once; SSA Commit availability proves
-        // the condition reads the already initialized language snapshot.
-        const bool literal = CertifiedLiteralCondition(region);
-        const auto reference = literal ? std::nullopt : MemberProperty(graph_, plan_, execution);
-        if (!literal && !reference) return {};
+        // Storage and Commit availability apply independently of the two
+        // arm values. The consumer still owns its interval and catch proof.
+        const auto reference = MemberProperty(graph_, plan_, execution);
         for (; retained <= p; ++retained) {
           budget_.Step();
           const auto saved = predicates_.operations[range.first + retained];
