@@ -15087,3 +15087,21 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   作用域通过，源码草稿在 `BuildClassSelfClassDraft` 的普通体限制处拒绝
   分阶段初始化器。证据见 `class-self-probe-1651.log` 和
   `record-1651-initializer-instructions.txt`。
+- 同一宿主配置复验前 1,679 条，只改变第 1,643 条的清单及源码。其余
+  4,995 个源码和位置文件逐字节一致。合计前 1,719 条中 1,706 条完整、
+  9 条仅结构、4 条拒绝。见 `hosted-prefix-summary.json`。
+
+### 第 1,651 条的分阶段静态初始化器复现
+
+- SDK 独立编译的 `static-catch.js` 和 `static-catch-closure.js` 在 O0/O2
+  均通过类自引用作用域证明，在同一普通体限制处拒绝。仅移除异常处理的
+  `static-self-control.js` 在 O0/O2 均完整输出。现有分阶段外层和异步成员
+  源码回归通过，进一步界定失败位于**静态初始化器本身**。
+- 保留异常控制但移除类名引用的 `static-catch-control.js` 进入普通
+  初始化器读取路径，在语义读取阶段拒绝。两条路径分别假设普通体。
+  可复用的修复应先按真实初始化器所有者选择普通或分阶段输入，再共用
+  初始化顺序、异常派发与公开提交校验。类自引用与闭包需要额外核验真实
+  绑定身份。语义验证涵盖一次执行、处理器的异常身份及重抛后阻止类公开。
+- `build/review/record-host/class-self-phased-fixtures.json` 记录四组源变体
+  在 O0/O2 的导出结果。`static-catch-oracle.mjs` 在原始源码上验证正常、
+  捕获和重抛三条路径，共 6 组，供后续源码往返对照。
