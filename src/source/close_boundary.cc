@@ -129,6 +129,34 @@ class Boundary {
     if(count>arena_.Available()/sizeof(T))throw RawEventFailure{RawEventError::kResourceLimit,{}};
     arena_.Retain(count*sizeof(T));v.reserve(count);arena_.Retain((v.capacity()-count)*sizeof(T));
   }
+  std::uint32_t RequiredProtectionEnd() {
+    enum class State : std::uint8_t { kUnseen,kVisiting,kProtected,kTransport };
+    std::pmr::vector<State> state(flow_.nodes.size(),State::kUnseen,arena_.Resource());
+    std::pmr::vector<ExceptionNodeId> path(arena_.Resource());
+    std::uint32_t end=0;
+    // Memoize ordinary single-successor tails up to a proved exit cut.
+    // A path reaching non-transport again, or cycling, remains protected.
+    for(const auto& member:r_.members) {
+      arena_.Step();
+      if(!reachable_[flow_raw_[member.node.value]])continue;
+      auto node=member.node;
+      auto result=State::kProtected;
+      path.clear();
+      for(;;) {
+        arena_.Step();
+        if(!member_[node.value]){result=State::kTransport;break;}
+        const auto previous=state[node.value];
+        if(previous!=State::kUnseen){if(previous==State::kTransport)result=previous;break;}
+        state[node.value]=State::kVisiting;path.push_back(node);
+        if(!IsCloseTransport(flow_,node))break;
+        node=flow_.nodes[node.value].successors[0].target;
+      }
+      for(const auto site:path){arena_.Step();state[site.value]=result;}
+      if(state[member.node.value]==State::kProtected)
+        end=std::max(end,flow_.nodes[member.node.value].instruction.value+1);
+    }
+    return end;
+  }
   void Regions() {
     // The validated original ranges are nested/disjoint. Membership prefix
     // counts give O(1) overlap queries, without a region x instruction scan.
@@ -167,6 +195,7 @@ class Boundary {
       return prefix[range.end.value]!=prefix[range.begin.value];
     };
     bool region_ok=true;
+    std::optional<std::uint32_t> required_protection_end;
     for(std::uint32_t t=0;t<plan_.layout.regions.size();++t) {
       arena_.Step();const auto& region=plan_.layout.regions[t];
       if(!overlaps(region.body) && !overlaps(region.handler))continue;
@@ -195,10 +224,15 @@ class Boundary {
         // break/return copy inside its protected body is not a user try and
         // must not claim the wrapper/handler. Complete coverage is checked by
         // the wrapper owner's independently recomputed split certificate.
-        // The copy's final exit jump may sit just past the range: it cannot throw.
-        if(body_wrapper[t] && entry_dominators_ && live_begin && live_end &&
-            region.body.begin<=*live_begin && (*live_end<region.body.end || (*live_end==region.body.end &&
-            flow_.instructions[live_end->value].effects.exceptional==ExceptionalCompletion::kImpossible)))continue;
+        // Terminal copies and jumps may cross the boundary. Entry, exit and
+        // private-state checks still verify every edge and register effect.
+        if(body_wrapper[t] && entry_dominators_ && live_begin && live_end && region.body.begin<=*live_begin) {
+          if(*live_end<region.body.end)continue;
+          if(!overlaps(region.handler)) {
+            if(!required_protection_end)required_protection_end=RequiredProtectionEnd();
+            if(*required_protection_end<=region.body.end.value)continue;
+          }
+        }
         // A user try may surround a whole sealed close statement. Its
         // handler stays ordinary: only complete protected containment (and
         // disjoint handler code) authorizes composition, not partial overlap.

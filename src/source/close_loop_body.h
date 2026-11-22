@@ -29,6 +29,9 @@ struct CloseBodyIndex {
   // enclosing close may read a slot this close restores; the source has neither.
   std::span<const analysis::ExceptionNodeId> member_nodes = {};
 };
+// One ordinary successor and no language effect, exception, or completion.
+// Register reads and writes remain subject to the caller's transport proof.
+[[nodiscard]] bool IsCloseTransport(const analysis::ExceptionFlow&, analysis::ExceptionNodeId);
 // Original control only; source ranges are checked AFTER the body is derived.
 // Return protection stays close code; only the body wrapper receives this role.
 [[nodiscard]] std::variant<CloseProtectedRange, CloseCompletionFailure> ProveCloseLoopBody(
