@@ -955,11 +955,7 @@ class OperandCheck {
                 op.use_count == 3 && operation.arguments == 1 && call.array_arguments && call.arguments.count == 0,
                 Error::kOperand);
             if (call.reference == CallReference::kMember) Receiver(op, call, input(0), input(1));
-            else {
-              const auto receiver = ResolveEvaluationOperand(evaluation_, input(1));
-              const auto* constant = std::get_if<analysis::SpecialValue>(&receiver);
-              RequireMeaning(constant && *constant == analysis::SpecialValue::kUndefined, Error::kOperand);
-            }
+            else RequireMeaning(HasUndefinedApplyReceiver(graph_, evaluation_, op), Error::kOperand);
             const auto source = ResolveEvaluationOperand(evaluation_, input(2));
             const auto* value = std::get_if<analysis::ValueId>(&source);
             RequireMeaning(value && value->value < graph_.values.size() && value->value < uses.values.size() &&

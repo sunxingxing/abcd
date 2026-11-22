@@ -56,9 +56,50 @@ try {
  const structures=rs=>{const methods=new Map();for(const r of rs){const id=r.method;const a=methods.get(id)||[];if(metadata.opcodes.includes(r.encoding.opcode))a.push(r.encoding.opcode);methods.set(id,a);}return [...methods.values()].filter(a=>a.includes(186)).map(a=>JSON.stringify(a)).sort();};
  assert.deepEqual(structures(reRows),structures(rows),'per-method createarray/spread/APPLY round-trip');
  for(const r of reRows.filter(x=>x.encoding.opcode===186))assert.equal(r.lift.roles.form,1);
- // Nested argument-array constructions retain their separate shared-operand gate.
+ // Async import keeps the original undefined load and its register transports.
+ // The compiled detached and member calls share APPLY but carry different receivers.
+ const asyncInput=join(dir,'async_calls.js');
+ writeFileSync(asyncInput,`
+ export async function direct(callee, ...args) { return callee(...args); }
+ export async function indexed(object, key, ...args) {
+   const callee = object[key];
+   if (!callee) throw new RangeError('missing');
+   return callee(...args);
+ }
+ export async function member(object, ...args) { return object.method(...args); }
+ `);
+ for(const opt of [0,2]) {
+   const abc=join(dir,'async-O'+opt+'.abc'),dest=join(dir,'async-O'+opt);
+   run(metadata.compiler,['--module','--merge-abc','--target-api-version=12','--opt-level='+opt,'--output='+abc,asyncInput]);
+   run(structure,[abc,dest,'--value-source','--language-source']);
+   const r=JSON.parse(readFileSync(join(dest,'manifest.json'))).records.find(r=>r.source_status!==2);
+   assert.equal(r?.source_status,0,JSON.stringify(r));
+   const {direct,indexed,member}=await import(join(dest,r.source));
+   const seen=[],token=new SyntaxError('callee getter'),binding={};
+   function detached(...args) { seen.push('detached'); assert.equal(this,undefined); return args; }
+   const object={
+     get saved() { seen.push('saved'); return detached; },
+     get rejected() { throw token; },
+     get method() {
+       seen.push('method');
+       return function(...args) { seen.push('member'); assert.equal(this,object); return args; };
+     },
+   };
+   for(const args of [[],[binding,undefined]]) {
+     const targetCalls=seen.length;
+     for(const actual of [await direct(detached,...args),await indexed(object,'saved',...args),await member(object,...args)]) {
+       assert.deepEqual(actual,args);
+       if(args.length)assert.strictEqual(actual[0],binding);
+     }
+     assert.deepEqual(seen.slice(targetCalls),['detached','saved','detached','method','member']);
+   }
+   await assert.rejects(indexed(object,'rejected'),error=>error===token);
+   await assert.rejects(indexed(object,'missing'),RangeError);
+   await assert.rejects(direct(37,binding),TypeError);
+ }
+ // Nested argument-array constructions still need their own ordering proof.
  const nestedOut=join(dir,'nested-refused');run(structure,[join(fixture,'nested_refused.abc'),nestedOut,'--value-source','--language-source']);
  const nestedRecords=JSON.parse(readFileSync(join(nestedOut,'manifest.json'))).records;
- assert.ok(nestedRecords.some(r=>r.source_failure?.causes?.some(c=>c.domain==='abcd::source::ArrayInitializationError'&&c.value===11)));
+ assert.ok(nestedRecords.some(r=>r.source_failure?.causes?.some(c=>c.domain==='abcd::source::ArrayInitializationError'&&c.value===5)));
 
 } finally {rmSync(dir,{recursive:true,force:true});}

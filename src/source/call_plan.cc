@@ -12,12 +12,36 @@
 #include <type_traits>
 
 namespace abcd::source {
+bool HasUndefinedApplyReceiver(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, const analysis::ValueOp& op) {
+  using namespace analysis;
+  if (op.use_count < 2 || graph.uses.size() <= std::size_t{op.first_use.value} + 1) return false;
+  const auto receiver = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value + 1].operand);
+  const auto undefined = [](const ValueOperand& operand) {
+    const auto* constant = std::get_if<SpecialValue>(&operand);
+    return constant && *constant == SpecialValue::kUndefined;
+  };
+  const auto* id = std::get_if<ValueId>(&receiver);
+  if (!id) return undefined(receiver);
+  if (const auto repeated = RepeatedLiteralOperand(graph, plan.literals ? &*plan.literals : nullptr, receiver))
+    return undefined(*repeated);
+  if (!HasRetainedEvaluationValue(graph, plan, *id)) return false;
+  // A retained binding is evaluated by its own owner. Only the inert read
+  // disappears from the call. Inline producers need an explicit elision proof.
+  const auto* producer = std::get_if<OpResult>(&graph.values[id->value].origin);
+  if (!producer || producer->op.value >= graph.ops.size() ||
+      graph.ops[producer->op.value].result != *id) return false;
+  const auto constant = ImmediateCopyOperand(graph, producer->op);
+  return constant && undefined(*constant);
+}
+
 std::optional<analysis::OpId> MemberProperty(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, analysis::OpId call) {
   const auto& op = graph.ops[call.value];
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&op.operation);
   if (op.life != analysis::ValueLife::kLive || plan.operations[call.value].kind == EvaluationKind::kMemberProjection ||
-      !invoke || invoke->receiver != analysis::InvokeReceiver::kExplicit || !op.use_count) return {};
+      !invoke || invoke->receiver != analysis::InvokeReceiver::kExplicit || !op.use_count ||
+      (invoke->form == analysis::CallArgumentForm::kApplyArray && HasUndefinedApplyReceiver(graph, plan, op))) return {};
   const auto operand = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value].operand);
   const auto* value = std::get_if<analysis::ValueId>(&operand);
   const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
@@ -225,11 +249,6 @@ std::optional<OpId> SpreadArray(const ValueProgram& graph, const EvaluationPlan&
   // opcode/block admission or repeated per-argument scans here.
   return result->op;
 }
-bool UndefinedReceiver(const ValueProgram& graph, const EvaluationPlan& plan, const ValueOp& op) {
-  const auto input = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value + 1].operand);
-  const auto* constant = std::get_if<SpecialValue>(&input);
-  return constant && *constant == SpecialValue::kUndefined;
-}
 OpId ApplyConstructor(const ValueProgram& graph, const EvaluationPlan& evaluation, const ValueOp& call) {
   const auto input = ResolveEvaluationOperand(evaluation, graph.uses[call.first_use.value].operand);
   const auto* value = std::get_if<ValueId>(&input);
@@ -392,7 +411,7 @@ bool NeedsMemberReference(const analysis::ValueProgram& graph, const EvaluationP
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&op.operation);
   return op.life == analysis::ValueLife::kLive && kind != EvaluationKind::kMemberProjection &&
       kind != EvaluationKind::kForOfEvent && invoke && invoke->receiver == analysis::InvokeReceiver::kExplicit &&
-      !(invoke->form == analysis::CallArgumentForm::kApplyArray && UndefinedReceiver(graph, plan, op));
+      !(invoke->form == analysis::CallArgumentForm::kApplyArray && HasUndefinedApplyReceiver(graph, plan, op));
 }
 std::variant<CallArgumentUses, CallPlanError> IndexCallArgumentUses(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, analysis::SemanticBudget budget) {

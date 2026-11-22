@@ -353,21 +353,6 @@ analysis::OpId Allocation(const analysis::ValueProgram& graph, analysis::OpId id
       (!same_path || path.Before(allocation, op)), Error::kReceiver);
   return result->op;
 }
-std::optional<analysis::ValueOperand> ImmediateCopyOperand(
-    const analysis::ValueProgram& graph, analysis::OpId id) {
-  using namespace analysis;
-  const auto& op = graph.ops[id.value];
-  if (op.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(op.operation) ||
-      !CanErasePureOp(op) || !op.result || op.result->value >= graph.values.size() ||
-      !graph.values[op.result->value].domain.IsLanguage() || op.use_count != 1 ||
-      op.first_use.value >= graph.uses.size()) return {};
-  const auto& input = graph.uses[op.first_use.value];
-  if (input.owner != decltype(input.owner){id} || input.life != ValueLife::kLive ||
-      input.role != OperandRole::kInput || input.purpose != ReadPurpose::kOperand ||
-      std::holds_alternative<ValueId>(input.operand)) return {};
-  return input.operand;
-}
-
 void RepeatImmediate(LiteralPlan& plan, analysis::OpId producer, LiteralBudget& budget) {
   if (plan.repeated_immediates.empty()) budget.Size(plan.repeated_immediates, plan.nested.size());
   plan.repeated_immediates[producer.value] = 1;

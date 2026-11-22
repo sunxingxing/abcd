@@ -18,6 +18,20 @@ void Unlink(ValueProgram& graph, UseId id) {
 
 }  // namespace
 
+std::optional<ValueOperand> ImmediateCopyOperand(const ValueProgram& graph, OpId id) {
+  if (id.value >= graph.ops.size()) return {};
+  const auto& op = graph.ops[id.value];
+  if (op.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(op.operation) ||
+      !CanErasePureOp(op) || !op.result || op.result->value >= graph.values.size() ||
+      !graph.values[op.result->value].domain.IsLanguage() || op.use_count != 1 ||
+      op.first_use.value >= graph.uses.size()) return {};
+  const auto& input = graph.uses[op.first_use.value];
+  if (input.owner != decltype(input.owner){id} || input.life != ValueLife::kLive ||
+      input.role != OperandRole::kInput || input.purpose != ReadPurpose::kOperand ||
+      std::holds_alternative<ValueId>(input.operand)) return {};
+  return input.operand;
+}
+
 ValueId CopyRoot(const ValueProgram& graph, ValueId value, std::uint64_t& steps) {
   // A copy's operand is defined before it, so the chain is acyclic; the
   // bound below only guards malformed input.
