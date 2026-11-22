@@ -24,6 +24,51 @@ template<class T> void Reserve(std::vector<T>& rows, std::size_t count,
 bool Ordinary(const EvaluationPlan& plan, std::size_t copy) {
   return plan.exceptions->staging[copy].has_value();
 }
+bool HasNativeSnapshot(const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  if (!plan.for_of) return false;
+  for (std::size_t b = 0; b < plan.exceptions->placements.size(); ++b) {
+    budget.Step();
+    const auto* stage = std::get_if<ThrowCopies>(&plan.exceptions->placements[b]);
+    if (!stage) continue;
+    const auto& member = plan.for_of->identity.operations[stage->operation.value];
+    if (!member || member->role == ForOfRole::kAcquisition || member->role == ForOfRole::kClose ||
+        member->role == ForOfRole::kTransport) continue;
+    const auto& bundle = plan.phis->bundles[b];
+    for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
+      budget.Step();
+      if (Ordinary(plan, i)) return true;
+    }
+  }
+  return false;
+}
+void AddNativeSnapshotOwners(const EvaluationPlan& plan,
+    std::span<const std::optional<std::uint32_t>> snapshots,
+    std::span<OpId> owners, TreeCheckBudget& budget) {
+  if (!plan.for_of) return;
+  const auto& loops = plan.for_of->identity.loops;
+  std::vector<std::uint8_t> compatible;
+  budget.Array(compatible, loops.size());
+  for (const auto& loop : loops) {
+    budget.Step();
+    const auto snapshot = snapshots[loop.acquisition.value];
+    compatible[loop.protocol.value] = snapshot && *snapshot != kEmptySnapshot;
+  }
+  const auto& events = plan.for_of->events.events;
+  for (const auto& event : events) {
+    budget.Step();
+    const auto acquire = loops[event.protocol.value].acquisition;
+    if (event.exception_exit && snapshots[event.operation.value] != snapshots[acquire.value])
+      compatible[event.protocol.value] = false;
+  }
+  // A native acquisition has an explicit source boundary. Later implicit
+  // iterator events can read that private save only with the same raw slot
+  // and operand. Reaching definitions at the real source events are checked
+  // independently, including a later step on a backedge.
+  for (const auto& event : events) {
+    budget.Step();
+    if (compatible[event.protocol.value]) owners[event.operation.value] = loops[event.protocol.value].acquisition;
+  }
+}
 // A pure eager inline operand has no independent execution point after the
 // schedule has proved its relocation. Its old SSA definition must not pull a
 // catch save before unrelated definitions. Control, effects and retained
@@ -228,11 +273,19 @@ std::vector<std::optional<std::uint32_t>> IndexExceptionSnapshots(
 ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget) {
   ExceptionCopyEmission result;
-  if (plan.exception_stage_domain == ExceptionStageDomain::kOriginal) return result;
-  Require(plan.exception_stage_domain == ExceptionStageDomain::kUniform && plan.flow == EvaluationFlow::kPhased);
   if (!plan.exceptions) return result;
-  const auto owners = Owners(graph, plan, budget);
+  const bool uniform = plan.exception_stage_domain == ExceptionStageDomain::kUniform;
+  const bool native = HasNativeSnapshot(plan, budget);
+  if (!uniform && !native) return result;
+  Require(plan.flow == EvaluationFlow::kPhased);
+  std::vector<OpId> owners;
+  if (uniform) owners = Owners(graph, plan, budget);
+  else {
+    budget.Array(owners, graph.ops.size());
+    for (std::uint32_t i = 0; i < owners.size(); ++i) { budget.Step(); owners[i] = OpId{i}; }
+  }
   const auto snapshots = IndexExceptionSnapshots(graph, plan, budget);
+  if (native) AddNativeSnapshotOwners(plan, snapshots, owners, budget);
   auto built = BuildEffectOrder(graph, budget.Remaining());
   if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
     if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
