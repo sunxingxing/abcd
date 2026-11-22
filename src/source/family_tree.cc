@@ -623,8 +623,17 @@ class FamilyTrees {
         located.kind=detail.kind;located.operation=detail.operation;located.returned=detail.returned;located.use=detail.use;located.pc=detail.pc;located.working_pc=detail.working_pc;
         error->evaluation.concurrent=located;error->evaluation.location.method=context.Target();
       }
+      // The member keeps its tree and flow, while the evaluation plan dies
+      // at the end of this iteration. Keep its charge through verification
+      // and ABI recovery, and then return it to the family.
+      struct EvaluationCharge {
+        std::size_t& available;
+        std::size_t bytes = 0;
+        ~EvaluationCharge() { available += bytes; }
+      } evaluation_charge{left_.bytes};
       auto evaluation = Take<EvaluationPlan, EvaluationFailure>(std::move(evaluated));
       Account(evaluation);
+      evaluation_charge.bytes = evaluation.allocated_bytes;
       const auto verify_deferred = [&] {
         if (!deferred[i].empty()) {
           if (!evaluation.cells)
@@ -708,7 +717,11 @@ class FamilyTrees {
                   body_functions,module_evaluations,demands,{},phase->Locals().writes,array_source,guarded,
                   for_of ? &*for_of : nullptr, nullptr, {}, deferred[i], {}, guards,
                   phase->Phases().Control().forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression);
-              evaluation = Take<EvaluationPlan,EvaluationFailure>(std::move(rebuilt)); Account(evaluation);
+              auto replacement = Take<EvaluationPlan, EvaluationFailure>(std::move(rebuilt));
+              Account(replacement);
+              evaluation = std::move(replacement);
+              left_.bytes += evaluation_charge.bytes;
+              evaluation_charge.bytes = evaluation.allocated_bytes;
               verify_deferred();
               // The semantic constant owner is unchanged; names/captures were
               // moved back from the failed builder rather than copied eagerly.
