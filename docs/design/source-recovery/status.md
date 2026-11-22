@@ -15245,3 +15245,40 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据位于 `build/review/device-call/` 的 `default-1679-summary.json`、
   `selection-probes-2.log`、`consumer-probes.log`、`regression-ctest.log`、
   `baseline-guarded-test.log`、`committed-test-final.log` 和 `record-smoke.log`。
+
+## 嵌套迭代关闭的保护范围及外层步进（2026-11-22）
+
+1. **根因是否共用。** `SwitchManager.modifyEngineJsonByConfig` 的内层
+   关闭在 PC 655 读 `.return`。两段关闭出口拷贝和跳转分别位于 PC 194–212
+   及 PC 1061，落在编译器包装的保护区间两侧。关闭边界原本只允许上界之外的
+   传输节点，第 3、6 个保护区间因此误判。修正区间后，真实记录和 SDK O2 的
+   同类双层 `for…of` 一起推进到源码树验证。后者假定所有 `continue` 都
+   直接进入目标步进，遗漏已由构建器插入的内层关闭。
+2. **哪里还会触发。** 区域前、后或两侧均可布置同一关闭的出口传输。原始
+   字节码测试涵盖两侧拷贝及跳转、出口外可抛调用、未证明的用户 `try`、
+   可观察的寄存器逃逸与非预期入口。SDK O2 样例涵盖内层匹配后退出并推进外层，
+   以及退出前额外回调。O0 对照仍拒绝于独立的树流路径验证。带显式标签的
+   外层 `continue` 样例可能更早拒绝于关闭入口推导，保留该缺口。
+3. **哪些前提下可直接复用。** 原始路径须由纯、单正常后继节点组成并到达
+   已证明的切出边。含可抛事件、非透明分支或循环的路径继续要求保护范围。
+   源码 `continue` 须从实际内层开始，沿同一种完成类型逐层关闭，最后抵达
+   指定外层的原生步进。SDK O2 两个样例通过 1,196 组 Node 行为对照，覆盖
+   耗尽、正常关闭、getter 或调用抛出、非对象结果和原始异常优先级。
+4. **是否由同一机制覆盖。** 关闭边界共用一次记忆化遍历求保护上下界，
+   然后保留原始端口、包装归属、异常派发与私有值校验。源码的 `break`
+   和跨迭代器 `continue` 共用原有关闭链及终点证明，单轮内 `continue`
+   仍验证直达本轮步进。关闭边界用例涵盖 200/201 和 400/800 节点规模。
+
+- `SwitchManager` 在默认 Release 完整导出，通过 Node 语法检查及使用替代
+  模块的 8 组冒烟检查。定向 CTest 42/50，八项失败位于先前基线的
+  `for_of_iteration_test.cc:203` 同一断言。
+- 默认前 1,719 条为 1,709 条完整、9 条仅结构和 1 条部分输出。对比前版
+  1,679 条及同序后 40 条的产物，只有第 1,673 条从拒绝变为完整，
+  5,127 个既有源码及位置文件逐字节一致。第 1,643 条 `AlogUtil` 以
+  正式的三个宿主能力绑定可完整输出。默认配置继续保留该记录的部分源码。
+- 增补第 1,720–1,759 条默认导出，39 条完整。该段唯一拒绝是第 1,747 条
+  `BeeLivePlayerHelper`（4851300）的 4852011，报告树放置约束失败。
+- 证据位于 `build/review/switch-manager/` 的 `detailed.log`、
+  `trace-tree-targets.log`、`boundary-baseline.log`、`nested-break-green.log`、
+  `record-smoke.log`、`regression-ctest.log`、`default-1719-summary.json`
+  以及 `default-1720-1759/manifest.json`。

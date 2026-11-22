@@ -129,11 +129,11 @@ class Boundary {
     if(count>arena_.Available()/sizeof(T))throw RawEventFailure{RawEventError::kResourceLimit,{}};
     arena_.Retain(count*sizeof(T));v.reserve(count);arena_.Retain((v.capacity()-count)*sizeof(T));
   }
-  std::uint32_t RequiredProtectionEnd() {
+  InstructionRange RequiredProtection() {
     enum class State : std::uint8_t { kUnseen,kVisiting,kProtected,kTransport };
     std::pmr::vector<State> state(flow_.nodes.size(),State::kUnseen,arena_.Resource());
     std::pmr::vector<ExceptionNodeId> path(arena_.Resource());
-    std::uint32_t end=0;
+    InstructionRange range{{static_cast<std::uint32_t>(flow_.instructions.size())},{0}};
     // Memoize ordinary single-successor tails up to a proved exit cut.
     // A path reaching non-transport again, or cycling, remains protected.
     for(const auto& member:r_.members) {
@@ -152,10 +152,13 @@ class Boundary {
         node=flow_.nodes[node.value].successors[0].target;
       }
       for(const auto site:path){arena_.Step();state[site.value]=result;}
-      if(state[member.node.value]==State::kProtected)
-        end=std::max(end,flow_.nodes[member.node.value].instruction.value+1);
+      if(state[member.node.value]==State::kProtected) {
+        const auto instruction=flow_.nodes[member.node.value].instruction;
+        range.begin=std::min(range.begin,instruction);
+        range.end=std::max(range.end,InstructionId{instruction.value+1});
+      }
     }
-    return end;
+    return range.end.value ? range : InstructionRange{};
   }
   void Regions() {
     // The validated original ranges are nested/disjoint. Membership prefix
@@ -195,7 +198,7 @@ class Boundary {
       return prefix[range.end.value]!=prefix[range.begin.value];
     };
     bool region_ok=true;
-    std::optional<std::uint32_t> required_protection_end;
+    std::optional<InstructionRange> required_protection;
     for(std::uint32_t t=0;t<plan_.layout.regions.size();++t) {
       arena_.Step();const auto& region=plan_.layout.regions[t];
       if(!overlaps(region.body) && !overlaps(region.handler))continue;
@@ -226,11 +229,15 @@ class Boundary {
         // the wrapper owner's independently recomputed split certificate.
         // Terminal copies and jumps may cross the boundary. Entry, exit and
         // private-state checks still verify every edge and register effect.
-        if(body_wrapper[t] && entry_dominators_ && live_begin && live_end && region.body.begin<=*live_begin) {
-          if(*live_end<region.body.end)continue;
+        if(body_wrapper[t] && entry_dominators_ && live_begin && live_end) {
+          if(region.body.begin<=*live_begin && *live_end<region.body.end)continue;
           if(!overlaps(region.handler)) {
-            if(!required_protection_end)required_protection_end=RequiredProtectionEnd();
-            if(*required_protection_end<=region.body.end.value)continue;
+            // An exit tail can be laid out on either side of the wrapper.
+            // Its proved control and register transport do not need coverage
+            // by this protection range. Other close events still do.
+            if(!required_protection)required_protection=RequiredProtection();
+            if(required_protection->begin==required_protection->end ||
+                (region.body.begin<=required_protection->begin && required_protection->end<=region.body.end))continue;
           }
         }
         // A user try may surround a whole sealed close statement. Its
