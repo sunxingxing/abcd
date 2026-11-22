@@ -5,6 +5,7 @@
 #include "../../../src/source/register_copy_facts.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/coroutine.h"
+#include "abcd/analysis/exception_dispatch.h"
 #include <iostream>
 using namespace abcd;
 using namespace abcd::source;
@@ -90,6 +91,151 @@ void AwaitSpillCopies() {
     proof(std::move(copies), true);
   }
 }
+
+enum class RejectionRoute {
+  kPrivate, kBackward, kSharedWithNormal, kLocalCatch, kWrongValue, kLoop,
+  kDifferentCatch, kLiveAccumulator,
+};
+void DetachedAwaitRejections(std::size_t count, std::size_t forwarders,
+                             RejectionRoute route) {
+  using Op = abc::Opcode;
+  const auto op = [](Op value) { return static_cast<std::uint8_t>(value); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  constexpr auto kProfile = abc::ProfileId::kDynamic1206;
+  const auto layout = std::get<abc::FrameLayout>(abc::BuildFrameLayout(6, 1, {}));
+  std::vector<std::uint8_t> code{op(Op::kASYNCFUNCTIONENTER), op(Op::kSTA_V8), 0,
+                                op(Op::kLDUNDEFINED)};
+  const auto pc = [&] { return static_cast<std::uint32_t>(code.size()); };
+  const auto jump = [&](Op opcode) {
+    const auto from = pc();
+    code.insert(code.end(), {op(opcode), 0, 0, 0, 0});
+    return from;
+  };
+  const auto patch = [&](std::uint32_t from, std::uint32_t to) {
+    const auto delta = to - from;  // Encoded two's complement displacement.
+    for (unsigned byte = 0; byte < sizeof(delta); ++byte)
+      code[from + 1 + byte] = static_cast<std::uint8_t>(delta >> (8 * byte));
+  };
+  std::vector<abc::CodeOffset> sites;
+  std::vector<abc::CodeOffset> normal_destinations;
+  std::vector<std::uint32_t> branches;
+  std::optional<std::uint32_t> normal_jump;
+  for (std::size_t i = 0; i < count; ++i) {
+    sites.push_back({pc()});
+    code.insert(code.end(), {
+        op(Op::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0, op(Op::kSUSPENDGENERATOR_V8), 0,
+        op(Op::kLDA_V8), 0, op(Op::kRESUMEGENERATOR), op(Op::kSTA_V8), 1,
+        op(Op::kLDA_V8), 0, op(Op::kGETRESUMEMODE), op(Op::kSTA_V8), 2,
+        op(Op::kLDAI_IMM32), static_cast<std::uint8_t>(CoroutineResumeMode::kThrow), 0, 0, 0,
+        op(Op::kEQ_IMM8_V8), 0, 2});
+    const auto normal = jump(Op::kJEQZ_IMM32);
+    branches.push_back(jump(Op::kJMP_IMM32));
+    normal_destinations.push_back({pc()});
+    patch(normal, pc());
+    if (route == RejectionRoute::kLiveAccumulator)
+      code.insert(code.end(), {op(Op::kSTA_V8), 4});
+    code.insert(code.end(), {op(Op::kLDA_V8), 1});
+  }
+  if (route == RejectionRoute::kSharedWithNormal) normal_jump = jump(Op::kJMP_IMM32);
+  code.insert(code.end(), {op(Op::kASYNCFUNCTIONRESOLVE_V8), 0, op(Op::kRETURN)});
+  const auto inner_handler = pc();
+  if (route == RejectionRoute::kDifferentCatch)
+    code.insert(code.end(), {op(Op::kLDUNDEFINED), op(Op::kASYNCFUNCTIONRESOLVE_V8), 0,
+                             op(Op::kRETURN)});
+  const auto forwarding = pc();
+  std::vector<std::uint32_t> hops;
+  for (std::size_t i = 0; i < forwarders; ++i) hops.push_back(jump(Op::kJMP_IMM32));
+  const auto load = pc();
+  code.insert(code.end(), {op(Op::kLDA_V8),
+                          static_cast<std::uint8_t>(route == RejectionRoute::kWrongValue ? 3 : 1)});
+  const auto thrown = pc();
+  code.insert(code.end(), {static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)});
+  const auto local_handler = pc();
+  if (route == RejectionRoute::kLocalCatch)
+    code.insert(code.end(), {op(Op::kSTA_V8), 5, op(Op::kLDA_V8), 5,
+                             op(Op::kASYNCFUNCTIONRESOLVE_V8), 0, op(Op::kRETURN)});
+  const auto handler = pc();
+  code.insert(code.end(), {op(Op::kSTA_V8), 2, op(Op::kASYNCFUNCTIONREJECT_V8), 0, op(Op::kRETURN)});
+  const auto entry = route == RejectionRoute::kBackward ? hops.back() : forwarding;
+  for (const auto from : branches) patch(from, entry);
+  for (std::size_t i = 0; i < hops.size(); ++i) {
+    auto next = route == RejectionRoute::kLoop ? forwarding : load;
+    if (route == RejectionRoute::kBackward) {
+      if (i) next = hops[i - 1];
+    } else if (i + 1 < hops.size()) {
+      next = hops[i + 1];
+    }
+    patch(hops[i], next);
+  }
+  if (normal_jump) patch(*normal_jump, forwarding);
+  auto body = test::Body(code);
+  auto completion = Body();
+  body.tries = completion.tries;
+  body.handlers = completion.handlers;
+  body.tries.front().length = handler - body.tries.front().offset.value;
+  body.handlers.front().offset = {handler};
+  if (route == RejectionRoute::kDifferentCatch) {
+    // Moving the original rejection would bypass a handler that swallows it.
+    body.tries.front().first_handler = 1;
+    body.tries.insert(body.tries.begin(), {{load}, handler - load, 0, 1});
+    body.handlers.insert(body.handlers.begin(),
+                         abc::CatchHandler{{}, {inner_handler}, forwarding - inner_handler});
+  }
+  if (route == RejectionRoute::kLocalCatch) {
+    body.tries.front().first_handler = 1;
+    body.tries.insert(body.tries.begin(),
+                      {sites.front(), local_handler - sites.front().value, 0, 1});
+    body.handlers.insert(body.handlers.begin(),
+                         abc::CatchHandler{{}, {local_handler}, handler - local_handler});
+  }
+  const auto edits = FindAwaitBranchLayout(body, kProfile, layout.registers,
+                                           SemanticBudget{}.bytes);
+  const bool wrong_path = route == RejectionRoute::kWrongValue ||
+      route == RejectionRoute::kLoop || route == RejectionRoute::kDifferentCatch;
+  test::Check(edits.edits.size() == (wrong_path ? 0 : count));
+  std::vector<AwaitSite> awaits;
+  std::vector<abc::CodeOffset> origins;
+  const auto normalized = ProveAsyncCompletion(body, layout, SemanticBudget{}.bytes,
+      &origins, &awaits, kProfile, ResourceFailureScope::kExcluded);
+  if (wrong_path || route == RejectionRoute::kLiveAccumulator) {
+    const auto* failure = std::get_if<AsyncCompletionFailure>(&normalized);
+    test::Check(failure && failure->async.check == AsyncCompletionCheck::kAwaitRegion &&
+                failure->async.location.pc == sites.front());
+    return;
+  }
+  test::Check(std::holds_alternative<abc::MethodBody>(normalized));
+  const auto& result = std::get<abc::MethodBody>(normalized);
+  test::Check(awaits.size() == count && std::ranges::is_sorted(origins));
+  const auto& instructions = result.instructions;
+  if (route == RejectionRoute::kLocalCatch) {
+    const auto dispatched = BuildExceptionDispatch(result, kProfile);
+    const auto* selected = std::get_if<ExceptionDispatch>(&dispatched);
+    test::Check(selected && result.handlers.size() == 1);
+    const auto target = selected->Find(awaits.front().pc);
+    test::Check(target && target->handler_pc == result.handlers.front().offset);
+    const auto entry = std::ranges::lower_bound(
+        instructions, target->handler_pc, {}, &abc::BodyInstruction::offset);
+    test::Check(entry != instructions.end() && entry->offset == target->handler_pc);
+    test::Check(origins[entry - instructions.begin()] == abc::CodeOffset{local_handler});
+  }
+  for (std::size_t i = 0; i < count; ++i) {
+    test::Check(awaits[i].origin.await == sites[i]);
+    test::Check(awaits[i].origin.reject == abc::CodeOffset{thrown});
+    const auto continuation = awaits[i].origin.continuation;
+    const auto relay = std::ranges::lower_bound(origins, continuation);
+    test::Check(relay != origins.end() && *relay == continuation);
+    const auto target = instructions[relay - origins.begin()].branch_target;
+    test::Check(target.has_value());
+    const auto destination = std::ranges::lower_bound(
+        instructions, *target, {}, &abc::BodyInstruction::offset);
+    test::Check(destination != instructions.end() && destination->offset == target &&
+                origins[destination - instructions.begin()] == normal_destinations[i]);
+  }
+  const bool shared = route == RejectionRoute::kSharedWithNormal;
+  test::Check(std::ranges::binary_search(origins, abc::CodeOffset{thrown}) == shared);
+  for (const auto hop : hops)
+    test::Check(std::ranges::binary_search(origins, abc::CodeOffset{hop}) == shared);
+}
 void RegisterCopiesAtCatch() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -140,6 +286,15 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 int main() {
   AwaitSpillCopies();
+  DetachedAwaitRejections(1, 0, RejectionRoute::kPrivate);
+  DetachedAwaitRejections(3, 2, RejectionRoute::kBackward);
+  DetachedAwaitRejections(3, 2, RejectionRoute::kSharedWithNormal);
+  DetachedAwaitRejections(3, 2, RejectionRoute::kLocalCatch);
+  for (const auto count : {3U, 200U, 201U, 400U, 800U})
+    DetachedAwaitRejections(count, count, RejectionRoute::kPrivate);
+  for (const auto route : {RejectionRoute::kWrongValue, RejectionRoute::kLoop,
+                           RejectionRoute::kDifferentCatch, RejectionRoute::kLiveAccumulator})
+    DetachedAwaitRejections(1, 2, route);
   RegisterCopiesAtCatch();
   // A real refused relocation must retain its semantic leaf through the file,
   // family and CLI envelopes; resource leaves keep the file-level convention.

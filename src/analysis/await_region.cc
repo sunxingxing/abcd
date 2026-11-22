@@ -7,6 +7,7 @@
 #include <span>
 #include <stdexcept>
 
+#include "abcd/abc/control_transfer.h"
 #include "abcd/analysis/branch_condition.h"
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/exception_dispatch.h"
@@ -158,18 +159,17 @@ struct Matched {
   // prove that register holds exactly that integer on every normal path.
   std::optional<abc::RegisterId> throw_mode;
 };
-// An external continuation is a branch outside the matched protocol range.
-// Its layout direction does not imply loop or branch semantics.
-std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
-                             std::uint64_t frame_size, bool far = false) {
-  if (sites.size() < kStepCount) return std::nullopt;
+std::optional<Matched> MatchDispatch(std::span<const abc::BodyInstruction> sites,
+                                     std::uint64_t frame_size) {
+  if (sites.size() <= kBranch) return std::nullopt;
   const auto awaited = LiftCoroutineInstruction(sites[kAwait].decoded, frame_size);
-  const auto suspended = LiftCoroutineInstruction(sites[kSuspend].decoded, frame_size);
   const auto* wait = std::get_if<CoroutineTransfer>(&awaited);
+  if (!wait || wait->kind != CoroutineTransferKind::kAwait ||
+      !std::holds_alternative<Accumulator>(wait->value))
+    return std::nullopt;
+  const auto suspended = LiftCoroutineInstruction(sites[kSuspend].decoded, frame_size);
   const auto* suspend = std::get_if<CoroutineTransfer>(&suspended);
-  if (!wait || !suspend || wait->kind != CoroutineTransferKind::kAwait ||
-      suspend->kind != CoroutineTransferKind::kSuspend ||
-      !std::holds_alternative<Accumulator>(wait->value) ||
+  if (!suspend || suspend->kind != CoroutineTransferKind::kSuspend ||
       !std::holds_alternative<Accumulator>(suspend->value))
     return std::nullopt;
   const auto* state = std::get_if<abc::RegisterId>(&wait->state);
@@ -180,7 +180,6 @@ std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
       !result || !mode || *result == *state || *mode == *state || *mode == *result ||
       CopyRegister(sites[kLoadState], frame_size, false) != *state ||
       CopyRegister(sites[kReloadState], frame_size, false) != *state ||
-      CopyRegister(sites[kLoadRejected], frame_size, false) != *result ||
       !ReadsState(sites[kResume], frame_size, CoroutineReadKind::kResumeValue) ||
       !ReadsState(sites[kReadMode], frame_size, CoroutineReadKind::kResumeMode))
     return std::nullopt;
@@ -204,22 +203,37 @@ std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
   if (!compared_mode || *compared_mode != *mode) return std::nullopt;
   const auto condition = LiftBranchCondition(sites[kBranch].decoded);
   const auto* predicate = std::get_if<UnaryExpression>(&condition);
-  const auto& target = sites[kBranch].branch_target;
-  if (!predicate || predicate->op != UnaryOperator::kFalseOrZero || !target ||
-      (far ? (*target >= sites[kAwait].offset && *target <= sites[kContinue].offset)
-           : *target != sites[kContinue].offset) ||
-      sites[kThrow].decoded.opcode != abc::Opcode::kTHROW_PREF_NONE ||
-      sites[kThrow].decoded.operand_count != 0)
+  if (!predicate || predicate->op != UnaryOperator::kFalseOrZero ||
+      !sites[kBranch].branch_target)
     return std::nullopt;
   AwaitRegion region{sites[kAwait].offset, sites[kSuspend].offset,
                      sites[kResume].offset, sites[kSaveResult].offset,
                      sites[kReadMode].offset, sites[kSaveMode].offset,
-                     sites[kBranch].offset, sites[kThrow].offset,
-                     sites[kContinue].offset, *state, *result, *mode};
+                     sites[kBranch].offset, {}, {}, *state, *result, *mode};
+  return Matched{region, constant ? std::optional{*constant} : std::nullopt};
+}
+
+bool RejectsWith(std::span<const abc::BodyInstruction> sites,
+                 std::uint64_t frame_size, abc::RegisterId result) {
+  return sites.size() >= 2 && CopyRegister(sites.front(), frame_size, false) == result &&
+      sites[1].decoded.opcode == abc::Opcode::kTHROW_PREF_NONE &&
+      sites[1].decoded.operand_count == 0;
+}
+
+std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
+                             std::uint64_t frame_size) {
+  if (sites.size() < kStepCount) return std::nullopt;
+  auto matched = MatchDispatch(sites, frame_size);
+  if (!matched || sites[kBranch].branch_target != sites[kContinue].offset ||
+      !RejectsWith(sites.subspan(kLoadRejected), frame_size, matched->region.result))
+    return std::nullopt;
+  auto& region = matched->region;
+  region.reject = sites[kThrow].offset;
+  region.continuation = sites[kContinue].offset;
   region.instructions.emplace();
   for (std::size_t i = 0; i < kStepCount; ++i)
     (*region.instructions)[i] = sites[i].offset;
-  return Matched{region, constant ? std::optional{*constant} : std::nullopt};
+  return matched;
 }
 // Optimized code may reuse a register already holding the THROW constant.
 // Forward must-analysis over normal and resume edges (suspension preserves
@@ -342,26 +356,170 @@ const AwaitRegion* Interior(const std::vector<AwaitRegion>& regions,
   --it;
   return pc < it->continuation.value ? &*it : nullptr;
 }
+
+// The optimizer can thread either resume edge through unconditional jumps.
+// Follow only transparent normal control. The load/rethrow is copied exactly
+// once per edited dispatch, under its original exception handler. Remove an
+// original path instruction only when all incoming uses were eliminated.
+class RejectionPaths {
+ public:
+  explicit RejectionPaths(const abc::MethodBody& body, std::size_t bytes)
+      : body_(body), missing_(body.instructions.size()) {
+    constexpr auto kBytesPerSite = 2 * sizeof(std::size_t) + sizeof(std::uint8_t);
+    if (missing_ > bytes / kBytesPerSite) throw std::bad_alloc{};
+    endings_.assign(missing_, missing_ + 1);
+    pending_.reserve(missing_);
+    selected_.resize(missing_);
+    if (RetainedBytes() > bytes) throw std::bad_alloc{};
+  }
+
+  std::size_t RetainedBytes() const {
+    return (endings_.capacity() + pending_.capacity()) * sizeof(std::size_t) +
+        selected_.capacity();
+  }
+
+  std::size_t Index(abc::CodeOffset pc) const {
+    const auto& code = body_.instructions;
+    const auto at = std::lower_bound(code.begin(), code.end(), pc,
+        [](const auto& site, auto target) { return site.offset < target; });
+    return at != code.end() && at->offset == pc ? at - code.begin() : missing_;
+  }
+
+  std::size_t Resolve(std::size_t start) {
+    auto at = start;
+    const auto unseen = missing_ + 1;
+    while (at != missing_ && endings_[at] == unseen) {
+      const auto& site = body_.instructions[at];
+      if (abc::GetControlTransfer(site.decoded.opcode) != abc::ControlTransfer::kJump) {
+        endings_[at] = at;
+        break;
+      }
+      pending_.push_back(at);
+      endings_[at] = missing_;  // A cycle has no rejection endpoint.
+      at = site.branch_target ? Index(*site.branch_target) : missing_;
+    }
+    const auto end = at == missing_ ? missing_ : endings_[at];
+    for (const auto jump : pending_) endings_[jump] = end;
+    pending_.clear();
+    return end;
+  }
+
+  void Select(std::size_t start, std::size_t load) {
+    for (auto at = start; at != load && !selected_[at];
+         at = Index(*body_.instructions[at].branch_target))
+      selected_[at] = 1;
+    selected_[load] = selected_[load + 1] = 1;
+  }
+
+  std::vector<std::uint8_t> Removed(std::span<const AwaitBranchEdit> edits) {
+    // Reuse the forwarding index as the incoming-edge count. Retained
+    // instructions and handler entries pin original shared tails.
+    std::fill(endings_.begin(), endings_.end(), 0);
+    ++endings_.front();
+    for (const auto& handler : body_.handlers)
+      if (const auto i = Index(handler.offset); i != missing_) ++endings_[i];
+    auto edit = edits.begin();
+    for (std::size_t i = 0; i != missing_; ++i) {
+      const bool replaced = edit != edits.end() && edit->branch == i;
+      Successors(i, replaced && edit->rejection_load.has_value(),
+          [&](auto target) { ++endings_[target]; });
+      if (replaced) ++edit;
+    }
+    for (std::size_t i = 0; i != missing_; ++i)
+      if (selected_[i] && !endings_[i]) pending_.push_back(i);
+    while (!pending_.empty()) {
+      const auto i = pending_.back();
+      pending_.pop_back();
+      Successors(i, false, [&](auto target) {
+        if (--endings_[target] == 0 && selected_[target]) pending_.push_back(target);
+      });
+    }
+    for (std::size_t i = 0; i != missing_; ++i)
+      selected_[i] = selected_[i] && !endings_[i];
+    return std::move(selected_);
+  }
+
+ private:
+  template <class Edge>
+  void Successors(std::size_t i, bool replaced_fallthrough, const Edge& edge) const {
+    const auto& site = body_.instructions[i];
+    if (site.branch_target)
+      if (const auto target = Index(*site.branch_target); target != missing_) edge(target);
+    using Transfer = abc::ControlTransfer;
+    const auto transfer = abc::GetControlTransfer(site.decoded.opcode);
+    if (i + 1 < missing_ && !replaced_fallthrough &&
+        (transfer == Transfer::kBranch || transfer == Transfer::kFallthrough ||
+         transfer == Transfer::kSuspend))
+      edge(i + 1);
+  }
+
+  const abc::MethodBody& body_;
+  std::size_t missing_;
+  std::vector<std::size_t> endings_, pending_;
+  std::vector<std::uint8_t> selected_;
+};
 }  // namespace
 
-std::vector<FarAwaitBranch> FindFarAwaitBranches(const abc::MethodBody& body,
-    std::uint64_t frame_size) {
-  std::vector<FarAwaitBranch> found;
+AwaitBranchLayout FindAwaitBranchLayout(const abc::MethodBody& body, abc::ProfileId profile,
+                                       std::uint64_t frame_size, std::size_t bytes) {
+  AwaitBranchLayout layout;
+  if (!abc::HasPinnedRuntimeSemantics(profile)) return layout;
   const auto sites = std::span(body.instructions);
-  for (std::size_t i = 0; i < sites.size(); ++i) {
-    const auto lifted = LiftCoroutineInstruction(sites[i].decoded, frame_size);
-    const auto* transfer = std::get_if<CoroutineTransfer>(&lifted);
-    if (!transfer || transfer->kind != CoroutineTransferKind::kAwait) continue;
-    if (Match(sites.subspan(i), frame_size)) { i += kContinue - 1; continue; }
-    if (!Match(sites.subspan(i), frame_size, true)) continue;
-    const auto target = *sites[i + kBranch].branch_target;
-    const auto join = std::lower_bound(sites.begin(), sites.end(), target,
-        [](const auto& site, abc::CodeOffset pc) { return site.offset < pc; });
-    if (join == sites.end() || join->offset != target) continue;
-    found.push_back({i + kBranch, i + kThrow});
-    i += kContinue - 1;
+  // Each edit consumes a distinct resume prefix. Account for vector growth
+  // independently of the optional forwarding and exception indexes.
+  constexpr auto kEditBytes = 3 * sizeof(AwaitBranchEdit);
+  const auto available = [&] { return bytes - kEditBytes * layout.edits.size(); };
+  const auto add = [&](AwaitBranchEdit edit) {
+    if (layout.edits.size() >= bytes / kEditBytes) throw std::bad_alloc{};
+    layout.edits.push_back(edit);
+  };
+  std::optional<RejectionPaths> paths;
+  std::optional<ExceptionDispatch> dispatch;
+  for (std::size_t i = 0; sites.size() - i >= kStepCount; ++i) {
+    const auto matched = MatchDispatch(sites.subspan(i), frame_size);
+    if (!matched) continue;
+    const auto branch = i + kBranch;
+    const auto normal = *sites[branch].branch_target;
+    const auto fallthrough = i + kLoadRejected;
+    if (RejectsWith(sites.subspan(fallthrough), frame_size, matched->region.result)) {
+      const auto end = sites[i + kContinue].offset;
+      if (normal < sites[i].offset || normal > end)
+        add({branch, i + kThrow, i + kThrow, {}});
+      i += kContinue - 1;
+      continue;
+    }
+    if (abc::GetControlTransfer(sites[fallthrough].decoded.opcode) != abc::ControlTransfer::kJump)
+      continue;
+    if (!paths) {
+      paths.emplace(body, available());
+      bytes -= paths->RetainedBytes();
+    }
+    const auto load = paths->Resolve(fallthrough);
+    if (load == sites.size() ||
+        !RejectsWith(sites.subspan(load), frame_size, matched->region.result))
+      continue;
+    if (!dispatch) {
+      auto selected = BuildExceptionDispatch(body, profile, {available()});
+      if (const auto* failure = std::get_if<DispatchFailure>(&selected)) {
+        if (failure->kind == DispatchError::kResourceLimit) throw std::bad_alloc{};
+        return {};
+      }
+      dispatch.emplace(std::get<ExceptionDispatch>(std::move(selected)));
+      const auto held = dispatch->spans.capacity() * sizeof(DispatchSpan);
+      if (held > available()) throw std::bad_alloc{};
+      bytes -= held;
+    }
+    const auto catch_target = dispatch->Find(sites[i].offset);
+    if (catch_target != dispatch->Find(sites[branch].offset) ||
+        catch_target != dispatch->Find(sites[load + 1].offset))
+      continue;
+    add({branch, branch, load + 1, load});
+    paths->Select(fallthrough, load);
+    i = branch;
   }
-  return found;
+  if (paths && std::ranges::any_of(layout.edits, [](const auto& edit) { return edit.rejection_load.has_value(); }))
+    layout.removed = paths->Removed(layout.edits);
+  return layout;
 }
 
 AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profile,

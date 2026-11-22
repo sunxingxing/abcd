@@ -573,33 +573,45 @@ struct Normalized {
   std::vector<abc::CodeOffset> original;  // Per normalized instruction.
 };
 // Rebuilds a body with renumbered offsets: drops removed instructions,
-// applies edit to each kept one, and for each far await join inserts, after
-// its rejection throw, an unconditional jump of the resume branch's width to
-// that branch's target, then retargets the branch to the inserted jump. A
+// applies edit to each kept one and materializes each proved resume dispatch.
+// Both layouts jump to the original normal destination after a local
+// rethrow, which is copied only for an out-of-line rejection. A
 // branch to a removed instruction continues at the next kept one; try and
-// handler ranges are rebased the same way. The inserted jump reports its
-// throw's original offset (the throw is protocol and never retained).
+// handler ranges are rebased the same way. The inserted jump reports the
+// insertion site's original offset. A copied load/throw keeps its own origin.
 template <class Edit>
 std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const std::uint8_t> removed,
-                                  std::span<const analysis::FarAwaitBranch> joins, const Edit& edit) {
+                                  std::span<const analysis::AwaitBranchEdit> joins, const Edit& edit) {
   const auto& sites = body.instructions;
   if (sites.empty()) return std::nullopt;
   const auto gone = [&](std::size_t i) { return !removed.empty() && removed[i]; };
-  std::vector<std::size_t> inserted(sites.size(), sites.size());  // throw -> branch
+  std::vector<const analysis::AwaitBranchEdit*> inserted(sites.size());
+  std::size_t added = joins.size();
   for (std::size_t j = 0; j < joins.size(); ++j) {
     const auto& join = joins[j];
-    if (join.branch >= sites.size() || join.reject >= sites.size() || gone(join.branch) ||
-        gone(join.reject) || inserted[join.reject] != sites.size() ||
+    if (join.branch >= sites.size() || join.insert_after >= sites.size() ||
+        join.reject >= sites.size() || gone(join.branch) || gone(join.insert_after) ||
+        inserted[join.insert_after] ||
         (j && joins[j - 1].branch >= join.branch))
       return std::nullopt;
-    inserted[join.reject] = join.branch;
+    if (join.rejection_load) {
+      if (*join.rejection_load >= sites.size()) return std::nullopt;
+      added += 2;
+    }
+    inserted[join.insert_after] = &join;
   }
   std::vector<abc::CodeOffset> next(sites.size() + 1);
+  std::vector<abc::CodeOffset> join_jump(sites.size());  // branch -> inserted jump
   std::uint32_t pc = 0;
   for (std::size_t i = 0; i < sites.size(); ++i) {
     next[i] = abc::CodeOffset{pc};
     if (!gone(i)) pc += sites[i].decoded.size;
-    if (inserted[i] != sites.size()) pc += sites[inserted[i]].decoded.size;
+    if (const auto* join = inserted[i]) {
+      if (join->rejection_load)
+        pc += sites[*join->rejection_load].decoded.size + sites[join->reject].decoded.size;
+      join_jump[join->branch] = abc::CodeOffset{pc};
+      pc += sites[join->branch].decoded.size;
+    }
   }
   next[sites.size()] = abc::CodeOffset{pc};
   for (auto i = sites.size(); i-- > 0;)
@@ -612,13 +624,9 @@ std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const s
     if (found == sites.end() || found->offset.value != offset) return std::nullopt;
     return next[found - sites.begin()];
   };
-  std::vector<abc::CodeOffset> join_jump(sites.size());  // branch -> inserted jump
-  for (std::size_t i = 0; i < sites.size(); ++i)
-    if (inserted[i] != sites.size())
-      join_jump[inserted[i]] = abc::CodeOffset{next[i].value + sites[i].decoded.size};
   Normalized out;
-  out.body.instructions.reserve(sites.size() + joins.size());
-  out.original.reserve(sites.size() + joins.size());
+  out.body.instructions.reserve(sites.size() + added);
+  out.original.reserve(sites.size() + added);
   auto join = joins.begin();
   for (std::size_t i = 0; i < sites.size(); ++i) {
     if (gone(i)) continue;
@@ -633,8 +641,19 @@ std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const s
     }
     out.body.instructions.push_back(site);
     out.original.push_back(sites[i].offset);
-    if (inserted[i] == sites.size()) continue;
-    auto jump = sites[inserted[i]];
+    const auto* insertion = inserted[i];
+    if (!insertion) continue;
+    if (insertion->rejection_load) {
+      auto load = sites[*insertion->rejection_load];
+      auto reject = sites[insertion->reject];
+      out.original.push_back(load.offset);
+      out.original.push_back(reject.offset);
+      load.offset.value = site.offset.value + site.decoded.size;
+      reject.offset.value = load.offset.value + load.decoded.size;
+      out.body.instructions.push_back(load);
+      out.body.instructions.push_back(reject);
+    }
+    auto jump = sites[insertion->branch];
     switch (jump.decoded.opcode) {
       case abc::Opcode::kJEQZ_IMM8: jump.decoded.opcode = abc::Opcode::kJMP_IMM8; break;
       case abc::Opcode::kJEQZ_IMM16: jump.decoded.opcode = abc::Opcode::kJMP_IMM16; break;
@@ -645,8 +664,8 @@ std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const s
     jump.decoded.accumulator_write = false;
     jump.decoded.conditional = false;
     jump.decoded.jump = true;
-    jump.offset = join_jump[inserted[i]];
-    const auto target = map(sites[inserted[i]].branch_target->value);
+    jump.offset = join_jump[insertion->branch];
+    const auto target = map(sites[insertion->branch].branch_target->value);
     if (!target || !Retarget(jump, *target)) return std::nullopt;
     out.body.instructions.push_back(jump);
     out.original.push_back(sites[i].offset);
@@ -1116,10 +1135,10 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
         compacted = std::move(spills);
       }
     const auto& base = compacted ? compacted->body : body;
-    const auto joins = waits ? analysis::FindFarAwaitBranches(base, frame.registers)
-                             : std::vector<analysis::FarAwaitBranch>{};
-    if (!joins.empty())
-      if (auto far = Rebuild(base, {}, joins, [](abc::BodyInstruction&) { return true; })) {
+    const auto layout = waits ? analysis::FindAwaitBranchLayout(base, profile, frame.registers, bytes - scratch)
+                              : analysis::AwaitBranchLayout{};
+    if (!layout.edits.empty())
+      if (auto far = Rebuild(base, layout.removed, layout.edits, [](abc::BodyInstruction&) { return true; })) {
         if (compacted)
           for (auto& pc : far->original) {
             const auto& code = compacted->body.instructions;

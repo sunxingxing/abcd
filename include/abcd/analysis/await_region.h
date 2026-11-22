@@ -52,15 +52,22 @@ struct AwaitRegionFailure {
 };
 using AwaitRegions = std::variant<std::vector<AwaitRegion>, AwaitRegionFailure>;
 
-// A normal-resume branch to a nonadjacent continuation, including loop
-// backedges. Indices into body.instructions, in branch order. FindAwaitRegions
-// verifies the protocol and continuation liveness after rebasing.
-struct FarAwaitBranch {
+// A resume dispatch that needs an explicit continuation edge after its throw.
+// Indices refer to the original body. An out-of-line rejection is copied from
+// its proved load and throw. FindAwaitRegions verifies the normalized protocol.
+struct AwaitBranchEdit {
   std::size_t branch;
+  std::size_t insert_after;
   std::size_t reject;
+  std::optional<std::size_t> rejection_load;
 };
-[[nodiscard]] std::vector<FarAwaitBranch> FindFarAwaitBranches(
-    const abc::MethodBody& body, std::uint64_t frame_size);
+struct AwaitBranchLayout {
+  std::vector<AwaitBranchEdit> edits;
+  std::vector<std::uint8_t> removed;
+};
+[[nodiscard]] AwaitBranchLayout FindAwaitBranchLayout(
+    const abc::MethodBody& body, abc::ProfileId profile,
+    std::uint64_t frame_size, std::size_t bytes);
 
 // Requires DecodeMethodBody output. Establishes local await/resume pairing,
 // rejection rethrow and single entry, not ownership of the private async
