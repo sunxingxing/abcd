@@ -541,7 +541,12 @@ class Composition {
       Require(producer.value < graph_.ops.size() && !overlay_[producer.value] && placement.consumer &&
           placement.consumer->value < graph_.uses.size());
       const auto* consumer = std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner);
-      Require(consumer && Eligible(producer, *consumer, *placement.consumer));
+      Require(consumer != nullptr);
+      // Recompute the candidate from the original occurrence. Edge also
+      // admits proved literal arguments with their own execution interval.
+      // Verify replays that interval before accepting the composition.
+      const auto edge = Edge(*consumer, *placement.consumer, /*build=*/true);
+      Require(edge.added && edge.producer == producer);
       const bool saved = !corridors_.FuseSemantics(producer, *consumer, *placement.consumer).has_value();
       Require(placement.kind == (saved ? EvaluationKind::kPredicateSnapshot : EvaluationKind::kInline) &&
           placement.temporary == (saved ? std::optional{TemporaryReason::kMultipleUses} : std::nullopt));

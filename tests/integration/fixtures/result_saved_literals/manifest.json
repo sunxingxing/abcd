@@ -1,0 +1,15 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "flags": [
+    "--module",
+    "--merge-abc",
+    "--record-name=result_saved_literals",
+    "--source-file=calls.js",
+    "--target-api-version=18"
+  ],
+  "hashes": {
+    "calls.js": "ebc6f41e0ed89b67cbb2c55c51a5495a6b891f78ed8113e1a0ecfead1d87e763",
+    "calls-o0.abc": "a62e09fe47804ed8be178624cba54681d1ea729391f96ef43c295ed5ab1ea056",
+    "calls-o2.abc": "a233cb6332a37df1ebaaecca658af283969e5ca808003ec1521b7bb32f8bad60"
+  }
+}
