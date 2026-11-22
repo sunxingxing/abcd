@@ -88,17 +88,27 @@ authorized. Linked specialist contracts remain binding.
   cases that require different behavior. Use an independently compiled case
   where available to show that satisfying the same conditions needs no new
   recovery branch. Include size or lifetime variants when they can expose
-  the same resource issue.
-- Before closing the issue, use the existing verification notes to record
-  whether the root cause is shared, where else it can occur, and whether the
-  fix covers those cases through the same mechanism. State its applicability
-  conditions and identify any remaining path that requires separate handling.
-  If the cause is isolated, record the evidence that bounds it. Distinguish
-  coverage proved at the repaired stage from end-to-end source verification.
-  Track any remaining common recovery gap separately from the verified record.
-  For each plausible related gap, name the missing proof or representation and
-  a representative case that can verify it when that gap is addressed.
-  Keep the agreed record order and use targeted fixtures to test generality
+  the same resource issue. For each representative case, assert the repaired
+  invariant or check the relevant observable behavior. Successful source
+  generation alone does not establish semantic coverage. Recheck previously
+  verified cases affected by changes to the shared mechanism.
+- Before closing each issue, answer these questions in the existing
+  verification notes, with evidence for each answer.
+
+  1. **Is the cause shared?** Identify the first violated obligation and the
+     other paths that depend on it. If the cause is isolated, record the
+     evidence that bounds it.
+  2. **Where else could it occur?** Record the language constructs, control
+     paths, compiler lowerings, or resource conditions that could expose it.
+  3. **What can reuse the fix as written?** State the applicability conditions
+     and cite the variants and counterexamples that establish those conditions.
+     Distinguish verification at the repaired stage from end-to-end source
+     verification.
+  4. **Does one mechanism cover the shared cause?** Name the owning analysis
+     and how its consumers use the same result. For each remaining related
+     gap, record the missing proof or representation and a representative case
+     for future verification. Keep that gap tracked after the record is fixed.
+- Keep the agreed record order and use targeted fixtures to test generality
   within each task.
 
 ## 2. Performance
