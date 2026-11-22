@@ -15591,3 +15591,39 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `snapshot-fixed-matrix.jsonl`、`snapshot-2000-comparison.json`、
   `snapshot-2000-artifact-changes.diff`、`verified-regression-ctest.log`、
   `baseline-regressions.log` 和 `compiled-sources-after.log`。
+
+## 受保护区域内仅在退出路径执行的循环（2026-11-23）
+
+1. **根因是否共用。** 第 1,971 条 `BluetoothRemoteGATTService` 的方法
+   4976660 中，内层循环耗尽后直接到达外层的续接点，其路径不回到外层循环头。
+   森林发现两个自然循环，外层退出被分成公共续接与内层入口。普通控制已有
+   支配关系嵌套推导，异常投影因为缺少普通回边表而跳过它。原校验也只接受初始
+   自然循环父级。两处均需消费同一份退出与父级证据。
+2. **哪里还会触发。** SDK O0/O2、API 12/18 的 36 组变体覆盖 `for`、
+   `while`、提前 `return`、标记 `break`、保护范围、`await` 和退出前效果。
+   28 组保护布局由拒绝变完整，8 组普通布局或回到外层的对照仍完整。
+   5,400 组 Node 对照检查实际路径、异常对象、调用顺序与汇合回调。
+3. **哪些前提下可直接复用。** 候选父级须支配目标头并与已知词法祖先兼容，
+   退出及独立入口需重新核对。原生测试调换自然循环编号、携带独立 handler
+   的外层作用域，并拒绝篡改退出目的地或绕过外层的独立入口。固定 SDK 回归
+   加入受保护循环与 `await` 的组合，原版拒绝，新版通过 576 组行为对照。
+4. **是否由同一机制覆盖。** `ResolveLoopExits` 统一推导支配关系与出口。
+   使用原图的支配顺序，词法父级变更时复用同一拓扑重排并映射入口作用域。
+   异常校验只在发布的循环映射有变时重放推导，随后独立核对每条原始边。
+   多个连续退出循环叠加外层标记 `break` 时还有一个缺口。父循环随后获得的
+   续接前缀可能改变子循环早先的出口归属，见 `sequential-loop-with-outer-break.js`
+   和 `trace-multiple-nesting.log`，仍保留控制流拒绝。
+
+- 默认前 2,000 条为 1,986 条完整、9 条仅结构、1 条部分输出和 4 条拒绝。
+  本次只改变第 1,971 条的状态。5,958 份既有源码、部分源码和位置文件逐字节
+  一致，35 份 mjs 通过语法检查。定向运行耗时 152.86 秒，峰值 RSS
+  272,924,672 字节，同期执行了构建和回归任务。
+- Release 定向 CTest 144/154，其余 10 项均在修复前基线上复现，
+  实编译套件 49/49。下一条
+  拒绝为第 1,977 条 `ConvertUtils`，方法 4979376 原始 PC 112，求值快照
+  所有权验证失败。独立 SDK 样例的普通函数在 20 组编译件复现，同表达式放在
+  `try` 中的 20 组对照完整。
+- 证据位于 `build/review/bluetooth-remote-gatt-service/` 的
+  `loop-snapshot-2000-comparison.json`、`loop-regression-final.log`、
+  `loop-nesting-baseline-final.log`、`loop-nesting-fixed.log` 和
+  `loop-layouts-fixed.jsonl`。下一条的证据位于 `build/review/convert-utils/`。

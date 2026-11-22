@@ -167,12 +167,8 @@ void CheckProjection(const ValueProgram& graph, ExceptionTopology& topology,
     ForwardEntries(graph, topology, actual.skeleton, quota);
   } else if (actual.skeleton.loops.empty()) VerifyControlSkeleton(view, topology.entries, actual.skeleton, quota);
   else {
-    for (std::size_t i = 0; i < topology.loops.loops.size(); ++i) {
-      quota.Work();
-      Require(actual.skeleton.loops[i].header.value == topology.loops.loops[i].header.value &&
-          actual.skeleton.loops[i].parent == topology.loops.loops[i].parent, Error::kStructure);
-    }
-    VerifyControlRegions(view, topology.scoped_entries, actual.skeleton, quota);
+    VerifyScopedLoopControl(view, topology.scoped_entries, std::move(topology.loops),
+        actual.skeleton, quota, topology.loop_exit_constraints);
     LoopEntries(topology.mapping, actual.skeleton, quota);
   }
   const auto& mapping = topology.mapping;

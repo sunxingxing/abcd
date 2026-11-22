@@ -12,9 +12,9 @@ const limits = [
   {...normal, 3: 1}, {...normal, 5: 1}, {...normal, 6: 0}, {...normal, 14: 1},
   {0: 1, 1: 1},
 ];
-const failureSites = ['', 'test:6', 'test:0', 'visit:4', 'visit:8', 'visit:12', 'visit:14'];
+const failureSites = ['', 'test:6', 'test:0', 'visit:4', 'visit:8', 'visit:12', 'visit:14', 'visit:16'];
 
-function observe(fn, allowance, failAt) {
+async function observe(fn, allowance, failAt) {
   const counters = new Map();
   const events = [];
   const error = new RangeError('sentinel');
@@ -33,7 +33,7 @@ function observe(fn, allowance, failAt) {
     return site * 100;
   };
   try {
-    events.push(['return', fn(test, visit)]);
+    events.push(['return', await fn(test, visit)]);
   } catch (caught) {
     events.push(['throw', caught.name, caught === error]);
   }
@@ -55,8 +55,8 @@ try {
     const [record] = records.filter(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record));
     const actual = await import(pathToFileURL(join(output, record.source)));
-    for (const name of ['scan', 'withoutFor']) for (const allowance of limits) for (const failure of failureSites) {
-      assert.deepEqual(observe(actual[name], allowance, failure), observe(oracle[name], allowance, failure),
+    for (const name of Object.keys(oracle)) for (const allowance of limits) for (const failure of failureSites) {
+      assert.deepEqual(await observe(actual[name], allowance, failure), await observe(oracle[name], allowance, failure),
         `O${level} ${name} ${JSON.stringify(allowance)} ${failure}`);
       ++comparisons;
     }

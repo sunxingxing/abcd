@@ -56,6 +56,9 @@ struct EnclosingLoopExit {
   LoopId source;
   std::optional<LoopId> owner;
 };
+// Remap only loop IDs after composing parents. Headers and original arcs are
+// invariant, and callers use the map for any scopes held outside the layout.
+[[nodiscard]] std::vector<LoopId> OrderLoopParents(ControlLoopLayout& layout, ControlQuota& quota);
 // Extend lexical ownership through exit arms, inner loops first. Internal
 // joins require unanimous incoming ownership; external joins/roots stop it.
 // An enclosing-exit projection enables a shared continuation to be derived
@@ -79,6 +82,9 @@ void VerifyControlSkeleton(ControlGraphView graph, std::span<const ControlId> en
     std::span<const ScopedControlEntry> entries, ControlLoopLayout loops, ControlQuota& quota,
     ControlFallback fallback = ControlFallback::kNone,
     std::span<const NestedForwardTransfer> transfers = {},
+    std::span<const LoopExitConstraint> constraints = {});
+void VerifyScopedLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
+    ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota,
     std::span<const LoopExitConstraint> constraints = {});
 void VerifyLoopForwardControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, const ControlPlan& plan, ControlQuota& quota,

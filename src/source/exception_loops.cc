@@ -130,30 +130,8 @@ class Composition {
     }
     // A contained arm's loops were discovered at independent roots. Restore
     // child-before-parent IDs once, in O(L), after lexical parent composition.
-    const auto count = t_.loops.loops.size();
-    std::vector<std::size_t> children;
-    std::vector<LoopId> order, remap;
-    quota_.Size(children, count); quota_.Size(order, count); quota_.Size(remap, count);
-    for (const auto& loop : t_.loops.loops) {
-      quota_.Work(); if (loop.parent) { Require(loop.parent->value < count); ++children[loop.parent->value]; }
-    }
-    std::size_t first = 0, last = 0;
-    for (std::uint32_t i = 0; i < count; ++i) if (children[i] == 0) order[last++] = {i};
-    while (first < last) {
-      quota_.Work(); const auto id = order[first]; remap[id.value] = {static_cast<std::uint32_t>(first++)};
-      const auto parent = t_.loops.loops[id.value].parent;
-      if (parent && --children[parent->value] == 0) order[last++] = *parent;
-    }
-    Require(last == count);
-    std::vector<NaturalLoop> loops;
-    quota_.Size(loops, count);
-    for (std::size_t i = 0; i < count; ++i) {
-      quota_.Work(); loops[i] = t_.loops.loops[order[i].value];
-      if (loops[i].parent) loops[i].parent = remap[loops[i].parent->value];
-    }
-    for (auto& owner : t_.loops.owners) { quota_.Work(); if (owner) owner = remap[owner->value]; }
+    const auto remap = OrderLoopParents(t_.loops, quota_);
     for (auto& owner : inherited_) { quota_.Work(); if (owner) owner = remap[owner->value]; }
-    t_.loops.loops = std::move(loops);
     quota_.Size(t_.scoped_entries, t_.entries.size());
     for (std::size_t i = 0; i < t_.entries.size(); ++i) {
       quota_.Work(); const auto node = t_.entries[i];
