@@ -79,17 +79,21 @@ authorized. Linked specialist contracts remain binding.
   written and which cases require a different language or VM rule.
   If an earlier fix addressed the same obligation, explain why this case
   escaped its coverage and check whether that gap can recur at another
-  consumer. Look for stages that still derive the fact independently or
-  lose it at a handoff. When multiple stages need that fact, assign its proof
-  to one analysis and have downstream stages consume the same result across
-  the handoff.
+  consumer. Recheck a representative earlier case alongside the new one and
+  verify which proof each uses. If both depend on the same obligation, make
+  them use the shared proof or record the remaining gap. Look for stages that
+  still derive the fact independently or lose it at a handoff. When multiple
+  stages need that fact, assign its proof to one analysis and have downstream
+  stages consume the same result across the handoff.
 - Reuse or extend the shared mechanism that owns the obligation. Verify the
   fix on representative cases with the same cause and on similar-looking
   cases that require different behavior. Use an independently compiled case
   where available to show that satisfying the same conditions needs no new
-  recovery branch. Include size or lifetime variants when they can expose
-  the same resource issue. For each representative case, assert the repaired
-  invariant or check the relevant observable behavior. Successful source
+  recovery branch. When the same obligation can arise from interacting features
+  or control paths, include a representative combination after checking the
+  relevant conditions individually. Include size or lifetime variants when they
+  can expose the same resource issue. For each representative case, assert the
+  repaired invariant or check the relevant observable behavior. Successful source
   generation alone does not establish semantic coverage. Recheck previously
   verified cases affected by changes to the shared mechanism.
 - Before closing each issue, answer these questions in the existing
