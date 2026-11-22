@@ -387,10 +387,10 @@ class Proof {
           q.witness.edge=*edge;
           const auto& arc=g.edges[edge->value];
           const auto* target=std::get_if<PhiDefinition>(&g.values[phi->value].origin);
-          // A live-out phi is an ordinary source assignment. Its key input
-          // must come from the successful iteration, never the exhausted next.
-          q.Require(target && arc.target==target->block && arc.kind!=FlowEdgeKind::kException &&
-              Dominates(loop.body,arc.source),Error::kKeyBinding);
+          // A live-out or catch phi can carry this key only from an edge
+          // dominated by successful binding. The next throw and exhaustion
+          // precede that binding and cannot read the current result.
+          q.Require(target && arc.target==target->block && Dominates(loop.body,arc.source),Error::kKeyBinding);
           plan.keys.push_back({slot,{u}});
         }
         continue;
@@ -449,7 +449,27 @@ class Proof {
   }
   void Catches(ForInPlan& plan) {
     bool needed = false;
-    for (const auto& loop : plan.loops) { q.Step(); if (Exit(loop.acquisition).handler) needed = true; }
+    for (const auto& loop : plan.loops) {
+      q.Step(); q.witness = {Error::kCatchState, loop.acquisition, loop.advance};
+      const auto& acquire = Exit(loop.acquisition);
+      const auto& advance = Exit(loop.advance);
+      if (advance.handler) {
+        // Validate the physical edge independently of its exception ledger.
+        // Both implicit events still need one eventual source destination.
+        q.Require(acquire.handler.has_value(), Error::kCatchState);
+        const auto& block = g.blocks[g.ops[loop.advance.value].block.value];
+        bool routed = false;
+        for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+          q.Step(); const auto& edge = g.edges[block.first_edge.value + i];
+          if (edge.kind != FlowEdgeKind::kException) continue;
+          q.Require(!routed && edge.target == advance.handler->entry, Error::kCatchState);
+          routed = true;
+        }
+        q.Require(routed, Error::kCatchState);
+      }
+      needed |= acquire.handler != advance.handler;
+    }
+    if (!needed) return;
     std::optional<ExceptionForwarding> forwarding;
     if (needed) {
       auto built = AnalyzeExceptionForwarding(g, q.Remaining());
@@ -463,15 +483,14 @@ class Proof {
     }
     for (const auto& loop : plan.loops) {
       q.Step(); q.witness = {Error::kCatchState, loop.acquisition, loop.advance};
-      // First increment has no new catch staging. Handled advance/RHS states
-      // need a tree-state correspondence proof, not destination equality alone.
-      q.Require(!Exit(loop.advance).handler, Error::kCatchState);
-      const auto& exit = Exit(loop.acquisition); if (!exit.handler) continue;
+      const auto& advance = Exit(loop.advance);
+      const auto& exit = Exit(loop.acquisition); if (exit.handler == advance.handler) continue;
       const auto entry = exit.handler->entry; q.witness.block = entry;
       q.Require(entry.value < catches.size() && catches[entry.value], Error::kExceptionCorrespondence);
       const auto& summary = forwarding->blocks[entry.value];
-      q.Require(summary && summary->payload == Canon(*catches[entry.value]) && !summary->destination,
-                Error::kExceptionCorrespondence);
+      q.Require(summary && summary->payload == Canon(*catches[entry.value]), Error::kExceptionCorrespondence);
+      q.Require(summary->destination == advance.handler,
+                advance.handler ? Error::kCatchState : Error::kExceptionCorrespondence);
       plan.forwarding.push_back({loop.acquisition, entry, *catches[entry.value]});
     }
   }

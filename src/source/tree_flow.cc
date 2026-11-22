@@ -1721,12 +1721,15 @@ class FlowCheck {
       }
     }
     std::vector<std::optional<analysis::CatchScope>> retained_parents;
-    if(iteration_) {
+    const auto removed = [&](analysis::TryId region) {
+      return (enumeration_ && enumeration_->forwarded_regions[region.value]) ||
+          (iteration_ && exceptions_->control.region_roles[region.value] != ExceptionRegionRole::kOrdinaryTry);
+    };
+    if (iteration_ || enumeration_) {
       budget_.Array(retained_parents,exceptions_->regions.layout.regions.size());
       for(const auto r:exceptions_->regions.layout.source_order) {
         budget_.Step();auto parent=exceptions_->regions.layout.regions[r.value].parent;
-        if(parent && exceptions_->control.region_roles[parent->region.value]!=ExceptionRegionRole::kOrdinaryTry)
-          parent=retained_parents[parent->region.value];
+        if (parent && removed(parent->region)) parent=retained_parents[parent->region.value];
         retained_parents[r.value]=parent;
       }
     }
@@ -1734,8 +1737,7 @@ class FlowCheck {
       budget_.Step();
       const auto site = graph_.phases[graph_.ops[operation.value].block.value].instruction.value;
       auto expected = exceptions_->regions.layout.scopes[site];
-      if(expected && iteration_ && exceptions_->control.region_roles[expected->region.value]!=ExceptionRegionRole::kOrdinaryTry)
-        expected=retained_parents[expected->region.value];
+      if (expected && removed(expected->region)) expected=retained_parents[expected->region.value];
       const auto& actual = scopes[expression_scopes_[expression.value].value];
       Require(expected.has_value() == actual.has_value() &&
           (!expected || (expected->region == actual->region && expected->part == actual->part)), Error::kPlacement);

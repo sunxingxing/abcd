@@ -1,4 +1,5 @@
 #include "recovery_flow.h"
+#include "forwarded_exclusion.h"
 #include "flow_dominance.h"
 #include "recovery_scratch.h"
 #include <algorithm>
@@ -115,8 +116,12 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     writes.push_back({p.key_write,key.binding}); acquire[events.acquisition.operation.value]=i;
     const auto& raised=raw.exceptional_exits[events.acquisition.exceptional_exit.value];
     if(const auto* forwarded=std::get_if<ForwardedExceptionRoute>(&original.acquisition)) {
+      const auto target = forwarded->destination
+          ? FindOriginalPhase(flow, forwarded->destination->entry, ExceptionPhase::kCatch)
+          : std::optional{flow.terminal};
       Need(forwarded->exit==events.acquisition.exceptional_exit && raised.handler && raised.handler->entry==forwarded->handler &&
-          !forwarded->destination && p.thrown==flow.terminal);
+          forwarded->destination == raw.exceptional_exits[events.advance.exceptional_exit.value].handler &&
+          target == p.thrown);
       switch (forwarded->owner) {
         case ForwardingOwner::kEnumeration:
           Need(forwarded->handler.value < raw.forwarded_blocks.size() && raw.forwarded_blocks[forwarded->handler.value]);
@@ -142,7 +147,9 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
       flow.original_exceptions[forwarded->exit.value]=FlowForwardedException{p.acquire_before,p.thrown,forwarded->exit,forwarded->handler,forwarded->payload};
     } else {
       Need(std::get<PhysicalCatch>(original.acquisition).exit==events.acquisition.exceptional_exit);
-      Need(flow.original_exceptions[events.acquisition.exceptional_exit.value].has_value());
+      const auto& failure = flow.original_exceptions[events.acquisition.exceptional_exit.value];
+      const auto* route = failure ? std::get_if<FlowOriginalException>(&*failure) : nullptr;
+      Need(route && route->before == p.acquire_before && route->thrown == p.thrown);
     }
     const auto& next_failure=flow.original_exceptions[events.advance.exceptional_exit.value];
     Need(next_failure.has_value());
@@ -178,6 +185,14 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
         const auto& use=raw.uses[op.first_use.value]; const auto* v=std::get_if<ValueId>(&use.operand);
         Need(use.role==OperandRole::kThrownValue && v && raw.canonical_values[v->value]==route->payload &&
             raw.exceptional_exits[*exits[id]].handler==route->destination);
+        bool caught = false;
+        for (std::uint32_t edge = 0; edge < block.edge_count; ++edge) {
+          budget.Step(); const auto& arc = raw.edges[block.first_edge.value + edge];
+          Need(!caught && arc.kind == FlowEdgeKind::kException && route->destination &&
+              arc.target == route->destination->entry);
+          caught = true;
+        }
+        Need(caught == route->destination.has_value());
         terminal[b]=1;
       } else Need(op.exceptional==ExceptionalCompletion::kImpossible);
     }
@@ -201,6 +216,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
       std::optional<FlowPoint> target=flow.terminal;
       if(route.destination) target=FindOriginalPhase(flow,route.destination->entry,ExceptionPhase::kCatch);
       Need(target.has_value());
+      if (RecoverForwardedExclusion(flow, *exits[op->value], *target)) continue;
       auto action = flow.original_actions[op->value];
       if (FindOriginalActionRegion(raw, *op)) {
         // The checked GetValue owns the raw load and TDZ guard as one
@@ -216,13 +232,19 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
       flow.original_exceptions[*exits[op->value]]=FlowForwardedException{action->before,*target,{*exits[op->value]},route.handler,route.payload};
       continue;
     }
-    Need(edge.kind!=FlowEdgeKind::kException && raw.forwarded_blocks[edge.target.value] && !terminal[edge.source.value]);
+    if (edge.kind == FlowEdgeKind::kException) {
+      const auto l = *raw.forwarded_blocks[edge.source.value];
+      const auto& route = std::get<ForwardedExceptionRoute>(raw.enumerations[l].acquisition);
+      Need(terminal[edge.source.value] && route.destination && route.destination->entry == edge.target);
+      continue;
+    }
+    Need(raw.forwarded_blocks[edge.target.value] && !terminal[edge.source.value]);
     Need(raw.forwarded_blocks[edge.source.value]==raw.forwarded_blocks[edge.target.value]);
     ++pending[edge.source.value];++offset[edge.target.value+1];
   }
   for(std::size_t i=1;i<offset.size();++i){budget.Step();offset[i]+=offset[i-1];}
   auto cursor=std::pmr::vector<std::uint32_t>{offset,&memory};
-  for(const auto& e:raw.edges){budget.Step();if(raw.forwarded_blocks[e.source.value])preds[cursor[e.target.value]++]=e.source;}
+  for(const auto& e:raw.edges){budget.Step();if(e.kind!=FlowEdgeKind::kException&&raw.forwarded_blocks[e.source.value])preds[cursor[e.target.value]++]=e.source;}
   for(std::uint32_t b=0;b<raw.blocks.size();++b)if(raw.forwarded_blocks[b]&&!pending[b]){budget.Step();Need(terminal[b]);good[b]=1;queue.push_back({b});}
   for(std::size_t i=0;i<queue.size();++i)for(auto p=offset[queue[i].value];p<offset[queue[i].value+1];++p){budget.Step();auto b=preds[p].value;Need(pending[b]);if(!--pending[b]){good[b]=1;queue.push_back({b});}}
   for(std::uint32_t b=0;b<raw.blocks.size();++b){budget.Step();if(raw.forwarded_blocks[b])Need(good[b]);}
