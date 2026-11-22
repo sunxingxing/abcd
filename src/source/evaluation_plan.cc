@@ -60,7 +60,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
     bool postfix = false, bool* postfix_marked = nullptr,
     std::span<const analysis::OpId> postfix_skip = {},
-    std::vector<analysis::OpId>* postfix_unplaced = nullptr) {
+    std::vector<analysis::OpId>* postfix_unplaced = nullptr,
+    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {}) {
   EvaluationEvidence witness;
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness}; };
   auto work = budget.work; auto bytes = budget.bytes;
@@ -401,7 +402,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     // Copy identity belongs to the source projection in either flow. Exact
     // imports retain transport anchors; simplification is an optimization,
     // never a prerequisite for assigning one computation its original site.
-    const auto aliases = BuildEvaluationAliases(graph, plan, {bytes, work});
+    const auto aliases = BuildEvaluationAliases(graph, plan, {bytes, work}, nullptr, catch_snapshots);
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
     const auto alias_cost = std::get<EvaluationAliasCost>(aliases);
     admit(alias_cost.bytes, 1); step(alias_cost.work);
@@ -1089,7 +1090,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     PhaseSelectionPlacement selection_placement = PhaseSelectionPlacement::kExpression,
     ExceptionStageDomain staging = ExceptionStageDomain::kOriginal,
     std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
-    std::span<const CellStorage> binding_demands = {}) {
+    std::span<const CellStorage> binding_demands = {},
+    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {}) {
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
@@ -1126,7 +1128,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
       &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
-      &cost, &precise, postfix, &marked, {}, &unplaced);
+      &cost, &precise, postfix, &marked, {}, &unplaced, catch_snapshots);
   std::uint64_t used = 0, attempts = 1;
   for (bool skip = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
@@ -1149,7 +1151,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
         demands, initializers, closure_writes, definitions, receiver_guards,
         entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
         &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
-        retry, retry ? &marked : nullptr, retry ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{});
+        retry, retry ? &marked : nullptr, retry ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{},
+        nullptr, catch_snapshots);
     if (!retry) break;
   }
   const std::uint64_t left = shares - attempts + 1;
@@ -1169,7 +1172,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
-      guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise);
+      guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
+      false, nullptr, {}, nullptr, catch_snapshots);
   if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
@@ -1340,7 +1344,59 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       PhasePrefixDomain::kSelection, selection_placement, ExceptionStageDomain::kUniform, &stage_work, &exact_stage_cost);
   if (auto* plan = std::get_if<EvaluationPlan>(&staged)) {
     plan->work = budget.work - remaining.work + plan->work * 2;
-    return FinishResultSavedEvaluation(graph, std::move(*plan), {budget.bytes - prior->allocated_bytes, budget.work}, for_of);
+    const auto bytes = budget.bytes - prior->allocated_bytes;
+    *prior = EvaluationPlan{};  // Release the previous arena.
+    auto current = FinishResultSavedEvaluation(graph, std::move(*plan), {bytes, budget.work}, for_of);
+    auto* existing = std::get_if<EvaluationPlan>(&current);
+    if (!existing) return current;
+
+    const auto represented = [&](const EvaluationPlan& checked, analysis::OpId call, analysis::OpId property) {
+      return MemberReferenceInline(graph, checked, call, property) ||
+          (checked.operations[property.value].kind == EvaluationKind::kPredicateSnapshot &&
+           PhasedGuardedCallee(graph, checked, property, call));
+    };
+    struct Reference { analysis::OpId call, property; };
+    std::optional<Reference> missing;
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      if (existing->work == budget.work) return Error::kWorkLimit;
+      ++existing->work;
+      const analysis::OpId call{static_cast<std::uint32_t>(i)};
+      if (!NeedsMemberReference(graph, *existing, call)) continue;
+      if (const auto property = MemberProperty(graph, *existing, call);
+          property && !represented(*existing, call, *property)) {
+        missing = Reference{call, *property};
+        break;
+      }
+    }
+    if (!missing) return current;
+    // Keep completed original schedules. Only a verified alternate snapshot
+    // can retry a Reference the original placements could not represent.
+    analysis::SemanticBudget left{budget.bytes - existing->allocated_bytes, budget.work - existing->work};
+    auto proposal = BuildCatchSnapshotAliases(graph, *existing, left);
+    if (const auto* error = std::get_if<EvaluationFailure>(&proposal)) return *error;
+    const auto& aliases = std::get<CatchSnapshotAliases>(proposal);
+    existing->work += aliases.work;
+    if (aliases.values.empty()) return current;
+    left.work -= aliases.work;
+    const auto live = aliases.values.capacity() * sizeof(decltype(aliases.values)::value_type);
+    if (live > left.bytes) return Error::kResourceLimit;
+    left.bytes -= live;
+
+    std::uint64_t spent = 0;
+    auto alternative = BuildEvaluation(graph, declarations, object_definitions, left, incoming, functions,
+        modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
+        {}, self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
+        ExceptionStageDomain::kUniform, &spent, nullptr, {}, aliases.values);
+    if (auto* alternate = std::get_if<EvaluationPlan>(&alternative);
+        alternate && MemberProperty(graph, *alternate, missing->call) == missing->property &&
+        represented(*alternate, missing->call, missing->property)) {
+      alternate->work += existing->work;
+      return alternative;
+    }
+    if (const auto* error = std::get_if<EvaluationFailure>(&alternative);
+        error && (*error == Error::kWorkLimit || *error == Error::kResourceLimit)) return *error;
+    existing->work += spent;
+    return current;
   }
   const auto failure = std::get<EvaluationFailure>(staged);
   if (failure == Error::kResourceLimit || failure == Error::kWorkLimit) return staged;

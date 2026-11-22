@@ -6,15 +6,19 @@
 
 namespace abcd::source {
 inline std::variant<std::uint64_t, EvaluationFailure> CheckEvaluationFlow(
-    const analysis::ValueProgram& graph, EvaluationFlow flow, analysis::SemanticBudget budget) {
+    const analysis::ValueProgram& graph, EvaluationFlow flow, analysis::SemanticBudget budget,
+    analysis::DominatorTree* dominators = nullptr) {
   switch (flow) {
     case EvaluationFlow::kNormal:
       if (!graph.phases.empty()) return EvaluationError::kUnsupportedOperation;
       return std::uint64_t{0};
     case EvaluationFlow::kPhased: {
       if (graph.phases.empty()) return EvaluationError::kUnsupportedOperation;
-      const auto checked = analysis::VerifyPhasedValueFlow(graph, budget);
-      if (const auto* proof = std::get_if<analysis::PhasedValueFlowProof>(&checked)) return proof->work;
+      auto checked = analysis::VerifyPhasedValueFlow(graph, budget);
+      if (auto* proof = std::get_if<analysis::PhasedValueFlowProof>(&checked)) {
+        if (dominators) *dominators = std::move(proof->dominators);
+        return proof->work;
+      }
       const auto error = std::get<analysis::ValueAvailabilityError>(checked);
       if (error == analysis::ValueAvailabilityError::kResourceLimit) return EvaluationError::kResourceLimit;
       if (error == analysis::ValueAvailabilityError::kWorkLimit) return EvaluationError::kWorkLimit;

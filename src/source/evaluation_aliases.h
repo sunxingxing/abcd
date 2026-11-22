@@ -3,6 +3,7 @@
 
 #include "evaluation_plan.h"
 
+namespace abcd::analysis { struct DominatorTree; }
 namespace abcd::source {
 struct EvaluationAliasCost {
   std::size_t bytes;
@@ -18,10 +19,20 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
 // Changes only the local plan under construction; discard it on failure.
 [[nodiscard]] std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
     const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget,
-    const CellEvaluation* literal_cells = nullptr);
+    const CellEvaluation* literal_cells = nullptr,
+    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {});
+struct CatchSnapshotAliases {
+  std::vector<std::optional<analysis::ValueId>> values;
+  std::uint64_t work = 0;
+};
+// Discovery on a verified original schedule. Only staged exceptional copies
+// receive candidates, and the rebuilt plan still verifies every alias.
+[[nodiscard]] std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
+    const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget);
 // Checks local copy equations/flat roots and independently recomputes anchored
 // phi/copy SCC identities against the original graph. No layout certificates.
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
-    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget);
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
+    const analysis::DominatorTree* dominators = nullptr);
 }  // namespace abcd::source
 #endif

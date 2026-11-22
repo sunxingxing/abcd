@@ -131,9 +131,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       for (const auto& peer : plan.guarded_peers) { step(); peers += peer.has_value(); }
       Require(peers == 2 * plan.guarded_reads.size(), Error::kOwnership);
     }
-    const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work});
+    analysis::DominatorTree dominators;
+    auto* retained_order = plan.exception_stage_domain == ExceptionStageDomain::kUniform ? &dominators : nullptr;
+    const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, retained_order);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
     step(std::get<std::uint64_t>(availability));
+    admit(dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
     admit(graph.uses.size(), sizeof(std::uint8_t));
     step(graph.values.size()); step(graph.ops.size());
     step(graph.uses.size()); step(graph.uses.size()); step(graph.uses.size());
@@ -286,9 +289,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         step(*declarations);
       }
     }
-    const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work});
+    const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work}, retained_order);
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
     step(std::get<std::uint64_t>(aliases));
+    const auto order_bytes = dominators.nodes.capacity() * sizeof(analysis::DominatorNode);
+    dominators = {};
+    bytes += order_bytes;
     const auto normalized = VerifyIntegerNaNs(graph, plan, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
     step(std::get<std::uint64_t>(normalized));
