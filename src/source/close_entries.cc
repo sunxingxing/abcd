@@ -81,7 +81,8 @@ class Derivation {
         exhausted_(&q_.memory),success_(&q_.memory),value_read_(&q_.memory),value_ambiguous_(&q_.memory),calls_(&q_.memory),state_checked_(&q_.memory),
         value_stamps_(&q_.memory),guard_owner_(&q_.memory),region_offsets_(&q_.memory),region_index_(&q_.memory),
         close_guards_(&q_.memory),branch_aliases_(&q_.memory),alias_slots_(&q_.memory),boundaries_(&q_.memory),
-        writes_(&q_.memory),read_offsets_(&q_.memory),phi_offsets_(&q_.memory),phi_values_(&q_.memory),verify_(verify),replay_(replay) {
+        writes_(&q_.memory),read_offsets_(&q_.memory),phi_offsets_(&q_.memory),phi_values_(&q_.memory),
+        mixed_advances_(&q_.memory),verify_(verify),replay_(replay) {
     // Dense loop/entry contexts are a resource refusal, not quadratic admitted
     // work. This grant includes delegated analyses and all sparse graph walks.
     constexpr std::uint64_t kWorkPerInput=4096;
@@ -106,9 +107,9 @@ class Derivation {
     q_.memory.Observe(identities_.allocated_bytes);q_.memory.Retain(identities_.allocated_bytes);q_.Step(identities_.work);
     Index();Dominance();Loops();Dependencies();BranchAliases();
     if(!verify_)Guards();else guards_.resize(in_.flow.nodes.size());
-    ProtocolLoops();StateIndex();
   }
   CloseEntries Run(bool reverse=false) {
+    ProtocolLoops();StateIndex();
     CloseEntries out;q_.Reserve(out.closes,scan_.regions.size());
     q_.Reserve(out.iterations,scan_.candidates.size());
     for(const auto& protocol:scan_.candidates) {
@@ -123,10 +124,16 @@ class Derivation {
     }
     VerifyUnclosedIterations(out);
     if(reverse)std::reverse(out.closes.begin(),out.closes.end());
+    q_.Reserve(out.mixed_advances,mixed_advances_.size());q_.Step(mixed_advances_.size());
+    out.mixed_advances.assign(mixed_advances_.begin(),mixed_advances_.end());
     out.peak_bytes=q_.memory.Peak();out.work=q_.initial-q_.left;return out;
   }
   std::optional<IteratorProtocolId> current_protocol_;
   std::optional<OpId> current_read_;
+  std::optional<CloseEntryFailure> MixedAdvanceFailure() const {
+    if(mixed_advances_.empty())return {};
+    return NativeAdvanceFailure(mixed_advances_.front());
+  }
  private:
   const ExceptionNode& Node(ExceptionNodeId n) const {
     q_.Require(n.value<in_.flow.nodes.size(),CloseEntryError::kInput,n);return in_.flow.nodes[n.value];
@@ -442,23 +449,12 @@ class Derivation {
         continue;
       }
       q_.Require(receiver && Canonical({receiver->value}).value==scan_.candidates[protocol->value].iterator.value,CloseEntryError::kAcquisition);
-      const auto raw=g_.phases[op.block.value].input;q_.Require(normal_[raw.value].has_value(),CloseEntryError::kLoop,raw);
-      auto loop=loops_.owners[normal_[raw.value]->value];
-      if(replay_==CompletionReplay::kAllProtocols) {
-        const auto acquisition=scan_.candidates[protocol->value].acquisition.before;
-        const auto commit=commit_[Node(acquisition).instruction.value];
-        // An always-abrupt inner iterator has no backedge. The nearest
-        // natural loop may belong to an enclosing iterator, which reacquires
-        // this one on every lap. Its header is not this activation's header.
-        if(loop && (!commit || !Dominates(*commit,original_[loops_.loops[loop->value].header.value])))loop.reset();
-      }
-      q_.Require(!protocol_advance_[protocol->value],CloseEntryError::kLoop,raw);
-      protocol_loop_[protocol->value]=loop;protocol_advance_[protocol->value]=raw;
+      RegisterAdvance(*protocol,g_.phases[op.block.value].input);
     }
+    q_.Step(protocol_advance_.size());
+    if(std::ranges::any_of(protocol_advance_,[](const auto& advance){return !advance;}))FindMixedAdvances();
     std::pmr::vector<std::optional<IteratorProtocolId>> results(g_.values.size(),{},&q_.memory),done(g_.values.size(),{},&q_.memory);
     for(std::size_t p=0;p<protocol_advance_.size();++p) {
-      if(!protocol_advance_[p])
-        if(const auto mismatch=AdvanceIdentityMismatch(scan_.candidates[p]))throw *mismatch;
       q_.Require(protocol_advance_[p].has_value(),CloseEntryError::kLoop,scan_.candidates[p].acquisition.before);
       const auto& op=g_.ops[Node(*protocol_advance_[p]).instruction.value];q_.Require(op.result.has_value());
       results[Canonical({op.result->value}).value]=IteratorProtocolId{static_cast<std::uint32_t>(p)};
@@ -498,70 +494,97 @@ class Derivation {
       }
     }
   }
-  std::optional<CloseEntryFailure> AdvanceIdentityMismatch(const IteratorProtocolCandidate& protocol) {
-    if (!protocol.next) return {};
-    // This query runs only at the first missing step. Propagate two origins
-    // through SSA transport. Each origin visits each value and use at most
-    // once. In particular, a cycle cannot overwrite a conflicting origin.
-    constexpr std::uint8_t kNext = 1, kReturn = 2;
-    std::pmr::vector<std::uint8_t> origins(g_.values.size(), 0, &q_.memory);
-    q_.Step(origins.size());
-    using Pending = std::pair<ValueId, std::uint8_t>;
-    std::pmr::vector<Pending> pending(&q_.memory);
-    const auto mark = [&](ValueId value, std::uint8_t origin) {
-      if (origins[value.value] & origin) return;
-      origins[value.value] |= origin;
-      pending.emplace_back(value, origin);
+  void RegisterAdvance(IteratorProtocolId protocol,ExceptionNodeId raw) {
+    q_.Require(normal_[raw.value].has_value(),CloseEntryError::kLoop,raw);
+    auto loop=loops_.owners[normal_[raw.value]->value];
+    if(replay_==CompletionReplay::kAllProtocols) {
+      const auto acquisition=scan_.candidates[protocol.value].acquisition.before;
+      const auto commit=commit_[Node(acquisition).instruction.value];
+      // An always-abrupt inner iterator has no backedge. Its enclosing
+      // loop's header precedes acquisition of this activation.
+      if(loop && (!commit || !Dominates(*commit,original_[loops_.loops[loop->value].header.value])))loop.reset();
+    }
+    q_.Require(!protocol_advance_[protocol.value],CloseEntryError::kLoop,raw);
+    protocol_loop_[protocol.value]=loop;
+    protocol_advance_[protocol.value]=raw;
+  }
+  void FindMixedAdvances() {
+    struct Origins {
+      std::optional<IteratorProtocolId> protocol;
+      bool next=false,close=false,conflicting=false;
+      bool operator==(const Origins&) const = default;
     };
-    mark(*g_.ops[protocol.next->value].result, kNext);
-    for (const auto& named : keys_.uses) {
+    std::pmr::vector<Origins> origins(g_.values.size(),{},&q_.memory);
+    std::pmr::vector<std::optional<IteratorProtocolId>> iterators(g_.values.size(),{},&q_.memory);
+    std::pmr::vector<ValueId> pending(&q_.memory);
+    q_.Step(g_.values.size()*2);
+    const auto offer=[&](ValueId value,Origins incoming) {
+      auto& fact=origins[value.value];
+      if(fact.conflicting)return;
+      if(incoming.conflicting || (fact.protocol && fact.protocol!=incoming.protocol))incoming={.conflicting=true};
+      else {incoming.next|=fact.next;incoming.close|=fact.close;}
+      if(fact!=incoming){fact=incoming;pending.push_back(value);}
+    };
+    for(const auto& protocol:scan_.candidates) {
       q_.Step();
-      if (keys_.origins[named.origin].key != IteratorKey::kReturn) continue;
-      const auto& read = g_.ops[named.operation.value];
-      if (!read.result) continue;
-      for (std::uint32_t i = 0; i < read.use_count; ++i) {
-        q_.Step();
-        const auto& use = g_.uses[read.first_use.value + i];
-        const auto* base = std::get_if<ValueId>(&use.operand);
-        if (use.role == OperandRole::kBase && base &&
-            Canonical({base->value}).value == protocol.iterator.value)
-          mark(*read.result, kReturn);
+      if(protocol_advance_[protocol.id.value] || !protocol.next)continue;
+      iterators[protocol.iterator.value]=protocol.id;
+      offer(*g_.ops[protocol.next->value].result,{protocol.id,true,false});
+    }
+    for(const auto& named:keys_.uses) {
+      q_.Step();
+      if(keys_.origins[named.origin].key!=IteratorKey::kReturn)continue;
+      const auto& read=g_.ops[named.operation.value];
+      if(!read.result)continue;
+      for(std::uint32_t i=0;i<read.use_count;++i) {
+        q_.Step();const auto& use=g_.uses[read.first_use.value+i];
+        const auto* base=std::get_if<ValueId>(&use.operand);
+        if(use.role==OperandRole::kBase && base)
+          if(const auto protocol=iterators[Canonical({base->value}).value])offer(*read.result,{protocol,false,true});
       }
     }
-    for (std::size_t at = 0; at < pending.size(); ++at) {
-      q_.Step();
-      const auto [value, origin] = pending[at];
-      for (auto u = g_.values[value.value].first_use; u; u = g_.uses[u->value].next) {
-        q_.Step();
-        const auto& use = g_.uses[u->value];
-        if (use.life != ValueLife::kLive) continue;
-        if (const auto* join = std::get_if<ValueId>(&use.owner)) {
-          if (use.role == OperandRole::kPhiInput) mark(*join, origin);
-          continue;
-        }
-        const auto id = std::get<OpId>(use.owner);
-        const auto& op = g_.ops[id.value];
-        if (use.role == OperandRole::kInput && op.result &&
-            std::holds_alternative<ValueCopy>(op.operation)) mark(*op.result, origin);
-        const auto* call = std::get_if<ValueInvoke>(&op.operation);
-        if (use.role != OperandRole::kCallee || !call ||
-            call->receiver != InvokeReceiver::kExplicit ||
-            origins[value.value] != (kNext | kReturn)) continue;
-        const auto before = g_.phases[op.block.value].input;
-        if (!normal_[before.value] || !loops_.owners[normal_[before.value]->value]) continue;
-        for (std::uint32_t i = 0; i < op.use_count; ++i) {
-          q_.Step();
-          const auto& input = g_.uses[op.first_use.value + i];
-          const auto* receiver = std::get_if<ValueId>(&input.operand);
-          if (input.role != OperandRole::kReceiver || !receiver ||
-              Canonical({receiver->value}).value != protocol.iterator.value) continue;
-          const auto& site = Instruction(before);
-          return CloseEntryFailure{CloseEntryError::kAdvanceIdentity, protocol.id,
-              protocol.next, before, {}, IteratorOccurrence{id, before, site.origin, site.pc}};
+    // Each value grows from one origin to both or to conflicting owners.
+    // A shared copy/phi suffix is visited a bounded number of times for the
+    // entire method. Another iterator's result cannot certify this receiver.
+    for(std::size_t i=0;i<pending.size();++i) {
+      q_.Step();const auto value=pending[i];const auto fact=origins[value.value];
+      for(auto u=g_.values[value.value].first_use;u;u=g_.uses[u->value].next) {
+        q_.Step();const auto& use=g_.uses[u->value];
+        if(use.life!=ValueLife::kLive)continue;
+        if(const auto* join=std::get_if<ValueId>(&use.owner)) {
+          if(use.role==OperandRole::kPhiInput)offer(*join,fact);
+        } else {
+          const auto& op=g_.ops[std::get<OpId>(use.owner).value];
+          if(use.role==OperandRole::kInput && op.result && std::holds_alternative<ValueCopy>(op.operation))
+            offer(*op.result,fact);
         }
       }
     }
-    return {};
+    for(std::uint32_t i=0;i<g_.ops.size();++i) {
+      q_.Step();const auto& op=g_.ops[i];const auto* call=std::get_if<ValueInvoke>(&op.operation);
+      if(op.life!=ValueLife::kLive || !call || call->receiver!=InvokeReceiver::kExplicit)continue;
+      std::optional<ValueId> callee,receiver;
+      for(std::uint32_t u=0;u<op.use_count;++u) {
+        q_.Step();const auto& use=g_.uses[op.first_use.value+u];
+        if(const auto* operand=std::get_if<ValueId>(&use.operand)) {
+          if(use.role==OperandRole::kCallee)callee=*operand;
+          if(use.role==OperandRole::kReceiver)receiver=*operand;
+        }
+      }
+      if(!callee || !receiver)continue;
+      const auto& fact=origins[callee->value];
+      if(!fact.protocol || !fact.next || !fact.close ||
+          fact.protocol!=iterators[Canonical({receiver->value}).value])continue;
+      const auto before=g_.phases[op.block.value].input;
+      if(!normal_[before.value] || !loops_.owners[normal_[before.value]->value])continue;
+      const auto& site=Instruction(before);
+      RegisterAdvance(*fact.protocol,before);
+      mixed_advances_.push_back({*fact.protocol,*scan_.candidates[fact.protocol->value].next,
+          IteratorOccurrence{{i},before,site.origin,site.pc},*callee,*receiver});
+    }
+    std::sort(mixed_advances_.begin(),mixed_advances_.end(),[&](const auto& a,const auto& b){
+      q_.Step();return a.protocol<b.protocol;
+    });
   }
   bool Inside(LoopId loop,ExceptionNodeId n) {
     if(!normal_[n.value])return false;
@@ -1094,6 +1117,7 @@ class Derivation {
   std::pmr::vector<std::optional<SsaValueId>> writes_;
   std::pmr::vector<std::uint32_t> read_offsets_,phi_offsets_;
   std::pmr::vector<SsaValueId> phi_values_;
+  std::pmr::vector<MixedIteratorAdvance> mixed_advances_;
   bool verify_;
   CompletionReplay replay_;
   std::uint32_t generation_=0;
@@ -1106,11 +1130,22 @@ std::variant<CloseEntries,CloseEntryFailure> Build(const abc::MethodBody& body,
     const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,SemanticBudget budget,bool reverse,CompletionReplay replay) {
   try {
     Derivation proof(body,profile,graph,input,regions,keys,scan,budget,reverse,replay);
-    try{return proof.Run(reverse);}catch(CloseEntryFailure f){if(!f.protocol)f.protocol=proof.current_protocol_;if(!f.read)f.read=proof.current_read_;return f;}
+    try{return proof.Run(reverse);}catch(CloseEntryFailure f) {
+      // A partial raw analysis can still establish why native projection is
+      // unavailable. Preserve that receipt while propagating real limits.
+      if(f.kind!=CloseEntryError::kWorkLimit && f.kind!=CloseEntryError::kResourceLimit)
+        if(const auto mixed=proof.MixedAdvanceFailure())return *mixed;
+      if(!f.protocol)f.protocol=proof.current_protocol_;
+      if(!f.read)f.read=proof.current_read_;
+      return f;
+    }
   }catch(CloseEntryFailure f){return f;}
   catch(const std::bad_alloc&){return CloseEntryFailure{CloseEntryError::kResourceLimit};}
   catch(const std::length_error&){return CloseEntryFailure{CloseEntryError::kResourceLimit};}
 }
+}
+CloseEntryFailure NativeAdvanceFailure(const MixedIteratorAdvance& mixed) {
+  return {CloseEntryError::kAdvanceIdentity,mixed.protocol,mixed.cached_next,mixed.call.before,{},mixed.call};
 }
 std::variant<CloseEntries,CloseEntryFailure> DeriveCloseEntries(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& graph,const PhasedValueInput& input,
@@ -1126,8 +1161,13 @@ std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::Meth
   const auto& expected=std::get<CloseEntries>(rebuilt);
   auto work=expected.work;
   const auto step=[&]() {if(work==budget.work)return false;++work;return true;};
-  if(expected.closes.size()!=supplied.closes.size() || expected.iterations.size()!=supplied.iterations.size())
+  if(expected.closes.size()!=supplied.closes.size() || expected.iterations.size()!=supplied.iterations.size() ||
+      expected.mixed_advances.size()!=supplied.mixed_advances.size())
     return CloseEntryFailure{CloseEntryError::kCorrespondence};
+  for(std::size_t i=0;i<expected.mixed_advances.size();++i) {
+    if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
+    if(expected.mixed_advances[i]!=supplied.mixed_advances[i])return CloseEntryFailure{CloseEntryError::kCorrespondence};
+  }
   for(std::size_t i=0;i<expected.iterations.size();++i) {
     if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
     if(expected.iterations[i]!=supplied.iterations[i])return CloseEntryFailure{CloseEntryError::kCorrespondence};

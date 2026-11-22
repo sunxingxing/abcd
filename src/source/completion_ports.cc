@@ -136,7 +136,7 @@ template<class T> std::size_t Bytes(const std::vector<T>& v) {
   return v.capacity() * sizeof(T);
 }
 std::size_t Retained(const CloseCompletionSummary& s) {
-  auto bytes = Bytes(s.entries) + Bytes(s.regions) + Bytes(s.iterations);
+  auto bytes = Bytes(s.entries) + Bytes(s.regions) + Bytes(s.iterations) + Bytes(s.mixed_advances);
   for (const auto& r : s.regions) {
     bytes += Bytes(r.members) + Bytes(r.edges);
     if (r.outcomes) {
@@ -154,7 +154,7 @@ std::size_t Retained(const CloseCompletionSummary& s) {
   return bytes;
 }
 std::size_t Retained(const CloseEntries& s) {
-  auto bytes = Bytes(s.closes) + Bytes(s.iterations);
+  auto bytes = Bytes(s.closes) + Bytes(s.iterations) + Bytes(s.mixed_advances);
   for (const auto& c : s.closes)
     bytes += Bytes(c.entries) + Bytes(c.exits) + Bytes(c.relation.arrivals) + Bytes(c.relation.leaving);
   return bytes;
@@ -231,6 +231,8 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
       throw CompletionPortFailure{Cause(f->kind, Error::kPriority), {}, {}, *f};
     auto& summary = std::get<CloseCompletionSummary>(analyzed);
     q.Step(summary.work);
+    if (!summary.mixed_advances.empty())
+      throw CompletionPortFailure{Error::kPriority,{},{},NativeCloseAdvanceFailure(summary.mixed_advances.front())};
     q.Admit(Retained(summary));
     const auto checked = VerifyCloseCompletion(body, profile, graph, input, plan,
         keys, scan, summary, q.Remaining(), contract);

@@ -31,7 +31,8 @@ struct Quota {
 };
 std::size_t Retained(const CloseEntries& entries) {
   std::size_t bytes=entries.closes.capacity()*sizeof(DerivedClose)+
-      entries.iterations.capacity()*sizeof(CloseIterationBoundary);
+      entries.iterations.capacity()*sizeof(CloseIterationBoundary)+
+      entries.mixed_advances.capacity()*sizeof(MixedIteratorAdvance);
   for(const auto& c:entries.closes)bytes+=c.entries.capacity()*sizeof(DerivedCloseEntry)+
       c.exits.capacity()*sizeof(CompletionExit)+c.relation.arrivals.capacity()*sizeof(CompletionArrival)+
       c.relation.leaving.capacity()*sizeof(CompletionLeaving);
@@ -139,6 +140,7 @@ class Proof {
       }
     }
     out.iterations=std::move(entries_.iterations);
+    out.mixed_advances=std::move(entries_.mixed_advances);
     out.peak_bytes=q_.memory.Peak();out.work=q_.initial-q_.left;return out;
   }
  private:
@@ -463,6 +465,10 @@ std::variant<CloseCompletionSummary,CloseCompletionFailure> Build(const abc::Met
   catch(const std::length_error&){return CloseCompletionFailure{CloseCompletionError::kResourceLimit};}
 }
 }
+CloseCompletionFailure NativeCloseAdvanceFailure(const MixedIteratorAdvance& mixed) {
+  const auto cause=NativeAdvanceFailure(mixed);
+  return {CloseCompletionError::kCompletion,cause.protocol,cause.read,{},cause.node,{},cause};
+}
 std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::PendingCompletion& entry,
     const analysis::CloseOutcomeLeaving& leaving) {
   using namespace analysis;
@@ -506,8 +512,13 @@ std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const a
   const auto step=[&](){if(work==budget.work)return false;++work;return true;};
   if(expected.method!=supplied.method || expected.revision!=supplied.revision || expected.cfg_revision!=supplied.cfg_revision ||
       expected.replay!=supplied.replay || expected.entries.size()!=supplied.entries.size() ||
-      expected.regions.size()!=supplied.regions.size() || expected.iterations.size()!=supplied.iterations.size())
+      expected.regions.size()!=supplied.regions.size() || expected.iterations.size()!=supplied.iterations.size() ||
+      expected.mixed_advances.size()!=supplied.mixed_advances.size())
     return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
+  for(std::size_t i=0;i<expected.mixed_advances.size();++i) {
+    if(!step())return CloseCompletionFailure{CloseCompletionError::kWorkLimit};
+    if(expected.mixed_advances[i]!=supplied.mixed_advances[i])return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
+  }
   for(std::size_t i=0;i<expected.iterations.size();++i) {
     if(!step())return CloseCompletionFailure{CloseCompletionError::kWorkLimit};
     if(expected.iterations[i]!=supplied.iterations[i])return CloseCompletionFailure{CloseCompletionError::kCorrespondence};

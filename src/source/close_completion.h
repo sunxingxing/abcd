@@ -134,10 +134,12 @@ struct CloseCompletionSummary {
   std::shared_ptr<const CompletionPorts> completion_ports;
   analysis::CompletionReplay replay=analysis::CompletionReplay::kAwaits;
   std::vector<CloseIterationBoundary> iterations; // Indexed by IteratorProtocolId.
+  std::vector<MixedIteratorAdvance> mixed_advances;
 };
+[[nodiscard]] CloseCompletionFailure NativeCloseAdvanceFailure(const MixedIteratorAdvance&);
 // Standalone synchronous diagnostic analysis. Derives/validates its own entries;
-// not caller-supplied assumptions. A result can contain missing obligations;
-// it is NOT VerifiedProtocolRegionOwnership and has no production consumer.
+// not caller-supplied assumptions. A result can contain missing obligations.
+// Raw facts for a mixed advance do not authorize native ownership.
 // Conservative sentinel paths are never erased. Sparse walks are globally
 // bounded by an input-sized N log N work grant, and all storage is prepaid.
 [[nodiscard]] std::variant<CloseCompletionSummary, CloseCompletionFailure> AnalyzeCloseCompletion(

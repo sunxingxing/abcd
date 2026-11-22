@@ -31,6 +31,7 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
     if (ExternalExceptionNoHole(contract) != ExternalExceptionPolicy::kNoHoleV1 ||
         scan.candidates.empty() || summary.iterations.size()!=scan.candidates.size())
       return CloseCompletionFailure{CloseCompletionError::kInput};
+    if(!summary.mixed_advances.empty())return NativeCloseAdvanceFailure(summary.mixed_advances.front());
     ControlQuota quota(budget);
     // Occurrence coverage is checked separately from flags: an omitted close
     // or acquisition cannot authorize partial projection of the method.
