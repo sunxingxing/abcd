@@ -352,6 +352,92 @@ void ForestFailures() {
   Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(cycle),roots,cyclic);},ControlError::kCycle);
 }
 
+std::uint64_t NestedForwardExits(std::uint32_t count, bool reverse) {
+  // The nested statement can finish at any member of an ordered suffix.
+  // Its body and handler remain separate projection roots.
+  const std::uint32_t wrapper = 1, first = 2, body = first + count, handler = body + 1;
+  std::vector<Targets> targets(handler + 1);
+  const auto rename = [&](std::uint32_t id) { return reverse ? handler - id : id; };
+  targets[rename(0)] = {rename(wrapper), {}};
+  if (count == 3) targets[rename(wrapper)] = {rename(first), {}};
+  for (auto id = first; id + 1 < body; ++id) targets[rename(id)] = {rename(id + 1), {}};
+  auto graph = Graph(targets);
+  graph.ops[graph.blocks[rename(wrapper)].first_op.value].operation = analysis::ValueNop{};
+  const ControlGraphView view(graph);
+  const std::array<ControlNodeId, 3> roots{{{rename(0)}, {rename(body)}, {rename(handler)}}};
+  std::vector<NestedForwardExit> exits;
+  for (auto id = body; id > first; --id) exits.push_back({{rename(wrapper)}, {rename(id - 1)}});
+  ControlQuota build({});
+  const auto forest = BuildForwardForestLayout(view, roots, build, exits);
+  const auto& layout = forest.layout;
+  Check(forest.components[0].count == body && forest.components[1].entry == roots[1]);
+  Check(forest.components[2].entry == roots[2] && layout.scopes.size() == count);
+  for (std::uint32_t i = 0; i < layout.order.size(); ++i) {
+    Check(layout.order[i] == ControlNodeId{rename(i)});
+    if (i < first || i >= body) continue;
+    const auto label = layout.targets[rename(i)];
+    Check(label && layout.scopes[label->value] == ForwardScope{wrapper, {rename(i)}});
+  }
+  ControlQuota verify({});
+  VerifyForwardForestLayout(view, roots, forest, verify, exits);
+  if (count == 3) {
+    const analysis::SemanticBudget budget{};
+    auto tight_build = budget;
+    tight_build.bytes -= build.Remaining().bytes + 1;
+    ControlQuota build_bytes(tight_build);
+    Refuses([&] { (void)BuildForwardForestLayout(view, roots, build_bytes, exits); }, ControlError::kResourceLimit);
+    auto tight_verify = budget;
+    tight_verify.work -= verify.RemainingWork() + 1;
+    ControlQuota verify_work(tight_verify);
+    Refuses([&] { VerifyForwardForestLayout(view, roots, forest, verify_work, exits); }, ControlError::kWorkLimit);
+    auto changed = exits;
+    changed.front().anchor = roots[1];
+    ControlQuota checked({});
+    Refuses([&] { VerifyForwardForestLayout(view, roots, forest, checked, changed); }, ControlError::kInvalidGraph);
+    ControlQuota built({});
+    Refuses([&] { (void)BuildForwardForestLayout(view, roots, built, changed); }, ControlError::kCrossEntry);
+    changed = exits;
+    changed.push_back({{rename(first)}, {rename(wrapper)}});
+    ControlQuota cycle({});
+    Refuses([&] { (void)BuildForwardForestLayout(view, roots, cycle, changed); }, ControlError::kCycle);
+    // The first destination is adjacent to the wrapper. It still needs a
+    // label because control leaves from inside the nested statement.
+    auto missing_label = forest;
+    missing_label.layout.scopes.erase(missing_label.layout.scopes.begin());
+    missing_label.layout.next_opening.erase(missing_label.layout.next_opening.begin());
+    for (auto& label : missing_label.layout.targets) {
+      if (label && label->value == 0) label.reset();
+      else if (label) --label->value;
+    }
+    for (auto& label : missing_label.layout.openings) if (label) --label->value;
+    for (auto& label : missing_label.layout.next_opening) {
+      if (label && label->value == 0) label.reset();
+      else if (label) --label->value;
+    }
+    ControlQuota valid_without_first({});
+    VerifyForwardForestLayout(view, roots, missing_label, valid_without_first,
+        std::span(exits).first(exits.size() - 1));
+    ControlQuota reject_missing_first({});
+    Refuses([&] { VerifyForwardForestLayout(view, roots, missing_label, reject_missing_first, exits); },
+        ControlError::kInvalidGraph);
+    nlohmann::json row{{"nested", true}, {"anchor", rename(wrapper)},
+        {"order", nlohmann::json::array()}, {"openings", nlohmann::json::array()},
+        {"ends", nlohmann::json::array()},
+        {"continuations", {rename(first), rename(first + 1), rename(first + 2)}}};
+    for (std::uint32_t i = 0; i < forest.components[0].count; ++i) {
+      const auto id = layout.order[i];
+      row["order"].push_back(id.value);
+      row["ends"].push_back(layout.targets[id.value].has_value());
+      auto opened = nlohmann::json::array();
+      for (auto label = layout.openings[i]; label; label = layout.next_opening[label->value])
+        opened.push_back(layout.scopes[label->value].target.value);
+      row["openings"].push_back(std::move(opened));
+    }
+    std::cout << row << '\n';
+  }
+  return analysis::SemanticBudget{}.work - build.RemainingWork();
+}
+
 }
 int main() {
   NestedLoopForward();
@@ -362,6 +448,13 @@ int main() {
   }
   (void)LoopForward(1,true);(void)LoopForward(201,true);
   ForestFailures();
+  std::uint64_t previous_nested = 0;
+  for (const auto count : {1U, 3U, 200U, 201U, 400U, 800U}) {
+    const auto work = NestedForwardExits(count, false);
+    Check(NestedForwardExits(count, true) == work);
+    if (count >= 400) Check(work < 3 * previous_nested);
+    previous_nested = work;
+  }
   std::uint64_t forest_previous=0;
   for(const auto count:{1u,200u,201u,400u,800u}) {
     const auto work=Forest(count,false);Check(Forest(count,true)==work);

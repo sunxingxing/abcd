@@ -28,12 +28,21 @@ struct ForwardForestLayout {
   std::vector<ForwardComponent> components;
   bool operator==(const ForwardForestLayout&) const = default;
 };
+// A transfer inside a nested statement reaches a continuation of the enclosing
+// component. Its anchor participates in ordering and label placement only. The
+// caller must prove the concrete exit and that it executes within the anchor.
+struct NestedForwardExit {
+  ControlNodeId anchor, target;
+};
 [[nodiscard]] ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
-    std::span<const ControlNodeId> entries, ControlQuota& quota);
+    std::span<const ControlNodeId> entries, ControlQuota& quota,
+    std::span<const NestedForwardExit> exits = {});
 void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
-    const ForwardLayout& layout,std::span<const ForwardComponent> components,ControlQuota& quota);
+    const ForwardLayout& layout,std::span<const ForwardComponent> components,ControlQuota& quota,
+    std::span<const NestedForwardExit> exits = {});
 void VerifyForwardForestLayout(ControlGraphView graph, std::span<const ControlNodeId> entries,
-    const ForwardForestLayout& forest, ControlQuota& quota);
+    const ForwardForestLayout& forest, ControlQuota& quota,
+    std::span<const NestedForwardExit> exits = {});
 // Acyclic, single-entry control only. No operation or edge is cloned, elided,
 // or assigned a new value meaning. Consumers must emit original edge transfers
 // before breaks and retain terminal completion. This is layout, not source proof.

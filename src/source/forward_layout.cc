@@ -6,9 +6,43 @@ namespace {
 void Require(bool condition) {
   if(!condition)throw ControlError::kInvalidGraph;
 }
+
+class NestedExitIndex {
+ public:
+  NestedExitIndex(std::span<const NestedForwardExit> exits, std::size_t nodes, ControlQuota& quota)
+      : exits_(exits), quota_(quota) {
+    if (exits.empty()) return;
+    quota_.Size(first_, nodes);
+    quota_.Size(next_, exits.size());
+    // Use one-based links so zero is absence. Retain the caller's order per
+    // anchor without sorting or scanning the complete exit set at each node.
+    for (auto link = exits.size(); link != 0; --link) {
+      quota_.Work();
+      const auto& exit = exits[link - 1];
+      Require(exit.anchor.value < nodes && exit.target.value < nodes);
+      next_[link - 1] = first_[exit.anchor.value];
+      first_[exit.anchor.value] = link;
+    }
+  }
+
+  template <typename Visit>
+  void Targets(ControlNodeId anchor, Visit visit) const {
+    if (first_.empty()) return;
+    for (auto link = first_[anchor.value]; link != 0; link = next_[link - 1]) {
+      quota_.Work();
+      visit(exits_[link - 1].target);
+    }
+  }
+
+ private:
+  std::span<const NestedForwardExit> exits_;
+  ControlQuota& quota_;
+  std::vector<std::size_t> first_, next_;
+};
 }
 ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
-    std::span<const ControlNodeId> entries,ControlQuota& quota) {
+    std::span<const ControlNodeId> entries,ControlQuota& quota,
+    std::span<const NestedForwardExit> exits) {
   const auto size=graph.NodeCount();
   Require(size && size<std::numeric_limits<std::uint32_t>::max() && !entries.empty() && entries.size()<=size);
   ForwardForestLayout forest;auto& result=forest.layout;
@@ -20,6 +54,11 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   quota.Size(result.order,size);quota.Size(result.targets,size);quota.Size(result.openings,size);
   quota.Size(result.scopes,size);quota.Size(result.next_opening,size);
   quota.Size(incoming,size);quota.Size(position,size);quota.Size(first,size);quota.Size(pending,size);
+  const NestedExitIndex nested(exits, size, quota);
+  const auto count_incoming = [&](ControlNodeId target) {
+    Require(incoming[target.value] != std::numeric_limits<std::uint32_t>::max());
+    ++incoming[target.value];
+  };
   std::size_t arcs=0;
   for(std::uint32_t n=0;n<size;++n) {
     quota.Work();const auto node=graph.Node({n});
@@ -27,9 +66,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     for(std::uint32_t i=0;i<node.arc_count;++i) {
       quota.Work();const auto edge=graph.Arc({static_cast<std::uint32_t>(arcs++)});
       Require(edge.source.value==n && edge.target.value<size && edge.successor==i);
-      Require(incoming[edge.target.value]!=std::numeric_limits<std::uint32_t>::max());
-      ++incoming[edge.target.value];
+      count_incoming(edge.target);
     }
+    nested.Targets({n}, count_incoming);
   }
   Require(arcs==graph.ArcCount());
   for(std::uint32_t c=0;c<entries.size();++c) {
@@ -49,24 +88,36 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     for(std::size_t at=begin;at<ready;++at) {
       quota.Work();const auto id=result.order[at];position[id.value]=static_cast<std::uint32_t>(at);
       const auto node=graph.Node(id);
-      for(std::uint32_t i=0;i<node.arc_count;++i) {
-        quota.Work();const auto edge=graph.Arc({node.first_arc.value+i});
-        auto& assigned=owner[edge.target.value];
+      const auto visit = [&](ControlNodeId target) {
+        auto& assigned=owner[target.value];
         if(assigned && *assigned!=c)throw ControlError::kCrossEntry;
         assigned=c;
-        if(!--incoming[edge.target.value]){Require(ready<size);result.order[ready++]=edge.target;}
+        if(!--incoming[target.value]){Require(ready<size);result.order[ready++]=target;}
+      };
+      for(std::uint32_t i=0;i<node.arc_count;++i) {
+        quota.Work();visit(graph.Arc({node.first_arc.value+i}).target);
       }
+      nested.Targets(id, visit);
     }
     forest.components[c]={entries[c],static_cast<std::uint32_t>(begin),static_cast<std::uint32_t>(ready-begin)};
   }
   if(ready!=size)throw ControlError::kCycle;
   for(std::uint32_t at=0;at<size;++at) {
-    quota.Work();const auto node=graph.Node(result.order[at]);
+    quota.Work();const auto id=result.order[at];const auto node=graph.Node(id);
+    const auto require_label = [&](std::uint32_t target) {
+      first[target]=first[target]?std::min(*first[target],at):at;
+    };
     for(std::uint32_t i=0;i<node.arc_count;++i) {
       quota.Work();const auto target=position[graph.Arc({node.first_arc.value+i}).target.value];
       Require(target>at);
-      if(target!=at+1)first[target]=first[target]?std::min(*first[target],at):at;
+      if(target!=at+1)require_label(target);
     }
+    // Even an adjacent continuation must have a label. A nested exit may
+    // cross intervening executable statements inside its anchor.
+    nested.Targets(id, [&](ControlNodeId target) {
+      Require(position[target.value] > at);
+      require_label(position[target.value]);
+    });
   }
   std::size_t depth=0,count=0;
   // CFG stackification uses block ends as forward labels (LLVM's
@@ -92,7 +143,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   return forest;
 }
 void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
-    const ForwardLayout& layout,std::span<const ForwardComponent> components,ControlQuota& quota) {
+    const ForwardLayout& layout,std::span<const ForwardComponent> components,ControlQuota& quota,
+    std::span<const NestedForwardExit> exits) {
   const auto size=graph.NodeCount();
   Require(size && size<std::numeric_limits<std::uint32_t>::max() && !entries.empty() && entries.size()==components.size() && layout.order.size()==size &&
       layout.targets.size()==size && layout.openings.size()==size &&
@@ -100,6 +152,7 @@ void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeI
   std::vector<std::uint32_t> position;
   std::vector<std::uint8_t> seen,opened;
   std::vector<ForwardScopeId> active;
+  const NestedExitIndex nested(exits, size, quota);
   quota.Size(position,size);quota.Size(seen,size);quota.Size(opened,layout.scopes.size());
   quota.Size(active,layout.scopes.size());
   for(std::uint32_t i=0;i<size;++i) {
@@ -140,15 +193,20 @@ void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeI
     Require(node.first_arc.value<=graph.ArcCount() &&
         node.arc_count<=graph.ArcCount()-node.first_arc.value && node.arc_count<=graph.ArcCount()-arcs);
     arcs+=node.arc_count;
+    const auto verify_target = [&](ControlNodeId target, bool nested_exit) {
+      Require(target.value < size && position[target.value] > i && position[target.value] < end);
+      seen[target.value] = 1;
+      if (nested_exit || position[target.value] != i + 1) {
+        const auto scope = layout.targets[target.value];
+        Require(scope && scope->value < layout.scopes.size() && layout.scopes[scope->value].first <= i);
+      }
+    };
     for(std::uint32_t e=0;e<node.arc_count;++e) {
       quota.Work();const auto edge=graph.Arc({node.first_arc.value+e});
-      Require(edge.source==id && edge.successor==e && edge.target.value<size && position[edge.target.value]>i && position[edge.target.value]<end);
-      seen[edge.target.value]=1;
-      if(position[edge.target.value]!=i+1) {
-        const auto scope=layout.targets[edge.target.value];
-        Require(scope && scope->value<layout.scopes.size() && layout.scopes[scope->value].first<=i);
-      }
+      Require(edge.source == id && edge.successor == e);
+      verify_target(edge.target, false);
     }
+    nested.Targets(id, [&](ControlNodeId target) { verify_target(target, true); });
   }
   Require(!depth && arcs==graph.ArcCount());
   for(const auto used:opened){quota.Work();Require(used);}
@@ -163,7 +221,7 @@ void VerifyForwardLayout(ControlGraphView graph,ControlNodeId entry,
   VerifyForwardComponents(graph,{&entry,1},layout,{&component,1},quota);
 }
 void VerifyForwardForestLayout(ControlGraphView graph,std::span<const ControlNodeId> entries,
-    const ForwardForestLayout& forest,ControlQuota& quota) {
-  VerifyForwardComponents(graph,entries,forest.layout,forest.components,quota);
+    const ForwardForestLayout& forest,ControlQuota& quota,std::span<const NestedForwardExit> exits) {
+  VerifyForwardComponents(graph,entries,forest.layout,forest.components,quota,exits);
 }
 }
