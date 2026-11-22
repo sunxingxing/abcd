@@ -65,10 +65,12 @@ void ResumeContinuations(std::uint8_t throw_mode) {
   const std::vector<std::uint8_t> next{
       Op(Opcode::kNOP), Op(Opcode::kLDA_V8), 1};
   const auto backward = retarget(Protocol(prelude, Literal(throw_mode), next), 0);
-  test::Check(FindFarAwaitBranches(backward, kFrame).size() == 1);
+  test::Check(FindAwaitBranchLayout(backward, abc::ProfileId::kDynamic1206,
+                                  kFrame, kBytes).edits.size() == 1);
   const auto interior = retarget(Protocol(prelude, Literal(throw_mode), next),
                                  prelude.size() + 4);
-  test::Check(FindFarAwaitBranches(interior, kFrame).empty());
+  test::Check(FindAwaitBranchLayout(interior, abc::ProfileId::kDynamic1206,
+                                  kFrame, kBytes).edits.empty());
   const std::vector<std::uint8_t> read_acc{
       Op(Opcode::kNOP), Op(Opcode::kSTA_V8), 6};
   // An adjacent jump is the normalized carrier for either external branch

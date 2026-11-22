@@ -15938,3 +15938,46 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   已完整。私有字段和嵌套独立类的变体分别保留不同叶因。证据位于
   `build/review/cm-manager/` 的 `creator.txt`、`initializer.txt`、
   `trace-leaf-big.log` 和 `repro-before.jsonl`。
+
+## await 拒绝路径的跳转与共享（2026-11-23）
+
+1. **根因是否共用。** 第 2,202 条 `CMManager`（5132818）的
+   `resetData`（5133251）在 PC 305 等待，PC 327 把普通恢复送到 PC
+   402，拒绝经 PC 329 到 PC 398 的结果读取和 PC 400 的重新抛出。
+   原有远跳归一化只为相邻拒绝后的普通续接生成跳转，因此成员准备拒绝，
+   类自身绑定的调用方只收到 `kScope`。两种布局共用的义务是保持普通恢复、
+   原拒绝值和异常派发的对应。
+2. **哪里还会触发。** 同一编译器重排可发生在分支、switch、循环、闭包及
+   try/catch/finally 中。合成方法覆盖独立拒绝、多处等待共享拒绝、反向
+   跳转、普通边同时进入共享尾部，以及用户 catch 覆盖两端。200/201 和
+   400/800 查验共享路径长度及等待点规模。36 个 API 12/18、O0/O2 实编译
+   方法对照覆盖上述控制结构和类静态成员，共 576 次 Node 行为检查。SDK
+   对照抽取的 44 个等待点均使用相邻拒绝，新增布局由原始样本和合成字节码
+   直接覆盖。
+3. **哪些前提下可直接复用。** 仅透明跳转、同一个恢复结果和相同的选定
+   异常派发允许复制。测试保持普通目标和拒绝 throw 的原始 PC，验证用户
+   catch 映射和共享原尾部。错误拒绝值、跳转环、不同 catch、普通路径
+   读取已移除比较结果均拒绝。在原始记录恢复的 `resetData` 上，用宿主
+   桩验证类自身初始化、成功、原对象拒绝、同步抛错、无变化及空用户。
+4. **是否由同一机制覆盖。** `FindAwaitBranchLayout` 为两种布局提供边
+   编辑，`Rebuild` 实现对应归一化，现有 `FindAwaitRegions` 及 catch
+   证明验证保留的分派、活跃性和域边界。并发异步函数经过同一异步归一化。
+   定向拒绝终点缓存和入口失效处理不随等待点重复扫描共享路径，新增索引为
+   O(I) 空间，偏移查找使工作上限为 O((I+H) log(I+H+1))。生成器原始
+   协议的覆盖边界见 `shape-restrictions-audit.md`。
+
+- 定向 CTest 32/32，固定实编译套件 49/49。前 2,500 条中 2,480 条完整、
+  9 条仅结构、1 条部分、10 条拒绝。仅第 2,202 条改变状态，7,440 份既有
+  源码和位置产物逐字节一致，421 个定向 mjs 语法检查通过。
+- 前 2,000 条耗时 126.68 秒，峰值 RSS 262,488,064 字节。随后 500 条
+  耗时 35.83 秒，峰值 RSS 200,474,624 字节。所有数字来自这两段的重新
+  验证。证据在 `build/review/cm-manager/` 的 `final-2500-comparison.json`、
+  `final-ctest.log`、`compiled-sources.log`、`layout-source-smoke.log` 和
+  `record-smoke.log`。SDK 布局见 `sdk-await-layout.json`。
+- 按顺序的下一条拒绝是第 2,204 条 `CMDistCloud`（5134006）。方法
+  5134437 在 PC 9997 用 v1 拒绝，而 PC 2 把异步状态存到 v0。现有
+  `NormalizePromiseRegisters` 的传递复制候选在达到 63 个寄存器时提前
+  返回。静态复制图共有 65 个可达寄存器，尚未判断哪些会沿实际控制路径
+  持有 Promise。上层报
+  `AsyncCompletionCheck::kPromiseIdentity`（PC 9993）。证据在
+  `build/review/cm-dist-cloud/method.jsonl`、`trace-promise.log`。
