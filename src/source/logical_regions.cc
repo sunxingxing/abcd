@@ -518,14 +518,16 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto* value = std::get_if<ValueId>(&operand);
     const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
     if (!origin || !graph.values[value->value].domain.IsLanguage()) return {};
-    // Deferred construction currently has a LiteralPlan staging contract.
-    // Other outputs must already own their complete ordinary operand forest;
-    // an unresolved call over a nested selection is not such a certificate.
-    // Do not let that unproved proposal replace existing conditional/logical
-    // discovery. General deferred expression staging remains a coverage gap.
     if (!construction_literals[origin->op.value]) {
       if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
-      if (!expression_arms->Covers(entry, origin->op)) return {};
+      if (!expression_arms->Covers(entry, origin->op)) {
+        // The exact arm result can be a pending part of a member argument.
+        // Its operand and control events must all become native before the
+        // same construction readiness and publication check admits the arm.
+        const auto& placement = evaluation.operations[origin->op.value];
+        if (placement.kind != EvaluationKind::kPhiInput || placement.consumer != input ||
+            !references.ArgumentCall(graph.uses[input.value])) return {};
+      }
     }
     return SelectionConstructionArm{*at, origin->op, input, entry, exit};
   };
