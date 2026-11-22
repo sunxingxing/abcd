@@ -94,6 +94,15 @@ const ModuleSlotSet& FilePhasedFunction::InitializedModulesBefore(analysis::Inst
       [](const auto& state, auto site) { return state.instruction < site; });
   return found != states.end() && found->instruction == creation ? found->slots : storage_->entry_modules;
 }
+std::optional<InheritedModuleInput> FilePhasedFunction::ModuleInputBefore(analysis::InstructionId creation) const {
+  const auto& instructions = Phases().TreeInput(Body()).input.flow.instructions;
+  if (creation.value >= instructions.size()) return {};
+  const auto& slots = InitializedModulesBefore(creation);
+  if (slots.Empty()) return {};
+  const auto& instruction = instructions[creation.value];
+  return InheritedModuleInput{slots, Phases().Identity(), Record(), Phases().Target(),
+                              instruction.origin.value_or(instruction.pc)};
+}
 std::span<const std::shared_ptr<ClassSelfDeferred>> FilePhasedFunction::ClassSelf() const {
   return storage_->class_self;
 }

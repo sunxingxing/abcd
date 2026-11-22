@@ -7,6 +7,8 @@ namespace abcd::source {
 struct ClassInitializerFunction {
   FunctionContext context;
   FileFunction function;
+  std::uint64_t module_work = 0;
+  std::uint64_t Work() const { return context.Work() + module_work; }
 };
 using ClassInitializerReadFailure = std::variant<ClassInitializerError, CreationContextFailure,
     FunctionFileFailure, abc::MetadataError>;

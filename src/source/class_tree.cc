@@ -792,7 +792,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
                 : nullptr, parent ? InputCaptureMode::kConditional : InputCaptureMode::kClosed));
         admit(body.function.allocated_bytes, 1);
         admit(body.context.AllocatedBytes(), 1);
-        step(body.context.Work());
+        step(body.Work());
         std::optional<CaptureCells> captures;
         auto built = build_fields(body, captures);
         fields = ClassStaticFields{
@@ -836,7 +836,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
               : nullptr, parent ? InputCaptureMode::kConditional : InputCaptureMode::kClosed));
       admit(body.function.allocated_bytes, 1);
       admit(body.context.AllocatedBytes(), 1);
-      step(body.context.Work());
+      step(body.Work());
       check_instance_home(instance, body.function.values.graph);
       std::optional<CaptureCells> captures;
       auto built = build_fields(body, captures);

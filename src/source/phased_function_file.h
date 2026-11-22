@@ -63,6 +63,7 @@ class FilePhasedFunction {
   // Slots initialized before the creation at this flow instruction; the entry
   // set when the instruction is not a recorded creation.
   const ModuleSlotSet& InitializedModulesBefore(analysis::InstructionId creation) const;
+  std::optional<InheritedModuleInput> ModuleInputBefore(analysis::InstructionId creation) const;
   const ClassSelfOrder* SelfOrder() const;
   void SetSelfOrder(ClassSelfOrder order);
   std::span<const std::shared_ptr<ClassSelfDeferred>> ClassSelf() const;

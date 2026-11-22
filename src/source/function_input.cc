@@ -163,14 +163,12 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
       // Match an actual function/class allocation before sharing membership.
       // A resolved class-buffer member retains that allocation's wire operands.
       const auto& parent = module_input->parent;
-      if (mode != InputCaptureMode::kConditional || !owner ||
-          !parent.IsCreatorOf(*owner, record, module_input->creation)) throw Error::kModuleOwner;
+      if (!owner || !parent.IsCreatorOf(*owner, record, module_input->creation)) throw Error::kModuleOwner;
       quota.Step(parent.ModuleInitializationWork());
       entry_modules = parent.InitializedModulesBefore(module_input->creation);
     }
     if (inherited) {
-      if (module_input || mode != InputCaptureMode::kConditional || !owner ||
-          !inherited->Matches(*owner, record)) throw Error::kModuleOwner;
+      if (module_input || !owner || !inherited->Matches(*owner, record)) throw Error::kModuleOwner;
       entry_modules = inherited->slots;
     }
     auto lifted = analysis::BuildSemanticMethod(body, identity.profile,
