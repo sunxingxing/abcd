@@ -97,7 +97,7 @@ analysis::DominatorTree Flow(const analysis::ValueProgram& graph, LiteralBudget&
       }
       budget.Step(std::get<std::uint64_t>(cells));
     }
-    const auto aliases = VerifyEvaluationAliases(graph, *evaluation, budget.Remaining());
+    const auto aliases = VerifyEvaluationAliases(graph, *evaluation, budget.Remaining(), &dominators);
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) {
       if (*error == EvaluationError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;

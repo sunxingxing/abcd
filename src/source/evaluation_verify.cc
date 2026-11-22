@@ -132,7 +132,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(peers == 2 * plan.guarded_reads.size(), Error::kOwnership);
     }
     analysis::DominatorTree dominators;
-    auto* retained_order = plan.exception_stage_domain == ExceptionStageDomain::kUniform ? &dominators : nullptr;
+    const bool needs_order = plan.exception_stage_domain == ExceptionStageDomain::kUniform ||
+        (plan.phis && !plan.phis->catch_aliases.empty());
+    auto* retained_order = needs_order ? &dominators : nullptr;
     const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, retained_order);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
     step(std::get<std::uint64_t>(availability));

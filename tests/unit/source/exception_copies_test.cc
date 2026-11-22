@@ -7,6 +7,7 @@
 #include "../../../src/source/exception_plan.h"
 #include "../../../src/source/exception_control.h"
 #include "../../../src/source/evaluation_plan.h"
+#include "../../../src/source/evaluation_aliases.h"
 #include "../../../src/source/binding_plan.h"
 #include "../../../src/source/expression_forest.h"
 #include "../../../src/source/exception_tree.h"
@@ -18,11 +19,46 @@
 
 #include <sstream>
 #include <string_view>
+#include <array>
 
 namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
+void CatchAliasActivation() {
+  enum class Flow { kSingle, kBackedge, kExceptionalReentry, kBypass };
+  constexpr WorkBlockId entry{0}, anchor{1}, operation{2}, caught{3};
+  constexpr ValueId root{0}, alias{1};
+  for (auto flow : {Flow::kSingle, Flow::kBackedge, Flow::kExceptionalReentry, Flow::kBypass}) {
+    ValueProgram graph;
+    graph.blocks.resize(4);
+    graph.phases.resize(graph.blocks.size());
+    graph.phases[anchor.value].phase = ExceptionPhase::kCommit;
+    graph.phases[caught.value].phase = ExceptionPhase::kCatch;
+    graph.values = {{PhiDefinition{anchor}, ValueKinds::Language(), {}},
+        {PhiDefinition{caught}, ValueKinds::Language(), {}}};
+    graph.edges = {{entry, anchor, FlowEdgeKind::kFallthrough, 0},
+        {anchor, operation, FlowEdgeKind::kFallthrough, 0},
+        {operation, caught, FlowEdgeKind::kException, 0}};
+    if (flow == Flow::kBackedge) graph.edges.push_back({operation, anchor, FlowEdgeKind::kTaken, 1});
+    if (flow == Flow::kExceptionalReentry) graph.edges.push_back({caught, anchor, FlowEdgeKind::kFallthrough, 0});
+    if (flow == Flow::kBypass) graph.edges.push_back({entry, caught, FlowEdgeKind::kException, 1});
+    std::array<std::uint32_t, 5> offsets{};
+    std::vector<BlockId> successors;
+    for (std::uint32_t block = 0; block < graph.blocks.size(); ++block) {
+      for (const auto& edge : graph.edges) if (edge.source.value == block) successors.push_back({edge.target.value});
+      offsets[block + 1] = static_cast<std::uint32_t>(successors.size());
+    }
+    const auto order = std::get<DominatorTree>(BuildDominators({offsets, successors}));
+    // Give each graph the same identity premise. It grants no source alias if
+    // the root can reexecute or an exceptional path bypasses its assignment.
+    constexpr std::array identities{root, root};
+    TreeCheckBudget budget({});
+    const auto aliases = IndexCatchPhiAliases(graph, identities, order, budget);
+    if (flow == Flow::kSingle) test::Check(aliases.size() == graph.values.size() && aliases[alias.value] == root);
+    else test::Check(aliases.empty());
+  }
+}
 void Append(ValueProgram& graph, OperandUse use) {
   const UseId id{static_cast<std::uint32_t>(graph.uses.size())};
   auto& value = graph.values[std::get<ValueId>(use.operand).value];
@@ -738,6 +774,7 @@ int main(int argc, char** argv) {
   }
   MixedPlacements();
   ProjectedLoopCopies();
+  CatchAliasActivation();
   std::uint64_t prior = 0;
   for (const std::uint32_t count : {0U, 1U, 200U, 201U, 400U, 800U}) {
     const auto work = SnapshotContents(count);

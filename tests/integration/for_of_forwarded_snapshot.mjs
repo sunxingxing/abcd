@@ -11,17 +11,25 @@ const loop = 'for (const item of iterable) { if (!choose(item)) continue; return
 const forwarding = 'try { result = before(result); after(result); } catch (error) { throw error; }';
 const iteration = `try { ${loop} } catch (error) { after(error); }`;
 const bodies = {
-  sequential: `${forwarding} ${iteration} after(result);`,
-  disjoint: `if (choose(result)) { ${iteration} } else { ${forwarding} }`,
-  nested: `${forwarding} try { ${loop} } catch (error) { throw error; }`,
+  sequential: {body: `${forwarding} ${iteration} after(result);`},
+  disjoint: {body: `if (choose(result)) { ${iteration} } else { ${forwarding} }`},
+  nested: {body: `${forwarding} try { ${loop} } catch (error) { throw error; }`},
+  merged: {initial: 'choose(null) ? before(null) : null',
+    body: `try { after(result); after(result); } catch (error) { throw error; } ${iteration}`},
+  mergedChain: {initial: 'choose(null) ? before(null) : null',
+    body: `try { try { after(result); if (choose(result)) after(1); } catch (error) { throw error; } }
+      catch (error) { throw error; } ${iteration}`},
 };
 
 function trace(assess, selected, failure) {
   const events = [];
   const exception = {};
+  const count = new Map();
   const call = (name, input) => {
     events.push([name, input === exception ? 'same exception' : input]);
-    if (name === failure) throw exception;
+    const occurrence = (count.get(name) ?? 0) + 1;
+    count.set(name, occurrence);
+    if (name === failure || `${name}:${occurrence}` === failure) throw exception;
   };
   const iterable = {[Symbol.iterator]() {
     call('acquire');
@@ -61,10 +69,10 @@ function trace(assess, selected, failure) {
 
 let comparisons = 0;
 try {
-  for (const [name, body] of Object.entries(bodies)) {
+  for (const [name, {body, initial = 'null'}] of Object.entries(bodies)) {
     for (const observation of ['result', 'error']) {
       const code = `export function assess(iterable, before, choose, after) {
-        let result = null;
+        let result = ${initial};
         try { ${body} } catch (error) { return ${observation}; }
         return result;
       }`;
@@ -83,7 +91,7 @@ try {
         assert.ok(record.source_complete, `${label} ${JSON.stringify(record.source_failure)}`);
         const {assess} = await import(pathToFileURL(join(out, record.source)));
         for (const selected of [null, 1, 2, 3])
-          for (const failure of [undefined, 'before', 'after value', 'after exception', 'choose null',
+          for (const failure of [undefined, 'before', 'after value', 'after value:2', 'after exception', 'choose null',
             'acquire', 'read next', 'step 0', 'step 1', 'done 1', 'value 1', 'read return', 'close']) {
             assert.deepEqual(trace(assess, selected, failure), trace(expected, selected, failure), label);
             ++comparisons;

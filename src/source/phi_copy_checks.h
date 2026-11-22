@@ -6,6 +6,7 @@
 #include "../analysis/value_flow.h"
 #include "../analysis/value_phi.h"
 #include "evaluation_aliases.h"
+#include "tree_checks.h"
 
 namespace abcd::source {
 inline void RequirePhiCopy(bool condition, PhiCopyError error) { if (!condition) throw error; }
@@ -22,20 +23,24 @@ inline bool IncomingLess(const analysis::IncomingKey& a, const analysis::Incomin
 inline bool SameIncoming(const analysis::IncomingKey& a, const analysis::IncomingKey& b) {
   return !IncomingLess(a, b) && !IncomingLess(b, a);
 }
-inline void CheckPhiFlow(const analysis::ValueProgram& graph, CopyBudget& budget, PhiFlow kind) {
+inline analysis::DominatorTree CheckPhiFlow(const analysis::ValueProgram& graph, CopyBudget& budget,
+    PhiFlow kind, bool retain_order) {
   std::optional<analysis::ValueAvailabilityError> failure;
   switch (kind) {
     case PhiFlow::kNormal: {
       const auto flow = analysis::VerifyValueFlow(graph, budget.Remaining());
       if (const auto* proof = std::get_if<analysis::ValueFlowProof>(&flow)) {
-        budget.Step(proof->work); return;
+        budget.Step(proof->work); return {};
       }
       failure = std::get<analysis::ValueAvailabilityError>(flow); break;
     }
     case PhiFlow::kPhased: {
-      const auto flow = analysis::VerifyPhasedValueFlow(graph, budget.Remaining());
-      if (const auto* proof = std::get_if<analysis::PhasedValueFlowProof>(&flow)) {
-        budget.Step(proof->work); return;
+      auto flow = analysis::VerifyPhasedValueFlow(graph, budget.Remaining());
+      if (auto* proof = std::get_if<analysis::PhasedValueFlowProof>(&flow)) {
+        budget.Step(proof->work);
+        if (!retain_order) return {};
+        budget.Admit(proof->dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
+        return std::move(proof->dominators);
       }
       failure = std::get<analysis::ValueAvailabilityError>(flow); break;
     }
@@ -45,6 +50,19 @@ inline void CheckPhiFlow(const analysis::ValueProgram& graph, CopyBudget& budget
   if (error == analysis::ValueAvailabilityError::kResourceLimit) throw PhiCopyError::kResourceLimit;
   if (error == analysis::ValueAvailabilityError::kWorkLimit) throw PhiCopyError::kWorkLimit;
   throw PhiCopyError::kFlow;
+}
+inline std::vector<std::optional<analysis::ValueId>> CatchPhiAliases(
+    const analysis::ValueProgram& graph, std::span<const analysis::ValueId> identities,
+    const analysis::DominatorTree& dominators, CopyBudget& budget) {
+  TreeCheckBudget checked(budget.Remaining());
+  try {
+    auto aliases = IndexCatchPhiAliases(graph, identities, dominators, checked);
+    budget.Step(checked.Work()); budget.Admit(checked.Bytes(), 1);
+    return aliases;
+  } catch (TreeStructureError error) {
+    throw error == TreeStructureError::kResourceLimit ? PhiCopyError::kResourceLimit :
+        error == TreeStructureError::kWorkLimit ? PhiCopyError::kWorkLimit : PhiCopyError::kFlow;
+  }
 }
 inline std::vector<analysis::ValueId> PhiIdentities(const analysis::ValueProgram& graph,
     CopyBudget& budget) {
