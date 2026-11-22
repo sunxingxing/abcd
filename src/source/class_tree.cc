@@ -26,6 +26,9 @@ std::variant<ClassParentScope, ClassTreeError> CheckClassParentScope(
     step(); step(tree.member_sites.size()); step(tree.members.size()); step(tree.definitions.size());
     if (tree.initializer_site || !tree.definitions.empty() || !tree.BodiesPrepared())
       return ClassParentScope{false, initial - work};
+    if (tree.instance_fields &&
+        (!tree.instance_fields->tree.captures.empty() || !tree.instance_fields->tree.modules.empty()))
+      return ClassParentScope{false, initial - work};
     const auto independent = [&](const PreparedFamily& prepared) {
       step(); const auto& family = prepared.Family();
       if ((family.root_capture && !family.root_capture->targets.empty()) ||
@@ -632,8 +635,19 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     }
     if (preparation && prepared_body != preparation->bodies.size()) throw ClassTreeFailure{Error::kMember};
     // One initializer body (static or instance) to its field tree and flow.
-    const auto build_fields = [&](ClassInitializerFunction& body) -> ConstructedFunction {
-        auto syntax = Take<ResolvedSyntax>(ResolveFunctionSyntax(
+    const auto build_fields = [&](ClassInitializerFunction& body,
+                                  std::optional<CaptureCells>& captures) -> ConstructedFunction {
+      std::optional<IncomingCaptureTree> incoming;
+      if (!body.function.input.Captures().empty()) {
+        if (!parent) throw ClassTreeFailure{Error::kCreation};
+        captures.emplace(Take<CaptureCells>(BindClassRootCaptureCells(file, header, index, lookup,
+            creator, CaptureChild(body.function.input, body.function.values),
+            body.context, budget, creator_storage)));
+        admit(captures->allocated_bytes, 1);
+        step(captures->work);
+        incoming.emplace(IncomingCaptureTree{*captures, *parent, ClassCaptureAnchor{operation, body.context}});
+      }
+      auto syntax = Take<ResolvedSyntax>(ResolveFunctionSyntax(
           file, header, index, body.context, body.function.body,
           body.function.values.graph, destination().first_owner, budget));
       ++next_owner;
@@ -673,7 +687,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       step(control.work);
       std::optional<ArrayInitializationError> array_error;
       auto evaluated = BuildEvaluationPlan(
-          body.function.values.graph, budget, IncomingCells::kReject, {},
+          body.function.values.graph, budget, incoming ? IncomingCells::kConditional : IncomingCells::kReject, {},
           aliases ? std::span<const ModuleEvaluation>(aliases->evaluations)
                   : std::span<const ModuleEvaluation>{},
           {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, {}, nullptr, {},
@@ -685,7 +699,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       step(evaluation.work);
       auto built = Take<ConstructedFunction>(
           BuildFunctionTree(body.function.values.graph, control, evaluation,
-                            std::move(syntax.syntax), constants, budget));
+                            std::move(syntax.syntax), constants, budget,
+                            incoming ? &*incoming : nullptr));
       admit(built.allocated_bytes, 1);
       step(built.work);
       if (aliases)
@@ -713,14 +728,15 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
             *initializer, budget,
             globals && globals->module_enclosure
                 ? &globals->module_enclosure->Context()
-                : nullptr));
+                : nullptr, parent ? InputCaptureMode::kConditional : InputCaptureMode::kClosed));
         admit(body.function.allocated_bytes, 1);
         admit(body.context.AllocatedBytes(), 1);
         step(body.context.Work());
-        auto built = build_fields(body);
+        std::optional<CaptureCells> captures;
+        auto built = build_fields(body, captures);
         fields = ClassStaticFields{
             *initializer, std::move(body.context), std::move(built.tree),
-            body.function.input.Record(), std::move(*built.flow)};
+            body.function.input.Record(), std::move(*built.flow), std::move(captures)};
       }
     }
     // A stored instance initializer this creation owns is printed as native
@@ -734,7 +750,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
           instance, budget,
           globals && globals->module_enclosure
               ? &globals->module_enclosure->Context()
-              : nullptr));
+              : nullptr, parent ? InputCaptureMode::kConditional : InputCaptureMode::kClosed));
       admit(body.function.allocated_bytes, 1);
       admit(body.context.AllocatedBytes(), 1);
       step(body.context.Work());
@@ -747,9 +763,10 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
           }, op.operation);
           if (op.life == analysis::ValueLife::kLive && super_lookup) throw ClassTreeFailure{Error::kCreation};
         }
-      auto built = build_fields(body);
+      std::optional<CaptureCells> captures;
+      auto built = build_fields(body, captures);
       tree.instance_fields = ClassInstanceFields{instance, std::move(body.context), std::move(built.tree),
-          body.function.input.Record(), std::move(*built.flow)};
+          body.function.input.Record(), std::move(*built.flow), std::move(captures)};
     }
     if (file.CheckUnchanged()) return ClassTreeFailure{abc::MetadataError::kFileChanged};
     tree.initializer = std::move(fields);

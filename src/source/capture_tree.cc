@@ -407,7 +407,7 @@ static std::variant<std::uint64_t, CaptureTreeError> CheckClassSyntax(
     auto work = budget.work;
     const auto step = [&](std::uint64_t count = 1) { Require(count <= work, Error::kWorkLimit); work -= count; };
     step();
-    Require(owner.ClassContext() && owner.Identity() == cells.identity && owner.Target() == cells.child &&
+    Require((owner.ClassContext() || owner.InitializerSite()) && owner.Identity() == cells.identity && owner.Target() == cells.child &&
         parent.tree.identity == cells.identity && parent.tree.method == cells.parent, Error::kOwner);
     Require(parent.tree.value_revision == cells.parent_revision && parent.tree.cfg_revision == cells.parent_cfg, Error::kRevision);
     const auto expression = parent.expression;
@@ -417,7 +417,15 @@ static std::variant<std::uint64_t, CaptureTreeError> CheckClassSyntax(
     const auto& layout = *syntax->definition;
     const auto creation = layout.operation;
     Require(layout.identity == cells.identity && layout.creation.creator == cells.parent, Error::kOwner);
-    if (const auto* constructor = owner.ConstructorSite()) {
+    if (const auto& initializer = owner.InitializerSite()) {
+      const auto* site = owner.CreationSite();
+      Require(site && site->creator == cells.parent && initializer->creation == creation &&
+          initializer->method == cells.creation && cells.input.pc == site->pc &&
+          cells.input.target == owner.Position(), Error::kCreation);
+      if (initializer->kind == ClassInitializerKind::kStatic)
+        Require(layout.initializer_site && layout.initializer_site->method == initializer->method,
+            Error::kCreation);
+    } else if (const auto* constructor = owner.ConstructorSite()) {
       Require(!owner.ClassContext()->Occurrence() && cells.creation == creation &&
           cells.input.pc == constructor->pc && cells.input.target == owner.Position() &&
           layout.creation.target == constructor->target && layout.creation.creator == constructor->creator &&

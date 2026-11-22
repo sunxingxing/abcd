@@ -25,7 +25,8 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const ClassCreator&, const ClassInitializerCall&,
-    analysis::SemanticBudget = {}, const RecordModuleContext* modules = nullptr);
+    analysis::SemanticBudget = {}, const RecordModuleContext* modules = nullptr,
+    InputCaptureMode mode = InputCaptureMode::kClosed);
 // Stored instance initializer occurrence (class creation, prototype home,
 // single slot store): the same genuine DEFINEMETHOD binding and Closed body
 // read as above. Field placement and the constructor event are separate.
@@ -33,6 +34,7 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const FileFunction&, const ClassInstanceInitializer&,
-    analysis::SemanticBudget = {}, const RecordModuleContext* modules = nullptr);
+    analysis::SemanticBudget = {}, const RecordModuleContext* modules = nullptr,
+    InputCaptureMode mode = InputCaptureMode::kClosed);
 }
 #endif

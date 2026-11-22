@@ -113,6 +113,14 @@ SourceCells AnalyzeSourceCells(const FunctionTree& tree,TreeCheckBudget& budget)
           complete&=definition.initializer->Tree().recovery_issues.empty();
           for(const auto& alias:definition.initializer->Tree().captures){budget.Step();if(alias.target.owner==tree.owner)capture(id,alias.target.symbol);}
         }
+        if (definition.instance_fields) {
+          const auto& fields = definition.instance_fields->tree;
+          complete &= fields.recovery_issues.empty();
+          for (const auto& alias : fields.captures) {
+            budget.Step();
+            if (alias.target.owner == tree.owner) capture(id, alias.target.symbol);
+          }
+        }
       }
     }
   };

@@ -387,13 +387,21 @@ ClassRootPoint RootPoint(const corpus::AbcFile& file, const abc::Header& header,
                          CaptureChild child, const FunctionContext& owner,
                          Quota& quota) {
   quota.Step();
-  Require(owner.ClassContext() && owner.Identity() == creator.Identity() &&
+  Require((owner.ClassContext() || owner.InitializerSite()) && owner.Identity() == creator.Identity() &&
               child.Input().MatchesOwner(owner),
           Error::kOwner);
   quota.Step(std::bit_width(creator.Instructions().size()) + 1);
   const auto located = creator.Site(owner);
   Require(located.has_value(), Error::kCreation);
   const auto site = *located;
+  if (const auto& initializer = owner.InitializerSite()) {
+    const auto& graph = creator.Graph();
+    Require(site.value < graph.input.sites.size() &&
+                graph.input.sites[site.value] == initializer->method &&
+                initializer->creation.value < graph.ops.size() &&
+                std::holds_alternative<analysis::ValueClassCreation>(
+                    graph.ops[initializer->creation.value].operation), Error::kCreation);
+  }
   if (creator.Phase()) {
     Require(site.value < creator.Graph().input.sites.size() &&
                 creator.Graph().input.sites[site.value],

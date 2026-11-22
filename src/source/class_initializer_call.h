@@ -12,5 +12,14 @@ struct ClassInitializerCall {
   analysis::ValueId receiver;
   bool operator==(const ClassInitializerCall&) const = default;
 };
+enum class ClassInitializerKind : std::uint8_t { kStatic, kInstance };
+// The closure that supplies the fields and the enclosing class have distinct
+// creation operations. Binding the closure does not prove initialization at
+// either the static call or a later constructor activation.
+struct ClassInitializerOccurrence {
+  analysis::OpId creation;
+  analysis::OpId method;
+  ClassInitializerKind kind;
+};
 }  // namespace abcd::source
 #endif

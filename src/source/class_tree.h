@@ -17,11 +17,17 @@ struct ClassTree;
 struct ClassStaticFields {
   ClassInitializerCall call;
   FunctionContext context;
-  struct Body { FunctionTree tree; abc::EntityOffset record; TreeFlow flow; };
+  struct Body {
+    FunctionTree tree;
+    abc::EntityOffset record;
+    TreeFlow flow;
+    std::optional<CaptureCells> captures;
+  };
   std::variant<Body, ConstructedFamily> source;
   ClassStaticFields(ClassInitializerCall call, FunctionContext context, FunctionTree tree,
-      abc::EntityOffset record, TreeFlow flow = {})
-      : call(call), context(std::move(context)), source(Body{std::move(tree), record, std::move(flow)}) {}
+      abc::EntityOffset record, TreeFlow flow = {}, std::optional<CaptureCells> captures = {})
+      : call(call), context(std::move(context)),
+        source(Body{std::move(tree), record, std::move(flow), std::move(captures)}) {}
   ClassStaticFields(ClassInitializerCall call, FunctionContext context, ConstructedFamily family)
       : call(call), context(std::move(context)), source(std::move(family)) {}
   const ConstructedFamily* Family() const { return std::get_if<ConstructedFamily>(&source); }
@@ -43,6 +49,7 @@ struct ClassInstanceFields {
   FunctionTree tree;
   abc::EntityOffset record;
   TreeFlow flow;
+  std::optional<CaptureCells> captures;
 };
 // Actual unpublished syntax, not another raw-analysis diagnostic. In particular
 // ordinary captured cells remain unresolved requirements, never fake aliases.
@@ -200,7 +207,7 @@ struct ClassParentScope { bool independent; std::uint64_t work; };
     const ClassTree&, std::uint64_t work = analysis::kDefaultSemanticWork);
 using ClassTreeFailure = std::variant<SendableFailure, ClassTreeError, ClassContextFailure, FamilyPrepareFailure,
     abc::MetadataError, abc::LiteralFailure, abc::ClassBufferError, ClassInitializerReadFailure,
-    SyntaxResolutionFailure, EvaluationFailure, ControlError, ControlFailure, FunctionTreeFailure, ModuleAliasFailure, ModuleAliasTreeError, ArrayInitializationError>;
+    SyntaxResolutionFailure, EvaluationFailure, ControlError, ControlFailure, FunctionTreeFailure, ModuleAliasFailure, ModuleAliasTreeError, ArrayInitializationError, CaptureCellFailure>;
 // Resolve the actual creation and member inventory without preparing bodies.
 // This construction-only object may enter the parent's AST, but cannot print.
 [[nodiscard]] std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(

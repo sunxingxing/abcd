@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_FUNCTION_CONTEXT_H_
 
 #include "creation_tree_context.h"
+#include "class_initializer_call.h"
 
 namespace abcd::analysis { struct SemanticInstruction; }
 namespace abcd::source {
@@ -63,6 +64,7 @@ class FunctionContext {
     return entry && entry->Kind() == RecordEntryKind::kModule;
   }
   const ClassTreeContext* ClassContext() const { return std::get_if<ClassTreeContext>(&context_); }
+  const std::optional<ClassInitializerOccurrence>& InitializerSite() const { return initializer_; }
   const analysis::ClassMethodSite* ClassSite() const {
     const auto* context = std::get_if<ClassTreeContext>(&context_);
     return context && !context->Constructor() && !context->DefinedMember() ? &context->Site() : nullptr;
@@ -110,7 +112,11 @@ class FunctionContext {
   std::size_t AllocatedBytes() const { return std::visit([](const auto& c) { return c.AllocatedBytes(); }, context_); }
   std::uint64_t Work() const { return std::visit([](const auto& c) { return c.Work(); }, context_); }
  private:
+  friend struct ClassInitializerContextAccess;
+  FunctionContext(CreationTreeContext value, ClassInitializerOccurrence initializer)
+      : context_(std::move(value)), initializer_(initializer) {}
   std::variant<ClassTreeContext, CreationTreeContext, EntryTreeContext> context_;
+  std::optional<ClassInitializerOccurrence> initializer_;
 };
 }  // namespace abcd::source
 #endif

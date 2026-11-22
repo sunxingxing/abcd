@@ -951,10 +951,7 @@ class StructureCheck {
       throw Error::kBinding;
     }
     budget_.Step(sendable_work);
-    const auto family = [&](const PreparedFamily& prepared) {
-      const auto& built = prepared.Family();
-      RequireTree(built.root.value < built.members.size(), Error::kOwnership);
-      const auto& root = built.members[built.root.value].tree;
+    const auto captures = [&](const FunctionTree& root) {
       for (const auto& alias : root.captures) {
         budget_.Step(); RequireTree(alias.target.owner == tree_.owner, Error::kBinding);
         if (root.symbols[alias.symbol.value].kind == BindingKind::kClassInner) {
@@ -966,51 +963,65 @@ class StructureCheck {
         }
         scopes_.Reference(alias.target.symbol);
       }
-      // A prepared member's internal enclosure is closed; this checks only
-      // its actual outer lexical destination, including TDZ name shadowing.
-      for (const auto& member : built.members) {
-        const auto& child = member.tree;
-        std::vector<std::optional<ModuleSymbol>> modules;
-        if (!child.modules.empty()) {
-          budget_.Array(modules, child.symbols.size());
-          for (const auto& alias : child.modules) {
-            budget_.Step(); RequireTree(alias.symbol.value < modules.size() && !modules[alias.symbol.value], Error::kBinding);
-            modules[alias.symbol.value] = alias.target;
-          }
+    };
+    // A prepared body's internal enclosure is closed. Check its actual outer
+    // lexical destination, including TDZ shadowing.
+    const auto outer_references = [&](const FunctionTree& child) {
+      std::vector<std::optional<ModuleSymbol>> modules;
+      if (!child.modules.empty()) {
+        budget_.Array(modules, child.symbols.size());
+        for (const auto& alias : child.modules) {
+          budget_.Step(); RequireTree(alias.symbol.value < modules.size() && !modules[alias.symbol.value], Error::kBinding);
+          modules[alias.symbol.value] = alias.target;
         }
-        for (const auto& node : child.expressions) {
-          budget_.Step();
-          if (const auto* global = std::get_if<GlobalNameExpr>(&node.expression)) {
-            RequireTree(global->name.value < child.names.size(), Error::kRange);
-            scopes_.EnclosingReference(child.names[global->name.value]);
-          } else if (const auto* reference = std::get_if<SymbolExpr>(&node.expression)) {
-            RequireTree(reference->symbol.value < child.symbols.size(), Error::kRange);
-            const auto& symbol = child.symbols[reference->symbol.value];
-            if (symbol.kind != BindingKind::kModule) continue;
-            RequireTree(symbol.name.value < child.names.size(), Error::kRange);
-            // Module identity is checked by the prepared destination; lexical
-            // aliases refer to the same record binding in the enclosing tree.
-            RequireTree(reference->symbol.value < modules.size() && modules[reference->symbol.value], Error::kBinding);
-            scopes_.EnclosingReference(child.names[symbol.name.value], &*modules[reference->symbol.value]);
-          } else if (destination_) {
-            if (std::holds_alternative<RealmObjectExpr>(node.expression)) {
-              const auto binding = ResolveRealmBinding(destination_);
-              RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(binding->name);
-            } else if (std::holds_alternative<SymbolConstructorExpr>(node.expression)) {
-              const auto binding = ResolveSymbolBinding(destination_);
-              RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(*binding);
-            } else if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression); snapshot && snapshot->form==ArgumentSnapshotForm::kExactFactory) {
-              const auto binding = ResolveArgumentSnapshotBinding(destination_);
-              RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(*binding);
-            }
+      }
+      for (const auto& node : child.expressions) {
+        budget_.Step();
+        if (const auto* global = std::get_if<GlobalNameExpr>(&node.expression)) {
+          RequireTree(global->name.value < child.names.size(), Error::kRange);
+          scopes_.EnclosingReference(child.names[global->name.value]);
+        } else if (const auto* reference = std::get_if<SymbolExpr>(&node.expression)) {
+          RequireTree(reference->symbol.value < child.symbols.size(), Error::kRange);
+          const auto& symbol = child.symbols[reference->symbol.value];
+          if (symbol.kind != BindingKind::kModule) continue;
+          RequireTree(symbol.name.value < child.names.size(), Error::kRange);
+          // Module identity is checked by the prepared destination; lexical
+          // aliases refer to the same record binding in the enclosing tree.
+          RequireTree(reference->symbol.value < modules.size() && modules[reference->symbol.value], Error::kBinding);
+          scopes_.EnclosingReference(child.names[symbol.name.value], &*modules[reference->symbol.value]);
+        } else if (destination_) {
+          if (std::holds_alternative<RealmObjectExpr>(node.expression)) {
+            const auto binding = ResolveRealmBinding(destination_);
+            RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(binding->name);
+          } else if (std::holds_alternative<SymbolConstructorExpr>(node.expression)) {
+            const auto binding = ResolveSymbolBinding(destination_);
+            RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(*binding);
+          } else if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression); snapshot && snapshot->form==ArgumentSnapshotForm::kExactFactory) {
+            const auto binding = ResolveArgumentSnapshotBinding(destination_);
+            RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(*binding);
           }
         }
       }
+    };
+    const auto family = [&](const PreparedFamily& prepared) {
+      const auto& built = prepared.Family();
+      RequireTree(built.root.value < built.members.size(), Error::kOwnership);
+      captures(built.members[built.root.value].tree);
+      for (const auto& member : built.members) outer_references(member.tree);
     };
     if (definition.constructor) family(*definition.constructor);
     for (const auto& member : definition.members) if (member) family(*member);
     for (const auto& site : definition.definitions)
       for (const auto& member : site.bodies) if (member) family(*member);
+    if (definition.initializer && !definition.class_self &&
+        !definition.initializer->Tree().captures.empty()) {
+      captures(definition.initializer->Tree());
+      outer_references(definition.initializer->Tree());
+    }
+    if (definition.instance_fields && !definition.instance_fields->tree.captures.empty()) {
+      captures(definition.instance_fields->tree);
+      outer_references(definition.instance_fields->tree);
+    }
   }
   const FunctionTree& tree_;
   TreeCheckBudget& budget_;
