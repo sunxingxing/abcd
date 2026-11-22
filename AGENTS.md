@@ -67,6 +67,9 @@ authorized. Linked specialist contracts remain binding.
 
 - Apply this review to every decompilation issue found in `big.abc`, including
   wrong or partial output, explicit refusals, timeouts, and memory exhaustion.
+  This includes regressions in previously recovered records and each distinct
+  failing obligation within the same record. Reuse the review evidence across
+  records once their shared cause is verified.
   Run the four checks below before choosing a fix and confirm the answers with
   evidence before closing the issue. Identify the first failing stage and the
   semantic, ownership, or resource obligation it violates. Identify other
