@@ -84,7 +84,7 @@
   来自相关阶段或源码端到端验证。公共机制变更后，复验受影响的已通过用例。
   若根因只在特定条件下出现，记录界定其范围的证据。尚缺的证明或表示及其代表样例
   继续跟踪。规则见
-  [AGENTS.md §1a](../../../AGENTS.md#required-generality-review-for-every-bigabc-issue)。
+  [AGENTS.md §1a](../../../AGENTS.md#required-generality-review-for-every-bigabc-decompilation-issue)。
 - 按 big.abc 原始 record 实体偏移递增处理。当前引擎重跑最前 20 条。
   旧版首条失败为 AppInit（3501660）。方法 3502445 在标量初始化后建立
   词法环境，原始 PC 8 被误拒。异步前奏证明现在按原序识别私有环境创建
@@ -15212,3 +15212,36 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据位于 `build/review/close-return/` 的 `default-1679-summary.json`、
   `integration-final.log`、`fixture-completion-ports.log`、`regression-ctest.log`、
   `baseline-ctest.log` 及 `record-hosted/manifest.json`。
+
+## 重放已提交的分支求值方案（2026-11-22）
+
+1. **根因是否共用。** `DeviceConfigUtils.parseLevelManuVer` 的 PC 101
+   成员调用通过了接收者、TDZ 检查和求值顺序证明。组合后重放分支方案时，
+   新候选在筛选前已参与依赖分组，使已有方案无法重证，最终撤回有效组合。
+   单独移除产生新候选的 PC 172 组合能保留原方案，失败也随之移到 PC 172。
+   闭包、静态方法、带外层分支的 O0/O2 独立字节码均可复现。
+2. **哪里还会触发。** 新融合改变某个分支值的使用方式时，候选可能进入同一
+   求值依赖组。已复现短路与可选链组合后接 `for…of`、接 `for…in`，以及用
+   显式三元表达式替换可选链。无循环、普通属性读取和 `while` 对照在旧版已
+   能导出。TDZ 检查、别名和消费者存储关系各自仍由现有证明核验。
+3. **哪些前提下可直接复用。** 已发布的分支求值方案仍需重证作用域、
+   选中分支、异常派发和消费位置。尚未发布的候选仅在发现或采纳新方案时
+   参与分组。O0/O2 执行对照覆盖 170 组，比较 TDZ、成员接收者、getter
+   与参数次序、短路、迭代耗尽和关闭异常。原有分支、守卫和成员调用测试复验。
+4. **是否由同一机制覆盖。** 组合后的刷新和独立求值校验共用
+   `OperandSelections` 的已提交方案重放。分组前按分支身份筛选，保留所有
+   区域用于原有的分支、作用域和求值顺序证明。分支索引线性，独立校验仍
+   比较每份证明并检查缺少证明的分支和值。强制走显式宿主接收者调用时，
+   属性基值和接收者仍可能共享一个表达式节点。那条路径另需证明接收者快照
+   的身份和寿命。此次完整记录使用原生成员调用。
+
+- Release 定向 CTest 36/37。`guarded_reference_arms_test.cc:249` 的精确
+  工作量断言在链接原始求值实现后同位置失败。
+- 默认前 1,679 条为 1,668 条完整、9 条仅结构、1 条拒绝、1 条部分。
+  只有第 1,670 条从拒绝转为完整。5,004 个既有源码及位置文件逐字节一致。
+  `DeviceConfigUtils.mjs` 通过 Node 语法检查和使用替代模块的 8 组执行
+  冒烟检查。第 1,673 条 `SwitchManager` 在方法 4797079、PC 612 仍有
+  关闭路径完成证明缺口。第 1,643 条 `AlogUtil` 仍为部分输出。
+- 证据位于 `build/review/device-call/` 的 `default-1679-summary.json`、
+  `selection-probes-2.log`、`consumer-probes.log`、`regression-ctest.log`、
+  `baseline-guarded-test.log`、`committed-test-final.log` 和 `record-smoke.log`。
