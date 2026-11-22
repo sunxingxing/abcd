@@ -142,7 +142,7 @@ target_sources(abcd_source PRIVATE src/source/module_exports.cc)
 target_sources(abcd_source PRIVATE src/source/record_program.cc src/source/record_source.cc)
 target_sources(abcd_source PRIVATE src/source/capture_preservation.cc)
 target_sources(abcd_source PRIVATE src/source/record_array.cc)
-target_sources(abcd_source PRIVATE src/source/record_module_context.cc src/source/module_capture_prefix.cc src/source/phased_module_captures.cc)
+target_sources(abcd_source PRIVATE src/source/record_module_context.cc src/source/module_capture_prefix.cc src/source/phased_capture_prefix.cc)
 target_sources(abcd_source PRIVATE src/source/module_enclosure.cc)
 target_sources(abcd_source PRIVATE
 
@@ -302,6 +302,9 @@ if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
   add_test(NAME captured_aggregate_defaults_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/captured_aggregate_defaults.mjs $<TARGET_FILE:abc_structure>
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  add_test(NAME phased_capture_prefix_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_capture_prefix.mjs $<TARGET_FILE:abc_structure>
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
 endif()
 target_sources(abcd_source PRIVATE src/source/module_aliases.cc)

@@ -1,4 +1,5 @@
 #include "module_capture_prefix.h"
+#include "method_timing.h"
 #include "module_binding_name.h"
 #include "phased_function_file.h"
 #include "abcd/corpus/abc_file.h"
@@ -9,25 +10,24 @@
 #include <tuple>
 
 namespace abcd::source {
-std::variant<PhasedModuleCaptures, ModulePrefixError> BuildPhasedModuleCaptures(
+std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixes(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const abc::MethodInfo& method,
-    const RecordModuleContext& context, const FilePhasedFunction& input,
+    const RecordModuleContext* modules, const FilePhasedFunction& input,
     analysis::SemanticBudget budget) {
   using Error = ModulePrefixError;
   using namespace analysis;
   try {
-    PhasedModuleCaptures result;
-    if (!input.IsModuleEntry() || method.offset != input.Phases().Target() ||
-        method.owner_offset != input.Record() || !context.OrdinarySynchronous(file, input.Record())) return result;
+    PhasedCapturePrefixes result;
+    const auto& locals = input.Locals();
+    if (locals.writes != ClosureWrites::kLanguage || locals.deferred_initializations.empty() ||
+        input.Children().empty() || method.offset != input.Phases().Target() || method.owner_offset != input.Record()) return result;
     const auto attributes = abc::DecodeMethodAttributes(method.access_flags, header.profile);
     const auto* attr = std::get_if<abc::MethodAttributes>(&attributes);
-    if (!attr || attr->sendable || (attr->kind != abc::FunctionKind::kNone &&
-        attr->kind != abc::FunctionKind::kBaseConstructor)) return result;
-    const auto& locals = input.Locals();
-    if (locals.writes != ClosureWrites::kLanguage || locals.deferred_initializations.empty()) return result;
+    if (!attr || attr->sendable || attr->kind == abc::FunctionKind::kConcurrent) return result;
     const auto initial_work = budget.work;
     const auto step = [&](std::uint64_t work = 1) {
+      MethodTiming::Poll();
       if (work > budget.work) throw Error::kWorkLimit;
       budget.work -= work;
     };
@@ -39,23 +39,30 @@ std::variant<PhasedModuleCaptures, ModulePrefixError> BuildPhasedModuleCaptures(
       step(count);
     };
     if (file.CheckUnchanged()) return Error::kChanged;
-    const auto module = context.ForOwner(file, input.Record());
-    if (!module) return result;
-    auto named = ResolveModuleBindingNames(file, header, *module, {budget.bytes, budget.work});
-    const auto* slots = std::get_if<ModuleBindingNames>(&named);
-    if (!slots) {
-      const auto& failure = std::get<ModuleBindingNameFailure>(named);
-      if (const auto* error = std::get_if<abc::MetadataError>(&failure))
-        return *error == abc::MetadataError::kFileChanged ? Error::kChanged :
-            *error == abc::MetadataError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
-      const auto error = std::get<ModuleBindingNameError>(failure);
-      if (error == ModuleBindingNameError::kName) return result;
-      return error == ModuleBindingNameError::kWorkLimit ? Error::kWorkLimit :
-          error == ModuleBindingNameError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
+    std::size_t module_slots = 0;
+    if (modules && input.IsModuleEntry() &&
+        (attr->kind == abc::FunctionKind::kNone || attr->kind == abc::FunctionKind::kBaseConstructor) &&
+        modules->OrdinarySynchronous(file, input.Record())) {
+      if (const auto module = modules->ForOwner(file, input.Record())) {
+        auto named = ResolveModuleBindingNames(file, header, *module, {budget.bytes, budget.work});
+        if (const auto* slots = std::get_if<ModuleBindingNames>(&named)) {
+          if (slots->allocated_bytes > budget.bytes) return Error::kResourceLimit;
+          step(slots->work); module_slots = slots->locals.size();
+          result.module_publications = true;
+        } else {
+          const auto& failure = std::get<ModuleBindingNameFailure>(named);
+          if (const auto* error = std::get_if<abc::MetadataError>(&failure))
+            return *error == abc::MetadataError::kFileChanged ? Error::kChanged :
+                *error == abc::MetadataError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
+          const auto error = std::get<ModuleBindingNameError>(failure);
+          if (error != ModuleBindingNameError::kName)
+            return error == ModuleBindingNameError::kWorkLimit ? Error::kWorkLimit :
+                error == ModuleBindingNameError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
+        }
+      }
     }
-    if (slots->allocated_bytes > budget.bytes) return Error::kResourceLimit;
-    budget.bytes -= slots->allocated_bytes; step(slots->work);
-    const auto& flow = input.Phases().TreeInput(input.Body()).input.flow;
+    const auto source = input.Phases().TreeInput(input.Body());
+    const auto& flow = source.input.flow;
     if (locals.capture_entries.size() != flow.nodes.size()) return Error::kRead;
     std::vector<std::uint8_t> private_effect;
     std::vector<std::uint32_t> commits;
@@ -76,7 +83,7 @@ std::variant<PhasedModuleCaptures, ModulePrefixError> BuildPhasedModuleCaptures(
     // Before any local allocation, no callback can observe these new cells.
     // A single multi-source reachability pass includes loop returns and all
     // exceptional edges; physical ordering cannot safely answer this query.
-    for (const auto& allocation : input.Phases().TreeInput(input.Body()).input.environments.allocations) {
+    for (const auto& allocation : source.input.environments.allocations) {
       step(); mark(allocation.instruction);
     }
     while (next < count) {
@@ -99,23 +106,23 @@ std::variant<PhasedModuleCaptures, ModulePrefixError> BuildPhasedModuleCaptures(
       // exclusion as normal module capture applies, never language exceptions.
       if (std::holds_alternative<PushEnvironment>(operation)) private_effect[i] = 1;
       if (const auto* store = std::get_if<ModuleStore>(&operation))
-        private_effect[i] = store->slot.value < slots->locals.size();
-      if (const auto* creation = std::get_if<FunctionCreation>(&operation)) {
+        private_effect[i] = store->slot.value < module_slots;
+      if (const auto* creation = std::get_if<FunctionCreation>(&operation);
+          creation && creation->kind == CreationKind::kFunction) {
         step(std::bit_width(index.regions.size()) + std::bit_width(index.methods.size()) + 1);
         const auto target = abc::ResolveMethodTarget(file, header, index, lookup, method.offset, creation->method);
         if (const auto* error = std::get_if<abc::MetadataError>(&target))
           return *error == abc::MetadataError::kFileChanged ? Error::kChanged :
               *error == abc::MetadataError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
-        const auto& resolved = std::get<abc::MethodTarget>(target);
-        private_effect[i] = creation->kind == CreationKind::kFunction && !resolved.attributes.sendable &&
-            resolved.attributes.kind != abc::FunctionKind::kConcurrent &&
-            index.methods[resolved.position.value].owner_offset == input.Record();
+        const auto* resolved = std::get_if<abc::MethodTarget>(&target);
+        private_effect[i] = resolved && !resolved->attributes.sendable &&
+            resolved->attributes.kind != abc::FunctionKind::kConcurrent &&
+            index.methods[resolved->position.value].owner_offset == input.Record();
       }
     }
-    // Common original phase dominance, not physical PC order. Index all
-    // potential observations once. Requiring initialization before this whole
-    // frontier is conservative about disjoint earlier effects, not a block or
-    // opcode-layout requirement. Copies, branches and block splits are free.
+    // Join all possible observations reachable after any local allocation.
+    // A store's dominance interval must cover both extrema. This deliberately
+    // includes disjoint effects, and follows split and exceptional edges.
     auto low = std::numeric_limits<std::uint32_t>::max();
     std::uint32_t high = 0;
     for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
@@ -133,7 +140,6 @@ std::variant<PhasedModuleCaptures, ModulePrefixError> BuildPhasedModuleCaptures(
           !std::holds_alternative<ThrowOperation>(instruction.operation)) continue;
       low = std::min(low, entry); high = std::max(high, entry);
     }
-    arena(result.initializations, locals.plan.cells.size());
     for (const auto& candidate : locals.deferred_initializations) {
       step(std::bit_width(locals.capture_scopes.size()) + 1);
       if (candidate.cell.value >= locals.plan.cells.size() || candidate.store.value >= commits.size()) return Error::kRead;
@@ -146,6 +152,7 @@ std::variant<PhasedModuleCaptures, ModulePrefixError> BuildPhasedModuleCaptures(
           (high && (low < scope->begin || high >= scope->end))) continue;
       const auto owner = locals.plan.cells[candidate.cell.value].environment.value;
       if (owner >= locals.plan.allocations.size() || !locals.plan.allocations[owner]) return Error::kRead;
+      if (result.initializations.empty()) arena(result.initializations, locals.plan.cells.size());
       result.initializations[candidate.cell.value] = LocalAccessPlan::UnexposedInitialization{
           *locals.plan.allocations[owner], candidate.store};
     }

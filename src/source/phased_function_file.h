@@ -43,9 +43,9 @@ class FilePhasedFunction {
   const PhasedBody& Phases() const;
   std::shared_ptr<const PhasedParameterDefaults> ParameterDefaults() const;
   const analysis::ExceptionLocals& Locals() const;
-  std::variant<std::uint64_t, ModulePrefixError> QualifyModuleCaptures(
+  std::variant<std::uint64_t, ModulePrefixError> QualifyCapturePrefixes(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-      const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext&,
+      const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext*,
       analysis::SemanticBudget);
   const analysis::GuardedReads& GuardedReads() const;
   std::span<const analysis::InstructionId> Children() const;
