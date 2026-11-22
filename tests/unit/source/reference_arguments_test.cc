@@ -157,5 +157,37 @@ void EffectSnapshot() {
   const ReferenceArguments seeded(f.graph, f.plan, seeded_budget, member_calls);
   Check(seeded.arguments[f.leaf.value] == f.call.value + 1);
 }
+void ComposedLiteralArgument() {
+  Fixture f(0, false);
+  const auto getter = f.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}});
+  const auto allocation = f.Add(ValueObjectAllocation{}, true, {});
+  const auto value = *f.graph.ops[allocation.value].result;
+  const auto field = f.Add(ValueOwnWrite{OwnWriteKind::kDefineField, {0}, 0}, false,
+      {{OperandRole::kBase, value}, {OperandRole::kStoredValue, ValueId{0}}});
+  const auto call = f.Add(ValueInvoke{InvokeReceiver::kExplicit, 2}, true,
+      {{OperandRole::kCallee, *f.graph.ops[getter.value].result},
+       {OperandRole::kReceiver, ValueId{0}},
+       {OperandRole::kArgument, value}, {OperandRole::kArgument, ValueId{0}}});
+  const auto callee = f.graph.ops[call.value].first_use;
+  const UseId argument{callee.value + 2}, extra{callee.value + 3};
+  const UseId stored_value{f.graph.ops[field.value].first_use.value + 1};
+  f.plan.operations[getter.value] = {EvaluationKind::kInline, callee, {}};
+  f.plan.operations[allocation.value] = {EvaluationKind::kInline, argument, {}};
+  f.plan.literals->objects.push_back({allocation, 0, 1, LiteralForm::kStatements});
+  f.plan.literals->definitions.push_back(field);
+  const auto owner = [&](UseId use) {
+    TreeCheckBudget budget(kBudget);
+    return ReferenceArguments(f.graph, f.plan, budget).ArgumentCall(f.graph.uses[use.value]);
+  };
+  Check(!owner(stored_value));
+  f.plan.literal_fields.objects.push_back({allocation, field, call, getter, argument});
+  Check(owner(stored_value) == call);
+  Check(!owner(extra));
+  f.plan.literal_fields.objects.front().argument = extra;
+  Check(!owner(stored_value));
+  f.plan.literal_fields.objects.front().argument = argument;
+  f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, value}});
+  Check(!owner(stored_value));
 }
-int main() { Scale(false); Scale(true); Escape(); EffectSnapshot(); }
+}
+int main() { Scale(false); Scale(true); Escape(); EffectSnapshot(); ComposedLiteralArgument(); }

@@ -85,6 +85,15 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
     budget.Step();
     parent[read.guard.value] = read.read;
   }
+  // Initialization discharges this check's apparent throw. Keep its original
+  // origin and cell evidence, with evaluation order owned by the lexical read.
+  if (plan.cells) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    budget.Step();
+    if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
+    const OpId guard{static_cast<std::uint32_t>(i)};
+    if (const auto value = InitializedCellGuardInput(graph, *plan.cells, guard))
+      parent[i] = std::get<OpResult>(graph.values[value->value].origin).op;
+  }
   for (const auto& object : candidates.objects) {
     budget.Step();
     parent[object.allocation.value].reset();
@@ -279,7 +288,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     if (!field_allocations[allocation->value]) continue;
     result.members[i] = allocation;
     const OpId id{static_cast<std::uint32_t>(i)};
-    if (HasOrderedEffect(graph.ops[i]) &&
+    if (PhaseCorridors::Event(graph.ops[i], plan.operations[i]) &&
         (phases.HasCatchCopies(id) ||
          (graph.ops[i].exceptional == ExceptionalCompletion::kMayThrow &&
           !phases.SameCatch(id, *candidates.executions[allocation->value]))))

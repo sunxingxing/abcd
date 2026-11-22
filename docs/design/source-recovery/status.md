@@ -2181,6 +2181,33 @@
   1044-checked-ctest.log,1044-tdz-handoff.log,1044-tdz-refresh.log,
   verified1079-checked-field-comparison.json}`。
 
+## 第 1,044 条的完整源码和字段归属验收（2026-11-22）
+
+- PC 909 的成员调用已能通过顺序和异常区间检查，但发布后引用从待修复
+  变为已内联，旧发现入口随之丢掉 PC 726、759 两个字段的原始可用值入边。
+  实参归属索引现在复用已证明的字面量实参边界。验证从原始活使用重建唯一
+  读取，同一调用的其他实参和有额外读取的字面量无法继承该归属。
+- 同一记录的 `handleRichText` 随后暴露 PC 850 的已初始化词法检查。
+  字段效果分析通过公共初始化证明把该检查归入原读取，保留其原始位置。
+  真实 TDZ 仍走受检查读证明并保留异常派发、求值顺序和快照。
+- API 12/24 的 O0/O2 实编译覆盖保留值的多个字段、直接数组和成员调用、
+  已初始化捕获及真实 TDZ。混合字面量测试通过 672 项 Node 对比，本轮新增
+  240 项。回退引擎复现字段归属及已初始化字段的调用拒绝。原生索引测试
+  检查错误实参和额外使用的反例，并继续验证 200/201/400/800 级线性规模。
+- `MarsDataJson`（4090388）完整产出 453 行 ETS。实际生成方法在 Node
+  中替换鸿蒙依赖后通过 9 条场景，覆盖字段默认值及 getter 次序、颜色转换、
+  提前返回的迭代器关闭、关闭异常和原异常身份。两类位置表随源码发布。
+- 前 1,079 条复扫为 1,064 条完整、9 条仅结构、6 条拒绝。唯一状态变化
+  是此条。旧 1,063 份完整源码及两类位置表逐字节一致。定向 CTest 13/16
+  通过。旧引擎复现 `literal_field_forests_source_test` 的 TDZ 断言和
+  `initialized_guard_test` 第 25 行的失败，后者导致其依赖测试未运行。
+  带两个独立原生数组参数和保留字段的额外 O2 探针仍在调用引用处拒绝。
+- 按顺序下一条为第 1,055 条 `AnimationPlayerContext`（4097057），
+  `determineContextType`（4098359）报 `ArrayInitializationError::kOperand`。
+  证据见 `ordered-920-999/{1044-selection-node.log,1044-selection-ctest.log,
+  1044-runtime.log,1044-selections-before,1055-insns.jsonl,
+  verified1079-stable-literal-reference-comparison.json}`。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配
