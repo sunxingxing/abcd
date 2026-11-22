@@ -1481,6 +1481,10 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/composed_snapshots.mjs $<TARGET_FILE:abc_structure>
       "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/composed_snapshots/source.js)
+    add_test(NAME deferred_capture_updates_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/deferred_capture_updates.mjs $<TARGET_FILE:abc_structure>
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/deferred_capture_updates/source.js)
   endif()
   add_executable(carried_slot_test tests/unit/source/carried_slot_test.cc)
   target_link_libraries(carried_slot_test PRIVATE abcd_source)

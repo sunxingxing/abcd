@@ -181,25 +181,27 @@ std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& gra
       (has_declarations && cells.deferred.size() != count)) return {};
   if (count > budget.bytes / sizeof(std::optional<analysis::OpId>))
     return fail(Error::kResourceLimit);
-  // Renewal may already own some declarations. Validate the incoming
-  // capture requests together, preserving the existing owners on rejection.
-  auto merged = cells.deferred;
-  merged.resize(count);
-  const auto bytes = merged.capacity() * sizeof(merged[0]);
+  // Keep requests separate from retained declarations. A matching retained
+  // store is validated once on the current graph before reuse.
+  std::vector<std::optional<analysis::OpId>> requested(count);
+  const auto bytes = requested.capacity() * sizeof(requested[0]);
   if (bytes > budget.bytes) return fail(Error::kResourceLimit);
   DeferredActivation activation{{budget.bytes - bytes, budget.work}, {}};
   for (const auto& entry : deferred) {
     if (rejected) *rejected = static_cast<std::size_t>(&entry - deferred.data());
     if (work >= budget.work) return fail(Error::kWorkLimit);
-    if (entry.cell.value >= merged.size()) return {};
+    if (entry.cell.value >= requested.size()) return {};
     ++work;
     if (!cells.cells.renewals.empty()) {
       work += 1 + std::bit_width(cells.cells.renewals.size());
       const auto* renewal = FindRenewedCell(cells.cells, entry.cell);
       if (renewal && std::holds_alternative<CarriedCellBinding>(renewal->binding)) return {};
     }
-    // Several proofs may name one declaration. Only the same store can own it.
-    auto& slot = merged[entry.cell.value];
+    if (has_declarations) {
+      const auto retained = cells.deferred[entry.cell.value];
+      if (retained && *retained != entry.store) return {};
+    }
+    auto& slot = requested[entry.cell.value];
     if (slot) { if (*slot != entry.store) return {}; continue; }
     if (!DeferredStore(graph, cells.cells, entry.cell, entry.store, work, activation)) return fail(activation.failure);
     slot = entry.store;
@@ -208,9 +210,10 @@ std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& gra
   if (has_declarations) {
     if (count > budget.work - work) return fail(Error::kWorkLimit);
     work += count;
-    std::copy(merged.begin(), merged.end(), cells.deferred.begin());
+    for (std::size_t i = 0; i < count; ++i)
+      if (requested[i]) cells.deferred[i] = requested[i];
   } else {
-    cells.deferred = std::move(merged);
+    cells.deferred = std::move(requested);
     cells.allocated_bytes += bytes;
   }
   if (rejected) rejected->reset();

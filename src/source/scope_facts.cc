@@ -8,12 +8,12 @@
 
 namespace abcd::source {
 std::uint64_t NormalScopeFacts::QueryWork() const {
-  // Indexed cell/store/guard queries, two additional block lookups for the
+  // Indexed cell/store/guard queries, a block lookup for the
   // cross-block activation certificate, and fixed-width environment ancestry.
   constexpr auto kChecks = std::numeric_limits<std::uint32_t>::digits;
   return 2 * kChecks + std::bit_width(locals_.cells.size()) +
-      std::bit_width(locals_.stores.size()) + 4 * std::bit_width(method_.flow.blocks.size()) +
-      std::bit_width(locals_.initializations.size()) +
+      3 * std::bit_width(locals_.stores.size()) + 3 * std::bit_width(method_.flow.blocks.size()) +
+      2 * std::bit_width(locals_.initializations.size()) +
       std::bit_width(locals_.capture_barriers.size()) + std::bit_width(defined_.guards.size());
 }
 bool NormalScopeFacts::Matches(analysis::InstructionId site,
@@ -126,14 +126,17 @@ std::variant<CaptureCell, ScopeError> NormalScopeFacts::Rebase(
         initialized = true;
       }
     }
-    if (!initialized && requirement == analysis::CaptureDomain::kGuarded &&
-        first != locals_.stores.end() && first->cell.value == id &&
-        (std::next(first) == locals_.stores.end() || std::next(first)->cell.value != id)) {
-      // A unique direct store cannot hide an earlier reset. The verified
-      // Language-writes premise excludes Hole from direct/transitive writes.
-      // Original dominance certifies the same allocation reaches creation and
-      // store. It does NOT authorize a new lexical scope: working-IR and tree
-      // verification still require a private, nonrepeating declaration scope.
+    if (!initialized && requirement == analysis::CaptureDomain::kGuarded) {
+      const auto initialization = std::lower_bound(locals_.initializations.begin(), locals_.initializations.end(), id,
+          [](const auto& fact, auto cell) { return fact.cell.value < cell; });
+      const auto last = std::upper_bound(first, locals_.stores.end(), id,
+          [](auto cell, const auto& store) { return cell < store.cell.value; });
+      // The shared initialization index folds dominated writes under their
+      // first initializer. A single region must account for every write of
+      // this cell. Disjoint regions do not identify one declaration.
+      const bool covers = initialization != locals_.initializations.end() && initialization->cell.value == id &&
+          (std::next(initialization) == locals_.initializations.end() || std::next(initialization)->cell.value != id) &&
+          initialization->covered_stores == static_cast<std::size_t>(last - first);
       const auto block_of = [&](analysis::InstructionId site) -> std::optional<std::size_t> {
         const auto end = std::upper_bound(blocks.begin(), blocks.end(), site.value,
             [](auto target, const auto& item) { return target < item.first_instruction; });
@@ -142,17 +145,17 @@ std::variant<CaptureCell, ScopeError> NormalScopeFacts::Rebase(
         if (site.value - found->first_instruction >= found->instruction_count) return {};
         return static_cast<std::size_t>(found - blocks.begin());
       };
-      const auto a = block_of(*allocation), s = block_of(first->instruction);
+      const auto a = covers ? block_of(*allocation) : std::nullopt;
       const auto dominates = [&](std::size_t target) {
         return a && *a < locals_.block_entries.size() && *a < locals_.block_exits.size() &&
             target < locals_.block_entries.size() && locals_.block_entries[*a] &&
             locals_.block_entries[*a] <= locals_.block_entries[target] &&
             locals_.block_entries[target] < locals_.block_exits[*a];
       };
-      if (a && s && dominates(block_id) && dominates(*s) &&
+      if (a && dominates(block_id) && dominates(initialization->block.value) &&
           (*a != block_id || *allocation < creation) &&
-          (*a != *s || *allocation < first->instruction)) {
-        *deferred = first->instruction;
+          (*a != initialization->block.value || *allocation < initialization->store)) {
+        *deferred = initialization->store;
         initialized = true;
       }
     }

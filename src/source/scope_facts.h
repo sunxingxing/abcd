@@ -54,8 +54,9 @@ class NormalScopeFacts {
       : method_(method), environments_(environments), locals_(locals), defined_(defined), writes_(writes) {}
   // A Guarded use of a local cell that is not yet initialized at creation is
   // admitted only as a deferred TDZ initialization. Besides the original
-  // ordered local case, a unique store can use original allocation dominance
-  // over creation and store. The tree must retain the allocation's activation
+  // ordered local case, an initializing store that dominates all later
+  // stores can use original allocation dominance over creation and store.
+  // The tree must retain the allocation's activation
   // and scope and declare exactly at the store; dominance alone cannot do so.
   // Under the approved source TDZ premise (CaptureReads, language-source.md)
   // a kSourceAccess use retains the original ordered-local rule; the new
