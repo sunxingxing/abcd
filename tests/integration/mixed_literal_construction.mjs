@@ -16,6 +16,14 @@ const variants = {
 const checkedVariants = {
   checkedArgument: 'return sink.send({items: [{label: choose ? left() : right(), details: service.wrap([mark(0), mark(1)])}]});',
   checkedReturn: 'return [{label: choose ? left() : right(), details: service.wrap([mark(0)])}];',
+  selectedFields: `return sink.send({
+    size: input.size ?? choose,
+    spacing: input.spacing ?? 0,
+    style: service.wrap(input.style ?? ''),
+    weight: service.wrap(input.weight ?? ''),
+    family: input.family ?? '',
+    marker: mark
+  });`,
 };
 
 function trace(run, choose, fault, early) {
@@ -32,6 +40,7 @@ function trace(run, choose, fault, early) {
   function describe(value) {
     if (value === first) return 'first identity';
     if (value === second) return 'second identity';
+    if (value === mark) return 'mark identity';
     if (value === null || typeof value !== 'object') return value;
     return [Array.isArray(value), Reflect.ownKeys(value).map(key => {
       const {value: property, writable, enumerable, configurable} = Object.getOwnPropertyDescriptor(value, key);
@@ -43,6 +52,14 @@ function trace(run, choose, fault, early) {
       events.push(['wrap receiver', this === service]);
       return event('wrap', value);
     }); },
+  };
+  const input = {
+    get size() { return event('get size', choose ? null : first); },
+    get spacing() { return event('get spacing', choose ? second : undefined); },
+    get style() { return event('get style', choose ? first : null); },
+    get weight() { return event('get weight', choose ? '' : second); },
+    get family() { return event('get family', choose ? undefined : false); },
+    consume(read) { events.push(['consume', read()]); },
   };
   const sink = {
     get send() { return event('get send', function (value) {
@@ -58,14 +75,16 @@ function trace(run, choose, fault, early) {
     const right = () => event('right', second);
     let result;
     if (early === undefined) {
-      result = run(sink, service, choose, left, right, mark);
+      result = run(sink, service, choose, left, right, mark, input);
     } else {
       const after = run(before => {
-        if (early) result = before(sink, choose, left, right, mark);
+        if (early) result = before(sink, choose, left, right, mark, input);
       }, service);
-      if (!early) result = after(sink, choose, left, right, mark);
+      if (!early) result = after(sink, choose, left, right, mark, input);
     }
     events.push(['result', result === sentinel ? 'sentinel' : result instanceof Error ? result.name : describe(result)]);
+  } catch (error) {
+    events.push(['throw', error.name, error === sentinel]);
   } finally {
     if (previous) Object.defineProperty(Object.prototype, 'own', previous);
     else delete Object.prototype.own;
@@ -85,7 +104,7 @@ try {
     }`]));
   for (const [name, body] of Object.entries(checkedVariants)) {
     fixtures.set(name, `export function run(probe, initial) {
-      const action = (sink, choose, left, right, mark) => {
+      const action = (sink, choose, left, right, mark, input) => {
         try { ${body} } catch (error) { return sink.fail(error); }
       };
       probe(action);
@@ -93,12 +112,24 @@ try {
       return action;
     }`);
   }
+  fixtures.set('initializedField', `export function run(sink, service, choose, left, right, mark, input) {
+    const family = input.family ?? 'fallback';
+    try {
+      input.consume(() => family);
+      return sink.send({
+        size: input.size,
+        style: service.wrap(input.style ?? ''),
+        weight: service.wrap(input.weight ?? ''),
+        family
+      });
+    } catch (error) { return sink.fail(error); }
+  }`);
   for (const [name, source] of fixtures) {
     const checked = Object.hasOwn(checkedVariants, name);
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const api of checked ? [12, 24] : [12]) for (const optimization of [0, 2]) {
+    for (const api of checked || name === 'initializedField' ? [12, 24] : [12]) for (const optimization of [0, 2]) {
       const output = join(root, `${name}-API${api}-O${optimization}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
@@ -108,8 +139,11 @@ try {
       const record = manifest.records.find(entry => entry.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/API${api}/O${optimization} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      const faults = name === 'selectedFields' || name === 'initializedField' ?
+        [null, 'get send', 'get size', 'get spacing', 'get style', 'get weight', 'get family', 'get wrap', 'wrap', 'send'] :
+        [null, 'get send', 'left', 'right', 'mark 0', 'mark 1', 'get wrap', 'wrap', 'send'];
       for (const early of checked ? [false, true] : [undefined]) for (const choose of [false, true])
-        for (const fault of [null, 'get send', 'left', 'right', 'mark 0', 'mark 1', 'get wrap', 'wrap', 'send']) {
+        for (const fault of faults) {
           assert.deepEqual(trace(actual, choose, fault, early), trace(expected, choose, fault, early),
             `${name}/API${api}/O${optimization}/${early}/${choose}/${fault}`);
           cases++;

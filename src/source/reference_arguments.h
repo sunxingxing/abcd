@@ -6,8 +6,9 @@
 #include "tree_checks.h"
 #include <limits>
 namespace abcd::source {
-// Original placements seed only an unmet member Reference. Inline eager
-// argument ancestry is indexed once; verification rebuilds it after fusion.
+// Unmet References seed their eager argument ancestry. A sealed literal
+// argument retains its own seed after the call's Reference is restored.
+// This is a proposal for selection discovery, not relocation permission.
 struct ReferenceArguments {
   std::vector<std::uint8_t> calls;
   // Per operation: 0, or the owning member call's index + 1, or kUnowned for
@@ -120,6 +121,23 @@ struct ReferenceArguments {
           if(value && keep[value->value] && !multiple_keeps[value->value])parent(node)=*keep[value->value];
         } else if((placement.kind==EvaluationKind::kInline || placement.kind==EvaluationKind::kPhiInput) && placement.consumer)
           attach(node,*placement.consumer);
+      }
+      if (member_calls.empty()) for (const auto& object : evaluation.literal_fields.objects) {
+        budget.Step();
+        const auto allocation = object.allocation;
+        RequireTree(allocation.value < graph.ops.size() && object.call.value < graph.ops.size() &&
+            object.argument.value < graph.uses.size(), TreeStructureError::kOwnership);
+        const auto& use = graph.uses[object.argument.value];
+        const auto value = graph.ops[allocation.value].result;
+        // The argument's original sole observation remains the boundary of
+        // the forest. A new use or different argument may not inherit it.
+        if (!literals[allocation.value] || !value ||
+            use.life != ValueLife::kLive || use.role != OperandRole::kArgument ||
+            use.owner != decltype(use.owner){object.call} ||
+            MemberProperty(graph, evaluation, object.call) != object.callee) continue;
+        const auto canonical = ResolveEvaluationValue(evaluation, *value);
+        if (!multiple[canonical.value] && sole[canonical.value] == object.argument)
+          op_seeds[allocation.value] = object.call.value + 1;
       }
       for(std::size_t i=0;i<graph.values.size();++i) {
         budget.Step();if(std::holds_alternative<PhiDefinition>(graph.values[i].origin) && sole[i] && !multiple[i])
