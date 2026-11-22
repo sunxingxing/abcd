@@ -15,6 +15,7 @@ struct EdgeExpressions {
 };
 struct ThrowExpressions {
   ThrowCopies placement;
+  analysis::OpId root;
   std::uint32_t first;
   std::uint32_t count;
 };
@@ -53,6 +54,8 @@ struct ExpressionForest {
   // Disjoint root ranges: stage at the certified original/prefix port, commit at
   // Catch entry. Neither is an ordinary edge assignment or operation subtree.
   std::vector<ExprId> throw_assignments;
+  // Only nonempty writes are published here. Exception and result plans own
+  // coverage with no physical write at the throwing operation.
   std::vector<ThrowExpressions> throws;
   std::vector<ExprId> catch_assignments;
   std::vector<CatchExpressions> catches;

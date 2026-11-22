@@ -50,8 +50,7 @@ class CopyExpressions {
           if(ordinary) {
             const auto origin = Origin(edge ? TreeOrigin{EdgeOrigin{*edge}} : TreeOrigin{EntryOrigin{}});
             Stage(bundle, *placement, origin);
-          } else Push(forest_.throws,ThrowExpressions{*placement,
-              static_cast<std::uint32_t>(forest_.throw_assignments.size()),0});
+          }
           continue;
         }
       }
@@ -198,11 +197,7 @@ class CopyExpressions {
         count += !results_->saved_slots[slot.value];
       }
     }
-    if (!count) {
-      Push(forest_.throws, ThrowExpressions{ThrowCopies{original.edge, group.entry, group.handler},
-          static_cast<std::uint32_t>(forest_.throw_assignments.size()), 0});
-      return;
-    }
+    if (!count) return;
     const auto origin = Origin(EdgeOrigin{original.edge});
     const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
     for (std::uint32_t j = 0; j < group.count; ++j) {
@@ -211,7 +206,8 @@ class CopyExpressions {
       const auto source = Operand(assignment.source, origin);
       Push(forest_.throw_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(assignment.slot)}, source}, origin));
     }
-    Push(forest_.throws, ThrowExpressions{ThrowCopies{original.edge, group.entry, group.handler}, first, count});
+    Push(forest_.throws, ThrowExpressions{ThrowCopies{original.edge, group.entry, group.handler},
+        group.root, first, count});
   }
   void Stage(const PhiBundle& bundle, ThrowCopies placement, TreeOriginId origin) {
     const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
@@ -223,13 +219,14 @@ class CopyExpressions {
       const auto source = Operand(evaluation_.phis->copies[i].source, origin);
       Push(forest_.throw_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(*slot)}, source}, origin));
     }
-    Push(forest_.throws, ThrowExpressions{placement, first,
+    Push(forest_.throws, ThrowExpressions{placement, placement.operation, first,
         static_cast<std::uint32_t>(forest_.throw_assignments.size())-first});
   }
   void CloseStages() {
     const auto& plan = iteration_->close_stages;
     const auto emit = [&](ControlId unit, std::optional<analysis::OpId> operation) {
       const auto& range = plan.entries[unit.value];
+      if (!range.count) return;
       const auto& close = *iteration_->closes[unit.value];
       const auto origin = Origin(EdgeOrigin{close.edge});
       const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
@@ -242,7 +239,7 @@ class CopyExpressions {
         else forest_.close_assignments[i] = root;
       }
       if (operation) Push(forest_.throws, ThrowExpressions{
-          {close.edge, *operation, graph_.edges[close.edge.value].target}, first, range.count});
+          {close.edge, *operation, graph_.edges[close.edge.value].target}, *operation, first, range.count});
     };
     for (std::uint32_t i = 0; i < plan.before.size(); ++i) {
       Step(); if (const auto unit = plan.before[i]) emit(*unit, analysis::OpId{i});

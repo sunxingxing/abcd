@@ -302,8 +302,8 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
     const auto expression = comma->left; *sequence = comma->right;
     CheckAssignment(incoming, expression, false); return expression;
   };
-  if (!emission.entries.empty()) if (const auto g = emission.entries[operation.value]) {
-    if (embedded_staged_[*g]) return;
+  if (!emission.entries.empty())
+  if (const auto g = emission.entries[operation.value]; g && !embedded_staged_[*g]) {
     Require(!shared_staged_[*g], TreeFlowError::kSequence); shared_staged_[*g] = 1;
     const auto& group = emission.groups[*g];
     const auto incoming = evaluation_.phis->bundles[group.bundle].incoming;
@@ -420,7 +420,15 @@ void TreeEdgeFlow::EmbeddedStages() {
   };
   for (std::size_t g = 0; g < emission.groups.size(); ++g) {
     budget_.Step(); const auto& group = emission.groups[g];
-    if (recover(group.root, group.entry, std::get<ThrowCopies>(evaluation_.exceptions->placements[group.bundle]).edge, SharedCount(group))) embedded_staged_[g] = 1;
+    const auto count = SharedCount(group);
+    if (!count) {
+      // Original edges are covered by the verified group and result saves.
+      // There is no syntax prefix to match, even on a lazy selection arm.
+      shared_staged_[g] = embedded_staged_[g] = 1;
+    } else if (recover(group.root, group.entry,
+        std::get<ThrowCopies>(evaluation_.exceptions->placements[group.bundle]).edge, count)) {
+      embedded_staged_[g] = 1;
+    }
   }
   for (std::size_t i = 0; i < throws_.size(); ++i) {
     budget_.Step(); if (!throws_[i]) continue;

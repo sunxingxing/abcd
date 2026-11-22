@@ -116,6 +116,7 @@ void GroupedCopies(const ValueProgram& graph, EvaluationPlan plan, const Excepti
   test::Check(std::holds_alternative<std::uint64_t>(copied));
   const auto retained = std::count(index.saved_slots.begin(), index.saved_slots.end(), 0);
   test::Check(forest.throw_assignments.size() == retained * plan.phis->bundles.size());
+  test::Check(forest.throws.size() == (retained ? plan.phis->bundles.size() : 0));
   test::Check(forest.origins.size() == (retained ? plan.phis->bundles.size() : 0));
   for (const auto root : forest.throw_assignments) {
     const auto& assignment = std::get<AssignmentExpr>(forest.expressions[root.value].expression);

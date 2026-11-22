@@ -446,7 +446,7 @@ void Decoded(abc::ProfileId profile, ThrowingSite site, std::ostream* output = n
           (work ? ExpressionError::kWorkLimit : ExpressionError::kResourceLimit));
     }
     test::Check(draft.forest.catches.size() == 1 && draft.forest.catch_assignments.size() == 1);
-    for (const auto& placement : draft.forest.throws) test::Check(placement.count == 0);
+    test::Check(draft.forest.throws.empty());
     const auto indexed = IndexExceptionResultStages(graph, evaluation, WorkBlockId{0}, stages, budget);
     for (std::size_t i = 0; i < draft.assignments.size(); ++i) {
       const auto expression = draft.assignments[i]; const auto& write = indexed.writes[i];

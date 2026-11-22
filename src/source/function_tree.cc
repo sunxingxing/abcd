@@ -1586,11 +1586,15 @@ class TreeBuilder {
     Grow(replacements, size); replacements.resize(size);
     Grow(embedded_stage_entries_, graph_.ops.size()); embedded_stage_entries_.resize(graph_.ops.size());
     Grow(tree_.expressions, size + forest_.throw_assignments.size());
-    const auto embed = [&](analysis::OpId operation, analysis::OpId entry) {
-      Step(); const auto root = forest_.operations[operation.value];
-      if (!root || !selected[root->value]) return;
-      Require(!replacements[root->value] && throw_ranges_[entry.value], Error::kOwnership);
-      const auto& range = forest_.throws[*throw_ranges_[entry.value]];
+    // The forest publishes only writes that require syntax. The exception
+    // proof independently retains native-consumed and result-saved coverage.
+    for (const auto& range : forest_.throws) {
+      Step();
+      const auto entry = range.placement.operation;
+      const auto operation = range.root;
+      const auto root = forest_.operations[operation.value];
+      if (!root || !selected[root->value]) continue;
+      Require(range.count != 0 && !replacements[root->value], Error::kOwnership);
       auto expression = *root;
       for (auto i = range.count; i != 0; --i) {
         Step(); const ExprId next{static_cast<std::uint32_t>(tree_.expressions.size())};
@@ -1598,17 +1602,6 @@ class TreeBuilder {
             TreeOriginId{graph_.ops[operation.value].origin.value}}); expression = next;
       }
       replacements[root->value] = expression; embedded_stage_entries_[entry.value] = 1;
-    };
-    const auto& emission = evaluation_.exception_emission;
-    for (const auto& group : emission.groups) {
-      Step(); Require(throw_ranges_[group.entry.value] &&
-          forest_.throws[*throw_ranges_[group.entry.value]].count == group.count, Error::kOwnership);
-      embed(group.root, group.entry);
-    }
-    for (std::size_t i = 0; i < throw_ranges_.size(); ++i) {
-      Step(); if (!throw_ranges_[i] || (!emission.entries.empty() && emission.entries[i])) continue;
-      const analysis::OpId operation{static_cast<std::uint32_t>(i)};
-      embed(operation, operation);
     }
     for (std::size_t i = 0; i < size; ++i) {
       Step(); VisitExpressionChildren(tree_, tree_.expressions[i].expression, [&](ExprId& child) {
