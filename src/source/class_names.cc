@@ -214,6 +214,8 @@ class NamePlan {
       if (const auto* family = tree.initializer->Family()) AddFamily(*family, &tree);
       else Grow(trees_, TreeView{&tree.initializer->Tree(),tree.initializer->Flow().original.get()});
     }
+    if (tree.instance_fields && tree.instance_fields->captures)
+      Grow(trees_, TreeView{&tree.instance_fields->tree, tree.instance_fields->flow.original.get()});
   }
   bool Less(std::u16string_view a, std::u16string_view b) {
     budget_.Step(std::min(a.size(), b.size()) + 1); return a < b;
@@ -351,6 +353,8 @@ class NamePlan {
     const auto& tree = *candidate.definition;
     if (!tree.BodiesPrepared()) Unknown();
     if (tree.initializer) Push(EnterTree{Find(tree.initializer->Tree().owner)});
+    if (tree.instance_fields && tree.instance_fields->captures)
+      Push(EnterTree{Find(tree.instance_fields->tree.owner)});
     for (const auto& definition : tree.definitions)
       for (const auto& member : definition.bodies) if (member) Push(EnterTree{Find(member->Family().members[member->Family().root.value].tree.owner)});
     for (const auto& member : tree.members) if (member) Push(EnterTree{Find(member->Family().members[member->Family().root.value].tree.owner)});

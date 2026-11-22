@@ -1922,6 +1922,29 @@
   已有 869 份完整源码及两类位置表逐字节相同，唯一清单变化是第 866 条
   的诊断。完整对照见 `ordered-840-879/verified879-comparison.json`。
 
+### 完整源码与共性验证
+
+- 第 866 条 `Constants` 已输出完整源码。静态和实例初始化器共享带条件捕获
+  的输入准备和捕获树构建。排定求值与发布源码时消费同一创建位置和外层槽绑定，
+  并按各自的原生初始化位置保留读取、写入和异常顺序。适用条件是类创建位置、
+  对应初始化器及原生放置已经证明，父作用域能提供可验证的词法绑定与 TDZ 见证。
+- O0/O2 共 40 份探针，32 份完整，覆盖静态字段、静态块、实例字段、捕获形参
+  和外层写入。Node 验证 `Constants` 的 36 个静态字段，以及独立探针的 12 项
+  行为检查。真实 TDZ 用例作为反例验证保守拒绝。另有两处共性缺口。首次写入在
+  类创建之后的绑定需要在父作用域规划时登记，用 `class Field { value = later; }
+  let later = 13;` 验证合法的延迟读取。初始化器内创建闭包或内嵌类需要补齐子族
+  的创建和绑定证明，已有 `static-capture-closure` 和 `static-capture-shadow`
+  可重复验证。上述四类各有 O0/O2 探针仍拒绝。
+- Release 构建和最终定向 CTest 通过 8/8。扩展验证的 `class_initializer_file_test`
+  与 `static_fields_source_test` 均停在字段逻辑放置断言第 395 行。同一断言也在
+  既有 `build/regression` 二进制复现。
+- 前 999 条复扫为 988 条完整、9 条仅结构、2 条拒绝。原 987 份完整源码及两类
+  位置表逐字节一致，清单只改变第 866 条状态。按顺序下一条为第 962 条
+  `InternalRoute`（4031209），方法 4031781 的 PC 581 报迭代器关闭路径归属失败。
+  证据见 `ordered-840-879/{verified999-capture-comparison.json,866-capture-matrix.json,
+  866-runtime.log,866-final-after-census-tests.log,866-capture-final-tests.log,
+  866-class-regression-baseline.log}`。
+
 ## TDZ 初始化事实与读取归属（2026-11-22）
 
 - 复核确认两处共性。局部初始化见证与父作用域捕获有公共表示，但单条支配

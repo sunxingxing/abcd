@@ -252,11 +252,13 @@ class TreePrinter {
     return std::move(result_);
   }
   PrintedFunction Direct(bool module = false, bool fields = false, std::size_t indent = 0,
-      std::optional<ModuleDefaultExport> default_export = {}, bool instance = false) {
+      std::optional<ModuleDefaultExport> default_export = {}, bool instance = false,
+      bool initializer_captures = false) {
     default_export_ = default_export;
     instance_fields_ = instance;
     module_body_ = module || fields;
     static_fields_ = fields;
+    initializer_captures_ = initializer_captures;
     if (Tree().class_scope && !fields) throw Error::kUnsupportedContext;
     TreePrintCensusScope::Visit(Tree());
     Site(TreePrintSite::kStructureVerification);
@@ -305,7 +307,7 @@ class TreePrinter {
   void CheckStaticBody() {
     const auto* body = std::get_if<BlockStmt>(&Tree().statements[Tree().body.value].statement);
     if (!body || !body->child_count || !Tree().parameters.empty() ||
-        (!Tree().captures.empty() && !Tree().class_scope) ||
+        (!Tree().captures.empty() && !Tree().class_scope && !initializer_captures_) ||
         Tree().inferred_name || Tree().self ||
         !Tree().recovery_issues.empty() ||
         Tree().callable != CallableKind::kMethod ||
@@ -875,7 +877,7 @@ class TreePrinter {
   }
   void CheckStaticBinding(SymbolId stored) {
     const auto kind = Tree().symbols[stored.value].kind;
-    if (kind == BindingKind::kModule ||
+    if (kind == BindingKind::kModule || (initializer_captures_ && kind == BindingKind::kCapture) ||
         (Tree().class_scope && (kind == BindingKind::kClassInner || kind == BindingKind::kCapture))) return;
     // Reads, declarations and closures must share the projected static block
     // of a local binding. Native fields have no access to its storage.
@@ -2799,6 +2801,7 @@ class TreePrinter {
   std::optional<StmtId> static_scope_;
   std::vector<std::optional<StmtId>> static_declarations_,static_declaration_heads_,static_declaration_next_;
   bool instance_fields_ = false;
+  bool initializer_captures_ = false;
   std::vector<LocatedAnchor> located_;
   std::vector<std::vector<LocatedAnchor>> locations_;
   std::vector<OwnerTree> owners_;
@@ -2812,14 +2815,29 @@ class TreePrinter {
 };
 }  // namespace
 
-std::variant<PrintedFunction, TreePrintFailure> PrintStaticFields(
+static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
     const FunctionTree& tree, std::ostream& output, EmitBudget limit, analysis::SemanticBudget budget, std::size_t indent,
-    const GlobalScope* scope, std::optional<abc::EntityOffset> record,const OriginalFlow* original, bool instance) {
+    const GlobalScope* scope, std::optional<abc::EntityOffset> record, const OriginalFlow* original, bool instance,
+    const CaptureCells* captures, const ClassCaptureDestination* parent, const FunctionContext* owner) {
   TreePrintTrace trace;
   TreePrintLocationScope location(tree);
   try {
     if (!tree.modules.empty() && !record) return Error::kUnsupportedContext;
     TreePrintSiteScope site(TreePrintSite::kDestinationVerification);
+    std::uint64_t capture_work = 0;
+    if (captures) {
+      if (!parent || !owner || !owner->InitializerSite() ||
+          owner->InitializerSite()->kind != (instance ? ClassInitializerKind::kInstance : ClassInitializerKind::kStatic))
+        return Error::kUnsupportedContext;
+      const auto checked = VerifyClassCaptureDestination(*captures, tree, *parent, *owner, budget);
+      if (const auto* error = std::get_if<CaptureTreeError>(&checked)) {
+        if (*error == CaptureTreeError::kWorkLimit) return trace.Capture(Error::kWorkLimit);
+        if (*error == CaptureTreeError::kResourceLimit) return trace.Capture(Error::kResourceLimit);
+        return Error::kUnsupportedContext;
+      }
+      capture_work = std::get<std::uint64_t>(checked);
+      budget.work -= capture_work;
+    }
     const auto destination = VerifyModuleDestination(tree, record.value_or(abc::EntityOffset{}), scope, budget);
     const auto* verified = std::get_if<ModuleDestination>(&destination);
     if (!verified) {
@@ -2829,8 +2847,9 @@ std::variant<PrintedFunction, TreePrintFailure> PrintStaticFields(
       return Error::kUnsupportedContext;
     }
     budget.work -= verified->work;
-    auto result = TreePrinter(tree, output, limit, budget, scope,original).Direct(false, true, indent, {}, instance);
-    result.work += verified->work;
+    auto result = TreePrinter(tree, output, limit, budget, scope, original)
+        .Direct(false, true, indent, {}, instance, captures != nullptr);
+    result.work += capture_work + verified->work;
     if (!tree.modules.empty()) result.module_binding = PrintedFunction::ModuleBinding{*record, scope->module_enclosure->Owner()};
     return result;
   } catch (const TreePrintFailure& failure) { return failure;
@@ -2838,6 +2857,14 @@ std::variant<PrintedFunction, TreePrintFailure> PrintStaticFields(
   } catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0); return trace.Capture(Error::kResourceLimit);
   } catch (const std::length_error&) { PrintCharge(TreePrintBudgetKind::kCapacityOverflow,{},0,0); return trace.Capture(Error::kResourceLimit);
   } catch (const std::ios_base::failure&) { return Error::kWrite; }
+}
+
+std::variant<PrintedFunction, TreePrintFailure> PrintStaticFields(
+    const FunctionTree& tree, std::ostream& output, EmitBudget limit, analysis::SemanticBudget budget,
+    std::size_t indent, const GlobalScope* scope, std::optional<abc::EntityOffset> record,
+    const OriginalFlow* original, bool instance) {
+  return PrintFields(tree, output, limit, budget, indent, scope, record, original,
+      instance, nullptr, nullptr, nullptr);
 }
 
 std::variant<PrintedFunction, TreePrintFailure> PrintFunctionTree(
@@ -3233,7 +3260,9 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         result.members.push_back({offset, std::move(positions)});
       } else {
         const auto& body = std::get<ClassStaticFields::Body>(initializer.source);
-        auto printed = PrintStaticFields(body.tree, output, {limit.bytes - result.bytes}, budget, indent + 1, globals, body.record, body.flow.original.get());
+        auto printed = PrintFields(body.tree, output, {limit.bytes - result.bytes}, budget,
+            indent + 1, globals, body.record, body.flow.original.get(), false,
+            body.captures ? &*body.captures : nullptr, parent, &initializer.context);
         if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
         auto positions = std::get<PrintedFunction>(std::move(printed));
         if (positions.allocated_bytes > budget.bytes) {PrintByteCharge(positions.allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
@@ -3263,7 +3292,9 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (checked->allocated_bytes > budget.bytes) {PrintByteCharge(checked->allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
       if (checked->work > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,checked->work,budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
       budget.bytes -= checked->allocated_bytes; budget.work -= checked->work;
-      auto printed = PrintStaticFields(fields.tree, output, {limit.bytes - result.bytes}, budget, indent + 1, globals, fields.record, fields.flow.original.get(), true);
+      auto printed = PrintFields(fields.tree, output, {limit.bytes - result.bytes}, budget,
+          indent + 1, globals, fields.record, fields.flow.original.get(), true,
+          fields.captures ? &*fields.captures : nullptr, parent, &fields.context);
       if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
       auto positions = std::get<PrintedFunction>(std::move(printed));
       if (positions.allocated_bytes > budget.bytes) {PrintByteCharge(positions.allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
