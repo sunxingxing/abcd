@@ -76,10 +76,12 @@ authorized. Linked specialist contracts remain binding.
   whether the proof is lost at a different stage, or whether it requires a
   different language or VM rule. Identify the semantic or resource conditions
   under which an additional case can reuse the solution as written.
-  For a recurring family, compare earlier fixes and check whether another
-  stage still derives the same fact independently or loses it at a handoff.
-  When multiple stages need that fact, assign its proof to one analysis and
-  have downstream stages consume the same result across the handoff.
+  If an earlier fix addressed the same obligation, explain why this case
+  escaped its coverage and check whether that gap can recur at another
+  consumer. Look for stages that still derive the fact independently or
+  lose it at a handoff. When multiple stages need that fact, assign its proof
+  to one analysis and have downstream stages consume the same result across
+  the handoff.
 - Reuse or extend the shared mechanism that owns the obligation. Verify the
   fix on representative cases with the same cause and on similar-looking
   cases that require different behavior. Use an independently compiled case
