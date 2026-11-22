@@ -1011,6 +1011,24 @@ be caught. This is general
 reachability projection, not a return/NOP or register/opcode sequence rule.
 
 
+## Forward labels for nested exits
+
+The forward forest layout accepts a nested exit as an enclosing anchor and a
+continuation. The anchor is the projected statement containing the true exit.
+The summary contributes reachability, a strict forward precedence constraint,
+and a required label even when the continuation immediately follows the anchor.
+The existing interval closure puts that label around the anchor and closes it
+before the target. Each continuation still has one owner. The independent layout
+checker validates that the anchor and target belong to the same forward
+component and that the label is open at the anchor. The borrowed exit index
+costs O(V + X) work and storage for V projected vertices and X nested exits.
+The index is allocated only when nested exits are present.
+
+Exception projection still needs to bind each real arm exit to the appropriate
+anchor and continuation, including through enclosing loops and tries. The
+concrete transfer belongs at that arm exit after the original edge copies. Its
+source tree must preserve intervening cleanup and original exception dispatch.
+
 ## Multiple-exit refusal evidence (Round 55, step 0 only)
 
 `ExceptionControlRegionFailure` keeps the existing `kMultipleExits` enum and
