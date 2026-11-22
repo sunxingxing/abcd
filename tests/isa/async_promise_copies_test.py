@@ -91,9 +91,24 @@ CASES = {
     'thrown': ('export async function f(a) {\n  if (a === undefined) return 1;\n  throw a;\n}\n', 3, 1, thrown),
 }
 
-def module(name, profile):
+def module(name, profile, aliases=0):
     c = catalog(); _, registers, arity, body = CASES[name]
-    child = FunctionCode('f', body(c), kind=FunctionKind.ASYNC, registers=registers, arguments=3 + arity,
+    code = body(c)
+    if aliases:
+        # The test cases originally read their parameters in v9 and v10.
+        # Move those into the old slots after widening the local frame. The
+        # async state travels through an arbitrary chain before v1 saves it.
+        first = 11
+        parameter = registers + 3
+        registers = first + aliases
+        move = lambda dst, src: op(c, 'MOV_V16_V16', dst, src)
+        copies = tuple(move(first + n, first + n - 1 if n else 0)
+                       for n in range(aliases))
+        arguments = tuple(move(parameter + n, registers + 3 + n)
+                          for n in range(arity))
+        entry = code.index(T) + 1
+        code = code[:entry] + copies + (move(1, registers - 1), move(0, 1)) + arguments + code[entry:]
+    child = FunctionCode('f', code, kind=FunctionKind.ASYNC, registers=registers, arguments=3 + arity,
                          catches=(Catch(T, END, END, HEND),))
     return Module((op(c, 'DEFINEFUNC_IMM8_ID16_IMM8', 0, 1, arity), op(c, 'STMODULEVAR_IMM8', 0),
                    op(c, 'RETURNUNDEFINED')), profile=profile, functions=(child,), exports=('f',), pool_strings=('p',))
@@ -110,6 +125,28 @@ def generate():
     (FIX/'manifest.json').write_text(json.dumps({'fixtures': entries}, indent=1) + '\n')
 
 class AsyncPromiseCopies(unittest.TestCase):
+    def test_wide_copy_chains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for name in ('awaited', 'reused'):
+                original = FIX/f'{name}.js'
+                for profile in (Profile.DYNAMIC1206, Profile.DYNAMIC2400):
+                    for aliases in (60, 62, 200, 201, 400, 800):
+                        label = f'{name}-{profile.name}-{aliases}'
+                        with self.subTest(label=label):
+                            abc = directory/f'{label}.abc'
+                            abc.write_bytes(build(module(name, profile, aliases))[0])
+                            out = directory/label
+                            subprocess.run([BUILD/'abc_structure', abc, out, '--value-source'],
+                                           check=True, capture_output=True)
+                            rows = json.loads((out/'manifest.json').read_text())['records']
+                            row = next(r for r in rows if r['source_status'] != 2)
+                            self.assertTrue(row['source_complete'], row.get('source_failure'))
+                            observed = json.loads(subprocess.check_output(
+                                ['node', HARNESS, name, original, out/row['source']],
+                                text=True, timeout=60))
+                            self.assertGreater(observed['cases'], 0)
+
     def test_sources(self):
         manifest = json.loads((FIX/'manifest.json').read_text())
         self.assertEqual({e['variant'] for e in manifest['fixtures']}, set(CASES))
@@ -131,7 +168,10 @@ class AsyncPromiseCopies(unittest.TestCase):
                     record_node(abc, out, original, __file__, observed['cases'], BUILD/'abc_structure', dependencies=[HARNESS])
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(); parser.add_argument('--generate', action='store_true')
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--generate', action='store_true')
+    parser.add_argument('--build', type=Path, default=BUILD)
     args, rest = parser.parse_known_args()
+    BUILD = args.build.resolve()
     if args.generate: generate()
     else: unittest.main(argv=[sys.argv[0]] + rest)

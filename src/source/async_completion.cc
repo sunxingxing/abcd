@@ -698,18 +698,6 @@ std::optional<std::pair<abc::RegisterId, abc::RegisterId>> RegisterMove(
   if (!target || !source) return std::nullopt;
   return std::pair{*target, *source};
 }
-// Cannot raise: control without a throw, NOP, and scalar moves/constants.
-bool CannotThrow(const abc::BodyInstruction& site, std::uint32_t registers) {
-  if (site.decoded.opcode == abc::Opcode::kNOP) return true;
-  const auto control = abc::GetControlTransfer(site.decoded.opcode);
-  if (control && (*control == abc::ControlTransfer::kJump ||
-                  *control == abc::ControlTransfer::kBranch))
-    return true;
-  const auto lifted = analysis::LiftScalarInstruction(site.decoded, registers);
-  const auto* assignment = std::get_if<analysis::ScalarAssignment>(&lifted);
-  return assignment && assignment->completion == analysis::CompletionEffect::kNormal &&
-         std::holds_alternative<analysis::ScalarValue>(assignment->expression);
-}
 // es2abc wraps iterator acquisition in a catch-all region of length zero:
 // `jmp past; handler...; past:`. It protects nothing, so the handler is
 // unreachable and may read registers no path has written. Drop all three.
@@ -821,241 +809,29 @@ std::optional<Normalized> RemoveResolveSpills(const abc::MethodBody& body, std::
   if (!any) return std::nullopt;
   return Rebuild(body, removed, {}, [](abc::BodyInstruction&) { return true; });
 }
-std::optional<Normalized> NormalizePromiseRegisters(const abc::MethodBody& body,
-                                                    const abc::FrameLayout& frame) {
-  using abc::Opcode;
+std::optional<Normalized> NormalizePromiseRegisters(
+    const abc::MethodBody& body, abc::ProfileId profile,
+    const abc::FrameLayout& frame, std::size_t bytes) {
   const auto& sites = body.instructions;
-  const auto registers = frame.registers;
-  const auto enter_at = std::find_if(sites.begin(), sites.end(), [](const auto& site) {
-    return site.decoded.opcode == Opcode::kASYNCFUNCTIONENTER; });
+  const auto enter = std::ranges::find_if(sites, [](const auto& site) {
+    return site.decoded.opcode == abc::Opcode::kASYNCFUNCTIONENTER;
+  });
   abc::RegisterId promise;
-  if (enter_at == sites.end() || enter_at + 1 == sites.end() ||
-      !IsRegister(*(enter_at + 1), Opcode::kSTA_V8, &promise))
-    return std::nullopt;
-  const auto store = static_cast<std::size_t>(enter_at - sites.begin()) + 1;
-  // Candidates: the promise and, transitively, destinations of moves from one.
-  std::vector<abc::RegisterId> candidates{promise};
-  for (bool grew = true; grew;) {
-    grew = false;
-    for (const auto& site : sites) {
-      const auto move = RegisterMove(site, registers);
-      if (!move || std::find(candidates.begin(), candidates.end(), move->second) == candidates.end() ||
-          std::find(candidates.begin(), candidates.end(), move->first) != candidates.end())
-        continue;
-      if (candidates.size() == 63) return std::nullopt;
-      candidates.push_back(move->first); grew = true;
-    }
-  }
-  if (candidates.size() == 1) return std::nullopt;
-  const auto bit = [&](abc::RegisterId r) -> std::uint64_t {
-    const auto at = std::find(candidates.begin(), candidates.end(), r);
-    return at == candidates.end() ? 0 : std::uint64_t{1} << (at - candidates.begin());
-  };
-  const auto index_of = [&](std::uint64_t offset) -> std::optional<std::size_t> {
-    const auto found = std::lower_bound(sites.begin(), sites.end(), offset,
-        [](const auto& site, std::uint64_t value) { return site.offset.value < value; });
-    if (found == sites.end() || found->offset.value != offset) return std::nullopt;
-    return static_cast<std::size_t>(found - sites.begin());
-  };
-  const std::uint64_t code_end = std::uint64_t(sites.back().offset.value) + sites.back().decoded.size;
-  struct Range { std::size_t begin, end; std::vector<std::size_t> handlers; };
-  std::vector<Range> ranges;
-  for (const auto& region : body.tries) {
-    const auto end_offset = std::uint64_t(region.offset.value) + region.length;
-    const auto begin = index_of(region.offset.value);
-    const auto end = end_offset == code_end ? std::optional{sites.size()} : index_of(end_offset);
-    if (!begin || !end || std::uint64_t(region.first_handler) + region.handler_count > body.handlers.size())
-      return std::nullopt;
-    Range range{*begin, *end, {}};
-    for (std::uint32_t h = 0; h < region.handler_count; ++h) {
-      const auto handler = index_of(body.handlers[region.first_handler + h].offset.value);
-      if (!handler) return std::nullopt;
-      range.handlers.push_back(*handler);
-    }
-    ranges.push_back(std::move(range));
-  }
-  if (ranges.size() > 1024 || ranges.size() * sites.size() > (std::size_t{1} << 26)) return std::nullopt;
-  // Must-hold state before each instruction; all-ones until reached.
-  constexpr std::uint64_t kTop = ~std::uint64_t{0};
-  std::vector<std::uint64_t> in(sites.size(), kTop);
-  std::vector<std::uint8_t> queued(sites.size());
-  std::vector<std::size_t> work;
-  const auto meet = [&](std::size_t i, std::uint64_t state) {
-    const auto merged = in[i] & state;
-    if (merged == in[i]) return;  // Reached states never carry unused bits.
-    in[i] = merged;
-    if (!queued[i]) { queued[i] = 1; work.push_back(i); }
-  };
-  meet(0, 0);
-  std::uint64_t visits = 0;
-  while (!work.empty()) {
-    const auto i = work.back(); work.pop_back(); queued[i] = 0;
-    if (++visits > 66 * std::uint64_t(sites.size())) return std::nullopt;
-    const auto& site = sites[i];
-    const auto effect = analysis::LiftRegisterEffect(site.decoded, registers);
-    const auto* known = std::get_if<analysis::RegisterEffect>(&effect);
-    const auto control = abc::GetControlTransfer(site.decoded.opcode);
-    if (!known || !control) return std::nullopt;
-    auto state = in[i];
-    if (i == store) {
-      state |= bit(promise);
-    } else if (const auto move = RegisterMove(site, registers)) {
-      state = (state & ~bit(move->first)) | ((state & bit(move->second)) ? bit(move->first) : 0);
-    } else if (known->write) {
-      if (const auto* written = std::get_if<abc::RegisterId>(&*known->write)) state &= ~bit(*written);
-    }
-    if (!CannotThrow(site, registers))
-      for (const auto& range : ranges)
-        if (i >= range.begin && i < range.end)
-          for (const auto handler : range.handlers) meet(handler, in[i]);
-    if (*control == abc::ControlTransfer::kFallthrough || *control == abc::ControlTransfer::kBranch ||
-        *control == abc::ControlTransfer::kSuspend) {
-      if (i + 1 >= sites.size()) return std::nullopt;
-      meet(i + 1, state);
-    }
-    if (*control == abc::ControlTransfer::kJump || *control == abc::ControlTransfer::kBranch) {
-      const auto target = site.branch_target ? index_of(site.branch_target->value) : std::nullopt;
-      if (!target) return std::nullopt;
-      meet(*target, state);
-    }
-  }
-  // Qualification is per register: the facts above describe values, so they
-  // hold for any subset. A candidate read anywhere it may not hold the promise
-  // (a reused temporary), or inside a register range, stays an ordinary
-  // register. The promise register itself must qualify.
-  std::uint64_t unqualified = 0;
-  for (std::size_t i = 0; i < sites.size(); ++i) {
-    if (in[i] == kTop) continue;  // Unreachable: rewritten alike, never executed.
-    const auto effect = analysis::LiftRegisterEffect(sites[i].decoded, registers);
-    const auto& known = std::get<analysis::RegisterEffect>(effect);
-    for (std::uint8_t r = 0; r < known.read_count; ++r)
-      if (const auto* read = std::get_if<abc::RegisterId>(&known.reads[r]); read && !(in[i] & bit(*read)))
-        unqualified |= bit(*read);
-    if (known.range)
-      for (std::uint32_t r = 0; r < known.range->count; ++r)
-        unqualified |= bit(abc::RegisterId{known.range->first.value + r});
-  }
-  const auto qualified = [&](abc::RegisterId r) { return (bit(r) & ~unqualified) != 0; };
-  if (unqualified) {
-    // The compiler also reuses these registers as ordinary temporaries.
-    // Settle on a copy that only ever holds the promise, and redirect exactly
-    // the reads that see the promise; other uses of the register stay as they
-    // are. A read that holds it on only some paths cannot be told apart.
-    std::vector<std::uint64_t> may(sites.size(), 0);
-    std::vector<std::size_t> pending{std::size_t{0}};
-    std::fill(queued.begin(), queued.end(), 0);
-    std::uint64_t steps = 0;
-    const auto join = [&](std::size_t i, std::uint64_t state) {
-      if ((may[i] | state) == may[i] && queued[i] != 2) return;
-      may[i] |= state; queued[i] = 2;
-      pending.push_back(i);
-    };
-    queued[0] = 2;
-    while (!pending.empty()) {
-      const auto i = pending.back(); pending.pop_back();
-      if (++steps > 66 * std::uint64_t(sites.size())) return std::nullopt;
-      const auto& site = sites[i];
-      const auto effect = analysis::LiftRegisterEffect(site.decoded, registers);
-      const auto* known = std::get_if<analysis::RegisterEffect>(&effect);
-      const auto control = abc::GetControlTransfer(site.decoded.opcode);
-      if (!known || !control) return std::nullopt;
-      auto state = may[i];
-      if (i == store) state |= bit(promise);
-      else if (const auto move = RegisterMove(site, registers)) state = (state & ~bit(move->first)) | ((state & bit(move->second)) ? bit(move->first) : 0);
-      else if (known->write) { if (const auto* written = std::get_if<abc::RegisterId>(&*known->write)) state &= ~bit(*written); }
-      if (!CannotThrow(site, registers))
-        for (const auto& range : ranges)
-          if (i >= range.begin && i < range.end)
-            for (const auto handler : range.handlers) if ((may[handler] | may[i]) != may[handler]) join(handler, may[i]);
-      if (*control == abc::ControlTransfer::kFallthrough || *control == abc::ControlTransfer::kBranch || *control == abc::ControlTransfer::kSuspend) {
-        if (i + 1 >= sites.size()) return std::nullopt;
-        if ((may[i + 1] | state) != may[i + 1]) join(i + 1, state);
-      }
-      if (*control == abc::ControlTransfer::kJump || *control == abc::ControlTransfer::kBranch) {
-        const auto target = site.branch_target ? index_of(site.branch_target->value) : std::nullopt;
-        if (!target) return std::nullopt;
-        if ((may[*target] | state) != may[*target]) join(*target, state);
-      }
-    }
-    std::optional<abc::RegisterId> pivot;
-    for (const auto candidate : candidates) {
-      if (!qualified(candidate) || pivot) continue;
-      bool only_promise = true;
-      for (std::size_t i = 0; i < sites.size() && only_promise; ++i) {
-        if (in[i] == kTop) continue;
-        const auto effect = analysis::LiftRegisterEffect(sites[i].decoded, registers);
-        const auto& known = std::get<analysis::RegisterEffect>(effect);
-        const auto* written = known.write ? std::get_if<abc::RegisterId>(&*known.write) : nullptr;
-        if (!written || *written != candidate || i == store) continue;
-        const auto move = RegisterMove(sites[i], registers);
-        only_promise = move && (in[i] & bit(move->second));
-      }
-      if (only_promise) pivot = candidate;
-    }
-    if (!pivot) return std::nullopt;
-    std::vector<std::uint8_t> gone(sites.size());
-    bool removed_any = false;
-    for (std::size_t i = 0; i < sites.size(); ++i) {
-      if (in[i] == kTop) continue;
-      const auto effect = analysis::LiftRegisterEffect(sites[i].decoded, registers);
-      const auto& known = std::get<analysis::RegisterEffect>(effect);
-      for (std::uint8_t r = 0; r < known.read_count; ++r)
-        if (const auto* read = std::get_if<abc::RegisterId>(&known.reads[r]); read && (may[i] & bit(*read)) && !(in[i] & bit(*read)))
-          return std::nullopt;
-      // A call window has no per-register rewrite: it must not contain the promise.
-      if (known.range)
-        for (std::uint32_t r = 0; r < known.range->count; ++r)
-          if (may[i] & bit(abc::RegisterId{known.range->first.value + r})) return std::nullopt;
-      const auto move = RegisterMove(sites[i], registers);
-      if (i != store && move && (in[i] & bit(move->second))) { gone[i] = 1; removed_any = true; }
-    }
-    if (!removed_any) return std::nullopt;
-    std::size_t cursor = 0;
-    return Rebuild(body, gone, {}, [&](abc::BodyInstruction& site) {
-      while (cursor < sites.size() && gone[cursor]) ++cursor;
-      const auto index = cursor++;
-      for (std::uint8_t k = 0; k < site.decoded.operand_count; ++k) {
-        auto& operand = site.decoded.operands[k];
-        if (operand.kind != abc::OperandKind::kRegister || operand.raw_bits > std::numeric_limits<std::uint32_t>::max()) continue;
-        const abc::RegisterId reg{static_cast<std::uint32_t>(operand.raw_bits)};
-        const bool holder_read = in[index] != kTop && (in[index] & bit(reg));
-        const bool entry = index == store && reg == promise;
-        if ((operand.access == abc::OperandAccess::kWrite && !entry) || (operand.access != abc::OperandAccess::kWrite && !holder_read)) continue;
-        if (operand.access != abc::OperandAccess::kWrite && operand.access != abc::OperandAccess::kRead) return false;
-        if (operand.width_bits < 64 && pivot->value >> operand.width_bits) return false;
-        operand.raw_bits = pivot->value;
-      }
-      return true;
-    });
-  }
-  // A move into a qualified register from one holding the promise is removed;
-  // the promise is otherwise written only by its entry store.
-  std::vector<std::uint8_t> removed(sites.size());
-  bool any = false;
-  for (std::size_t i = 0; i < sites.size(); ++i) {
-    if (in[i] == kTop || i == store) continue;
-    const auto move = RegisterMove(sites[i], registers);
-    if (move && qualified(move->first) && (in[i] & bit(move->second))) { removed[i] = 1; any = true; continue; }
-    const auto effect = analysis::LiftRegisterEffect(sites[i].decoded, registers);
-    const auto& known = std::get<analysis::RegisterEffect>(effect);
-    if (known.write)
-      if (const auto* written = std::get_if<abc::RegisterId>(&*known.write); written && *written == promise)
-        return std::nullopt;
-  }
-  if (!any) return std::nullopt;
-  // Reads of a qualified register are renamed to the promise; its writes are
-  // dead protocol stores and stay.
-  return Rebuild(body, removed, {}, [&](abc::BodyInstruction& site) {
-    for (std::uint8_t k = 0; k < site.decoded.operand_count; ++k) {
+  if (enter == sites.end() || enter + 1 == sites.end() ||
+      !IsRegister(*(enter + 1), abc::Opcode::kSTA_V8, &promise)) return {};
+  const auto proof = ProveAsyncStateCopies(body, profile, frame, enter - sites.begin(), promise, bytes);
+  if (!proof || std::ranges::none_of(proof->removed, [](auto removed) { return removed != 0; }))
+    return {};
+  std::size_t i = 0;
+  return Rebuild(body, proof->removed, {}, [&](abc::BodyInstruction& site) {
+    while (proof->removed[i]) ++i;
+    const auto operands = proof->operands[i++];
+    for (std::size_t k = 0; k < site.decoded.operand_count; ++k) {
+      if (!(operands & (std::uint8_t{1} << k))) continue;
       auto& operand = site.decoded.operands[k];
-      if (operand.kind != abc::OperandKind::kRegister || operand.raw_bits > std::numeric_limits<std::uint32_t>::max() ||
-          !qualified(abc::RegisterId{static_cast<std::uint32_t>(operand.raw_bits)}))
-        continue;
-      if (operand.access == abc::OperandAccess::kWrite) continue;
-      if (operand.access != abc::OperandAccess::kRead ||
-          (operand.width_bits < 64 && promise.value >> operand.width_bits))
-        return false;
-      operand.raw_bits = promise.value;
+      if (operand.width_bits < std::numeric_limits<std::uint32_t>::digits &&
+          proof->state.value >> operand.width_bits) return false;
+      operand.raw_bits = proof->state.value;
     }
     return true;
   });
@@ -1079,7 +855,12 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
       IsRegister(*(enter_at + 1), abc::Opcode::kSTA_V8, &promise) &&
       std::any_of(enter_at + 2, sites.end(), [&](const auto& site) {
         const auto move = RegisterMove(site, frame.registers);
-        return move && move->second == promise; });
+        if (move && move->second == promise) return true;
+        const auto coroutine = analysis::LiftCoroutineInstruction(site.decoded, frame.registers);
+        const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&coroutine);
+        const auto* state = transfer ? std::get_if<abc::RegisterId>(&transfer->state) : nullptr;
+        return state && *state != promise;
+      });
   const bool waits = std::any_of(sites.begin(), sites.end(), [&](const auto& site) {
     const auto lifted = analysis::LiftCoroutineInstruction(site.decoded, frame.registers);
     const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&lifted);
@@ -1112,7 +893,7 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
         compacted = std::move(tails);
       }
     if (moves)
-      if (auto promise = NormalizePromiseRegisters(compacted ? compacted->body : body, frame)) {
+      if (auto promise = NormalizePromiseRegisters(compacted ? compacted->body : body, profile, frame, bytes - scratch)) {
         if (compacted)
           for (auto& pc : promise->original) {
             const auto& code = compacted->body.instructions;

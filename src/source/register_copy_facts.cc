@@ -1,12 +1,18 @@
 #include "register_copy_facts.h"
 
 #include <algorithm>
+#include <limits>
+#include <map>
 #include <numeric>
 #include <tuple>
 
+#include "abcd/abc/profile_capabilities.h"
+#include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/exception_dispatch.h"
 #include "abcd/analysis/normal_flow.h"
+#include "abcd/analysis/raw_event_graph.h"
 #include "abcd/analysis/register_effect.h"
+#include "abcd/analysis/register_ssa.h"
 #include "abcd/analysis/semantic_ir.h"
 #include "method_timing.h"
 
@@ -173,6 +179,192 @@ class RegisterCopies {
   std::vector<BlockId> pending_;
   bool ready_ = false;
 };
+
+class AsyncStateEffects final : public RawEventExtension, public RawEventSemantics {
+ public:
+  AsyncStateEffects(const abc::MethodBody& body, abc::ProfileId profile,
+                    const abc::FrameLayout& frame)
+      : body_(body), profile_(profile), frame_(frame) {}
+
+  InstructionLift Lift(const abc::BodyInstruction& site) override {
+    MethodTiming::Poll();
+    return LiftSemanticInstruction(site, profile_, frame_.registers, &frame_);
+  }
+  bool Complete() const override { return true; }
+
+  std::optional<RawEventExtensionEffect> Effect(std::size_t i) const override {
+    const auto& site = body_.instructions[i];
+    const auto effect = LiftRegisterEffect(site.decoded, frame_.registers);
+    const auto* known = std::get_if<RegisterEffect>(&effect);
+    if (!known) return {};
+    const auto coroutine = LiftCoroutineInstruction(site.decoded, frame_.registers);
+    const auto* transfer = std::get_if<CoroutineTransfer>(&coroutine);
+    auto registers = *known;
+    if (transfer && transfer->kind == CoroutineTransferKind::kSuspend) {
+      // The interpreter saves the frame before returning to the caller.
+      // SaveFrameToContext stores its accumulator too. The caller's return
+      // value is not an accumulator definition on the resume edge.
+      registers.write.reset();
+    }
+    return RawEventExtensionEffect{registers, std::holds_alternative<CoroutineRead>(coroutine)
+        ? ExceptionalCompletion::kImpossible : ExceptionalCompletion::kMayThrow};
+  }
+
+  bool Resume(std::size_t i) const override {
+    const auto lifted = LiftCoroutineInstruction(body_.instructions[i].decoded, frame_.registers);
+    const auto* transfer = std::get_if<CoroutineTransfer>(&lifted);
+    return transfer && transfer->kind == CoroutineTransferKind::kSuspend;
+  }
+
+ private:
+  const abc::MethodBody& body_;
+  const abc::ProfileId profile_;
+  const abc::FrameLayout& frame_;
+};
+
+// The only tracked origin is a particular successful definition. Ordinary
+// definitions and entry values start the opposite fact. Copies and phi inputs
+// are edges, so a value reached by both origins cannot be renamed. The two
+// facts grow monotonically even when a phi forms a loop with its own copies.
+enum class Origin : std::uint8_t { kUnknown, kAsync, kOrdinary, kMixed };
+constexpr Origin Merge(Origin a, Origin b) {
+  return static_cast<Origin>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
+}
+
+constexpr auto kPhases = RawEventGraph::kPhases;
+constexpr InstructionId Before(std::size_t i) {
+  return {static_cast<std::uint32_t>(i * kPhases)};
+}
+constexpr InstructionId Commit(std::size_t i) {
+  return {Before(i).value + 1};
+}
+
+std::optional<RegisterSsa> AsyncStateSsa(const abc::MethodBody& body, abc::ProfileId profile,
+                                         const abc::FrameLayout& frame, std::size_t bytes) {
+  RawEventArena arena({bytes});
+  RawEventGraph graph(body, arena);
+  const auto dispatch = graph.Select(profile);
+  graph.Allocate();
+  AsyncStateEffects effects(body, profile, frame);
+  graph.Connect(dispatch, profile, frame.registers, &effects, &effects);
+  const auto nodes = graph.Nodes();
+  // A reachable unknown effect must not make a handler disappear or allow an
+  // old register definition to flow through a write that has no VM contract.
+  {
+    std::pmr::vector<std::uint8_t> reached(nodes.size(), 0, arena.Resource());
+    std::pmr::vector<std::uint32_t> pending(arena.Resource());
+    reached[0] = 1;
+    pending.push_back(0);
+    while (!pending.empty()) {
+      MethodTiming::Poll();
+      const auto at = pending.back();
+      pending.pop_back();
+      const auto& node = nodes[at];
+      if (node.unknown) return {};
+      for (std::size_t e = 0; e < node.count; ++e) {
+        const auto target = node.next[e];
+        if (reached[target]) continue;
+        reached[target] = 1;
+        pending.push_back(target);
+      }
+    }
+  }
+  // RegisterSsa consumes a topology with one effect per event. Its ordinary
+  // edge kind carries only successor identity here; RawEventGraph established
+  // both resume and exception semantics, including the fresh catch accumulator.
+  std::pmr::vector<RegisterSite> sites(nodes.size(), arena.Resource());
+  NormalFlow topology;
+  if (nodes.size() > arena.Available() / sizeof(FlowBlock)) throw std::bad_alloc{};
+  topology.blocks.resize(nodes.size());
+  arena.Retain(topology.blocks.capacity() * sizeof(FlowBlock));
+  for (std::uint32_t i = 0; i < nodes.size(); ++i) {
+    MethodTiming::Poll();
+    const auto& node = nodes[i];
+    const auto pc = graph.Pc(i);
+    sites[i] = {pc, node.registers};
+    auto& block = topology.blocks[i];
+    if (node.count > block.successors.size()) return {};
+    block.begin = block.end = pc;
+    block.first_instruction = i;
+    block.instruction_count = 1;
+    block.successor_count = node.count;
+    for (std::size_t e = 0; e < node.count; ++e)
+      block.successors[e] = {{node.next[e]}, FlowEdgeKind::kTaken};
+  }
+  IdfQuota work{arena.RemainingWork()};
+  auto built = RegisterSsa::BuildSites(sites, topology, frame.registers, work, {arena.Available()});
+  MethodTiming::Checkpoint();
+  if (auto* ssa = std::get_if<RegisterSsa>(&built)) return std::move(*ssa);
+  const auto exhausted = std::visit([](const auto& error) {
+    using T = std::decay_t<decltype(error)>;
+    if constexpr (std::is_same_v<T, RegisterUseFailure>)
+      return error.kind == RegisterUseError::kResourceLimit || error.kind == RegisterUseError::kWorkLimit;
+    else if constexpr (std::is_same_v<T, IdfError> || std::is_same_v<T, DominatorError>)
+      return error == T::kResourceLimit || error == T::kWorkLimit;
+    else
+      return std::is_same_v<T, SsaError>;
+  }, built);
+  if (exhausted) throw std::bad_alloc{};
+  return {};
+}
+
+std::pmr::vector<Origin> AsyncOrigins(const abc::MethodBody& body, std::uint32_t registers,
+                                     const RegisterSsa& ssa, SsaValueId seed,
+                                     RawEventArena& arena) {
+  const auto values = ssa.Values();
+  auto resource = arena.Resource();
+  std::pmr::vector<Origin> origins(values.size(), Origin::kUnknown, resource);
+  constexpr auto kNoEdge = std::numeric_limits<std::size_t>::max();
+  struct Edge { std::uint32_t to; std::size_t next; };
+  std::pmr::vector<std::size_t> heads(values.size(), kNoEdge, resource);
+  std::pmr::vector<Edge> edges(resource);
+  std::pmr::vector<std::uint32_t> pending(resource);
+  const auto link = [&](SsaValueId input, std::uint32_t output) {
+    const auto next = heads[input.value];
+    heads[input.value] = edges.size();
+    edges.push_back({output, next});
+  };
+  for (const auto& input : ssa.AllInputs()) {
+    MethodTiming::Poll();
+    link(input.value, input.phi.value);
+  }
+  for (std::uint32_t v = 0; v < values.size(); ++v) {
+    MethodTiming::Poll();
+    const auto& value = values[v];
+    if (std::holds_alternative<PhiValue>(value.origin)) continue;
+    if (v == seed.value) {
+      origins[v] = Origin::kAsync;
+    } else {
+      const auto* write = std::get_if<InstructionValue>(&value.origin);
+      if (write) {
+        const auto index = write->instruction.value / kPhases;
+        if (write->instruction == Commit(index) && RegisterCopy(body.instructions[index], registers)) {
+          const auto reads = ssa.Reads(Before(index));
+          if (reads.size() == 1) {
+            link(reads.front().value, v);
+            continue;
+          }
+        }
+      }
+      origins[v] = Origin::kOrdinary;
+    }
+    pending.push_back(v);
+  }
+  while (!pending.empty()) {
+    MethodTiming::Poll();
+    const auto v = pending.back();
+    pending.pop_back();
+    for (auto e = heads[v]; e != kNoEdge; e = edges[e].next) {
+      MethodTiming::Poll();
+      const auto to = edges[e].to;
+      const auto merged = Merge(origins[v], origins[to]);
+      if (merged == origins[to]) continue;
+      origins[to] = merged;
+      pending.push_back(to);
+    }
+  }
+  return origins;
+}
 }  // namespace
 
 std::vector<std::uint8_t> ProveRedundantRegisterCopies(
@@ -233,5 +425,128 @@ std::vector<std::uint8_t> ProveRedundantRegisterCopies(
   RegisterCopies copies(static_cast<std::uint32_t>(slots.size()), *flow, transfers, dense(registers), storage);
   if (!copies.Prove(selected, redundant)) return {};
   return redundant;
+}
+
+std::optional<AsyncStateCopies> ProveAsyncStateCopies(
+    const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame,
+    std::size_t enter, abc::RegisterId state, std::size_t bytes) {
+  if (!abc::HasPinnedRuntimeSemantics(profile) ||
+      enter >= body.instructions.size() || body.instructions.size() - enter <= 1)
+    return {};
+  try {
+    const auto ssa = AsyncStateSsa(body, profile, frame, bytes);
+    if (!ssa) return {};
+    const auto seed = ssa->Write(Commit(enter));
+    const auto store = ssa->Write(Commit(enter + 1));
+    if (!seed || !store) return {};
+    RawEventArena arena({bytes});
+    arena.Retain(ssa->AllocatedBytes());
+    const auto origins = AsyncOrigins(body, frame.registers, *ssa, *seed, arena);
+    if (origins[store->value] != Origin::kAsync) return {};
+
+    AsyncStateCopies result;
+    const auto size = body.instructions.size();
+    if (size > arena.Available() / 2) throw std::bad_alloc{};
+    result.removed.resize(size);
+    result.operands.resize(size);
+    arena.Retain(result.removed.capacity() + result.operands.capacity());
+
+    // A pivot must be a local reserved for the async state throughout the
+    // method. A physical register may carry ordinary values at other sites;
+    // those writes and reads stay in the body and disqualify only that pivot.
+    struct Candidate { bool written = false; bool ordinary = false; };
+    std::pmr::map<abc::RegisterId, Candidate> candidates(arena.Resource());
+    const auto values = ssa->Values();
+    for (std::size_t v = 0; v < values.size(); ++v) {
+      MethodTiming::Poll();
+      const auto& value = values[v];
+      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+      const auto* definition = std::get_if<InstructionValue>(&value.origin);
+      if (!reg || !definition) continue;
+      if (reg->value < frame.locals) {
+        auto& candidate = candidates[*reg];
+        candidate.written |= origins[v] == Origin::kAsync;
+        candidate.ordinary |= origins[v] != Origin::kAsync;
+      }
+      const auto i = definition->instruction.value / kPhases;
+      if (i == enter + 1 || origins[v] != Origin::kAsync) continue;
+      // AsyncOrigins permits only the seed and pure copies to define an
+      // instruction value with this identity. The seed writes the accumulator.
+      result.removed[i] = 1;
+    }
+    std::pmr::vector<std::uint8_t> demanded(values.size(), 0, arena.Resource());
+    std::pmr::vector<SsaValueId> pending(arena.Resource());
+    const auto demand = [&](SsaValueId id) {
+      if (!demanded[id.value]) {
+        demanded[id.value] = 1;
+        pending.push_back(id);
+      }
+    };
+    for (const auto& read : ssa->AllReads()) {
+      MethodTiming::Poll();
+      const auto i = read.instruction.value / kPhases;
+      const auto& value = values[read.value.value];
+      const auto origin = origins[read.value.value];
+      if (origin == Origin::kMixed) return {};
+      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+      if (!reg) {
+        if (origin == Origin::kAsync && !result.removed[i]) demand(read.value);
+        continue;
+      }
+      if (origin != Origin::kAsync) {
+        if (const auto at = candidates.find(*reg); at != candidates.end())
+          at->second.ordinary = true;
+        continue;
+      }
+      if (result.removed[i]) continue;
+      const auto& site = body.instructions[i];
+      const auto lifted = LiftRegisterEffect(site.decoded, frame.registers);
+      const auto* effect = std::get_if<RegisterEffect>(&lifted);
+      if (!effect || (effect->range && read.ordinal >= effect->read_count)) return {};
+      std::uint8_t selected = 0;
+      for (std::size_t k = 0; k < site.decoded.operand_count; ++k) {
+        const auto& operand = site.decoded.operands[k];
+        if (operand.kind != abc::OperandKind::kRegister || operand.raw_bits != reg->value ||
+            operand.access == abc::OperandAccess::kWrite) continue;
+        if (operand.access != abc::OperandAccess::kRead) return {};
+        selected |= std::uint8_t{1} << k;
+      }
+      if (!selected) return {};
+      result.operands[i] |= selected;
+    }
+    // Retained accumulator observations still need their value, including
+    // resume/mode reads. A state load used solely to feed removed stores has
+    // no remaining consumers; phi edges preserve demand on each origin.
+    while (!pending.empty()) {
+      MethodTiming::Poll();
+      const auto id = pending.back();
+      pending.pop_back();
+      for (const auto& input : ssa->Inputs(id)) demand(input.value);
+    }
+    for (std::size_t v = 0; v < values.size(); ++v) {
+      MethodTiming::Poll();
+      if (v == seed->value || demanded[v] || origins[v] != Origin::kAsync ||
+          !std::holds_alternative<Accumulator>(values[v].slot)) continue;
+      const auto* definition = std::get_if<InstructionValue>(&values[v].origin);
+      if (!definition) continue;
+      result.removed[definition->instruction.value / kPhases] = 1;
+    }
+    const auto qualified = [](const auto& entry) {
+      const auto& candidate = entry.second;
+      return candidate.written && !candidate.ordinary;
+    };
+    auto pivot = candidates.find(state);
+    if (pivot == candidates.end() || !qualified(*pivot))
+      pivot = std::ranges::find_if(candidates, qualified);
+    if (pivot == candidates.end()) return {};
+    result.state = pivot->first;
+    // The caller established the entry's single encoded register write.
+    result.operands[enter + 1] = 1;
+    return result;
+  } catch (const RawEventFailure& error) {
+    if (error.kind == RawEventError::kResourceLimit ||
+        error.kind == RawEventError::kWorkLimit) throw std::bad_alloc{};
+    return {};
+  }
 }
 }  // namespace abcd::source

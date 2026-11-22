@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_REGISTER_COPY_FACTS_H_
 
 #include "abcd/abc/method_body.h"
+#include "abcd/abc/frame_layout.h"
 
 namespace abcd::source {
 // A selected scalar copy is redundant when its locations hold the same VM
@@ -10,6 +11,17 @@ namespace abcd::source {
 [[nodiscard]] std::vector<std::uint8_t> ProveRedundantRegisterCopies(
     const abc::MethodBody&, abc::ProfileId, std::uint32_t registers,
     std::span<const std::uint8_t> selected, std::size_t bytes);
+
+struct AsyncStateCopies {
+  abc::RegisterId state;
+  std::vector<std::uint8_t> removed;
+  // Bits index the encoded operands proved to read the initial async state,
+  // or to establish its initial store. Ordinary uses of reused slots remain.
+  std::vector<std::uint8_t> operands;
+};
+[[nodiscard]] std::optional<AsyncStateCopies> ProveAsyncStateCopies(
+    const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&,
+    std::size_t enter, abc::RegisterId state, std::size_t bytes);
 }  // namespace abcd::source
 
 #endif  // ABCD_SOURCE_REGISTER_COPY_FACTS_H_

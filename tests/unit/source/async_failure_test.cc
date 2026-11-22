@@ -236,6 +236,65 @@ void DetachedAwaitRejections(std::size_t count, std::size_t forwarders,
   for (const auto hop : hops)
     test::Check(std::ranges::binary_search(origins, abc::CodeOffset{hop}) == shared);
 }
+
+enum class AsyncCopyPath { kJoin, kLoop, kMixedValue, kThrowBeforeCopy };
+void AsyncCopyPaths(AsyncCopyPath path) {
+  using Op = abc::Opcode;
+  const auto op = [](Op code) { return static_cast<std::uint8_t>(code); };
+  std::vector<std::uint8_t> code{op(Op::kASYNCFUNCTIONENTER), op(Op::kSTA_V8), 0};
+  const auto protected_begin = static_cast<std::uint32_t>(code.size());
+  const auto call = [&] {
+    code.insert(code.end(), {op(Op::kLDA_V8), 5, op(Op::kCALLARG0_IMM8), 0});
+  };
+  const auto copy = [&] {
+    code.insert(code.end(), {op(Op::kLDA_V8), 0, op(Op::kSTA_V8), 1});
+  };
+  if (path == AsyncCopyPath::kThrowBeforeCopy) call();
+  const auto loop = code.size();
+  code.insert(code.end(), {op(Op::kLDA_V8), 4, op(Op::kJEQZ_IMM8), 0});
+  const auto left = code.size() - 2;
+  copy();
+  code.insert(code.end(), {op(Op::kJMP_IMM8), 0});
+  const auto jump = code.size() - 2;
+  code[left + 1] = static_cast<std::uint8_t>(code.size() - left);
+  if (path == AsyncCopyPath::kMixedValue)
+    code.insert(code.end(), {op(Op::kLDNULL), op(Op::kSTA_V8), 1});
+  else
+    copy();
+  code[jump + 1] = static_cast<std::uint8_t>(code.size() - jump);
+  if (path == AsyncCopyPath::kLoop) {
+    code.insert(code.end(), {op(Op::kLDA_V8), 4, op(Op::kJEQZ_IMM8), 0});
+    code.back() = static_cast<std::uint8_t>(loop - (code.size() - 2));
+  }
+  call();
+  code.insert(code.end(), {op(Op::kASYNCFUNCTIONRESOLVE_V8), 1, op(Op::kRETURN)});
+  const auto handler = static_cast<std::uint32_t>(code.size());
+  code.insert(code.end(), {op(Op::kSTA_V8), 3, op(Op::kLDA_V8), 3,
+                           op(Op::kASYNCFUNCTIONREJECT_V8), 1, op(Op::kRETURN)});
+  auto body = test::Body(code);
+  body.tries.emplace_back(abc::TryRegion{{protected_begin}, handler - protected_begin, 0, 1});
+  body.handlers.emplace_back(abc::CatchHandler{{}, {handler},
+      static_cast<std::uint32_t>(code.size() - handler)});
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(6, 1, {}));
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  const auto proof = ProveAsyncStateCopies(body, profile, frame, 0, {0},
+                                           SemanticBudget{}.bytes);
+  const bool accepted = path == AsyncCopyPath::kJoin || path == AsyncCopyPath::kLoop;
+  test::Check(proof.has_value() == accepted);
+  const auto normalized = ProveAsyncCompletion(body, frame, SemanticBudget{}.bytes,
+      nullptr, nullptr, profile, ResourceFailureScope::kExcluded);
+  test::Check(std::holds_alternative<abc::MethodBody>(normalized) == accepted);
+  if (proof) {
+    test::Check(proof->state == abc::RegisterId{0});
+    for (std::size_t i = 0; i < body.instructions.size(); ++i) {
+      const auto& site = body.instructions[i].decoded;
+      if (site.opcode == Op::kASYNCFUNCTIONREJECT_V8 || site.opcode == Op::kASYNCFUNCTIONRESOLVE_V8)
+        test::Check(proof->operands[i] == 1);
+      if (site.opcode == Op::kSTA_V8 && site.operands[0].raw_bits == 1)
+        test::Check(proof->removed[i] == 1);
+    }
+  }
+}
 void RegisterCopiesAtCatch() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -296,6 +355,9 @@ int main() {
                            RejectionRoute::kDifferentCatch, RejectionRoute::kLiveAccumulator})
     DetachedAwaitRejections(1, 2, route);
   RegisterCopiesAtCatch();
+  for (const auto path : {AsyncCopyPath::kJoin, AsyncCopyPath::kLoop, AsyncCopyPath::kMixedValue,
+                         AsyncCopyPath::kThrowBeforeCopy})
+    AsyncCopyPaths(path);
   // A real refused relocation must retain its semantic leaf through the file,
   // family and CLI envelopes; resource leaves keep the file-level convention.
   const auto relocation_body = Body();
