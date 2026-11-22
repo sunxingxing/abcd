@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [structure, compiler] = process.argv.slice(2);
+const root = mkdtempSync(join(tmpdir(), 'abcd-forwarded-snapshot-'));
+const loop = 'for (const item of iterable) { if (!choose(item)) continue; return item; }';
+const forwarding = 'try { result = before(result); after(result); } catch (error) { throw error; }';
+const iteration = `try { ${loop} } catch (error) { after(error); }`;
+const bodies = {
+  sequential: `${forwarding} ${iteration} after(result);`,
+  disjoint: `if (choose(result)) { ${iteration} } else { ${forwarding} }`,
+  nested: `${forwarding} try { ${loop} } catch (error) { throw error; }`,
+};
+
+function trace(assess, selected, failure) {
+  const events = [];
+  const exception = {};
+  const call = (name, input) => {
+    events.push([name, input === exception ? 'same exception' : input]);
+    if (name === failure) throw exception;
+  };
+  const iterable = {[Symbol.iterator]() {
+    call('acquire');
+    let index = 0;
+    const iterator = {
+      get next() {
+        call('read next');
+        return function () {
+          assert.equal(this, iterator);
+          call(`step ${index}`);
+          const item = ++index;
+          return {get done() { call(`done ${item}`); return item > 2; },
+            get value() { call(`value ${item}`); return item; }};
+        };
+      },
+      get return() {
+        call('read return');
+        return function () {
+          assert.equal(this, iterator);
+          call('close');
+          return {};
+        };
+      },
+    };
+    return iterator;
+  }};
+  try {
+    const result = assess(iterable, input => { call('before', input); return 'saved'; },
+      input => { call(`choose ${input}`); return input === selected; },
+      input => call(input === exception ? 'after exception' : 'after value', input));
+    return {events, result: result === exception ? 'same exception' : result};
+  } catch (error) {
+    assert.equal(error, exception);
+    return {events, threw: true};
+  }
+}
+
+let comparisons = 0;
+try {
+  for (const [name, body] of Object.entries(bodies)) {
+    for (const observation of ['result', 'error']) {
+      const code = `export function assess(iterable, before, choose, after) {
+        let result = null;
+        try { ${body} } catch (error) { return ${observation}; }
+        return result;
+      }`;
+      const expected = (await import('data:text/javascript,' + encodeURIComponent(code))).assess;
+      const input = join(root, `${name}-${observation}.js`);
+      writeFileSync(input, code);
+      for (const level of [0, 2]) {
+        const label = `${name}-${observation}-O${level}`;
+        const out = join(root, label);
+        const abc = out + '.abc';
+        execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+          `--opt-level=${level}`, `--output=${abc}`, input]);
+        execFileSync(structure, [abc, out, '--value-source']);
+        const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+        const record = manifest.records.find(entry => entry.source_status !== 2);
+        assert.ok(record.source_complete, `${label} ${JSON.stringify(record.source_failure)}`);
+        const {assess} = await import(pathToFileURL(join(out, record.source)));
+        for (const selected of [null, 1, 2, 3])
+          for (const failure of [undefined, 'before', 'after value', 'after exception', 'choose null',
+            'acquire', 'read next', 'step 0', 'step 1', 'done 1', 'value 1', 'read return', 'close']) {
+            assert.deepEqual(trace(assess, selected, failure), trace(expected, selected, failure), label);
+            ++comparisons;
+          }
+      }
+    }
+  }
+  console.log(`${comparisons} O0/O2 forwarded exception comparisons`);
+} finally {
+  rmSync(root, {recursive: true, force: true});
+}
