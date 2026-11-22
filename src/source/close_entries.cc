@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
 namespace abcd::source {
 namespace {
@@ -792,6 +793,34 @@ class Derivation {
       incoming={n,0};n=next;
     }
   }
+  PendingCompletion OnEntry(PendingCompletion pending, CompletionEdge edge) {
+    const auto* payload = std::get_if<SsaValueId>(&pending.payload);
+    if (!payload) return pending;
+    const auto target = Node(edge.source).successors[edge.successor].target;
+    const auto* phi = std::get_if<PhiValue>(&in_.ssa.Values()[payload->value].origin);
+    if (!phi || phi->block.value != target.value) return pending;
+
+    // The completion uses the destination phi AFTER the entry; its selected
+    // operand exists on the incoming edge. Keep different incoming returns
+    // distinct even when they share all of their close and return bytecode.
+    // RegisterSsa publishes inputs in (phi, source, successor) order.
+    const auto inputs = in_.ssa.AllInputs();
+    const auto key = std::tuple{*payload, BlockId{edge.source.value}, edge.successor};
+    const auto selected = std::lower_bound(inputs.begin(), inputs.end(), key,
+        [&](const PhiInput& arm, const auto& wanted) {
+          q_.Step();
+          if (arm.phi != std::get<0>(wanted)) return arm.phi < std::get<0>(wanted);
+          const auto* from = std::get_if<SsaEdge>(&arm.edge);
+          return !from || std::tuple{from->source, from->successor} <
+              std::tuple{std::get<1>(wanted), std::get<2>(wanted)};
+        });
+    const auto* source = selected != inputs.end() && selected->phi == *payload
+        ? std::get_if<SsaEdge>(&selected->edge) : nullptr;
+    q_.Require(source && source->source.value == edge.source.value && source->successor == edge.successor,
+        CloseEntryError::kPayload, edge.source);
+    pending.payload = Canonical(selected->value);
+    return pending;
+  }
   void Exits(DerivedClose& close,TryId internal) {
     const auto stamp=Stamp();
     std::pmr::vector<ExceptionNodeId> queue(&q_.memory);
@@ -952,7 +981,7 @@ class Derivation {
         if(!dom_.nodes[edge.source.value].begin)continue;
         q_.Require(Node(edge.source).successors[edge.successor].kind!=ExceptionArcKind::kException &&
             Dominates(success,edge.source),CloseEntryError::kExternalEntry,edge.source);
-        close.entries.push_back({{edge,pending.pending},pending.origin,{},pending.transfer});
+        close.entries.push_back({{edge,OnEntry(pending.pending,edge)},pending.origin,{},pending.transfer});
       }
     }
     q_.Require(!close.entries.empty(),CloseEntryError::kExternalEntry,guard.first);

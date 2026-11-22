@@ -33,12 +33,53 @@ const variants = {
     }
     return [result, previous];
   }`,
+  returnNullish: `export function select(values, check) {
+    for (const item of values) {
+      if (check(item)) return item.value ?? '';
+    }
+    return '';
+  }`,
+  returnConditional: `export function select(values, check) {
+    for (const item of values) {
+      if (check(item)) return item.flag ? item.left : item.right;
+    }
+    return 0;
+  }`,
+  returnOptional: `export function select(values, check) {
+    for (const item of values) {
+      if (check(item)) return item.value?.field ?? '';
+    }
+    return '';
+  }`,
+  returnThroughCatch: `export function select(values, check) {
+    try {
+      for (const item of values) {
+        if (check(item)) return item.flag ? item.left : item.right;
+      }
+    } catch (failure) { return failure; }
+    return 0;
+  }`,
 };
 
-function trace(select, items, selectAt, failAt, outcome) {
+function trace(select, length, selectAt, failAt, outcome) {
   const events = [];
   const bodyError = new RangeError('body');
   const closeError = new URIError('close');
+  const right = {};
+  const left = {get field() { events.push('get field'); return right; }};
+  const items = Array.from({length}, (_, index) => ({
+    get value() {
+      events.push('get value');
+      return [left, null, undefined][index];
+    },
+    get flag() { events.push('get flag'); return index !== 1; },
+    get left() {
+      events.push('get left');
+      if (index === 2) throw bodyError;
+      return left;
+    },
+    get right() { events.push('get right'); return right; },
+  }));
   const values = {[Symbol.iterator]() {
     events.push('acquire');
     let at = 0;
@@ -61,7 +102,15 @@ function trace(select, items, selectAt, failAt, outcome) {
     }});
     return iterator;
   }};
-  const identify = value => typeof value === 'object' ? items.indexOf(value) + 10 : value;
+  const identify = value => {
+    if (items.includes(value)) return items.indexOf(value) + 10;
+    if (value === left) return ['object', 'left'];
+    if (value === right) return ['object', 'right'];
+    if (value === bodyError) return ['error', 'body'];
+    if (value === closeError) return ['error', 'close'];
+    if (value instanceof Error) return ['error', value.name];
+    return value;
+  };
   try {
     let calls = 0;
     const result = select(values, (item, iteration) => {
@@ -69,7 +118,7 @@ function trace(select, items, selectAt, failAt, outcome) {
       if (++calls === failAt) throw bodyError;
       return selectAt === identify(item) - 10;
     });
-    events.push(['result', ...result.map(identify)]);
+    events.push(['result', Array.isArray(result) ? result.map(identify) : identify(result)]);
   } catch (error) {
     events.push(['throw', error.name, error === bodyError, error === closeError]);
   }
@@ -90,15 +139,14 @@ try {
       execFileSync(engine, [abc, output, '--value-source']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(item => item.source_status !== 2);
-      assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
+      assert.ok(record?.source_complete, `${name}/O${optimization} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).select;
-      const items = [{}, {}, {}];
-      for (const values of [[], items.slice(0, 1), items])
+      for (const length of [0, 1, 3])
         for (const at of [-1, 0, 1, 2])
           for (const fail of [0, 1, 2, 3])
             for (const outcome of ['object', 'missing', 'null', 'primitive', 'getter throws', 'call throws']) {
-              assert.deepEqual(trace(actual, values, at, fail, outcome), trace(expected, values, at, fail, outcome),
-                `${name}/O${optimization}/${values.length}/${at}/${fail}/${outcome}`);
+              assert.deepEqual(trace(actual, length, at, fail, outcome), trace(expected, length, at, fail, outcome),
+                `${name}/O${optimization}/${length}/${at}/${fail}/${outcome}`);
               cases++;
             }
     }
