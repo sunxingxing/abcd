@@ -3,6 +3,7 @@
 #include <stdexcept>
 
 #include "abcd/source/module_enclosure.h"
+#include "class_family_inputs.h"
 #include "class_inner_scope.h"
 #include "class_self_deferred.h"
 #include "class_self_resource.h"
@@ -80,96 +81,20 @@ std::vector<ClassSelfFamilyInput> Families(const ClassSelfDeferred& p,
 
 DescendantClasses PlaceInitializerClasses(ClassSelfDeferred& p,
     std::span<const ClassSelfFamilyInput> families, FunctionOwnerId first, Quota& q) {
-  struct Placement {
-    std::optional<FunctionOwnerId> first;
-    std::uint64_t next = 0;
-    DescendantClasses classes;
-    bool inherits_name = false;
-  };
-  std::vector<Placement> placements;
-  q.Reserve(placements, families.size());
-  placements.resize(families.size());
+  std::vector<std::optional<FunctionOwnerId>> starts;
+  const auto direct = p.members.bodies.size() + 1;
+  q.Reserve(starts, direct);
+  starts.resize(direct);
+  starts.front() = first;
+  std::vector<std::uint8_t> inner;
+  q.Reserve(inner, families.size());
+  inner.resize(families.size());
   for (const auto& requirement : p.scope.Evidence().requirements) {
     q.Step();
     if (requirement.kind == ClassSelfRequirementKind::kClassInner)
-      placements[requirement.owner.family].inherits_name = true;
+      inner[requirement.owner.family] = 1;
   }
-  const auto place = [&](std::size_t family, std::uint64_t begin) {
-    const auto count = p.nested.owner_counts[family];
-    q.Require(begin <= UINT32_MAX && count <= std::uint64_t{UINT32_MAX} + 1 - begin,
-              Error::kResourceLimit);
-    const auto own = families[family].family.members.size();
-    q.Require(own && own <= count, Error::kScope);
-    auto& entry = placements[family];
-    entry.first = FunctionOwnerId{static_cast<std::uint32_t>(begin)};
-    entry.next = begin + own;
-    entry.classes.owner_end = begin + count;
-  };
-  q.Require(p.nested.owner_counts.size() == families.size(), Error::kScope);
-  place(0, first.value);
-  const auto direct = p.members.bodies.size() + 1;
-  for (std::size_t child = direct; child < families.size(); ++child) {
-    q.Step();
-    const auto& parent = families[child].parent;
-    q.Require(parent && parent->family < child, Error::kScope);
-    auto& enclosing = placements[parent->family];
-    if (!enclosing.first) continue;
-    place(child, enclosing.next);
-    enclosing.next = placements[child].classes.owner_end;
-    q.Require(enclosing.next <= enclosing.classes.owner_end, Error::kScope);
-  }
-
-  // The sizing pass uses original families, and the attachment pass works
-  // from leaves to roots. No completed subtree is searched for its owners.
-  for (auto it = p.nested.creators.rbegin(); it != p.nested.creators.rend(); ++it) {
-    q.Step();
-    auto& creator = *it;
-    const auto [family, member] = creator.Key();
-    q.Require(family < placements.size(), Error::kScope);
-    auto& enclosing = placements[family];
-    if (!enclosing.first) continue;
-    auto& plan = creator.Plan();
-    plan.occurrence.first_owner = *enclosing.first;
-    plan.enclosing_owner_check = true;
-    auto child = creator.FirstRoot();
-    for (auto& task : plan.tasks) {
-      q.Step();
-      q.Require(task.preparation && !task.initializer && child < placements.size() &&
-                    placements[child].first, Error::kScope);
-      const auto begin = placements[child].first->value;
-      auto next = std::uint64_t{begin};
-      for (auto& body : task.preparation->bodies) {
-        q.Step();
-        q.Require(child >= direct && child < placements.size() && placements[child].first &&
-                      placements[child].first->value == next, Error::kScope);
-        const auto& original = families[child];
-        auto* prepared = std::get_if<FamilyPreparation>(&body);
-        q.Require(prepared && &prepared->Input() == &original.family && original.parent &&
-                      original.parent->family == family && original.parent->member == member &&
-                      original.parent->owner == task.operation, Error::kScope);
-        auto& entry = placements[child];
-        q.Require(entry.next == entry.classes.owner_end && child <= UINT32_MAX, Error::kScope);
-        next = entry.classes.owner_end;
-        const auto inherited = entry.inherits_name ? std::optional{static_cast<std::uint32_t>(child)}
-                                                  : std::nullopt;
-        const auto cost = q.Take<FamilyCellCost>(prepared->PlaceClassOwners(*entry.first,
-            std::move(entry.classes), inherited, q.left), Error::kScope);
-        q.Admit(cost.allocated_bytes);
-        q.Step(cost.work);
-        ++child;
-      }
-      task.owners = ClassOwnerRange{begin, next};
-      task.preparation->next_owner = next;
-    }
-    auto& plans = enclosing.classes.creators;
-    if (plans.empty()) {
-      const auto count = families[family].family.members.size();
-      q.Reserve(plans, count);
-      plans.resize(count);
-    }
-    q.Require(member < plans.size() && !plans[member], Error::kScope);
-    plans[member].emplace(std::move(plan));
-  }
+  auto placements = PlaceNestedClassOwners(families, p.nested, starts, inner, q.left, q.failure);
   auto& root = placements.front();
   q.Require(root.next == root.classes.owner_end, Error::kScope);
   return std::move(root.classes);
