@@ -180,7 +180,7 @@ bool RefineNamedTdz(analysis::ExceptionFlow& flow, const analysis::ExceptionSsa&
 // grants and must never be mistaken for retained storage.
 void RetainCloseSummary(PhaseBudget& quota,const CloseCompletionSummary& summary) {
   const auto retain=[&](const auto& v){quota.Admit(v.capacity(),sizeof(typename std::decay_t<decltype(v)>::value_type));};
-  retain(summary.entries);retain(summary.regions);retain(summary.iterations);
+  retain(summary.entries);retain(summary.regions);retain(summary.iterations);retain(summary.mixed_advances);
   for(const auto& region:summary.regions) {
     quota.Step();retain(region.members);retain(region.edges);
     if(region.outcomes) {
@@ -702,6 +702,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     auto regions=std::get<ExceptionPlan>(std::move(planned_regions));
     quota.Admit(regions.allocated_bytes); quota.Step(regions.work);
     std::optional<VerifiedProtocolRegionOwnership> protocols;
+    struct MixedAdvanceContext {
+      MixedIteratorAdvance advance;
+      std::vector<IteratorRegionCandidate> regions;
+    };
+    std::optional<MixedAdvanceContext> mixed_advance;
     bool acquisition=false;
     if(binding && ExternalExceptionNoHole(context.Identity().contract)==ExternalExceptionPolicy::kNoHoleV1) {
       for(const auto& op:imported.graph.ops) {
@@ -722,17 +727,22 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         auto analyzed=AnalyzeCloseCompletion(body,binding->header.profile,imported.graph,input,regions,*keys,*scan,
             quota.Remaining(),context.Identity().contract);
         if(auto* summary=std::get_if<CloseCompletionSummary>(&analyzed)) {
-          RetainCloseSummary(quota,*summary);quota.Step(summary->work);
-          auto sealed=VerifyProtocolRegionOwnership(body,binding->header.profile,imported.graph,input,regions,
-              std::move(*keys),std::move(*scan),std::move(*summary),quota.Remaining(),context.Identity().contract);
-          if (auto* owner = std::get_if<VerifiedProtocolRegionOwnership>(&sealed)) {
-            quota.Step(owner->VerificationWork());
-            owner->prepared_ = true;
-            protocols.emplace(std::move(*owner));
+          quota.Step(summary->work);
+          if(!summary->mixed_advances.empty()) {
+            mixed_advance.emplace(summary->mixed_advances.front(),std::move(scan->regions));
+          } else {
+            RetainCloseSummary(quota,*summary);
+            auto sealed=VerifyProtocolRegionOwnership(body,binding->header.profile,imported.graph,input,regions,
+                std::move(*keys),std::move(*scan),std::move(*summary),quota.Remaining(),context.Identity().contract);
+            if (auto* owner = std::get_if<VerifiedProtocolRegionOwnership>(&sealed)) {
+              quota.Step(owner->VerificationWork());
+              owner->prepared_ = true;
+              protocols.emplace(std::move(*owner));
+            }
+            else if(const auto& failure=std::get<CloseCompletionFailure>(sealed);
+                failure.kind==CloseCompletionError::kResourceLimit || failure.kind==CloseCompletionError::kWorkLimit)
+              return PhaseError(failure,Error::kControl);
           }
-          else if(const auto& failure=std::get<CloseCompletionFailure>(sealed);
-              failure.kind==CloseCompletionError::kResourceLimit || failure.kind==CloseCompletionError::kWorkLimit)
-            return PhaseError(failure,Error::kControl);
         } else if(const auto& failure=std::get<CloseCompletionFailure>(analyzed);
             failure.kind==CloseCompletionError::kResourceLimit || failure.kind==CloseCompletionError::kWorkLimit)
           return PhaseError(failure,Error::kControl);
@@ -743,15 +753,6 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     if(const auto* refused=std::get_if<ExceptionControlRegionFailure>(&controlled);
         refused && refused->kind==ExceptionControlError::kMultipleExits && acquisition && binding) {
       const auto original=*refused;
-      if(!completion_retry && !values.GuardedPayloads()) {
-        // The old input proof permits internal Hole transport. A user catch
-        // outside an inlined close needs the existing guarded payload proof
-        // before values are imported. Restart under the remaining grant;
-        // every legacy owner stays live and charged until the retry returns.
-        return Build(context,body,quota.Remaining(),binding,capture_mode,writes,awaits,
-            source_pcs,yields,initialized_modules,entry_modules,patterns,&original,
-            retained_bytes+quota.Bytes(),retained_work+quota.Work(),carry);
-      }
       if(completion_retry && (completion_retry->region!=original.region || completion_retry->exits!=original.exits)) {
         auto failed=PhasedControlFailure{Error::kControl,*completion_retry,context.Target(),{},{},input_gap};
         failed.completion_ports_failure=CompletionPortFailure{CompletionPortError::kCorrespondence};return failed;
@@ -772,6 +773,23 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         }
         result.completion_ports_failure=std::move(failure);return result;
       };
+      if(mixed_advance && std::ranges::any_of(mixed_advance->regions,[&](const auto& region) {
+        quota.Step();return region.protocol==mixed_advance->advance.protocol &&
+            region.region==original.region && region.role==IteratorRegionRole::kReturnProtection;
+      })) {
+        // Ordinary control found the same raw close scope. Guarded payload
+        // refinement cannot make its mutable invocation a cached next call.
+        return stop({CompletionPortError::kPriority,{},{},NativeCloseAdvanceFailure(mixed_advance->advance)});
+      }
+      if(!completion_retry && !values.GuardedPayloads()) {
+        // The old input proof permits internal Hole transport. A user catch
+        // outside an inlined close needs the existing guarded payload proof
+        // before values are imported. Restart under the remaining grant;
+        // every legacy owner stays live and charged until the retry returns.
+        return Build(context,body,quota.Remaining(),binding,capture_mode,writes,awaits,
+            source_pcs,yields,initialized_modules,entry_modules,patterns,&original,
+            retained_bytes+quota.Bytes(),retained_work+quota.Work(),carry);
+      }
       // Legacy sealing consumes its candidate buffers. Retry discovery is
       // charged separately while the immutable legacy input owners stay live.
       auto resolved=ResolveIteratorKeys({binding->file,binding->header,binding->index},context.Target(),imported.graph,quota.Remaining());

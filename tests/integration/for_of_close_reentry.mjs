@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {checkReentry} from './for_of_close_reentry_oracle.mjs';
 
-const [structure, compiler, disassembler] = process.argv.slice(2);
+const [structure, compiler, disassembler, completionProbe] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-close-reentry-'));
 const cases = [
   {name: 'inner-return', body: 'try { if (choose(x)) return saved; } catch (error) { report(x, error); }'},
@@ -65,6 +65,45 @@ try {
       assert.equal(gap.causes.at(-1).value, 11, label);  // kAdvanceIdentity
       assert.equal(gap.protocol_location.pc, gap.pc, label);
       assert.notEqual(gap.exception_region.body_pc, gap.pc, label);
+      if (completionProbe && name === 'inner-return') {
+        const raw = execFileSync(completionProbe, [abc, String(gap.method), '--mixed-advance'], {encoding: 'utf8'});
+        assert.match(raw, new RegExp(`verified mixed advance pc=${gap.pc}\\b`), label);
+        const performance = spawnSync(structure, [abc, output + '-performance', '--value-source',
+          '--performance-method', String(gap.method)], {encoding: 'utf8'});
+        assert.equal(performance.status, 0, label);
+        const receipt = performance.stderr.trim().split('\n').map(line => JSON.parse(line))
+          .find(row => row.method_performance === gap.method);
+        assert.ok(receipt, label);
+        assert.equal(receipt.source_status, 'incomplete', label);
+        assert.equal(receipt.samples.filter(sample => sample.phase === 'close_solve').length, 1, label);
+      }
+    }
+  }
+  if (completionProbe) {
+    for (const count of [2, 3]) {
+      const loops = ['a', 'b', 'a'].slice(0, count).map(iterable =>
+        `for (const x of ${iterable}) { ${cases[0].body} }`).join('\n');
+      const input = join(directory, `sibling-iterators-${count}.js`);
+      writeFileSync(input, `export class Example {
+        static run(a, b, choose, report, saved) { ${loops} return null; }
+        static intact(value) { return value + 1; }
+      }`);
+      for (const level of [0, 2]) {
+        const output = join(directory, `sibling-iterators-${count}-O${level}`);
+        const abc = output + '.abc';
+        execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+          '--target-api-version=18', `--opt-level=${level}`, `--output=${abc}`, input]);
+        execFileSync(structure, [abc, output, '--value-source']);
+        const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+        const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+        const label = `sibling-iterators-${count} O${level}`;
+        assert.equal(record.source_omitted_members?.length, 1, label);
+        const [gap] = record.source_omitted_members;
+        const raw = execFileSync(completionProbe, [abc, String(gap.method), '--mixed-advance'], {encoding: 'utf8'});
+        const pcs = [...raw.matchAll(/verified mixed advance pc=(\d+)/g)].map(match => Number(match[1]));
+        assert.equal(new Set(pcs).size, count, label);
+        assert.ok(pcs.includes(gap.pc), label);
+      }
     }
   }
 } finally {

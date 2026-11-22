@@ -19,6 +19,16 @@ struct CloseEntryFailure {
   // occurrence is evidence for a source representation gap, not a step proof.
   std::optional<IteratorOccurrence> advance;
 };
+// Original invocation operands for a step whose cached callee can be
+// replaced by a close read. The origin facts do not rewrite either operand.
+struct MixedIteratorAdvance {
+  IteratorProtocolId protocol;
+  analysis::OpId cached_next;
+  IteratorOccurrence call;
+  analysis::ValueId callee, receiver;
+  bool operator==(const MixedIteratorAdvance&) const = default;
+};
+[[nodiscard]] CloseEntryFailure NativeAdvanceFailure(const MixedIteratorAdvance&);
 struct DerivedCloseEntry {
   analysis::CompletionEntry entry;
   // The original return/jump, or the actual throwing operation. A pending
@@ -68,6 +78,7 @@ struct CloseEntries {
   // its exclusive grant is observed in full, never silently undercounted.
   std::size_t peak_bytes = 0;
   std::uint64_t work = 0;
+  std::vector<MixedIteratorAdvance> mixed_advances;
 };
 // Standalone, synchronous and original-input only. There are NO caller-supplied
 // arrivals or completions. Revalidates the candidate scan and immutable import,

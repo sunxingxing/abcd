@@ -220,6 +220,30 @@ int main(int argc,char**argv) {
       std::cout<<"protocol-control units="<<control.units.size()<<" loops="<<control.skeleton.loops.size()<<'\n';return 0;
     }
     const auto& summary=std::get<CloseCompletionSummary>(result);
+    if(argc>3 && std::string_view(argv[3])=="--mixed-advance") {
+      test::Check(!summary.mixed_advances.empty());
+      Take<std::uint64_t>(VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,summary,{},SourceContract::kLanguageSourceV4),"mixed-advance-verify");
+      auto forged=summary;
+      forged.mixed_advances.front().callee=forged.mixed_advances.front().receiver;
+      const auto verified=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
+      test::Check(std::get<CloseCompletionFailure>(verified).kind==CloseCompletionError::kCorrespondence);
+      forged.mixed_advances.clear();
+      const auto omitted=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
+      test::Check(std::get<CloseCompletionFailure>(omitted).kind==CloseCompletionError::kCorrespondence);
+      const auto sealed=VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,keys,scan,summary,{},SourceContract::kLanguageSourceV4);
+      const auto& rejected=std::get<CloseCompletionFailure>(sealed);
+      test::Check(rejected.derivation && rejected.derivation->kind==CloseEntryError::kAdvanceIdentity);
+      for(const auto& mixed:summary.mixed_advances) {
+        const auto has_bypass=std::ranges::any_of(summary.regions,[&](const auto& r) {
+          return r.protocol==mixed.protocol && r.outcomes && std::ranges::any_of(r.outcomes->leaving,[](const auto& exit) {
+            return exit.outcome.BypassesGuard();
+          });
+        });
+        test::Check(has_bypass);
+        std::cout<<"verified mixed advance pc="<<mixed.call.pc.value_or(mixed.call.working_pc).value<<'\n';
+      }
+      return 0;
+    }
     if(argc>3 && std::string_view(argv[3])=="--closed-forwarding") {
       std::vector<std::uint8_t> owned(flow.nodes.size());
       for(const auto& r:summary.regions)for(const auto& m:r.members)owned[m.node.value]=1;

@@ -3838,7 +3838,8 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_close_reentry.mjs
             $<TARGET_FILE:abc_structure>
             "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm")
+            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
+            $<TARGET_FILE:close_completion_probe>)
         endif()
         add_test(NAME for_of_close_liveout_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_close_liveout.mjs
