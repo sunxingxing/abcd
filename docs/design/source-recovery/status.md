@@ -15485,3 +15485,34 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   下 `accepted-1959-summary.json`、`matrix-accepted.jsonl`、
   `matrix-behavior.log`、`regression-ctest.log`、`literal-baseline.log`，
   以及 `build/review/bluetooth-extension/` 的 `profile.log` 和 `trace-budget.log`。
+
+## 函数族归还已销毁的求值计划额度（2026-11-23）
+
+1. **根因是否共用。** `BluetoothExtension` 内前 88 个方法结束时，求值计划
+   已销毁，函数族额度仍扣留了 2,718,025 字节。方法 4969464 启动规划时仅
+   收到 1,487,066 字节。普通和分阶段求值计划都由 `FamilyTrees` 的同一
+   成员循环持有，因而共享这个生命周期问题。
+2. **哪里还会触发。** 用 SDK 编译 16、32、64 个闭包的普通函数、带捕获异常
+   的闭包以及类方法，分别检查 O0 和 O2。18 组默认额度样例的源码和位置表
+   与修改前逐字节一致。64 个闭包的 6 组独立样例在收紧的相同记录额度下，
+   旧版均报告内存限制，修复版均完整导出。
+3. **哪些前提下可直接复用。** 计划的整个存活期都保留计费，校验和 ABI
+   恢复结束后才归还。重试期间同时计入新旧计划，在替换销毁旧计划时归还其
+   额度。后续成员仍计入保留的树、流和捕获产物。6 组临界样例分别再降低
+   4 KiB，均收到实际资源拒绝。累积工作计费继续保留。
+4. **是否由同一机制覆盖。** 同一 `FamilyTrees` 成员作用域覆盖普通和分阶段
+   路径。沿用第 586 条确立的原则，在产物销毁或转交时归还私有临时存储。
+   这次处理的是求值计划所有者，树和流校验的临时额度仍有待核对。
+
+- Release 构建通过，函数族、类、构造器、迭代器和模块相关 CTest 70/70。
+  18 组 SDK 样例通过 2,688 组 Node 对照，验证闭包效果、捕获、参数和异常行为。
+- 默认前 1,959 条仍为 1,948 条完整、9 条仅结构、1 条部分输出和 1 条拒绝。
+  全部 5,847 份既有源码、部分源码及位置文件逐字节一致。第 1,956 条 `BluetoothExtension`
+  的方法 4969464 通过求值及树构建，当前首个内存拒绝转到方法 4968855，记录
+  仍拒绝。该方法的 247 个操作进入求值规划时有 2,968,500 字节余额，内部
+  `TreeStructureError::kResourceLimit` 映射为求值资源拒绝。将记录额度
+  加倍的诊断试验走完树构建后仍在打印时报告内存不足。
+- 证据见 `build/review/bluetooth-extension/` 下的 `trace-family.log`、
+  `trial-eval-release.log`、`compact-budgets.jsonl`、`generated-families-behavior.log`、
+  `regression-ctest.log`、`candidate-1959-comparison.json`、`trace-limit-site.log` 及
+  `diagnostic-double-record-output/manifest.json`。
