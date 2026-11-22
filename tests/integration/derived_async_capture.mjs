@@ -68,16 +68,16 @@ async function observe(Derived, value, reject) {
   return {log: log.slice(1), result};
 }
 
-const referenceSource = (argumentsSource, caught) => `
+const referenceSource = (argumentsSource, caught, suspend) => `
 export class Base {
   constructor(engine, config) { this.engine = engine; this.config = config; }
 }
 export class Derived extends Base {
   constructor(engine, config, publish) {
     super(engine, config);
-    this.install = async () => {
+    this.install = ${suspend ? 'async ' : ''}() => {
       ${caught ? 'try {' : ''}
-      await this.engine.scene.load(${argumentsSource});
+      ${suspend ? 'await ' : ''}this.engine.scene.load(${argumentsSource});
       ${caught ? '} catch (error) { this.config.onError(error); }' : ''}
       return this.config.value;
     };
@@ -110,6 +110,7 @@ async function observeReference(Derived, fault) {
       Object.defineProperty(scene, 'load', {value() { assert.fail('Repeated member lookup'); }});
       return event('width', 30);
     },
+    get optional() { return event('optional', fault === 'retained' ? 4 : fault === 'undefined' ? undefined : null); },
     get height() { return event('height', 10); },
     get name() { return event('name', 'scene-name'); },
     get extra() { return event('extra', 42); },
@@ -162,25 +163,30 @@ try {
   }
   console.log(`Derived async captures: ${comparisons} behavior comparisons passed`);
   let referenceComparisons = 0;
-  for (const [name, argument, caught] of [
+  for (const [name, argument, caught, suspend = true] of [
     ['reference-direct', '{width: this.config.width, height: this.config.height, name: this.config.name}', false],
     ['reference-nested', '{options: {width: this.config.width, height: this.config.height}, name: this.config.name}', false],
     ['reference-siblings', '{options: {width: this.config.width}, name: this.config.name}, {height: this.config.height, extra: this.config.extra}', true],
+    ['reference-normal-nullish', 'this.config.width, this.config.optional ?? this.config.height', false, false],
+    ['reference-normal-conditional', 'this.config.width, this.config.optional != null ? this.config.height : this.config.extra', false, false],
   ]) {
-    const code = referenceSource(argument, caught);
+    const code = referenceSource(argument, caught, suspend);
     const {Derived: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
     for (const level of [0, 2]) {
       const {row, output} = compile(name, level, code);
       assert.ok(row.source_complete, `${name}-O${level} ${JSON.stringify(row.source_failure)}`);
       const {Derived: recovered} = await import(pathToFileURL(join(output, row.source)));
-      for (const fault of ['', 'scene', 'lookup', 'width', 'height', 'name', 'extra', 'invoke', 'reject', 'result']) {
+      const faults = ['', 'scene', 'lookup', 'width', 'height', 'name', 'extra', 'invoke', 'result'];
+      if (suspend) faults.push('reject');
+      else faults.push('optional', 'retained', 'undefined');
+      for (const fault of faults) {
         assert.deepEqual(await observeReference(recovered, fault), await observeReference(original, fault),
           `${name}-O${level} fault=${fault}`);
         referenceComparisons++;
       }
     }
   }
-  console.log(`Derived async member references: ${referenceComparisons} behavior comparisons passed`);
+  console.log(`Derived member references: ${referenceComparisons} behavior comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

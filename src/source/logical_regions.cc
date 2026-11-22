@@ -77,29 +77,13 @@ bool OwnedGuard(const ValueProgram& graph, const EvaluationPlan& evaluation,
   // extra consumer or event is introduced by conditional expression syntax.
   if (evaluation.cells && IsInitializedCellGuard(graph, *evaluation.cells,
       OpId{static_cast<std::uint32_t>(id)})) return true;
-  // A derived constructor's initialized-`this` check is printed as the native
-  // `this` access that follows it: own it only with such a read later in the
-  // same block (an inline use of the super() result), so the check still runs
-  // exactly where, and only when, that read does. A lone check stays a barrier.
+  // This classification carries the original receiver proof. A discharged
+  // initialized check has no action in either a derived constructor or an
+  // arrow reading its preserved cell. A real throwing native read has its own
+  // protocol action; it is not a kReceiverGuard placement.
   if (evaluation.operations[id].kind == EvaluationKind::kReceiverGuard) {
     const auto* check = std::get_if<ValueSuperCheck>(&graph.ops[id].operation);
-    if (!check || check->kind != analysis::SuperCheckKind::kRequireInitialized) return false;
-    const auto& block = graph.blocks[graph.ops[id].block.value];
-    for (auto next = id + 1; next < block.first_op.value + block.op_count; ++next) {
-      const auto& op = graph.ops[next];
-      if (op.life != ValueLife::kLive) continue;
-      // The read may be the arm's own value (a phi input) or inside it.
-      if (evaluation.operations[next].kind != EvaluationKind::kInline &&
-          evaluation.operations[next].kind != EvaluationKind::kPhiInput) return false;
-      for (std::uint32_t u = 0; u < op.use_count; ++u) {
-        const auto* value = std::get_if<ValueId>(&graph.uses[op.first_use.value + u].operand);
-        const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-        if (result && (std::holds_alternative<ValueSuperCall>(graph.ops[result->op.value].operation) ||
-                       std::holds_alternative<ValueSuperSpread>(graph.ops[result->op.value].operation)))
-          return true;
-      }
-    }
-    return false;
+    return check && check->kind == SuperCheckKind::kRequireInitialized;
   }
   // The checked pair retains its throwing guard inside the same selected
   // subtree. Never ignore arbitrary guards or a separately rooted module read.
