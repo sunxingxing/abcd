@@ -47,6 +47,8 @@ struct ForOfIdentityIndex {
   analysis::CfgRevision cfg_revision;
   std::vector<ForOfLoop> loops;
   std::vector<std::optional<ForOfMember>> operations, values, uses;
+  // Raw SSA equality. Availability and source storage are still separate.
+  std::vector<analysis::ValueId> canonical;
   std::size_t allocated_bytes = 0, peak_bytes = 0;
   std::uint64_t work = 0;
 };

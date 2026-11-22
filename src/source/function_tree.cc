@@ -2406,6 +2406,13 @@ class TreeBuilder {
     const auto member=*evaluation_.for_of->operations[op.value];
     const auto& view=iteration_->loops[member.protocol.value];
     if(member.role==ForOfRole::kAcquisition) {
+      // Acquisition still enters its original exception port. The tree flow
+      // verifier checks this prefix at acquisition even if a wrapper owns the
+      // eventual loop statement.
+      if (throw_ranges_[op.value]) {
+        const auto& range = forest_.throws[*throw_ranges_[op.value]];
+        EmitAssignments(forest_.throw_assignments, range.first, range.count, draft);
+      }
       const auto* target=std::get_if<SymbolId>(&forest_.bindings.values[view.binding.value]);
       Require(target && forest_.operations[op.value] && !IterationStatement(member.protocol.value),Error::kBinding);
       const TreeOriginId origin{graph_.ops[op.value].origin.value};

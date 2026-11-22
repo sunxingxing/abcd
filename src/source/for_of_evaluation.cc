@@ -82,10 +82,39 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
   // deliver a value once; they never replay their iterator dependencies.
   std::pmr::vector<std::optional<UseId>> first(g.values.size(),{},&q.memory),next(g.uses.size(),{},&q.memory);
   for(std::uint32_t u=0;u<g.uses.size();++u){q.Step();const auto& use=g.uses[u];if(use.life==ValueLife::kLive)if(const auto* v=std::get_if<ValueId>(&use.owner)){next[u]=first[v->value];first[v->value]=UseId{u};}}
-  while(!pending.empty()){q.Step();const auto v=pending.front();pending.pop_front();const auto& origin=g.values[v.value].origin;
-    if(const auto* phi=std::get_if<PhiDefinition>(&origin)){(void)phi;for(auto u=first[v.value];u;u=next[u->value]){q.Step();if(const auto* input=std::get_if<ValueId>(&g.uses[u->value].operand))keep(*input);}}
-    else if(const auto* def=std::get_if<OpResult>(&origin);def &&
-        (!p.identity.operations[def->op.value] || (ports && CanErasePureOp(g.ops[def->op.value])))){const auto& o=g.ops[def->op.value];for(std::uint32_t n=0;n<o.use_count;++n){q.Step();if(const auto* input=std::get_if<ValueId>(&g.uses[o.first_use.value+n].operand))keep(*input);}}
+  std::pmr::vector<ValueId> close_moves(&q.memory);
+  std::size_t move = 0;
+  while (!pending.empty() || move < close_moves.size()) {
+    q.Step();
+    if (pending.empty()) {
+      // A close can own the move while an ordinary phi owns its result.
+      // Reuse an already retained, equal SSA value where one exists. Otherwise
+      // keep the original source live, including all inputs of a varying phi.
+      const auto input = close_moves[move++];
+      if (!ordinary[p.identity.canonical[input.value].value]) keep(input);
+      continue;
+    }
+    const auto value = pending.front();
+    pending.pop_front();
+    const auto& origin = g.values[value.value].origin;
+    if (std::holds_alternative<PhiDefinition>(origin)) {
+      for (auto use = first[value.value]; use; use = next[use->value]) {
+        q.Step();
+        if (const auto* input = std::get_if<ValueId>(&g.uses[use->value].operand)) keep(*input);
+      }
+    } else if (const auto* def = std::get_if<OpResult>(&origin)) {
+      const auto& op = g.ops[def->op.value];
+      const bool owned = p.identity.operations[def->op.value].has_value();
+      if (owned && !CanErasePureOp(op)) continue;
+      if (owned && !ports && !std::holds_alternative<ValueCopy>(op.operation)) continue;
+      for (std::uint32_t n = 0; n < op.use_count; ++n) {
+        q.Step();
+        const auto* input = std::get_if<ValueId>(&g.uses[op.first_use.value + n].operand);
+        if (!input) continue;
+        if (owned && !ports) close_moves.push_back(*input);
+        else keep(*input);
+      }
+    }
   }
   for(std::size_t o=0;o<p.operations.size();++o){q.Step();p.operations[o]=p.identity.operations[o];}
   const auto& forwarding=source.ownership.Forwarding();
@@ -218,6 +247,9 @@ void IndexCloseCopySources(const ValueProgram& graph, ForOfEvaluationPlan& plan,
       cursor = *next;
       source = next_source;
     }
+    // A private alias can only supply a retained copy through ordinary storage.
+    if (const auto* root = std::get_if<ValueId>(&graph.uses[source->value].operand))
+      quota.Require(!plan.values[root->value] || !plan.values[plan.identity.canonical[root->value].value]);
     for (const auto copy : path) { quota.Step(); resolved[copy.value] = source; }
     plan.uses[i].transport_source = source;
   }
@@ -254,8 +286,9 @@ std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan
 std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEvaluationPlan(
     const ValueProgram& g,const ForOfEvaluationInput& i,const ForOfEvaluationPlan& p,SemanticBudget budget){
   auto built=BuildForOfEvaluationPlan(g,i,budget);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;const auto& e=std::get<ForOfEvaluationPlan>(built);
-  const auto cost=e.outputs.size()+e.operations.size()+e.values.size()+e.uses.size()+e.bindings.size()+e.events.events.size()+e.events.commits.size()+e.events.ports.size()+e.identity.loops.size()+e.iteration.definitions.size()+e.iteration.phis.size()+e.iteration.references.size()+e.iteration.iterations.size()+e.identity.operations.size()+e.identity.values.size()+e.identity.uses.size()+1;
+  const auto cost=e.outputs.size()+e.operations.size()+e.values.size()+e.uses.size()+e.bindings.size()+e.events.events.size()+e.events.commits.size()+e.events.ports.size()+e.identity.loops.size()+e.iteration.definitions.size()+e.iteration.phis.size()+e.iteration.references.size()+e.iteration.iterations.size()+e.identity.operations.size()+e.identity.values.size()+e.identity.uses.size()+e.identity.canonical.size()+1;
   if(cost>budget.work-e.work)return ForOfIterationFailure{Error::kWorkLimit};
+  if(p.identity.canonical!=e.identity.canonical)return ForOfIterationFailure{Error::kCorrespondence};
   if(p.completion_ports!=e.completion_ports || p.outputs!=e.outputs || p.bindings!=e.bindings || p.operations!=e.operations || p.values!=e.values || p.uses!=e.uses || p.identity.loops!=e.identity.loops || p.identity.operations!=e.identity.operations || p.identity.values!=e.identity.values || p.identity.uses!=e.identity.uses || p.identity.revision!=g.revision || p.identity.cfg_revision!=g.cfg_revision || p.iteration.revision!=g.revision || p.iteration.cfg_revision!=g.cfg_revision || p.iteration.iterations!=e.iteration.iterations || p.iteration.definitions!=e.iteration.definitions || p.iteration.phis!=e.iteration.phis || p.iteration.references!=e.iteration.references || p.events.revision!=g.revision || p.events.cfg_revision!=g.cfg_revision || p.events.events!=e.events.events || p.events.commits!=e.events.commits || p.events.ports!=e.events.ports)return ForOfIterationFailure{Error::kCorrespondence};
   return e.work+cost;
 }

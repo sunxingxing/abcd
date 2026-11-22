@@ -2963,7 +2963,8 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
       if (*error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;
       if (census && census->kind == TreeCensusError::kOrphanExpression &&
           census->origin.value < tree.origins.size()) {
-        const auto* site = std::get_if<OriginalSite>(&tree.origins[census->origin.value]);
+        const auto& origin = tree.origins[census->origin.value];
+        const auto* site = std::get_if<OriginalSite>(&origin);
         if (site) {
           if (graph.ops.size() > budget.work - std::min(budget.work, census->work))
             return Error::kWorkLimit;
@@ -2976,6 +2977,18 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
           }
           if (failure_location) {
             if (census->operation) *failure_location = OperationLocation(graph, *census->operation, tree.method);
+            failure_location->expression = census->expression;
+          }
+        } else if (failure_location) {
+          const auto* port = std::get_if<EdgeOrigin>(&origin);
+          if (port && port->edge.value < graph.edges.size()) {
+            const auto from = graph.edges[port->edge.value].source;
+            if (from.value < graph.phases.size()) {
+              if (const auto op = graph.phases[from.value].operation)
+                *failure_location = OperationLocation(graph, *op, tree.method);
+            }
+            failure_location->edge = port->edge;
+            failure_location->block = from;
             failure_location->expression = census->expression;
           }
         }
