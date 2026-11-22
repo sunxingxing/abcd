@@ -52,6 +52,9 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   for (const auto& module : plan.modules) {
     budget.Step(); if (module.pair.guard) parents[module.pair.guard->value] = module.pair.read;
   }
+  for (const auto& pair : plan.guarded_reads) {
+    budget.Step(); parents[pair.guard.value] = pair.read;
+  }
   if (plan.phase_prefix_domain == PhasePrefixDomain::kSelection && plan.cells) {
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId guard{static_cast<std::uint32_t>(i)};
@@ -230,7 +233,11 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     const auto root = root_of(*value);
     const bool child_input = root && children[owner->value] == root &&
         result.operands[root->value] == UseId{static_cast<std::uint32_t>(u)};
-    if (!graph.values[value->value].domain.IsLanguage() ||
+    const auto* producer = std::get_if<OpResult>(&graph.values[value->value].origin);
+    // ProveGuardedReads already proved guard success dominates every use of
+    // this payload. Its raw domain still includes Hole at the lexical load.
+    const bool checked = producer && GuardedInput(plan, producer->op);
+    if ((!graph.values[value->value].domain.IsLanguage() && !checked) ||
         (root != owner && !child_input &&
             !ValueAvailableAt(graph, effects.dominators, *value, site.block, site.order)))
       rejected[allocation->value] = 1;
@@ -677,6 +684,11 @@ std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
     LiteralReferenceDomain domain) {
   std::vector<std::optional<OpId>> local;
   auto& owned=members?*members:local;
+  if (domain == LiteralReferenceDomain::kNativeExpressions) {
+    std::vector<std::optional<LiteralReferenceView>> result;
+    IndexExpressionLiteralReferences(graph, plan, budget, result, owned);
+    return result;
+  }
   auto result=IndexLegacyLiteralReferences(graph,plan,budget,&owned);
   if(!plan.literal_fields.objects.empty() && result.empty())budget.Array(result,graph.ops.size());
   if(!plan.literal_fields.objects.empty() && owned.empty())budget.Array(owned,graph.ops.size());

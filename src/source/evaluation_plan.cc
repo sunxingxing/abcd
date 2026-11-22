@@ -890,7 +890,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         BuildMemberUpdates(graph, plan, selection_budget);
         if (!MemberUpdates(plan).updates.empty()) ComposePhaseExpressions(graph, plan, selection_budget);
         BuildLiteralFieldForests(graph, plan, selection_budget);
-        if (!plan.literal_fields.objects.empty()) {
+        const bool checked_fields = std::any_of(plan.checked_compositions.begin(), plan.checked_compositions.end(),
+            [&](analysis::OpId root) {
+              selection_budget.Step();
+              return IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, root);
+            });
+        if (!plan.literal_fields.objects.empty() || checked_fields) {
           BuildPhasedObjectOperands(graph, plan, selection_budget);
           ComposePhaseExpressions(graph, plan, selection_budget);
         }
