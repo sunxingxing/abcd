@@ -65,6 +65,10 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     const EvaluationPlan& plan, std::span<const OpId> roots, TreeCheckBudget& budget,
     std::span<const SelectionRegion> regions) {
   Require(roots.size() == graph.ops.size());
+  // A scalar suffix and its enclosing decision use the same initialization
+  // proof. Passing an empty region list must not revive a discharged guard.
+  const bool discharge_cell_guards = !regions.empty() ||
+      plan.phase_prefix_domain == PhasePrefixDomain::kSelection;
   struct Edge { OpId source; std::optional<std::size_t> next; };
   std::vector<std::optional<std::size_t>> heads;
   std::vector<std::optional<OpId>> destinations;
@@ -154,7 +158,7 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
       // Receiver projection already discharged this VM guard. Its retained
       // origin is not a second source observation of the operand's root.
       if (placement == EvaluationKind::kReceiverGuard) continue;
-      if (!regions.empty() && placement == EvaluationKind::kCellGuard &&
+      if (discharge_cell_guards && placement == EvaluationKind::kCellGuard &&
           plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) continue;
       const auto root = roots[owner->value];
       target = !conditional.empty() && conditional[source.value] ? root : enclosures[root.value].value_or(root);
@@ -224,7 +228,7 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   // with the proven load for the expanded selection interval; the original
   // graph and its exception/cell verifier still retain the guard occurrence.
   std::vector<OpId> effect_roots;
-  if (!regions.empty() && plan.cells) {
+  if (discharge_cell_guards && plan.cells) {
     budget.Array(effect_roots, roots.size()); budget.Step(roots.size());
     std::copy(roots.begin(), roots.end(), effect_roots.begin());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {

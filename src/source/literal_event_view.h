@@ -5,6 +5,7 @@
 #include "tree_checks.h"
 
 namespace abcd::source {
+struct EvaluationPlan;
 // A census, not relocation permission. Selection composition must additionally
 // prove conditional coverage, single consumption, order and catch agreement.
 // All identities refer to the original graph/verified LiteralPlan; no op is
@@ -35,6 +36,10 @@ enum class LiteralEventError : std::uint8_t {
 // O(ops + definitions + nested operands + exception exits), prepaid storage.
 [[nodiscard]] LiteralEventView BuildLiteralEventView(
     const analysis::ValueProgram&, const LiteralPlan&, TreeCheckBudget&);
+// Uses independently proved source read/guard pairs in addition to the
+// literal's own events. A guard keeps its original Commit and exception exit.
+[[nodiscard]] LiteralEventView BuildLiteralEventView(
+    const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 // Recomputes from immutable original identities and the independently verified
 // LiteralPlan. The supplied event set, roles, consumers, commits and exits are
 // never used to derive expected ownership. Throws LiteralEventError on mismatch.

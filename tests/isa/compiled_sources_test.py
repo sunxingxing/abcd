@@ -270,6 +270,9 @@ class CompiledSources(unittest.TestCase):
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 
+ def test_shared_literal_arms(self):
+  self.check_optional_call_fixture('shared_literal_arms')
+
  def test_conditional_numeric_fallback_boundary(self):
   self.check_optional_call_fixture('conditional_numeric_fallback')
 

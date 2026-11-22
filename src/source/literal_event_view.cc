@@ -1,4 +1,5 @@
 #include "literal_event_view.h"
+#include "evaluation_plan.h"
 
 namespace abcd::source {
 namespace {
@@ -9,7 +10,7 @@ void Require(bool condition, LiteralEventError error) {
 // One parent edge per original operand/definition. Memoized root resolution
 // rejects cycles without rescanning a nested initializer for each ancestor.
 LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
-    TreeCheckBudget& budget) {
+    TreeCheckBudget& budget, const EvaluationPlan* evaluation = nullptr) {
   Require(plan.revision == graph.revision &&
       plan.cfg_revision == graph.cfg_revision, LiteralEventError::kRevision);
   LiteralEventView result{graph.revision, graph.cfg_revision, {}};
@@ -95,6 +96,28 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     }
   }
   attach_operands(plan.nested);
+  if (evaluation) {
+    const auto attach_guard = [&](OpId read, OpId guard) {
+      budget.Step();
+      Require(read.value < roles.size(), LiteralEventError::kCorrespondence);
+      if (!roles[read.value]) return;
+      valid(read); valid(guard);
+      Require(std::holds_alternative<ValueGuard>(graph.ops[guard.value].operation),
+              LiteralEventError::kCorrespondence);
+      if (roles[guard.value]) {
+        Require(roles[guard.value] == LiteralEventRole::kGuard && parents[guard.value] == read,
+                LiteralEventError::kOwnership);
+        return;
+      }
+      roles[guard.value] = LiteralEventRole::kGuard;
+      parents[guard.value] = read;
+    };
+    for (const auto& module : evaluation->modules) {
+      budget.Step();
+      if (module.pair.guard) attach_guard(module.pair.read, *module.pair.guard);
+    }
+    for (const auto& read : evaluation->guarded_reads) attach_guard(read.read, read.guard);
+  }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     if (state[i]) continue;
@@ -172,6 +195,11 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
 LiteralEventView BuildLiteralEventView(const analysis::ValueProgram& graph,
     const LiteralPlan& plan, TreeCheckBudget& budget) {
   return Derive(graph, plan, budget);
+}
+LiteralEventView BuildLiteralEventView(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  Require(plan.literals.has_value(), LiteralEventError::kCoverage);
+  return Derive(graph, *plan.literals, budget, &plan);
 }
 void VerifyLiteralEventView(const analysis::ValueProgram& graph,
     const LiteralPlan& plan, const LiteralEventView& view, TreeCheckBudget& budget) {
