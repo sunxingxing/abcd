@@ -82,14 +82,14 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
     // Regions are original OpId ordered by the certificate producer.
     Require(region!=summary.regions.end() && region->read==entry.read && region->protocol==entry.protocol);
     // Relation entry numbers are local to each return-read occurrence.
-    if(previous_read!=entry.read) {
+    if(!summary.completion_ports && previous_read!=entry.read) {
       // Each port table is indexed once, never scanned once per close entry.
       // Retain the conservative previous allocation charge across resize.
       q.Size(ordered_ports,region->boundary->ports.size());
       std::copy(region->boundary->ports.begin(),region->boundary->ports.end(),ordered_ports.begin());
       std::sort(ordered_ports.begin(),ordered_ports.end(),[&](const auto& a,const auto& b){q.Work();return a.entry<b.entry;});
       previous_read=entry.read;local=0;
-    } else ++local;
+    } else if(!summary.completion_ports) ++local;
     // An entry whose source is already inside a proved close is an implicit
     // continuation, not another native return/throw action. Its original
     // edge and every outcome remain in the independently verified port owner.
@@ -98,10 +98,33 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
     ProtocolCloseUnit unit{};unit.protocol=entry.protocol;unit.entry=entry.source;unit.pending=entry.pending;
     Require(!region->boundary->regions.empty());
     unit.first_port=static_cast<std::uint32_t>(port);
-    auto p=std::lower_bound(ordered_ports.begin(),ordered_ports.end(),local,
-        [&](const auto& a,std::uint32_t b){q.Work();return a.entry<b;});
-    for(;p!=ordered_ports.end() && p->entry==local;++p) {
-      q.Work();Require(port<t.mapping.protocol_ports.size());t.mapping.protocol_ports[port++]=*p;++unit.port_count;
+    const auto append=[&](const CloseOutcomeLeaving& outcome) {
+      q.Work();Require(port<t.mapping.protocol_ports.size());
+      t.mapping.protocol_ports[port++]=outcome;++unit.port_count;
+    };
+    if(const auto& proof=summary.completion_ports) {
+      // Only transitions from the qualified action belong to this unit.
+      // Raw bypasses and continuation-only activations remain in the proof.
+      const auto found=std::lower_bound(proof->entries.begin(),proof->entries.end(),entry.source,
+          [&](const auto& a,auto edge){q.Work();return a.original.edge<edge;});
+      Require(found!=proof->entries.end() && found->original.edge==entry.source &&
+          found->read==entry.read && found->protocol==entry.protocol && found->original.pending==entry.pending);
+      const auto index=static_cast<std::uint32_t>(found-proof->entries.begin());
+      Require(index<proof->roots.size() && proof->roots[index]);
+      const auto root=*proof->roots[index];
+      Require(root<proof->qualified.size());
+      const auto& route=proof->qualified[root];
+      Require(route.entry==index && route.executes && route.first<=proof->transitions.size() &&
+          route.count<=proof->transitions.size()-route.first);
+      for(auto p=route.first;p<route.first+route.count;++p) {
+        const auto exit=proof->transitions[p].exit;
+        Require(exit<proof->exits.size() && proof->exits[exit].entry==index);
+        append(proof->exits[exit].original);
+      }
+    } else {
+      auto p=std::lower_bound(ordered_ports.begin(),ordered_ports.end(),local,
+          [&](const auto& a,std::uint32_t b){q.Work();return a.entry<b;});
+      for(;p!=ordered_ports.end() && p->entry==local;++p) append(*p);
     }
     Require(unit.port_count!=0);t.mapping.units[id.value]=unit;entries[entry_count++]={entry.source,id.value};
   }
