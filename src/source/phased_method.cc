@@ -17,12 +17,38 @@
 #include "method_timing.h"
 
 namespace abcd::source {
+namespace {
+const IteratorOccurrence* UnstableAdvance(const CompletionPortFailure& failure) {
+  const auto* close = std::get_if<CloseCompletionFailure>(&failure.cause);
+  if (!close || !close->derivation ||
+      close->derivation->kind != CloseEntryError::kAdvanceIdentity ||
+      !close->derivation->protocol || !close->derivation->read ||
+      !close->derivation->advance || close->derivation->node != close->derivation->advance->before)
+    return nullptr;
+  return &*close->derivation->advance;
+}
+bool InternalInputGap(const PhasedInputFailure& failure) {
+  return failure.cause.kind == analysis::ExceptionInputError::kInternalValue &&
+      failure.cause.node && failure.cause.value;
+}
+}  // namespace
+bool IsOmittablePhasedControl(const PhasedControlFailure& failure) {
+  const auto* region = std::get_if<ExceptionControlRegionFailure>(&failure.cause);
+  if (failure.kind != PhasedMethodError::kControl || !region ||
+      region->kind != ExceptionControlError::kMultipleExits || !region->exception_region) return false;
+  if (failure.input_gap && InternalInputGap(*failure.input_gap)) return true;
+  if (!failure.completion_ports_failure || !failure.allocated_bytes || !failure.work) return false;
+  const auto& completion = *failure.completion_ports_failure;
+  const auto* advance = UnstableAdvance(completion);
+  return advance && completion.location && completion.location->method == failure.method &&
+      completion.location->operation == advance->operation &&
+      completion.location->pc == failure.pc && completion.location->working_pc == failure.working_pc &&
+      failure.pc == advance->pc.value_or(advance->working_pc) && failure.working_pc == advance->working_pc;
+}
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal& refusal) {
-  const auto input=[](const PhasedInputFailure& f){return f.cause.kind==analysis::ExceptionInputError::kInternalValue && f.cause.node && f.cause.value;};
-  return std::visit([&](const auto& f){
-    if constexpr(std::is_same_v<std::decay_t<decltype(f)>,PhasedInputFailure>)return input(f);
-    else {const auto* region=std::get_if<ExceptionControlRegionFailure>(&f.cause);
-      return f.kind==PhasedMethodError::kControl && region && region->kind==ExceptionControlError::kMultipleExits && region->exception_region && f.input_gap && input(*f.input_gap);}
+  return std::visit([](const auto& f){
+    if constexpr(std::is_same_v<std::decay_t<decltype(f)>,PhasedInputFailure>)return InternalInputGap(f);
+    else return IsOmittablePhasedControl(f);
   },refusal);
 }
 struct PhasedBody::Storage {
@@ -736,6 +762,14 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       const auto stop=[&](CompletionPortFailure failure) {
         auto result=failed;
         if(const auto limit=CompletionPortLimit(failure))result.kind=*limit==CompletionPortError::kResourceLimit?Error::kResourceLimit:Error::kWorkLimit;
+        if (const auto* advance = UnstableAdvance(failure)) {
+          result.pc = advance->pc.value_or(advance->working_pc);
+          result.working_pc = advance->working_pc;
+          failure.location = TreeLocation{.method = context.Target(), .operation = advance->operation,
+              .pc = result.pc, .working_pc = result.working_pc};
+          result.allocated_bytes = retained_bytes + quota.Bytes();
+          result.work = retained_work + quota.Work();
+        }
         result.completion_ports_failure=std::move(failure);return result;
       };
       // Legacy sealing consumes its candidate buffers. Retry discovery is

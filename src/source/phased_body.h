@@ -55,10 +55,15 @@ struct PhasedControlFailure {
   // the surrounding partial class. Never grants a body or new omission kind.
   std::optional<PhasedInputFailure> input_gap;
   std::optional<CompletionPortFailure> completion_ports_failure;
+  // Member admission consumes the method's recorded preparation grant when
+  // the control proof itself supplies the omission evidence.
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
 };
 // A genuine earlier refusal, retained only as an omission alternative. It
 // never supplies a graph, grants a body, or weakens a later proof.
 using PhasedOmissionRefusal = std::variant<PhasedInputFailure, PhasedControlFailure>;
+bool IsOmittablePhasedControl(const PhasedControlFailure&);
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal&);
 // Owns original exception analyses and the checked working body before child
 // evaluation. Family discovery must inspect actual creation operations here,

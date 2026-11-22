@@ -105,7 +105,11 @@ struct ClassMemberOmission {
   std::shared_ptr<const FamilyTreeFailure> later_body;
   [[nodiscard]] std::optional<abc::CodeOffset> Pc() const {
     return std::visit([](const auto& proof) -> std::optional<abc::CodeOffset> {
-      if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedControlFailure>) return proof.pc.value_or(proof.input_gap->cause.pc);
+      if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedControlFailure>) {
+        if (proof.pc) return proof.pc;
+        if (proof.input_gap) return proof.input_gap->cause.pc;
+        return {};
+      }
       else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout>) return {};
       else return proof.pc;
     }, failure);
@@ -139,11 +143,7 @@ struct ClassMemberOmission {
         (!parent && method != root)) return false;
     return std::visit([](const auto& proof) {
       if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedControlFailure>) {
-        const auto* region = std::get_if<ExceptionControlRegionFailure>(&proof.cause);
-        return proof.kind == PhasedMethodError::kControl && region &&
-            region->kind == ExceptionControlError::kMultipleExits && region->exception_region &&
-            proof.input_gap && proof.input_gap->cause.kind == analysis::ExceptionInputError::kInternalValue &&
-            proof.input_gap->cause.node && proof.input_gap->cause.value;
+        return IsOmittablePhasedControl(proof);
       } else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, analysis::ExceptionInputFailure>)
         return proof.kind == analysis::ExceptionInputError::kInternalValue && proof.node && proof.value;
       else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout>) return false;

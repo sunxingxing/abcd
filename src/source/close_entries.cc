@@ -457,6 +457,8 @@ class Derivation {
     }
     std::pmr::vector<std::optional<IteratorProtocolId>> results(g_.values.size(),{},&q_.memory),done(g_.values.size(),{},&q_.memory);
     for(std::size_t p=0;p<protocol_advance_.size();++p) {
+      if(!protocol_advance_[p])
+        if(const auto mismatch=AdvanceIdentityMismatch(scan_.candidates[p]))throw *mismatch;
       q_.Require(protocol_advance_[p].has_value(),CloseEntryError::kLoop,scan_.candidates[p].acquisition.before);
       const auto& op=g_.ops[Node(*protocol_advance_[p]).instruction.value];q_.Require(op.result.has_value());
       results[Canonical({op.result->value}).value]=IteratorProtocolId{static_cast<std::uint32_t>(p)};
@@ -495,6 +497,71 @@ class Derivation {
         else success_[p->value]=edge.target;
       }
     }
+  }
+  std::optional<CloseEntryFailure> AdvanceIdentityMismatch(const IteratorProtocolCandidate& protocol) {
+    if (!protocol.next) return {};
+    // This query runs only at the first missing step. Propagate two origins
+    // through SSA transport. Each origin visits each value and use at most
+    // once. In particular, a cycle cannot overwrite a conflicting origin.
+    constexpr std::uint8_t kNext = 1, kReturn = 2;
+    std::pmr::vector<std::uint8_t> origins(g_.values.size(), 0, &q_.memory);
+    q_.Step(origins.size());
+    using Pending = std::pair<ValueId, std::uint8_t>;
+    std::pmr::vector<Pending> pending(&q_.memory);
+    const auto mark = [&](ValueId value, std::uint8_t origin) {
+      if (origins[value.value] & origin) return;
+      origins[value.value] |= origin;
+      pending.emplace_back(value, origin);
+    };
+    mark(*g_.ops[protocol.next->value].result, kNext);
+    for (const auto& named : keys_.uses) {
+      q_.Step();
+      if (keys_.origins[named.origin].key != IteratorKey::kReturn) continue;
+      const auto& read = g_.ops[named.operation.value];
+      if (!read.result) continue;
+      for (std::uint32_t i = 0; i < read.use_count; ++i) {
+        q_.Step();
+        const auto& use = g_.uses[read.first_use.value + i];
+        const auto* base = std::get_if<ValueId>(&use.operand);
+        if (use.role == OperandRole::kBase && base &&
+            Canonical({base->value}).value == protocol.iterator.value)
+          mark(*read.result, kReturn);
+      }
+    }
+    for (std::size_t at = 0; at < pending.size(); ++at) {
+      q_.Step();
+      const auto [value, origin] = pending[at];
+      for (auto u = g_.values[value.value].first_use; u; u = g_.uses[u->value].next) {
+        q_.Step();
+        const auto& use = g_.uses[u->value];
+        if (use.life != ValueLife::kLive) continue;
+        if (const auto* join = std::get_if<ValueId>(&use.owner)) {
+          if (use.role == OperandRole::kPhiInput) mark(*join, origin);
+          continue;
+        }
+        const auto id = std::get<OpId>(use.owner);
+        const auto& op = g_.ops[id.value];
+        if (use.role == OperandRole::kInput && op.result &&
+            std::holds_alternative<ValueCopy>(op.operation)) mark(*op.result, origin);
+        const auto* call = std::get_if<ValueInvoke>(&op.operation);
+        if (use.role != OperandRole::kCallee || !call ||
+            call->receiver != InvokeReceiver::kExplicit ||
+            origins[value.value] != (kNext | kReturn)) continue;
+        const auto before = g_.phases[op.block.value].input;
+        if (!normal_[before.value] || !loops_.owners[normal_[before.value]->value]) continue;
+        for (std::uint32_t i = 0; i < op.use_count; ++i) {
+          q_.Step();
+          const auto& input = g_.uses[op.first_use.value + i];
+          const auto* receiver = std::get_if<ValueId>(&input.operand);
+          if (input.role != OperandRole::kReceiver || !receiver ||
+              Canonical({receiver->value}).value != protocol.iterator.value) continue;
+          const auto& site = Instruction(before);
+          return CloseEntryFailure{CloseEntryError::kAdvanceIdentity, protocol.id,
+              protocol.next, before, {}, IteratorOccurrence{id, before, site.origin, site.pc}};
+        }
+      }
+    }
+    return {};
   }
   bool Inside(LoopId loop,ExceptionNodeId n) {
     if(!normal_[n.value])return false;

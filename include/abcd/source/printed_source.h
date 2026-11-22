@@ -104,7 +104,7 @@ struct OmittedClassMember {
   abc::EntityOffset constructor;
   abc::EntityOffset member;
   abc::EntityOffset method;
-  std::variant<analysis::SemanticProofError, analysis::ExceptionInputError, MethodLimitError> cause;
+  std::variant<analysis::SemanticProofError, analysis::ExceptionInputError, MethodLimitError, ExceptionControlError> cause;
   std::optional<abc::CodeOffset> pc;
   std::optional<abc::CodeOffset> working_pc;
   std::optional<abc::EntityOffset> creation_method;

@@ -7,7 +7,7 @@
 namespace abcd::source {
 enum class CloseEntryError : std::uint8_t {
   kInput, kAcquisition, kLoop, kGuard, kContinuation, kPayload, kCatch,
-  kExternalEntry, kCorrespondence, kResourceLimit, kWorkLimit
+  kExternalEntry, kCorrespondence, kResourceLimit, kWorkLimit, kAdvanceIdentity
 };
 struct CloseEntryFailure {
   CloseEntryError kind;
@@ -15,6 +15,9 @@ struct CloseEntryFailure {
   std::optional<analysis::OpId> read;
   std::optional<analysis::ExceptionNodeId> node;
   std::optional<analysis::CompletionRelationFailure> relation;
+  // The actual call joins cached next and a close's return value. This
+  // occurrence is evidence for a source representation gap, not a step proof.
+  std::optional<IteratorOccurrence> advance;
 };
 struct DerivedCloseEntry {
   analysis::CompletionEntry entry;
