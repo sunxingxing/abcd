@@ -290,8 +290,6 @@ class FlowCheck {
       budget_.Array(flow_.enumeration_controls,flow_.controls.size());
       AccountForwardedHandlerControls();
     }
-    if (control_.forward_regions && (enumeration_ || iteration_))
-      budget_.Array(forward_activations_, tree_.scopes.size());
     edges_.emplace(graph_, evaluation_, tree_, flow_, declared_, assigned_, budget_, sequences_,
         iteration_ ? &*iteration_ : nullptr);
     IndexPlacements();
@@ -903,6 +901,7 @@ class FlowCheck {
           const auto& statement = tree_.statements[prefix.value];
           Require(std::holds_alternative<BlockStmt>(statement.statement) &&
               statement.origin == here, Error::kPlacement);
+          InheritNativeActivation(sequences_.Block(prefix).scope, block.scope);
           // Rewalk its original control region with the ordinary statement
           // checker. The ending predicate remains outside this scoped block.
           Require(pending < tasks_.size(), Error::kResourceLimit);
@@ -2311,7 +2310,14 @@ class FlowCheck {
         }
   }
   ScopeId NativeActivation(ScopeId scope) const {
-    return forward_activations_.empty() ? scope : forward_activations_[scope.value].value_or(scope);
+    return native_activations_.empty() ? scope : native_activations_[scope.value].value_or(scope);
+  }
+  void InheritNativeActivation(ScopeId scope, ScopeId parent) {
+    if (!enumeration_ && !iteration_) return;
+    if (native_activations_.empty()) budget_.Array(native_activations_, tree_.scopes.size());
+    Require(scope.value < native_activations_.size() && !native_activations_[scope.value] &&
+        tree_.scopes[scope.value].parent == parent, Error::kControl);
+    native_activations_[scope.value] = NativeActivation(parent);
   }
   bool Region(ControlId id, TreeRegion task, std::optional<ControlId> following,
       std::uint32_t& child, std::size_t& pending) {
@@ -2341,12 +2347,8 @@ class FlowCheck {
       Require(std::holds_alternative<BlockStmt>(syntax.statement) && source && source->entry==ControlId{node.block.value} &&
           source->target==target && !regions_[wrapper->scope.value],Error::kPlacement);
       regions_[wrapper->scope.value]=statement;
-      const bool resume = !forward_activations_.empty() && following && following != task.stop;
-      if (!forward_activations_.empty()) {
-        const auto scope = sequences_.Block(statement).scope;
-        Require(scope.value < forward_activations_.size() && !forward_activations_[scope.value], Error::kControl);
-        forward_activations_[scope.value] = NativeActivation(block.scope);
-      }
+      const bool resume = (enumeration_ || iteration_) && following && following != task.stop;
+      InheritNativeActivation(sequences_.Block(statement).scope, block.scope);
       if (resume) {
         Require(pending < tasks_.size(), Error::kResourceLimit);
         tasks_[pending++] = {*following, parent, child, task.stop};
@@ -2923,7 +2925,7 @@ class FlowCheck {
   std::optional<ForInEmissionView> enumeration_;
   std::vector<std::optional<StmtId>> enumeration_statements_;
   std::vector<std::optional<ScopeId>> enumeration_scopes_;
-  std::vector<std::optional<ScopeId>> forward_activations_;
+  std::vector<std::optional<ScopeId>> native_activations_;
   // Per deferred cell: original allocation block. Narrowing additionally
   // checks the independently derived private scope on either route.
   std::vector<std::optional<StmtId>> deferred_blocks_;

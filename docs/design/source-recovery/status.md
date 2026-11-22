@@ -15282,3 +15282,36 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `trace-tree-targets.log`、`boundary-baseline.log`、`nested-break-green.log`、
   `record-smoke.log`、`regression-ctest.log`、`default-1719-summary.json`
   以及 `default-1720-1759/manifest.json`。
+
+## 条件语句前缀中的原生迭代放置（2026-11-23）
+
+1. **根因是否共用。** `BeeLivePlayerHelper.parseMultiResolutionUrl` 在
+   PC 386 获取迭代器。树构建将同一已选路径的前缀语句放入无条件子块，
+   原生循环在该子块内，获取的原始阶段由父块消费。两块被赋予不同执行身份，
+   构建和独立检查分别误拒。SDK O0/O2 的独立双循环样例重现两个拒绝点。
+2. **哪里还会触发。** 后置谓词前的已验证语句前缀可以包含原生迭代、条件
+   分支或普通循环。O0/O2 另复现构造器、嵌套分支、后续普通循环、首循环
+   `break`/`continue` 和用户 `catch`。显式返回和 `for…in` 对照已在旧版
+   完整导出。单循环的某些嵌套条件仍可更早拒绝于异常控制归属。
+3. **哪些前提下可直接复用。** 子块必须来自原始控制证明指定的语句前缀
+   或前向标签，且保持已验证的词法父级。选择性调用、短路、接收者、异常派发
+   以及循环出口仍由原始事件校验。五种独立 O0/O2 样例通过 1,190 组
+   Node 对照，检查跳过获取、getter 和类型转换的顺序、耗尽、关闭及其异常。
+4. **是否由同一机制覆盖。** 构建复用已有的原生执行身份。校验用同一入口
+   处理语句前缀和标签块，独立检查来源和词法父级后才继承。局部条件 arm、
+   异常 handler 和循环体仍有各自的执行身份。验证索引按需建立，在方法内
+   仅分配一次，空间与树的作用域数成正比。
+
+- `BeeLivePlayerHelper.ets` 默认完整导出，SDK 通过语法解析。固定延迟导入
+  对应的替代模块并使用 Node 检查用户清晰度、设备选择、默认回退和原始异常
+  优先级，共 8 项。尚未执行真实 Ark 模块。Release 定向 CTest 32/34；两项
+  失败分别在 `decision_prefix.cc:91` 和 `decision_selection_prefix_test`
+  的 78 项变体处由未修改的树构建和校验实现复现。
+- 前 1,759 条默认得到 1,749 条完整、9 条仅结构和 1 条部分输出。只有
+  第 1,747 条从拒绝转为完整，5,247 份既有源码及位置文件逐字节一致。
+- 追加第 1,760–1,959 条，195 条完整，5 条拒绝。该段首处拒绝是第 1,905
+  条 `AntCaptchaClient`（4937760），方法 4938537 的 PC 838 成员调用。
+- 证据位于 `build/review/bee-live/` 下的 `scope-flow.log`、
+  `variant-matrix.log`、`fixture-final.log`、`sdk-parse.log`、
+  `record-smoke.log`、`regression-ctest.log`、`regression-baseline.log`、
+  `default-1759-summary.json` 和三个后续区间的清单。

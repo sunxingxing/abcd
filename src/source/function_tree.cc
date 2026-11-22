@@ -1837,7 +1837,9 @@ class TreeBuilder {
           // outer predicate, which still owns its original edge copies.
           const ScopeId prefix_scope{static_cast<std::uint32_t>(tree_.scopes.size())};
           tree_.scopes.push_back({ScopeKind::kBlock, drafts_[current].scope});
-          const auto prefix = Block(prefix_scope, here);
+          // The guard selects the activation. This block only delimits the
+          // statement prefix and keeps its lexical scope.
+          const auto prefix = Block(prefix_scope, here, drafts_[current].activation);
           Append(current, drafts_[prefix].statement);
           tasks_.push_back({next, prefix, predicate});
           break;
@@ -2484,8 +2486,8 @@ class TreeBuilder {
   }
   void PlaceNativeLoop(std::size_t acquisition, std::size_t wrapper, std::size_t body) {
     // Protocol analysis proves the acquisition-to-first-step order and the
-    // copy/exception consumers retain the raw sites. Only the stackifier's
-    // labelled blocks are transparent for the syntax parent's placement.
+    // copy/exception consumers retain the raw sites. Unconditional blocks
+    // of the same projected path share the activation, not the lexical scope.
     Require(drafts_[acquisition].activation == drafts_[wrapper].activation, Error::kControl);
     tree_.scopes[drafts_[body].scope.value].parent = drafts_[wrapper].scope;
   }
