@@ -17,6 +17,7 @@ function trace(name, fn, choose, branchValue, failAt) {
   };
   const coercion = {[Symbol.toPrimitive]() { event('convert a'); return 'A'; }};
   const item = {
+    get flag() { event('flag', this === item); return choose; },
     get a() {
       event('a', this === item);
       return coercion;
@@ -30,7 +31,7 @@ function trace(name, fn, choose, branchValue, failAt) {
     get item() { event('item', this === record, ++reads); return reads === 1 ? item : {}; },
   };
   const key = {[Symbol.toPrimitive]() { event('key'); return 'item'; }};
-  const action = name === 'argumentsOf' ? function (...args) {
+  const action = name === 'argumentsOf' || name === 'arrayArgument' ? function (...args) {
     event('invoke', this === undefined, ...args);
     return args;
   } : () => {
@@ -57,10 +58,10 @@ try {
     const [record] = records.filter(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record));
     const actual = await import(pathToFileURL(join(output, record.source)));
-    for (const name of ['concatenate', 'argumentsOf', 'conditional', 'conditionalWrite']) {
+    for (const name of Object.keys(expected)) {
       assert.equal(typeof actual[name], 'function');
       for (const choose of [false, true]) for (const value of [null, undefined, 0, 'B']) {
-        for (const failAt of [undefined, 'key', 'item', 'a', 'convert a', 'b', 'c', 'd', 'invoke']) {
+        for (const failAt of [undefined, 'key', 'item', 'flag', 'a', 'convert a', 'b', 'c', 'd', 'invoke']) {
           assert.deepEqual(trace(name, actual[name], choose, value, failAt), trace(name, expected[name], choose, value, failAt),
             `O${level}/${name}/${choose}/${value}/${failAt}`);
           ++compared;
