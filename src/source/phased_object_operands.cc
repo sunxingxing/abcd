@@ -112,9 +112,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   const auto& effects = std::get<EffectOrder>(built);
   budget.Admit(effects.allocated_bytes, 1); budget.Step(effects.work);
   std::vector<std::optional<OpId>> allocations, catches;
-  std::vector<std::uint8_t> rejected;
+  std::vector<std::uint8_t> rejected, expressions;
   budget.Array(allocations, graph.ops.size()); budget.Array(catches, graph.ops.size());
   budget.Array(rejected, graph.ops.size()); budget.Array(selected, graph.ops.size());
+  budget.Array(expressions, graph.ops.size());
   PhaseBudget phase_budget(budget.Remaining());
   PhaseCorridors phases(graph, plan, phase_budget, PhaseLiteralIntervals::kExclude);
   std::vector<std::optional<OpId>> children;
@@ -126,7 +127,15 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   budget.Array(multiple, graph.ops.size());
   budget.Array(pending, graph.ops.size());
   for (const auto& object : plan.literals->objects) {
-    budget.Step(); if (object.form != LiteralForm::kStatements) continue;
+    budget.Step();
+    const auto allocation = object.allocation.value;
+    if (object.form == LiteralForm::kExpression) {
+      // An independently proved expression already projects onto its own
+      // allocation. Only consider reusing a complete, unowned expression.
+      if (roots[allocation] != object.allocation ||
+          (allocation < plan.literals->nested.size() && plan.literals->nested[allocation])) continue;
+      expressions[allocation] = 1;
+    }
     if (graph.ops[object.allocation.value].exceptional == ExceptionalCompletion::kMayThrow)
       catches[object.allocation.value] = object.allocation;
     for (std::uint32_t p = 0; p < object.count; ++p) {
@@ -156,18 +165,28 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     budget.Step(); auto& input = result.operands[i]; if (!input) continue;
     const auto& occurrence = graph.uses[input->value];
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
-    if (index_members && !multiple[i] && owner && occurrence.role == OperandRole::kArgument)
+    if (index_members && !expressions[i] && !multiple[i] && owner && occurrence.role == OperandRole::kArgument)
       result.arguments[i] = input;
-    if (multiple[i] || !owner || !allocations[owner->value] || occurrence.role != OperandRole::kStoredValue ||
+    const auto parent = owner ? allocations[owner->value] : std::nullopt;
+    if (multiple[i] || !parent || expressions[parent->value] ||
+        occurrence.role != OperandRole::kStoredValue ||
         !graph.values[graph.ops[i].result->value].domain.IsLanguage()) {
       input.reset();
       continue;
     }
     children[owner->value] = OpId{static_cast<std::uint32_t>(i)};
-    ++pending[allocations[owner->value]->value];
+    ++pending[parent->value];
   }
+  for (const auto& object : plan.literals->objects) {
+    budget.Step(); const auto i = object.allocation.value;
+    if (expressions[i] && !result.operands[i]) selected[i].reset();
+  }
+  const auto event_owner = [&](OpId root) -> std::optional<OpId> {
+    if (expressions[root.value] && selected[root.value]) return root;
+    return allocations[root.value];
+  };
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); const auto allocation = allocations[roots[i].value];
+    budget.Step(); const auto allocation = event_owner(roots[i]);
     if (!allocation || !HasOrderedEffect(graph.ops[i])) continue;
     const auto id = OpId{static_cast<std::uint32_t>(i)};
     if (graph.ops[i].exceptional != ExceptionalCompletion::kMayThrow ||
@@ -201,19 +220,20 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
       owner = roots[op->value];
       if (allocations[op->value] && use.role == OperandRole::kBase && u == graph.ops[op->value].first_use.value) continue;
     } else owner = root_of(std::get<ValueId>(use.owner));
-    if (!owner || !allocations[owner->value]) continue;
-    const auto allocation = *allocations[owner->value];
+    if (!owner) continue;
+    const auto allocation = event_owner(*owner);
+    if (!allocation) continue;
     const auto operand = ResolveEvaluationOperand(plan, use.operand);
     const auto* value = std::get_if<ValueId>(&operand);
     if (!value) continue;
-    const auto& site = graph.ops[allocation.value];
+    const auto& site = graph.ops[allocation->value];
     const auto root = root_of(*value);
     const bool child_input = root && children[owner->value] == root &&
         result.operands[root->value] == UseId{static_cast<std::uint32_t>(u)};
     if (!graph.values[value->value].domain.IsLanguage() ||
         (root != owner && !child_input &&
             !ValueAvailableAt(graph, effects.dominators, *value, site.block, site.order)))
-      rejected[allocation.value] = 1;
+      rejected[allocation->value] = 1;
   }
   const auto adjacent = [&](OpId first, OpId next) {
     return effects.after[first.value] == next && effects.before[next.value] == EffectPredecessor{first};
@@ -222,12 +242,13 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   // may bridge the two adjacent anchors only at its original stored RHS.
   for (const auto& object : plan.literals->objects) {
     budget.Step(); const auto allocation = object.allocation;
-    if (!selected[allocation.value]) continue;
+    if (!selected[allocation.value] || expressions[allocation.value]) continue;
     auto previous = allocation;
     for (std::uint32_t p = 0; p < object.count; ++p) {
       budget.Step(); const auto definition = plan.literals->definitions[object.first + p];
       if (const auto child = children[definition.value]) {
-        if (!adjacent(previous, *child) || !adjacent(*selected[child->value], definition))
+        const auto tail = expressions[child->value] ? *child : *selected[child->value];
+        if (!adjacent(previous, *child) || !adjacent(tail, definition))
           rejected[allocation.value] = 1;
       } else if (!adjacent(previous, definition)) rejected[allocation.value] = 1;
       previous = definition;
@@ -261,7 +282,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     budget.Step(); auto& input = result.operands[i]; if (!input) continue;
     const auto owner = std::get<OpId>(graph.uses[input->value].owner);
     const auto parent = *allocations[owner.value];
-    if (rejected[parent.value] || pending[parent.value]) input.reset();
+    if (rejected[parent.value] || pending[parent.value]) {
+      if (expressions[i]) selected[i].reset();
+      input.reset();
+    }
   }
   for (std::size_t i = 0; i < selected.size(); ++i) {
     budget.Step(); if (rejected[i] || pending[i]) selected[i].reset();

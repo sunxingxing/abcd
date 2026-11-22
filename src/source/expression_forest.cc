@@ -403,7 +403,10 @@ class ForestBuilder {
         if (evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[i].kind == EvaluationKind::kCellUpdate ||
             evaluation_.operations[i].kind == EvaluationKind::kAlias)
           return;
-        if (!evaluation_.logical_objects.empty() && evaluation_.logical_objects[i]) return;
+        // Staged definitions assemble the expression at their last Commit.
+        // A verified native child retains its original operand tree.
+        if (!evaluation_.logical_objects.empty() && evaluation_.logical_objects[i] &&
+            (!objects_[i] || evaluation_.literals->objects[*objects_[i]].form == LiteralForm::kStatements)) return;
         if (evaluation_.operations[i].kind == EvaluationKind::kInitializer &&
             IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, {static_cast<std::uint32_t>(i)})) {
           const auto base = std::get<analysis::ValueId>(
