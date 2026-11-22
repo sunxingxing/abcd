@@ -8,6 +8,7 @@
 #include "call_plan.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
+#include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
 #include "literal_event_view.h"
 #include "logical_evaluation.h"
@@ -1127,7 +1128,7 @@ class OperandSelections {
         if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
         const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
-            IsForOfTransport(graph_, plan_, id) ||
+            IsForOfTransport(graph_, plan_, id) || IsForInTransport(graph_, plan_, id) ||
             id == branch || transport_owners_[id.value] == call || std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
           if (!Pure(op)) return Refuse(call, CallRouteGate::kPrefixImpure, id);
           continue;

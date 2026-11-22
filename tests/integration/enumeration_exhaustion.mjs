@@ -75,6 +75,55 @@ function observeEarlySuccess(fn, keys, matching, skip, failure) {
   return events;
 }
 
+function observeKeyArgument(fn, keys, format, failure) {
+  const events = [];
+  const marker = new RangeError('marker');
+  const event = (name, ...args) => {
+    events.push([name, ...args]);
+    if (name === failure) throw marker;
+  };
+  const target = Object.fromEntries(keys.map(key => [key, key.toUpperCase()]));
+  const input = new Proxy(target, {
+    ownKeys(target) { event('acquire'); return Reflect.ownKeys(target); },
+    get(target, key) { event('value', key); return Reflect.get(target, key); },
+  });
+  let revision = 0;
+  const output = {get push() {
+    const observed = revision;
+    event('getter', observed);
+    return function(value) { event('call', value, this === output, observed); };
+  }};
+  const options = new Proxy({ get format() {
+    event('format getter');
+    return function(value, key, original, destination) {
+      event('format', key, this === options, original === input, destination === output);
+      return value.toLowerCase();
+    };
+  }}, {has(target, key) { event('has', key); ++revision; return format; }});
+  const prefix = { [Symbol.toPrimitive]() { event('coerce'); return '='; } };
+  const method = { [Symbol.toPrimitive]() { event('key'); return 'push'; } };
+  try { const result = fn(output, options, input, prefix, method); event('return', result === marker); }
+  catch (error) { events.push(['throw', error.name, error === marker]); }
+  return events;
+}
+
+function observeExitCopy(fn, keys, stopAt, failure) {
+  const events = [];
+  const initial = {}, matched = {}, marker = new RangeError('marker');
+  const event = name => { events.push(name); if (name === failure) throw marker; };
+  const target = Object.fromEntries(keys);
+  const input = new Proxy(target, {
+    ownKeys(target) { event('acquire'); return Reflect.ownKeys(target); },
+    get(target, key) { event('get ' + key); return Reflect.get(target, key); },
+  });
+  try {
+    const result = fn(input, initial, key => { event('alternate ' + key); return matched; },
+      key => { event('stop ' + key); return key === stopAt; });
+    events.push(['return', result === initial ? 'initial' : result === matched ? 'matched' : result]);
+  } catch (error) { events.push(['throw', error.name, error === marker]); }
+  return events;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-enumeration-exhaustion-'));
 try {
   const source = join(directory, 'oracle.mjs');
@@ -103,6 +152,23 @@ try {
             `O${level} earlySuccess ${keys} ${matching} ${skip} ${failure}`);
           ++comparisons;
         }
+      }
+    }
+    for (const name of ['assignNamed', 'assignComputed']) for (const keys of [[], ['a'], ['a', 'b']]) {
+      for (const format of [false, true]) for (const failure of [undefined, 'acquire', 'value', 'key', 'getter', 'has', 'format getter', 'format', 'coerce', 'call']) {
+        const args = [keys, format, failure];
+        assert.deepEqual(observeKeyArgument(actual[name], ...args), observeKeyArgument(expected[name], ...args),
+          `O${level} ${name} ${keys} ${format} ${failure}`);
+        ++comparisons;
+      }
+    }
+    const keyCases = [[], [['a', false]], [['a', true]], [['a', false], ['b', true]], [['a', false], ['b', false]]];
+    for (const name of ['lastOrMatch', 'lastOrFirst']) for (const keys of keyCases) {
+      for (const stopAt of [undefined, 'a']) for (const failure of [undefined, 'acquire', 'get a', 'get b', 'alternate a', 'alternate b', 'stop a']) {
+        const args = [keys, stopAt, failure];
+        assert.deepEqual(observeExitCopy(actual[name], ...args), observeExitCopy(expected[name], ...args),
+          `O${level} ${name} ${keys} ${stopAt} ${failure}`);
+        ++comparisons;
       }
     }
   }

@@ -2223,7 +2223,8 @@ if(BUILD_TESTING)
       ${CMAKE_SOURCE_DIR}/tests/integration/for_in_source.mjs $<TARGET_FILE:abc_structure>
       ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/native.abc
       ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/native.js
-      ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/key_break.abc)
+      ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/key_break.abc
+      ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/key_break.js)
     add_test(NAME for_in_guarded_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_SOURCE_DIR}/tests/integration/for_in_guarded_source.mjs $<TARGET_FILE:abc_structure>
       ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in)
