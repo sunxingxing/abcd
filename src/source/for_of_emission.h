@@ -51,7 +51,7 @@ struct ForOfCloseStages {
   bool operator==(const ForOfCloseStages&) const = default;
 };
 enum class ForOfCopyPlacement : std::uint8_t {
-  kOriginal, kAfterClose, kEquivalentExit, kUnreachable, kCloseSnapshot
+  kOriginal, kAfterClose, kEquivalentExit, kUnreachable, kCloseSnapshot, kOnExhaustion
 };
 struct ForOfBreakCopies {
   ControlId transfer;
@@ -64,6 +64,8 @@ struct ForOfExitCopies {
   std::vector<ForOfBreakCopies> routes;
   std::vector<std::optional<std::uint32_t>> transfers;
   std::vector<ForOfCopyPlacement> edges;
+  std::vector<std::uint32_t> exhaustion_offsets;
+  std::vector<analysis::EdgeId> exhaustion_edges;
   std::vector<std::uint8_t> private_slots, private_phis;
   bool operator==(const ForOfExitCopies&) const = default;
   std::optional<std::uint32_t> Transfer(ControlId id) const {
@@ -79,6 +81,11 @@ struct ForOfExitCopies {
   }
   bool Private(CatchSlotId slot) const { return !private_slots.empty() && private_slots[slot.value]; }
   bool Private(analysis::ValueId phi) const { return !private_phis.empty() && private_phis[phi.value]; }
+  std::span<const analysis::EdgeId> Exhaustion(std::uint32_t protocol) const {
+    if (exhaustion_offsets.empty()) return {};
+    const auto first = exhaustion_offsets[protocol];
+    return std::span(exhaustion_edges).subspan(first, exhaustion_offsets[protocol + 1] - first);
+  }
   std::uint32_t First(std::uint32_t protocol) const {
     return offsets.empty() ? 0 : offsets[protocol];
   }

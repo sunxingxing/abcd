@@ -15,19 +15,31 @@ ExceptionNodeId Node(const ExceptionFlow& flow, unsigned pc, ExceptionPhase phas
     if(flow.nodes[n].phase==phase && flow.instructions[flow.nodes[n].instruction.value].pc.value==pc) return {n};
   Check(false);return {};
 }
-enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit };
-void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,bool nested=false,unsigned register_shift=0) {
+enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone };
+void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,bool nested=false,unsigned register_shift=0,unsigned exit_copies=0) {
   auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file,file.header.profile,*method.code));
-  if(mutation==Mutation::kSplitDone || mutation==Mutation::kCycleExit) {
+  if(mutation==Mutation::kSplitDone || mutation==Mutation::kCycleExit || mutation==Mutation::kCopyDone) {
     const auto end=body.instructions.back().offset.value+body.instructions.back().decoded.size;
     const auto at=std::find_if(body.instructions.begin(),body.instructions.end(),[](const auto& i){return i.offset.value==56;});
     const auto target=*at->branch_target;
-    auto jump=test::Body({0x98,0,0,0,0}).instructions.front();jump.offset={end};
-    jump.branch_target=mutation==Mutation::kCycleExit?abc::CodeOffset{end}:target;
-    jump.decoded.branch_delta=std::int64_t(jump.branch_target->value)-end;
-    jump.decoded.operands[0].raw_bits=static_cast<std::uint32_t>(*jump.decoded.branch_delta);
     at->branch_target=abc::CodeOffset{end};at->decoded.branch_delta=std::int64_t(end)-at->offset.value;
     at->decoded.operands[0].raw_bits=static_cast<std::uint32_t>(*at->decoded.branch_delta);
+    auto pc=end;
+    if(mutation==Mutation::kCopyDone) {
+      // The done edge alone executes these copies. Its actual continuation
+      // still joins the break path, regardless of allocation or block size.
+      const auto reg=static_cast<std::uint8_t>(method.code->registers);
+      auto move=test::Body({0x45,reg,reg}).instructions.front();
+      for(unsigned i=0;i<exit_copies;++i) {
+        move.offset={pc};
+        pc+=move.decoded.size;
+        body.instructions.push_back(move);
+      }
+    }
+    auto jump=test::Body({0x98,0,0,0,0}).instructions.front();jump.offset={pc};
+    jump.branch_target=mutation==Mutation::kCycleExit?abc::CodeOffset{pc}:target;
+    jump.decoded.branch_delta=std::int64_t(jump.branch_target->value)-pc;
+    jump.decoded.operands[0].raw_bits=static_cast<std::uint32_t>(*jump.decoded.branch_delta);
     body.instructions.push_back(jump);
   }
   if(mutation==Mutation::kReset) {
@@ -89,7 +101,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   const auto keys=std::get<IteratorKeys>(ResolveIteratorKeys(file,method.offset,graph));
   const auto scan=std::get<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,regions,keys));
   auto result=DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan);
-  if(mutation!=Mutation::kNone && mutation!=Mutation::kRegisters && mutation!=Mutation::kSplitDone) {
+  if(mutation!=Mutation::kNone && mutation!=Mutation::kRegisters && mutation!=Mutation::kSplitDone && mutation!=Mutation::kCopyDone) {
     Check(std::holds_alternative<CloseEntryFailure>(result));
     const auto kind=std::get<CloseEntryFailure>(result).kind;
     switch(mutation) {
@@ -97,7 +109,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
       case Mutation::kReceiver:Check(kind==CloseEntryError::kAcquisition);break;
       case Mutation::kInvertedDone:Check(kind==CloseEntryError::kExternalEntry);break;
       case Mutation::kCycleExit:Check(kind==CloseEntryError::kContinuation);break;
-      case Mutation::kNone:case Mutation::kRegisters:case Mutation::kSplitDone:Check(false);break;
+      case Mutation::kNone:case Mutation::kRegisters:case Mutation::kSplitDone:case Mutation::kCopyDone:Check(false);break;
     }
     return;
   }
@@ -207,6 +219,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     Check(std::holds_alternative<CloseEntryFailure>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,value)));
   };
   bad.closes[0].entries[0].entry.edge={Node(flow,padding,ExceptionPhase::kBefore),0};reject(bad);
+  bad=derived;bad.closes[0].iteration.exit=ExceptionNodeId{0};reject(bad);
   bad=derived;bad.closes[0].entries[0].entry.pending.target=ExceptionNodeId{0};reject(bad);
   bad=derived;bad.closes[0].entries[0].entry.pending.payload=CompletionEntryPayload{99};reject(bad);
   bad=derived;bad.closes[0].entries.clear();reject(bad);
@@ -253,6 +266,8 @@ int main(int argc,char** argv) {
     Method({*file,header,index},method,0,Mutation::kRegisters);
     Method({*file,header,index},method,0,Mutation::kSplitDone);
     for(auto mutation:{Mutation::kInitiallyClosed,Mutation::kReset,Mutation::kReceiver,Mutation::kInvertedDone,Mutation::kCycleExit})Method({*file,header,index},method,0,mutation);
+    if(method.offset.value==423) for(unsigned n:{1,200,201,400,800})
+      Method({*file,header,index},method,0,Mutation::kCopyDone,false,1,n);
     if(method.offset.value==451) for(unsigned n:{200,201,400,800}) Method({*file,header,index},method,n);
   }
   Check(tested==2);

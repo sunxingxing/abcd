@@ -1265,8 +1265,10 @@ class TreeBuilder {
     return !edge_ranges_.empty() && edge_ranges_[edge.value] &&
         forest_.edges[*edge_ranges_[edge.value]].count != 0;
   }
-  void EmitEdge(analysis::EdgeId edge, std::size_t draft) {
+  void EmitEdge(analysis::EdgeId edge, std::size_t draft, bool on_exhaustion = false) {
     Step();
+    if (iteration_ && !on_exhaustion &&
+        iteration_->exit_copies.Placement(edge) == ForOfCopyPlacement::kOnExhaustion) return;
     if (edge_ranges_.empty() || !edge_ranges_[edge.value]) return;
     EmitCopies(*edge_ranges_[edge.value], draft);
   }
@@ -2400,6 +2402,7 @@ class TreeBuilder {
     }
     Append(target, *IterationStatement(i));
     EmitEdge(iteration_->loops[i].exhausted, target);
+    for (const auto edge : exits.Exhaustion(i)) EmitEdge(edge, target, true);
     // A normal completion executes its own program and skips every other
     // continuation. A labelled break reaches its program after native close.
     const auto loop = *IterationStatement(i);
@@ -2431,7 +2434,8 @@ class TreeBuilder {
       // still leaves the native iterator and runs its close exactly once.
       const auto i = member.protocol.value;
       const auto first = iteration_->exit_copies.First(i), end = iteration_->exit_copies.First(i + 1);
-      if (first != end || (!view.exhaustion_only && HasCopies(view.exhausted))) {
+      if (first != end || !iteration_->exit_copies.Exhaustion(i).empty() ||
+          (!view.exhaustion_only && HasCopies(view.exhausted))) {
         const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
         tree_.scopes.push_back({ScopeKind::kBlock, parent_scope});
         exhaustion_drafts_[i] = Block(scope, origin);
