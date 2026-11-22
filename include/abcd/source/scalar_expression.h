@@ -11,6 +11,9 @@
 #include "abcd/source/emission.h"
 
 namespace abcd::source {
+// Both use the emitter's ASCII, strict-module spelling subset. References
+// may spell names that are restricted in bindings or assignment targets.
+[[nodiscard]] bool IsSourceReferenceIdentifier(std::u16string_view name);
 [[nodiscard]] bool IsSourceIdentifier(std::string_view name);
 [[nodiscard]] bool IsSourceIdentifier(std::u16string_view name);
 struct ScalarNames {

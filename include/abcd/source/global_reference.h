@@ -8,6 +8,9 @@
 #include <string_view>
 #include "abcd/source/source_contract.h"
 
+namespace abcd::analysis {
+enum class GlobalOp;
+}
 namespace abcd::source {
 class ModuleEnclosure;
 class ScriptScopeProof;
@@ -89,6 +92,10 @@ struct RealmBindingView {
 [[nodiscard]] std::string_view ImportBinding(const GlobalScope* scope,
                                              std::size_t slot);
 [[nodiscard]] bool ShadowsImport(std::string_view name, const GlobalScope& scope);
+
+// Source spelling for the decoded access. The tree validators separately
+// check active and enclosing bindings.
+[[nodiscard]] bool IsGlobalNameIdentifier(std::u16string_view name, analysis::GlobalOp operation);
 
 // A free identifier reaches the v7 global record/object only if the generated
 // module/class wrapper cannot shadow it. Non-ASCII and strict-reserved names

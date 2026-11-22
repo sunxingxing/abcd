@@ -1,6 +1,5 @@
 #include "tree_print_trace.h"
 #include "tree_globals.h"
-#include "abcd/source/scalar_expression.h"
 #include "abcd/source/module_enclosure.h"
 #include "tree_structure.h"
 
@@ -56,7 +55,7 @@ class GlobalCheck {
         name = tree.names[global->name.value];
       }
       Step(name.size());
-      Require(realm || symbol || snapshot || IsSourceIdentifier(name), Error::kName);
+      Require(!global || IsGlobalNameIdentifier(name, global->operation), Error::kName);
       Require(!Contains(scope->enclosing_bindings, name) && !Contains(scope->record_bindings, name) && !Contains(scope->import_names, name) &&
           (!scope->module_enclosure || !Contains(scope->module_enclosure->SortedNames(), name)) &&
           !Contains(scope->parameter_bindings, name) &&

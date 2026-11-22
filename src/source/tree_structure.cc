@@ -400,7 +400,7 @@ class StructureCheck {
         // TDZ. Sibling/body-only names cannot shadow this occurrence. Outer
         // destination bindings remain the responsibility of TreeGlobals.
         budget_.Step(tree_.names[expression.name.value].size());
-        RequireTree(IsSourceIdentifier(std::u16string_view{tree_.names[expression.name.value]}), Error::kBinding);
+        RequireTree(IsGlobalNameIdentifier(tree_.names[expression.name.value], expression.operation), Error::kBinding);
         if (destination_) scopes_.FreeReference(tree_.names[expression.name.value]);
       } else if constexpr (std::is_same_v<T, RealmObjectExpr> || std::is_same_v<T, SymbolConstructorExpr>) {
         if (destination_) {
