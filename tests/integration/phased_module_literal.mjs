@@ -9,9 +9,11 @@ export const old = {};
 const invoke = fn => { try { return { returned: fn(old) }; } catch (thrown) { return { thrown }; } };
 export const firstTdz = literals.map(invoke);
 export const firstArrayTdz = arrays.map(invoke);
+export const firstSnapshotTdz = arraysWithSnapshot.map(invoke);
 let moduleFirst = { read() {} };
 export const secondTdz = literals.map(invoke);
 export const secondArrayTdz = arrays.map(invoke);
+export const secondSnapshotTdz = arraysWithSnapshot.map(invoke);
 let moduleSecond;
 export function replaceSecond(value) { moduleSecond = value; }
 export function run(index, first, second, saved, array) {
@@ -25,6 +27,15 @@ async function check(text, count = true) {
   const generated = await load(text);
   assert.equal(generated.literals.length, 12);
   assert.equal(generated.arrays.length, 12);
+  assert.equal(generated.firstSnapshotTdz.length, 6);
+  for (const result of generated.firstSnapshotTdz) {
+    assert.deepEqual(result, { returned: generated.old });
+    if (count) ++scenarios;
+  }
+  for (const result of generated.secondSnapshotTdz) {
+    assert.deepEqual(result, { returned: true });
+    if (count) ++scenarios;
+  }
   for (const phase of [generated.firstTdz, generated.secondTdz, generated.firstArrayTdz, generated.secondArrayTdz])
     for (let i = 0; i < phase.length; ++i) {
       if (i % 2) assert.equal(phase[i].returned, generated.old);

@@ -96,7 +96,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
     bindings.push_back({pair, read, {{1}, {read.slot.value}}});
   }
   const auto built = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, bindings);
-  if ((split_dispatch && !array) || snapshot) {
+  if (!array && (split_dispatch || snapshot)) {
     test::Check(std::get<EvaluationFailure>(built) == EvaluationError::kUnsupportedOperation);
     return 0;
   }
@@ -105,7 +105,9 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
   test::Check(evaluation.literals && evaluation.literals->definitions.size() == fields);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
   for (const auto& pair : guards.pairs) {
-    test::Check(evaluation.operations[pair.read.value].kind == EvaluationKind::kNestedLiteral);
+    const auto& origin = graph.origins[graph.ops[pair.read.value].origin.value];
+    const bool initializer = origin.original.value_or(origin.pc).value >= initialization_pc;
+    test::Check((evaluation.operations[pair.read.value].kind == EvaluationKind::kNestedLiteral) == initializer);
     test::Check(evaluation.operations[pair.guard->value].kind == EvaluationKind::kModuleGuard);
   }
   if (fields != 2 && !array) return evaluation.literals->work;
@@ -120,14 +122,15 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
   test::Check(std::holds_alternative<LiteralError>(VerifyPhasedLiteralPlan(
       graph, *evaluation.literals, evaluation)));
   test::Check(std::get<LiteralError>(BuildPhasedLiteralPlan(graph, evaluation)) == LiteralError::kLateValue);
+  const auto& initializer_guard = guards.pairs[snapshot ? 1 : 0];
   auto changed = evaluation;
   changed.modules.front().pair.guard.reset();
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
   changed = evaluation; ++changed.modules.front().read.slot.value;
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
-  changed = evaluation; changed.operations[guards.pairs.front().guard->value].kind = EvaluationKind::kRemoved;
+  changed = evaluation; changed.operations[initializer_guard.guard->value].kind = EvaluationKind::kRemoved;
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
-  changed = evaluation; changed.literals->nested[guards.pairs.front().read.value].reset();
+  changed = evaluation; changed.literals->nested[initializer_guard.read.value].reset();
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, changed)));
   changed = evaluation;
   std::swap(changed.literals->definitions.front(), changed.literals->definitions.back());
@@ -135,7 +138,7 @@ std::uint64_t Run(abc::ProfileId profile, std::uint32_t fields, bool caught,
   if (caught) {
     auto rerouted = graph;
     for (auto& exit : rerouted.exceptional_exits)
-      if (exit.op == guards.pairs.front().guard) exit.handler.reset();
+      if (exit.op == initializer_guard.guard) exit.handler.reset();
     test::Check(std::holds_alternative<EvaluationFailure>(BuildPhasedEvaluationPlan(
         rerouted, {}, IncomingCells::kReject, {}, bindings)));
     // Independently check the guard itself, without relying on the evaluation
@@ -217,10 +220,13 @@ int main(int argc, char** argv) {
           if (fields == 400) test::Check(work < previous * 3);
           previous = work;
         }
-        if (caught) {
-          Run(profile, 2, true, call, true, nullptr, true);
-          Run(profile, 2, true, call, false, nullptr, true, true);
-        }
+        if (caught) Run(profile, 2, true, call, true, nullptr, true);
       }
+  if (emit) std::cout << "];\n";
+  if (emit) std::cout << "export const arraysWithSnapshot = [\n";
+  for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
+                            abc::ProfileId::kDynamic1301})
+    for (const bool call : {false, true})
+      Run(profile, 2, true, call, false, emit ? &std::cout : nullptr, true, true);
   if (emit) std::cout << "];\n";
 }
