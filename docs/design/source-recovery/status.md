@@ -15895,3 +15895,46 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   普通组合重放的排除索引中，导致重放拒绝。
   证据位于 `build/review/b2h-event-channel/` 的 `instructions.txt`、
   `lldb-order.log` 和 `order-big.log`。
+
+## 求值组合证明的根归属移交（2026-11-23）
+
+1. **根因是否共用。** 第 2,046 条 `B2HEventChannelUtil` 的方法 5032595
+   中，普通组合先登记调用根 167，随后词法守卫组合为同一个根吸收 PC 335 的
+   词法读取与第一实参。计划仍保存普通根 167，普通重放进入已交由守卫证明
+   处理的读取后返回 `EvaluationError::kOrder`。另一个守卫组合根 37 与这次
+   接管独立。缺口是组合更新后根归属没有移交，可见于一般的内联组合扩展。
+2. **哪里还会触发。** 48 个实编译变体覆盖 API 12/18、O0/O2、导入或局部
+   callee、命名与计算属性、`||`、`??`、catch 返回和迭代器关闭后的 catch。
+   22 组原本完整，现为 34 组，66 份既有产物逐字节一致。14 个 O0 变体仍拒绝。
+   `caughtImported` 的 O0 跟踪显示守卫组合只证明了独立的较早实参，调用的
+   最终组合没有取得该实参的归属。它尚未到达本次处理的重放阶段。
+3. **哪些前提下可直接复用。** 新组合必须实际覆盖旧根，操作数、暂停、异常
+   边和选择条件均通过现有证明。新增 448 组行为对照检查捕获初始化前后的
+   `ReferenceError`、第一实参更换 callee 后的接收者保持、默认值、字符串
+   转换、用户异常和原迭代器关闭。单测注入同时登记的普通根与守卫根，验证
+   仍会拒绝非法双归属。
+4. **是否由同一机制覆盖。** `Composition::Build` 的原有可达集合提供真实
+   覆盖。普通与守卫组合共用 `MergeRoots`，保留未覆盖根，只发布已有完整
+   证明的根。守卫组合通过选择验证后才接管实际覆盖的普通根，失败的试验恢复
+   原计划。确定归属时复用现成集合，不再遍历表达式图，根列表按序合并。
+
+- 前 2,500 条为 2,479 条完整、9 条仅结构、1 条部分输出、11 条拒绝。
+  前 2,050 条仅第 2,046 条改变状态，6,120 份既有产物逐字节一致。
+  第 2,051–2,200 条全部完整。共 421 份定向 mjs 通过语法检查。前
+  2,000 条耗时 128.38 秒、峰值 RSS 261,521,408 字节，随后 500 条
+  为 38.50 秒和 201,523,200 字节。
+- 定向 CTest 11/11，固定实编译套件 49/49。替换平台导入后，真实的
+  `createChannelParams` 通过参数映射、异常身份和原接收者冒烟检查。
+  证据位于 `build/review/b2h-event-channel/` 的 `ownership-big.log`、
+  `ownership-red.log`、`ownership-differential.log`、`caught-o0-trace.log`、
+  `repro-final.jsonl`、`final-2500-comparison.json`、`record-smoke.log`、
+  `merged-ctest.log` 和 `final-compiled-sources.log`。
+- 按顺序下一条拒绝是第 2,202 条 `CMManager`（5132818）。创建方法
+  5133164 在 PC 44 写入类自身词法单元，PC 59 调用初始化器 5133483，
+  初始化器在 PC 8–18 读取、检查并构造该值。尝试建立类自身绑定时，
+  `PrepareClassTree` 的成员准备阶段在 `AsyncCompletionFailure` 内报告
+  `AwaitRegionError::kUnsupportedShape`，类自身路径的上层回执将其归入 `kScope`。
+  32 个实编译变体中，24 个基础自身绑定、实例字段、导入和异步方法变体
+  已完整。私有字段和嵌套独立类的变体分别保留不同叶因。证据位于
+  `build/review/cm-manager/` 的 `creator.txt`、`initializer.txt`、
+  `trace-leaf-big.log` 和 `repro-before.jsonl`。

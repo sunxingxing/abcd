@@ -451,6 +451,27 @@ class Composition {
     std::reverse(roots.begin(), roots.end());
     return roots;
   }
+  bool Covers(OpId operation) const { return reached_[operation.value] != 0; }
+  // Retain earlier proofs only for roots outside the accepted inline trees.
+  // Both inputs are sorted. A root re-proved in this pass also counts as
+  // covered, so it is emitted exactly once from the new roots.
+  std::vector<OpId> MergeRoots(std::span<const OpId> published, std::vector<OpId> roots) {
+    if (published.empty()) return roots;
+    std::vector<OpId> result;
+    Require(roots.size() <= std::numeric_limits<std::size_t>::max() - published.size());
+    const auto capacity = published.size() + roots.size();
+    budget_.Admit(capacity, sizeof(OpId)); result.reserve(capacity);
+    budget_.Admit(result.capacity() - capacity, sizeof(OpId));
+    auto next = roots.begin();
+    for (const auto old : published) {
+      budget_.Step(); if (Covers(old)) continue;
+      while (next != roots.end() && *next < old) { budget_.Step(); result.push_back(*next++); }
+      result.push_back(old);
+    }
+    budget_.Step(static_cast<std::size_t>(roots.end() - next));
+    result.insert(result.end(), next, roots.end());
+    return result;
+  }
   // Verifier: expands the listed root's actual tree, then requires every node
   // to compose with all of its owned children. Returns the tree's members.
   std::span<const OpId> Verify(OpId root, std::span<std::optional<WorkBlockId>> argument_joins = {},
@@ -1089,8 +1110,9 @@ static void ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
     Composition proof(graph, plan, budget, false, transitive);
     roots = proof.Build(edges);
     proof.Account();
+    if (roots.empty()) return;
+    roots = proof.MergeRoots(plan.phase_compositions, std::move(roots));
   }
-  if (roots.empty()) return;
   std::vector<OpEvaluation> original;
   budget.Admit(edges.size(), sizeof(OpEvaluation)); original.reserve(edges.size());
   budget.Admit(original.capacity() - edges.size(), sizeof(OpEvaluation));
@@ -1099,15 +1121,7 @@ static void ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
     plan.operations[producer.value] = {EvaluationKind::kInline, use, {}};
   }
   auto previous = std::move(plan.phase_compositions);
-  if(previous.empty())plan.phase_compositions=std::move(roots);
-  else {
-    Require(roots.size()<=std::numeric_limits<std::size_t>::max()-previous.size());
-    const auto capacity=previous.size()+roots.size();
-    budget.Admit(capacity,sizeof(OpId));
-    plan.phase_compositions.reserve(capacity);
-    budget.Admit(plan.phase_compositions.capacity()-capacity,sizeof(OpId));
-    std::set_union(previous.begin(),previous.end(),roots.begin(),roots.end(),std::back_inserter(plan.phase_compositions));
-  }
+  plan.phase_compositions = std::move(roots);
   // Conservative gate: the selection proof must accept exactly the same
   // regions, owners, prefixes and references; only execution may change.
   if (RefreshPhaseSelectionExecutions(graph, plan, budget)) return;
@@ -1155,6 +1169,7 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
   budget.Admit(edges.capacity() - graph.ops.size(), sizeof(std::pair<OpId, UseId>));
   std::vector<OpId> roots;
+  std::optional<std::vector<OpId>> remaining_regular;
   PendingCheckedArguments pending;
   {
     Composition proof(graph, plan, budget, true, transitive);
@@ -1162,8 +1177,12 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
     // An unsuccessful fallback keeps the earlier located refusal.
     if (!transitive) proof.Failures(plan.checked_failures);
     proof.Account();
+    if (roots.empty()) return;
+    roots = proof.MergeRoots(plan.checked_compositions, std::move(roots));
+    if (std::any_of(plan.phase_compositions.begin(), plan.phase_compositions.end(), [&](OpId root) {
+          budget.Step(); return proof.Covers(root);
+        })) remaining_regular = proof.MergeRoots(plan.phase_compositions, {});
   }
-  if (roots.empty()) return;
   std::vector<OpEvaluation> original;
   budget.Admit(edges.size(), sizeof(OpEvaluation)); original.reserve(edges.size());
   budget.Admit(original.capacity() - edges.size(), sizeof(OpEvaluation));
@@ -1172,13 +1191,10 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
     plan.operations[producer.value] = {EvaluationKind::kInline, use, {}};
   }
   auto previous = std::move(plan.checked_compositions);
-  Require(roots.size() <= std::numeric_limits<std::size_t>::max() - previous.size());
-  budget.Admit(previous.size() + roots.size(), sizeof(OpId));
-  plan.checked_compositions.reserve(previous.size() + roots.size());
-  budget.Admit(plan.checked_compositions.capacity() - previous.size() - roots.size(), sizeof(OpId));
-  std::set_union(previous.begin(), previous.end(), roots.begin(), roots.end(), std::back_inserter(plan.checked_compositions));
+  plan.checked_compositions = std::move(roots);
+  bool accepted;
   if (pending.suffixes.empty() && pending.earlier.empty()) {
-    if (RefreshPhaseSelectionExecutions(graph, plan, budget)) return;
+    accepted = RefreshPhaseSelectionExecutions(graph, plan, budget);
   } else {
     std::vector<std::optional<WorkBlockId>> joins;
     budget.Array(joins, graph.uses.size());
@@ -1187,7 +1203,15 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
       for (const auto call : pending.suffixes) suffixes.Verify(call, joins, {}, ReferenceProof::kArgumentSuffix);
       suffixes.Account();
     }
-    if (AdoptComposedSelectionOperands(graph, plan, budget, joins, pending.suffixes, pending.earlier)) return;
+    accepted = AdoptComposedSelectionOperands(graph, plan, budget, joins, pending.suffixes, pending.earlier);
+  }
+  if (accepted) {
+    // A checked composition replays every covered operand. Once the selection
+    // proof accepts it, transfer the old roots it actually covers to that one
+    // proof. Independent roots (including separately checked literal regions)
+    // retain their ownership. No root is removed on a failed proposal.
+    if (remaining_regular) plan.phase_compositions = std::move(*remaining_regular);
+    return;
   }
   for (std::size_t i = 0; i < edges.size(); ++i) { budget.Step(); plan.operations[edges[i].first.value] = original[i]; }
   plan.checked_compositions = std::move(previous);

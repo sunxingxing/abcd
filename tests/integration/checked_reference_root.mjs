@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -44,6 +44,55 @@ function observe(setup, method, chosen, reassign, failAt) {
   return log;
 }
 
+const message = '"prefix:" + (error?.message || "") + ""';
+const catches = {
+  member: `try { return callback(input); } catch (error) { return sink.emit(tag.key, ${message}); }`,
+  computed: `try { return callback(input); } catch (error) { return sink[key](tag.key, ${message}); }`,
+  nullish: `try { return callback(input); } catch (error) { return sink.emit(tag.key, ${message.replace('||', '??')}); }`,
+  iteration: `try { for (const entry of input) callback(entry[0], entry[1]); }
+    catch (error) { sink.emit(tag.key, ${message}); } return false;`,
+};
+
+function observeCatch(make, bind, kind, value, fault) {
+  const log = [], marker = {};
+  const at = (event, result) => {
+    log.push(event);
+    if (event === fault) throw marker;
+    return result;
+  };
+  const target = {get emit() {
+    return at('member', function (...args) {
+      assert.equal(this, target);
+      return at('invoke', args);
+    });
+  }};
+  const tag = {get key() {
+    Object.defineProperty(target, 'emit', {get: () => assert.fail('callee reread after its first argument')});
+    return at('tag', 'tag');
+  }};
+  const payload = value === null ? null : {get message() {
+    if (value === 'object') return at('message', {[Symbol.toPrimitive]() { return at('convert', 'object'); }});
+    return at('message', value);
+  }};
+  const key = {[Symbol.toPrimitive]() { return at('key', 'emit'); }};
+  const callback = () => { log.push('callback'); throw payload; };
+  const input = kind === 'iteration' ? {[Symbol.iterator]() {
+    return at('iterator', {next: () => at('next', {done: false, value: [17, 23]}),
+      return: () => at('close', {})});
+  }} : 0;
+  const invoke = call => {
+    try { return {value: call(input)}; }
+    catch (error) {
+      assert.ok(error === marker || error instanceof ReferenceError);
+      return {threw: error === marker ? 'original' : error.name};
+    }
+  };
+  bind(target);
+  let early;
+  const after = make(tag, callback, run => { early = invoke(run); }, key);
+  return {early, late: invoke(after), log};
+}
+
 try {
   let compared = 0;
   for (const api of [12, 24]) for (const opt of [0, 2]) {
@@ -68,4 +117,40 @@ try {
     }
   }
   console.log(`${compared} checked Reference trace comparisons`);
+
+  const input = join(directory, 'caught-references.js');
+  const dependency = join(directory, 'dep.js');
+  const source = 'import {sink} from "./dep.js";\n' + Object.entries(catches).map(([name, body]) => `
+    export function ${name}(initial, callback, expose, key) {
+      function run(input) { ${body} }
+      expose(run);
+      const tag = initial;
+      return run;
+    }`).join('\n');
+  writeFileSync(input, source);
+  writeFileSync(dependency, 'export let sink; export function bind(value) { sink = value; }');
+  const expected = await import(pathToFileURL(input));
+  const {bind} = await import(pathToFileURL(dependency));
+  let checkedCatches = 0;
+  for (const api of [12, 18]) {
+    const output = join(directory, `caught-api${api}-O2`);
+    const abc = `${output}.abc`;
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+      '--opt-level=2', `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--value-source']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete && record.method_positions, JSON.stringify(record));
+    const module = pathToFileURL(join(output, record.source));
+    writeFileSync(new URL('dep.js', module), `export {sink} from ${JSON.stringify(pathToFileURL(dependency).href)};`);
+    const actual = await import(module);
+    for (const kind of Object.keys(catches)) for (const value of [null, undefined, 0, false, '', 'value', 'object']) {
+      for (const fault of [undefined, 'member', 'key', 'tag', 'message', 'convert', 'invoke', 'close']) {
+        assert.deepEqual(observeCatch(actual[kind], bind, kind, value, fault),
+          observeCatch(expected[kind], bind, kind, value, fault), `${kind}/API${api}/${value}/${fault}`);
+        ++checkedCatches;
+      }
+    }
+  }
+  console.log(`${checkedCatches} checked Reference and selection comparisons in catch`);
 } finally { rmSync(directory, {recursive: true, force: true}); }
