@@ -65,6 +65,12 @@ authorized. Linked specialist contracts remain binding.
 
 ### Required generality review for every `big.abc` decompilation issue
 
+- **Review the recovery rule as well as the failing record.** Before selecting
+  a fix, identify the potential shared cause, the conditions under which the
+  solution can extend, and the closest other ways to trigger the issue.
+  Validate whether one shared mechanism handles those cases. If the repair
+  only restores the original record, document which part of the generality
+  review is still open and what evidence would resolve it.
 - Apply this review to every decompilation issue found in `big.abc`, including
   wrong or partial output, explicit refusals, timeouts, and memory exhaustion.
   This includes regressions in previously recovered records and each distinct
