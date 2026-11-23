@@ -54,22 +54,12 @@ const ClassTreeInitialization& Class(const FunctionTree& tree,
        c->definition->class_self->certificate);
   return *c->definition->class_self;
 }
-}  // namespace
-void VerifyClassInitializationCache(const RecoveryFlow& flow,
-                                    const OriginalClassInitializationPort& port,
-                                    const FlowOriginalAction& action,
-                                    TreeCheckBudget& q) {
-  q.Step();
-  Need(flow.original &&
-       port.kind == ClassInitializationPortKind::kClassInnerInitialize &&
-       port.value);
+void VerifyClassBindingWrite(const RecoveryFlow& flow,
+                             const OriginalClassInitializationPort& port,
+                             const FlowDefinition& definition) {
+  Need(flow.original && port.operation.value < flow.original->operations.size() && port.value);
   const auto& raw = flow.original->operations[port.operation.value];
-  Need(raw.write && action.before.value < flow.events.size() &&
-       flow.events[action.before.value].definition);
-  const auto& definition =
-      flow.definitions[flow.events[action.before.value].definition->value];
-  Need(definition.original && definition.WriteSite() == raw.write &&
-       definition.binding.value < flow.bindings.size());
+  Need(raw.write && definition.original && definition.WriteSite() == raw.write);
   const OriginalSourceDefinition* expected = nullptr;
   if (const auto* expression = std::get_if<ExprId>(&*raw.write)) {
     Need(expression->value < flow.original->definitions.size() &&
@@ -81,15 +71,28 @@ void VerifyClassInitializationCache(const RecoveryFlow& flow,
          flow.original->declarations[statement.value]);
     expected = &*flow.original->declarations[statement.value];
   }
-  Need(definition.original == expected &&
-       definition.binding == expected->binding &&
-       flow.bindings[definition.binding.value].cell_access ==
-           CellVisibility::kClosed);
+  Need(definition.original == expected);
   const auto* saved = std::get_if<OriginalSavedDefinition>(&expected->origin);
   Need(saved && std::get_if<analysis::OpId>(&saved->placement) &&
        std::get<analysis::OpId>(saved->placement) == port.operation &&
        std::get_if<analysis::ValueId>(&saved->operand) &&
        std::get<analysis::ValueId>(saved->operand) == *port.value);
+}
+}  // namespace
+void VerifyClassInitializationCache(const RecoveryFlow& flow,
+                                    const OriginalClassInitializationPort& port,
+                                    const FlowOriginalAction& action,
+                                    TreeCheckBudget& q) {
+  q.Step();
+  Need(port.kind == ClassInitializationPortKind::kClassInnerInitialize &&
+       action.before.value < flow.events.size());
+  const auto definition_id = flow.events[action.before.value].definition;
+  Need(definition_id && definition_id->value < flow.definitions.size());
+  const auto& definition = flow.definitions[definition_id->value];
+  VerifyClassBindingWrite(flow, port, definition);
+  Need(definition.binding == definition.original->binding &&
+       definition.binding.value < flow.bindings.size() &&
+       flow.bindings[definition.binding.value].cell_access == CellVisibility::kClosed);
 }
 void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
                                     const FunctionTree& tree,
@@ -306,12 +309,14 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
     Need(c.expression.value < source.size() && !source[c.expression.value]);
     source[c.expression.value] = n;
   }
-  struct CacheOwner {
+  struct WriteOwner {
     const OriginalClassInitializationPort* port;
-    FlowPoint commit;
+    FlowPoint earliest;
+    bool verified = false;
   };
-  std::vector<std::optional<CacheOwner>> cache_owners;
-  q.Array(cache_owners, flow.original->operations.size());
+  std::vector<std::optional<WriteOwner>> write_owners;
+  q.Array(write_owners, flow.original->operations.size());
+  std::size_t pending_publications = 0;
   // One occurrence index across all classes/projections. Operand verification
   // supplies original SSA identity; the current flow supplies the actual read
   // position. Dominating the invocation alone would miss an early saved read.
@@ -388,8 +393,8 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
       switch (port.kind) {
         case ClassInitializationPortKind::kClassInnerInitialize:
           ++inner;
-          Need(!cache_owners[port.operation.value]);
-          cache_owners[port.operation.value] = CacheOwner{&port, c.commit};
+          Need(!write_owners[port.operation.value]);
+          write_owners[port.operation.value] = WriteOwner{&port, c.commit};
           Need(order.Dominates(c.inner, c.before));
           Need(flow.original_actions[port.operation.value] &&
                flow.original_actions[port.operation.value]->before == c.inner &&
@@ -436,48 +441,44 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
                flow.original_actions[port.operation.value]);
           const auto& action = *flow.original_actions[port.operation.value];
           Need(action.before.value < flow.events.size() &&
-               flow.events[action.before.value].definition &&
                order.Dominates(c.commit, action.before));
-          const auto& definition =
-              flow.definitions[flow.events[action.before.value]
-                                   .definition->value];
-          Need(op.write.has_value());
-          const OriginalSourceDefinition* expected = nullptr;
-          if (const auto* expression = std::get_if<ExprId>(&*op.write)) {
-            Need(expression->value < flow.original->definitions.size() &&
-                 flow.original->definitions[expression->value]);
-            expected = &*flow.original->definitions[expression->value];
-          } else {
-            const auto statement = std::get<StmtId>(*op.write);
-            Need(statement.value < flow.original->declarations.size() &&
-                 flow.original->declarations[statement.value]);
-            expected = &*flow.original->declarations[statement.value];
-          }
-          Need(definition.original == expected &&
-               definition.WriteSite() == op.write);
+          Need(!write_owners[port.operation.value]);
+          write_owners[port.operation.value] = WriteOwner{&port, action.before};
+          ++pending_publications;
           break;
         }
       }
     }
     Need(inner == 1 && before == 1 && commit == 1 && (published || completed));
   }
-  // Source caches are materializations of the same verified result, not the
-  // internal initialization port. Check all retained aliases in one shared
-  // pass, including proposals that omit a dead private materialization.
-  for (const auto& definition : flow.definitions) {
+  // A definition owns the successful write. Its original provenance links it
+  // to the port even when the write's evaluation and definition are separate
+  // events. Private caches may disappear; each public store must still exist.
+  for (std::size_t i = 0; i < flow.definitions.size(); ++i) {
     q.Step();
+    const auto& definition = flow.definitions[i];
     if (!definition.original) continue;
     const auto* saved =
         std::get_if<OriginalSavedDefinition>(&definition.original->origin);
     const auto* operation =
         saved ? std::get_if<analysis::OpId>(&saved->placement) : nullptr;
-    if (!operation || operation->value >= cache_owners.size() ||
-        !cache_owners[operation->value])
+    if (!operation || operation->value >= write_owners.size() ||
+        !write_owners[operation->value])
       continue;
-    const auto& owner = *cache_owners[operation->value];
-    VerifyClassInitializationCache(flow, *owner.port,
-                                   {definition.point, definition.point, {}}, q);
-    Need(order.Dominates(owner.commit, definition.point));
+    auto& owner = *write_owners[operation->value];
+    Need(definition.point.value < flow.events.size() &&
+         flow.events[definition.point.value].definition == FlowDefinitionId{static_cast<std::uint32_t>(i)} &&
+         order.Dominates(owner.earliest, definition.point));
+    if (owner.port->kind == ClassInitializationPortKind::kPublicPublish) {
+      Need(!owner.verified);
+      VerifyClassBindingWrite(flow, *owner.port, definition);
+      owner.verified = true;
+      --pending_publications;
+    } else {
+      VerifyClassInitializationCache(flow, *owner.port,
+                                     {definition.point, definition.point, {}}, q);
+    }
   }
+  Need(pending_publications == 0);
 }
 }  // namespace abcd::source

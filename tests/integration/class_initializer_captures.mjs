@@ -72,6 +72,41 @@ try {
     assert.equal(Fields.second, 2);
     assert.deepEqual(values(), [1, 2]);
 
+    const localClass = exportModule('captured-local' + suffix, `
+      class Local {
+        static value = globalThis.mark(Local);
+        static self() { return Local; }
+      }
+      export const getLocal = () => Local;
+    `, optimization);
+    assert.ok(localClass.record.source_complete, JSON.stringify(localClass.record));
+    const localUrl = pathToFileURL(join(localClass.output, localClass.record.source));
+    for (const throws of [false, true]) {
+      const failure = new Error('static initializer');
+      const observed = [];
+      globalThis.mark = value => {
+        observed.push(value);
+        if (throws) throw failure;
+        return {value};
+      };
+      try {
+        localUrl.searchParams.set('throws', throws);
+        const module = import(localUrl.href);
+        if (throws) await assert.rejects(module, error => error === failure);
+        else {
+          const recovered = await module;
+          assert.deepEqual(Object.keys(recovered), ['getLocal']);
+          const Local = recovered.getLocal();
+          assert.equal(Local, observed[0]);
+          assert.equal(Local.self(), Local);
+          assert.equal(Local.value.value, Local);
+        }
+        assert.equal(observed.length, 1);
+      } finally {
+        delete globalThis.mark;
+      }
+    }
+
     const late = exportModule('tdz' + suffix, `
       export default class Fields { static value = Later; }
       class Later {}
@@ -83,11 +118,16 @@ try {
 
     // Static bodies that refer to their own class need scoped proofs. A
     // Closed body in the same creator must also get its order certified.
-    for (const [name, middle] of [
+    for (const [name, middle, local] of [
       ['scoped', 'static own = Second;'],
       ['mixed', 'static read() { return Second; }'],
+      ['localField', 'static own = Second;', true],
+      ['localBlock', 'static { this.own = Second; }', true],
     ]) {
-      const exported = exportModule(name + suffix, siblingClasses(middle), optimization);
+      let source = siblingClasses(middle);
+      if (local) source = source.replace('export class Second', 'class Second') +
+        '\nexport function readSecond() { return Second; }';
+      const exported = exportModule(name + suffix, source, optimization);
       assert.ok(exported.record?.source_complete, JSON.stringify(exported.record));
       const url = pathToFileURL(join(exported.output, exported.record.source));
       const order = ['first', 'second', 'third'];
@@ -106,7 +146,9 @@ try {
             await assert.rejects(module, error => error === failure);
             assert.deepEqual(seen, order.slice(0, order.indexOf(stop) + 1));
           } else {
-            const {First, Second, Third} = await module;
+            const recovered = await module;
+            const {First, Third} = recovered;
+            const Second = local ? recovered.readSecond() : recovered.Second;
             assert.deepEqual(seen, order);
             assert.deepEqual([First.trace, Second.trace, Third.trace], [1, 2, 3]);
             assert.equal(First.own, First);

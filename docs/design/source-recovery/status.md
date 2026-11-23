@@ -16884,3 +16884,44 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   进程峰值 RSS 255,492,096 字节。见 `final-3200-comparison.json` 和
   `syntax.log`。下一条为第 3,031 条 `ExtHubCenter`（6085805），方法
   6086454 在记录源码打印时拒绝，尚待定位首个打印约束。
+
+### 第 3,031 条 ExtHubCenter 的类发布提交（2026-11-23）
+
+1. **根因是否共用。** 方法 6086454 的 class-self 证明已覆盖原始类分配、
+   类内初始化和静态初始化。原始发布 op 49 的写入 `Before` 映到求值点 191，
+   类的静态 Commit 179 支配它。旧复验在 191 直接查定义，赋值的成功边上
+   才有定义。48 个独立 SDK 变体在相同断言失败。见
+   `build/review/exthub-center-next/trace-public-target.log` 和
+   `check-probe-obligations.log`。
+2. **还会在哪里触发。** 144 个 API 14 O0/O2 探针交叉覆盖本地和导出的类、
+   类表达式、静态字段、静态块、getter、捕获类的闭包和同一模块的后续类。
+   48 个同因拒绝恢复，80 个完整对照保持完整。16 个其他变体仍在更早的
+   `ClassInitializerError` 拒绝，未抵达发布校验。API 12 的 O0/O2 固定回归
+   同时覆盖私有类、已初始化的兄弟类与静态阶段抛错。
+3. **哪些条件下可直接复用。** 实际提交必须保留原始写入位置、原始类值和
+   绑定定义，静态 Commit 须先于写入 `Before`，`Before` 须支配提交。公开
+   发布须有唯一的定义，保留的私有缓存仍须证明其专用存储。提前发布或移除
+   定义的原始证明时复验拒绝。见 `class_initializer_captures.mjs`、
+   `class_self_enclosure_checks.cc` 和 `antitamper.log`。
+4. **是否由同一机制覆盖。** `VerifyClassInitializationRecovery` 在已有
+   定义遍历中以原始操作索引发布和私有缓存端口，并共用写入身份检查。声明
+   可在同一点完成，赋值复用实际提交，均无需重建路径、猜测相邻事件或扩大
+   现有流图。原始异常边和静态初始化成功边继续按独立端口校验。
+
+- 65 个方法完整导出，生成 36,180 字节 mjs。24 组 Node 宿主桩检查覆盖类
+  身份、未导出的类捕获、静态初始化异常、后续发布和实际静态方法调用。
+  API 14 SDK 的 JS 前端拒绝带引号的导出名，在验证副本中将 5 个同名导出
+  改写为等价标识符后重编译，ABC 版本、65 个方法和完整模块表保持一致。
+  实际 Ark 宿主未运行，位置表仍为空。定向导出 8.04 秒，峰值 RSS
+  135,888,896 字节。见 `record-smoke.log`、`target-recompile.log` 和
+  `target-recompile-normalized.log`。
+- 56 项固定编译测试通过，26 项定向 CTest 中 25 项通过。`binding_interference_test`
+  的 385 行存储选择断言在修复前同位置复现，新增提交证明的 14 项原生测试
+  全部通过。见 `compiled.log`、`native.log`、`baseline-binding-interference.log`
+  和 `antitamper.log`。
+- 前 3,200 条复扫得 3,178 条完整、9 条仅结构、1 条部分恢复、12 条拒绝。
+  仅第 3,031 条转为完整，9,531 份既有源码及位置产物逐字节一致，2,701 份
+  mjs 通过语法检查。四段耗时 125.93、34.74、37.54、20.60 秒，最大进程
+  峰值 RSS 248,889,344 字节。见 `final-3200-comparison.json` 和 `syntax.log`。
+  下一条为第 3,058 条 `FHDataHelper`（6109097），方法 6111525 在 PC 6547
+  的环境更新证明拒绝，还需区分词法激活和异常边上的环境传递。

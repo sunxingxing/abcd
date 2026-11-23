@@ -540,6 +540,14 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
     action->before = ports.inner;
     reject_ports();  // Public publication cannot precede static Commit.
     action = saved_action;
+    const auto write = original->operations[port.operation.value].write;
+    const auto committed = std::find_if(flow.definitions.begin(), flow.definitions.end(),
+        [&](const auto& definition) { return definition.WriteSite() == write; });
+    Check(write && committed != flow.definitions.end() && committed->original);
+    const auto* provenance = committed->original;
+    committed->original = nullptr;
+    reject_ports();  // A write action without its original definition cannot publish.
+    committed->original = provenance;
     break;
   }
   std::size_t completed_mutations = 0;
