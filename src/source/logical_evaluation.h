@@ -6,6 +6,7 @@
 
 namespace abcd::source {
 struct SelectionRegion;
+struct EvaluationUses;
 class ClassKeyOperands;
 // Memoized unique consumer ancestry ending at a predicate or a phi arm.
 // Only the candidate expression view follows the assignment occurrence of a
@@ -33,9 +34,10 @@ void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPla
 // local forest, conditional arms and all incoming copies remain checked too.
 void BuildLogicalValues(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     std::span<const std::optional<analysis::OpId>> module_peers);
-void BuildRetainedArrayCommits(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
+void BuildRetainedArrayCommits(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
+    std::span<const EvaluationUses>, const analysis::DominatorTree* = nullptr);
 void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ClassKeyOperands* = nullptr);
+    const ClassKeyOperands* = nullptr, const analysis::DominatorTree* = nullptr);
 void BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 void BuildComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 bool AdoptComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,

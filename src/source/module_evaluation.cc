@@ -11,6 +11,18 @@
 #include <stdexcept>
 
 namespace abcd::source {
+std::optional<TemporaryReason> RootTemporaryReason(const analysis::ValueProgram& graph,
+    analysis::OpId producer, EvaluationUses uses) {
+  if (!uses.first) return {};
+  if (uses.multiple) return TemporaryReason::kMultipleUses;
+  const auto& use = graph.uses[uses.first->value];
+  const auto* owner = std::get_if<analysis::OpId>(&use.owner);
+  if (!owner || graph.ops[owner->value].block != graph.ops[producer.value].block)
+    return TemporaryReason::kCrossRegionValue;
+  return PredicateSnapshot(graph, graph.ops[owner->value], use.operand)
+      ? TemporaryReason::kPredicateSnapshot : TemporaryReason::kEffectSnapshot;
+}
+
 std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, const ModuleEvaluationIndex& modules,
     std::span<const std::uint8_t> literal_allocations,
