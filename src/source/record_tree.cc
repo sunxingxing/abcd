@@ -166,6 +166,23 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     ConstructedFunction* result = nullptr;
     auto class_scope = RecordHostScope(host);
     bool needs_arkts = enclosure->Shared() || enclosure->HasLazy();
+    std::vector<std::uint8_t> uninitialized;
+    std::size_t uninitialized_count = 0;
+    const auto retain_uninitialized = [&](std::size_t slot) {
+      if (identity.contract != SourceContract::kLanguageSourceV10)
+        throw fail(Error::kInitializer);
+      if (uninitialized.empty()) {
+        retain(slots->slot_count());
+        uninitialized.resize(slots->slot_count());
+        retain(uninitialized.capacity() - uninitialized.size());
+      }
+      uninitialized[slot] = 1;
+      ++uninitialized_count;
+      needs_arkts = true;
+    };
+    const auto is_uninitialized = [&](std::size_t slot) {
+      return slot >= external && slot - external < uninitialized.size() && uninitialized[slot - external];
+    };
     if (identity.contract == SourceContract::kLanguageSourceV10)
       class_scope.family_destination = needs_arkts ? FamilySourceDestination::kArkTsModule :
           FamilySourceDestination::kJavaScriptModule;
@@ -465,8 +482,16 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       ++placed;
     }
     if (placed != stores) return fail(Error::kInitializer);
-    if (std::find(initializers.begin(), initializers.end(), std::nullopt) != initializers.end())
-      return fail(Error::kInitializer);
+    // A metadata slot with no store has no executable declaration. Preserve
+    // the export in ArkTS only when no verified code uses the uninitialized
+    // slot. A failed placement or a conditional first write remains a refusal.
+    for (std::size_t slot = 0; slot < initializers.size(); ++slot)
+      if (!initializers[slot]) retain_uninitialized(slot);
+    if (uninitialized_count) {
+      for (const auto& alias : bindings->aliases)
+        if (is_uninitialized(alias.target.symbol.value)) return fail(Error::kInitializer);
+      std::erase_if(syntax.modules, [&](const auto& alias) { return is_uninitialized(alias.target.symbol.value); });
+    }
     const auto children = family ? std::span<const FunctionBinding>(family->members.front().children) : std::span<const FunctionBinding>{};
     const auto* cells = family ? family->members.front().function.Cells() : nullptr;
     const auto demands = cells ? std::span<const CellDemand>(cells->demands) : std::span<const CellDemand>{};
@@ -635,12 +660,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // Recheck the actual emitted tree against the complete metadata inventory.
     // Entry-body locals and imports occupy the same native ESM scope even
     // though the shared function tree models their ownership separately.
-    if (result->tree.modules.size() != names.size()) return fail_with(Error::kModule, RecordModuleProofError::kReadInventory);
+    if (result->tree.modules.size() != names.size() - uninitialized_count)
+      return fail_with(Error::kModule, RecordModuleProofError::kReadInventory);
     retain(names.size());
     std::vector<bool> seen(names.size());
     for (const auto& alias : result->tree.modules) {
       const auto slot = alias.target.symbol.value;
-      if (alias.target.owner != owner || slot >= names.size() || seen[slot] ||
+      if (alias.target.owner != owner || slot >= names.size() || is_uninitialized(slot) || seen[slot] ||
           alias.symbol.value >= result->tree.symbols.size()) return fail_with(Error::kModule, RecordModuleProofError::kSymbolRange);
       seen[slot] = true;
       const bool local = slot >= external;
@@ -744,31 +770,38 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       {
         const auto& root = module_family->members[module_family->root.value].tree;
         const auto locals = names.size() - external;
-        retain(locals * (sizeof(std::optional<SymbolId>) + 1));
-        std::vector<std::optional<SymbolId>> symbols(locals);
-        std::vector<std::uint8_t> declared(locals);
+        enum class Declaration : std::uint8_t { kAbsent, kBinding, kDeclared };
+        retain(locals * sizeof(Declaration));
+        std::vector<Declaration> declarations(locals);
+        retain(root.symbols.size() * sizeof(std::optional<std::size_t>));
+        std::vector<std::optional<std::size_t>> symbol_slots(root.symbols.size());
         for (const auto& alias : root.modules) {
           const auto slot = alias.target.symbol.value;
           if (alias.target.owner != owner || slot >= names.size() || alias.symbol.value >= root.symbols.size())
             return fail_with(Error::kModule, RecordModuleProofError::kSymbolRange);
           if (slot < external) continue;
           const auto& symbol = root.symbols[alias.symbol.value];
+          const auto local = slot - external;
           if (!alias.local || alias.access != ModuleAccess::kMutable || symbol.kind != BindingKind::kLocal ||
-              symbol.evidence != local_names->evidence[slot - external] || symbols[slot - external] ||
+              symbol.evidence != local_names->evidence[local] || declarations[local] != Declaration::kAbsent ||
+              symbol_slots[alias.symbol.value] ||
               symbol.name.value >= root.names.size() || root.names[symbol.name.value] != names[slot])
             return fail_with(Error::kModule, RecordModuleProofError::kSymbolBinding);
-          symbols[slot - external] = alias.symbol;
+          declarations[local] = Declaration::kBinding;
+          symbol_slots[alias.symbol.value] = local;
         }
         for (const auto& statement : root.statements) {
           const auto* declaration = std::get_if<DeclarationStmt>(&statement.statement);
           if (!declaration) continue;
-          for (std::size_t slot = 0; slot < locals; ++slot)
-            if (symbols[slot] == declaration->symbol) {
-              if (declared[slot]) return fail(Error::kInitializer);
-              declared[slot] = 1;
-            }
+          const auto slot = symbol_slots[declaration->symbol.value];
+          if (!slot) continue;
+          if (declarations[*slot] != Declaration::kBinding) return fail(Error::kInitializer);
+          declarations[*slot] = Declaration::kDeclared;
         }
-        if (std::find(declared.begin(), declared.end(), 0) != declared.end()) return fail(Error::kInitializer);
+        for (std::size_t slot = 0; slot < locals; ++slot) {
+          if (declarations[slot] == Declaration::kBinding) return fail(Error::kInitializer);
+          if (declarations[slot] == Declaration::kAbsent) retain_uninitialized(slot);
+        }
       }
       {
         // Record lexical names for the same destination checks as the record route.
@@ -853,6 +886,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     if (module_family) queue_family(*module_family); else queue_tree(result->tree);
     for (std::size_t cursor = 0; cursor < omission_trees.size(); ++cursor) {
       needs_arkts |= omission_trees[cursor]->sendable.has_value();
+      if (uninitialized_count) for (const auto& alias : omission_trees[cursor]->modules) {
+        omission_step();
+        if (alias.target.owner == owner && is_uninitialized(alias.target.symbol.value))
+          return fail(Error::kInitializer);
+      }
       for (const auto& expression : omission_trees[cursor]->expressions) {
         omission_step();
         const auto* cls = std::get_if<ClassExpr>(&expression.expression);
@@ -1058,6 +1096,17 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         if (text.size() > remaining) throw fail(Error::kOutputLimit);
         output << text; remaining -= text.size();
       };
+      // The pinned Ark frontend retains an exported ambient binding in the
+      // module table without emitting a store. The VM slot remains Hole.
+      for (std::size_t slot = 0; slot < uninitialized.size(); ++slot) {
+        if (!uninitialized[slot]) continue;
+        append("declare let ");
+        for (const auto unit : names[external + slot]) {
+          const char byte = static_cast<char>(unit);
+          append({&byte, 1});
+        }
+        append(": unknown;\n");
+      }
       for (const auto& alias : aliases) {
         if (default_export && &alias == default_alias) continue;
         append("export { ");
