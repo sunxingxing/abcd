@@ -7,6 +7,7 @@
 #include <vector>
 #include <iostream>
 
+#include "abcd/abc/generated_isa.h"
 #include "abcd/corpus/abc_file.h"
 #include "abcd/source/record_module_context.h"
 #include "abcd/source/record_source.h"
@@ -54,18 +55,33 @@ int main(int argc, char** argv) {
   const std::uint8_t initial = mode.ends_with("zero") ? 0 : 1;
   const bool anonymous = mode.starts_with("anonymous");
   const bool named_default = mode == "named-default";
-  String(bytes, kRequest, anonymous || named_default ? "default" : "answer");
-  if (anonymous || named_default) String(bytes, 130, anonymous ? "*default*" : "answer");
+  const bool hosted = mode.starts_with("hosted-export");
+  const bool quoted_export = mode == "hosted-export-arbitrary";
+  String(bytes, kRequest, anonymous || named_default ? "default" :
+      quoted_export ? "arbitrary name" : "answer");
+  if (anonymous || named_default || quoted_export)
+    String(bytes, 130, anonymous ? "*default*" : "answer");
   bytes[kTypeTable] = 5;
   // Empty requests/imports/namespaces, then one local/export name pair.
   Word(bytes, kModule + 16, 1);
-  Word(bytes, kModule + 20, anonymous || named_default ? 130 : kRequest);
+  Word(bytes, kModule + 20, anonymous || named_default || quoted_export ? 130 : kRequest);
   Word(bytes, kModule + 24, kRequest);
   const bool array = mode == "anonymous-array" || (mode == "source" && argc > 2);
   const bool late = mode == "anonymous-late" || (mode == "source" && argc > 3);
   const bool repeated = mode == "anonymous-update";
   std::vector<std::uint8_t> body{0x62, 42, 0, 0, 0, 0x7c, 0, 0x65};
   std::uint32_t registers = 0;
+  constexpr std::uint32_t kMethodTable = 208;
+  if (hosted) {
+    String(bytes, 160, "Object");
+    Word(bytes, kMethodTable, 160);
+    const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
+    body = {op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16), 0, 0, 0,
+        op(abc::Opcode::kSTA_V8), 0, op(abc::Opcode::kCREATEEMPTYARRAY_IMM8), 1,
+        op(abc::Opcode::kNEWOBJAPPLY_IMM8_V8), 2, 0, op(abc::Opcode::kSTMODULEVAR_IMM8), 0,
+        op(abc::Opcode::kRETURNUNDEFINED)};
+    registers = 1;
+  }
   if (array) {
     // Snapshot the RHS before allocation; late RHS remains a separate gate.
     body = {0x62, 42, 0, 0, 0, 0x61, 1, 0x05, 0, 0x61, 0,
@@ -143,7 +159,7 @@ int main(int argc, char** argv) {
   header.layout = abc::DynamicLayout{};
   header.file_size = bytes.size();
   abc::MetadataIndex index;
-  index.regions.push_back({250, 600, {1, kTypeTable}, {}, {}, {}});
+  index.regions.push_back({250, 600, {1, kTypeTable}, hosted ? abc::IndexSection{1, kMethodTable} : abc::IndexSection{}, {}, {}});
   abc::RecordInfo record;
   record.offset = {kRecord};
   record.field_count = 1;
@@ -166,8 +182,9 @@ int main(int argc, char** argv) {
   const auto roles = std::get<analysis::MethodRoleIndex>(analysis::MethodRoleIndex::Build(file, header, index, lookup));
   source::RouteInputIdentity identity;
   identity.profile = header.profile; identity.abc_version = header.version; identity.file_size = header.file_size;
+  const source::HostOperationBindings host{.construct_apply{u"arkConstructApply"}};
   auto result = source::BuildRecordSource(file, header, index, lookup, record, context, roles,
-      {}, identity);
+      {}, identity, nullptr, nullptr, nullptr, nullptr, hosted ? &host : nullptr);
   if (const auto* error = std::get_if<source::RecordProgramFailure>(&result)) {
     if (mode == "conditional-first" || mode == "branch-before-root")
       Check(error->kind == source::RecordProgramError::kInitializer);
@@ -177,8 +194,13 @@ int main(int argc, char** argv) {
   if (!std::holds_alternative<source::PrintedSource>(result)) {
     std::cerr << "variant " << result.index() << '\n'; return 1;
   }
-  const auto& source = std::get<source::PrintedSource>(result).text;
-  if (joined || split) {
+  const auto& artifact = std::get<source::PrintedSource>(result);
+  const auto& source = artifact.text;
+  if (hosted) {
+    Check(artifact.host_operations && artifact.host_operations->construct_apply == "arkConstructApply");
+    Check(source.find(quoted_export ? "export { answer as \"arbitrary name\" };" :
+        "export { answer as answer };") != std::string::npos);
+  } else if (joined || split) {
     Check(source.find("let answer = ") != std::string::npos);
     // A loop may print as `while` or as a `for` with its update clause.
     Check(joined_loop ? (source.find("while (") != std::string::npos || source.find("for (") != std::string::npos)

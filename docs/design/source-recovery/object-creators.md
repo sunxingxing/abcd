@@ -173,3 +173,16 @@ getter/setter，核对身份、返回对象、getter 顺序和任意异常值。
 外部数组和非数组仍由相同的参数证明拒绝。回归覆盖真实 O0/O2 编译产生的成员、
 解构别名、参数、条件合流、闭包捕获、await 后构造和循环内 try/catch。字节码
 单测另覆盖 cache 宽度、先后 getter、内联与保留数组、错误派发和宿主名称冲突。
+
+桌面 Ark 复验后，`abc_structure --value-source --host-construct-apply NAME`
+可声明同一项宿主能力。NAME 是目标 realm 已安装的不可变词法标识符。该选项
+沿用原 API 和输出清单的 `host_operations.construct_apply`。宿主原语用正常
+动态函数 ABI 接收两个形参，构造器在 `a3`，参数数组在 `a4`，核心指令为
+`lda a4`、`newobjapply 0x0, a3`、`return`。在测试 VM 中先初始化只读词法
+绑定，再运行复编译的记录。CLI 不负责向外部 VM 安装原语。
+
+动态 Ark 前端拒绝字符串形式的模块公开名。宿主制品优先使用已有
+`ClassifyMemberKey` 确认的 `IdentifierName`，与 named import 和 re-export
+采用相同语法条件。只有字符串形式能表达的公开名仍完整转义，允许支持该语法
+的目标前端消费。无宿主调用的普通输出保留已有拼写。需要 ArkTS 或 concurrent
+语法的记录仍执行原有的不可表示名称检查。

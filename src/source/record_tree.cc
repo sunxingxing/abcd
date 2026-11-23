@@ -1107,23 +1107,28 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         }
         append(": unknown;\n");
       }
+      const bool require_identifier_exports = output_syntax.Method().has_value() || arkts;
+      const bool prefer_identifier_exports = require_identifier_exports || !host_operations.Empty();
       for (const auto& alias : aliases) {
         if (default_export && &alias == default_alias) continue;
         append("export { ");
         for (const auto unit : names[external + alias.slot.value]) append(std::string(1, static_cast<char>(unit)));
         append(" as ");
-        if(output_syntax.Method() || arkts) {
-          // Formatting of newly emitted Ark modules only; arbitrary
-          // string names cannot be round-tripped by the pinned frontend.
-          if(ClassifyMemberKey(alias.exported)!=MemberKeySyntax::kIdentifier) {
+        // Hosted source can be recompiled by the dynamic Ark frontend when
+        // the original public names have an IdentifierName spelling.
+        if (prefer_identifier_exports && ClassifyMemberKey(alias.exported) == MemberKeySyntax::kIdentifier) {
+          for (const auto unit : alias.exported) {
+            const char byte = static_cast<char>(unit);
+            append({&byte, 1});
+          }
+        } else {
+          if (require_identifier_exports) {
             if(arkts)throw arkts_binding_failure();
             ConcurrentFailure failure;failure.kind=ConcurrentError::kModuleSyntax;
             failure.method=*output_syntax.Method();failure.record=record.offset;
             TreePrintFailure error{TreePrintError::kUnsupportedContext};error.concurrent=failure;
             throw RouteRefusal{FamilyRouteFailure(FamilyEmitFailure{error})};
           }
-          for(const auto unit:alias.exported){const char c=static_cast<char>(unit);append({&c,1});}
-        }else {
           const auto literal = WriteStringLiteral(alias.exported, output, {remaining});
           if (!std::holds_alternative<std::size_t>(literal)) throw fail(Error::kOutputLimit);
           remaining -= std::get<std::size_t>(literal);

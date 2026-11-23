@@ -2170,6 +2170,8 @@ if(BUILD_TESTING)
   add_test(NAME module_publication_window_test COMMAND record_import_tree_test --publication-window)
   target_link_libraries(record_tree_test PRIVATE abcd_source)
   add_test(NAME record_tree_test COMMAND record_tree_test)
+  add_test(NAME hosted_identifier_export_test COMMAND record_tree_test hosted-export-name)
+  add_test(NAME hosted_quoted_export_test COMMAND record_tree_test hosted-export-arbitrary)
   add_executable(module_store_tree_test tests/unit/source/module_store_tree_test.cc)
   target_include_directories(module_store_tree_test PRIVATE tests/support)
   target_link_libraries(module_store_tree_test PRIVATE abcd_source)
@@ -2566,7 +2568,8 @@ if(BUILD_TESTING)
     add_test(NAME apply_function_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/apply_function.mjs $<TARGET_FILE:apply_function_file_test>)
     add_test(NAME apply_construct_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/apply_construct.mjs $<TARGET_FILE:apply_construct_test>)
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/apply_construct.mjs $<TARGET_FILE:apply_construct_test>
+      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/construct_spread)
   endif()
   add_executable(computed_store_fixture tests/integration/computed_store_fixture.cc)
   add_executable(constant_group_fixture tests/integration/constant_group_fixture.cc
