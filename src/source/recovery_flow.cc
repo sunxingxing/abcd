@@ -1157,6 +1157,10 @@ class FlowBuilder {
       if (operation.private_array_cursor) {
         route=FlowExcludedArrayCursorFailure{};continue;
       }
+      if (operation.initialized_receiver_check) {
+        route = FlowExcludedReceiverCheckFailure{};
+        continue;
+      }
       const auto& enumeration = result.original->enumeration_operations;
       if (!enumeration.empty() && enumeration[exit.op.value] &&
           enumeration[exit.op.value]->role == ForInRole::kDoneTest) {

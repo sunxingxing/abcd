@@ -1,6 +1,7 @@
 #include "../../../src/source/control_skeleton.h"
 #include "../../../src/source/control_failure_json.h"
 #include "../../../src/source/family_route_failure.h"
+#include "../../support/analysis/ssa_fixture.h"
 
 #include <array>
 #include <cassert>
@@ -320,5 +321,20 @@ void Bytes() {
     --quota.bytes; assert(ControlResultError(BuildControlPlan(graph, quota)) == ControlError::kResourceLimit);
   }
 }
+void RegionBeforeSharedArm() {
+  // The two tests share one statement region. Only the second path executes
+  // the loop. Its projected normal exit leads on to the second predicate.
+  for (const auto& graph : {
+      Graph({{{6, 1}}, {{2, {}}}, {{3, 4}}, {{2, {}}}, {{6, 5}}, {{7, {}}}, {{7, {}}}, {}}),
+      Graph({{{5, 1}}, {{2, 3}}, {{1, {}}}, {{5, 4}}, {{6, {}}}, {{6, {}}}, {}})}) {
+    ControlQuota quota({});
+    const auto plan = BuildLoopControl(graph, quota);
+    test::Check(plan.nodes[0].decision && plan.nodes[0].decision->prefix == DecisionPrefix::kRegion);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, plan)));
+    auto wrong = plan;
+    wrong.nodes[0].decision->prefix = DecisionPrefix::kLinear;
+    test::Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph, wrong)));
+  }
 }
-int main() { Kept(); Negative(); Positive(); AbruptContinuations(); NormalSharedPorts(); Bytes(); }
+}
+int main() { Kept(); Negative(); Positive(); AbruptContinuations(); NormalSharedPorts(); RegionBeforeSharedArm(); Bytes(); }

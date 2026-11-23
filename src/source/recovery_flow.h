@@ -318,6 +318,8 @@ struct FlowExcludedResourceFailure {};
 // The array proof established an own length on an unescaped allocation or
 // an advance of its numeric cursor. Neither can execute user code.
 struct FlowExcludedArrayCursorFailure {};
+// The verified receiver remains initialized at the original check.
+struct FlowExcludedReceiverCheckFailure {};
 // Enumeration completion tests use the proved key-or-undefined value domain.
 struct FlowExcludedEnumerationTestFailure {};
 // This exclusion is conditional on the current input's provenance. The joint
@@ -330,7 +332,7 @@ struct FlowExcludedNumberFailure {ExprId value;std::optional<FlowPoint> input;Fl
 enum class FlowIterationFailureKind : std::uint8_t { kStep, kCloseRead, kCloseCall, kCloseCheck, kPrivate };
 struct FlowIterationException {IteratorProtocolId protocol;std::uint32_t original_exit;std::optional<FlowPoint> before;FlowPoint thrown;FlowIterationFailureKind kind=FlowIterationFailureKind::kStep;};
 struct FlowForwardedTryDispatch {std::uint32_t exit;analysis::TryId region;};
-using FlowOriginalFailure=std::variant<FlowOriginalException,FlowForwardedException,FlowForwardedTryDispatch,FlowExcludedResourceFailure,FlowExcludedGuardFailure,FlowIterationException,FlowExcludedNumberFailure,FlowExcludedArrayCursorFailure,FlowExcludedEnumerationTestFailure>;
+using FlowOriginalFailure=std::variant<FlowOriginalException,FlowForwardedException,FlowForwardedTryDispatch,FlowExcludedResourceFailure,FlowExcludedGuardFailure,FlowIterationException,FlowExcludedNumberFailure,FlowExcludedArrayCursorFailure,FlowExcludedEnumerationTestFailure,FlowExcludedReceiverCheckFailure>;
 enum class FlowOriginalRouteCoverage : std::uint8_t {kUnmodeled,kComplete};
 struct FlowReference {
   FlowPoint point;

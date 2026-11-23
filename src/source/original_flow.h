@@ -239,6 +239,9 @@ struct OriginalOperation {
   std::optional<analysis::EnumerationAction> enumeration;
   // Verified length/read or numeric advance of a private array initializer.
   bool private_array_cursor = false;
+  // The verified callable/receiver projection discharges this check on every
+  // execution. The raw guard and its handler edge retain their identities.
+  bool initialized_receiver_check = false;
 
 };
 // Operand evidence stays occurrence-specific. Never join it with operation

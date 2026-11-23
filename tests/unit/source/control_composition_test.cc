@@ -64,7 +64,7 @@ void SharedTryLoopExits() {
     topology.owners[continuation.value].reset();
     topology.mapping.units.resize(topology.blocks.size());
     topology.mapping.units[wrapper.value] = TryControlUnit{region};
-    topology.blocks[wrapper.value].statement = true;
+    topology.blocks[wrapper.value].prefix = ControlPrefixPlacement::kExcluded;
     const auto add = [&](ControlId source, ControlId target, FlowEdgeKind kind) {
       auto& block = topology.blocks[source.value];
       topology.mapping.arcs.push_back({EdgeId{static_cast<std::uint32_t>(topology.edges.size())}});
@@ -83,7 +83,7 @@ void SharedTryLoopExits() {
     }
     for (std::uint32_t i = first_port.value; i < topology.blocks.size(); ++i) {
       topology.blocks[i].first_arc = {static_cast<std::uint32_t>(topology.edges.size())};
-      topology.blocks[i].statement = true;
+      topology.blocks[i].prefix = ControlPrefixPlacement::kExcluded;
     }
     const CatchRegion layout{};
     const ValueProgram graph;
