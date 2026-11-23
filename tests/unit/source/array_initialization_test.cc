@@ -198,6 +198,8 @@ void Counterexamples() {
   forged = built; std::swap(forged.steps[0], forged.steps[1]); reject(forged);
   forged = built; forged.steps[1] = forged.steps[0]; reject(forged);
   forged = built; forged.arrays[0].allocation = {1}; reject(forged);
+  Check(built.arrays[0].has_spread);
+  forged = built; forged.arrays[0].has_spread = false; reject(forged);
   forged = built; forged.metadata.length_reads[2] = 0; reject(forged);
   forged = built; forged.contract = SourceContract::kLanguageSourceV5; reject(forged);
 }

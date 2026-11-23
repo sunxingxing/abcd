@@ -1309,14 +1309,25 @@ class TreePrinter {
     }
   }
   void Expression(const ConstructExpr& node) {
-    if (const auto* arguments = std::get_if<ArrayArguments>(&node.arguments);
-        arguments && arguments->form == ArrayArgumentForm::kHostConstructApply) {
+    const auto* array = std::get_if<ArrayArguments>(&node.arguments);
+    if (array && array->form == ArrayArgumentForm::kHostConstructApply) {
       BeginHostCall(HostOperation::kConstructApply);
       Push(std::string_view(")"));
-      Push(ExpressionOperand{arguments->array, {ExpressionGrammar::kAssignmentValue}});
+      Push(ExpressionOperand{array->array, {ExpressionGrammar::kAssignmentValue}});
       Push(std::string_view(", "));
       Push(ExpressionOperand{node.constructor, {ExpressionGrammar::kAssignmentValue}});
       return;
+    }
+    if (array && array->form == ArrayArgumentForm::kArkConstructSpread) {
+      const auto& elements = std::get<ArrayExpr>(Tree().expressions[array->array.value].expression).elements;
+      const auto slots = std::span(Tree().arguments).subspan(elements.first, elements.count);
+      const bool spread = std::ranges::any_of(slots, [&](ExprId id) {
+        Step();
+        return std::holds_alternative<ArraySpreadElement>(
+            std::get<ArrayElement>(Tree().expressions[id.value].expression).element);
+      });
+      if (!spread) throw Error::kUnsupportedContext;
+      Result().arkts = true;
     }
     Append("new ");
     Push(std::string_view(")"));

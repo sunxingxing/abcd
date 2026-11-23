@@ -130,8 +130,8 @@ class ForestBuilder {
         std::equal(evaluation_.receiver_guards.begin(), evaluation_.receiver_guards.end(), constants_.receiver_guards.begin()), Error::kOwnership);
     Admit(1, sizeof(ExpressionForest));
     auto calls = forest_.bindings.flow == EvaluationFlow::kNormal
-        ? BuildCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations)
-        : BuildPhasedCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations);
+        ? BuildCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, constants_.ark_construct_spread)
+        : BuildPhasedCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, constants_.ark_construct_spread);
     auto* call_plan = std::get_if<CallPlan>(&calls);
     if (!call_plan) {
       const auto error = std::get<CallPlanFailure>(calls);
@@ -1211,7 +1211,7 @@ class ForestBuilder {
       return Add(CallExpr{callee, {}, member ? CallReference::kMember : CallReference::kValue, array}, origin);
     }
     if (const auto* construct = std::get_if<ConstructCall>(&binding); construct && construct->array) {
-      if (!construct->constructor) {
+      if (construct->form == ArrayArgumentForm::kHostConstructApply) {
         const auto array = Use(analysis::UseId{op.first_use.value + 1}, origin);
         return Add(ConstructExpr{callee, ArrayArguments{array, ArrayArgumentForm::kHostConstructApply}}, origin);
       }
@@ -1232,7 +1232,7 @@ class ForestBuilder {
         return Add(ConstructExpr{callee, arguments}, origin);
       }
       const auto array = Use(analysis::UseId{op.first_use.value + 1}, origin);
-      return Add(ConstructExpr{callee, ArrayArguments{array}}, origin);
+      return Add(ConstructExpr{callee, ArrayArguments{array, construct->form}}, origin);
     }
     // The proved member reference owns its base. Do not create an orphan syntax
     // node for the raw receiver occurrence or evaluate that base a second time.

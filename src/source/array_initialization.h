@@ -30,6 +30,7 @@ IndexedArrayElement(const analysis::ValueProgram&, analysis::OpId, ArrayCursor);
 struct ArrayInitialization {
   analysis::OpId allocation;
   std::uint32_t first, count, buffered;
+  bool has_spread = false;
   bool operator==(const ArrayInitialization&) const = default;
 };
 struct ArrayInitializationMetadata {

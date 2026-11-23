@@ -29,8 +29,9 @@ struct MemberCall { analysis::OpId property; analysis::UseId receiver; std::opti
 // private array consumed by NEWOBJAPPLY; shared arrays are never expanded.
 struct ConstructCall {
   std::optional<analysis::OpId> array;
-  // A present array without a direct constructor proof uses the host primitive.
   std::optional<analysis::OpId> constructor;
+  ArrayArgumentForm form = ArrayArgumentForm::kExpand;
+  bool operator==(const ConstructCall&) const = default;
 };
 // The VM supplies the callee, receiver, and register arguments as separate
 // inputs. The destination must certify a host primitive before requesting this.
@@ -60,6 +61,12 @@ struct CallArgumentUses {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
+// Requires the common private array and evaluation proofs. The pinned dynamic
+// frontend re-creates the private array and emits NEWOBJAPPLY only if the
+// argument list itself contains a spread. A saved array would need a new
+// iterator evaluation, even when its initializer originally had a spread.
+[[nodiscard]] bool CanRecompileConstructSpread(
+    const EvaluationPlan&, const analysis::ValueOp&, analysis::OpId array);
 // One canonical census for apply arrays. Checked literal receiver definitions
 // and alias copies are not observations; snapshots/escapes remain observations.
 // Requires fresh evaluation verification, supplied by call/tree verification.
@@ -71,22 +78,22 @@ struct CallArgumentUses {
 [[nodiscard]] std::variant<CallPlan, CallPlanFailure> BuildCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
-    HostOperationSet host = {});
+    HostOperationSet host = {}, bool ark_spread = false);
 // Checks supplied binding records, not a regenerated plan. Does not replace
 // final AST operand/receiver and generated-order correspondence checks.
 [[nodiscard]] std::variant<std::uint64_t, CallPlanFailure> VerifyCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     const CallPlan& plan, analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
-    HostOperationSet host = {});
+    HostOperationSet host = {}, bool ark_spread = false);
 // Same call/reference checks with verified phased evaluation. In particular,
 // an explicit receiver does not permit a .call lookup or getter re-evaluation.
 [[nodiscard]] std::variant<CallPlan, CallPlanFailure> BuildPhasedCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
-    HostOperationSet host = {});
+    HostOperationSet host = {}, bool ark_spread = false);
 [[nodiscard]] std::variant<std::uint64_t, CallPlanFailure> VerifyPhasedCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     const CallPlan& plan, analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
-    HostOperationSet host = {});
+    HostOperationSet host = {}, bool ark_spread = false);
 }  // namespace abcd::source
 #endif

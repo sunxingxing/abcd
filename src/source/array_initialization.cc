@@ -148,6 +148,7 @@ class Construction {
         ArrayInitializationStep item{next, ArrayStepKind::kElement, current, current, {}};
         if (std::holds_alternative<ValueArraySpread>(op.operation)) {
           Require(Cursor(Input(op, 1)) == current, Error::kCursor);
+          array.has_spread = true;
           item.kind = ArrayStepKind::kSpread; item.value = UseId{op.first_use.value + 2};
           current = {next, 0}; cursors_[Canonical(*op.result).value] = current;
         } else if (Length(next)) {

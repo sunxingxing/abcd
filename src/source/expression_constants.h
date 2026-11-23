@@ -100,6 +100,7 @@ struct ExpressionConstants {
   // binds its original sites to the proposed syntax without rerunning the solver.
   const PhasedDerivedProjection* phased_derived = nullptr;
   HostOperationSet host_operations;
+  bool ark_construct_spread = false;
 };
 }  // namespace abcd::source
 #endif

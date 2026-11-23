@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Private argument-array extraction for NEWOBJAPPLY, never arbitrary host arrays."""
-import json,subprocess,sys,tempfile,unittest
+"""Private NEWOBJAPPLY arguments and dispatch through the matching frontend."""
+import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import sha,record_node
-BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/construct_spread'
+BUILD=Path(os.environ.get('ABCD_ISA_BUILD', ROOT/'build/regression'));FIX=ROOT/'tests/fixtures/isa/construct_spread'
 class Constructs(unittest.TestCase):
  def test_sources(self):
   registry=json.loads((FIX/'manifest.json').read_text())
@@ -16,10 +16,20 @@ class Constructs(unittest.TestCase):
      abc=ROOT/e['path'];original=ROOT/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(original),e['source_sha256'])
      export=scratch/str(i);subprocess.run([BUILD/'abc_structure',abc,export,'--value-source','--language-source'],check=True,capture_output=True)
      manifest=json.loads((export/'manifest.json').read_text());record=manifest['records'][-1]
-     if e.get('refusal'):
-      self.assertNotEqual(record['source_status'],0);self.assertEqual(record['source_failure']['causes'],e['refusal']);continue
      self.assertEqual(record['source_status'],0,record)
-     emitted=export/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
+     emitted=export/record['source']
+     if e.get('ark_frontend'):
+      self.assertEqual(record['source_language'],'arkts')
+      self.assertEqual(emitted.suffix,'.ets')
+      self.assertNotIn('host_operations',record)
+      for level in ('0','2'):
+       rebuilt=scratch/f'rebuilt-{i}-{level}.abc'
+       assembly=subprocess.check_output([registry['compiler'],'--module','--merge-abc','--extension=ts',
+           '--record-name=constructSpreadRoundtrip','--target-api-version=12','--opt-level='+level,
+           '--output='+str(rebuilt),'--dump-assembly',emitted],text=True)
+       self.assertRegex(assembly,r'(?m)^\s+newobjapply\s')
+      continue
+     subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      observed=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/construct_spread.mjs',original,emitted],text=True))
      record_node(abc,export,original,__file__,observed['cases'],BUILD/'abc_structure',exclusions=['array-spread-v1'],dependencies=[ROOT/'tests/integration/construct_spread.mjs'])
  def test_scale(self):
