@@ -538,23 +538,27 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         auto following=node.next;
         if(following && control.nodes[following->value].block!=current->join)return {};
         if(following && control.nodes[terminals[following->value].value].arms) following=terminals[following->value];
-        // Original single-use predicate ancestry owns this continuation.
-        // A separate joint-use task is not a prerequisite for composing it;
-        // retain every child phi, edge, effect and exclusive-use check below.
+        // The continuation may evaluate eager operands or a predicate
+        // snapshot. Every header event needs an occurrence in the following
+        // predicate. Domain and snapshot verification still check original
+        // order, single evaluation and the assignment's surviving reads.
         while(following && control.nodes[following->value].arms) {
           budget.Step();const auto& bridge=control.nodes[following->value];
           if(!selected[following->value] || !current->complete_phi || current->parent || current->prefix_parent) return {};
           const auto next=*selected[following->value];const auto& later=result[next];
           const auto& header=graph.blocks[bridge.block.value];
+          const auto predicate_contains = [&](OpId id) {
+            return predicate_roots[id.value] == later.branch || candidate_roots[id.value] == later.branch;
+          };
           for(std::uint32_t j=0;j<header.op_count;++j) {
             budget.Step();const OpId id{header.first_op.value+j};const auto& op=graph.ops[id.value];
             const auto kind=evaluation.operations[id.value].kind;
             if(op.life!=ValueLife::kLive || id==later.branch || kind==EvaluationKind::kAlias || kind==EvaluationKind::kElidedPure)continue;
-            if(!Pure(op) || predicate_roots[id.value]!=later.branch)return {};
+            if (!predicate_contains(id)) return {};
           }
           const auto use=value_uses[current->merged.value];
           const auto* owner=use.use?std::get_if<OpId>(&graph.uses[use.use->value].owner):nullptr;
-          bool transferred = owner && !use.multiple && predicate_roots[owner->value]==later.branch;
+          bool transferred = owner && !use.multiple && predicate_contains(*owner);
           // A tested-and-kept phi is evaluated once despite its multiple SSA
           // reads. Discovery retains the original keep owner and every pure
           // test; scoped evaluation and truth verification must still seal it.

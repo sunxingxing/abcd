@@ -55,8 +55,14 @@ std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::V
             owner = *reader;
           }
           if (multiple) break;
-        } else if (original.kind == EvaluationKind::kInline && original.consumer) {
-          if (const auto* reader = std::get_if<OpId>(&graph.uses[original.consumer->value].owner)) owner = *reader;
+        } else {
+          const auto& placement = plan.operations[at.value];
+          // Follow the assignment occurrence in the candidate expression.
+          // Other snapshot uses read its binding and own no evaluation event.
+          const auto consumer = effects == PredicateEffects::kCandidate && placement.kind == EvaluationKind::kPredicateSnapshot
+              ? placement.consumer : original.kind == EvaluationKind::kInline ? original.consumer : std::nullopt;
+          if (consumer && consumer->value < graph.uses.size())
+            if (const auto* reader = std::get_if<OpId>(&graph.uses[consumer->value].owner)) owner = *reader;
         }
         if (!owner) break;
         at = *owner;
@@ -1334,7 +1340,7 @@ struct ReferenceRouteIndex {
           (original.temporary == TemporaryReason::kCrossRegionValue || field_value ||
            (linear && original.temporary == TemporaryReason::kEffectSnapshot));
       const bool ordinary = !uses[i].multiple && (original.kind == EvaluationKind::kInline || retained);
-      if (!use || (!snapshot && !ordinary)) continue;
+      if (!use || use->value >= graph.uses.size() || (!snapshot && !ordinary)) continue;
       const auto& occurrence = graph.uses[use->value];
       const auto* owner = std::get_if<OpId>(&occurrence.owner);
       const auto shape = owner ? DescribeEvaluation(graph.ops[owner->value].operation) : std::nullopt;

@@ -30,6 +30,15 @@ const variants = {
     return target.emit({handler: () => state}, {
       leading: select('leading'), nested: {value: selected?.mark || select('fallback')}
     });`,
+  predicatePrefix: `return target.emit(
+    state.enabled ? (state.index.get(state.lookupKey || key) || new state.Default()) : new state.Default(),
+    state.side ? 'left' : 'right', key);`,
+  predicatePrefixObserved: `
+    const lookupKey = state.lookupKey || key;
+    select(lookupKey);
+    return target.emit(
+      state.enabled ? (state.index.get(lookupKey) || new state.Default()) : new state.Default(),
+      state.side ? 'left' : 'right', lookupKey);`,
   phasedPrefix: `
     try {
       return target.emit('prefix:' + select('left') + state.table?.[key]?.selected?.code);
@@ -62,7 +71,9 @@ function observe(send, shape, code, fault) {
   const index = {get get() {
     return at('lookup getter', function (value) {
       events.push(['lookup', this === index, value === key]);
-      return at('lookup call', shape === 'no row' ? null : {get mark() { return at('mark', code); }});
+      const result = shape === 'no row' ? null : shape === 'no selected' ? code :
+        {get mark() { return at('mark', code); }};
+      return at('lookup call', result);
     });
   }};
   const state = {
@@ -73,6 +84,11 @@ function observe(send, shape, code, fault) {
     get table() { return at('table', shape === 'no table' ? null : table); },
     get last() { return at('last', {get label() { return at('label', 'last'); }}); },
     get index() { return at('index', index); },
+    get enabled() { return at('enabled', shape !== 'no first'); },
+    get side() { return at('side', shape === 'all present'); },
+    get Default() {
+      return at('default getter', function () { return at('construct', {generated: true}); });
+    },
     get lookupKey() {
       if (fault === 'replace lookup') Object.defineProperty(index, 'get', {value: () => at('replacement lookup')});
       return at('lookup key', shape === 'all present' ? 'present' : null);
@@ -128,7 +144,9 @@ try {
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${name}-O${optimization} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).send;
-      const faults = name.startsWith('staged') ? [null, 'emit', 'select', 'replace', 'index', 'lookup getter',
+      const faults = name.startsWith('predicatePrefix') ? [null, 'emit', 'enabled', 'index', 'lookup getter', 'lookup key',
+        'lookup call', 'replace lookup', 'default getter', 'construct', 'side', 'select', 'replace', 'call'] :
+        name.startsWith('staged') ? [null, 'emit', 'select', 'replace', 'index', 'lookup getter',
         'lookup key', 'lookup call', 'replace lookup', 'mark', 'call'] : [null, 'emit', 'head', 'key', 'entry', 'code', 'select', 'label', 'call', 'replace',
         'add getter 0', 'add call 0', 'add getter 1', 'add call 1', 'add getter 2', 'add call 2', 'replace chain'];
       for (const shape of ['all present', 'no first', 'no table', 'no row', 'no selected'])
