@@ -7,7 +7,11 @@ import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-logical-reference-ownership-'));
+const chained = `chain.add('left', state.first?.head ?? '0').add('right', state.table?.[key]?.selected?.code ?? '1')`;
 const variants = {
+  chained: `return target.emit(${chained});`,
+  chainedField: `return {output: target.emit(${chained}), handler: () => state};`,
+  chainedThree: `return target.emit(${chained}.add('tail', state.last?.label ?? '2'));`,
   fallback: `return target.emit(state.first?.head, state.table?.[key]?.selected?.code || '0', key);`,
   nullish: `return target.emit(state.first?.head, state.table?.[key]?.selected?.code ?? '0', key);`,
   repeated: `
@@ -36,22 +40,38 @@ function observe(send, shape, code, fault) {
     return value;
   }
   const key = {[Symbol.toPrimitive]() { return at('key', 'entry'); }};
-  const selected = {get code() { return at('code', code); }, get id() { return at('id', code); }};
+  const selected = {get code() {
+    if (fault === 'replace chain') Object.defineProperty(receivers[1], 'add', {value: () => at('replacement add')});
+    return at('code', code);
+  }, get id() { return at('id', code); }};
   const row = {get selected() { return at('selected', shape === 'no selected' ? null : selected); }};
   const table = {get entry() { return at('entry', shape === 'no row' ? null : row); }};
   const first = {get head() { return at('head', 'head'); }};
   const state = {
-    get first() { return at('first', shape === 'no first' ? null : first); },
+    get first() {
+      if (fault === 'replace chain') Object.defineProperty(target, 'emit', {value: () => at('replacement emit')});
+      return at('first', shape === 'no first' ? null : first);
+    },
     get table() { return at('table', shape === 'no table' ? null : table); },
     get last() { return at('last', {get label() { return at('label', 'last'); }}); },
   };
-  const describe = value => value === key ? '<key>' : value;
+  const describe = value => {
+    if (value === key) return '<key>';
+    const receiver = receivers.indexOf(value);
+    return receiver < 0 ? value : ['receiver', receiver];
+  };
   const target = {get emit() {
     return at('emit', function (...args) {
       events.push(['invocation', this === target, ...args.map(describe)]);
       return at('call', args[1]);
     });
   }};
+  const receivers = Array.from({length: 3}, (_, index) => ({get add() {
+    return at(`add getter ${index}`, function (label, value) {
+      events.push(['add', index, this === receivers[index], label, value]);
+      return at(`add call ${index}`, receivers[index + 1] ?? label);
+    });
+  }}));
   const select = value => {
     if (fault === 'replace') Object.defineProperty(target, 'emit', {
       value: () => at('replacement'),
@@ -59,7 +79,10 @@ function observe(send, shape, code, fault) {
     return at('select', [value]);
   };
   const recover = error => at('recover', ['caught', error.name, error === failure]);
-  try { events.push(['result', send(target, state, key, select, recover)]); }
+  try {
+    const value = send(target, state, key, select, recover, receivers[0]);
+    events.push(['result', typeof value?.handler === 'function' ? [value.output, value.handler() === state] : value]);
+  }
   catch (error) { events.push(['throw', error.name, error === failure]); }
   return events;
 }
@@ -67,7 +90,7 @@ function observe(send, shape, code, fault) {
 try {
   let cases = 0;
   for (const [name, body] of Object.entries(variants)) {
-    const source = `export function send(target, state, key, select, recover) { ${body} }`;
+    const source = `export function send(target, state, key, select, recover, chain) { ${body} }`;
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).send;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
@@ -83,7 +106,8 @@ try {
       const actual = (await import(pathToFileURL(join(output, record.source)))).send;
       for (const shape of ['all present', 'no first', 'no table', 'no row', 'no selected'])
         for (const code of [undefined, null, false, 0, '', 'ok'])
-          for (const fault of [null, 'emit', 'head', 'key', 'entry', 'code', 'select', 'label', 'call', 'replace']) {
+          for (const fault of [null, 'emit', 'head', 'key', 'entry', 'code', 'select', 'label', 'call', 'replace',
+            'add getter 0', 'add call 0', 'add getter 1', 'add call 1', 'add getter 2', 'add call 2', 'replace chain']) {
             assert.deepEqual(observe(actual, shape, code, fault), observe(expected, shape, code, fault),
               `${name}/O${optimization}/${shape}/${String(code)}/${fault}`);
             cases++;
