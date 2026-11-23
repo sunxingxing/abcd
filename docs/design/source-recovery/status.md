@@ -16766,3 +16766,39 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `record-smoke.log` 和 `external-mars-smoke.log`。
 - 下一条拒绝为第 2,891 条 `SocialRecentTransferViewModel`（5955239）。
   清单给出 `RecordProgramError::kInitializer`，仍需定位首次失败的初始化义务。
+
+### 第 2,891 条 SocialRecentTransferViewModel 的未初始化模块导出（2026-11-23）
+
+1. **根因是否共用。** 第 2,891 条的模块槽 0 对应 `SocialRecentTransferUserModel`，
+   原始 9 个方法均无该槽的读写。分相入口树要求每个内部导出槽都有可执行声明，
+   因而报 `RecordProgramError::kInitializer`。常规入口的首次存储检查对等价
+   的无写入槽也报同一错误。SDK 独立样例复现这两条路径。锁定的 Ark 运行时
+   将未写入的槽保留为 `Hole`，普通 `let` 声明产生的 `undefined` 存储可观察。
+2. **还会在哪里触发。** 36 个 SDK 探针覆盖 `declare const`、`declare class`、
+   命名类型导出、导出别名及普通和 `try/catch` 模块入口。12 个恢复完整，20 个
+   保持完整。4 个命名类型加 `try/catch` 变体在更早的模块别名证明失败，具体
+   缺口是分相入口的绑定证明。见 `build/review/recent-transfer-next/probes.log`
+   与基线、修复后的成对清单。
+3. **哪些条件下可直接复用。** 导出槽没有真实读写，导出名及槽位仍可由元数据
+   证明，且目标支持 ArkTS 环境声明。18 个 API 12、14、18 的 O0/O2 源码往返
+   对照验证导出别名、其他槽的存储顺序和独立的全局读取。6 个对照验证真实的
+   `undefined` 初始化仍生成 JavaScript，并由 Node 检查模块导出值。见
+   `tests/integration/uninitialized_module_exports.mjs`、`ambient-regression.log`
+   和 `ambient-baseline-regression.log`。
+4. **是否由同一机制覆盖。** 记录树的常规放置和分相入口共用同一份未初始化槽
+   表。现有函数家族和类成员遍历检查这些槽的绑定使用，输出按已验证的模块
+   名称和导出表生成 `declare let`。分相入口通过符号索引核对声明所有权，
+   避免逐条语句重扫所有槽。已有绑定的声明缺失和未能放置的写入仍会拒绝。
+
+- 目标的 9 个方法完整导出，输出 4,239 字节 ArkTS。API 14 回编译保留全部
+  6 个本地导出、其余槽的读写次数和目标的独立全局读取。查询与删除等路径
+  通过 16 组 Node 宿主桩对照。实际 Ark 宿主未运行。
+- 前 3,000 条复扫得 2,989 条完整、9 条仅结构、1 条部分恢复、1 条拒绝，
+  只有第 2,891 条转为完整。8,964 份既有源码及位置产物逐字节一致，2,547
+  份 mjs 通过语法检查。三段扫描耗时 136.19、47.72、50.67 秒，峰值 RSS
+  255,098,880、232,882,176、155,189,248 字节。56 项固定编译测试及
+  12 项定向 CTest 均通过。证据见 `final-3000-comparison.json`、
+  `syntax.log`、`compiled.log`、`native-final.log` 和 `ambient-ctest.log`。
+- 下一条拒绝为第 2,905 条 `ContactsNewFriendModuleHelper`（5969042）。
+  方法 5969683 的迭代器关闭入口证明报 `CloseEntryError::kGuard`。已有
+  原始指令追踪，后续根据路径证据定位守卫的首次失败条件。
