@@ -649,7 +649,9 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
     selected[array.allocation.value] = array.selected_inputs;
   }
   if (ends.empty()) return;
-  const auto events = BuildLiteralEventView(graph, *plan.literals, budget);
+  // Use the same read/guard ownership as the phase interval verifier. An
+  // explicit check inside a field is an original event of that literal.
+  const auto events = BuildLiteralEventView(graph, plan, budget);
   std::vector<std::optional<UseId>> arguments;
   std::vector<std::uint8_t> blocked;
   budget.Array(arguments, graph.ops.size()); budget.Array(blocked, graph.ops.size());
@@ -679,11 +681,6 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
   for (std::size_t i = 0; i < events.events.size(); ++i) {
     budget.Step();
     if (events.events[i]) membership[i] = events.events[i]->allocation;
-  }
-  for (const auto& pair : plan.modules) {
-    budget.Step();
-    if (pair.pair.guard && membership[pair.pair.read.value])
-      membership[pair.pair.guard->value] = membership[pair.pair.read.value];
   }
   for (std::size_t i = 0; i < membership.size(); ++i) {
     budget.Step();
