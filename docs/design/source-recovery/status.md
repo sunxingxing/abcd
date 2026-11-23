@@ -18836,3 +18836,28 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   的 `prefix-final/comparison.json`、`next-final-200/manifest.json`、
   `scoped-tests.log`、`real-oracle.log`、`refresh-oracle.log` 及 `scale/`。
   全包和设备验收待完成。
+
+## 暂存字段经过求值表达式的条件值（2026-11-24，Codex）
+
+- 第 4,853 条 `FeedsViewModel` 完整导出。`queryEnhancerFeeds` 在
+  PC 397 写入 `contentId` 前执行空值选择和字符串拼接，PC 483 写入
+  `refer`，PC 490 以原接收者调用先前读取的 `objectAssign`。候选发现沿
+  字段 RHS 的实际值依赖找到选择，复用原有表达式求值区间、转换和异常证明。
+  普通块和短路决策块共用快照的归属规则，由指定的消费者执行保存。
+- API 12 beta3 / 18 的两个 O2 样例均从拒绝变为完整，各通过 864 组
+  Node 行为对照，覆盖字符串转换、属性访问、数字运算、`try`、闭包保存和
+  getter 替换方法。真实方法通过 2,736 组带桩对照及 `node --check`。
+  五个导出标识符采用等价拼写的副本通过两版 SDK 的 O0/O2 编译。等价 O0
+  输入仍有覆盖缺口，内层完整 phi 需要经真实的外层 phi 输入转发。
+- 八项定向 CTest 中五项通过，含 `big_decision_prefix_test`。两个 C++
+  断言和 68 项编译用例中的三个失败子项与基线一致。单次真实方法跟踪中，
+  求值计划线程 CPU 从基线拒绝的 6.42 毫秒到完整导出的 6.49 毫秒。
+- 前 5,000 条为 4,990 完整、9 仅结构、1 拒绝。比较 14,967 份原有源码
+  和位置表，只变化第 1,993 条 `Bundle2HAppDelegate` 和第 4,088 条
+  `BaseDataLoadManager` 的源码，分别通过 792 和 384 组基线行为对照。
+  最大分段 RSS 为 240,484,352 字节。下一个拒绝为第 4,952 条 `ShareVM`
+  的 `openSharePanel`（7821151），关键信息为原始 PC 354 的调用引用。
+  证据见 `build/review/staged-expression-flow.f2hQX0/` 的
+  `prefix-snapshot/comparison.json`、`ctest.log`、`feeds-oracle.log`、
+  `bundle-oracle.log`、`refresh-oracle.log` 和 `perf-*.log`。全包和设备
+  验收待完成。

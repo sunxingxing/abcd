@@ -298,6 +298,9 @@ class CompiledSources(unittest.TestCase):
  def test_staged_literal_span(self):
   self.check_optional_call_fixture('staged_literal_span')
 
+ def test_staged_expression_flow(self):
+  self.check_optional_call_fixture('staged_expression_flow')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 
