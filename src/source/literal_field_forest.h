@@ -3,6 +3,7 @@
 #include "evaluation_plan.h"
 #include "tree_checks.h"
 namespace abcd::source {
+struct EvaluationSequence;
 struct LiteralFieldCandidates {
   std::vector<LiteralFieldObject> objects;
   std::vector<std::optional<analysis::OpId>> executions, roots, children;
@@ -15,6 +16,15 @@ void BuildLiteralFieldForests(const analysis::ValueProgram&, EvaluationPlan&,
                               TreeCheckBudget&);
 void VerifyLiteralFieldForests(const analysis::ValueProgram&,
                                const EvaluationPlan&, TreeCheckBudget&);
+bool NormalDiscardedExpression(const analysis::ValueOp&, const OpEvaluation&);
+bool NormalLiteralPrefixField(const analysis::ValueOp&);
+struct NormalLiteralReplay {
+  std::vector<std::optional<analysis::OpId>> next, previous_field;
+};
+// The ordinary traversal replays the prefix chain against the original
+// event order, with each subtree bounded by its previous field or allocation.
+NormalLiteralReplay IndexNormalLiteralPrefixes(
+    const analysis::ValueProgram&, const EvaluationPlan&, const EvaluationSequence&, TreeCheckBudget&);
 inline bool LiteralFieldPrefix(const EvaluationPlan& plan, analysis::OpId id) {
   if (id.value < plan.literal_fields.prefix_fields.size() &&
       plan.literal_fields.prefix_fields[id.value])

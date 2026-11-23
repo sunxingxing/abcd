@@ -5561,3 +5561,28 @@ load as the assignment base when its original load and guard fit the same
 proof. Additional external observations still require separate materialization
 or a stronger evaluation proof. Tests cover effectful field preparation,
 named and computed setters, closure capture, iterator spread and abrupt exits.
+
+## Discarded expression results inside native fields (2026-11-24)
+
+An original getter or call may execute as part of a field value even when
+the field stores a different, already available value. The ordinary operand
+schedule records runs of discarded expression roots by their effect clock.
+A native construction extends its allocation interval through a run only
+when that run begins at the current field boundary and has no intervening
+unowned event, environment change, phi copy, or control split. The ordinary
+operand scheduler then consumes the complete allocation and field interval at
+its exact use. Existing field-prefix syntax sequences the original roots before
+the stored value, preserving the callee getter, receiver, and field order.
+
+Replay verifies each field's ordered prefix roots, no external value
+observations, and each subtree's lower boundary in the original corridor.
+The forward event walk consumes every effect exactly once, and tree validation
+checks the original operation at each comma expression. The builder tracks
+the start and end of a run without rescanning it at each attempted field. Each
+accepted root is recorded once, for linear additional time and scratch space.
+
+A discarded expression compiled into a decision whose join lies inside a
+staged field needs a control-flow certificate. Effectful computed key coercion
+and fields with inferred names also need their own ordering checks before taking
+a prefix. Fixtures cover runs of more than one expression, multiple separate
+literal arguments, retained input identity, getter replacement, and exceptions.

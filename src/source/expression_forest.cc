@@ -427,6 +427,20 @@ class ForestBuilder {
           return;
         // Staged definitions assemble the expression at their last Commit.
         // A verified native child retains its original operand tree.
+        const auto& field_commits = evaluation_.literal_fields.commits;
+        if (!field_commits.empty() && field_commits[i]) return;
+        if (!field_commits.empty() && evaluation_.operations[i].kind == EvaluationKind::kInitializer &&
+            IsLiteralDefinition(op.operation)) {
+          const auto base = ResolveEvaluationOperand(evaluation_, graph_.uses[op.first_use.value].operand);
+          const auto* value = std::get_if<analysis::ValueId>(&base);
+          const auto* result = value ? std::get_if<analysis::OpResult>(&graph_.values[value->value].origin) : nullptr;
+          if (result && field_commits[result->op.value] == operation) {
+            Require(objects_[result->op.value].has_value(), Error::kOwnership);
+            forest_.operations[result->op.value] = Object(evaluation_.literals->objects[*objects_[result->op.value]],
+                TreeOriginId{graph_.ops[result->op.value].origin.value});
+            return;
+          }
+        }
         if (!evaluation_.logical_objects.empty() && evaluation_.logical_objects[i] &&
             (!objects_[i] || evaluation_.literals->objects[*objects_[i]].form == LiteralForm::kStatements)) return;
         if (evaluation_.operations[i].kind == EvaluationKind::kInitializer &&
