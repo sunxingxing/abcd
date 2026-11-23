@@ -1347,6 +1347,14 @@ class TreeBuilder {
         (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
         (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]);
   }
+  bool UseSiteSnapshot(analysis::OpId id) const {
+    if (evaluation_.operations[id.value].kind != EvaluationKind::kPredicateSnapshot) return false;
+    const auto result = graph_.ops[id.value].result;
+    // The operand builder owns the save at the exact consuming use. A
+    // native receiver trace in a derived constructor still needs its root.
+    return !(tree_.derived_protocol && result &&
+        std::holds_alternative<NativeReceiverBinding>(forest_.bindings.values[result->value]));
+  }
   std::optional<ExprId> EmitCheckedRead(analysis::OpId id, std::optional<ExprId> expression) {
     const auto peer = GuardedPeer(evaluation_, id);
     Require(peer && expression && forest_.operations[peer->value] == expression, Error::kOwnership);
@@ -1483,11 +1491,7 @@ class TreeBuilder {
       } else {
         tree_.operations.push_back({id, *expression});
         if (RetainedArrayAllocation(evaluation_, id) || OwnedExpressionPrefix(id) ||
-            evaluation.kind == EvaluationKind::kInline ||
-            (evaluation.kind == EvaluationKind::kPredicateSnapshot &&
-             !(tree_.derived_protocol && op.result &&
-               std::holds_alternative<NativeReceiverBinding>(
-                   forest_.bindings.values[op.result->value]))) ||
+            evaluation.kind == EvaluationKind::kInline || UseSiteSnapshot(id) ||
             evaluation.kind == EvaluationKind::kNestedLiteral ||
             evaluation.kind == EvaluationKind::kPhiInput ||
             evaluation.kind == EvaluationKind::kLogicalLeft)
@@ -1594,7 +1598,8 @@ class TreeBuilder {
       // root is already scheduled in this RHS; recording the guard must not
       // evaluate the live binding twice. Scope/catch-copy checks above still
       // apply to both original throwing sites.
-      if (!OwnedExpressionPrefix(id) && placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kModuleGuard) {
+      if (!OwnedExpressionPrefix(id) && placement.kind != EvaluationKind::kInline &&
+          !UseSiteSnapshot(id) && placement.kind != EvaluationKind::kModuleGuard) {
         // A lowered root may be sequenced for its effects without offering
         // a value to the operand schedule. Its result is discarded here.
         Require(exceptions_ && placement.kind == EvaluationKind::kRoot &&

@@ -8,6 +8,7 @@
 #include "literal_event_view.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
+#include "phase_corridor.h"
 #include "phase_predicate_prefix.h"
 #include <bit>
 #include <type_traits>
@@ -16,10 +17,10 @@
 
 namespace abcd::source {
 namespace {
-// Discovery for staged fields can see selected values forwarded through an
-// intermediate phi before the original stored RHS. Index that ancestry once;
-// this proposes a region, while its exact edge, uses and scope still need proof.
-std::vector<std::uint8_t> StagedFieldPhiInputs(const analysis::ValueProgram& graph,
+// A staged field can consume a selection through a phi or an eager operand
+// tree. Walk only its original value dependencies. This proposes regions;
+// the phase schedule still proves operand ownership, effects and exceptions.
+std::vector<std::uint8_t> StagedFieldDependencies(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget) {
   using namespace analysis;
   std::vector<std::uint8_t> seen;
@@ -60,11 +61,15 @@ std::vector<std::uint8_t> StagedFieldPhiInputs(const analysis::ValueProgram& gra
     for (std::size_t i = 0; i < size; ++i) {
       budget.Step();
       const auto value = queue[i];
-      if (const auto* result = std::get_if<OpResult>(&graph.values[value.value].origin)) {
-        // A saved register may retain an explicit copy instead of an alias.
+      const auto& definition = graph.values[value.value];
+      if (const auto* result = std::get_if<OpResult>(&definition.origin)) {
         const auto& op = graph.ops[result->op.value];
-        if (std::holds_alternative<ValueCopy>(op.operation) && op.use_count == 1 &&
-            !HasOrderedEffect(op)) add(graph.uses[op.first_use.value]);
+        if (definition.domain.IsLanguage() && PhaseCorridors::ConsumesOperands(op.operation)) {
+          for (const auto& use : std::span(graph.uses).subspan(op.first_use.value, op.use_count)) {
+            budget.Step();
+            if (use.life == ValueLife::kLive && use.purpose == ReadPurpose::kOperand) add(use);
+          }
+        }
       }
       for (auto input = first[value.value]; input; input = next[input->value]) {
         budget.Step(); add(graph.uses[input->value]);
@@ -438,7 +443,7 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
         uses[yes->merged.value] < yes->leaves + no->leaves || (nest && !yes->child && !no->child)) return;
     if (nest && !(yes->child ? Undefined(no->value) : Undefined(yes->value))) {
       if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
-      if (!staged_inputs) staged_inputs = StagedFieldPhiInputs(graph, evaluation, budget);
+      if (!staged_inputs) staged_inputs = StagedFieldDependencies(graph, evaluation, budget);
       if (staged_inputs->empty() || !(*staged_inputs)[yes->merged.value]) return;
     }
     const auto join = graph.edges[yes->edge.value].target;

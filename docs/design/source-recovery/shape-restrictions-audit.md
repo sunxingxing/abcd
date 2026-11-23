@@ -5610,3 +5610,26 @@ levels, fallback values, method replacement, suspension and abrupt exits.
 Some sibling calls in a single field still require an earlier operand grouping
 proof. The 100–201 level results confirm span reuse across depths. Preparation
 time grows faster than linearly on this input family in both builds.
+
+## Eager expressions consuming staged field selections (2026-11-24)
+
+Selection discovery follows live operand uses from actual staged field values
+through the existing eager-expression classification and original phi inputs.
+The walk uses one visited entry per value, scanning each reached producer's
+operand list once. This also admits direct conversions and reads that have
+observable effects. The selection and expression schedules independently prove
+availability, exclusive ownership, exact order and exception edges before
+consuming a candidate. No specific coercion, field name or result type defines
+the supported path.
+
+Use-site snapshots have one execution owner in the ordinary block and lazy
+decision emitters. Both register the producer's expression while the exact
+operand occurrence emits the save. Independent tree verification still checks
+the save and its origin. A native derived-receiver trace retains its existing
+root rule. This covers a getter used later in a short-circuit operand without
+turning the saved read into a second expression statement.
+
+O0 can close an inner conditional at a separate phi and forward that value
+into the enclosing phi. Discovery for same-join branches cannot represent this
+layout. The normal-flow forwarding certificate provides the model for owning
+the actual outer edge use and verifying all effects between the two joins.

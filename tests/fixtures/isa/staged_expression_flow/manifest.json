@@ -1,0 +1,42 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/staged_expression_flow/api12-o2.abc",
+      "source": "tests/fixtures/isa/staged_expression_flow/source.js",
+      "sha256": "d5bd7c0fc4bfa9bf38d593394ee41a3a010f12bea3a01a8af3a81fda2971fe21",
+      "source_sha256": "81ecef4b7f1827bfac4dda2dca47dea52e6990dde9d507531c2c6cae8a3f0226",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=staged_expression_flow",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/staged_expression_flow/api12-o2.abc",
+        "tests/fixtures/isa/staged_expression_flow/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/staged_expression_flow/api18-o2.abc",
+      "source": "tests/fixtures/isa/staged_expression_flow/source.js",
+      "sha256": "bf66cb5e73320a8d93480522cb67e756f6886a353fed64f8d68da8fd021a3245",
+      "source_sha256": "81ecef4b7f1827bfac4dda2dca47dea52e6990dde9d507531c2c6cae8a3f0226",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=staged_expression_flow",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/staged_expression_flow/api18-o2.abc",
+        "tests/fixtures/isa/staged_expression_flow/source.js"
+      ]
+    }
+  ]
+}
