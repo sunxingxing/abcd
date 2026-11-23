@@ -43,22 +43,32 @@ bool HasNativeSnapshot(const EvaluationPlan& plan, TreeCheckBudget& budget) {
   }
   return false;
 }
-std::vector<std::uint8_t> MatchNativeSnapshots(const ForOfEvaluationPlan& iteration,
+enum class NativeSnapshotScope : std::uint8_t { kNone, kSetup, kIteration };
+bool Covers(NativeSnapshotScope scope, ForOfEventKind event) {
+  return scope == NativeSnapshotScope::kIteration || (scope == NativeSnapshotScope::kSetup &&
+      (event == ForOfEventKind::kAcquire || event == ForOfEventKind::kNextRead));
+}
+std::vector<NativeSnapshotScope> MatchNativeSnapshots(const ForOfEvaluationPlan& iteration,
     std::span<const std::optional<std::uint32_t>> snapshots,
     TreeCheckBudget& budget) {
   const auto& loops = iteration.identity.loops;
-  std::vector<std::uint8_t> compatible;
+  std::vector<NativeSnapshotScope> compatible;
   budget.Array(compatible, loops.size());
   for (const auto& loop : loops) {
     budget.Step();
     const auto snapshot = snapshots[loop.acquisition.value];
-    compatible[loop.protocol.value] = snapshot && *snapshot != kEmptySnapshot;
+    if (snapshot && *snapshot != kEmptySnapshot)
+      compatible[loop.protocol.value] = NativeSnapshotScope::kIteration;
   }
   for (const auto& event : iteration.events.events) {
     budget.Step();
     const auto acquire = loops[event.protocol.value].acquisition;
-    if (event.exception_exit && snapshots[event.operation.value] != snapshots[acquire.value])
-      compatible[event.protocol.value] = false;
+    if (!event.exception_exit || snapshots[event.operation.value] == snapshots[acquire.value]) continue;
+    // Acquisition and cached next lookup happen once per loop activation.
+    // They can share a save even when later iterations require another value.
+    auto& scope = compatible[event.protocol.value];
+    if (Covers(NativeSnapshotScope::kSetup, event.kind)) scope = NativeSnapshotScope::kNone;
+    else if (scope == NativeSnapshotScope::kIteration) scope = NativeSnapshotScope::kSetup;
   }
   return compatible;
 }
@@ -369,7 +379,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
       budget.Step(); const auto protocol = event.protocol.value;
       const auto acquire = loops[protocol].acquisition;
       const auto snapshot = snapshots[event.operation.value];
-      if (original[protocol]) owners[event.operation.value] = acquire;
+      if (Covers(original[protocol], event.kind)) owners[event.operation.value] = acquire;
       else needs_equivalents |= event.operation != acquire && snapshot && *snapshot != kEmptySnapshot;
     }
     if (needs_equivalents) {
@@ -389,7 +399,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
         // step, including a new iteration reached through a backedge.
         for (const auto& event : iteration.events.events) {
           budget.Step(); const auto protocol = event.protocol.value;
-          if (original[protocol] || !equivalent[protocol]) continue;
+          if (equivalent[protocol] <= original[protocol] || !Covers(equivalent[protocol], event.kind)) continue;
           const auto acquire = loops[protocol].acquisition;
           equivalent_roots[acquire.value] = 1;
           owners[event.operation.value] = acquire;
