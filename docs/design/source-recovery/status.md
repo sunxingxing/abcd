@@ -18487,3 +18487,28 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   证据见 `build/review/cache-processor.Eff2hn/` 的 `final-prefix/comparison.json`、
   `next-200/manifest.json`、`ctest-final.log`、`real-oracle.log` 和 `sdk.log`。
   全包和设备验收待完成。
+
+## 普通流的私有数组前缀与晚合流展开（2026-11-23，Codex）
+
+- 第 4,076 条 `ResultData`（7106827）的 `ArrayInitializationError::kOperand`
+  已解除。方法 7107731 的两个展开输入都由分支汇聚后产生，其中第二个还经
+  `map`。普通流复用已有数组位置证明，必要时延后新数组分配及其私有索引
+  写入，缓冲数组采用固定 VM 的资源失败合同。前置参数、getter、闭包等
+  存储值求值保持在原位置。证明使用活跃使用索引、原始合流可用性、支配和
+  独立的 SSA 复核。保留复制、逃逸、循环重复和迭代副作用的边界。
+- API 12/18 O0/O2 的新增普通流用例通过 960 组行为对照，覆盖缓冲前缀、
+  前置 getter、多个前置元素、序列和 `map` 后继续展开。200/201/400/800
+  的结构用例复核写入顺序及工作量增长，早期数组观察、复制和环路反例保持
+  原位。另有 5 项固定编译专项通过。8 项定向 CTest 中 7 项通过，唯一失败
+  的 `call_spread_source_test` 在基线同样失败于第 103 行。默认汇总的
+  `isa_compiled_sources_test` 指向另一套构建目录，定向复验显式使用 `build/fast`。
+- 前 4,200 条新复扫为 4,186 完整、5 拒绝、9 仅结构。12,558 份既有源码
+  及位置表逐字节一致，最大分段 RSS 241,876,992 字节。
+  唯一变化是 `ResultData` 的拒绝推进到原始 PC 151 的成员引用放置。
+  普通流探针确认纯私有前缀记入引用事件时使直接展开失配。把私有事件与
+  真实求值区分后，真实记录继续推进到 PC 257。带前置 getter 的成员调用
+  还需要把该 getter 和嵌套 `map` 的选值接入同一引用区间，探针未发布。
+  强制分相也仍拒绝。继续按序处理 `ResultData`。
+- 证据见 `build/review/result-data.4kUKGQ/` 的 `tight-prefix/comparison.json`、
+  `ctest-publish.log`、`compiled-targeted.log`、`api18.log`、
+  `risk-tight/manifest.json` 和 `reference/trace.log`。全包和设备验收待完成。

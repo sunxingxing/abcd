@@ -511,7 +511,7 @@ std::uint64_t AllocationMotion(unsigned count, bool split) {
   return cost.work;
 }
 
-void AllocationJoin(bool loop, bool copy) {
+std::uint64_t AllocationJoin(bool loop, bool copy, std::uint32_t prefix = 0, bool observed = false) {
   Fixture f;
   f.graph.values.push_back({EntryDefinition{ParameterEntry{0}},ValueKinds::Language(),{}});
   f.graph.values.push_back({EntryDefinition{ParameterEntry{1}},ValueKinds::Language(),{}});
@@ -519,13 +519,29 @@ void AllocationJoin(bool loop, bool copy) {
   f.graph.ops.back().normal=LanguageEffect::kAllocation;
   auto destination=array;
   if(copy){f.Add(ValueCopy{},true,{{OperandRole::kInput,array}});destination=*f.graph.ops.back().result;}
+  const OpId first_write{static_cast<std::uint32_t>(f.graph.ops.size())};
+  for (std::uint32_t i = 0; i < prefix; ++i) {
+    f.Add(ValueIndexedWrite{i, {}, IndexedDefinition::kOwnStore}, false,
+        {{OperandRole::kBase, destination}, {OperandRole::kStoredValue, ValueId{1}}});
+    auto& write = f.graph.ops.back();
+    write.normal = write.before_throw = LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite |
+        LanguageEffect::kUserCode | LanguageEffect::kAllocation;
+    write.exceptional = ExceptionalCompletion::kMayThrow;
+  }
+  if (observed) {
+    f.Add(ValueInvoke{InvokeReceiver::kUndefined, 1}, true,
+        {{OperandRole::kCallee, ValueId{1}}, {OperandRole::kArgument, destination}});
+    auto& invoke = f.graph.ops.back();
+    invoke.normal = invoke.before_throw = LanguageEffect::kUserCode;
+    invoke.exceptional = ExceptionalCompletion::kMayThrow;
+  }
   f.Add(ValueBranch{UnaryOperator::kToBoolean},false,{{OperandRole::kCondition,ValueId{0}}});
   const auto head=static_cast<std::uint32_t>(f.graph.ops.size());
   f.Add(ValueJump{},false,{});f.Add(ValueJump{},false,{});
   const ValueId phi{static_cast<std::uint32_t>(f.graph.values.size())};
   f.graph.values.push_back({PhiDefinition{{3}},ValueKinds::Language(),{}});
   f.Add(ValueArraySpread{},true,{{OperandRole::kDestination,destination},
-    {OperandRole::kIndex,abcd::analysis::IntegerLiteral{0}},{OperandRole::kSource,phi}});
+    {OperandRole::kIndex,abcd::analysis::IntegerLiteral{static_cast<std::int32_t>(prefix)}},{OperandRole::kSource,phi}});
   f.graph.ops.back().normal=f.graph.ops.back().before_throw=LanguageEffect::kUserCode|LanguageEffect::kHeapWrite;
   f.graph.ops.back().exceptional=ExceptionalCompletion::kMayThrow;
   if(loop)f.Add(ValueBranch{UnaryOperator::kToBoolean},false,{{OperandRole::kCondition,ValueId{0}}});
@@ -556,15 +572,32 @@ void AllocationJoin(bool loop, bool copy) {
   const auto original=f.graph;
   const auto built=SinkArrayAllocations(f.graph,kSourceContract);
   Check(std::holds_alternative<ArrayAllocationMotion>(built));
-  // A live copy is still a read of the allocation; a repeated target would
-  // change array identity across iterations. Neither licenses sinking.
-  Check(std::get<ArrayAllocationMotion>(built).moved==((loop||copy)?0:1));
-  Check(f.graph.revision.value==original.revision.value+((loop||copy)?0:1));
+  // Copies, early observations and repeated targets constrain placement.
+  const bool moves = !loop && !copy && !observed;
+  Check(std::get<ArrayAllocationMotion>(built).moved == (moves ? 1 : 0));
+  Check(f.graph.revision.value == original.revision.value + moves);
+  for (std::uint32_t i = 0; i < prefix; ++i) {
+    const auto old = first_write.value + i;
+    const auto& write = f.graph.ops[f.graph.input.sites[old]->value];
+    Check(write.operation == original.ops[old].operation && write.origin == original.ops[old].origin);
+    Check(write.block == WorkBlockId{moves ? 3U : 0U});
+    if (moves) Check(write.order == i + 1);
+  }
   Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(f.graph)));
+  return std::get<ArrayAllocationMotion>(built).work;
 }
 
 int main() {
   for(bool loop:{false,true})for(bool copy:{false,true})AllocationJoin(loop,copy);
+  std::uint64_t previous_prefix_work = 0;
+  for (const auto count : {2U, 200U, 201U, 400U, 800U}) {
+    const auto work = AllocationJoin(false, false, count);
+    if (count >= 201) Check(work < previous_prefix_work * 3);
+    previous_prefix_work = work;
+  }
+  AllocationJoin(true, false, 2);
+  AllocationJoin(false, true, 2);
+  AllocationJoin(false, false, 2, true);
   for(bool split:{false,true}) {
     std::uint64_t previous=0;
     for(auto count:{1U,200U,201U,400U,800U}) {
