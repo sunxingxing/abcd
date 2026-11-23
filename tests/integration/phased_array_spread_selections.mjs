@@ -75,7 +75,96 @@ async function decompile(source, name, level) {
   return (await import(pathToFileURL(join(output, record.source)))).run;
 }
 
+async function observeOrdinary(run, absent, fault) {
+  const events = [];
+  const sentinel = Object.freeze({});
+  const event = (name) => {
+    events.push(name);
+    if (fault === name) throw sentinel;
+  };
+  const items = {
+    get map() {
+      event('get map');
+      return function (fn) {
+        assert.equal(this, items);
+        event('map');
+        return [fn()];
+      };
+    },
+    [Symbol.iterator]() {
+      event('iterator');
+      let next = 0;
+      return { next() {
+        event('next');
+        return next++ ? { done: true } : { get value() { event('value'); return 7; } };
+      } };
+    },
+  };
+  const receiver = {
+    get send() {
+      event('callee');
+      return function (...args) {
+        assert.equal(this, receiver);
+        event('call');
+        return args;
+      };
+    },
+  };
+  const input = {
+    get key() {
+      event('key');
+      return { [Symbol.toPrimitive]() { event('coerce key'); return 'send'; } };
+    },
+    get state() {
+      event('state');
+      Object.defineProperty(receiver, 'send', { value() { event('replacement'); } });
+      return absent === 'state' ? null : {
+        get first() {
+          event('first');
+          return absent === 'first' ? undefined : {
+            get second() { event('second'); return absent === 'second' ? null : items; },
+          };
+        },
+      };
+    },
+  };
+  try {
+    const result = await run(receiver, input, absent === null, items, [8], () => {
+      event('finish');
+      return 9;
+    });
+    return { events, result };
+  } catch (error) {
+    return { events, error: error === sentinel ? 'sentinel' : error.name };
+  }
+}
+
 try {
+  const ordinary = {
+    optionalChain: 'receiver.send(...input.state?.first?.second?.map(finish))',
+    computedMember: 'receiver[input.key](...input.state?.first?.second)',
+    arrayArgument: 'receiver.send([...input.state?.first?.second])',
+    trailingValue: 'receiver.send(...input.state?.first?.second, finish())',
+    trailingSpread: 'receiver.send(...input.state?.first?.second, ...other)',
+    ternary: 'receiver.send(...(value ? items : other))',
+  };
+  for (const [name, expression] of Object.entries(ordinary)) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export function run(receiver, input, value, items, other, finish) {
+      return ${expression};
+    }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level);
+      for (const absent of [null, 'state', 'first', 'second']) {
+        for (const fault of [null, 'callee', 'key', 'coerce key', 'state', 'first',
+          'second', 'get map', 'map', 'iterator', 'next', 'value', 'finish', 'call']) {
+          assert.deepEqual(await observeOrdinary(emitted, absent, fault),
+            await observeOrdinary(original, absent, fault), `${name} O${level}: ${absent} / ${fault}`);
+        }
+      }
+    }
+  }
   for (const [name, expression] of Object.entries(cases)) {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export async function run(receiver, input, value, items, other, finish, Fallback) {

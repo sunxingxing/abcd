@@ -18293,3 +18293,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 前 3,800 条复扫得到 3,785 完整、6 拒绝、9 仅结构。11,355 份已完成制品的
   源码及位置表逐字节一致。最大分段 RSS 为 237,879,296 字节。见同目录
   `prefix/comparison.json`。全包及设备验收待完成。
+
+## 条件展开与普通成员引用（2026-11-23，Codex）
+
+- 第 3,665 条 `HCFeedbackActionSheet`（6773074）完整导出 18,829 字节。普通
+  选择把原始条件结果绑定到数组计划中的真实操作数。调用区间按顺序合并选择、
+  私有构造步骤和调用，独立验证重放同一关系。反编译保留 `aboutToAppear` 中的
+  getter、接收者、可选链和迭代，详见 [形状审计](shape-restrictions-audit.md)。
+- 真记录原样通过 API 12 beta3 和 API 18 的 O0/O2 复编译。适配惰性导入并
+  模拟依赖后，`aboutToAppear` 通过 208 组 Node 对照，覆盖 getter 与迭代异常、
+  第二次读取变更、回调身份和配置分支。6 个独立 O0/O2 示例通过 672 组
+  行为对照，旧版在首个示例的成员引用处失败。9 项定向 CTest 通过 8 项，
+  `logical_reference_routes_test:93` 为已复现的基线失败。
+- 前 3,800 条最终复扫为 3,786 完整、5 拒绝、9 仅结构。11,355 份既有源码和
+  位置表逐字节一致。最大分段 RSS 为 235,257,856 字节。证据见
+  `build/review/conditional-array-call.njXrUa/` 的 `final-prefix/comparison.json`、
+  `real-oracle.log`、复编译日志和 `ctest.log`。全包和设备验收待完成。
+- 顺序下一条第 3,684 条 `HCCubeProcessHandler`（6788793），`process` 方法
+  6789214 的原始 PC 600 / 工作 PC 571 为 `callthis1`。它的实参来自原始 PC 592
+  的 `newobjrange`。分相追踪显示构造器在合流前后的操作数桥接未能形成完整
+  区间，外层成员引用因此保留。普通的条件构造器实参在五个 O0/O2 示例中已经
+  能导出，下一步需要缩小到实际失效的跨合流操作数。证据见 `next-bytecode.jsonl`
+  与 `next-construct.log`。
