@@ -79,16 +79,6 @@ bool Precedes(const ValueOp& operation, MotionSite site, const DominatorTree& do
       dominators.Dominates({operation.block.value}, {site.block.value});
 }
 
-// Ark RuntimeStOwnByIndex defines an ordinary own data property. On a fresh
-// unobserved array a valid index can only allocate storage or update length.
-// Its value was already evaluated. Keep this narrower than ordinary [[Set]],
-// computed keys, spread iteration, and field creation on an arbitrary object.
-bool PrivateIndexDefinition(const ValueProgram& graph, OpId operation) {
-  const auto* write = std::get_if<ValueIndexedWrite>(&graph.ops[operation.value].operation);
-  return write && write->index < std::numeric_limits<std::uint32_t>::max() &&
-      std::holds_alternative<ArrayInitializationStep>(
-          IndexedArrayElement(graph, operation, ArrayCursor{{}, write->index}));
-}
 }
 std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     analysis::ValueProgram& g,SourceContract contract,analysis::SemanticBudget allowance){
@@ -210,7 +200,7 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     std::vector<std::optional<OpId>> private_writes;
     for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
       q.Step(); const OpId id{i}; const auto& op = g.ops[i];
-      if (op.life != ValueLife::kLive || cyclic[op.block.value] || !PrivateIndexDefinition(g, id)) continue;
+      if (op.life != ValueLife::kLive || cyclic[op.block.value] || !PrivateArrayIndexDefinition(g, id)) continue;
       if (const auto array = allocation(g.uses[op.first_use.value]);
           array && late_join[array->value] && !incompatible_joins[array->value]) {
         if (private_writes.empty()) q.Array(private_writes, g.ops.size());

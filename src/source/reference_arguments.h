@@ -3,6 +3,7 @@
 #include "call_plan.h"
 #include "evaluation_aliases.h"
 #include "logical_evaluation.h"
+#include "phase_evaluation.h"
 #include "tree_checks.h"
 #include <limits>
 namespace abcd::source {
@@ -204,6 +205,13 @@ struct ReferenceArguments {
     const auto owner = Owning(use);
     if (!owner || owner == kUnowned) return {};
     return analysis::OpId{owner - 1};
+  }
+  // The outer reference interval verifies the inner member call and its
+  // actual base occurrence. Only there does the duplicate receiver wire
+  // participate as transport in selection discovery.
+  bool ReceiverTransport(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+      const analysis::OperandUse& use) const {
+    return IsMemberReceiver(graph, plan, use) && ArgumentCall(use).has_value();
   }
  private:
   std::uint32_t Owning(const analysis::OperandUse& use) const {

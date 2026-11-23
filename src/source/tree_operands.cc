@@ -1825,12 +1825,16 @@ class OperandCheck {
             ((base.kind == EvaluationKind::kInline || base.kind == EvaluationKind::kNestedLiteral) && base.consumer == property.first_use) ||
             // A saved selection's copy: the base reads the same saved symbol.
             (SavedTransport(graph_, evaluation_, *id) && flow_.phis[SavedTransport(graph_, evaluation_, *id)->value]), Error::kOperand);
-      } else if (std::holds_alternative<analysis::PhiDefinition>(definition.origin))
-        // TreeFlow derives this symbol from the actual, exclusively owned edge
-        // assignments. Same-block/no-copy corridor checks exclude a write to
-        // the provisional phi location between reference creation and use.
-        RequireMeaning(id->value < flow_.phis.size() && flow_.phis[id->value], Error::kOperand);
-      else RequireMeaning(std::holds_alternative<analysis::EntryDefinition>(definition.origin), Error::kOperand);
+      } else if (std::holds_alternative<analysis::PhiDefinition>(definition.origin)) {
+        const auto selected = id->value < evaluation_.logical_values.size() ?
+            evaluation_.logical_values[id->value] : std::nullopt;
+        // The same reference can read a saved phi or evaluate its certified
+        // selection at the member's base. Operand() checks the actual tree
+        // below, and the explicit receiver still needs the same SSA identity.
+        RequireMeaning((id->value < flow_.phis.size() && flow_.phis[id->value]) ||
+            (selected && evaluation_.operations[selected->value].kind == EvaluationKind::kLogicalValue &&
+             evaluation_.operations[selected->value].consumer == property.first_use), Error::kOperand);
+      } else RequireMeaning(std::holds_alternative<analysis::EntryDefinition>(definition.origin), Error::kOperand);
     }
     const auto saved_origin = origin_;
     const auto saved_current = current_;
