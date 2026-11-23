@@ -18738,3 +18738,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据见 `build/review/livetab-receiver-guard.s1D49Y/` 的
   `prefix/comparison.json`、`next-200/manifest.json`、`compiled-fixture.log`、
   `final-tests.log` 和 `real-oracle.log`。
+
+## 已完成的内层调用保留在原实参位置（2026-11-24，Codex）
+
+- 第 4,443 条 `WidgetFollowVM` 完整导出。方法 7401469 `fetchFollow` 先在
+  PC 116 读取外层方法，PC 198 执行第一个实参中的内层调用，PC 216 开始
+  第二个实参的条件求值，PC 375 调用外层方法。依照原始的唯一实参使用分配
+  内层调用的所有权。构建和回放使用同一个原始求值分类，取值、接收者、异常
+  去向和实参顺序仍由现有证明核对。
+- API 12 beta3 / 18 的 O0/O2 各通过 420 组编译样例对照，覆盖显式接收者、
+  闭包、后续实参中的计算属性、getter 抛错和求值期间替换外层方法。两个
+  内层调用和较早的多次使用另有各四份编译探针通过。先在内层调用结果上做
+  加法再进入第二个条件实参的四份探针仍有前缀求值组合拒绝。
+- 真实方法通过 2,112 组带桩行为对照及 `node --check`。五处标识符导出
+  别名使用等价拼写的验证副本通过两版 SDK 的 O0/O2 编译。十项定向 CTest
+  中七项通过，两项原生测试中止，64 项固定编译用例保留基线的三个失败子项。
+- 前 4,600 条为 4,590 完整、1 拒绝和 9 仅结构。13,767 份既有源码和
+  位置表逐字节一致，最大分段 RSS 为 253,853,696 字节。剩余拒绝为第
+  4,511 条 `JSAPIAuthCommunityHelper`。证据见
+  `build/review/widget-follow-reference.kbVuHv/` 的 `prefix/comparison.json`、
+  `compiled-fixture.log`、`real-oracle.log` 和 `final-tests.log`。全包和
+  设备验收待完成。

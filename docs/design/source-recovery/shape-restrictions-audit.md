@@ -5522,3 +5522,22 @@ predicate, getter and exceptional edges preserve their original owners and
 execution conditions. An unchecked or possibly throwing guard cannot acquire
 this disposition. The regression uses a captured receiver, optional reads,
 two short-circuit forms and a value supplied by a preceding try/catch.
+
+## Completed calls within an earlier operand (2026-11-24)
+
+A nested call with a proved reference and argument route has a verified commit
+phase. When the enclosing selection corridor crosses that call, the existing
+operand proof can give it to the sole actual earlier argument use. The route
+retains the original caught dispatch, rejects a required local exception
+stage, and uses the same left-to-right order check as other earlier argument
+roots. Without that proof, the existing closed-use check governs the call as
+a prefix occurrence. Planning and verification read the classification from
+before logical fusion so the published argument ownership can be replayed.
+
+Fixtures exercise nested calls with captured and explicit receivers, distinct
+argument side effects, changed method properties, and exceptions. Scratch
+probes cover multiple earlier calls and a retained result. A further operator
+wrapping the inner call before a later selection still needs composition in
+this proof. Existing call indexes and corridor traversal bound the added work
+to constant checks per visited nested call, with the existing use index
+providing the earlier operand lookup.
