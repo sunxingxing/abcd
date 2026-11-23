@@ -295,6 +295,9 @@ class CompiledSources(unittest.TestCase):
  def test_discarded_literal_prefix(self):
   self.check_optional_call_fixture('discarded_literal_prefix')
 
+ def test_staged_literal_span(self):
+  self.check_optional_call_fixture('staged_literal_span')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 

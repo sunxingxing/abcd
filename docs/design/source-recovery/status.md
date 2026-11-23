@@ -18809,3 +18809,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/comment-same-literal.B88hz2/` 的 `prefix/comparison.json`、
   `compiled-fixture.log`、`real-oracle.log` 和 `replay-tests.log`。
   全包和设备验收待完成。
+
+## 嵌套对象字段的求值区间（2026-11-24，Codex）
+
+- 第 4,774 条 `FullScreenDetailRankVM` 完整导出。`showRankPanel` 在
+  PC 115 读取外层方法，PC 133 读取第一层 `JSON.stringify`，经过条件值
+  汇合和 PC 444 的 `await`，在 PC 490 调用已捕获的 `stringify`，PC 501
+  使用原接收者调用外层方法。条件发现沿暂存字段的原始值流穿过汇合和纯复制，
+  前向求值在构造完成时将确切区间交给外层字段。独立回放验证原始事件、接收者、
+  异常和挂起边界。
+- API 12 beta3 / 18 的 O0/O2 样例各通过 360 组 Node 行为对照，覆盖
+  多层嵌套、同字段的前后实参、缺失值、thenable、异常和方法替换。真实方法
+  通过 1,350 组带桩对照。五个导出标识符采用等价拼写的验证副本通过语法检查
+  及两版 SDK 的 O0/O2 编译。八项定向 CTest 中五项通过。两个 C++ 断言
+  和 67 项编译用例中的三个失败子项均已在基线复现。
+- 50 层嵌套在 API 18 O0/O2 均导出。O2 的 100、200、201 层也导出，
+  400 层触发 `EvaluationError::kResourceLimit`。跟踪中 100 层和 200 层
+  的准备阶段分别使用约 53 和 272 毫秒线程 CPU，基线约为 55 和 212 毫秒。
+  全流程仍有超线性增长。单字段内含两个独立待恢复调用的实参组合仍有缺口。
+- 前 4,800 条为 4,791 完整、9 仅结构。对已有完整记录比较 14,370 份
+  源码和位置表，仅第 4,088 条 `BaseDataLoadManager` 的源码改变。方法的
+  条件表达式简化通过 384 组基线/当前行为对照，两张位置表逐字节一致。
+  最大分段 RSS 为 241,287,168 字节。第 4,801–5,000 条为 198 完整、
+  2 拒绝，按序为 `FeedsViewModel`（4,853）和 `ShareVM`（4,952），
+  两处均在 `b5eb3ed9` 复现。证据见 `build/review/fullscreen-nested.1gkKaW/`
+  的 `prefix-final/comparison.json`、`next-final-200/manifest.json`、
+  `scoped-tests.log`、`real-oracle.log`、`refresh-oracle.log` 及 `scale/`。
+  全包和设备验收待完成。

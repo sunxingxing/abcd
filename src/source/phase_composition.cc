@@ -7,6 +7,7 @@
 #include "call_plan.h"
 #include "cell_evaluation.h"
 #include "checked_read_event.h"
+#include "literal_field_forest.h"
 #include "literal_reference_view.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
@@ -387,7 +388,12 @@ class Composition {
   // otherwise only the root's own new edges are withdrawn and its children are
   // reconsidered as roots. Each owned subtree is traversed as a unit.
   std::vector<OpId> Build(std::vector<std::pair<OpId, UseId>>& edges, PendingCheckedArguments* pending = nullptr) {
-    for (std::size_t i = 0; i < graph_.ops.size(); ++i) { budget_.Step(); Compose(OpId{static_cast<std::uint32_t>(i)}, Mode::kBuild); }
+    PrepareStagedFields();
+    for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
+      budget_.Step(); const OpId id{static_cast<std::uint32_t>(i)};
+      Compose(id, Mode::kBuild);
+      if (!staged_fields_.empty() && staged_fields_[i]) SealStagedField(id, *staged_fields_[i]);
+    }
     std::vector<OpId> roots;
     budget_.Admit(graph_.ops.size(), sizeof(OpId)); roots.reserve(graph_.ops.size());
     budget_.Admit(roots.capacity() - graph_.ops.size(), sizeof(OpId));
@@ -453,6 +459,21 @@ class Composition {
     return roots;
   }
   bool Covers(OpId operation) const { return reached_[operation.value] != 0; }
+  std::vector<std::pair<OpId, OpId>> StagedProjections(std::span<const std::pair<OpId, UseId>> edges) {
+    std::vector<std::pair<OpId, OpId>> result;
+    if (staged_objects_.empty()) return result;
+    for (const auto& [producer, use] : edges) {
+      budget_.Step();
+      const auto& object = staged_objects_[producer.value];
+      if (!object || !valid_[producer.value] || object->argument != use) continue;
+      if (result.empty()) {
+        budget_.Admit(staged_count_, sizeof(std::pair<OpId, OpId>)); result.reserve(staged_count_);
+        budget_.Admit(result.capacity() - staged_count_, sizeof(std::pair<OpId, OpId>));
+      }
+      result.emplace_back(producer, object->last);
+    }
+    return result;
+  }
   // Retain earlier proofs only for roots outside the accepted inline trees.
   // Both inputs are sorted. A root re-proved in this pass also counts as
   // covered, so it is emitted exactly once from the new roots.
@@ -544,12 +565,27 @@ class Composition {
     // replace interval equations. Include their full original event membership,
     // especially implicit definition-base uses, not just the allocation token.
     for(std::size_t i=0;i<MemberUpdates(plan_).owned.size();++i){budget_.Step();if(MemberUpdates(plan_).owned[i]&&mask[MemberUpdates(plan_).owned[i]->value])mask[i]=1;}
+    std::vector<OpId> inline_roots;
     for (std::size_t i = 0; i < literal_members_.size(); ++i) {
       budget_.Step();
       const auto owner = literal_members_[i];
       if (!owner || !mask[owner->value]) continue;
-      Require(!mask[i] || i == owner->value ||
-          (i<plan_.literal_fields.members.size() && plan_.literal_fields.members[i]==owner));
+      if (mask[i] && i != owner->value &&
+          !(i < plan_.literal_fields.members.size() && plan_.literal_fields.members[i] == owner)) {
+        if (inline_roots.empty()) inline_roots = IndexPhaseInlineRoots(graph_, plan_, budget_);
+        auto field = inline_roots[i];
+        // Staged allocations retain their boundary in the ordinary index.
+        // A covered child must transfer through its proved syntax operand.
+        if (const auto* nested = LiteralAtom(field);
+            nested && nested->input && Placement(field).kind == EvaluationKind::kInline &&
+            Placement(field).consumer == nested->input) {
+          const auto* consumer = std::get_if<OpId>(&graph_.uses[nested->input->value].owner);
+          Require(consumer);
+          field = inline_roots[consumer->value];
+        }
+        Require(LiteralOwner(field) == owner && IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, field) &&
+            StatementRoot(field));
+      }
       mask[i] = 1;
     }
   }
@@ -589,6 +625,64 @@ class Composition {
   void Account() { budget_.Step(phase_budget_.Cost().work - accounted_work_); accounted_work_ = phase_budget_.Cost().work; }
 
  private:
+  struct StagedField { OpId allocation, previous; };
+  void PrepareStagedFields() {
+    if (!transitive_ || checked_mode_ || snapshot_reads_ || !plan_.literals ||
+        std::none_of(seed_.begin(), seed_.end(), [&](const auto& seed) { budget_.Step(); return seed.has_value(); })) return;
+    const auto retained = budget_.ActiveBytes();
+    std::size_t scratch = 0;
+    {
+      const auto candidates = IndexLiteralFieldCandidates(graph_, plan_, budget_);
+      scratch = budget_.ActiveBytes() - retained;
+      if (!candidates.objects.empty()) for (const auto& candidate : candidates.objects) {
+        budget_.Step();
+        if (LiteralAtom(candidate.allocation)) continue;
+        if (staged_objects_.empty()) {
+          budget_.Array(staged_fields_, graph_.ops.size());
+          budget_.Array(staged_objects_, graph_.ops.size());
+          if (literal_atoms_.empty()) budget_.Array(literal_atoms_, graph_.ops.size());
+        }
+        staged_objects_[candidate.allocation.value] = candidate;
+        ++staged_count_;
+      }
+    }
+    budget_.Release(scratch);
+    if (staged_objects_.empty()) return;
+    for (const auto& object : plan_.literals->objects) {
+      budget_.Step();
+      if (!staged_objects_[object.allocation.value]) continue;
+      auto previous = object.allocation;
+      for (const auto field : std::span(plan_.literals->definitions).subspan(object.first, object.count)) {
+        budget_.Step(); staged_fields_[field.value] = StagedField{object.allocation, previous};
+        previous = field;
+      }
+    }
+  }
+  void SealStagedField(OpId field, StagedField staged) {
+    // Compose has independently ordered the RHS. The predecessor of its
+    // first event must be the previous private write (or the allocation).
+    // The final field publishes a span for subsequent consumers in this pass.
+    auto& object = staged_objects_[staged.allocation.value];
+    if (!object) return;
+    const auto before = valid_[field.value] ? Next(begin_[field.value]) : Stop{};
+    auto& signature = thrower_[staged.allocation.value];
+    if (staged.previous == staged.allocation && EvaluationMayThrow(graph_, plan_, staged.allocation))
+      signature = staged.allocation;
+    const auto thrown = thrower_[field.value];
+    if (before.kind != Stop::Kind::kEvent || before.op != staged.previous ||
+        (thrown && (corridors_.NeedsLocalStage(*thrown) ||
+                    (signature && !corridors_.SameCatch(*signature, *thrown))))) {
+      object.reset(); return;
+    }
+    if (!signature) signature = thrown;
+    if (object->last != field) return;
+    const auto id = staged.allocation;
+    const auto& allocation = graph_.ops[id.value];
+    literal_atoms_[id.value] = LiteralReferenceView{field, object->argument, signature};
+    valid_[id.value] = events_[id.value] = selection_[id.value] = 1;
+    begin_[id.value] = {allocation.block, allocation.order};
+    last_[id.value] = field;
+  }
   void AddPending(std::vector<OpId>& values, OpId id) {
     if (values.empty()) {
       budget_.Admit(graph_.ops.size(), sizeof(OpId)); values.reserve(graph_.ops.size());
@@ -671,6 +765,7 @@ class Composition {
     return op.life == ValueLife::kLive &&
         (placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kPhiInput ||
          (placement.kind == EvaluationKind::kInitializer && (CheckedField(id) || RetainedArrayCommitOwner(plan_, id) ||
+          (LiteralOwner(id) && IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, id)) ||
           (id.value < plan_.literal_fields.members.size() && plan_.literal_fields.members[id.value] &&
            IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr,id))))) &&
         (PhaseCorridors::Expression(op.operation) || PhaseCorridors::ConsumesOperands(op.operation));
@@ -1031,6 +1126,9 @@ class Composition {
   std::vector<std::optional<GuardedCallFailure>> failures_;
   std::vector<SelectionRegion> regions_;
   std::vector<std::optional<LiteralReferenceView>> literal_atoms_;
+  std::vector<std::optional<StagedField>> staged_fields_;
+  std::vector<std::optional<LiteralFieldObject>> staged_objects_;
+  std::size_t staged_count_ = 0;
   std::vector<std::optional<OpId>> literal_members_;
   std::vector<std::optional<std::size_t>> region_of_, join_of_, predicate_parent_;
   std::vector<SelectionInterval> selection_spans_;
@@ -1135,12 +1233,14 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
   budget.Admit(edges.capacity() - graph.ops.size(), sizeof(std::pair<OpId, UseId>));
   std::vector<OpId> roots;
   std::vector<OpId> replays;
+  std::vector<std::pair<OpId, OpId>> staged;
   {
     Composition proof(graph, plan, budget, false, transitive);
     proof.ReplayReferences(replay_references);
     roots = proof.Build(edges);
     proof.Account();
     if (roots.empty()) return false;
+    staged = proof.StagedProjections(edges);
     if (replay_references) {
       budget.Array(replays, roots.size());
       budget.Step(roots.size());
@@ -1149,21 +1249,41 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
     roots = proof.MergeRoots(plan.phase_compositions, std::move(roots));
   }
   std::vector<OpEvaluation> original;
-  budget.Admit(edges.size(), sizeof(OpEvaluation)); original.reserve(edges.size());
-  budget.Admit(original.capacity() - edges.size(), sizeof(OpEvaluation));
+  std::vector<OpEvaluation> staged_original;
+  if (!staged.empty()) {
+    budget.Array(staged_original, graph.ops.size()); budget.Step(graph.ops.size());
+    std::copy(plan.operations.begin(), plan.operations.end(), staged_original.begin());
+  } else {
+    budget.Admit(edges.size(), sizeof(OpEvaluation)); original.reserve(edges.size());
+    budget.Admit(original.capacity() - edges.size(), sizeof(OpEvaluation));
+  }
   for (const auto& [producer, use] : edges) {
-    budget.Step(); original.push_back(plan.operations[producer.value]);
+    budget.Step(); if (staged.empty()) original.push_back(plan.operations[producer.value]);
     plan.operations[producer.value] = {EvaluationKind::kInline, use, {}};
   }
   auto previous = std::move(plan.phase_compositions);
   plan.phase_compositions = std::move(roots);
+  std::vector<std::optional<OpId>> previous_objects;
+  bool constructions_proved = true;
+  if (!staged.empty()) {
+    previous_objects = std::move(plan.logical_objects);
+    budget.Array(plan.logical_objects, graph.ops.size()); budget.Step(previous_objects.size());
+    std::copy(previous_objects.begin(), previous_objects.end(), plan.logical_objects.begin());
+    for (const auto& [allocation, last] : staged) {
+      budget.Step(); plan.logical_objects[allocation.value] = last;
+    }
+    constructions_proved = PublishStagedObjectOperands(graph, plan, budget, staged);
+  }
   // Conservative gate: the selection proof must accept exactly the same
   // regions, owners, prefixes and references; only execution may change.
-  if (RefreshPhaseSelectionExecutions(graph, plan, budget)) {
+  if (constructions_proved && RefreshPhaseSelectionExecutions(graph, plan, budget)) {
     if (replay_references) plan.phase_reference_replays = std::move(replays);
     return true;
   }
-  for (std::size_t i = 0; i < edges.size(); ++i) { budget.Step(); plan.operations[edges[i].first.value] = original[i]; }
+  if (!staged.empty()) {
+    plan.operations = std::move(staged_original);
+    plan.logical_objects = std::move(previous_objects);
+  } else for (std::size_t i = 0; i < edges.size(); ++i) { budget.Step(); plan.operations[edges[i].first.value] = original[i]; }
   if(previous.empty())plan.phase_compositions.clear();
   else plan.phase_compositions=std::move(previous);
   return false;
