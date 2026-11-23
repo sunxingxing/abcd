@@ -17675,3 +17675,31 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 默认前 3,200 条复扫确认 3,187 完整、2 拒绝、2 部分、9 仅结构。9,567
   份源码及定位制品逐字节一致。分段进程峰值 RSS 最大 238,010,368 字节，
   见 `prefix/comparison.json`。全量和设备验收待完成。
+
+## 关闭方法重新取步与用户保护区（2026-11-23，Codex）
+
+- `ApplicationManager` 方法 6333801 的两份关闭代码原 PC 分别为 369、556。
+  原验证把第一份 `.return` 值读入下一次取步当成普通逃逸，已关闭分支使合法
+  `break` 的出口归属失败。原生 JavaScript 检查也要求用户 `try` 包围整个
+  循环，覆盖不到 Ark 把内联关闭放在循环内用户 `catch` 的保护区这一情况。
+- 原始边界分析跟随纯复制的 Commit 传播关闭定义，区分 `.return` 成功读取
+  与其他私有值。只有来源已闭合的取步 callee 可以消费这个关闭值。仍核查
+  其他读取、接收者和作用域。已关闭分支的原始退出必须保留 pending action。
+  用户 `try` 保留其 handler，原始触发入口及所有需保护事件均需落入该保护区。
+  这些检查沿用现有稀疏边界分析，独立验证复算证据。
+- 实际方法的两个边界均通过本地验证，证据覆盖 8 个入口和 41 条出口关系。
+  受控探针沿原生树路径继续检查，已到达迭代器身份阶段。该阶段仍只接受
+  实际 callee 等于初始 `.next`，在原 PC 170 报拒绝。正式 CLI 仍为部分恢复，
+  待证明 Ark 复编译时每轮保存的 callee 和关闭状态保持对应。
+- 10 项定向 CTest 通过。O0/O2 字节码回放新增 getter 或 `.return` 调用抛出后
+  用户 handler 再抛出的场景，验证外层不会二次关闭。继续路径引入外部值时
+  取步证据仍拒绝。2/3 个关闭出口的四个 O0/O2 产物通过原始边界复验。
+  证据见 `build/review/application-manager-resume/` 的 `details.log`、
+  `after-ownership.log`、`after-native/manifest.json` 和 `enclosure-checks.log`。
+- 同源手写回归 fixture 在桌面 Ark VM 执行 O0/O2 共 16 个场景，验证关闭后取步
+  的方法选择、`catch` 的异常对象身份、再次 `break` 或 `return` 的完成值。
+  证据见 `runtime-reentry.log`。嵌入式 `ApplicationManager` 输出与前一版已
+  复编译制品逐字节一致。
+- 最终默认首 3,200 条复扫为 3,187 完整、2 拒绝、2 部分、9 仅结构。9,567
+  份源码与定位制品逐字节一致。分段进程峰值 RSS 最大 230,080,512 字节，见
+  `final-prefix/comparison.json`。全量与设备验收待完成。

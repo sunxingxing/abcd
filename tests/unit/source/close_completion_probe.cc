@@ -265,8 +265,11 @@ int main(int argc,char**argv) {
         test::Check(failure->derivation && failure->derivation->kind==CloseEntryError::kAdvanceIdentity);
         test::Check(failure->derivation->advance_sources==AdvanceCalleeSources::kUnproved);
       } else {
-        const auto& mixed=std::get<CloseCompletionSummary>(result).mixed_advances;
-        test::Check(mixed.size()==1 && mixed.front().sources==AdvanceCalleeSources::kUnproved);
+        const auto& summary=std::get<CloseCompletionSummary>(result);
+        test::Check(summary.mixed_advances.size()==1 && summary.mixed_advances.front().sources==AdvanceCalleeSources::kUnproved);
+        test::Check(std::ranges::none_of(summary.regions,[](const auto& region) {
+          return region.boundary && region.boundary->advance_callee;
+        }));
       }
       std::cout<<"verified foreign advance input\n";
       return 0;
@@ -347,8 +350,27 @@ int main(int argc,char**argv) {
       const auto sealed=VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,keys,scan,summary,{},SourceContract::kLanguageSourceV4);
       const auto& rejected=std::get<CloseCompletionFailure>(sealed);
       test::Check(rejected.derivation && rejected.derivation->kind==CloseEntryError::kAdvanceIdentity);
+      forged=summary;
+      bool removed_advance=false;
+      for(auto& region:forged.regions)if(region.boundary && region.boundary->advance_callee) {
+        region.boundary->advance_callee.reset();
+        test::Check(!region.boundary->enclosures.empty());
+        removed_advance=true;
+      }
+      test::Check(removed_advance);
+      const auto live_out=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
+      test::Check(std::get<CloseCompletionFailure>(live_out).kind==CloseCompletionError::kCorrespondence);
       for(const auto& mixed:summary.mixed_advances) {
         test::Check(mixed.sources==AdvanceCalleeSources::kProtocolReads);
+        const auto resume=std::ranges::find_if(summary.regions,[&](const auto& r) {
+          return r.protocol==mixed.protocol && r.boundary && r.boundary->advance_callee==mixed.call.before;
+        });
+        test::Check(resume!=summary.regions.end() && resume->boundary->private_state==CloseProofState::kVerified);
+        test::Check(resume->boundary->region_coverage==CloseProofState::kVerified && !resume->boundary->missing);
+        test::Check(std::ranges::all_of(summary.entries,[&](const auto& entry) {
+          return entry.read!=resume->read ||
+              entry.obligations[static_cast<std::size_t>(CloseObligation::kPriority)].state==CloseProofState::kVerified;
+        }));
         const auto has_bypass=std::ranges::any_of(summary.regions,[&](const auto& r) {
           return r.protocol==mixed.protocol && r.outcomes && std::ranges::any_of(r.outcomes->leaving,[](const auto& exit) {
             return exit.outcome.BypassesGuard();

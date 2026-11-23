@@ -102,7 +102,7 @@ function observe(run, scenario) {
     get next() { events.push('next.get'); return advance; },
     get return() {
       events.push('return.get');
-      if (scenario === 'getter') throw firstError;
+      if (scenario === 'getter' || scenario === 'getter-handler-error') throw firstError;
       if (scenario === 'missing') return undefined;
       if (scenario === 'nullish') return null;
       return close;
@@ -117,7 +117,7 @@ function observe(run, scenario) {
     assert.equal(this, iterator);
     events.push('return.call');
     const index = closes++;
-    if (index === 0 && ['call', 'repeat', 'second-error'].includes(scenario)) throw firstError;
+    if (index === 0 && ['call', 'repeat', 'second-error', 'call-handler-error'].includes(scenario)) throw firstError;
     if (index === 0 && scenario === 'primitive') return 0;
     if (index === 1 && scenario === 'second-error') throw secondError;
     if (index === 1 && scenario === 'repeat') return {done: false, value: 'second'};
@@ -128,7 +128,10 @@ function observe(run, scenario) {
   };
   const errorLabel = error => error === firstError ? 'first-error' : error === secondError ? 'second-error' : error?.name;
   const args = [iterable, value => { events.push('choose:' + value); return true; },
-    (value, error) => events.push(`caught:${value}:${errorLabel(error)}`), saved];
+    (value, error) => {
+      events.push(`caught:${value}:${errorLabel(error)}`);
+      if (scenario.endsWith('-handler-error')) throw secondError;
+    }, saved];
   let result;
   try {
     const value = run(args, calls);
@@ -149,7 +152,9 @@ export function checkReentry(assembly, native, name, level) {
   const internal = name !== 'plain-return' && name !== 'outer-handler';
   const originalResult = name === 'inner-break' ? 'null' : 'saved';
   const start = ['iterator.call', 'next.get', 'next.call', 'choose:first', 'return.get'];
-  for (const scenario of ['getter', 'call', 'primitive', 'repeat', 'second-error', 'missing', 'nullish', 'success']) {
+  const scenarios = ['getter', 'call', 'primitive', 'repeat', 'second-error', 'missing', 'nullish', 'success'];
+  if (internal && name !== 'nested-handlers') scenarios.push('getter-handler-error', 'call-handler-error');
+  for (const scenario of scenarios) {
     const label = `${name} O${level} ${scenario}`;
     const {calls, ...bytecode} = observe((args, trace) => replay(program, args, trace), scenario);
     const {events, result} = observe(args => native(...args), scenario);
@@ -163,9 +168,14 @@ export function checkReentry(assembly, native, name, level) {
       continue;
     }
     const error = scenario === 'primitive' ? 'TypeError' : 'first-error';
-    const initialCall = scenario !== 'getter';
+    const initialCall = !scenario.startsWith('getter');
     const beforeCatch = initialCall ? [...start, 'return.call'] : start;
     assert.deepEqual(source, {events: beforeCatch, result: error}, label);
+    if (scenario.endsWith('-handler-error')) {
+      assert.deepEqual(bytecode, {events: [...beforeCatch, `caught:first:${error}`], result: 'second-error'}, label);
+      assert.deepEqual(calls.map(call => call.method), initialCall ? ['next', 'return'] : ['next'], label);
+      continue;
+    }
     const retried = scenario === 'getter' ? 'next' : 'return';
     const expectedEvents = [...beforeCatch, `caught:first:${error}`, retried + '.call'];
     if (scenario === 'repeat') expectedEvents.push('choose:second');

@@ -369,6 +369,13 @@ class Proof {
     std::sort(exits.begin(),exits.end(),[&](const auto& a,const auto& b){q_.Step();return a<b;});
     exits.erase(std::unique(exits.begin(),exits.end(),[&](const auto& a,const auto& b){q_.Step();return a==b;}),exits.end());
   }
+  const MixedIteratorAdvance* MixedAdvance(IteratorProtocolId protocol) {
+    const auto& advances=entries_.mixed_advances;
+    const auto found=std::lower_bound(advances.begin(),advances.end(),protocol,
+        [&](const auto& advance,IteratorProtocolId key){q_.Step();return advance.protocol<key;});
+    return found!=advances.end() && found->protocol==protocol && found->sources==AdvanceCalleeSources::kProtocolReads
+        ? &*found : nullptr;
+  }
   CloseObligationResult PriorityGap(const DerivedClose& c,std::uint32_t entry,ClosePriorityReason reason,
       std::optional<ExceptionNodeId> node={},std::optional<CloseOutcomeGap> gap={}) {
     auto result=Missing(c,CloseCompletionError::kClosePriority,node,entry);
@@ -382,7 +389,10 @@ class Proof {
       const auto first=std::lower_bound(exits.begin(),exits.end(),entry,
           [&](const CloseOutcomeLeaving& a,std::uint32_t b){q_.Step();return a.entry<b;});
       bool covered=false;std::optional<CloseObligationResult> missing;
-      const auto activation=replay_==CompletionReplay::kAllProtocols
+      // A resumed compiler loop can already be closed. Check that its raw
+      // bypass preserves the pending action, leaving activation to the port
+      // proof. The native ownership seal continues to reject mixed advances.
+      const auto activation=replay_==CompletionReplay::kAllProtocols || MixedAdvance(c.protocol)
           ? CloseActivationProof::kCompletionPorts : CloseActivationProof::kStandalone;
       for(auto it=first;it!=exits.end() && it->entry==entry;++it) {
         q_.Step();covered=true;
@@ -410,7 +420,7 @@ class Proof {
   CloseObligationResult Ownership(const DerivedClose& c,CloseCompletionRegion& r) {
     if(!r.outcomes)return Missing(c,CloseCompletionError::kOwnership);
     const CloseBodyIndex body_index{&in_.flow,before_,commit_,&body_dom_,body_ports_,body_members_,ports_,replay_,body_member_nodes_,
-        forwarding_?&*forwarding_:nullptr,ids_.canonical};
+        forwarding_?&*forwarding_:nullptr,ids_.canonical,MixedAdvance(c.protocol)};
     auto proof=ProveCloseBoundary(body_,profile_,in_.flow,in_.frame.registers,plan_,scan_,c,r,q_.Remaining(),verify_,&body_index);
     if(const auto* f=std::get_if<CloseCompletionFailure>(&proof))throw *f;
     r.boundary=std::get<CloseBoundaryProof>(std::move(proof));
@@ -588,6 +598,7 @@ std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const a
     if(a.boundary) {
       if(a.boundary->entry_coverage!=b.boundary->entry_coverage || a.boundary->port_coverage!=b.boundary->port_coverage ||
           a.boundary->private_state!=b.boundary->private_state || a.boundary->region_coverage!=b.boundary->region_coverage ||
+          a.boundary->advance_callee!=b.boundary->advance_callee ||
           a.boundary->missing!=b.boundary->missing || a.boundary->ports.size()!=b.boundary->ports.size() ||
           a.boundary->unreachable_entries.size()!=b.boundary->unreachable_entries.size() ||
           a.boundary->forwarding_enclosures.size()!=b.boundary->forwarding_enclosures.size() ||

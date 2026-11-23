@@ -102,6 +102,9 @@ struct CloseBoundaryProof {
   std::vector<analysis::CloseOutcomeLeaving> ports;
   std::vector<analysis::CompletionEdge> unreachable_entries;
   std::vector<ClosePrivateSlot> private_slots;
+  // Compiler protocol state can leave this close only as the verified
+  // iterator advance's callee. Native publication still needs re-lowering.
+  std::optional<analysis::ExceptionNodeId> advance_callee;
   // Verified wrappers/handlers. Never use this as a full-op ownership mask:
   // the matching protected_ranges role determines close code vs ordinary body.
   std::vector<analysis::TryId> regions;
