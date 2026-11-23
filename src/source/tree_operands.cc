@@ -1527,8 +1527,10 @@ class OperandCheck {
     for (std::size_t i = 0; i < flow_.copies.size(); ++i) {
       budget_.Step();
       const auto& copies = flow_.copies[i];
-      if (original_.iterations) if (const auto* edge = std::get_if<analysis::EdgeId>(&copies.incoming);
-          edge && original_.iterations->view.exit_copies.Suppresses(*edge)) {
+      if (const auto* edge = std::get_if<analysis::EdgeId>(&copies.incoming);
+          edge && ((!flow_.enumeration_copy_placements.empty() &&
+              flow_.enumeration_copy_placements[edge->value] != ForInCopyPlacement::kOriginal) ||
+              (original_.iterations && original_.iterations->view.exit_copies.Suppresses(*edge)))) {
         RequireMeaning(!copies.selected && !copies.embedded_stage && !copies.stage_group &&
             copies.expressions.empty() && copies.temporaries.empty(), Error::kOperand);
         continue;
@@ -1660,24 +1662,47 @@ class OperandCheck {
       }
     }
     RequireMeaning(covered == original_.exception_stages.size(), Error::kOperand);
-    if (flow_.for_of && !flow_.for_of->step_assignments.empty()) {
-      RequireMeaning(original_.iterations.has_value(), Error::kOperand);
-      auto& iterations = *original_.iterations;
-      const auto& plan = iterations.view.step_stages;
-      budget_.Array(iterations.step_assignments, plan.assignment_count);
-      budget_.Array(iterations.step_setup_assignments, plan.slots.size());
+    const auto& forwarded = flow_.forwarded_stages;
+    budget_.Array(original_.forwarded_exception_stages, forwarded.assignments.size());
+    for (std::uint32_t op = 0; op < forwarded.before.size(); ++op) {
+      budget_.Step(); const auto& site = forwarded.before[op]; if (!site) continue;
+      for (auto i = site->first; i < site->first + site->count; ++i) {
+        budget_.Step(); const auto root = flow_.forwarded_stage_assignments[i];
+        RequireMeaning(root.has_value(), Error::kOperand);
+        origin_ = tree_.expressions[root->value].origin;
+        Input(forwarded.assignments[i].source, Node<AssignmentExpr>(*root).value);
+        original_.forwarded_exception_stages[i] = {{site->entry, analysis::OpId{op}, site->handler}, *root};
+      }
+    }
+    const auto save_steps = [&](const LoopStepStages& plan, const auto& expressions,
+        const auto& setup, auto& assignments, auto& setup_assignments) {
+      budget_.Array(assignments, plan.assignment_count);
+      budget_.Array(setup_assignments, plan.slots.size());
       for (std::size_t i = 0; i < plan.slots.size(); ++i) {
         budget_.Step();
-        iterations.step_setup_assignments[i] = flow_.shared_stages[plan.slots[i].setup_assignment];
+        setup_assignments[i] = setup(plan.slots[i].setup_assignment);
       }
       for (const auto& edge : plan.edges) for (std::uint32_t j = 0; j < edge.count; ++j) {
         budget_.Step(); const auto i = edge.first_assignment + j;
-        const auto at = flow_.for_of->step_assignments[i];
+        const auto at = expressions[i];
         RequireMeaning(at.has_value(), Error::kOperand);
         origin_ = tree_.expressions[at->value].origin;
         Input(plan.slots[edge.first_slot + j].phi, Node<AssignmentExpr>(*at).value);
-        iterations.step_assignments[i] = *at;
+        assignments[i] = *at;
       }
+    };
+    if (flow_.for_of && !flow_.for_of->step_assignments.empty()) {
+      RequireMeaning(original_.iterations.has_value(), Error::kOperand);
+      auto& iterations = *original_.iterations;
+      save_steps(iterations.view.step_stages, flow_.for_of->step_assignments,
+          [&](auto id) { return flow_.shared_stages[id]; }, iterations.step_assignments, iterations.step_setup_assignments);
+    }
+    if (!flow_.enumeration_step_assignments.empty()) {
+      auto& steps = original_.enumeration_steps;
+      save_steps(steps.plan, flow_.enumeration_step_assignments, [&](auto id) {
+        RequireMeaning(flow_.forwarded_stage_assignments[id].has_value(), Error::kOperand);
+        return *flow_.forwarded_stage_assignments[id];
+      }, steps.assignments, steps.setup_assignments);
     }
     if (!flow_.close_assignments.empty()) {
       RequireMeaning(original_.iterations.has_value(), Error::kOperand);

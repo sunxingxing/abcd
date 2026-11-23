@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [structure, compiler] = process.argv.slice(2);
+const root = mkdtempSync(join(tmpdir(), 'abcd-enumeration-snapshots-'));
+const cases = [
+  ['key', 'for (const key in input) { saved = key; visit(key); }'],
+  ['dynamic', 'for (const key in input) { saved = visit(key); }'],
+  ['constant', 'for (const key in input) { saved = false; visit(key); }'],
+  ['continue', `for (const key in input) {
+    if (choose(key)) { saved = visit(key); continue; }
+    visit(key);
+  }`],
+  ['separate-continues', `for (const key in input) {
+    if (key === 'a') { saved = visit(key); continue; }
+    if (choose(key)) { saved = key; continue; }
+    visit(key);
+  }`],
+  ['shared-catch', `for (const key in input) { saved = visit(key); }
+    saved = visit(null);
+    for (const key in input) { saved = key; visit(key); }`],
+  ['nested-rethrow', `try { for (const key in input) { saved = visit(key); } }
+    catch (error) { throw error; }`],
+  ['observable-rethrow', `try { for (const key in input) { saved = visit(key); } }
+    catch (error) { visit(1); throw error; }`],
+  ['nested-enumerations', `for (const key in input) {
+    for (const inner in input) { saved = visit(inner); }
+    saved = visit(key);
+  }`],
+  ['break', 'for (const key in input) { saved = visit(key); if (choose(key)) break; }'],
+  ['finally', `try { for (const key in input) { saved = visit(key); } }
+    finally { visit(0); }`],
+  ['closure', `for (const key in input) { const read = () => key; saved = visit(read()); }`],
+  ['two-slots', `for (const key in input) { saved = key; other = visit(key); }`, '[saved, other]'],
+  ['stable', 'for (const key in input) { visit(key); }'],
+];
+
+const thrown = Object.freeze({kind: 'thrown'});
+const savedResult = Object.freeze({kind: 'saved'});
+function trace(run, failure, chooseFirst, length) {
+  const events = [];
+  function checkpoint(event) {
+    events.push(event);
+    if (event === failure) throw thrown;
+  }
+  let acquisition = 0;
+  const keys = ['a', 'b', 'c'].slice(0, length);
+  const input = new Proxy(Object.fromEntries(keys.map(key => [key, true])), {
+    ownKeys(target) {
+      checkpoint(`keys:${++acquisition}`);
+      return Reflect.ownKeys(target);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      checkpoint(`descriptor:${acquisition}:${key}`);
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+  });
+  const value = run(input, key => {
+    if (typeof key === 'object' && key !== null) {
+      assert.equal(key, thrown);
+      events.push('caught');
+    } else checkpoint(`visit:${key}`);
+    return savedResult;
+  }, key => chooseFirst ? key === 'a' : key === 'b');
+  const observe = value => Array.isArray(value) ? value.map(observe) : value === savedResult ? 'saved identity' : value;
+  return {events, result: observe(value)};
+}
+
+let comparisons = 0;
+try {
+  for (const [name, body, observed = 'saved'] of cases) {
+    const code = `export function run(input, visit, choose) {
+      let saved = "initial", other = null;
+      try { ${body} }
+      catch (error) { visit(error); return ${observed}; }
+      return ${observed};
+    }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
+    const source = join(root, name + '.js');
+    writeFileSync(source, code);
+    for (const level of [0, 2]) {
+      const label = `${name}-O${level}`;
+      const output = join(root, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
+        `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--value-source']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(entry => entry.source_status !== 2);
+      assert.ok(record.source_complete, `${label} ${JSON.stringify(record.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const length of [0, 1, 3])
+        for (const choose of [false, true])
+          for (const failure of [undefined, 'keys:1', 'descriptor:1:a', 'descriptor:1:b', 'descriptor:1:c',
+            'visit:a', 'visit:b', 'visit:c', 'visit:null', 'keys:2', 'descriptor:2:a', 'descriptor:2:b']) {
+            assert.deepEqual(trace(run, failure, choose, length), trace(expected, failure, choose, length), label);
+            ++comparisons;
+          }
+    }
+  }
+  console.log(`${comparisons} O0/O2 enumeration snapshot comparisons`);
+} finally {
+  rmSync(root, {recursive: true, force: true});
+}

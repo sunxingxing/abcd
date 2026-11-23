@@ -116,6 +116,11 @@ struct TreeFlow {
   std::vector<ExprId> result_assignments; // Freshly recovered, physical normal-write order.
   std::vector<std::optional<ExprId>> close_assignments; // Checked ForOfCloseStages ordinal.
   std::vector<ExprId> shared_stages; // ExceptionCopyEmission assignment order.
+  ForwardedStages forwarded_stages;
+  std::vector<ForInCopyPlacement> enumeration_copy_placements;
+  std::vector<std::optional<ExprId>> forwarded_stage_assignments;
+  LoopStepStages enumeration_steps;
+  std::vector<std::optional<ExprId>> enumeration_step_assignments;
   std::vector<std::vector<ExprId>> catch_commits; // ExceptionCopies commit order.
   std::vector<OriginalExceptionRegion> exception_regions;
   std::vector<analysis::InactiveExceptionRegion> inactive_regions;

@@ -57,6 +57,10 @@ std::optional<ValueId> AliasInput(const ValueProgram& graph, const ValueOp& op) 
   if (value.domain.IsEmpty() || value.domain.Join(admitted) != admitted) return {};
   return *source;
 }
+std::optional<ValueId> EnumerationStepTransport(const EvaluationPlan& plan, OpId operation) {
+  return plan.for_in && !plan.for_in->step_transports.empty() ?
+      plan.for_in->step_transports[operation.value] : std::nullopt;
+}
 bool PayloadTransport(const ValueProgram& graph,const EvaluationPlan& plan,OpId id) {
   if(!plan.for_of || !plan.for_of->completion_ports || !ForOfOperation(plan,id))return false;
   const auto& op=graph.ops[id.value];return op.result && !ForOfValue(plan,*op.result) &&
@@ -444,7 +448,9 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
       quota.Step();
       if (plan.operations[i].kind == EvaluationKind::kElidedPure || (ForOfOperation(plan,{static_cast<std::uint32_t>(i)}) && !PayloadTransport(graph,plan,{static_cast<std::uint32_t>(i)}))) continue;
       const auto& op = graph.ops[i];
-      if (const auto source = AliasInput(graph, op)) {
+      auto source = EnumerationStepTransport(plan, OpId{static_cast<std::uint32_t>(i)});
+      if (!source) source = AliasInput(graph, op);
+      if (source) {
         Require(*source != *op.result, Error::kOwnership);
         plan.aliases[op.result->value] = *source;
         plan.operations[i].kind = EvaluationKind::kAlias;
@@ -591,8 +597,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       Require(result && (plan.operations[result->op.value].kind == EvaluationKind::kAlias || PayloadTransport(graph,plan,result->op) || std::holds_alternative<ValueCopyProperties>(graph.ops[result->op.value].operation)), Error::kOwnership);
       const auto& op = graph.ops[result->op.value];
       const auto source = AliasInput(graph, op);
+      const auto transport = EnumerationStepTransport(plan, result->op);
       Require(op.result == ValueId{static_cast<std::uint32_t>(i)}, Error::kOwnership);
       if ((source && plan.aliases[source->value] == root) ||
+          (transport && plan.aliases[transport->value] == root) ||
           (identities.canonical[i] != ValueId{static_cast<std::uint32_t>(i)} &&
            plan.aliases[identities.canonical[i].value] == root && SourceIdentityRoot(graph, root)) ||
           (!snapshots.empty() && snapshots[result->op.value] == root)) continue;

@@ -135,6 +135,11 @@ struct OriginalStageCoverage {
   analysis::WorkBlockId handler;
 };
 struct OriginalCloseStageCoverage { ControlId unit; ExprId assignment; };
+struct OriginalForwardedStageCoverage { ThrowCopies placement; ExprId assignment; };
+struct OriginalEnumerationSteps {
+  LoopStepStages plan;
+  std::vector<ExprId> assignments, setup_assignments;
+};
 struct OriginalCatchDefinition {analysis::ValueId value;analysis::WorkBlockId handler;};
 // The verified catch clause owns this raw Catch definition. Its block names
 // the exception-phase entry; its source body allocates a unit on each visit.
@@ -393,6 +398,8 @@ struct OriginalFlow {
   std::vector<std::optional<OriginalSourceDefinition>> definitions; // ExprId indexed.
   std::vector<OriginalStageCoverage> exception_stages;
   std::vector<OriginalCloseStageCoverage> close_exception_stages;
+  std::vector<OriginalForwardedStageCoverage> forwarded_exception_stages;
+  OriginalEnumerationSteps enumeration_steps;
   // Declaration commits have their own identity. The initializer denotes a
   // captured input, not the declarative write or its binding activation.
   std::vector<std::optional<OriginalSourceDefinition>> declarations; // StmtId indexed.

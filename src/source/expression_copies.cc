@@ -2,6 +2,7 @@
 #include "expression_copies.h"
 #include "exception_result_stages.h"
 #include "for_of_emission.h"
+#include "for_in_emission.h"
 
 #include <bit>
 #include <limits>
@@ -18,14 +19,14 @@ class CopyExpressions {
                   FunctionOwnerId owner, CallableKind callable,
                   std::uint64_t work,
                   std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results,
-                  const ForOfEmissionView* iteration)
+                  const ForOfEmissionView* iteration, const ForInEmissionView* enumeration)
       : graph_(graph),
         evaluation_(evaluation),
         forest_(forest),
         owner_(owner),
         callable_(callable),
         work_(work),
-        selected_edges_(selected_edges), results_(results), iteration_(iteration) {}
+        selected_edges_(selected_edges), results_(results), iteration_(iteration), enumeration_(enumeration) {}
   void Append() {
     if (!evaluation_.phis) return;
     for (std::size_t b = 0; b < evaluation_.phis->bundles.size(); ++b) {
@@ -33,6 +34,7 @@ class CopyExpressions {
       const auto& bundle = evaluation_.phis->bundles[b];
       const auto* edge = std::get_if<analysis::EdgeId>(&bundle.incoming);
       if (edge && iteration_ && iteration_->exit_copies.Suppresses(*edge)) continue;
+      if (edge && enumeration_ && enumeration_->Suppresses(*edge)) continue;
       if (edge && !selected_edges_.empty() && selected_edges_[edge->value]) continue;
       if (evaluation_.exceptions) {
         if (const auto* placement = std::get_if<ThrowCopies>(&evaluation_.exceptions->placements[b])) {
@@ -55,7 +57,8 @@ class CopyExpressions {
         }
       }
       const auto first = static_cast<std::uint32_t>(forest_.edge_assignments.size());
-      const auto step = edge && iteration_ ? iteration_->step_stages.At(*edge) : ForOfStepEdge{};
+      const auto* steps = StepPlan(edge);
+      const auto step = steps ? steps->At(*edge) : LoopStepEdge{};
       // Parallel-copy scheduling may erase every self-assignment on a loop
       // backedge. Retain its empty placement range, but do not create an orphan
       // syntax origin when no assignment expression will consume it.
@@ -79,7 +82,7 @@ class CopyExpressions {
         Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{destination}, source}, origin));
       }
       for (std::uint32_t j = 0; j < step.count; ++j) {
-        Step(); const auto& slot = iteration_->step_stages.slots[step.first_slot + j];
+        Step(); const auto& slot = steps->slots[step.first_slot + j];
         const auto source = Add(SymbolExpr{PhiSymbol(slot.phi)}, origin);
         Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(slot.slot)}, source}, origin));
       }
@@ -87,6 +90,7 @@ class CopyExpressions {
           static_cast<std::uint32_t>(bundle.schedule.steps.size()) + step.count});
     }
     if (iteration_ && !iteration_->close_stages.before.empty()) CloseStages();
+    if (enumeration_) EmitForwardedStages(enumeration_->stages);
     if (evaluation_.exceptions)
       for (const auto& commit : evaluation_.exceptions->commits) {
         if (iteration_ && iteration_->exit_copies.Private(commit.first)) continue;
@@ -95,6 +99,13 @@ class CopyExpressions {
   }
   std::uint64_t Remaining() const { return work_; }
  private:
+  const LoopStepStages* StepPlan(const analysis::EdgeId* edge) const {
+    if (!edge) return nullptr;
+    const auto* iteration = iteration_ && iteration_->step_stages.At(*edge).count ? &iteration_->step_stages : nullptr;
+    const auto* enumeration = enumeration_ && enumeration_->step_stages.At(*edge).count ? &enumeration_->step_stages : nullptr;
+    Require(!iteration || !enumeration, Error::kOwnership);
+    return iteration ? iteration : enumeration;
+  }
   bool SavedResult(std::size_t copy) const {
     return results_ && results_->copies[copy].has_value();
   }
@@ -254,6 +265,19 @@ class CopyExpressions {
       Step(); if (plan.transfers[i]) emit(ControlId{i}, {});
     }
   }
+  void EmitForwardedStages(const ForwardedStages& plan) {
+    for (std::uint32_t i = 0; i < plan.before.size(); ++i) {
+      Step(); const auto& site = plan.before[i]; if (!site) continue;
+      const auto origin = Origin(EdgeOrigin{site->entry});
+      const auto first = static_cast<std::uint32_t>(forest_.throw_assignments.size());
+      for (const auto& row : std::span{plan.assignments}.subspan(site->first, site->count)) {
+        Step(); const auto source = Operand(row.source, origin);
+        Push(forest_.throw_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(row.slot)}, source}, origin));
+      }
+      const analysis::OpId operation{i};
+      Push(forest_.throws, ThrowExpressions{{site->entry, operation, site->handler}, operation, first, site->count});
+    }
+  }
   void Commit(const CatchCommit& commit) {
     Step();
     Require(commit.block.value < graph_.blocks.size() &&
@@ -282,16 +306,17 @@ class CopyExpressions {
   std::span<const std::uint8_t> selected_edges_;
   const ExceptionResultStageIndex* results_;
   const ForOfEmissionView* iteration_;
+  const ForInEmissionView* enumeration_;
 };
 }  // namespace
 std::variant<std::uint64_t, ExpressionFailure> AppendCopyExpressions(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     ExpressionForest& forest, FunctionOwnerId owner, CallableKind callable,
     std::uint64_t work, std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results,
-    const ForOfEmissionView* iteration) {
+    const ForOfEmissionView* iteration, const ForInEmissionView* enumeration) {
   try {
     CopyExpressions builder(graph, evaluation, forest, owner, callable, work,
-                            selected_edges, results, iteration);
+                            selected_edges, results, iteration, enumeration);
     builder.Append();
     return work - builder.Remaining();
   } catch (Error error) { return error; }

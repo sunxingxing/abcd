@@ -71,6 +71,7 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   copy(result->enumerations,flow.enumerations);
   copy(result->forwarded_operations,flow.forwarded_operations);
   copy(result->forwarded_blocks,flow.forwarded_blocks);
+  result->enumeration_steps.plan = std::move(flow.enumeration_steps);
   if(!result->enumerations.empty()) {
     std::vector<std::optional<std::uint32_t>> owners;budget.Array(owners,tree.statements.size());
     for (std::uint32_t i = 0; i < result->enumerations.size(); ++i) {

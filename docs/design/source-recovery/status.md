@@ -17953,3 +17953,28 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 前 3,400 条复扫为 3,381 完整、10 拒绝、9 仅结构。原有 10,143 份源码和
   位置表逐字节一致。分段复扫的单进程峰值 RSS 最大为 235,274,240 字节。
   前 3,200 条对照见 `build/review/app-market-util/step-final-prefix/comparison.json`。
+
+## 恢复属性枚举的异常快照（2026-11-23，Codex）
+
+- 第 3,218 条 `AppMarketUtil` 方法 6358323 的枚举初始化经透明处理器转发异常。
+  树构建在原始 Before 入口保存最终 catch 要读的值。每条入口都核对局部值
+  可用性，每条转发出口核对相同的暂存需求。实际取键沿用 `for…of` 的首次
+  来边和回边证明，独立源码流以同一批到达定义查询核对两个协议的隐式抛出。
+- 枚举的结束比较以已证明的键值和 `undefined` 为输入，排除泛型 `eq` 的保守
+  异常边。相邻两循环的 O2 对照还发现，取键之前的复制在打印为循环体语句时
+  丢失空枚举的赋值。利用期望下一事件的索引、原始定义支配和循环头 phi
+  证明同一次激活的读值，源码在耗尽时也读取正确的当前值。
+- 14 种源码形态的 28 个 O0/O2 制品通过 2,016 次 Node 行为对照，覆盖两次
+  枚举共享 catch、嵌套、分支、多路 continue、break、透明和可观察的重抛、
+  finally、闭包、多个槽和空输入。一个动态循环后接不改值的第二个循环，
+  当前仍在第二个取键处拒绝，需扩展隐式事件对不变暂存的覆盖关系。
+- `AppMarketUtil` 默认完整导出 50,918 字节并通过语法检查，方法 6358323
+  的定向样本约 6.7 毫秒，原样方法在模拟依赖下通过 8 个 Node 冒烟场景。
+  17 项定向 CTest 通过。证据见 `build/review/app-market-util/enumeration-timed.xG3OSv/`、
+  `enumeration-final-ctest.log` 和 `enumeration-extra.awn17pzk/`。
+- 前 3,400 条复扫为 3,382 完整、9 拒绝、9 仅结构。仅第 3,218 条新增，
+  原有 10,143 份源码与位置表逐字节一致，分段进程峰值 RSS 最大为 240,713,728
+  字节。见 `enumeration-sealed-prefix/comparison.json`。按顺序下一条是第 3,258 条
+  `Code128Writer`（6373423），方法 6373702 的捕获变量生命周期检查拒绝未访问的
+  合成 `RegionControl` 1570。诊断见 `build/review/code128-writer.scJTFn/cell-control.log`。
+  全包和设备验收待完成。

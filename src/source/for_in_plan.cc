@@ -366,8 +366,35 @@ class Proof {
       q.witness = {Error::kAdvance, loop.acquisition, loop.advance, {}, {}, {}, originals[e]};
       q.Require(Dominates(g.ops[loop.decision.value].block, {arcs[e].source.value}), Error::kAdvance);
     }
-    Uses(plan); Catches(plan); Members(plan);
+    Uses(plan); Catches(plan); Members(plan); StepPrefixes(plan, after, owners);
     plan.allocated_bytes = q.memory.Peak(); plan.work = q.initial - q.remaining; return plan;
+  }
+  void StepPrefixes(ForInPlan& plan, std::span<const Event> after,
+      std::span<const std::optional<std::uint32_t>> owners) {
+    if (g.phases.empty() || plan.loops.empty()) return;
+    for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
+      q.Step(); const auto& op = g.ops[i];
+      if (op.life != ValueLife::kLive || plan.operations[i] || !op.result || !live[op.result->value]) continue;
+      const auto loop = loops.owners[op.block.value];
+      if (!loop || !owners[loop->value]) continue;
+      const auto& native = plan.loops[*owners[loop->value]];
+      if (after[i] != Event{true, native.advance} || Dominates(g.ops[native.advance.value].block, op.block)) continue;
+      if (plan.step_prefixes.empty()) q.Array(plan.step_prefixes, g.ops.size());
+      plan.step_prefixes[i] = 1;
+      if (!std::holds_alternative<ValueCopy>(op.operation) || !detail::Inert(op) || op.use_count != 1) continue;
+      const auto* input = std::get_if<ValueId>(&g.uses[op.first_use.value].operand);
+      if (!input) continue;
+      const auto& source = g.values[input->value];
+      const auto* phi = std::get_if<PhiDefinition>(&source.origin);
+      if (!phi || phi->block != native.header || !source.domain.IsLanguage() ||
+          source.domain.Join(g.values[op.result->value].domain) != g.values[op.result->value].domain ||
+          Success(OpId{i}) == native.header || !Dominates(native.header, Success(OpId{i}))) continue;
+      // Any original use is dominated by this copy. A later header activation
+      // can reach that use only by executing the dominated definition again.
+      // Thus the current phi suffices, including reads on the exhaustion edge.
+      if (plan.step_transports.empty()) q.Array(plan.step_transports, g.ops.size());
+      plan.step_transports[i] = *input;
+    }
   }
   void Uses(ForInPlan& plan) {
     for (std::uint32_t u = 0; u < g.uses.size(); ++u) {
@@ -532,6 +559,8 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInPlan(
     quota.Step(plan.loops.size() + plan.keys.size() + plan.forwarding.size() + plan.operations.size() + plan.values.size() + plan.uses.size());
     quota.Require(plan.operations == checked.operations && plan.values == checked.values && plan.uses == checked.uses);
     quota.Require(plan.loops == checked.loops && plan.keys == checked.keys && plan.forwarding == checked.forwarding);
+    quota.Step(plan.step_transports.size() + plan.step_prefixes.size());
+    quota.Require(plan.step_transports == checked.step_transports && plan.step_prefixes == checked.step_prefixes);
     return quota.initial - quota.remaining;
   } catch (ForInFailure failure) { return failure; }
   catch (const std::bad_alloc&) { quota.witness.kind = Error::kResourceLimit; return quota.witness; }

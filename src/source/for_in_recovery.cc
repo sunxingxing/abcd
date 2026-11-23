@@ -57,6 +57,11 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
   std::pmr::vector<std::optional<std::uint32_t>> exits(raw.operations.size(), {}, &memory);
   for (std::uint32_t e=0;e<raw.exceptional_exits.size();++e) {
     budget.Step(); const auto op=raw.exceptional_exits[e].op; Need(op.value<exits.size()&&!exits[op.value]); exits[op.value]=e;
+    const auto member = raw.enumeration_operations[op.value];
+    if (member && member->role == ForInRole::kDoneTest) {
+      Need(member->loop < raw.enumerations.size() && flow.original_exceptions[e] &&
+          std::holds_alternative<FlowExcludedEnumerationTestFailure>(*flow.original_exceptions[e]));
+    }
   }
   for (std::uint32_t i=0;i<raw.enumerations.size();++i) {
     budget.Step(); const auto& original=raw.enumerations[i];
@@ -321,6 +326,8 @@ static std::variant<TreeStorage,TreeStructureError> VerifyInitialProtocolRecover
     LegacyFlowProjection projection{aliases,literals,replacements,omitted,effects,normal};projection.original=&original;
     std::vector<std::uint8_t> private_snapshots;
     if (!original.exception_stages.empty() || !original.close_exception_stages.empty() ||
+        !original.forwarded_exception_stages.empty() ||
+        !original.enumeration_steps.assignments.empty() ||
         (original.iterations && !original.iterations->step_assignments.empty())) {
       budget.Array(private_snapshots, tree.symbols.size());
       const auto private_stage = [&](ExprId assignment) {
@@ -335,6 +342,8 @@ static std::variant<TreeStorage,TreeStructureError> VerifyInitialProtocolRecover
       };
       for (const auto& stage : original.exception_stages) private_stage(stage.assignment);
       for (const auto& stage : original.close_exception_stages) private_stage(stage.assignment);
+      for (const auto& stage : original.forwarded_exception_stages) private_stage(stage.assignment);
+      for (const auto assignment : original.enumeration_steps.assignments) private_stage(assignment);
       if (original.iterations) for (const auto assignment : original.iterations->step_assignments)
         private_stage(assignment);
       // TreeEdgeFlow already bound these slots to their original catch phis.

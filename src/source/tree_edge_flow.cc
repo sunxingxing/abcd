@@ -14,9 +14,14 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, const FunctionTree& tree, TreeFlow& flow,
     std::vector<std::uint8_t>& declared, std::vector<std::uint8_t>& assigned,
     TreeCheckBudget& budget, const CompletionTreeView& sequences,
-    const ForOfEmissionView* iteration)
+    const ForOfEmissionView* iteration, const ForInEmissionView* enumeration)
     : graph_(graph), evaluation_(evaluation), tree_(tree), sequences_(sequences), flow_(flow),
-      declared_(declared), assigned_(assigned), budget_(budget), iteration_(iteration) {
+      declared_(declared), assigned_(assigned), budget_(budget), iteration_(iteration), enumeration_(enumeration) {
+  if (enumeration_) {
+    budget.Array(flow.forwarded_stage_assignments, enumeration_->stages.assignments.size());
+    budget.Array(embedded_forwarding_, enumeration_->stages.before.size());
+    budget.Array(flow.enumeration_step_assignments, enumeration_->step_stages.assignment_count);
+  }
   if (iteration_) budget.Array(flow.for_of->step_assignments, iteration_->step_stages.assignment_count);
   if (iteration_ && !iteration_->close_stages.before.empty()) {
     budget.Array(flow.close_assignments, iteration_->close_stages.assignments.size());
@@ -59,6 +64,10 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
     }
     auto& copies = flow.copies[i];
     copies.incoming = bundle.incoming;
+    if (edge && enumeration_ && enumeration_->Suppresses(*edge)) {
+      visited_[i] = 1;
+      continue;
+    }
     if (edge && iteration_ && iteration_->exit_copies.Suppresses(*edge)) {
       if (iteration_->exit_copies.Placement(*edge) == ForOfCopyPlacement::kStepSnapshot)
         visited_[i] = 1; // The repeated native event is covered by normal-edge saves.
@@ -246,7 +255,8 @@ void TreeEdgeFlow::ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& 
     }
     copies.expressions[i] = expression;
   }
-  const auto step = edge && iteration_ ? iteration_->step_stages.At(*edge) : ForOfStepEdge{};
+  const auto* steps = StepPlan(edge);
+  const auto step = steps ? steps->At(*edge) : LoopStepEdge{};
   for (std::uint32_t j = 0; j < step.count; ++j) {
     budget_.Step();
     ExprId expression;
@@ -258,12 +268,14 @@ void TreeEdgeFlow::ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& 
     } else expression = Assignment(incoming, block, child);
     const auto& assignment = std::get<AssignmentExpr>(tree_.expressions[expression.value].expression);
     const auto destination = std::get<SymbolTarget>(assignment.target).symbol;
-    const auto& slot = iteration_->step_stages.slots[step.first_slot + j];
+    const auto& slot = steps->slots[step.first_slot + j];
     const auto* source = std::get_if<SymbolExpr>(&tree_.expressions[assignment.value.value].expression);
     Require(source, TreeFlowError::kSnapshot);
     Bind(flow_.phis[slot.phi.value], source->symbol, TemporaryReason::kPhiJoin);
     Bind(flow_.catch_slots[slot.slot.value], destination, TemporaryReason::kExceptionSnapshot);
-    auto& output = flow_.for_of->step_assignments[step.first_assignment + j];
+    auto& assignments = enumeration_ && steps == &enumeration_->step_stages ?
+        flow_.enumeration_step_assignments : flow_.for_of->step_assignments;
+    auto& output = assignments[step.first_assignment + j];
     Require(!output, TreeFlowError::kSequence);
     output = expression;
     flow_.definitions[expression.value] = OriginalSourceDefinition{
@@ -271,10 +283,18 @@ void TreeEdgeFlow::ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& 
   }
 }
 
+const LoopStepStages* TreeEdgeFlow::StepPlan(const analysis::EdgeId* edge) const {
+  if (!edge) return nullptr;
+  const auto* iteration = iteration_ && iteration_->step_stages.At(*edge).count ? &iteration_->step_stages : nullptr;
+  const auto* enumeration = enumeration_ && enumeration_->step_stages.At(*edge).count ? &enumeration_->step_stages : nullptr;
+  Require(!iteration || !enumeration, TreeFlowError::kSequence);
+  return iteration ? iteration : enumeration;
+}
+
 void TreeEdgeFlow::Select(analysis::EdgeId incoming, analysis::ValueId expected, std::optional<SymbolId> target, ExprId value) {
   budget_.Step();
   Require(incoming.value < bundles_.size() && bundles_[incoming.value], TreeFlowError::kControl);
-  Require(!iteration_ || !iteration_->step_stages.At(incoming).count, TreeFlowError::kSequence);
+  Require(!StepPlan(&incoming), TreeFlowError::kSequence);
   const auto id = *bundles_[incoming.value];
   const auto& bundle = evaluation_.phis->bundles[id];
   Require(!visited_[id] && bundle.expression_input &&
@@ -332,6 +352,23 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
     const auto expression = comma->left; *sequence = comma->right;
     CheckAssignment(incoming, expression, false); return expression;
   };
+  if (!embedded_forwarding_.empty() && !embedded_forwarding_[operation.value]) {
+    const auto& plan = enumeration_->stages;
+    if (const auto& site = plan.before[operation.value]) {
+      for (auto i = site->first; i < site->first + site->count; ++i) {
+        budget_.Step(); const auto& row = plan.assignments[i];
+        auto& saved = flow_.forwarded_stage_assignments[i];
+        Require(!saved, TreeFlowError::kSequence);
+        const auto expression = next(site->entry);
+        const auto& assignment = std::get<AssignmentExpr>(tree_.expressions[expression.value].expression);
+        const auto symbol = std::get<SymbolTarget>(assignment.target).symbol;
+        Bind(flow_.catch_slots[row.slot.value], symbol, TemporaryReason::kExceptionSnapshot);
+        saved = expression;
+        flow_.definitions[expression.value] = OriginalSourceDefinition{
+            OriginalSavedDefinition{row.source, operation}, symbol, assignment.value};
+      }
+    }
+  }
   if (!emission.entries.empty())
   if (const auto g = emission.entries[operation.value]; g && !embedded_staged_[*g]) {
     Require(!shared_staged_[*g], TreeFlowError::kSequence); shared_staged_[*g] = 1;
@@ -409,7 +446,7 @@ void TreeEdgeFlow::StageClose(ControlId unit, const BlockStmt& block, std::uint3
 
 void TreeEdgeFlow::EmbeddedStages() {
   const auto& emission = evaluation_.exception_emission;
-  if (close_staged_.empty() && emission.groups.empty() && std::none_of(throws_.begin(), throws_.end(), [&](const auto& local) {
+  if (embedded_forwarding_.empty() && close_staged_.empty() && emission.groups.empty() && std::none_of(throws_.begin(), throws_.end(), [&](const auto& local) {
         budget_.Step(); return local.has_value();
       })) return;
   std::vector<std::optional<ExprId>> parents;
@@ -465,6 +502,12 @@ void TreeEdgeFlow::EmbeddedStages() {
     const auto bundle = *throws_[i]; const analysis::OpId operation{static_cast<std::uint32_t>(i)};
     if (recover(operation, operation, std::get<ThrowCopies>(evaluation_.exceptions->placements[bundle]).edge, flow_.copies[bundle].expressions.size()))
       flow_.copies[bundle].embedded_stage = true;
+  }
+  for (std::uint32_t i = 0; i < embedded_forwarding_.size(); ++i) {
+    budget_.Step(); const auto& site = enumeration_->stages.before[i];
+    if (!site) continue;
+    const analysis::OpId operation{i};
+    if (recover(operation, operation, site->entry, site->count)) embedded_forwarding_[i] = 1;
   }
   if (iteration_) for (std::uint32_t i = 0; i < iteration_->close_stages.before.size(); ++i) {
     budget_.Step(); const auto unit = iteration_->close_stages.before[i];
@@ -541,6 +584,12 @@ void TreeEdgeFlow::ProtocolOwned(const ForOfEmissionView& view) {
 }
 void TreeEdgeFlow::Finish() {
   for (const auto staged : shared_staged_) { budget_.Step(); Require(staged, TreeFlowError::kSequence); }
+  for (const auto assignment : flow_.forwarded_stage_assignments) {
+    budget_.Step(); Require(assignment.has_value(), TreeFlowError::kSequence);
+  }
+  for (const auto assignment : flow_.enumeration_step_assignments) {
+    budget_.Step(); Require(assignment.has_value(), TreeFlowError::kSequence);
+  }
 
   if (!evaluation_.phis) return;
   for (const auto visited : visited_) {

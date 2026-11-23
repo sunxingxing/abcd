@@ -1157,6 +1157,12 @@ class FlowBuilder {
       if (operation.private_array_cursor) {
         route=FlowExcludedArrayCursorFailure{};continue;
       }
+      const auto& enumeration = result.original->enumeration_operations;
+      if (!enumeration.empty() && enumeration[exit.op.value] &&
+          enumeration[exit.op.value]->role == ForInRole::kDoneTest) {
+        route = FlowExcludedEnumerationTestFailure{};
+        continue;
+      }
       if(!result.original->exception_causes.empty()&&
           result.original->exception_causes[i]==analysis::ExceptionCause::kResourceExhaustion) {
         // The input adapter proves the cause; the explicit source contract

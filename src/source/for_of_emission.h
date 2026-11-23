@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_FOR_OF_EMISSION_H_
 #define ABCD_SOURCE_FOR_OF_EMISSION_H_
 #include "exception_copy_emission.h"
+#include "loop_step_stages.h"
 #include "for_of_evaluation_plan.h"
 namespace abcd::source {
 struct EvaluationPlan;
@@ -55,31 +56,6 @@ struct ForOfCloseStages {
 };
 enum class ForOfCopyPlacement : std::uint8_t {
   kOriginal, kAfterClose, kEquivalentExit, kUnreachable, kCloseSnapshot, kOnExhaustion, kStepSnapshot
-};
-struct ForOfStepSlot {
-  CatchSlotId slot;
-  analysis::ValueId phi;
-  std::uint32_t setup_assignment;
-  bool operator==(const ForOfStepSlot&) const = default;
-};
-struct ForOfStepEdge {
-  std::uint32_t first_slot = 0, count = 0, first_assignment = 0;
-  bool operator==(const ForOfStepEdge&) const = default;
-};
-struct ForOfStepDemand {
-  ThrowCopies placement;
-  std::uint32_t slot;
-  bool operator==(const ForOfStepDemand&) const = default;
-};
-struct ForOfStepStages {
-  std::vector<ForOfStepEdge> edges;
-  std::vector<ForOfStepSlot> slots;
-  std::vector<ForOfStepDemand> demands;
-  std::uint32_t assignment_count = 0;
-  ForOfStepEdge At(analysis::EdgeId edge) const {
-    return edges.empty() ? ForOfStepEdge{} : edges[edge.value];
-  }
-  bool operator==(const ForOfStepStages&) const = default;
 };
 struct ForOfTransferCopies {
   ControlId transfer;
@@ -138,7 +114,7 @@ struct ForOfEmissionView {
   // Handler slot values transported to each raw close entry. These prove
   // operand identity at that edge, independently of physical source placement.
   ForOfCloseStages close_stages;
-  ForOfStepStages step_stages;
+  LoopStepStages step_stages;
   ForOfExitCopies exit_copies;
   std::size_t allocated_bytes=0, peak_bytes=0;
   std::uint64_t work=0;
