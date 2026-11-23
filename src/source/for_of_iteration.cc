@@ -64,26 +64,34 @@ void GroundReferences(const ValueProgram& g,const ForOfIdentityIndex& identity,c
   const auto limit=dimension*kSparseQueriesPerNode;std::size_t visits=0;
   const auto charge=[&](){q.Step();q.Require(visits<limit,ForOfIterationError::kResourceLimit);++visits;};
   const auto offer=[&](State state){charge();if(seen.find(state)!=seen.end())return;q.Require(seen.size()<limit,ForOfIterationError::kResourceLimit);seen.insert(state);worklist.push_back(state);};
-  // Index each qualified return read once. Only its normal Commit can
-  // ground that definition, and only for the advance named by the boundary.
-  std::pmr::vector<std::optional<IteratorProtocolId>> close_roots(&q.memory);
+  struct CloseMethodWrite {
+    IteratorProtocolId protocol;
+    bool reaches_advance;
+    bool operator==(const CloseMethodWrite&) const = default;
+  };
+  // Ark's method slot is updated by every successful return read. Even an
+  // unqualified close is an overwrite if its Commit reaches the next call.
+  std::pmr::vector<std::optional<CloseMethodWrite>> close_writes(&q.memory);
   std::pmr::vector<std::uint8_t> reached_close(&q.memory);
   std::size_t additional_roots=0;
   if(!summary.mixed_advances.empty()) {
     q.Step(2*g.ops.size());
-    close_roots.resize(g.ops.size());
+    close_writes.resize(g.ops.size());
     reached_close.resize(g.ops.size());
     for(const auto& region:summary.regions) {
       q.Step();
-      if(!region.boundary || !region.boundary->advance_callee)continue;
       q.Require(region.protocol.value<identity.loops.size() && region.read.value<g.ops.size(),ForOfIterationError::kIdentity);
       const auto& loop=identity.loops[region.protocol.value];
-      q.Require(loop.advance_callee && g.phases[g.ops[loop.advance.value].block.value].input==region.boundary->advance_callee &&
-          region.boundary->private_state==CloseProofState::kVerified,
+      if(!loop.advance_callee)continue;
+      const bool qualified=region.boundary && region.boundary->advance_callee.has_value();
+      q.Require(!qualified || (g.phases[g.ops[loop.advance.value].block.value].input==region.boundary->advance_callee &&
+          region.boundary->private_state==CloseProofState::kVerified),
           ForOfIterationError::kIdentity);
-      auto& qualified=close_roots[region.read.value];
-      q.Require(!qualified || qualified==region.protocol,ForOfIterationError::kIdentity);
-      if(!qualified){qualified=region.protocol;++additional_roots;}
+      auto& indexed=close_writes[region.read.value];
+      const CloseMethodWrite method{region.protocol,qualified};
+      q.Require(!indexed || indexed==method,ForOfIterationError::kIdentity);
+      if(!indexed && qualified)++additional_roots;
+      indexed=method;
     }
   }
   q.Reserve(references,identity.loops.size()*3+additional_roots);
@@ -110,17 +118,25 @@ void GroundReferences(const ValueProgram& g,const ForOfIdentityIndex& identity,c
         const auto& definition=g.values[current.value].origin;
         if(node==root_commit && current==*root_value){grounded=true;continue;}
         q.Require(node!=acquisition_commit && node!=root_commit,ForOfIterationError::kIdentity);
-        if(const auto* result=std::get_if<OpResult>(&definition);result && result->commit==node) {
-          if(mixed && !close_roots.empty() && close_roots[result->op.value]==l.protocol &&
-              g.ops[result->op.value].result==current &&
-              g.phases[node.value].operation==result->op &&
-              g.phases[node.value].phase==ExceptionPhase::kCommit) {
-            if(!reached_close[result->op.value]) {
-              reached_close[result->op.value]=1;
-              references.push_back({l.protocol,*seed,result->op,*value});
+        const auto& raw_phase=g.phases[node.value];
+        if(mixed && !close_writes.empty() && raw_phase.phase==ExceptionPhase::kCommit && raw_phase.operation) {
+          const auto writer=*raw_phase.operation;
+          const auto& write=close_writes[writer.value];
+          if(write && write->protocol==l.protocol) {
+            // On this physical path the current operand must be the value
+            // written here. A getter throw does not reach this Commit.
+            if(!write->reaches_advance || g.ops[writer.value].result!=current) {
+              q.witness.operation=writer;
+              q.Fail(ForOfIterationError::kIdentity);
+            }
+            if(!reached_close[writer.value]) {
+              reached_close[writer.value]=1;
+              references.push_back({l.protocol,*seed,writer,*value});
             }
             continue;
           }
+        }
+        if(const auto* result=std::get_if<OpResult>(&definition);result && result->commit==node) {
           const auto& producer=g.ops[result->op.value];q.Require(std::holds_alternative<ValueCopy>(producer.operation) && producer.use_count==1,ForOfIterationError::kIdentity);
           const auto* source=std::get_if<ValueId>(&g.uses[producer.first_use.value].operand);q.Require(source,ForOfIterationError::kIdentity);
           offer({seed->value,root.value,source->value,producer.block.value});continue;
