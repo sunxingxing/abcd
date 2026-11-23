@@ -14,6 +14,7 @@ struct StatementTransfer {
 struct StatementStop {};
 using StatementSuccessor = std::variant<StatementStop,StatementProgramId,StatementTransfer>;
 enum class StatementProgramKind : std::uint8_t { kBarrier,kTransparent,kExpression,kDecision,kTransfer };
+enum class StatementProgramMode : std::uint8_t { kLoopTransfers, kForwardLabels };
 struct StatementProgramNode {
   StatementProgramKind kind=StatementProgramKind::kBarrier;
   std::optional<StmtId> statement;
@@ -26,7 +27,12 @@ struct StatementProgram {
   std::vector<StatementProgramNode> nodes;
   std::vector<StatementProgramId> postorder;
   analysis::DominatorTree dominators;
+  // Only the forward-label adapter needs the postdominator and lexical index.
+  analysis::DominatorTree postdominators;
+  std::vector<std::optional<StmtId>> label_exits;
+  std::vector<ScopeId> bound_scopes;
 };
-[[nodiscard]] StatementProgram BuildStatementProgram(const FunctionTree&,TreeCheckBudget&);
+[[nodiscard]] StatementProgram BuildStatementProgram(const FunctionTree&, TreeCheckBudget&,
+    StatementProgramMode = StatementProgramMode::kLoopTransfers);
 }
 #endif
