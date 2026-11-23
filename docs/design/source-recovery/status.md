@@ -18461,4 +18461,29 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   证据见 `build/review/location-selection.A46jtV/` 的 `real-final/manifest.json`、
   `final-prefix/comparison.json`、`ctest-final.log` 和 `captured-baseline.log`。
 - 顺序下一条第 3,979 条 `CacheProcessor`（7031719），方法 7032041 的
-  原始 PC 251 在条件路径报缺少表达式所有者。全包和设备验收待完成。
+  原始 PC 251 在条件路径报表达式放置失败。全包和设备验收待完成。
+
+## 短路条件中的赋值根（2026-11-23，Codex）
+
+- 第 3,979 条 `CacheProcessor`（7031719）完整导出 3,642 字节。
+  `intercept`（7032041）在短路路径等待缓存查询，再写入接收者字段。
+  指令没有 SSA 结果，但表达式森林已经建立赋值。短路序列表达式沿用
+  已验证的根表达式，按原路径和异常阶段执行，并丢弃中间结果。
+  `TreeFlow` 独立核对根表达式的身份、序列位置及异常快照。声明和控制转移
+  仍由原有语句、完成和控制证明负责。此规则覆盖任意已降低为表达式的普通根，
+  无需按属性写入指令、分支数或寄存器布局区分，也没有新增遍历。
+- 新增具名和计算属性赋值，覆盖挂起、连续短路、跳过写入、键转换、setter
+  接收者及异常。O0/O2 行为对照共 11,520 组，其中新增 2,816 组。
+  基线复现表达式放置拒绝。17 项定向 CTest 通过 15 项，
+  `decision_prefix_test:91` 和 `phased_decision_prefix_test:271`
+  在基线重链接后同样失败。
+- 真实输出通过 Node 语法检查和 1,512 组 `intercept` 行为对照，外部依赖
+  由桩模块提供。SDK 拒绝带引号的导出别名，仅规范化 5 个标识符别名后
+  通过 API 12 beta3、API 18 的 O0/O2 复编译。
+- 前 4,000 条复扫为 3,991 完整、9 仅结构。11,970 份既有源码和位置表
+  逐字节一致，最大分段 RSS 为 237,584,384 字节。扩展到前 4,200 条后，
+  为 4,186 完整、5 拒绝、9 仅结构。下一条为第 4,076 条 `ResultData`
+  （7106827），方法 7107731 的条件展开报 `ArrayInitializationError::kOperand`。
+  证据见 `build/review/cache-processor.Eff2hn/` 的 `final-prefix/comparison.json`、
+  `next-200/manifest.json`、`ctest-final.log`、`real-oracle.log` 和 `sdk.log`。
+  全包和设备验收待完成。
