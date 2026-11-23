@@ -574,6 +574,15 @@ class FlowCheck {
 
  private:
   void BindCloseTransfers() {
+    const auto direct = [&](const ForOfEmissionClose& close) {
+      // A staged transfer targets the copy scope first. IterationLoop checks
+      // its original enclosing-loop jump after those copies have run.
+      return close.enclosing_break && close.transfer && !iteration_->exit_copies.Transfer(*close.transfer);
+    };
+    std::size_t count=0;
+    for(const auto& close:iteration_->closes){budget_.Step();count+=close && direct(*close);}
+    budget_.Array(flow_.for_of->enclosing_breaks,count);
+    std::size_t next=0;
     for(std::uint32_t index=0;index<iteration_->closes.size();++index) {
       budget_.Step();
       const auto& close=iteration_->closes[index];
@@ -595,6 +604,13 @@ class FlowCheck {
       Require(close->pending.kind==analysis::PendingCompletionKind::kBreak
           ? std::holds_alternative<BreakStmt>(syntax)
           : std::holds_alternative<ContinueStmt>(syntax),Error::kPlacement);
+      if (direct(*close)) {
+        const auto owner=*close->enclosing_break;
+        Require(owner.value<loops_.size() && loops_[owner.value],Error::kPlacement);
+        const auto target=LoopBreakTarget(owner,*loops_[owner.value]);
+        Require(std::get<BreakStmt>(syntax).target==target,Error::kPlacement);
+        flow_.for_of->enclosing_breaks[next++]={{index},*statement,target,tree_.statements[statement->value].origin};
+      }
     }
   }
   void Switch(std::uint32_t index, StmtId parent, std::uint32_t& child,

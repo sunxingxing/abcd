@@ -281,6 +281,11 @@ struct OriginalIterationInput { IteratorProtocolId protocol; analysis::UseId use
 // Immutable facts transferred only after fresh TreeFlow and operand checks.
 // Protocol results retain VM identity, never an expression standing for an iterator.
 struct OriginalCloseMember { IteratorProtocolId protocol; CloseMemberRole role; };
+struct OriginalEnclosingBreak {
+  ControlId close;
+  StmtId action, target;
+  TreeOriginId origin;
+};
 struct OriginalIterationBinding {
   SymbolId target;
   ExprId iterable;
@@ -304,6 +309,7 @@ struct OriginalIterations {
   std::vector<std::optional<ForOfMember>> operations, values;
   std::vector<StmtId> statements;
   std::vector<std::optional<StmtId>> closes;
+  std::vector<OriginalEnclosingBreak> enclosing_breaks;
   std::vector<OriginalIterationInput> inputs;
   std::vector<OriginalEnumerationExit> exits;
 };

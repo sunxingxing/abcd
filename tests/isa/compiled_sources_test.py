@@ -280,6 +280,9 @@ class CompiledSources(unittest.TestCase):
  def test_selected_nested_array_fields(self):
   self.check_optional_call_fixture('selected_nested_array_fields')
 
+ def test_for_of_enclosing_break(self):
+  self.check_optional_call_fixture('for_of_enclosing_break')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 

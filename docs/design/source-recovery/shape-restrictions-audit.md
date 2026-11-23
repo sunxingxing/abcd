@@ -5490,3 +5490,24 @@ and method triples. Unsupported tags, duplicate names and non-primitive array
 buffers remain conservative within this proof. Object indexing is bounded by
 the decoder's existing work and memory limits. Target lookup is logarithmic
 in the method index, and the capture worklist only inspects reachable targets.
+
+## Iterator close before an enclosing loop's break target (2026-11-24)
+
+An iterator's exhaustion edge and a labelled break can reach different
+continuations. Replay retains the original close outcome edge. A normal edge
+from a strict enclosing loop independently witnesses the shared destination,
+and the original closing corridor must reach it through transparent control.
+The shared landing stays outside the close. Existing completion replay still
+proves exception priority and each register copy on its original edge.
+
+The ordinary control plan independently proves the precise enclosing
+`LoopTransfer` and destination. For a direct transfer the recovery verifier
+retains the originating break statement and its target, and matches the
+actual close chain by protocol. A staged transfer already checks its jump
+after the required copies. Both routes must preserve the original target.
+Nested close actions share one reverse index and one terminal lookup. The
+landing scan caches the enclosing-loop intervals per target. Across all
+visited targets, sorting costs `O(E log E)` time with `O(E)` scratch storage,
+and repeated queries use logarithmic lookups. No method or PC selects this
+rule. A continuation containing a user `finally` effect still requires a
+separate proven cleanup region before the transfer can be recovered.
