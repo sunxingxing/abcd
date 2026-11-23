@@ -16802,3 +16802,46 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 下一条拒绝为第 2,905 条 `ContactsNewFriendModuleHelper`（5969042）。
   方法 5969683 的迭代器关闭入口证明报 `CloseEntryError::kGuard`。已有
   原始指令追踪，后续根据路径证据定位守卫的首次失败条件。
+
+### 第 2,905 条 ContactsNewFriendModuleHelper 的迭代器关闭状态归属（2026-11-23）
+
+1. **根因是否共用。** `filterContactRecommend` 的迭代器关闭守卫在工作
+   PC 817，执行臂在 PC 825 将 `true` 存入 r4，随后于 PC 846 复制到 r11。
+   旧证明登记了实际写回 r11 的复制。状态校验沿 SSA 追溯到 r4 后发现该
+   写入没有归属，报 `CloseEntryError::kGuard`。对现有 `iterator_protocol`
+   夹具做等价寄存器改写，在退出关闭的状态写入处复现同一拒绝。
+   证据见 `build/review/contacts-new-friend-next/trace-target-2.log` 和 `red.log`。
+2. **还会在哪里触发。** 普通退出和异常退出都可携带跨寄存器的关闭状态。
+   夹具覆盖两种退出、寄存器重编号、1、2、200、201、400 和 800 次复制，
+   并检查执行后仍关联原来的 `Break` 或 `Throw`。同步、异步、外层
+   `try/catch`、跨异常边存活的变量和多种退出方式组合的 144 个
+   API 14 O0/O2 探针没有生成该状态传递形态。70 个完整和另外 74 个拒绝
+   的状态及诊断均一致。见 `probes.log`、`fixed-probes.log` 和 `adverse.log`。
+3. **哪些条件下可直接复用。** 原始 `true` 写入须在守卫的执行臂上，支配
+   通过纯 SSA 复制抵达的实际状态写回。闭合状态仍须保持私有。将该值写入
+   可观察的全局变量，或把证明中的实际写回点换成更早的字面量写入，都会
+   被拒绝。原有初值为 `true`、复位、错误接收者和反向 `done` 判断的反例
+   继续验证。
+   阶段级变体见 `tests/unit/source/close_entries_test.cc`。
+4. **是否由同一机制覆盖。** `Derivation` 在已有的依赖索引中传播字面量
+   写入来源。构建和独立复验均使用 `StateIndex` 登记状态归属，并让
+   `State` 验证实际使用。完成证明继续读取原来的状态写回点和原始异常边。
+   每个 SSA 值只增加一个可选来源字段，每个关闭只检查守卫的后继，无额外
+   的复制链重走。未经独立验证的其他迭代器协议仍按各自的语义约束证明。
+
+- 目标的 29 个方法完整导出，源码 12,456 字节。实际生成的
+  `filterContactRecommend` 通过 2,304 组 Node 宿主桩对照，覆盖耗尽、提前
+  退出、异常优先级、`return` 接收者与热修复分支。定向导出耗时 8.07 秒，
+  峰值 RSS 128,991,232 字节。实际 Ark 宿主未运行，两份位置表仍为空。
+- 前 3,000 条复扫得 2,990 条完整、9 条仅结构、1 条部分恢复，只有第
+  2,905 条转为完整。8,967 份既有源码及位置产物逐字节一致，2,548 份 mjs
+  通过语法检查。三段扫描耗时 132.74、34.73、37.93 秒，峰值 RSS
+  248,528,896、230,522,880、164,675,584 字节。56 项固定编译测试和
+  19 项定向 CTest 均通过。证据见 `final-3000-comparison.json`、`syntax.log`、
+  `compiled.log`、`native.log` 和 `record-smoke.log`。
+- 第 3,001 至 3,200 条复扫得 186 条完整、14 条拒绝。与修复前同批次相比，
+  558 份既有产物逐字节一致，拒绝状态和诊断一致。下一条为第 3,011 条
+  `EmotionPreviewPage`（6072046）。方法 6072505 在 PC 244 的成员调用
+  进入 PC 248 的属性定义时，复验报 `EvaluationObligation::kLogicalJoin`。
+  证据见 `next-200-comparison.json`、`next-200/manifest.json` 和
+  `build/review/emotion-preview-next/6072505.decoded.txt`。
