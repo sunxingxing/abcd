@@ -17731,3 +17731,33 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 前 3,200 条复扫为 3,187 完整、2 拒绝、2 部分和 9 仅结构。完整与部分制品
   共 9,567 份逐字节一致。分段进程峰值 RSS 最大 233,062,400 字节，见
   `reuse-prefix/comparison.json` 及同目录进程日志。全量与设备验收待完成。
+
+## 重新取步的最新写入与 Ark 闭环验证（2026-11-23，Codex）
+
+- 动态引用证明现在检查每条原始边上的最近方法写入。混合取步的逆向工作队列
+  遇到同一迭代器任何 `.return` 读取的正常 Commit 时，核对当前 callee
+  是否就是该次读取的已证结果。未到 Commit 的 getter 异常保留旧方法。
+  一次索引覆盖同一方法的所有关闭读取。
+- 在具有两个并列用户 catch 的 O0/O2 产物中，将一个取步合流的来源改为
+  已过期的 `.next`，同时保留另一关闭读取。静态身份重验通过，旧动态校验
+  接受此变异，新校验定位到实际写入并拒绝。2/3/200/201 个关闭出口的正常
+  O0/O2 制品通过，10 项定向 CTest 通过。证据见
+  `build/review/application-manager-ark-flow/` 的 `stale-mutation.log`、
+  `scale.log` 与 `final-ctest.log`。
+- 诊断原型让实际记录和 O0/O2 内层 catch fixture 出具完整草稿。实际记录
+  `ApplicationManager.ets` 原样经 SDK O0/O2 复编译。保留两个 fixture 的
+  原样方法体并将导出名改用 Ark 标识符语法，各自用 O0/O2 复编译后，共通过
+  40 项 SDK 字节码行为回放。真实草稿中 `installAppAndFindAppDesc` 的原样方法
+  在模拟依赖下用桌面 Ark VM 运行，两种优化级别共通过 12 个场景，覆盖 await
+  拒绝、关闭 getter 或调用失败后重新取步、再次跳过关闭及结果身份。
+  证据见 `roundtrip.log`、`replay.log` 和 `ark-runtime-O{0,2}.log`。
+- 树流试验按语法异常上下文区分循环内用户 catch 和循环外步进异常。
+  诊断接受原边上已验证的 guard-bypass 结果，三个制品的源码与原草稿逐字节一致。
+  诊断目前按同一循环和完成类型匹配候选关闭目标，正式校验需要从原始关闭入口
+  绑定到具体源语句，并在目标流中表示 guard-bypass。实际 `break` 的来源
+  为 `TryOrigin`，应复用出口复制
+  规划中穿过 try-exit 节点的缓存解析。见 `origins-big.log`、`model-*.log`、
+  `guard-*/manifest.json`。正式 CLI 继续标记该方法缺口。
+- 前 3,200 条为 3,187 完整、2 拒绝、2 部分、9 仅结构。9,567 份制品逐字节
+  一致，分段进程峰值 RSS 最大 230,899,712 字节。见
+  `final-prefix/comparison.json` 及同目录进程日志。全量和设备验收待完成。

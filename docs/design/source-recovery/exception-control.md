@@ -1127,6 +1127,15 @@ transport adds linear work for mixed advances only. Dynamic traversal retains
 its input-sized charged state and edge bounds. Iteration binding checks reuse
 the already verified canonical identities from the same graph.
 
+For the pinned Ark lowering, a successful `.return` read overwrites the cached
+method. The same backwards worklist stops at every close-read Commit of this
+iterator, including reads that are ineligible to supply the step. The current
+operand must be that Commit's qualified result. An older `.next` or an older
+`.return` on the same path fails at the overwrite. A getter that throws
+does not reach this Commit, so its handler may still resume with the old
+method. The write index includes all closes once per method and is private
+to the mixed-advance worklist.
+
 Before publishing Ark loop syntax, the target flow must distinguish step
 exceptions from inline close exceptions. The same loop can send a failed
 `.return` getter to an inner user catch on break or return while a step
@@ -1134,6 +1143,17 @@ exception escapes the loop. That catch can re-enter the step. Use the
 original completion-qualified routes to check the projected handler, and
 verify the compiler's close state and method update on the same paths.
 The raw reference proof alone does not authorize that projection.
+
+The association must go from a physical close entry to the verified
+projected abrupt action. A synthesized break can carry a `TryOrigin`
+after leaving an ordinary protected region. Its printed origin alone
+cannot recover the close edge. The transfer resolver already used by
+close exit-copy planning follows administrative try-exit units with
+cached suffixes. It can supply the action identity before statement
+correspondence associates it with the exact source statement. This also
+keeps different catches of the same loop separate. A guarded bypass must
+preserve the pending action without executing return-read, call or result
+check events.
 
 `BuildRecordSource` accepts optional `HostOperationBindings` from the
 embedding. Modules, scripts, and CommonJS pass the same destination

@@ -86,6 +86,30 @@ try {
     }
   }
   if (completionProbe) {
+    const input = join(directory, 'separate-handlers.js');
+    writeFileSync(input, `export class Example {
+      static run(iterable, choose, report, saved) {
+        for (const x of iterable) {
+          try { if (choose(x)) break; } catch (error) { report(x, error); }
+          try { if (choose(x)) return saved; } catch (error) { report(x, error); }
+        }
+        return null;
+      }
+      static intact(value) { return value + 1; }
+    }`);
+    for (const level of [0, 2]) {
+      const output = join(directory, `separate-handlers-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--value-source']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+      assert.equal(record.source_omitted_members?.length, 1);
+      const [gap] = record.source_omitted_members;
+      const raw = execFileSync(completionProbe, [abc, String(gap.method), '--stale-mixed-advance'], {encoding: 'utf8'});
+      assert.match(raw, /verified stale advance input/, `separate handlers O${level}`);
+    }
     for (const count of [2, 3]) {
       const loops = ['a', 'b', 'a'].slice(0, count).map(iterable =>
         `for (const x of ${iterable}) { ${cases[0].body} }`).join('\n');

@@ -4,6 +4,7 @@
 #include "../../../src/source/for_of_evaluation.h"
 #include "../../../src/source/forward_control.h"
 #include "../../../src/source/exception_forwarding.h"
+#include "../../../src/analysis/value_edits.h"
 #include "abcd/source/async_completion.h"
 #include "abcd/analysis/exception_locals.h"
 #include "abcd/analysis/exception_captures.h"
@@ -335,11 +336,45 @@ int main(int argc,char**argv) {
       std::cout<<"protocol-control units="<<control.units.size()<<" loops="<<control.skeleton.loops.size()<<'\n';return 0;
     }
     const auto& summary=std::get<CloseCompletionSummary>(result);
-    if(argc>3 && std::string_view(argv[3])=="--mixed-advance") {
+    if(probe=="--mixed-advance" || probe=="--stale-mixed-advance") {
       test::Check(!summary.mixed_advances.empty());
       Take<std::uint64_t>(VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,summary,{},SourceContract::kLanguageSourceV4),"mixed-advance-verify");
       const auto identity=Take<ForOfIdentityIndex>(IndexOriginalForOfValues(graph,input,keys,scan,summary),"mixed-advance-identity");
       const auto references=Take<std::vector<ForOfReference>>(ProveOriginalForOfReferences(graph,identity,summary),"mixed-advance-references");
+      if(probe=="--stale-mixed-advance") {
+        // Two distinct close reads can reach the same step. Make one arm
+        // carry the older cached next while the other still carries return.
+        test::Check(identity.loops.size()==1);
+        const auto& loop=identity.loops.front();
+        const auto advance_callee=loop.advance_callee.value();
+        std::vector<OpId> writers;
+        for(const auto& r:references)if(r.value==advance_callee && r.root!=loop.next)writers.push_back(r.root);
+        test::Check(writers.size()==2);
+        const auto writer=writers.front();
+        const auto replaced=identity.canonical[graph.ops[writer.value].result->value];
+        const auto previous=graph.ops[loop.next.value].result.value();
+        auto mutated=graph;
+        unsigned changed=0;
+        for(std::uint32_t u=0;u<graph.uses.size();++u) {
+          const auto& use=graph.uses[u];
+          const auto* phi=std::get_if<ValueId>(&use.owner);
+          const auto* input_value=std::get_if<ValueId>(&use.operand);
+          if(use.life!=ValueLife::kLive || !phi || !input_value ||
+              identity.canonical[input_value->value]!=replaced)continue;
+          const auto& target=identity.values[phi->value];
+          if(!target || target->role!=ForOfRole::kAdvanceCallee)continue;
+          test::Check(!ReplaceUse(mutated,{u},previous));
+          ++changed;
+        }
+        test::Check(changed!=0);
+        const auto stale_index=Take<ForOfIdentityIndex>(
+            IndexOriginalForOfValues(mutated,input,keys,scan,summary),"stale-advance-static");
+        const auto stale=ProveOriginalForOfReferences(mutated,stale_index,summary);
+        const auto& failure=std::get<ForOfIterationFailure>(stale);
+        test::Check(failure.kind==ForOfIterationError::kIdentity && failure.operation==writer);
+        std::cout<<"verified stale advance input\n";
+        return 0;
+      }
       auto forged=summary;
       forged.mixed_advances.front().callee=forged.mixed_advances.front().receiver;
       const auto verified=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
