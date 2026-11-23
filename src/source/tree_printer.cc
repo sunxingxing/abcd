@@ -42,6 +42,7 @@
 #include "family_route_failure.h"
 #include "class_tree_context.h"
 #include "tree_checks.h"
+#include "lexical_super.h"
 #include "switch_syntax.h"
 #include "member_key.h"
 #include "module_default_export.h"
@@ -268,7 +269,16 @@ class TreePrinter {
         Tree().callable != CallableKind::kAsyncFunction && Tree().callable != CallableKind::kGenerator &&
         Tree().callable != CallableKind::kAsyncGenerator && !(fields && Tree().callable == CallableKind::kMethod))
       throw Error::kUnsupportedContext;
-    if (fields) CheckStaticBody();
+    if (fields) {
+      CheckStaticBody();
+      const auto super = VerifyStandaloneSuper(Tree(), Original(), remaining_);
+      if (const auto* error = std::get_if<FamilyError>(&super)) {
+        if (*error == FamilyError::kResourceLimit) throw Error::kResourceLimit;
+        if (*error == FamilyError::kWorkLimit) throw Error::kWorkLimit;
+        throw Error::kUnsupportedContext;
+      }
+      Step(std::get<analysis::SemanticBudget>(super).work);
+    }
     if (module) { CheckProgramBody(); CheckDefaultExport(); }
     for (const auto& node : Tree().expressions) {
       Step();

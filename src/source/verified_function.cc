@@ -17,6 +17,7 @@
 #include "cell_initialization.h"
 #include "default_signature.h"
 #include "function_tree.h"
+#include "lexical_super.h"
 #include "family_route_failure.h"
 #include "function_abi.h"
 #include "syntax_resolution.h"
@@ -465,6 +466,14 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       budget.Admit(verified->allocated_bytes, 1); budget.Step(verified->work);
       function->flow = std::move(verified->flow);
     }
+    if (!function->flow) throw Error::kTree;
+    const auto super = VerifyStandaloneSuper(function->tree, function->flow->original.get(), budget.Remaining());
+    if (const auto* error = std::get_if<FamilyError>(&super)) {
+      if (*error == FamilyError::kResourceLimit) throw Error::kResourceLimit;
+      if (*error == FamilyError::kWorkLimit) throw Error::kWorkLimit;
+      throw Error::kTree;
+    }
+    budget.Step(std::get<analysis::SemanticBudget>(super).work);
     const auto globals = VerifyTreeGlobals(function->tree, scope, budget.Remaining());
     const auto* checked_globals = std::get_if<TreeGlobals>(&globals);
     if (!checked_globals) {
@@ -500,7 +509,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     PreparationBudget retained(allowance);
     retained.Admit(1, sizeof(Storage));
     retained.Admit(context->AllocatedBytes(), 1);
-    if (!function->flow || function->flow->RetainedBytes() < tree_storage->bytes) throw Error::kTree;
+    if (function->flow->RetainedBytes() < tree_storage->bytes) throw Error::kTree;
     // The flow's retained charge already includes the tree.
     retained.Admit(function->flow->RetainedBytes(), 1);
     retained.Arena(abi->abi.parameters);

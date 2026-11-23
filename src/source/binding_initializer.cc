@@ -7,6 +7,7 @@
 #include "declaration_retirement.h"
 #include "snapshot_projection.h"
 #include "original_flow.h"
+#include "lexical_super.h"
 #include "expression_observation.h"
 #include "recovery_schedule.h"
 #include "recovery_worklist.h"
@@ -123,6 +124,18 @@ class Initializers {
       for (const auto assignment : original_->enumeration_steps.assignments) require_snapshot(assignment);
       if (original_->iterations) for (const auto assignment : original_->iterations->step_assignments)
         require_snapshot(assignment);
+    }
+    if (tree_.home_object != HomeObjectBinding::kNone) {
+      // Super printing substitutes native receiver syntax at this occurrence.
+      // Keep its stored value in place so forwarding cannot move effects into
+      // an operand that has no independent source evaluation.
+      for (const auto& node : tree_.expressions) {
+        budget.Step();
+        const auto base = SuperPropertyBase(node.expression);
+        if (!base || SuperReceiverForm(tree_, *base) != SuperReceiver::kLocal) continue;
+        const auto& symbol = std::get<SymbolExpr>(tree_.expressions[base->value].expression);
+        uses_[symbol.symbol.value].required_snapshot = true;
+      }
     }
   }
   BindingInitializers Run() {

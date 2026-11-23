@@ -1344,10 +1344,7 @@ class OperandCheck {
     if (lookup == analysis::PropertyLookup::kSuper) {
       RequireMeaning(tree_.home_object == HomeObjectBinding::kClass ||
           tree_.home_object == HomeObjectBinding::kLexicalClass, Error::kSuperHomeObject);
-      const auto* receiver = base.value < tree_.expressions.size()
-          ? std::get_if<ThisExpr>(&tree_.expressions[base.value].expression) : nullptr;
-      RequireMeaning((receiver && receiver->owner == tree_.owner) ||
-          LexicalSuperReceiver(tree_, base), Error::kSuperReceiver);
+      RequireMeaning(SuperReceiverForm(tree_, base).has_value(), Error::kSuperReceiver);
     }
     // The original use establishes receiver identity. Constructor flow proves
     // successful initialization and family verification closes lexical captures.

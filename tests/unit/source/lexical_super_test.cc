@@ -57,8 +57,40 @@ ConstructedFamily EmptyDeclaration(bool before, bool branches) {
 bool Pass(const ConstructedFamily& f) {
   return std::holds_alternative<analysis::SemanticBudget>(VerifyFamilySuper(f));
 }
+FunctionTree LocalReceiver(bool branches) {
+  auto tree = std::move(EmptyDeclaration(false, branches).members[0].tree);
+  tree.expressions[2].expression = SymbolExpr{{0}};
+  const ExprId member{static_cast<std::uint32_t>(tree.expressions.size())};
+  tree.expressions.push_back({MemberExpr{{2}, NameId{0}, analysis::PropertyLookup::kSuper}, {0}});
+  std::get<ReturnStmt>(tree.statements[3].statement).value = member;
+  return tree;
+}
+bool Pass(const FunctionTree& tree) {
+  return std::holds_alternative<analysis::SemanticBudget>(VerifyStandaloneSuper(tree, nullptr));
+}
 }
 int main() {
+  Check(Pass(LocalReceiver(false)));
+  Check(Pass(LocalReceiver(true)));
+  auto overwritten_receiver = LocalReceiver(true);
+  overwritten_receiver.expressions[4].expression = EmptyObjectExpr{};
+  Check(!Pass(overwritten_receiver));
+  auto uninitialized_receiver = LocalReceiver(true);
+  std::get<IfStmt>(uninitialized_receiver.statements[2].statement).alternate.reset();
+  Check(!Pass(uninitialized_receiver));
+  auto early_read = LocalReceiver(false);
+  early_read.children = {{3}, {1}, {2}};
+  Check(!Pass(early_read));
+  auto wrong_home = LocalReceiver(false);
+  wrong_home.expressions[0].expression = ThisExpr{{1}};
+  Check(!Pass(wrong_home));
+  auto local_store = LocalReceiver(false);
+  const auto rhs = ExprId{static_cast<std::uint32_t>(local_store.expressions.size())};
+  local_store.expressions.push_back({TreeLiteral{IntegerLiteral{1}}, {0}});
+  local_store.expressions[3].expression = AssignmentExpr{
+      MemberTarget{{2}, NameId{0}}, rhs, analysis::PropertyLookup::kSuper};
+  Check(Pass(local_store));
+
   Check(Pass(EmptyDeclaration(false, false)));
   Check(Pass(EmptyDeclaration(false, true)));
   Check(!Pass(EmptyDeclaration(true, false)));
