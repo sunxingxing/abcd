@@ -81,3 +81,22 @@ export function inFinally(o) {
     o.cleanup();
   }
 }
+
+export async function namedStore(o) {
+  try {
+    if (o.first() || (o.target.value = await o.save(), o.target.value)) return o.shared();
+    return o.fallback();
+  } catch (error) {
+    return o.caught(error);
+  }
+}
+
+export function computedStore(o) {
+  try {
+    if (o.first() || (o.target[o.key()] = o.save(), o.last()) ||
+        (o.target.value = o.extra(), o.second())) return o.shared();
+    return o.fallback();
+  } catch (error) {
+    return o.caught(error);
+  }
+}

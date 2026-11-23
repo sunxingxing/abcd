@@ -1595,8 +1595,9 @@ class TreeBuilder {
       // evaluate the live binding twice. Scope/catch-copy checks above still
       // apply to both original throwing sites.
       if (!OwnedExpressionPrefix(id) && placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kModuleGuard) {
-        const auto shape = DescribeEvaluation(op.operation);
-        Require(exceptions_ && placement.kind == EvaluationKind::kRoot && shape && shape->expression &&
+        // A lowered root may be sequenced for its effects without offering
+        // a value to the operand schedule. Its result is discarded here.
+        Require(exceptions_ && placement.kind == EvaluationKind::kRoot &&
             !forest_.initializations[id.value] && !IsReceiverGuard(tree_, id) &&
             !std::holds_alternative<analysis::ValueReturn>(op.operation) &&
             !std::holds_alternative<analysis::ValueThrow>(op.operation), Error::kOwnership);

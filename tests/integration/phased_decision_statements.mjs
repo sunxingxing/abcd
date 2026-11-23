@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 
 const [structure, compiler, fixture] = process.argv.slice(2);
 const cases = ['oneArm', 'twoArms', 'chained', 'mixedSelection', 'inLoop',
-  'inClosure', 'acrossAwait', 'inFinally'];
+  'inClosure', 'acrossAwait', 'inFinally', 'namedStore', 'computedStore'];
 const steps = ['initial', 'first', 'test', 'yes', 'no', 'save', 'middle', 'second',
   'extra', 'last', 'shared', 'fallback', 'items', 'next', 'close', 'cleanup'];
 
@@ -16,7 +16,9 @@ async function evaluate(module) {
   for (const name of cases) {
     for (let flags = 0; flags < 32; ++flags) {
       const bit = n => Boolean(flags & (1 << n));
-      for (const failure of [undefined, ...steps]) {
+      const canStore = name === 'namedStore' || name === 'computedStore';
+      const failures = canStore ? [...steps, 'target', 'key', 'coerce', 'set', 'read'] : steps;
+      for (const failure of [undefined, ...failures]) {
         const trace = [];
         const raised = new Error('sentinel');
         const initial = {};
@@ -30,6 +32,23 @@ async function evaluate(module) {
             return -1;
           },
         };
+        if (canStore) {
+          const effect = (step, argument) => {
+            trace.push([step, argument === saved ? 'saved' : argument]);
+            if (failure === step) throw raised;
+          };
+          const target = {
+            set value(value) { assert.equal(this, target); effect('set', value); },
+            get value() { assert.equal(this, target); effect('read'); return bit(1); },
+          };
+          Object.defineProperty(input, 'target', {get() {
+            assert.equal(this, input); effect('target'); return target;
+          }});
+          input.key = function () {
+            assert.equal(this, input); effect('key');
+            return {[Symbol.toPrimitive]() { effect('coerce'); return 'value'; }};
+          };
+        }
         let count = 0;
         const items = {
           [Symbol.iterator]() { return this; },

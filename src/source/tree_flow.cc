@@ -784,8 +784,9 @@ class FlowCheck {
     if ((source_kind != EvaluationKind::kRoot || OwnedExpressionPrefix(source)) &&
         std::holds_alternative<ExprId>(placement)) return;
     if (source_kind == EvaluationKind::kRoot && !std::holds_alternative<analysis::ValueJump>(original.operation)) {
-      const auto shape = DescribeEvaluation(graph_.ops[source.value].operation);
-      Require(exceptions_ && condition && shape && shape->expression &&
+      // Check the retained expression and its position, independently of
+      // whether the original operation can supply another operation's value.
+      Require(exceptions_ && condition && std::holds_alternative<ExprId>(placement) &&
           !std::holds_alternative<analysis::ValueBranch>(original.operation) &&
           !std::holds_alternative<analysis::ValueReturn>(original.operation) &&
           !std::holds_alternative<analysis::ValueThrow>(original.operation), Error::kPlacement);
