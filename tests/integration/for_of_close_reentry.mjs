@@ -65,9 +65,11 @@ try {
       assert.equal(gap.causes.at(-1).value, 11, label);  // kAdvanceIdentity
       assert.equal(gap.protocol_location.pc, gap.pc, label);
       assert.notEqual(gap.exception_region.body_pc, gap.pc, label);
-      if (completionProbe && name === 'inner-return') {
+      if (completionProbe) {
         const raw = execFileSync(completionProbe, [abc, String(gap.method), '--mixed-advance'], {encoding: 'utf8'});
         assert.match(raw, new RegExp(`verified mixed advance pc=${gap.pc}\\b`), label);
+      }
+      if (completionProbe && name === 'inner-return') {
         for (const input of ['parameter', 'literal']) {
           const changed = execFileSync(completionProbe, [abc, String(gap.method), `--mixed-advance-${input}`], {encoding: 'utf8'});
           assert.match(changed, /verified foreign advance input/, `${label} ${input}`);

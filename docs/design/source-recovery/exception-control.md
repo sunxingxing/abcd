@@ -1110,6 +1110,31 @@ part. The user's handler remains an ordinary region. The outcome proof checks
 that a guard bypass retains the pending action. Deciding which activations
 take that arm remains the responsibility of the re-lowering proof.
 
+The identity index keeps the first `.next` read and the actual callee operand
+as separate facts. The mixed call must use the exact verified receiver and
+operation. Its complete copy/phi cone may end at the initial `.next` or at a
+same-iterator `.return` read whose boundary verifies that callee use. A
+forward use census also follows transports into close-only joins, including
+copies that never reach the step. Every terminal use still requires ownership.
+The close-only joins do not contribute additional step roots.
+
+The existing dynamic reference worklist follows physical phi edges back to
+the commits that actually reach the use. It records each distinct step root,
+keeps acquisition boundaries, and rejects a close read that has no qualified
+boundary or reaches the call without a normal commit. The reverse worklist
+replay checks the same roots. The indexes are built once per proof. Static
+transport adds linear work for mixed advances only. Dynamic traversal retains
+its input-sized charged state and edge bounds. Iteration binding checks reuse
+the already verified canonical identities from the same graph.
+
+Before publishing Ark loop syntax, the target flow must distinguish step
+exceptions from inline close exceptions. The same loop can send a failed
+`.return` getter to an inner user catch on break or return while a step
+exception escapes the loop. That catch can re-enter the step. Use the
+original completion-qualified routes to check the projected handler, and
+verify the compiler's close state and method update on the same paths.
+The raw reference proof alone does not authorize that projection.
+
 `BuildRecordSource` accepts optional `HostOperationBindings` from the
 embedding. Modules, scripts, and CommonJS pass the same destination
 capabilities through family preparation and printing. The existing lexical

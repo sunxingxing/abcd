@@ -33,7 +33,8 @@ struct ForOfKeyDefinition {
   bool operator==(const ForOfKeyDefinition&) const = default;
 };
 // Actual operand occurrence, grounded in this activation rather than only in
-// the SCC canonical identity. Roots are normal Commit definitions.
+// the SCC canonical identity. One occurrence may have several normal Commit
+// roots on different original edges.
 struct ForOfReference {
   IteratorProtocolId protocol;
   analysis::UseId use;
@@ -62,6 +63,11 @@ struct ForOfIterationProof {
   std::size_t allocated_bytes=0, peak_bytes=0;
   std::uint64_t work=0;
 };
+// Checks the raw operand transport independently of native source ownership.
+// The summary and identity must already be checked against this graph.
+[[nodiscard]] std::variant<std::vector<ForOfReference>,ForOfIterationFailure> ProveOriginalForOfReferences(
+    const analysis::ValueProgram&, const ForOfIdentityIndex&, const CloseCompletionSummary&,
+    analysis::SemanticBudget = {});
 [[nodiscard]] std::variant<ForOfIterationProof,ForOfIterationFailure> ProveForOfIterations(
     const abc::MethodBody&, const analysis::ValueProgram&, const analysis::PhasedValueInput&,
     const ExceptionPlan&, const ExceptionControl&, const VerifiedProtocolRegionOwnership&,

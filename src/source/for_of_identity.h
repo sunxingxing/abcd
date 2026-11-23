@@ -20,7 +20,7 @@ struct ForOfIdentityFailure {
 };
 enum class ForOfRole : std::uint8_t {
   kAcquisition, kCachedNext, kAdvance, kObjectCheck, kDone, kDecision,
-  kValue, kTransport, kClose, kForwarded
+  kValue, kTransport, kClose, kForwarded, kAdvanceCallee
 };
 struct ForOfMember {
   IteratorProtocolId protocol;
@@ -34,6 +34,8 @@ struct ForOfLoop {
   analysis::CompletionEdge exhausted;
   analysis::ExceptionNodeId success;
   std::optional<analysis::ExceptionNodeId> header;
+  // Present when an independently checked close can update the step method.
+  std::optional<analysis::ValueId> advance_callee;
   bool operator==(const ForOfLoop&) const = default;
 };
 // Identity/use index only, NOT a ForOfPlan or evaluation admission certificate.
@@ -52,6 +54,13 @@ struct ForOfIdentityIndex {
   std::size_t allocated_bytes = 0, peak_bytes = 0;
   std::uint64_t work = 0;
 };
+// Value/use analysis over original close facts. It can describe a mixed
+// advance before any source projection is possible. The caller verifies the
+// supplied close summary; this entry point never seals a source region.
+[[nodiscard]] std::variant<ForOfIdentityIndex, ForOfIdentityFailure> IndexOriginalForOfValues(
+    const analysis::ValueProgram&, const analysis::PhasedValueInput&,
+    const IteratorKeys&, const IteratorProtocolScan&, const CloseCompletionSummary&,
+    analysis::SemanticBudget = {});
 // Requires the original input and sealed close ownership, not scan candidates.
 // Shared SCC identities and exceptional dominance; bounded indexed work. No
 // symbols, temporary planning, control mutation or source publication occurs.

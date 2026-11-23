@@ -270,6 +270,8 @@ int main(int argc,char**argv) {
         test::Check(std::ranges::none_of(summary.regions,[](const auto& region) {
           return region.boundary && region.boundary->advance_callee;
         }));
+        const auto identity=IndexOriginalForOfValues(graph,input,keys,scan,summary);
+        test::Check(std::get<ForOfIdentityFailure>(identity).kind==ForOfIdentityError::kIdentity);
       }
       std::cout<<"verified foreign advance input\n";
       return 0;
@@ -336,6 +338,8 @@ int main(int argc,char**argv) {
     if(argc>3 && std::string_view(argv[3])=="--mixed-advance") {
       test::Check(!summary.mixed_advances.empty());
       Take<std::uint64_t>(VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,summary,{},SourceContract::kLanguageSourceV4),"mixed-advance-verify");
+      const auto identity=Take<ForOfIdentityIndex>(IndexOriginalForOfValues(graph,input,keys,scan,summary),"mixed-advance-identity");
+      const auto references=Take<std::vector<ForOfReference>>(ProveOriginalForOfReferences(graph,identity,summary),"mixed-advance-references");
       auto forged=summary;
       forged.mixed_advances.front().callee=forged.mixed_advances.front().receiver;
       const auto verified=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
@@ -358,10 +362,38 @@ int main(int argc,char**argv) {
         removed_advance=true;
       }
       test::Check(removed_advance);
+      const auto ungrounded=ProveOriginalForOfReferences(graph,identity,forged);
+      test::Check(std::get<ForOfIterationFailure>(ungrounded).kind==ForOfIterationError::kIdentity);
       const auto live_out=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
       test::Check(std::get<CloseCompletionFailure>(live_out).kind==CloseCompletionError::kCorrespondence);
       for(const auto& mixed:summary.mixed_advances) {
         test::Check(mixed.sources==AdvanceCalleeSources::kProtocolReads);
+        const auto& loop=identity.loops.at(mixed.protocol.value);
+        const ForOfMember member{mixed.protocol,ForOfRole::kAdvanceCallee};
+        test::Check(loop.advance==mixed.call.operation && loop.advance_callee==mixed.callee && loop.next==mixed.cached_next);
+        test::Check(identity.values.at(mixed.callee.value)==member &&
+            identity.values.at(loop.cached_next.value)==ForOfMember{mixed.protocol,ForOfRole::kCachedNext});
+        const auto& step=graph.ops[loop.advance.value];
+        std::optional<UseId> callee_use;
+        for(auto u=step.first_use.value;u<step.first_use.value+step.use_count;++u) {
+          if(graph.uses[u].role!=OperandRole::kCallee)continue;
+          test::Check(!callee_use && identity.uses.at(u)==member);
+          callee_use=UseId{u};
+        }
+        test::Check(callee_use.has_value());
+        const auto reaches_step=[&](const ForOfReference& reference) {
+          return reference.protocol==mixed.protocol && reference.use==*callee_use && reference.value==mixed.callee;
+        };
+        test::Check(std::ranges::any_of(references,[&](const auto& reference) {
+          return reaches_step(reference) && reference.root==loop.next;
+        }));
+        test::Check(std::ranges::any_of(references,[&](const auto& reference) {
+          return reaches_step(reference) && reference.root!=loop.next &&
+              std::ranges::any_of(summary.regions,[&](const auto& r) {
+                return r.protocol==mixed.protocol && r.read==reference.root &&
+                    r.boundary && r.boundary->advance_callee==mixed.call.before;
+              });
+        }));
         const auto resume=std::ranges::find_if(summary.regions,[&](const auto& r) {
           return r.protocol==mixed.protocol && r.boundary && r.boundary->advance_callee==mixed.call.before;
         });
