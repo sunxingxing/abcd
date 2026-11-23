@@ -636,10 +636,15 @@ class FamilyReader {
     };
     if (carried_environment || (regions && !cleanup_entry) ||
         (owner && IsGeneratorCallable(owner->Callable()))) return read_phased();
+    auto body_mode = cleanup_entry ? FunctionBodyMode::kCleanupEntry : FunctionBodyMode::kOriginal;
+    if (owner && owner->Callable() == CallableKind::kDerivedConstructor &&
+        owner->ClassContext() && !owner->ClassContext()->InstanceInitializer())
+      body_mode = FunctionBodyMode::kSelectReceiverPhase;
     auto read = ReadFunctionValues(file_, header_, index_, position, identity_,
-        InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input,
-        cleanup_entry ? FunctionBodyMode::kCleanupEntry : FunctionBodyMode::kOriginal, inherited);
+        InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input, body_mode, inherited);
     if (auto* error = std::get_if<FunctionFileFailure>(&read)) {
+      if (const auto* route = std::get_if<FunctionFileError>(error);
+          route && *route == FunctionFileError::kPhasedReceiver) return read_phased();
       if (auto* input = std::get_if<FunctionInputFailure>(error))
         if (auto* failed = std::get_if<analysis::SemanticProofFailure>(&input->cause)) {
           if (owner && failed->definite_named_tdz) {
