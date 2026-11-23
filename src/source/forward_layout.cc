@@ -79,29 +79,48 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   for(std::uint32_t n=0;n<size;++n) {
     quota.Work();if(!owner[n] && !incoming[n])throw ControlError::kCrossEntry;
   }
-  // Drain one component before the next; each arc assigns/checks its root
-  // identity once. A shared suffix across roots is a cross-entry error, never
-  // an invitation to merge activation scopes or repeat a full-graph scan.
-  std::size_t ready=0;
-  for(std::uint32_t c=0;c<entries.size();++c) {
-    quota.Work();const auto begin=ready;Require(ready<size);result.order[ready++]=entries[c];
-    for(std::size_t at=begin;at<ready;++at) {
-      quota.Work();const auto id=result.order[at];position[id.value]=static_cast<std::uint32_t>(at);
-      const auto node=graph.Node(id);
-      const auto visit = [&](ControlNodeId target) {
-        auto& assigned=owner[target.value];
-        if(assigned && *assigned!=c)throw ControlError::kCrossEntry;
-        assigned=c;
-        if(!--incoming[target.value]){Require(ready<size);result.order[ready++]=target;}
-      };
-      for(std::uint32_t i=0;i<node.arc_count;++i) {
-        quota.Work();visit(graph.Arc({node.first_arc.value+i}).target);
+  std::size_t ordered = 0;
+  {
+    std::vector<ControlNodeId> ready;
+    quota.Size(ready, size);
+    std::size_t head = 0, tail = 0;
+    // Drain each component separately. Follow a newly ready sole successor
+    // before other queued paths, so a linear execution path does not acquire
+    // synthetic lexical blocks between an initializer and its uses.
+    for (std::uint32_t c = 0; c < entries.size(); ++c) {
+      quota.Work();
+      const auto begin = ordered;
+      std::optional<ControlNodeId> next = entries[c];
+      while (next || head < tail) {
+        quota.Work();
+        const auto id = next ? *next : ready[head++];
+        next.reset();
+        Require(ordered < size);
+        position[id.value] = static_cast<std::uint32_t>(ordered);
+        result.order[ordered++] = id;
+        const auto node = graph.Node(id);
+        const auto visit = [&](ControlNodeId target, bool continuation) {
+          auto& assigned = owner[target.value];
+          if (assigned && *assigned != c) throw ControlError::kCrossEntry;
+          assigned = c;
+          if (--incoming[target.value]) return;
+          if (continuation) next = target;
+          else {
+            Require(tail < ready.size());
+            ready[tail++] = target;
+          }
+        };
+        for (std::uint32_t i = 0; i < node.arc_count; ++i) {
+          quota.Work();
+          visit(graph.Arc({node.first_arc.value + i}).target, node.arc_count == 1);
+        }
+        nested.Targets(id, [&](auto target) { visit(target, false); });
       }
-      nested.Targets(id, visit);
+      forest.components[c] = {entries[c], static_cast<std::uint32_t>(begin),
+          static_cast<std::uint32_t>(ordered - begin)};
     }
-    forest.components[c]={entries[c],static_cast<std::uint32_t>(begin),static_cast<std::uint32_t>(ready-begin)};
   }
-  if(ready!=size)throw ControlError::kCycle;
+  if (ordered != size) throw ControlError::kCycle;
   for(std::uint32_t at=0;at<size;++at) {
     quota.Work();const auto id=result.order[at];const auto node=graph.Node(id);
     const auto require_label = [&](std::uint32_t target) {
