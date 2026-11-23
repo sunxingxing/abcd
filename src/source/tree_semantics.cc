@@ -171,7 +171,10 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       std::vector<std::uint8_t> skips;
       if (!flow->for_of->exit_skips.empty()) {
         checked.Array(skips, tree.statements.size());
-        for (const auto id : flow->for_of->exit_skips) { checked.Step(); skips[id.value] = 1; }
+        for (const auto id : flow->for_of->exit_skips) {
+          checked.Step();
+          if (id) skips[id->value] = 1;
+        }
       }
       checked.Array(retained.exits,tree.statements.size());std::size_t exit_count=0;
       for(std::uint32_t s=0;s<tree.statements.size();++s){checked.Step();const auto& node=tree.statements[s];

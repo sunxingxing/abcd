@@ -53,15 +53,18 @@ struct ForOfCloseStages {
 enum class ForOfCopyPlacement : std::uint8_t {
   kOriginal, kAfterClose, kEquivalentExit, kUnreachable, kCloseSnapshot, kOnExhaustion
 };
-struct ForOfBreakCopies {
+struct ForOfTransferCopies {
   ControlId transfer;
   analysis::EdgeId edge;
-  bool operator==(const ForOfBreakCopies&) const = default;
+  // A local break falls through after its copies. A transfer across the
+  // iterator resumes the projected loop jump after the last native close.
+  std::optional<LoopTransfer> resume;
+  bool operator==(const ForOfTransferCopies&) const = default;
 };
 struct ForOfExitCopies {
   // Per iterator, ordered from the innermost continuation outwards.
   std::vector<std::uint32_t> offsets;
-  std::vector<ForOfBreakCopies> routes;
+  std::vector<ForOfTransferCopies> routes;
   std::vector<std::optional<std::uint32_t>> transfers;
   std::vector<ForOfCopyPlacement> edges;
   std::vector<std::uint32_t> exhaustion_offsets;

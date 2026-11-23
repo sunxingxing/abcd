@@ -91,3 +91,56 @@ export function lastOrFirst(input, initial, alternate, stop) {
   }
   return result;
 }
+
+export function continueWithCarriedValue(groups, rounds, ready, select, visit) {
+  let last = 0;
+  let i = 0;
+  outer: while (i < groups.length) {
+    const group = groups[i];
+    i++;
+    for (const value of group) {
+      if (select(value)) {
+        last = value;
+        continue outer;
+      }
+    }
+    visit(last);
+    if (last === rounds) break;
+  }
+  return last;
+}
+
+export function continueWithParallelCopies(values, limit, ready, select, visit) {
+  let last = 0;
+  let other = 1;
+  outer: while (ready(last)) {
+    for (const value of values) {
+      if (select(value)) {
+        const previous = last;
+        last = other;
+        other = previous + value;
+        continue outer;
+      }
+    }
+    visit(last);
+    if (last === limit) break;
+  }
+  return [last, other];
+}
+
+export function continueWithSharedDestination(values, limit, ready, select, visit) {
+  let last = 0;
+  outer: while (ready(last)) {
+    while (ready(1)) {
+      for (const value of values) {
+        const decision = select(value);
+        if (decision === 1) { last = value; continue outer; }
+        if (decision === 2) { last = 6; continue outer; }
+        if (decision === 3) { last = limit; continue outer; }
+      }
+      break;
+    }
+    if (last === limit) break;
+  }
+  return last;
+}

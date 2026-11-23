@@ -722,10 +722,18 @@ class TreeBuilder {
     std::size_t decisions = 0;
     std::size_t region_prefixes = 0;
     const auto break_scopes = iteration_ ? iteration_->exit_copies.routes.size() : 0;
+    std::size_t resumes = 0;
+    if (iteration_) for (const auto& route : iteration_->exit_copies.routes) {
+      Step();
+      resumes += route.resume.has_value();
+    }
     std::size_t exhaustion_scopes = break_scopes;
     if (iteration_) for (const auto& loop : iteration_->loops) {
       Step();
-      exhaustion_scopes += !loop.exhaustion_only;
+      const auto protocol = loop.protocol.value;
+      const auto& copies = iteration_->exit_copies;
+      exhaustion_scopes += copies.First(protocol) != copies.First(protocol + 1) ||
+          !copies.Exhaustion(protocol).empty() || !loop.exhaustion_only;
     }
     if (enumeration_) for (const auto& loop : enumeration_->loops) {
       Step(); exhaustion_scopes += loop.NeedsExhaustionScope(true);
@@ -758,6 +766,8 @@ class TreeBuilder {
     auto statements = original_statements + synthetic + forest_.edge_assignments.size();
     Require(break_scopes <= kMaxId - statements, Error::kResourceLimit);
     statements += break_scopes;
+    Require(resumes <= kMaxId - statements, Error::kResourceLimit);
+    statements += resumes;
     Require(forest_.throw_assignments.size() <= kMaxId - statements, Error::kResourceLimit);
     statements += forest_.throw_assignments.size();
     Require(forest_.close_assignments.size() <= kMaxId - statements, Error::kResourceLimit);
@@ -2377,6 +2387,11 @@ class TreeBuilder {
     if (const auto scope = exhaustion_drafts_[i]) return drafts_[*scope].statement;
     return *IterationStatement(i);
   }
+  StmtId LoopBreakTarget(LoopId loop, StmtId fallback) const {
+    if (enumeration_) if (const auto native = enumeration_->wrappers[loop.value])
+      if (const auto scope = enumeration_exhaustion_drafts_[*native]) return drafts_[*scope].statement;
+    return fallback;
+  }
   void EmitIterationLoop(std::uint32_t i, std::size_t parent, ControlId body) {
     Require(iteration_drafts_[i] && iteration_parents_[i] && IterationStatement(i),
         Error::kControl);
@@ -2403,9 +2418,19 @@ class TreeBuilder {
     const auto loop = *IterationStatement(i);
     for (auto r = first; r < end; ++r) {
       Step();
-      Append(target, Statement(BreakStmt{drafts_[outer].statement}, tree_.statements[loop.value].origin));
+      const auto origin = tree_.statements[loop.value].origin;
+      if (r == first || !exits.routes[r - 1].resume)
+        Append(target, Statement(BreakStmt{drafts_[outer].statement}, origin));
       target = r + 1 == end ? outer : break_drafts_[r + 1];
       EmitEdge(exits.routes[r].edge, target);
+      if (const auto& jump = exits.routes[r].resume) {
+        Require(loops_[jump->loop.value].has_value(), Error::kControl);
+        const auto destination = *loops_[jump->loop.value];
+        const auto resume = jump->kind == LoopTransferKind::kContinue ?
+            TreeStatement{ContinueStmt{destination}} :
+            TreeStatement{BreakStmt{LoopBreakTarget(jump->loop, destination)}};
+        Append(target, Statement(resume, origin));
+      }
     }
     tasks_.push_back({body, *iteration_drafts_[i]});
   }
@@ -2585,14 +2610,16 @@ class TreeBuilder {
       tree_.origins.emplace_back(LoopOrigin{*header});
     }
     const auto target = *loops_[transfer.loop.value];
+    if (iteration_) if (const auto route = iteration_->exit_copies.Transfer(id)) {
+      Append(draft, Statement(BreakStmt{drafts_[break_drafts_[*route]].statement}, origin));
+      return;
+    }
     switch (transfer.kind) {
       case LoopTransferKind::kBreak: {
         auto exit = target;
         if (iteration_) if (const auto native = iteration_->wrappers[transfer.loop.value])
           exit = IterationBreakTarget(*native,id);
-        if (enumeration_) if (const auto native = enumeration_->wrappers[transfer.loop.value])
-          if (const auto scope = enumeration_exhaustion_drafts_[*native]) exit = drafts_[*scope].statement;
-        Append(draft, Statement(BreakStmt{exit}, origin));
+        Append(draft, Statement(BreakStmt{LoopBreakTarget(transfer.loop, exit)}, origin));
         break;
       }
       case LoopTransferKind::kContinue: Append(draft, Statement(ContinueStmt{target}, origin)); break;

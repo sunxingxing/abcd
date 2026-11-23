@@ -124,6 +124,52 @@ function observeExitCopy(fn, keys, stopAt, failure) {
   return events;
 }
 
+function observeCloseTransfer(fn, input, selectAt, close, grouped) {
+  const events = [];
+  const marker = new RangeError('close');
+  const body = new TypeError('body');
+  const iterable = (values, id) => ({
+    [Symbol.iterator]() {
+      events.push(['iterator', id]);
+      let i = 0;
+      const iterator = {
+        next() {
+          events.push(['next', id, i]);
+          return i === values.length ? {done: true} : {value: values[i++], done: false};
+        },
+      };
+      if (close !== 'missing') Object.defineProperty(iterator, 'return', {get() {
+        events.push(['return getter', id]);
+        if (close === 'getter throws') throw marker;
+        if (close === 'null') return null;
+        return function () {
+          events.push(['return call', id, this === iterator]);
+          if (close === 'call throws') throw marker;
+          return close === 'primitive' ? 1 : {};
+        };
+      }});
+      return iterator;
+    },
+  });
+  const values = grouped ? input.map(iterable) : iterable(input.flat(), 0);
+  let turns = 0, selections = 0;
+  try {
+    const value = fn(values, 8, last => {
+      events.push(['ready', last]);
+      return turns++ < (Array.isArray(selectAt) ? 8 : 3);
+    }, value => {
+      events.push(['select', value]);
+      if (selectAt === 'throws') throw body;
+      if (Array.isArray(selectAt)) return selectAt[selections++ % selectAt.length];
+      return ++selections === selectAt || selectAt === 'always';
+    }, last => events.push(['visit', last]));
+    events.push(['return', value]);
+  } catch (error) {
+    events.push(['throw', error.name, error === marker, error === body]);
+  }
+  return events;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-enumeration-exhaustion-'));
 try {
   const source = join(directory, 'oracle.mjs');
@@ -169,6 +215,22 @@ try {
         assert.deepEqual(observeExitCopy(actual[name], ...args), observeExitCopy(expected[name], ...args),
           `O${level} ${name} ${keys} ${stopAt} ${failure}`);
         ++comparisons;
+      }
+    }
+    for (const [name, grouped, decisions] of [
+      ['continueWithCarriedValue', true, [0, 1, 2, 'always', 'throws']],
+      ['continueWithParallelCopies', false, [0, 1, 2, 'always', 'throws']],
+      ['continueWithSharedDestination', false, [[1, 2, 3], [0, 3, 0, 2], [0], 'throws']],
+    ]) {
+      for (const input of [[], [[]], [[2, 8], [3]], [[2], [], [3, 4]]]) {
+        for (const selectAt of decisions) {
+          for (const close of ['object', 'missing', 'null', 'getter throws', 'call throws', 'primitive']) {
+            const args = [input, selectAt, close, grouped];
+            assert.deepEqual(observeCloseTransfer(actual[name], ...args), observeCloseTransfer(expected[name], ...args),
+              `O${level} ${name} ${JSON.stringify(input)} ${selectAt} ${close}`);
+            ++comparisons;
+          }
+        }
       }
     }
   }

@@ -2056,6 +2056,11 @@ class FlowCheck {
       return flow_.for_of->break_scopes[*route];
     return flow_.for_of->exhaustion_scopes[i].value_or(*iteration_statements_[i]);
   }
+  StmtId LoopBreakTarget(LoopId loop, StmtId fallback) const {
+    if (enumeration_) if (const auto native = enumeration_->wrappers[loop.value])
+      return flow_.enumerations[*native].exhaustion_scope.value_or(fallback);
+    return fallback;
+  }
   void IterationLoop(std::uint32_t i, ControlId control, ControlId body,
       const BlockStmt& block, std::uint32_t& child, std::size_t& pending) {
     Require(iteration_statements_[i] && iteration_scopes_[i]==NativeActivation(block.scope) &&
@@ -2090,16 +2095,32 @@ class FlowCheck {
       for (const auto edge : exits.Exhaustion(i)) edges_->Consume(edge, *scope, copy, true);
       for (auto r = first; r < end; ++r) {
         budget_.Step();
-        Require(copy < scope->child_count, Error::kSequence);
-        const auto skip = sequences_.Child(scope->first_child + copy++);
-        const auto& skip_node = tree_.statements[skip.value];
-        const auto* jump = std::get_if<BreakStmt>(&skip_node.statement);
-        Require(jump && jump->target == next && skip_node.origin == node.origin &&
-            copy == scope->child_count, Error::kSequence);
-        flow_.for_of->exit_skips[r] = skip;
+        if (r == first || !exits.routes[r - 1].resume) {
+          Require(copy < scope->child_count, Error::kSequence);
+          const auto skip = sequences_.Child(scope->first_child + copy++);
+          const auto& skip_node = tree_.statements[skip.value];
+          const auto* jump = std::get_if<BreakStmt>(&skip_node.statement);
+          Require(jump && jump->target == next && skip_node.origin == node.origin, Error::kSequence);
+          flow_.for_of->exit_skips[r] = skip;
+        }
+        Require(copy == scope->child_count, Error::kSequence);
         scope = &sequences_.Block(r + 1 == end ? next : flow_.for_of->break_scopes[r + 1]);
         copy = 1;
         edges_->Consume(exits.routes[r].edge, *scope, copy);
+        if (const auto& jump = exits.routes[r].resume) {
+          Require(copy < scope->child_count && loops_[jump->loop.value], Error::kSequence);
+          const auto resume = sequences_.Child(scope->first_child + copy++);
+          const auto& syntax = tree_.statements[resume.value];
+          Require(syntax.origin == node.origin, Error::kPlacement);
+          if (jump->kind == LoopTransferKind::kContinue) {
+            const auto* next = std::get_if<ContinueStmt>(&syntax.statement);
+            Require(next && next->target == *loops_[jump->loop.value], Error::kControl);
+          } else {
+            const auto* next = std::get_if<BreakStmt>(&syntax.statement);
+            Require(next && next->target == LoopBreakTarget(jump->loop, *loops_[jump->loop.value]),
+                Error::kControl);
+          }
+        }
       }
       Require(copy == scope->child_count, Error::kSequence);
     } else {
@@ -2417,15 +2438,17 @@ class FlowCheck {
     const auto& transfer = std::get<LoopTransfer>(node.synthetic);
     const auto target = loops_[transfer.loop.value];
     Require(target.has_value(), Error::kControl);
-    switch (transfer.kind) {
+    const auto route = iteration_ ? iteration_->exit_copies.Transfer(id) : std::nullopt;
+    if (route) {
+      const auto* jump = std::get_if<BreakStmt>(&syntax.statement);
+      Require(jump && jump->target == flow_.for_of->break_scopes[*route], Error::kControl);
+    } else switch (transfer.kind) {
       case LoopTransferKind::kBreak: {
         const auto* jump = std::get_if<BreakStmt>(&syntax.statement);
         auto exit = *target;
         if (iteration_) if (const auto native = iteration_->wrappers[transfer.loop.value])
           exit = IterationBreakTarget(*native,id);
-        if (enumeration_) if (const auto native = enumeration_->wrappers[transfer.loop.value])
-          exit = flow_.enumerations[*native].exhaustion_scope.value_or(exit);
-        Require(jump && jump->target == exit, Error::kControl);
+        Require(jump && jump->target == LoopBreakTarget(transfer.loop, exit), Error::kControl);
         break;
       }
       case LoopTransferKind::kContinue: {
