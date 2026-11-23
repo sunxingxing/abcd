@@ -123,17 +123,21 @@ authorized. Linked specialist contracts remain binding.
      existing baseline evidence where it establishes this. Before calling
      the cause isolated, check the closest equivalent lowering or recovery
      path and record what rules out the same cause there.
-  2. **Where else could it occur?** Record the language constructs, control
-     paths, compiler lowerings, or resource conditions that could expose it.
+  2. **Where else could it occur?** Start from the violated obligation to
+     identify unreported cases in other language constructs, combinations of
+     features, control paths, compiler lowerings, or resource conditions.
+     Probe the closest plausible case outside the original record and state
+     which related cases remain unverified.
   3. **What can reuse the fix as written?** State the applicability conditions
      and cite the variants and counterexamples that establish those conditions.
      Distinguish verification at the repaired stage from end-to-end source
      verification.
   4. **Does one mechanism cover the shared cause?** Name the owning analysis
-     and how its consumers use the same result. If the common mechanism cannot
-     cover a related case yet, record the missing proof or representation and
-     a representative case for future verification. Keep that gap tracked after
-     the record is fixed.
+     and how its consumers use the same result. A new case that satisfies the
+     same proved conditions must be handled without another recovery branch.
+     If the common mechanism cannot cover a related case yet, record the
+     missing proof or representation and a representative case for future
+     verification. Keep that gap tracked after the record is fixed.
 - Keep the agreed record order. Do the review within the current repair, and
   use targeted fixtures to exercise related cases together. Carry forward any
   open questions with the evidence needed to resolve them. When handing off an
