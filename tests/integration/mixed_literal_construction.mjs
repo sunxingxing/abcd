@@ -25,8 +25,15 @@ const checkedVariants = {
     marker: mark
   });`,
 };
+const selectedCaption = 'input.missing || input.leading ? "@" + input.name + ":" + input.data?.title : input.data?.title';
+const childFields = 'font: { size: 12 }, own: input.brand ? "right" : input.secondary, align: input.align';
+const independentObject = `{ caption: ${selectedCaption}, actor: mark(0), button: { enabled: true }, style: { ${childFields} } }`;
+const independentVariants = {
+  independentReturn: `return ${independentObject};`,
+  independentConstructor: `return new sink.View(choose, ${independentObject});`,
+};
 
-function trace(run, choose, fault, early) {
+function trace(run, choose, fault, early, caption) {
   const events = [];
   const sentinel = new RangeError('sentinel');
   const first = {};
@@ -59,12 +66,26 @@ function trace(run, choose, fault, early) {
     get style() { return event('get style', choose ? first : null); },
     get weight() { return event('get weight', choose ? '' : second); },
     get family() { return event('get family', choose ? undefined : false); },
+    get missing() { return event('get missing', caption === 'short'); },
+    get leading() { return event('get leading', choose); },
+    get name() { return event('get name', 'author'); },
+    get data() { return event('get data', caption === 'absent' ? undefined : {
+      get title() { return event('get title', 'quote'); },
+    }); },
+    get brand() { return event('get brand', !choose); },
+    get secondary() { return event('get secondary', second); },
+    get align() { return event('get align', first); },
     consume(read) { events.push(['consume', read()]); },
   };
   const sink = {
     get send() { return event('get send', function (value) {
       events.push(['send receiver', this === sink]);
       return event('send', value);
+    }); },
+    get View() { return event('get View', function View(parent, props) {
+      assert.equal(new.target, View);
+      assert.equal(parent, choose);
+      return event('construct View', props);
     }); },
     fail(error) { events.push(['catch', this === sink, error === sentinel, error.name]); return error; },
   };
@@ -124,12 +145,17 @@ try {
       });
     } catch (error) { return sink.fail(error); }
   }`);
+  for (const [name, body] of Object.entries(independentVariants)) {
+    fixtures.set(name, `export function run(sink, service, choose, left, right, mark, input) { ${body} }`);
+  }
   for (const [name, source] of fixtures) {
     const checked = Object.hasOwn(checkedVariants, name);
+    const independent = Object.hasOwn(independentVariants, name);
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const api of checked || name === 'initializedField' ? [12, 24] : [12]) for (const optimization of [0, 2]) {
+    const apis = independent ? [18] : checked || name === 'initializedField' ? [12, 24] : [12];
+    for (const api of apis) for (const optimization of [0, 2]) {
       const output = join(root, `${name}-API${api}-O${optimization}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
@@ -139,13 +165,17 @@ try {
       const record = manifest.records.find(entry => entry.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/API${api}/O${optimization} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).run;
-      const faults = name === 'selectedFields' || name === 'initializedField' ?
+      const faults = independent ? [null, 'get View', 'get missing', 'get leading', 'get name', 'get data',
+        'get title', 'mark 0', 'get brand', 'get secondary', 'get align', 'construct View'] :
+        name === 'selectedFields' || name === 'initializedField' ?
         [null, 'get send', 'get size', 'get spacing', 'get style', 'get weight', 'get family', 'get wrap', 'wrap', 'send'] :
         [null, 'get send', 'left', 'right', 'mark 0', 'mark 1', 'get wrap', 'wrap', 'send'];
+      const captions = independent ? ['absent', 'present', 'short'] : [undefined];
       for (const early of checked ? [false, true] : [undefined]) for (const choose of [false, true])
+        for (const caption of captions)
         for (const fault of faults) {
-          assert.deepEqual(trace(actual, choose, fault, early), trace(expected, choose, fault, early),
-            `${name}/API${api}/O${optimization}/${early}/${choose}/${fault}`);
+          assert.deepEqual(trace(actual, choose, fault, early, caption), trace(expected, choose, fault, early, caption),
+            `${name}/API${api}/O${optimization}/${early}/${choose}/${caption}/${fault}`);
           cases++;
         }
     }
