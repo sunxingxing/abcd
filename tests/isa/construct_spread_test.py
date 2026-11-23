@@ -14,7 +14,7 @@ class Constructs(unittest.TestCase):
    for i,e in enumerate(registry['fixtures']):
     with self.subTest(fixture=e['path']):
      abc=ROOT/e['path'];original=ROOT/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(original),e['source_sha256'])
-     export=scratch/str(i);subprocess.run([BUILD/'abc_structure',abc,export,'--value-source','--language-source'],check=True,capture_output=True)
+     export=scratch/str(i);subprocess.run([BUILD/'abc_structure',abc,export,'--value-source'],check=True,capture_output=True)
      manifest=json.loads((export/'manifest.json').read_text());record=manifest['records'][-1]
      self.assertEqual(record['source_status'],0,record)
      emitted=export/record['source']

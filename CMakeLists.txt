@@ -491,6 +491,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/construct_spread_test.py)
     add_test(NAME isa_construct_spread_scale_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/construct_spread_test.py Constructs.test_scale)
+    set_tests_properties(isa_construct_spread_source_test isa_construct_spread_scale_test
+      PROPERTIES ENVIRONMENT "ABCD_ISA_BUILD=$<TARGET_FILE_DIR:abc_structure>")
     add_test(NAME isa_dynamic_import_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/dynamic_import_test.py Imports.test_sources)
     add_test(NAME isa_dynamic_import_scale_test COMMAND ${Python3_EXECUTABLE}
