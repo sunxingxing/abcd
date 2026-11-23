@@ -1263,6 +1263,7 @@ class OperandSelections {
     bool chain_entry = false;
     bool ordered = true, checked_operand = false;
     std::optional<LiteralPrefix> literal;
+    std::optional<OpId> prefix_guard;
     const auto record = [&](OpId id, UseId input, bool checked) {
       // The original corridor must visit complete earlier operands in source
       // order, before the first event owned by this selection's predicate.
@@ -1276,7 +1277,8 @@ class OperandSelections {
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       budget_.Step();
-      if (at == end) return (!literal && (!checked_operand || ordered)) || Refuse(call, CallRouteGate::kPrefixEvent);
+      if (at == end) return (!literal && !prefix_guard && (!checked_operand || ordered)) ||
+          Refuse(call, CallRouteGate::kPrefixEvent);
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
       chain_entry = false;
       const auto& block = graph_.blocks[at.value];
@@ -1325,6 +1327,9 @@ class OperandSelections {
           continue;
         }
         if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call)) return Refuse(call, CallRouteGate::kPrefixCatch, id);
+        // The proved pair has one source evaluation. Its raw guard must be
+        // visited on this same corridor, with the enclosing call's dispatch.
+        if (prefix_guard == id) { prefix_guard.reset(); continue; }
         if (const auto peer = GuardedPeer(plan_, id)) {
           const auto read = GuardedInput(plan_, id) ? id : *peer;
           const auto root = roots_[read.value];
@@ -1359,6 +1364,11 @@ class OperandSelections {
         if (kind != EvaluationKind::kRoot || !op.result ||
             (!PhaseCorridors::Expression(op.operation) && !corridors_.EmbeddableSuspension(id)) ||
             callees_[op.result->value] || count >= prefix_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+        if (GuardedInput(plan_, id)) {
+          if (prefix_guard || CheckedReadPlacement(plan_, id) != CheckedReadOwner::kRoot)
+            return Refuse(call, CallRouteGate::kPrefixEvent, id);
+          prefix_guard = GuardedPeer(plan_, id);
+        }
         prefix_[count++] = id;
       }
       if (completed_call) { at = *completed_call; continue; }

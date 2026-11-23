@@ -418,6 +418,10 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_for_of_close_state.mjs
       $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
     set_tests_properties(big_for_of_close_state_test PROPERTIES TIMEOUT 90)
+    add_test(NAME big_checked_call_prefix_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_checked_call_prefix.mjs
+      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
+    set_tests_properties(big_checked_call_prefix_test PROPERTIES TIMEOUT 90)
   endif()
   add_executable(snapshot_operands_test tests/unit/analysis/snapshot_operands_test.cc)
   target_include_directories(snapshot_operands_test PRIVATE src/analysis tests/support)

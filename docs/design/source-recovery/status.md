@@ -19170,3 +19170,31 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `exit-oracle.log` 和 `commit-records/`，以及
   `build/review/admisc-close-groups/prefix-integrator/comparison.json`。
   整包和设备验收待完成。
+
+## 调用前缀的词法读取与 TDZ 检查（2026-11-24，Codex）
+
+- 第 5,313 条 `CheckAdInH5Trigger`（8106942）完整输出。
+  `check` 的前缀现在将已配对的捕获读取和 TDZ 检查保留为一次源码
+  读取。前缀走到原始 guard 后仍要确认异常派发和暂存要求。树构建与
+  独立校验保留双方的原始对应，验证两个事件归属于同一个源码表达式。
+- 完整记录通过 API 18 O0/O2 重编译。持久 Node 测试通过 392 组对照，
+  覆盖捕获未初始化、null/undefined、成员读取及调用异常、参数 getter
+  改写成员、接收者以及异常处理顺序。API 12 beta3 / 18 的 32 份
+  O0/O2 独立探针均保持完整。13 项定向 CTest 和附加的
+  `catch_snapshot_reference_test` 通过。附加套件的两个失败在重建的
+  `6eb6cded` 基线同样出现在 `phase_reference_test.cc:191` 和
+  `phased_decision_prefix_test.cc:271`。
+- 前 5,400 条为 5,388 完整、9 仅结构、3 拒绝。最大分段 RSS 为
+  232,456,192 字节。第 317 条 `CNKUtils` 的两个默认采样率分支现在
+  把参数求值放回原 `parseFloat` 调用，两个位置表一致。640 组
+  对照核对全局读、参数 getter、缓存读写、错误和抽样顺序，结果与
+  基线一致。其余 16,160 份已有源码或位置表逐字节一致。
+- 下一条第 5,315 条 `FloatViewManager`（8108624）复现。
+  方法 8109652 的 PC 585 需要保留 PC 524 取到的成员引用，并在其后
+  求值两层 nullish 参数。该方法带前向标签，现有规则将全方法的
+  selection 设为语句放置，调用处尚缺局部表达式可用性证明。
+- 证据见 `build/review/check-ad-h5-ordered/` 的 `prefix-trace.log`、
+  `oracle.log`、`variants-checked.log`、`ctest.log`、`rebuilt-baseline/`、
+  `cnk-oracle.log`，以及
+  `build/review/admisc-close-groups/prefix-checked-call/comparison.json`。
+  整包和设备验收待完成。

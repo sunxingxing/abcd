@@ -1362,7 +1362,7 @@ class TreeBuilder {
     if (GuardedInput(evaluation_, id)) return {};
     const auto owner = CheckedReadPlacement(evaluation_, *peer);
     Require(owner.has_value(), Error::kOwnership);
-    if (owner == CheckedReadOwner::kRoot && !LiteralFieldPrefix(evaluation_, *peer))
+    if (owner == CheckedReadOwner::kRoot && !OwnedExpressionPrefix(*peer))
       return RootExpression(*peer, *expression);
     return {};
   }
