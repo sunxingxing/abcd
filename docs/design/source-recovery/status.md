@@ -17291,3 +17291,42 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `snapshot_optional_test` 未运行。证据见 `build/review/fortune-category/`
   的 `red.log`、`oracle.log`、`category-checked.log`、`final-native.log`、
   `prefix/comparison.json`、`bridge-target.log` 和 `child-keep.log`。
+
+### 第 3,068 条 FortuneTabCategoryPage 的前置选择与后续谓词求值（2026-11-23）
+
+1. **根因是否共用。** 方法 6126453 的 PC 58 选择查找键。PC 67 调用查找，
+   结果保存为谓词快照。PC 76 判断保留结果或执行默认构造。选择发现的中继
+   只查询纯谓词祖先，候选谓词索引也沿用快照发布前的根放置，二者均未识别
+   PC 67 的实际赋值归属。固定 API 12 `predicatePrefix-O0` 基线在外层成员
+   调用拒绝。简单键、预先求值的键及不经过后续测试的调用通过同一基线。
+2. **哪里还会触发。** 20 个 API 14 O0/O2 变体覆盖嵌套和并列实参、尾部实参、
+   闭包、计算成员、`||` 和 `??`。10 个原拒绝的变体变为完整，10 个原完整
+   变体的 30 份产物逐字节一致。57,600 组 Node 差分检查自定义 `.call`、
+   接收者、查找结果的真假与空值、构造次数、getter 替换及抛错身份。
+3. **哪些前提下可复用。** 前置选择的合并值须由后续谓词唯一消费，或已有
+   测试与保留值的联合证明。中继的每个活事件须归属该谓词。共享 `Domain`
+   重验原实参和选择区间，快照校验重验赋值与其它读取。独立语句中的提前读取
+   和观察仍各自执行。固定夹具及其观察对照通过 13,860 组行为验证。
+4. **是否由同一机制覆盖。** `IndexPredicateRoots` 的候选视图沿谓词快照的
+   确切赋值 occurrence，和成员引用索引采用同一求值归属。纯谓词视图保持原
+   语义。选择发现复用现有候选索引，未增加按语法、寄存器或样本匹配的分支。
+
+- 第 3,068 条完整导出，源码 102,271 字节。前 3,200 条为 3,181 条完整、
+  9 条仅结构、1 条部分恢复、9 条拒绝。只有第 3,068 条状态变化。
+  9,540 份既有完整产物中 26 份源码变化，涉及已验证条件表达式组合和临时
+  绑定命名。其余 9,514 份及 3 份部分恢复产物逐字节一致。26 份变化源码和
+  新导出记录均通过 Node 语法检查，其中 9 份只在检查副本上转换了 ArkTS
+  的 `import lazy` 语法。抽取四个变化方法的 1,120 组基线行为对照通过。
+  整应用 Ark 运行尚未验证。单批峰值进程 RSS 最大为 251,576,320 字节。
+- 17 项定向 CTest 通过 13 项。三个基线失败仍分别是快照位置、宽成员路由
+  与字面量分支断言，另一个依赖快照位置测试未运行。
+- 下一条第 3,069 条 `FortuneTabContent` 已在当前构建复现相同资源诊断，
+  方法 6132405 的树构建将 `ExpressionError::kResourceLimit` 折叠为通用
+  资源错误。表达式森林入口额度为 62,449 字节，剩余 57,041 字节时申请
+  1,059 × 56 字节失败。接下来追踪额度从记录、族到方法的传递及前序方法
+  的存活对象，确认哪些容量仍实际占用内存。
+- 证据位于 `build/review/fortune-category/` 的 `predicate-prefix-red.log`、
+  `predicate-prefix-verified/comparison.json`、`predicate-prefix-verified-oracle.log`、
+  `predicate-prefix-verified-variant-oracle.log`、`predicate-prefix-verified-native.log` 和
+  `predicate-prefix-changed-methods.log`。下一条证据位于
+  `build/review/fortune-tab-content-next/forest-target.log`。
