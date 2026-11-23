@@ -18392,3 +18392,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `loadExternalModuleWidgets`（6845133）的原始 PC 107 / 工作 PC 96
   报 `TreeObligation::kForOfRecovery`。字节码和单条导出见同目录
   `next-bytecode.jsonl` 与 `next-record/manifest.json`。
+
+## 动态导入的执行与异常边（2026-11-23，Codex）
+
+- 第 3,779 条 `CustomCardComponent`（6842659）完整导出 43,602 字节。
+  `loadExternalModuleWidgets`（6845133）的原始 PC 168 是 `dynamicimport`。
+  源码已核对导入操作及其 specifier，但操作数验证缺少本征动作映射，树阶段
+  无从核对导入失败应到达哪个迭代器关闭动作。统一动作映射发布该已验证表达式；
+  操作数求值、导入动作及 `await` 的恢复仍保留各自的执行和异常边。
+- 原样 ArkTS 通过 API 12 beta3、API 18 的 O0/O2 复编译。真实方法在依赖桩
+  下通过 210 组 Node 对照，覆盖缓存、模块加载、构建器接收者和迭代器关闭。
+  12 个配置新增 48 组对照，覆盖直接使用导入 Promise、保存后等待和直接等待，
+  以及 specifier 转换、模块拒绝和调用方异常。第一个对照在基线复现拒绝。
+  普通 await 调用和迭代器外的导入为通过的对照。13 项定向 CTest 均通过。
+- 前 3,800 条最终复扫为 3,790 完整、1 拒绝、9 仅结构。唯一变化为本条恢复；
+  11,367 份既有源码与位置表逐字节一致，最大分段 RSS 241,762,304 字节。
+  证据位于 `build/review/custom-card-import.aSw1cn/` 的
+  `final-prefix/comparison.json`、`ctest.log`、`real-oracle.log`
+  和 `import-regression-baseline.log`。全包和设备验收待完成。
+- 下一条为第 3,795 条 `ConfigUtils`（6860247），已通过记录树构建。
+  方法 `static_initializer`（6860650）在记录打印阶段报
+  `TreePrintError::kUnsupportedContext`。复查证据见同目录 `next-print.log`。

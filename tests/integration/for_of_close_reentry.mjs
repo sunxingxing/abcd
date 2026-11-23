@@ -127,6 +127,91 @@ async function checkManyIterators() {
   }
 }
 
+async function observeImports(run, fault) {
+  const marker = {};
+  const events = [];
+  const imports = [];
+  let cursor = 0;
+  const iterable = {
+    [Symbol.iterator]() {
+      assert.equal(this, iterable);
+      events.push('acquire');
+      const iterator = {
+        get next() {
+          events.push('read next');
+          return function () {
+            assert.equal(this, iterator);
+            const step = cursor++;
+            events.push(`advance ${step}`);
+            return {
+              done: step === 2,
+              value: {
+                [Symbol.toPrimitive]() {
+                  events.push(`specifier ${step}`);
+                  if (fault === 'specifier' && step === 0) throw marker;
+                  return fault === 'module' && step === 0
+                    ? 'data:text/javascript,throw new Error("module failed")'
+                    : `data:text/javascript,export default ${step + 17}`;
+                },
+              },
+            };
+          };
+        },
+        return() {
+          assert.equal(this, iterator);
+          events.push('close');
+          return {};
+        },
+      };
+      return iterator;
+    },
+  };
+  const errorValue = error => error === marker ? 'marker' : error.message;
+  let result;
+  try {
+    result = await run(iterable, value => {
+      events.push('observe');
+      if (fault === 'observer') throw marker;
+      imports.push(Promise.resolve(value).then(module => module.default, errorValue));
+    });
+  } catch (error) {
+    result = errorValue(error);
+  }
+  return {events, values: await Promise.all(imports), result};
+}
+
+async function checkImportsInsideIterators() {
+  for (const [name, body] of Object.entries({
+    importAwaited: 'observe(await import(item));',
+    importSaved: 'const pending = import(item); observe(await pending);',
+    importDirect: 'observe(import(item));',
+  })) {
+    const code = `export async function run(iterable, observe) {
+      for (const item of iterable) { ${body} }
+      return 3;
+    }`;
+    const {run: expected} = await import('data:text/javascript,' + encodeURIComponent(code));
+    const input = join(directory, name + '.js');
+    writeFileSync(input, code);
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `${name}-API${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--value-source']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const fault of [undefined, 'specifier', 'module', 'observer']) {
+        assert.deepEqual(await observeImports(actual, fault), await observeImports(expected, fault),
+          `${label}/${fault}`);
+      }
+    }
+  }
+}
+
 try {
   for (const {name, body, ark = false, outer = false} of cases) {
     const loop = `for (const x of iterable) { ${body} }`;
@@ -239,7 +324,10 @@ try {
       }
     }
   }
-  if (!disassembler) await checkManyIterators();
+  if (!disassembler) {
+    await checkManyIterators();
+    await checkImportsInsideIterators();
+  }
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

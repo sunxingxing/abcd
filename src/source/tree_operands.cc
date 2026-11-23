@@ -599,6 +599,9 @@ class OperandCheck {
         } else if constexpr (std::is_same_v<T, analysis::ValueDynamicImport>) {
           RequireMeaning(DynamicImports(tree_.identity.contract), Error::kUnsupportedOperation);
           InputAt(0, Node<DynamicImportExpr>(expression).specifier);
+          // Import has its own action and exception destination, including
+          // when an enclosing await separately owns suspension and resumption.
+          original_.operations[i].intrinsic_expression=expression;
         } else if constexpr (std::is_same_v<T, analysis::ValueArrayPattern>) {
           const auto& pattern=Node<ArrayPatternExpr>(expression);
           if(original_.iterations && original_.iterations->view.completion_ports) {
