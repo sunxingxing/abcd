@@ -240,6 +240,9 @@ class ForestBuilder {
         iteration_view_->close_stages.assignments.size() : 0;
     Require(projected <= kMaxId - copies, Error::kResourceLimit);
     copies += projected;
+    const auto step_copies = iteration_view_ ? iteration_view_->step_stages.assignment_count : 0;
+    Require(step_copies <= kMaxId - copies, Error::kResourceLimit);
+    copies += step_copies; normal_copies += step_copies;
     const auto catch_copies = evaluation_.exceptions ? evaluation_.exceptions->slots.size() : 0;
     const auto commits = evaluation_.exceptions ? evaluation_.exceptions->commits.size() : 0;
     Require(catch_copies <= kMaxId - copies, Error::kResourceLimit);

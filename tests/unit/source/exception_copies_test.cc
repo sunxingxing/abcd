@@ -1,6 +1,7 @@
 #include "../../../src/source/exception_copies.h"
 #include "../../../src/source/exception_snapshot_index.h"
 #include "../../../src/source/exception_result_stages.h"
+#include "../../../src/source/flow_read_versions.h"
 #include "../../../src/source/tree_checks.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/phased_value_import.h"
@@ -25,6 +26,43 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
+std::uint64_t SnapshotVersions(std::uint32_t distance, bool intervening_write, bool bypass) {
+  RecoveryFlow flow;
+  const FlowPoint end{distance + 2}, repeat{distance + 3};
+  constexpr FlowPoint entry{0}, earlier{1};
+  constexpr SymbolId binding{0};
+  flow.entry = entry;
+  flow.events.resize(repeat.value + 1);
+  flow.bindings.resize(1);
+  flow.bindings[0].kind = BindingKind::kCompilerTemporary;
+  flow.bindings[0].exposure = FlowBindingExposure::kPrivate;
+  flow.events[earlier.value].read = binding;
+  flow.events[end.value].read = binding;
+  const auto write = [&](FlowPoint point) {
+    flow.events[point.value].definition = FlowDefinitionId{static_cast<std::uint32_t>(flow.definitions.size())};
+    flow.definitions.push_back({point, binding, FlowDefinitionKind::kAssignment});
+  };
+  write(entry);
+  write(repeat);
+  if (intervening_write) write(FlowPoint{distance + 1});
+  const auto link = [&](FlowPoint from, FlowPoint to) {
+    const auto edge = flow.edges.size();
+    flow.edges.push_back({from, to, FlowCompletion::kNormal,
+        flow.events[to.value].incoming, flow.events[from.value].outgoing});
+    flow.events[to.value].incoming = edge;
+    flow.events[from.value].outgoing = edge;
+  };
+  for (std::uint32_t i = 0; i < repeat.value; ++i) link(FlowPoint{i}, FlowPoint{i + 1});
+  link(repeat, earlier);
+  if (bypass) link(repeat, FlowPoint{2});
+  const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
+  constexpr std::array<std::uint8_t, 1> tracked{1};
+  TreeCheckBudget budget({});
+  const FlowReadVersions versions(flow, live, tracked, budget);
+  test::Check(versions.Preserved({earlier, binding}, {end, binding}, budget) == (!intervening_write && !bypass));
+  return budget.Work();
+}
+
 void NativePhiAliasActivation() {
   enum class Flow { kSingle, kBackedge, kExceptionalReentry, kBypass };
   constexpr WorkBlockId entry{0}, anchor{1}, operation{2}, caught{3};
@@ -937,6 +975,14 @@ int main(int argc, char** argv) {
   ProjectedLoopCopies();
   CatchCarriesCurrentLoopValue();
   NativePhiAliasActivation();
+  SnapshotVersions(2, true, false);
+  SnapshotVersions(2, false, true);
+  std::uint64_t previous_version = 0;
+  for (const auto length : {200U, 201U, 400U, 800U}) {
+    const auto work = SnapshotVersions(length, false, false);
+    if (previous_version) test::Check(work < previous_version * 3);
+    previous_version = work;
+  }
   NativePhiAliasChain(3, true, true);
   std::uint64_t previous_activation = 0;
   for (const auto length : {200U, 201U, 400U, 800U}) {

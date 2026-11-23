@@ -1660,6 +1660,25 @@ class OperandCheck {
       }
     }
     RequireMeaning(covered == original_.exception_stages.size(), Error::kOperand);
+    if (flow_.for_of && !flow_.for_of->step_assignments.empty()) {
+      RequireMeaning(original_.iterations.has_value(), Error::kOperand);
+      auto& iterations = *original_.iterations;
+      const auto& plan = iterations.view.step_stages;
+      budget_.Array(iterations.step_assignments, plan.assignment_count);
+      budget_.Array(iterations.step_setup_assignments, plan.slots.size());
+      for (std::size_t i = 0; i < plan.slots.size(); ++i) {
+        budget_.Step();
+        iterations.step_setup_assignments[i] = flow_.shared_stages[plan.slots[i].setup_assignment];
+      }
+      for (const auto& edge : plan.edges) for (std::uint32_t j = 0; j < edge.count; ++j) {
+        budget_.Step(); const auto i = edge.first_assignment + j;
+        const auto at = flow_.for_of->step_assignments[i];
+        RequireMeaning(at.has_value(), Error::kOperand);
+        origin_ = tree_.expressions[at->value].origin;
+        Input(plan.slots[edge.first_slot + j].phi, Node<AssignmentExpr>(*at).value);
+        iterations.step_assignments[i] = *at;
+      }
+    }
     if (!flow_.close_assignments.empty()) {
       RequireMeaning(original_.iterations.has_value(), Error::kOperand);
       const auto& plan = original_.iterations->view.close_stages;

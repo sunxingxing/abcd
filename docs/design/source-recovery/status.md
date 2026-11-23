@@ -17918,3 +17918,28 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   和位置表逐字节一致，单进程峰值 RSS 最大为 236,208,128 字节。证据位于
   `build/review/app-market-util/` 的 `qualified-shapes.json`、`next-snapshot.log`、
   `retained-qualified-ctest.log` 与 `qualified-retained-*/comparison.json`。
+
+## 恢复循环回边上的异常快照（2026-11-23，Codex）
+
+- 同一迭代中，隐式 next、对象检查、done 与 value 的异常要求都读取已保留的
+  循环头 phi。逐条证明首次来边的取值与已有入口暂存一致，回边在原有并行复制
+  成功后保存当前值。保留每条原抛出边和对应处理器，独立源码流校验实际暂存定义
+  是否到达各隐式事件。关闭暂存与步进暂存共享值可用性和支配分析。
+- 两次暂存即使读取同一个 SSA 标识，也可能读到不同迭代的值。新增按现有活跃
+  事实构建的支配分析，每次写入或作用域重置都从新入口开始。对同一私有绑定，只有
+  先前读点支配后来的读点且暂存提交次序成立时，才能复用该值。单测覆盖重新经过
+  读点的回边、绕过该读点的回边、两次读取之间的写入及 200、201、400、800 点扩展。
+- 18 项定向 CTest 通过。迭代快照套件对 O0/O2 输出执行 1,976 次行为对照，
+  覆盖用元素和常量更新、调用后更新、多个 continue 和两个独立快照槽。旧构建
+  在可变回边样例的首次 next 拒绝，当前要求完整源码与行为结果一致。
+- 第 3,218 条的 `canStartAppByModeBlack`（6358874）通过记录级管线验证。记录
+  仍在另一方法 6358323 的 PC 95 / 边 70 失败。原始字节码的 PC 79 取得 `for…in`
+  枚举器，失败经 PC 95 重抛至外层 catch。PC 97 更新快照寄存器，PC 99 取下一键。
+  两类实现需要共同验证转发边和步进边的存储。五种有更新的 `for…in` 样例在
+  O0/O2 复现，稳定值对照的两个制品均完整导出。证据见
+  `build/review/app-market-util/` 的 `step-final-ctest.log`、`step-native-multi.log`、
+  `step-final-3201-3400/comparison.json`、`for-in-instructions.jsonl` 与
+  `enumeration-shapes.log`。
+- 前 3,400 条复扫为 3,381 完整、10 拒绝、9 仅结构。原有 10,143 份源码和
+  位置表逐字节一致。分段复扫的单进程峰值 RSS 最大为 235,274,240 字节。
+  前 3,200 条对照见 `build/review/app-market-util/step-final-prefix/comparison.json`。

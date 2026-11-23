@@ -17,6 +17,7 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
     const ForOfEmissionView* iteration)
     : graph_(graph), evaluation_(evaluation), tree_(tree), sequences_(sequences), flow_(flow),
       declared_(declared), assigned_(assigned), budget_(budget), iteration_(iteration) {
+  if (iteration_) budget.Array(flow.for_of->step_assignments, iteration_->step_stages.assignment_count);
   if (iteration_ && !iteration_->close_stages.before.empty()) {
     budget.Array(flow.close_assignments, iteration_->close_stages.assignments.size());
     budget.Array(close_staged_, iteration_->close_stages.entries.size());
@@ -58,7 +59,11 @@ TreeEdgeFlow::TreeEdgeFlow(const analysis::ValueProgram& graph,
     }
     auto& copies = flow.copies[i];
     copies.incoming = bundle.incoming;
-    if (edge && iteration_ && iteration_->exit_copies.Suppresses(*edge)) continue;
+    if (edge && iteration_ && iteration_->exit_copies.Suppresses(*edge)) {
+      if (iteration_->exit_copies.Placement(*edge) == ForOfCopyPlacement::kStepSnapshot)
+        visited_[i] = 1; // The repeated native event is covered by normal-edge saves.
+      continue;
+    }
     if (evaluation.exceptions) {
       if (const auto* stage = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[i])) {
         bool ordinary=false;
@@ -241,11 +246,35 @@ void TreeEdgeFlow::ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& 
     }
     copies.expressions[i] = expression;
   }
+  const auto step = edge && iteration_ ? iteration_->step_stages.At(*edge) : ForOfStepEdge{};
+  for (std::uint32_t j = 0; j < step.count; ++j) {
+    budget_.Step();
+    ExprId expression;
+    if (sequence) {
+      const auto* comma = std::get_if<SequenceExpr>(&tree_.expressions[(*sequence)->value].expression);
+      Require(comma, TreeFlowError::kSequence);
+      expression = comma->left; *sequence = comma->right;
+      CheckAssignment(incoming, expression, false);
+    } else expression = Assignment(incoming, block, child);
+    const auto& assignment = std::get<AssignmentExpr>(tree_.expressions[expression.value].expression);
+    const auto destination = std::get<SymbolTarget>(assignment.target).symbol;
+    const auto& slot = iteration_->step_stages.slots[step.first_slot + j];
+    const auto* source = std::get_if<SymbolExpr>(&tree_.expressions[assignment.value.value].expression);
+    Require(source, TreeFlowError::kSnapshot);
+    Bind(flow_.phis[slot.phi.value], source->symbol, TemporaryReason::kPhiJoin);
+    Bind(flow_.catch_slots[slot.slot.value], destination, TemporaryReason::kExceptionSnapshot);
+    auto& output = flow_.for_of->step_assignments[step.first_assignment + j];
+    Require(!output, TreeFlowError::kSequence);
+    output = expression;
+    flow_.definitions[expression.value] = OriginalSourceDefinition{
+        OriginalSavedDefinition{slot.phi, incoming}, destination, assignment.value};
+  }
 }
 
 void TreeEdgeFlow::Select(analysis::EdgeId incoming, analysis::ValueId expected, std::optional<SymbolId> target, ExprId value) {
   budget_.Step();
   Require(incoming.value < bundles_.size() && bundles_[incoming.value], TreeFlowError::kControl);
+  Require(!iteration_ || !iteration_->step_stages.At(incoming).count, TreeFlowError::kSequence);
   const auto id = *bundles_[incoming.value];
   const auto& bundle = evaluation_.phis->bundles[id];
   Require(!visited_[id] && bundle.expression_input &&
@@ -264,6 +293,7 @@ void TreeEdgeFlow::Select(analysis::EdgeId incoming, analysis::ValueId expected,
 }
 
 bool TreeEdgeFlow::HasCopies(analysis::EdgeId edge) const {
+  if (iteration_ && iteration_->step_stages.At(edge).count) return true;
   if (bundles_.empty() || !bundles_[edge.value]) return false;
   return !flow_.copies[*bundles_[edge.value]].expressions.empty();
 }
@@ -494,7 +524,8 @@ void TreeEdgeFlow::ProtocolOwned(const ForOfEmissionView& view) {
     budget_.Step();const auto* id=std::get_if<analysis::EdgeId>(&evaluation_.phis->bundles[b].incoming);if(!id)continue;
     const auto& edge=graph_.edges[id->value];
     if(!view.close_blocks[edge.source.value] && !view.close_blocks[edge.target.value])continue;
-    if (view.exit_copies.Placement(*id) == ForOfCopyPlacement::kAfterClose) {
+    const auto placement = view.exit_copies.Placement(*id);
+    if (placement == ForOfCopyPlacement::kAfterClose || placement == ForOfCopyPlacement::kStepSnapshot) {
       Require(visited_[b], TreeFlowError::kSequence);
       continue;
     }
@@ -525,6 +556,9 @@ void TreeEdgeFlow::Finish() {
         TreeFlowError::kSnapshot);
   }
   if (iteration_) {
+    for (const auto assignment : flow_.for_of->step_assignments) {
+      budget_.Step(); Require(assignment.has_value(), TreeFlowError::kSequence);
+    }
     const auto& stage = iteration_->close_stages;
     for (const auto unit : stage.before) {
       budget_.Step(); if (unit) Require(close_staged_[unit->value], TreeFlowError::kSequence);

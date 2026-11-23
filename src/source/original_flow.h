@@ -284,6 +284,7 @@ struct OriginalIterations {
   std::shared_ptr<const SinglePassScopes> single_pass_facts;
   std::optional<IteratorContinuationFacts> continuation_facts;
   ForOfEmissionView view;
+  std::vector<ExprId> step_assignments, step_setup_assignments;
   ForOfEvents events;
   std::vector<std::optional<OriginalCloseMember>> close_members;
   std::vector<ForOfLoop> loops;

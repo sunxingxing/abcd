@@ -55,10 +55,11 @@ class CopyExpressions {
         }
       }
       const auto first = static_cast<std::uint32_t>(forest_.edge_assignments.size());
+      const auto step = edge && iteration_ ? iteration_->step_stages.At(*edge) : ForOfStepEdge{};
       // Parallel-copy scheduling may erase every self-assignment on a loop
       // backedge. Retain its empty placement range, but do not create an orphan
       // syntax origin when no assignment expression will consume it.
-      if (bundle.schedule.steps.empty()) {
+      if (bundle.schedule.steps.empty() && !step.count) {
         Push(forest_.edges, EdgeExpressions{bundle.incoming, first, 0});
         continue;
       }
@@ -77,8 +78,13 @@ class CopyExpressions {
                   : Operand(std::get<analysis::ValueOperand>(copy.source), origin);
         Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{destination}, source}, origin));
       }
+      for (std::uint32_t j = 0; j < step.count; ++j) {
+        Step(); const auto& slot = iteration_->step_stages.slots[step.first_slot + j];
+        const auto source = Add(SymbolExpr{PhiSymbol(slot.phi)}, origin);
+        Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(slot.slot)}, source}, origin));
+      }
       Push(forest_.edges, EdgeExpressions{bundle.incoming, first,
-          static_cast<std::uint32_t>(bundle.schedule.steps.size())});
+          static_cast<std::uint32_t>(bundle.schedule.steps.size()) + step.count});
     }
     if (iteration_ && !iteration_->close_stages.before.empty()) CloseStages();
     if (evaluation_.exceptions)

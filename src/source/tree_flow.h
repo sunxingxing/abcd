@@ -44,6 +44,7 @@ using TreeForInEvents = OriginalEnumeration;
 enum class EnumerationControl : std::uint8_t { kLoop, kExhausted };
 struct ForOfTreeFlow {
   ForOfEmissionView view;
+  std::vector<std::optional<ExprId>> step_assignments;
   std::vector<StmtId> statements;
   std::vector<std::optional<StmtId>> closes;
   std::vector<std::optional<EnumerationControl>> controls;

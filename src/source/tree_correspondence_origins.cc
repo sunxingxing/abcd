@@ -153,6 +153,10 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
   for (const auto root : flow.close_assignments) {
     budget.Step(); if (root) mark_copy(*root);
   }
+  if (flow.for_of) for (const auto root : flow.for_of->step_assignments) {
+    budget.Step(); RequireMeaning(root.has_value(), Error::kOrigin);
+    mark_copy(*root);
+  }
   for (const auto& commit : flow.catch_commits) {
     budget.Step();
     for (const auto root : commit) {

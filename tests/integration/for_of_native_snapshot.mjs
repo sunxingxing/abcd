@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [structure, semantic, compiler] = process.argv.slice(2);
+const [structure, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-native-snapshot-'));
 const cases = [
   {name: 'empty', body: 'for (const item of iterable) {}'},
@@ -18,11 +18,19 @@ const cases = [
   {name: 'split-snapshot', initialize: 'let result; if (enterLoop) result = finish(); else result = visit(0);',
     body: 'visit(null); for (const item of iterable) {} result = visit(1); for (const item of iterable) {}',
     tail: 'return visit(3);'},
-  {name: 'changed-backedge', body: 'for (const item of iterable) { result = item; visit(item); }', varying: true},
-  {name: 'changed-constant', body: 'for (const item of iterable) { result = false; visit(item); }', varying: true},
-  {name: 'changed-after-call', body: 'for (const item of iterable) { visit(item); result = finish(); }', varying: true},
+  {name: 'changed-backedge', body: 'for (const item of iterable) { result = item; visit(item); }'},
+  {name: 'changed-constant', body: 'for (const item of iterable) { result = false; visit(item); }'},
+  {name: 'changed-after-call', body: 'for (const item of iterable) { visit(item); result = finish(); }'},
   {name: 'changed-on-continue',
-    body: 'for (const item of iterable) { if (visit(item)) { result = finish(); continue; } }', varying: true},
+    body: 'for (const item of iterable) { if (visit(item)) { result = finish(); continue; } }'},
+  {name: 'changed-on-separate-continues',
+    body: `for (const item of iterable) {
+      if (item === 1) { result = finish(); continue; }
+      if (enterLoop) { result = item; continue; }
+      visit(item);
+    }`},
+  {name: 'changed-two-values', observation: '[result, last]',
+    body: 'for (const item of iterable) { result = item; visit(item); last = finish(); }'},
 ];
 
 function trace(run, failure, enterLoop, length) {
@@ -66,12 +74,13 @@ function trace(run, failure, enterLoop, length) {
 
 let comparisons = 0;
 try {
-  for (const {name, body, initialize = 'let result = null;', tail = 'result = finish(); visit(result);', varying = false} of cases) {
+  for (const {name, body, initialize = 'let result = null;', tail = 'result = finish(); visit(result);',
+    observation = 'result'} of cases) {
     const code = `export function run(iterable, visit, finish, enterLoop) {
       ${initialize}
       let last = null;
       try { ${body} ${tail} }
-      catch (error) { return result; }
+      catch (error) { return ${observation}; }
       return last;
     }`;
     const expected = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
@@ -86,24 +95,12 @@ try {
       execFileSync(structure, [abc, output, '--value-source']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(entry => entry.source_status !== 2);
-      if (varying && !record.source_complete) {
-        // Lookup and acquisition share a save. The first unresolved snapshot
-        // must be at the first repeated step or later, with a real throw edge.
-        const {method, tree} = record.source_failure;
-        assert.ok(tree?.location.edge !== undefined, `${label} ${JSON.stringify(record.source_failure)}`);
-        const instructions = execFileSync(semantic, [abc, String(method), '--instructions'], {encoding: 'utf8'})
-          .trim().split('\n').map(line => JSON.parse(line));
-        const callThis0 = 0x2d; // Dynamic CALLTHIS0_IMM8_V8 in the locked ISA.
-        const step = instructions.find(row => row.opcode === callThis0);
-        assert.ok(step && tree.location.pc >= step.pc, `${label} ${JSON.stringify(tree.location)}`);
-        continue;
-      }
       assert.ok(record.source_complete, `${label} ${JSON.stringify(record.source_failure)}`);
       const {run} = await import(pathToFileURL(join(output, record.source)));
       for (const length of [0, 2])
         for (const enterLoop of [false, true])
           for (const failure of [undefined, 'acquire:1', 'next-get:1', 'next:1:0', 'next:1:1',
-            'done:1:0', 'value:1:1', 'next-get:2', 'next:2:1', 'done:2:0', 'visit:0', 'visit:1', 'visit:3', 'finish:1',
+            'next:1:2', 'done:1:0', 'done:1:1', 'value:1:1', 'next-get:2', 'next:2:1', 'done:2:0', 'visit:0', 'visit:1', 'visit:3', 'finish:1',
             'finish:2', 'visit:saved:1', 'visit:saved:2']) {
             assert.deepEqual(trace(run, failure, enterLoop, length), trace(expected, failure, enterLoop, length), label);
             ++comparisons;
