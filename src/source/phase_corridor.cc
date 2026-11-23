@@ -155,9 +155,11 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     budget.Charge(snapshots.Bytes(), snapshots.Work());
   }
   // Roots have no eligible predecessor. A closed cycle stays unindexed.
+  std::size_t effect_base = 0;
   for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
     budget.Step(); if (previous[root]) continue;
     PhasePosition pos{WorkBlockId{static_cast<std::uint32_t>(root)}};
+    pos.effect_base = effect_base;
     auto b = root;
     for (;;) {
       budget.Step();
@@ -171,6 +173,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
       pos.copies += copied[next[b]->value]; ++pos.order;
       b = graph.edges[next[b]->value].target.value;
     }
+    effect_base += pos.effects + 1;
   }
   for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i) {
     budget.Step(); exits_[graph.exceptional_exits[i].op.value] = i;
@@ -420,6 +423,9 @@ bool PhaseCorridors::CanFuse(OpId producer, OpId consumer, UseId use) const {
   const auto semantics = FuseSemantics(producer, consumer, use);
   if (!semantics) return false;
   if (*semantics) return true;
+  return BeforeInSequence(producer, consumer);
+}
+bool PhaseCorridors::BeforeInSequence(OpId producer, OpId consumer) const {
   const auto& start = positions_[graph_.ops[producer.value].block.value];
   const auto& end = positions_[graph_.ops[consumer.value].block.value];
   return start.head && start.head == end.head && start.order < end.order && start.copies == end.copies &&

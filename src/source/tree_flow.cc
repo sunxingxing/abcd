@@ -731,9 +731,9 @@ class FlowCheck {
     return op;
   }
   bool OwnedExpressionPrefix(analysis::OpId id) const {
-    // Rebuilt selection/literal certificates, not the emitter's root list,
-    // identify events checked inside their owning expression.
-    return LiteralFieldPrefix(evaluation_, id) ||
+    // The operand certificates identify events checked inside their owning
+    // expression. Their original operation placements remain available.
+    return LiteralFieldPrefix(evaluation_, id) || evaluation_.argument_prefixes.Owns(id) ||
         (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
         (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]);
   }
@@ -2275,6 +2275,7 @@ class FlowCheck {
             edges_->Stage(id, block, child);
           if (op.life != analysis::ValueLife::kLive || RetainedArrayAllocation(evaluation_, id) ||
               RetainedArrayStatement(id, block, child) ||
+              evaluation_.argument_prefixes.Owns(id) ||
               (LiteralFieldPrefix(evaluation_, id) && !std::holds_alternative<analysis::ValueBranch>(op.operation)) ||
               (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
               (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]) ||

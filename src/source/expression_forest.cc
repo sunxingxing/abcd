@@ -274,6 +274,8 @@ class ForestBuilder {
     }
     Require(evaluation_.literal_fields.prefixes.size() <= kMaxId-prefixes, Error::kResourceLimit);
     prefixes += evaluation_.literal_fields.prefixes.size();
+    Require(evaluation_.argument_prefixes.roots.size() <= kMaxId - prefixes, Error::kResourceLimit);
+    prefixes += evaluation_.argument_prefixes.roots.size();
     constexpr std::size_t kNodesPerPrefix = 2; // Optional snapshot assignment, then sequence.
     Require(prefixes <= (kMaxId - operation_nodes - copies * kNodesPerCopy) / kNodesPerPrefix, Error::kResourceLimit);
     const auto close_nodes=iteration_view_?iteration_view_->closes.size():0;
@@ -1316,7 +1318,15 @@ class ForestBuilder {
     for (std::uint32_t ordinal = prefix; ordinal < op.use_count; ++ordinal) {
       Step();
       Require(forest_.arguments.size() < forest_.arguments.capacity(), Error::kResourceLimit);
-      forest_.arguments.push_back(Use(analysis::UseId{op.first_use.value + ordinal}, origin));
+      const analysis::UseId use{op.first_use.value + ordinal};
+      auto value = Use(use, origin);
+      const auto prefixes = evaluation_.argument_prefixes.For(use);
+      for (auto it = prefixes.rbegin(); it != prefixes.rend(); ++it) {
+        Step(); const auto prefix = forest_.operations[it->value];
+        Require(prefix.has_value(), Error::kOwnership);
+        value = Add(SequenceExpr{*prefix, value}, origin);
+      }
+      forest_.arguments.push_back(value);
     }
     if (std::holds_alternative<ConstructCall>(binding))
       return Add(ConstructExpr{callee, arguments}, origin);

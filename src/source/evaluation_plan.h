@@ -60,6 +60,23 @@ struct OpEvaluation {
   std::optional<TemporaryReason> temporary;
   bool operator==(const OpEvaluation&) const = default;
 };
+// Ordered roots whose values are discarded before an exact eager argument.
+// The roots keep their original placements and have no source binding.
+struct ArgumentPrefixes {
+  struct Range { std::size_t first = 0, count = 0; };
+  std::vector<Range> operands;
+  std::vector<analysis::OpId> roots;
+  std::vector<std::optional<analysis::UseId>> owners;
+  std::span<const analysis::OpId> For(analysis::UseId use) const {
+    if (use.value >= operands.size()) return {};
+    const auto range = operands[use.value];
+    if (range.first > roots.size() || range.count > roots.size() - range.first) return {};
+    return std::span(roots).subspan(range.first, range.count);
+  }
+  bool Owns(analysis::OpId op) const {
+    return op.value < owners.size() && owners[op.value].has_value();
+  }
+};
 struct ResultSavedOperand { analysis::OpId producer; OpEvaluation placement; };
 struct ResultSavedComposition {
   std::vector<analysis::OpId> roots;
@@ -262,6 +279,7 @@ struct EvaluationPlan {
   // Original cross-block occurrences owned by the ordinary corridor forest.
   // Verification reconstructs execution coordinates and the full event order.
   std::vector<std::optional<analysis::UseId>> normal_expressions;
+  ArgumentPrefixes argument_prefixes;
   std::vector<std::optional<analysis::UseId>> phase_transports;
   std::vector<std::optional<analysis::OpId>> phase_prefixes;
   // Ascending execution roots whose final-ownership trees were composed across

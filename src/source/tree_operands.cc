@@ -1728,8 +1728,18 @@ class OperandCheck {
       std::uint32_t prefix, std::uint32_t count) {
     RequireMeaning(arguments.count == count && arguments.first <= tree_.arguments.size() &&
         count <= tree_.arguments.size() - arguments.first, Error::kOperand);
-    for (std::uint32_t i = 0; i < count; ++i)
-      Input(graph_.uses[op.first_use.value + prefix + i].operand, tree_.arguments[arguments.first + i], analysis::UseId{op.first_use.value + prefix + i});
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const analysis::UseId use{op.first_use.value + prefix + i};
+      auto value = tree_.arguments[arguments.first + i];
+      for (const auto root : evaluation_.argument_prefixes.For(use)) {
+        budget_.Step(); const auto& expression = tree_.expressions[value.value];
+        const auto* sequence = std::get_if<SequenceExpr>(&expression.expression);
+        RequireMeaning(sequence && expression.origin.value == op.origin.value &&
+            flow_.expressions[root.value] == sequence->left, Error::kOperand);
+        value = sequence->right;
+      }
+      Input(graph_.uses[use.value].operand, value, use);
+    }
   }
   void SameReceiver(analysis::ValueId a, analysis::ValueId b) {
     if (a == b) return;

@@ -5652,3 +5652,23 @@ O2's direct phi uses are exercised. The same proof applies to longer chains
 subject to work and memory limits. A predicate receiving independently selected
 operands through a longer arithmetic tree still needs a composed interval
 that attributes every operand and effect to its corresponding use.
+
+## Discarded results in an eager call operand (2026-11-24)
+
+An invocation can evaluate an expression after acquiring its member Reference
+and before consuming a separately available argument value. The ordinary and
+phased operand schedulers extend the argument interval through consecutive
+ordered roots with no observable result. The certificate names the exact
+argument occurrence and all original operations. Single-path execution and
+copy boundaries are checked by the existing corridor, and the phased scheduler
+checks the original throw dispatch and catch snapshots. A synthetic sequence
+expression executes the roots before yielding the original argument value.
+
+The forward replay checks that the argument intervals still concatenate in
+source order, each discarded root is visited once, and each emitted sequence
+element corresponds to that exact operation. An effect-clock index avoids
+walking earlier roots for every argument. Tests exercise multiple roots and
+arguments, retained values, an effectful following argument, getter replacement,
+computed references, loops, closures and suspension with a catch. The certificate
+currently covers ordinary register arguments. A discarded predicate normalized
+to branch edges needs an independent proof of equivalence at its join.

@@ -673,6 +673,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::vector<std::uint8_t> blocked_fields;
     std::vector<std::size_t> discarded_start;
     std::vector<analysis::OpId> discarded_end;
+    const auto index_discarded = [&] {
+      if (!discarded_end.empty()) return;
+      field_budget.Array(discarded_start, graph.ops.size() + 1);
+      field_budget.Array(discarded_end, graph.ops.size() + 1);
+    };
     if (flow == EvaluationFlow::kNormal && plan.literals) {
       for (const auto& object : plan.literals->objects) {
         field_budget.Step();
@@ -681,8 +686,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           field_budget.Array(field_owners, graph.ops.size());
           field_budget.Array(field_commits, graph.ops.size());
           field_budget.Array(blocked_fields, graph.ops.size());
-          field_budget.Array(discarded_start, graph.ops.size() + 1);
-          field_budget.Array(discarded_end, graph.ops.size() + 1);
+          index_discarded();
         }
         field_commits[object.allocation.value] = plan.literals->definitions[object.first + object.count - 1];
         for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
@@ -838,22 +842,18 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         // stays materialized at its original point.
         // Subtree intervals include inlined getters, so a pure parent cannot
         // carry a getter across an intervening write/call by accident.
-        for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
-          step();
-          const analysis::UseId use{op.first_use.value + ordinal - 1};
+        const auto own_operand = [&](analysis::UseId use) {
           const auto& occurrence = graph.uses[use.value];
-          if(TemplateHidden(plan,use))continue;
-          if (const auto error = CheckEvaluationUse(graph, occurrence, *shape, ordinal - 1)) return *error;
           const auto result = EvaluationProducer(graph, plan, use);
-          if (!result || visible[result->value].first != use || visible[result->value].multiple) continue;
+          if (!result || visible[result->value].first != use || visible[result->value].multiple) return;
           if (pinned[result->value] || plan.operations[result->value].kind == EvaluationKind::kPostfixUpdate ||
-              plan.operations[result->value].kind == EvaluationKind::kCellUpdate) continue;
-          if (shape->NeedsSnapshot(plan, {index}, occurrence.role)) continue;
-          if (PredicateSnapshot(graph, op, occurrence.operand)) continue;
+              plan.operations[result->value].kind == EvaluationKind::kCellUpdate) return;
+          if (shape->NeedsSnapshot(plan, {index}, occurrence.role)) return;
+          if (PredicateSnapshot(graph, op, occurrence.operand)) return;
           const auto& producer = graph.ops[result->value];
-          if (!sequence.Before(*result, {index})) continue;
+          if (!sequence.Before(*result, {index})) return;
           const auto interval = groups[result->value];
-          if (interval.count != 0 && interval.end != expected) continue;
+          if (interval.count != 0 && interval.end != expected) return;
           Require(interval.count <= expected, Error::kInvalidGraph);
           expected -= interval.count;
           effects += interval.count;
@@ -863,6 +863,49 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           Require(child.kind == EvaluationKind::kRoot, Error::kOwnership);
           child = {EvaluationKind::kInline, use, {}};
           if (producer.block != op.block) register_normal_inline(*result, use);
+        };
+        std::optional<analysis::OpId> callee;
+        if (flow == EvaluationFlow::kNormal && last_discarded && NeedsMemberReference(graph, plan, {index}))
+          callee = MemberProperty(graph, plan, {index});
+        for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
+          step();
+          const analysis::UseId use{op.first_use.value + ordinal - 1};
+          const auto& occurrence = graph.uses[use.value];
+          if (TemplateHidden(plan, use)) continue;
+          if (const auto error = CheckEvaluationUse(graph, occurrence, *shape, ordinal - 1)) return *error;
+          own_operand(use);
+          if (!callee || !expected || expected > last_discarded || !EagerCallArgument(op, occurrence)) continue;
+          const auto root = discarded_end[expected];
+          if (groups[root.value].end != expected || !groups[root.value].count ||
+              !sequence.Before(*callee, root) || !sequence.Before(root, {index})) continue;
+          auto& prefixes = plan.argument_prefixes;
+          const auto first = prefixes.roots.size();
+          while (expected && expected <= last_discarded) {
+            field_budget.Step();
+            const auto prefix = discarded_end[expected];
+            const auto interval = groups[prefix.value];
+            if (interval.end != expected || !interval.count || !sequence.Before(*callee, prefix) ||
+                !sequence.Before(prefix, {index}) || prefixes.Owns(prefix) || LiteralFieldPrefix(plan, prefix) ||
+                !NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value])) break;
+            if (prefixes.operands.empty()) {
+              field_budget.Array(prefixes.operands, graph.uses.size());
+              field_budget.Array(prefixes.owners, graph.ops.size());
+              field_budget.Admit(graph.ops.size(), sizeof(analysis::OpId));
+              prefixes.roots.reserve(graph.ops.size());
+              field_budget.Admit(prefixes.roots.capacity() - graph.ops.size(), sizeof(analysis::OpId));
+            }
+            Require(interval.count <= expected, Error::kInvalidGraph);
+            prefixes.owners[prefix.value] = use;
+            prefixes.roots.push_back(prefix);
+            expected -= interval.count;
+            effects += interval.count;
+          }
+          if (prefixes.roots.size() != first) {
+            const auto count = prefixes.roots.size() - first;
+            field_budget.Step(count);
+            std::reverse(prefixes.roots.begin() + first, prefixes.roots.end());
+            prefixes.operands[use.value] = {first, count};
+          }
         }
         if (sequence.Ordered(op)) {
           ++serial; ++effects;
@@ -872,11 +915,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
               !module_index.peers.empty() && module_index.peers[index]) { ++serial; ++effects; }
         }
         groups[index] = {effects, effects ? serial : 0};
-        if (!field_owners.empty() && effects && !field_commits[index] && NormalDiscardedExpression(op, placement)) {
+        if (flow == EvaluationFlow::kNormal && effects && (field_commits.empty() || !field_commits[index]) &&
+            NormalDiscardedExpression(op, placement)) {
           // A gap in the event clock, including a guard or environment
           // boundary, ends the discarded suffix even when no syntax is built.
           // A pure syntax parent can still own throwing operands.
           field_budget.Step();
+          index_discarded();
           Require(serial < discarded_start.size(), Error::kInvalidGraph);
           const auto start = serial - effects;
           discarded_end[serial] = {index};
@@ -1083,6 +1128,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.allocated_bytes = (plan.member_updates ? plan.member_updates->allocated_bytes : 0) +
         plan.literal_fields.objects.capacity()*sizeof(LiteralFieldObject) +
         plan.literal_fields.fields.capacity()*sizeof(LiteralFieldRange) +
+        plan.argument_prefixes.roots.capacity() * sizeof(analysis::OpId) +
+        plan.argument_prefixes.owners.capacity() * sizeof(std::optional<analysis::UseId>) +
+        plan.argument_prefixes.operands.capacity() * sizeof(ArgumentPrefixes::Range) +
         (plan.literal_fields.prefixes.capacity()+plan.literal_fields.nested.capacity())*sizeof(analysis::OpId) +
         (plan.literal_fields.prefix_fields.capacity()+plan.literal_fields.members.capacity()+plan.literal_fields.commits.capacity())*sizeof(std::optional<analysis::OpId>) +
         plan.literal_arm_inputs.capacity() *

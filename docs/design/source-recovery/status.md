@@ -18888,3 +18888,32 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据见 `build/review/conditional-predicate-values.WyZYCN/` 的
   `prefix-direct/comparison.json`、`ctest.log`、`fixture-final.log`、
   `share-oracle.log`、`scale/` 和 `next/`。全包和设备验收待完成。
+
+## 调用实参中的丢弃求值（2026-11-24，Codex）
+
+- 第 5,102 条 `MFPreviewPlayer` 完整导出。`_setAllParams` 在 PC 720 读取
+  `setParam`，PC 726–736 读取并检查 `MFNativeParamCode` 后取得参数编号，
+  PC 744–748 读取 `mUseHWDecoder` 并作布尔测试，PC 753 实际传入 PC 59
+  定义的 `0`。普通和分阶段求值沿现有事件时钟消费丢弃结果的表达式区间，并将
+  其挂在调用的真实实参上。回放校验方法读取、接收者、实参顺序和异常状态。源码
+  使用 `(this.mUseHWDecoder, 0)` 保留 getter 和原实参。
+- API 12 beta3 / 18 O0/O2 四份样例均从拒绝变为完整，各通过 768 组 Node
+  对照。覆盖多个丢弃根、不同实参顺序、计算方法名、循环、闭包、挂起和异常。
+  API 18 的 90 个普通、异步、异常、循环和闭包变体也均由拒绝转为完整。实际方法
+  通过 648 组带桩对照与 Node 语法检查，五个标识符导出别名换为等价拼写后也通过
+  两版 SDK 的 O0/O2 编译。100、200、201 和 400 个连续丢弃求值的普通和
+  异步规模探针均通过。若 O0 将未使用的逻辑非结果编成分支，仍需证明该分支的
+  汇合路径没有可观察差异。
+- 九项定向 CTest 中五项通过。`phase_reference_test` 新增的 getter 实参
+  检查通过后，仍在基线 `f04c5f6e` 的同一 `kJump` 用例中止。另两项 C++
+  断言与 70 项编译用例中的三个失败子项保持已知基线结果。
+- 前 5,200 条为 5,190 完整、9 仅结构、1 拒绝。15,567 份既有源码与位置表
+  逐字节一致，最大分段 RSS 为 244,891,648 字节。下一条 `MessageBoxList`
+  （第 5,172 条）的 `onDeleteAction` 在 PC 81 创建数组，PC 173 完成第一个
+  元素，之后可能追加项目并将数组传给 `show`。API 18 O0/O2 的最小样例已确认，
+  单独返回条件字段元素的数组可导出。相同数组在返回前发生观察、追加或覆盖时均
+  复现 `kLiteralStagedStorage`。
+- 证据见 `build/review/discarded-call-argument.aZgVqC/` 的
+  `prefix-final/comparison.json`、`fixture-final.log`、`mfpreview-final-oracle.log`、
+  `ctest.log`、`phase-reference-located.log`、`baseline-phase-reference-located.log`、
+  `scale/` 和 `next/`。全包和设备验收待完成。

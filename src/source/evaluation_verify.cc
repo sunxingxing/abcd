@@ -27,6 +27,7 @@
 #include "logical_evaluation.h"
 #include "logical_regions.h"
 #include "module_evaluation.h"
+#include "call_plan.h"
 #include "module_guards.h"
 #include "object_rest_plan.h"
 #include "phase_corridor.h"
@@ -41,6 +42,7 @@ struct EvaluationFrame {
   analysis::OpId op;
   std::uint32_t next_operand = 0;
   std::optional<analysis::OpId> literal_boundary;
+  std::size_t argument_prefix = 0;
 };
 enum class EvaluationVisit : std::uint8_t { kUnseen, kActive, kDone };
 }  // namespace
@@ -502,10 +504,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       VerifyExceptionCopyEmission(graph, plan, stages);
       admit(stages.Bytes(), 1); step(stages.Work());
     }
-    const auto expressions = VerifyPhaseExpressions(graph, plan, {bytes, work});
-    if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
-    const auto& phase_cost = std::get<PhaseEvaluationCost>(expressions);
-    admit(phase_cost.bytes, 1); step(phase_cost.work);
     // Cross-block events are not erased: the independent corridor certificate
     // proves ordered intervals and final throw owners. The forest below must
     // still visit every operation exactly once.
@@ -521,10 +519,43 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     };
     TreeCheckBudget sequence_budget({bytes, work});
     const EvaluationSequence sequence(graph, plan, sequence_budget);
+    const auto& argument_prefixes = plan.argument_prefixes;
+    if (!argument_prefixes.roots.empty()) {
+      Require(argument_prefixes.operands.size() == graph.uses.size() &&
+          argument_prefixes.owners.size() == graph.ops.size(), Error::kOwnership);
+      std::size_t count = 0;
+      for (std::size_t i = 0; i < graph.uses.size(); ++i) {
+        sequence_budget.Step(); const auto range = argument_prefixes.operands[i];
+        if (!range.count) continue;
+        Require(range.first <= argument_prefixes.roots.size() &&
+            range.count <= argument_prefixes.roots.size() - range.first, Error::kOwnership);
+        const auto& use = graph.uses[i];
+        const auto* owner = std::get_if<analysis::OpId>(&use.owner);
+        Require(owner && EagerCallArgument(graph.ops[owner->value], use), Error::kOwnership);
+        auto before = MemberProperty(graph, plan, *owner);
+        Require(before.has_value(), Error::kOwnership);
+        for (const auto prefix : argument_prefixes.For({static_cast<std::uint32_t>(i)})) {
+          sequence_budget.Step();
+          Require(prefix.value < graph.ops.size() &&
+              argument_prefixes.owners[prefix.value] == analysis::UseId{static_cast<std::uint32_t>(i)} &&
+              NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value]) &&
+              !LiteralFieldPrefix(plan, prefix) && (flow == EvaluationFlow::kPhased ||
+                  (sequence.Before(*before, prefix) && sequence.Before(prefix, *owner))), Error::kOrder);
+          before = prefix; ++count;
+        }
+      }
+      std::size_t owned = 0;
+      for (const auto& use : argument_prefixes.owners) { sequence_budget.Step(); owned += use.has_value(); }
+      Require(count == argument_prefixes.roots.size() && count == owned, Error::kOwnership);
+    } else Require(argument_prefixes.operands.empty() && argument_prefixes.owners.empty(), Error::kOwnership);
     const auto literal_prefixes = flow == EvaluationFlow::kNormal
         ? IndexNormalLiteralPrefixes(graph, plan, sequence, sequence_budget)
         : NormalLiteralReplay{};
     admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
+    const auto expressions = VerifyPhaseExpressions(graph, plan, {bytes, work});
+    if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
+    const auto& phase_cost = std::get<PhaseEvaluationCost>(expressions);
+    admit(phase_cost.bytes, 1); step(phase_cost.work);
     admit(graph.ops.size(), sizeof(EvaluationFrame));
     admit(graph.ops.size(), sizeof(EvaluationVisit));
     step(graph.ops.size()); step(graph.ops.size());
@@ -794,7 +825,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       };
       for (auto cursor = next_op; cursor < end; ++cursor) {
         step(); const auto i = sequence.operations[cursor].value;
-        if (!literal_prefixes.next.empty() && LiteralFieldPrefix(plan, {i})) continue;
+        if ((!literal_prefixes.next.empty() && LiteralFieldPrefix(plan, {i})) ||
+            (flow == EvaluationFlow::kNormal && argument_prefixes.Owns({i}))) continue;
         // The phi root moves only across inert trailing control, proved above.
         // Expanding it here checks its subtree's original effect order exactly.
         if (BeforeLogicalFusion(graph, plan, i).kind != EvaluationKind::kRoot &&
@@ -812,8 +844,17 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           const auto operands=native?1u+unsigned(native->key.has_value())+unsigned(native->rhs.has_value()):op.use_count;
           const auto keys = class_keys.ForClass(frame.op);
           if (frame.next_operand < operands) {
-            const auto ordinal=frame.next_operand++;
+            const auto ordinal=frame.next_operand;
             const analysis::UseId use_id=native?(ordinal==0?native->base:ordinal==1&&native->key?*native->key:*native->rhs):analysis::UseId{op.first_use.value+ordinal};
+            const auto prefixes = flow == EvaluationFlow::kNormal ? argument_prefixes.For(use_id) : std::span<const analysis::OpId>{};
+            if (frame.argument_prefix < prefixes.size()) {
+              const auto prefix = prefixes[frame.argument_prefix++];
+              Require(visits[prefix.value] == EvaluationVisit::kUnseen && depth < stack.size(), Error::kOwnership);
+              visits[prefix.value] = EvaluationVisit::kActive;
+              stack[depth++] = {prefix, 0, frame.literal_boundary};
+              continue;
+            }
+            frame.argument_prefix = 0; ++frame.next_operand;
             if (TemplateHidden(plan,use_id) || MemberUpdateWire(plan,use_id) || IsMemberReceiver(graph, plan, graph.uses[use_id.value]))
               continue;
             const auto result = EvaluationProducer(graph, plan, use_id);
