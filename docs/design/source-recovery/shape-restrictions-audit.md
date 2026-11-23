@@ -5633,3 +5633,22 @@ O0 can close an inner conditional at a separate phi and forward that value
 into the enclosing phi. Discovery for same-join branches cannot represent this
 layout. The normal-flow forwarding certificate provides the model for owning
 the actual outer edge use and verifying all effects between the two joins.
+
+## Completed selection values inside lazy predicates (2026-11-24)
+
+A branch arm can reach another predicate through one or more complete value
+selections. Discovery visits the original path, skips each complete selection
+only to its verified join, and follows the selected value's unique use to the
+predicate that consumes it. A completed selection may participate only once
+in a candidate arm family. The control adapter then checks the same headers
+and continuations. The effect and exception proof includes the predicates of
+nested arms in the enclosing invocation's dependency group, while independently
+owned retained roots keep their execution scope. Only an exact selection
+transport is omitted from the predicate's separate prefix roots.
+
+Tests cover distinct comparisons, three alternatives, loop iterations, a
+capturing closure, a suspended test, and a catch. Both O0 register copies and
+O2's direct phi uses are exercised. The same proof applies to longer chains
+subject to work and memory limits. A predicate receiving independently selected
+operands through a longer arithmetic tree still needs a composed interval
+that attributes every operand and effect to its corresponding use.

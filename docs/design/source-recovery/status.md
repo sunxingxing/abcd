@@ -18861,3 +18861,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `prefix-snapshot/comparison.json`、`ctest.log`、`feeds-oracle.log`、
   `bundle-oracle.log`、`refresh-oracle.log` 和 `perf-*.log`。全包和设备
   验收待完成。
+
+## 调用实参中的多层条件谓词（2026-11-24，Codex）
+
+- 第 4,952 条 `ShareVM` 完整导出。`openSharePanel` 在 PC 163 读取
+  `updatePrivateType`，PC 239 严格比较第一段可选链的结果，仅在失败路径
+  上重新读取属性并在 PC 323 宽松比较。PC 244 和 PC 328 的惰性模块读取
+  及 TDZ 检查留在各自分支，PC 354 以原接收者调用先前取得的方法。
+  条件实参复用已闭合的选择结果，保留其原始汇合和唯一的真实使用点。O0
+  的纯寄存器传送由该实参使用点拥有，回放时不会再次安排为独立求值。
+- API 12 beta3 / 18 O0/O2 的四份样例均从拒绝变为完整，各通过 1,296 组
+  Node 行为对照，覆盖三个条件、循环、闭包、宽松比较转换、替换 getter
+  和挂起异常。实际方法通过 4,275 组带桩对照。完整输出通过两版 SDK 的
+  O0/O2 编译，将 `import lazy` 改为标准导入的验证副本通过 Node 语法检查。
+- 八项定向 CTest 中五项通过，含 `big_decision_prefix_test`。两个 C++
+  断言及 69 项编译用例中的三个失败子项与基线一致。O2 规模探针从 2 层至
+  100 层均可导出，200、201 和 400 层触发 `EvaluationError::kResourceLimit`。
+  同一谓词内多个可选链值共同参与算术表达式的样例仍需更一般的操作数证明。
+- 前 5,000 条为 4,991 完整、9 仅结构，原有 14,970 份源码及位置表逐字节
+  一致。新扫描第 5,001–5,200 条为 198 完整、2 拒绝。分段最大 RSS 为
+  243,433,472 字节。按序下一个拒绝为第 5,102 条 `MFPreviewPlayer`，
+  `_setAllParams`（7912573）在 PC 720 读取 `setParam`，PC 744–748
+  执行 getter 和布尔测试，PC 753 使用先前的常量实参。保留 getter 并丢弃
+  其结果的最小样例在 O0/O2 均复现。第 5,172 条 `MessageBoxList` 的
+  `onDeleteAction` 仍有字面量求值拒绝。
+- 证据见 `build/review/conditional-predicate-values.WyZYCN/` 的
+  `prefix-direct/comparison.json`、`ctest.log`、`fixture-final.log`、
+  `share-oracle.log`、`scale/` 和 `next/`。全包和设备验收待完成。
