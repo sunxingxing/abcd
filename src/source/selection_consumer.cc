@@ -1,4 +1,5 @@
 #include "selection_consumer.h"
+#include "reference_arguments.h"
 #include "tree_checks.h"
 #include <algorithm>
 #include <bit>
@@ -45,7 +46,8 @@ bool SelectionCorridors::Follows(WorkBlockId start,WorkBlockId end) const {
 }
 
 SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const SelectionRegion& region,
-    TreeCheckBudget& budget, const SelectionRegion* logical_left, const SelectionCorridors* corridors) {
+    TreeCheckBudget& budget, const SelectionRegion* logical_left, const SelectionCorridors* corridors,
+    const EvaluationPlan* evaluation, const ReferenceArguments* references) {
   SelectionConsumer result;
   const auto* projection = logical_left && logical_left->logical ? &*logical_left->logical : nullptr;
   std::vector<analysis::OpId> predicates;
@@ -64,7 +66,8 @@ SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const Selecti
   };
   for (auto use = graph.values[region.merged.value].first_use; use; use = graph.uses[use->value].next) {
     budget.Step(); const auto& occurrence = graph.uses[use->value];
-    if (occurrence.life != ValueLife::kLive) continue;
+    if (occurrence.life != ValueLife::kLive ||
+        (evaluation && references && references->ReceiverTransport(graph, *evaluation, occurrence))) continue;
     if (logical_left && occurrence.owner == decltype(occurrence.owner){logical_left->merged}) {
       const auto* edge = occurrence.incoming ? std::get_if<EdgeId>(&*occurrence.incoming) : nullptr;
       if (result.keep || !edge || (projection && !projection->keep_consequent ? logical_left->evaluate_input : logical_left->keep_input) != *edge || occurrence.role != OperandRole::kPhiInput)

@@ -110,15 +110,22 @@ async function observeOrdinary(run, absent, fault) {
       };
     },
   };
+  const readState = () => {
+    event('state');
+    Object.defineProperty(receiver, 'send', { value() { event('replacement'); } });
+  };
   const input = {
     get prefix() { event('prefix'); return 5; },
+    get list() {
+      readState();
+      return absent === null ? items : absent === 'first' ? undefined : null;
+    },
     get key() {
       event('key');
       return { [Symbol.toPrimitive]() { event('coerce key'); return 'send'; } };
     },
     get state() {
-      event('state');
-      Object.defineProperty(receiver, 'send', { value() { event('replacement'); } });
+      readState();
       return absent === 'state' ? null : {
         get first() {
           event('first');
@@ -152,6 +159,10 @@ try {
     lateBuffered: '[0, ...(value ? items : other)]',
     lateElements: '[input.prefix, 0, ...(value ? items : other), finish()]',
     lateMapped: '[input.prefix, 0, ...(value ? items : other).map(finish), ...items]',
+    lateMember: 'receiver.send(input.prefix, ...(input.list ?? other))',
+    lateMappedMember: 'receiver.send(input.prefix, 0, ...(input.list ?? other).map(finish))',
+    lateOptionalMember: 'receiver.send(input.prefix, ...input.state?.first?.second)',
+    lateComputedMappedMember: 'receiver[input.key](input.prefix, 0, ...(input.list ?? other).map(finish), ...items)',
   };
   for (const [name, expression] of Object.entries(ordinary)) {
     const source = join(directory, `${name}.mjs`);

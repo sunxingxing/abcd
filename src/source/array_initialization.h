@@ -27,6 +27,13 @@ struct ArrayInitializationStep {
 // allocation identity, private activation, operand order and catch state.
 [[nodiscard]] std::variant<ArrayInitializationStep, ArrayInitializationError>
 IndexedArrayElement(const analysis::ValueProgram&, analysis::OpId, ArrayCursor);
+// Original value occurrence of a construction event. Array ownership and
+// cursor correspondence must be established before using it as a syntax edge.
+[[nodiscard]] std::optional<analysis::UseId> ArrayInitializationOperand(
+    const analysis::ValueProgram&, analysis::OpId);
+// Ark RuntimeStOwnByIndex defines a data property. Once the caller proves
+// a private fresh array, this valid own index has only resource failures.
+[[nodiscard]] bool PrivateArrayIndexDefinition(const analysis::ValueProgram&, analysis::OpId);
 struct ArrayInitialization {
   analysis::OpId allocation;
   std::uint32_t first, count, buffered;

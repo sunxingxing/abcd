@@ -18512,3 +18512,26 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据见 `build/review/result-data.4kUKGQ/` 的 `tight-prefix/comparison.json`、
   `ctest-publish.log`、`compiled-targeted.log`、`api18.log`、
   `risk-tight/manifest.json` 和 `reference/trace.log`。全包和设备验收待完成。
+
+## 展开实参组合中的成员引用（2026-11-23，Codex）
+
+- 第 4,076 条 `ResultData`（7106827）已完整导出 11,855 字节。
+  `mergeResultList`（7107731）的两个展开调用沿现有数组步骤及实际使用边
+  归属前置 getter、保留的值和条件选值。内层 `flatMap` 的接收者与成员基值
+  同属一次求值，只有在外层引用区间拥有其实际使用时才折叠重复传送。
+  独立校验复查成员基值、接收者、实参区间及迭代顺序。
+- 原始 `.ets` 源码通过本地 SDK 的 TypeScript 入口在 API 12 beta3 和 18
+  的 O0/O2 复编译。使用桩依赖的真实方法对照通过 414 组，覆盖空值回退、
+  `flatMap`、迭代异常、原接收者及实参期间替换方法。新增 480 组普通流对照
+  通过 API 12，API 18 重跑同一矩阵也通过。更深的“多级可选链接空值回退”
+  成员展开组合仍有独立覆盖缺口。
+- 16 项定向 CTest 通过 13 项。三项失败均在基线复现，分别为
+  `logical_reference_routes_test:93`、`logical_regions_test:767` 和
+  `call_spread_source_test:103`。
+- 前 4,200 条最终复扫为 4,187 完整、4 拒绝、9 仅结构。12,558 份既有源码
+  和位置表逐字节一致，最大分段 RSS 为 231,784,448 字节。证据见
+  `build/review/result-reference.wAbScy/` 的 `scoped-prefix/comparison.json`、
+  `ctest-publish.log`、`unit-baseline/run.log`、`real-oracle.log` 和 `api18.log`。
+- 下一条第 4,094 条 `DetailDataLoadManager`（7124704），方法
+  `resetFirstPageData`（7125629）进入树结构校验后返回 `kUnsupportedSyntax`。
+  全包和设备验收待完成。

@@ -514,10 +514,8 @@ class Construction {
       Require(count < pending.size(), Error::kOperand); pending[count++] = id;
     };
     const auto own_definition = [&](std::size_t i) {
-      const auto& op = g_.ops[i];
-      if (std::holds_alternative<ValueArraySpread>(op.operation)) own({op.first_use.value + 2}, *plan.owners[i]);
-      else if (std::holds_alternative<ValueIndexedWrite>(op.operation)) own({op.first_use.value + 1}, *plan.owners[i]);
-      else if (std::holds_alternative<ValueComputedOwnWrite>(op.operation)) own({op.first_use.value + 2}, *plan.owners[i]);
+      if (const auto operand = ArrayInitializationOperand(g_, {static_cast<std::uint32_t>(i)}))
+        own(*operand, *plan.owners[i]);
     };
     // Index candidates once. A late array adopted by an eager operand brings
     // its own definitions along, before the shared-use census. Its definitions
@@ -717,6 +715,20 @@ IndexedArrayElement(const analysis::ValueProgram& graph, analysis::OpId id,
   ++after.offset;
   return ArrayInitializationStep{id, ArrayStepKind::kElement, before, after,
                                  UseId{op.first_use.value + 1}};
+}
+std::optional<analysis::UseId> ArrayInitializationOperand(const analysis::ValueProgram& graph,
+    analysis::OpId id) {
+  using namespace analysis;
+  const auto& op = graph.ops[id.value];
+  if (std::holds_alternative<ValueIndexedWrite>(op.operation)) return UseId{op.first_use.value + 1};
+  if (std::holds_alternative<ValueArraySpread>(op.operation) ||
+      std::holds_alternative<ValueComputedOwnWrite>(op.operation)) return UseId{op.first_use.value + 2};
+  return {};
+}
+bool PrivateArrayIndexDefinition(const analysis::ValueProgram& graph, analysis::OpId id) {
+  const auto* write = std::get_if<analysis::ValueIndexedWrite>(&graph.ops[id.value].operation);
+  return write && write->index < std::numeric_limits<std::uint32_t>::max() &&
+      std::holds_alternative<ArrayInitializationStep>(IndexedArrayElement(graph, id, {{}, write->index}));
 }
 std::variant<ArrayInitializationPlan, ArrayInitializationError> BuildArrayInitializations(
     const analysis::ValueProgram& graph, SourceContract contract, ExpressionConstants constants,

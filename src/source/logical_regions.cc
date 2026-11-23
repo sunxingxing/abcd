@@ -284,7 +284,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
     budget.Step(); const auto& use = graph.uses[i];
     if (use.life != ValueLife::kLive) continue;
-    if (const auto* value = std::get_if<ValueId>(&use.operand)) {
+    if (const auto* value = std::get_if<ValueId>(&use.operand);
+        value && !references.ReceiverTransport(graph, evaluation, use)) {
       auto& used = value_uses[value->value];
       if (used.use) used.multiple = true;
       else used.use = UseId{static_cast<std::uint32_t>(i)};

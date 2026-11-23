@@ -93,7 +93,13 @@ struct Interval { std::size_t count = 0, end = 0; };
 struct ArrayIntervalStep {
   bool fits;
   std::optional<OpId> selection;
+  std::optional<std::pair<OpId, UseId>> proposed{};
+  std::optional<OpId> owned{};
 };
+bool ArrayReferenceOperand(const ValueProgram& graph, const EvaluationPlan& plan, UseId input) {
+  const auto* owner = std::get_if<OpId>(&graph.uses[input.value].owner);
+  return owner && IsArrayInitialization(plan, *owner) && ArrayInitializationOperand(graph, *owner) == input;
+}
 bool Inputs(EvaluationKind kind) {
   return kind == EvaluationKind::kRoot || kind == EvaluationKind::kInline || kind == EvaluationKind::kPredicateSnapshot ||
       kind == EvaluationKind::kLogicalLeft || kind == EvaluationKind::kLogicalValue || kind == EvaluationKind::kPhiInput;
@@ -423,12 +429,18 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   }
   }
   const ReferenceArguments references(graph, plan, budget);
+  std::vector<std::uint8_t> array_calls;
   if (const auto* arrays = ArrayInitializations(plan); arrays && !regions.empty()) {
     budget.Array(index.array_inputs, graph.ops.size());
     budget.Array(index.array_allocations, graph.ops.size());
     for (const auto& array : arrays->arrays) {
       budget.Step();
       index.array_allocations[array.allocation.value] = 1;
+      const auto owner = references.arguments[array.allocation.value];
+      if (owner && owner != ReferenceArguments::kUnowned) {
+        if (array_calls.empty()) budget.Array(array_calls, graph.ops.size());
+        array_calls[owner - 1] = 1;
+      }
     }
     for (const auto& step : arrays->steps) {
       budget.Step();
@@ -440,7 +452,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     const auto next = index.headers[region.join.value];
     const auto* logical_left = next && ((!regions[*next].consequent && regions[*next].left == region.merged) ||
         (regions[*next].logical && regions[*next].logical->value == region.merged && !regions[*next].logical->shared_owner)) ? &regions[*next] : nullptr;
-    index.consumers[region.branch.value] = FindSelectionConsumer(graph, region, budget, logical_left, &corridors);
+    index.consumers[region.branch.value] = FindSelectionConsumer(graph, region, budget, logical_left, &corridors, &plan, &references);
     auto& consumer=index.consumers[region.branch.value];
     const auto rejected_input = consumer.reason == SelectionExitReason::kProtocolRole ||
         consumer.reason == SelectionExitReason::kCrossBlock ? consumer.witness : std::nullopt;
@@ -481,6 +493,14 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
         if(count==1 && shape && !shape->NeedsSnapshot(plan, owner, use.role) && use.role!=OperandRole::kReceiver && !PredicateSnapshot(graph,graph.ops[owner.value],use.operand))
           consumer={SelectionExitKind::kUnique,SelectionExitReason::kNone,consumer.witness,{},{},{}};
       }
+    }
+    // The selected operand can be inside a nested operation (such as the
+    // base of a member call) feeding a spread. Index the enclosing argument's
+    // construction events once, even when no selection feeds a step directly.
+    if (!index.literal_events && !array_calls.empty()) {
+      const auto input = consumer.InlineUse();
+      const auto call = input ? references.ArgumentCall(graph.uses[input->value]) : std::nullopt;
+      if (call && array_calls[call->value]) index.literal_events = BuildLiteralEventView(graph, plan, budget);
     }
   }
   if(!joints.empty()) {
@@ -1112,9 +1132,10 @@ class Domain {
         witness_ = EvaluationAt(graph_, plan_, id, EvaluationObligation::kLogicalInterval);
         if (op.life != ValueLife::kLive) continue;
         if (const auto array = ArrayOwner(id)) {
-          const auto step = ArrayEvent(id, *array, serial);
+          const auto step = ArrayEvent(id, *array, serial, /*proposing=*/true);
           if (!step.fits) return false;
           selections_consumed += step.selection.has_value();
+          if (step.proposed) selected.push_back(*step.proposed);
           continue;
         }
         const bool field = object_ && definition < object_->definitions.size() && id == object_->definitions[definition];
@@ -1167,11 +1188,12 @@ class Domain {
         witness_ = EvaluationAt(graph_, plan_, id, EvaluationObligation::kLogicalInterval);
         if (op.life != ValueLife::kLive) continue;
         if (const auto array = ArrayOwner(id)) {
-          const auto step = ArrayEvent(id, *array, serial);
+          const auto step = ArrayEvent(id, *array, serial, /*proposing=*/false);
           Require(step.fits);
-          if (step.selection) {
-            Require(!consumed[step.selection->value]);
-            consumed[step.selection->value] = 1;
+          for (const auto producer : {step.selection, step.owned}) {
+            if (!producer) continue;
+            Require(!consumed[producer->value]);
+            consumed[producer->value] = 1;
           }
           continue;
         }
@@ -1244,6 +1266,10 @@ class Domain {
   }
   bool Candidate(OpId id, const OperandUse& occurrence, OpId producer, bool field) const {
     const auto& op = graph_.ops[id.value]; const auto& placement = plan_.operations[producer.value];
+    const UseId input{static_cast<std::uint32_t>(&occurrence - graph_.uses.data())};
+    if (selections_.ArrayInput(id, input) && index_.owners[id.value] && placement.kind == EvaluationKind::kRoot &&
+        (placement.temporary == TemporaryReason::kCrossRegionValue || placement.temporary == TemporaryReason::kEffectSnapshot))
+      return true;
     const auto shape = DescribeEvaluation(op.operation);
     const bool field_value = field && occurrence.role == OperandRole::kStoredValue &&
         graph_.ops[producer.value].block == op.block && placement.temporary == TemporaryReason::kEffectSnapshot;
@@ -1264,7 +1290,7 @@ class Domain {
   // prefix with each selected syntax operand at the original event boundary.
   // This also checks eager operand order relative to earlier spread steps:
   // a selected value cannot move past a previously executed iterator.
-  ArrayIntervalStep ArrayEvent(OpId id, OpId array, std::size_t& serial) {
+  ArrayIntervalStep ArrayEvent(OpId id, OpId array, std::size_t& serial, bool proposing) {
     const auto& op = graph_.ops[id.value];
     auto& prefix = intervals_[array.value];
     if (id == array) {
@@ -1282,8 +1308,27 @@ class Domain {
     const auto input = selections_.array_inputs[id.value];
     const auto producer = input ? Producer(graph_.uses[input->value]) : std::nullopt;
     const bool logical = producer && index_.branches[producer->value] == input;
+    const bool retained = producer && !logical && Inside(*producer);
+    const auto proposed = retained && proposing && Candidate(id, graph_.uses[input->value], *producer, false) ?
+        std::optional{std::pair{*producer, *input}} : std::nullopt;
+    const auto owned = retained && plan_.operations[producer->value].kind == EvaluationKind::kInline &&
+        plan_.operations[producer->value].consumer == input ? producer : std::nullopt;
+    const ArrayIntervalStep result{true, logical ? producer : std::nullopt, proposed, owned};
+    const bool consumes = logical || proposed || owned;
+    // Allocation motion can place a private data write after a selection.
+    // Its value's evaluation still belongs at the original point. Keep that
+    // interval pending until the next observable step, which must follow it
+    // without a gap. Iteration and key coercion still contribute events.
+    if (kSourceResourceFailures == ResourceFailureScope::kExcluded && PrivateArrayIndexDefinition(graph_, id)) {
+      if (!consumes) return result;
+      const auto operand = intervals_[producer->value];
+      if (!Inside(*producer) || operand.end > serial || operand.count > operand.end ||
+          (prefix.count && operand.count && prefix.end != operand.end - operand.count)) return {false, {}};
+      if (operand.count) prefix = {prefix.count + operand.count, operand.end};
+      return result;
+    }
     auto expected = serial;
-    if (logical) {
+    if (consumes) {
       const auto selected = intervals_[producer->value];
       if (!Inside(*producer) || !selected.count || selected.end != expected ||
           selected.count > expected) return {false, {}};
@@ -1293,7 +1338,7 @@ class Domain {
     const auto count = Events(op, plan_.operations[id.value]);
     serial += count;
     prefix = {prefix.count + (serial - expected), serial};
-    return {true, logical ? producer : std::nullopt};
+    return result;
   }
   void Needed(OpId id) {
     if (index_.needed[id.value]) return;
@@ -1317,7 +1362,14 @@ class Domain {
         budget_.Step(); const OpId id{range.first_op.value + j - 1}; const auto& op = graph_.ops[id.value];
         const bool field = definition && id == object_->definitions[definition - 1];
         if (field) --definition;
-        if (!index_.needed[id.value] || op.life != ValueLife::kLive) continue;
+        if (op.life != ValueLife::kLive) continue;
+        if (ArrayOwner(id)) if (const auto input = selections_.array_inputs[id.value]) {
+          const auto& use = graph_.uses[input->value];
+          const auto producer = Producer(use);
+          if (producer && Inside(*producer) && (Candidate(id, use, *producer, false) ||
+              plan_.operations[producer->value].consumer == input)) Needed(*producer);
+        }
+        if (!index_.needed[id.value]) continue;
         for (std::uint32_t k = 0; (Inputs(plan_.operations[id.value].kind) || field) && k < op.use_count; ++k) {
           budget_.Step(); const UseId use{op.first_use.value + k}; const auto& occurrence = graph_.uses[use.value];
           if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
@@ -1440,13 +1492,16 @@ struct ReferenceRouteIndex {
       const bool retained = original.kind == EvaluationKind::kRoot &&
           (original.temporary == TemporaryReason::kCrossRegionValue || field_value ||
            (linear && original.temporary == TemporaryReason::kEffectSnapshot));
-      const bool ordinary = !uses[i].multiple && (original.kind == EvaluationKind::kInline || retained);
-      if (!use || use->value >= graph.uses.size() || (!snapshot && !ordinary)) continue;
+      if (!use || use->value >= graph.uses.size()) continue;
       const auto& occurrence = graph.uses[use->value];
       const auto* owner = std::get_if<OpId>(&occurrence.owner);
+      const bool array_input = owner && index.ArrayInput(*owner, *use);
+      const bool ordinary = !uses[i].multiple && (original.kind == EvaluationKind::kInline || retained ||
+          (array_input && original.kind == EvaluationKind::kRoot && original.temporary));
+      if (!snapshot && !ordinary) continue;
       const auto shape = owner ? DescribeEvaluation(graph.ops[owner->value].operation) : std::nullopt;
-      if (!owner || !shape || occurrence.role == OperandRole::kReceiver ||
-          (!snapshot && (shape->NeedsSnapshot(plan, *owner, occurrence.role) ||
+      if (!owner || (!shape && !array_input) || occurrence.role == OperandRole::kReceiver ||
+          (!array_input && !snapshot && (shape->NeedsSnapshot(plan, *owner, occurrence.role) ||
                         PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand)))) continue;
       if (roots[i] == id && occurrence.role == OperandRole::kBase) {
         if (bases.empty()) budget.Array(bases, graph.ops.size());
@@ -1984,7 +2039,8 @@ bool CrossLogicalInline(const ValueProgram& graph, const EvaluationPlan& plan, O
         (producer.value < plan.phase_references.size() && plan.phase_references[producer.value]);
   }
   const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
-  return owner && owner->value < graph.ops.size() && graph.ops[owner->value].block != graph.ops[producer.value].block;
+  return owner && owner->value < graph.ops.size() && (graph.ops[owner->value].block != graph.ops[producer.value].block ||
+      ArrayReferenceOperand(graph, plan, *placement.consumer));
 }
 OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan& plan, std::size_t operation) {
   const auto placement = BeforeResultComposition(plan, operation);
@@ -2009,7 +2065,8 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
             selected && selected->transport_origin) return *selected->transport_origin;
   if (CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(operation)})) {
     auto temporary = TemporaryReason::kCrossRegionValue;
-    if (operation < plan.linear_reference_operands.size() && plan.linear_reference_operands[operation]) {
+    if ((operation < plan.linear_reference_operands.size() && plan.linear_reference_operands[operation]) ||
+        ArrayReferenceOperand(graph, plan, *placement.consumer)) {
       const auto* consumer = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
       if (consumer && consumer->value < graph.ops.size() && graph.ops[consumer->value].block == graph.ops[operation].block)
         temporary = TemporaryReason::kEffectSnapshot;
