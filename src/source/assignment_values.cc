@@ -12,41 +12,68 @@ constexpr std::uint32_t kExtraObservation = kStoreAndConsumerUses + 1;
 struct Observations { std::uint32_t count = 0; std::optional<UseId> store, consumer; };
 std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   std::vector<Observations> counts; budget.Array(counts, graph.values.size());
-  for (std::size_t u = 0; u < graph.uses.size(); ++u) {
-    budget.Step(); const auto& use = graph.uses[u];
-    if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
-    const auto* owner = std::get_if<OpId>(&use.owner);
-    if (owner && (graph.ops[owner->value].life != ValueLife::kLive ||
-        plan.operations[owner->value].kind == EvaluationKind::kAlias ||
-        plan.operations[owner->value].kind == EvaluationKind::kElidedPure)) continue;
-    const auto operand = ResolveEvaluationOperand(plan, use.operand);
-    const auto* value = std::get_if<ValueId>(&operand);
-    if (!value || !graph.values[value->value].domain.IsLanguage()) continue;
-    auto& item = counts[value->value]; if (item.count < kExtraObservation) ++item.count;
-    if (!owner) {
-      if (use.role == OperandRole::kPhiInput && use.incoming && std::holds_alternative<EdgeId>(*use.incoming))
+  const auto retained = budget.ActiveBytes();
+  {
+    std::vector<std::optional<OpId>> destinations;
+    if (plan.literals) for (const auto& object : plan.literals->objects) {
+      budget.Step();
+      if (object.form != LiteralForm::kExpression) continue;
+      if (destinations.empty()) budget.Array(destinations, graph.ops.size());
+      for (const auto id : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
+        budget.Step();
+        destinations[id.value] = object.allocation;
+      }
+    }
+    const auto* arrays = ArrayInitializations(plan);
+    for (std::size_t u = 0; u < graph.uses.size(); ++u) {
+      budget.Step(); const auto& use = graph.uses[u];
+      if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (owner && (graph.ops[owner->value].life != ValueLife::kLive ||
+          plan.operations[owner->value].kind == EvaluationKind::kAlias ||
+          plan.operations[owner->value].kind == EvaluationKind::kElidedPure)) continue;
+      const auto operand = ResolveEvaluationOperand(plan, use.operand);
+      const auto* value = std::get_if<ValueId>(&operand);
+      if (!value || !graph.values[value->value].domain.IsLanguage()) continue;
+      // An owned construction's destination is internal to its value. Count
+      // RHS/key uses, staged writes, and observations of other allocations.
+      if (owner && graph.ops[owner->value].first_use.value == u) {
+        const auto* origin = std::get_if<OpResult>(&graph.values[value->value].origin);
+        if (origin) {
+          const bool object_base = use.role == OperandRole::kBase && !destinations.empty() &&
+              destinations[owner->value] == origin->op;
+          const bool array_base = (use.role == OperandRole::kBase || use.role == OperandRole::kDestination) &&
+              arrays && owner->value < arrays->owners.size() && arrays->owners[owner->value] == origin->op;
+          if (object_base || array_base) continue;
+        }
+      }
+      auto& item = counts[value->value]; if (item.count < kExtraObservation) ++item.count;
+      if (!owner) {
+        if (use.role == OperandRole::kPhiInput && use.incoming && std::holds_alternative<EdgeId>(*use.incoming))
+          item.consumer = UseId{static_cast<std::uint32_t>(u)};
+        continue;
+      }
+      const auto& op = graph.ops[owner->value]; const auto shape = DescribeEvaluation(op.operation);
+      bool declaration = false;
+      if (std::holds_alternative<ValueLexicalStore>(op.operation)) {
+        const auto cell = plan.cells && owner->value < plan.cells->cells.operations.size()
+            ? plan.cells->cells.operations[owner->value] : std::nullopt;
+        declaration = !cell || (cell->value < plan.cells->deferred.size() &&
+            plan.cells->deferred[cell->value] == *owner);
+      }
+      const bool stored = !declaration && shape && shape->assignment_result == use.role && !op.result &&
+          use.purpose == ReadPurpose::kOperand;
+      if (stored) item.store = UseId{static_cast<std::uint32_t>(u)};
+      else if (shape && use.purpose == ReadPurpose::kOperand && u >= op.first_use.value &&
+          u - op.first_use.value < op.use_count &&
+          !CheckEvaluationUse(graph, use, *shape, static_cast<std::uint32_t>(u - op.first_use.value)))
+        // A stored value may feed any ordinary expression operand. Candidate
+        // identity is independent of its composition (e.g. arithmetic, a key or
+        // a call argument); fresh scheduling still proves write-before-consumer.
         item.consumer = UseId{static_cast<std::uint32_t>(u)};
-      continue;
     }
-    const auto& op = graph.ops[owner->value]; const auto shape = DescribeEvaluation(op.operation);
-    bool declaration = false;
-    if (std::holds_alternative<ValueLexicalStore>(op.operation)) {
-      const auto cell = plan.cells && owner->value < plan.cells->cells.operations.size()
-          ? plan.cells->cells.operations[owner->value] : std::nullopt;
-      declaration = !cell || (cell->value < plan.cells->deferred.size() &&
-          plan.cells->deferred[cell->value] == *owner);
-    }
-    const bool stored = !declaration && shape && shape->assignment_result == use.role && !op.result &&
-        use.purpose == ReadPurpose::kOperand;
-    if (stored) item.store = UseId{static_cast<std::uint32_t>(u)};
-    else if (shape && use.purpose == ReadPurpose::kOperand && u >= op.first_use.value &&
-        u - op.first_use.value < op.use_count &&
-        !CheckEvaluationUse(graph, use, *shape, static_cast<std::uint32_t>(u - op.first_use.value)))
-      // A stored value may feed any ordinary expression operand. Candidate
-      // identity is independent of its composition (e.g. arithmetic, a key or
-      // a call argument); fresh scheduling still proves write-before-consumer.
-      item.consumer = UseId{static_cast<std::uint32_t>(u)};
   }
+  budget.Release(budget.ActiveBytes() - retained);
   return counts;
 }
 }

@@ -5541,3 +5541,23 @@ wrapping the inner call before a later selection still needs composition in
 this proof. Existing call indexes and corridor traversal bound the added work
 to constant checks per visited nested call, with the existing use index
 providing the earlier operand lookup.
+
+## Literal construction inside an assignment value (2026-11-24)
+
+The assignment census ignores only the verified construction's destination
+occurrence for the exact allocation. A key, RHS, staged write or independent
+read of that allocation still counts. The assignment proof then requires the
+same canonical value at the store and its consumer, with successful store
+execution preceding the consumer. Object definitions are indexed once and
+array steps reuse their existing destination ownership index. The added
+checks are linear in operations, definitions and uses, with a temporary
+operation-indexed table only when there are native object definitions.
+
+An independently verified native literal interval can feed the exact RHS of
+the assignment expression. The enclosing phase composition matches its
+original events and exception state at that operand and replays the callee,
+assignment and call in source order. This also permits a checked lexical
+load as the assignment base when its original load and guard fit the same
+proof. Additional external observations still require separate materialization
+or a stronger evaluation proof. Tests cover effectful field preparation,
+named and computed setters, closure capture, iterator spread and abrupt exits.

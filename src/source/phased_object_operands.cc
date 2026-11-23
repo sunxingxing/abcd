@@ -572,6 +572,19 @@ static bool EagerArgument(const ValueProgram& graph, UseId input) {
   return shape && shape->inputs == InputEvaluation::kEager && !shape->NeedsSnapshot(use.role);
 }
 
+static bool LiteralExpressionInput(const ValueProgram& graph, const EvaluationPlan& plan, UseId input) {
+  if (EagerArgument(graph, input)) return true;
+  const auto& use = graph.uses[input.value];
+  const auto* owner = std::get_if<OpId>(&use.owner);
+  if (!owner || owner->value >= plan.assignment_consumers.size() ||
+      !plan.assignment_consumers[owner->value]) return false;
+  const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
+  // The literal feeds the assignment's RHS. The assignment itself is the
+  // producer at its consuming operand; both edges keep their original order.
+  return shape && shape->inputs == InputEvaluation::kEager && shape->assignment_result == use.role &&
+      !shape->NeedsSnapshot(plan, *owner, use.role);
+}
+
 // Reuse the complete staged-construction proof for any eager argument.
 // The expression composer must still consume that entire interval in its
 // original position relative to the callee, other arguments and invocation.
@@ -672,7 +685,7 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
         ArrayInitializations(plan)->owners[consumer->value] == allocation &&
         graph.ops[consumer->value].first_use == input) continue;
     auto& argument = arguments[allocation->value];
-    if (argument || !EagerArgument(graph, input)) blocked[allocation->value] = 1;
+    if (argument || !LiteralExpressionInput(graph, plan, input)) blocked[allocation->value] = 1;
     else argument = input;
   }
   std::vector<std::optional<OpId>> membership;
