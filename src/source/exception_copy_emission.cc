@@ -359,6 +359,15 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     for (std::uint32_t i = 0; i < owners.size(); ++i) { budget.Step(); owners[i] = OpId{i}; }
   }
   const auto snapshots = IndexExceptionSnapshots(graph, plan, budget);
+  if (uniform) for (const auto& module : plan.modules) {
+    budget.Step(); if (!module.pair.guard) continue;
+    const auto read = module.pair.read, guard = *module.pair.guard;
+    // A standalone pair can keep its original saves when raw spill names
+    // differ. VerifyModuleCatchCopies checks the state at both raw ports.
+    // A pair absorbed into another expression must share its new save point.
+    if (owners[read.value] == read && owners[guard.value] == read &&
+        snapshots[read.value] != snapshots[guard.value]) owners[guard.value] = guard;
+  }
   auto built = BuildEffectOrder(graph, budget.Remaining());
   if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
     if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;

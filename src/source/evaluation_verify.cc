@@ -495,16 +495,18 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         }
       }
 
-    admit(fusion_budget.Bytes(), 1); step(fusion_budget.Work());
+    // These independent replays borrow the same allowance. Their scratch
+    // storage dies before the next proof; only work is cumulative.
+    step(fusion_budget.Work());
     const auto module_copies = VerifyModuleCatchCopies(graph, plan, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&module_copies)) return *error;
     step(std::get<std::uint64_t>(module_copies));
-    { TreeCheckBudget numeric({bytes,work});VerifyNumericUpdates(graph,plan,numeric);admit(numeric.Bytes(),1);step(numeric.Work()); }
-    { TreeCheckBudget members({bytes,work});VerifyMemberUpdates(graph,plan,members);admit(members.Bytes(),1);step(members.Work()); }
+    { TreeCheckBudget numeric({bytes,work});VerifyNumericUpdates(graph,plan,numeric);step(numeric.Work()); }
+    { TreeCheckBudget members({bytes,work});VerifyMemberUpdates(graph,plan,members);step(members.Work()); }
     {
       TreeCheckBudget stages({bytes, work});
       VerifyExceptionCopyEmission(graph, plan, stages);
-      admit(stages.Bytes(), 1); step(stages.Work());
+      step(stages.Work());
     }
     // Cross-block events are not erased: the independent corridor certificate
     // proves ordered intervals and final throw owners. The forest below must
@@ -557,7 +559,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto expressions = VerifyPhaseExpressions(graph, plan, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
     const auto& phase_cost = std::get<PhaseEvaluationCost>(expressions);
-    admit(phase_cost.bytes, 1); step(phase_cost.work);
+    step(phase_cost.work);
     admit(graph.ops.size(), sizeof(EvaluationFrame));
     admit(graph.ops.size(), sizeof(EvaluationVisit));
     step(graph.ops.size()); step(graph.ops.size());

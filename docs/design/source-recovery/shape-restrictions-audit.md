@@ -5770,3 +5770,25 @@ The creator continues to own the charge for the retained families and the
 class task pays for its new bindings and layout. Tests count actual reads
 and compare execution with async methods, nested classes, closures and
 accessors. Retained input memory is charged through the creator's lifetime.
+
+## Effects before a composed consumer (2026-11-24)
+
+The phase predicate index still proposes prefix ownership through canonical
+uses and selection enclosures. Its order replay keeps foreign composed
+operand events at their original occurrences, even if their final expression
+root executes after the test. A retained value before such an event continues
+to use its original binding. The same dominator, availability, effect and
+catch checks govern the surviving suffix. Marking composed roots and exposing
+their occurrences adds linear work and storage to the shared index.
+
+A standalone checked module read can retain its original exception saves when
+the raw spill occurrences differ. The module catch verifier checks the
+copy-only interval and the corresponding saved values at both ports. If the
+pair joins a larger expression, every throw must still match the shared save
+at the new entry. An identical original snapshot continues to use the
+existing shared representation.
+
+Sequential replay budgets remain bounded by their live storage. Each proof
+pays its full work charge. Temporary selection and composition checks release
+their storage before the next proof. A result-save retry retains its published
+schedule and drops its proposal before replaying the full evaluation plan.
