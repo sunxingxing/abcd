@@ -108,11 +108,10 @@ class Preparation {
   }
   // A class-family free name is reserved in its real creator's subtree. Owner
   // identity is not borrowed from an unrelated class's source namespace.
-  void References(DescendantClasses& result,const FamilyPreparation& prepared) {
-    const auto& input=prepared.Input();
+  void References(DescendantClasses& result,const FileFamily& input,const FunctionContext& root) {
     for(std::size_t m=0;m<input.members.size();++m){
       Step();const auto& member=input.members[m];const auto& function=member.function;
-      const auto& context=m?*member.context:prepared.Context();
+      const auto& context=m?*member.context:root;
       const auto* phase=function.Phase();
       auto syntax=Take<ResolvedSyntax>(ResolveFunctionSyntax(file,header,index,context,
           phase?phase->OriginalBody():function.Body(),function.Graph(),input.Owner({static_cast<std::uint32_t>(m)}),left,
@@ -137,7 +136,50 @@ class Preparation {
       if(aliases) for(const auto& name:aliases->names)Reference(result,name);
     }
   }
+  void References(DescendantClasses& result,const FamilyPreparation& prepared) {
+    References(result, prepared.Input(), prepared.Context());
+  }
+  std::shared_ptr<const std::vector<std::u16string>> AmbientNames(std::span<const NameReference> references) {
+    if (references.empty()) return {};
+    // Share the reserved names through the complete nested owner subtree.
+    Admit(1, sizeof(std::vector<std::u16string>) + sizeof(std::shared_ptr<const std::vector<std::u16string>>) +
+        alignof(std::max_align_t));
+    auto names = std::make_shared<std::vector<std::u16string>>();
+    Reserve(*names, references.size());
+    for (const auto& reference : references) {
+      Step(reference.name.size() + 1);
+      Admit(reference.name.size() + 1, sizeof(char16_t));
+      names->push_back(reference.name);
+      Admit(names->back().capacity() - reference.name.size(), sizeof(char16_t));
+    }
+    const auto compare = [&](const auto& a, const auto& b) {
+      Step(std::min(a.size(), b.size()) + 1); return a.compare(b);
+    };
+    std::sort(names->begin(), names->end(), [&](const auto& a, const auto& b) { return compare(a, b) < 0; });
+    names->erase(std::unique(names->begin(), names->end(), [&](const auto& a, const auto& b) {
+      return compare(a, b) == 0;
+    }), names->end());
+    return names;
+  }
+  CreatorClassCost SharedMembers(DescendantClasses& result, ClassSelfDeferred& shared) {
+    const auto first = result.references.size();
+    for (const auto& body : shared.members.bodies) {
+      Step();
+      References(result, std::get<FamilyPreparation>(body));
+    }
+    for (const auto& root : shared.nested.roots) {
+      Step();
+      References(result, root.family, root.context);
+    }
+    if (!shared.nested.roots.empty())
+      shared.member_names = AmbientNames(std::span{result.references}.subspan(first));
+    return {initial.bytes - left.bytes, initial.work - left.work};
+  }
   void PrepareMembers(DescendantClasses& result, ClassPreparation& preparation) {
+    if (auto* shared = preparation.shared_members) {
+      SharedMembers(result, *shared);
+      return;
+    }
     bool nested_members = false;
     for (const auto& body : preparation.bodies) {
       Step();
@@ -162,25 +204,7 @@ class Preparation {
           FamilyCreationCheck::kClassNestedPreparation);
       const auto first_name = result.references.size();
       for (const auto* member : inputs.Preparations()) References(result, *member);
-      // A shared index reserves deep references in every ancestor without
-      // copying a descendant's names or scanning its graph at each depth.
-      Admit(1, sizeof(std::vector<std::u16string>) + sizeof(std::shared_ptr<const std::vector<std::u16string>>) +
-          alignof(std::max_align_t));
-      auto names = std::make_shared<std::vector<std::u16string>>();
-      Reserve(*names, result.references.size() - first_name);
-      for (const auto& reference : std::span{result.references}.subspan(first_name)) {
-        Step(reference.name.size() + 1);
-        Admit(reference.name.size() + 1, sizeof(char16_t));
-        names->push_back(reference.name);
-        Admit(names->back().capacity() - reference.name.size(), sizeof(char16_t));
-      }
-      const auto compare = [&](const auto& a, const auto& b) {
-        Step(std::min(a.size(), b.size()) + 1); return a.compare(b);
-      };
-      std::sort(names->begin(), names->end(), [&](const auto& a, const auto& b) { return compare(a, b) < 0; });
-      names->erase(std::unique(names->begin(), names->end(), [&](const auto& a, const auto& b) {
-        return compare(a, b) == 0;
-      }), names->end());
+      const auto names = AmbientNames(std::span{result.references}.subspan(first_name));
       std::vector<std::optional<FunctionOwnerId>> starts;
       Reserve(starts, direct);
       std::uint64_t extra = 0;
@@ -297,5 +321,22 @@ std::variant<CreatorClassCost,FamilyTreeFailure> FinishDescendantClasses(const c
   try{return Preparation(f,h,i,l,family,globals,recovery,budget).Finish(owner,plan,parent);}
   catch(const FamilyTreeFailure& e){return e;}catch(const std::bad_alloc&){return FamilyTreeFailure{owner,FamilyTreeError::kResourceLimit};}
   catch(const std::length_error&){return FamilyTreeFailure{owner,FamilyTreeError::kResourceLimit};}
+}
+std::variant<CreatorClassCost, FamilyTreeFailure> PrepareClassSelfMemberNames(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const abc::MethodLookup& lookup, ClassSelfDeferred& shared, const GlobalScope* globals,
+    analysis::SemanticBudget budget) {
+  if (shared.nested.roots.empty()) return CreatorClassCost{};
+  try {
+    DescendantClasses names;
+    return Preparation(file, header, index, lookup, shared.initializer_family, globals,
+        RecoveryMode::kCompleteOnly, budget).SharedMembers(names, shared);
+  } catch (const FamilyTreeFailure& error) {
+    return error;
+  } catch (const std::bad_alloc&) {
+    return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kResourceLimit};
+  } catch (const std::length_error&) {
+    return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kResourceLimit};
+  }
 }
 }

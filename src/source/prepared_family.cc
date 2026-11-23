@@ -169,8 +169,9 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     budget.Account(sizeof(FamilyPreparation), 0);
     budget.Account(root.AllocatedBytes(), root.Work());
     const auto* enclosure = destination.globals ? destination.globals->module_enclosure : nullptr;
-    const auto* modules = enclosure ? &enclosure->Context() : record_modules.context;
-    const auto module_owner = enclosure ? enclosure->Owner() : record_modules.owner;
+    const auto read_input = FamilyReadInput(destination.globals, record_modules);
+    const auto* modules = read_input.context;
+    const auto module_owner = read_input.owner;
     if (modules) {
       Require(root.Position().value < index.methods.size(), Error::kModules);
       const auto record = index.methods[root.Position().value].owner_offset;
@@ -183,8 +184,7 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, sites, root.Position(), root.Identity(),
         budget.Left(), modules, &root, module_owner, class_mode, root_modules, destination.first_owner,
         creator, class_sites, creator_storage, root_binding,
-        enclosure ? destination.globals->family_destination : FamilySourceDestination::kUnspecified,
-        SelectIteratorSurface(destination.globals));
+        read_input.destination, read_input.iterator_surface);
     if (auto* failed = std::get_if<FamilyFileFailure>(&read)) {
       if (auto* phase = std::get_if<PhasedFileFailure>(&failed->cause))
         if (auto* input = std::get_if<PhasedInputFailure>(phase)) {

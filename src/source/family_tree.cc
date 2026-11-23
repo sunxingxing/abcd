@@ -278,7 +278,7 @@ class FamilyTrees {
     const auto class_captures = [&](std::size_t i, const auto& visit) {
       if (class_plans.creators.empty() || !class_plans.creators[i]) return;
       for (const auto& task : class_plans.creators[i]->tasks)
-        if (task.preparation) for (const auto& body : task.preparation->bodies)
+        if (task.preparation) for (const auto& body : task.preparation->MemberBodies())
           if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
             if (const auto* captures = prepared->RootCapture()) visit(*captures);
     };
@@ -1669,6 +1669,15 @@ std::variant<FamilyCellCost, FamilyTreeFailure> FamilyTreeInput::BindCreator(
   auto verified=VerifyClassRootCaptureCells(file,header,index,lookup,creator,
       family_.members.front().function.Capture(),root,cells,budget,storage);
   if (const auto* error=std::get_if<CaptureCellFailure>(&verified)) return FamilyTreeFailure{{0},*error};
+  if (family_.root_modules) {
+    // The early class census can run before its creator moves into the
+    // family. Rebind the module-parent view at the verified occurrence.
+    const auto* parent = creator.Normal();
+    const auto site = creator.Site(root);
+    if (!parent || !site || *site != family_.root_modules->creation)
+      return FamilyTreeFailure{{0}, FamilyTreeError::kContext};
+    family_.root_modules.emplace(ParentModuleInput{parent->input, *site});
+  }
   const FamilyCellCost cost{cells.allocated_bytes,cells.work+std::get<std::uint64_t>(verified)};
   // An empty binding is still tied to the actual creator; the final enclosure
   // and write verifier must inspect it, not infer closedness from missing reads.

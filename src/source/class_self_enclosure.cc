@@ -79,13 +79,36 @@ std::vector<ClassSelfFamilyInput> Families(const ClassSelfDeferred& p,
   return result;
 }
 
-DescendantClasses PlaceInitializerClasses(ClassSelfDeferred& p,
-    std::span<const ClassSelfFamilyInput> families, FunctionOwnerId first, Quota& q) {
+DescendantClasses PlaceClassSelfFamilies(ClassSelfDeferred& p,
+    std::span<const ClassSelfFamilyInput> families, FunctionOwnerId initializer_start,
+    std::optional<FunctionOwnerId> member_start, Quota& q) {
   std::vector<std::optional<FunctionOwnerId>> starts;
   const auto direct = p.members.bodies.size() + 1;
   q.Reserve(starts, direct);
   starts.resize(direct);
-  starts.front() = first;
+  starts.front() = initializer_start;
+  if (member_start) {
+    auto next = std::uint64_t{member_start->value};
+    for (std::size_t i = 1; i < direct; ++i) {
+      q.Step();
+      q.Require(next <= UINT32_MAX && i < families.size() &&
+          (p.nested.owner_counts.empty() || i < p.nested.owner_counts.size()), Error::kScope);
+      starts[i] = FunctionOwnerId{static_cast<std::uint32_t>(next)};
+      next += p.Owners(i, families[i].family.members.size());
+    }
+    q.Require(next == initializer_start.value, Error::kScope);
+  }
+  if (p.nested.owner_counts.empty()) {
+    for (std::size_t i = 1; i < direct && member_start; ++i) {
+      auto& member = std::get<FamilyPreparation>(p.members.bodies[i - 1]);
+      DescendantClasses empty;
+      empty.owner_end = std::uint64_t{starts[i]->value} + member.MemberCount();
+      const auto cost = q.Take<FamilyCellCost>(member.PlaceClassOwners(*starts[i], std::move(empty), {}, q.left),
+          Error::kScope);
+      q.Admit(cost.allocated_bytes); q.Step(cost.work);
+    }
+    return {};
+  }
   std::vector<std::uint8_t> inner;
   q.Reserve(inner, families.size());
   inner.resize(families.size());
@@ -94,7 +117,15 @@ DescendantClasses PlaceInitializerClasses(ClassSelfDeferred& p,
     if (requirement.kind == ClassSelfRequirementKind::kClassInner)
       inner[requirement.owner.family] = 1;
   }
-  auto placements = PlaceNestedClassOwners(families, p.nested, starts, inner, q.left, q.failure);
+  auto placements = PlaceNestedClassOwners(families, p.nested, starts, inner, q.left, q.failure, p.member_names);
+  for (std::size_t i = 1; i < direct && member_start; ++i) {
+    auto& placed = placements[i];
+    q.Require(placed.first && placed.next == placed.classes.owner_end, Error::kScope);
+    auto& member = std::get<FamilyPreparation>(p.members.bodies[i - 1]);
+    const auto cost = q.Take<FamilyCellCost>(
+        member.PlaceClassOwners(*placed.first, std::move(placed.classes), {}, q.left), Error::kScope);
+    q.Admit(cost.allocated_bytes); q.Step(cost.work);
+  }
   auto& root = placements.front();
   q.Require(root.next == root.classes.owner_end, Error::kScope);
   return std::move(root.classes);
@@ -360,7 +391,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     ClassSelfDeferred& p, ClassTree& layout, FunctionOwnerId syntax_owner,
     CaptureTree parent, const CaptureStorage* storage,
     analysis::SemanticBudget budget, const ModuleEnclosure* module_enclosure,
-    const GlobalScope* globals) {
+    const GlobalScope* globals, std::optional<FunctionOwnerId> member_start) {
   auto result = p.diagnostic;
   Quota q(p, budget);
   q.failure.projection.reset();
@@ -564,6 +595,11 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     auto semantics = verify(tree);
     q.Admit(semantics.allocated_bytes);
     q.Step(semantics.work);
+    std::optional<DescendantClasses> nested;
+    if (member_start || p.InitializerOwners() > count) {
+      auto placed = PlaceClassSelfFamilies(p, families, syntax_owner, member_start, q);
+      if (p.InitializerOwners() > count) nested.emplace(std::move(placed));
+    }
     if (p.InitializerOwners() == 1) {
       p.flow.emplace(std::move(semantics.flow));
     } else {
@@ -571,9 +607,6 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
       // witnesses and module parent at the verified initialization occurrence.
       const ClassInitializerFamilyRoot root{*tree.class_scope, creator, p.context, layout.name};
       const auto record = p.initializer_family.members.front().function.Record();
-      std::optional<DescendantClasses> nested;
-      if (p.InitializerOwners() > count)
-        nested.emplace(PlaceInitializerClasses(p, families, syntax_owner, q));
       auto built = BuildClassInitializerFamilyTrees(f, h, i, p.initializer_family,
           FamilyMember{std::move(tree), std::move(semantics.flow), {}, {}, {}, record}, root,
           q.left, module_enclosure ? &module_enclosure->Context() : nullptr,

@@ -22,5 +22,8 @@ struct DescendantClasses {
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const FileFamily&, FamilyId, CreatorClasses&,
     const GlobalScope*, const CaptureTree&, RecoveryMode, analysis::SemanticBudget = {});
+[[nodiscard]] std::variant<CreatorClassCost, FamilyTreeFailure> PrepareClassSelfMemberNames(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    const abc::MethodLookup&, ClassSelfDeferred&, const GlobalScope*, analysis::SemanticBudget);
 }
 #endif

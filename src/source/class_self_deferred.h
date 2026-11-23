@@ -37,9 +37,13 @@ struct ClassSelfDeferred {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   std::optional<ConstructedFamily> family;
+  FamilyModuleInput read_input;
+  std::shared_ptr<const std::vector<std::u16string>> member_names;
+  std::uint64_t Owners(std::size_t family, std::size_t own) const {
+    return nested.owner_counts.empty() ? own : nested.owner_counts[family];
+  }
   std::uint64_t InitializerOwners() const {
-    return nested.owner_counts.empty() ? initializer_family.members.size()
-                                        : nested.owner_counts.front();
+    return Owners(0, initializer_family.members.size());
   }
 };
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
@@ -64,6 +68,6 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     const analysis::ClassMethodSites&, ClassCreator, ClassSelfDeferred&,
     ClassTree&, FunctionOwnerId, CaptureTree, const CaptureStorage*,
     analysis::SemanticBudget = {}, const ModuleEnclosure* = nullptr,
-    const GlobalScope* = nullptr);
+    const GlobalScope* = nullptr, std::optional<FunctionOwnerId> member_start = {});
 }  // namespace abcd::source
 #endif
