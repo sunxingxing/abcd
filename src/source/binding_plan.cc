@@ -249,7 +249,9 @@ std::variant<BindingPlan, BindingError> BuildBindings(
         continue;
       }
       if (const auto* caught = std::get_if<CatchDefinition>(&value.origin)) {
-        if (flow != EvaluationFlow::kPhased || !value.domain.IsLanguage() ||
+        // An unread accumulator still identifies the Catch scope. Only a
+        // live source read requires this VM payload to have a language domain.
+        if (flow != EvaluationFlow::kPhased || (value.first_use && !value.domain.IsLanguage()) ||
             caught->block.value >= graph.phases.size() ||
             graph.phases[caught->block.value].phase != ExceptionPhase::kCatch) return Error::kDefinition;
         const SymbolId symbol{static_cast<std::uint32_t>(plan.symbols.size())};

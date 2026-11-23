@@ -19142,3 +19142,31 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `group-probes-verified.log`、`verified/` 和 `commit-records/`，以及
   `build/review/ad-spm-track-ordered/` 的 `catch.log`、`unread-catch/` 和
   `iterator.log`。
+
+## Catch 作用域和关闭旁路的退出复制（2026-11-24，Codex）
+
+- 第 5,271 条 `AdSpmTrackIntegrator`（8073008）完整输出。
+  `matchSubKeys` 的本地 Catch 阶段固定异常处理器作用域。它的累加器没有
+  读取者，绑定计划按实际读取决定是否需要语言值域证明。
+  `findAdBizId` 的经证明关闭旁路和正常关闭共享原边 525。出口复制统一
+  核对目标和有序平行复制，关闭副作用和异常优先级由原有完成证明校验。
+- 完整记录通过 API 18 O0/O2 重编译。原字节码的 `return` 属性读取和调用
+  都进入内部关闭处理器，重抛与对象校验都进入解析 catch。重新解码 O0/O2
+  两份产物确认相同派发关系。持久 Node 用例覆盖两个方法的跳过、解析异常
+  后继续、命中后退出及缺失、null 和可调用的 `return`。
+- API 12 beta3 / 18 O0/O2 的 16 个独立探针中，普通 break、return
+  和标签 break 共 12 个由拒绝变为完整，1,800 组 Node 行为对照通过。
+  跨迭代器的标签 continue 四个配置保持拒绝。16 项定向 CTest 通过。
+- 前 5,400 条为 5,387 完整、9 仅结构、4 拒绝，最大分段 RSS
+  240,746,496 字节。相对 `4700453a`，已有完整记录的源码和位置表
+  逐字节一致，`AdSpmTrackIntegrator` 转为完整。
+- 下一条第 5,313 条 `CheckAdInH5Trigger`（8106942）已复现。
+  `check`（8107508）先在 PC 339 读取成员，再经过 PC 345/349 的
+  捕获值读取与 TDZ 检查、PC 364–387 的可选调用参数，最后在 PC 394
+  以原接收者调用该成员。当前分相调用前缀在 PC 349 缺少对应证明。
+  三种捕获初始化写法的六份简化探针均已恢复，真实记录继续拒绝。
+- 证据见 `build/review/ad-spm-track-ordered/` 的 `close-outcomes.log`、
+  `ctest-integrator.log`、`verify-ark-close.log`、`probe-exits.log`、
+  `exit-oracle.log` 和 `commit-records/`，以及
+  `build/review/admisc-close-groups/prefix-integrator/comparison.json`。
+  整包和设备验收待完成。

@@ -5828,3 +5828,17 @@ members, a preceding loop, several throwing operations in one expression,
 setter and getter failures, and exceptions from close lookup and invocation.
 Sibling loops and early returns in a second record validate that the selected
 binding follows the current iterator activation.
+
+## Catch scope and iterator exit copies (2026-11-24)
+
+The Catch phase identifies the lexical handler even when its accumulator
+has no live uses. The binding plan checks the language domain only when a
+verified use actually reads that payload. Handler scope, dispatch and
+completion replay still use the original phase and edge identities.
+
+A certified guard bypass preserves the pending transfer. Its normal exit
+participates in the same copy comparison as a missing return method or a
+successful object result. The exit must cross the verified close boundary.
+Its normalized writes and destination must agree with the transfer's other
+outcomes, and the independent recovery still checks close activation and
+exception priority. Multiple outcomes may name the same original edge.
