@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_FOR_IN_QUOTA_H_
 #define ABCD_SOURCE_FOR_IN_QUOTA_H_
 #include "for_in_plan.h"
+#include "method_timing.h"
 #include "../analysis/idf_scratch.h"
 #include <limits>
 
@@ -12,6 +13,7 @@ struct ForInQuota {
   explicit ForInQuota(analysis::SemanticBudget budget)
       : memory(budget.bytes), remaining(budget.work), initial(budget.work) {}
   void Step(std::uint64_t count = 1) {
+    MethodTiming::Poll();
     if (count > remaining) Fail(ForInError::kWorkLimit);
     remaining -= count;
   }
@@ -27,6 +29,9 @@ struct ForInQuota {
     memory.Retain(count * sizeof(T));
     values.reserve(count);
     memory.Retain((values.capacity() - count) * sizeof(T));
+  }
+  template<class T> void Array(std::vector<T>& values, std::size_t count) {
+    Step(count); Reserve(values, count); values.resize(count);
   }
 };
 inline bool Inert(const analysis::ValueOp& op) {

@@ -279,7 +279,7 @@ class FlowCheck {
       Require(exceptions_, Error::kControl);
       auto view = BuildForInEmissionView(graph_, exceptions_->regions, exceptions_->control,
           *evaluation_.for_in, *evaluation_.for_in_events, budget_.Remaining(),
-          iteration_ ? &iteration_->forwarding : nullptr);
+          iteration_ ? &iteration_->forwarding : nullptr, &evaluation_);
       if (const auto* failure = std::get_if<ForInFailure>(&view)) {
         if (failure->kind == ForInError::kResourceLimit) throw Error::kResourceLimit;
         if (failure->kind == ForInError::kWorkLimit) throw Error::kWorkLimit;
@@ -301,7 +301,7 @@ class FlowCheck {
       AccountForwardedHandlerControls();
     }
     edges_.emplace(graph_, evaluation_, tree_, flow_, declared_, assigned_, budget_, sequences_,
-        iteration_ ? &*iteration_ : nullptr);
+        iteration_ ? &*iteration_ : nullptr, enumeration_ ? &*enumeration_ : nullptr);
     IndexPlacements();
     edges_->IndexResults();
     ModulePairs();
@@ -564,6 +564,9 @@ class FlowCheck {
     if (enumeration_) {
       flow_.forwarded_operations = std::move(enumeration_->forwarded_operations);
       flow_.forwarded_blocks = std::move(enumeration_->forwarded_blocks);
+      flow_.forwarded_stages = std::move(enumeration_->stages);
+      flow_.enumeration_copy_placements = std::move(enumeration_->copies);
+      flow_.enumeration_steps = std::move(enumeration_->step_stages);
     }
     if(iteration_)flow_.for_of->view=std::move(*iteration_);
     return std::move(flow_);

@@ -41,6 +41,10 @@ struct ForInPlan {
   // Dense occurrence indexes; absence means ordinary source planning. These
   // retain protocol identity, never a source SymbolId or expression identity.
   std::vector<std::optional<ForInMember>> operations, values, uses;
+  // Implicit step prefixes execute even on exhaustion and on a failed getnext.
+  // A copy may read the current header value without a separate source write.
+  std::vector<std::optional<analysis::ValueId>> step_transports; // OpId indexed.
+  std::vector<std::uint8_t> step_prefixes; // OpId indexed.
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };

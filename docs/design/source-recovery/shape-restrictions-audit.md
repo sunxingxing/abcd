@@ -5210,3 +5210,23 @@ indexed membership, and the reverse close forest keep shared topology from
 being scanned per exit. Separate and nested catches, abrupt and continuing
 arms, and 200/201 close exits exercise the shared proofs. Multi-iterator
 wrapper placement still has control coverage gaps.
+
+## Exception snapshots at native loop steps (2026-11-23)
+
+Both enumeration and iterator recovery place loop-carried catch snapshots
+using the original header phi. First entries prove the setup value, and each
+dominated repeat edge saves the value after its normal parallel copies. The
+source check resolves each native throw port and queries all reaching saves.
+Transparent rethrow entries also prove operand availability and identical
+outgoing snapshots before transferring the saves to visible source entries.
+
+Enumeration completion predicates reuse the verified property-key or
+undefined domain. An inert header copy of the current phi can use the same
+binding, including on exhaustion. Raw definition dominance and the next
+event index identify these copies across register moves and split blocks.
+The source checker protects the saved values and the actual throw handlers.
+The planner sorts per-loop slots and indexes incoming edges once, then
+walks the materialized copy and demand rows. The same proof covers distinct
+continue edges, multiple slots, nested loops, and a shared outer catch.
+An invariant value at a native step with a separately saved setup value
+still needs a source coverage relation for its implicit throw port.

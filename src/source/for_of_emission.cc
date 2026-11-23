@@ -6,6 +6,7 @@
 #include "iterator_continuation.h"
 #include "edge_copy_index.h"
 #include "method_timing.h"
+#include "loop_step_placement.h"
 #include "../analysis/idf_scratch.h"
 #include "../analysis/value_flow.h"
 #include "../analysis/value_phi.h"
@@ -986,8 +987,7 @@ void IndexStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation
   const auto& copies = *evaluation.phis;
   const auto& exceptions = *evaluation.exceptions;
   const auto& emission = evaluation.exception_emission;
-  struct Site { ThrowCopies placement; CatchSlotId slot; ValueId phi; };
-  std::pmr::vector<std::pair<IteratorProtocolId, Site>> sites(&quota.memory);
+  std::pmr::vector<LoopStepSite> sites(&quota.memory);
   std::pmr::vector<std::uint8_t> refused(plan.identity.loops.size(), 0, &quota.memory);
   const auto canonical = [&](const ValueOperand& input) -> ValueOperand {
     auto operand = ResolveEvaluationOperand(evaluation, input);
@@ -1015,111 +1015,32 @@ void IndexStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation
         refused[member->protocol.value] = 1;
         continue;
       }
-      sites.push_back({member->protocol, {*stage, *slot, *value}});
+      sites.push_back({member->protocol.value, *stage, *slot, *value});
     }
   }
   if (sites.empty()) return;
-  std::sort(sites.begin(), sites.end(), [&](const auto& a, const auto& b) {
-    quota.Step(); return std::pair{a.first, a.second.slot} < std::pair{b.first, b.second.slot};
-  });
   IndexPhiBundles(graph, copies, bundles, quota);
-  const auto& dominators = availability.Dominators();
-  std::pmr::vector<std::optional<EdgeId>> first(graph.blocks.size(), {}, &quota.memory),
-      next(graph.edges.size(), {}, &quota.memory);
-  for (std::uint32_t i = 0; i < graph.edges.size(); ++i) {
-    quota.Step(); const auto target = graph.edges[i].target.value;
-    next[i] = first[target]; first[target] = EdgeId{i};
+  const auto setup = [&](std::uint32_t protocol) -> std::optional<LoopStepSetup> {
+    if (refused[protocol]) return {};
+    const auto& loop = plan.identity.loops[protocol];
+    const auto group = emission.entries[loop.acquisition.value];
+    if (!group) return {};
+    const auto& saved = emission.groups[*group];
+    if (saved.root != loop.acquisition) return {};
+    return LoopStepSetup{*raw_blocks[loop.header->value], saved.handler, saved.first, saved.count};
+  };
+  const auto eligible = [&](EdgeId edge) {
+    return !view.close_blocks[graph.edges[edge.value].source.value] &&
+        view.exit_copies.Placement(edge) == ForOfCopyPlacement::kOriginal;
+  };
+  view.step_stages = PlaceLoopStepStages(graph, copies, bundles, availability.Dominators(),
+      emission.assignments, sites, setup, canonical, eligible, quota);
+  if (view.step_stages.demands.empty()) return;
+  if (view.exit_copies.edges.empty()) quota.Array(view.exit_copies.edges, graph.edges.size());
+  for (const auto& demand : view.step_stages.demands) {
+    quota.Step();
+    view.exit_copies.edges[demand.placement.edge.value] = ForOfCopyPlacement::kStepSnapshot;
   }
-  std::pmr::vector<ForOfStepSlot> slots(&quota.memory), pending(&quota.memory);
-  std::pmr::vector<ForOfStepDemand> demands(&quota.memory);
-  std::pmr::vector<EdgeId> repeats(&quota.memory);
-  std::pmr::vector<std::pair<CatchSlotId, std::uint32_t>> setup_slots(&quota.memory);
-  std::pmr::vector<std::uint32_t> contributions(&quota.memory);
-  auto& result = view.step_stages;
-  for (std::size_t begin = 0; begin < sites.size();) {
-    quota.Step(); const auto protocol = sites[begin].first;
-    auto end = begin + 1;
-    while (end < sites.size() && sites[end].first == protocol) { quota.Step(); ++end; }
-    const auto group = std::span{sites}.subspan(begin, end - begin);
-    begin = end;
-    if (refused[protocol.value]) continue;
-    const auto& loop = plan.identity.loops[protocol.value];
-    const auto setup = emission.entries[loop.acquisition.value];
-    if (!setup) continue;
-    const auto& saved = emission.groups[*setup];
-    if (saved.root != loop.acquisition) continue;
-    const auto header = *raw_blocks[loop.header->value];
-    setup_slots.clear();
-    for (auto a = saved.first; a < saved.first + saved.count; ++a) {
-      quota.Step(); setup_slots.push_back({emission.assignments[a].slot, a});
-    }
-    std::sort(setup_slots.begin(), setup_slots.end(), [&](const auto& a, const auto& b) {
-      quota.Step(); return a.first < b.first;
-    });
-    pending.clear(); repeats.clear();
-    bool valid = true;
-    for (const auto& [owner, site] : group) {
-      quota.Step();
-      if (site.placement.handler != saved.handler) { valid = false; break; }
-      if (!pending.empty() && pending.back().slot == site.slot) {
-        if (pending.back().phi != site.phi) { valid = false; break; }
-        continue;
-      }
-      const auto at = std::lower_bound(setup_slots.begin(), setup_slots.end(), site.slot,
-          [&](const auto& row, auto slot) { quota.Step(); return row.first < slot; });
-      if (at == setup_slots.end() || at->first != site.slot) { valid = false; break; }
-      pending.push_back({site.slot, site.phi, at->second});
-    }
-    bool entry = false;
-    for (auto edge = first[header.value]; valid && edge; edge = next[edge->value]) {
-      quota.Step(); const auto& original = graph.edges[edge->value];
-      const auto* bundle = bundles[edge->value];
-      if (!bundle || original.kind == FlowEdgeKind::kException ||
-          view.close_blocks[original.source.value] ||
-          view.exit_copies.Placement(*edge) != ForOfCopyPlacement::kOriginal) { valid = false; break; }
-      const auto repeat = dominators.Dominates({header.value}, {original.source.value});
-      if (repeat) { repeats.push_back(*edge); continue; }
-      entry = true;
-      contributions.clear();
-      for (std::uint32_t j = 0; j < bundle->count; ++j) {
-        quota.Step(); contributions.push_back(bundle->first + j);
-      }
-      std::sort(contributions.begin(), contributions.end(), [&](auto a, auto b) {
-        quota.Step(); return copies.copies[a].destination < copies.copies[b].destination;
-      });
-      for (const auto& slot : pending) {
-        quota.Step();
-        const auto at = std::lower_bound(contributions.begin(), contributions.end(), slot.phi,
-            [&](auto row, auto value) { quota.Step(); return copies.copies[row].destination < value; });
-        if (at == contributions.end() || copies.copies[*at].destination != slot.phi ||
-            !SameStageOperand(canonical(copies.copies[*at].source), canonical(emission.assignments[slot.setup_assignment].source))) {
-          valid = false;
-          break;
-        }
-      }
-    }
-    if (!valid || !entry || repeats.empty()) continue;
-    if (result.edges.empty()) quota.Array(result.edges, graph.edges.size());
-    if (view.exit_copies.edges.empty()) quota.Array(view.exit_copies.edges, graph.edges.size());
-    quota.Require(pending.size() <= UINT32_MAX - slots.size(), Error::kResourceLimit);
-    const auto first_slot = static_cast<std::uint32_t>(slots.size());
-    const auto count = static_cast<std::uint32_t>(pending.size());
-    quota.Step(count); slots.insert(slots.end(), pending.begin(), pending.end());
-    for (const auto edge : repeats) {
-      quota.Step(); quota.Require(!result.edges[edge.value].count);
-      quota.Require(count <= UINT32_MAX - result.assignment_count, Error::kResourceLimit);
-      result.edges[edge.value] = {first_slot, count, result.assignment_count};
-      result.assignment_count += count;
-    }
-    std::size_t slot = first_slot;
-    for (const auto& [owner, site] : group) {
-      quota.Step(); if (slots[slot].slot != site.slot) ++slot;
-      demands.push_back({site.placement, static_cast<std::uint32_t>(slot)});
-      view.exit_copies.edges[site.placement.edge.value] = ForOfCopyPlacement::kStepSnapshot;
-    }
-  }
-  quota.Array(result.slots, slots.size()); std::copy(slots.begin(), slots.end(), result.slots.begin());
-  quota.Array(result.demands, demands.size()); std::copy(demands.begin(), demands.end(), result.demands.begin());
 }
 
 void IndexExhaustionCopies(const ValueProgram& graph, const ForOfEvaluationInput& source,
@@ -1338,9 +1259,9 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
       out.close_stages.assignments.capacity() * sizeof(out.close_stages.assignments[0]) +
       out.close_stages.before.capacity() * sizeof(out.close_stages.before[0]) +
       out.close_stages.transfers.capacity() + out.exit_copies.private_slots.capacity() +
-      out.step_stages.edges.capacity() * sizeof(ForOfStepEdge) +
-      out.step_stages.slots.capacity() * sizeof(ForOfStepSlot) +
-      out.step_stages.demands.capacity() * sizeof(ForOfStepDemand) +
+      out.step_stages.edges.capacity() * sizeof(LoopStepEdge) +
+      out.step_stages.slots.capacity() * sizeof(LoopStepSlot) +
+      out.step_stages.demands.capacity() * sizeof(LoopStepDemand) +
       out.exit_copies.private_phis.capacity() +
       out.exit_copies.offsets.capacity() * sizeof(std::uint32_t) +
       out.exit_copies.routes.capacity() * sizeof(ForOfTransferCopies) +

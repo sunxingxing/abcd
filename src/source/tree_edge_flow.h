@@ -16,7 +16,8 @@ class TreeEdgeFlow {
   TreeEdgeFlow(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
       const FunctionTree& tree, TreeFlow& flow, std::vector<std::uint8_t>& declared,
       std::vector<std::uint8_t>& assigned, TreeCheckBudget& budget,
-      const CompletionTreeView& sequences, const ForOfEmissionView* iteration = nullptr);
+      const CompletionTreeView& sequences, const ForOfEmissionView* iteration = nullptr,
+      const ForInEmissionView* enumeration = nullptr);
   void Consume(analysis::IncomingKey incoming, const BlockStmt& block, std::uint32_t& child,
       bool on_exhaustion = false);
   void Decision(analysis::EdgeId incoming, ExprId expression, bool result);
@@ -38,6 +39,7 @@ class TreeEdgeFlow {
   bool ResultSlot(CatchSlotId slot) const;
   std::size_t PrefixCount(std::size_t bundle) const;
   std::size_t SharedCount(const StageGroup&) const;
+  const LoopStepStages* StepPlan(const analysis::EdgeId*) const;
   void ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& block, std::uint32_t& child, std::optional<ExprId>* sequence);
   void CheckAssignment(analysis::IncomingKey incoming, ExprId expression, bool allow_phi_expression);
   ExprId Assignment(analysis::IncomingKey incoming, const BlockStmt& block, std::uint32_t& child,
@@ -51,11 +53,13 @@ class TreeEdgeFlow {
   std::vector<std::uint8_t>& assigned_;
   TreeCheckBudget& budget_;
   const ForOfEmissionView* iteration_;
+  const ForInEmissionView* enumeration_;
   std::vector<std::optional<std::size_t>> bundles_;
   std::vector<std::uint8_t> visited_;
   std::optional<std::size_t> entry_;
   std::vector<std::optional<std::size_t>> throws_, catches_;
   std::vector<std::uint8_t> committed_, shared_staged_, embedded_staged_, close_staged_, embedded_closes_;
+  std::vector<std::uint8_t> embedded_forwarding_;
 };
 }  // namespace abcd::source
 #endif

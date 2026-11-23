@@ -240,7 +240,11 @@ class ForestBuilder {
         iteration_view_->close_stages.assignments.size() : 0;
     Require(projected <= kMaxId - copies, Error::kResourceLimit);
     copies += projected;
-    const auto step_copies = iteration_view_ ? iteration_view_->step_stages.assignment_count : 0;
+    const auto forwarded = enumeration_ ? enumeration_->stages.assignments.size() : 0;
+    Require(forwarded <= kMaxId - copies, Error::kResourceLimit);
+    copies += forwarded;
+    const auto step_copies = std::size_t{iteration_view_ ? iteration_view_->step_stages.assignment_count : 0} +
+        (enumeration_ ? enumeration_->step_stages.assignment_count : 0);
     Require(step_copies <= kMaxId - copies, Error::kResourceLimit);
     copies += step_copies; normal_copies += step_copies;
     const auto catch_copies = evaluation_.exceptions ? evaluation_.exceptions->slots.size() : 0;
@@ -286,12 +290,12 @@ class ForestBuilder {
     Reserve(forest_.expressions, ordinary_nodes + normal_saves);
     Reserve(forest_.arguments, graph_.uses.size() + indexed_arguments + buffered_properties);
     const auto copy_origins = graph_.origins.size() + graph_.ops.size() + bundles + commits;
-    Require(projected <= kMaxId - copy_origins, Error::kResourceLimit);
-    Reserve(forest_.origins, copy_origins + projected);
+    Require(projected + forwarded <= kMaxId - copy_origins, Error::kResourceLimit);
+    Reserve(forest_.origins, copy_origins + projected + forwarded);
     Reserve(forest_.edge_assignments, normal_copies);
     Reserve(forest_.edges, bundles - staged_bundles);
-    Reserve(forest_.throw_assignments, staged_copies + projected);
-    Reserve(forest_.throws, staged_bundles + projected);
+    Reserve(forest_.throw_assignments, staged_copies + projected + forwarded);
+    Reserve(forest_.throws, staged_bundles + projected + forwarded);
     Reserve(forest_.close_assignments, projected); forest_.close_assignments.resize(projected);
     Reserve(forest_.catch_assignments, catch_copies);
     Reserve(forest_.catches, commits);
@@ -597,7 +601,7 @@ class ForestBuilder {
     }
     const auto copied = AppendCopyExpressions(
         graph_, evaluation_, forest_, owner_, callable_, work_, selected_edges,
-        result_index_ ? &*result_index_ : nullptr, iteration_view_);
+        result_index_ ? &*result_index_ : nullptr, iteration_view_, enumeration_);
     if (const auto* error = std::get_if<ExpressionFailure>(&copied)) throw error->kind;
     Step(std::get<std::uint64_t>(copied));
     if(iteration_view_) {

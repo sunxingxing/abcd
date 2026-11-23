@@ -27,6 +27,8 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
     TreeCheckBudget budget(allowance);DefinitionElisions result;
     std::vector<std::uint8_t> staged, retained_regions;
     if(flow.original && (!flow.original->exception_stages.empty() || !flow.original->close_exception_stages.empty() ||
+        !flow.original->forwarded_exception_stages.empty() ||
+        !flow.original->enumeration_steps.assignments.empty() ||
         (flow.original->iterations && !flow.original->iterations->step_assignments.empty()))) {
       budget.Array(staged,flow.bindings.size());budget.Array(retained_regions,flow.discarded.size());
     }
@@ -39,6 +41,8 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
     if (flow.original) {
       for (const auto& stage : flow.original->exception_stages) stage_live(stage.assignment);
       for (const auto& stage : flow.original->close_exception_stages) stage_live(stage.assignment);
+      for (const auto& stage : flow.original->forwarded_exception_stages) stage_live(stage.assignment);
+      for (const auto assignment : flow.original->enumeration_steps.assignments) stage_live(assignment);
       if (flow.original->iterations) for (const auto assignment : flow.original->iterations->step_assignments)
         stage_live(assignment);
     }

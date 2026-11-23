@@ -100,6 +100,8 @@ void Protocol(const ValueProgram& graph, const ForInPlan& plan, detail::ForInQuo
   q.Require(plan.operations == checked.operations && plan.values == checked.values && plan.uses == checked.uses);
   q.Require(plan.revision == checked.revision && plan.cfg_revision == checked.cfg_revision &&
       plan.loops == checked.loops && plan.keys == checked.keys && plan.forwarding == checked.forwarding);
+  q.Step(plan.step_transports.size() + plan.step_prefixes.size());
+  q.Require(plan.step_transports == checked.step_transports && plan.step_prefixes == checked.step_prefixes);
 }
 } // namespace
 std::variant<ForInEvents, ForInFailure> BuildForInEvents(

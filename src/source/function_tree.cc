@@ -151,7 +151,7 @@ class TreeBuilder {
       Require(exceptions_, Error::kControl);
       auto projected = BuildForInEmissionView(graph_, exceptions_->regions, exceptions_->control,
           *evaluation_.for_in, *evaluation_.for_in_events, {bytes_, work_},
-          iteration_ ? &iteration_->forwarding : nullptr);
+          iteration_ ? &iteration_->forwarding : nullptr, &evaluation_);
       if (const auto* error = std::get_if<ForInFailure>(&projected)) {
         if (error->kind == ForInError::kResourceLimit) throw Error::kResourceLimit;
         if (error->kind == ForInError::kWorkLimit) throw Error::kWorkLimit;
@@ -2526,6 +2526,10 @@ class TreeBuilder {
     const auto& placement = enumeration_->loops[member.loop];
     const auto loop = placement.loop;
     if (op == protocol.acquisition) {
+      if (throw_ranges_[op.value]) {
+        const auto& range = forest_.throws[*throw_ranges_[op.value]];
+        EmitAssignments(forest_.throw_assignments, range.first, range.count, draft);
+      }
       const auto key = std::get_if<SymbolId>(&forest_.bindings.values[protocol.key.value]);
       Require(key && forest_.operations[op.value] && !loops_[loop.value], Error::kBinding);
       const TreeOriginId origin{graph_.ops[op.value].origin.value};

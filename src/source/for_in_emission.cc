@@ -1,14 +1,208 @@
 #include "for_in_emission.h"
 #include "for_in_quota.h"
 #include "evaluation_plan.h"
+#include "evaluation_liveness.h"
+#include "loop_step_placement.h"
+#include "../analysis/value_flow.h"
+#include "../analysis/value_phi.h"
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
 using namespace analysis;
 namespace {
+template<class Normalize>
+void IndexEnumerationSteps(const ValueProgram& graph, const EvaluationPlan& evaluation,
+    const ForInPlan& plan, const DominatorTree& dominators, Normalize normalize,
+    ForInEmissionView& view, detail::ForInQuota& q) {
+  const auto& phis = *evaluation.phis;
+  const auto& exceptions = *evaluation.exceptions;
+  std::pmr::vector<const PhiBundle*> bundles(graph.edges.size(), nullptr, &q.memory);
+  std::pmr::vector<LoopStepSite> sites(&q.memory);
+  std::pmr::vector<std::uint8_t> refused(plan.loops.size(), 0, &q.memory);
+  for (std::size_t b = 0; b < phis.bundles.size(); ++b) {
+    q.Step(); const auto& bundle = phis.bundles[b];
+    if (const auto* edge = std::get_if<EdgeId>(&bundle.incoming)) bundles[edge->value] = &bundle;
+    const auto* stage = std::get_if<ThrowCopies>(&exceptions.placements[b]);
+    if (!stage || view.Suppresses(stage->edge)) continue;
+    const auto member = plan.operations[stage->operation.value];
+    if (!member) continue;
+    const auto& loop = plan.loops[member->loop];
+    if (stage->operation != loop.advance || !view.stages.before[loop.acquisition.value]) continue;
+    for (std::uint32_t j = 0; j < bundle.count; ++j) {
+      q.Step(); const auto c = bundle.first + j;
+      const auto slot = exceptions.staging[c]; if (!slot) continue;
+      const auto operand = normalize(phis.copies[c].source);
+      const auto* value = std::get_if<ValueId>(&operand);
+      const auto* phi = value ? std::get_if<PhiDefinition>(&graph.values[value->value].origin) : nullptr;
+      if ((!evaluation.exception_emission.bundles.empty() && evaluation.exception_emission.bundles[b]) ||
+          !phi || phi->block != loop.header || plan.values[value->value] ||
+          !HasRetainedEvaluationValue(graph, evaluation, *value)) {
+        refused[member->loop] = 1;
+        continue;
+      }
+      sites.push_back({member->loop, *stage, *slot, *value});
+    }
+  }
+  const auto setup = [&](std::uint32_t i) -> std::optional<LoopStepSetup> {
+    if (refused[i]) return {};
+    const auto& loop = plan.loops[i];
+    const auto& save = *view.stages.before[loop.acquisition.value];
+    return LoopStepSetup{loop.header, save.handler, save.first, save.count};
+  };
+  const auto eligible = [&](EdgeId edge) {
+    const auto& arc = graph.edges[edge.value];
+    return !view.forwarded_blocks[arc.source.value] && !view.forwarded_blocks[arc.target.value];
+  };
+  view.step_stages = PlaceLoopStepStages(graph, phis, bundles, dominators, view.stages.assignments,
+      sites, setup, normalize, eligible, q);
+}
+
+// Snapshot the terminal catch's operands before every original entry into an
+// already verified transparent handler. The handler's control proof supplies
+// the same payload and destination. Its spelling supplies no storage proof.
+void IndexForwardedStages(const ValueProgram& graph, const EvaluationPlan& evaluation, const ForInPlan& plan,
+    ForInEmissionView& view, detail::ForInQuota& q) {
+  if (!evaluation.exceptions || !evaluation.phis || evaluation.result_saved) return;
+  const auto& phis = *evaluation.phis;
+  const auto& exceptions = *evaluation.exceptions;
+  std::pmr::vector<std::size_t> outgoing(&q.memory);
+  bool stages_needed = false;
+  for (std::size_t b = 0; b < phis.bundles.size(); ++b) {
+    q.Step(); const auto* stage = std::get_if<ThrowCopies>(&exceptions.placements[b]);
+    if (!stage || !view.forwarded_blocks[graph.edges[stage->edge.value].source.value]) continue;
+    outgoing.push_back(b);
+    q.Step(phis.bundles[b].count);
+    stages_needed |= StagedCopyCount(exceptions, phis, b) != 0;
+  }
+  if (!stages_needed) return;
+  auto identified = AnalyzeValueIdentities(graph, q.Remaining());
+  if (const auto* error = std::get_if<ValueSimplifyError>(&identified))
+    q.Fail(*error == ValueSimplifyError::kResourceLimit ? ForInError::kResourceLimit :
+        *error == ValueSimplifyError::kWorkLimit ? ForInError::kWorkLimit : ForInError::kCorrespondence);
+  const auto& identities = std::get<ValueIdentities>(identified);
+  q.memory.Retain(identities.allocated_bytes); q.Step(identities.work);
+  const auto normalize = [&](const ValueOperand& input) {
+    auto source = ResolveEvaluationOperand(evaluation, input);
+    if (const auto* value = std::get_if<ValueId>(&source))
+      source = ResolveEvaluationOperand(evaluation, identities.canonical[value->value]);
+    return source;
+  };
+  auto available = VerifyPhasedValueFlow(graph, q.Remaining());
+  if (const auto* error = std::get_if<ValueAvailabilityError>(&available))
+    q.Fail(*error == ValueAvailabilityError::kResourceLimit ? ForInError::kResourceLimit :
+        *error == ValueAvailabilityError::kWorkLimit ? ForInError::kWorkLimit : ForInError::kCorrespondence);
+  const auto& flow = std::get<PhasedValueFlowProof>(available);
+  q.memory.Retain(flow.allocated_bytes); q.Step(flow.work);
+
+  struct Region { std::optional<ForwardedStageSite> save; bool refused = false; bool entered = false; };
+  std::pmr::vector<Region> regions(view.loops.size(), {}, &q.memory);
+  std::pmr::vector<StageAssignment> pending(&q.memory), assignments(&q.memory);
+  for (const auto b : outgoing) {
+    q.Step(); const auto& stage = std::get<ThrowCopies>(exceptions.placements[b]);
+    const auto& edge = graph.edges[stage.edge.value];
+    auto& region = regions[*view.forwarded_blocks[edge.source.value]];
+    if (view.forwarded_blocks[edge.target.value] ||
+        (!evaluation.exception_emission.bundles.empty() && evaluation.exception_emission.bundles[b])) {
+      region.refused = true;
+      continue;
+    }
+    const auto& bundle = phis.bundles[b];
+    pending.clear();
+    for (std::uint32_t j = 0; j < bundle.count; ++j) {
+      q.Step(); const auto c = bundle.first + j;
+      if (const auto slot = exceptions.staging[c]) pending.push_back({*slot, normalize(phis.copies[c].source)});
+    }
+    std::sort(pending.begin(), pending.end(), [&](const auto& a, const auto& b) {
+      q.Step(); return a.slot < b.slot;
+    });
+    if (region.save) {
+      const auto& first = *region.save;
+      q.Step(first.count);
+      region.refused |= first.handler != stage.handler || first.count != pending.size() ||
+          !std::equal(pending.begin(), pending.end(), assignments.begin() + first.first);
+    } else {
+      q.Require(pending.size() <= UINT32_MAX - assignments.size(), ForInError::kResourceLimit);
+      region.save = ForwardedStageSite{stage.edge, stage.handler, static_cast<std::uint32_t>(assignments.size()),
+          static_cast<std::uint32_t>(pending.size())};
+      q.Step(pending.size()); assignments.insert(assignments.end(), pending.begin(), pending.end());
+    }
+  }
+  std::pmr::vector<EdgeId> incoming(&q.memory);
+  for (std::uint32_t i = 0; i < graph.edges.size(); ++i) {
+    q.Step(); const auto& edge = graph.edges[i];
+    const auto owner = view.forwarded_blocks[edge.target.value];
+    if (!owner || view.forwarded_blocks[edge.source.value]) continue;
+    auto& region = regions[*owner]; if (!region.save || region.refused) continue;
+    const auto op = graph.phases[edge.source.value].operation;
+    if (edge.kind != FlowEdgeKind::kException || !op) { region.refused = true; continue; }
+    for (const auto& assignment : std::span{assignments}.subspan(region.save->first, region.save->count)) {
+      q.Step(); const auto* value = std::get_if<ValueId>(&assignment.source);
+      if (value && (!HasRetainedEvaluationValue(graph, evaluation, *value) ||
+          !ValueAvailableAt(graph, flow.dominators, *value, edge.source, graph.ops[op->value].order))) {
+        region.refused = true;
+        break;
+      }
+    }
+    if (region.refused || !region.save->count) continue;
+    region.entered = true;
+    incoming.push_back(EdgeId{i});
+  }
+  auto& result = view.stages;
+  std::size_t total = 0;
+  for (const auto edge : incoming) {
+    q.Step(); const auto& arc = graph.edges[edge.value];
+    const auto& region = regions[*view.forwarded_blocks[arc.target.value]];
+    if (region.refused) continue;
+    if (result.before.empty()) { q.Reserve(result.before, graph.ops.size()); result.before.resize(graph.ops.size()); }
+    const auto op = *graph.phases[arc.source.value].operation;
+    auto& site = result.before[op.value]; q.Require(!site);
+    q.Require(region.save->count <= UINT32_MAX - total, ForInError::kResourceLimit);
+    total += region.save->count;
+    site = ForwardedStageSite{edge, region.save->handler, 0, region.save->count};
+  }
+  if (result.before.empty()) return;
+  q.Reserve(result.assignments, total);
+  for (auto& site : result.before) {
+    q.Step(); if (!site) continue;
+    const auto& saved = *regions[*view.forwarded_blocks[graph.edges[site->entry.value].target.value]].save;
+    site->first = static_cast<std::uint32_t>(result.assignments.size());
+    q.Step(saved.count);
+    result.assignments.insert(result.assignments.end(), assignments.begin() + saved.first,
+        assignments.begin() + saved.first + saved.count);
+  }
+  if (view.copies.empty()) q.Array(view.copies, graph.edges.size());
+  for (const auto b : outgoing) {
+    q.Step(); const auto& stage = std::get<ThrowCopies>(exceptions.placements[b]);
+    const auto& region = regions[*view.forwarded_blocks[graph.edges[stage.edge.value].source.value]];
+    if (region.entered && !region.refused) view.copies[stage.edge.value] = ForInCopyPlacement::kForwardedSnapshot;
+  }
+  IndexEnumerationSteps(graph, evaluation, plan, flow.dominators, normalize, view, q);
+  for (const auto& demand : view.step_stages.demands) {
+    q.Step(); view.copies[demand.placement.edge.value] = ForInCopyPlacement::kStepSnapshot;
+  }
+}
+
+void SuppressInertTestCopies(const ValueProgram& graph, const EvaluationPlan& evaluation, const ForInPlan& plan,
+    ForInEmissionView& view, detail::ForInQuota& q) {
+  if (!evaluation.exceptions || !evaluation.phis || evaluation.result_saved) return;
+  for (std::size_t b = 0; b < evaluation.phis->bundles.size(); ++b) {
+    q.Step();
+    const auto* stage = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[b]);
+    if (!stage || !evaluation.phis->bundles[b].count) continue;
+    const auto member = plan.operations[stage->operation.value];
+    if (!member || member->role != ForInRole::kDoneTest) continue;
+    if (!evaluation.exception_emission.bundles.empty() && evaluation.exception_emission.bundles[b]) continue;
+    // ForInPlan proved each predicate compares only the native key/done
+    // domain with nullish constants, or tests a derived Boolean. The raw
+    // comparison opcode's general exception edge cannot be taken here.
+    if (view.copies.empty()) q.Array(view.copies, graph.edges.size());
+    view.copies[stage->edge.value] = ForInCopyPlacement::kInertTest;
+  }
+}
+
 ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     const ExceptionControl& control, const ForInPlan& plan, const ForInEvents& events,
-    detail::ForInQuota& q, const ProtocolForwarding* projected) {
+    detail::ForInQuota& q, const ProtocolForwarding* projected, const EvaluationPlan* evaluation) {
   const auto verified = VerifyForInEvents(g, plan, events, q.Remaining());
   if (const auto* error = std::get_if<ForInFailure>(&verified)) throw *error;
   q.Step(std::get<std::uint64_t>(verified));
@@ -174,15 +368,20 @@ ForInEmissionView Build(const ValueProgram& g, const ExceptionPlan& regions,
     q.Require(phase.operation && (acquisitions[phase.operation->value] || edge.target == route.handler),
         ForInError::kCatchState);
   }
+  if (evaluation) {
+    SuppressInertTestCopies(g, *evaluation, plan, result, q);
+    IndexForwardedStages(g, *evaluation, plan, result, q);
+  }
   result.allocated_bytes = q.memory.Peak(); result.work = q.initial - q.remaining;
   return result;
 }
 }
 std::variant<ForInEmissionView, ForInFailure> BuildForInEmissionView(const ValueProgram& g,
     const ExceptionPlan& regions, const ExceptionControl& control, const ForInPlan& plan,
-    const ForInEvents& events, SemanticBudget budget, const ProtocolForwarding* projected) {
+    const ForInEvents& events, SemanticBudget budget, const ProtocolForwarding* projected,
+    const EvaluationPlan* evaluation) {
   detail::ForInQuota q(budget);
-  try { return Build(g, regions, control, plan, events, q, projected); }
+  try { return Build(g, regions, control, plan, events, q, projected, evaluation); }
   catch (ForInFailure error) { return error; }
   catch (const std::bad_alloc&) { q.witness.kind = ForInError::kResourceLimit; return q.witness; }
   catch (const std::length_error&) { q.witness.kind = ForInError::kResourceLimit; return q.witness; }
@@ -192,9 +391,20 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
   detail::ForInQuota q(budget);
   try {
     q.Require(evaluation.for_in && view.loops.size() == evaluation.for_in->loops.size());
+    for (std::uint32_t i = 0; i < evaluation.for_in->step_prefixes.size(); ++i) {
+      q.Step(); if (!evaluation.for_in->step_prefixes[i]) continue;
+      // There is no language statement between the native loop header and
+      // its next event. An outstanding materialization belongs to a different
+      // projection; emitting it in the body loses exhaustion and throw paths.
+      q.witness.operation = OpId{i};
+      const auto kind = evaluation.operations[i].kind;
+      q.Require(kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure, ForInError::kCatchState);
+    }
+    q.witness.operation.reset();
     if (evaluation.phis) for (std::size_t b = 0; b < evaluation.phis->bundles.size(); ++b) {
       q.Step(); const auto& bundle = evaluation.phis->bundles[b];
       const auto* edge = std::get_if<EdgeId>(&bundle.incoming); if (!edge) continue;
+      if (view.Suppresses(*edge)) continue;
       q.witness.edge = *edge;
       if (evaluation.exceptions) if (const auto* caught = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[b])) {
         q.Require(caught->operation.value < evaluation.for_in->operations.size(), ForInError::kCorrespondence);
@@ -231,8 +441,8 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
 std::variant<std::uint64_t, ForInFailure> VerifyForInEmissionView(const ValueProgram& g,
     const ExceptionPlan& regions, const ExceptionControl& control, const ForInPlan& plan,
     const ForInEvents& events, const ForInEmissionView& view, SemanticBudget budget,
-    const ProtocolForwarding* projected) {
-  auto built = BuildForInEmissionView(g, regions, control, plan, events, budget, projected);
+    const ProtocolForwarding* projected, const EvaluationPlan* evaluation) {
+  auto built = BuildForInEmissionView(g, regions, control, plan, events, budget, projected, evaluation);
   if (const auto* error = std::get_if<ForInFailure>(&built)) return *error;
   const auto& actual = std::get<ForInEmissionView>(built);
   auto remaining = budget.work - actual.work;
@@ -244,6 +454,15 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInEmissionView(const ValuePro
   if (actual.continuations != view.continuations || actual.loops != view.loops || actual.wrappers != view.wrappers ||
       actual.forwarded_regions != view.forwarded_regions || actual.forwarded_blocks != view.forwarded_blocks ||
       actual.forwarded_operations != view.forwarded_operations) return ForInFailure{ForInError::kCorrespondence};
+  if (evaluation) {
+    for (const auto count : {view.stages.before.size(), view.stages.assignments.size(), view.copies.size(),
+        view.step_stages.edges.size(), view.step_stages.slots.size(), view.step_stages.demands.size()}) {
+      if (count > remaining) return ForInFailure{ForInError::kWorkLimit};
+      remaining -= count;
+    }
+    if (actual.stages != view.stages || actual.step_stages != view.step_stages || actual.copies != view.copies)
+      return ForInFailure{ForInError::kCorrespondence};
+  }
   return budget.work - remaining;
 }
 }
