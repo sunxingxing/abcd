@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [structure, compiler] = process.argv.slice(2);
+const [structure, semantic, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-native-snapshot-'));
 const cases = [
   {name: 'empty', body: 'for (const item of iterable) {}'},
@@ -87,8 +87,15 @@ try {
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(entry => entry.source_status !== 2);
       if (varying && !record.source_complete) {
-        // Updating the value before a backedge requires its own storage proof.
-        assert.ok(record.source_failure.tree?.location.edge !== undefined, JSON.stringify(record.source_failure));
+        // Lookup and acquisition share a save. The first unresolved snapshot
+        // must be at the first repeated step or later, with a real throw edge.
+        const {method, tree} = record.source_failure;
+        assert.ok(tree?.location.edge !== undefined, `${label} ${JSON.stringify(record.source_failure)}`);
+        const instructions = execFileSync(semantic, [abc, String(method), '--instructions'], {encoding: 'utf8'})
+          .trim().split('\n').map(line => JSON.parse(line));
+        const callThis0 = 0x2d; // Dynamic CALLTHIS0_IMM8_V8 in the locked ISA.
+        const step = instructions.find(row => row.opcode === callThis0);
+        assert.ok(step && tree.location.pc >= step.pc, `${label} ${JSON.stringify(tree.location)}`);
         continue;
       }
       assert.ok(record.source_complete, `${label} ${JSON.stringify(record.source_failure)}`);

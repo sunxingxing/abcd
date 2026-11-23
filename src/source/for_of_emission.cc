@@ -129,12 +129,133 @@ void IndexPrivateThrowRoutes(const ValueProgram& graph,
   }
   for (const auto& entry : entries) { quota.Step(); quota.Require(!entry.unresolved); }
 }
+enum class CloseStageRoute : std::uint8_t { kNone, kCovered, kUnplaced };
+struct CloseStageCoverage {
+  std::pmr::vector<CloseStageRoute> exits, relays;
+  std::pmr::vector<std::uint8_t> entries;
+
+  explicit CloseStageCoverage(Quota& quota) : exits(&quota.memory), relays(&quota.memory), entries(&quota.memory) {}
+  bool CoversExit(EdgeId edge) const {
+    return !exits.empty() && exits[edge.value] == CloseStageRoute::kCovered;
+  }
+  bool CoversRelay(EdgeId edge) const {
+    return !relays.empty() && relays[edge.value] == CloseStageRoute::kCovered;
+  }
+};
+
+bool InForwardedHandler(const ForOfEmissionView& view, WorkBlockId block) {
+  return !view.forwarding.blocks.empty() && view.forwarding.blocks[block.value].has_value();
+}
+
+template<class Append, class Read, class Substitute, class Store, class Available>
+std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
+    std::span<const std::optional<WorkBlockId>> raw_blocks, ForOfEmissionView& view,
+    CloseStageCoverage& coverage, std::pmr::vector<StageAssignment>& pending,
+    const std::pmr::vector<StageAssignment>& assignments,
+    Append append, Read read, Substitute substitute, Store store, Available available, Quota& quota) {
+  using Proof = ForOfCloseStageProof;
+  const auto& ports = *view.completion_ports;
+  const auto hidden = [&](const CompletionPosition& position) {
+    const auto* block = std::get_if<WorkBlockId>(&position);
+    return !block || InForwardedHandler(view, *block);
+  };
+  const auto child = [&](const CompletionQualifiedTransition& arc) -> std::optional<std::uint32_t> {
+    if (arc.next && hidden(ports.qualified[*arc.next].position)) return arc.next;
+    return {};
+  };
+  std::pmr::vector<std::optional<std::uint32_t>> roots(view.closes.size(), {}, &quota.memory);
+  std::pmr::vector<std::uint8_t> placed(ports.qualified.size(), 0, &quota.memory);
+  quota.Step(graph.edges.size());
+  coverage.entries.resize(graph.edges.size());
+  for (std::size_t i = 0; i < view.closes.size(); ++i) {
+    quota.Step(); if (!view.closes[i]) continue;
+    const auto& close = *view.closes[i];
+    const auto at = std::lower_bound(ports.entries.begin(), ports.entries.end(), close.entry,
+        [&](const auto& entry, auto edge) { quota.Step(); return entry.original.edge < edge; });
+    if (at == ports.entries.end() || at->original.edge != close.entry) continue;
+    const auto root = ports.roots[at - ports.entries.begin()];
+    if (!root) continue;
+    roots[i] = root;
+    placed[*root] = 1;
+    coverage.entries[close.edge.value] = 1;
+  }
+  // A retained Catch is a source boundary, even when its bytecode eventually
+  // rethrows. Transport only through the handler proven to be implicit.
+  for (const auto id : ports.order) {
+    quota.Step(); if (!placed[id]) continue;
+    const auto& state = ports.qualified[id];
+    for (auto i = state.first; i < state.first + state.count; ++i) {
+      quota.Step(); if (const auto next = child(ports.transitions[i])) placed[*next] = 1;
+    }
+  }
+  std::pmr::vector<ForOfCloseStageRange> ranges(ports.qualified.size(), {}, &quota.memory);
+  quota.Step(graph.edges.size());
+  coverage.exits.resize(graph.edges.size());
+  coverage.relays.resize(graph.edges.size());
+  const auto mark = [](auto& routes, EdgeId edge, bool represented) {
+    auto& state = routes[edge.value];
+    if (!represented) state = CloseStageRoute::kUnplaced;
+    else if (state == CloseStageRoute::kNone) state = CloseStageRoute::kCovered;
+  };
+  // The same original edge can execute under different activation states.
+  // An unplaced occurrence prevents omission of that physical edge's copies.
+  for (auto at = ports.order.rbegin(); at != ports.order.rend(); ++at) {
+    quota.Step(); const auto id = *at;
+    const auto& state = ports.qualified[id];
+    if (!hidden(state.position)) continue;
+    pending.clear();
+    bool unproved = false;
+    for (auto i = state.first; i < state.first + state.count; ++i) {
+      quota.Step(); const auto& arc = ports.transitions[i];
+      const auto exit = arc.CloseExit();
+      const auto* cut = exit ? std::get_if<CompletionEdge>(&ports.exits[*exit].original.exit) :
+          std::get_if<CompletionEdge>(&arc.origin);
+      const auto edge = cut ? OriginalCloseEdge(graph, raw_blocks, *cut, quota) : std::nullopt;
+      const auto next = child(arc);
+      if (!edge) {
+        unproved |= next.has_value();
+        continue;
+      }
+      mark(coverage.exits, *edge, placed[id]);
+      mark(coverage.relays, *edge, placed[id] && next.has_value());
+      if (!placed[id]) continue;
+      if (next) {
+        const auto& range = ranges[*next];
+        unproved |= range.proof == Proof::kUnproved;
+        const auto first = pending.size();
+        append(range);
+        substitute(first, *edge);
+      } else read(*edge);
+    }
+    if (placed[id]) store(ranges[id], unproved);
+  }
+  const auto first_assignment = assignments.size();
+  for (std::size_t i = 0; i < roots.size(); ++i) {
+    quota.Step(); if (!roots[i]) continue;
+    const auto& range = ranges[*roots[i]];
+    if (range.proof == Proof::kNoDemand) continue;
+    if (view.close_stages.entries.empty()) quota.Array(view.close_stages.entries, view.closes.size());
+    auto& result = view.close_stages.entries[i];
+    pending.clear();
+    append(range);
+    const auto edge = view.closes[i]->edge;
+    substitute(0, edge);
+    const bool unproved = range.proof == Proof::kUnproved ||
+        std::ranges::any_of(pending, [&](const auto& row) {
+          quota.Step(); return !available(row.source, graph.edges[edge.value]);
+        });
+    store(result, unproved);
+    if (result.count) result.first -= first_assignment;
+  }
+  return first_assignment;
+}
+
 void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluation,
     std::span<const std::optional<WorkBlockId>> raw_blocks,
     std::span<const ControlId> reverse_order, std::span<const PhiBundle* const> bundles,
-    ValueIdentityMode identity_mode, std::optional<ValueIdentities>& identities,
-    ForOfEmissionView& view, Quota& quota) {
-  if (!evaluation.exceptions || view.completion_ports) return;
+    std::span<const ValueId> known_identities, std::optional<ValueIdentities>& identities,
+    ForOfEmissionView& view, CloseStageCoverage& coverage, Quota& quota) {
+  if (!evaluation.exceptions) return;
   using Proof = ForOfCloseStageProof;
   const auto& phis = *evaluation.phis;
   const auto& exceptions = *evaluation.exceptions;
@@ -152,8 +273,10 @@ void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     const auto resolved = ResolveEvaluationOperand(evaluation, operand);
     const auto* value = std::get_if<ValueId>(&resolved);
     if (!value) return resolved;
+    if (!known_identities.empty())
+      return ResolveEvaluationOperand(evaluation, ValueOperand{known_identities[value->value]});
     if (!identities) {
-      auto indexed = AnalyzeValueIdentities(graph, quota.Remaining(), identity_mode);
+      auto indexed = AnalyzeValueIdentities(graph, quota.Remaining(), ValueIdentityMode::kTrivialEquations);
       if (const auto* failure = std::get_if<ValueSimplifyError>(&indexed))
         quota.Fail(*failure == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit :
             *failure == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit : Error::kCorrespondence);
@@ -180,58 +303,59 @@ void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     return ValueAvailableAt(graph, availability->dominators, *value, input.source, offset);
   };
   std::pmr::vector<StageAssignment> assignments(&quota.memory), pending(&quota.memory);
-  std::pmr::vector<ParallelCopy> incoming(&quota.memory);
-  const auto entry = [&](ControlId unit) {
-    quota.Step();
-    const auto& close = *view.closes[unit.value];
-    pending.clear(); incoming.clear();
-    bool unproved = false;
-    for (auto p = close.first_port; p < close.first_port + close.port_count; ++p) {
-      quota.Step();
-      const auto edge = exit_edge(p);
-      if (!edge) continue;
-      const auto next = view.throw_routes.empty() ? std::nullopt : view.throw_routes[p]->continuation;
-      if (next) {
-        if (view.close_stages.entries.empty()) continue;
-        const auto& child = view.close_stages.entries[next->value];
-        unproved |= child.proof == Proof::kUnproved;
-        quota.Step(child.count);
-        pending.insert(pending.end(), assignments.begin() + child.first,
-            assignments.begin() + child.first + child.count);
-      } else if (const auto* bundle = bundles[edge->value]) {
-        for (std::size_t c = bundle->first; c < std::size_t(bundle->first) + bundle->count; ++c) {
-          quota.Step();
-          if (const auto slot = exceptions.staging[c])
-            pending.push_back({*slot, canonical(phis.copies[c].source)});
-        }
+  std::pmr::vector<std::uint32_t> incoming(&quota.memory);
+  std::pmr::vector<std::optional<std::size_t>> incoming_index(&quota.memory);
+  const auto read = [&](EdgeId edge) {
+    if (const auto* bundle = bundles[edge.value]) {
+      for (std::size_t c = bundle->first; c < std::size_t(bundle->first) + bundle->count; ++c) {
+        quota.Step();
+        if (const auto slot = exceptions.staging[c])
+          pending.push_back({*slot, canonical(phis.copies[c].source)});
       }
     }
-    if (pending.empty() && !unproved) return;
-    if (view.close_stages.entries.empty()) quota.Array(view.close_stages.entries, view.closes.size());
-    auto& result = view.close_stages.entries[unit.value];
-    result.proof = Proof::kUnproved;
-    if (unproved) return;
+  };
+  const auto append = [&](const ForOfCloseStageRange& range) {
+    quota.Step(range.count);
+    pending.insert(pending.end(), assignments.begin() + range.first,
+        assignments.begin() + range.first + range.count);
+  };
+  const auto substitute = [&](std::size_t first, EdgeId edge) {
     // A close entry can transport the exact incoming value of a Catch phi.
     // Substitute over the original parallel copy, once. Repeated substitution
     // at the same edge would incorrectly read a destination's new value.
-    const auto& input = graph.edges[close.edge.value];
-    if (const auto* bundle = bundles[close.edge.value]) {
-      for (std::size_t c = bundle->first; c < std::size_t(bundle->first) + bundle->count; ++c) {
-        quota.Step(); incoming.push_back(phis.copies[c]);
-      }
-      std::sort(incoming.begin(), incoming.end(), [&](const auto& a, const auto& b) {
-        quota.Step(); return a.destination < b.destination;
-      });
+    const auto* bundle = bundles[edge.value];
+    if (!bundle || first == pending.size()) return;
+    if (view.completion_ports && incoming_index.empty()) {
+      quota.Step(graph.edges.size());
+      incoming_index.resize(graph.edges.size());
     }
-    for (auto& assignment : pending) {
+    if (incoming_index.empty()) incoming.clear();
+    const auto indexed = incoming_index.empty() ? std::nullopt : incoming_index[edge.value];
+    const auto start = indexed.value_or(incoming.size());
+    if (!indexed) {
+      for (std::uint32_t c = 0; c < bundle->count; ++c) {
+        quota.Step(); incoming.push_back(bundle->first + c);
+      }
+      std::sort(incoming.begin() + start, incoming.end(), [&](auto a, auto b) {
+        quota.Step(); return phis.copies[a].destination < phis.copies[b].destination;
+      });
+      if (!incoming_index.empty()) incoming_index[edge.value] = start;
+    }
+    const auto inputs = std::span{incoming}.subspan(start, bundle->count);
+    for (auto& assignment : std::span{pending}.subspan(first)) {
       quota.Step();
       if (const auto* value = std::get_if<ValueId>(&assignment.source)) {
-        const auto at = std::lower_bound(incoming.begin(), incoming.end(), *value,
-            [&](const auto& copy, auto id) { quota.Step(); return copy.destination < id; });
-        if (at != incoming.end() && at->destination == *value) assignment.source = canonical(at->source);
+        const auto at = std::lower_bound(inputs.begin(), inputs.end(), *value,
+            [&](auto copy, auto id) { quota.Step(); return phis.copies[copy].destination < id; });
+        if (at != inputs.end() && phis.copies[*at].destination == *value)
+          assignment.source = canonical(phis.copies[*at].source);
       }
-      if (!available(assignment.source, input)) return;
     }
+  };
+  const auto store = [&](ForOfCloseStageRange& result, bool unproved) {
+    if (pending.empty() && !unproved) return;
+    result.proof = Proof::kUnproved;
+    if (unproved) return;
     std::sort(pending.begin(), pending.end(), [&](const auto& a, const auto& b) {
       quota.Step(); return a.slot < b.slot;
     });
@@ -246,30 +370,71 @@ void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     result = {Proof::kVerified, static_cast<std::uint32_t>(assignments.size()), static_cast<std::uint32_t>(used)};
     quota.Step(used); assignments.insert(assignments.end(), pending.begin(), pending.begin() + used);
   };
-  if (reverse_order.empty()) {
+  const auto entry = [&](ControlId unit) {
+    quota.Step();
+    const auto& close = *view.closes[unit.value];
+    pending.clear();
+    bool unproved = false;
+    for (auto p = close.first_port; p < close.first_port + close.port_count; ++p) {
+      quota.Step();
+      const auto edge = exit_edge(p);
+      if (!edge) continue;
+      const auto next = view.throw_routes.empty() ? std::nullopt : view.throw_routes[p]->continuation;
+      if (next) {
+        if (view.close_stages.entries.empty()) continue;
+        const auto& child = view.close_stages.entries[next->value];
+        unproved |= child.proof == Proof::kUnproved;
+        append(child);
+      } else read(*edge);
+    }
+    if (pending.empty() && !unproved) return;
+    if (view.close_stages.entries.empty()) quota.Array(view.close_stages.entries, view.closes.size());
+    if (!unproved) {
+      substitute(0, close.edge);
+      unproved = std::ranges::any_of(pending, [&](const auto& row) {
+        quota.Step(); return !available(row.source, graph.edges[close.edge.value]);
+      });
+    }
+    store(view.close_stages.entries[unit.value], unproved);
+  };
+  std::size_t first = 0;
+  if (view.completion_ports) {
+    first = IndexQualifiedCloseStages(graph, raw_blocks, view, coverage, pending, assignments,
+        append, read, substitute, store, available, quota);
+  } else if (reverse_order.empty()) {
     for (std::uint32_t i = 0; i < view.closes.size(); ++i) {
       quota.Step(); if (view.closes[i]) entry(ControlId{i});
     }
   } else for (const auto unit : reverse_order) entry(unit);
-  quota.Array(view.close_stages.assignments, assignments.size());
-  std::copy(assignments.begin(), assignments.end(), view.close_stages.assignments.begin());
+  quota.Array(view.close_stages.assignments, assignments.size() - first);
+  std::copy(assignments.begin() + first, assignments.end(), view.close_stages.assignments.begin());
 }
 void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluation,
     std::span<const std::optional<WorkBlockId>> raw_blocks, const std::optional<ValueIdentities>& identities,
+    std::span<const ValueId> known_identities, const CloseStageCoverage& coverage,
     ForOfEmissionView& view, Quota& quota) {
   auto& stages = view.close_stages;
   if (stages.assignments.empty() || !evaluation.for_of) return;
   const auto& phis = *evaluation.phis;
   const auto& exceptions = *evaluation.exceptions;
-  std::pmr::vector<std::optional<ControlId>> by_edge(graph.edges.size(), {}, &quota.memory);
-  std::pmr::vector<std::uint8_t> covered(graph.edges.size(), 0, &quota.memory);
+  std::pmr::vector<std::uint8_t> entries(&quota.memory), covered(&quota.memory);
+  if (!view.completion_ports) {
+    quota.Step(graph.edges.size());
+    entries.resize(graph.edges.size());
+    covered.resize(graph.edges.size());
+  }
   std::pmr::vector<std::uint8_t> hidden_slots(exceptions.slots.size(), 0, &quota.memory);
   std::pmr::vector<std::uint8_t> hidden_phis(graph.values.size(), 0, &quota.memory);
   std::pmr::vector<std::optional<ControlId>> before(graph.ops.size(), {}, &quota.memory);
   std::pmr::vector<std::uint8_t> transfers(view.closes.size(), 0, &quota.memory);
   const auto canonical = [&](ValueId value) {
     value = ResolveEvaluationValue(evaluation, value);
+    if (!known_identities.empty()) return known_identities[value.value];
     return identities ? identities->canonical[value.value] : value;
+  };
+  const auto hidden = [&](WorkBlockId block) {
+    return view.close_blocks[block.value] ||
+        (view.completion_ports && InForwardedHandler(view, block));
   };
   for (std::uint32_t i = 0; i < view.closes.size(); ++i) {
     quota.Step(); if (!view.closes[i]) continue;
@@ -277,18 +442,21 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     const auto& range = stages.entries[i];
     if (range.proof == ForOfCloseStageProof::kUnproved) return;
     const ControlId id{i};
-    by_edge[close.edge.value] = id;
-    for (auto p = close.first_port; p < close.first_port + close.port_count; ++p) {
-      quota.Step(); const auto& out = view.ports[p].outcome;
-      if (out.pending.kind != PendingCompletionKind::kThrow) continue;
-      const auto* cut = std::get_if<CompletionEdge>(&out.exit);
-      if (const auto edge = cut ? OriginalCloseEdge(graph, raw_blocks, *cut, quota) : std::nullopt)
-        covered[edge->value] = 1;
+    if (!view.completion_ports) {
+      entries[close.edge.value] = 1;
+      for (auto p = close.first_port; p < close.first_port + close.port_count; ++p) {
+        quota.Step(); const auto& out = view.ports[p].outcome;
+        if (out.pending.kind != PendingCompletionKind::kThrow) continue;
+        const auto* cut = std::get_if<CompletionEdge>(&out.exit);
+        if (const auto edge = cut ? OriginalCloseEdge(graph, raw_blocks, *cut, quota) : std::nullopt)
+          covered[edge->value] = 1;
+      }
     }
     const auto& edge = graph.edges[close.edge.value];
-    if (!range.count || view.close_blocks[edge.source.value]) continue;
+    if (!range.count || hidden(edge.source)) continue;
     for (std::uint32_t j = 0; j < range.count; ++j) {
       quota.Step(); const auto& row = stages.assignments[range.first+j];
+      if (view.completion_ports && hidden(exceptions.slots[row.slot.value].block)) return;
       if (const auto* value = std::get_if<ValueId>(&row.source); value &&
           !HasRetainedEvaluationValue(graph, evaluation, *value)) return;
     }
@@ -304,7 +472,7 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
   }
   for (std::uint32_t i = 0; i < exceptions.slots.size(); ++i) {
     quota.Step(); const auto& slot = exceptions.slots[i];
-    if (!view.close_blocks[slot.block.value]) continue;
+    if (!hidden(slot.block)) continue;
     hidden_slots[i] = 1;
     hidden_phis[canonical(slot.destination).value] = 1;
   }
@@ -322,7 +490,7 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     if (!bundle_edge || view.exit_copies.Suppresses(*bundle_edge)) continue;
     if (!stage) {
       const auto& edge = graph.edges[bundle_edge->value];
-      if (!view.close_blocks[edge.source.value] || bundle.schedule.steps.empty()) continue;
+      if (!hidden(edge.source) || bundle.schedule.steps.empty()) continue;
       bool hidden = false, retained = false;
       for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
         quota.Step(); if (phis.projection[i] != PhiCopyUse::kRetained) continue;
@@ -337,10 +505,10 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
       continue;
     }
     const auto& edge = graph.edges[stage->edge.value];
-    const bool internal = view.close_blocks[edge.source.value];
-    const bool into_private = view.close_blocks[edge.target.value];
+    const bool internal = hidden(edge.source);
+    const bool into_private = hidden(edge.target);
     const bool has_group = !evaluation.exception_emission.bundles.empty() && evaluation.exception_emission.bundles[b];
-    if (!internal && !has_group) {
+    if (!view.completion_ports && !internal && !has_group) {
       const auto& member = evaluation.for_of->operations[stage->operation.value];
       // The native loop reuses its implicit advance points across iterations.
       // A still-unplaced step snapshot has no source write at that point. A
@@ -364,8 +532,11 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
       needed = true;
     }
     if (!needed) continue;
-    if (has_group ||
-        (internal && !covered[stage->edge.value]) || (into_private && !by_edge[stage->edge.value])) return;
+    const auto original = stage->edge;
+    const bool exit_covered = view.completion_ports ? coverage.CoversExit(original) : covered[original.value];
+    const bool entry_covered = view.completion_ports ? coverage.entries[original.value] : entries[original.value];
+    if (has_group || (internal && !exit_covered) ||
+        (into_private && !entry_covered && !coverage.CoversRelay(original))) return;
     replaced.push_back(stage->edge);
   }
   // Private Catch phis can disappear only if every remaining use is a
@@ -461,7 +632,8 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     const EvaluationPlan& evaluation, std::span<const std::optional<WorkBlockId>> raw_blocks,
     std::span<const ControlId> reverse_order, std::pmr::vector<const PhiBundle*>& bundles,
     std::span<const std::optional<IteratorProtocolId>> nearest,
-    ForOfEmissionView& view, CloseTransferIndex& close_transfers, Quota& quota) {
+    std::span<const ValueId> verified_identities, ForOfEmissionView& view,
+    CloseTransferIndex& close_transfers, Quota& quota) {
   if (!evaluation.phis) return;
   const auto& phis = *evaluation.phis;
   const auto normal_boundary = [&](EdgeId id) {
@@ -601,12 +773,16 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       result.edges[e] = ForOfCopyPlacement::kUnreachable;
     }
   }
-  const auto identity_mode = has_copies ? ValueIdentityMode::kTrivialEquations :
-                                         ValueIdentityMode::kComponents;
+  // Normal exit equivalence also needs local equations within an SCC. Close
+  // snapshots alone can borrow the already verified protocol identities.
+  const auto known = has_copies ? std::span<const ValueId>{} : verified_identities;
   std::optional<ValueIdentities> identities;
-  if (has_throw_copies) IndexCloseStages(graph, evaluation, raw_blocks, reverse_order,
-      bundles, identity_mode, identities, view, quota);
-  if (has_throw_copies) PlaceCloseStages(graph, evaluation, raw_blocks, identities, view, quota);
+  if (has_throw_copies) {
+    CloseStageCoverage coverage(quota);
+    IndexCloseStages(graph, evaluation, raw_blocks, reverse_order, bundles, known,
+        identities, view, coverage, quota);
+    PlaceCloseStages(graph, evaluation, raw_blocks, identities, known, coverage, view, quota);
+  }
   if (!has_copies) return;
   quota.Array(result.offsets, view.loops.size() + 1);
   quota.Array(result.transfers, control.skeleton.nodes.size());
@@ -648,7 +824,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
         graph.edges[a.value].target != graph.edges[b.value].target)
       return false;
     if (!identities) {
-      auto indexed = AnalyzeValueIdentities(graph, quota.Remaining(), identity_mode);
+      auto indexed = AnalyzeValueIdentities(graph, quota.Remaining(), ValueIdentityMode::kTrivialEquations);
       if (const auto* failure = std::get_if<ValueSimplifyError>(&indexed))
         quota.Fail(*failure == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit :
             *failure == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit : Error::kCorrespondence);
@@ -978,7 +1154,8 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
   IndexPrivateThrowRoutes(g, raw_blocks, out, reverse_order, q);
   if (evaluation) {
     std::pmr::vector<const PhiBundle*> bundles(&q.memory);
-    IndexExitCopies(g, source, *evaluation, raw_blocks, reverse_order, bundles, nearest, out, close_transfers, q);
+    IndexExitCopies(g, source, *evaluation, raw_blocks, reverse_order, bundles, nearest,
+        plan.identity.canonical, out, close_transfers, q);
     IndexExhaustionCopies(g, source, *evaluation, raw_blocks, bundles, out, q);
   }
   out.allocated_bytes=out.loops.capacity()*sizeof(ForOfEmissionLoop)+out.wrappers.capacity()*sizeof(out.wrappers[0])+out.closes.capacity()*sizeof(out.closes[0])+out.ports.capacity()*sizeof(ForOfClosePort)+out.close_blocks.capacity()+out.forwarding.regions.capacity()*sizeof(out.forwarding.regions[0])+(out.forwarding.blocks.capacity()+out.forwarding.operations.capacity()+out.forwarding.exits.capacity())*sizeof(std::optional<TryId>)+out.forwarding.close_enclosures.capacity()*sizeof(TryId);

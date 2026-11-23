@@ -10,6 +10,10 @@ const root = mkdtempSync(join(tmpdir(), 'abcd-forwarded-snapshot-'));
 const loop = 'for (const item of iterable) { if (!choose(item)) continue; return item; }';
 const forwarding = 'try { result = before(result); after(result); } catch (error) { throw error; }';
 const iteration = `try { ${loop} } catch (error) { after(error); }`;
+const relayed = transfer => `for (const item of iterable) {
+  try { if (choose(item)) { ${transfer} } after(item); }
+  catch (error) { throw error; }
+}`;
 const bodies = {
   sequential: {body: `${forwarding} ${iteration} after(result);`},
   disjoint: {body: `if (choose(result)) { ${iteration} } else { ${forwarding} }`},
@@ -19,9 +23,13 @@ const bodies = {
   mergedChain: {initial: 'choose(null) ? before(null) : null',
     body: `try { try { after(result); if (choose(result)) after(1); } catch (error) { throw error; } }
       catch (error) { throw error; } ${iteration}`},
+  relayedReturn: {initial: 'before(0)', reentry: true,
+    body: `${relayed('return item;')} result = before(1); ${relayed('return item;')}`},
+  relayedBreak: {initial: 'before(0)', reentry: true,
+    body: `${relayed('break;')} result = before(1); ${relayed('break;')}`},
 };
 
-function trace(assess, selected, failure) {
+function trace(assess, selected, failure, selectedLoop) {
   const events = [];
   const exception = {};
   const count = new Map();
@@ -57,8 +65,11 @@ function trace(assess, selected, failure) {
     return iterator;
   }};
   try {
-    const result = assess(iterable, input => { call('before', input); return 'saved'; },
-      input => { call(`choose ${input}`); return input === selected; },
+    const result = assess(iterable, input => { call('before', input); return `saved:${input}`; },
+      input => {
+        call(`choose ${input}`);
+        return input === selected && (selectedLoop === undefined || selectedLoop === count.get('acquire'));
+      },
       input => call(input === exception ? 'after exception' : 'after value', input));
     return {events, result: result === exception ? 'same exception' : result};
   } catch (error) {
@@ -69,11 +80,11 @@ function trace(assess, selected, failure) {
 
 let comparisons = 0;
 try {
-  for (const [name, {body, initial = 'null'}] of Object.entries(bodies)) {
+  for (const [name, {body, initial = 'null', reentry = false}] of Object.entries(bodies)) {
     for (const observation of ['result', 'error']) {
       const code = `export function assess(iterable, before, choose, after) {
         let result = ${initial};
-        try { ${body} } catch (error) { return ${observation}; }
+        try { ${body} } catch (error) { ${reentry ? 'after(error);' : ''} return ${observation}; }
         return result;
       }`;
       const expected = (await import('data:text/javascript,' + encodeURIComponent(code))).assess;
@@ -90,12 +101,16 @@ try {
         const record = manifest.records.find(entry => entry.source_status !== 2);
         assert.ok(record.source_complete, `${label} ${JSON.stringify(record.source_failure)}`);
         const {assess} = await import(pathToFileURL(join(out, record.source)));
+        const failures = [undefined, 'before', 'after value', 'after value:2', 'after exception', 'choose null',
+          'acquire', 'read next', 'step 0', 'step 1', 'done 1', 'value 1', 'read return', 'close'];
+        if (reentry) failures.push('before:2', 'acquire:2', 'read next:2', 'step 0:2', 'done 1:2', 'value 1:2', 'read return:2', 'close:2');
         for (const selected of [null, 1, 2, 3])
-          for (const failure of [undefined, 'before', 'after value', 'after value:2', 'after exception', 'choose null',
-            'acquire', 'read next', 'step 0', 'step 1', 'done 1', 'value 1', 'read return', 'close']) {
-            assert.deepEqual(trace(assess, selected, failure), trace(expected, selected, failure), label);
-            ++comparisons;
-          }
+          for (const selectedLoop of reentry ? [undefined, 2] : [undefined])
+            for (const failure of failures) {
+              assert.deepEqual(trace(assess, selected, failure, selectedLoop),
+                trace(expected, selected, failure, selectedLoop), label);
+              ++comparisons;
+            }
       }
     }
   }
