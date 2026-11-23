@@ -17,6 +17,7 @@
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_ssa.h"
 #include "../analysis/capture_flow.h"
+#include "object_buffer.h"
 
 namespace abcd::source {
 namespace {
@@ -126,8 +127,18 @@ class CaptureProof {
           roots_.push_back({instruction.offset, begin, root_targets_.size()});
         else
           root_targets_.resize(begin);
-      } else if (const auto literal = Buffer(instruction.decoded)) {
-        if (PrimitiveBuffer(constants_.method, *literal))
+      } else if (const auto lifted = analysis::LiftObjectCreation(instruction.decoded);
+                 std::holds_alternative<analysis::BufferedObjectCreation>(lifted)) {
+        if (ObjectTargets(constants_.method, instruction.offset,
+                          std::get<analysis::BufferedObjectCreation>(lifted),
+                          [&](auto target) { RootTarget(target); }))
+          roots_.push_back({instruction.offset, begin, root_targets_.size()});
+        else
+          root_targets_.resize(begin);
+      } else if (const auto lifted = analysis::LiftArrayCreation(instruction.decoded);
+                 std::holds_alternative<analysis::BufferedArrayCreation>(lifted)) {
+        if (PrimitiveBuffer(constants_.method,
+                            std::get<analysis::BufferedArrayCreation>(lifted).literal))
           roots_.push_back({instruction.offset, begin, begin});
       }
     }
@@ -289,6 +300,18 @@ class CaptureProof {
   void RootTarget(abc::MethodPosition target) {
     Append(root_targets_, target);
   }
+  std::optional<abc::MethodPosition> IndexedTarget(abc::EntityOffset target) {
+    if (!methods_) return {};
+    Charge(std::bit_width(methods_->Size()) + 1);
+    const auto position = methods_->Find(target);
+    if (!position || position->value >= constants_.index.methods.size()) return {};
+    const auto& info = constants_.index.methods[position->value];
+    if (info.offset != target) return {};
+    const auto attributes = abc::DecodeMethodAttributes(info.access_flags,
+                                                        constants_.header.profile);
+    const auto* flags = std::get_if<abc::MethodAttributes>(&attributes);
+    return flags && !flags->sendable ? Queue(*position) : std::nullopt;
+  }
   template <typename Accept>
   bool ClassTargets(abc::EntityOffset caller, const analysis::ClassCreation& creation,
                     Accept accept) {
@@ -325,29 +348,40 @@ class CaptureProof {
       Charge();
       const auto* member = std::get_if<abc::ClassMethod>(&property.value);
       if (!member) continue;
-      Charge(std::bit_width(methods_->Size()) + 1);
-      const auto position = methods_->Find(member->target);
-      if (!position || position->value >= constants_.index.methods.size()) return false;
-      const auto& info = constants_.index.methods[position->value];
-      if (info.offset != member->target) return false;
-      const auto attributes = abc::DecodeMethodAttributes(info.access_flags,
-                                                         constants_.header.profile);
-      const auto* flags = std::get_if<abc::MethodAttributes>(&attributes);
-      if (!flags || flags->sendable) return false;
-      const auto queued = Queue(*position);
+      const auto queued = IndexedTarget(member->target);
       if (!queued) return false;
       accept(*queued);
     }
     return true;
   }
-  static std::optional<abc::PoolIndex> Buffer(const abc::DecodedInstruction& instruction) {
-    const auto object = analysis::LiftObjectCreation(instruction);
-    if (const auto* buffer = std::get_if<analysis::BufferedObjectCreation>(&object))
-      return buffer->literal;
-    const auto array = analysis::LiftArrayCreation(instruction);
-    if (const auto* buffer = std::get_if<analysis::BufferedArrayCreation>(&array))
-      return buffer->literal;
-    return {};
+  template <typename Accept>
+  bool ObjectTargets(abc::EntityOffset caller, abc::CodeOffset pc,
+                     const analysis::BufferedObjectCreation& creation, Accept accept) {
+    const MethodConstants constants(constants_.file, constants_.header,
+        constants_.index, caller, constants_.string_budget);
+    const auto parsed = ReadObjectBuffer(creation, pc, constants, {bytes_, work_},
+                                         ObjectBufferMode::kDescriptors);
+    if (const auto* failure = std::get_if<BodyEmitFailure>(&parsed)) {
+      if (failure->kind == BodyEmitError::kResourceLimit ||
+          failure->kind == BodyEmitError::kWorkLimit) throw Resource();
+      return false;
+    }
+    const auto& buffer = std::get<ObjectBuffer>(parsed);
+    CaptureScratch scratch(bytes_);
+    scratch.Take(buffer.allocated_bytes);
+    Charge(buffer.work);
+    // CloneObjectLiteral attaches the current environment to buffered method
+    // templates. ACCESSOR itself allocates empty descriptor data. Any later
+    // getter/setter body is covered by its own creation, not by the marker.
+    for (std::size_t key = 0; key < buffer.values.size(); ++key) {
+      Charge();
+      if (!IsBufferMethod(buffer, key)) continue;
+      const auto& method = buffer.literal.entries[buffer.values[key] - 1];
+      const auto target = IndexedTarget(std::get<abc::EntityOffset>(method.value));
+      if (!target) return false;
+      accept(*target);
+    }
+    return true;
   }
   bool PrimitiveBuffer(abc::EntityOffset caller, abc::PoolIndex slot) {
     Charge(std::bit_width(constants_.index.regions.size()) + 1);
@@ -541,7 +575,7 @@ class CaptureProof {
         if (!resolved) return false;
         bind(*resolved);
       } else if (const auto* buffer = std::get_if<analysis::BufferedObjectCreation>(&site.operation)) {
-        if (!PrimitiveBuffer(info.offset, buffer->literal)) return false;
+        if (!ObjectTargets(info.offset, site.pc, *buffer, bind)) return false;
       } else if (const auto* buffer = std::get_if<analysis::BufferedArrayCreation>(&site.operation)) {
         if (!PrimitiveBuffer(info.offset, buffer->literal)) return false;
       }
