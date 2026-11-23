@@ -270,7 +270,7 @@ std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const ObjectInit&
 }
 void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const SelectionRegion> regions, const SelectionCorridors& corridors,
-    SelectionIndex& index, TreeCheckBudget& budget) {
+    SelectionIndex& index, TreeCheckBudget& budget, ConstructionArmDiscovery constructions) {
   if (!plan.literals) return;
   const CanonicalUses uses(graph, plan, budget);
   // A nested allocation can complete at the parent's stored RHS even when
@@ -288,8 +288,13 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
   std::copy(corridors.previous.begin(), corridors.previous.end(), previous.begin());
   for (const auto& region : regions) {
     budget.Step();
-    if (!region.parent && region.complete_phi && index.consumers[region.branch.value].InlineUse())
-      previous[region.join.value] = region.header;
+    if (region.parent || !region.complete_phi || !index.consumers[region.branch.value].InlineUse()) continue;
+    // A newly discoverable selection cannot join two construction domains
+    // during verification. Only a published selection may bridge its CFG
+    // arms, and the verifier still checks that selection and its interval.
+    if (constructions == ConstructionArmDiscovery::kPublished &&
+        plan.logical_values[region.merged.value] != region.branch) continue;
+    previous[region.join.value] = region.header;
   }
   for (std::size_t i = 0; i < domains.size(); ++i) {
     budget.Step();
@@ -352,7 +357,8 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
   }
 }
 SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const SelectionRegion> regions, TreeCheckBudget& budget, const SelectionCorridors& corridors, std::span<const JointSelectionUse> joints = {}) {
+    std::span<const SelectionRegion> regions, TreeCheckBudget& budget, const SelectionCorridors& corridors,
+    std::span<const JointSelectionUse> joints = {}, ConstructionArmDiscovery constructions = ConstructionArmDiscovery::kCandidates) {
   SelectionIndex index;
   budget.Array(index.headers, graph.blocks.size()); budget.Array(index.objects, graph.ops.size());
   budget.Array(index.consumers, graph.ops.size()); budget.Array(index.fields, graph.ops.size());
@@ -476,7 +482,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       budget.Step(); index.fields[plan.literals->definitions[object.first + j].value] = object.allocation;
     }
   }
-  IndexObjectGroups(graph, plan, regions, corridors, index, budget);
+  IndexObjectGroups(graph, plan, regions, corridors, index, budget, constructions);
   std::vector<OpId> expression_roots; budget.Array(expression_roots, graph.ops.size());
   for (std::size_t i = graph.ops.size(); i-- > 0;) {
     budget.Step(); expression_roots[i] = OpId{static_cast<std::uint32_t>(i)};
@@ -2372,7 +2378,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     local_joints[value.value] = 1; previous_local = value;
   }
   const auto regions = Regions(graph, plan, budget); DomainIndex domain_index(graph, budget);
-  const auto index = IndexSelections(graph, plan, regions, budget, domain_index, plan.joint_selection_uses);
+  const auto index = IndexSelections(graph, plan, regions, budget, domain_index, plan.joint_selection_uses,
+      ConstructionArmDiscovery::kPublished);
   SelectionDependencies prefix_domains(graph, regions, budget);
   std::vector<Interval> intervals; std::vector<SelectionBlock> used;
   std::vector<std::uint8_t> consumed, values, objects, local_domains, independent_required;
