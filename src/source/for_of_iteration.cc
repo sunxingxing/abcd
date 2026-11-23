@@ -2,7 +2,6 @@
 #include "for_of_derivation.h"
 #include "exception_topology.h"
 #include "../analysis/idf_scratch.h"
-#include "../analysis/value_phi.h"
 #include <map>
 #include <deque>
 #include <algorithm>
@@ -33,6 +32,122 @@ struct Count {std::uint8_t bits=0;};
 constexpr std::uint8_t kUnadvanced=1, kAdvanced=2, kValueRead=4;
 // Resource admission for sparse query pairs, not a semantic selection limit.
 constexpr std::size_t kSparseQueriesPerNode=8;
+WorkBlockId ResultCommit(const ValueProgram& g,OpId operation,Quota& q) {
+  const auto& op=g.ops[operation.value];
+  q.Require(op.result.has_value(),ForOfIterationError::kIdentity);
+  const auto* result=std::get_if<OpResult>(&g.values[op.result->value].origin);
+  q.Require(result && result->op==operation && result->commit && result->commit->value<g.phases.size() &&
+      g.phases[result->commit->value].operation==operation &&
+      g.phases[result->commit->value].phase==ExceptionPhase::kCommit,ForOfIterationError::kIdentity);
+  return *result->commit;
+}
+// Dynamic reference proof. Walk the actual SSA operand backwards to its
+// normal defining Commit, switching to copy inputs or physical phi edges.
+// Crossing a fresh acquisition while carrying an older definition refuses;
+// a matching canonical SCC alone cannot establish the activation epoch.
+void GroundReferences(const ValueProgram& g,const ForOfIdentityIndex& identity,const CloseCompletionSummary& summary,
+    std::span<const std::optional<ControlNodeId>> phase,Quota& q,bool reverse,std::vector<ForOfReference>& references) {
+  std::pmr::vector<std::uint32_t> offsets(g.blocks.size()+1,0,&q.memory);
+  std::pmr::vector<EdgeId> predecessors(g.edges.size(),{},&q.memory);
+  std::pmr::vector<std::optional<UseId>> phi_first(g.values.size(),{},&q.memory), phi_next(g.uses.size(),{},&q.memory);
+  for(const auto& e:g.edges){q.Step();++offsets[e.target.value+1];}
+  for(std::size_t n=1;n<offsets.size();++n){q.Step();offsets[n]+=offsets[n-1];}
+  auto cursor=std::pmr::vector<std::uint32_t>(offsets,&q.memory);
+  for(std::uint32_t e=0;e<g.edges.size();++e){q.Step();predecessors[cursor[g.edges[e].target.value]++]={e};}
+  for(std::uint32_t u=0;u<g.uses.size();++u){q.Step();const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;if(const auto* phi=std::get_if<ValueId>(&use.owner)){phi_next[u]=phi_first[phi->value];phi_first[phi->value]=UseId{u};}}
+  using State=std::tuple<std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t>;
+  std::pmr::set<State> seen(&q.memory);std::pmr::deque<State> worklist(&q.memory);
+  // Both states and scanned predecessor/use edges are bounded. High-fanout
+  // repeated queries cannot turn the admitted algorithm quadratic.
+  const auto dimension=g.blocks.size()+g.edges.size()+g.values.size()+g.uses.size();
+  q.Require(dimension<=SIZE_MAX/kSparseQueriesPerNode,ForOfIterationError::kResourceLimit);
+  const auto limit=dimension*kSparseQueriesPerNode;std::size_t visits=0;
+  const auto charge=[&](){q.Step();q.Require(visits<limit,ForOfIterationError::kResourceLimit);++visits;};
+  const auto offer=[&](State state){charge();if(seen.find(state)!=seen.end())return;q.Require(seen.size()<limit,ForOfIterationError::kResourceLimit);seen.insert(state);worklist.push_back(state);};
+  // Index each qualified return read once. Only its normal Commit can
+  // ground that definition, and only for the advance named by the boundary.
+  std::pmr::vector<std::optional<IteratorProtocolId>> close_roots(&q.memory);
+  std::pmr::vector<std::uint8_t> reached_close(&q.memory);
+  std::size_t additional_roots=0;
+  if(!summary.mixed_advances.empty()) {
+    q.Step(2*g.ops.size());
+    close_roots.resize(g.ops.size());
+    reached_close.resize(g.ops.size());
+    for(const auto& region:summary.regions) {
+      q.Step();
+      if(!region.boundary || !region.boundary->advance_callee)continue;
+      q.Require(region.protocol.value<identity.loops.size() && region.read.value<g.ops.size(),ForOfIterationError::kIdentity);
+      const auto& loop=identity.loops[region.protocol.value];
+      q.Require(loop.advance_callee && g.phases[g.ops[loop.advance.value].block.value].input==region.boundary->advance_callee &&
+          region.boundary->private_state==CloseProofState::kVerified,
+          ForOfIterationError::kIdentity);
+      auto& qualified=close_roots[region.read.value];
+      q.Require(!qualified || qualified==region.protocol,ForOfIterationError::kIdentity);
+      if(!qualified){qualified=region.protocol;++additional_roots;}
+    }
+  }
+  q.Reserve(references,identity.loops.size()*3+additional_roots);
+  for(const auto& l:identity.loops) {
+    for(const auto [operation,role,root]:{std::tuple{l.next,OperandRole::kBase,l.acquisition},std::tuple{l.advance,OperandRole::kCallee,l.next},std::tuple{l.advance,OperandRole::kReceiver,l.acquisition}}) {
+      q.witness={ForOfIterationError::kIdentity,l.protocol,operation};
+      std::optional<UseId> seed;const auto& op=g.ops[operation.value];
+      for(std::uint32_t u=op.first_use.value;u<op.first_use.value+op.use_count;++u){q.Step();if(g.uses[u].role==role){q.Require(!seed,ForOfIterationError::kIdentity);seed=UseId{u};}}
+      q.Require(seed.has_value(),ForOfIterationError::kIdentity);
+      const auto* value=std::get_if<ValueId>(&g.uses[seed->value].operand);q.Require(value,ForOfIterationError::kIdentity);
+      const auto root_value=g.ops[root.value].result;
+      const auto root_commit=ResultCommit(g,root,q);
+      const auto acquisition_commit=ResultCommit(g,l.acquisition,q);
+      const bool mixed=l.advance_callee && role==OperandRole::kCallee;
+      q.Require(!mixed || *value==*l.advance_callee,ForOfIterationError::kIdentity);
+      const auto extra_begin=references.size();
+      offer({seed->value,root.value,value->value,op.block.value});bool grounded=false;
+      while(!worklist.empty()) {
+        charge();const auto state=reverse?worklist.back():worklist.front();if(reverse)worklist.pop_back();else worklist.pop_front();
+        const ValueId current{std::get<2>(state)};const WorkBlockId node{std::get<3>(state)};
+        q.Require(current.value<g.values.size() && node.value<g.blocks.size(),ForOfIterationError::kIdentity);
+        if(!phase.empty())q.witness.node=phase[node.value];
+        q.witness.value=current;
+        const auto& definition=g.values[current.value].origin;
+        if(node==root_commit && current==*root_value){grounded=true;continue;}
+        q.Require(node!=acquisition_commit && node!=root_commit,ForOfIterationError::kIdentity);
+        if(const auto* result=std::get_if<OpResult>(&definition);result && result->commit==node) {
+          if(mixed && !close_roots.empty() && close_roots[result->op.value]==l.protocol &&
+              g.ops[result->op.value].result==current &&
+              g.phases[node.value].operation==result->op &&
+              g.phases[node.value].phase==ExceptionPhase::kCommit) {
+            if(!reached_close[result->op.value]) {
+              reached_close[result->op.value]=1;
+              references.push_back({l.protocol,*seed,result->op,*value});
+            }
+            continue;
+          }
+          const auto& producer=g.ops[result->op.value];q.Require(std::holds_alternative<ValueCopy>(producer.operation) && producer.use_count==1,ForOfIterationError::kIdentity);
+          const auto* source=std::get_if<ValueId>(&g.uses[producer.first_use.value].operand);q.Require(source,ForOfIterationError::kIdentity);
+          offer({seed->value,root.value,source->value,producer.block.value});continue;
+        }
+        if(const auto* phi=std::get_if<PhiDefinition>(&definition);phi && phi->block==node) {
+          bool incoming=false;
+          for(auto u=phi_first[current.value];u;u=phi_next[u->value]) {
+            charge();const auto& use=g.uses[u->value];q.Require(use.incoming && std::holds_alternative<EdgeId>(*use.incoming),ForOfIterationError::kIdentity);
+            const auto edge=std::get<EdgeId>(*use.incoming);q.Require(edge.value<g.edges.size() && g.edges[edge.value].target==node,ForOfIterationError::kIdentity);
+            const auto from=g.edges[edge.value].source;if(g.phases[from.value].reachability==PhaseReachability::kUnreachable)continue;
+            const auto* source=std::get_if<ValueId>(&use.operand);q.Require(source,ForOfIterationError::kIdentity);incoming=true;offer({seed->value,root.value,source->value,from.value});
+          }
+          q.Require(incoming,ForOfIterationError::kIdentity);continue;
+        }
+        bool incoming=false;
+        for(auto n=offsets[node.value];n<offsets[node.value+1];++n){charge();const auto from=g.edges[predecessors[n].value].source;if(g.phases[from.value].reachability==PhaseReachability::kUnreachable)continue;incoming=true;offer({seed->value,root.value,current.value,from.value});}
+        q.Require(incoming,ForOfIterationError::kIdentity);
+      }
+      q.Require(grounded && (!mixed || references.size()!=extra_begin),ForOfIterationError::kIdentity);
+      // Worklist order must not change the independent verification result.
+      if(mixed)std::sort(references.begin()+extra_begin,references.end(),[&](const auto& a,const auto& b){
+        q.Step();return a.root<b.root;
+      });
+      references.push_back({l.protocol,*seed,root,*value});
+    }
+  }
+}
 enum class IdentityCheck { kFresh, kBorrowedFromDerivation };
 std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     const abc::MethodBody& body,const ValueProgram& g,const PhasedValueInput& input,
@@ -52,6 +167,8 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
       q.Require(identity.revision == g.revision && identity.cfg_revision == g.cfg_revision &&
           contract == owner.Contract(), ForOfIterationError::kIdentity);
     }
+    const auto& canonical=identity.canonical;
+    q.Require(canonical.size()==g.values.size(),ForOfIterationError::kIdentity);
     ControlQuota topology_quota(q.Remaining());
     auto topology=ProjectProtocolControl(g,regions,input,owner,topology_quota);
     q.memory.Retain(q.Remaining().bytes-topology_quota.Remaining().bytes);
@@ -257,69 +374,7 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
         }
       }
     }
-    // Dynamic reference proof. Walk the actual SSA operand backwards to its
-    // normal defining Commit, switching to copy inputs or physical phi edges.
-    // Crossing a fresh acquisition while carrying an older definition refuses;
-    // a matching canonical SCC alone cannot establish the activation epoch.
-    {
-      std::pmr::vector<std::uint32_t> offsets(g.blocks.size()+1,0,&q.memory);
-      std::pmr::vector<EdgeId> predecessors(g.edges.size(),{},&q.memory);
-      std::pmr::vector<std::optional<UseId>> phi_first(g.values.size(),{},&q.memory), phi_next(g.uses.size(),{},&q.memory);
-      for(const auto& e:g.edges){q.Step();++offsets[e.target.value+1];}
-      for(std::size_t n=1;n<offsets.size();++n){q.Step();offsets[n]+=offsets[n-1];}
-      auto cursor=std::pmr::vector<std::uint32_t>(offsets,&q.memory);
-      for(std::uint32_t e=0;e<g.edges.size();++e){q.Step();predecessors[cursor[g.edges[e].target.value]++]={e};}
-      for(std::uint32_t u=0;u<g.uses.size();++u){q.Step();const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;if(const auto* phi=std::get_if<ValueId>(&use.owner)){phi_next[u]=phi_first[phi->value];phi_first[phi->value]=UseId{u};}}
-      using State=std::tuple<std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t>;
-      std::pmr::set<State> seen(&q.memory);std::pmr::deque<State> worklist(&q.memory);
-      // Both states and scanned predecessor/use edges are bounded. High-fanout
-      // repeated queries cannot turn the admitted algorithm quadratic.
-      const auto dimension=g.blocks.size()+g.edges.size()+g.values.size()+g.uses.size();
-      q.Require(dimension<=SIZE_MAX/kSparseQueriesPerNode,ForOfIterationError::kResourceLimit);
-      const auto limit=dimension*kSparseQueriesPerNode;std::size_t visits=0;
-      const auto charge=[&](){q.Step();q.Require(visits<limit,ForOfIterationError::kResourceLimit);++visits;};
-      const auto offer=[&](State state){charge();if(seen.find(state)!=seen.end())return;q.Require(seen.size()<limit,ForOfIterationError::kResourceLimit);seen.insert(state);worklist.push_back(state);};
-      q.Reserve(out.references,identity.loops.size()*3);
-      for(const auto& l:identity.loops) {
-        for(const auto [operation,role,root]:{std::tuple{l.next,OperandRole::kBase,l.acquisition},std::tuple{l.advance,OperandRole::kCallee,l.next},std::tuple{l.advance,OperandRole::kReceiver,l.acquisition}}) {
-          q.witness={ForOfIterationError::kIdentity,l.protocol,operation};
-          std::optional<UseId> seed;const auto& op=g.ops[operation.value];
-          for(std::uint32_t u=op.first_use.value;u<op.first_use.value+op.use_count;++u){q.Step();if(g.uses[u].role==role){q.Require(!seed,ForOfIterationError::kIdentity);seed=UseId{u};}}
-          q.Require(seed.has_value(),ForOfIterationError::kIdentity);
-          const auto* value=std::get_if<ValueId>(&g.uses[seed->value].operand);q.Require(value,ForOfIterationError::kIdentity);
-          const auto root_value=g.ops[root.value].result;q.Require(root_value && commit[root.value],ForOfIterationError::kIdentity);
-          offer({seed->value,root.value,value->value,op.block.value});bool grounded=false;
-          while(!worklist.empty()) {
-            charge();const auto state=reverse?worklist.back():worklist.front();if(reverse)worklist.pop_back();else worklist.pop_front();
-            const ValueId current{std::get<2>(state)};const WorkBlockId node{std::get<3>(state)};
-            q.Require(current.value<g.values.size() && node.value<g.blocks.size(),ForOfIterationError::kIdentity);
-            q.witness.node=phase[node.value];q.witness.value=current;
-            const auto& definition=g.values[current.value].origin;
-            if(node==*commit[root.value] && current==*root_value){grounded=true;continue;}
-            q.Require(node!=*commit[l.acquisition.value] && node!=*commit[root.value],ForOfIterationError::kIdentity);
-            if(const auto* result=std::get_if<OpResult>(&definition);result && result->commit==node) {
-              const auto& producer=g.ops[result->op.value];q.Require(std::holds_alternative<ValueCopy>(producer.operation) && producer.use_count==1,ForOfIterationError::kIdentity);
-              const auto* source=std::get_if<ValueId>(&g.uses[producer.first_use.value].operand);q.Require(source,ForOfIterationError::kIdentity);
-              offer({seed->value,root.value,source->value,producer.block.value});continue;
-            }
-            if(const auto* phi=std::get_if<PhiDefinition>(&definition);phi && phi->block==node) {
-              bool incoming=false;
-              for(auto u=phi_first[current.value];u;u=phi_next[u->value]) {
-                charge();const auto& use=g.uses[u->value];q.Require(use.incoming && std::holds_alternative<EdgeId>(*use.incoming),ForOfIterationError::kIdentity);
-                const auto edge=std::get<EdgeId>(*use.incoming);q.Require(edge.value<g.edges.size() && g.edges[edge.value].target==node,ForOfIterationError::kIdentity);
-                const auto from=g.edges[edge.value].source;if(g.phases[from.value].reachability==PhaseReachability::kUnreachable)continue;
-                const auto* source=std::get_if<ValueId>(&use.operand);q.Require(source,ForOfIterationError::kIdentity);incoming=true;offer({seed->value,root.value,source->value,from.value});
-              }
-              q.Require(incoming,ForOfIterationError::kIdentity);continue;
-            }
-            bool incoming=false;
-            for(auto n=offsets[node.value];n<offsets[node.value+1];++n){charge();const auto from=g.edges[predecessors[n].value].source;if(g.phases[from.value].reachability==PhaseReachability::kUnreachable)continue;incoming=true;offer({seed->value,root.value,current.value,from.value});}
-            q.Require(incoming,ForOfIterationError::kIdentity);
-          }
-          q.Require(grounded,ForOfIterationError::kIdentity);out.references.push_back({l.protocol,*seed,root,*value});
-        }
-      }
-    }
+    GroundReferences(g,identity,owner.Summary(),phase,q,reverse,out.references);
     // Every ordinary protected body node must be reached AFTER this iteration's
     // value read. The body itself is never made a protocol-owned member.
     for(const auto& region:owner.Summary().regions)for(const auto& range:region.boundary->protected_ranges) {
@@ -329,11 +384,9 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     // The original SSA already separates Commit from every exception edge.
     // Preserve exact key-carrying definitions and incoming phi edges. This is
     // transport evidence, not yet a native variable/activation certificate.
-    auto canonical=AnalyzeValueIdentities(g,q.Remaining());
-    if(const auto* e=std::get_if<ValueSimplifyError>(&canonical))q.Fail(*e==ValueSimplifyError::kResourceLimit?ForOfIterationError::kResourceLimit:*e==ValueSimplifyError::kWorkLimit?ForOfIterationError::kWorkLimit:ForOfIterationError::kIdentity);
-    auto ids=std::get<ValueIdentities>(std::move(canonical));q.memory.Retain(ids.allocated_bytes);q.Step(ids.work);
+    // The verified identity index already owns canonical SSA for this graph.
     std::pmr::vector<std::optional<IteratorProtocolId>> keys(g.values.size(),{},&q.memory);
-    for(const auto& l:identity.loops){q.Step();const auto key=ids.canonical[l.key.value];q.Require(!keys[key.value]);keys[key.value]=l.protocol;}
+    for(const auto& l:identity.loops){q.Step();const auto key=canonical[l.key.value];q.Require(!keys[key.value]);keys[key.value]=l.protocol;}
     // Static SCC identity alone is not a dynamic key-value proof across a
     // backedge. Ground the exact SSA operands at this iteration's value read;
     // a phi needs ALL of its physical incoming values, not a canonical alias.
@@ -348,7 +401,7 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
       q.Step();const auto value=current_queue.front();current_queue.pop_front();const auto protocol=*current[value.value];
       for(auto id=g.values[value.value].first_use;id;id=g.uses[id->value].next){q.Step();const auto& use=g.uses[id->value];if(use.life!=ValueLife::kLive)continue;
         if(const auto* phi=std::get_if<ValueId>(&use.owner)){
-          if(keys[ids.canonical[phi->value].value]!=protocol)continue;
+          if(keys[canonical[phi->value].value]!=protocol)continue;
           const auto* origin=std::get_if<PhiDefinition>(&g.values[phi->value].origin);q.Require(origin);
           if(!phase[origin->block.value])continue;
           const auto f=counts.find({protocol.value,phase[origin->block.value]->value});if(f==counts.end() || f->second.bits!=kValueRead)continue;
@@ -362,7 +415,7 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     }
     q.Reserve(out.definitions,g.ops.size());q.Reserve(out.phis,g.uses.size());
     for(std::uint32_t o=0;o<g.ops.size();++o){q.Step();const auto& op=g.ops[o];if(op.life!=ValueLife::kLive || !op.result)continue;
-      const auto p=keys[ids.canonical[op.result->value].value];if(!p)continue;
+      const auto p=keys[canonical[op.result->value].value];if(!p)continue;
       q.witness={ForOfIterationError::kBinding,*p,OpId{o},{},{},op.result};
       const auto where=phase[op.block.value];
       if(!where && identity.operations[o] && identity.operations[o]->role==ForOfRole::kClose)continue;
@@ -420,6 +473,20 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyIterationProof(
   if(p.revision!=g.revision || p.cfg_revision!=g.cfg_revision || p.iterations!=expected.iterations || p.definitions!=expected.definitions || p.phis!=expected.phis || p.references!=expected.references)return ForOfIterationFailure{ForOfIterationError::kCorrespondence};
   return expected.work+cost;
 }
+}
+std::variant<std::vector<ForOfReference>,ForOfIterationFailure> ProveOriginalForOfReferences(
+    const analysis::ValueProgram& g,const ForOfIdentityIndex& identity,const CloseCompletionSummary& summary,
+    analysis::SemanticBudget budget) {
+  try {
+    Quota q(budget);
+    q.Require(g.revision==identity.revision && g.cfg_revision==identity.cfg_revision &&
+        g.revision==summary.revision && g.cfg_revision==summary.cfg_revision,ForOfIterationError::kIdentity);
+    std::vector<ForOfReference> references;
+    GroundReferences(g,identity,summary,{},q,false,references);
+    return references;
+  } catch(const ForOfIterationFailure& f){return f;}
+    catch(const std::bad_alloc&){return ForOfIterationFailure{ForOfIterationError::kResourceLimit};}
+    catch(const std::length_error&){return ForOfIterationFailure{ForOfIterationError::kResourceLimit};}
 }
 std::variant<ForOfIterationProof,ForOfIterationFailure> ProveForOfIterations(
     const abc::MethodBody& b,const analysis::ValueProgram& g,const analysis::PhasedValueInput& i,
