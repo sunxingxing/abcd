@@ -15,17 +15,21 @@ constexpr auto T = static_cast<std::uint8_t>(abc::Opcode::kLDTRUE);
 constexpr auto R = static_cast<std::uint8_t>(abc::Opcode::kRETURN);
 constexpr auto J = static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM8);
 constexpr auto G = static_cast<std::uint8_t>(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16);
+constexpr auto S = static_cast<std::uint8_t>(abc::Opcode::kSTA_V8);
 
 void Region(abc::MethodBody& body, unsigned start, unsigned size, unsigned handler, unsigned length) {
   body.tries.push_back({{start}, size, static_cast<std::uint32_t>(body.handlers.size()), 1});
   abc::CatchHandler entry; entry.offset = {handler}; entry.length = length;
   body.handlers.push_back(entry);
 }
-ExceptionRegions Regions(const abc::MethodBody& body) {
+auto InferRegions(const abc::MethodBody& body, abc::ProfileId profile) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 1, {}));
-  const auto built = BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers, {}, {}, &frame);
+  const auto built = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
   test::Check(std::holds_alternative<ExceptionFlow>(built));
-  const auto regions = BuildExceptionRegions(body, std::get<ExceptionFlow>(built));
+  return BuildExceptionRegions(body, std::get<ExceptionFlow>(built));
+}
+ExceptionRegions Regions(const abc::MethodBody& body) {
+  const auto regions = InferRegions(body, abc::ProfileId::kDynamic1301);
   test::Check(std::holds_alternative<ExceptionRegions>(regions));
   return std::get<ExceptionRegions>(regions);
 }
@@ -39,6 +43,40 @@ void Same(const ExceptionRegions& a, const ExceptionRegions& b) {
   for (std::size_t i = 0; i < a.regions.size(); ++i)
     test::Check(a.regions[i].body == b.regions[i].body && a.regions[i].handler == b.regions[i].handler &&
         same_scope(a.regions[i].parent, b.regions[i].parent) && a.regions[i].inactive == b.regions[i].inactive);
+}
+void NestedHandlerExit(abc::ProfileId profile, bool split, bool written_extent, bool ordered) {
+  // The protected body ends at the inner handler. Only that handler can
+  // reach its separate outgoing jump back to the start of the outer body.
+  constexpr unsigned kLoopEntry = 1;
+  constexpr unsigned kInnerTry = 5;
+  constexpr unsigned kInnerHandler = 12;
+  std::vector<std::uint8_t> bytes{U, G, 0, 0, 0, G, 0, 0, 0, T, J, 247};
+  if (split) bytes.insert(bytes.end(), {S, 0, J, 2});
+  if (ordered) bytes.insert(bytes.end(), {G, 0, 0, 0});
+  const auto exit = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {J, static_cast<std::uint8_t>(kLoopEntry - exit)});
+  const auto outer_handler = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {T, R});
+  auto body = test::Body(bytes);
+  Region(body, kInnerTry, 4, kInnerHandler, written_extent ? outer_handler - kInnerHandler : 0);
+  Region(body, kLoopEntry, kInnerHandler - kLoopEntry, outer_handler, 0);
+  const auto inferred = InferRegions(body, profile);
+  if (ordered) {
+    const auto* failure = std::get_if<CatchRegionFailure>(&inferred);
+    test::Check(failure && failure->kind == CatchRegionError::kCrossingScopes && failure->region == TryId{0});
+    return;
+  }
+  const auto* regions = std::get_if<ExceptionRegions>(&inferred);
+  test::Check(regions && regions->regions.size() == 2);
+  const auto& child = regions->regions[0];
+  const auto& parent = regions->regions[1];
+  test::Check(child.parent && child.parent->region == TryId{1} && child.parent->part == CatchPart::kProtected);
+  test::Check(child.outer_dispatch == TryId{1} && parent.body.end == child.handler.end);
+  test::Check(body.instructions[parent.body.end.value].offset.value == outer_handler);
+  for (auto i = child.handler.begin.value; i < child.handler.end.value; ++i) {
+    const auto scope = regions->scopes[i];
+    test::Check(scope && scope->region == TryId{0} && scope->part == CatchPart::kHandler);
+  }
 }
 }  // namespace
 
@@ -73,5 +111,10 @@ int main() {
   Same(Regions(outer_recorded), Regions(outer_inferred));
   const auto enclosing = Regions(outer_inferred);
   test::Check(enclosing.regions[0].handler.begin.value == 2 && enclosing.regions[0].handler.end.value == 6);
+  for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+    for (const bool split : {false, true}) for (const bool written_extent : {false, true}) {
+      NestedHandlerExit(profile, split, written_extent, false);
+      NestedHandlerExit(profile, split, written_extent, true);
+    }
   std::cout << "handler extents ok\n";
 }

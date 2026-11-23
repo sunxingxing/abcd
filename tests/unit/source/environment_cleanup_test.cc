@@ -3,6 +3,7 @@
 #include "../../../src/source/function_values.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/class_self.h"
+#include "../../../src/source/class_creator.h"
 #include "../../../src/source/class_self_order.h"
 #include "../../../src/source/class_initializer_file.h"
 #include "../../../src/source/closed_class_fields.h"
@@ -145,6 +146,16 @@ int main(int argc, char** argv) {
     const ClassInitializerWitness witness{parent.values.initializers.calls[0],std::get<ClassInitializerFunction>(loaded)};
     const auto order = std::get<ClassSelfOrder>(ClassSelfOrder::Build(parent,{&witness,1}));
     test::Check(order.Stores(parent.values.graph).size() == 1);
+    const auto read = [&](const ClassInitializerCall& call, const ClassSelfOrder::CheckWitness& check,
+                          analysis::SemanticBudget& left) {
+      const auto input_bytes = initializer.allocated_bytes;
+      test::Check(call == witness.call && input_bytes <= left.bytes);
+      left.bytes -= input_bytes;
+      test::Check(!check(witness));
+    };
+    const auto from_reader = std::get<ClassSelfOrder>(ClassSelfOrder::Build(ClassCreator{parent}, {}, read));
+    test::Check(from_reader.Stores(parent.values.graph).size() == order.Stores(parent.values.graph).size());
+    test::Check(from_reader.AllocatedBytes() == order.AllocatedBytes());
     const auto projection_allowed = ProjectClassMembers(parent.values.graph,parent.values.initializers.calls,{},parent.values.definitions.sites,&order);
     test::Check(std::holds_alternative<ClassProjection>(projection_allowed));
     const auto& projected_class = std::get<ClassProjection>(projection_allowed);

@@ -319,6 +319,23 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       const auto& region = result.regions[scope.region.value];
       return scope.part == CatchPart::kProtected ? region.body : region.handler;
     };
+    std::vector<std::uint32_t> ordered;
+    const auto inert = [&](InstructionId first, InstructionId end) {
+      // Build only when the encoded protected boundary cuts a nested
+      // handler's tail. Nested queries must not rescan the same gap.
+      if (ordered.empty()) {
+        reserve(ordered, count + 1);
+        ordered.resize(count + 1);
+        for (std::size_t i = 0; i < count; ++i) {
+          charge();
+          const auto& effects = flow.instructions[i].effects;
+          ordered[i + 1] = ordered[i] + (effects.normal != LanguageEffect::kNone ||
+              effects.before_throw != LanguageEffect::kNone ||
+              effects.exceptional != ExceptionalCompletion::kImpossible);
+        }
+      }
+      return ordered[first.value] == ordered[end.value];
+    };
     for (const auto id : order) {
       charge();
       auto& region = result.regions[id.value];
@@ -338,9 +355,18 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       }
       if (top != 0) {
         const auto parent_id = stack[top - 1];
-        const auto& parent = result.regions[parent_id.value];
+        auto& parent = result.regions[parent_id.value];
         CatchScope scope{parent_id, CatchPart::kProtected};
         if (region.body.begin >= parent.handler.begin) scope.part = CatchPart::kHandler;
+        // The exception table ends protection where dispatch stops mattering.
+        // A nested catch can still own an inert outgoing tail in this gap
+        // (including an exit to a loop header outside the protected range).
+        // Admit it inside the containing scope and replay all normal entries
+        // and exception dispatch below. The parent's full extent is unchanged.
+        if (scope.part == CatchPart::kProtected && region.body.end <= parent.body.end &&
+            region.handler.end > parent.body.end && region.handler.end <= parent.handler.begin &&
+            inert(parent.body.end, region.handler.end))
+          parent.body.end = region.handler.end;
         const auto enclosing = range(scope);
         if (region.body.begin < enclosing.begin || region.handler.end > enclosing.end)
           return fail(Error::kCrossingScopes, body.instructions[region.body.begin.value].offset, id);

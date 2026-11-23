@@ -669,6 +669,7 @@ class FamilyReader {
     const ClassCreator creator{parent};
     if (creator.SelfOrder() || !creator.Cells() || !creator.Environments() ||
         creator.Initializers().empty()) return;
+    std::size_t retained_initializers = 0;
     const ClassSelfOrder::ReadWitness read = [&](const ClassInitializerCall& call,
         const ClassSelfOrder::CheckWitness& check, analysis::SemanticBudget& left) {
       const auto charge = [&](std::size_t bytes, std::uint64_t work) {
@@ -677,30 +678,33 @@ class FamilyReader {
         left.bytes -= bytes;
         left.work -= work;
       };
-      if (auto loaded = ReadClassInitializerFunction(file_, header_, index_, lookup_, roles_, sites_,
+      const auto available = left.bytes;
+      auto closed_failure = [&]() -> std::optional<FamilyFileFailure> {
+        auto loaded = ReadClassInitializerFunction(file_, header_, index_, lookup_, roles_, sites_,
               creator, call, left, modules_);
-          std::holds_alternative<ClassInitializerFunction>(loaded)) {
+        if (const auto* error = std::get_if<ClassInitializerReadFailure>(&loaded))
+          return FamilyFileFailure{*error, method_, parent_, pc_, root_};
         const auto& body = std::get<ClassInitializerFunction>(loaded);
         charge(body.function.allocated_bytes, 0);
         charge(body.context.AllocatedBytes(), body.Work());
         const MethodConstants constants(file_, header_, index_, body.function.input.Method(),
                                         abc::StringBudget{left.bytes});
         const auto error = check({call, body, &constants});
-        if (!error) return;
+        if (!error) return std::nullopt;
         if (*error != ClassSelfOrderError::kObservation) Fail(*error);
-        auto failure = FamilyFileFailure{*error, method_, parent_, pc_, root_};
-        if (ConsumeClassSelf(failure, parent, call, creator_id, left)) return;
-        throw failure;
-      } else {
-        auto failure = FamilyFileFailure{std::get<ClassInitializerReadFailure>(loaded),
-                                         method_, parent_, pc_, root_};
-        if (ConsumeClassSelf(failure, parent, call, creator_id, left)) return;
-        throw failure;
-      }
+        return FamilyFileFailure{*error, method_, parent_, pc_, root_};
+      }();
+      left.bytes = available;
+      if (!closed_failure) return;
+      if (!ConsumeClassSelf(*closed_failure, parent, call, creator_id, left)) throw *closed_failure;
+      // The creator retains these families; a copy of the order proof owns
+      // only its stores, installation sites and optional prefixes.
+      retained_initializers += available - left.bytes;
     };
     auto checked = ClassSelfOrder::Build(creator, Remaining(), read);
     if (const auto* error = std::get_if<ClassSelfOrderError>(&checked)) Fail(*error);
     auto order = std::get<ClassSelfOrder>(std::move(checked));
+    Admit(retained_initializers, 1);
     Admit(order.AllocatedBytes(), 1); Step(order.Work());
     if (order.Stores(creator.Graph()).empty()) return;
     if constexpr (std::is_same_v<Parent, FileFunction>) parent.self_order.emplace(std::move(order));

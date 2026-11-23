@@ -5742,3 +5742,16 @@ Improving that presentation requires the same verified scope projection
 that the tree uses. Bytecode tests vary copy and block splitting inside and
 outside both protected bodies and handlers, and reject the misplaced getter
 through both scoped planning replay and actual tree verification.
+
+## Nested handler tails at a protected boundary (2026-11-24)
+
+The encoded dispatch interval may end before the lexical end of a nested
+catch. Accept the extra tail in its enclosing protected body only when
+every instruction in the crossed interval is effect-free and cannot throw.
+The enclosing handler's entry and full extent stay fixed. The original
+exception edges and reachable normal entries are still replayed. The later
+control proof owns the actual completion of the catch, including a jump to
+an enclosing loop header. The first crossing builds one instruction-effect
+prefix index, so each subsequent tail query takes constant work. Coverage
+includes inferred and recorded handler lengths and effectful tails that
+must retain the crossing-scope refusal.
