@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <limits>
 #include <new>
+#include <set>
 #include <stdexcept>
 
+#include "idf_scratch.h"
 #include "value_edits.h"
 
 namespace abcd::analysis {
@@ -27,6 +29,7 @@ class PhiQuota {
     remaining_.bytes -= extra * sizeof(T);
   }
   std::uint64_t RemainingWork() const { return remaining_.work; }
+  std::size_t RemainingBytes() const { return remaining_.bytes; }
   std::size_t UsedBytes() const { return initial_.bytes - remaining_.bytes; }
  private:
   SemanticBudget initial_, remaining_;
@@ -47,7 +50,7 @@ class ValueIdentityIndex {
  public:
   ValueIdentityIndex(const ValueProgram& graph, PhiQuota& quota, IdentityDomain domain)
       : graph_(graph), domain_(domain), quota_(quota) {}
-  ValueIdentities Run() {
+  ValueIdentities Run(ValueIdentityMode mode = ValueIdentityMode::kComponents) {
     const auto sized = [&](auto& items, std::size_t size) {
       quota_.Reserve(items, size);
       quota_.Work(size);
@@ -137,7 +140,9 @@ class ValueIdentityIndex {
         }
       }
     }
-    return {std::move(canonical_), stats_.collapsed_values, quota_.UsedBytes(), 0};
+    const auto refinement_bytes = mode == ValueIdentityMode::kTrivialEquations && mixed_
+        ? RefineTrivialEquations() : 0;
+    return {std::move(canonical_), stats_.collapsed_values, quota_.UsedBytes() + refinement_bytes, 0};
   }
 
  private:
@@ -175,7 +180,10 @@ class ValueIdentityIndex {
         else external = value;
       }
     }
-    if (!unique || !external) return;
+    if (!unique || !external) {
+      mixed_ |= members_.size() > 1;
+      return;
+    }
     const auto domain = graph_.values[external->value].domain;
     if (domain.IsEmpty()) return;
     for (const auto member : members_) {
@@ -189,11 +197,123 @@ class ValueIdentityIndex {
       ++stats_.collapsed_values;
     }
   }
+  std::size_t RefineTrivialEquations() {
+    // Unanimous phi inputs (Braun et al., CC 2013, section 2.2) can survive
+    // the SCC pass when other members have multiple independent anchors.
+    // Index distinct operand classes by consumer. Merge small-to-large so an
+    // incidence moves at most O(log V) times, even inside one large cycle.
+    detail::IdfScratch scratch(quota_.RemainingBytes());
+    struct Class {
+      ValueId parent, identity;
+      std::uint32_t size = 0;
+    };
+    struct Equation {
+      // XOR gives the remaining dependency in O(1) when count reaches one.
+      std::uint32_t count = 0, input_xor = 0;
+      bool all_value_inputs = true;
+    };
+    struct Input {
+      ValueId dependency, owner;
+      auto operator<=>(const Input&) const = default;
+    };
+    const auto compare = [&](const Input& a, const Input& b) { quota_.Work(); return a < b; };
+    std::pmr::set<Input, decltype(compare)> inputs(compare, &scratch);
+    const auto count = canonical_.size();
+    quota_.Work(count);
+    std::pmr::vector<Class> classes(count, {}, &scratch);
+    std::pmr::vector<Equation> equations(count, {}, &scratch);
+    std::pmr::vector<ValueId> ready(&scratch);
+    for (std::uint32_t i = 0; i < count; ++i) {
+      quota_.Work();
+      classes[i].parent = canonical_[i];
+      classes[i].identity = ValueId{i};
+      ++classes[canonical_[i].value].size;
+    }
+    const auto root = [&](ValueId id) {
+      quota_.Work();
+      while (classes[id.value].parent != id) {
+        quota_.Work();
+        auto& parent = classes[id.value].parent;
+        parent = classes[parent.value].parent;
+        id = parent;
+      }
+      return id;
+    };
+    const auto add = [&](ValueId owner, ValueId input) {
+      auto& eq = equations[owner.value];
+      ++eq.count;
+      eq.input_xor ^= input.value;
+    };
+    const auto drop = [&](ValueId owner, ValueId input) {
+      auto& eq = equations[owner.value];
+      --eq.count;
+      eq.input_xor ^= input.value;
+    };
+    const auto enqueue = [&](ValueId owner) {
+      const auto& eq = equations[owner.value];
+      if (eq.count == 1 && eq.all_value_inputs) ready.push_back(owner);
+    };
+    for (std::uint32_t i = 0; i < count; ++i) {
+      quota_.Work();
+      const ValueId owner{i};
+      if (canonical_[i] != owner || !IsEquation(owner)) continue;
+      for (auto use = head_[i]; use; use = next_[use->value]) {
+        quota_.Work();
+        const auto* operand = std::get_if<ValueId>(&graph_.uses[use->value].operand);
+        if (!operand) {
+          equations[i].all_value_inputs = false;
+          continue;
+        }
+        const auto input = canonical_[operand->value];
+        if (input != owner && inputs.insert({input, owner}).second) add(owner, input);
+      }
+      enqueue(owner);
+    }
+    for (std::size_t i = 0; i < ready.size(); ++i) {
+      quota_.Work();
+      const auto owner = ready[i];
+      auto from = root(owner);
+      const auto& eq = equations[owner.value];
+      if (classes[from.value].identity != owner || eq.count != 1) continue;
+      auto to = root(ValueId{eq.input_xor});
+      if (from == to) continue;
+      const auto identity = classes[to.value].identity;
+      const auto domain = graph_.values[identity.value].domain;
+      const auto admitted = graph_.values[owner.value].domain;
+      if (domain.IsEmpty() || domain.Join(admitted) != admitted) continue;
+      if (classes[from.value].size > classes[to.value].size) std::swap(from, to);
+      classes[from.value].parent = to;
+      classes[to.value].identity = identity;
+      classes[to.value].size += classes[from.value].size;
+      // The representative's own equation can now reference itself through
+      // the merged class. Self edges give no independent anchor.
+      if (inputs.erase({to, identity})) { drop(identity, to); enqueue(identity); }
+      for (auto at = inputs.lower_bound({from, ValueId{0}});
+           at != inputs.end() && at->dependency == from;) {
+        quota_.Work();
+        auto node = inputs.extract(at++);
+        const auto user = node.value().owner;
+        if (classes[root(user).value].identity != user) continue;
+        const auto previous = equations[user.value].count;
+        drop(user, from);
+        node.value().dependency = to;
+        if (user != identity && inputs.insert(std::move(node)).inserted) add(user, to);
+        if (previous != equations[user.value].count) enqueue(user);
+      }
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const auto canonical = classes[root(ValueId{i}).value].identity;
+      if (canonical_[i] == ValueId{i} && canonical != ValueId{i}) ++stats_.collapsed_values;
+      canonical_[i] = canonical;
+    }
+    return scratch.Peak();
+  }
   const ValueProgram& graph_;
   IdentityDomain domain_;
   std::vector<std::uint8_t> equations_;
   PhiQuota& quota_;
   PhiSimplifyStats stats_;
+  bool mixed_ = false;
   std::uint32_t next_index_ = 0;
   std::vector<IdentityNode> nodes_;
   std::vector<ValueId> canonical_;
@@ -204,10 +324,10 @@ class ValueIdentityIndex {
 }  // namespace
 
 std::variant<ValueIdentities, ValueSimplifyError> AnalyzeValueIdentities(
-    const ValueProgram& graph, SemanticBudget budget) {
+    const ValueProgram& graph, SemanticBudget budget, ValueIdentityMode mode) {
   try {
     PhiQuota quota{budget};
-    auto result = ValueIdentityIndex(graph, quota, IdentityDomain::kCopiesAndPhis).Run();
+    auto result = ValueIdentityIndex(graph, quota, IdentityDomain::kCopiesAndPhis).Run(mode);
     result.work = budget.work - quota.RemainingWork();
     return result;
   } catch (Error error) { return error;

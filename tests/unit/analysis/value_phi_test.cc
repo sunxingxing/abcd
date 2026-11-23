@@ -3,12 +3,17 @@
 #include "../../../src/analysis/value_flow.h"
 
 #include <array>
+#include <cstdio>
 #include <cstdlib>
+#include <source_location>
 
 namespace {
 using namespace abcd::analysis;
-void Check(bool condition) {
-  if (!condition) std::abort();
+void Check(bool condition, std::source_location at = std::source_location::current()) {
+  if (!condition) {
+    std::fprintf(stderr, "%s:%u\n", at.file_name(), at.line());
+    std::abort();
+  }
 }
 void Append(ValueProgram& graph, OperandUse use) {
   const UseId id{static_cast<std::uint32_t>(graph.uses.size())};
@@ -94,10 +99,84 @@ void ReadOnlyIdentities() {
     }
   }
 }
+void TrivialPhiInsideVaryingCycle() {
+  // The header really varies. Both paths through the join merely carry its
+  // current value, even though the join also feeds the next loop iteration.
+  std::uint64_t work_at_201 = 0, work_at_402 = 0;
+  for (const auto copies : {1U, 200U, 201U, 402U, 4096U}) {
+    for (const bool different : {false, true}) {
+      ValueProgram graph;
+      graph.edges = {{{0},{1},FlowEdgeKind::kTaken,0}, {{0},{2},FlowEdgeKind::kFallthrough,1},
+                     {{1},{3},FlowEdgeKind::kTaken,0}, {{2},{3},FlowEdgeKind::kTaken,0},
+                     {{3},{0},FlowEdgeKind::kTaken,0}, {{3},{4},FlowEdgeKind::kFallthrough,1},
+                     {{4},{0},FlowEdgeKind::kTaken,0}, {{4},{5},FlowEdgeKind::kFallthrough,1}};
+      const ValueId first{0}, second{1}, header{2}, join{3};
+      graph.values = {{EntryDefinition{ParameterEntry{0}},ValueKinds::Language(),{}},
+                      {EntryDefinition{ParameterEntry{1}},ValueKinds::Language(),{}},
+                      {PhiDefinition{{0}},ValueKinds::Language(),{}},
+                      {PhiDefinition{{3}},ValueKinds::Language(),{}}};
+      const auto operation = [&](ValueOperation kind, WorkBlockId block,
+                                 std::optional<ValueId> operand, OperandRole role,
+                                 std::optional<ValueId> result = {}) {
+        const OpId op{static_cast<std::uint32_t>(graph.ops.size())};
+        const UseId use{static_cast<std::uint32_t>(graph.uses.size())};
+        graph.ops.push_back({kind,block,op.value-graph.blocks[block.value].first_op.value,use,
+            operand ? 1U : 0U,result,LanguageEffect::kNone,LanguageEffect::kNone,
+            ExceptionalCompletion::kImpossible,{op.value}});
+        graph.origins.push_back({{op.value},{op.value},{}});
+        if (operand) Append(graph,{op,role,ReadPurpose::kOperand,*operand,{},{},{},{}});
+      };
+      graph.blocks = {{{0},1,{0},2}, {{1},copies + 1,{2},1}, {{copies + 2},1,{3},1},
+                      {{copies + 3},1,{4},2}, {{copies + 4},1,{6},2}, {{copies + 5},1,{8},0}};
+      operation(ValueBranch{UnaryOperator::kToBoolean},{0},first,OperandRole::kCondition);
+      auto input = header;
+      for (std::uint32_t i = 0; i < copies; ++i) {
+        const ValueId result{static_cast<std::uint32_t>(graph.values.size())};
+        graph.values.push_back({OpResult{{i + 1},{}},ValueKinds::Language(),{}});
+        operation(ValueCopy{},{1},input,OperandRole::kInput,result);
+        input = result;
+      }
+      operation(ValueJump{},{1},{},OperandRole::kInput);
+      operation(ValueJump{},{2},{},OperandRole::kInput);
+      operation(ValueBranch{UnaryOperator::kToBoolean},{3},first,OperandRole::kCondition);
+      operation(ValueBranch{UnaryOperator::kToBoolean},{4},second,OperandRole::kCondition);
+      operation(ValueReturn{},{5},join,OperandRole::kReturnValue);
+      const auto phi_input = [&](ValueId owner, ValueId value, IncomingKey edge) {
+        Append(graph,{owner,OperandRole::kPhiInput,ReadPurpose::kOperand,value,edge,{},{},{}});
+      };
+      phi_input(header,first,MethodEntryKey{});
+      phi_input(header,join,EdgeId{4});
+      phi_input(header,second,EdgeId{6});
+      phi_input(join,input,EdgeId{2});
+      phi_input(join,different ? second : header,EdgeId{3});
+      Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(graph)));
+      const auto identities = std::get<ValueIdentities>(
+          AnalyzeValueIdentities(graph, {}, ValueIdentityMode::kTrivialEquations));
+      Check(identities.canonical[header.value] == header);
+      Check(identities.canonical[join.value] == (different ? join : header));
+      if (different) continue;
+      if (copies == 201) work_at_201 = identities.work;
+      if (copies == 402) work_at_402 = identities.work;
+      if (copies == 4096) {
+        Check(work_at_402 <= 3 * work_at_201 && identities.work <= 20 * work_at_402);
+        const SemanticBudget budget{identities.allocated_bytes, identities.work - 1};
+        const auto limited = AnalyzeValueIdentities(graph, budget, ValueIdentityMode::kTrivialEquations);
+        Check(std::get<ValueSimplifyError>(limited) == ValueSimplifyError::kWorkLimit);
+      }
+      if (copies == 1) {
+        graph.values[join.value].domain = ValueKinds::Defined();
+        const auto refined = std::get<ValueIdentities>(
+            AnalyzeValueIdentities(graph, {}, ValueIdentityMode::kTrivialEquations));
+        Check(refined.canonical[join.value] == join);
+      }
+    }
+  }
+}
 }  // namespace
 
 int main() {
   ReadOnlyIdentities();
+  TrivialPhiInsideVaryingCycle();
   constexpr std::array<std::uint32_t, 4> kSizes{1, 200, 201, 4096};
   for (const auto count : kSizes) {
     for (const auto shape : {PhiShape::kChain, PhiShape::kRing}) {

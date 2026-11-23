@@ -1727,6 +1727,26 @@ projection preserves original phased SSA and every original occurrence. Existing
 language parameter/receiver/operation-result bindings can anchor source aliases;
 unresolved mutable phi and catch bindings retain first-snapshot/staging ownership.
 
+`ValueIdentityMode::kTrivialEquations` also handles unanimous equations inside
+a component with several external anchors. The ordinary SCC pass runs first.
+On a mixed component, the read-only refinement indexes each distinct input
+class and its consuming equation. A verified copy or phi can join its sole
+remaining non-self input class when the input domain is admitted. Union by
+size bounds the moves of each dependency to O(log V). An ordered set indexes
+dependencies in O(log (U+1)) per update, for O(V + U log (V+1) log (U+1))
+time and O(V+U) scratch including the SCC pass. The iterator close copy
+comparison requests this mode and shares its result with staging when both
+consumers need it. Mixed inputs and unproved literal or domain substitutions
+retain distinct identities. Availability, dynamic evaluation order, and
+source copy placement keep their own checks.
+
+The unanimous-input rule follows [Braun et al., Simple and Efficient
+Construction of Static Single Assignment Form](https://pp.ipd.kit.edu/publication.php?id=braun13cc),
+section 2.2. The dependency index is local C++ code using standard containers
+and the existing scratch allocator, with no new dependency. This mode
+targets trivial equations. Further redundant subcomponents without a
+unanimous local equation may require a finer SCC proof.
+
 PhiCopies retains complete original copies/UseIds and a typed per-copy projection.
 Build and Verify independently compute identities; the shared parallel-copy
 algorithm schedules only remaining writes. expression_input names the original

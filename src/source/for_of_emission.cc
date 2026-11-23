@@ -132,7 +132,8 @@ void IndexPrivateThrowRoutes(const ValueProgram& graph,
 void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluation,
     std::span<const std::optional<WorkBlockId>> raw_blocks,
     std::span<const ControlId> reverse_order, std::span<const PhiBundle* const> bundles,
-    std::optional<ValueIdentities>& identities, ForOfEmissionView& view, Quota& quota) {
+    ValueIdentityMode identity_mode, std::optional<ValueIdentities>& identities,
+    ForOfEmissionView& view, Quota& quota) {
   if (!evaluation.exceptions || view.completion_ports) return;
   using Proof = ForOfCloseStageProof;
   const auto& phis = *evaluation.phis;
@@ -152,7 +153,7 @@ void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     const auto* value = std::get_if<ValueId>(&resolved);
     if (!value) return resolved;
     if (!identities) {
-      auto indexed = AnalyzeValueIdentities(graph, quota.Remaining());
+      auto indexed = AnalyzeValueIdentities(graph, quota.Remaining(), identity_mode);
       if (const auto* failure = std::get_if<ValueSimplifyError>(&indexed))
         quota.Fail(*failure == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit :
             *failure == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit : Error::kCorrespondence);
@@ -512,8 +513,11 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       result.edges[e] = ForOfCopyPlacement::kUnreachable;
     }
   }
+  const auto identity_mode = has_copies ? ValueIdentityMode::kTrivialEquations :
+                                         ValueIdentityMode::kComponents;
   std::optional<ValueIdentities> identities;
-  if (has_throw_copies) IndexCloseStages(graph, evaluation, raw_blocks, reverse_order, bundles, identities, view, quota);
+  if (has_throw_copies) IndexCloseStages(graph, evaluation, raw_blocks, reverse_order,
+      bundles, identity_mode, identities, view, quota);
   if (has_throw_copies) PlaceCloseStages(graph, evaluation, raw_blocks, identities, view, quota);
   if (!has_copies) return;
   quota.Array(result.offsets, view.loops.size() + 1);
@@ -556,7 +560,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
         graph.edges[a.value].target != graph.edges[b.value].target)
       return false;
     if (!identities) {
-      auto indexed = AnalyzeValueIdentities(graph, quota.Remaining());
+      auto indexed = AnalyzeValueIdentities(graph, quota.Remaining(), identity_mode);
       if (const auto* failure = std::get_if<ValueSimplifyError>(&indexed))
         quota.Fail(*failure == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit :
             *failure == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit : Error::kCorrespondence);
