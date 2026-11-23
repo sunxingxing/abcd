@@ -734,6 +734,10 @@ void OriginalSelectionResults(bool emit=false) {
     Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(fixture.graph,fixture.graph.revision)));
     fixture.constants.resize(fixture.graph.ops.size());
     auto built=std::get<ConstructedFunction>(fixture.Build());
+    // Construction may over-reserve for selection expansion. Finished trees
+    // keep expression IDs and origins without retaining the unused slots.
+    Check(built.tree.expressions.capacity() - built.tree.expressions.size() <=
+        built.tree.expressions.size());
     const auto structure = std::get<TreeStructure>(VerifyTreeStructure(built.tree));
     Check(built.flow->RetainedBytes() >= structure.input_bytes);
     Check(built.RetainedBytes() >= built.flow->RetainedBytes());

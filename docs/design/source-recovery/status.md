@@ -17355,3 +17355,37 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   和 3 份部分恢复产物逐字节一致。证据见
   `build/review/fortune-tab-content-next/credit-prefix/comparison.json`、
   `credit-red.log`、`credit-tests.log` 和 `after-credit-target.log`。
+
+### 第 3,069 条 FortuneTabContent 的已验证函数树容量（2026-11-23）
+
+1. **根因是否共用。** 用 192 MiB 记录额度做一次诊断导出，确定剩余阻塞是资源
+   而非语义。996 个方法的函数树里，已预留但未使用的容量约 35.17 MB，
+   表达式表约 29.86 MB。可用于构建阶段的保守预留一直活到记录输出。
+   已有 `OriginalSelectionResults` 固定用例在增加发布容量断言后在基线失败。
+2. **哪里还会触发。** 200、201、400、800 个成员的实编译 API 12
+   O0/O2 样本全部导出完整。800 成员 O0 对照在打印阶段额度不足，优化后
+   在原有额度完整。其余 7 组的 21 份源码和位置产物逐字节一致。8,352 组
+   Node 行为对照覆盖构造器、捕获、getter、调用接收者、空值分支和异常身份。
+3. **哪些前提下可复用。** 完整函数树及其实际对应关系已验证，树节点由 ID
+   对应。只有待回收空间大于需复制空间且临时替换可获额度时才收紧。
+   替换期间同时计入新旧缓冲区，保留元素及顺序，不修改部分树。
+4. **是否由同一机制覆盖。** 普通及异常函数共用 `FinishFunction` 发布点。
+   同一缓冲区替换规则处理表达式、语句、原始位置及其索引。同步更新保留树和
+   验证产物所计入的空间，原有工作上限及错误语义由现有检查继续维护。
+
+- 默认 128 MiB 记录额度下，第 3,069 条完整导出 405,872 字节源码。源码及两份
+  位置产物与 192 MiB 诊断导出逐字节一致。只在语法检查副本上转换
+  `import lazy` 后通过 Node 语法检查，整应用 Ark 行为尚未验证。对应的定向进程
+  峰值 RSS 为 205,553,664 字节与 232,882,176 字节。
+- 前 3,200 条为 3,182 条完整、9 条仅结构、1 条部分恢复、8 条拒绝。仅第
+  3,069 条改变状态，9,543 份旧完整产物和 3 份部分恢复产物逐字节一致。
+  12 项定向 CTest 全部通过。
+- 下一条第 3,129 条 `FortuneGridComponent` 的方法 6225111 在 PC 275
+  拒绝含可选访问和连续空值回退的 `scm` 链式调用。20 个 O0/O2 初步变体中
+  19 个完整，一个带 `try` 的 O0 变体在带异常边的成员调用证明中失败。
+  是否共用真实方法的首个失败条件仍待核对。
+- 证据位于 `build/review/fortune-tab-content-next/` 的 `arena.log`、
+  `compact-red.log`、`compact-scale.log`、`compact-scale-oracle.log`、
+  `target-comparison.json`、`verified-prefix/comparison.json`、`final-tests.log`
+  和 `compact-final-target.log`。下一条的证据位于
+  `build/review/fortune-grid-component-next/`。
