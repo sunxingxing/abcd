@@ -16718,3 +16718,51 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   在 PC 2457 的 `callthis1` 拒绝成员引用。此前两个可选调用分别进入内外
   两层字面量字段，实际归属与执行顺序还需验证。字节码追踪在
   `build/review/common-stage-next/5790833.decoded.txt`。
+
+### 第 2,757 条 CommonStageViewModel 的分相嵌套字面量字段（2026-11-23）
+
+1. **根因是否共用。** 方法 5790833 的成员调用在 PC 2457 消费 PC 2242
+   创建的外层实参。PC 2260 的子对象在旧证明中能作为外层字段的前序事件，
+   PC 2277 的子字段 Commit 没有归属。外层字段的扫描把它当成无法解释的根
+   事件，拒绝恢复原成员引用。独立 SDK 探针与 `ExternalMars`（5976224）
+   的 `setupAnimationPlayer` 也在扫描时拒绝嵌套对象的字段 Commit。
+   见 `build/review/common-stage-next/trace-record.log`、`trace-probe.log`
+   和 `external-mars-baseline.log`。
+2. **还会在哪里触发。** 24 个 O0/O2 探针交叉验证本地和导入的提供者、
+   平铺与嵌套实参、同步、`await` 和 `try/catch`。8 个分相嵌套变体从成员
+   引用拒绝转为完整，其余 16 个保持完整。对象内数组和数组内对象的 4 个
+   O0/O2 变体也从分阶段存储拒绝转为完整。带计算键与展开的 6 个变体仍
+   由原始字面量计划拒绝。规模探针对应另一种 `input.track?.(value)` 形式，
+   200、201、400 个字段仍拒绝成员引用，800 个字段仍触发方法内存限制。
+   两版分类一致，修复后耗时分别为 0.10、0.09、0.19、0.13 秒，不能用来
+   推断完整恢复的扩展性。证据见 `extra-probes.log`、`sizes.log` 和
+   `sizes/` 的成对清单。
+3. **哪些条件下可直接复用。** 子对象必须由字面量计划认定，排除自己的字段
+   基底后只剩父字段的原始存储值消费。外层成员查找、子分配、每个原始字段
+   Commit、父字段提交和调用保持认定的顺序。额外观察必须留在原位置。测试
+   覆盖三层嵌套、数组混合、先公开子对象再组装实参、callee 替换、捕获的值
+   和异常身份。O0/O2 回归共通过 472 组行为对照，复现保留在
+   `tests/integration/phased_nested_literal_fields.mjs`。
+4. **是否由同一机制覆盖。** `IndexLiteralFieldCandidates` 一次索引真实的
+   单消费存储边。`Derive` 按原字段顺序迭代验证整个构造子树，继续使用已有的
+   效果前驱、捕获状态和运算树复验。子字面量作为父字段中的原有保留值赋值
+   执行一次，表达式和流校验消费同一份字段证明。索引与栈空间线性，各字段
+   和各前序根在一次推导中至多消费一次。超出当前字面量表示或分相条件的变体
+   仍需各自的源语义证明。
+
+- 目标记录 102 个方法完整，输出 74,158 字节 mjs。`selectRtcCallType`
+  的实际生成方法通过 140 组 Node 宿主桩对照，检查选项列表、回调、原
+  接收者和异常顺序。`ExternalMars` 的 51 个方法完整，输出 23,716 字节 ets。
+  从生成代码提取的 `setupAnimationPlayer` 通过 9 组对照，覆盖加载成功、
+  同步抛错、异步拒绝和两类回调。真实 Ark 宿主未运行，两条位置表为空。
+  目标定向导出 8.94 秒，峰值 RSS 142,540,800 字节。
+- 前 3,000 条复扫得到 2,988 条完整、9 条仅结构、1 条部分恢复、2 条拒绝。
+  第 2,757 和 2,916 条状态变化，8,958 份既有源码和位置产物逐字节一致。
+  2,547 份 mjs 通过语法检查。三段耗时 132.78、47.19、50.18 秒，峰值
+  RSS 249,757,696、237,944,832、157,925,376 字节。56 项固定编译测试
+  通过。10 项定向 CTest 中 9 项通过，`literal_field_forests_source_test`
+  的拒绝诊断断言与基线一致。证据见 `final-3000-comparison.json`、
+  `compiled.log`、`native.log`、`nested-integration.log`、`syntax.log`、
+  `record-smoke.log` 和 `external-mars-smoke.log`。
+- 下一条拒绝为第 2,891 条 `SocialRecentTransferViewModel`（5955239）。
+  清单给出 `RecordProgramError::kInitializer`，仍需定位首次失败的初始化义务。

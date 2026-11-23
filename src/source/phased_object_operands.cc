@@ -333,6 +333,18 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   }
   budget.Admit(phase_budget.Cost().bytes, 1); budget.Step(phase_budget.Cost().work);
   for(const auto& object:plan.literal_fields.objects){budget.Step();selected[object.allocation.value]=object.last;}
+  if (!plan.literal_fields.nested.empty()) {
+    std::size_t next = 0;
+    for (const auto& object : plan.literals->objects) {
+      budget.Step();
+      const auto id = object.allocation;
+      if (plan.literal_fields.nested[next] != id) continue;
+      selected[id.value] = plan.literals->definitions[object.first + object.count - 1];
+      result.operands[id.value].reset();  // Executed by the containing field prefix.
+      if (++next == plan.literal_fields.nested.size()) break;
+    }
+    Require(next == plan.literal_fields.nested.size());
+  }
   return result;
 }
 }  // namespace

@@ -103,6 +103,10 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
     // the projected order; outer ownership must not hide its execution point.
     parent[object.call.value].reset();
   }
+  for (std::size_t i = 0; i < candidates.roots.size(); ++i) {
+    budget.Step();
+    if (candidates.roots[i] && candidates.roots[i]->value != i) parent[i].reset();
+  }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     if (state[i]) continue;
@@ -205,6 +209,13 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     budget.Step();
     object_indices[plan.literals->objects[i].allocation.value] = i;
   }
+  struct FieldCursor {
+    const ObjectInit* object = nullptr;
+    std::size_t field = 0;
+    bool child_finished = false;
+  };
+  std::vector<FieldCursor> stack;
+  budget.Array(stack, plan.literals->objects.size());
   // Each ordered root is consumed at most once across candidates. Overlapping
   // unresolved constructions acquire no permission; no per-object CFG walk.
   for (const auto& candidate : candidates.objects) {
@@ -218,17 +229,11 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     if (!order.Before(graph, candidate.allocation, call.block, call.order))
       continue;
     Require(object_indices[candidate.allocation.value].has_value());
-    const auto* object =
-        &plan.literals->objects[*object_indices[candidate.allocation.value]];
     const auto start = result.prefixes.size();
-    bool complete = true;
     auto previous = candidate.allocation;
-    for (std::size_t p = 0; p < object->count && complete; ++p) {
-      budget.Step();
-      const auto definition = plan.literals->definitions[object->first + p];
-      const auto first = result.prefixes.size();
+    const auto reach = [&](OpId anchor, OpId definition, bool allow_prefix) {
       auto next = order.after[previous.value];
-      while (next && *next != definition) {
+      while (next && *next != anchor && allow_prefix) {
         budget.Step();
         const auto id = *next;
         const auto& op = graph.ops[id.value];
@@ -242,8 +247,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
             order.before[id.value] != EffectPredecessor{previous} ||
             !order.Before(graph, id, graph.ops[definition.value].block,
                           graph.ops[definition.value].order)) {
-          complete = false;
-          break;
+          return false;
         }
         taken[id.value] = candidate.allocation;
         result.prefixes.push_back(id);
@@ -251,14 +255,37 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
         previous = id;
         next = order.after[id.value];
       }
-      if (!complete || !next ||
-          order.before[definition.value] != EffectPredecessor{previous}) {
-        complete = false;
-        break;
+      if (next != anchor || order.before[anchor.value] != EffectPredecessor{previous}) return false;
+      previous = anchor;
+      return true;
+    };
+    stack[0] = {&plan.literals->objects[*object_indices[candidate.allocation.value]]};
+    std::size_t depth = 1;
+    bool complete = true;
+    while (depth && complete) {
+      budget.Step();
+      auto& cursor = stack[depth - 1];
+      if (cursor.field == cursor.object->count) { --depth; continue; }
+      const auto definition = plan.literals->definitions[cursor.object->first + cursor.field];
+      const auto child = candidates.children[definition.value];
+      if (child && !cursor.child_finished) {
+        complete = reach(*child, definition, true);
+        if (!complete) break;
+        // The child is the exact original RHS. Evaluate its full initializer
+        // once at this prefix, then read its existing retained binding.
+        root_fields[child->value] = definition;
+        result.prefixes.push_back(*child);
+        cursor.child_finished = true;
+        Require(depth < stack.size() && object_indices[child->value]);
+        stack[depth++] = {&plan.literals->objects[*object_indices[child->value]]};
+        continue;
       }
-      result.fields[definition.value] = {first, result.prefixes.size() - first};
-      root_fields[definition.value] = definition;
-      previous = definition;
+      // A stored child must be the entire RHS. Any following effect before
+      // Commit would be moved ahead of the child by the prefix syntax.
+      complete = reach(definition, definition, !cursor.child_finished);
+      if (complete) root_fields[definition.value] = definition;
+      ++cursor.field;
+      cursor.child_finished = false;
     }
     if (complete && previous == candidate.last &&
         order.after[previous.value] == candidate.call &&
@@ -285,14 +312,15 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     if (!field) continue;
     const auto allocation = definitions[field->value];
     Require(allocation.has_value());
-    if (!field_allocations[allocation->value]) continue;
-    result.members[i] = allocation;
+    const auto root = candidates.roots[allocation->value];
+    if (!root || !field_allocations[root->value]) continue;
+    result.members[i] = root;
     const OpId id{static_cast<std::uint32_t>(i)};
     if (PhaseCorridors::Event(graph.ops[i], plan.operations[i]) &&
         (phases.HasCatchCopies(id) ||
          (graph.ops[i].exceptional == ExceptionalCompletion::kMayThrow &&
           !phases.SameCatch(id, *candidates.executions[allocation->value]))))
-      invalid[allocation->value] = 1;
+      invalid[root->value] = 1;
   }
   // Membership cannot hide an ordinary operand-tree mutation. Recheck each
   // inline subtree's original effect interval before its forest is atomic.
@@ -423,6 +451,15 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     result.members[object.allocation.value] = object.allocation;
   }
   if (result.objects.empty()) return {};
+  budget.Admit(plan.literals->objects.size(), sizeof(OpId));
+  result.nested.reserve(plan.literals->objects.size());
+  budget.Admit(result.nested.capacity() - plan.literals->objects.size(), sizeof(OpId));
+  for (const auto& object : plan.literals->objects) {
+    budget.Step();
+    const auto id = object.allocation;
+    if (candidates.roots[id.value] && candidates.roots[id.value] != id && result.members[id.value])
+      result.nested.push_back(id);
+  }
   return result;
 }
 }  // namespace
@@ -449,11 +486,12 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
   std::vector<std::optional<std::size_t>> allocations;
   std::vector<std::optional<UseId>> external;
   std::vector<std::uint8_t> invalid;
-  std::vector<std::optional<OpId>> represented;
+  std::vector<std::optional<OpId>> represented, fields;
   budget.Array(allocations, graph.ops.size());
   budget.Array(external, graph.ops.size());
   budget.Array(invalid, graph.ops.size());
   budget.Array(represented, graph.ops.size());
+  budget.Array(fields, graph.ops.size());
   for (const auto& existing : plan.literal_fields.objects) {
     budget.Step();
     Require(existing.allocation.value < represented.size() &&
@@ -463,8 +501,13 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
   for (std::size_t i = 0; i < plan.literals->objects.size(); ++i) {
     budget.Step();
     const auto& o = plan.literals->objects[i];
-    if (o.form == LiteralForm::kStatements && o.count)
+    if (o.form == LiteralForm::kStatements && o.count) {
       allocations[o.allocation.value] = i;
+      for (std::size_t j = 0; j < o.count; ++j) {
+        budget.Step();
+        fields[plan.literals->definitions[o.first + j].value] = o.allocation;
+      }
+    }
   }
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
     budget.Step();
@@ -480,13 +523,15 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     const auto* origin =
         v ? std::get_if<OpResult>(&graph.values[v->value].origin) : nullptr;
     if (!origin || !allocations[origin->op.value]) continue;
-    if (owner && use.role == OperandRole::kBase &&
-        IsStagedLiteral(&*plan.literals, *owner))
+    if (owner && fields[owner->value] == origin->op &&
+        use.role == OperandRole::kBase && graph.ops[owner->value].first_use.value == i)
       continue;
     if (external[origin->op.value]) invalid[origin->op.value] = 1;
     external[origin->op.value] = UseId{static_cast<std::uint32_t>(i)};
   }
   budget.Array(result.executions, graph.ops.size());
+  budget.Array(result.roots, graph.ops.size());
+  budget.Array(result.children, graph.ops.size());
   budget.Admit(plan.literals->objects.size(), sizeof(LiteralFieldObject));
   result.objects.reserve(plan.literals->objects.size());
   budget.Admit(result.objects.capacity() - plan.literals->objects.size(),
@@ -499,7 +544,15 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     const auto use = *external[a.value];
     const auto& occurrence = graph.uses[use.value];
     const auto* call = std::get_if<OpId>(&occurrence.owner);
-    if (!call || occurrence.role != OperandRole::kArgument) continue;
+    if (!call) continue;
+    // A private nested literal belongs to its exact stored RHS. Its retained
+    // binding becomes a field prefix only after the whole interval is proved.
+    if (occurrence.role == OperandRole::kStoredValue && fields[call->value] &&
+        plan.operations[a.value].kind == EvaluationKind::kRoot && plan.operations[a.value].temporary) {
+      Require(!result.children[call->value]);
+      result.children[call->value] = a;
+    }
+    if (occurrence.role != OperandRole::kArgument) continue;
     const auto callee = MemberProperty(graph, plan, *call);
     if (!callee) continue;
     const auto saved = plan.operations[callee->value];
@@ -516,11 +569,28 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     const auto last =
         plan.literals->definitions[object.first + object.count - 1];
     result.objects.push_back({a, last, *call, *callee, use});
-    result.executions[a.value] = *call;
-    for (std::size_t i = 0; i < object.count; ++i) {
+  }
+  std::vector<OpId> stack;
+  budget.Array(stack, plan.literals->objects.size());
+  for (const auto& candidate : result.objects) {
+    std::size_t count = 1;
+    stack[0] = candidate.allocation;
+    while (count) {
       budget.Step();
-      result.executions[plan.literals->definitions[object.first + i].value] =
-          *call;
+      const auto node = stack[--count];
+      Require(!result.roots[node.value]);
+      result.roots[node.value] = candidate.allocation;
+      result.executions[node.value] = candidate.call;
+      const auto& object = plan.literals->objects[*allocations[node.value]];
+      for (std::size_t i = 0; i < object.count; ++i) {
+        budget.Step();
+        const auto definition = plan.literals->definitions[object.first + i];
+        result.executions[definition.value] = candidate.call;
+        if (const auto child = result.children[definition.value]) {
+          Require(count < stack.size());
+          stack[count++] = *child;
+        }
+      }
     }
   }
   return result;
@@ -536,6 +606,7 @@ void VerifyLiteralFieldForests(const ValueProgram& graph,
   if (plan.literal_fields.objects.empty()) {
     Require(plan.literal_fields.fields.empty() &&
             plan.literal_fields.prefixes.empty() &&
+            plan.literal_fields.nested.empty() &&
             plan.literal_fields.prefix_fields.empty() &&
             plan.literal_fields.members.empty());
     return;
