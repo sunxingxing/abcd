@@ -111,6 +111,7 @@ async function observeOrdinary(run, absent, fault) {
     },
   };
   const input = {
+    get prefix() { event('prefix'); return 5; },
     get key() {
       event('key');
       return { [Symbol.toPrimitive]() { event('coerce key'); return 'send'; } };
@@ -147,6 +148,10 @@ try {
     trailingValue: 'receiver.send(...input.state?.first?.second, finish())',
     trailingSpread: 'receiver.send(...input.state?.first?.second, ...other)',
     ternary: 'receiver.send(...(value ? items : other))',
+    lateElement: '[input.prefix, ...(input.state?.first?.second ?? other)]',
+    lateBuffered: '[0, ...(value ? items : other)]',
+    lateElements: '[input.prefix, 0, ...(value ? items : other), finish()]',
+    lateMapped: '[input.prefix, 0, ...(value ? items : other).map(finish), ...items]',
   };
   for (const [name, expression] of Object.entries(ordinary)) {
     const source = join(directory, `${name}.mjs`);
@@ -157,7 +162,7 @@ try {
     for (const level of [0, 2]) {
       const emitted = await decompile(source, name, level);
       for (const absent of [null, 'state', 'first', 'second']) {
-        for (const fault of [null, 'callee', 'key', 'coerce key', 'state', 'first',
+        for (const fault of [null, 'callee', 'prefix', 'key', 'coerce key', 'state', 'first',
           'second', 'get map', 'map', 'iterator', 'next', 'value', 'finish', 'call']) {
           assert.deepEqual(await observeOrdinary(emitted, absent, fault),
             await observeOrdinary(original, absent, fault), `${name} O${level}: ${absent} / ${fault}`);

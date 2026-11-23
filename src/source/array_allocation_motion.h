@@ -9,7 +9,8 @@ struct ArrayAllocationMotion {
 };
 enum class ArrayMotionError : std::uint8_t { kInput, kResourceLimit, kWorkLimit };
 // Source-contract late allocation placement. Preserves every observation and
-// input identity; excludes resource failures, never moves array initialization.
+// input identity. Resource-only allocation and private own-element prefix
+// writes may be delayed together; stored expression evaluation stays in place.
 // Normal SSA only; repeatable allocation/use sites retain their original place.
 // O((B+U) log B + E + O), bounded scratch and no per-allocation CFG walk.
 std::variant<ArrayAllocationMotion, ArrayMotionError> SinkArrayAllocations(

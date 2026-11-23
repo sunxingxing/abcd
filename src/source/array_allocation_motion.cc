@@ -1,11 +1,14 @@
 #include "array_allocation_motion.h"
+#include "array_initialization.h"
 #include "tree_checks.h"
 #include "../analysis/value_flow.h"
 #include "../analysis/value_phi.h"
 #include "abcd/analysis/value_simplify.h"
+#include <algorithm>
 #include <bit>
 #include <limits>
 #include <numeric>
+#include <tuple>
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -65,6 +68,27 @@ struct Ancestors {
     return up[a];
   }
 };
+
+struct MotionSite {
+  WorkBlockId block;
+  std::uint32_t order;
+};
+
+bool Precedes(const ValueOp& operation, MotionSite site, const DominatorTree& dominators) {
+  return operation.block == site.block ? operation.order < site.order :
+      dominators.Dominates({operation.block.value}, {site.block.value});
+}
+
+// Ark RuntimeStOwnByIndex defines an ordinary own data property. On a fresh
+// unobserved array a valid index can only allocate storage or update length.
+// Its value was already evaluated. Keep this narrower than ordinary [[Set]],
+// computed keys, spread iteration, and field creation on an arbitrary object.
+bool PrivateIndexDefinition(const ValueProgram& graph, OpId operation) {
+  const auto* write = std::get_if<ValueIndexedWrite>(&graph.ops[operation.value].operation);
+  return write && write->index < std::numeric_limits<std::uint32_t>::max() &&
+      std::holds_alternative<ArrayInitializationStep>(
+          IndexedArrayElement(graph, operation, ArrayCursor{{}, write->index}));
+}
 }
 std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     analysis::ValueProgram& g,SourceContract contract,analysis::SemanticBudget allowance){
@@ -85,8 +109,15 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     std::vector<std::optional<WorkBlockId>> targets;q.Array(targets,g.ops.size());
     std::vector<std::uint8_t> candidate;q.Array(candidate,g.ops.size());
     for(std::size_t i=0;i<g.ops.size();++i){q.Step();const auto& op=g.ops[i];
-      candidate[i]=op.life==ValueLife::kLive&&std::holds_alternative<ValueArrayAllocation>(op.operation)&&op.result&&op.use_count==0&&
-        op.normal==LanguageEffect::kAllocation&&op.before_throw==LanguageEffect::kNone&&op.exceptional==ExceptionalCompletion::kImpossible&&!cyclic[op.block.value];
+      const auto* array = std::get_if<ValueArrayAllocation>(&op.operation);
+      // RuntimeCreateArrayWithBuffer clones the resolved constant array.
+      // Its allocation-only failure is excluded by the source contract.
+      const bool resources_only = op.normal == LanguageEffect::kAllocation &&
+          ((op.before_throw == LanguageEffect::kNone && op.exceptional == ExceptionalCompletion::kImpossible) ||
+           (array && array->literal && op.before_throw == LanguageEffect::kAllocation &&
+            op.exceptional == ExceptionalCompletion::kMayThrow));
+      candidate[i] = op.life == ValueLife::kLive && array && op.result && op.use_count == 0 &&
+          resources_only && !cyclic[op.block.value];
     }
     // Request relocation only when a spread source is not yet available at
     // allocation. Already-available constructions retain their existing source
@@ -130,7 +161,10 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     struct Dependency { OpId operation, array; };
     std::vector<Dependency> pending; q.Array(pending,g.ops.size());
     std::vector<std::optional<OpId>> dependency_owner; q.Array(dependency_owner,g.ops.size());
-    std::vector<std::uint8_t> retain; q.Array(retain,g.ops.size());
+    std::vector<std::uint8_t> retain, incompatible_joins;
+    std::vector<std::optional<WorkBlockId>> late_join;
+    q.Array(retain,g.ops.size()); q.Array(late_join,g.ops.size());
+    q.Array(incompatible_joins,g.ops.size());
     std::size_t pending_count=0;
     const auto constrain=[&](OpId array,OpId dependency){
       const auto& op=g.ops[dependency.value];auto& target=targets[array.value];
@@ -141,10 +175,16 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     const auto dependency=[&](OpId array,const OperandUse& use){
       q.Step();const auto* value=std::get_if<ValueId>(&use.operand);if(!value)return;
       const auto canonical=identity.canonical[value->value];
-      const auto* origin=std::get_if<OpResult>(&g.values[canonical.value].origin);
-      if(!origin||origin->op==array)return;
       const auto& original=g.ops[array.value];
       if(ValueAvailableAt(g,flow.dominators,canonical,original.block,original.order))return;
+      const auto& definition = g.values[canonical.value].origin;
+      if (const auto* phi = std::get_if<PhiDefinition>(&definition)) {
+        auto& join = late_join[array.value];
+        if (!join || flow.dominators.Dominates({join->value}, {phi->block.value})) join = phi->block;
+        else if (!flow.dominators.Dominates({phi->block.value}, {join->value})) incompatible_joins[array.value] = 1;
+      }
+      const auto* origin=std::get_if<OpResult>(&definition);
+      if(!origin||origin->op==array)return;
       constrain(array,origin->op);
       auto& owner=dependency_owner[origin->op.value];
       if(owner){if(*owner!=array){retain[owner->value]=1;retain[array.value]=1;}return;}
@@ -162,11 +202,110 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       const auto& op=g.ops[item.operation.value];
       for(std::uint32_t n=0;n<op.use_count;++n)dependency(item.array,g.uses[op.first_use.value+n]);
     }
+
+    // A late spread can also follow an early own-element prefix. Keep every
+    // RHS at its evaluation point and move only the private writes together
+    // with their allocation. Remaining actual uses constrain the target,
+    // including surviving copies, phi edges, length reads and escapes.
+    std::vector<std::optional<OpId>> private_writes;
+    for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
+      q.Step(); const OpId id{i}; const auto& op = g.ops[i];
+      if (op.life != ValueLife::kLive || cyclic[op.block.value] || !PrivateIndexDefinition(g, id)) continue;
+      if (const auto array = allocation(g.uses[op.first_use.value]);
+          array && late_join[array->value] && !incompatible_joins[array->value]) {
+        if (private_writes.empty()) q.Array(private_writes, g.ops.size());
+        private_writes[i] = array;
+      }
+    }
+    std::vector<std::optional<MotionSite>> private_destinations;
+    std::vector<std::optional<OpId>> first_write, last_write;
     std::vector<std::optional<OpId>> before,next;q.Array(before,g.ops.size());q.Array(next,g.ops.size());
     std::vector<std::uint8_t> moved;q.Array(moved,g.ops.size());
-    for(std::size_t i=g.ops.size();i-->0;){q.Step();if(!targets[i])continue;const auto& op=g.ops[i];const auto target=*targets[i];
-      if(retain[i]||cyclic[target.value]||!flow.dominators.Dominates({op.block.value},{target.value})||(target==op.block&&orders[i]<=op.order+1))continue;
-      const auto anchor=g.blocks[target.value].first_op.value+orders[i];Need(anchor!=i);next[i]=before[anchor];before[anchor]=OpId{static_cast<std::uint32_t>(i)};moved[i]=1;++result.moved;
+    if (!private_writes.empty()) {
+      const auto begins_before = [&](OpId operation, MotionSite site) {
+        q.Step(); return Precedes(g.ops[operation.value], site, flow.dominators);
+      };
+      const auto include = [&](std::optional<MotionSite>& target, MotionSite use) {
+        if (!target) { target = use; return; }
+        const auto common = WorkBlockId{ancestors.Common(target->block.value, use.block.value)};
+        const auto count = g.blocks[common.value].op_count;
+        auto order = count ? count - 1 : 0;
+        if (target->block == common) order = std::min(order, target->order);
+        if (use.block == common) order = std::min(order, use.order);
+        target = MotionSite{common, order};
+      };
+      std::vector<std::optional<MotionSite>> spreads;
+      q.Array(spreads, g.ops.size()); q.Array(private_destinations, g.ops.size());
+      for (const auto& use : g.uses) {
+        q.Step(); const auto array = allocation(use);
+        const auto* operation = std::get_if<OpId>(&use.owner);
+        if (!array || !operation || use.role != OperandRole::kDestination) continue;
+        const auto& op = g.ops[operation->value];
+        if (std::holds_alternative<ValueArraySpread>(op.operation)) include(spreads[array->value], {op.block, op.order});
+      }
+      // Only writes before the common spread frontier are prefix members.
+      // Indexed suffix writes keep their original ordering after iteration.
+      for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
+        q.Step(); auto& array = private_writes[i];
+        if (array && (!spreads[array->value] || !begins_before(OpId{i}, *spreads[array->value]))) array.reset();
+      }
+      for (const auto& use : g.uses) {
+        q.Step(); const auto array = allocation(use); if (!array) continue;
+        const auto block = block_of(use);
+        const auto* operation = std::get_if<OpId>(&use.owner);
+        if (operation && use.role == OperandRole::kBase && private_writes[operation->value] == array) continue;
+        const auto count = g.blocks[block.value].op_count;
+        include(private_destinations[array->value], {block, operation ? g.ops[operation->value].order : count ? count - 1 : 0});
+      }
+      std::vector<OpId> ordered;
+      q.Array(ordered, g.ops.size()); std::size_t count = 0;
+      for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
+        q.Step(); const auto array = private_writes[i]; if (!array) continue;
+        const auto& op = g.ops[i]; auto& at = private_destinations[array->value];
+        if (!at) continue;
+        const auto& stored = g.uses[op.first_use.value + 1].operand;
+        const auto* value = std::get_if<ValueId>(&stored);
+        // All first observations must follow every original prefix write.
+        // Acyclic source/target sites retain one activation. Verify the raw
+        // stored operand, since an alias's original read may still be live.
+        if (!g.blocks[at->block.value].op_count || cyclic[at->block.value] ||
+            !flow.dominators.Dominates({late_join[array->value]->value}, {at->block.value}) ||
+            !begins_before(OpId{i}, *at) ||
+            (value && !ValueAvailableAt(g, flow.dominators, *value, at->block, at->order))) {
+          at.reset(); continue;
+        }
+        ordered[count++] = OpId{i};
+      }
+      ordered.resize(count);
+      const auto key = [&](OpId id) {
+        const auto& op = g.ops[id.value];
+        return std::tuple{flow.dominators.nodes[op.block.value].begin, op.order};
+      };
+      std::sort(ordered.begin(), ordered.end(), [&](OpId a, OpId b) { q.Step(); return key(a) < key(b); });
+      q.Array(first_write, g.ops.size()); q.Array(last_write, g.ops.size());
+      for (const auto write : ordered) {
+        q.Step(); const auto array = private_writes[write.value]->value;
+        if (!private_destinations[array]) continue;
+        if (last_write[array]) next[last_write[array]->value] = write;
+        else first_write[array] = write;
+        last_write[array] = write;
+        moved[write.value] = 1;
+      }
+    }
+    for (std::size_t i = g.ops.size(); i-- > 0;) {
+      q.Step(); if (!targets[i]) continue;
+      OpId tail{static_cast<std::uint32_t>(i)};
+      MotionSite at{*targets[i], orders[i]};
+      const auto& op = g.ops[i];
+      if (!first_write.empty() && first_write[i]) {
+        at = *private_destinations[i];
+        next[i] = first_write[i]; tail = *last_write[i];
+      } else if (retain[i] || cyclic[at.block.value] ||
+          !Precedes(op, at, flow.dominators) || (at.block == op.block && at.order == op.order + 1)) continue;
+      const auto anchor = g.blocks[at.block.value].first_op.value + at.order;
+      Need(anchor != i);
+      next[tail.value] = before[anchor]; before[anchor] = OpId{static_cast<std::uint32_t>(i)};
+      moved[i] = 1; ++result.moved;
     }
     if(!result.moved){result.allocated_bytes=q.Bytes();result.work=q.Work();return result;}
     Need(g.revision.value<std::numeric_limits<std::uint64_t>::max());
