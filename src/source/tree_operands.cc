@@ -1055,9 +1055,10 @@ class OperandCheck {
           RequireMeaning(op.use_count == 2, Error::kOperand);
           const auto* array_arguments = std::get_if<ArrayArguments>(&construct.arguments);
           const bool hosted = array_arguments && array_arguments->form == ArrayArgumentForm::kHostConstructApply;
+          const bool ark_spread = array_arguments && array_arguments->form == ArrayArgumentForm::kArkConstructSpread;
           if (hosted) {
             RequireMeaning(constants_.host_operations.Contains(HostOperation::kConstructApply), Error::kOperand);
-          } else {
+          } else if (!ark_spread) {
             const auto callee = ResolveEvaluationOperand(evaluation_, input(0));
             const auto* callee_value = std::get_if<analysis::ValueId>(&callee);
             RequireMeaning(callee_value && callee_value->value < graph_.values.size(), Error::kOperand);
@@ -1079,6 +1080,12 @@ class OperandCheck {
               placement.consumer == analysis::UseId{op.first_use.value + 1};
           if (hosted) {
             RequireMeaning(inline_array || (placement.kind == EvaluationKind::kRoot && placement.temporary), Error::kOperand);
+            InputAt(1, array_arguments->array);
+            return;
+          }
+          if (ark_spread) {
+            RequireMeaning(constants_.ark_construct_spread &&
+                CanRecompileConstructSpread(evaluation_, op, result->op), Error::kOperand);
             InputAt(1, array_arguments->array);
             return;
           }

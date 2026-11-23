@@ -174,15 +174,30 @@ getter/setter，核对身份、返回对象、getter 顺序和任意异常值。
 解构别名、参数、条件合流、闭包捕获、await 后构造和循环内 try/catch。字节码
 单测另覆盖 cache 宽度、先后 getter、内联与保留数组、错误派发和宿主名称冲突。
 
-桌面 Ark 复验后，`abc_structure --value-source --host-construct-apply NAME`
-可声明同一项宿主能力。NAME 是目标 realm 已安装的不可变词法标识符。该选项
-沿用原 API 和输出清单的 `host_operations.construct_apply`。宿主原语用正常
+桌面 Ark 复验曾通过 CLI 临时暴露该能力。现在保留在嵌入 API 下，由目标 realm
+声明已安装的不可变词法标识符。输出清单仍使用 `host_operations.construct_apply`。
+宿主原语用正常
 动态函数 ABI 接收两个形参，构造器在 `a3`，参数数组在 `a4`，核心指令为
 `lda a4`、`newobjapply 0x0, a3`、`return`。在测试 VM 中先初始化只读词法
-绑定，再运行复编译的记录。CLI 不负责向外部 VM 安装原语。
+绑定，再运行复编译的记录。
 
 动态 Ark 前端拒绝字符串形式的模块公开名。宿主制品优先使用已有
 `ClassifyMemberKey` 确认的 `IdentifierName`，与 named import 和 re-export
 采用相同语法条件。只有字符串形式能表达的公开名仍完整转义，允许支持该语法
-的目标前端消费。无宿主调用的普通输出保留已有拼写。需要 ArkTS 或 concurrent
+的目标前端消费。普通 JavaScript 输出保留已有拼写。需要 ArkTS 或 concurrent
 语法的记录仍执行原有的不可表示名称检查。
+
+### 默认导出的 Ark 展开构造
+
+固定动态前端的 `NewExpression::Compile` 对包含展开的参数列表调用
+`CreateArray`，再由 `PandaGen::NewObjSpread` 生成 `newobjapply`。已证明
+构造器分派等价的调用沿用普通输出。对其余构造，模块导出只在私有数组是该
+调用的内联实参、构造计划含实际展开、且全部求值与抛出顺序已证时，输出原生
+`new ctor(first, ...rest)`。打印器沿用参数子树并通过现有 `.ets` 制品路径
+标记 Ark 要求。这个路径保留固定版 Ark 分派，不扩大普通 JS 的语义前提。
+
+展开事实由数组构造计划在验证步骤时记录，下游按 allocation 查询，独立 AST
+校对原调用及数组 UseId。实际数组已在此前构造、存在其他观察者，或者实参
+没有原始展开时，不能靠新增一次迭代让前端重新生成 `newobjapply`。这些
+情形仍按原有分派和所有权条件处理。新增判断是一次索引查询，打印时只检查
+该调用实际拥有的参数列表。

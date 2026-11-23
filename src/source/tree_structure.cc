@@ -526,8 +526,11 @@ class StructureCheck {
           const auto array = carrier.array;
           RequireTree(array.value < tree_.expressions.size(), Error::kUnsupportedSyntax);
           if (carrier.form == ArrayArgumentForm::kHostConstructApply) return;
-          RequireTree(carrier.form == ArrayArgumentForm::kExpand, Error::kUnsupportedSyntax);
           const auto& child = tree_.expressions[array.value].expression;
+          if (carrier.form == ArrayArgumentForm::kArkConstructSpread)
+            RequireTree(std::holds_alternative<ArrayExpr>(child), Error::kUnsupportedSyntax);
+          else
+            RequireTree(carrier.form == ArrayArgumentForm::kExpand, Error::kUnsupportedSyntax);
           const auto* aggregate = std::get_if<ObjectExpr>(&child);
           RequireTree(std::holds_alternative<EmptyArrayExpr>(child) ||
               std::holds_alternative<ArrayExpr>(child) ||

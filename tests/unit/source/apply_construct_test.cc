@@ -277,12 +277,21 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
   const auto host = AvailableHostOperations(&destination);
   const auto planned = phased ? BuildPhasedCallPlan(graph, evaluation, {}, nullptr, host)
                               : BuildCallPlan(graph, evaluation, {}, nullptr, host);
+  const auto ark = [&] {
+    return phased ? BuildPhasedCallPlan(graph, evaluation, {}, nullptr, {}, true) :
+        BuildCallPlan(graph, evaluation, {}, nullptr, {}, true);
+  };
   if (form == Form::kShared || form == Form::kParameter || form == Form::kObject) {
-    test::Check(std::get<CallPlanFailure>(planned) == CallPlanError::kArrayArguments); return;
+    test::Check(std::get<CallPlanFailure>(planned) == CallPlanError::kArrayArguments);
+    test::Check(std::get<CallPlanFailure>(ark()) == CallPlanError::kArrayArguments);
+    return;
   }
   if (UnknownConstructor(form) && !hosted) {
     const auto& error = std::get<CallPlanFailure>(planned);
-    test::Check(error == CallPlanError::kConstructorIdentity && error.pc.has_value()); return;
+    test::Check(error == CallPlanError::kConstructorIdentity && error.pc.has_value());
+    // Without a real spread the pinned frontend emits range construction.
+    test::Check(std::get<CallPlanFailure>(ark()) == CallPlanError::kConstructorIdentity);
+    return;
   }
   test::Check(std::holds_alternative<CallPlan>(planned));
   const auto& plan = std::get<CallPlan>(planned);

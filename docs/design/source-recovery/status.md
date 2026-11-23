@@ -17569,3 +17569,28 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   O0/O2 均重新生成 `newobjapply` 并通过相同的桌面行为场景。该无宿主路径
   尚未接入引擎。需由实际参数展开、原效果与对应 Ark 前端共同证明，尤其要
   区分内联实参和已经提前建好的数组。全量验收仍暂停。
+
+## 默认输出保留 Ark 构造分派（2026-11-23，Codex）
+
+- 默认记录导出按证据选择构造语法并标明制品要求。现有直接构造器保持普通
+  `new`。未知构造器仅在实际私有展开数组为同一调用的内联实参、原始展开步骤
+  和求值/异常顺序可证时，使用 Ark 动态前端会编回 `newobjapply` 的写法，
+  通过现有 `.ets` 路径发布。移除面向普通用户的 `--host-construct-apply`，
+  显式原语仍由嵌入接口提供。真实展开事实来自已验证的数组构造计划，无新增图扫描。
+- 第 3,178 条 `AntTaskPoolDefinition.ets` 默认完整导出 5,111 字节。
+  第 3,195 条 `TaskPoolDefinitions.ets` 同样由默认路径恢复。两个原样输出均经
+  es2abc O0/O2 复编译并检查 `newobjapply`，在桌面 Ark VM 各通过 5 个和 3 个
+  记录级行为场景。测试加载器提供模拟 `taskpool`，覆盖参数转发、普通构造、
+  Proxy trap 和异常。无设备或整应用验收。
+- 通用性复验覆盖 14 个 O0/O2 同因案例，包括直接参数、模块成员与解构、条件
+  合流、闭包、await 和循环内 catch，均通过默认导出及 O0/O2 复编译。4 个原先
+  可用的对照制品逐字节一致。单测覆盖无实际展开、共享及外部数组和伪造展开事实。
+  定向 CTest 11 项通过，构造 CLI 与前端往返套件通过。
+- 前 3,200 条为 3,187 完整、3 拒绝、1 部分、9 仅结构。只新增上述两条，
+  既有 9,555 份完整制品和 3 份部分制品逐字节一致。分段进程峰值 RSS 最大
+  236,584,960 字节。报告位于 `build/review/ant-task-pool-native/`，
+  含 `default-target/manifest.json`、`record-O{0,2}.log`、
+  `task-pool-O{0,2}.log`、`shapes.log`、`construct-roundtrip.log`、
+  `final-checks.log` 和 `verified-prefix/comparison.json`。
+  按顺序下一条为第 3,181 条 `ApplicationManager`，方法 6332815 首个失败
+  为数组实参共享证明。全量验收仍暂停。

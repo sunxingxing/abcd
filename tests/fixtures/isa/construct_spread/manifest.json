@@ -110,20 +110,7 @@
         198
       ],
       "profile": 6,
-      "refusal": [
-        {
-          "domain": "abcd::source::FunctionTreeError",
-          "value": 1
-        },
-        {
-          "domain": "abcd::source::ExpressionError",
-          "value": 4
-        },
-        {
-          "domain": "abcd::source::CallPlanError",
-          "value": 9
-        }
-      ]
+      "ark_frontend": true
     },
     {
       "source": "tests/fixtures/isa/construct_spread/refusal.js",
@@ -157,20 +144,7 @@
         198
       ],
       "profile": 6,
-      "refusal": [
-        {
-          "domain": "abcd::source::FunctionTreeError",
-          "value": 1
-        },
-        {
-          "domain": "abcd::source::ExpressionError",
-          "value": 4
-        },
-        {
-          "domain": "abcd::source::CallPlanError",
-          "value": 9
-        }
-      ]
+      "ark_frontend": true
     },
     {
       "source": "tests/fixtures/isa/construct_spread/wide.js",

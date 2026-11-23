@@ -651,6 +651,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     }
     auto view = constants->View();
     view.host_operations = AvailableHostOperations(&class_scope);
+    view.ark_construct_spread = IsModuleFamilyDestination(class_scope.family_destination);
     syntax.names = std::move(constants->names); syntax.texts = std::move(constants->texts);
     auto constructed = BuildFunctionTree(graph, *control, *evaluation, std::move(syntax), view, {budget.bytes});
     auto* built = std::get_if<ConstructedFunction>(&constructed);

@@ -1908,7 +1908,7 @@ class FlowBuilder {
     }
     if(const auto* construct=std::get_if<ConstructExpr>(&node))
       if(const auto* arguments=std::get_if<ArrayArguments>(&construct->arguments);
-          arguments && arguments->form==ArrayArgumentForm::kExpand) {
+          arguments && arguments->form!=ArrayArgumentForm::kHostConstructApply) {
         auto carrier=context.Operand(effect,FlowValueUse::kUnmodeled);carrier.expression_role=ExpressionRole::kArgumentCarrier;
         const auto next=Expr(arguments->array,carrier);
         Link(start,Expr(construct->constructor,context.Operand(next)));return;
