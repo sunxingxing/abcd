@@ -4,6 +4,7 @@
 #include "call_plan.h"
 #include "effect_order.h"
 #include "evaluation_aliases.h"
+#include "evaluation_sequence.h"
 #include "literal_event_view.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
@@ -603,6 +604,7 @@ void BuildLiteralFieldForests(const ValueProgram& graph, EvaluationPlan& plan,
 void VerifyLiteralFieldForests(const ValueProgram& graph,
                                const EvaluationPlan& plan,
                                TreeCheckBudget& budget) {
+  Require(plan.literal_fields.commits.empty());
   if (plan.literal_fields.objects.empty()) {
     Require(plan.literal_fields.fields.empty() &&
             plan.literal_fields.prefixes.empty() &&
@@ -613,5 +615,79 @@ void VerifyLiteralFieldForests(const ValueProgram& graph,
   }
   const auto expected = Derive(graph, plan, budget);
   Require(expected == plan.literal_fields);
+}
+
+bool NormalDiscardedExpression(const ValueOp& op, const OpEvaluation& placement) {
+  const auto shape = DescribeEvaluation(op.operation);
+  return op.life == ValueLife::kLive && op.result && placement.kind == EvaluationKind::kRoot &&
+      !placement.temporary && !placement.consumer && shape && shape->expression &&
+      shape->control == ControlEvaluation::kNone && shape->source != SourceEvaluation::kUnsupported;
+}
+bool NormalLiteralPrefixField(const ValueOp& op) {
+  // Computed property coercion and inferred function naming have their own
+  // evaluation points. A field prefix requires the ordinary RHS position.
+  const auto* named = std::get_if<ValueOwnWrite>(&op.operation);
+  return !std::holds_alternative<ValueComputedOwnWrite>(op.operation) &&
+      (!named || named->name_setting == PropertyNameSetting::kNone);
+}
+NormalLiteralReplay IndexNormalLiteralPrefixes(const ValueProgram& graph,
+    const EvaluationPlan& plan, const EvaluationSequence& sequence, TreeCheckBudget& budget) {
+  const auto& fields = plan.literal_fields;
+  Require(fields.objects.empty() && fields.nested.empty() && fields.members.empty());
+  if (fields.commits.empty()) {
+    Require(fields.fields.empty() && fields.prefixes.empty() && fields.prefix_fields.empty());
+    return {};
+  }
+  const auto count = graph.ops.size();
+  Require(plan.literals && fields.commits.size() == count && fields.fields.size() == count &&
+      fields.prefix_fields.size() == count && fields.prefixes.size() <= count);
+  NormalLiteralReplay replay;
+  std::vector<std::uint8_t> seen;
+  budget.Array(replay.next, count); budget.Array(replay.previous_field, count); budget.Array(seen, count);
+  std::size_t allocations = 0, definitions = 0, prefixes = 0;
+  for (const auto& object : plan.literals->objects) {
+    budget.Step();
+    const auto allocation = object.allocation;
+    const auto commit = fields.commits[allocation.value];
+    if (!commit) continue;
+    Require(object.form == LiteralForm::kExpression && !NestedLiteralUse(plan, allocation) &&
+        *commit == plan.literals->definitions[object.first + object.count - 1]);
+    ++allocations;
+    auto previous = allocation;
+    auto tail = allocation;
+    for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
+      budget.Step();
+      const auto range = fields.fields[field.value];
+      if (range.count) {
+        Require(sequence.Before(previous, field) && NormalLiteralPrefixField(graph.ops[field.value]) &&
+            range.first <= fields.prefixes.size() && range.count <= fields.prefixes.size() - range.first);
+        ++definitions;
+        const auto lower = previous;
+        for (const auto prefix : std::span(fields.prefixes).subspan(range.first, range.count)) {
+          budget.Step();
+          Require(prefix.value < count && !seen[prefix.value]++ && fields.prefix_fields[prefix.value] == field &&
+              !fields.commits[prefix.value] &&
+              sequence.Before(previous, prefix) && sequence.Before(prefix, field) &&
+              NormalDiscardedExpression(graph.ops[prefix.value], BeforeLogicalFusion(graph, plan, prefix.value)));
+          replay.next[tail.value] = prefix;
+          replay.previous_field[prefix.value] = lower;
+          tail = previous = prefix;
+          ++prefixes;
+        }
+      }
+      previous = field;
+    }
+    Require(replay.next[allocation.value].has_value());
+  }
+  Require(prefixes == fields.prefixes.size());
+  std::size_t recorded_allocations = 0, recorded_definitions = 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    budget.Step();
+    Require(seen[i] == fields.prefix_fields[i].has_value());
+    recorded_allocations += fields.commits[i].has_value();
+    recorded_definitions += fields.fields[i].count != 0;
+  }
+  Require(allocations == recorded_allocations && definitions == recorded_definitions);
+  return replay;
 }
 }  // namespace abcd::source

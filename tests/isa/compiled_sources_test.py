@@ -292,6 +292,9 @@ class CompiledSources(unittest.TestCase):
  def test_assigned_literal_argument(self):
   self.check_optional_call_fixture('assigned_literal_argument')
 
+ def test_discarded_literal_prefix(self):
+  self.check_optional_call_fixture('discarded_literal_prefix')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 

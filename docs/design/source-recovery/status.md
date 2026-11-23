@@ -18783,3 +18783,29 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/widget-follow-reference.kbVuHv/auth-probes/` 的
   `prefix/comparison.json`、`next-200/manifest.json`、`compiled-fixture.log`、
   `real-oracle.log` 和 `final-tests.log`。全包和设备验收待完成。
+
+## 对象字段保留结果被丢弃的求值（2026-11-24，Codex）
+
+- 第 4,738 条 `CommentSameView` 完整导出。方法 7607090 在 PC 207 读取
+  `Text.border`，PC 219–233 读取主题并求值，PC 238 将已装入的 `1472511`
+  写入颜色字段，PC 245 调用原方法。正常求值计划扩展原字面量的有序区间，
+  由字段逗号表达式执行丢弃结果的根。独立前向回放继续验证每个原事件和字段
+  边界，保留原方法读取和接收者。
+- API 12 beta3 / 18 O0/O2 的四份样例从拒绝转为完整，各通过 128 组行为
+  对照。覆盖独立 getter、调用、两份字面量实参、前缀链、保留先前求得的值、
+  getter 替换方法、后续实参和异常。真实按钮回调的两个副本共通过 480 组
+  带桩对照及 `node --check`。五处标识符导出别名换成等价拼写的验证副本
+  通过两版 SDK 的 O0/O2 编译。
+- 100、200、201 和 400 个字段前缀的规模探针均完整导出。九项定向 CTest
+  中六项通过。`logical_reference_routes_test` 和 `literal_plan_test` 在
+  基线同一断言中止，66 项固定编译用例保留同样的三个失败子项。O0 将丢弃
+  表达式编成分支的变体和有可观察键转换的计算属性仍需要各自的求值顺序证明。
+- 前 4,800 条为 4,790 完整、9 仅结构、1 拒绝。14,367 份既有源码和位置表
+  逐字节一致，最大分段 RSS 为 231,981,056 字节。剩余第 4,774 条
+  `FullScreenDetailRankVM` 的 `showRankPanel`
+  跨越嵌套字面量、条件字段和 `await` 保留原方法引用。最小探针表明只含
+  `await` 的单层字面量和无条件的嵌套字面量均可导出，带条件字段的嵌套结构
+  即使省去 `await` 也可复现拒绝。证据见
+  `build/review/comment-same-literal.B88hz2/` 的 `prefix/comparison.json`、
+  `compiled-fixture.log`、`real-oracle.log` 和 `replay-tests.log`。
+  全包和设备验收待完成。

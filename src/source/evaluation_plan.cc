@@ -663,10 +663,39 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       plan.normal_expressions[producer.value] = use;
     };
     admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
+    // Normal eager scheduling already knows each expression's effect suffix.
+    // A native field can own consecutive discarded expression roots between
+    // its previous commit (or allocation) and its available RHS. Extend the
+    // allocation's interval so the enclosing operand scheduler consumes it
+    // at the exact call/assignment position.
+    TreeCheckBudget field_budget({bytes, work});
+    std::vector<std::optional<analysis::OpId>> field_owners, field_commits;
+    std::vector<std::uint8_t> blocked_fields;
+    std::vector<std::size_t> discarded_start;
+    std::vector<analysis::OpId> discarded_end;
+    if (flow == EvaluationFlow::kNormal && plan.literals) {
+      for (const auto& object : plan.literals->objects) {
+        field_budget.Step();
+        if (object.form != LiteralForm::kExpression || NestedLiteralUse(plan, object.allocation)) continue;
+        if (field_owners.empty()) {
+          field_budget.Array(field_owners, graph.ops.size());
+          field_budget.Array(field_commits, graph.ops.size());
+          field_budget.Array(blocked_fields, graph.ops.size());
+          field_budget.Array(discarded_start, graph.ops.size() + 1);
+          field_budget.Array(discarded_end, graph.ops.size() + 1);
+        }
+        field_commits[object.allocation.value] = plan.literals->definitions[object.first + object.count - 1];
+        for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
+          field_budget.Step();
+          field_owners[field.value] = object.allocation;
+        }
+      }
+    }
     std::size_t next_op = 0;
     for (const auto end : sequence.ends) {
       step();
       std::uint32_t serial = 0;
+      std::uint32_t last_discarded = 0;
       for (auto cursor = next_op; cursor < end; ++cursor) {
         step();
         const auto index = sequence.operations[cursor].value;
@@ -734,6 +763,46 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (!IsReceiverField(graph, op, plan.aliases) && !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {static_cast<std::uint32_t>(index)}) && IsLiteralDefinition(op.operation)) {
           Require(plan.literals.has_value(), Error::kUnsupportedOperation);
           placement.kind = EvaluationKind::kInitializer;
+          if (!field_owners.empty() && field_owners[index]) {
+            const auto allocation = *field_owners[index];
+            auto& group = groups[allocation.value];
+            if (!blocked_fields[allocation.value] && group.count && group.end < serial && last_discarded == serial &&
+                discarded_start[serial] <= group.end && sequence.Before(allocation, {index}) &&
+                NormalLiteralPrefixField(op)) {
+              auto& fields = plan.literal_fields;
+              if (fields.commits.empty()) {
+                field_budget.Array(fields.fields, graph.ops.size());
+                field_budget.Array(fields.prefix_fields, graph.ops.size());
+                field_budget.Array(fields.commits, graph.ops.size());
+                field_budget.Admit(graph.ops.size(), sizeof(analysis::OpId));
+                fields.prefixes.reserve(graph.ops.size());
+                field_budget.Admit(fields.prefixes.capacity() - graph.ops.size(), sizeof(analysis::OpId));
+              }
+              const auto first = fields.prefixes.size();
+              auto end = serial;
+              while (end > group.end) {
+                field_budget.Step();
+                const auto root = discarded_end[end];
+                const auto interval = groups[root.value];
+                Require(interval.count && interval.end == end && interval.count <= end &&
+                    !fields.prefix_fields[root.value], Error::kOwnership);
+                fields.prefixes.push_back(root);
+                end -= interval.count;
+              }
+              Require(end == group.end, Error::kOwnership);
+              std::reverse(fields.prefixes.begin() + first, fields.prefixes.end());
+              for (auto i = first; i < fields.prefixes.size(); ++i) {
+                field_budget.Step();
+                fields.prefix_fields[fields.prefixes[i].value] = analysis::OpId{index};
+              }
+              fields.fields[index] = {first, fields.prefixes.size() - first};
+              fields.commits[allocation.value] = field_commits[allocation.value];
+              group.count += serial - group.end;
+              group.end = serial;
+              last_discarded = 0;
+            } else if (!group.count || group.end != serial || !sequence.Before(allocation, {index}))
+              blocked_fields[allocation.value] = 1;
+          }
           continue;
         }
         placement.kind = EvaluationKind::kRoot;
@@ -803,9 +872,21 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
               !module_index.peers.empty() && module_index.peers[index]) { ++serial; ++effects; }
         }
         groups[index] = {effects, effects ? serial : 0};
+        if (!field_owners.empty() && effects && !field_commits[index] && NormalDiscardedExpression(op, placement)) {
+          // A gap in the event clock, including a guard or environment
+          // boundary, ends the discarded suffix even when no syntax is built.
+          // A pure syntax parent can still own throwing operands.
+          field_budget.Step();
+          Require(serial < discarded_start.size(), Error::kInvalidGraph);
+          const auto start = serial - effects;
+          discarded_end[serial] = {index};
+          discarded_start[serial] = last_discarded == start ? discarded_start[start] : start;
+          last_discarded = serial;
+        }
       }
       next_op = end;
     }
+    admit(field_budget.Bytes(), 1); step(field_budget.Work());
     witness = {};
     Require(next_op == graph.ops.size(), Error::kInvalidGraph);
     if (flow == EvaluationFlow::kPhased) {
@@ -1003,7 +1084,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.literal_fields.objects.capacity()*sizeof(LiteralFieldObject) +
         plan.literal_fields.fields.capacity()*sizeof(LiteralFieldRange) +
         (plan.literal_fields.prefixes.capacity()+plan.literal_fields.nested.capacity())*sizeof(analysis::OpId) +
-        (plan.literal_fields.prefix_fields.capacity()+plan.literal_fields.members.capacity())*sizeof(std::optional<analysis::OpId>) +
+        (plan.literal_fields.prefix_fields.capacity()+plan.literal_fields.members.capacity()+plan.literal_fields.commits.capacity())*sizeof(std::optional<analysis::OpId>) +
         plan.literal_arm_inputs.capacity() *
             sizeof(std::optional<analysis::UseId>) +
         plan.checked_failures.capacity() * sizeof(GuardedCallFailure) +

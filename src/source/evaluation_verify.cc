@@ -23,6 +23,7 @@
 #include "function_object.h"
 #include "integer_nan.h"
 #include "literal_arm_view.h"
+#include "literal_field_forest.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
 #include "module_evaluation.h"
@@ -36,7 +37,11 @@ namespace abcd::source {
 namespace {
 using Error = EvaluationError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
-struct EvaluationFrame { analysis::OpId op; std::uint32_t next_operand = 0; };
+struct EvaluationFrame {
+  analysis::OpId op;
+  std::uint32_t next_operand = 0;
+  std::optional<analysis::OpId> literal_boundary;
+};
 enum class EvaluationVisit : std::uint8_t { kUnseen, kActive, kDone };
 }  // namespace
 
@@ -516,6 +521,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     };
     TreeCheckBudget sequence_budget({bytes, work});
     const EvaluationSequence sequence(graph, plan, sequence_budget);
+    const auto literal_prefixes = flow == EvaluationFlow::kNormal
+        ? IndexNormalLiteralPrefixes(graph, plan, sequence, sequence_budget)
+        : NormalLiteralReplay{};
     admit(sequence_budget.Bytes(), 1); step(sequence_budget.Work());
     admit(graph.ops.size(), sizeof(EvaluationFrame));
     admit(graph.ops.size(), sizeof(EvaluationVisit));
@@ -786,6 +794,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       };
       for (auto cursor = next_op; cursor < end; ++cursor) {
         step(); const auto i = sequence.operations[cursor].value;
+        if (!literal_prefixes.next.empty() && LiteralFieldPrefix(plan, {i})) continue;
         // The phi root moves only across inert trailing control, proved above.
         // Expanding it here checks its subtree's original effect order exactly.
         if (BeforeLogicalFusion(graph, plan, i).kind != EvaluationKind::kRoot &&
@@ -820,7 +829,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                       visits[result->value] == EvaluationVisit::kUnseen, Error::kOwnership);
               Require(depth < stack.size(), Error::kResourceLimit);
               visits[result->value] = EvaluationVisit::kActive;
-              stack[depth++] = {*result, 0};
+              stack[depth++] = {*result, 0, frame.literal_boundary};
             } else {
               if (ForOfOperation(plan,*result)) {
                 // Only the success value is an ordinary source result. Internal
@@ -860,7 +869,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             witness = EvaluationAt(graph, plan, key.conversion, EvaluationObligation::kOperandOwnership);
             Require(visits[key.conversion.value] == EvaluationVisit::kUnseen && depth < stack.size(), Error::kOwnership);
             visits[key.conversion.value] = EvaluationVisit::kActive;
-            stack[depth++] = {key.conversion, 0};
+            stack[depth++] = {key.conversion, 0, frame.literal_boundary};
           } else {
             witness = EvaluationAt(graph, plan, frame.op, EvaluationObligation::kPlan);
             // Check the final expression root, not only the immediate
@@ -868,6 +877,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             if (CapturesEnvironment(op.operation))
               Require(environment_epochs[frame.op.value] == environment_epochs[i], Error::kOrder);
             if (sequence.Ordered(op) && !skip_order(frame.op.value)) {
+              Require(!frame.literal_boundary || sequence.Before(*frame.literal_boundary, frame.op), Error::kOrder);
               skip_pure();
               Require(expected < end && expected_op() == frame.op.value, Error::kOrder);
               ++expected;
@@ -892,7 +902,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               }
             }
             visits[frame.op.value] = EvaluationVisit::kDone;
-            --depth;
+            if (!literal_prefixes.next.empty() && literal_prefixes.next[frame.op.value]) {
+              const auto prefix = *literal_prefixes.next[frame.op.value];
+              Require(visits[prefix.value] == EvaluationVisit::kUnseen, Error::kOwnership);
+              visits[prefix.value] = EvaluationVisit::kActive;
+              frame = {prefix, 0, literal_prefixes.previous_field[prefix.value]};
+            } else --depth;
           }
         }
       }

@@ -18,6 +18,9 @@ struct LiteralFields {
   std::vector<LiteralFieldRange> fields;
   std::vector<analysis::OpId> prefixes, nested;
   std::vector<std::optional<analysis::OpId>> prefix_fields, members;
+  // Normal construction replay retains the original final field, which is
+  // also the point at which all prefix and RHS syntax is available to emit.
+  std::vector<std::optional<analysis::OpId>> commits;
   bool operator==(const LiteralFields&) const = default;
 };
 }  // namespace abcd::source
