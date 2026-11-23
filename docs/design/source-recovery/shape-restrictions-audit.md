@@ -5230,3 +5230,14 @@ walks the materialized copy and demand rows. The same proof covers distinct
 continue edges, multiple slots, nested loops, and a shared outer catch.
 An invariant value at a native step with a separately saved setup value
 still needs a source coverage relation for its implicit throw port.
+
+## Forward regions around native exception closes (2026-11-23)
+
+The forward layout can introduce a label for a separate exceptional close
+component. The original arc kind and the verified pending completion identify
+these native closes. The layout builder and independent checker record their
+synthetic shells in the existing omission certificate. The original close
+unit, all outcome ports and capture lifetimes retain their own checks.
+The pass visits component roots and writes the omission list in linear time.
+The rule applies at shared switch tails, under nested catches and loops,
+and alongside explicit break, continue and return paths.

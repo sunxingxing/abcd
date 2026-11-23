@@ -17978,3 +17978,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `Code128Writer`（6373423），方法 6373702 的捕获变量生命周期检查拒绝未访问的
   合成 `RegionControl` 1570。诊断见 `build/review/code128-writer.scJTFn/cell-control.log`。
   全包和设备验收待完成。
+
+## 原生异常关闭入口的标签归属（2026-11-23，Codex）
+
+- 第 3,258 条 `Code128Writer.encodeCode`（6373702）在前向控制布局中有 11 个
+  由原始异常边触发的迭代器关闭入口。它们没有普通源码来边。旧布局为这些入口
+  建立合成标签，作用域验证随后要求遍历这些标签。构建与独立校验共用已有的
+  标签省略清单，以原始异常边和已证实的待完成异常识别入口。关闭单元及其
+  原始结果、异常传播和捕获生命周期继续独立验证。
+- API 12/18、O0/O2 的 36 个制品通过 12,672 次 Node 行为对照，覆盖共享
+  switch 后续接、单双及嵌套循环、闭包、内外 catch、continue、break、return，
+  以及迭代异常与关闭 getter 或调用抛错的优先级。旧二进制复现新回归的拒绝。
+  17 项定向 CTest 通过。带闭包的 break/return 另有环境更新证明缺口，
+  部分 finally 组合仍在关闭证明阶段拒绝。证据见 `build/review/code128-writer.scJTFn/`。
+- `Code128Writer` 完整导出 24,803 字节并通过语法检查。替换导入依赖后，
+  原样类体通过 7 项 Node 冒烟检查。方法的定向耗时样本约 41 毫秒。
+- 前 3,400 条为 3,383 完整、8 拒绝、9 仅结构。仅新增第 3,258 条，既有
+  10,146 份源码与位置表逐字节一致，分段峰值 RSS 最大 236,879,872 字节。
+  见 `prefix/comparison.json`。顺序下一条为第 3,263 条 `UPCEANReader`，
+  方法 6375475 的派生构造器协议报错，原始 PC 43 为零参数 `supercallthisrange`。
+  原始图属于普通 range 路径，失败发生在构造器接收者 guard 的值等价证明。
+  局部捕获帧在 PC 49 读取绑定并在 PC 51 执行 guard。诊断见
+  `build/review/upcean-reader.0x8ODd/guard.log`。

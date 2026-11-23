@@ -66,7 +66,7 @@ struct ExceptionControl {
   // Disconnected phases certified unreachable by original ExceptionFlow.
   // Removed Before operations retain sites but no effects/reads/definitions.
   std::vector<analysis::WorkBlockId> inactive_phases;
-  // Forward scaffolding for isolated provenance-only phase roots.
+  // Forward scaffolding for provenance-only phases and exception-only native closes.
   std::vector<ControlId> inactive_forward_controls;
   std::vector<ExceptionRegionRole> region_roles;
   std::vector<analysis::CloseOutcomeLeaving> protocol_ports;
