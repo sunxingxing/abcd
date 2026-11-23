@@ -645,15 +645,36 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   }
   // A selected value can feed the next selector's predicate before the field
   // receives the final value. Propagate the field owner backwards once.
+  std::vector<std::optional<OpId>> candidate_roots;
   for (std::size_t i = graph.ops.size(); i-- > 0;) {
     budget.Step();
     if (!index.selection_fields[i] && index.continuations[i])
       index.selection_fields[i] = index.selection_fields[regions[*index.continuations[i]].branch.value];
+    if (!index.selection_fields[i] && index.consumers[i].InlineUse() && plan.literals) {
+      const auto header = index.headers[graph.ops[i].block.value];
+      if (header && regions[*header].branch.value == i) {
+        const auto following = index.headers[regions[*header].join.value];
+        if (following && regions[*following].branch.value > i) {
+          const auto branch = regions[*following].branch;
+          if (const auto field = index.selection_fields[branch.value]) {
+            // Follow the actual assignment occurrence of a saved predicate
+            // operand. This adds a dependency to the complete literal proof,
+            // without turning the snapshot into a movable standalone chain.
+            if (candidate_roots.empty()) candidate_roots = IndexSelectionRoots(graph, plan, budget,
+                PredicateCopies::kRetained, SelectionRoots::kCandidateExpression);
+            const auto input = *index.consumers[i].InlineUse();
+            const auto owner = std::get<OpId>(graph.uses[input.value].owner);
+            if (candidate_roots[owner.value] == branch) index.selection_fields[i] = field;
+          }
+        }
+      }
+    }
     const auto field = index.selection_fields[i];
     if (!field) continue;
     auto& first = index.first_selections[index.object_roots[index.fields[field->value]->value]->value];
     first = OpId{static_cast<std::uint32_t>(i)};
   }
+  budget.Release(candidate_roots.capacity() * sizeof(std::optional<OpId>));
   return index;
 }
 std::vector<std::size_t> SelectionOrder(const ValueProgram& graph, std::span<const SelectionRegion> regions,

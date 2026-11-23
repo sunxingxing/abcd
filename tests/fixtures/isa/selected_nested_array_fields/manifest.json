@@ -1,0 +1,79 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/selected_nested_array_fields/api12-o0.abc",
+      "source": "tests/fixtures/isa/selected_nested_array_fields/source.js",
+      "sha256": "e56183adcf53a6fa901a3801136a92b0dd3391532085af42422c67c9da5402e5",
+      "source_sha256": "1970338958178154941e915a05332a9a55880f9aefa137207548a2c15f0901ce",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_nested_array_fields",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/selected_nested_array_fields/api12-o0.abc",
+        "tests/fixtures/isa/selected_nested_array_fields/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/selected_nested_array_fields/api12-o2.abc",
+      "source": "tests/fixtures/isa/selected_nested_array_fields/source.js",
+      "sha256": "3e77a1562beac0a7e88562a3371f6b2e8c832017092f7608c56b1e668942bdc6",
+      "source_sha256": "1970338958178154941e915a05332a9a55880f9aefa137207548a2c15f0901ce",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_nested_array_fields",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/selected_nested_array_fields/api12-o2.abc",
+        "tests/fixtures/isa/selected_nested_array_fields/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/selected_nested_array_fields/api18-o0.abc",
+      "source": "tests/fixtures/isa/selected_nested_array_fields/source.js",
+      "sha256": "6b87c4264126f76ac9ef87727568cb2af08d996a83441f27888abd2f115b5aea",
+      "source_sha256": "1970338958178154941e915a05332a9a55880f9aefa137207548a2c15f0901ce",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_nested_array_fields",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/selected_nested_array_fields/api18-o0.abc",
+        "tests/fixtures/isa/selected_nested_array_fields/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/selected_nested_array_fields/api18-o2.abc",
+      "source": "tests/fixtures/isa/selected_nested_array_fields/source.js",
+      "sha256": "7c9a2f1af27acb8181ed2ab080b5f69785f9dc329938bd4f113866d96564ee53",
+      "source_sha256": "1970338958178154941e915a05332a9a55880f9aefa137207548a2c15f0901ce",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_nested_array_fields",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/selected_nested_array_fields/api18-o2.abc",
+        "tests/fixtures/isa/selected_nested_array_fields/source.js"
+      ]
+    }
+  ]
+}

@@ -5435,3 +5435,20 @@ as an independent reference. The dominance indexes and disjoint local builds
 take `O((V + E) log V)` work. The partition, contraction and ID mapping use
 linear work and storage. Split edges, permuted block IDs, shared tails, and
 200/201/400/800 independent regions exercise the boundary and cost checks.
+
+## Predicate snapshots in literal fields (2026-11-24)
+
+A conditional argument can feed a call whose result is assigned at the first
+test of a later selection. The common candidate expression index follows that
+exact assignment occurrence. A literal route can use it to associate the
+preceding selections with the same field, while the independent interval proof
+continues to check allocation, all operands and the original store sequence.
+Other reads of the snapshot stay attached to its binding. The additional edge
+only participates in field ancestry. Generalizing the standalone continuation
+index changed a separately sealed member route in `DetailRankViewModel`.
+
+The ancestry is propagated in one reverse pass. The candidate-root index is
+created once and only if a later predicate already feeds a field. The same
+mechanism covers buffered nested arrays, object properties and their consuming
+constructor or exact stored occurrence. Protected staged arrays still require
+the phased planner to prove their original allocation and catch assignments.

@@ -277,6 +277,9 @@ class CompiledSources(unittest.TestCase):
  def test_forward_value_regions(self):
   self.check_optional_call_fixture('forward_value_regions')
 
+ def test_selected_nested_array_fields(self):
+  self.check_optional_call_fixture('selected_nested_array_fields')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 
