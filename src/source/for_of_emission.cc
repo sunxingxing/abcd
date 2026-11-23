@@ -972,8 +972,11 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       if (port.pending != close->pending) continue;
       const auto* exit = std::get_if<CompletionEdge>(&port.exit);
       const auto id = exit ? original_edge(*exit) : std::nullopt;
-      if (!id || !normal_boundary(*id) || (port.outcome.kind != CloseOutcomeKind::kMissingOrNullish &&
-          port.outcome.kind != CloseOutcomeKind::kSuccessObject)) { modeled = false; continue; }
+      // A certified guard bypass resumes the same pending transfer. Its copy
+      // program must agree with the other outcomes at the verified boundary.
+      const bool resumes = port.outcome.kind == CloseOutcomeKind::kMissingOrNullish ||
+          port.outcome.kind == CloseOutcomeKind::kSuccessObject || port.outcome.BypassesGuard();
+      if (!id || !normal_boundary(*id) || !resumes) { modeled = false; continue; }
       outcomes.push_back(*id);
       if (bundles[id->value] && !bundles[id->value]->schedule.steps.empty() &&
           (!representative || *id < *representative)) representative = id;

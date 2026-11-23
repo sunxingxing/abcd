@@ -4,34 +4,39 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const recordEntity = 8068514;
+const entities = [8068514, 8073008];
 const sampleSha256 = 'd22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242';
 
-function recoverRecord(engine, sample) {
+function recoverRecords(engine, sample) {
   const directory = mkdtempSync(join(tmpdir(), 'abcd-close-state-'));
   try {
     const targets = join(directory, 'entities');
     const output = join(directory, 'output');
-    writeFileSync(targets, String(recordEntity) + '\n');
+    writeFileSync(targets, entities.join('\n') + '\n');
     execFileSync(engine, [sample, output, '--value-source', '--entities', targets], {timeout: 60_000});
     const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     assert.equal(manifest.sha256, sampleSha256);
-    assert.equal(manifest.records.length, 1);
-    const [record] = manifest.records;
-    assert.equal(record.entity, recordEntity);
-    assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
-    assert.equal(record.source_complete, true);
-    return readFileSync(join(output, record.source), 'utf8');
+    assert.deepEqual(manifest.records.map(record => record.entity), entities);
+    return manifest.records.map(record => {
+      assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
+      assert.equal(record.source_complete, true);
+      return readFileSync(join(output, record.source), 'utf8');
+    });
   } finally {
     rmSync(directory, {recursive: true, force: true});
   }
 }
 
-const source = recoverRecord(process.argv[2], process.argv[3]);
-const head = source.indexOf('    static downgradeLottieToPic(');
-const tail = source.indexOf('\n    }\n', head + 1);
-assert.ok(head >= 0 && tail > head);
-const method = source.slice(head, tail + '\n    }'.length);
+function extractMethod(source, indent, signature) {
+  const end = '\n' + indent + '}';
+  const head = source.indexOf('\n' + indent + signature + '(');
+  const tail = source.indexOf(end + '\n', head + 1);
+  assert.ok(head >= 0 && tail > head, signature);
+  return source.slice(head, tail + end.length);
+}
+
+const [source, integrator] = recoverRecords(process.argv[2], process.argv[3]);
+const method = extractMethod(source, '    ', 'static downgradeLottieToPic');
 const actual = new Function('_qf_a5244', 'StringUtil', 'AdConstant', 'AdLogUtil', 'ObjectPrinter',
   `return (class { ${method} }).downgradeLottieToPic;`);
 
@@ -214,3 +219,84 @@ for (const shape of ['empty', 'hotfix', 'null', 'missing', 'skip', 'no url', 'on
 }
 console.log(JSON.stringify({count, mismatches: mismatches.length, examples: mismatches.slice(0, 8)}, null, 2));
 assert.equal(mismatches.length, 0);
+
+const find = extractMethod(integrator, '    ', 'findAdBizId');
+const match = extractMethod(integrator, '  ', 'matchSubKeys');
+const tracker = new Function('_qf_9f43c', '$local54', '$local58', 'AdLogUtil', 'JsonUtils',
+  `return (class { ${find} ${match} }).prototype;`);
+
+function keys(events, values, close) {
+  return {
+    [Symbol.iterator]() {
+      let index = 0;
+      const iterator = {
+        next() {
+          assert.equal(this, iterator);
+          const done = index === values.length;
+          events.push(done ? 'done' : 'next ' + values[index]);
+          return done ? {done} : {done, value: values[index++]};
+        },
+        get return() {
+          events.push('get return');
+          if (close !== 'call') return close === 'missing' ? undefined : null;
+          return function() { assert.equal(this, iterator); events.push('call return'); return {}; };
+        },
+      };
+      return iterator;
+    },
+  };
+}
+
+for (const close of ['missing', 'nullish', 'call']) {
+  const events = [];
+  const log = {
+    debug(level, tag, message) {
+      assert.equal(this, log);
+      assert.equal(level, 0);
+      assert.equal(tag, 'tracker');
+      assert.match(message, /biz:chosen$/);
+      events.push('debug');
+    },
+    error(level, tag, message) {
+      assert.equal(this, log);
+      assert.equal(level, 0);
+      assert.equal(tag, 'tracker');
+      assert.match(message, /error valueStr: broken$|^matchSubKeys error$/);
+      events.push('error');
+    },
+  };
+  const iterable = keys(events, ['absent', 'broken', 'good', 'unreached'], close);
+  const json = {
+    parseJsonToMap(value) {
+      assert.equal(this, json);
+      events.push('parse ' + value);
+      if (value === 'broken') throw new SyntaxError(value);
+      return value === 'good';
+    },
+  };
+  const prototype = tracker(null, 'tracker', {KEY_ADX_BIZ_ID: 'biz', INNER_KEYS: iterable}, log, json);
+  const data = {
+    size: 3,
+    get(key) {
+      assert.equal(this, data);
+      events.push('get ' + key);
+      return {biz: 'original', broken: 'broken', good: '{"biz":"chosen"}'}[key];
+    },
+  };
+  const suffix = close === 'call' ? ['get return', 'call return'] : ['get return'];
+  assert.equal(prototype.findAdBizId(data, 'probe'), 'chosen');
+  assert.deepEqual(events, ['get biz', 'next absent', 'get absent', 'next broken', 'get broken',
+    'error', 'next good', 'get good', 'debug', ...suffix]);
+
+  events.length = 0;
+  const receiver = {subKeys: iterable, matchKeys(value) {
+    assert.equal(this, receiver);
+    events.push('match ' + value);
+    return value;
+  }};
+  data.get = function(key) { assert.equal(this, data); events.push('get ' + key); return key; };
+  data.has = function(key) { assert.equal(this, data); events.push('has ' + key); return key !== 'absent'; };
+  assert.equal(prototype.matchSubKeys.call(receiver, data), true);
+  assert.deepEqual(events, ['next absent', 'get absent', 'parse absent', 'has absent', 'next broken',
+    'get broken', 'parse broken', 'error', 'next good', 'get good', 'parse good', 'has good', 'match true', ...suffix]);
+}
