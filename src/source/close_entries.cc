@@ -36,6 +36,7 @@ struct Quota {
 struct Dependency {
   std::optional<abc::RegisterId> storage;
   std::optional<ExceptionNodeId> first;
+  std::optional<ExceptionNodeId> literal_write;
   std::optional<bool> boolean;
   ValueId root;
   SsaValueId copy_root;
@@ -322,8 +323,11 @@ class Derivation {
         }
         Dependency d;d.root=ValueId{id};
         if(copy_[id])d=deps_[copy_[id]->value];
-        if(!copy_[id] || !std::holds_alternative<ValueCopy>(op->operation) || !CanErasePureOp(*op))
+        const bool pure_copy=op && std::holds_alternative<ValueCopy>(op->operation) && CanErasePureOp(*op);
+        if(!copy_[id] || !pure_copy) {
           d.copy_root={id};
+          d.literal_write.reset();
+        }
         if(op && std::holds_alternative<ValueCopy>(op->operation)) {
           const auto& operand=g_.uses[op->first_use.value].operand;
           if(const auto* s=std::get_if<SpecialValue>(&operand)) {
@@ -340,6 +344,7 @@ class Derivation {
         }
         if(const auto* reg=std::get_if<abc::RegisterId>(&value.slot);reg && !d.storage) {
           d.storage=*reg;
+          if(d.boolean==true && pure_copy)d.literal_write=ExceptionNodeId{def->instruction.value};
           if(d.boolean || std::holds_alternative<PhiValue>(value.origin)) {
             d.when_false=false;d.when_true=true;d.converted=true;
           }
@@ -684,6 +689,21 @@ class Derivation {
     }
     return {};
   }
+  std::optional<ExceptionNodeId> GuardLiteral(const Guard& guard) {
+    if(!guard.write)return {};
+    const auto literal=deps_[Write(*guard.write)->value].literal_write;
+    // A register copy can transport the private true value to the guard's
+    // live slot. Ownership of the literal starts on the executing edge;
+    // availability of the updated slot is still checked at the actual write.
+    if(!literal || literal==guard.write || !Dominates(*literal,*guard.write) ||
+        !Dominates(guard.predicate,*literal))return {};
+    const auto& branch=Node(guard.predicate);
+    for(std::uint8_t i=0;i<branch.successor_count;++i) {
+      q_.Step();const auto target=branch.successors[i].target;
+      if(target!=guard.bypass && Dominates(target,*literal))return literal;
+    }
+    return {};
+  }
   void StateIndex() {
     state_checked_.resize(scan_.candidates.size());value_stamps_.resize(g_.values.size());
     close_guards_.resize(in_.flow.nodes.size());
@@ -693,7 +713,7 @@ class Derivation {
       q_.Step();++region_offsets_[r.protocol.value+1];const auto guard=GuardFor(r.read.before);
       q_.Require(!close_guards_[guard.first.value],CloseEntryError::kGuard,guard.first);
       close_guards_[guard.first.value]=&r;
-      for(const auto n:{std::optional{guard.predicate},guard.write}) {
+      for(const auto n:{std::optional{guard.predicate},guard.write,GuardLiteral(guard)}) {
         if(!n)continue;
         q_.Require(!guard_owner_[n->value] || guard_owner_[n->value]==r.protocol,CloseEntryError::kGuard,*n);guard_owner_[n->value]=r.protocol;
       }
