@@ -276,6 +276,9 @@ class CompiledSources(unittest.TestCase):
  def test_nested_construction_selection(self):
   self.check_optional_call_fixture('nested_construction_selection')
 
+ def test_selected_construction_bases(self):
+  self.check_optional_call_fixture('selected_construction_bases')
+
  def test_forward_cell_lifetime(self):
   self.check_optional_call_fixture('forward_cell_lifetime')
 

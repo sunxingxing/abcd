@@ -148,6 +148,10 @@ struct ConstructionDependencies::Impl {
       for (const auto& region : regions) for (const auto& arm : region.constructions) {
         budget.Step(); scopes[arm.producer.value] = graph.edges[arm.entry.value].target;
       }
+      const auto owned_base = [&](UseId id, OpId allocation) {
+        const auto* field = std::get_if<OpId>(&graph.uses[id.value].owner);
+        return field && fields[field->value] == allocation && id == graph.ops[field->value].first_use;
+      };
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
         budget.Step(); const auto& use = graph.uses[i];
         if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
@@ -156,8 +160,9 @@ struct ConstructionDependencies::Impl {
         const auto operand = ResolveEvaluationOperand(plan, use.operand);
         const auto* value = std::get_if<ValueId>(&operand); if (!value) continue;
         const auto* origin = std::get_if<OpResult>(&graph.values[value->value].origin);
-        if (owner && origin && fields[owner->value] == origin->op && i == graph.ops[owner->value].first_use.value) continue;
-        if (sole[value->value]) multiple[value->value] = 1; else sole[value->value] = UseId{static_cast<std::uint32_t>(i)};
+        const auto id = UseId{static_cast<std::uint32_t>(i)};
+        if (origin && owned_base(id, origin->op)) continue;
+        if (sole[value->value]) multiple[value->value] = 1; else sole[value->value] = id;
         if (const auto* phi = std::get_if<ValueId>(&use.owner)) {
           if (keep[value->value] && keep[value->value] != *phi) multiple_keeps[value->value] = 1;
           else keep[value->value] = *phi;
@@ -170,7 +175,12 @@ struct ConstructionDependencies::Impl {
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         budget.Step(); if (roles[i] == Role::kIgnored || roles[i] == Role::kModuleGuard || fields[i]) continue;
         const auto& placement = plan.operations[i]; const auto& op = graph.ops[i];
-        if (placement.consumer && placement.kind != EvaluationKind::kRoot && placement.kind != EvaluationKind::kLogicalValue)
+        // A staged allocation may be placed at its first field's base before
+        // fusion. That field already belongs to the allocation. Use the external
+        // occurrence census for ancestry and let Native check the final placement.
+        if (placement.consumer && placement.kind != EvaluationKind::kRoot &&
+            placement.kind != EvaluationKind::kLogicalValue &&
+            !owned_base(*placement.consumer, OpId{static_cast<std::uint32_t>(i)}))
           parents[i] = graph.uses[placement.consumer->value].owner;
         else if (op.result) use_parent(i, ResolveEvaluationValue(plan, *op.result));
       }
