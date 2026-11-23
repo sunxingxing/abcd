@@ -121,7 +121,8 @@ void HostedReceiver(bool read_property, bool matching_receiver, bool reuse_calle
   if (reuse_callee)
     fixture.Add(ValueInvoke{InvokeReceiver::kUndefined, 0}, true, {{OperandRole::kCallee, callee}});
   const auto evaluation = fixture.Evaluation();
-  constexpr auto hosted = ReceiverCallMode::kAllowHost;
+  HostOperationSet hosted;
+  hosted.Add(HostOperation::kCallReceiver);
   auto result = BuildCallPlan(fixture.graph, evaluation, {}, nullptr, hosted);
   const auto& plan = std::get<CallPlan>(result);
   if (read_property && matching_receiver && !reuse_callee) {

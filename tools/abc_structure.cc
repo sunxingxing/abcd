@@ -550,6 +550,7 @@ int Export(const std::filesystem::path& input,
                 if (!operations->acquire_iterator.empty()) bindings["acquire_iterator"] = operations->acquire_iterator;
                 if (!operations->check_object.empty()) bindings["check_object"] = operations->check_object;
                 if (!operations->call_receiver.empty()) bindings["call_receiver"] = operations->call_receiver;
+                if (!operations->construct_apply.empty()) bindings["construct_apply"] = operations->construct_apply;
                 record_manifest["host_operations"] = std::move(bindings);
               }
             } else {

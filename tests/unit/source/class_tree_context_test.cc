@@ -788,7 +788,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       const auto method = std::get<PhasedMethod>(PhasedMethod::Build(owner, decoded));
       auto syntax = std::get<ResolvedSyntax>(ResolveFunctionSyntax(file, header, index, owner, decoded, method.Graph(), {1}));
       auto constants = syntax.View();
-      constants.host_receiver_calls = true;
+      constants.host_operations = AvailableHostOperations(&globals);
       const auto input = method.TreeInput(decoded);
       const auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(method.Graph(), input, method.Evaluation(),
           std::move(syntax.syntax), constants));

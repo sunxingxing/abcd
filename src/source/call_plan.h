@@ -29,12 +29,12 @@ struct MemberCall { analysis::OpId property; analysis::UseId receiver; std::opti
 // private array consumed by NEWOBJAPPLY; shared arrays are never expanded.
 struct ConstructCall {
   std::optional<analysis::OpId> array;
+  // A present array without a direct constructor proof uses the host primitive.
   std::optional<analysis::OpId> constructor;
 };
 // The VM supplies the callee, receiver, and register arguments as separate
 // inputs. The destination must certify a host primitive before requesting this.
 struct HostedReceiverCall {};
-enum class ReceiverCallMode : std::uint8_t { kNative, kAllowHost };
 using CallBinding = std::variant<NoCall, ValueCall, MemberCall, ConstructCall, HostedReceiverCall>;
 struct CallPlan {
   analysis::IrRevision revision;
@@ -71,22 +71,22 @@ struct CallArgumentUses {
 [[nodiscard]] std::variant<CallPlan, CallPlanFailure> BuildCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
-    ReceiverCallMode mode = ReceiverCallMode::kNative);
+    HostOperationSet host = {});
 // Checks supplied binding records, not a regenerated plan. Does not replace
 // final AST operand/receiver and generated-order correspondence checks.
 [[nodiscard]] std::variant<std::uint64_t, CallPlanFailure> VerifyCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     const CallPlan& plan, analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
-    ReceiverCallMode mode = ReceiverCallMode::kNative);
+    HostOperationSet host = {});
 // Same call/reference checks with verified phased evaluation. In particular,
 // an explicit receiver does not permit a .call lookup or getter re-evaluation.
 [[nodiscard]] std::variant<CallPlan, CallPlanFailure> BuildPhasedCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
-    ReceiverCallMode mode = ReceiverCallMode::kNative);
+    HostOperationSet host = {});
 [[nodiscard]] std::variant<std::uint64_t, CallPlanFailure> VerifyPhasedCallPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     const CallPlan& plan, analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* iteration = nullptr,
-    ReceiverCallMode mode = ReceiverCallMode::kNative);
+    HostOperationSet host = {});
 }  // namespace abcd::source
 #endif

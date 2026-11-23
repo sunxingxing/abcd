@@ -17,39 +17,56 @@ std::optional<std::u16string_view> ResolveSymbolBinding(const GlobalScope* scope
   if (!scope || !scope->symbol_binding || !IsSourceIdentifier(scope->symbol_binding->name)) return {};
   return scope->symbol_binding->name;
 }
-std::optional<std::u16string_view> ResolveIteratorBinding(const GlobalScope* scope, IteratorHostOperation operation) {
-  if (!scope || !scope->iterator_bindings) return {};
-  const auto& bindings = *scope->iterator_bindings;
-  if (bindings.acquire == bindings.check_object) return {};
-  std::u16string_view name;
+namespace {
+constexpr HostOperation kHostOperations[] = {HostOperation::kAcquireIterator,
+    HostOperation::kCheckObject, HostOperation::kCallReceiver, HostOperation::kConstructApply};
+
+std::u16string_view HostOperationName(const GlobalScope* scope, HostOperation operation) {
+  if (!scope) return {};
   switch (operation) {
-    case IteratorHostOperation::kAcquire: name = bindings.acquire; break;
-    case IteratorHostOperation::kCheckObject: name = bindings.check_object; break;
+    case HostOperation::kAcquireIterator:
+      if (scope->iterator_bindings) return scope->iterator_bindings->acquire;
+      break;
+    case HostOperation::kCheckObject:
+      if (scope->iterator_bindings) return scope->iterator_bindings->check_object;
+      break;
+    case HostOperation::kCallReceiver:
+      if (scope->receiver_call_binding) return scope->receiver_call_binding->name;
+      break;
+    case HostOperation::kConstructApply:
+      if (scope->construct_apply_binding) return scope->construct_apply_binding->name;
+      break;
   }
-  if (name.empty() || !IsSourceReferenceIdentifier(name) || name == u"arguments" || name == u"eval" ||
-      (scope->receiver_call_binding && name == scope->receiver_call_binding->name)) return {};
-  return name;
+  return {};
+}
+}  // namespace
+std::optional<std::u16string_view> ResolveIteratorBinding(const GlobalScope* scope, IteratorHostOperation operation) {
+  switch (operation) {
+    case IteratorHostOperation::kAcquire: return ResolveHostOperation(scope, HostOperation::kAcquireIterator);
+    case IteratorHostOperation::kCheckObject: return ResolveHostOperation(scope, HostOperation::kCheckObject);
+  }
+  return {};
 }
 bool IsIteratorBindingName(const GlobalScope* scope, std::u16string_view name) {
   return scope && scope->iterator_bindings && !name.empty() &&
       (name == scope->iterator_bindings->acquire || name == scope->iterator_bindings->check_object);
 }
 std::optional<std::u16string_view> ResolveHostOperation(const GlobalScope* scope, HostOperation operation) {
-  switch (operation) {
-    case HostOperation::kAcquireIterator: return ResolveIteratorBinding(scope, IteratorHostOperation::kAcquire);
-    case HostOperation::kCheckObject: return ResolveIteratorBinding(scope, IteratorHostOperation::kCheckObject);
-    case HostOperation::kCallReceiver:
-      if (!scope || !scope->receiver_call_binding) return {};
-      const auto name = scope->receiver_call_binding->name;
-      if (!IsSourceReferenceIdentifier(name) || name == u"arguments" || name == u"eval" ||
-          IsIteratorBindingName(scope, name)) return {};
-      return name;
-  }
-  return {};
+  const auto name = HostOperationName(scope, operation);
+  if (name.empty() || name == u"arguments" || name == u"eval" || !IsSourceReferenceIdentifier(name)) return {};
+  for (const auto other : kHostOperations)
+    if (other != operation && HostOperationName(scope, other) == name) return {};
+  return name;
 }
 bool IsHostOperationName(const GlobalScope* scope, std::u16string_view name) {
-  return IsIteratorBindingName(scope, name) ||
-      (scope && scope->receiver_call_binding && !name.empty() && name == scope->receiver_call_binding->name);
+  return !name.empty() && std::ranges::any_of(kHostOperations,
+      [&](HostOperation operation) { return HostOperationName(scope, operation) == name; });
+}
+HostOperationSet AvailableHostOperations(const GlobalScope* scope) {
+  HostOperationSet available;
+  for (const auto operation : kHostOperations)
+    if (ResolveHostOperation(scope, operation)) available.Add(operation);
+  return available;
 }
 std::optional<RealmBindingView> ResolveRealmBinding(const GlobalScope* scope) {
   if (!scope) return {};

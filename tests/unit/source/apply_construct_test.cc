@@ -25,7 +25,11 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
-enum class Form { kEmpty, kBuffered, kComputed, kShared, kParameter, kObject, kLateConstructor, kLateBuffered, kUnknownConstructor };
+enum class Form { kEmpty, kBuffered, kComputed, kShared, kParameter, kObject, kLateConstructor,
+    kLateBuffered, kUnknownConstructor, kLateUnknownConstructor };
+bool UnknownConstructor(Form form) {
+  return form == Form::kUnknownConstructor || form == Form::kLateUnknownConstructor;
+}
 // Original-aware recovery of the 402-construction phased fixture admits
 // 68,569,914 bytes, exceeding the public 64 MiB default. Keep that production
 // default; this bounded validation budget covers the existing scale fixture.
@@ -42,10 +46,11 @@ abc::MethodBody Body(bool wide, std::uint32_t count, std::uint32_t arguments,
   const auto constructor = [&] {
     code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), kProvider,
         Op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 3, 0});
-    if (form == Form::kUnknownConstructor) code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), kConstructor});
+    if (UnknownConstructor(form)) code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), kConstructor});
   };
   for (std::uint32_t c = 0; c < count; ++c) {
-    if (member && form != Form::kLateConstructor && form != Form::kLateBuffered) constructor();
+    if (member && form != Form::kLateConstructor && form != Form::kLateBuffered &&
+        form != Form::kLateUnknownConstructor) constructor();
     if (form == Form::kParameter) code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), kElements});
     else if (form == Form::kObject) code.push_back(Op(abc::Opcode::kCREATEEMPTYOBJECT));
     else if (form == Form::kBuffered || form == Form::kLateBuffered) {
@@ -58,20 +63,20 @@ abc::MethodBody Body(bool wide, std::uint32_t count, std::uint32_t arguments,
     else {
       code.insert(code.end(), {Op(abc::Opcode::kCREATEEMPTYARRAY_IMM8), 0,
           Op(abc::Opcode::kSTA_V8), kArray});
-      if (form == Form::kComputed || form == Form::kLateConstructor)
+      if (form == Form::kComputed || form == Form::kLateConstructor || UnknownConstructor(form))
         for (std::uint32_t a = 0; a < arguments; ++a) {
           code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), kElements,
               Op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 4, 0,
               Op(abc::Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16), 0, kArray,
               static_cast<std::uint8_t>(a), static_cast<std::uint8_t>(a >> 8)});
         }
-      if (member && form == Form::kLateConstructor) constructor();
+      if (member && (form == Form::kLateConstructor || form == Form::kLateUnknownConstructor)) constructor();
       code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), kArray});
     }
     if (form == Form::kShared) code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), kArray});
     code.insert(code.end(), {Op(wide ? abc::Opcode::kNEWOBJAPPLY_IMM16_V8 : abc::Opcode::kNEWOBJAPPLY_IMM8_V8), 7});
     if (wide) code.push_back(1);
-    code.push_back(form == Form::kUnknownConstructor && !member ? kProvider : kConstructor);
+    code.push_back(UnknownConstructor(form) && !member ? kProvider : kConstructor);
     if (form == Form::kShared) code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), kSaved,
         Op(abc::Opcode::kLDA_V8), kArray});
   }
@@ -163,7 +168,7 @@ struct ClassFile {
   ~ClassFile() {test::Check(unlink(path.c_str()) == 0);}
 };
 void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
-         std::uint32_t arguments, Form form, bool member, bool print = false) {
+         std::uint32_t arguments, Form form, bool member, bool print = false, bool hosted = false) {
   std::vector<std::uint8_t> encoded;
   const auto body = Body(wide, count, arguments, form, phased, member, &encoded);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3, 5, {true, true, true, true}));
@@ -266,12 +271,18 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
   const auto scheduled = phased ? BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {SourceContract::kLanguageSourceV5}) : BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {SourceContract::kLanguageSourceV5});
   test::Check(std::holds_alternative<EvaluationPlan>(scheduled));
   const auto evaluation = std::get<EvaluationPlan>(scheduled);
-  const auto planned = phased ? BuildPhasedCallPlan(graph, evaluation) : BuildCallPlan(graph, evaluation);
+  const HostConstructApplyBinding binding{u"arkConstructApply"};
+  GlobalScope destination{};
+  if (hosted) destination.construct_apply_binding = &binding;
+  const auto host = AvailableHostOperations(&destination);
+  const auto planned = phased ? BuildPhasedCallPlan(graph, evaluation, {}, nullptr, host)
+                              : BuildCallPlan(graph, evaluation, {}, nullptr, host);
   if (form == Form::kShared || form == Form::kParameter || form == Form::kObject) {
     test::Check(std::get<CallPlanFailure>(planned) == CallPlanError::kArrayArguments); return;
   }
-  if (form == Form::kUnknownConstructor) {
-    test::Check(std::get<CallPlanFailure>(planned) == CallPlanError::kConstructorIdentity); return;
+  if (UnknownConstructor(form) && !hosted) {
+    const auto& error = std::get<CallPlanFailure>(planned);
+    test::Check(error == CallPlanError::kConstructorIdentity && error.pc.has_value()); return;
   }
   test::Check(std::holds_alternative<CallPlan>(planned));
   const auto& plan = std::get<CallPlan>(planned);
@@ -280,7 +291,8 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
     const auto checked = phased ? VerifyPhasedCallPlan(graph, evaluation, wrong) : VerifyCallPlan(graph, evaluation, wrong);
     test::Check(std::holds_alternative<CallPlanFailure>(checked));
     wrong = plan; std::get<ConstructCall>(wrong.operations[calls.front().value]).constructor.reset();
-    const auto missing_constructor = phased ? VerifyPhasedCallPlan(graph, evaluation, wrong) : VerifyCallPlan(graph, evaluation, wrong);
+    const auto missing_constructor = phased ? VerifyPhasedCallPlan(graph, evaluation, wrong)
+                                            : VerifyCallPlan(graph, evaluation, wrong);
     test::Check(std::get<CallPlanFailure>(missing_constructor) == CallPlanError::kConstructorIdentity);
   }
   FunctionSyntax syntax{}; syntax.identity = identity; syntax.method = {256};
@@ -307,6 +319,7 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
       constants[i] = AggregateConstant{0, arguments, AggregateKind::kArray};
   }
   ExpressionConstants resolved{constants, syntax.names.size(), 0, {}, properties};
+  resolved.host_operations = host;
   if (phase_creator) resolved.class_creator = ClassCreator{*phase_creator};
   FunctionTree tree;
   std::optional<ControlPlan> control;
@@ -348,6 +361,13 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
   }) == count);
   if (count <= 2) {
     auto wrong = tree;
+    if (hosted) {
+      for (auto& node : wrong.expressions)
+        if (auto* construct = std::get_if<ConstructExpr>(&node.expression))
+          std::get<ArrayArguments>(construct->arguments).form = ArrayArgumentForm::kExpand;
+      test::Check(std::holds_alternative<TreeSemanticError>(verify(wrong)));
+      wrong = tree;
+    }
     for (auto& node : wrong.expressions) if (auto* construct = std::get_if<ConstructExpr>(&node.expression))
       construct->arguments = ArgumentRange{0, 0};
     test::Check(std::holds_alternative<TreeSemanticError>(verify(wrong)));
@@ -370,7 +390,7 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
     }
   }
   std::ostringstream output;
-  const auto printed = PrintFunctionTree(tree, output,{}, kPrintBudget,nullptr,&original);
+  const auto printed = PrintFunctionTree(tree, output,{}, kPrintBudget,hosted ? &destination : nullptr,&original);
   if(const auto* error=std::get_if<TreePrintFailure>(&printed)) {
     std::cerr<<"apply print error "<<static_cast<unsigned>(*error)<<" count="<<count<<" arguments="<<arguments
         <<" phased="<<phased<<" form="<<static_cast<unsigned>(form)<<'\n';
@@ -383,6 +403,17 @@ void Run(abc::ProfileId profile, bool wide, bool phased, std::uint32_t count,
   test::Check(std::holds_alternative<PrintedFunction>(printed));
   test::Check(output.str().find("...") == std::string::npos && output.str().find("Reflect.") == std::string::npos);
   const auto& positions = std::get<PrintedFunction>(printed);
+  test::Check(positions.host_operations.Contains(HostOperation::kConstructApply) == hosted);
+  if (hosted) {
+    test::Check(positions.construct_apply_binding == binding.name);
+    std::ostringstream rejected;
+    test::Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(
+        tree, rejected, {}, kPrintBudget, nullptr, &original)));
+    const HostReceiverCallBinding collision{binding.name};
+    destination.receiver_call_binding = &collision;
+    test::Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(
+        tree, rejected, {}, kPrintBudget, &destination, &original)));
+  }
   for (const auto& node : tree.expressions) if (const auto* construct = std::get_if<ConstructExpr>(&node.expression)) {
     if (const auto* arguments = std::get_if<ArrayArguments>(&construct->arguments)) {
       const auto span = positions.expressions[arguments->array.value];
@@ -413,6 +444,11 @@ int main(int argc, char** argv) {
     if (option == "--unknown-refusal" || option == "--unknown-getter-refusal") {
       Run(abc::ProfileId::kDynamic1206, false, false, 1, 0, Form::kUnknownConstructor, option == "--unknown-getter-refusal"); return 0;
     }
+    if (option.starts_with("--hosted-")) {
+      const auto form = option.starts_with("--hosted-late-") ? Form::kLateUnknownConstructor : Form::kUnknownConstructor;
+      Run(abc::ProfileId::kDynamic1206, false, option.ends_with("-caught-source"), 1, 2,
+          form, true, true, true); return 0;
+    }
     const bool caught = option == "--caught-source" || option == "--late-caught-source";
     const bool late = option == "--late-source" || option == "--late-caught-source";
     const auto form = option == "--empty-source" ? Form::kEmpty : option == "--buffer-source" ? Form::kBuffered :
@@ -426,6 +462,10 @@ int main(int argc, char** argv) {
       for (const bool phased : {false, true}) {
         Run(profile, wide, phased, 1, 0, Form::kUnknownConstructor, false);
         Run(profile, wide, phased, 1, 0, Form::kUnknownConstructor, true);
+        Run(profile, wide, phased, 1, 0, Form::kUnknownConstructor, false, false, true);
+        Run(profile, wide, phased, 1, 2, Form::kUnknownConstructor, true, false, true);
+        Run(profile, wide, phased, 1, 2, Form::kLateUnknownConstructor, true, false, true);
+        Run(profile, wide, phased, 1, 0, Form::kShared, false, false, true);
         for (const auto count : {1U, 2U, 200U, 201U, 402U}) {
           Run(profile, wide, phased, count, 0, Form::kEmpty, false);
           Run(profile, wide, phased, count, 2, Form::kBuffered, false);

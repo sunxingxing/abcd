@@ -1907,7 +1907,8 @@ class FlowBuilder {
       Link(start,Expr(call->callee,context.Operand(next)));return;
     }
     if(const auto* construct=std::get_if<ConstructExpr>(&node))
-      if(const auto* arguments=std::get_if<ArrayArguments>(&construct->arguments)) {
+      if(const auto* arguments=std::get_if<ArrayArguments>(&construct->arguments);
+          arguments && arguments->form==ArrayArgumentForm::kExpand) {
         auto carrier=context.Operand(effect,FlowValueUse::kUnmodeled);carrier.expression_role=ExpressionRole::kArgumentCarrier;
         const auto next=Expr(arguments->array,carrier);
         Link(start,Expr(construct->constructor,context.Operand(next)));return;

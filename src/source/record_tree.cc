@@ -650,7 +650,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         return deferred_failure(DeferredCellError::kPlacement, &deferred.front());
     }
     auto view = constants->View();
-    view.host_receiver_calls = ResolveHostOperation(&class_scope, HostOperation::kCallReceiver).has_value();
+    view.host_operations = AvailableHostOperations(&class_scope);
     syntax.names = std::move(constants->names); syntax.texts = std::move(constants->texts);
     auto constructed = BuildFunctionTree(graph, *control, *evaluation, std::move(syntax), view, {budget.bytes});
     auto* built = std::get_if<ConstructedFunction>(&constructed);

@@ -175,7 +175,7 @@ RecordSourceResult BuildScriptTree(
     syntax.names = constants.names;
     syntax.texts = constants.texts;
     auto view = constants.View();
-    view.host_receiver_calls = ResolveHostOperation(&globals, HostOperation::kCallReceiver).has_value();
+    view.host_operations = AvailableHostOperations(&globals);
     auto built =
         BuildFunctionTree(graph, control, evaluation, std::move(syntax),
                           view, {budget.bytes});

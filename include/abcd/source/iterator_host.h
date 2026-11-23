@@ -6,7 +6,7 @@
 
 namespace abcd::source {
 enum class IteratorHostOperation : std::uint8_t { kAcquire, kCheckObject };
-enum class HostOperation : std::uint8_t { kAcquireIterator, kCheckObject, kCallReceiver };
+enum class HostOperation : std::uint8_t { kAcquireIterator, kCheckObject, kCallReceiver, kConstructApply };
 class HostOperationSet {
  public:
   void Add(HostOperation operation) { bits_ |= Bit(operation); }
@@ -38,10 +38,16 @@ struct HostIteratorBindings {
 // builtins, or look a property up on the receiver. Preserve the invocation's
 // normal result and abrupt completion under the ordinary call source contract.
 struct HostReceiverCallBinding { std::u16string_view name; };
+// Immutable lexical primitive in the original realm. It takes the saved
+// constructor and private argument array and performs pinned NEWOBJAPPLY,
+// including index reads, Proxy dispatch, new.target and abrupt completion.
+// The primitive must not expose the array or consult its iterator.
+struct HostConstructApplyBinding { std::u16string_view name; };
 // Supplied by the embedding for the destination of a record export.
 struct HostOperationBindings {
   HostIteratorBindings iterator{};
   HostReceiverCallBinding receiver_call{};
+  HostConstructApplyBinding construct_apply{};
 };
 }  // namespace abcd::source
 #endif

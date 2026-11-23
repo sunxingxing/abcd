@@ -17514,3 +17514,31 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   用 `newobjapply` 构造对象。目标来自 PC 32 的模块对象成员读取，拒绝为
   `CallPlanError::kConstructorIdentity`。现有构造证明只接受已证明直接函数
   对象身份的值。原始指令见 `build/review/ant-task-pool-definition-next/`。
+
+## 扩展构造调用的宿主分派（2026-11-23，Codex）
+
+- 第 3,178 条的首个未证义务是 `newobjapply` 与源码 `new` 的构造分派等价性，
+  私有实参数组已经通过所有权证明。固定版 Ark 在 Proxy 路径可以先访问
+  construct trap，普通 `new` 对不可构造目标在访问前抛错。模块名也不能
+  证明构造器身份，因为原生模块读取全局加载入口。扩展既有宿主能力接口，
+  原语接收保存的构造器与原私有数组，保留索引读取、顺序和异常。普通已证明
+  构造器仍打印原生 `new`。详见 [object-creators.md](object-creators.md)。
+- 在明确提供 `construct_apply` 的 API 导出中，第 3,178 条完整，源码
+  5,147 字节并通过 Node 语法检查。清单记录宿主绑定。用模拟 taskpool 和
+  宿主原语执行 6 个记录级场景，验证 rest 转发、属性顺序、`new.target`、
+  Proxy 分派模型和异常。Ark 原语的实际运行尚未验收。默认 CLI 未提供该原语，
+  该条仍拒绝，诊断从仅有方法定位细化为 6330065 / PC 69。
+- 真实 O0/O2 编译的模块成员、解构别名、参数、条件合流、闭包、await 和循环
+  内 try/catch 共 14 个同原因案例均用相同能力完整导出。直接类和无 spread 的
+  成员构造共 4 个对照产物逐字节一致。单测验证参数提前/延后、异常、两种 cache
+  宽度、共享数组拒绝、语法篡改和名称冲突。定向 CTest 共 8 项通过，包含 4,642
+  个 Node 构造对照。另一个 `call_spread_source_test` 在旧导出二进制
+  `many-exits-structure` 也复现同一条第 103 行断言。
+- 默认 CLI 复扫前 3,200 条，3,185 完整、5 拒绝、1 部分恢复、9 仅结构。
+  9,555 份完整制品与 3 份部分制品逐字节一致。仅第 3,178、3,195 条补充
+  构造指令定位。分段进程峰值 RSS 最大 237,142,016 字节。
+  证据位于 `build/review/ant-task-pool-definition-next/`，包括
+  `host-target/manifest.json`、`default-final/manifest.json`、
+  `hosted-record-oracle.log`、`hosted-identity-probes.log`、
+  `hosted-shapes.log`、`final-checks.log` 和 `verified-prefix/comparison.json`。
+  默认导出需要精确宿主原语或可证明的构造分派等价性。全量和 Ark 验收仍暂停。

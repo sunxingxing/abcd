@@ -249,21 +249,28 @@ std::optional<OpId> SpreadArray(const ValueProgram& graph, const EvaluationPlan&
   // opcode/block admission or repeated per-argument scans here.
   return result->op;
 }
-OpId ApplyConstructor(const ValueProgram& graph, const EvaluationPlan& evaluation, const ValueOp& call) {
+std::optional<OpId> ApplyConstructor(const ValueProgram& graph, const EvaluationPlan& evaluation,
+    const ValueOp& call, HostOperationSet host) {
   const auto input = ResolveEvaluationOperand(evaluation, graph.uses[call.first_use.value].operand);
   const auto* value = std::get_if<ValueId>(&input);
-  Require(value && value->value < graph.values.size(), Error::kConstructorIdentity);
-  const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin);
+  const auto* result = value && value->value < graph.values.size() ?
+      std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
   // Runtime NewObject dispatches Proxy::ConstructInternal before checking
   // IsConstructor. A proxy of an arrow can run a trap that native `new` skips.
-  // Creation-proven classes/functions have stable direct identity; arbitrary host
-  // values/getters need further runtime modeling, never a lifetime assumption.
-  Require(result && result->op.value < graph.ops.size() &&
-      DirectFunctionObject(graph.ops[result->op.value].operation).has_value(), Error::kConstructorIdentity);
-  return result->op;
+  // A certified host primitive retains the original dispatch for any value.
+  if (result && result->op.value < graph.ops.size() &&
+      DirectFunctionObject(graph.ops[result->op.value].operation).has_value()) return result->op;
+  if (host.Contains(HostOperation::kConstructApply)) return {};
+  CallPlanFailure failure{Error::kConstructorIdentity};
+  if (call.origin.value < graph.origins.size()) {
+    const auto& site = graph.origins[call.origin.value];
+    failure.pc = site.original.value_or(site.pc);
+    failure.working_pc = site.pc;
+  }
+  throw failure;
 }
-bool CanHost(const ValueInvoke& invoke, ReceiverCallMode mode) {
-  return mode == ReceiverCallMode::kAllowHost && invoke.receiver == InvokeReceiver::kExplicit &&
+bool CanHost(const ValueInvoke& invoke, HostOperationSet host) {
+  return host.Contains(HostOperation::kCallReceiver) && invoke.receiver == InvokeReceiver::kExplicit &&
       invoke.form == CallArgumentForm::kRegisters;
 }
 void CheckHostedOperands(const ValueProgram& graph, const ValueOp& op, const ValueInvoke& invoke, CallBudget& quota) {
@@ -278,10 +285,10 @@ void CheckHostedOperands(const ValueProgram& graph, const ValueOp& op, const Val
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const ValueProgram& graph,
     const EvaluationPlan& evaluation, const CallPlan& plan, SemanticBudget budget, EvaluationFlow flow,
-    const ForOfEvaluationInput* iteration, ReceiverCallMode mode, std::span<CallBinding> alternatives = {});
+    const ForOfEvaluationInput* iteration, HostOperationSet host, std::span<CallBinding> alternatives = {});
 std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, analysis::SemanticBudget budget, EvaluationFlow flow,
-    const ForOfEvaluationInput* iteration, ReceiverCallMode mode) {
+    const ForOfEvaluationInput* iteration, HostOperationSet host) {
   try {
     CallBudget checked(budget);
     checked.Evaluation(graph, evaluation, flow, iteration);
@@ -300,7 +307,7 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
       }
       if (std::holds_alternative<ValueConstructApply>(op.operation)) {
         plan.operations[i] = ConstructCall{ApplyArray(graph, evaluation, op, array_uses),
-            ApplyConstructor(graph, evaluation, op)};
+            ApplyConstructor(graph, evaluation, op, host)};
         continue;
       }
       const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
@@ -314,7 +321,7 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
       const auto resolved = ResolveEvaluationOperand(evaluation, callee.operand);
       const auto* value = std::get_if<ValueId>(&resolved);
       const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-      if (CanHost(*invoke, mode) && (!result || !Property(graph.ops[result->op.value].operation))) {
+      if (CanHost(*invoke, host) && (!result || !Property(graph.ops[result->op.value].operation))) {
         plan.operations[i] = HostedReceiverCall{};
         continue;
       }
@@ -329,7 +336,7 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
     }
     // Independent checking below validates the proposed property/receiver
     // association, including the suppressed raw receiver occurrence.
-    const auto verified = VerifyCalls(graph, evaluation, plan, checked.Remaining(), flow, iteration, mode, plan.operations);
+    const auto verified = VerifyCalls(graph, evaluation, plan, checked.Remaining(), flow, iteration, host, plan.operations);
     if (const auto* error = std::get_if<CallPlanFailure>(&verified)) return *error;
     checked.Step(std::get<std::uint64_t>(verified));
     plan.allocated_bytes = sizeof(CallPlan) + plan.operations.capacity() * sizeof(CallBinding);
@@ -343,7 +350,7 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
 
 std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, EvaluationFlow flow,
-    const ForOfEvaluationInput* iteration, ReceiverCallMode mode, std::span<CallBinding> alternatives) {
+    const ForOfEvaluationInput* iteration, HostOperationSet host, std::span<CallBinding> alternatives) {
   try {
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(plan.operations.size() == graph.ops.size(), Error::kBinding);
@@ -383,7 +390,7 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
         Require(construct, Error::kBinding);
         if (std::holds_alternative<ValueConstructApply>(op.operation)) {
           Require(construct->array == ApplyArray(graph, evaluation, op, array_uses), Error::kArrayArguments);
-          Require(construct->constructor == ApplyConstructor(graph, evaluation, op), Error::kConstructorIdentity);
+          Require(construct->constructor == ApplyConstructor(graph, evaluation, op, host), Error::kConstructorIdentity);
         } else Require(!construct->array && !construct->constructor, Error::kBinding);
         continue;
       }
@@ -392,7 +399,7 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
         const auto* value = std::get_if<ValueCall>(&binding);
         Require(value && value->eval == EvalMode::kIndirect && value->array == spread, Error::kBinding); continue;
       }
-      const bool may_host = CanHost(*invoke, mode);
+      const bool may_host = CanHost(*invoke, host);
       if (std::holds_alternative<HostedReceiverCall>(binding)) {
         Require(may_host, Error::kBinding);
         CheckHostedOperands(graph, op, *invoke, checked);
@@ -459,19 +466,19 @@ std::variant<CallArgumentUses, CallPlanError> IndexCallArgumentUses(
   } catch (const std::length_error&) { return CallPlanError::kResourceLimit; }
 }
 std::variant<CallPlan, CallPlanFailure> BuildCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, ReceiverCallMode mode) {
-  return BuildCalls(graph, evaluation, budget, EvaluationFlow::kNormal, iteration, mode);
+    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, HostOperationSet host) {
+  return BuildCalls(graph, evaluation, budget, EvaluationFlow::kNormal, iteration, host);
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, ReceiverCallMode mode) {
-  return VerifyCalls(graph, evaluation, plan, budget, EvaluationFlow::kNormal, iteration, mode);
+    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, HostOperationSet host) {
+  return VerifyCalls(graph, evaluation, plan, budget, EvaluationFlow::kNormal, iteration, host);
 }
 std::variant<CallPlan, CallPlanFailure> BuildPhasedCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, ReceiverCallMode mode) {
-  return BuildCalls(graph, evaluation, budget, EvaluationFlow::kPhased, iteration, mode);
+    const EvaluationPlan& evaluation, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, HostOperationSet host) {
+  return BuildCalls(graph, evaluation, budget, EvaluationFlow::kPhased, iteration, host);
 }
 std::variant<std::uint64_t, CallPlanFailure> VerifyPhasedCallPlan(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, ReceiverCallMode mode) {
-  return VerifyCalls(graph, evaluation, plan, budget, EvaluationFlow::kPhased, iteration, mode);
+    const EvaluationPlan& evaluation, const CallPlan& plan, analysis::SemanticBudget budget, const ForOfEvaluationInput* iteration, HostOperationSet host) {
+  return VerifyCalls(graph, evaluation, plan, budget, EvaluationFlow::kPhased, iteration, host);
 }
 }  // namespace abcd::source
