@@ -84,6 +84,105 @@ function observeSharedPrefix(run, inputState, otherPresent, fault) {
   return {events, result: result === marker ? 'caught marker' : result};
 }
 
+function observeCapturedArgument(setup, count, selected, fault) {
+  const marker = {};
+  const events = [];
+  const at = (site, result) => {
+    events.push(site);
+    if (site === fault) throw marker;
+    return result;
+  };
+  const candidate = index => ({
+    get elapsed() {
+      return at(`read ${index}`, function () {
+        assert.equal(this, values[index]);
+        return at(`call ${index}`, index + 1);
+      });
+    },
+  });
+  const values = Array.from({length: count}, (_, index) => candidate(index));
+  const input = {get code() { return at('code', 3); }};
+  const payload = {toJSON() { return at('serialize', {a: 4}); }};
+  let replace;
+  const receiver = {
+    get report() {
+      if (fault === 'replace') replace?.(null);
+      return at('member', function (...args) {
+        assert.equal(this, receiver);
+        return at('invoke', args);
+      });
+    },
+  };
+  const result = value => {
+    if (value === marker) return 'caught marker';
+    if (value instanceof ReferenceError) return 'caught TDZ';
+    assert.ok(Array.isArray(value));
+    return value;
+  };
+  const early = [];
+  const made = setup(receiver, payload, run => early.push(result(run(input))),
+    ...values.map((value, i) => selected === i ? value : null));
+  replace = made.replace;
+  return {events, early, result: result((made.run ?? made)(input))};
+}
+
+async function checkCapturedArguments(root) {
+  const cases = [
+    {name: 'capturedLet', count: 2},
+    {name: 'capturedConst', count: 2, declaration: 'const'},
+    {name: 'capturedFour', count: 4},
+    {name: 'capturedMutable', count: 2, mutable: true},
+    {name: 'capturedEarly', count: 2, early: true},
+  ];
+  let checked = 0;
+  for (const {name, count, declaration = 'let', mutable = false, early = false} of cases) {
+    const names = Array.from({length: count}, (_, index) => `cell${index}`);
+    const parameters = names.map((_, index) => `value${index}`);
+    const cells = names.map((cell, index) => `${declaration} ${cell} = ${parameters[index]};`).join('\n');
+    const selection = names.reduceRight((next, cell) => `${cell} ? ${cell}.elapsed() : ${next}`, '"0"');
+    const fixture = `export function setup(receiver, payload, expose, ${parameters.join(', ')}) {
+      ${early ? 'expose(run);' : ''}
+      ${cells}
+      ${declaration} body = payload;
+      function run(input) {
+        try {
+          return receiver.report(${selection}, "event", "api", input.code, JSON.stringify(body), "", "");
+        } catch (error) { return error; }
+      }
+      ${mutable ? 'return {run, replace(value) { cell0 = value; }};' : 'return run;'}
+    }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(fixture))).setup;
+    const input = join(root, name + '.js');
+    writeFileSync(input, fixture);
+    for (const api of [12, 18]) for (const opt of [0, 2]) {
+      const label = `${name}-API${api}-O${opt}`;
+      const output = join(root, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      if (early && record?.source_status === 3) {
+        assert.equal(record.executable, false, label);
+        assert.deepEqual(observeCapturedArgument(expected, count, 0).early, ['caught TDZ'], label);
+        continue;
+      }
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).setup;
+      for (let selected = 0; selected <= count; ++selected) {
+        for (const fault of [undefined, 'member', 'code', 'serialize', 'invoke', 'replace',
+          ...names.flatMap((_, i) => [`read ${i}`, `call ${i}`])]) {
+          assert.deepEqual(observeCapturedArgument(actual, count, selected, fault),
+            observeCapturedArgument(expected, count, selected, fault), `${label}/${selected}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function observeTransports(run, absent, selected, fault) {
   const marker = {};
   const token = {};
@@ -289,6 +388,7 @@ try {
       }
     }
   }
+  checked += await checkCapturedArguments(root);
   console.log(JSON.stringify({checked}));
 } finally {
   rmSync(root, {recursive: true, force: true});
