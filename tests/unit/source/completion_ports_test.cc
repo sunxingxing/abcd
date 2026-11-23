@@ -162,16 +162,72 @@ int main(int argc, char** argv) {
         std::cerr<<"member read="<<r.read.value<<" role="<<unsigned(m.role)<<'\n';
     }
     auto ports = Take<CompletionPorts>(std::move(derived));
+    if (mode == "forward") {
+      std::vector<std::uint32_t> pending;
+      for (const auto& route : ports.qualified) {
+        for (auto i = route.first; i < route.first + route.count; ++i) {
+          const auto& transition = ports.transitions[i];
+          const auto index = transition.CloseExit();
+          if (!index) continue;
+          const auto& exit = ports.exits[*index];
+          if (exit.original.outcome.kind != CloseOutcomeKind::kGetterThrow) continue;
+          const auto* target = std::get_if<ExceptionNodeId>(&exit.original.pending.target);
+          if (!target || flow.nodes[target->value].phase != ExceptionPhase::kCatch) continue;
+          for (std::uint32_t r = 0; r < plan.regions.size(); ++r) {
+            const auto& binding = plan.regions[r].binding;
+            if (!binding || graph.phases[binding->block.value].input != *target) continue;
+            const bool protocol = std::any_of(scan.regions.begin(), scan.regions.end(),
+                [r](const auto& region) { return region.region.value == r; });
+            if (!protocol) {
+              Check(transition.next.has_value());
+              pending.push_back(*transition.next);
+            }
+          }
+        }
+      }
+      Check(!pending.empty());
+      std::vector<bool> visited(ports.qualified.size());
+      std::vector<CompletionEdge> rethrows;
+      for (std::size_t i = 0; i < pending.size(); ++i) {
+        const auto id = pending[i];
+        if (visited[id]) continue;
+        visited[id] = true;
+        const auto& route = ports.qualified[id];
+        Check(std::holds_alternative<WorkBlockId>(route.position) && !route.executes);
+        for (auto a = route.first; a < route.first + route.count; ++a) {
+          const auto& arc = ports.transitions[a];
+          Check(arc.next.has_value());
+          const auto& next = ports.qualified[*arc.next];
+          Check(next.closed == route.closed);
+          if (const auto* entry = std::get_if<CompletionEntryIndex>(&next.position)) {
+            const auto cut = std::get<CompletionEdge>(arc.origin);
+            Check(cut == ports.entries[entry->value].original.edge);
+            // This Catch also receives ordinary failures before the inner
+            // close. Its physical rethrow must retain that independent root.
+            Check(next.executes && ports.roots[entry->value]);
+            Check(ports.qualified[*ports.roots[entry->value]].closed == 0);
+            rethrows.push_back(cut);
+          } else pending.push_back(*arc.next);
+        }
+      }
+      std::sort(rethrows.begin(), rethrows.end());
+      rethrows.erase(std::unique(rethrows.begin(), rethrows.end()), rethrows.end());
+      const auto branch = method.name.ends_with("#forwardedBranch");
+      Check(rethrows.size() == (branch ? 2 : 1));
+    }
     if (argc == 1) {
       // The first fixture's abrupt close can call return normally and
       // immediately rethrow the incoming error without checking the result.
       bool executed = false;
       for (const auto& route : ports.qualified) {
         for (auto i = route.first; i < route.first + route.count; ++i) {
-          const auto& leaving = ports.exits[ports.transitions[i].exit].original;
+          const auto exit = ports.transitions[i].CloseExit();
+          if (!exit) continue;
+          const auto& leaving = ports.exits[*exit].original;
           if (leaving.outcome.kind != CloseOutcomeKind::kUncheckedReturn) continue;
           Check(route.executes && leaving.outcome.event.has_value() && !leaving.outcome.exception);
-          Check(leaving.pending == ports.entries[route.entry].original.pending);
+          const auto entry = std::get<CompletionEntryIndex>(route.position);
+          Check(leaving.pending == ports.entries[entry.value].original.pending);
           executed = true;
         }
       }

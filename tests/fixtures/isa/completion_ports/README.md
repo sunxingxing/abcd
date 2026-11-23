@@ -19,10 +19,15 @@ close and another after it. Its O0 output passes 1,200 Node comparisons,
 including normal fallthrough, handling a thrown object, a second throw from
 the handler, and close errors whose original priority must be preserved.
 
-The other two sources remain exact typed refusal tests. Outer labelled continue
-is not admitted by assuming different compiler/runtime behavior; the
-user-try/pattern enclosure is not admitted by treating interval overlap as
-compiler ownership.
+`forwarded_close.js` exercises shared ordinary and iterator-close failures
+through one or two transparent handlers, including two independently addressed
+rethrow edges and an outer labelled break. The O0 and O2 builds each pass 2,392
+Node comparisons. The native tests also check the closed state and the fresh
+entry on each physical rethrow edge.
+
+`outer_continue.js` remains an exact typed refusal for an iterator continuation.
+`user_try_ports.js` exercises an ordinary enclosure around array-pattern and
+iterator closes and passes 598 Node comparisons.
 
 Run `python3 tests/isa/completion_ports_test.py` and
 `python3 tests/isa/completion_ports_scale_test.py`. The C++ unit test additionally

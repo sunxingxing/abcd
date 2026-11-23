@@ -608,7 +608,8 @@ if(BUILD_TESTING)
     set_tests_properties(big_optional_transport_test PROPERTIES TIMEOUT 90)
     add_test(NAME isa_deprecated_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/deprecated_source_test.py)
-    add_test(NAME isa_completion_ports_source_test COMMAND ${Python3_EXECUTABLE}
+    add_test(NAME isa_completion_ports_source_test COMMAND ${CMAKE_COMMAND} -E env
+      ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/completion_ports_test.py)
     add_test(NAME single_pass_scale_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/single_pass_scale_test.py)
@@ -819,8 +820,16 @@ if(BUILD_TESTING)
   add_test(NAME completion_ports_test COMMAND completion_ports_test)
   add_test(NAME completion_ports_ordinary_try_test COMMAND completion_ports_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O0.abc caught)
+  foreach(optimization IN ITEMS 0 2)
+    foreach(method IN ITEMS forwarded forwardedBranch forwardedTwice)
+      add_test(NAME completion_ports_${method}_O${optimization}_test COMMAND completion_ports_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/forwarded_close-O${optimization}.abc
+        ${method} 0 forward)
+    endforeach()
+  endforeach()
   if(Python3_Interpreter_FOUND)
-    add_test(NAME completion_ports_scale_test COMMAND ${Python3_EXECUTABLE}
+    add_test(NAME completion_ports_scale_test COMMAND ${CMAKE_COMMAND} -E env
+      ABCD_COMPLETION_PORTS_TEST=$<TARGET_FILE:completion_ports_test> ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/completion_ports_scale_test.py)
   endif()
   target_link_libraries(environment_renewal_test PRIVATE abcd_source abcd_corpus)

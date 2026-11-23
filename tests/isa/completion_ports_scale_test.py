@@ -2,6 +2,7 @@
 """Owned-body invariance and geometric completion-port proof admission."""
 import json
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -9,8 +10,9 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-BINARY = ROOT / 'build/regression/completion_ports_test'
+BINARY = Path(os.environ.get('ABCD_COMPLETION_PORTS_TEST', ROOT / 'build/regression/completion_ports_test'))
 FIXTURE = ROOT / 'tests/fixtures/isa/completion_ports/ports-O0.abc'
+RETHROWS = FIXTURE.with_name('forwarded_close-O0.abc')
 
 class CompletionPortScale(unittest.TestCase):
  def test_growth_and_invariance(self):
@@ -24,21 +26,22 @@ class CompletionPortScale(unittest.TestCase):
    row['seconds'] = round(time.monotonic() - start, 4)
    return row
   base = run()
-  for count in (100, 200, 201, 400, 800):
-   row = run(FIXTURE, base['method'], count)
-   row['padding'] = count
-   for field in ('entries','exits','resumes','qualified'):
-    self.assertEqual(row[field], base[field], (field, row, base))
-   # Failed legacy-control work grants are included. This is charged work,
-   # not a noisy timing threshold or an allocator-only peak-RSS claim.
-   bound = 4 * base['work'] * row['nodes'] * math.log2(row['nodes'] + 1) / (base['nodes'] * math.log2(base['nodes'] + 1))
-   self.assertLessEqual(row['work'], bound, row)
-   rows.append(row)
+  forwarded = run(RETHROWS, 'forwardedBranch', 0, 'forward')
+  for fixture, target, mode in ((FIXTURE, base, ''), (RETHROWS, forwarded, 'forward')):
+   for count in (100, 200, 201, 400, 800):
+    row = run(fixture, target['method'], count, mode)
+    row['padding'] = count
+    for field in ('entries','exits','resumes','qualified'):
+     self.assertEqual(row[field], target[field], (field, row, target))
+    # Include the failed legacy-control work grant in charged work.
+    bound = 4 * target['work'] * row['nodes'] * math.log2(row['nodes'] + 1) / (target['nodes'] * math.log2(target['nodes'] + 1))
+    self.assertLessEqual(row['work'], bound, row)
+    rows.append(row)
   for variant in ('registers', 'copies', 'split'):
    row = run(FIXTURE, base['method'], 0, variant)
    self.assertEqual(row['entries'], base['entries'], (variant,row))
    row['variant'] = variant
    rows.append(row)
-  print(json.dumps({'base':base,'measurements':rows}, sort_keys=True))
+  print(json.dumps({'base':base,'forwarded':forwarded,'measurements':rows}, sort_keys=True))
 
 if __name__ == '__main__': unittest.main()

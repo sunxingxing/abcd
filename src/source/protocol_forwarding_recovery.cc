@@ -33,7 +33,19 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
   std::pmr::vector<std::uint32_t> overlap(instructions+1,0,&memory);
   for(std::size_t b=0;b<raw.phases.size();++b){budget.Step();if(raw.iterations->view.close_blocks[b])++overlap[raw.phases[b].instruction.value+1];}
   for(std::size_t i=1;i<overlap.size();++i){budget.Step();overlap[i]+=overlap[i-1];}
-  for(std::size_t r=0;r<f.regions.size();++r){budget.Step();if(!f.regions[r])continue;for(const auto range:{raw.exception_regions[r].body,raw.exception_regions[r].handler}){Need(range.begin.value<=range.end.value && range.end.value<overlap.size() && overlap[range.begin.value]==overlap[range.end.value]);}}
+  std::size_t enclosure = 0;
+  const auto disjoint = [&](InstructionRange range) {
+    Need(range.begin.value <= range.end.value && range.end.value < overlap.size());
+    return overlap[range.begin.value] == overlap[range.end.value];
+  };
+  for (std::size_t r = 0; r < f.regions.size(); ++r) {
+    budget.Step(); if (!f.regions[r]) continue;
+    const auto& region = raw.exception_regions[r];
+    const bool shared = enclosure < f.close_enclosures.size() && f.close_enclosures[enclosure].value == r;
+    if (shared) { Need(raw.iterations->view.completion_ports); ++enclosure; }
+    Need(disjoint(region.handler) && (disjoint(region.body) || shared));
+  }
+  Need(enclosure == f.close_enclosures.size());
   for(std::uint32_t e=0;e<raw.exceptional_exits.size();++e){budget.Step();const auto o=raw.exceptional_exits[e].op;Need(o.value<exits.size()&&!exits[o.value]);exits[o.value]=e;}
   for(std::uint32_t b=0;b<raw.blocks.size();++b){
     budget.Step();if(!f.blocks[b])continue;const auto r=*f.blocks[b];Need(r.value<f.regions.size() && f.regions[r.value] && !raw.iterations->view.close_blocks[b]);
@@ -97,6 +109,15 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
     if(f.operations[exit.op.value]){const auto r=*f.operations[exit.op.value];Need(raw.operations[exit.op.value].forwarding_throw);flow.original_exceptions[e]=FlowForwardedTryDispatch{e,r};}
     else if(f.exits[e]) {
       const auto r=*f.exits[e];Need(exit.handler && targets[r.value]);
+      const auto block=raw.operations[exit.op.value].block;
+      const auto& close=raw.iterations->close_members[block.value];
+      if(close && raw.iterations->view.completion_ports && flow.original_exceptions[e]) {
+        // ForOfRecovery already checked the qualified completion route. A
+        // bare handler lookup here would restart the destination iterator.
+        const auto* failure=std::get_if<FlowIterationException>(&*flow.original_exceptions[e]);
+        Need(failure && failure->protocol==close->protocol && failure->original_exit==e);
+        continue;
+      }
       if (RecoverForwardedExclusion(flow, e, *targets[r.value])) continue;
       FlowPoint before;
       if (flow.original_actions[exit.op.value]) {

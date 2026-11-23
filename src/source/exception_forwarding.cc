@@ -230,6 +230,11 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       const auto& layout=plan.layout.regions[r];
       q.Require(out.regions[r] && disjoint(layout.handler) &&
           (shared || disjoint(layout.body)),ForInError::kCatchState);
+      if (shared) {
+        if (out.close_enclosures.size() == out.close_enclosures.capacity())
+          q.Reserve(out.close_enclosures, out.close_enclosures.empty() ? 1 : 2 * out.close_enclosures.size());
+        out.close_enclosures.push_back({static_cast<std::uint32_t>(r)});
+      }
     }
     // Walk a shared handler only once. The summary already proved universal
     // termination and inertness; this census proves disjointness and entries.

@@ -11,6 +11,7 @@
 
 #include "exception_topology.h"
 #include "abcd/analysis/detail/prepaid_shared.h"
+#include "../analysis/value_phi.h"
 
 namespace abcd::source {
 namespace {
@@ -54,14 +55,152 @@ template<class T> struct PortAllocator {
 };
 struct PortPairLess {
   Quota* quota;
-  bool operator()(const std::pair<std::uint32_t,std::uint32_t>& a,
-      const std::pair<std::uint32_t,std::uint32_t>& b)const{quota->Step();return a<b;}
+  template<class Pair> bool operator()(const Pair& a, const Pair& b) const {
+    quota->Step(); return a < b;
+  }
 };
-void Qualify(CompletionPorts& out,std::size_t protocols,Quota& q) {
+// The exception-forwarding analysis proves value identity, inertness and
+// termination. Index its reachable paths once using the original CFG, with
+// separate cuts for each throw. Ordinary entry into a shared Catch is a source
+// of fresh activation even when a different predecessor has already closed.
+class RelayGraph {
+ public:
+  RelayGraph(const ValueProgram& graph, const PhasedValueInput& input,
+      const ExceptionPlan& plan, const CloseCompletionSummary& summary,
+      const CompletionPorts& out, Quota& quota)
+      : graph_(graph), flow_(input.flow), out_(out), q_(quota) {
+    std::vector<std::uint8_t> excluded, close;
+    q_.Size(excluded, plan.regions.size());
+    q_.Size(close, input.flow.nodes.size());
+    for (const auto& region : summary.regions) {
+      for (const auto id : region.boundary->regions) { q_.Step(); excluded[id.value] = 1; }
+    }
+    for (const auto& member : out.members) { q_.Step(); close[member.node.value] = 1; }
+    q_.Size(catches_, input.flow.nodes.size());
+    for (std::uint32_t r = 0; r < plan.regions.size(); ++r) {
+      q_.Step();
+      const auto& binding = plan.regions[r].binding;
+      if (excluded[r] || plan.layout.regions[r].inactive || !binding) continue;
+      const auto node = graph.phases[binding->block.value].input;
+      if (!close[node.value]) catches_[node.value] = binding->block;
+    }
+    bool has_candidates = false;
+    for (const auto& exit : out.exits) { q_.Step(); has_candidates |= Catch(exit).has_value(); }
+    if (!has_candidates) return;
+
+    auto identities = AnalyzeValueIdentities(graph, q_.Remaining());
+    if (const auto* error = std::get_if<ValueSimplifyError>(&identities))
+      throw CompletionPortFailure{*error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit :
+          *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit : Error::kInput};
+    const auto& ids = std::get<ValueIdentities>(identities);
+    q_.Admit(ids.allocated_bytes); q_.Step(ids.work);
+    auto analyzed = AnalyzeExceptionForwarding(graph, q_.Remaining(), ids.canonical);
+    if (const auto* error = std::get_if<ForInFailure>(&analyzed))
+      throw CompletionPortFailure{error->kind == ForInError::kWorkLimit ? Error::kWorkLimit :
+          error->kind == ForInError::kResourceLimit ? Error::kResourceLimit : Error::kInput};
+    const auto& forwarding = std::get<ExceptionForwarding>(analyzed);
+    q_.Admit(forwarding.blocks.capacity(), sizeof(forwarding.blocks[0])); q_.Step(forwarding.work);
+    for (std::uint32_t r = 0; r < plan.regions.size(); ++r) {
+      q_.Step();
+      const auto& binding = plan.regions[r].binding;
+      if (excluded[r] || !binding) continue;
+      const auto node = graph.phases[binding->block.value].input;
+      if (catches_[node.value] && !forwarding.ForCatch(*binding, ids.canonical)) catches_[node.value].reset();
+    }
+    std::vector<std::uint8_t> active;
+    q_.Size(active, graph.blocks.size());
+    q_.Size(next_, graph.edges.size());
+    q_.Size(relayed_, out.entries.size());
+    q_.Size(independent_, out.entries.size());
+    std::vector<WorkBlockId> pending;
+    q_.Reserve(pending, graph.blocks.size());
+    const auto add = [&](WorkBlockId block) {
+      if (active[block.value]) return;
+      Need(!close[graph.phases[block.value].input.value] && forwarding.blocks[block.value], Error::kCoverage);
+      active[block.value] = true; pending.push_back(block);
+    };
+    for (const auto& exit : out.exits) { q_.Step(); if (const auto start = Catch(exit)) add(*start); }
+    for (std::size_t at = 0; at < pending.size(); ++at) {
+      q_.Step(); const auto block = pending[at];
+      for (const auto& edge : Edges(block)) {
+        q_.Step(); const auto destination = Destination(edge);
+        next_[&edge - graph.edges.data()] = destination;
+        if (!destination) continue;
+        if (const auto* next = std::get_if<WorkBlockId>(&*destination)) add(*next);
+        if (const auto* entry = std::get_if<CompletionEntryIndex>(&*destination)) relayed_[entry->value] = 1;
+      }
+    }
+    // One multipoint traversal discovers which physical rethrows can also be
+    // reached from code outside the completion forest.
+    std::vector<std::uint8_t> fresh;
+    q_.Size(fresh, graph.blocks.size()); pending.clear();
+    const auto start = [&](WorkBlockId block) {
+      if (!fresh[block.value]) { fresh[block.value] = true; pending.push_back(block); }
+    };
+    for (const auto& edge : graph.edges) {
+      q_.Step(); const auto& source = graph.phases[edge.source.value];
+      if (active[edge.target.value] && !active[edge.source.value] && !close[source.input.value] &&
+          source.reachability == PhaseReachability::kReachable) start(edge.target);
+    }
+    for (std::size_t at = 0; at < pending.size(); ++at) {
+      q_.Step();
+      for (const auto& edge : Edges(pending[at])) {
+        q_.Step(); const auto& destination = Next(edge);
+        if (!destination) continue;
+        if (const auto* next = std::get_if<WorkBlockId>(&*destination)) start(*next);
+        if (const auto* entry = std::get_if<CompletionEntryIndex>(&*destination)) independent_[entry->value] = 1;
+      }
+    }
+  }
+  std::optional<WorkBlockId> Catch(const CompletionPortExit& exit) const {
+    if (exit.next_entry || exit.original.pending.kind != PendingCompletionKind::kThrow) return {};
+    const auto* target = std::get_if<ExceptionNodeId>(&exit.original.pending.target);
+    const auto* edge = std::get_if<CompletionEdge>(&exit.original.exit);
+    if (!target || !edge || target->value >= catches_.size()) return {};
+    const auto& source = flow_.nodes[edge->source.value];
+    const auto& arc = source.successors[edge->successor];
+    if (arc.kind != ExceptionArcKind::kException || arc.target != *target) return {};
+    return catches_[target->value];
+  }
+  bool OnlyContinuation(std::uint32_t entry) const {
+    return !relayed_.empty() && relayed_[entry] && !independent_[entry];
+  }
+  const std::optional<CompletionPosition>& Next(const WorkEdge& edge) const {
+    return next_[&edge - graph_.edges.data()];
+  }
+  std::span<const WorkEdge> Edges(WorkBlockId block) const {
+    const auto& original = graph_.blocks[block.value];
+    return std::span(graph_.edges).subspan(original.first_edge.value, original.edge_count);
+  }
+  ExceptionNodeId Node(WorkBlockId block) const { return graph_.phases[block.value].input; }
+ private:
+  std::optional<CompletionPosition> Destination(const WorkEdge& edge) {
+    if (edge.kind != FlowEdgeKind::kException) return CompletionPosition{edge.target};
+    const CompletionEdge original{Node(edge.source), edge.successor};
+    const auto it = std::lower_bound(out_.entries.begin(), out_.entries.end(), original,
+        [&](const auto& entry, auto key) { q_.Step(); return entry.original.edge < key; });
+    if (it != out_.entries.end() && it->original.edge == original) {
+      Need(it->original.pending.kind == PendingCompletionKind::kThrow, Error::kPayload);
+      return CompletionPosition{CompletionEntryIndex{static_cast<std::uint32_t>(it - out_.entries.begin())}};
+    }
+    if (const auto next = catches_[Node(edge.target).value]) return CompletionPosition{*next};
+    return {};
+  }
+  const ValueProgram& graph_;
+  const ExceptionFlow& flow_;
+  const CompletionPorts& out_;
+  Quota& q_;
+  std::vector<std::optional<WorkBlockId>> catches_;
+  std::vector<std::optional<CompletionPosition>> next_;
+  std::vector<std::uint8_t> relayed_, independent_;
+};
+void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay, Quota& q) {
   using Pair=std::pair<std::uint32_t,std::uint32_t>;
   using Item=std::pair<const Pair,std::uint32_t>;
   std::map<Pair,std::uint32_t,PortPairLess,PortAllocator<Item>> additions{PortPairLess{&q},PortAllocator<Item>{q}};
-  std::map<Pair,std::uint32_t,PortPairLess,PortAllocator<Item>> states{PortPairLess{&q},PortAllocator<Item>{q}};
+  using StateKey = std::pair<CompletionPosition, std::uint32_t>;
+  using StateItem = std::pair<const StateKey, std::uint32_t>;
+  std::map<StateKey,std::uint32_t,PortPairLess,PortAllocator<StateItem>> states{PortPairLess{&q},PortAllocator<StateItem>{q}};
   q.Push(out.closed,CompletionClosedNode{});q.Push(out.closed,CompletionClosedNode{});
   const auto depth=std::bit_width(protocols);
   const auto contains=[&](std::uint32_t root,std::uint32_t protocol) {
@@ -80,23 +219,45 @@ void Qualify(CompletionPorts& out,std::size_t protocols,Quota& q) {
     const Pair key{root,protocol};if(const auto found=additions.find(key);found!=additions.end())return found->second;
     const auto result=add_node(add_node,root,protocol,static_cast<unsigned>(depth));additions.emplace(key,result);return result;
   };
-  const auto state=[&](std::uint32_t entry,std::uint32_t closed) {
-    const Pair key{entry,closed};if(const auto found=states.find(key);found!=states.end())return found->second;
-    Need(entry<out.entries.size() && out.qualified.size()<UINT32_MAX,Error::kResourceLimit);
+  const auto state=[&](CompletionPosition position,std::uint32_t closed) {
+    const StateKey key{position,closed};if(const auto found=states.find(key);found!=states.end())return found->second;
+    Need(out.qualified.size()<UINT32_MAX,Error::kResourceLimit);
     const auto id=static_cast<std::uint32_t>(out.qualified.size());
-    const auto protocol=out.entries[entry].protocol.value;Need(protocol<protocols,Error::kInput);
-    q.Push(out.qualified,CompletionQualifiedPort{entry,closed,!contains(closed,protocol),0,0});states.emplace(key,id);return id;
+    bool executes = false;
+    if (const auto* entry = std::get_if<CompletionEntryIndex>(&position)) {
+      Need(entry->value < out.entries.size(), Error::kEntry);
+      const auto protocol = out.entries[entry->value].protocol.value; Need(protocol < protocols, Error::kInput);
+      executes = !contains(closed, protocol);
+    }
+    q.Push(out.qualified,CompletionQualifiedPort{position,closed,executes,0,0});states.emplace(key,id);return id;
   };
   q.Size(out.roots,out.entries.size());
   for(std::uint32_t e=0;e<out.entries.size();++e) {
-    q.Step();if(out.entries[e].disposition==CompletionPortDisposition::kAction)out.roots[e]=state(e,0);
+    q.Step();if(out.entries[e].disposition==CompletionPortDisposition::kAction)out.roots[e]=state(CompletionEntryIndex{e},0);
   }
   for(std::size_t at=0;at<out.qualified.size();++at) {
-    q.Step();const auto route=out.qualified[at];const auto& entry=out.entries[route.entry];
+    q.Step();const auto route=out.qualified[at];
+    const auto append = [&](CompletionQualifiedTransition transition) {
+      Need(out.transitions.size()<UINT32_MAX,Error::kResourceLimit);
+      q.Push(out.transitions, transition); ++out.qualified[at].count;
+    };
+    out.qualified[at].first=static_cast<std::uint32_t>(out.transitions.size());
+    if (const auto* block = std::get_if<WorkBlockId>(&route.position)) {
+      const auto edges = relay.Edges(*block);
+      const auto node = relay.Node(*block);
+      if (edges.empty()) append({CompletionCallerExit{node}, {}});
+      for (const auto& edge : edges) {
+        q.Step(); std::optional<std::uint32_t> next;
+        if (const auto position = relay.Next(edge)) next = state(*position, route.closed);
+        append({CompletionEdge{node, edge.successor}, next});
+      }
+      continue;
+    }
+    const auto index = std::get<CompletionEntryIndex>(route.position).value;
+    const auto& entry=out.entries[index];
     const auto closed=route.executes?add(route.closed,entry.protocol.value):route.closed;
     Need(route.executes || entry.original.pending.kind==PendingCompletionKind::kThrow,Error::kActivation);
-    out.qualified[at].first=static_cast<std::uint32_t>(out.transitions.size());
-    for(auto p=out.first_exit[route.entry];p<out.first_exit[route.entry+1];++p) {
+    for(auto p=out.first_exit[index];p<out.first_exit[index+1];++p) {
       q.Step();const auto& exit=out.exits[p];const auto& outcome=exit.original.outcome;
       const bool bypass=outcome.BypassesGuard();
       Need(bypass || (outcome.kind!=CloseOutcomeKind::kUnproved && outcome.kind!=CloseOutcomeKind::kGuardBypass),
@@ -104,12 +265,26 @@ void Qualify(CompletionPorts& out,std::size_t protocols,Quota& q) {
       if(bypass==route.executes)continue;
       if(bypass)Need(exit.original.pending==entry.original.pending,Error::kActivation);
       std::optional<std::uint32_t> next;
-      if(exit.next_entry)next=state(*exit.next_entry,closed);
-      Need(out.transitions.size()<UINT32_MAX,Error::kResourceLimit);
-      q.Push(out.transitions,CompletionQualifiedTransition{p,next});++out.qualified[at].count;
+      if(exit.next_entry)next=state(CompletionEntryIndex{*exit.next_entry},closed);
+      else if (const auto block = relay.Catch(exit)) next = state(*block, closed);
+      append({CompletionExitIndex{p}, next});
     }
     Need(out.qualified[at].count!=0,Error::kCoverage);
   }
+  std::vector<std::uint32_t> incoming;
+  q.Size(incoming, out.qualified.size());
+  for (const auto& transition : out.transitions) {
+    q.Step(); if (transition.next) ++incoming[*transition.next];
+  }
+  q.Reserve(out.order, out.qualified.size());
+  for (std::uint32_t i = 0; i < incoming.size(); ++i) { q.Step(); if (!incoming[i]) out.order.push_back(i); }
+  for (std::size_t i = 0; i < out.order.size(); ++i) {
+    q.Step(); const auto& route = out.qualified[out.order[i]];
+    for (auto a = route.first; a < route.first + route.count; ++a) {
+      q.Step(); if (const auto next = out.transitions[a].next; next && !--incoming[*next]) out.order.push_back(*next);
+    }
+  }
+  Need(out.order.size() == out.qualified.size(), Error::kOrder);
 }
 template<class T>std::optional<Error> LimitCause(const T& failure) {
   if constexpr(std::is_enum_v<T>) {
@@ -345,6 +520,7 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
     }
     out.exits.push_back(port);
   }
+  RelayGraph relay(graph, input, plan, summary, out, q);
   std::vector<std::uint32_t> incoming;
   q.Size(incoming,out.entries.size());
   for(const auto& p:out.exits)if(p.next_entry){q.Step();++incoming[*p.next_entry];}
@@ -367,6 +543,8 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
         entry.disposition=CompletionPortDisposition::kExcludedComparison;
       else if(infeasible)entry.disposition=CompletionPortDisposition::kInfeasible;
       else throw CompletionPortFailure{Error::kCoverage,entry.original.edge};
+    } else if (relay.OnlyContinuation(static_cast<std::uint32_t>(e))) {
+      out.entries[e].disposition = CompletionPortDisposition::kContinuation;
     }
   }
   std::vector<std::tuple<OpId,std::uint32_t,std::uint32_t>> ordinals;
@@ -382,16 +560,6 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   }
   std::sort(out.exits.begin(),out.exits.end(),[&](const auto& a,const auto& b){q.Step();return std::tie(a.entry,a.original)<std::tie(b.entry,b.original);});
   for(std::size_t e=1;e<out.first_exit.size();++e){q.Step();out.first_exit[e]+=out.first_exit[e-1];}
-  q.Reserve(out.order,out.entries.size());
-  for(std::uint32_t e=0;e<incoming.size();++e)if(!incoming[e])out.order.push_back(e);
-  for(std::size_t i=0;i<out.order.size();++i) {
-    q.Step();const auto e=out.order[i];
-    for(auto p=out.first_exit[e];p<out.first_exit[e+1];++p)if(const auto next=out.exits[p].next_entry) {
-      q.Step();Need(incoming[*next]>0,Error::kOrder);
-      if(!--incoming[*next])out.order.push_back(*next);
-    }
-  }
-  Need(out.order.size()==out.entries.size(),Error::kOrder);
   q.Reserve(out.gates,closes.closes.size());
   for(const auto& close:closes.closes) {
     q.Step();
@@ -406,7 +574,7 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
     Need(slot!=nullptr,Error::kActivation);
     out.gates.push_back({close.protocol,close.read,close.predicate,close.state_write,*definition,*slot});
   }
-  Qualify(out,scan.candidates.size(),q);
+  Qualify(out, scan.candidates.size(), relay, q);
   // One sparse def-use closure for all payloads. A phi input keeps its real
   // predecessor; no canonical value is equated across dynamic loop executions.
   std::vector<std::uint8_t> seen;

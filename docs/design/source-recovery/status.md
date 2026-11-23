@@ -17207,3 +17207,54 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   所有权问题。下一步需检查共享 Catch、多个转抛边、不同迭代器和同一入口的
   独立异常来源，验证可达状态、异常身份及两段物理边。证据见
   `final-target.log`、`trace.log` 和 `forward-flow-trace.log`。
+
+### 第 3,058 和 3,060 条的关闭状态经 Catch 转抛（2026-11-23）
+
+1. **根因是否共用。** 第 3,058 条方法 6111525 的关闭 getter 抛错后进入 Catch
+   5415，物理转抛边 5210:0 到达同一协议的入口 48。旧完成链只能按同一物理边连接
+   两个关闭端口，在 Catch 前丢失了已关闭集合。新链从已关闭的来路绕过该次关闭，
+   从仍活动的来路正常执行，同一物理入口也保留独立初始状态。定向追踪见
+   `build/review/fh-forward-ports/relay-state.log`。独立编译的 O0/O2 嵌套循环
+   在 getter 失败转入原样重抛 Catch 时触发同一端口缺口，基线原生回归验证失败。
+2. **哪里还可能出现。** 六个实编译方法覆盖同一 Catch 接收关闭失败和普通调用错误、
+   两个不同的真实 `throw` 边、连续两层转抛、跨层 `break` 及 `return`。
+   O0/O2 各通过 2,392 组 Node 行为对比，涵盖两个转抛分支、getter 和调用异常、
+   非对象结果、关闭方法缺失及原错误身份。另 96 个 O0/O2 变体中有 20 个由拒绝
+   转为完整，并通过 23,920 组 Node 对比。8 个旧完整变体的 24 份产物相同。
+   更换异常、有副作用及环境续接的变体保持原诊断。4 个仅在透明分支读取形参的
+   用例通过转抛校验，随后缺少形参投影证明。证据见 `final-probes.log` 和
+   [实编译夹具](../../../tests/fixtures/isa/completion_ports/forwarded_close.js)。
+3. **可复用条件。** 每段转抛须证明无可见效果且以原异常值终止。使用真实派发边进入
+   下一处理器或关闭入口，沿同一动态激活携带已关闭集合。独立普通入口单独保留。
+   源码可以省去经过所有权复验的转抛处理器。第 1,643 条 `AlogUtil` 保留的 Catch
+   即使符合透明转发条件，也仍是源码中实际的第一个捕获目标。定向复验其已恢复
+   源码、位置文件及未恢复成员与基线一致。见 `retained-alog/manifest.json`。
+4. **是否由一个机制负责。** [异常转发](../../../src/source/exception_forwarding.cc)
+   提供异常身份及处理器路径。[完成端口](../../../src/source/completion_ports.cc)
+   用同一状态图资格化真实关闭及转抛路径，沿每条真实边验证适用状态。
+   [源码流](../../../src/source/for_of_recovery.cc)复用合格的路由及保护范围，
+   保留原始关闭异常事件。转抛验证直接使用已经校验的事件，公开保护体与关闭代码
+   相交的权限只来自已验证的关闭边界，处理器本身仍保持独立。
+
+- 第 3,058 条 `FHDataHelper` 和第 3,060 条 `FHHotMarketDataHelper` 定向导出
+  均标记完整。`FHDataHelper` 导出 79 个方法，记录源码 59,466 字节，通过
+  `node --check`。方法 6111525 墙钟约 269 毫秒，该定向批次峰值进程 RSS
+  155,516,928 字节。记录的现有位置文件为空。见 `final-target/manifest.json`、
+  `final-target.log` 和 `next-target/manifest.json`。
+- 37 项定向 CTest 通过 31 项。`for_of_forwarding` 及其 `scale`、`variants`
+  在基线同样失败于 `for_of_iteration_test.cc:207`，`protocol_topology` 与
+  `protocol_enclosure` 在基线同样失败于 `protocol_topology_test.cc:118`，
+  `phase_reference_test` 与基线同样失败于 `phase_reference_test.cc:191`。
+  Node 差分与规模测试已绑定当前构建产物，并重新核对了两项旧夹具的基线状态。
+  证据见 `final-ctest.log`、`baseline-forwarding.log` 和 `scale.log`。
+- 相对 `e7b56209` 用最终构建复扫前 3,200 条，3,180 条完整、9 条仅结构、
+  1 条部分恢复、10 条拒绝。第 3,058 和 3,060 条新完成，9,534 份旧完整产物
+  和 `AlogUtil` 的 3 份部分恢复产物逐字节一致。第 3,069 条仍在同一方法触发
+  内存限制，诊断缺少原树义务字段。四段并发批次各自的进程峰值 RSS 最大为
+  257,966,080 字节。见 `build/review/fh-forward-ports/final-prefix/comparison.json`。
+- 下一条按序处理第 3,068 条 `FortuneTabCategoryPage`。方法 6121784 在
+  PC 303 的 `callthis2` 调用保留于 PC 139 的成员 getter 结果，属性当前是
+  带临时绑定的根。两个实参含闭包及多步对象构造。初步的 16 个独立 O0/O2 变体
+  表明普通、调用、条件和闭包实参可通过。对象展开和带赋值的实参复现同一成员
+  Reference 拒绝，但暂存原因不同，仍需核对真实参数构造失去内联的第一处条件。
+  证据见 `6121784.instructions.jsonl` 及 `build/review/fortune-category/probes.log`。
