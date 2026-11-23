@@ -50,11 +50,24 @@ struct ForOfCloseStageRange {
   std::uint32_t first = 0, count = 0;
   bool operator==(const ForOfCloseStageRange&) const = default;
 };
+struct ForOfCloseStageSite {
+  ControlId unit;
+  analysis::OpId execution;
+  bool operator==(const ForOfCloseStageSite&) const = default;
+};
+struct ForOfCloseStageCoverage {
+  ControlId unit, owner;
+  analysis::OpId entry;
+  bool operator==(const ForOfCloseStageCoverage&) const = default;
+};
 struct ForOfCloseStages {
   std::vector<ForOfCloseStageRange> entries;
   std::vector<StageAssignment> assignments;
-  std::vector<std::optional<ControlId>> before;
+  std::vector<std::optional<ForOfCloseStageSite>> before;
   std::vector<std::uint8_t> transfers;
+  // A composed expression writes once at its shared Before port. Each
+  // other original close entry still demands the same reaching slot values.
+  std::vector<ForOfCloseStageCoverage> coverage;
   bool operator==(const ForOfCloseStages&) const = default;
 };
 enum class ForOfCopyPlacement : std::uint8_t {
@@ -89,6 +102,9 @@ struct ForOfExitCopies {
     return placement == ForOfCopyPlacement::kEquivalentExit ||
         placement == ForOfCopyPlacement::kUnreachable || placement == ForOfCopyPlacement::kCloseSnapshot ||
         placement == ForOfCopyPlacement::kStepSnapshot;
+  }
+  bool ReplacesStage(analysis::EdgeId edge) const {
+    return Placement(edge) == ForOfCopyPlacement::kCloseSnapshot;
   }
   bool Private(CatchSlotId slot) const { return !private_slots.empty() && private_slots[slot.value]; }
   bool Private(analysis::ValueId phi) const { return !private_phis.empty() && private_phis[phi.value]; }

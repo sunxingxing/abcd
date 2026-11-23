@@ -327,7 +327,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     need(saved && expected && SameStageOperand(saved->operand, expected->operand));
     if (edge.kind == analysis::FlowEdgeKind::kException) {
       const auto* placement = std::get_if<analysis::OpId>(&saved->placement);
-      need(placement && flow.original->phases[edge.source.value].operation == *placement);
+      const auto* original_entry = std::get_if<analysis::OpId>(&expected->placement);
+      need(placement && original_entry && stage.entry == *placement && *original_entry == *placement);
     } else {
       const auto* incoming = std::get_if<analysis::IncomingKey>(&saved->placement);
       const auto* placement = incoming ? std::get_if<analysis::EdgeId>(incoming) : nullptr;

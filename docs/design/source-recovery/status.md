@@ -19109,3 +19109,36 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据位于 `build/review/admisc-nested/` 的 `charge.log`、`replay-grant.log`、
   `close3.log`、`close-probes.log`、`ctest-assembly.log` 和
   `prefix-assembly/comparison.json`。
+
+## 迭代器关闭的共享暂存和耗尽状态（2026-11-24，Codex）
+
+- 第 5,267 条 `AdMisc`（8068514）完整输出。关闭投影把同一表达式的
+  4 组、29 个原始抛点接到各组已通过证明的写入点。整组需要拥有相同
+  关闭协议、相同有序暂存写入以及在该点可用的操作数。树的独立重放仍逐边
+  检查各抛点到达的保存定义。
+- 本轮行为对照还发现，原始循环头的值复制在最终耗尽 step 同样执行。
+  当复制位于当前循环入口和 advance 的支配区间并满足值域条件时，源码
+  读取当前 header phi 绑定。每次回边的平行复制更新该绑定，构建和
+  校验分别复用已有的分相支配树。共享暂存通过而循环耗尽修复尚未应用时，
+  594 组对照中有 12 组行为差异，完整修复后全部通过。覆盖空迭代、多次
+  迭代、前序循环、嵌套可选读、关闭时的属性访问或调用异常，以及耗尽
+  后日志读取或调用抛错。AdMisc 的运行验证使用 Node 和显式模块 mock。
+- API 18 O0/O2 重编译完整源码均成功。14 项定向 CTest 通过。48 份
+  API 12 beta3 / 18 O0/O2 探针中，16 份保持完整，32 份保留原拒绝。
+  这批探针覆盖同一和不同暂存状态、条件链拆分与前序循环。
+- 前 5,400 条为 5,386 完整、9 仅结构、5 拒绝，最大分段 RSS
+  242,581,504 字节。相比 `18417a34`，16,155 份已有源码及位置表中
+  16,154 份逐字节一致。第 3,218 条 `AppMarketUtil`（6357648）的两个方法
+  同样修复了耗尽后的状态读取。对两个方法的 864 组 Node 对照中，旧
+  输出有 18 组差异，修复后全部通过。真实记录复验确认提交候选的
+  `AdMisc` 和 `AppMarketUtil` 与上述运行验证使用的源码逐字节一致。
+- 按顺序复现下一条第 5,271 条 `AdSpmTrackIntegrator`（8073008）。
+  `matchSubKeys`（8074854）的绑定计划要求一个无读取者的 CatchDefinition
+  具有语言值域。诊断二进制越过这一检查后，下一处拒绝是
+  `findAdBizId`（8074767）PC 184 所在迭代器协议的退出复制对应。
+  该记录继续拒绝，整包和设备验收待完成。
+- 证据见 `build/review/admisc-close-groups/` 的 `prefix-commit/comparison.json`、
+  `ctest-final.log`、`method-oracle-before-step.log`、`app-market-oracle.log`、
+  `group-probes-verified.log`、`verified/` 和 `commit-records/`，以及
+  `build/review/ad-spm-track-ordered/` 的 `catch.log`、`unread-catch/` 和
+  `iterator.log`。

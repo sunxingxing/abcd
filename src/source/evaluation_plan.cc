@@ -94,7 +94,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     Require(incoming == IncomingCells::kReject || incoming == IncomingCells::kConditional, Error::kUnsupportedOperation);
     analysis::DominatorTree phased_dominators;
     const bool retain_arrays = flow == EvaluationFlow::kPhased && phased_prefixes == PhasePrefixDomain::kSelection;
-    const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, retain_arrays ? &phased_dominators : nullptr);
+    const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work},
+        retain_arrays || for_of ? &phased_dominators : nullptr);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
     step(std::get<std::uint64_t>(availability));
     admit(phased_dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
@@ -412,7 +413,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     // Copy identity belongs to the source projection in either flow. Exact
     // imports retain transport anchors; simplification is an optimization,
     // never a prerequisite for assigning one computation its original site.
-    const auto aliases = BuildEvaluationAliases(graph, plan, {bytes, work}, nullptr, catch_snapshots);
+    const auto aliases = BuildEvaluationAliases(graph, plan, {bytes, work}, nullptr, catch_snapshots,
+        phased_dominators.nodes.empty() ? nullptr : &phased_dominators);
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
     const auto alias_cost = std::get<EvaluationAliasCost>(aliases);
     admit(alias_cost.bytes, 1); step(alias_cost.work);

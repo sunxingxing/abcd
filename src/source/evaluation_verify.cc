@@ -141,7 +141,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(peers == 2 * plan.guarded_reads.size(), Error::kOwnership);
     }
     analysis::DominatorTree dominators;
-    const bool needs_order = plan.exception_stage_domain == ExceptionStageDomain::kUniform ||
+    const bool needs_order = plan.for_of || plan.exception_stage_domain == ExceptionStageDomain::kUniform ||
         !plan.retained_array_definitions.empty() || (plan.phis && plan.phis->has_native_identity_roots);
     auto* retained_order = needs_order ? &dominators : nullptr;
     const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, retained_order);
