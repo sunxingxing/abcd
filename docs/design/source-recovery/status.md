@@ -17789,3 +17789,29 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   见 `published-prefix/comparison.json`。按顺序下一条为第 3,189 条
   `MicroApplicationContext` 的方法 6340086，首个证明缺口为数组实参。
   全量及整应用设备验收待完成。
+
+## 展开数组中的条件合流与调用归属（2026-11-23，Codex）
+
+- 第 3,189 条 `MicroApplicationContext` 的方法 6340086 在 PC 574 创建内层
+  数组并写入前三个元素。最后一个元素来自直接沿用的参数或 PC 619 构造的
+  默认值，经 PC 625 读取、PC 627 写入。PC 641 消费该数组的迭代器，PC 652
+  使用外层私有实参数组发起调用。原字节码的抛出边均保留。当前第一个拒绝为
+  `ArrayInitializationError::kOperand`。
+- 同因复现分别使用 `[base, ...[0, item, value ?? fallback()]]`、
+  `[base, ...[...items, value ?? fallback()]]`、
+  `[base, value ?? fallback(), ...items]`，以及 `try` 中将第一种内层数组展开
+  为异步方法实参。SDK API 12 的 O0/O2 共八个独立制品均复现该拒绝。
+  提前求出选择值并保存完整密集数组的两个对照可完整导出，24 个 Node 行为
+  对照全部通过。脚本、编译指令和 manifest 位于
+  `build/review/micro-application-context/`。
+- 禁止发布的诊断构建用于定位后续依赖。仅跳过 late phi 与直线效果检查时，
+  phase corridor 会从不同路径的本地效果坐标相减。跳过该检查后，实际记录和
+  两个异步实参样例继续在 `CallSpreadError::kOrder` 拒绝。三个非调用样例的
+  六个诊断导出虽然标记完整，但均把合流值替换为 `undefined`，部分还将迭代
+  提前到默认分支之前。Node 对照逐制品发现 10/12、10/12、12/12 个差异。
+  证据见 `individual-shapes.log`、`selection-oracle.log` 和 `selection.log`。
+- 恢复需要让同一份条件归属证明消费最后一次写入的原始 `UseId`，用原始边封闭
+  选择前后效果，并把封闭区间作为外层展开和调用的操作数。已有密集 own-index
+  暂存可承接私有且无可观察效果的前缀。已执行的 spread、可能抛出的读取、调用
+  Reference 和异常快照需要保持原顺序。必须逐层验证数组身份、迭代器调用次数和
+  实参归属，包含先展开后合流的反例。本轮未修改发布路径或核计新增完整记录。
