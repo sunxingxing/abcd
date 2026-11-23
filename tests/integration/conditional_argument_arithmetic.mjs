@@ -28,6 +28,61 @@ const selectedArguments = {
   awaited: 'await receiver.resize(new Size(left?.size, right?.size))',
   finalized: 'receiver.resize(new Size(left?.size, right?.size))',
 };
+const sharedPrefixes = {
+  sharedArms: 'receiver.send((value = fn(), input ? first : value), input ? other : (other ? data.last : value), other ? selected : value)',
+  sharedReads: 'receiver.send((value = fn(), input ? first : value), input ? value.key : (other ? data.last : value), other ? selected : value)',
+  nestedCalls: 'fn(receiver.send((value = fn(), input ? first : value), other ? data.last : value, other ? receiver.read(value) : first))',
+  // The optimized compiler shares the first default load across later arms.
+  sharedDefaults: 'receiver.send(data.first, input?.value ?? 0, data.second?.flag ?? false, other?.items?.length ?? 0)',
+  repeatedDefaults: 'receiver.send(input?.value ?? 0, other?.value ?? 0, data.third?.value ?? 0)',
+};
+
+function observeSharedPrefix(run, inputState, otherPresent, fault) {
+  const marker = {};
+  const events = [];
+  const at = (site, result) => {
+    events.push(site);
+    if (site === fault) throw marker;
+    return result;
+  };
+  const snapshot = {get key() { return at('saved key', 19); }};
+  const input = inputState === 'missing' ? undefined : {
+    get value() { return at('input value', inputState === 'nullish' ? null : 0); },
+  };
+  const other = otherPresent ? {
+    get value() { return at('other value', undefined); },
+    get items() { return at('items', {get length() { return at('length', 0); }}); },
+  } : null;
+  const data = {
+    get first() { return at('first', 3); },
+    get second() { return at('second', {get flag() { return at('flag', false); }}); },
+    get third() { return at('third', {get value() { return at('third value', 5); }}); },
+    get last() { return at('last', 11); },
+  };
+  const receiver = {
+    get send() {
+      return at('member', function (...args) {
+        assert.equal(this, receiver);
+        return at('invoke', args.map(value => value === snapshot ? 'snapshot' : value === other && other ? 'other' : value));
+      });
+    },
+    get read() {
+      return at('nested member', function (value) {
+        assert.equal(this, receiver);
+        assert.equal(value, snapshot);
+        return at('nested invoke', value);
+      });
+    },
+  };
+  const fn = (...args) => {
+    if (args.length) return at('outer invoke', args[0]);
+    Object.defineProperty(receiver, 'send', {value() { assert.fail('the member was read again'); }});
+    return at('save', snapshot);
+  };
+  const result = run(receiver, undefined, data, input, other, 7, undefined, 13, fn);
+  assert.ok(result === marker || Array.isArray(result));
+  return {events, result: result === marker ? 'caught marker' : result};
+}
 
 async function observeTransports(run, absent, selected, fault) {
   const marker = {};
@@ -168,6 +223,37 @@ try {
           // the exceptional finalizer, as observed on API12/18 O0/O2 ABC.
           if (name === 'finalized' && fault === 'finally') reference.events.push('finally', 'finally');
           assert.deepEqual(observed, reference, `${label}/${absent}/${selected}/${fault}`);
+          ++checked;
+        }
+      }
+    }
+  }
+  for (const [name, expression] of Object.entries(sharedPrefixes)) {
+    const fixture = `export function run(receiver, Size, data, input, other, selected, value, first, fn) {
+      try { return ${expression}; } catch (error) { return error; }
+    }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(fixture))).run;
+    const input = join(root, name + '.js');
+    writeFileSync(input, fixture);
+    const opts = name === 'sharedDefaults' || name === 'repeatedDefaults' ? [2] : [0, 2];
+    for (const api of [12, 18]) for (const opt of opts) {
+      const label = `${name}-API${api}-O${opt}`;
+      const output = join(root, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const inputState of ['missing', 'nullish', 'present']) for (const otherPresent of [false, true]) {
+        for (const fault of [null, 'member', 'save', 'saved key', 'input value', 'other value', 'items',
+          'length', 'first', 'second', 'flag', 'third', 'third value', 'last', 'nested member',
+          'nested invoke', 'invoke', 'outer invoke']) {
+          assert.deepEqual(observeSharedPrefix(actual, inputState, otherPresent, fault),
+            observeSharedPrefix(expected, inputState, otherPresent, fault),
+            `${label}/${inputState}/${otherPresent}/${fault}`);
           ++checked;
         }
       }
