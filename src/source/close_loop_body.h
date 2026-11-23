@@ -3,6 +3,7 @@
 #include "close_completion.h"
 #include "abcd/analysis/dominators.h"
 namespace abcd::source {
+struct ExceptionForwarding;
 // Borrowed, method-owned indexes. The owner holds their charge and lifetime;
 // verification constructs them again from the original flow.
 struct CloseBodyPort {
@@ -28,6 +29,8 @@ struct CloseBodyIndex {
   // Every node of any certified close copy, sorted. Implementation code of an
   // enclosing close may read a slot this close restores; the source has neither.
   std::span<const analysis::ExceptionNodeId> member_nodes = {};
+  const ExceptionForwarding* forwarding = nullptr;
+  std::span<const analysis::ValueId> canonical = {};
 };
 // One ordinary successor and no language effect, exception, or completion.
 // Register reads and writes remain subject to the caller's transport proof.

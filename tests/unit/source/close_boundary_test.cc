@@ -1,5 +1,7 @@
 #include "../../../src/source/close_boundary.h"
 #include "../../../src/source/close_loop_body.h"
+#include "../../../src/source/exception_forwarding.h"
+#include "../../../src/analysis/value_phi.h"
 #include "analysis/ssa_fixture.h"
 #include <algorithm>
 #include <iostream>
@@ -172,9 +174,119 @@ void MissingExceptionEdge() {
   const auto result=ProveCloseBoundary(body,kProfile,flow,kFrame,{}, {}, {}, {}, {},false);
   Check(std::get<CloseCompletionFailure>(result).kind==CloseCompletionError::kCorrespondence);
 }
+enum class ForwardingHandler { kSame, kSplit, kReplace, kEffect };
+void ForwardingProtection(ForwardingHandler kind, unsigned copies, bool enclosing = false) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  constexpr std::array<std::uint8_t, 2> kThrowBytes{
+      static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)};
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDTRUE)};
+  const abc::CodeOffset original{static_cast<std::uint32_t>(bytes.size())};
+  bytes.insert(bytes.end(), kThrowBytes.begin(), kThrowBytes.end());
+  const abc::CodeOffset handler_pc{static_cast<std::uint32_t>(bytes.size())};
+  bytes.insert(bytes.end(), {byte(Op::kSTA_V8), 0, byte(Op::kPOPLEXENV)});
+  for (unsigned i = 0; i < copies; ++i)
+    bytes.insert(bytes.end(), {byte(Op::kMOV_V8_V8), 1, 0, byte(Op::kMOV_V8_V8), 0, 1});
+  if (kind == ForwardingHandler::kEffect) {
+    bytes.insert(bytes.end(), {byte(Op::kLDA_V8), 0, byte(Op::kCALLARG0_IMM8), 0});
+  }
+  if (kind == ForwardingHandler::kReplace) bytes.push_back(byte(Op::kLDNULL));
+  else bytes.insert(bytes.end(), {byte(Op::kLDA_V8), 0});
+  if (kind == ForwardingHandler::kSplit) {
+    bytes.insert(bytes.end(), {byte(Op::kJEQZ_IMM8), 2 + kThrowBytes.size()});
+    bytes.insert(bytes.end(), kThrowBytes.begin(), kThrowBytes.end());
+  }
+  bytes.insert(bytes.end(), kThrowBytes.begin(), kThrowBytes.end());
+  const auto cleanup_end = static_cast<std::uint32_t>(bytes.size());
+  if (enclosing) bytes.push_back(byte(Op::kRETURN));
+  auto body = test::Body(bytes);
+  abc::TryRegion protected_throw;
+  protected_throw.offset = original;
+  protected_throw.length = kThrowBytes.size();
+  protected_throw.handler_count = 1;
+  body.tries.push_back(protected_throw);
+  abc::CatchHandler handler;
+  handler.offset = handler_pc;
+  handler.length = cleanup_end - handler_pc.value;
+  body.handlers.push_back(handler);
+  if (enclosing) {
+    abc::TryRegion outer = protected_throw;
+    outer.length = cleanup_end - original.value;
+    outer.first_handler = 1;
+    body.tries.push_back(outer);
+    handler.offset = {cleanup_end};
+    handler.length = 1;
+    body.handlers.push_back(handler);
+  }
+
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 3, {}));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, frame.registers));
+  IdfQuota quota(kDefaultSemanticWork);
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+  const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      flow, ssa, {}, quota, {}, PendingExceptionValues::kLanguage));
+  const auto checked = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
+  const PhasedValueInput input{flow, ssa, env, values, checked, frame};
+  const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
+  const auto plan = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+  const auto forwarding = std::get<ExceptionForwarding>(AnalyzeExceptionForwarding(graph));
+  const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+  Check(plan.regions.size() == (enclosing ? 2 : 1) && plan.regions.front().binding);
+  const auto binding = *plan.regions.front().binding;
+  const bool same = kind == ForwardingHandler::kSame || kind == ForwardingHandler::kSplit;
+  const auto route = forwarding.ForCatch(binding, identities.canonical);
+  Check(route.has_value() == same);
+  if (route) {
+    Check(route->destination.has_value() == enclosing);
+    if (enclosing) Check(route->destination->entry == plan.regions[1].binding->block);
+  }
+
+  ExceptionNodeId throwing, previous;
+  for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+    const auto& node = flow.nodes[n];
+    const auto pc = flow.instructions[node.instruction.value].pc;
+    if (pc == original && node.phase == ExceptionPhase::kBefore) throwing = {n};
+    if (pc.value + 1 == original.value && node.phase == ExceptionPhase::kCommit) previous = {n};
+  }
+  const CompletionEdge exit{throwing, 0};
+  Check(flow.nodes[throwing.value].successor_count == 1 &&
+        flow.nodes[throwing.value].successors[0].kind == ExceptionArcKind::kException);
+  const auto original_catch = flow.nodes[throwing.value].successors[0].target;
+  Check(flow.nodes[original_catch.value].phase == ExceptionPhase::kCatch);
+  DerivedClose close{};
+  const CompletionEntry incoming{{previous, 0},
+      {PendingCompletionKind::kThrow, *ssa.Write(previous), CompletionCaller{}}};
+  close.entries.push_back({incoming, previous});
+  close.exits.push_back(exit);
+  CloseCompletionRegion region{};
+  region.members.push_back({throwing, CloseMemberRole::kScalar});
+  const auto relation = std::get<CompletionRelation>(AnalyzeCompletionRelation(
+      body, kProfile, frame.registers, flow, ssa, std::span(&incoming, 1), close.exits));
+  region.outcomes.emplace();
+  for (const auto& leaving : relation.leaving)
+    region.outcomes->leaving.push_back({leaving.entry, leaving.exit, leaving.pending, {}});
+  const CloseBodyIndex index{&flow, {}, {}, nullptr, {}, {}, nullptr,
+      CompletionReplay::kAwaits, {}, &forwarding, identities.canonical};
+  const auto result = ProveCloseBoundary(
+      body, kProfile, flow, frame.registers, plan, {}, close, region, {}, false, &index);
+  const auto& proof = std::get<CloseBoundaryProof>(result);
+  Check(proof.ports.size() == 1 && proof.ports.front().exit == CompletionExit{exit});
+  // An outer ordinary handler still owns its protection independently. The
+  // inner forwarding certificate cannot admit the outer user range.
+  Check(proof.missing.has_value() == (!same || enclosing));
+  if (proof.missing) Check(proof.missing->ownership_gap == CloseOwnershipGap::kUserTry);
+  Check(proof.forwarding_enclosures.size() == (same ? 1 : 0) && proof.enclosures.empty());
+  if (same) Check(proof.forwarding_enclosures.front() == TryId{0});
+}
 }
 int main() {
   MissingExceptionEdge();
+  for (const auto kind : {ForwardingHandler::kSame, ForwardingHandler::kReplace, ForwardingHandler::kEffect})
+    for (const unsigned copies : {0U, 1U, 201U}) ForwardingProtection(kind, copies);
+  ForwardingProtection(ForwardingHandler::kSplit, 1);
+  ForwardingProtection(ForwardingHandler::kSplit, 1, true);
   Case(0,Change::kWrapperTail);Case(0,Change::kWrapperEffect);
   Case(0,Change::kWrapperTail,true);Case(0,Change::kWrapperEffect,true);
   for(const auto change:{Change::kNone,Change::kDeadCopy,Change::kDeadCopyChain,Change::kLiveCopyChain,Change::kLiveOut,Change::kAccLiveOut,Change::kKilled,Change::kExternalEntry,Change::kUserTry,Change::kForgedUserTry,Change::kDropExit})Case(0,change);

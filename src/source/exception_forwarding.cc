@@ -1,4 +1,5 @@
 #include "exception_forwarding.h"
+#include "close_completion.h"
 #include "for_in_quota.h"
 #include "../analysis/value_phi.h"
 #include <algorithm>
@@ -17,16 +18,28 @@ bool ScopePop(const ValueOp& op) {
       op.before_throw == LanguageEffect::kNone;
 }
 }  // namespace
+std::optional<ForwardedException> ExceptionForwarding::ForCatch(
+    CatchBinding binding, std::span<const ValueId> canonical) const {
+  if (binding.block.value >= blocks.size() || binding.value.value >= canonical.size()) return {};
+  const auto& route = blocks[binding.block.value];
+  if (route && route->payload == canonical[binding.value.value]) return route;
+  return {};
+}
 std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
-    const ValueProgram& graph, SemanticBudget budget) {
+    const ValueProgram& graph, SemanticBudget budget, std::span<const ValueId> canonical) {
   detail::ForInQuota quota{budget};
   try {
-    auto indexed = AnalyzeValueIdentities(graph, quota.Remaining());
-    if (const auto* error = std::get_if<ValueSimplifyError>(&indexed))
-      quota.Fail(*error == ValueSimplifyError::kWorkLimit ? ForInError::kWorkLimit :
-          *error == ValueSimplifyError::kResourceLimit ? ForInError::kResourceLimit : ForInError::kIdentity);
-    auto identities = std::get<ValueIdentities>(std::move(indexed));
-    quota.memory.Retain(identities.allocated_bytes); quota.Step(identities.work);
+    std::optional<ValueIdentities> owned;
+    if (canonical.empty()) {
+      auto indexed = AnalyzeValueIdentities(graph, quota.Remaining());
+      if (const auto* error = std::get_if<ValueSimplifyError>(&indexed))
+        quota.Fail(*error == ValueSimplifyError::kWorkLimit ? ForInError::kWorkLimit :
+            *error == ValueSimplifyError::kResourceLimit ? ForInError::kResourceLimit : ForInError::kIdentity);
+      owned.emplace(std::get<ValueIdentities>(std::move(indexed)));
+      quota.memory.Retain(owned->allocated_bytes); quota.Step(owned->work);
+      canonical = owned->canonical;
+    }
+    quota.Require(canonical.size() == graph.values.size(), ForInError::kIdentity);
     const auto count = graph.blocks.size();
     ExceptionForwarding result;
     quota.Reserve(result.blocks, count); result.blocks.resize(count);
@@ -59,10 +72,10 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
           quota.Require(op.use_count == 1 && op.first_use.value < graph.uses.size());
           const auto& use = graph.uses[op.first_use.value];
           const auto* value = std::get_if<ValueId>(&use.operand);
-          if (value && exits[id.value] && use.role == OperandRole::kThrownValue &&
+          if (value && value->value < canonical.size() && exits[id.value] && use.role == OperandRole::kThrownValue &&
               op.exceptional == ExceptionalCompletion::kAlwaysThrow &&
               op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone) {
-            result.blocks[b] = ForwardedException{identities.canonical[value->value], exits[id.value]->handler};
+            result.blocks[b] = ForwardedException{canonical[value->value], exits[id.value]->handler};
             terminal[b] = 1;
           } else possible[b] = 0;
         } else if (!(detail::Inert(op) || ScopePop(op)) || terminal[b]) possible[b] = 0;
@@ -99,18 +112,32 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
 std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     const ValueProgram& g,const ExceptionPlan& plan,std::span<const std::uint8_t> owned,
     std::span<const std::uint8_t> close,SemanticBudget budget,std::span<const std::uint8_t> retained,
-    std::span<const std::uint8_t> entered, std::span<const TryId> loop_bodies) {
+    std::span<const std::uint8_t> entered, std::span<const TryId> loop_bodies,
+    const CloseCompletionSummary* verified_closes) {
   detail::ForInQuota q(budget);
   try {
     q.Require(owned.size()==plan.regions.size() && close.size()==g.blocks.size());
     q.Require(retained.empty() || retained.size()==plan.regions.size());
-    auto analyzed=AnalyzeExceptionForwarding(g,q.Remaining());
-    if(const auto* f=std::get_if<ForInFailure>(&analyzed))return *f;
-    const auto& summary=std::get<ExceptionForwarding>(analyzed);
-    q.memory.Retain(summary.allocated_bytes);q.Step(summary.work);
+    std::pmr::vector<std::uint8_t> allowed_overlap(&q.memory);
+    if (verified_closes && verified_closes->completion_ports) {
+      q.Require(verified_closes->revision==g.revision && verified_closes->cfg_revision==g.cfg_revision);
+      q.Step(plan.regions.size());allowed_overlap.resize(plan.regions.size());
+      for (const auto& region:verified_closes->regions) {
+        q.Step();q.Require(region.boundary && !region.boundary->missing);
+        for (const auto id:region.boundary->forwarding_enclosures) {
+          q.Step();q.Require(id.value<allowed_overlap.size() && !owned[id.value]);
+          allowed_overlap[id.value]=true;
+        }
+      }
+    }
     auto identity=AnalyzeValueIdentities(g,q.Remaining());
     if(const auto* e=std::get_if<ValueSimplifyError>(&identity))q.Fail(*e==ValueSimplifyError::kWorkLimit?ForInError::kWorkLimit:*e==ValueSimplifyError::kResourceLimit?ForInError::kResourceLimit:ForInError::kIdentity);
     const auto& ids=std::get<ValueIdentities>(identity);q.memory.Retain(ids.allocated_bytes);q.Step(ids.work);
+    auto analyzed=AnalyzeExceptionForwarding(g,q.Remaining(),ids.canonical);
+    if(const auto* f=std::get_if<ForInFailure>(&analyzed))return *f;
+    const auto& summary=std::get<ExceptionForwarding>(analyzed);
+    q.memory.Observe(summary.allocated_bytes);
+    q.memory.Retain(summary.blocks.capacity()*sizeof(summary.blocks[0]));q.Step(summary.work);
     ProtocolForwarding out;
     const auto size=[&](auto& v,std::size_t n){q.Reserve(v,n);q.Step(n);v.resize(n);};
     size(out.regions,plan.regions.size());size(out.blocks,g.blocks.size());size(out.operations,g.ops.size());size(out.exits,g.exceptional_exits.size());
@@ -174,15 +201,12 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       q.Step();if(owned[r] || plan.layout.regions[r].inactive)continue;
       const auto& region=plan.regions[r];q.witness.block=region.handler;
       const auto& layout = plan.layout.regions[r];
+      const auto route=region.binding?summary.ForCatch(*region.binding,ids.canonical):std::nullopt;
       if((nested(r) || (disjoint(layout.body) && disjoint(layout.handler))) &&
-          !(region.binding && region.binding->block.value<summary.blocks.size() &&
-          summary.blocks[region.binding->block.value] && region.binding->value.value<ids.canonical.size() &&
-          ids.canonical[region.binding->value.value]==summary.blocks[region.binding->block.value]->payload))continue;
-      q.Require(region.binding,ForInError::kExceptionCorrespondence);
+          !route)continue;
+      q.Require(region.binding && route,ForInError::kExceptionCorrespondence);
       const auto handler=region.binding->block;
-      q.Require(handler.value<summary.blocks.size() && summary.blocks[handler.value],ForInError::kExceptionCorrespondence);
-      const auto f=*summary.blocks[handler.value];
-      q.Require(region.binding->value.value<ids.canonical.size() && ids.canonical[region.binding->value.value]==f.payload,ForInError::kExceptionCorrespondence);
+      const auto& f=*route;
       // The rethrow's original Before point owns the incoming operand of a
       // path-dependent catch slot. Keep that owner until a source projection
       // proves the same state at every incoming exceptional completion.
@@ -196,11 +220,17 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       if(!handlers[handler.value]){handlers[handler.value]=TryId{r};out.blocks[handler.value]=TryId{r};queue.push_back(handler);}
       else q.Require(out.regions[handlers[handler.value]->value]==out.regions[r],ForInError::kExceptionCorrespondence);
     }
-    // Disjointness includes the protected enclosure, not just handler blocks.
-    // Prefix counts over verified instruction identities avoid a region x op scan.
-    for(std::size_t r=0;r<out.regions.size();++r){q.Step();if(!out.regions[r])continue;
-      for(const auto range:{plan.layout.regions[r].body,plan.layout.regions[r].handler})
-        q.Require(disjoint(range),ForInError::kCatchState);}
+    // The forwarder owns its handler only. A verified close may separately
+    // own effects inside its protected range; its physical exits remain in
+    // the completion-port proof. The handler itself must always be disjoint.
+    for(std::size_t r=0;r<out.regions.size();++r) {
+      q.Step();const bool shared=r<allowed_overlap.size() && allowed_overlap[r];
+      if (!out.regions[r] && !shared) continue;
+      q.witness.block=plan.regions[r].handler;
+      const auto& layout=plan.layout.regions[r];
+      q.Require(out.regions[r] && disjoint(layout.handler) &&
+          (shared || disjoint(layout.body)),ForInError::kCatchState);
+    }
     // Walk a shared handler only once. The summary already proved universal
     // termination and inertness; this census proves disjointness and entries.
     for(std::size_t i=0;i<queue.size();++i) {
