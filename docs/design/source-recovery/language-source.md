@@ -238,8 +238,8 @@ cursor 表达式是“某个 spread 的正常结果加固定元素数”，lengt
 n 包含图、uses 和输出前缀元素。资源计费不是实测 RSS 证明。
 
 **D6。** 新增 `ArrayExpr` 和带原始 origin 的 `ArrayElement`（Value / Spread / Elision）。
-当前构造器发射 Value / Spread；不把未证明的空位伪装成 undefined。无 spread 的数组继续
-走旧表示，打印文本不改。spread 在 recovery flow 中有自己的有序、可抛出 action，
+当前构造器发射 Value / Spread，不把未证明的空位伪装成 undefined。未被展开构造
+作为晚求值实参纳入的普通数组沿用原有表示。spread 在 recovery flow 中有自己的有序、可抛出 action，
 不等同于 iterable 子表达式。cursor 计算由验证后的投影消去，并保留零宽来源边界。
 独立 evaluation/tree 检查重算图证明和常量证据，检查输入、精确元素序列、origin、
 原始作用域及 catch；phased 融合不能单独吸收这些初始化成员。
@@ -257,6 +257,11 @@ must-reach 前驱/后继：前一元素提交 → RHS 全部事件 → 本元素
 catch 作用域，recovery flow 保留调用/getter/spread 各自的动作。后续 phased 融合不能
 重新吸收数组成员或已登记的 RHS 边。phased 死拷贝仅在公共 liveness 验证通过后才不算
 独立观察；catch 可见的拷贝不能这样消除。
+
+有展开的数组可包含无展开的内层数组。先建立 fresh allocation 到元素定义的索引，
+再由晚实参工作队列纳入其构造。自身元素写入是初始化成员，其他活用法继续进入
+共享和逃逸普查。内层沿用同一连续 cursor、执行顺序和 catch 验证。孤立的普通数组
+不进入这个构造计划。合成成本在原有排序外增加一次线性索引与遍历，不逐层重查全图。
 
 **本增量边界。** 已有目标、提前逃逸、handler 观察部分数组、独立使用 cursor、
 无法证明的写入/执行次序、错误 cursor 均拒绝。尚不能作为唯一 eager 子树组合的

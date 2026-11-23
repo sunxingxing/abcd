@@ -108,10 +108,12 @@ class Construction {
     ArrayInitializationPlan result{g_.revision, g_.cfg_revision, contract_};
     result.metadata = std::move(storage.metadata);
     result.owners = std::move(storage.owners);
+    Operands(result);
     std::vector<ExecutionAnchor> anchors; b_.Array(anchors, g_.ops.size());
     std::size_t steps = 0, arrays = 0;
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
       b_.Step(); if (arrays_[i]) { ++arrays; anchors[i] = ExecutionAnchor::kRequired; }
+      if (result.owners[i] && !arrays_[result.owners[i]->value]) result.owners[i].reset();
       if (result.owners[i]) { ++steps; anchors[i] = ExecutionAnchor::kRequired; }
     }
     // Within one array, each successful definition must dominate the next.
@@ -187,7 +189,6 @@ class Construction {
       }
       finals_[i] = previous;
     }
-    Operands(result);
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
       b_.Step();
       if (result.nested[i] || guard_reads_[i]) anchors[i] = ExecutionAnchor::kRequired;
@@ -296,8 +297,8 @@ class Construction {
     b_.Array(result.owners, g_.ops.size());
     b_.Array(arrays_, g_.ops.size()); b_.Array(cursor_owners_, g_.values.size());
     b_.Array(cursors_, g_.values.size()); b_.Array(finals_, g_.ops.size());
-    // Identify only arrays that actually contain spread. Ordinary literals keep
-    // their existing plan and exact spelling. No sample/profile dispatch here.
+    // Seed the projection at spreads. Other arrays are included only when an
+    // enclosing literal owns their late evaluation and storage.
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
       b_.Step(); const auto& op = g_.ops[i];
       if (op.life != ValueLife::kLive || !std::holds_alternative<ValueArraySpread>(op.operation)) continue;
@@ -316,7 +317,7 @@ class Construction {
       const bool length = Length(id);
       if (spread || indexed || computed || length) {
         const auto owner = Allocation(Input(op, 0));
-        if (owner && arrays_[owner->value]) {
+        if (owner && (arrays_[owner->value] || indexed || computed)) {
           result.owners[i] = *owner;
           if (spread || length) {
             Require(op.result.has_value(), Error::kDefinition);
@@ -480,15 +481,33 @@ class Construction {
       }
       Require(count < pending.size(), Error::kOperand); pending[count++] = id;
     };
-    for (std::size_t i = 0; i < g_.ops.size(); ++i) {
-      b_.Step(); if (!plan.owners[i]) continue;
+    const auto own_definition = [&](std::size_t i) {
       const auto& op = g_.ops[i];
       if (std::holds_alternative<ValueArraySpread>(op.operation)) own({op.first_use.value + 2}, *plan.owners[i]);
       else if (std::holds_alternative<ValueIndexedWrite>(op.operation)) own({op.first_use.value + 1}, *plan.owners[i]);
       else if (std::holds_alternative<ValueComputedOwnWrite>(op.operation)) own({op.first_use.value + 2}, *plan.owners[i]);
+    };
+    // Index candidates once. A late array adopted by an eager operand brings
+    // its own definitions along, before the shared-use census. Its definitions
+    // still have to pass the same cursor, escape, effect and catch proofs.
+    std::vector<std::optional<OpId>> writes, next;
+    for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
+      b_.Step(); if (!plan.owners[i]) continue;
+      const auto owner = *plan.owners[i];
+      if (arrays_[owner.value]) { own_definition(i); continue; }
+      if (writes.empty()) {
+        b_.Array(writes, g_.ops.size()); b_.Array(next, g_.ops.size());
+      }
+      next[i] = writes[owner.value]; writes[owner.value] = OpId{i};
     }
     for (std::size_t at = 0; at < count; ++at) {
       b_.Step(); const auto id = pending[at]; const auto& op = g_.ops[id.value];
+      if (!writes.empty() && writes[id.value]) {
+        arrays_[id.value] = 1;
+        for (auto write = writes[id.value]; write; write = next[write->value]) {
+          b_.Step(); own_definition(write->value);
+        }
+      }
       const auto shape = *DescribeEvaluation(op.operation);
       for (std::uint32_t n = 0; n < op.use_count; ++n) {
         const UseId use{op.first_use.value + n}; b_.Step();
