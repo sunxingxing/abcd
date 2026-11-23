@@ -1,11 +1,87 @@
 #include "function_file.h"
 #include "abcd/analysis/transparent_rethrow.h"
 
+#include <algorithm>
+#include <bit>
 #include <new>
 #include <stdexcept>
 #include "abcd/abc/call_type.h"
+#include "tree_checks.h"
 
 namespace abcd::source {
+namespace {
+// The normal reaching-cell proof needs an acyclic activation order. When
+// input verification found a cycle and a super operand actually depends on
+// local cell state, the phase proof owns the receiver's reaching values and
+// the initialization transition. This query grants no operand or guard proof.
+bool NeedsReceiverPhase(const FunctionInput& input, analysis::SemanticBudget budget) {
+  using namespace analysis;
+  const auto& locals = input.Proof().locals;
+  if (locals.cells.empty() || !locals.site_order.empty()) return false;
+
+  const auto& method = input.Input();
+  TreeCheckBudget checked(budget);
+  bool explicit_super = false;
+  for (const auto& instruction : method.instructions) {
+    checked.Step();
+    if (std::holds_alternative<SuperForward>(instruction.operation)) return false;
+    explicit_super |= std::holds_alternative<SuperRange>(instruction.operation) ||
+                      std::holds_alternative<SuperSpread>(instruction.operation);
+  }
+  if (!explicit_super) return false;
+
+  std::vector<std::uint8_t> seen;
+  std::vector<SsaValueId> pending;
+  checked.Array(seen, method.ssa.Values().size());
+  checked.Admit(seen.size(), sizeof(SsaValueId));
+  pending.reserve(seen.size());
+  checked.Admit(pending.capacity() - seen.size(), sizeof(SsaValueId));
+  const auto visit = [&](SsaValueId value) {
+    checked.Step();
+    if (seen[value.value]) return;
+    seen[value.value] = true;
+    pending.push_back(value);
+  };
+  for (const auto& read : method.ssa.AllReads()) {
+    checked.Step();
+    const auto& op = method.instructions[read.instruction.value].operation;
+    const auto* guard = std::get_if<SuperCheck>(&op);
+    if ((guard && guard->kind != SuperCheckKind::kNoop) ||
+        (std::holds_alternative<SuperSpread>(op) && read.ordinal == 0))
+      visit(read.value);
+  }
+  const auto read_lookup = std::bit_width(method.ssa.AllReads().size()) + 1;
+  const auto phi_lookup = std::bit_width(method.ssa.AllInputs().size()) + 1;
+  for (std::size_t i = 0; i < pending.size(); ++i) {
+    checked.Step();
+    const auto value = pending[i];
+    const auto& origin = method.ssa.Values()[value.value].origin;
+    if (std::holds_alternative<PhiValue>(origin)) {
+      checked.Step(phi_lookup);
+      for (const auto& edge : method.ssa.Inputs(value)) visit(edge.value);
+    } else if (const auto* defined = std::get_if<InstructionValue>(&origin)) {
+      const auto site = defined->instruction;
+      const auto& op = method.instructions[site.value].operation;
+      if (std::holds_alternative<LexicalLoad>(op)) {
+        checked.Step(std::bit_width(locals.accesses.size()) + 1);
+        const auto access = std::lower_bound(locals.accesses.begin(), locals.accesses.end(), site,
+            [](const auto& item, InstructionId id) { return item.instruction < id; });
+        if (access != locals.accesses.end() && access->instruction == site &&
+            access->kind == LocalAccessKind::kLoad) return true;
+      }
+      const auto* assignment = std::get_if<ScalarAssignment>(&op);
+      const auto* operand = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
+      if (operand && (std::holds_alternative<Accumulator>(*operand) ||
+                      std::holds_alternative<abc::RegisterId>(*operand))) {
+        checked.Step(read_lookup);
+        for (const auto& read : method.ssa.Reads(site)) visit(read.value);
+      }
+    }
+  }
+  return false;
+}
+}  // namespace
+
 std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     abc::MethodPosition position, RouteInputIdentity identity, InputCaptureMode mode,
@@ -82,6 +158,9 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     }
     auto input = std::get<FunctionInput>(std::move(proven));
     admit(input.AllocatedBytes(), 1);
+    if (body_mode == FunctionBodyMode::kSelectReceiverPhase &&
+        NeedsReceiverPhase(input, {bytes, budget.work}))
+      return FunctionFileFailure{Error::kPhasedReceiver};
     auto prepared = BuildFunctionValues(input, body, frame, {bytes, budget.work});
     if (const auto* error = std::get_if<FunctionValueFailure>(&prepared)) return FunctionFileFailure{*error};
     auto values = std::get<FunctionValues>(std::move(prepared));
@@ -105,6 +184,10 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     if (file.CheckUnchanged()) throw Error::kChanged;
     return FileFunction{std::move(body), frame, std::move(input), std::move(values),
         budget.bytes - bytes, std::move(module_reads), {}, std::move(cleanup)};
+  } catch (TreeStructureError error) {
+    return FunctionFileFailure{error == TreeStructureError::kWorkLimit
+        ? FunctionInputFailure{FunctionInputError::kWorkLimit}
+        : FunctionInputFailure{FunctionInputError::kResourceLimit}};
   } catch (Error error) { return FunctionFileFailure{error};
   } catch (const std::bad_alloc&) { return FunctionFileFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FunctionFileFailure{Error::kResourceLimit}; }

@@ -27,11 +27,13 @@ struct FileFunction {
   // It grants no source publication or initialized outer capture.
   std::vector<std::shared_ptr<ClassSelfDeferred>> class_self;
 };
-enum class FunctionFileError : std::uint8_t { kIdentity, kMethod, kChanged, kResourceLimit };
+enum class FunctionFileError : std::uint8_t {
+  kIdentity, kMethod, kChanged, kResourceLimit, kPhasedReceiver
+};
 using FunctionFileFailure = std::variant<FunctionFileError, abc::BodyFailure,
     abc::MetadataError, abc::FrameError, FunctionInputFailure, FunctionValueFailure,
     ModuleReadFailure, CleanupFailure, InstanceInitializationError>;
-enum class FunctionBodyMode : std::uint8_t { kOriginal, kCleanupEntry };
+enum class FunctionBodyMode : std::uint8_t { kOriginal, kCleanupEntry, kSelectReceiverPhase };
 // Same unchanged file/header/index/identity, with a validated method position.
 // Reads the ABI and body itself and retains original input alongside working
 // values for creation/capture binding. No sidecars, receipts or source claims.

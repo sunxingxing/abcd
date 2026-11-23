@@ -71,6 +71,7 @@ captured_spread_operands (array and call spreads of captured, initialized bindin
 retained_parameter_defaults (defaults whose tests stay in the body, with `length` kept by the signature).
 Each manifest records the exact compiler command and hashes."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -80,7 +81,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
-BUILD = ROOT / 'build/regression'
+BUILD = Path(os.environ.get('ABCD_ISA_BUILD', ROOT / 'build/regression'))
 SUITES = {'cell_assignment_values': 'cell_assignment_values.mjs',
           'shared_call_arguments': 'shared_call_arguments.mjs',
           'call_literal_arms': 'call_literal_arms.mjs',
@@ -432,9 +433,15 @@ class CompiledSources(unittest.TestCase):
       emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
       subprocess.run(['node',ROOT/'tests/integration/static_scope_boundary.mjs',source,emitted],check=True,capture_output=True)
 
+ def test_cyclic_derived_receivers(self):
+  self.check_sources({'cyclic_derived_receivers': 'cyclic_derived_receivers.mjs'})
+
  def test_sources(self):
+  self.check_sources(SUITES)
+
+ def check_sources(self, suites):
   with tempfile.TemporaryDirectory() as temporary:
-   for suite, harness_name in SUITES.items():
+   for suite, harness_name in suites.items():
     manifest = json.loads((ROOT / 'tests/fixtures/isa' / suite / 'manifest.json').read_text())
     harness = ROOT / 'tests/integration' / harness_name
     for i, fixture in enumerate(manifest['fixtures']):
