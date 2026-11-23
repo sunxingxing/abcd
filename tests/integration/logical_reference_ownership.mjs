@@ -18,6 +18,18 @@ const variants = {
     target.emit(state.first?.head, state.table?.[key]?.selected?.code || '0', key);
     return target.emit(state.last?.label, state.table?.[key]?.selected?.id || '1');`,
   nestedCall: `return target.emit(state.first?.head, select(state.table?.[key]?.selected?.code || '0'), key);`,
+  stagedField: `return target.emit({handler: () => state}, {
+    leading: select('leading'), nested: {value: state.index.get(state.lookupKey || key)?.mark || select('fallback')}
+  });`,
+  stagedNullish: `return target.emit({handler: () => state}, {
+    leading: select('leading'), value: state.index.get(state.lookupKey ?? key)?.mark ?? select('fallback')
+  });`,
+  stagedObserved: `
+    const selected = state.index.get(state.lookupKey || key);
+    select(selected);
+    return target.emit({handler: () => state}, {
+      leading: select('leading'), nested: {value: selected?.mark || select('fallback')}
+    });`,
   phasedPrefix: `
     try {
       return target.emit('prefix:' + select('left') + state.table?.[key]?.selected?.code);
@@ -47,6 +59,12 @@ function observe(send, shape, code, fault) {
   const row = {get selected() { return at('selected', shape === 'no selected' ? null : selected); }};
   const table = {get entry() { return at('entry', shape === 'no row' ? null : row); }};
   const first = {get head() { return at('head', 'head'); }};
+  const index = {get get() {
+    return at('lookup getter', function (value) {
+      events.push(['lookup', this === index, value === key]);
+      return at('lookup call', shape === 'no row' ? null : {get mark() { return at('mark', code); }});
+    });
+  }};
   const state = {
     get first() {
       if (fault === 'replace chain') Object.defineProperty(target, 'emit', {value: () => at('replacement emit')});
@@ -54,9 +72,15 @@ function observe(send, shape, code, fault) {
     },
     get table() { return at('table', shape === 'no table' ? null : table); },
     get last() { return at('last', {get label() { return at('label', 'last'); }}); },
+    get index() { return at('index', index); },
+    get lookupKey() {
+      if (fault === 'replace lookup') Object.defineProperty(index, 'get', {value: () => at('replacement lookup')});
+      return at('lookup key', shape === 'all present' ? 'present' : null);
+    },
   };
   const describe = value => {
     if (value === key) return '<key>';
+    if (typeof value?.handler === 'function') return ['handler', value.handler() === state];
     const receiver = receivers.indexOf(value);
     return receiver < 0 ? value : ['receiver', receiver];
   };
@@ -104,10 +128,12 @@ try {
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${name}-O${optimization} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).send;
+      const faults = name.startsWith('staged') ? [null, 'emit', 'select', 'replace', 'index', 'lookup getter',
+        'lookup key', 'lookup call', 'replace lookup', 'mark', 'call'] : [null, 'emit', 'head', 'key', 'entry', 'code', 'select', 'label', 'call', 'replace',
+        'add getter 0', 'add call 0', 'add getter 1', 'add call 1', 'add getter 2', 'add call 2', 'replace chain'];
       for (const shape of ['all present', 'no first', 'no table', 'no row', 'no selected'])
         for (const code of [undefined, null, false, 0, '', 'ok'])
-          for (const fault of [null, 'emit', 'head', 'key', 'entry', 'code', 'select', 'label', 'call', 'replace',
-            'add getter 0', 'add call 0', 'add getter 1', 'add call 1', 'add getter 2', 'add call 2', 'replace chain']) {
+          for (const fault of faults) {
             assert.deepEqual(observe(actual, shape, code, fault), observe(expected, shape, code, fault),
               `${name}/O${optimization}/${shape}/${String(code)}/${fault}`);
             cases++;
