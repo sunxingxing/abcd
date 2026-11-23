@@ -292,7 +292,22 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         step(*declarations);
       }
     }
-    const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work}, retained_order);
+    const auto for_of_uses = plan.for_of ? std::span<const ForOfUseDisposition>(plan.for_of->uses) :
+        std::span<const ForOfUseDisposition>{};
+    std::optional<VerifiedPhiCopies> verified_phis;
+    if (plan.phis) {
+      const auto kind = flow == EvaluationFlow::kNormal ? PhiFlow::kNormal : PhiFlow::kPhased;
+      const auto checked = VerifiedPhiCopies::Check(graph, *plan.phis, kind, {bytes, work}, for_of_uses);
+      if (const auto* error = std::get_if<PhiCopyError>(&checked)) {
+        if (*error == PhiCopyError::kResourceLimit) return Error::kResourceLimit;
+        if (*error == PhiCopyError::kWorkLimit) return Error::kWorkLimit;
+        return Error::kLivePhi;
+      }
+      verified_phis = std::get<VerifiedPhiCopies>(checked);
+      step(verified_phis->Work());
+    }
+    const auto* checked_phis = verified_phis ? &*verified_phis : nullptr;
+    const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work}, retained_order, checked_phis);
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
     step(std::get<std::uint64_t>(aliases));
     const auto order_bytes = dominators.nodes.capacity() * sizeof(analysis::DominatorNode);
@@ -406,23 +421,14 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     Require(has_phi == plan.phis.has_value(), Error::kLivePhi);
     Require(plan.exceptions.has_value() == (flow == EvaluationFlow::kPhased && has_phi), Error::kLivePhi);
-    if (plan.phis) {
-      const auto checked = flow == EvaluationFlow::kNormal ? VerifyPhiCopies(graph, *plan.phis, {bytes, work})
-          : VerifyPhasedPhiCopies(graph, *plan.phis, {bytes, work}, plan.for_of ? std::span<const ForOfUseDisposition>(plan.for_of->uses) : std::span<const ForOfUseDisposition>{});
-      if (const auto* error = std::get_if<PhiCopyError>(&checked)) {
-        if (*error == PhiCopyError::kResourceLimit) return Error::kResourceLimit;
-        if (*error == PhiCopyError::kWorkLimit) return Error::kWorkLimit;
-        return Error::kLivePhi;
-      }
-      step(std::get<std::uint64_t>(checked));
-    }
     if (plan.exceptions) {
       auto projection=ExceptionCopyProjection::kOriginal;
       if(for_of)for(const auto& region:for_of->ownership.Summary().regions)
         for(const auto& range:region.boundary->protected_ranges) {
           step();projection=ExceptionCopyProjection::kForOfClose;
         }
-      const auto checked = VerifyExceptionCopies(graph, *plan.phis, *plan.exceptions, {bytes, work},plan.for_of ? std::span<const ForOfUseDisposition>(plan.for_of->uses) : std::span<const ForOfUseDisposition>{},projection);
+      const auto checked = VerifyExceptionCopies(graph, *plan.phis, *plan.exceptions, {bytes, work},
+          for_of_uses, projection, checked_phis);
       if (const auto* error = std::get_if<ExceptionCopyError>(&checked)) {
         if (*error == ExceptionCopyError::kResourceLimit) return Error::kResourceLimit;
         if (*error == ExceptionCopyError::kWorkLimit) return Error::kWorkLimit;

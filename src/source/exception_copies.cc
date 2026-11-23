@@ -14,15 +14,19 @@ Error CopyFailure(CopyError error) {
   if (error == CopyError::kResourceLimit) return Error::kResourceLimit;
   return Error::kPhi;
 }
-void CheckCopies(const ValueProgram& graph, const PhiCopies& copies, CopyBudget& budget, std::span<const ForOfUseDisposition> for_of) {
+VerifiedPhiCopies CheckCopies(const ValueProgram& graph, const PhiCopies& copies,
+    CopyBudget& budget, std::span<const ForOfUseDisposition> for_of) {
   Require(graph.values.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-  const auto checked = VerifyPhasedPhiCopies(graph, copies, budget.Remaining(),for_of);
+  const auto checked = VerifiedPhiCopies::Check(graph, copies, PhiFlow::kPhased,
+      budget.Remaining(), for_of);
   if (const auto* error = std::get_if<PhiCopyError>(&checked)) {
     if (*error == PhiCopyError::kWorkLimit) throw Error::kWorkLimit;
     if (*error == PhiCopyError::kResourceLimit) throw Error::kResourceLimit;
     throw Error::kPhi;
   }
-  budget.Step(std::get<std::uint64_t>(checked));
+  const auto& verified = std::get<VerifiedPhiCopies>(checked);
+  budget.Step(verified.Work());
+  return verified;
 }
 std::vector<std::uint8_t> ProtocolPhis(const ValueProgram& graph,
     std::span<const ForOfUseDisposition> for_of, CopyBudget& budget) {
@@ -85,7 +89,7 @@ std::variant<ExceptionCopies, ExceptionCopyError> BuildExceptionCopies(
     ExceptionCopyProjection projection) {
   try {
     CopyBudget budget(allowance);
-    CheckCopies(graph, copies, budget,for_of);
+    const auto verified = CheckCopies(graph, copies, budget, for_of);
     const auto protocol=SlotlessPhis(graph,copies,for_of,projection,budget);
     ExceptionCopies plan{graph.revision, graph.cfg_revision};
     plan.projection=projection;
@@ -128,7 +132,8 @@ std::variant<ExceptionCopies, ExceptionCopyError> BuildExceptionCopies(
         plan.staging[i] = slot;
       }
     }
-    const auto checked = VerifyExceptionCopies(graph, copies, plan, budget.Remaining(),for_of,projection);
+    const auto checked = VerifyExceptionCopies(graph, copies, plan, budget.Remaining(),
+        for_of, projection, &verified);
     if (const auto* error = std::get_if<Error>(&checked)) return *error;
     budget.Step(std::get<std::uint64_t>(checked));
     plan.allocated_bytes = sizeof(plan) + plan.placements.capacity() * sizeof(CopyPlacement) +
@@ -144,12 +149,14 @@ std::variant<ExceptionCopies, ExceptionCopyError> BuildExceptionCopies(
 std::variant<std::uint64_t, ExceptionCopyError> VerifyExceptionCopies(
     const ValueProgram& graph, const PhiCopies& copies, const ExceptionCopies& plan,
     SemanticBudget allowance, std::span<const ForOfUseDisposition> for_of,
-    ExceptionCopyProjection projection) {
+    ExceptionCopyProjection projection, const VerifiedPhiCopies* verified) {
   try {
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(plan.projection==projection,Error::kPlacement);
     CopyBudget budget(allowance);
-    CheckCopies(graph, copies, budget,for_of);
+    if (verified) {
+      Require(verified->Matches(graph, copies, PhiFlow::kPhased, for_of), Error::kPhi);
+    } else CheckCopies(graph, copies, budget, for_of);
     const auto protocol=SlotlessPhis(graph,copies,for_of,projection,budget);
     Require(plan.placements.size() == copies.bundles.size(), Error::kPlacement);
     Require(plan.staging.size() == copies.copies.size(), Error::kSlot);

@@ -829,6 +829,97 @@ void ProjectedLoopCopies() {
   test::Check(cycles==1);
   test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph,source))==PhiCopyError::kInput);
 }
+void CatchCarriesCurrentLoopValue() {
+  using enum abc::Opcode;
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  for (const auto padding : {0U, 200U, 201U, 402U}) for (const bool changed : {false, true}) {
+    std::vector<std::uint8_t> bytes;
+    const auto pc = [&] { return static_cast<std::uint32_t>(bytes.size()); };
+    const auto op = [&](abc::Opcode code, std::initializer_list<std::uint8_t> operands = {}) {
+      bytes.push_back(static_cast<std::uint8_t>(code));
+      bytes.insert(bytes.end(), operands);
+    };
+    op(kMOV_V8_V8, {0, 5});
+    for (unsigned i = 0; i < padding; ++i) op(kNOP);
+    const auto header = pc();
+    op(kLDA_V8, {7});
+    const auto branch = pc();
+    op(kJEQZ_IMM8, {0});
+    const auto first = pc();
+    op(kLDA_V8, {8});
+    op(kCALLARG0_IMM8, {0});
+    op(kMOV_V8_V8, {1, static_cast<std::uint8_t>(changed ? 6 : 0)});
+    op(kMOV_V8_V8, {0, 1});
+    op(kLDA_V8, {8});
+    op(kCALLARG0_IMM8, {0});
+    const auto last = pc();
+    op(kMOV_V8_V8, {0, 6});
+    op(kJMP_IMM8, {static_cast<std::uint8_t>(header - pc())});
+    const auto catch_at = pc();
+    op(kMOV_V8_V8, {1, 0});
+    op(kJMP_IMM8, {static_cast<std::uint8_t>(header - pc())});
+    const auto exit = pc();
+    op(kLDA_V8, {0});
+    op(kRETURN);
+    bytes[branch + 1] = static_cast<std::uint8_t>(exit - branch);
+    auto body = test::Body(bytes);
+    abc::TryRegion region;
+    region.offset = {first}; region.length = last - first; region.handler_count = 1;
+    body.tries.push_back(region);
+    abc::CatchHandler handler;
+    handler.offset = {catch_at}; handler.length = exit - catch_at;
+    body.handlers.push_back(handler);
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 7, {}));
+    const auto flow = std::get<ExceptionFlow>(
+        BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame));
+    IdfQuota work{kDefaultSemanticWork};
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
+    std::vector<EntryValueFact> entries;
+    for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
+      const auto& value = ssa.Values()[i];
+      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+      if (std::holds_alternative<MethodEntry>(value.origin) && reg && reg->value >= frame.locals)
+        entries.push_back({{i}, ValueKinds::Language()});
+    }
+    const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
+        work, {}, PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage));
+    const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
+    const auto graph = std::get<ValueProgram>(ImportPhasedValues({flow, ssa, env, values, proof, frame}));
+    std::optional<ValueId> header_value, catch_value;
+    for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
+      const auto& value = ssa.Values()[i];
+      const auto* phi = std::get_if<PhiValue>(&value.origin);
+      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+      if (!phi || !reg || reg->value != 0) continue;
+      const auto& node = flow.nodes[phi->block.value];
+      if (node.phase == ExceptionPhase::kCatch) catch_value = graph.input.values[i];
+      else if (flow.instructions[node.instruction.value].pc.value == header) header_value = graph.input.values[i];
+    }
+    test::Check(header_value && catch_value);
+    const std::vector<ForOfUseDisposition> native(graph.uses.size());
+    const auto copies = std::get<PhiCopies>(
+        BuildPhasedPhiCopies(graph, {}, PhiDomain::kLanguage, nullptr, native));
+    test::Check(copies.IdentityRoot(*catch_value) == (changed ? std::nullopt : header_value));
+    const auto staged = std::get<ExceptionCopies>(BuildExceptionCopies(graph, copies, {}, native));
+    test::Check(std::any_of(staged.slots.begin(), staged.slots.end(), [&](const auto& slot) {
+      return slot.destination == *catch_value;
+    }) == changed);
+    const auto checked = std::get<VerifiedPhiCopies>(
+        VerifiedPhiCopies::Check(graph, copies, PhiFlow::kPhased, {}, native));
+    const auto independent = std::get<std::uint64_t>(VerifyExceptionCopies(graph, copies, staged, {}, native));
+    const auto reused = std::get<std::uint64_t>(VerifyExceptionCopies(graph, copies, staged,
+        {}, native, ExceptionCopyProjection::kOriginal, &checked));
+    test::Check(independent == checked.Work() + reused);
+    auto forged = copies;
+    if (forged.identity_roots.empty()) forged.identity_roots.resize(graph.values.size());
+    forged.identity_roots[catch_value->value] = changed ? header_value : std::nullopt;
+    test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph, forged, {}, native)) ==
+        PhiCopyError::kInput);
+    test::Check(std::get<ExceptionCopyError>(VerifyExceptionCopies(graph, forged, staged,
+        {}, native, ExceptionCopyProjection::kOriginal, &checked)) == ExceptionCopyError::kPhi);
+  }
+}
 }  // namespace
 int main(int argc, char** argv) {
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
@@ -844,6 +935,7 @@ int main(int argc, char** argv) {
   }
   MixedPlacements();
   ProjectedLoopCopies();
+  CatchCarriesCurrentLoopValue();
   NativePhiAliasActivation();
   NativePhiAliasChain(3, true, true);
   std::uint64_t previous_activation = 0;
