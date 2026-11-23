@@ -18692,3 +18692,27 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `CardCubeComponent` 和 4,325 的 `LiveTabTopWindowComp`。本批证据位于
   `build/review/card-content-back.eWZHpU/` 的 `prefix/comparison.json`、
   `native.log`、`fixture-oracle.log` 和 `real-oracle.log`。全包和设备验收待完成。
+
+## 迭代器关闭后的外层循环退出（2026-11-24，Codex）
+
+- 第 4,280 条 `CardCubeComponent` 完整导出。方法 7274157 的耗尽边到 PC 640，
+  提前退出先运行迭代器关闭，再与外层循环的普通退出在 PC 846 汇合。PC 851
+  的分支属于普通控制流。现在保留实际原始边，以独立的外层退出见证共享落点，
+  由普通循环控制验证实际 `break` 目标。关闭后须执行的复制与恢复跳转仍分别验证。
+- 共用关闭链索引核对直接和嵌套迭代器的源 `break`，每个共享落点的入边只索引
+  一次。同一方法中 100 个提前退出臂可完整导出。200、201 和 400 个臂触发
+  现有方法超时，800 个臂触发方法内存限制。用户 `finally` 中含副作用的
+  继续路径仍需要独立的清理证明。
+- API 12 beta3 / 18 O0/O2 的 5 种走法覆盖 `while`、`do…while`、跨多层
+  普通循环、嵌套迭代器和带 `switch` 的结果复制。每个编译配置 1,440 组
+  行为对照通过，去掉标签的变体均被区分。另有传统 `for` 和内部 `catch`
+  各四份定向样例完整导出。真实方法通过 810 组带桩对照和源码语法检查。
+  5 处标识符导出别名换用等价拼写后，验证副本通过两版 SDK 的 O0/O2 编译。
+- 18 项定向 CTest 通过。并行批次中的整组真实记录验证触发测试进程的 60 秒
+  墙钟上限，单独复跑在 8.55 秒通过。62 项固定编译测试只有基线同样的
+  三个失败子用例。前 4,400 条为 4,390 完整、1 拒绝、9 仅结构。13,167 份
+  既有源码和位置表逐字节一致，最大分段 RSS 为 238,551,040 字节。
+- 下一条为第 4,325 条 `LiveTabTopWindowComp`。证据见
+  `build/review/card-cube-exit.xhwFCu/` 的 `prefix-index/comparison.json`、
+  `final-tests.log`、`prefix-test-repeat.log`、`compiled-bound.log` 和
+  `real-oracle.log`。全包和设备验收待完成。

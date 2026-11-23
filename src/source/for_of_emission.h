@@ -31,6 +31,9 @@ struct ForOfEmissionClose {
   // Verified projected jump for an inline Ark close, even when its syntax
   // origin is a try wrapper and no exit copies are needed.
   std::optional<ControlId> transfer;
+  // A terminal break through an ordinary enclosing loop. Its verified
+  // transfer remains relevant when there are no staged exit copies.
+  std::optional<LoopId> enclosing_break;
   bool operator==(const ForOfEmissionClose&) const = default;
 };
 struct ForOfThrowRoute {

@@ -1236,9 +1236,25 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     if(const auto* v=std::get_if<SsaValueId>(&unit->pending.payload)){q.Require(v->value<g.input.values.size());payload=g.input.values[v->value];}
     else if(unit->pending.kind==PendingCompletionKind::kReturn && std::holds_alternative<std::monostate>(unit->pending.payload))payload=ForOfUndefined{};
     out.closes[n]=ForOfEmissionClose{unit->protocol,unit->entry,unit->pending,first,count-first,*edge,payload};
+    auto& close=*out.closes[n];
+    if (unit->pending.kind==PendingCompletionKind::kBreak &&
+        unit->pending.target!=CompletionTarget{source.ownership.Summary().iterations[unit->protocol.value].exit}) {
+      const auto transfer=close_transfers.Find(out,{n},close);
+      if (transfer && transfer->value!=n) {
+        const auto& jump=std::get<LoopTransfer>(control.skeleton.nodes[transfer->value].synthetic);
+        const auto destination=control.skeleton.loops[jump.loop.value].exit;
+        if (jump.kind==LoopTransferKind::kBreak && !out.wrappers[jump.loop.value] &&
+            destination && destination->value<control.units.size()) {
+          const auto* phase=std::get_if<PhaseControlUnit>(&control.units[destination->value]);
+          if (phase && unit->pending.target==CompletionTarget{g.phases[phase->block.value].input}) {
+            close.transfer=transfer;
+            close.enclosing_break=jump.loop;
+          }
+        }
+      }
+    }
     if (plan.identity.loops[unit->protocol.value].advance_callee &&
         (unit->pending.kind==PendingCompletionKind::kBreak || unit->pending.kind==PendingCompletionKind::kContinue)) {
-      auto& close=*out.closes[n];
       close.transfer=close_transfers.Find(out,ControlId{n},close);
       q.Require(close.transfer);
     }

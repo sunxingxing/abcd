@@ -43,16 +43,19 @@ void Close(const RecoveryFlow& f,const FlowIterationClose& c,TreeCheckBudget& b)
   }
   for(const auto p:{c.read,c.call})Need(!f.events[p.value].expression&&f.events[p.value].effects&&f.events[p.value].effects->exceptional==ExceptionalCompletion::kMayThrow&&f.events[p.value].effect==ExpressionEvaluation::kRequired);
 }
-void BindArkCloseActions(const FunctionTree& tree,const OriginalIterations& original,
+void BindCloseActions(const FunctionTree& tree,const OriginalIterations& original,
     const RecoveryFlow& flow,std::span<const std::optional<std::uint32_t>> entries,
     std::pmr::vector<std::optional<std::uint32_t>>& bound,RecoveryScratch& scratch,TreeCheckBudget& budget) {
   const auto size=flow.iteration_closes.size();
   using Index=std::optional<std::uint32_t>;
   std::pmr::vector<Index> first_query(size,{},&scratch),next_query(bound.size(),{},&scratch);
+  auto enclosing=original.enclosing_breaks.begin();
   for(std::uint32_t unit=0;unit<bound.size();++unit) {
     budget.Step();
     const auto& close=original.view.closes[unit];
-    if(!close || !original.loops[close->protocol.value].advance_callee)continue;
+    const bool outward=enclosing!=original.enclosing_breaks.end() && enclosing->close.value==unit;
+    if(outward)++enclosing;
+    if(!close || (!outward && !original.loops[close->protocol.value].advance_callee))continue;
     const auto loop=original.statements[close->protocol.value];
     if(close->pending.kind==PendingCompletionKind::kThrow) {
       bound[unit]=flow.iterations[loop.value]->throw_close;
@@ -71,6 +74,7 @@ void BindArkCloseActions(const FunctionTree& tree,const OriginalIterations& orig
     next_query[unit]=first_query[head];
     first_query[head]=unit;
   }
+  Need(enclosing==original.enclosing_breaks.end());
 
   // The next close is an outer ancestor of the current one. Visit the
   // reverse forest once to resolve all action/loop queries, including tails
@@ -245,9 +249,64 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   }
   for(std::uint32_t s=0;s<f.iterations.size();++s){budget.Step();Need(!f.iterations[s]||claimed[s]);}
   Need(native.events.ports==native.view.ports);
+  struct CloseTail {FlowPoint target;StmtId loop;std::uint32_t close;};
+  std::pmr::vector<std::optional<CloseTail>> tails(f.iteration_closes.size(),{},&scratch);
+  std::pmr::vector<std::uint8_t> tail_state(tails.size(),0,&scratch);
+  std::pmr::vector<std::uint32_t> tail_path(&scratch);
+  if(certificate || !native.enclosing_breaks.empty())for(std::uint32_t start=0;start<tails.size();++start) {
+    if(tails[start])continue;auto current=start;tail_path.clear();
+    for(;;) {
+      budget.Step();Need(current<tails.size() && tail_state[current]!=1);
+      if(tails[current])break;
+      tail_state[current]=1;tail_path.push_back(current);const auto& close=f.iteration_closes[current];
+      const auto next=close.target.value<close_entries.size()?close_entries[close.target.value]:std::nullopt;
+      if(!next){tails[current]=CloseTail{close.target,close.loop,current};break;}
+      Need(f.iteration_closes[*next].pending==close.pending);current=*next;
+    }
+    for(auto i=tail_path.size();i!=0;--i) {
+      budget.Step();const auto at=tail_path[i-1];if(!tails[at]) {
+        const auto next=close_entries[f.iteration_closes[at].target.value];Need(next && tails[*next]);tails[at]=tails[*next];
+      }
+      tail_state[at]=2;
+    }
+  }
+  // Bind each ordinary enclosing break to its original action and exact
+  // lexical target. Reuse close tails so separate break arms or nested
+  // iterators never repeat a walk of the same closing chain.
+  const bool has_ark_close=std::ranges::any_of(native.loops,[&](const auto& loop){budget.Step();return loop.advance_callee.has_value();});
+  std::pmr::vector<std::optional<std::uint32_t>> bound_closes(&scratch);
+  if (has_ark_close || !native.enclosing_breaks.empty()) {
+    budget.Step(native.view.closes.size()+f.iteration_closes.size());
+    bound_closes.resize(native.view.closes.size());
+    BindCloseActions(tree,native,f,close_entries,bound_closes,scratch,budget);
+  }
+  std::pmr::vector<std::uint8_t> enclosing_breaks(&scratch);
+  if (!native.enclosing_breaks.empty()) {
+    budget.Step(f.iteration_closes.size());
+    enclosing_breaks.resize(f.iteration_closes.size());
+  }
+  for (const auto& original : native.enclosing_breaks) {
+    budget.Step();
+    Need(original.close.value<native.view.closes.size() && native.view.closes[original.close.value] &&
+        original.close.value<native.closes.size() && native.closes[original.close.value]==original.action &&
+        original.action.value<tree.statements.size());
+    const auto& close=*native.view.closes[original.close.value];
+    Need(close.enclosing_break && close.transfer && close.pending.kind==PendingCompletionKind::kBreak &&
+        close.protocol.value<native.statements.size());
+    const auto& node=tree.statements[original.action.value];
+    const auto* jump=std::get_if<BreakStmt>(&node.statement);
+    Need(jump && jump->target==original.target && node.origin==original.origin &&
+        f.statement_semantics[original.action.value] && f.statement_semantics[original.action.value]->abrupt);
+    Need(bound_closes[original.close.value]);
+    const auto& tail=tails[*bound_closes[original.close.value]];
+    Need(tail && tail->target==scope_exit(original.target) &&
+        f.iteration_closes[tail->close].pending==PendingCompletionKind::kBreak);
+    enclosing_breaks[tail->close]=1;
+  }
   const auto target_less = [&](const auto& a, const auto& b) { budget.Step(); return a < b; };
   std::sort(break_targets.begin(), break_targets.end(), target_less);
-  for(const auto& close:f.iteration_closes){
+  for(std::uint32_t index=0; index<f.iteration_closes.size(); ++index){
+    const auto& close=f.iteration_closes[index];
     budget.Step();Need(close.loop.value<f.iterations.size()&&f.iterations[close.loop.value]&&claimed[close.loop.value]);const auto& ports=*f.iterations[close.loop.value];
     const auto& syntax=std::get<ForOfStmt>(tree.statements[close.loop.value].statement);
     Need(close.guard_bypass.has_value()==(syntax.lowering==ForOfLowering::kArkInlineClose));
@@ -259,7 +318,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       case PendingCompletionKind::kThrow:Need(close.target==ports.thrown);break;
       case PendingCompletionKind::kReturn:Need(close.target==f.terminal);break;
       case PendingCompletionKind::kBreak:
-        Need(std::binary_search(break_targets.begin(), break_targets.end(),
+        Need((!enclosing_breaks.empty() && enclosing_breaks[index]) ||
+            std::binary_search(break_targets.begin(), break_targets.end(),
             std::pair{close.loop, close.target}, target_less));
         break;
       case PendingCompletionKind::kContinue:Need(certificate && ports.enclosing && f.iterations[ports.enclosing->value] && close.target==f.iterations[ports.enclosing->value]->events[2].before);break;
@@ -346,14 +406,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   }
   // B's immutable entry-qualified ports must agree with the standard native
   // completion priority. A close-error identity is not the pending payload.
-  std::pmr::vector<std::optional<std::uint32_t>> ark_closes(&scratch);
   std::pmr::vector<std::uint8_t> ark_claimed(&scratch);
-  if(std::ranges::any_of(native.loops,[&](const auto& loop){budget.Step();return loop.advance_callee.has_value();})) {
-    budget.Step(native.view.closes.size()+f.iteration_closes.size());
-    ark_closes.resize(native.view.closes.size());
-    ark_claimed.resize(f.iteration_closes.size());
-    BindArkCloseActions(tree,native,f,close_entries,ark_closes,scratch,budget);
-  }
+  if(has_ark_close)ark_claimed.resize(f.iteration_closes.size());
   Need(native.view.throw_routes.empty() || native.view.throw_routes.size() == native.events.ports.size());
   for (std::size_t i = 0; i < native.events.ports.size(); ++i) {
     const auto& port = native.events.ports[i];
@@ -362,8 +416,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     const auto& loop=*f.iterations[native.statements[port.protocol.value].value];
     const FlowIterationClose* ark=nullptr;
     if(native.loops[port.protocol.value].advance_callee) {
-      Need(ark_closes[port.unit.value]);
-      const auto index=*ark_closes[port.unit.value];
+      Need(bound_closes[port.unit.value]);
+      const auto index=*bound_closes[port.unit.value];
       ark=&f.iteration_closes[index];ark_claimed[index]=1;
       Need(ark->guard_bypass && ark->loop==loop.statement && ark->pending==port.pending.kind);
     }
@@ -511,27 +565,6 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         f.original_exceptions[e]=FlowIterationException{*owner,e,action->before,close.entry};
         f.original_exception_evaluations[e]=action->before;
       }
-    }
-  }
-  struct CloseTail {FlowPoint target;StmtId loop;};
-  std::pmr::vector<std::optional<CloseTail>> tails(f.iteration_closes.size(),{},&scratch);
-  std::pmr::vector<std::uint8_t> tail_state(tails.size(),0,&scratch);
-  std::pmr::vector<std::uint32_t> tail_path(&scratch);
-  if(certificate)for(std::uint32_t start=0;start<tails.size();++start) {
-    if(tails[start])continue;auto current=start;tail_path.clear();
-    for(;;) {
-      budget.Step();Need(current<tails.size() && tail_state[current]!=1);
-      if(tails[current])break;
-      tail_state[current]=1;tail_path.push_back(current);const auto& close=f.iteration_closes[current];
-      const auto next=close.target.value<close_entries.size()?close_entries[close.target.value]:std::nullopt;
-      if(!next){tails[current]=CloseTail{close.target,close.loop};break;}
-      Need(f.iteration_closes[*next].pending==close.pending);current=*next;
-    }
-    for(auto i=tail_path.size();i!=0;--i) {
-      budget.Step();const auto at=tail_path[i-1];if(!tails[at]) {
-        const auto next=close_entries[f.iteration_closes[at].target.value];Need(next && tails[*next]);tails[at]=tails[*next];
-      }
-      tail_state[at]=2;
     }
   }
   for(const auto& exit:native.exits){

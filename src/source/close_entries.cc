@@ -76,6 +76,8 @@ struct CallFact {
   std::optional<ValueId> receiver;
 };
 struct AliasRange {std::uint32_t first=0,count=0;};
+struct ExitWitness {std::uint32_t position;std::int64_t count;};
+struct ExitWitnessRange {std::size_t first,count;};
 class Derivation {
  public:
   Derivation(const abc::MethodBody& body,abc::ProfileId profile,const ValueProgram& graph,
@@ -89,7 +91,7 @@ class Derivation {
         exhausted_(&q_.memory),success_(&q_.memory),value_read_(&q_.memory),value_ambiguous_(&q_.memory),calls_(&q_.memory),state_checked_(&q_.memory),
         value_stamps_(&q_.memory),guard_owner_(&q_.memory),region_offsets_(&q_.memory),region_index_(&q_.memory),
         close_guards_(&q_.memory),branch_aliases_(&q_.memory),alias_slots_(&q_.memory),boundaries_(&q_.memory),
-        continuation_arrivals_(&q_.memory),
+        continuation_arrivals_(&q_.memory),exit_witnesses_(&q_.memory),exit_witness_ranges_(&q_.memory),
         writes_(&q_.memory),read_offsets_(&q_.memory),phi_offsets_(&q_.memory),phi_values_(&q_.memory),
         mixed_advances_(&q_.memory),verify_(verify),replay_(replay) {
     // Dense loop/entry contexts are a resource refusal, not quadratic admitted
@@ -1034,6 +1036,49 @@ class Derivation {
     }
     return result;
   }
+  std::optional<LoopId> ExitingLoop(CompletionEdge edge, ExceptionNodeId target) {
+    if(!normal_[edge.source.value] ||
+       Node(edge.source).successors[edge.successor].kind==ExceptionArcKind::kException)return {};
+    const auto owner=loops_.owners[normal_[edge.source.value]->value];
+    return owner && !Inside(*owner,target) ? owner : std::nullopt;
+  }
+  ExitWitnessRange ExitWitnesses(ExceptionNodeId target) {
+    q_.Step(1+std::bit_width(exit_witness_ranges_.size()));
+    const auto [range,created]=exit_witness_ranges_.try_emplace(target,ExitWitnessRange{exit_witnesses_.size(),0});
+    if(!created)return range->second;
+    const auto first=pred_offsets_[target.value], last=pred_offsets_[target.value+1];
+    for(auto i=first;i<last;++i) {
+      q_.Step();const auto owner=ExitingLoop(preds_[i],target);
+      if(!owner)continue;
+      // A normal exit witnesses an outward break only for strict descendants
+      // of its owner. Each predecessor contributes one half-open interval.
+      const auto begin=loop_begin_[owner->value]+1,end=loop_end_[owner->value];
+      if(begin==end)continue;
+      exit_witnesses_.push_back({begin,1});
+      exit_witnesses_.push_back({end,-1});
+    }
+    auto witnesses=std::span(exit_witnesses_).subspan(range->second.first);
+    std::sort(witnesses.begin(),witnesses.end(),[&](auto a,auto b){q_.Step();return a.position<b.position;});
+    std::int64_t active=0;
+    for(auto& witness:witnesses){q_.Step();active+=witness.count;witness.count=active;}
+    range->second.count=witnesses.size();
+    return range->second;
+  }
+  bool EnclosingBreakTarget(LoopId loop, ExceptionNodeId target, CompletionEdge arriving) {
+    if(!loops_.loops[loop.value].parent || pred_offsets_[target.value+1]-pred_offsets_[target.value]<2 ||
+        Inside(loop,target))return false;
+    // Index a shared landing once. Several closes, or several nested loops,
+    // may query it. A valid witness must be independent of this arrival.
+    const auto range=ExitWitnesses(target);
+    const auto witnesses=std::span(exit_witnesses_).subspan(range.first,range.count);
+    const auto position=loop_begin_[loop.value];
+    const auto after=std::upper_bound(witnesses.begin(),witnesses.end(),position,
+        [&](auto at,auto witness){q_.Step();return at<witness.position;});
+    if(after==witnesses.begin() || std::prev(after)->count==0)return false;
+    if(std::prev(after)->count>1)return true;
+    const auto owner=ExitingLoop(arriving,target);
+    return !owner || position<=loop_begin_[owner->value] || position>=loop_end_[owner->value];
+  }
   Continuation Continue(ExceptionNodeId n,std::optional<LoopId> loop,ExceptionNodeId exhausted,CompletionEdge incoming) {
     const auto stamp=Stamp();
     std::optional<ExceptionNodeId> continuation;
@@ -1067,6 +1112,11 @@ class Derivation {
       }
       const auto& node=Node(n);const auto& instruction=Instruction(n);
       if(n==completion_exit)
+        return {{PendingCompletionKind::kBreak,{},n},incoming.source,incoming,continuation};
+      // A labelled break can skip the inner iterator's exhaustion code. Cut
+      // at the exact join with an independent enclosing-loop exit; the
+      // ordinary control verifier still owns which lexical loop is exited.
+      if(loop && EnclosingBreakTarget(*loop,n,incoming))
         return {{PendingCompletionKind::kBreak,{},n},incoming.source,incoming,continuation};
       if(node.phase==ExceptionPhase::kBefore) {
         if(const auto* ret=std::get_if<ReturnOperation>(&instruction.operation)) {
@@ -1367,6 +1417,8 @@ class Derivation {
   std::pmr::vector<abc::RegisterId> alias_slots_;
   std::pmr::vector<std::optional<ExceptionNodeId>> boundaries_;
   std::pmr::vector<ContinuationArrival> continuation_arrivals_;
+  std::pmr::vector<ExitWitness> exit_witnesses_;
+  std::pmr::map<ExceptionNodeId,ExitWitnessRange> exit_witness_ranges_;
   std::pmr::vector<std::optional<SsaValueId>> writes_;
   std::pmr::vector<std::uint32_t> read_offsets_,phi_offsets_;
   std::pmr::vector<SsaValueId> phi_values_;

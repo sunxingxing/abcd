@@ -124,6 +124,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       }
       retained.statements=std::move(flow->for_of->statements);
       retained.closes=std::move(flow->for_of->closes);
+      retained.enclosing_breaks=std::move(flow->for_of->enclosing_breaks);
       retained.break_scopes=std::move(flow->for_of->break_scopes);
       const auto copy=[&](auto& to,const auto& from){checked.Array(to,from.size());std::copy(from.begin(),from.end(),to.begin());};
       RequireTree(exceptions&&exceptions->for_of,TreeStructureError::kOwnership);

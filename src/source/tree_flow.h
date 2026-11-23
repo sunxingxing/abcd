@@ -47,6 +47,7 @@ struct ForOfTreeFlow {
   std::vector<std::optional<ExprId>> step_assignments;
   std::vector<StmtId> statements;
   std::vector<std::optional<StmtId>> closes;
+  std::vector<OriginalEnclosingBreak> enclosing_breaks;
   std::vector<std::optional<EnumerationControl>> controls;
   // The enclosing block bypassed by abrupt breaks when exhaustion owns copies.
   std::vector<std::optional<StmtId>> exhaustion_scopes;
