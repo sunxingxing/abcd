@@ -423,7 +423,7 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
     for (std::size_t i = 0; i < result.size(); ++i) {
       budget.Step(); header_regions[result[i].header.value] = static_cast<std::uint32_t>(i + 1);
     }
-    predicate_roots = IndexPredicateRoots(graph, evaluation, budget, PredicateCopies::kTransparent);
+    predicate_roots = IndexSelectionRoots(graph, evaluation, budget, PredicateCopies::kTransparent);
     budget.Array(prefix_owner, graph.ops.size());
     const auto retained = budget.ActiveBytes();
     {

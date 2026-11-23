@@ -17389,3 +17389,47 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `target-comparison.json`、`verified-prefix/comparison.json`、`final-tests.log`
   和 `compact-final-target.log`。下一条的证据位于
   `build/review/fortune-grid-component-next/`。
+
+### 第 3,129 条 FortuneGridComponent 的分支实参归属（2026-11-23）
+
+1. **根因是否共用。** 方法 6225111 的 PC 275 调用中，第三层可选成员访问
+   使用带 `||` 的计算键，整个访问又进入外层回退。键选择在 PC 247 的唯一
+   消费者是该可选分支的产出表达式。旧索引只追到谓词，未识别该 phi 输入的
+   求值归属。第二处位于方法 6228446 的 PC 426。构造参数对象的两个分支各自
+   调用 `get`，callee 分别先在 PC 295、362 读取，随后的键选择和空值检查
+   仍须归入调用。原发现只接受普通实参的归属，漏接确切的 callee occurrence。
+2. **哪里还会触发。** API 12 的 28 个可选计算键/回退变体中 26 个完整，
+   21 个由拒绝恢复为完整。两个 `try` 变体仍在异常阶段的成员证据处拒绝。
+   20 个分支对象实参变体全部完整，18 个由拒绝恢复为完整。覆盖链式调用、
+   计算 callee、多实参、数组或对象成员、闭包及一个或两个条件分支。
+   两组共通过 42,780 组行为对照，与固定夹具的 18,960 组分开计数。
+3. **哪些前提下可复用。** 唯一的求值祖先可归于原始谓词或原始 phi 臂。
+   提前读取的成员须与原调用的确切 callee 一致。区间校验仍重验原接收者、
+   短路时跳过的计算键、getter 的一次执行与异常。单独求值的键及仍由语句
+   持有的选中值保留其原来顺序。
+4. **是否由同一机制覆盖。** `IndexSelectionRoots` 共用一次线性消费者索引。
+   统一的前缀发布检查用于条件后缀、谓词续接、决策右侧和逻辑实参。
+   `AnimationItem` 曾因候选前缀尚未获准内联便被当成原生表达式而拒绝。
+   保留语句归属后记录完整，14 个邻近 O0/O2 对照完整。固定用例覆盖实参、
+   右侧计算、选择前缀和独立语句。索引的纯谓词与候选视图覆盖 200/201/400/800
+   个节点、反向存储、phi 输入、保留定义和循环等对照。
+
+- 第 3,129 条完整导出 86,740 字节，通过 Node 语法检查。前 3,200 条现为
+  3,183 条完整、9 条仅结构、1 条部分恢复、7 条拒绝，只有第 3,129 条改变
+  状态。25 份旧源码重新选择表达式形态或临时绑定，旧位置文件与其余 9,521
+  份完整产物逐字节一致，3 份部分恢复产物一致。变化源码及新记录的语法均
+  通过检查，其中 5 份只在检查副本上转换 `import lazy`。抽取的 5 个真实
+  方法通过 2,128 组基线行为比较。定向进程峰值 RSS 为 138,199,040 字节，
+  复扫各段最大为 235,585,536 字节。整应用 Ark 行为未验证。
+- 20 项定向 CTest 中 15 项通过，4 项原失败分别为 `phase_reference_test`、
+  `snapshot_optional_test`、`logical_reference_routes_test` 和
+  `literal_arm_view_test`。依赖快照测试的源码检查未运行。
+- 下一条是第 3,136 条 `FortuneMixDiscoverCardView`，方法 6254509 在 PC 177
+  创建空对象时出现字面量操作数义务拒绝。可见同方法的后续静态调用实参包含
+  条件宽度和两个闭包，之后有可选的 `await` 与异常处理。16 个普通、
+  `try`、条件 `await` 的初始 O0/O2 对照完整，尚未复现实际义务。
+- 证据位于 `build/review/fortune-grid-component-next/`，包括
+  `route-moves-target.log`、`header-regions-target.log`、`retained-red.log`、
+  `verified-oracle.log`、`verified-variant-oracle.log`、`changed-records.log`、
+  `verified-prefix/comparison.json` 和 `verified-native.log`。下一条证据位于
+  `build/review/fortune-mix-discover-next/`。

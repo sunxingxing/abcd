@@ -30,6 +30,14 @@ const variants = {
     return target.emit({handler: () => state}, {
       leading: select('leading'), nested: {value: selected?.mark || select('fallback')}
     });`,
+  stagedArms: `return target.emit(key, {entry: state.dark
+    ? state.index.get(state.lookupKey || key)?.dark
+    : state.index.get(state.lookupKey || key)?.light});`,
+  stagedArmsOutsideKey: `
+    const selectedKey = state.lookupKey || key;
+    return target.emit(key, {entry: state.dark
+      ? state.index.get(selectedKey)?.dark
+      : state.index.get(selectedKey)?.light});`,
   predicatePrefix: `return target.emit(
     state.enabled ? (state.index.get(state.lookupKey || key) || new state.Default()) : new state.Default(),
     state.side ? 'left' : 'right', key);`,
@@ -39,6 +47,21 @@ const variants = {
     return target.emit(
       state.enabled ? (state.index.get(lookupKey) || new state.Default()) : new state.Default(),
       state.side ? 'left' : 'right', lookupKey);`,
+  computedOptionalFallback: `return target.emit(
+    state.table?.entry?.selected?.[state.lookupKey || key] || 'fallback', key);`,
+  computedOptionalNullish: `return target.emit(
+    state.table?.entry?.selected?.[state.lookupKey || key] ?? select('fallback'), key);`,
+  computedOptionalOutsideKey: `
+    const selectedKey = state.lookupKey || key;
+    return target.emit(state.table?.entry?.selected?.[selectedKey] || 'fallback', key);`,
+  retainedArm: `
+    let answer;
+    if (state.enabled) {
+      let image = state.image;
+      if (image.indexOf('images/') !== -1) image = image.split('/')[1];
+      answer = state.prefix + image;
+    } else answer = state.last.label;
+    return answer;`,
   phasedPrefix: `
     try {
       return target.emit('prefix:' + select('left') + state.table?.[key]?.selected?.code);
@@ -64,18 +87,38 @@ function observe(send, shape, code, fault) {
   const selected = {get code() {
     if (fault === 'replace chain') Object.defineProperty(receivers[1], 'add', {value: () => at('replacement add')});
     return at('code', code);
-  }, get id() { return at('id', code); }};
+  }, get id() { return at('id', code); },
+  get entry() { return at('computed entry', code); },
+  get present() { return at('computed present', code); }};
   const row = {get selected() { return at('selected', shape === 'no selected' ? null : selected); }};
   const table = {get entry() { return at('entry', shape === 'no row' ? null : row); }};
   const first = {get head() { return at('head', 'head'); }};
   const index = {get get() {
     return at('lookup getter', function (value) {
       events.push(['lookup', this === index, value === key]);
-      const result = shape === 'no row' ? null : shape === 'no selected' ? code :
-        {get mark() { return at('mark', code); }};
+      const result = shape === 'no row' ? null : shape === 'no selected' ? code : {
+        get mark() { return at('mark', code); },
+        get dark() { return at('dark result', code); },
+        get light() { return at('light result', code); },
+      };
       return at('lookup call', result);
     });
   }};
+  const image = {
+    get indexOf() {
+      return at('indexOf getter', function () {
+        events.push(['indexOf receiver', this === image]);
+        return at('indexOf', shape === 'no row' ? -1 : 0);
+      });
+    },
+    get split() {
+      return at('split getter', function () {
+        events.push(['split receiver', this === image]);
+        return at('split', {get 1() { return at('split item', code); }});
+      });
+    },
+    [Symbol.toPrimitive]() { return at('image conversion', 'original'); },
+  };
   const state = {
     get first() {
       if (fault === 'replace chain') Object.defineProperty(target, 'emit', {value: () => at('replacement emit')});
@@ -84,13 +127,17 @@ function observe(send, shape, code, fault) {
     get table() { return at('table', shape === 'no table' ? null : table); },
     get last() { return at('last', {get label() { return at('label', 'last'); }}); },
     get index() { return at('index', index); },
+    get dark() { return at('dark', shape === 'all present' || shape === 'no table'); },
     get enabled() { return at('enabled', shape !== 'no first'); },
     get side() { return at('side', shape === 'all present'); },
+    get image() { return at('image', image); },
+    get prefix() { return at('prefix', 'assets:'); },
     get Default() {
       return at('default getter', function () { return at('construct', {generated: true}); });
     },
     get lookupKey() {
       if (fault === 'replace lookup') Object.defineProperty(index, 'get', {value: () => at('replacement lookup')});
+      if (fault === 'replace member') Object.defineProperty(target, 'emit', {value: () => at('replacement emit')});
       return at('lookup key', shape === 'all present' ? 'present' : null);
     },
   };
@@ -121,7 +168,7 @@ function observe(send, shape, code, fault) {
   const recover = error => at('recover', ['caught', error.name, error === failure]);
   try {
     const value = send(target, state, key, select, recover, receivers[0]);
-    events.push(['result', typeof value?.handler === 'function' ? [value.output, value.handler() === state] : value]);
+    events.push(['result', typeof value?.handler === 'function' ? [value.output, value.handler() === state] : describe(value)]);
   }
   catch (error) { events.push(['throw', error.name, error === failure]); }
   return events;
@@ -144,10 +191,15 @@ try {
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${name}-O${optimization} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).send;
-      const faults = name.startsWith('predicatePrefix') ? [null, 'emit', 'enabled', 'index', 'lookup getter', 'lookup key',
+      const faults = name === 'retainedArm' ? [null, 'enabled', 'image', 'indexOf getter', 'indexOf',
+        'split getter', 'split', 'split item', 'image conversion', 'prefix', 'last', 'label'] :
+        name.startsWith('computedOptional') ? [null, 'emit', 'table', 'entry', 'selected', 'lookup key',
+        'key', 'replace member', 'computed entry', 'computed present', 'select', 'call'] :
+        name.startsWith('predicatePrefix') ? [null, 'emit', 'enabled', 'index', 'lookup getter', 'lookup key',
         'lookup call', 'replace lookup', 'default getter', 'construct', 'side', 'select', 'replace', 'call'] :
         name.startsWith('staged') ? [null, 'emit', 'select', 'replace', 'index', 'lookup getter',
-        'lookup key', 'lookup call', 'replace lookup', 'mark', 'call'] : [null, 'emit', 'head', 'key', 'entry', 'code', 'select', 'label', 'call', 'replace',
+        'lookup key', 'lookup call', 'replace lookup', 'mark', 'dark', 'dark result', 'light result', 'call'] :
+        [null, 'emit', 'head', 'key', 'entry', 'code', 'select', 'label', 'call', 'replace',
         'add getter 0', 'add call 0', 'add getter 1', 'add call 1', 'add getter 2', 'add call 2', 'replace chain'];
       for (const shape of ['all present', 'no first', 'no table', 'no row', 'no selected'])
         for (const code of [undefined, null, false, 0, '', 'ok'])
