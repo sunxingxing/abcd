@@ -19085,3 +19085,27 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `catch3.log`、`candidate7.log`、`verifier8.log`、`ctest-candidate7.log`、
   `phase-reference-baseline.log`、`phased-decision-baseline.log` 和
   `prefix-candidate7/comparison.json`。
+
+## 求值构建和独立校验分开计入存活内存（2026-11-24，Codex）
+
+- 第 5,267 条 `AdMisc` 的 `downgradeLottieToPic`（8070464）中，PC 1576
+  的 `StringUtil.isEmpty` 调用已通过求值验证。先前备选方案把已经用完的
+  构建临时数据计入后续校验，给迭代器复验留下 1,129,820 字节。现在构建
+  临时数据离开作用域后，仅保留求值计划的计费，再进行完整独立验证。
+  现场复验可用 16,930,636 字节，保存的成员读取转为调用所拥有的内联操作。
+- 当前记录走到 PC 1965（原边 1718）的迭代器关闭重抛阶段。该边的异常
+  复制生成了没有语法归属的表达式。原因在此前进入合成处理器的异常边 766。
+  求值已把 PC 893–1035 的 8 个抛点归为一个暂存组。关闭投影遇到该组时
+  拒绝发布，尽管 8 个入口各自的投影都要求在外层槽 0 保存同一个值。
+  接下来的证明需为共享组和关闭入口确定一个实际写入点，并逐边保留各抛点
+  的覆盖、派发、可用性和异常优先级。
+- 13 项定向 CTest 通过。对直接调用、单层和嵌套可选链、稳定或变化的
+  catch 值、普通和 lazy 模块以及参数接收者的 60 份 API 18 O0/O2 探针，
+  前后状态均一致，其中 34 完整、26 拒绝。这批探针用于区分调用组合和
+  迭代关闭问题，真实记录仍未完整输出。
+- 复扫前 5,400 条，5,385 完整、9 仅结构、6 拒绝。16,155 份已有源码和
+  位置表与 `ea371fd1` 一致，包括上轮合成局部名称重编号的记录。最大单
+  进程分段 RSS 为 237,420,544 字节。整包和设备验收待完成。
+- 证据位于 `build/review/admisc-nested/` 的 `charge.log`、`replay-grant.log`、
+  `close3.log`、`close-probes.log`、`ctest-assembly.log` 和
+  `prefix-assembly/comparison.json`。

@@ -5792,3 +5792,13 @@ Sequential replay budgets remain bounded by their live storage. Each proof
 pays its full work charge. Temporary selection and composition checks release
 their storage before the next proof. A result-save retry retains its published
 schedule and drops its proposal before replaying the full evaluation plan.
+
+## Evaluation assembly and independent replay (2026-11-24)
+
+The assembly scope owns its temporary indexes, scheduling snapshots and
+proof scratch. Independent evaluation verification runs after that scope
+ends. It receives the original allowance minus the surviving plan storage.
+The census includes guarded reads, Hole transport, concurrent completion and
+all template-site vectors. Work is cumulative across assembly and replay.
+This applies to the original plan and every retry without weakening the
+iterator, Reference, or exception proof.

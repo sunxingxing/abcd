@@ -77,18 +77,21 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       if (exact) *exact = measured;
     }
   } report{spent, budget.work, work, measured, exact_cost};
-  try {
-    Require(incoming == IncomingCells::kReject || incoming == IncomingCells::kConditional, Error::kUnsupportedOperation);
+  const auto step = [&](std::size_t count = 1) {
+    MethodTiming::Poll();
+    Require(count <= work, Error::kWorkLimit);
+    work -= count;
+  };
+  const auto admit = [&](std::size_t count, std::size_t width) {
+    Require(count <= bytes / width, Error::kResourceLimit);
+    bytes -= count * width;
+  };
+  EvaluationPlan plan{graph.revision, graph.cfg_revision, {}};
 
-    const auto step = [&](std::size_t count = 1) {
-      MethodTiming::Poll();
-      Require(count <= work, Error::kWorkLimit);
-      work -= count;
-    };
-    const auto admit = [&](std::size_t count, std::size_t width) {
-      Require(count <= bytes / width, Error::kResourceLimit);
-      bytes -= count * width;
-    };
+  // Only the candidate plan survives assembly. The independent verifier
+  // borrows the allowance after all builder indexes and proof scratch die.
+  const auto assemble = [&]() -> std::optional<EvaluationFailure> {
+    Require(incoming == IncomingCells::kReject || incoming == IncomingCells::kConditional, Error::kUnsupportedOperation);
     analysis::DominatorTree phased_dominators;
     const bool retain_arrays = flow == EvaluationFlow::kPhased && phased_prefixes == PhasePrefixDomain::kSelection;
     const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, retain_arrays ? &phased_dominators : nullptr);
@@ -107,7 +110,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       has_phi |= value.life == analysis::ValueLife::kLive &&
           std::holds_alternative<analysis::PhiDefinition>(value.origin);
     }
-    EvaluationPlan plan{graph.revision, graph.cfg_revision, {}};
     plan.cell_coverage = cell_coverage;
     plan.flow = flow;
     plan.phase_prefix_domain = phased_prefixes;
@@ -1124,9 +1126,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       BuildRetainedArrayCommits(graph, plan, arrays_budget, visible);
       admit(arrays_budget.Bytes(), 1); step(arrays_budget.Work());
     }
-    const auto checked = VerifyEvaluationForFlow(graph, plan, {bytes, work}, flow, for_of, exception_regions);
-    if (const auto* error = std::get_if<EvaluationFailure>(&checked)) return *error;
-    step(std::get<std::uint64_t>(checked));
+    return {};
+  };
+  try {
+    if (const auto failure = assemble()) return *failure;
     plan.allocated_bytes = (plan.member_updates ? plan.member_updates->allocated_bytes : 0) +
         plan.literal_fields.objects.capacity()*sizeof(LiteralFieldObject) +
         plan.literal_fields.fields.capacity()*sizeof(LiteralFieldRange) +
@@ -1173,6 +1176,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.aliases.capacity() * sizeof(analysis::ValueId) +
         plan.functions.capacity() * sizeof(FunctionBinding) +
         plan.modules.capacity() * sizeof(ModuleEvaluation) +
+        plan.guarded_reads.capacity() * sizeof(analysis::GuardedRead) +
+        plan.guarded_peers.capacity() * sizeof(std::optional<GuardedReadPeer>) +
         plan.class_initializers.capacity() * sizeof(ClassInitializerCall) +
         plan.class_projection.allocated_bytes +
         plan.member_owners.capacity() * sizeof(std::optional<analysis::OpId>) +
@@ -1198,8 +1203,22 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (plan.for_in) plan.allocated_bytes += plan.for_in->allocated_bytes + plan.for_in_events->allocated_bytes;
     if (plan.self_order) plan.allocated_bytes += plan.self_order->AllocatedBytes();
     if (plan.cells) plan.allocated_bytes += plan.cells->allocated_bytes;
+    if (plan.concurrent) plan.allocated_bytes += plan.concurrent->allocated_bytes;
+    if (plan.holes) plan.allocated_bytes += plan.holes->allocated_bytes;
     if (plan.exceptions) plan.allocated_bytes += plan.exceptions->allocated_bytes;
     plan.allocated_bytes += plan.exception_emission.AllocatedBytes();
+    if (plan.templates) {
+      const auto& templates = *plan.templates;
+      plan.allocated_bytes += sizeof(TemplateConstructions) +
+          templates.sites.capacity() * sizeof(TemplateConstruction) +
+          templates.owners.capacity() * sizeof(std::optional<analysis::OpId>) +
+          templates.hidden.capacity() * sizeof(std::uint8_t);
+      for (const auto& site : templates.sites) {
+        step(); plan.allocated_bytes += site.quasis.capacity() * sizeof(TemplateQuasiSource) +
+            site.events.capacity() * sizeof(analysis::OpId) +
+            site.exceptions.capacity() * sizeof(TemplateExceptionPort);
+      }
+    }
     for (const auto& function : plan.functions) {
       step(); plan.allocated_bytes += function.captures.capacity() * sizeof(CellId);
     }
@@ -1208,6 +1227,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       step(); plan.allocated_bytes += (route.branches.capacity() + route.prefixes.capacity() +
           route.independent_prefixes.capacity()) * sizeof(analysis::OpId);
     }
+    Require(plan.allocated_bytes <= budget.bytes, Error::kResourceLimit);
+    const auto checked = VerifyEvaluationForFlow(
+        graph, plan, {budget.bytes - plan.allocated_bytes, work}, flow, for_of, exception_regions);
+    if (const auto* error = std::get_if<EvaluationFailure>(&checked)) return *error;
+    step(std::get<std::uint64_t>(checked));
     plan.work = budget.work - work;
     measured = true;
     return plan;
