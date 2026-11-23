@@ -18315,3 +18315,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   区间，外层成员引用因此保留。普通的条件构造器实参在五个 O0/O2 示例中已经
   能导出，下一步需要缩小到实际失效的跨合流操作数。证据见 `next-bytecode.jsonl`
   与 `next-construct.log`。
+
+## 延后复制的条件实参（2026-11-23，Codex）
+
+- 第 3,684 条 `HCCubeProcessHandler`（6788793）完整导出 5,507 字节。
+  `process` 的 `newobjrange` 有两个条件实参。参数打包在两次分支已完成后
+  才复制第一个结果，按复制位置回溯会先看到第二次合流。传递组合复用
+  `phase_transports` 已验证的原实参使用和原合流，保留通用的效果顺序、
+  执行次数和异常状态检查。
+- 真记录原样通过 API 12 beta3、API 18 的 O0/O2 复编译。依赖桩下的
+  `process` 通过 98 组 Node 对照。7 个 API 12/18 O0/O2 示例新增
+  2,856 组行为对照，覆盖二到四个实参、计算成员、闭包、算术、await、
+  抛错和 finally。桌面 Ark VM 对原始和复编译的抛错 finally 核对了
+  三次清理调用和同一异常身份，4 种配置均一致。
+- 8 项定向 CTest 通过 7 项，`phase_reference_test:191` 的输出与基线
+  一致。前 3,800 条最终复扫为 3,787 完整、4 拒绝、9 仅结构，11,358 份
+  已完整记录的源码与位置表逐字节一致。最大分段 RSS 231,686,144 字节。
+  证据见 `build/review/hc-cube-process.STKsQJ/` 的 `final-prefix/comparison.json`、
+  `real-oracle.log`、`finalizer-roundtrip.log` 和 `ctest.log`。整包及设备待验。
+- 顺序下一条第 3,692 条 `HCTabDataManager`（6793171）。`fetchLatestData`
+  方法 6794476 的原始 PC 806 / 工作 PC 763 为 `callthisrange`。分支 225
+  的前缀操作 221 还被另一条 phi 输入 919 观察，作用域校验在该处拒绝
+  内联。见同目录 `next-scope.log` 与 `next-bytecode.jsonl`。

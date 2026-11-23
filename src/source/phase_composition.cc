@@ -826,13 +826,13 @@ class Composition {
     const auto result = EvaluationProducer(graph_, plan_, use);
     if (!result) return {};
     const auto producer = *result;
-    if ((replay_references_ || (prefix_root_ == consumer && use <= prefix_end_)) &&
-        producer.value < plan_.phase_transports.size() &&
+    if (transitive_ && producer.value < plan_.phase_transports.size() &&
         plan_.phase_transports[producer.value] == use) {
       if (before_cut) return {};
-      // An independently proved phi transport can be assigned after a later
-      // argument has executed. Compose at the original selected join so the
-      // reverse operand traversal uses the same boundary through nested calls.
+      // A proved phi transport can be assigned after later arguments finish.
+      // Replay its original selected join in every transitive operand tree,
+      // including constructors which have no member Reference of their own.
+      // Compose still checks this exact join, effect order, and catch state.
       const auto& copy = graph_.ops[producer.value];
       Require(copy.use_count == 1);
       const auto carried = ResolveEvaluationOperand(plan_, graph_.uses[copy.first_use.value].operand);
