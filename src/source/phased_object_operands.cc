@@ -135,6 +135,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     const auto allocation = object.allocation.value;
+    if (RetainedArrayAllocation(plan, object.allocation)) continue;
     if (object.form == LiteralForm::kExpression) {
       // An independently proved expression already projects onto its own
       // allocation. Only consider reusing a complete, unowned expression.
@@ -757,7 +758,9 @@ void VerifyPhasedObjectOperands(const ValueProgram& graph, const EvaluationPlan&
   Require(!expected.empty() || plan.logical_objects.empty());
   Require(plan.logical_objects.empty() || plan.logical_objects.size() == graph.ops.size());
   for (std::size_t i = 0; i < expected.size(); ++i) {
-    budget.Step(); const auto actual = plan.logical_objects.empty() ? std::optional<OpId>{} : plan.logical_objects[i];
+    budget.Step();
+    if (RetainedArrayAllocation(plan, {static_cast<std::uint32_t>(i)})) continue;
+    const auto actual = plan.logical_objects.empty() ? std::optional<OpId>{} : plan.logical_objects[i];
     Require(actual == expected[i]);
     if (const auto input = objects.operands[i])
       Require(plan.operations[i] == OpEvaluation{EvaluationKind::kInline, input, {}});

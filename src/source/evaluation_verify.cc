@@ -134,7 +134,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     analysis::DominatorTree dominators;
     const bool needs_order = plan.exception_stage_domain == ExceptionStageDomain::kUniform ||
-        (plan.phis && plan.phis->has_native_identity_roots);
+        !plan.retained_array_definitions.empty() || (plan.phis && plan.phis->has_native_identity_roots);
     auto* retained_order = needs_order ? &dominators : nullptr;
     const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, retained_order);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
@@ -310,9 +310,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work}, retained_order, checked_phis);
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
     step(std::get<std::uint64_t>(aliases));
-    const auto order_bytes = dominators.nodes.capacity() * sizeof(analysis::DominatorNode);
-    dominators = {};
-    bytes += order_bytes;
+    const auto release_order = [&] {
+      bytes += dominators.nodes.capacity() * sizeof(analysis::DominatorNode);
+      dominators = {};
+    };
+    if (plan.retained_array_definitions.empty()) release_order();
     const auto normalized = VerifyIntegerNaNs(graph, plan, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
     step(std::get<std::uint64_t>(normalized));
@@ -448,7 +450,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto logical_inputs = FindLogicalLeftInputs(graph, plan, logical_budget);
     admit(logical_budget.Bytes(), 1); step(logical_budget.Work());
     TreeCheckBudget fusion_budget({bytes, work});
-    VerifyLogicalValues(graph, plan, fusion_budget, &class_keys);
+    VerifyLogicalValues(graph, plan, fusion_budget, &class_keys, retained_order);
+    release_order();
     // Indexed definitions and object mutations cannot publish as Set
     // statements. The complete native aggregate projection must own every
     // original property commit, including those after a conditional.
@@ -734,12 +737,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         witness.expected_consumer = visible_uses.first;
         Require(used == placement.temporary.has_value(), Error::kOwnership);
         if (used) {
-          const auto& use = graph.uses[visible_uses.first->value];
-          const auto* owner = std::get_if<analysis::OpId>(&use.owner);
-          const auto reason = visible_uses.multiple ? TemporaryReason::kMultipleUses
-              : !owner || graph.ops[owner->value].block != op.block ? TemporaryReason::kCrossRegionValue
-              : PredicateSnapshot(graph, graph.ops[owner->value], use.operand)
-                  ? TemporaryReason::kPredicateSnapshot : TemporaryReason::kEffectSnapshot;
+          const auto reason = RootTemporaryReason(graph, id, visible_uses);
           witness.obligation = EvaluationObligation::kTemporaryReason;
           witness.expected_temporary = reason;
           Require(placement.temporary == reason, Error::kOwnership);

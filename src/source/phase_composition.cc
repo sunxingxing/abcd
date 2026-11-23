@@ -659,7 +659,7 @@ class Composition {
     const auto& placement = BeforeResultComposition(plan_, id.value);
     return op.life == ValueLife::kLive &&
         (placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kPhiInput ||
-         (placement.kind == EvaluationKind::kInitializer && (CheckedField(id) ||
+         (placement.kind == EvaluationKind::kInitializer && (CheckedField(id) || RetainedArrayCommitOwner(plan_, id) ||
           (id.value < plan_.literal_fields.members.size() && plan_.literal_fields.members[id.value] &&
            IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr,id))))) &&
         (PhaseCorridors::Expression(op.operation) || PhaseCorridors::ConsumesOperands(op.operation));

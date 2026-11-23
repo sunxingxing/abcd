@@ -17433,3 +17433,47 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `verified-oracle.log`、`verified-variant-oracle.log`、`changed-records.log`、
   `verified-prefix/comparison.json` 和 `verified-native.log`。下一条证据位于
   `build/review/fortune-mix-discover-next/`。
+
+### 第 3,136 条 FortuneMixDiscoverCardView 的私有数组提交（2026-11-23）
+
+- 锁定 ISA 复核确认，方法 6254509 的 PC 177 为 `createemptyarray`，PC 260
+  调用 `getInstance`，PC 265 以 `stownbyindex` 定义数组第 0 项。对象配置是
+  元素调用的实参。原实现能恢复配置的字段，并在异常流上线性合并数组成员，
+  但遇到跨分支的完整元素时，数组的私有构造缺少保留值投影，先报
+  `kProjection / kLiteralStagedStorage`。O0/O2 下，普通 `try`、构造后的
+  `await` 和在元素内 `await` 的对照均复现同一诊断，普通无异常流对照已完整。
+- 共用的 [LiteralPlan](../../../src/source/literal_plan.cc) 验证数组自有索引、
+  连续下标和完成前的身份隔离。[保留数组提交](../../../src/source/logical_evaluation.cc)
+  在普通和 Before/Commit/Catch 流中复用这份证明。分阶段流使用已有支配树确认
+  每次较早写入在最后定义前成功提交，数组在终点生成。较早元素的求值仍为原址
+  保留值，最终元素仍使用已有的求值树。重定较早元素的调用树根后，独立的
+  [组合校验](../../../src/source/phase_composition.cc) 重建事件与 catch 作用域，
+  [可见使用索引](../../../src/source/module_evaluation.cc) 统一决定临时绑定。
+  Commit 索引一次构建，每个定义和选中元素只消费一次，受影响的组合根排序。
+- 同一机制通过 [O0/O2 行为对照](../../../tests/integration/phased_retained_arrays.mjs)
+  的 8 种写法、712 组比较，含连续调用、提前求值的对象元素、可选等待、
+  元素内等待、循环重建和嵌套 catch。覆盖属性读顺序、callee 替换、receiver、
+  闭包、异步拒绝、异常截断、数组身份与自有描述符。继承索引 setter 是
+  `Set` 与自有定义的语义反例。既有原生测试继续覆盖超前观察、遗漏定义、错误
+  索引和 200/201 边界。已确认仍开放的邻近场景是带可能抛出语义的 `createarraywithbuffer`
+  分配，以及捕获快照条件下另一个调用引用拒绝，见 `extended-probes.log`。
+- SDK 编译的跨等待数组在 1/200/201/400 个元素时完整，800 个元素进入打印阶段
+  后由结构校验的内存限制拒绝，证据在 `scaling/800/replay/manifest.json`。
+  没有扩大预算或改动超时阈值。
+- 提前启用末尾提交的候选曾使第 1,342 条 `Network` 回退，其前部嵌套字面量的
+  临时原因与可见使用数不符。最终构建统一读已有的使用索引，并先让原谓词路径及
+  扩展选择路径尝试已支持的原生字面量。`Network` 的源码和两份位置表逐字节一致。
+- 原记录完整导出 44,249 字节，通过 Node 语法检查。`getMixData` 的待机、发布、
+  异常与身份轨迹通过 144 组指令模型对照。定向 CTest 15/15。额外选取的
+  `object_buffer_test` 有原有测试接口编译错误，生产代码和本轮回归构建通过。
+  最终复扫前 3,200 条，3,184 条完整、6 条拒绝、1 条部分恢复、9 条仅结构。
+  只有第 3,136 条改变状态，原有 9,549 份完整产物和 3 份部分产物均逐字节一致。
+  各段最高进程 RSS 为 234,504,192 字节。证据位于
+  `build/review/fortune-mix-discover-next/`，含 `replay-prefix/comparison.json`。
+  整应用 Ark 与全量验收仍暂停。
+
+- 下一条第 3,149 条 `FHServiceViewTabItemView` 的方法 6301319 在 PC 345
+  `callthisrange`（六个实参）仍缺早期读取的调用引用。引用取于 PC 8，实参包含
+  带短路可选访问的对象配置和链式构建。O0/O2 对照在简化链式后缀后仍复现，
+  简化对象字段或预先求值对象则完整。原始指令和初始用例见
+  `build/review/fortune-service-view-tab-next/`。

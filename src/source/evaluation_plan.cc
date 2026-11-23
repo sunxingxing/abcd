@@ -87,9 +87,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       Require(count <= bytes / width, Error::kResourceLimit);
       bytes -= count * width;
     };
-    const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work});
+    analysis::DominatorTree phased_dominators;
+    const bool retain_arrays = flow == EvaluationFlow::kPhased && phased_prefixes == PhasePrefixDomain::kSelection;
+    const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, retain_arrays ? &phased_dominators : nullptr);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
     step(std::get<std::uint64_t>(availability));
+    admit(phased_dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
     Require(graph.ops.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
     admit(graph.uses.size(), sizeof(std::uint8_t));
     step(graph.values.size()); step(graph.ops.size());
@@ -733,18 +736,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         }
         placement.kind = EvaluationKind::kRoot;
         const auto visible_uses = visible[index];
-        if (visible_uses.first) {
-          const auto use = *visible_uses.first;
-          const auto& occurrence = graph.uses[use.value];
-          if (visible_uses.multiple) placement.temporary = TemporaryReason::kMultipleUses;
-          else {
-            const auto* owner = std::get_if<analysis::OpId>(&occurrence.owner);
-            placement.temporary = !owner || graph.ops[owner->value].block != op.block
-                ? TemporaryReason::kCrossRegionValue
-                : PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand)
-                    ? TemporaryReason::kPredicateSnapshot : TemporaryReason::kEffectSnapshot;
-          }
-        }
+        placement.temporary = RootTemporaryReason(graph, {index}, visible_uses);
         auto expected = serial;
         std::uint32_t effects = 0;
         // Class keys are source operands of the class, but their wire use is
@@ -927,6 +919,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         BuildComposedSelectionOperands(graph, plan, selection_budget);
         if (ComposeNestedPhaseReferences(graph, plan, selection_budget))
           BuildComposedSelectionOperands(graph, plan, selection_budget);
+        // Try the established native interval in both proof domains before
+        // moving a private array's materialization to its final own write.
+        if (retain_arrays) BuildRetainedArrayCommits(graph, plan, selection_budget, visible, &phased_dominators);
         try {
           plan.exception_emission = BuildExceptionCopyEmission(graph, plan, selection_budget);
         } catch (Error error) {
@@ -939,6 +934,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         admit(selection_budget.Bytes(), 1); step(selection_budget.Work()); throw;
       }
       admit(selection_budget.Bytes(), 1); step(selection_budget.Work());
+      bytes += phased_dominators.nodes.capacity() * sizeof(analysis::DominatorNode);
+      phased_dominators = {};
       // All construction proofs have reported their costs at this point.
       // Report an unresolved indexed projection before the original module
       // and phase verifiers consume the remaining selection retry budget.
@@ -994,7 +991,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     }
     if (flow == EvaluationFlow::kNormal && plan.literals) {
       TreeCheckBudget arrays_budget({bytes, work});
-      BuildRetainedArrayCommits(graph, plan, arrays_budget);
+      BuildRetainedArrayCommits(graph, plan, arrays_budget, visible);
       admit(arrays_budget.Bytes(), 1); step(arrays_budget.Work());
     }
     const auto checked = VerifyEvaluationForFlow(graph, plan, {bytes, work}, flow,for_of);
