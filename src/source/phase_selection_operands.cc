@@ -6,12 +6,14 @@
 
 #include "../analysis/value_flow.h"
 #include "call_plan.h"
+#include "checked_read_event.h"
 #include "derived_native_protocol.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
 #include "literal_event_view.h"
+#include "literal_reference_view.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
 #include "phase_composition.h"
@@ -1215,6 +1217,28 @@ class OperandSelections {
         operand_count_ < operands_.size() ? input : std::nullopt;
   }
   struct CompletedCall { OpId call; WorkBlockId commit; };
+  struct LiteralPrefix {
+    OpId allocation;
+    const LiteralReferenceView* view;
+    std::size_t remaining_events;
+  };
+  const LiteralReferenceView* LiteralArgument(OpId allocation, OpId call, UseId limit) {
+    if (!plan_.literals || (plan_.literals->objects.empty() && !ArrayInitializations(plan_))) return nullptr;
+    if (!literal_arguments_) {
+      const auto before = budget_.ActiveBytes();
+      literal_arguments_ = IndexLiteralReferences(graph_, plan_, budget_, &literal_members_,
+          LiteralReferenceDomain::kNativeExpressions);
+      const auto retained = literal_arguments_->capacity() * sizeof(literal_arguments_->front()) +
+          literal_members_.capacity() * sizeof(literal_members_.front());
+      budget_.Release(budget_.ActiveBytes() - before - retained);
+    }
+    if (literal_arguments_->empty()) return nullptr;
+    const auto& literal = (*literal_arguments_)[allocation.value];
+    if (!literal || !literal->input || *literal->input >= limit || !literal->ordered_events) return nullptr;
+    const auto& occurrence = graph_.uses[literal->input->value];
+    const auto* owner = std::get_if<OpId>(&occurrence.owner);
+    return owner && *owner == call && occurrence.role == OperandRole::kArgument ? &*literal : nullptr;
+  }
   std::optional<CompletedCall> CallPrefix(OpId callee, OpId outer, WorkBlockId end) {
     if (prefix_calls_.empty() || !prefix_calls_[callee.value]) return {};
     const auto call = *prefix_calls_[callee.value];
@@ -1238,6 +1262,7 @@ class OperandSelections {
       std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {}) {
     bool chain_entry = false;
     bool ordered = true, checked_operand = false;
+    std::optional<LiteralPrefix> literal;
     const auto record = [&](OpId id, UseId input, bool checked) {
       // The original corridor must visit complete earlier operands in source
       // order, before the first event owned by this selection's predicate.
@@ -1250,7 +1275,8 @@ class OperandSelections {
       return std::binary_search(plan_.checked_compositions.begin(), plan_.checked_compositions.end(), id);
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
-      budget_.Step(); if (at == end) return !checked_operand || ordered || Refuse(call, CallRouteGate::kPrefixEvent);
+      budget_.Step();
+      if (at == end) return (!literal && (!checked_operand || ordered)) || Refuse(call, CallRouteGate::kPrefixEvent);
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
       chain_entry = false;
       const auto& block = graph_.blocks[at.value];
@@ -1258,9 +1284,36 @@ class OperandSelections {
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
+        const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
+        if (!literal && limit && kind == EvaluationKind::kRoot && PhaseCorridors::Aggregate(op.operation)) {
+          if (const auto* view = LiteralArgument(id, call, *limit))
+            literal = LiteralPrefix{id, view, *view->ordered_events};
+        }
+        if (literal) {
+          // The native literal has its own operand forest. Walk its original
+          // events on this same no-copy corridor before recording the argument.
+          const bool event = PhaseCorridors::Event(op, BeforeResultComposition(plan_, id.value));
+          if (literal_members_[id.value] == literal->allocation) {
+            if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
+            if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, call))
+              return Refuse(call, CallRouteGate::kPrefixCatch, id);
+            if (event) {
+              if (!literal->remaining_events) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+              --literal->remaining_events;
+            }
+            if (id == literal->view->last) {
+              if (literal->remaining_events || operand_count_ >= operands_.size())
+                return Refuse(call, CallRouteGate::kPrefixEvent, id);
+              record(literal->allocation, *literal->view->input, true);
+              literal.reset();
+            }
+          } else if (event || chained_join_[id.value] || chain_prefix_[id.value]) {
+            return Refuse(call, CallRouteGate::kPrefixEvent, id);
+          }
+          continue;
+        }
         if (chained_join_[id.value]) { chained = chained_join_[id.value]; continue; }
         if (chain_prefix_[id.value]) continue;
-        const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
         // Family receiver proof has discharged this check. Its VM anchor is
         // retained, but it supplies no throwing event to the call prefix.
         if (kind == EvaluationKind::kReceiverGuard && InitializedReceiverCheckInput(graph_, id)) continue;
@@ -1433,6 +1486,8 @@ class OperandSelections {
   std::vector<std::optional<OpId>> transport_owners_;
   std::vector<std::optional<OpId>> prefix_calls_;
   std::vector<std::optional<OpId>> literal_throwers_;
+  std::optional<std::vector<std::optional<LiteralReferenceView>>> literal_arguments_;
+  std::vector<std::optional<OpId>> literal_members_;
   std::optional<SelectionScopeTree> scope_tree_;
   std::optional<PhaseSnapshotReads> snapshot_reads_;
   PhasePredicatePrefixes predicates_;

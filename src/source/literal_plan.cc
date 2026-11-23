@@ -976,11 +976,14 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     budget.Size(owners, graph.ops.size()); budget.Size(allocations, graph.ops.size());
     std::size_t next = 0, indexed_next = 0;
     bool check_key_order = false;
+    std::optional<analysis::OpId> previous_allocation;
     for (const auto& object : plan.objects) {
       budget.Step();
       Require(object.allocation.value < graph.ops.size() && !allocations[object.allocation.value] &&
+          (!previous_allocation || *previous_allocation < object.allocation) &&
           object.first == next && object.count != 0 && object.count <= plan.definitions.size() - next,
           Error::kCoverage);
+      previous_allocation = object.allocation;
       Require(object.form == LiteralForm::kExpression || object.form == LiteralForm::kStatements, Error::kDefinition);
       allocations[object.allocation.value] = 1;
       const auto& allocation = graph.ops[object.allocation.value];

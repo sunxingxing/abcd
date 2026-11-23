@@ -666,13 +666,15 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
     ends[i] = plan.literals->definitions[object.first + object.count - 1];
   }
   std::vector<std::uint32_t> selected;
-  if (HasArraySelections(plan)) for (const auto& array : ArrayInitializations(plan)->arrays) {
+  if (const auto* arrays = ArrayInitializations(plan)) for (const auto& array : arrays->arrays) {
     budget.Step();
-    if (!array.selected_inputs) continue;
+    if (!ordinary && !array.selected_inputs) continue;
     if (ends.empty()) budget.Array(ends, graph.ops.size());
-    if (selected.empty()) budget.Array(selected, graph.ops.size());
-    ends[array.allocation.value] = ArrayInitializations(plan)->steps[array.first + array.count - 1].operation;
-    selected[array.allocation.value] = array.selected_inputs;
+    ends[array.allocation.value] = arrays->steps[array.first + array.count - 1].operation;
+    if (array.selected_inputs) {
+      if (selected.empty()) budget.Array(selected, graph.ops.size());
+      selected[array.allocation.value] = array.selected_inputs;
+    }
   }
   if (ends.empty()) return;
   // Use the same read/guard ownership as the phase interval verifier. An

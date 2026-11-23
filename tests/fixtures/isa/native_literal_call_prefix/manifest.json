@@ -1,0 +1,79 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/native_literal_call_prefix/api12-o0.abc",
+      "source": "tests/fixtures/isa/native_literal_call_prefix/source.js",
+      "sha256": "1c697216ca97cca0bea9e880aa334619b267c5c2aa8a5aa07185dcf567026d2a",
+      "source_sha256": "423a5d7605e3fa7afab020850faf3653422d16ee2f385455c6a118452ea99a0c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=native_literal_call_prefix",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/native_literal_call_prefix/api12-o0.abc",
+        "tests/fixtures/isa/native_literal_call_prefix/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/native_literal_call_prefix/api12-o2.abc",
+      "source": "tests/fixtures/isa/native_literal_call_prefix/source.js",
+      "sha256": "5d22e4a026c11947dcd249606fb429a83db97299354f486be01497b53b0f7fcb",
+      "source_sha256": "423a5d7605e3fa7afab020850faf3653422d16ee2f385455c6a118452ea99a0c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=native_literal_call_prefix",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/native_literal_call_prefix/api12-o2.abc",
+        "tests/fixtures/isa/native_literal_call_prefix/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/native_literal_call_prefix/api18-o0.abc",
+      "source": "tests/fixtures/isa/native_literal_call_prefix/source.js",
+      "sha256": "8cabafabeca4c86be6a6a59cb2631877d8ca7603dcc72ad7fe11315ff85cebf3",
+      "source_sha256": "423a5d7605e3fa7afab020850faf3653422d16ee2f385455c6a118452ea99a0c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=native_literal_call_prefix",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/native_literal_call_prefix/api18-o0.abc",
+        "tests/fixtures/isa/native_literal_call_prefix/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/native_literal_call_prefix/api18-o2.abc",
+      "source": "tests/fixtures/isa/native_literal_call_prefix/source.js",
+      "sha256": "c7cdca6b52196bbde19193758cf57acd8bfc4b5d7be7dd3b178d37a47f75c125",
+      "source_sha256": "423a5d7605e3fa7afab020850faf3653422d16ee2f385455c6a118452ea99a0c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=native_literal_call_prefix",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/native_literal_call_prefix/api18-o2.abc",
+        "tests/fixtures/isa/native_literal_call_prefix/source.js"
+      ]
+    }
+  ]
+}

@@ -329,8 +329,10 @@ std::uint64_t Check(unsigned count, bool split, bool rename = false,
   rejects(wrong);
   for (std::size_t i = 0; i < views.size(); ++i)
     if (views[i]) {
+      test::Check(views[i]->input.has_value());
+      const auto consumer = std::get<OpId>(graph.uses[views[i]->input->value].owner);
       wrong = plan;
-      wrong.operations[i].consumer = graph.ops[views[i]->consumer.value].first_use;
+      wrong.operations[i].consumer = graph.ops[consumer.value].first_use;
       rejects(wrong);
       wrong = plan;
       wrong.logical_objects[i] = OpId{static_cast<std::uint32_t>(i)};

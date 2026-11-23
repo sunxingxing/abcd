@@ -310,6 +310,9 @@ class CompiledSources(unittest.TestCase):
  def test_staged_indexed_arrays(self):
   self.check_optional_call_fixture('staged_indexed_arrays')
 
+ def test_native_literal_call_prefix(self):
+  self.check_optional_call_fixture('native_literal_call_prefix')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 

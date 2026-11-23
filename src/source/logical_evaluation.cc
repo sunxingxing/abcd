@@ -9,6 +9,7 @@
 #include "logical_regions.h"
 #include "literal_event_view.h"
 #include "selection_consumer.h"
+#include "phase_corridor.h"
 #include "phase_evaluation.h"
 #include "call_plan.h"
 #include "module_evaluation.h"
@@ -2116,6 +2117,18 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
             selected && selected->transport_origin) return *selected->transport_origin;
   if (CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(operation)})) {
     auto temporary = TemporaryReason::kCrossRegionValue;
+    const OpId id{static_cast<std::uint32_t>(operation)};
+    if (plan.flow == EvaluationFlow::kPhased && plan.literals &&
+        operation < plan.phase_references.size() && plan.phase_references[operation] &&
+        PhaseCorridors::Aggregate(graph.ops[operation].operation)) {
+      const auto& objects = plan.literals->objects;
+      const auto literal = std::lower_bound(objects.begin(), objects.end(), id,
+          [](const auto& object, OpId target) { return object.allocation < target; });
+      // The original phased census still includes the private definition
+      // bases as uses. Only the verified argument forest absorbs them.
+      if (literal != objects.end() && literal->allocation == id && literal->form == LiteralForm::kExpression)
+        temporary = TemporaryReason::kMultipleUses;
+    }
     if ((operation < plan.linear_reference_operands.size() && plan.linear_reference_operands[operation]) ||
         ArrayReferenceOperand(graph, plan, *placement.consumer)) {
       const auto* consumer = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
