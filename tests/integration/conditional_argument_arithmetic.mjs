@@ -8,6 +8,7 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler] = process.argv.slice(2);
 const base = 'left() * right() + state.model?.size';
 const composed = base + ' * (defaults.amount ?? 0)';
+const optionalSum = '(state.model?.label ?? "") + state.model?.size';
 const variants = {
   twoInArm: `receiver.resize(flag.selected ? ${base} : ${composed})`,
   threeInArm: `receiver.resize(flag.selected ? ${base} : ${composed} / (defaults.scale ?? 1))`,
@@ -15,6 +16,8 @@ const variants = {
   oneInEachArmAndSuffix: `receiver.resize((flag.selected ? ${base} : ${base}) * (defaults.scale ?? 1))`,
   returnWithoutMember: `flag.selected ? ${base} : ${composed}`,
   memberWithoutOuterSelection: `receiver.resize(${composed})`,
+  testedAndKeptWithSibling: `receiver.resize({ value: flag.selected ? ${optionalSum} : state.model?.size })`,
+  testedAndKeptInBothArms: `receiver.resize({ value: flag.selected ? ${optionalSum} : (${optionalSum}) * defaults.scale })`,
 };
 
 function observe(resize, selected, size, amount, scale, fault) {
@@ -36,7 +39,17 @@ function observe(resize, selected, size, amount, scale, fault) {
     },
   });
   const flag = {get selected() { return at('selected', selected); }};
-  const model = {get size() { return at('size', size); }};
+  const model = {
+    get size() { return at('size', size); },
+    get label() {
+      Object.defineProperty(receiver, 'resize', {
+        get: () => assert.fail('the argument replaced the member before it was read'),
+      });
+      return at('label', size === null ? null : {
+        [Symbol.toPrimitive]() { return at('coerce-label', String(size)); },
+      });
+    },
+  };
   const state = {get model() { return at('model', size === undefined ? undefined : model); }};
   const defaults = {
     get amount() { return at('amount', amount); },
@@ -61,7 +74,7 @@ const root = mkdtempSync(join(tmpdir(), 'abcd-conditional-argument-'));
 try {
   let checked = 0;
   const faults = [null, 'member', 'selected', 'left', 'right', 'coerce-left', 'coerce-right',
-    'model', 'size', 'amount', 'scale', 'invoke'];
+    'model', 'label', 'coerce-label', 'size', 'amount', 'scale', 'invoke'];
   for (const [name, expression] of Object.entries(variants)) {
     const fixture = `export function resize(receiver, flag, state, defaults, left, right) {
       return ${expression};
