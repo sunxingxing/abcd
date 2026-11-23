@@ -31,6 +31,7 @@ struct CloseBodyIndex {
   std::span<const analysis::ExceptionNodeId> member_nodes = {};
   const ExceptionForwarding* forwarding = nullptr;
   std::span<const analysis::ValueId> canonical = {};
+  const MixedIteratorAdvance* mixed_advance = nullptr;
 };
 // One ordinary successor and no language effect, exception, or completion.
 // Register reads and writes remain subject to the caller's transport proof.

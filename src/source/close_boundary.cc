@@ -200,6 +200,7 @@ class Boundary {
     };
     bool region_ok=true;
     std::optional<InstructionRange> required_protection;
+    std::optional<InstructionRange> inline_protection;
     for(std::uint32_t t=0;t<plan_.layout.regions.size();++t) {
       arena_.Step();const auto& region=plan_.layout.regions[t];
       if(!overlaps(region.body) && !overlaps(region.handler))continue;
@@ -262,6 +263,30 @@ class Boundary {
           out_.enclosures.push_back({t});
           continue;
         }
+        if(entry_dominators_ && entry_dominators_->mixed_advance && !overlaps(region.handler)) {
+          // The raw Ark close for a normal abrupt action may execute inside
+          // a user try in the loop body. Require the actual incoming actions
+          // and every non-transport close event to stay in its protection.
+          // The handler stays ordinary. The native seal still needs a
+          // separate proof of re-lowering for these mixed advances.
+          if(!inline_protection) {
+            if(!required_protection)required_protection=RequiredProtection();
+            inline_protection=*required_protection;
+            for(const auto& entry:c_.entries) {
+              arena_.Step();const auto kind=entry.entry.pending.kind;
+              if(kind==PendingCompletionKind::kThrow || kind==PendingCompletionKind::kNormal) {
+                inline_protection=InstructionRange{};break;
+              }
+              const auto point=flow_.nodes[entry.entry.edge.source.value].instruction;
+              inline_protection->begin=std::min(inline_protection->begin,point);
+              inline_protection->end=std::max(inline_protection->end,InstructionId{point.value+1});
+            }
+          }
+          if(inline_protection->begin<inline_protection->end &&
+              region.body.begin<=inline_protection->begin && inline_protection->end<=region.body.end) {
+            out_.enclosures.push_back({t});continue;
+          }
+        }
         // Only the handler holds close code. A try does not protect its own
         // handler, so that close's completion is unaffected by this region.
         if(!overlaps(region.body))continue;
@@ -322,6 +347,24 @@ class Boundary {
     return slot.reg && effect.range && slot.reg->value>=effect.range->first.value &&
         slot.reg->value-effect.range->first.value<effect.range->count;
   }
+  bool PureSlotCopy(const SemanticInstruction& instruction) const {
+    const auto* assignment=std::get_if<ScalarAssignment>(&instruction.operation);
+    const auto* value=assignment?std::get_if<ScalarValue>(&assignment->expression):nullptr;
+    return value && (std::holds_alternative<abc::RegisterId>(*value) || std::holds_alternative<Accumulator>(*value)) &&
+        instruction.effects.normal==LanguageEffect::kNone && instruction.effects.before_throw==LanguageEffect::kNone &&
+        instruction.effects.exceptional==ExceptionalCompletion::kImpossible;
+  }
+  bool AdvanceCallee(ExceptionNodeId witness,ClosePrivateSlot slot) const {
+    const auto* advance=entry_dominators_?entry_dominators_->mixed_advance:nullptr;
+    if(!advance || advance->protocol!=c_.protocol || advance->sources!=AdvanceCalleeSources::kProtocolReads ||
+        advance->call.before!=witness || c_.iteration.advance!=witness)return false;
+    const auto& instruction=flow_.instructions[flow_.nodes[witness.value].instruction.value];
+    const auto* call=std::get_if<ReceiverCall>(&instruction.operation);
+    if(!call || call->form!=CallArgumentForm::kRegisters || call->Count()!=0)return false;
+    if(!slot.reg)return std::holds_alternative<Accumulator>(call->callee);
+    const auto* callee=std::get_if<abc::RegisterId>(&call->callee);
+    return callee && *callee==*slot.reg && call->receiver!=*slot.reg;
+  }
   void Private() {
     // Every physical slot (including acc) written by close code is conservatively private;
     // no special-case register list or compiler layout is an admission rule.
@@ -338,7 +381,8 @@ class Boundary {
       }
     }
     Reserve(out_.private_slots,private_.size());out_.private_slots.assign(private_.begin(),private_.end());
-    using State=std::pair<std::uint32_t,ClosePrivateSlot>;
+    enum class Origin : std::uint8_t { kOther, kReturnMethod };
+    using State=std::tuple<std::uint32_t,ClosePrivateSlot,Origin>;
     std::pmr::set<State,WorkLess> seen(WorkLess{&arena_},arena_.Resource());
     std::pmr::vector<State> todo(arena_.Resource());
     const auto add=[&](State s){arena_.Step();if(seen.insert(s).second)todo.push_back(s);};
@@ -351,13 +395,13 @@ class Boundary {
       ClosePrivateSlot written;
       if(const auto* reg=std::get_if<abc::RegisterId>(&*node.registers.write))written.reg=*reg;
       const auto& instruction=flow_.instructions[flow_.nodes[m.node.value].instruction.value];
-      const auto* assignment=std::get_if<ScalarAssignment>(&instruction.operation);
-      const auto* value=assignment?std::get_if<ScalarValue>(&assignment->expression):nullptr;
-      if(written.reg && value && std::holds_alternative<abc::RegisterId>(*value))continue;
-      for(std::uint8_t j=0;j<node.count;++j)add({node.next[j],written});
+      if(node.phase==RawEventPhase::kCommit && PureSlotCopy(instruction))continue;
+      const auto origin=node.phase==RawEventPhase::kCommit && m.role==CloseMemberRole::kReturnRead
+          ?Origin::kReturnMethod:Origin::kOther;
+      for(std::uint8_t j=0;j<node.count;++j)add({node.next[j],written,origin});
     }
     for(std::size_t i=0;i<todo.size();++i) {
-      arena_.Step();const auto [id,slot]=todo[i];const auto& node=raw_.Nodes()[id];
+      arena_.Step();const auto [id,slot,origin]=todo[i];const auto& node=raw_.Nodes()[id];
       if(node.unknown) {private_ok=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kRawFlow);continue;}
       const auto witness=raw_flow_[id];
       bool protocol_read=false;
@@ -370,7 +414,7 @@ class Boundary {
             std::binary_search(entry_dominators_->member_nodes.begin(),entry_dominators_->member_nodes.end(),*witness,
             [&](const auto& a,const auto& b){arena_.Step();return a<b;});
       }
-      if(Reads(node.registers,slot) && !protocol_read) {
+      if(Reads(node.registers,slot)) {
         // A pure copy is transport, not observation. Propagate taint only after
         // its normal Commit to the exact destination, while retaining the
         // source taint below. A read by return/call/branch still refuses. This
@@ -378,22 +422,19 @@ class Boundary {
         bool transport=false;
         if(witness && node.phase==RawEventPhase::kBefore) {
           const auto& instruction=flow_.instructions[flow_.nodes[witness->value].instruction.value];
-          const auto* assignment=std::get_if<ScalarAssignment>(&instruction.operation);
-          if(assignment && std::holds_alternative<ScalarValue>(assignment->expression) &&
-              instruction.effects.normal==LanguageEffect::kNone && instruction.effects.before_throw==LanguageEffect::kNone &&
-              instruction.effects.exceptional==ExceptionalCompletion::kImpossible && node.count==1) {
+          if(PureSlotCopy(instruction) && node.count==1) {
             const auto& commit=raw_.Nodes()[node.next[0]];
             if(commit.phase==RawEventPhase::kCommit && commit.registers.write) {
               ClosePrivateSlot destination;
               if(const auto* reg=std::get_if<abc::RegisterId>(&*commit.registers.write))destination.reg=*reg;
-              for(std::uint8_t edge=0;edge<commit.count;++edge){arena_.Step();add({commit.next[edge],destination});}
+              for(std::uint8_t edge=0;edge<commit.count;++edge){arena_.Step();add({commit.next[edge],destination,origin});}
               transport=true;
             }
           }
         }
-        if(!transport && !(witness && member_[witness->value])) {
-          private_ok=false;
-          Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kLiveOut,witness);continue;
+        if(!transport && !protocol_read && !(witness && member_[witness->value])) {
+          if(witness && origin==Origin::kReturnMethod && AdvanceCallee(*witness,slot))out_.advance_callee=*witness;
+          else {private_ok=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kLiveOut,witness);continue;}
         }
       }
       if(node.registers.write) {
@@ -401,7 +442,7 @@ class Boundary {
         else if(std::holds_alternative<Accumulator>(*node.registers.write))continue;
       }
       for(std::uint8_t j=0;j<node.count;++j) {
-        arena_.Step();const auto k=reverse_?node.count-j-1:j;add({node.next[k],slot});
+        arena_.Step();const auto k=reverse_?node.count-j-1:j;add({node.next[k],slot,origin});
       }
     }
     out_.private_state=private_ok?CloseProofState::kVerified:CloseProofState::kMissing;

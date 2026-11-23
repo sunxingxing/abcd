@@ -12,7 +12,7 @@ using test::Check;
 namespace {
 constexpr auto kProfile=abc::ProfileId::kDynamic1206;
 constexpr std::uint64_t kFrame=32;
-enum class Change { kNone,kDeadCopy,kDeadCopyChain,kLiveCopyChain,kLiveOut,kAccLiveOut,kKilled,kExternalEntry,kUserTry,kForgedUserTry,kDropExit,kWrapperTail,kWrapperEffect };
+enum class Change { kNone,kDeadCopy,kDeadCopyChain,kLiveCopyChain,kLiveOut,kAccLiveOut,kForeignCopy,kKilled,kExternalEntry,kUserTry,kForgedUserTry,kDropExit,kWrapperTail,kWrapperEffect };
 void Case(unsigned padding,Change change,bool relocated_tail=false) {
   // Entry nop; private guard write; private code; port; continuation. These
   // are raw boundary unit tests, not claimed iterator acquisition evidence.
@@ -45,6 +45,9 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
   auto first_pc=static_cast<unsigned>(bytes.size());
   bytes.insert(bytes.end(),{0x02,0x61,0});
   const auto boundary_pc=static_cast<unsigned>(bytes.size());
+  // A spill of an entry value through the accumulator kills the private
+  // definition without starting a new private value.
+  if(change==Change::kForeignCopy)bytes.insert(bytes.end(),{0x60,2,0x61,0});
   // The separate loop wrapper ends before register-only restores. Replacing
   // one tail operation with a call must still require protection evidence.
   if(wrapped)bytes.insert(bytes.end(),{0x44,0x21,0x44,0x12});
@@ -60,7 +63,8 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
   if(change==Change::kKilled){bytes.push_back(0x02);bytes.push_back(0x61);bytes.push_back(0);}
   if(change==Change::kDeadCopy || change==Change::kDeadCopyChain || change==Change::kLiveCopyChain || change==Change::kLiveOut || change==Change::kKilled){bytes.push_back(0x60);bytes.push_back(0);}
   if(change==Change::kDeadCopyChain || change==Change::kLiveCopyChain)bytes.insert(bytes.end(),{0x61,1,0x60,1});
-  bytes.push_back((change==Change::kAccLiveOut || change==Change::kLiveOut || change==Change::kLiveCopyChain)?0x64:0x65);
+  bytes.push_back((change==Change::kAccLiveOut || change==Change::kLiveOut || change==Change::kLiveCopyChain ||
+      change==Change::kForeignCopy)?0x64:0x65);
   const auto handler_pc=static_cast<unsigned>(bytes.size());
   const bool protected_body=wrapped || change==Change::kUserTry || change==Change::kForgedUserTry;
   if(protected_body)bytes.insert(bytes.end(),{0x61,1,0x65});
@@ -289,6 +293,6 @@ int main() {
   ForwardingProtection(ForwardingHandler::kSplit, 1, true);
   Case(0,Change::kWrapperTail);Case(0,Change::kWrapperEffect);
   Case(0,Change::kWrapperTail,true);Case(0,Change::kWrapperEffect,true);
-  for(const auto change:{Change::kNone,Change::kDeadCopy,Change::kDeadCopyChain,Change::kLiveCopyChain,Change::kLiveOut,Change::kAccLiveOut,Change::kKilled,Change::kExternalEntry,Change::kUserTry,Change::kForgedUserTry,Change::kDropExit})Case(0,change);
+  for(const auto change:{Change::kNone,Change::kDeadCopy,Change::kDeadCopyChain,Change::kLiveCopyChain,Change::kLiveOut,Change::kAccLiveOut,Change::kForeignCopy,Change::kKilled,Change::kExternalEntry,Change::kUserTry,Change::kForgedUserTry,Change::kDropExit})Case(0,change);
   for(unsigned n:{200,201,400,800}){Case(n,Change::kNone);Case(n,Change::kDeadCopyChain);Case(n,Change::kLiveCopyChain);Case(n,Change::kWrapperTail);Case(n,Change::kWrapperTail,true);}
 }

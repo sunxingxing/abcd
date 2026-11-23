@@ -1100,6 +1100,16 @@ summary checks it together with the original call and receiver identities.
 Native syntax also needs a separate correspondence proof for close state,
 pending completions and handler dispatch under the target Ark lowering.
 
+The raw boundary check follows close-defined state through pure register and
+accumulator copies using their normal Commit edges. A close's committed return
+method may reach the original, source-verified advance as its callee. The
+boundary records that occurrence and still checks every other value use. A
+normal abrupt close belongs inside an ordinary user try when its incoming
+actions and all close events requiring protection remain in that protected
+part. The user's handler remains an ordinary region. The outcome proof checks
+that a guard bypass retains the pending action. Deciding which activations
+take that arm remains the responsibility of the re-lowering proof.
+
 `BuildRecordSource` accepts optional `HostOperationBindings` from the
 embedding. Modules, scripts, and CommonJS pass the same destination
 capabilities through family preparation and printing. The existing lexical
