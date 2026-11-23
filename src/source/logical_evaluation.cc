@@ -1555,6 +1555,14 @@ struct ReferenceRouteIndex {
         budget.Step(); if (!parents[field.value]) parents[field.value] = OpId{static_cast<std::uint32_t>(i)};
       }
     }
+    // A sealed Reference can feed a later selection or argument without
+    // donating its evaluation interval. Rebuild each interval from its own
+    // root, and keep verifying the consumer edges, effects and overlaps in
+    // Domain. Otherwise a later placement can capture an earlier certificate.
+    for (const auto& route : plan.logical_reference_routes) {
+      budget.Step(); Require(route.call.value < parents.size());
+      parents[route.call.value].reset();
+    }
     // Compress the actual one-consumer forest. Definition/consumer OpId order
     // is not an availability proof or an admission prerequisite.
     std::vector<std::optional<OpId>> seeds;

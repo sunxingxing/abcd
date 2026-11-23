@@ -232,6 +232,9 @@ class CompiledSources(unittest.TestCase):
  def test_conditional_spread_operand(self):
   self.check_optional_call_fixture('conditional_spread_operand')
 
+ def test_phased_spread_getter(self):
+  self.check_optional_call_fixture('phased_spread_getter')
+
  def test_buffered_object_accessors(self):
   self.check_optional_call_fixture('buffered_object_accessors')
 
