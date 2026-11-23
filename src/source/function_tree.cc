@@ -1407,7 +1407,7 @@ class TreeBuilder {
       const TreeOriginId origin{op.origin.value};
       const auto expression = forest_.operations[id.value];
       const auto disposition = Disposition(evaluation.kind);
-      if (evaluation.kind == EvaluationKind::kConcurrentNotification || IsReceiverGuard(tree_, id) || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
+      if (evaluation.kind == EvaluationKind::kConcurrentNotification || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
           disposition == EvaluationDisposition::kAnchor || disposition == EvaluationDisposition::kEnclosingAnchor ||
           disposition == EvaluationDisposition::kEnvironment) {
         // A projected pure elision keeps its PC at this lexical boundary, not

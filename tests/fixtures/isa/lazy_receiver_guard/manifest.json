@@ -1,0 +1,79 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/lazy_receiver_guard/api12-o0.abc",
+      "source": "tests/fixtures/isa/lazy_receiver_guard/source.js",
+      "sha256": "c62b913f957c3f740f9255152d5bfe91b6c5aaaf1d4ac43b5dd8c948d6bbe6b2",
+      "source_sha256": "aa732c14b51050c67b767a359c6fcd9d33ea3fb2f9034a1935e59f5d272b2681",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=lazy_receiver_guard",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/lazy_receiver_guard/api12-o0.abc",
+        "tests/fixtures/isa/lazy_receiver_guard/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/lazy_receiver_guard/api12-o2.abc",
+      "source": "tests/fixtures/isa/lazy_receiver_guard/source.js",
+      "sha256": "9f31cf5995d6d205fc882e5169bab25d71bdbc0d44c2e0bf233b82a69271d7aa",
+      "source_sha256": "aa732c14b51050c67b767a359c6fcd9d33ea3fb2f9034a1935e59f5d272b2681",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=lazy_receiver_guard",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/lazy_receiver_guard/api12-o2.abc",
+        "tests/fixtures/isa/lazy_receiver_guard/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/lazy_receiver_guard/api18-o0.abc",
+      "source": "tests/fixtures/isa/lazy_receiver_guard/source.js",
+      "sha256": "5f42303f30a15294a66d9a46fd42994d2186014d9a99da657ee18491489f5cec",
+      "source_sha256": "aa732c14b51050c67b767a359c6fcd9d33ea3fb2f9034a1935e59f5d272b2681",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=lazy_receiver_guard",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/lazy_receiver_guard/api18-o0.abc",
+        "tests/fixtures/isa/lazy_receiver_guard/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/lazy_receiver_guard/api18-o2.abc",
+      "source": "tests/fixtures/isa/lazy_receiver_guard/source.js",
+      "sha256": "1f7524635f55254455ece72dbeff8161f13a13903bfb35e2700addfe3c5d7ee5",
+      "source_sha256": "aa732c14b51050c67b767a359c6fcd9d33ea3fb2f9034a1935e59f5d272b2681",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=lazy_receiver_guard",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/lazy_receiver_guard/api18-o2.abc",
+        "tests/fixtures/isa/lazy_receiver_guard/source.js"
+      ]
+    }
+  ]
+}

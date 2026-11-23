@@ -15,6 +15,7 @@ constexpr EvaluationDisposition Disposition(EvaluationKind kind) {
     case EvaluationKind::kForOfEvent:
     case EvaluationKind::kForInEvent: return EvaluationDisposition::kProtocol;
     case EvaluationKind::kRemoved: return EvaluationDisposition::kRemoved;
+    case EvaluationKind::kReceiverGuard:
     case EvaluationKind::kCellGuard:
     case EvaluationKind::kAlias:
     case EvaluationKind::kElidedPure:
@@ -29,7 +30,6 @@ constexpr EvaluationDisposition Disposition(EvaluationKind kind) {
     case EvaluationKind::kInline:
     case EvaluationKind::kModuleGuard:
     case EvaluationKind::kNestedLiteral:
-    case EvaluationKind::kReceiverGuard:
     case EvaluationKind::kPhiInput:
     case EvaluationKind::kLogicalLeft:
     case EvaluationKind::kLogicalValue:
