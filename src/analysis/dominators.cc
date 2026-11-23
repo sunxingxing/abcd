@@ -280,4 +280,67 @@ DominatorResult BuildDominators(DominatorAdjacency graph,BlockId entry,Dominator
   catch(DominatorError error){return error;}
   catch(const std::bad_alloc&){return DominatorError::kResourceLimit;}
 }
+
+bool EdgeDominance::Dominates(const DominatorTree& tree, DominatorEdge edge,
+                              BlockId target, BlockId descendant) const {
+  return target.value < entry_edges.size() && entry_edges[target.value] == edge &&
+         tree.Dominates(target, descendant);
+}
+
+std::variant<EdgeDominance, DominatorError> BuildEdgeDominance(
+    DominatorAdjacency graph, const DominatorTree& tree, BlockId entry,
+    DominatorBudget budget) try {
+  const CompletionAdjacency adjacency{graph};
+  const auto count = adjacency.Size();
+  if (count == 0) return DominatorError::kEmptyGraph;
+  if (count >= kAbsent || graph.successors.size() >= kAbsent)
+    return DominatorError::kResourceLimit;
+  if (entry.value >= count || tree.nodes.size() != count ||
+      !tree.nodes[entry.value].begin || tree.nodes[entry.value].parent)
+    return DominatorError::kInvalidEntry;
+  EdgeDominance index;
+  const auto step = [&](std::uint64_t work) {
+    if (budget.work && work > *budget.work - index.work)
+      throw DominatorError::kWorkLimit;
+    index.work += work;
+  };
+  std::vector<std::uint8_t> multiple;
+  const auto allocate = [&]<class Item>(std::vector<Item>& storage) {
+    if (count > storage.max_size() || count > budget.bytes / sizeof(Item))
+      throw DominatorError::kResourceLimit;
+    step(count);
+    storage.resize(count);
+    if (storage.capacity() > budget.bytes / sizeof(Item))
+      throw DominatorError::kResourceLimit;
+    const auto bytes = storage.capacity() * sizeof(Item);
+    budget.bytes -= bytes;
+    index.allocated_bytes += bytes;
+  };
+  allocate(index.entry_edges);
+  allocate(multiple);
+  // The first visit to a block uses an incoming edge whose source is reachable
+  // without the block. Exactly one such edge can dominate the block and its
+  // descendants. Other incoming edges only return from inside its subtree.
+  for (std::uint32_t from = 0; from < count; ++from) {
+    step(1);
+    if (!adjacency.Valid(from)) return DominatorError::kInvalidEdge;
+    for (std::uint32_t e = 0; e < adjacency.Count(from); ++e) {
+      step(1);
+      const auto target = adjacency.Target(from, e);
+      if (target.value >= count) return DominatorError::kInvalidEdge;
+      if (!tree.nodes[from].begin || target == entry ||
+          tree.Dominates(target, {from}) || multiple[target.value])
+        continue;
+      auto& candidate = index.entry_edges[target.value];
+      if (candidate) {
+        candidate.reset();
+        multiple[target.value] = true;
+      } else {
+        candidate = DominatorEdge{{from}, e};
+      }
+    }
+  }
+  return index;
+} catch (DominatorError error) { return error; }
+catch (const std::bad_alloc&) { return DominatorError::kResourceLimit; }
 }  // namespace abcd::analysis
