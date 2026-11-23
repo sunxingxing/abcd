@@ -289,6 +289,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_earlier_call_argument(self):
   self.check_optional_call_fixture('phased_earlier_call_argument')
 
+ def test_assigned_literal_argument(self):
+  self.check_optional_call_fixture('assigned_literal_argument')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 

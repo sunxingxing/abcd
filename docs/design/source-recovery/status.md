@@ -18759,3 +18759,27 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/widget-follow-reference.kbVuHv/` 的 `prefix/comparison.json`、
   `compiled-fixture.log`、`real-oracle.log` 和 `final-tests.log`。全包和
   设备验收待完成。
+
+## 字面量赋值结果进入调用实参（2026-11-24，Codex）
+
+- 第 4,511 条 `JSAPIAuthCommunityHelper` 完整导出。方法 7451237
+  `jumpAuthCommunityPage` 先在 PC 484 读取方法，再执行捕获读取及 PC 494
+  的 TDZ 检查，构造回调对象，PC 546 写入监听器，PC 564 以原接收者调用
+  先前读取的方法。赋值结果证明区分有所有权的构造目标和真正的对象观察。
+  现有阶段组合证明允许字面量区间成为已识别赋值表达式的 RHS，继续检查每个
+  原始事件、TDZ、成功写入、异常分派及调用顺序。
+- API 12 beta3 / 18 O0/O2 的四份编译样例均从拒绝转为完整，各通过
+  176 组行为对照。覆盖普通对象、含捕获的对象方法、计算属性写入、数组展开、
+  setter 替换方法及写入失败。真实方法通过 2,520 组依据字节码的带桩对照，
+  覆盖回调身份、异常顺序和热补丁。将 `import lazy` 换为普通导入的验证副本
+  通过 Node 语法检查及两版 SDK 的 O0/O2 编译。
+- 十项定向 CTest 中七项通过。`logical_reference_routes_test` 和
+  `literal_plan_test` 在前置提交同一断言中止。65 项固定编译用例保留基线
+  相同的三个失败子项。多个显式使用共享赋值 RHS 的样例仍存在调用引用拒绝。
+- 前 4,600 条为 4,591 完整、9 仅结构，13,770 份既有源码和位置表逐字节
+  一致，最大分段 RSS 为 240,156,672 字节。第 4,601–4,800 条有 198 完整、
+  2 拒绝，按序为第 4,738 条 `CommentSameView` 和第 4,774 条
+  `FullScreenDetailRankVM`。证据位于
+  `build/review/widget-follow-reference.kbVuHv/auth-probes/` 的
+  `prefix/comparison.json`、`next-200/manifest.json`、`compiled-fixture.log`、
+  `real-oracle.log` 和 `final-tests.log`。全包和设备验收待完成。
