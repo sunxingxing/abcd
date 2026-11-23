@@ -1,7 +1,9 @@
 #include "phase_evaluation.h"
 #include "evaluation_failure.h"
 #include "assignment_values.h"
+#include "call_plan.h"
 
+#include <algorithm>
 #include <new>
 #include <stdexcept>
 #include "checked_read_event.h"
@@ -40,10 +42,12 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan, P
     budget.Step(); --i;
     roots[i] = OpId{static_cast<std::uint32_t>(i)};
     const auto& placement = plan.operations[i];
-    if (placement.kind != EvaluationKind::kInline || CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(i)})) continue;
+    const auto prefix = plan.argument_prefixes.Owns(roots[i]);
+    if (!prefix && (placement.kind != EvaluationKind::kInline || CrossLogicalInline(graph, plan, roots[i]))) continue;
+    const auto consumer = prefix ? plan.argument_prefixes.owners[i] : placement.consumer;
     const auto require_owner = [&](bool ok) { if (!ok) throw EvaluationFailure{Error::kOwnership, EvaluationAt(graph, plan, roots[i], EvaluationObligation::kPhaseRoot)}; };
-    require_owner(placement.consumer && placement.consumer->value < graph.uses.size());
-    const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
+    require_owner(consumer && consumer->value < graph.uses.size());
+    const auto* owner = std::get_if<OpId>(&graph.uses[consumer->value].owner);
     require_owner(owner && owner->value > i && owner->value < roots.size());
     roots[i] = roots[owner->value];
   }
@@ -120,6 +124,7 @@ struct RetryPartition {
 void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& corridors,
     const ExpressionCatches& catches, std::vector<EffectInterval>& intervals, PhaseBudget& budget,
     const RetryPartition* retry = nullptr) {
+  std::vector<std::optional<OpId>> discarded;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
     if (retry && !retry->rejected[retry->roots[i].value]) continue;
@@ -132,13 +137,12 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
     Require(shape && shape->Count() == op.use_count, Error::kInvalidGraph);
     // Consume an effect suffix in reverse syntax order. Failed choices keep
     // their original snapshots, never substitute .call or reorder arguments.
-    for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
-      budget.Step(); const UseId use{op.first_use.value + ordinal - 1};
+    const auto own_operand = [&](UseId use) {
       const auto& occurrence = graph.uses[use.value];
       const auto producer = Producer(graph, plan, use);
       if (!producer || shape->NeedsSnapshot(plan, id, occurrence.role) ||
-          occurrence.role == OperandRole::kReceiver || PredicateSnapshot(graph, op, occurrence.operand)) continue;
-      if (retry && retry->roots[producer->value] != retry->roots[i]) continue;
+          occurrence.role == OperandRole::kReceiver || PredicateSnapshot(graph, op, occurrence.operand)) return;
+      if (retry && retry->roots[producer->value] != retry->roots[i]) return;
       const auto child = intervals[producer->value];
       // A resultless consumer is the final execution owner. Its catch contract
       // must already admit an effect subtree; a later ancestor cannot repair
@@ -148,23 +152,69 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
       // a control consumer so rejection can partition the entire owned tree:
       // retain throwing producers, then compose its pure comparison suffix.
       // Otherwise an early getter/comparison choice hides that legal suffix.
-      if (!op.result && child.count && (retry || !branch) && !corridors.SameCatch(*producer, id)) continue;
+      if (!op.result && child.count && (retry || !branch) && !corridors.SameCatch(*producer, id)) return;
       // Normal control has no throw dispatch. The partitioned final forest
       // still admits only pure children; provisional effects are rejected below.
-      if (retry && branch && child.count) continue;
+      if (retry && branch && child.count) return;
       if (plan.operations[producer->value].kind != EvaluationKind::kRoot ||
           (child.count && child.end != expected) ||
-          !corridors.CanFuse(*producer, id, use)) continue;
+          !corridors.CanFuse(*producer, id, use)) return;
       // Retry only inside a rejected tree. Every retained effect subtree has
       // its root's catch signature by induction; require the same signature at
       // each new parent. Pure roots lacking dispatch evidence keep snapshots.
       // Single-use producers bound these comparisons by original copy volume.
       if (retry && child.count && catches.MayThrow(*producer) &&
-          !catches.SameCatch(*producer, id)) continue;
+          !catches.SameCatch(*producer, id)) return;
       Require(child.count <= expected, Error::kInvalidGraph);
       expected -= child.count; intervals[i].count += child.count;
       plan.operations[producer->value] = {EvaluationKind::kInline, use, {}};
+    };
+    std::optional<OpId> callee;
+    if (!discarded.empty() && NeedsMemberReference(graph, plan, id)) callee = MemberProperty(graph, plan, id);
+    const auto base = corridors.EffectBase(id);
+    for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
+      budget.Step(); const UseId use{op.first_use.value + ordinal - 1};
+      own_operand(use);
+      if (!base || !callee || !EagerCallArgument(op, graph.uses[use.value])) continue;
+      while (expected && discarded[*base + expected]) {
+        budget.Step(); const auto prefix = *discarded[*base + expected];
+        const auto interval = intervals[prefix.value];
+        if (plan.argument_prefixes.Owns(prefix) || (retry && retry->roots[prefix.value] != retry->roots[i]) ||
+            !corridors.BeforeInSequence(*callee, prefix) || !corridors.BeforeInSequence(prefix, id) ||
+            corridors.NeedsLocalStage(prefix) || (catches.MayThrow(prefix) && !catches.SameCatch(prefix, id))) break;
+        Require(interval.count && interval.count <= expected && interval.end == expected, Error::kOrder);
+        if (plan.argument_prefixes.owners.empty()) budget.Array(plan.argument_prefixes.owners, graph.ops.size());
+        plan.argument_prefixes.owners[prefix.value] = use;
+        expected -= interval.count; intervals[i].count += interval.count;
+      }
     }
+    if (base && intervals[i].count && NormalDiscardedExpression(op, plan.operations[i])) {
+      if (discarded.empty()) budget.Array(discarded, graph.ops.size() + graph.blocks.size());
+      discarded[*base + intervals[i].end] = id;
+    }
+  }
+}
+void PublishArgumentPrefixes(const ValueProgram& graph, EvaluationPlan& plan, PhaseBudget& budget) {
+  auto& prefixes = plan.argument_prefixes;
+  if (prefixes.owners.empty()) return;
+  const auto count = std::ranges::count_if(prefixes.owners, [&](const auto& owner) {
+    budget.Step(); return owner.has_value();
+  });
+  if (!count) { prefixes = {}; return; }
+  budget.Array(prefixes.roots, count);
+  budget.Array(prefixes.operands, graph.uses.size());
+  for (const auto use : prefixes.owners) {
+    budget.Step(); if (use) ++prefixes.operands[use->value].count;
+  }
+  std::size_t next = 0;
+  for (auto& range : prefixes.operands) {
+    budget.Step(); next += range.count; range.first = next;
+  }
+  // Fill each range backward in original topological order. The range's
+  // first index doubles as the cursor, avoiding a second per-use table.
+  for (std::size_t i = prefixes.owners.size(); i-- > 0;) {
+    budget.Step(); if (const auto use = prefixes.owners[i])
+      prefixes.roots[--prefixes.operands[use->value].first] = OpId{static_cast<std::uint32_t>(i)};
   }
 }
 }  // namespace
@@ -199,7 +249,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     budget.Array(rejected, graph.ops.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
-      if (plan.operations[i].kind == EvaluationKind::kInline &&
+      if ((plan.operations[i].kind == EvaluationKind::kInline || plan.argument_prefixes.Owns(id)) &&
           PhaseCorridors::Event(graph.ops[i], plan.operations[i]) &&
           (std::holds_alternative<ValueBranch>(graph.ops[roots[i].value].operation) ||
            (catches.MayThrow(id) &&
@@ -209,10 +259,13 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     // Accepted trees remain untouched. No fixed-point retry or ancestor walks;
     // final independent verification still checks every resulting subtree.
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      budget.Step(); if (rejected[roots[i].value]) plan.operations[i] = original[i];
+      budget.Step(); if (!rejected[roots[i].value]) continue;
+      plan.operations[i] = original[i];
+      if (plan.argument_prefixes.Owns(OpId{static_cast<std::uint32_t>(i)})) plan.argument_prefixes.owners[i].reset();
     }
     const RetryPartition retry{roots, rejected};
     Schedule(graph, plan, corridors, catches, intervals, budget, &retry);
+    PublishArgumentPrefixes(graph, plan, budget);
     return budget.Cost();
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
@@ -252,10 +305,34 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
       const auto shape = DescribeEvaluation(op.operation);
       Require(shape && shape->Count() == op.use_count, Error::kInvalidGraph);
       std::optional<EffectInterval> children;
+      const auto append = [&](EffectInterval child) {
+        Require(child.count <= child.end, Error::kOrder);
+        if (!child.count) return;
+        if (!children) { children = child; return; }
+        Require(children->end == child.end - child.count, Error::kOrder);
+        children->count += child.count; children->end = child.end;
+      };
       // Independent forward equations: proposed ordered child intervals must
       // concatenate without gaps/overlap, then end immediately before this op.
       for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
         budget.Step(); const UseId use{op.first_use.value + ordinal};
+        const auto prefixes = plan.argument_prefixes.For(use);
+        if (!prefixes.empty()) {
+          auto before = MemberProperty(graph, plan, id);
+          Require(before && EagerCallArgument(op, graph.uses[use.value]), Error::kOwnership);
+          for (const auto prefix : prefixes) {
+            budget.Step();
+            Require(prefix.value < i && plan.argument_prefixes.Owns(prefix) &&
+                plan.argument_prefixes.owners[prefix.value] == use && !consumed[prefix.value] &&
+                NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value]) &&
+                corridors.BeforeInSequence(*before, prefix) && corridors.BeforeInSequence(prefix, id) &&
+                !corridors.NeedsLocalStage(prefix) &&
+                (!catches.MayThrow(prefix) || catches.SameCatch(prefix, id)) && intervals[prefix.value].count,
+                Error::kOrder);
+            append(intervals[prefix.value]);
+            consumed[prefix.value] = 1; before = prefix;
+          }
+        }
         const auto producer = Producer(graph, plan, use);
         if (!producer || plan.operations[producer->value].kind != EvaluationKind::kInline ||
             CrossLogicalInline(graph, plan, *producer)) continue;
@@ -268,13 +345,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
             !PredicateSnapshot(graph, op, occurrence.operand) &&
             corridors.CanFuse(*producer, id, use), Error::kOrder);
         consumed[producer->value] = 1;
-        Require(child.count <= child.end, Error::kOrder);
-        if (child.count) {
-          if (children) {
-            Require(children->end == child.end - child.count, Error::kOrder);
-            children->count += child.count; children->end = child.end;
-          } else children = child;
-        }
+        append(child);
       }
       if (children) {
         Require(children->end == end, Error::kOrder);
@@ -286,7 +357,8 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
       if (!(plan.operations[i].kind != EvaluationKind::kInline || consumed[i] || in_composition(i) ||
           CrossLogicalInline(graph, plan, id)))
         throw EvaluationFailure{Error::kOwnership, EvaluationAt(graph, plan, id, EvaluationObligation::kPhaseConsumption)};
-      if (plan.operations[i].kind == EvaluationKind::kInline && !in_composition(i) &&
+      if (plan.argument_prefixes.Owns(id)) Require(consumed[i], Error::kOwnership);
+      if ((plan.operations[i].kind == EvaluationKind::kInline || plan.argument_prefixes.Owns(id)) && !in_composition(i) &&
           !CrossLogicalInline(graph, plan, id) &&
           PhaseCorridors::Event(graph.ops[i], plan.operations[i]) && catches.MayThrow(id))
         Require(catches.SameCatch(id, roots[i]), Error::kOrder);

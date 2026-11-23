@@ -17,6 +17,11 @@ void BuildLiteralFieldForests(const analysis::ValueProgram&, EvaluationPlan&,
 void VerifyLiteralFieldForests(const analysis::ValueProgram&,
                                const EvaluationPlan&, TreeCheckBudget&);
 bool NormalDiscardedExpression(const analysis::ValueOp&, const OpEvaluation&);
+inline bool EagerCallArgument(const analysis::ValueOp& operation, const analysis::OperandUse& use) {
+  const auto* invoke = std::get_if<analysis::ValueInvoke>(&operation.operation);
+  return invoke && invoke->form == analysis::CallArgumentForm::kRegisters &&
+      use.role == analysis::OperandRole::kArgument;
+}
 bool NormalLiteralPrefixField(const analysis::ValueOp&);
 struct NormalLiteralReplay {
   std::vector<std::optional<analysis::OpId>> next, previous_field;

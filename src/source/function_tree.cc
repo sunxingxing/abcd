@@ -1340,10 +1340,10 @@ class TreeBuilder {
     ++block.count;
   }
   bool OwnedExpressionPrefix(analysis::OpId id) const {
-    // Selection/literal proofs own these original events inside their native
+    // Operand proofs own these original events inside their native
     // expression. Every block emitter must preserve that ownership, including
     // a block nested in a lazy decision RHS; a second root repeats evaluation.
-    return LiteralFieldPrefix(evaluation_, id) ||
+    return LiteralFieldPrefix(evaluation_, id) || evaluation_.argument_prefixes.Owns(id) ||
         (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
         (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]);
   }

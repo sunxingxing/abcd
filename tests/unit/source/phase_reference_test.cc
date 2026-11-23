@@ -183,12 +183,22 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
     if (std::holds_alternative<ValueFunctionCreation>(graph.ops[i].operation))
       functions.push_back({OpId{static_cast<std::uint32_t>(i)}, FunctionOwnerId{1}, {}});
   const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, functions));
-  const bool accepted = (lexical && corridor != Corridor::kLexicalWrite) || corridor == Corridor::kPure || corridor == Corridor::kStableCatch ||
+  const bool accepted = (lexical && corridor != Corridor::kLexicalWrite) || corridor == Corridor::kPure || corridor == Corridor::kEffect || corridor == Corridor::kStableCatch ||
       corridor == Corridor::kArgument || corridor == Corridor::kArguments || corridor == Corridor::kTypeofArgument ||
       corridor == Corridor::kClosure || pure_result || corridor == Corridor::kLiteral ||
       corridor == Corridor::kNestedLiteral || corridor == Corridor::kLiteralArguments;
   const bool fused = accepted || corridor == Corridor::kWrongReceiver;
   test::Check((evaluation.operations[kProperty.value].kind == EvaluationKind::kInline) == fused);
+  if (corridor == Corridor::kEffect) {
+    const auto& prefixes = evaluation.argument_prefixes;
+    test::Check(prefixes.roots.size() == 1);
+    const auto read = prefixes.roots.front();
+    test::Check(read != kProperty && std::holds_alternative<ValueNamedRead>(graph.ops[read.value].operation));
+    const auto use = prefixes.owners[read.value];
+    test::Check(use && graph.uses[use->value].role == OperandRole::kArgument);
+    const auto call = std::get<OpId>(graph.uses[use->value].owner);
+    test::Check(evaluation.operations[kProperty.value].consumer == graph.ops[call.value].first_use);
+  }
   for (const auto& function : functions)
     test::Check((evaluation.operations[function.creation.value].kind == EvaluationKind::kInline) == accepted);
   test::Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, input)));

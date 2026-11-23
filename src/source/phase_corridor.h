@@ -32,6 +32,7 @@ class PhaseBudget {
 struct PhasePosition {
   std::optional<analysis::WorkBlockId> head;
   std::size_t order = 0, effects = 0, copies = 0;
+  std::size_t effect_base = 0;
 };
 struct PhaseUse { std::optional<analysis::UseId> first; bool multiple = false; };
 struct PhaseEffectInterval { std::size_t count = 0, end = 0; };
@@ -88,6 +89,11 @@ class PhaseCorridors {
     return occurrence.multiple ? std::nullopt : occurrence.first;
   }
   std::size_t EffectsBefore(analysis::OpId op) const;
+  std::optional<std::size_t> EffectBase(analysis::OpId op) const {
+    const auto& position = positions_[graph_.ops[op.value].block.value];
+    return position.head ? std::optional{position.effect_base} : std::nullopt;
+  }
+  bool BeforeInSequence(analysis::OpId producer, analysis::OpId consumer) const;
   std::size_t EffectCount(analysis::OpId op) const;
   PhaseEffectInterval Interval(analysis::OpId op) const;
   static bool Aggregate(const analysis::ValueOperation& operation);
