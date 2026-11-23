@@ -5586,3 +5586,27 @@ staged field needs a control-flow certificate. Effectful computed key coercion
 and fields with inferred names also need their own ordering checks before taking
 a prefix. Fixtures cover runs of more than one expression, multiple separate
 literal arguments, retained input identity, getter replacement, and exceptions.
+
+## Nested staged literal operands (2026-11-24)
+
+The forward operand schedule indexes pending fields by their original
+construction owner. Each field advances the construction's cursor only when
+its source operand starts at the next execution boundary and the original
+field write and exception state agree. At the final field, the verified span
+becomes available to its exact argument use. Enclosing fields reuse this span
+in the same walk at any nesting depth. Publication independently checks all
+requested spans and replays the selection paths before committing the updated
+placements and object views. Catch-local staging still needs a representation
+of the completed value and its handler boundary.
+
+In the selection-prefix phase, a retained non-undefined alternate may
+participate in a nested selection if the merged value flows into an original
+staged field. A reverse-use index follows live phi inputs and effect-free
+identity copies once per value. This bounds discovery to linear time and
+temporary space in the visited values and uses. It proposes candidates for the
+existing branch, edge, use and scope proofs. These checks depend on value flow
+and execution order across copies and blocks. The fixtures cover multiple
+levels, fallback values, method replacement, suspension and abrupt exits.
+Some sibling calls in a single field still require an earlier operand grouping
+proof. The 100–201 level results confirm span reuse across depths. Preparation
+time grows faster than linearly on this input family in both builds.

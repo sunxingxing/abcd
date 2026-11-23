@@ -15,6 +15,66 @@
 #include "tree_checks.h"
 
 namespace abcd::source {
+namespace {
+// Discovery for staged fields can see selected values forwarded through an
+// intermediate phi before the original stored RHS. Index that ancestry once;
+// this proposes a region, while its exact edge, uses and scope still need proof.
+std::vector<std::uint8_t> StagedFieldPhiInputs(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  using namespace analysis;
+  std::vector<std::uint8_t> seen;
+  if (!plan.literals || std::none_of(plan.literals->objects.begin(), plan.literals->objects.end(),
+      [&](const ObjectInit& object) { budget.Step(); return object.form == LiteralForm::kStatements; })) return seen;
+  budget.Array(seen, graph.values.size());
+  const auto retained = budget.ActiveBytes();
+  {
+    std::vector<std::optional<UseId>> first, next;
+    std::vector<ValueId> queue;
+    budget.Array(first, graph.values.size()); budget.Array(next, graph.uses.size());
+    budget.Array(queue, graph.values.size());
+    for (std::size_t i = 0; i < graph.uses.size(); ++i) {
+      budget.Step(); const auto& use = graph.uses[i];
+      if (use.life != ValueLife::kLive || use.role != OperandRole::kPhiInput) continue;
+      if (const auto* owner = std::get_if<ValueId>(&use.owner)) {
+        next[i] = first[owner->value];
+        first[owner->value] = UseId{static_cast<std::uint32_t>(i)};
+      }
+    }
+    std::size_t size = 0;
+    const auto add = [&](const OperandUse& use) {
+      const auto operand = ResolveEvaluationOperand(plan, use.operand);
+      if (const auto* value = std::get_if<ValueId>(&operand); value && !seen[value->value]) {
+        seen[value->value] = 1;
+        queue[size++] = *value;
+      }
+    };
+    for (const auto& object : plan.literals->objects) {
+      budget.Step(); if (object.form != LiteralForm::kStatements) continue;
+      for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
+        budget.Step(); const auto& op = graph.ops[field.value];
+        for (const auto& use : std::span(graph.uses).subspan(op.first_use.value, op.use_count)) {
+          budget.Step(); if (use.role == OperandRole::kStoredValue) add(use);
+        }
+      }
+    }
+    for (std::size_t i = 0; i < size; ++i) {
+      budget.Step();
+      const auto value = queue[i];
+      if (const auto* result = std::get_if<OpResult>(&graph.values[value.value].origin)) {
+        // A saved register may retain an explicit copy instead of an alias.
+        const auto& op = graph.ops[result->op.value];
+        if (std::holds_alternative<ValueCopy>(op.operation) && op.use_count == 1 &&
+            !HasOrderedEffect(op)) add(graph.uses[op.first_use.value]);
+      }
+      for (auto input = first[value.value]; input; input = next[input->value]) {
+        budget.Step(); add(graph.uses[input->value]);
+      }
+    }
+  }
+  budget.Release(budget.ActiveBytes() - retained);
+  return seen;
+}
+}  // namespace
 std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget) {
   using namespace analysis;
@@ -73,6 +133,7 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
   std::vector<std::optional<OpId>> prefix_owner;  // selection prefix domain only
   std::vector<std::size_t> region_leaves;
   std::vector<OpId> pending;
+  std::optional<std::vector<std::uint8_t>> staged_inputs;
   // An inert arm forwards an original available binding. Resolve verified
   // copy aliases once; preserve the first phi/catch materialization and
   // all authoritative exception edges instead of replaying its producer.
@@ -375,9 +436,11 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
     const auto no = arm(fallback, 1, nest);
     if (!yes || !no || yes->edge == no->edge || yes->merged != no->merged ||
         uses[yes->merged.value] < yes->leaves + no->leaves || (nest && !yes->child && !no->child)) return;
-    // Only an optional chain nests this way: the other arm short-circuits to
-    // undefined (`a?.b?.c`), never a `??` default duplicated per test.
-    if (nest && !(yes->child ? Undefined(no->value) : Undefined(yes->value))) return;
+    if (nest && !(yes->child ? Undefined(no->value) : Undefined(yes->value))) {
+      if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
+      if (!staged_inputs) staged_inputs = StagedFieldPhiInputs(graph, evaluation, budget);
+      if (staged_inputs->empty() || !(*staged_inputs)[yes->merged.value]) return;
+    }
     const auto join = graph.edges[yes->edge.value].target;
     const auto* merged = std::get_if<PhiDefinition>(&graph.values[yes->merged.value].origin);
     if (!merged || merged->block != join || graph.edges[no->edge.value].target != join) return;

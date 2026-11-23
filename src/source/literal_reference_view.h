@@ -23,5 +23,9 @@ IndexLiteralReferences(
     const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&,
     std::vector<std::optional<analysis::OpId>>* members = nullptr,
     LiteralReferenceDomain = LiteralReferenceDomain::kMemberCalls);
+// Re-derive the private construction boundaries after a composition changes
+// their RHS ownership. Publish only if every requested final write is proved.
+bool PublishStagedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&,
+    TreeCheckBudget&, std::span<const std::pair<analysis::OpId, analysis::OpId>>);
 }  // namespace abcd::source
 #endif
