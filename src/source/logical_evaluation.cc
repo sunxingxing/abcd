@@ -1839,7 +1839,7 @@ ConstructionSelection SealConstruction(const SelectionRegion& region, TreeCheckB
   }
   return result;
 }
-void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<const std::uint8_t> local_domains, std::span<const std::optional<OpId>> module_peers) {
   std::size_t unmet=0;
   for(std::size_t i=0;i<graph.ops.size();++i) {
@@ -1847,7 +1847,11 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
     if(const auto property=MemberProperty(graph,plan,call);property && !MemberReferenceInline(graph,plan,call,*property))++unmet;
   }
   if(!unmet)return;
-  const auto proposals=FindJointSelectionUses(graph,plan,budget);if(proposals.empty())return;
+  const auto proposals = FindJointSelectionUses(graph, plan, budget);
+  // A sealed local selection can close the predicate or arm of a containing
+  // Reference argument even when no phi has a joint predicate/keep use.
+  // Discover on the updated placements once, with either source of evidence.
+  if (proposals.empty() && local_domains.empty()) return;
   const auto regions=Regions(graph,plan,budget,proposals,ConstructionArmDiscovery::kCandidates);
   DomainIndex domain_index(graph,budget);
   const auto index=IndexSelections(graph,plan,regions,budget,domain_index,proposals);
@@ -2107,10 +2111,6 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   std::optional<ConstructionDependencies> construction_dependencies;
   std::vector<std::uint8_t> construction_published;
   std::vector<std::uint8_t> local_domains;
-  const bool has_prefixes = std::any_of(regions.begin(), regions.end(), [&](const auto& region) {
-    budget.Step(); return region.prefix_parent.has_value();
-  });
-  if (has_prefixes || !joint_origins.empty()) budget.Array(local_domains, graph.values.size());
   std::size_t construction_count = 0;
   for (const auto& region : regions) { budget.Step(); construction_count += !region.constructions.empty(); }
   if (construction_count) {
@@ -2233,9 +2233,10 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       for (const auto field : object->definitions) { budget.Step(); plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
     }
     if (plan.logical_values.empty()) budget.Array(plan.logical_values, graph.values.size());
+    if (local_domains.empty()) budget.Array(local_domains, graph.values.size());
     for (const auto* selected_region : route) {
       budget.Step(); publish_construction(*selected_region); plan.logical_values[selected_region->merged.value] = selected_region->branch;
-      if (!local_domains.empty()) local_domains[selected_region->merged.value] = 1;
+      local_domains[selected_region->merged.value] = 1;
       prefixes.Publish(*selected_region);
       plan.operations[selected_region->branch.value] = {EvaluationKind::kLogicalValue, index.consumers[selected_region->branch.value].InlineUse(), {}};
       used[selected_region->header.value].header = true;
@@ -2259,7 +2260,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   }
   // Only selections actually sealed above may publish a local joint census.
   // Candidate discovery and native readiness alone are not movement evidence.
-  if (!joint_proposals.empty()) {
+  if (!joint_proposals.empty() && !local_domains.empty()) {
     budget.Admit(joint_proposals.size(), sizeof(JointSelectionUse));
     plan.joint_selection_uses.reserve(joint_proposals.size());
     budget.Admit(plan.joint_selection_uses.capacity() - joint_proposals.size(), sizeof(JointSelectionUse));
@@ -2315,7 +2316,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       if (!std::all_of(route.begin(), route.end(), [&](const auto* region) { return construction_ready(*region); })) continue;
       independent = (through ? literal_prefixes : plain_prefixes).For(call);
       if (!std::all_of(independent.begin(), independent.end(), [&](const auto r) {
-            budget.Step(); return local_domains[regions[r].merged.value] &&
+            budget.Step(); return !local_domains.empty() && local_domains[regions[r].merged.value] &&
                 plan.logical_values[regions[r].merged.value] == regions[r].branch;
           })) continue;
       selected.clear();
@@ -2359,7 +2360,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   }
   publish_nested_constructions();
   construction_dependencies.reset();
-  BuildJointReferences(graph, plan, budget, local_domains, module_peers);
+  CompleteReferenceRoutes(graph, plan, budget, local_domains, module_peers);
   PublishJointOwners(plan, budget);
 }
 namespace {
