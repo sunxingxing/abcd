@@ -1085,8 +1085,13 @@ class OperandSelections {
         !op.result || corridors_.NeedsLocalStage(id) ||
         (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call))) return {};
     const auto& users = uses_[op.result->value];
-    const auto input = checked && GuardedInput(plan_, id) ? uses_of(graph_, plan_, id) :
-        users.multiple ? std::nullopt : users.first;
+    auto input = users.multiple ? std::nullopt : users.first;
+    // The shared corridor census excludes only a module read's paired guard
+    // dependency. Prefix still checks both of their original throw events.
+    if (std::holds_alternative<ValueModuleRead>(op.operation))
+      input = corridors_.UniqueUse(*op.result);
+    else if (checked && GuardedInput(plan_, id))
+      input = uses_of(graph_, plan_, id);
     if (!input) return {};
     const auto& use = graph_.uses[input->value];
     const auto* owner = std::get_if<OpId>(&use.owner);
@@ -1125,7 +1130,7 @@ class OperandSelections {
       ordered &= (!previous_input || *previous_input < input) && count == 0;
       previous_input = input;
       checked_operand |= checked;
-      operands_[operand_count_++] = id;
+      operands_[operand_count_++] = {id, input};
     };
     const auto checked_root = [&](OpId id) {
       return std::binary_search(plan_.checked_compositions.begin(), plan_.checked_compositions.end(), id);
@@ -1163,7 +1168,9 @@ class OperandSelections {
         if ((completed_call = CallPrefix(id, call, end, count))) break;
         if (kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard ||
             kind == EvaluationKind::kCellGuard) continue;
-        const bool checked = checked_root(id);
+        // Module loads, including the paired guard when present, must stay
+        // among the earlier arguments in their original evaluation order.
+        const bool checked = checked_root(id) || std::holds_alternative<ValueModuleRead>(op.operation);
         if (const auto input = EarlierOperand(id, call, limit, checked)) {
           record(id, *input, checked); continue;
         }
@@ -1284,7 +1291,8 @@ class OperandSelections {
   std::vector<PhaseUse> uses_;
   std::vector<std::uint32_t> incoming_;
   std::vector<std::uint8_t> copied_, callees_, ancestor_checked_, reference_bad_catches_;
-  std::vector<OpId> prefix_, roots_, operands_;
+  std::vector<OpId> prefix_, roots_;
+  std::vector<PhaseEarlierOperand> operands_;
   std::vector<std::optional<UseId>> root_inputs_;
   std::size_t operand_count_ = 0;
   std::vector<ReferencePosition> reference_positions_;
@@ -1343,12 +1351,12 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
       plan.phase_references[callee] = input;
       plan.operations[callee] = {EvaluationKind::kInline, input, {}};
     }
-    for (const auto operand : selected.operands) {
-      budget.Step(); const auto found = uses_of(graph, plan, operand); Require(found.has_value());
-      const auto use = *found;
-      Require(!plan.phase_references[operand.value] && !plan.phase_prefixes[operand.value]);
-      plan.phase_references[operand.value] = use;
-      plan.operations[operand.value] = {EvaluationKind::kInline, use, {}};
+    for (const auto& operand : selected.operands) {
+      budget.Step();
+      const auto id = operand.producer.value;
+      Require(!plan.phase_references[id] && !plan.phase_prefixes[id]);
+      plan.phase_references[id] = operand.argument;
+      plan.operations[id] = {EvaluationKind::kInline, operand.argument, {}};
     }
     for (const auto& ancestor : selected.ancestors) {
       budget.Step(); Require(!plan.phase_references[ancestor.callee.value] ||
@@ -1427,8 +1435,8 @@ bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
       adopted |= operand.composed_join.has_value();
       if (!sealed.empty() && operand.composed_join)
         sealed[std::get<PhaseCallReference>(operand.owner).call.value].suffix = true;
-      if (!sealed.empty()) for (const auto root : operand.operands) {
-        budget.Step(); sealed[root.value].earlier = true;
+      if (!sealed.empty()) for (const auto& earlier : operand.operands) {
+        budget.Step(); sealed[earlier.producer.value].earlier = true;
       }
       continue;
     }
@@ -1489,10 +1497,11 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
   for (std::size_t i = 0; i < operands.size(); ++i) {
     // Field-wise, without copying the prefix/ancestor containers.
     const auto& a = operands[i]; const auto& b = plan.phase_selections[i];
-    budget.Step(a.prefix.size() + a.condition_prefixes.size() + a.ancestors.size() + 1);
+    budget.Step(a.prefix.size() + a.condition_prefixes.size() + a.ancestors.size() + a.operands.size() + 1);
     if (a.owner != b.owner || a.branch != b.branch || a.value != b.value || a.input != b.input ||
         a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
-        a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes || a.ancestors != b.ancestors) return false;
+        a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes ||
+        a.ancestors != b.ancestors || a.operands != b.operands) return false;
   }
   for (std::size_t i = 0; i < operands.size(); ++i) { budget.Step(); plan.phase_selections[i].execution = operands[i].execution; }
   return true;
@@ -1541,7 +1550,8 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
   std::vector<std::uint8_t> references; budget.Array(references, graph.ops.size());
   for (std::size_t index = 0; index < expected_operands.size(); ++index) {
     budget.Step(); const auto* expected = &expected_operands[index];
-    budget.Step(expected->prefix.size()); budget.Step(expected->condition_prefixes.size()); budget.Step(expected->ancestors.size());
+    budget.Step(expected->prefix.size()); budget.Step(expected->condition_prefixes.size());
+    budget.Step(expected->ancestors.size()); budget.Step(expected->operands.size());
     Require(plan.phase_selections[index] == *expected);
     const auto reference = [&](PhaseCallReference binding) {
       budget.Step(); const auto callee = binding.callee.value;
@@ -1552,12 +1562,12 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
     };
     if (const auto* binding = std::get_if<PhaseCallReference>(&expected->owner)) reference(*binding);
     for (const auto& ancestor : expected->ancestors) reference(ancestor);
-    for (const auto operand : expected->operands) {
-      budget.Step(); const auto use = uses_of(graph, plan, operand);
-      Require(use && plan.phase_references[operand.value] == use && !references[operand.value] &&
-          plan.operations[operand.value].kind == EvaluationKind::kInline &&
-          plan.operations[operand.value].consumer == use && !plan.operations[operand.value].temporary);
-      references[operand.value] = 1;
+    for (const auto& operand : expected->operands) {
+      budget.Step();
+      const auto id = operand.producer.value;
+      Require(plan.phase_references[id] == operand.argument && !references[id] &&
+          plan.operations[id] == OpEvaluation{EvaluationKind::kInline, operand.argument, {}});
+      references[id] = 1;
     }
     const auto* arm = std::get_if<PhaseSelectionArm>(&expected->owner);
     if (!arm) {
