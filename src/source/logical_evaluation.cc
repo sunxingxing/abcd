@@ -1315,7 +1315,12 @@ struct ReferenceRouteIndex {
           roots[i] = id;
       }
       const auto original = BeforeLogicalFusion(graph, plan, i);
-      const auto use = uses[i].first;
+      const auto& placement = plan.operations[i];
+      const bool snapshot = placement.kind == EvaluationKind::kPredicateSnapshot;
+      // A predicate snapshot has an independently checked assignment site.
+      // Its other uses read the binding; only the assignment contributes an
+      // event to this Reference. Follow that exact use into the predicate.
+      const auto use = snapshot ? placement.consumer : uses[i].first;
       // A saved member invocation may itself be an inline argument of a
       // surrounding saved member invocation. Its result has one real use;
       // keep following that eager ancestry so ONE interval checks both
@@ -1325,16 +1330,17 @@ struct ReferenceRouteIndex {
       // field value is not an unrelated statement between two arguments.
       // Discovery grants no fusion; Domain rechecks the complete effect suffix.
       const bool field_value = literals && index.expressions[i].has_value();
-      if (!use || uses[i].multiple ||
-          (original.kind != EvaluationKind::kInline &&
-           !(original.kind == EvaluationKind::kRoot &&
-             (original.temporary == TemporaryReason::kCrossRegionValue || field_value ||
-              (linear && original.temporary == TemporaryReason::kEffectSnapshot))))) continue;
+      const bool retained = original.kind == EvaluationKind::kRoot &&
+          (original.temporary == TemporaryReason::kCrossRegionValue || field_value ||
+           (linear && original.temporary == TemporaryReason::kEffectSnapshot));
+      const bool ordinary = !uses[i].multiple && (original.kind == EvaluationKind::kInline || retained);
+      if (!use || (!snapshot && !ordinary)) continue;
       const auto& occurrence = graph.uses[use->value];
       const auto* owner = std::get_if<OpId>(&occurrence.owner);
       const auto shape = owner ? DescribeEvaluation(graph.ops[owner->value].operation) : std::nullopt;
-      if (!owner || !shape || shape->NeedsSnapshot(plan, *owner, occurrence.role) ||
-          occurrence.role == OperandRole::kReceiver || PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand)) continue;
+      if (!owner || !shape || occurrence.role == OperandRole::kReceiver ||
+          (!snapshot && (shape->NeedsSnapshot(plan, *owner, occurrence.role) ||
+                        PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand)))) continue;
       if (roots[i] == id && occurrence.role == OperandRole::kBase) {
         if (bases.empty()) budget.Array(bases, graph.ops.size());
         bases[i] = 1;
