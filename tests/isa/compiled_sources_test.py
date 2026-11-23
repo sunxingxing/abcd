@@ -402,9 +402,8 @@ class CompiledSources(unittest.TestCase):
      record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[harness,*dependencies])
 
  def test_optional_tail_control_boundary(self):
-  # Forward regions solve ownership, but guarded member calls still require
-  # optional-call projection across labels. Refusal is not recovery; future
-  # successful output must satisfy the same runtime oracle as the positives.
+  # Closed forward regions must preserve the saved receiver and argument
+  # order. The remaining nested refusals retain a typed boundary assertion.
   manifest=json.loads((ROOT/'tests/fixtures/isa/optional_tail/control-boundaries.json').read_text())
   with tempfile.TemporaryDirectory() as temporary:
    for i,fixture in enumerate(manifest['fixtures']):
@@ -416,7 +415,8 @@ class CompiledSources(unittest.TestCase):
      record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r['source_status']!=2)
      if record['source_status']==3:
       self.assertFalse(record['source_complete']);self.assertNotIn('source',record)
-      expected=fixture['expected_print_refusal']
+      expected=fixture.get('expected_print_refusal')
+      self.assertIsNotNone(expected)
       self.assertEqual(record['source_causes'],expected['causes'])
       self.assertEqual(record['source_method'],expected['method'])
       self.assertEqual(record['source_printing']['kind'],expected['kind'])

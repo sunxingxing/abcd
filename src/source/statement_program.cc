@@ -1,11 +1,62 @@
 #include "statement_program.h"
+#include <algorithm>
 #include <limits>
 namespace abcd::source {
 namespace {
-struct Pending { StmtId statement; StatementSuccessor next; };
+struct Pending { StmtId statement; StatementSuccessor next; ScopeId bound_scope; };
 struct Visit { StatementProgramId node; bool finish; };
+
+analysis::DominatorTree IndexDominators(std::span<const std::uint32_t> offsets,
+    std::span<const analysis::BlockId> edges, StatementProgramId root, TreeCheckBudget& budget) {
+  const auto left = budget.Remaining();
+  auto analyzed = analysis::BuildDominators({offsets, edges}, {root.value}, {left.bytes, left.work});
+  if (const auto* error = std::get_if<analysis::DominatorError>(&analyzed)) {
+    switch (*error) {
+      case analysis::DominatorError::kWorkLimit: throw TreeStructureError::kWorkLimit;
+      case analysis::DominatorError::kResourceLimit: throw TreeStructureError::kResourceLimit;
+      case analysis::DominatorError::kEmptyGraph:
+      case analysis::DominatorError::kInvalidEntry:
+      case analysis::DominatorError::kInvalidEdge: throw TreeStructureError::kOwnership;
+    }
+  }
+  auto tree = std::get<analysis::DominatorTree>(std::move(analyzed));
+  budget.Admit(tree.work.allocated_bytes, 1);
+  budget.Step(tree.work.steps);
+  return tree;
 }
-StatementProgram BuildStatementProgram(const FunctionTree& tree,TreeCheckBudget& budget) {
+
+analysis::DominatorTree IndexPostdominators(std::span<const StatementProgramNode> nodes,
+    std::span<const std::uint32_t> offsets, std::span<const analysis::BlockId> edges,
+    TreeCheckBudget& budget) {
+  const auto size = nodes.size();
+  const StatementProgramId exit{static_cast<std::uint32_t>(size)};
+  std::vector<std::uint32_t> reverse, cursor;
+  std::vector<analysis::BlockId> incoming;
+  budget.Array(reverse, size + 2);
+  budget.Array(cursor, size + 2);
+  const auto terminal = [&](std::size_t id) {
+    const auto degree = offsets[id + 1] - offsets[id];
+    return degree == 0 || (nodes[id].kind == StatementProgramKind::kDecision && degree < 2);
+  };
+  for (const auto target : edges) { budget.Step(); ++reverse[target.value + 1]; }
+  for (std::size_t i = 0; i < size; ++i) { budget.Step(); if (terminal(i)) ++reverse[size + 1]; }
+  for (std::size_t i = 1; i < reverse.size(); ++i) { budget.Step(); reverse[i] += reverse[i - 1]; }
+  budget.Step(reverse.size());
+  std::copy(reverse.begin(), reverse.end(), cursor.begin());
+  budget.Array(incoming, reverse.back());
+  for (std::uint32_t i = 0; i < size; ++i) {
+    budget.Step();
+    for (auto edge = offsets[i]; edge < offsets[i + 1]; ++edge) {
+      budget.Step(); incoming[cursor[edges[edge].value]++] = {i};
+    }
+    if (terminal(i)) incoming[cursor[exit.value]++] = {i};
+  }
+  return IndexDominators(reverse, incoming, exit, budget);
+}
+}
+StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget& budget,
+    StatementProgramMode mode) {
+  const bool follow_labels = mode == StatementProgramMode::kForwardLabels;
   StatementProgram result;const auto count=tree.statements.size();
   // Each original statement, at most one lexical exit per block, and the
   // analysis-only root. Arity/capacity follows AST ownership, not input size.
@@ -18,47 +69,88 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree,TreeCheckBudget&
   for(const auto& symbol:tree.symbols){budget.Step();bound.at(symbol.scope.value)=1;}
   if(tree.capture_scope)bound.at(tree.capture_scope->value)=1;
   std::size_t used=count,root_count=0,size=0;
+  std::vector<std::optional<StatementProgramId>> destinations;
+  const auto root_body = [&](StmtId body, StatementSuccessor completion) {
+    RequireTree(size < pending.size(), TreeStructureError::kOwnership);
+    const auto scope = std::get<BlockStmt>(tree.statements[body.value].statement).scope;
+    roots[root_count++] = {body.value};
+    pending[size++] = {body, completion, scope};
+  };
+  if (follow_labels) {
+    budget.Array(result.label_exits, result.nodes.size());
+    budget.Array(result.bound_scopes, count);
+    budget.Array(destinations, count);
+    root_body(tree.body, StatementStop{});
+  }
   for(std::size_t i=0;i<count;++i) {
     budget.Step();std::optional<StmtId> body;
     const auto& statement=tree.statements[i].statement;
     if(const auto* loop=std::get_if<LoopStmt>(&statement))body=loop->body;
     else if(const auto* loop=std::get_if<ForInStmt>(&statement))body=loop->body;
     else if(const auto* loop=std::get_if<ForOfStmt>(&statement))body=loop->body;
-    if(body) {
-      roots[root_count++]={body->value};
-      pending[size++]={*body,StatementTransfer{StatementTransferKind::kContinue,StmtId{static_cast<std::uint32_t>(i)}}};
+    if (body) {
+      root_body(*body, StatementTransfer{StatementTransferKind::kContinue, StmtId{static_cast<std::uint32_t>(i)}});
+    } else if (follow_labels) {
+      // Independent roots prevent a forward region from crossing a handler,
+      // finalizer, iteration protocol or switch-case boundary.
+      if (const auto* guarded = std::get_if<TryStmt>(&statement)) {
+        root_body(guarded->body, StatementStop{});
+        if (guarded->handler) root_body(guarded->handler->body, StatementStop{});
+        if (guarded->finalizer) root_body(*guarded->finalizer, StatementStop{});
+      } else if (const auto* clause = std::get_if<SwitchCaseStmt>(&statement)) {
+        root_body(clause->body, StatementStop{});
+      }
     }
   }
-  const auto enqueue=[&](StmtId id,StatementSuccessor next) {
-    RequireTree(size<pending.size(),TreeStructureError::kOwnership);pending[size++]={id,next};
+  const auto enqueue=[&](StmtId id,StatementSuccessor next,ScopeId binding_scope) {
+    RequireTree(size<pending.size(),TreeStructureError::kOwnership);
+    pending[size++]={id,next,binding_scope};
   };
   while(size) {
     budget.Step();const auto task=pending[--size];const auto id=task.statement;
     RequireTree(id.value<count&&!seen[id.value],TreeStructureError::kOwnership);seen[id.value]=1;
     auto& node=result.nodes[id.value];node.statement=id;node.successors[0]=task.next;
     const auto& syntax=tree.statements[id.value].statement;
+    if (follow_labels) result.bound_scopes[id.value] = task.bound_scope;
     if(const auto* block=std::get_if<BlockStmt>(&syntax)) {
-      const bool boundary=block->label || bound.at(block->scope.value);
+      const bool lexical_break = follow_labels && block->label.has_value();
+      const bool boundary=(!follow_labels && block->label) || bound.at(block->scope.value);
       node.kind=boundary ? StatementProgramKind::kBarrier : StatementProgramKind::kTransparent;
       auto next=task.next;
-      if(boundary && std::holds_alternative<StatementProgramId>(next)) {
+      if(lexical_break || (boundary && std::holds_alternative<StatementProgramId>(next))) {
         RequireTree(used<result.nodes.size(),TreeStructureError::kOwnership);
         const StatementProgramId exit{static_cast<std::uint32_t>(used++)};
         result.nodes[exit.value].successors[0]=next;next=exit;
+        if (lexical_break) {
+          // Both normal fallthrough and every break to this label arrive at
+          // the same exit. The exit is in the graph only, never a printed op.
+          destinations[id.value] = exit;
+          result.label_exits[exit.value] = id;
+          result.nodes[exit.value].kind = StatementProgramKind::kTransparent;
+        }
       }
       for(std::uint32_t j=block->child_count;j-->0;) {
-        budget.Step();const auto child=tree.children.at(block->first_child+j);enqueue(child,next);next=StatementProgramId{child.value};
+        budget.Step();const auto child=tree.children.at(block->first_child+j);
+        enqueue(child,next,bound[block->scope.value] ? block->scope : task.bound_scope);
+        next=StatementProgramId{child.value};
       }
       node.successors[0]=next;
     } else if(const auto* branch=std::get_if<IfStmt>(&syntax)) {
       node.kind=StatementProgramKind::kDecision;node.successors[0]=StatementProgramId{branch->consequent.value};
       node.successors[1]=branch->alternate ? StatementSuccessor{StatementProgramId{branch->alternate->value}} : task.next;
-      enqueue(branch->consequent,task.next);if(branch->alternate)enqueue(*branch->alternate,task.next);
+      enqueue(branch->consequent,task.next,task.bound_scope);
+      if(branch->alternate)enqueue(*branch->alternate,task.next,task.bound_scope);
     } else if(std::holds_alternative<ExpressionStmt>(syntax))node.kind=StatementProgramKind::kExpression;
     else if(const auto* transfer=std::get_if<ContinueStmt>(&syntax)) {
       node.kind=StatementProgramKind::kTransfer;node.successors[0]=StatementTransfer{StatementTransferKind::kContinue,transfer->target};
     } else if(const auto* transfer=std::get_if<BreakStmt>(&syntax)) {
       node.kind=StatementProgramKind::kTransfer;node.successors[0]=StatementTransfer{StatementTransferKind::kBreak,transfer->target};
+      if (follow_labels && destinations[transfer->target.value]) {
+        node.kind = StatementProgramKind::kTransparent;
+        node.successors[0] = *destinations[transfer->target.value];
+      }
+    } else if (follow_labels && (std::holds_alternative<ReturnStmt>(syntax) || std::holds_alternative<ThrowStmt>(syntax))) {
+      node.successors[0] = StatementStop{};
     }
     // Other statements retain their actual normal successor for dominance,
     // but no expression summary. Nested loops have separate program roots;
@@ -74,17 +166,8 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree,TreeCheckBudget&
     else for(const auto& next:result.nodes[i].successors)if(const auto* target=std::get_if<StatementProgramId>(&next))edges[edge_count++]={target->value};
   }
   offsets.back()=static_cast<std::uint32_t>(edge_count);edges.resize(edge_count);
-  const auto remaining=budget.Remaining();auto analyzed=analysis::BuildDominators({offsets,edges},{root.value},{remaining.bytes,remaining.work});
-  if(const auto* error=std::get_if<analysis::DominatorError>(&analyzed)) {
-    switch(*error) {
-      case analysis::DominatorError::kWorkLimit:throw TreeStructureError::kWorkLimit;
-      case analysis::DominatorError::kResourceLimit:throw TreeStructureError::kResourceLimit;
-      case analysis::DominatorError::kEmptyGraph:case analysis::DominatorError::kInvalidEntry:
-      case analysis::DominatorError::kInvalidEdge:throw TreeStructureError::kOwnership;
-    }
-  }
-  result.dominators=std::get<analysis::DominatorTree>(std::move(analyzed));
-  budget.Admit(result.dominators.work.allocated_bytes,1);budget.Step(result.dominators.work.steps);
+  result.dominators = IndexDominators(offsets, edges, root, budget);
+  if (follow_labels) result.postdominators = IndexPostdominators(result.nodes, offsets, edges, budget);
   std::vector<Visit> visits;std::vector<std::uint8_t> colors;
   budget.Array(visits,2*used);budget.Array(colors,used);budget.Array(result.postorder,used);
   size=0;std::size_t ordered=0;visits[size++]={root,false};

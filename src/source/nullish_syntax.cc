@@ -126,6 +126,10 @@ struct PrivateReads {
   bool Contains(NullishRoot root,ExprId child) const {
     const auto slot=Slot(root);return begin[child.value]>=begin[slot] && end[child.value]<=end[slot];
   }
+  bool Encloses(StmtId root, StmtId child) const {
+    const auto outer = Slot(root), inner = Slot(child);
+    return begin[outer] <= begin[inner] && end[inner] <= end[outer];
+  }
   bool Private(const FunctionTree& tree,SymbolId symbol) const {
     return tree.symbols[symbol.value].kind==BindingKind::kCompilerTemporary && !reads[symbol.value].captured;
   }
@@ -751,6 +755,202 @@ std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const St
   }
   return StatementChoice{*syntax,continued_assignment ? continued_assignment : assignment,transfer,continuation};
 }
+std::optional<ExprId> GuardedAccess(const FunctionTree& tree, const NullishProjection& projected) {
+  std::optional<ExprId> access;
+  if (const auto* call = std::get_if<OptionalCallSyntax>(&projected)) access = call->access.value_or(call->call);
+  else if (const auto* member = std::get_if<OptionalMemberSyntax>(&projected)) access = member->access;
+  if (!access) return {};
+  const auto* call = std::get_if<CallExpr>(&tree.expressions[access->value].expression);
+  return call && call->reference == CallReference::kGuardedMember ? access : std::nullopt;
+}
+
+void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& expressions,
+    const std::vector<TextId>& texts, const std::vector<PostfixPath>& paths,
+    std::span<const StmtId> lexical_order, std::span<const std::optional<StmtId>> lexical_parents,
+    NullishSyntax& plan, TreeCheckBudget& budget, std::optional<PrivateReads>& reads) {
+  bool labels = false;
+  for (const auto& statement : tree.statements) {
+    budget.Step();
+    const auto* block = std::get_if<BlockStmt>(&statement.statement);
+    if (block && block->label) { labels = true; break; }
+  }
+  if (!labels) return;
+  std::vector<std::uint8_t> guarded;
+  for (const auto& expression : tree.expressions) {
+    budget.Step();
+    const auto* call = std::get_if<CallExpr>(&expression.expression);
+    if (!call || call->reference != CallReference::kGuardedMember) continue;
+    if (guarded.empty()) budget.Array(guarded, tree.symbols.size());
+    guarded[std::get<SymbolExpr>(tree.expressions[call->callee.value].expression).symbol.value] = 1;
+  }
+  if (guarded.empty()) return;
+  const auto seal = [&](const auto& projections) {
+    for (const auto& projection : projections) {
+      budget.Step();
+      if (!projection) continue;
+      if (const auto access = GuardedAccess(tree, *projection)) {
+        const auto callee = std::get<CallExpr>(tree.expressions[access->value].expression).callee;
+        guarded[std::get<SymbolExpr>(tree.expressions[callee.value].expression).symbol.value] = 0;
+      }
+    }
+  };
+  seal(plan.projections);
+  seal(plan.statement_projections);
+  if (std::none_of(guarded.begin(), guarded.end(), [&](bool value) { budget.Step(); return value; })) return;
+
+  // Candidates may cross lexical label scaffolding but never another syntax
+  // rewrite. Propagate existing omissions down the original syntax once.
+  std::vector<std::uint8_t> occupied;
+  budget.Array(occupied, tree.statements.size());
+  for (auto i = lexical_order.size(); i-- != 0;) {
+    budget.Step();
+    const auto s = lexical_order[i].value;
+    const auto parent = lexical_parents[s];
+    occupied[s] = plan.statement_omitted_by[s] || plan.statement_projections[s] || (parent && occupied[parent->value]);
+  }
+  const auto graph = BuildStatementProgram(tree, budget, StatementProgramMode::kForwardLabels);
+  const auto size = graph.nodes.size();
+  struct Candidate { StatementProgramId entry, exit; SymbolId symbol; };
+  std::vector<Candidate> candidates;
+  budget.Admit(tree.statements.size(), sizeof(Candidate));
+  candidates.reserve(tree.statements.size());
+  budget.Admit(candidates.capacity() - tree.statements.size(), sizeof(Candidate));
+  std::vector<std::uint32_t> counts, rank;
+  std::vector<StatementProgramId> preorder, region;
+  budget.Array(rank, size);
+  budget.Array(counts, size + 2);
+  budget.Array(preorder, size + 1);
+  for (std::size_t i = 0; i < graph.postorder.size(); ++i) {
+    budget.Step();
+    const auto id = graph.postorder[i];
+    rank[id.value] = i;
+    preorder[graph.dominators.nodes[id.value].begin] = id;
+  }
+  for (std::size_t i = 1; i <= graph.postorder.size(); ++i) {
+    budget.Step();
+    counts[i + 1] = counts[i];
+    const auto id = preorder[i];
+    const auto& node = graph.nodes[id.value];
+    if (node.kind != StatementProgramKind::kDecision || occupied[node.statement->value]) continue;
+    const auto& condition = std::get<IfStmt>(tree.statements[node.statement->value].statement);
+    const auto& meaning = expressions[condition.condition.value];
+    const auto* symbol = meaning.reference ? std::get_if<SymbolId>(&*meaning.reference) : nullptr;
+    if (!symbol || !guarded[symbol->value] || !meaning.formations[0].expression) continue;
+    const auto join = graph.postdominators.nodes[id.value].parent;
+    if (!join || join->value >= size || !graph.label_exits[join->value]) continue;
+    if (!reads) reads.emplace(tree, budget);
+    const auto label = *graph.label_exits[join->value];
+    if (occupied[label.value] || !reads->Encloses(label, *node.statement) ||
+        !reads->Within(tree, *symbol, label)) continue;
+    candidates.push_back({id, {join->value}, *symbol});
+    ++counts[i + 1];
+  }
+  if (candidates.empty()) return;
+  std::vector<StatementMeaning> discarded, assigned;
+  std::vector<std::uint8_t> members;
+  budget.Array(discarded, size);
+  budget.Array(assigned, size);
+  budget.Array(members, size);
+  budget.Array(region, size);
+  StatementMeaning completed;
+  for (auto& outcome : completed.results) outcome.valid = true;
+  completed.evaluation = StatementResult{{}, {}, true};
+  const std::vector<StatementMeaning> no_children;
+  for (const auto [entry, exit, symbol] : candidates) {
+    budget.Step();
+    const auto label = *graph.label_exits[exit.value];
+    const auto& first = graph.dominators.nodes[entry.value];
+    const auto& stop = graph.dominators.nodes[exit.value];
+    const bool owned_exit = first.begin <= stop.begin && stop.begin < first.end;
+    // Independently inspect each innermost candidate at most once. The join
+    // may have other predecessors, but every node before it is entry-dominated.
+    const auto inner = counts[first.end] - counts[first.begin] -
+        (owned_exit ? counts[stop.end] - counts[stop.begin] : 0);
+    if (inner != 1) continue;
+    region.clear();
+    for (auto i = first.begin; i < first.end;) {
+      budget.Step();
+      if (owned_exit && i == stop.begin) { i = stop.end; continue; }
+      const auto id = preorder[i++];
+      region.push_back(id);
+      members[id.value] = 1;
+    }
+    std::sort(region.begin(), region.end(), [&](auto a, auto b) { budget.Step(); return rank[a.value] < rank[b.value]; });
+    std::optional<StmtId> transfer;
+    bool closed = true;
+    for (const auto id : region) {
+      budget.Step();
+      const auto& node = graph.nodes[id.value];
+      if (node.kind == StatementProgramKind::kBarrier || node.kind == StatementProgramKind::kTransfer) {
+        closed = false;
+        break;
+      }
+      if (const auto s = node.statement) {
+        if (occupied[s->value] || graph.bound_scopes[id.value] != graph.bound_scopes[entry.value]) {
+          closed = false;
+          break;
+        }
+        // Omitting a decision must not drop a lexical child that is outside
+        // the guarded execution region. Empty label wrappers can stay printed.
+        StatementChildren(tree, *s, [&](StmtId child) { budget.Step(); closed &= members[child.value] != 0; });
+        if (const auto* jump = std::get_if<BreakStmt>(&tree.statements[s->value].statement); jump && jump->target == label)
+          transfer = s;
+      }
+      const auto edge = [&](const StatementSuccessor& next, const std::vector<StatementMeaning>& meanings) -> const StatementMeaning& {
+        const auto* target = std::get_if<StatementProgramId>(&next);
+        if (target && *target == exit) return completed;
+        if (target && members[target->value]) return meanings[target->value];
+        closed = false;
+        return completed;
+      };
+      for (const auto observation : {StatementObservation::kDiscarded, StatementObservation::kAssigned}) {
+        auto& meanings = observation == StatementObservation::kDiscarded ? discarded : assigned;
+        auto& value = meanings[id.value];
+        switch (node.kind) {
+          case StatementProgramKind::kTransparent:
+            value = edge(node.successors[0], meanings);
+            break;
+          case StatementProgramKind::kExpression:
+            value = FollowStatements(InterpretStatement(tree, *node.statement, expressions, no_children,
+                observation, plan, budget, reads), edge(node.successors[0], meanings), plan, budget, tree, reads);
+            break;
+          case StatementProgramKind::kDecision: {
+            const auto& branch = std::get<IfStmt>(tree.statements[node.statement->value].statement);
+            const auto& yes = edge(node.successors[0], meanings);
+            const auto& no = edge(node.successors[1], meanings);
+            value = DecideStatements(expressions[branch.condition.value], yes, no);
+            break;
+          }
+          case StatementProgramKind::kTransfer:
+          case StatementProgramKind::kBarrier: break;
+        }
+      }
+      if (!closed) break;
+    }
+    for (const auto id : region) { budget.Step(); members[id.value] = 0; }
+    if (!closed || !transfer) continue;
+    auto chosen = ChooseStatement(tree, discarded[entry.value], texts, paths);
+    if (!chosen) chosen = ChooseStatement(tree, assigned[entry.value], texts, paths);
+    if (!chosen) continue;
+    const auto access = GuardedAccess(tree, chosen->syntax);
+    if (!access) continue;
+    const auto callee = std::get<CallExpr>(tree.expressions[access->value].expression).callee;
+    if (std::get<SymbolExpr>(tree.expressions[callee.value].expression).symbol != symbol) continue;
+    const auto root = *graph.nodes[entry.value].statement;
+    plan.statement_projections[root.value] = chosen->syntax;
+    plan.statement_continuations[root.value] = chosen->continuation;
+    plan.statement_assignments[root.value] = chosen->assignment;
+    plan.statement_transfers[root.value] = transfer;
+    plan.statement_forms[root.value] = NullishStatementForm::kProgram;
+    for (const auto id : region) {
+      budget.Step();
+      const auto s = graph.nodes[id.value].statement;
+      if (s && *s != root && !std::holds_alternative<BlockStmt>(tree.statements[s->value].statement))
+        plan.statement_omitted_by[s->value] = root;
+    }
+  }
+}
+
 void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expressions,const std::vector<TextId>& texts,
     const std::vector<PostfixPath>& paths,NullishSyntax& plan,TreeCheckBudget& budget,
     std::optional<PrivateReads>& reads) {
@@ -1029,6 +1229,7 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
       }
       RequireTree(ready==total,TreeStructureError::kOwnership);
       PlanContinuations(tree,meanings,texts,paths,plan,budget,private_reads);
+      PlanForwardGuards(tree, meanings, texts, paths, order, owners, plan, budget, private_reads);
       std::vector<std::uint8_t> continuations;
       std::vector<std::optional<StmtId>> prefixes;
       budget.Array(continuations,total);budget.Array(prefixes,count);budget.Array(plan.statement_retained_by,count);
@@ -1170,10 +1371,9 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
         RequireTree(target && plan.Omission(*composed->formation), TreeStructureError::kOwnership);
         erase(target->symbol);
       }
-      const auto* call = std::get_if<OptionalCallSyntax>(&*projection);
-      if (!call) return;
-      const auto& node = std::get<CallExpr>(tree.expressions[call->call.value].expression);
-      if (node.reference != CallReference::kGuardedMember) return;
+      const auto access = GuardedAccess(tree, *projection);
+      if (!access) return;
+      const auto& node = std::get<CallExpr>(tree.expressions[access->value].expression);
       erase(std::get<SymbolExpr>(tree.expressions[node.callee.value].expression).symbol);
     };
     for (const auto& projection : plan.projections) { budget.Step(); mark(projection); }

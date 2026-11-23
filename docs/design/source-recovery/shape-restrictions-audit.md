@@ -5452,3 +5452,21 @@ created once and only if a later predicate already feeds a field. The same
 mechanism covers buffered nested arrays, object properties and their consuming
 constructor or exact stored occurrence. Protected staged arrays still require
 the phased planner to prove their original allocation and catch assignments.
+
+## Guarded member calls across forward labels (2026-11-24)
+
+The statement program models lexical label completion with one exit reached by
+both fallthrough and explicit breaks. The shared dominator analysis proves
+that the original snapshot entry owns the candidate statements. Its immediate
+postdominator identifies the common continuation, which may have other incoming
+paths. The same null, undefined and present-value interpreter as other
+statement projections proves the original getter, receiver, arguments and
+continuation. The region retains a break to the original enclosing owner.
+
+Loop, protected-body, handler, finalizer and switch-case scopes have separate
+roots. Captured snapshots, foreign entries, unrelated lexical children and
+transfers outside the region prevent the rewrite. The present adapter admits
+disjoint innermost regions with a lexical label exit and a representative
+break. Composition of nested receiver and callee guards remains open. A single
+ownership index and disjoint region visits bound the added work to
+`O((V + E) log V)` and memory to `O(V + E)`.
