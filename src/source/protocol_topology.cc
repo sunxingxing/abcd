@@ -52,7 +52,7 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
     const auto verified=AnalyzeProtocolForwarding(g,plan,owned,close,q.Remaining(),retained,entered,bodies,&summary);
     if(const auto* f=std::get_if<ForInFailure>(&verified))throw f->kind==ForInError::kResourceLimit?ExceptionControlError::kResourceLimit:f->kind==ForInError::kWorkLimit?ExceptionControlError::kWorkLimit:ExceptionControlError::kStructure;
     const auto& actual=std::get<ProtocolForwarding>(verified);q.Admit(actual.allocated_bytes,1);q.Work(actual.work);
-    q.Work(actual.regions.size()+actual.blocks.size()+actual.operations.size()+actual.exits.size());
+    q.Work(actual.regions.size()+actual.blocks.size()+actual.operations.size()+actual.exits.size()+actual.close_enclosures.size());
     Require(actual==forwarding);
   }
   for(std::size_t r=0;r<forwarding.regions.size();++r){q.Work();if(forwarding.regions[r]){Require(t.mapping.region_roles[r]==ExceptionRegionRole::kOrdinaryTry);t.mapping.region_roles[r]=ExceptionRegionRole::kForwardedTry;}}
@@ -110,16 +110,20 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
       Require(found!=proof->entries.end() && found->original.edge==entry.source &&
           found->read==entry.read && found->protocol==entry.protocol && found->original.pending==entry.pending);
       const auto index=static_cast<std::uint32_t>(found-proof->entries.begin());
-      Require(index<proof->roots.size() && proof->roots[index]);
+      Require(index<proof->roots.size());
+      if (!proof->roots[index]) {
+        Require(found->disposition == CompletionPortDisposition::kContinuation);
+        continue;
+      }
       const auto root=*proof->roots[index];
       Require(root<proof->qualified.size());
       const auto& route=proof->qualified[root];
-      Require(route.entry==index && route.executes && route.first<=proof->transitions.size() &&
+      Require(route.position==CompletionPosition{CompletionEntryIndex{index}} && route.executes && route.first<=proof->transitions.size() &&
           route.count<=proof->transitions.size()-route.first);
       for(auto p=route.first;p<route.first+route.count;++p) {
-        const auto exit=proof->transitions[p].exit;
-        Require(exit<proof->exits.size() && proof->exits[exit].entry==index);
-        append(proof->exits[exit].original);
+        const auto exit=proof->transitions[p].CloseExit();
+        Require(exit && *exit<proof->exits.size() && proof->exits[*exit].entry==index);
+        append(proof->exits[*exit].original);
       }
     } else {
       auto p=std::lower_bound(ordered_ports.begin(),ordered_ports.end(),local,

@@ -41,7 +41,7 @@
    "profile": 6,
    "refusal": {
     "domain": "abcd::source::CloseEntryError",
-    "value": 2
+    "value": 11
    }
   },
   {
@@ -65,10 +65,6 @@
   {
    "source": "tests/fixtures/isa/completion_ports/user_try_ports.js",
    "path": "tests/fixtures/isa/completion_ports/user_try_ports-O0.abc",
-   "refusal": {
-    "domain": "abcd::source::ExceptionControlError",
-    "value": 6
-   },
    "profile": 6,
    "command": [
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
@@ -101,6 +97,42 @@
    ],
    "source_sha256": "d9681c67af0e49ec0bb5b7d6840d7abf4d8614c3d2e5d95b6761f2f5a567a400",
    "sha256": "106141031c9b21df2e4047871b7c1f916701d7467e4df40e169ada1b0e3b7841"
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/forwarded_close.js",
+   "path": "tests/fixtures/isa/completion_ports/forwarded_close-O0.abc",
+   "source_sha256": "4e0e4213a258d1831507d628d4f864dc9476571177cc6ebd591125c55e648cdf",
+   "sha256": "09a166992f5c009ae20b286b0e2b0b17a958770796665e06d48313955f512c77",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=completion_ports_forwarded_close",
+    "--source-file=forwarded_close.js",
+    "--output=tests/fixtures/isa/completion_ports/forwarded_close-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/forwarded_close.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/forwarded_close.js",
+   "path": "tests/fixtures/isa/completion_ports/forwarded_close-O2.abc",
+   "source_sha256": "4e0e4213a258d1831507d628d4f864dc9476571177cc6ebd591125c55e648cdf",
+   "sha256": "65720be3545e0b7b5c2387e9384ac3abb68af35e54f977962e2460abaa73802e",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=completion_ports_forwarded_close",
+    "--source-file=forwarded_close.js",
+    "--output=tests/fixtures/isa/completion_ports/forwarded_close-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/completion_ports/forwarded_close.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "Synchronous nested completion ports; async bodies retain synchronous iteration."

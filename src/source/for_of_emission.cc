@@ -482,7 +482,9 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     }
     for (const auto& transition : certificate.transitions) {
       quota.Step();
-      const auto* exit = std::get_if<CompletionEdge>(&certificate.exits[transition.exit].original.exit);
+      const auto close = transition.CloseExit();
+      if (!close) continue;
+      const auto* exit = std::get_if<CompletionEdge>(&certificate.exits[*close].original.exit);
       if (exit) if (const auto id = original_edge(*exit)) inactive_bypasses[id->value] = 0;
     }
   }
@@ -842,6 +844,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
       *out.continuations,[&](std::uint64_t n){q.Step(n);}));
   const auto copy=[&](auto& to,const auto& from){q.Array(to,from.size());std::copy(from.begin(),from.end(),to.begin());};
   const auto& f=source.ownership.Forwarding();copy(out.forwarding.regions,f.regions);copy(out.forwarding.blocks,f.blocks);copy(out.forwarding.operations,f.operations);copy(out.forwarding.exits,f.exits);
+  copy(out.forwarding.close_enclosures, f.close_enclosures);
   q.Array(out.loops,plan.identity.loops.size());q.Array(out.wrappers,control.skeleton.loops.size());
   q.Array(out.closes,control.units.size());q.Array(out.ports,plan.events.ports.size());q.Array(out.close_blocks,g.blocks.size());
   std::pmr::vector<std::optional<WorkBlockId>> raw_blocks(source.input.flow.nodes.size(),{},&q.memory);
@@ -945,7 +948,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     IndexExitCopies(g, source, *evaluation, raw_blocks, reverse_order, bundles, nearest, out, q);
     IndexExhaustionCopies(g, source, *evaluation, raw_blocks, bundles, out, q);
   }
-  out.allocated_bytes=out.loops.capacity()*sizeof(ForOfEmissionLoop)+out.wrappers.capacity()*sizeof(out.wrappers[0])+out.closes.capacity()*sizeof(out.closes[0])+out.ports.capacity()*sizeof(ForOfClosePort)+out.close_blocks.capacity()+out.forwarding.regions.capacity()*sizeof(out.forwarding.regions[0])+(out.forwarding.blocks.capacity()+out.forwarding.operations.capacity()+out.forwarding.exits.capacity())*sizeof(std::optional<TryId>);
+  out.allocated_bytes=out.loops.capacity()*sizeof(ForOfEmissionLoop)+out.wrappers.capacity()*sizeof(out.wrappers[0])+out.closes.capacity()*sizeof(out.closes[0])+out.ports.capacity()*sizeof(ForOfClosePort)+out.close_blocks.capacity()+out.forwarding.regions.capacity()*sizeof(out.forwarding.regions[0])+(out.forwarding.blocks.capacity()+out.forwarding.operations.capacity()+out.forwarding.exits.capacity())*sizeof(std::optional<TryId>)+out.forwarding.close_enclosures.capacity()*sizeof(TryId);
   out.allocated_bytes += out.throw_routes.capacity() * sizeof(out.throw_routes[0]) +
       out.close_stages.entries.capacity() * sizeof(out.close_stages.entries[0]) +
       out.close_stages.assignments.capacity() * sizeof(out.close_stages.assignments[0]) +
@@ -972,7 +975,7 @@ std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEmissionView(
     const analysis::ValueProgram& g,const ForOfEvaluationInput& i,const ForOfEvaluationPlan& p,
     const ForOfEmissionView& view,analysis::SemanticBudget b, const EvaluationPlan* evaluation) {
   auto built=BuildForOfEmissionView(g,i,p,b,evaluation);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;
-  const auto& actual=std::get<ForOfEmissionView>(built);const auto cost=view.loops.size()+view.wrappers.size()+view.closes.size()+view.ports.size()+view.close_blocks.size()+view.throw_routes.size()+view.forwarding.regions.size()+view.forwarding.blocks.size()+view.forwarding.operations.size()+view.forwarding.exits.size();
+  const auto& actual=std::get<ForOfEmissionView>(built);const auto cost=view.loops.size()+view.wrappers.size()+view.closes.size()+view.ports.size()+view.close_blocks.size()+view.throw_routes.size()+view.forwarding.regions.size()+view.forwarding.blocks.size()+view.forwarding.operations.size()+view.forwarding.exits.size()+view.forwarding.close_enclosures.size();
   const auto& copies = view.exit_copies;
   // Lexical lifetime verification checks the control view with no phi plan.
   // Copy placement is checked only against its additional evaluation input.

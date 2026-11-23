@@ -38,10 +38,14 @@ struct ExceptionForwarding {
 struct ProtocolForwarding {
   std::vector<std::optional<ForwardedException>> regions;
   std::vector<std::optional<analysis::TryId>> blocks, operations, exits;
+  // Independently checked protected bodies can enclose close actions. The
+  // forwarding handler itself is always disjoint from the close forest.
+  std::vector<analysis::TryId> close_enclosures;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   bool operator==(const ProtocolForwarding& b) const {
-    return regions==b.regions && blocks==b.blocks && operations==b.operations && exits==b.exits;
+    return regions==b.regions && blocks==b.blocks && operations==b.operations && exits==b.exits &&
+        close_enclosures==b.close_enclosures;
   }
 };
 [[nodiscard]] std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(

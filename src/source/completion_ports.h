@@ -113,15 +113,29 @@ struct CompletionClosedNode {
   std::uint32_t left=0,right=0;
   bool operator==(const CompletionClosedNode&) const = default;
 };
+struct CompletionEntryIndex {
+  std::uint32_t value;
+  auto operator<=>(const CompletionEntryIndex&) const = default;
+};
+struct CompletionExitIndex {
+  std::uint32_t value;
+  auto operator<=>(const CompletionExitIndex&) const = default;
+};
+using CompletionPosition = std::variant<CompletionEntryIndex, analysis::WorkBlockId>;
 struct CompletionQualifiedPort {
-  std::uint32_t entry, closed;
+  CompletionPosition position;
+  std::uint32_t closed;
   bool executes;
   std::uint32_t first, count;
   bool operator==(const CompletionQualifiedPort&) const = default;
 };
 struct CompletionQualifiedTransition {
-  std::uint32_t exit;
+  std::variant<CompletionExitIndex, analysis::CompletionEdge, analysis::CompletionCallerExit> origin;
   std::optional<std::uint32_t> next;
+  std::optional<std::uint32_t> CloseExit() const {
+    const auto* index = std::get_if<CompletionExitIndex>(&origin);
+    return index ? std::optional{index->value} : std::nullopt;
+  }
   bool operator==(const CompletionQualifiedTransition&) const = default;
 };
 // Local outcome proofs and original edge identity establish transitions.
@@ -143,7 +157,7 @@ struct CompletionPorts {
   std::vector<CompletionRangeMember> range_members;
   std::vector<CompletionPayloadDefinition> definitions;
   std::vector<CompletionPayloadTransfer> payloads;
-  std::vector<std::uint32_t> first_exit, order;
+  std::vector<std::uint32_t> first_exit, order;  // order indexes qualified states
   // Persistent closed-iterator membership retains the activation across raw
   // handler re-entry. Physical environments/SSA values are never equated.
   std::vector<CompletionGate> gates;

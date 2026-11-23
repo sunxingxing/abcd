@@ -196,39 +196,74 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   // graph. A proved guard bypass performs zero native close events. The
   // independently replayed original edge qualifies that Throw transport.
   std::pmr::vector<std::optional<FlowPoint>> routes(&scratch);
-  const auto terminal=[&](const PendingCompletion& pending)->FlowPoint {
-    Need(pending.kind==PendingCompletionKind::kThrow);
-    if(std::holds_alternative<CompletionCaller>(pending.target))return f.terminal;
-    const auto target=std::get<ExceptionNodeId>(pending.target);
+  const auto terminal_target=[&](const CompletionTarget& destination)->FlowPoint {
+    if(std::holds_alternative<CompletionCaller>(destination))return f.terminal;
+    const auto target=std::get<ExceptionNodeId>(destination);
     Need(target.value<raw_blocks.size() && raw_blocks[target.value]);
     const auto block=*raw_blocks[target.value];Need(!native.view.close_blocks[block.value]);
     const auto mapped=FindOriginalPhase(f,block,ExceptionPhase::kCatch);Need(mapped);return *mapped;
   };
+  const auto terminal=[&](const PendingCompletion& pending)->FlowPoint {
+    Need(pending.kind==PendingCompletionKind::kThrow);
+    return terminal_target(pending.target);
+  };
   if(certificate) {
     routes.resize(certificate->qualified.size());
-    Need(certificate->first_exit.size()==certificate->entries.size()+1 && certificate->order.size()==certificate->entries.size());
-    std::pmr::vector<std::uint32_t> rank(certificate->entries.size(),0,&scratch),order(&scratch);
-    for(std::uint32_t i=0;i<certificate->order.size();++i){budget.Step();Need(certificate->order[i]<rank.size());rank[certificate->order[i]]=i;}
-    order.reserve(routes.size());for(std::uint32_t i=0;i<routes.size();++i)order.push_back(i);
-    std::sort(order.begin(),order.end(),[&](auto x,auto y){budget.Step();return rank[certificate->qualified[x].entry]>rank[certificate->qualified[y].entry];});
-    for(const auto id:order) {
-      budget.Step();const auto& route=certificate->qualified[id];Need(route.entry<certificate->entries.size());
-      const auto& entry=certificate->entries[route.entry];
-      if(entry.original.pending.kind!=PendingCompletionKind::kThrow)continue;
-      if(route.executes) {
-        Need(entry.protocol.value<native.statements.size());const auto statement=native.statements[entry.protocol.value];
-        Need(f.iterations[statement.value]);const auto close=f.iterations[statement.value]->throw_close;
-        Need(close<f.iteration_closes.size());routes[id]=f.iteration_closes[close].entry;continue;
+    Need(certificate->first_exit.size()==certificate->entries.size()+1 && certificate->order.size()==routes.size());
+    const auto& forwarding=native.view.forwarding.blocks;
+    Need(forwarding.empty() || forwarding.size()==raw.phases.size());
+    for(auto it=certificate->order.rbegin();it!=certificate->order.rend();++it) {
+      budget.Step();const auto id=*it;Need(id<routes.size());const auto& route=certificate->qualified[id];
+      const auto* entry_index=std::get_if<CompletionEntryIndex>(&route.position);
+      const CompletionPortEntry* entry=nullptr;
+      if(entry_index) {
+        Need(entry_index->value<certificate->entries.size());entry=&certificate->entries[entry_index->value];
+        if(entry->original.pending.kind!=PendingCompletionKind::kThrow)continue;
+        if(route.executes) {
+          Need(entry->protocol.value<native.statements.size());const auto statement=native.statements[entry->protocol.value];
+          Need(f.iterations[statement.value]);const auto close=f.iterations[statement.value]->throw_close;
+          Need(close<f.iteration_closes.size());routes[id]=f.iteration_closes[close].entry;continue;
+        }
+      } else {
+        const auto block=std::get<WorkBlockId>(route.position);
+        Need(!route.executes && block.value<raw.phases.size());
+        if (forwarding.empty() || !forwarding[block.value]) {
+          // Inert transport alone proves the VM's closed state. Only the
+          // source ownership proof may erase a Catch; a retained handler is
+          // the first real source destination even when it rethrows.
+          if(raw.phases[block.value].phase==ExceptionPhase::kCatch)
+            routes[id]=FindOriginalPhase(f,block,ExceptionPhase::kCatch);
+          continue;
+        }
       }
       std::optional<FlowPoint> destination;
       Need(route.count && route.first<=certificate->transitions.size() && route.count<=certificate->transitions.size()-route.first);
       for(auto p=route.first;p<route.first+route.count;++p) {
-        budget.Step();const auto& transition=certificate->transitions[p];Need(transition.exit<certificate->exits.size());
-        const auto& exit=certificate->exits[transition.exit];Need(exit.entry==route.entry);
-        Need(exit.original.outcome.BypassesGuard() && exit.original.pending==entry.original.pending);
+        budget.Step();const auto& transition=certificate->transitions[p];
         std::optional<FlowPoint> target;
-        if(transition.next){Need(*transition.next<routes.size());target=routes[*transition.next];Need(target);}
-        else target=terminal(exit.original.pending);
+        if (entry) {
+          const auto index=transition.CloseExit();Need(index && *index<certificate->exits.size());
+          const auto& exit=certificate->exits[*index];Need(exit.entry==entry_index->value);
+          Need(exit.original.outcome.BypassesGuard() && exit.original.pending==entry->original.pending);
+          if(!transition.next)target=terminal(exit.original.pending);
+        } else if (!transition.next) {
+          const auto block=std::get<WorkBlockId>(route.position);
+          if (const auto* edge=std::get_if<CompletionEdge>(&transition.origin)) {
+            Need(raw.phases[block.value].input==edge->source);
+            const auto& original=raw.blocks[block.value];
+            for(std::uint32_t i=0;i<original.edge_count;++i) {
+              budget.Step();const auto& arc=raw.edges[original.first_edge.value+i];
+              if(arc.successor!=edge->successor)continue;
+              Need(arc.kind==FlowEdgeKind::kException && !target);
+              target=terminal_target(raw.phases[arc.target.value].input);
+            }
+          } else {
+            const auto* caller=std::get_if<CompletionCallerExit>(&transition.origin);
+            Need(caller && raw.phases[block.value].input==caller->source);target=f.terminal;
+          }
+        }
+        if(transition.next){Need(*transition.next<routes.size());target=routes[*transition.next];}
+        Need(target);
         Need(!destination || destination==target);destination=target;
       }
       routes[id]=destination;
@@ -256,13 +291,13 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         Need(p!=certificate->exits.begin()+last && p->original==out);
         Need(index<certificate->roots.size() && certificate->roots[index]);
         const auto root=*certificate->roots[index];Need(root<certificate->qualified.size());
-        const auto& route=certificate->qualified[root];Need(route.entry==index && route.executes);
+        const auto& route=certificate->qualified[root];Need(route.position==CompletionPosition{CompletionEntryIndex{index}} && route.executes);
         const auto exit_id=static_cast<std::uint32_t>(p-certificate->exits.begin());
         const auto first_transition=certificate->transitions.begin()+route.first;
         const auto last_transition=first_transition+route.count;
         const auto transition=std::lower_bound(first_transition,last_transition,exit_id,
-            [&](const auto& item,auto value){budget.Step();return item.exit<value;});
-        if(transition==last_transition || transition->exit!=exit_id) {
+            [&](const auto& item,auto value){budget.Step();const auto close=item.CloseExit();Need(close);return *close<value;});
+        if(transition==last_transition || transition->CloseExit()!=exit_id) {
           Need(out.outcome.BypassesGuard());
           continue; // The already-closed arm has no read/call/check event.
         }
@@ -321,13 +356,32 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     Need(native.close_members[b]);const auto owner=native.close_members[b]->protocol;Need(owner.value<native.loops.size());
     handlers[b]=owner;f.original_phases[b]=FlowIterationPhase{owner,WorkBlockId{b}};
   }
-  for(std::uint32_t e=0;e<raw.exceptional_exits.size();++e){budget.Step();const auto& exit=raw.exceptional_exits[e];if(!exit.handler||!native.view.close_blocks[exit.handler->entry.value])continue;
+  for(std::uint32_t e=0;e<raw.exceptional_exits.size();++e){budget.Step();const auto& exit=raw.exceptional_exits[e];if(!exit.handler)continue;
     // A forwarded cleanup rethrow is owned by the protocol forwarding proof.
     if(!native.view.forwarding.operations.empty() && native.view.forwarding.operations[exit.op.value])continue;
-    auto owner=handlers[exit.handler->entry.value];if(!owner&&native.operations[exit.op.value])owner=native.operations[exit.op.value]->protocol;
-    Need(owner);const auto statement=native.statements[owner->value];const auto& p=*f.iterations[statement.value];const auto& close=f.iteration_closes[p.throw_close];
     const auto member=native.operations[exit.op.value];
-    if(!member) {
+    const auto block=raw.operations[exit.op.value].block;
+    auto owner=handlers[exit.handler->entry.value];
+    const bool relay=certificate && !native.view.forwarding.exits.empty() && native.view.forwarding.exits[e];
+    if(member && (owner || (relay && native.close_members[block.value]))) {
+      if(f.original_exceptions[e])continue;
+      Need(native.close_members[block.value]);
+      const auto source_owner=native.close_members[block.value]->protocol;
+      if(!certificate)Need(source_owner==owner);
+      Need(source_owner.value<native.statements.size());const auto source_statement=native.statements[source_owner.value];
+      const auto& source_port=*f.iterations[source_statement.value];const auto& source_close=f.iteration_closes[source_port.throw_close];
+      std::optional<FlowPoint> before;auto thrown=source_close.thrown;auto kind=FlowIterationFailureKind::kPrivate;
+      switch(native.close_members[block.value]->role){
+        case CloseMemberRole::kReturnRead:before=source_close.read;thrown=source_close.getter_error;kind=FlowIterationFailureKind::kCloseRead;break;
+        case CloseMemberRole::kReturnCall:before=source_close.call;thrown=source_close.call_error;kind=FlowIterationFailureKind::kCloseCall;break;
+        case CloseMemberRole::kResultCheck:before=source_close.check;thrown=source_close.primitive;kind=FlowIterationFailureKind::kCloseCheck;break;
+        case CloseMemberRole::kUnproved:Need(false);break;
+        case CloseMemberRole::kScalar:case CloseMemberRole::kCatch:case CloseMemberRole::kCompletion:case CloseMemberRole::kComparison:case CloseMemberRole::kInfeasible:break;
+      }
+      f.original_exceptions[e]=FlowIterationException{source_owner,e,before,thrown,kind};
+    } else if(owner) {
+      const auto statement=native.statements[owner->value];
+      const auto& p=*f.iterations[statement.value];const auto& close=f.iteration_closes[p.throw_close];
       if(f.original_exceptions[e] && IsUnconditionalExceptionExclusion(*f.original_exceptions[e])) {
         // Preserve a verified exclusion without creating a cleanup action.
       } else if(raw.operations[exit.op.value].number_identity) {
@@ -357,22 +411,6 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         f.original_exceptions[e]=FlowIterationException{*owner,e,action->before,close.entry};
         f.original_exception_evaluations[e]=action->before;
       }
-    }
-    else if(!f.original_exceptions[e]) {
-      const auto block=raw.operations[exit.op.value].block;Need(block.value<native.close_members.size()&&native.close_members[block.value]);
-      const auto source_owner=native.close_members[block.value]->protocol;
-      if(!certificate)Need(source_owner==owner);
-      Need(source_owner.value<native.statements.size());const auto source_statement=native.statements[source_owner.value];
-      const auto& source_port=*f.iterations[source_statement.value];const auto& source_close=f.iteration_closes[source_port.throw_close];
-      std::optional<FlowPoint> before;auto thrown=source_close.thrown;auto kind=FlowIterationFailureKind::kPrivate;
-      switch(native.close_members[block.value]->role){
-        case CloseMemberRole::kReturnRead:before=source_close.read;thrown=source_close.getter_error;kind=FlowIterationFailureKind::kCloseRead;break;
-        case CloseMemberRole::kReturnCall:before=source_close.call;thrown=source_close.call_error;kind=FlowIterationFailureKind::kCloseCall;break;
-        case CloseMemberRole::kResultCheck:before=source_close.check;thrown=source_close.primitive;kind=FlowIterationFailureKind::kCloseCheck;break;
-        case CloseMemberRole::kUnproved:Need(false);break;
-        case CloseMemberRole::kScalar:case CloseMemberRole::kCatch:case CloseMemberRole::kCompletion:case CloseMemberRole::kComparison:case CloseMemberRole::kInfeasible:break;
-      }
-      f.original_exceptions[e]=FlowIterationException{source_owner,e,before,thrown,kind};
     }
   }
   struct CloseTail {FlowPoint target;StmtId loop;};

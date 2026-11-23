@@ -203,14 +203,17 @@ class Body {
       // Sparse per-query visitation: unrelated global routes do not require
       // a full inventory-sized clear for every protected body.
       if(!qualified_seen_.insert(id).second)continue;
-      const auto& route=completion_ports_->qualified[id];const auto& entry=completion_ports_->entries[route.entry];
+      const auto& route=completion_ports_->qualified[id];
+      const auto* entry = std::get_if<CompletionEntryIndex>(&route.position);
       // Reaching THIS iterator's close leaves its body. Foreign close forests
       // may instead resume ordinary code or an ordinary user catch inside it.
-      if(entry.protocol==c_.protocol)continue;
+      if(entry && completion_ports_->entries[entry->value].protocol==c_.protocol)continue;
       for(auto i=route.first;i<route.first+route.count;++i) {
         Step();const auto& transition=completion_ports_->transitions[i];
         if(transition.next){pending.push_back(*transition.next);continue;}
-        const auto& port=completion_ports_->exits[transition.exit];const auto* edge=std::get_if<CompletionEdge>(&port.original.exit);
+        const auto close = transition.CloseExit();
+        const auto* edge = close ? std::get_if<CompletionEdge>(&completion_ports_->exits[*close].original.exit)
+                                 : std::get_if<CompletionEdge>(&transition.origin);
         if(!edge)continue;
         const auto& arc=Node(edge->source).successors[edge->successor];
         if(arc.kind==ExceptionArcKind::kException)dispatch.push_back(*edge);else exits.push_back(*edge);

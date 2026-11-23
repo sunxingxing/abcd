@@ -83,6 +83,7 @@ async function run(module,name,options) {
     let value;
     if(name==='pattern')value=await module[name](xs,visit);
     else if(name==='transfers')value=await module[name](xs,ys,choose);
+    else if(name==='forwardedBranch')value=await module[name](xs,ys,visit,options.forwardingBranch);
     else if(name==='breakAndPattern')value=await module[name](xs,ys,x=>{
       log.push(['stop',encode(x)]);return Boolean(options.stop);
     },visit);
@@ -108,7 +109,9 @@ scenarios.push({inner:'object',outer:'object',action:4,mutate:true},
 for(const name of Object.keys(original).sort()) {
   const inputs = hasSiblingCatch(name) ? [...scenarios,
     {inner:'object',outer:'object',siblingThrow:true},
-    {inner:'object',outer:'object',siblingThrow:true,catchThrow:true}] : scenarios;
+    {inner:'object',outer:'object',siblingThrow:true,catchThrow:true}] :
+    name==='forwardedBranch' ? scenarios.flatMap(options => [
+      {...options,forwardingBranch:true},{...options,forwardingBranch:false}]) : scenarios;
   for(const options of inputs) {
     assert.deepEqual(await run(emitted,name,options),await run(original,name,options),JSON.stringify({name,options}));
     ++cases;
