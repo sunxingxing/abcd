@@ -5,7 +5,7 @@
 namespace abcd::source {
 struct LiteralFieldCandidates {
   std::vector<LiteralFieldObject> objects;
-  std::vector<std::optional<analysis::OpId>> executions;
+  std::vector<std::optional<analysis::OpId>> executions, roots, children;
 };
 // A private-construction/call census, NOT relocation permission. In particular
 // it supplies the real throwing execution scope for pure definition consumers.

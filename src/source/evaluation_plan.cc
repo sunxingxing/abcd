@@ -1003,7 +1003,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.allocated_bytes = (plan.member_updates ? plan.member_updates->allocated_bytes : 0) +
         plan.literal_fields.objects.capacity()*sizeof(LiteralFieldObject) +
         plan.literal_fields.fields.capacity()*sizeof(LiteralFieldRange) +
-        plan.literal_fields.prefixes.capacity()*sizeof(analysis::OpId) +
+        (plan.literal_fields.prefixes.capacity()+plan.literal_fields.nested.capacity())*sizeof(analysis::OpId) +
         (plan.literal_fields.prefix_fields.capacity()+plan.literal_fields.members.capacity())*sizeof(std::optional<analysis::OpId>) +
         plan.literal_arm_inputs.capacity() *
             sizeof(std::optional<analysis::UseId>) +

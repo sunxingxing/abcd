@@ -16,7 +16,7 @@ struct LiteralFieldObject {
 struct LiteralFields {
   std::vector<LiteralFieldObject> objects;
   std::vector<LiteralFieldRange> fields;
-  std::vector<analysis::OpId> prefixes;
+  std::vector<analysis::OpId> prefixes, nested;
   std::vector<std::optional<analysis::OpId>> prefix_fields, members;
   bool operator==(const LiteralFields&) const = default;
 };
