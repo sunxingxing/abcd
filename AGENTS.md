@@ -117,9 +117,12 @@ authorized. Linked specialist contracts remain binding.
   each answer. A record's `complete` status does not close this review.
 
   1. **Is the cause shared?** Identify the first violated obligation and the
-     other paths that depend on it. Before calling the cause isolated, check
-     the closest equivalent lowering or recovery path and record what rules
-     out the same cause there.
+     other paths that depend on it. For cases attributed to a shared cause,
+     use the pre-fix implementation to check that representative variants
+     fail the same proof condition or omit the same fact at a handoff. Reuse
+     existing baseline evidence where it establishes this. Before calling
+     the cause isolated, check the closest equivalent lowering or recovery
+     path and record what rules out the same cause there.
   2. **Where else could it occur?** Record the language constructs, control
      paths, compiler lowerings, or resource conditions that could expose it.
   3. **What can reuse the fix as written?** State the applicability conditions

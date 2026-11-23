@@ -1,0 +1,43 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/selected_construction_bases/O0.abc",
+      "source": "tests/fixtures/isa/selected_construction_bases/source.js",
+      "sha256": "7ae69b5478dea5a8c91d5cbf5c5047e64911590bb1de9f2c518cdd81d7dc848e",
+      "source_sha256": "e20d41ecb491ca55b059446c79b6c440323e79c3fbb7f0b47b5d0633d9f53756",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_construction_bases",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/selected_construction_bases/O0.abc",
+        "tests/fixtures/isa/selected_construction_bases/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/selected_construction_bases/O2.abc",
+      "source": "tests/fixtures/isa/selected_construction_bases/source.js",
+      "sha256": "b901aaf1fd839bb686f48e599b3a20b2f401e5f0089e7f760c2e9357c2202318",
+      "source_sha256": "e20d41ecb491ca55b059446c79b6c440323e79c3fbb7f0b47b5d0633d9f53756",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_construction_bases",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/selected_construction_bases/O2.abc",
+        "tests/fixtures/isa/selected_construction_bases/source.js"
+      ]
+    }
+  ]
+}

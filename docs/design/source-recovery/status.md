@@ -16590,3 +16590,50 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `record-smoke.log`、`compiled.log`、`native-final.log` 和 `verified/pako.log`。
 - 后续按顺序处理第 2,660 条 `GroupAnnouncementOrWelcomePage`（5654173）。
   方法 5654554 在 PC 773 拒绝调用前的成员引用放置。
+
+### 第 2,660 条 GroupAnnouncementOrWelcomePage 的构造归属（2026-11-23）
+
+1. **根因是否共用。** 方法 5654554 在 PC 773 报成员引用失败。构造依赖
+   最先缺失了数组臂内的私有子对象。PC 528 的对象分配临时放在 PC 539 的
+   字段基底读取，旧索引把该位置当成外部所有者。字段定义反过来又属于对象，
+   形成环。数组臂只统计到 2/21 个事件。四个独立编译的 O0、O2 输入和
+   第 2,723 条 `CommonTitleBarComponent` 都在修复前追踪到同一成环条件。
+   `AGENTS.md` §1a 现要求用修复前的证据确认这种共性。证据见
+   `build/review/group-announcement-next/initial-record.log`、
+   `trace2-*.log` 和 `trace-common-title.log`。
+2. **还会在哪里触发。** 24 个编译探针覆盖直接数组实参、嵌套在另一个实参
+   中的数组、条件标题、普通字段、条件字段、可选调用字段和 O0/O2。
+   基线 8 个通过、16 个拒绝。修复后 20 个通过。剩余 4 个 O0 可选调用
+   变体仍拒绝。用临时追踪移除初始归属环后，内层对象进入候选，外层
+   `Domain` 仍未发布完整的成员实参。后续需要检查可选调用内部完整 phi
+   与外部构造域的合成。复现见同目录的 `probes/optional-*-O0.js` 和
+   `reparent-optional-O0.log`。`PluginComponent` 的条件对象构造也采用
+   了同一机制，两处原有构造语句恢复为初始化表达式。
+3. **哪些条件下可直接复用。** 字段必须已由字面量计划归属于该分配，且
+   使用确实是该字段的基底。依赖拓扑采用现有外部使用统计，原生放置仍由
+   `Native` 检查，原事件覆盖、依赖和执行次数校验仍生效。固定 O0/O2
+   各通过 134 组 Node 对照，检查接收者、callee 替换、字段顺序、惰性、
+   闭包捕获及抛出的对象身份。反例在字段写入前公开对象，验证此时的字段集
+   和最终两个元素的共享身份。固定复现见
+   `tests/fixtures/isa/selected_construction_bases/`。
+4. **是否由同一机制覆盖。** `ConstructionDependencies` 的使用统计和
+   依赖拓扑共用字段基底归属判断，构造候选仍在确认最终放置和完整事件覆盖后
+   才可发布。已有 CFG 和表达式复验继续核对相同的原始事件。新判断按使用和
+   操作线性访问，复用原有索引和存储。
+
+- 目标导出 126 个方法、42,586 字节 mjs。Node 宿主桩从实际
+  `buildNavigationBar` 执行更新、初次构造和参数重算，共验证 54 种输入和
+  异常组合。真实 Ark 宿主未运行，两份位置表均为空。定向导出 12.02 秒，
+  峰值 RSS 132,136,960 字节。证据见 `record-smoke.log` 和 `final-target.log`。
+- 前 3,000 条复扫得到 2,983 条完整、9 条仅结构、1 条部分恢复、7 条拒绝。
+  第 2,660 条和第 2,723 条转为完整。8,943 份既有产物中 8,942 份逐字节
+  一致。唯一变更是 `PluginComponent.ets`，从实际源码抽出的两处变更回调
+  通过 112 组 Node 新旧对照。2,543 份 mjs 通过语法检查。三段耗时
+  131.04、44.03、46.58 秒，进程峰值 RSS 246,431,744、232,718,336、
+  158,089,216 字节。56 项固定编译测试通过。9 项定向 CTest 中 7 项通过，
+  两项与同版基线一致，分别是 `literal_arm_view_test` 的求值计划断言
+  和 `literal_field_forests_source_test` 的拒绝诊断断言。证据见
+  `final-3000-comparison.json`、`poster-smoke.log`、`syntax.log`、
+  `compiled.log`、`native.log` 和 `baseline-native-*.log`。
+- 下一条拒绝为第 2,709 条 `CommonBCBottomFloatComponent`（5696546）。
+  方法 5697708 在 PC 416 报求值计划义务 14，实际消费者是操作 215。
