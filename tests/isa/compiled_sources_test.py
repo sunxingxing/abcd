@@ -307,6 +307,9 @@ class CompiledSources(unittest.TestCase):
  def test_discarded_call_arguments(self):
   self.check_optional_call_fixture('discarded_call_arguments')
 
+ def test_staged_indexed_arrays(self):
+  self.check_optional_call_fixture('staged_indexed_arrays')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 

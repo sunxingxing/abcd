@@ -18917,3 +18917,31 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `prefix-final/comparison.json`、`fixture-final.log`、`mfpreview-final-oracle.log`、
   `ctest.log`、`phase-reference-located.log`、`baseline-phase-reference-located.log`、
   `scale/` 和 `next/`。全包和设备验收待完成。
+
+## 私有数组在自有索引写入处完成（2026-11-24，Codex）
+
+- 第 5,172 条 `MessageBoxList`（7993851）完整导出。`onDeleteAction` 先初始化
+  带 `trackParams` 条件字段的元素和回调，再根据会话类型追加条目，最后将同一数组
+  传给 `AUActionSheet.show`。普通流的字面量区间现在可以在最后一次自有索引定义处
+  闭合，数组完成后的使用仍由原控制流拥有。无共同消费者，或消费者自身的 getter
+  先于实参使用时，恢复都沿同一个初始化区间验证顺序。已有独立元素归属时，最后的
+  写入也保留元素的已验证求值区间，独立回放核对准确的存储使用点。
+- API 12 beta3 / 18 O0/O2 四份编译样例均由拒绝变为完整，各通过 704 组 Node
+  源码行为对照。覆盖一次或多次观察、三个条件元素、嵌套数组、循环、闭包、异常、
+  挂起、追加、覆盖、别名和继承的索引 setter。以前的 86 个探针中，28 个拒绝
+  转为完整，58 个完整保留。34 个扩展探针中另有 24 个从拒绝转为完整，6 个原有
+  完整保持。其余 4 个仍拒绝，涉及带条件子元素的数组或对象展开。
+- 50、100、200、201、400 个元素的规模探针均完整，单次测量约
+  0.04、0.11、0.17、0.18、0.35 秒。实际方法通过 1,260 组带桩行为对照及
+  Node 语法检查。全条源码将五个导出别名改为等价标识符拼写后，通过两个 API
+  的 O0/O2 复编译。20 项定向 CTest 中 15 项通过，另外 5 项均在 `2026ee39`
+  基线复现，包含 `series800 O2` 的内存拒绝、三项 C++ 断言和三个编译用例子项。
+- 前 5,200 条 5,191 完整、9 仅结构、0 拒绝。15,570 份既有源码及位置表逐字节
+  一致，分段最大 RSS 为 238,632,960 字节。新扫描第 5,201–5,400 条有 192 条完整、
+  8 条拒绝。下一条第 5,242 条 `AdxExtension` 的方法 8050579 在 PC 891 读取
+  `onQuerySuccess`，此后完成多个检查型读取、数组实参及两个条件实参，PC 1062 执行
+  调用。分相引用路线在后一个选择的前缀遇到 `kNestedLiteral`，仍需接入原构造归属。
+- 证据见 `build/review/retained-array-initialization.vy74IS/` 中的
+  `prefix-assembly/comparison.json`、`next-5400/manifest.json`、`fixture-final.log`、
+  `message-oracle.log`、`ctest.log`、`baseline-unit/`、`spread-baseline.log`、
+  `variants-assembly.log` 和 `next-adx.decoded.txt`。全包和设备验收待完成。

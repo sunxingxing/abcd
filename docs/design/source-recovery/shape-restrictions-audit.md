@@ -5672,3 +5672,29 @@ arguments, retained values, an effectful following argument, getter replacement,
 computed references, loops, closures and suspension with a catch. The certificate
 currently covers ordinary register arguments. A discarded predicate normalized
 to branch edges needs an independent proof of equivalence at its join.
+
+## Completion of private indexed arrays (2026-11-24)
+
+The owner of initialization can be the array's final own index definition.
+Once `LiteralPlan` proves a dense private construction through that definition,
+the logical interval proof can end there even when the finished array is later
+observed more than once. Nested construction ancestry still requires the exact
+stored-value occurrence and a compatible execution domain. The interval proof
+checks each operand, selection and original effect before publishing the native
+array expression. A call with a sole argument use can still have an intervening
+member read. If the consumer interval cannot absorb the construction, the same
+proof ends at the final definition and preserves the later member read.
+
+When the existing delayed array plan owns the final definition, the independent
+logical replay checks the exact inline RHS owned by that definition. Earlier
+elements still require an available retained value in that plan. This preserves
+the ownership of a nested expression's existing effects and catch dispatch.
+The construction census and interval indices are reused. The earliest selected
+field offers at most two boundaries for one aggregate with a sole consumer.
+There are no added branch-count, element-count or source-name prerequisites.
+
+API 12/18 O0/O2 tests cover nested values, loop reentry, separate observations,
+single late consumers, closures, catch, suspension and inherited index setters.
+An array with an iterator spread after a selected nested object still requires
+composition with the array cursor and iterator proof. A staged object spread
+before a selected field also has a separate literal admission gap.
