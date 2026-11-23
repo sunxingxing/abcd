@@ -5407,3 +5407,31 @@ coercion and throws distinguish early reference acquisition from a delayed
 lookup. The rule supplies normal-flow evidence. Similar selections that cross
 exception, suspension or iterator-close phases still need the phased planner
 to prove equivalent evidence.
+
+## Structured value regions inside forward labels (2026-11-24)
+
+Normal acyclic control can use forward labels for a shared suffix while a
+local value selection still has one entry and one continuing exit. The
+forward planner indexes immediate dominators and postdominators on the
+original graph and selects disjoint innermost regions with a live join phi.
+It gives each region to the existing structured control builder. The outer
+forward layout sees a single node for each region, then publication restores
+the original block IDs, successor ordinals and phi edges. The selection and
+reference validators still own expression effects, snapshots and call order.
+
+The verifier independently checks every incoming and outgoing boundary edge,
+each local structured plan, the enclosing forward layout and their mapping
+back to original nodes. An outside entry into a region body or continuation
+prevents this contraction. A lexical wrapper beginning at the exact original
+join can serve as its continuation. The current discovery scope is disjoint
+innermost value regions in normal acyclic fallback. Larger nested regions
+whose inner fragments require separate ownership and phased control views
+still need composition. This scope is an implementation boundary.
+
+The entry/exit definition follows the usual dominance and postdominance
+region model. The implementation uses the repository's Lengauer–Tarjan
+analysis and existing control builders, with [LLVM RegionInfo](https://llvm.org/doxygen/classllvm_1_1RegionBase.html)
+as an independent reference. The dominance indexes and disjoint local builds
+take `O((V + E) log V)` work. The partition, contraction and ID mapping use
+linear work and storage. Split edges, permuted block IDs, shared tails, and
+200/201/400/800 independent regions exercise the boundary and cost checks.

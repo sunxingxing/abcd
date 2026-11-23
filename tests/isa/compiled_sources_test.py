@@ -274,6 +274,9 @@ class CompiledSources(unittest.TestCase):
  def test_scoped_reference_arguments(self):
   self.check_optional_call_fixture('scoped_reference_arguments')
 
+ def test_forward_value_regions(self):
+  self.check_optional_call_fixture('forward_value_regions')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 
