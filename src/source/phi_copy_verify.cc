@@ -17,11 +17,7 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
     const auto dominators = CheckPhiFlow(graph, budget, flow, !for_of.empty());
     RequirePhiCopy(plan.inputs.size() == plan.copies.size(), PhiCopyError::kInput);
     RequirePhiCopy(plan.projection.size() == plan.copies.size(),PhiCopyError::kInput);
-    const auto identities = PhiIdentities(graph,budget);
-    bool has_native = false;
-    const auto roots = PhiIdentityRoots(graph, identities, dominators, budget, for_of, has_native);
-    budget.Step(roots.size());
-    RequirePhiCopy(roots == plan.identity_roots && has_native == plan.has_native_identity_roots, PhiCopyError::kInput);
+    CheckPhiAliasRoots(graph, plan, dominators, budget, for_of);
     std::optional<ForInPlan> protocol;
     if (!plan.for_in_inputs.empty()) {
       auto built = BuildForInPlan(graph,budget.Remaining());
@@ -68,7 +64,7 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
         RequirePhiCopy(plan.projection[i] == (of ? PhiCopyUse::kForOfProtocol : consumed ? PhiCopyUse::kForInProtocol :
             identity ? PhiCopyUse::kIdentity : PhiCopyUse::kRetained),PhiCopyError::kInput);
         if (!consumed && !identity) {
-          effective.push_back(ScheduledPhiCopy(plan.copies[i], roots));
+          effective.push_back(ScheduledPhiCopy(plan.copies[i], plan.identity_roots));
           expression_input = input;
         }
       }
@@ -97,5 +93,19 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopies(
 std::variant<std::uint64_t, PhiCopyError> VerifyPhasedPhiCopies(
     const analysis::ValueProgram& graph, const PhiCopies& plan, analysis::SemanticBudget allowance, std::span<const ForOfUseDisposition> for_of) {
   return VerifyPhiCopiesForFlow(graph, plan, allowance, PhiFlow::kPhased,for_of);
+}
+std::variant<VerifiedPhiCopies, PhiCopyError> VerifiedPhiCopies::Check(
+    const analysis::ValueProgram& graph, const PhiCopies& plan, PhiFlow flow,
+    analysis::SemanticBudget budget, std::span<const ForOfUseDisposition> for_of) {
+  const auto checked = VerifyPhiCopiesForFlow(graph, plan, budget, flow, for_of);
+  if (const auto* error = std::get_if<PhiCopyError>(&checked)) return *error;
+  return VerifiedPhiCopies(graph, plan, for_of, std::get<std::uint64_t>(checked));
+}
+bool VerifiedPhiCopies::Matches(const analysis::ValueProgram& graph, const PhiCopies& plan,
+    PhiFlow flow, std::span<const ForOfUseDisposition> for_of) const {
+  return graph_ == &graph && plan_ == &plan && plan.flow == flow &&
+      plan.revision == revision_ && graph.revision == revision_ &&
+      plan.cfg_revision == cfg_revision_ && graph.cfg_revision == cfg_revision_ &&
+      uses_.data() == for_of.data() && uses_.size() == for_of.size();
 }
 }  // namespace abcd::source

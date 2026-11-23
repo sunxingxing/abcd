@@ -2,6 +2,7 @@
 #include "for_of_evaluation.h"
 #include "flow_cycles.h"
 #include "function_object.h"
+#include "phi_copy_checks.h"
 #include "receiver_cell.h"
 
 #include <algorithm>
@@ -542,21 +543,29 @@ std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
 
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
-    const analysis::DominatorTree* dominators) {
+    const analysis::DominatorTree* dominators, const VerifiedPhiCopies* verified) {
   try {
     Require(plan.aliases.size() == graph.values.size(), Error::kOwnership);
     AliasQuota quota(budget);
     const auto identities = IdentityFacts(graph, quota);
     const auto snapshots = ReceiverSnapshots(graph, plan, plan.cells ? &*plan.cells : nullptr, identities, quota);
-    std::vector<std::optional<ValueId>> native_phi_aliases;
-    if (plan.phis && plan.phis->has_native_identity_roots) {
-      Require(plan.for_of && dominators != nullptr, Error::kOwnership);
-      TreeCheckBudget budget(quota.Remaining());
-      native_phi_aliases = IndexNativePhiAliases(graph, identities.canonical, *dominators, budget, plan.for_of->uses);
-      quota.Admit(budget.Bytes()); quota.Step(budget.Work());
-      Require(!native_phi_aliases.empty(), Error::kOwnership);
+    const auto uses = plan.for_of ? std::span<const ForOfUseDisposition>(plan.for_of->uses) :
+        std::span<const ForOfUseDisposition>{};
+    const auto flow = graph.phases.empty() ? PhiFlow::kNormal : PhiFlow::kPhased;
+    if (verified) {
+      Require(plan.phis && verified->Matches(graph, *plan.phis, flow, uses), Error::kOwnership);
+    } else if (plan.phis && plan.for_of) {
+      // A standalone alias consumer can recheck only the phi roots. The
+      // enclosing evaluation verifier already owns the full copy check.
+      CopyBudget copies(quota.Remaining());
+      const auto order = dominators ? DominatorTree{} : CheckPhiFlow(graph, copies, flow, true);
+      CheckPhiAliasRoots(graph, *plan.phis, dominators ? *dominators : order, copies, uses);
+      quota.Step(copies.Work());
+    } else if (plan.phis) {
+      Require(!plan.phis->has_native_identity_roots, Error::kOwnership);
     }
     Require(!plan.phis || plan.phis->identity_roots.empty() || plan.phis->identity_roots.size() == graph.values.size(), Error::kOwnership);
+    const bool checked_roots = plan.phis && (verified || plan.for_of);
     std::optional<std::vector<std::optional<ValueId>>> retained;
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
       quota.Step();
@@ -569,8 +578,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       const auto* result = std::get_if<OpResult>(&graph.values[i].origin);
       if (std::holds_alternative<PhiDefinition>(graph.values[i].origin)) {
         const ValueId value{static_cast<std::uint32_t>(i)};
-        const auto source = SourcePhiAlias(graph, identities.canonical, value, native_phi_aliases);
-        Require(!plan.phis || source == plan.phis->IdentityRoot(value), Error::kOwnership);
+        const auto source = checked_roots ?
+            plan.phis->IdentityRoot(value) : SourcePhiAlias(graph, identities.canonical, value);
+        Require(!plan.phis || checked_roots || source == plan.phis->IdentityRoot(value), Error::kOwnership);
         Require(root == (source ? plan.aliases[source->value] : value), Error::kOwnership);
         continue;
       }
@@ -593,6 +603,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     }
     return quota.Cost().work;
   } catch (Error error) { return error; }
+    catch (PhiCopyError error) {
+      return error == PhiCopyError::kResourceLimit ? Error::kResourceLimit :
+          error == PhiCopyError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+    }
     catch (TreeStructureError error) {
       return error == TreeStructureError::kResourceLimit ? Error::kResourceLimit :
           error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;

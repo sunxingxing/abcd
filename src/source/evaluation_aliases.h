@@ -40,6 +40,7 @@ struct CatchSnapshotAliases {
 // phi/copy SCC identities against the original graph. No layout certificates.
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
-    const analysis::DominatorTree* dominators = nullptr);
+    const analysis::DominatorTree* dominators = nullptr,
+    const VerifiedPhiCopies* verified = nullptr);
 }  // namespace abcd::source
 #endif

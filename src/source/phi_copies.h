@@ -90,5 +90,30 @@ enum class PhiCopyError : std::uint8_t {
 [[nodiscard]] std::variant<std::uint64_t, PhiCopyError> VerifyPhasedPhiCopies(
     const analysis::ValueProgram& graph, const PhiCopies& plan,
     analysis::SemanticBudget budget = {}, std::span<const ForOfUseDisposition> for_of = {});
+
+// A synchronous, read-only check of these exact inputs. The graph, plan and
+// use dispositions remain immutable while alias and Catch staging consumers
+// borrow the proof.
+class VerifiedPhiCopies {
+ public:
+  [[nodiscard]] static std::variant<VerifiedPhiCopies, PhiCopyError> Check(
+      const analysis::ValueProgram&, const PhiCopies&, PhiFlow, analysis::SemanticBudget,
+      std::span<const ForOfUseDisposition> = {});
+  bool Matches(const analysis::ValueProgram&, const PhiCopies&, PhiFlow,
+      std::span<const ForOfUseDisposition>) const;
+  std::uint64_t Work() const { return work_; }
+
+ private:
+  VerifiedPhiCopies(const analysis::ValueProgram& graph, const PhiCopies& plan,
+      std::span<const ForOfUseDisposition> uses, std::uint64_t work)
+      : graph_(&graph), plan_(&plan), uses_(uses), revision_(graph.revision),
+        cfg_revision_(graph.cfg_revision), work_(work) {}
+  const analysis::ValueProgram* graph_;
+  const PhiCopies* plan_;
+  std::span<const ForOfUseDisposition> uses_;
+  analysis::IrRevision revision_;
+  analysis::CfgRevision cfg_revision_;
+  std::uint64_t work_;
+};
 }  // namespace abcd::source
 #endif

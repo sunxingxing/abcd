@@ -56,7 +56,7 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
     }
     budget.Reserve(result.bundles, bundles);
     std::size_t schedule_bytes = 0;
-    const auto identities = PhiIdentities(graph,budget);
+    const auto identities = PhiIdentities(graph,budget,for_of);
     // Native iteration can absorb ordinary close phases and transparent
     // catches. A proved ordinary binding needs no additional hidden write.
     result.identity_roots = PhiIdentityRoots(graph, identities, dominators, budget, for_of,

@@ -66,10 +66,12 @@ inline std::vector<std::optional<analysis::ValueId>> NativePhiAliases(
   }
 }
 inline std::vector<analysis::ValueId> PhiIdentities(const analysis::ValueProgram& graph,
-    CopyBudget& budget) {
+    CopyBudget& budget, std::span<const ForOfUseDisposition> for_of) {
   // Both flows preserve exact incoming uses. Identity transport adds no
   // mutable phi write; the same SCC equations own its source projection.
-  auto indexed = analysis::AnalyzeValueIdentities(graph, budget.Remaining());
+  const auto mode = for_of.empty() ? analysis::ValueIdentityMode::kComponents :
+      analysis::ValueIdentityMode::kTrivialEquations;
+  auto indexed = analysis::AnalyzeValueIdentities(graph, budget.Remaining(), mode);
   if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&indexed))
     throw *error == analysis::ValueSimplifyError::kWorkLimit ? PhiCopyError::kWorkLimit :
         *error == analysis::ValueSimplifyError::kResourceLimit ? PhiCopyError::kResourceLimit : PhiCopyError::kFlow;
@@ -92,6 +94,16 @@ inline std::vector<std::optional<analysis::ValueId>> PhiIdentityRoots(
     }
   }
   return roots;
+}
+inline void CheckPhiAliasRoots(const analysis::ValueProgram& graph, const PhiCopies& plan,
+    const analysis::DominatorTree& dominators, CopyBudget& budget,
+    std::span<const ForOfUseDisposition> for_of) {
+  const auto identities = PhiIdentities(graph, budget, for_of);
+  bool has_native = false;
+  const auto roots = PhiIdentityRoots(graph, identities, dominators, budget, for_of, has_native);
+  budget.Step(roots.size());
+  RequirePhiCopy(roots == plan.identity_roots && has_native == plan.has_native_identity_roots,
+      PhiCopyError::kInput);
 }
 // Shared implementation behind explicit normal/phased entry points. The mode
 // is checked against both the graph proof and retained plan, not caller text.

@@ -81,6 +81,7 @@ enum class ExceptionCopyError : std::uint8_t {
 [[nodiscard]] std::variant<std::uint64_t, ExceptionCopyError> VerifyExceptionCopies(
     const analysis::ValueProgram& graph, const PhiCopies& copies,
     const ExceptionCopies& plan, analysis::SemanticBudget budget = {}, std::span<const ForOfUseDisposition> for_of = {},
-    ExceptionCopyProjection projection = ExceptionCopyProjection::kOriginal);
+    ExceptionCopyProjection projection = ExceptionCopyProjection::kOriginal,
+    const VerifiedPhiCopies* verified = nullptr);
 }  // namespace abcd::source
 #endif
