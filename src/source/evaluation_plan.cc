@@ -1034,7 +1034,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.local_joint_values.capacity() * sizeof(analysis::ValueId) +
         plan.saved_selections.capacity() * sizeof(analysis::ValueId) +
         plan.logical_values.capacity() * sizeof(std::optional<analysis::OpId>) +
-        plan.construction_branches.capacity() * sizeof(analysis::OpId) +
+        plan.construction_selections.capacity() * sizeof(ConstructionSelection) +
         plan.logical_objects.capacity() *
             sizeof(std::optional<analysis::OpId>) +
         plan.retained_array_definitions.capacity() * sizeof(std::optional<analysis::OpId>) +

@@ -7,8 +7,9 @@
 #include "joint_selection_use.h"
 #include "literal_field_types.h"
 
-#include <span>
 #include <algorithm>
+#include <array>
+#include <span>
 #include <variant>
 #include "abcd/source/source_tree.h"
 #include "phi_copies.h"
@@ -29,6 +30,16 @@
 
 namespace abcd::source {
 enum class BranchPolarity : std::uint8_t { kTaken, kFallthrough };
+struct ConstructionArmInput {
+  analysis::EdgeId entry;
+  analysis::UseId input;
+};
+struct ConstructionSelection {
+  analysis::OpId branch;
+  // One branch has two original arms. Only the arms that needed construction
+  // coverage are recorded here, keyed by the original entry edge.
+  std::array<std::optional<ConstructionArmInput>, 2> arms;
+};
 // kPhiInput owns a sole executable incoming-copy RHS at its original edge.
 // Original availability, effects and exceptional staging prove placement;
 // it is neither a value snapshot nor permission for arbitrary movement.
@@ -282,11 +293,9 @@ struct EvaluationPlan {
   // Own-index definitions materialized together at the last commit. Unlike
   // selection-owned literals, their already evaluated operands stay roots.
   std::vector<std::optional<analysis::OpId>> retained_array_definitions;
-  // Explicitly published selections whose arms contain a separately proved
-  // native construction. Rebuild original arm outputs and whole-arm coverage
-  // before source consumers see this representation; LogicalValue alone is
-  // not permission to change an existing selection's discovery.
-  std::vector<analysis::OpId> construction_branches;
+  // Replay each published construction arm at its original entry and phi use.
+  // Recheck the whole arm after placement, even if it now also looks ordinary.
+  std::vector<ConstructionSelection> construction_selections;
   // Effect-snapshot roots re-owned inline by a consumer once a predicate
   // snapshot at a later operand of that consumer absorbs the intervening
   // event (`s.charCodeAt($t = ++i)`): the read keeps its place before the
