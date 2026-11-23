@@ -17,7 +17,8 @@
 
 namespace abcd::source {
 // Defined with the selection proof: reruns its CheckAll on the composed plan.
-bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
+bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
+    bool discover_completed_arms = false);
 namespace {
 using namespace analysis;
 void Require(bool condition) { if (!condition) throw EvaluationError::kOrder; }
@@ -1222,6 +1223,7 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   std::vector<OpId> roots;
   std::optional<std::vector<OpId>> remaining_regular;
   PendingCheckedArguments pending;
+  bool completed_arm = false;
   {
     Composition proof(graph, plan, budget, true, transitive);
     roots = proof.Build(edges, transitive ? &pending : nullptr);
@@ -1229,6 +1231,9 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
     if (!transitive) proof.Failures(plan.checked_failures);
     proof.Account();
     if (roots.empty()) return;
+    completed_arm = std::any_of(roots.begin(), roots.end(), [&](OpId root) {
+      budget.Step(); return plan.operations[root.value].kind == EvaluationKind::kPhiInput;
+    });
     roots = proof.MergeRoots(plan.checked_compositions, std::move(roots));
     if (std::any_of(plan.phase_compositions.begin(), plan.phase_compositions.end(), [&](OpId root) {
           budget.Step(); return proof.Covers(root);
@@ -1245,7 +1250,7 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   plan.checked_compositions = std::move(roots);
   bool accepted;
   if (pending.suffixes.empty() && pending.earlier.empty()) {
-    accepted = RefreshPhaseSelectionExecutions(graph, plan, budget);
+    accepted = RefreshPhaseSelectionExecutions(graph, plan, budget, completed_arm);
   } else {
     std::vector<std::optional<WorkBlockId>> joins;
     budget.Array(joins, graph.uses.size());

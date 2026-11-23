@@ -18245,3 +18245,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   验收待完成。
 - 顺序下一条第 3,631 条 `HCConfigUtil`（6735010），方法 6735544 的 PC 218
   在成员调用前仍保留跨区域读取，诊断为 `CallReferenceError::kNotInline`。
+
+## 检查型闭包读取完成后的条件实参（2026-11-23，Codex）
+
+- 第 3,631 条 `HCConfigUtil`（6735010）完整导出 52,185 字节。方法 6735544
+  的 PC 218 是外层成员调用。内层分支的检查型闭包读取和调用证明在首次条件
+  发现后完成，因此外层合流曾缺少该臂。成功组合原始 phi 输入后，现在在同一
+  回放中检查并接纳新成立的条件实参。若候选改变已发布的选择，复用相同区域
+  只回放已发布选择，保留已成立的检查型调用。方法 6735631 的 PC 97 验证了
+  这个情形。详见 [形状审计](shape-restrictions-audit.md)。
+- 8 份原拒绝的 API18 O0/O2 例完整恢复，包含可选调用、单路和连续判定、
+  await、try/catch 及闭包 TDZ。每份原样通过 API 12 beta3/18 O0/O2 复编译。
+  另有 32 份已完整对照制品逐字节一致。独立回退矩阵中 4 份制品在仅启用发现时
+  退回拒绝，回放保留后完整。两份固定 ABC 的 Node 差分覆盖 38 个新增场景。
+- 真记录原样通过 API 12 beta3/18 O0/O2 复编译。适配惰性导入并模拟依赖后，
+  `rollbackTimelyPush`、`rollbackTimelyPushValidTime`、`hcRefreshExperiment`
+  通过 25 组行为检查，包含等待失败、被替换的成员、捕获及两级调用的异常。
+  8 项定向 CTest 通过 6 项。`phase_reference_test:191` 和
+  `selection_sequence_coverage_test:74` 在修改前重新链接也复现。
+- 前 3,800 条为 3,785 完整、6 拒绝、9 仅结构。11,352 份既有制品中仅第 1,673
+  条 `SwitchManager.mjs` 的条件前缀写法变化，旧新版通过 48 组顺序、参数、
+  分支和异常对照。分段最高 RSS 236,437,504 字节。证据见
+  `build/review/hc-config-util.xiAf2d/` 的 `prefix/comparison.json`、
+  `real-oracle.log`、`switch-comparison.log`、`final-checks.log` 和
+  `baseline-checks.log`。全包和设备验收待完成。
+- 顺序下一条第 3,665 条 `HCFeedbackActionSheet`（6773074）。`aboutToAppear`
+  方法 6774153 / PC 361 是带显式接收者和数组实参的 `apply`。成员读取未内联，
+  复现见 `feedback-action-sheet-bytecode.jsonl`。

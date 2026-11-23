@@ -37,3 +37,27 @@ SHA-256:
 ```
 673e5a4dc94067d1da9ffa31b62d8736d7a9d8180d686c2fc5f3042ebcb508bf  calls.abc
 ```
+
+`selection.ts` exercises a checked lexical read inside an optional member
+call after `await`. The result becomes an argument of another member call.
+Its synchronous counterpart exercises a checked-arm repair with another
+selection already sealed around the same result. The Node oracle adapts the
+lazy declaration to a regular import and checks 19 scenarios per ABC,
+including an escaping closure whose capture never initializes, nullish
+short-circuiting, receiver identity, and exceptions from both call levels.
+
+Using the same compiler from the repository root:
+
+```sh
+for opt in 0 2; do
+  "$ES2ABC" --module --merge-abc --target-api-version=18 --opt-level="$opt" \
+    --record-name=selection --source-file=selection.ts \
+    --output="tests/integration/fixtures/guarded_calls/selection-O${opt}.abc" \
+    tests/integration/fixtures/guarded_calls/selection.ts
+done
+```
+
+```text
+59f26254f3015454091bf138c13d24d9170d552bd4ffa0a22701e49c2e39d641  selection-O0.abc
+7cb88b916dd5d87e154fad2ea60262e23ff1769443d5d3ade413ac6139f4829e  selection-O2.abc
+```

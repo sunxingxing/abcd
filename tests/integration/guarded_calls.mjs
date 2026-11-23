@@ -74,4 +74,67 @@ console.log(JSON.stringify({early:m.early,late:m.late,trace}));
       const actual=run(file,'none');assert.ok(actual.status!==0||actual.stdout!==expected.stdout,'undetected mutation '+i);
     }
   }
+  // Node compares an eager adaptation. Ark lazy phase remains in the emitted
+  // fixture and is checked by the existing lazy-import integration suite.
+  writeFileSync(join(dir,'module.mjs'), 'export const util = globalThis.receiver;\n');
+  const selectionRunner = join(dir,'selected-run.mjs');
+  writeFileSync(selectionRunner, `
+import assert from 'node:assert/strict';
+const trace = [];
+const thrown = new Error('fixture');
+let mode;
+const receiver = globalThis.receiver = {get check() {
+  trace.push('outer getter'); if (mode==='outer') throw thrown;
+  return function(value, tag) {
+    trace.push(['outer call',this===receiver,value,tag]);
+    if (mode==='call') throw thrown;
+    return tag;
+  };
+}};
+const {make,makeSync}=await import(process.argv[2]);
+const seen=[];
+for (const factory of [make,makeSync]) {
+  const modes=['hit','null','undefined','tdz','tdz-null','getter','flag','invoke'];
+  if(factory===make)modes.push('outer','call','await');
+  for (mode of modes) {
+    trace.length=0;
+    let run;
+    const config={get flag(){trace.push('flag');if(mode==='flag')throw thrown;return 23;}};
+    try {
+      factory(value=>{run=value;if(mode.startsWith('tdz'))throw thrown;},config);
+    } catch (error) {assert.equal(error,thrown);}
+    const input={get pick(){trace.push('inner getter');if(mode==='getter')throw thrown;
+      return function(value,tag){trace.push(['inner call',this===input,value,tag]);if(mode==='invoke')throw thrown;return value;};}};
+    const source={get(){trace.push('await');if(mode==='await')return Promise.reject(thrown);
+      return mode==='null'||mode==='tdz-null'?null:mode==='undefined'?void 0:input;}};
+    const result=await run(source);
+    if(mode==='tdz')assert.ok(result instanceof ReferenceError);
+    if(['getter','flag','invoke','outer','call','await'].includes(mode))assert.equal(result,thrown);
+    if(mode==='tdz-null')assert.equal(result,factory===make?'tag':'');
+    seen.push([result instanceof Error ? result.name : result,[...trace]]);
+  }
+}
+console.log(JSON.stringify(seen));
+`);
+  const adapt = text => text.replaceAll('import lazy ', 'import ');
+  const original = join(dir,'selection-oracle.mjs');
+  writeFileSync(original,adapt(readFileSync(join(fixtures,'selection.ts'),'utf8')));
+  const selected = file => {
+    const result=spawnSync(process.execPath,[selectionRunner,file],{encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr); return result.stdout;
+  };
+  const expected=selected(original);
+  for (const level of ['O0','O2']) {
+    const output=join(dir,level);
+    const exported=spawnSync(structure,[join(fixtures,`selection-${level}.abc`),output,'--value-source'],{encoding:'utf8'});
+    assert.equal(exported.status,0,exported.stderr);
+    const record=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status!==2);
+    assert.ok(record?.source_complete,JSON.stringify(record));
+    assert.equal(record.source_language,'arkts');
+    const text=readFileSync(join(output,record.source),'utf8');
+    assert.match(text,/import lazy /);
+    const file=join(dir,`selection-${level}.mjs`);
+    writeFileSync(file,adapt(text));
+    assert.equal(selected(file),expected);
+  }
 } finally {rmSync(dir,{recursive:true,force:true});}

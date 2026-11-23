@@ -1485,11 +1485,12 @@ static bool RetainSealedSelections(const EvaluationPlan& plan,
 // After phase composition: rerun the same proof on the composed plan. Accept
 // only an identical result up to each selection's execution owner, which
 // legitimately moves to the composed root; then adopt those owners.
-bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
-  if (plan.phase_selections.empty()) return true;
-  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
+bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan,
+    TreeCheckBudget& budget, bool discover) {
+  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements)
+    return plan.phase_selections.empty();
+  if (plan.phase_selections.empty() && !discover) return true;
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
-  OperandSelections proof(graph, plan, budget, regions);
   std::vector<std::optional<WorkBlockId>> joins;
   for (const auto& selected : plan.phase_selections) {
     budget.Step(); if (!selected.composed_join) continue;
@@ -1497,19 +1498,56 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     IncludeSealedJoins(plan, joins, budget);
     break;
   }
-  auto operands = proof.CheckAll(regions, joins, OperandSelections::Mode::kReplay);
-  proof.Account();
-  if (!RetainSealedSelections(plan, operands, budget)) return false;
-  for (std::size_t i = 0; i < operands.size(); ++i) {
-    // Field-wise, without copying the prefix/ancestor containers.
-    const auto& a = operands[i]; const auto& b = plan.phase_selections[i];
-    budget.Step(a.prefix.size() + a.condition_prefixes.size() + a.ancestors.size() + a.operands.size() + 1);
-    if (a.owner != b.owner || a.branch != b.branch || a.value != b.value || a.input != b.input ||
-        a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
-        a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes ||
-        a.ancestors != b.ancestors || a.operands != b.operands) return false;
+  const auto replay = [&](OperandSelections::Mode mode) {
+    OperandSelections proof(graph, plan, budget, regions);
+    auto candidates = proof.CheckAll(regions, joins, mode);
+    proof.Account();
+    return candidates;
+  };
+  const auto keeps_sealed = [&](std::span<const PhaseSelectionOperand> candidates) {
+    auto candidate = candidates.begin();
+    for (const auto& b : plan.phase_selections) {
+      while (candidate != candidates.end() && candidate->branch < b.branch) {
+        budget.Step(); ++candidate;
+      }
+      if (candidate == candidates.end() || candidate->branch != b.branch) return false;
+      // Field-wise, without copying the prefix/ancestor containers.
+      const auto& a = *candidate++;
+      budget.Step(a.prefix.size() + a.condition_prefixes.size() + a.ancestors.size() + a.operands.size() + 1);
+      if (a.owner != b.owner || a.value != b.value || a.input != b.input || a.saved != b.saved ||
+          a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
+          a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes ||
+          a.ancestors != b.ancestors || a.operands != b.operands) return false;
+    }
+    return true;
+  };
+  const auto refresh_sealed = [&](std::vector<PhaseSelectionOperand>& operands) {
+    Require(RetainSealedSelections(plan, operands, budget));
+    for (std::size_t i = 0; i < operands.size(); ++i) {
+      budget.Step(); plan.phase_selections[i].execution = operands[i].execution;
+    }
+  };
+  if (discover) {
+    const auto retained = budget.ActiveBytes();
+    {
+      auto operands = replay(OperandSelections::Mode::kDiscover);
+      if (keeps_sealed(operands)) {
+        // Publish the newly complete phi arms together with the refreshed
+        // sealed executions from the same replay.
+        if (operands.size() > plan.phase_selections.size())
+          ApplyPhaseSelections(graph, plan, std::move(operands), budget);
+        else refresh_sealed(operands);
+        return true;
+      }
+    }
+    // Another group's ownership may rely on an uncommitted discovery. Drop
+    // that proposal, reuse the CFG regions and keep the checked operand repair
+    // whenever replay can still prove the previously sealed placements.
+    budget.Release(budget.ActiveBytes() - retained);
   }
-  for (std::size_t i = 0; i < operands.size(); ++i) { budget.Step(); plan.phase_selections[i].execution = operands[i].execution; }
+  auto operands = replay(OperandSelections::Mode::kReplay);
+  if (!keeps_sealed(operands)) return false;
+  refresh_sealed(operands);
   return true;
 }
 void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
