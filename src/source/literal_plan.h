@@ -67,7 +67,7 @@ struct LiteralPlan {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
   std::optional<ArrayInitializationPlan> arrays;
-  std::vector<ObjectInit> objects;
+  std::vector<ObjectInit> objects;  // Sorted by allocation identity.
   std::vector<analysis::OpId> definitions;
   std::vector<ArrayInitializationStep> indexed_commits;
   std::vector<std::uint8_t> staged;

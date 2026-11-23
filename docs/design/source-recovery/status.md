@@ -18945,3 +18945,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `prefix-assembly/comparison.json`、`next-5400/manifest.json`、`fixture-final.log`、
   `message-oracle.log`、`ctest.log`、`baseline-unit/`、`spread-baseline.log`、
   `variants-assembly.log` 和 `next-adx.decoded.txt`。全包和设备验收待完成。
+
+## 条件实参之前的完整字面量（2026-11-24，Codex）
+
+- 第 5,242 条 `AdxExtension`（8049658）完整导出。方法 8050579 在 PC 891
+  得到 `onQuerySuccess` 的引用，PC 943–949 构造数组实参，随后求值下一个条件
+  实参，PC 1062 保持原接收者执行调用。分相选择复用字面量的唯一外部使用和原事件
+  索引。在没有边复制的正常续行中核对所有构造事件、原异常派发和暂存状态，再将
+  整个构造登记到准确的早期实参。普通属性定义和迭代展开共享这份核对。
+- API 12 beta3 / 18 O0/O2 四份编译样例均从拒绝变为完整，各通过 2,448 组
+  Node 行为对照。覆盖首个或中间字面量、多个独立实参、嵌套数组和对象、迭代及
+  对象展开、计算成员、闭包、循环、异常和元素内挂起。原有的 132 个探针中有 38
+  个从拒绝转为完整，70 个原有完整保持，24 个仍拒绝。另 48 个跨 API 探针有
+  32 个拒绝转为完整，8 个原有完整保持，8 个含挂起选择分支的变体仍拒绝。
+- 50、100、200、201、400 个元素或展开的规模探针均完整，耗时约
+  0.05–0.28 秒。实际 `onFail` 回调通过 2,688 组带桩对照，包含异常派发和
+  求值期间替换成员。完整 ArkTS 保留原 `import lazy`，直接通过两个 API 的
+  O0/O2 复编译。23 项定向 CTest 中 18 项通过，另 5 项与 `70811293` 基线一致。
+  更新 `nested_literal_arm_test`，使篡改测试沿字面量的实际 `UseId` 定位消费者，
+  恢复其构建并通过验证。
+- 前 5,400 条 5,384 完整、9 仅结构、7 拒绝。16,149 份既有源码与位置表逐字节
+  一致，分段最大 RSS 为 241,025,024 字节。下一条第 5,246 条 `CubeActionManager`
+  （8053042）在方法 8053496 的 PC 238 读取 `spaceObjectList`。原指令受 PC 257
+  的处理器保护，而树校验发现对应表达式的语法作用域不在该 `try` 中。
+- 证据见 `build/review/adx-literal-reference.0oV8Ey/` 中的
+  `prefix-spread/comparison.json`、`fixture-final.log`、`adx-oracle.log`、
+  `recompile-*.log`、`ctest.log`、`probes-spread.log`、`variants/`、`scale.log` 和
+  `trace-cube/scope.log`。整包和设备验收待完成。

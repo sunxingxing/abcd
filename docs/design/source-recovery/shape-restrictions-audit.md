@@ -5698,3 +5698,27 @@ single late consumers, closures, catch, suspension and inherited index setters.
 An array with an iterator spread after a selected nested object still requires
 composition with the array cursor and iterator proof. A staged object spread
 before a selected field also has a separate literal admission gap.
+
+## Native literal before a selected call operand (2026-11-24)
+
+A previous argument can be a complete native array or object construction.
+The phased selection proof uses the existing literal reference index to find
+the sole external argument occurrence and the operand and definition events
+that belong to it. While following the original normal continuation after the
+member read, it consumes the complete event membership through the last
+definition or array step. The common corridor excludes new entries and edge
+copies, and original throw sites must keep dispatch and local staging.
+Completed arguments and predicate prefixes still satisfy the source operand
+order check. This also preserves the identity of an acquired member when
+evaluating a literal changes the member on the receiver.
+
+The index lives only in the selection proof and builds lazily once per replay.
+It uses allocation identity, exact use and original event membership. The
+temporary reason used by the original phased schedule retains the private
+definition bases in its use census. `LiteralPlan` verifies the canonical
+allocation order used to look up this original classification. The event
+walk adds constant work to each visited operation. Nested construction,
+ordinary own definitions, iterator steps and object spread use the same event
+check. Suspended elements work when the corridor verifies their original throw
+state. A suspended arm of a conditional operand still needs its own complete
+selection and continuation proof.
