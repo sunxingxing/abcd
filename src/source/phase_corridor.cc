@@ -96,6 +96,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     // Index once; native call arguments consume the entire creation subtree.
     if (const auto* arrays = ArrayInitializations(plan)) for (const auto& array : arrays->arrays) {
       budget.Step();
+      if (array.composed) continue;
       if (array.allocation.value >= graph.ops.size() || !array.count || array.first > arrays->steps.size() ||
           array.count > arrays->steps.size() - array.first) throw EvaluationError::kOwnership;
       const auto last = arrays->steps[array.first + array.count - 1].operation;
@@ -357,6 +358,10 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
   // fusion cannot attach a new child to an already owned expression.
   if (IsArrayInitialization(plan_, producer) || IsArrayInitialization(plan_, consumer) ||
       NestedLiteralUse(plan_, producer) || NestedLiteralUse(plan_, consumer)) return {};
+  if (HasArraySelections(plan_)) {
+    const auto* array = ArrayLiteralFor(plan_, producer);
+    if (array && array->composed) return {};
+  }
   const auto& child = graph_.ops[producer.value];
   const auto& parent = graph_.ops[consumer.value];
   // A language expression is pure here when its shared evaluation shape is

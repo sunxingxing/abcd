@@ -31,6 +31,10 @@ struct ArrayInitialization {
   analysis::OpId allocation;
   std::uint32_t first, count, buffered;
   bool has_spread = false;
+  // Conditional operands use a composed span rather than a linear corridor.
+  // Only the outer allocation owns the count across the nested forest.
+  bool composed = false;
+  std::uint32_t selected_inputs = 0;
   bool operator==(const ArrayInitialization&) const = default;
 };
 struct ArrayInitializationMetadata {
@@ -55,6 +59,10 @@ struct ArrayInitializationPlan {
   // Unique syntax consumers of late RHS expressions; guard peers retain their events.
   std::vector<std::optional<analysis::UseId>> nested;
   std::vector<std::optional<analysis::OpId>> guards;
+  // Original eager occurrence -> selected phi. Structural construction does
+  // not place the selection. Phase composition seals every such occurrence
+  // against its own join, original effect path and exceptional snapshots.
+  std::vector<std::optional<analysis::ValueId>> selection_inputs;
   // Late primitive copies replay as literals rather than reading a snapshot
   // that did not yet exist at allocation. OpId-indexed, empty if unused.
   std::vector<std::uint8_t> repeated_immediates;

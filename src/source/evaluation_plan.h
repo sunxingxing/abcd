@@ -357,6 +357,14 @@ inline const TemplateConstruction* TemplateSite(const EvaluationPlan& p, analysi
 inline const ArrayInitializationPlan* ArrayInitializations(const EvaluationPlan& plan) {
   return plan.literals && plan.literals->arrays ? &*plan.literals->arrays : nullptr;
 }
+inline bool HasArraySelections(const EvaluationPlan& plan) {
+  const auto* arrays = ArrayInitializations(plan);
+  return arrays && !arrays->selection_inputs.empty();
+}
+inline std::optional<analysis::ValueId> SelectedArrayInput(const EvaluationPlan& plan, analysis::UseId use) {
+  const auto* arrays = ArrayInitializations(plan);
+  return arrays && use.value < arrays->selection_inputs.size() ? arrays->selection_inputs[use.value] : std::nullopt;
+}
 inline const ArrayInitialization* ArrayLiteralFor(const EvaluationPlan& plan, analysis::OpId id) {
   const auto* arrays = ArrayInitializations(plan); if (!arrays) return nullptr;
   const auto found = std::lower_bound(arrays->arrays.begin(), arrays->arrays.end(), id,

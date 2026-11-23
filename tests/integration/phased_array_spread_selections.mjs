@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [structure, compiler] = process.argv.slice(2);
+const directory = mkdtempSync(join(tmpdir(), 'abcd-spread-selections-'));
+const cases = {
+  argument: 'receiver.send(input.first, input.second, ...[input.third, value ?? new Fallback()])',
+  nested: '[input.first, ...[input.second, value ?? finish()]]',
+  spreadBeforeSelection: '[input.first, ...[...items, value ?? finish()]]',
+  selectionBeforeSpread: '[input.first, value ?? finish(), ...items]',
+  selectedIterable: '[input.first, ...(value == null ? items : other)]',
+  siblings: '[input.first, ...[value ?? finish(), ...items, value ?? finish(), value == null ? finish() : value]]',
+  separateChildren: '[input.first, ...[value ?? finish()], ...[...other, value ?? finish()], ...items]',
+};
+
+async function observe(run, value, failure) {
+  const events = [];
+  const sentinel = Object.freeze({ failure });
+  const payload = Object.freeze({ payload: true });
+  const event = name => {
+    events.push(name);
+    if (failure === name) throw sentinel;
+  };
+  const input = {
+    get first() { event('first'); return 1; },
+    get second() { event('second'); return 2; },
+    get third() { event('third'); return 3; },
+  };
+  function finish() { event('fallback'); return payload; }
+  function Fallback() { event('construct'); return payload; }
+  function iterable(name) {
+    return {
+      [Symbol.iterator]() {
+        event(name);
+        let done = false;
+        return { next() {
+          event('next');
+          if (done) return { done };
+          done = true;
+          return { get done() { event('done'); return false; }, get value() { event('value'); return payload; } };
+        } };
+      },
+    };
+  }
+  const receiver = {
+    get send() {
+      event('callee');
+      return function (...args) {
+        assert.equal(this, receiver);
+        event('call');
+        return args;
+      };
+    },
+  };
+  const result = await run(receiver, input, value, iterable('items'), iterable('other'), finish, Fallback);
+  return {
+    events,
+    result: result === sentinel ? 'caught' : result.map(v => v === payload ? 'payload' : v),
+  };
+}
+
+async function decompile(source, name, level) {
+  const abc = join(directory, `${name}-O${level}.abc`);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
+    `--record-name=${name}`, `--opt-level=${level}`, `--output=${abc}`, source]);
+  const output = join(directory, `${name}-O${level}`);
+  execFileSync(structure, [abc, output, '--value-source']);
+  const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
+  const [record] = records.filter(record => record.source_status !== 2);
+  assert.equal(record?.source_complete, true, `${name} O${level}: ${JSON.stringify(record?.source_failure)}`);
+  return (await import(pathToFileURL(join(output, record.source)))).run;
+}
+
+try {
+  for (const [name, expression] of Object.entries(cases)) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export async function run(receiver, input, value, items, other, finish, Fallback) {
+      try { return ${expression}; } catch (error) { return error; }
+    }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level);
+      for (const value of [null, undefined, false, 0, '', 19]) {
+        for (const failure of [null, 'callee', 'first', 'second', 'third', 'fallback', 'construct',
+          'items', 'other', 'next', 'done', 'value', 'call']) {
+          assert.deepEqual(await observe(emitted, value, failure), await observe(original, value, failure),
+            `${name} O${level}: ${String(value)} / ${failure}`);
+        }
+      }
+    }
+  }
+  for (const count of [200, 201, 400, 800]) {
+    const name = `series${count}`;
+    const source = join(directory, `${name}.mjs`);
+    const elements = Array(count).fill('value ?? fallback()').join(', ');
+    writeFileSync(source, `export async function run(value, fallback, rest) {
+      try { return [${elements}, ...rest]; } catch (error) { return error; }
+    }`);
+    for (const level of count === 800 ? [2] : [0, 2]) {
+      const emitted = await decompile(source, name, level);
+      let next = 0;
+      assert.deepEqual(await emitted(null, () => ++next, [-1]),
+        [...Array.from({ length: count }, (_, index) => index + 1), -1]);
+      assert.deepEqual(await emitted(0, () => { throw Error('unselected fallback'); }, [-1]),
+        [...Array(count).fill(0), -1]);
+    }
+  }
+} finally {
+  rmSync(directory, { recursive: true, force: true });
+}
