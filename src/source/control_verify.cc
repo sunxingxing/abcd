@@ -20,6 +20,7 @@ struct RegionCheck {
 };
 struct LoopRange { std::size_t begin = 0; std::size_t end = 0; };
 struct LoopVisit { LoopId loop; bool leave; };
+struct LoopEntries { std::uint32_t incoming = 0; bool conditional = false; };
 using Targets = std::array<std::optional<ControlId>, analysis::kMaxNormalSuccessors>;
 
 class ControlCheck {
@@ -100,8 +101,16 @@ class ControlCheck {
                 break;
               }
               Require(condition.decision->evaluate_on_taken == (selected != 0) &&
-                  evaluate.value < graph_.NodeCount() && !visited_[evaluate.value] &&
-                  indegree_[evaluate.value] == 1, Error::kCrossEntry);
+                  evaluate.value < plan_.nodes.size() && !visited_[evaluate.value], Error::kCrossEntry);
+              if (evaluate.value < graph_.NodeCount()) {
+                Require(indegree_[evaluate.value] == 1, Error::kCrossEntry);
+              } else {
+                const auto* loop = std::get_if<LoopControl>(&plan_.nodes[evaluate.value].synthetic);
+                Require(loop && condition.decision->prefix == DecisionPrefix::kRegion, Error::kCrossEntry);
+                // Backedges enter the loop body by a verified transfer, not
+                // through its wrapper. Count the actual wrapper entries below.
+                loop_entries_[loop->loop.value].conditional = true;
+              }
               auto next = evaluate;
               const auto predicate = condition.decision->predicate.value_or(evaluate);
               Require(predicate.value < graph_.NodeCount(), Error::kInvalidGraph);
@@ -116,7 +125,8 @@ class ControlCheck {
                   Require(next.value < graph_.NodeCount() && !visited_[next.value] &&
                       indegree_[next.value] == 1, Error::kCrossEntry);
                   const auto& linear = plan_.nodes[next.value];
-                  Require(Degree(next) == 1 && !linear.arms && !linear.decision && linear.next &&
+                  Require(graph_.Node({next.value}).prefix == ControlPrefixPlacement::kLinear &&
+                      Degree(next) == 1 && !linear.arms && !linear.decision && linear.next &&
                       std::holds_alternative<std::monostate>(linear.synthetic), Error::kInvalidGraph);
                   Arc(next, 0, *linear.next, task.scope, EdgePlacement::kNext);
                   visited_[next.value] = 1; scopes_[next.value] = task.scope; ++covered;
@@ -167,6 +177,7 @@ class ControlCheck {
     }
     for (std::size_t i = 0; i < plan_.loops.size(); ++i) {
       quota_.Work();
+      Require(!loop_entries_[i].conditional || loop_entries_[i].incoming == 1, Error::kCrossEntry);
       Require(entered_[i] && continued_[i] && (exited_[i] != 0) == plan_.loops[i].exit.has_value(), Error::kInvalidGraph);
     }
   }
@@ -188,6 +199,7 @@ class ControlCheck {
     quota_.Size(targets_, plan_.nodes.size());
     quota_.Size(tasks_, plan_.nodes.size());
     quota_.Size(entered_, plan_.loops.size());
+    quota_.Size(loop_entries_, plan_.loops.size());
     quota_.Size(continued_, plan_.loops.size());
     quota_.Size(exited_, plan_.loops.size());
     quota_.Size(headers_, blocks);
@@ -335,11 +347,14 @@ class ControlCheck {
       Require(wrapper && plan_.loops[wrapper->loop.value].exit, Error::kInvalidGraph);
       Require(Destination(target, scope, wrapper->loop) == *plan_.loops[wrapper->loop.value].exit, Error::kInvalidGraph);
     }
+    if (const auto* loop = std::get_if<LoopControl>(&plan_.nodes[target.value].synthetic))
+      ++loop_entries_[loop->loop.value].incoming;
   }
   ControlGraphView graph_;
   std::span<const ScopedControlEntry> entries_;
   const ControlPlan& plan_;
   std::vector<std::uint32_t> indegree_;
+  std::vector<LoopEntries> loop_entries_;
   std::vector<ControlTermination> terminations_;
   ControlQuota& quota_;
   std::vector<std::uint8_t> visited_, entered_, continued_, exited_;

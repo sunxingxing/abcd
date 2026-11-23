@@ -175,7 +175,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
         edge.source.value < flow.original->phases.size() &&
         flow.original->phases[edge.source.value].operation == stage.operation);
     need(stage.operation.value < number_routes.size());
-    if (flow.original->operations[stage.operation.value].private_array_cursor) continue;
+    const auto& operation = flow.original->operations[stage.operation.value];
+    if (operation.private_array_cursor || operation.initialized_receiver_check) continue;
     if (const auto* number = number_routes[stage.operation.value]) {
       const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
       need(handler && number->target == *handler);

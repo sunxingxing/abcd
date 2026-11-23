@@ -591,7 +591,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       // Only the lexical control projection follows this arc. The native
       // switch and its case ports still own the actual runtime transitions.
       v.nodes[id] = {{continuation}, 1, ControlTermination::kNormal,
-                     ControlCompletion::kOrdinary, true};
+                     ControlCompletion::kOrdinary, ControlPrefixPlacement::kExcluded};
       v.arcs[continuation++] = {{id}, {follow.value}, FlowEdgeKind::kFallthrough, 0};
     } else {
       v.nodes[id] = {{continuation}, 0, ControlTermination::kAbrupt};

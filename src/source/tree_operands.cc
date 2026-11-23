@@ -418,11 +418,14 @@ class OperandCheck {
                std::holds_alternative<analysis::ValueLexicalLoad>(graph_.ops[result->op.value].operation)),
               Error::kOperand);
         }
-        RequireMeaning(std::holds_alternative<analysis::ValueSuperCheck>(op.operation) &&
+        const auto* check = std::get_if<analysis::ValueSuperCheck>(&op.operation);
+        RequireMeaning(check &&
             (tree_.callable == CallableKind::kDerivedConstructor ||
-            std::get<analysis::ValueSuperCheck>(op.operation).kind == analysis::SuperCheckKind::kRequireInitialized) &&
+            check->kind == analysis::SuperCheckKind::kRequireInitialized) &&
             !op.result &&
             !flow_.expressions[i], Error::kOperand);
+        original_.operations[i].initialized_receiver_check =
+            check->kind == analysis::SuperCheckKind::kRequireInitialized;
         continue;
       }
       RequireMeaning(flow_.expressions[i].has_value(), Error::kOperand);

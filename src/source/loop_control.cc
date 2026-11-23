@@ -500,7 +500,7 @@ class LoopControlBuilder {
       block.first_arc = {edge_count}; block.arc_count = original.arc_count;
       block.termination = original.termination;
       block.completion = original.completion;
-      block.statement = original.statement;
+      block.prefix = original.prefix;
       for (std::uint8_t e = 0; e < original.arc_count; ++e) {
         quota_.Work();
         const auto& edge = graph_.Arc({edge_count});
@@ -515,6 +515,8 @@ class LoopControlBuilder {
       synthetic_[id.value] = LoopControl{loop};
       auto& block = vertices_[id.value];
       block.first_arc = {edge_count};
+      // The exit arc summarizes a structured loop that must stay a statement.
+      block.prefix = ControlPrefixPlacement::kRegion;
       if (exits_[i]) {
         const auto target = Target(*exits_[i], forest_.loops[i].parent, loop);
         links_[edge_count++] = {{id.value}, {target.value}, analysis::FlowEdgeKind::kTaken, 0};

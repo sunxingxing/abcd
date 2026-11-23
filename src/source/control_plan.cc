@@ -399,7 +399,7 @@ class ControlBuilder {
         frame.previous_statement = statement_level;
         if (id < exit_) {
           const auto node = graph_.Node({id});
-          if (node.statement) statement_level = depth - 1;
+          if (node.prefix == ControlPrefixPlacement::kExcluded) statement_level = depth - 1;
           if (node.arc_count == analysis::kMaxNormalSuccessors) {
             for (std::uint8_t e = 0; e < node.arc_count; ++e) {
               quota_.Work(); const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
@@ -504,7 +504,7 @@ class ControlBuilder {
     for (std::size_t i = exit_; i != 0; --i) {
       quota_.Work(); const auto id = order_[i - 1];
       const auto& node = graph_.Node({id});
-      if (node.arc_count == 1) {
+      if (node.arc_count == 1 && node.prefix == ControlPrefixPlacement::kLinear) {
         const auto target = graph_.Arc(node.first_arc).target.value;
         if (indegree_[target] == 1 && !roots[target]) predicates[id] = predicates[target];
       }

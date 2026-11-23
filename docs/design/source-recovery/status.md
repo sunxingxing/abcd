@@ -18141,3 +18141,31 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `ExceptionControlError::kCrossEntry`。全包和设备验收待完成。证据见
   `build/review/custom-base-view-model.nsC6S2/` 的 `prefix/comparison.json`、
   `next-3600/manifest.json`、`perf-comparison.json` 和 `record-oracle.log`。
+
+## 循环条件前缀与接收者检查（2026-11-23，Codex）
+
+- 第 3,441 条 `APGFrontHistoryView.setTopWithModelCallBack`（6566459）两个判断
+  共用一段后续代码，其中一路先执行一个循环。循环投影的退出弧只是循环完成摘要。
+  控制节点现在区分线性前缀、保留语句的区域前缀和独立控制边界。循环可以留在
+  区域前缀内，也可作为其入口。验证器沿实际已核对的边计算包装入口个数，循环
+  回边继续按原始 `continue` 对应进入循环体。正反例覆盖直接入口、带前导动作和
+  把循环区域错误标成线性前缀。
+- 同一记录的构造器闭包在成员调用前缀和透明异常转发处各遇到已证明初始化的
+  接收者检查。前后实参规划复用接收者检查的类型与输入证明。操作数验证把这份
+  证明发布到原始流，恢复和异常暂存从同一事实识别不可能的异常完成。原始 guard
+  位置，以及读取属性、调用和进入 handler 的可达边，仍由各自验证器核对。
+- 对照矩阵覆盖 40 份直接循环入口恢复、4 份接收者实参恢复和 28 份透明转发恢复，
+  含 API 12 beta3/18、O0/O2、`while`、`for`、`do…while`、提前 `break`、带
+  控制分支和闭包的前缀、`async` 及外层 `catch`。80 份既有循环对照的源码逐字节
+  一致。新增固定制品分别复现三个拒绝点，现通过 376 组 Node 行为对照。11 项定向
+  CTest 通过。
+- `APGFrontHistoryView.ets` 完整导出 26,745 字节，原样通过 es2abc O0/O2
+  复编译。模拟依赖下验证了置顶阈值、异常关闭、清除记录、回调接收者、参数和
+  方案派发，共 336 组对照。前 3,600 条为 3,586 完整、5 拒绝、9 仅结构。
+  既有 10,755 份完整源码和位置表逐字节一致，分段进程最高 RSS 为 234,717,184
+  字节。全包和设备验收待完成。证据见 `build/review/apg-front-history-view.WUpZqX/`
+  的 `final-prefix/comparison.json`、`final-out/manifest.json`、`record-oracle.log`。
+- 顺序下一条第 3,518 条 `@alipay/hometab/Index.ets`（6646525）的 11 个惰性
+  间接导出都可匹配原来的本地导入。导入写出层在请求 0 拒绝该组合，独立编译的
+  `import lazy` 后接 `export { local }` 也触发同一诊断。证据见
+  `build/review/hometab-module-index.p7SBVB/`。

@@ -6,6 +6,7 @@
 
 #include "../analysis/value_flow.h"
 #include "call_plan.h"
+#include "derived_native_protocol.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
 #include "for_in_evaluation.h"
@@ -1146,8 +1147,11 @@ class OperandSelections {
         if (op.life != ValueLife::kLive) continue;
         if (chained_join_[id.value]) { chained = chained_join_[id.value]; continue; }
         if (chain_prefix_[id.value]) continue;
-        if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
         const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
+        // Family receiver proof has discharged this check. Its VM anchor is
+        // retained, but it supplies no throwing event to the call prefix.
+        if (kind == EvaluationKind::kReceiverGuard && InitializedReceiverCheckInput(graph_, id)) continue;
+        if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
             IsForOfTransport(graph_, plan_, id) || IsForInTransport(graph_, plan_, id) ||
             id == branch || transport_owners_[id.value] == call || std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {
@@ -1230,6 +1234,8 @@ class OperandSelections {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (id == consumer) return at == end;
         if (op.life != ValueLife::kLive) continue;
+        if (plan_.operations[id.value].kind == EvaluationKind::kReceiverGuard &&
+            InitializedReceiverCheckInput(graph_, id)) continue;
         if (corridors_.NeedsLocalStage(id)) return Refuse(consumer, CallRouteGate::kLaterLocalStage, id);
         if (Pure(op)) continue;
         if (plan_.operations[id.value].kind == EvaluationKind::kCellGuard && plan_.cells &&

@@ -13,6 +13,10 @@ enum class ControlTermination : std::uint8_t { kNormal, kAbrupt, kExitless };
 // Source return remains abrupt. A normalized completion owner can additionally
 // require its exact terminal to stay outside a cleanup loop, regardless of PCs.
 enum class ControlCompletion : std::uint8_t { kOrdinary, kPreserving };
+// Eligibility of this unit inside a decision's condition prefix. A loop
+// summary can be emitted as part of a statement region. Try and protocol
+// boundaries retain independent control ownership.
+enum class ControlPrefixPlacement : std::uint8_t { kLinear, kRegion, kExcluded };
 // Zero arcs do not prove source termination: a projected normal try-exit
 // port emits no transfer and continues at its wrapper. Only the owning
 // projection may mark an actual return/throw/loop transfer as abrupt.
@@ -21,9 +25,7 @@ struct ControlVertex {
   std::uint8_t arc_count;
   ControlTermination termination = ControlTermination::kNormal;
   ControlCompletion completion = ControlCompletion::kOrdinary;
-  // Statement-only unit (try wrapper/exit, protocol close): it can never be
-  // part of a short-circuit condition prefix. Layout is otherwise unaffected.
-  bool statement = false;
+  ControlPrefixPlacement prefix = ControlPrefixPlacement::kLinear;
 };
 // Like the adjacency view, this borrows an already-checked ValueProgram.
 inline ControlTermination BlockTermination(const analysis::ValueProgram& graph,

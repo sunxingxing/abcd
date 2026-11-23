@@ -2134,6 +2134,9 @@ if(BUILD_TESTING)
     add_test(NAME guarded_module_argument_cli_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/guarded_module_argument.mjs
       $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/guarded_module_argument)
+    add_test(NAME loop_receiver_prefix_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_receiver_prefix.mjs
+      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/decision_prefix)
   endif()
   add_executable(lazy_module_test tests/unit/source/lazy_module_test.cc)
   target_include_directories(lazy_module_test PRIVATE tests/support)
