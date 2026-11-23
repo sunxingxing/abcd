@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-logical-reference-ownership-'));
 const chained = `chain.add('left', state.first?.head ?? '0').add('right', state.table?.[key]?.selected?.code ?? '1')`;
+const selectedCode = 'state.table?.entry?.selected?.code';
+const modeModule = `export default { kind: 'head', code: 'ok' };`;
 const variants = {
   chained: `return target.emit(${chained});`,
   chainedField: `return {output: target.emit(${chained}), handler: () => state};`,
@@ -62,6 +64,13 @@ const variants = {
       answer = state.prefix + image;
     } else answer = state.last.label;
     return answer;`,
+  sharedJoinField: `return target.emit({leading: select('leading'), visible:
+    state.active && (state.first?.head === state.lookupKey || ${selectedCode} == state.lookupKey)});`,
+  sharedJoinModule: `return target.emit(key, {leading: select('leading'), visible:
+    state.active && (state.first?.head === modes.kind || ${selectedCode} === modes.code)},
+    undefined, undefined, undefined, ${chained});`,
+  sharedJoinComputed: `return target.emit({visible: state.active ||
+    (state.first?.head === state.lookupKey && state.table?.[key]?.selected?.code !== state.lookupKey)});`,
   phasedPrefix: `
     try {
       return target.emit('prefix:' + select('left') + state.table?.[key]?.selected?.code);
@@ -129,6 +138,7 @@ function observe(send, shape, code, fault) {
     get index() { return at('index', index); },
     get dark() { return at('dark', shape === 'all present' || shape === 'no table'); },
     get enabled() { return at('enabled', shape !== 'no first'); },
+    get active() { return at('active', shape === 'no first' ? code : shape !== 'no table'); },
     get side() { return at('side', shape === 'all present'); },
     get image() { return at('image', image); },
     get prefix() { return at('prefix', 'assets:'); },
@@ -177,8 +187,13 @@ function observe(send, shape, code, fault) {
 try {
   let cases = 0;
   for (const [name, body] of Object.entries(variants)) {
-    const source = `export function send(target, state, key, select, recover, chain) { ${body} }`;
-    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).send;
+    const imported = name === 'sharedJoinModule';
+    const source = `${imported ? 'import modes from "./modes.mjs";\n' : ''}
+      export function send(target, state, key, select, recover, chain) { ${body} }`;
+    const original = join(root, name + '.mjs');
+    writeFileSync(original, source);
+    if (imported) writeFileSync(join(root, 'modes.mjs'), modeModule);
+    const expected = (await import(pathToFileURL(original))).send;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
     for (const optimization of [0, 2]) {
@@ -190,7 +205,9 @@ try {
       const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${name}-O${optimization} ${JSON.stringify(record?.source_failure)}`);
-      const actual = (await import(pathToFileURL(join(output, record.source)))).send;
+      const emitted = join(output, record.source);
+      if (imported) writeFileSync(join(dirname(emitted), 'modes.mjs'), modeModule);
+      const actual = (await import(pathToFileURL(emitted))).send;
       const faults = name === 'retainedArm' ? [null, 'enabled', 'image', 'indexOf getter', 'indexOf',
         'split getter', 'split', 'split item', 'image conversion', 'prefix', 'last', 'label'] :
         name.startsWith('computedOptional') ? [null, 'emit', 'table', 'entry', 'selected', 'lookup key',
@@ -199,6 +216,9 @@ try {
         'lookup call', 'replace lookup', 'default getter', 'construct', 'side', 'select', 'replace', 'call'] :
         name.startsWith('staged') ? [null, 'emit', 'select', 'replace', 'index', 'lookup getter',
         'lookup key', 'lookup call', 'replace lookup', 'mark', 'dark', 'dark result', 'light result', 'call'] :
+        name.startsWith('sharedJoin') ? [null, 'emit', 'select', 'replace', 'active', 'first', 'head',
+          'table', 'key', 'entry', 'selected', 'code', 'lookup key', 'replace member', 'replace chain',
+          'add getter 0', 'add call 0', 'add getter 1', 'add call 1', 'call'] :
         [null, 'emit', 'head', 'key', 'entry', 'code', 'select', 'label', 'call', 'replace',
         'add getter 0', 'add call 0', 'add getter 1', 'add call 1', 'add getter 2', 'add call 2', 'replace chain'];
       for (const shape of ['all present', 'no first', 'no table', 'no row', 'no selected'])
