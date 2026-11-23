@@ -117,6 +117,8 @@ class Initializers {
     if (original_) {
       for (const auto& stage : original_->exception_stages) require_snapshot(stage.assignment);
       for (const auto& stage : original_->close_exception_stages) require_snapshot(stage.assignment);
+      if (original_->iterations) for (const auto assignment : original_->iterations->step_assignments)
+        require_snapshot(assignment);
     }
   }
   BindingInitializers Run() {
