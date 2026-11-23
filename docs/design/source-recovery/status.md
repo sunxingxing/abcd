@@ -18365,3 +18365,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   方法 6831357 的 record 导出在原始 PC 1191 报
   `CompletionPortError::kTarget` 下的迭代资源拒绝，诊断另附原始 PC 4722。
   保留 64 MiB 方法资源边界，定位实际分配或稀疏状态约束后再处理。
+
+## 迭代器方法缓存与重新进入（2026-11-23，Codex）
+
+- 第 3,755 条 `Tracking100789Validator`（6829670）完整导出 65,046 字节。
+  `generateComparisonTable`（6831357）包含 9 个迭代器协议。旧缓存分析为
+  每个协议传播到整份投影控制图，在 3,189 节点图中触发稀疏状态上限。
+  正反验证复用各自已建立的支配树和循环森林。通过成功 Commit 和最内共同
+  自然循环检查新获取、缓存读取和步进；普通 try 分支与独立入口仍参与证明。
+  新检查在线性索引上每个协议做 O(log L) 查询，L 为自然循环数。
+  参见 [循环发现](loop-discovery.md#cached-iterator-method-across-re-entry)。
+- 原样 ArkTS 通过 API 12 beta3、API 18 的 O0/O2 复编译。该方法用依赖桩
+  通过 156 组 Node 对照，检查迭代器获取、`next` 读取与接收者、异常、
+  关闭和报告内容。16 个编译配置新增 384 组对照，覆盖 24 个顺序迭代器、
+  再获取、嵌套和普通异常处理。30 项定向 CTest 通过 29 项；
+  `for_of_user_try_member_variants_test:207` 在旧迭代实现重链接后也失败。
+- 16 层嵌套仍在 `GroundReferences` 的原始 SSA 接收者追溯访问限额处拒绝。
+  这是原始操作数溯源中的资源约束。另一个内部 catch 承接 break 的独立示例在
+  基线和本次均报 `CloseEntryError`。这两种场景仍需各自扩展覆盖。
+- 前 3,800 条最终复扫为 3,789 完整、2 拒绝、9 仅结构。11,364 份既有
+  源码与位置表逐字节一致，最大分段 RSS 232,472,576 字节。证据位于
+  `build/review/tracking-activation.A0bV0q/` 的
+  `final-prefix/comparison.json`、`real-oracle.log`、`ctest.log`、
+  `member-baseline.log` 和 `nests-trace.log`。全包和设备验收待完成。
+- 顺序下一条为第 3,779 条 `CustomCardComponent`（6842659）。方法
+  `loadExternalModuleWidgets`（6845133）的原始 PC 107 / 工作 PC 96
+  报 `TreeObligation::kForOfRecovery`。字节码和单条导出见同目录
+  `next-bytecode.jsonl` 与 `next-record/manifest.json`。

@@ -3,6 +3,8 @@
 
 #include "control_view.h"
 
+namespace abcd::analysis { struct DominatorTree; }
+
 namespace abcd::source {
 struct LoopId { std::uint32_t value; auto operator<=>(const LoopId&) const = default; };
 struct NaturalLoop {
@@ -36,8 +38,10 @@ enum class LoopError : std::uint8_t {
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {});
 // Multiple roots represent independently entered projected body/handler
 // regions. Synthetic dominance roots never appear in the returned forest.
+// A requested dominance tree has the same roots and graph, and is moved out
+// only on success. Its node storage is separate from the forest's allocation.
 [[nodiscard]] std::variant<LoopForest, LoopError> BuildLoopForest(
     ControlGraphView graph, std::span<const ControlNodeId> entries,
-    analysis::SemanticBudget budget = {});
+    analysis::SemanticBudget budget = {}, analysis::DominatorTree* dominance = nullptr);
 }  // namespace abcd::source
 #endif

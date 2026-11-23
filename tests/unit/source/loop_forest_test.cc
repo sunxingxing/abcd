@@ -130,7 +130,9 @@ void SmallGraphs() {
       }
       return seen;
     };
-    const auto result = BuildLoopForest(graph);
+    const ControlNodeId entry{0};
+    DominatorTree dominance;
+    const auto result = BuildLoopForest(ControlGraphView{graph}, std::span{&entry, 1}, {}, &dominance);
     if (reachable({}) != kAllBlocks) {
       Check(std::get<LoopError>(result) == LoopError::kUnreachable);
       continue;
@@ -174,6 +176,9 @@ void SmallGraphs() {
     }
     Check(std::holds_alternative<LoopForest>(result));
     const auto& forest = std::get<LoopForest>(result);
+    for (std::uint32_t h = 0; h < kBlocks; ++h)
+      for (std::uint32_t b = 0; b < kBlocks; ++b)
+        Check(dominance.Dominates(BlockId{h}, BlockId{b}) == bool(dominated[h] & (1U << b)));
     std::array<std::optional<LoopId>, kBlocks> headers;
     for (std::uint32_t i = 0; i < forest.loops.size(); ++i) {
       const auto h = forest.loops[i].header.value;

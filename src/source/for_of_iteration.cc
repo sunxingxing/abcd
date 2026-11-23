@@ -1,6 +1,7 @@
 #include "for_of_iteration.h"
 #include "for_of_derivation.h"
 #include "exception_topology.h"
+#include "abcd/analysis/dominators.h"
 #include "../analysis/idf_scratch.h"
 #include <map>
 #include <deque>
@@ -304,6 +305,95 @@ void GroundReferences(const ValueProgram& g,const ForOfIdentityIndex& identity,c
     }
   }
 }
+// Natural loops are stored inner first. Heavy chains give logarithmic
+// common-loop queries with a linear index and no per-iterator CFG walk.
+class CommonNaturalLoop {
+ public:
+  CommonNaturalLoop(const LoopForest& forest, Quota& quota)
+      : forest_(forest), quota_(quota), chains_(forest.loops.size(), {}, &quota.memory) {
+    for (std::uint32_t i = 0; i < chains_.size(); ++i) {
+      quota_.Step();
+      const auto parent = forest_.loops[i].parent;
+      if (!parent) continue;
+      quota_.Require(parent->value > i && parent->value < chains_.size());
+      auto& outer = chains_[parent->value];
+      outer.size += chains_[i].size;
+      if (!outer.heavy || chains_[outer.heavy->value].size < chains_[i].size) outer.heavy = LoopId{i};
+    }
+    for (std::size_t i = chains_.size(); i-- > 0;) {
+      quota_.Step();
+      const LoopId id{static_cast<std::uint32_t>(i)};
+      const auto parent = forest_.loops[i].parent;
+      chains_[i].head = parent && chains_[parent->value].heavy == id ? chains_[parent->value].head : id;
+    }
+  }
+
+  std::optional<LoopId> Meet(ControlNodeId left, ControlNodeId right) const {
+    auto a = forest_.owners[left.value], b = forest_.owners[right.value];
+    while (a && b) {
+      quota_.Step();
+      const auto x = chains_[a->value].head, y = chains_[b->value].head;
+      if (x == y) return std::max(*a, *b);
+      // Of two distinct heads, the earlier (inner-first) head cannot
+      // enclose the later one. Cross its light edge toward the root.
+      if (y < x) std::swap(a, b);
+      a = forest_.loops[chains_[a->value].head.value].parent;
+    }
+    return {};
+  }
+
+ private:
+  struct Chain {
+    std::size_t size = 1;
+    std::optional<LoopId> heavy;
+    LoopId head{};
+  };
+  const LoopForest& forest_;
+  Quota& quota_;
+  std::pmr::vector<Chain> chains_;
+};
+
+void CheckCachedNext(const ValueProgram& graph, const ForOfIdentityIndex& identity,
+    const LoopForest& loops, const DominatorTree& dominance,
+    std::span<const std::optional<ControlNodeId>> phase,
+    std::span<const std::optional<WorkBlockId>> commit,
+    std::span<const ForOfIteration> iterations, Quota& quota) {
+  const CommonNaturalLoop common_loop(loops, quota);
+  const auto dominates = [&](ControlNodeId from, ControlNodeId to) {
+    return dominance.Dominates(BlockId{from.value}, BlockId{to.value});
+  };
+  for (const auto& loop : identity.loops) {
+    quota.Step();
+    quota.witness = {ForOfIterationError::kIdentity, loop.protocol, loop.next};
+    const auto acquired = commit[loop.acquisition.value], cached = commit[loop.next.value];
+    quota.Require(acquired && phase[acquired->value] && cached && phase[cached->value]);
+    const auto read = phase[graph.ops[loop.next.value].block.value];
+    quota.Require(read.has_value());
+    const auto acquisition = *phase[acquired->value], cache = *phase[cached->value];
+    const auto advance = iterations[loop.protocol.value].advance;
+    quota.witness.node = *read;
+    // A successful property read commits that same operation. The projected
+    // Commit must still be entered through its Before, including all roots.
+    quota.Require(dominates(*read, cache), ForOfIterationError::kCorrespondence);
+    quota.Require(dominates(acquisition, *read), ForOfIterationError::kIdentity);
+    // Now Before can reach Commit without reacquiring (take a simple entry
+    // path to Commit). A stale cache can reach Before without acquiring iff
+    // they share a natural loop strictly below acquisition. Removing all
+    // dominance backedges yields a DAG, so any such round trip visits the
+    // header of a common loop without crossing acquisition.
+    if (const auto shared = common_loop.Meet(*read, cache)) {
+      const auto header = loops.loops[shared->value].header;
+      quota.Require(header == acquisition || !dominates(acquisition, header),
+          ForOfIterationError::kIdentity);
+    }
+    // Acquisition strictly dominates cache. A path from acquisition to
+    // advance that bypasses cache would therefore contradict its dominance.
+    quota.witness.operation = loop.advance;
+    quota.witness.node = advance;
+    quota.Require(dominates(cache, advance), ForOfIterationError::kIdentity);
+  }
+}
+
 enum class IdentityCheck { kFresh, kBorrowedFromDerivation };
 std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     const abc::MethodBody& body,const ValueProgram& g,const PhasedValueInput& input,
@@ -360,17 +450,21 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
       links.push_back({self,{body_entry.value},analysis::FlowEdgeKind::kTaken,0});original.push_back(std::nullopt);
       links.push_back({self,{handler_entry.value},analysis::FlowEdgeKind::kFallthrough,1});original.push_back(std::nullopt);
     }
-    // Fanned body/handler entries are reached from their wrapper, not roots.
-    // The activation proof below keeps every original root.
+    // Fanned body/handler entries inherit their wrapper's state.
+    // Independent entries also participate in cached-next dominance.
     std::pmr::vector<ControlNodeId> forest_roots(&q.memory);forest_roots.reserve(roots.size());
     {
       std::pmr::vector<std::uint8_t> fanned(nodes.size(),0,&q.memory);
       for(const auto& [body_entry,handler_entry]:fans){q.Step();fanned[body_entry.value]=1;fanned[handler_entry.value]=1;}
       for(const auto root:roots){q.Step();if(!fanned[root.value])forest_roots.push_back(root);}
     }
-    auto discovered=BuildLoopForest(ControlGraphView{ControlProjection{g.revision,g.cfg_revision,nodes,links}},forest_roots,q.Remaining());
+    DominatorTree dominance;
+    auto discovered=BuildLoopForest(ControlGraphView{ControlProjection{g.revision,g.cfg_revision,nodes,links}},
+        forest_roots,q.Remaining(),&dominance);
     if(const auto* e=std::get_if<LoopError>(&discovered))q.Fail(*e==LoopError::kResourceLimit?ForOfIterationError::kResourceLimit:*e==LoopError::kWorkLimit?ForOfIterationError::kWorkLimit:ForOfIterationError::kAdvance);
     auto loops=std::get<LoopForest>(std::move(discovered));q.memory.Retain(loops.allocated_bytes);q.Step(loops.work);
+    const auto dominance_bytes = dominance.nodes.capacity() * sizeof(DominatorNode);
+    q.memory.Retain(dominance_bytes);
     {
       std::vector<std::optional<LoopId>> backedges(topology.edges.size());q.Step(topology.edges.size());
       for(std::size_t e=0;e<original.size();++e){q.Step();if(original[e])backedges[*original[e]]=loops.backedges[e];}
@@ -524,32 +618,9 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
       }
     }
     for(const auto& p:out.iterations){q.Step();const auto f=counts.find({p.protocol.value,p.value.value});q.Require(f!=counts.end() && f->second.bits==kAdvanced,ForOfIterationError::kAdvance);}
-    // Activation-level cache proof. Reset only on the acquisition's NORMAL
-    // Commit. A prior iteration's cached next never satisfies a fresh acquire.
-    // External exceptional entries are roots too, not fabricated normal edges.
-    {
-      constexpr std::uint8_t kAbsent=1,kFresh=2,kCached=4;
-      std::pmr::map<Query,Count> activation(&q.memory);std::pmr::deque<Query> pending(&q.memory);
-      const auto offer=[&](Query key,std::uint8_t bits){q.Step();auto f=activation.find(key);if(f==activation.end()){q.Require(activation.size()<max_states,ForOfIterationError::kResourceLimit);f=activation.emplace(key,Count{}).first;}if((f->second.bits|bits)!=f->second.bits){f->second.bits|=bits;pending.push_back(key);}};
-      // Nested try entries inherit their wrapper's activation state below;
-      // only independent roots start without an acquisition.
-      for(const auto& l:identity.loops)for(const auto root:forest_roots){q.Step();offer({l.protocol.value,root.value},kAbsent);}
-      while(!pending.empty()){
-        q.Step();const auto key=reverse?pending.back():pending.front();if(reverse)pending.pop_back();else pending.pop_front();
-        const auto& l=identity.loops[key.first];const ControlNodeId node{key.second};q.witness={ForOfIterationError::kIdentity,l.protocol,{},node};
-        if(const auto* unit=std::get_if<PhaseControlUnit>(&topology.mapping.units[node.value]))q.witness.operation=g.phases[unit->block.value].operation;
-        auto bits=activation.find(key)->second.bits;
-        q.Require(commit[l.acquisition.value] && phase[commit[l.acquisition.value]->value] && commit[l.next.value] && phase[commit[l.next.value]->value]);
-        if(node==*phase[commit[l.acquisition.value]->value])bits=kFresh;
-        if(node==*phase[g.ops[l.next.value].block.value])q.Require(bits==kFresh,ForOfIterationError::kIdentity);
-        if(node==*phase[commit[l.next.value]->value])bits=kCached;
-        if(node==out.iterations[key.first].advance)q.Require(bits==kCached,ForOfIterationError::kIdentity);
-        const auto& b=topology.blocks[node.value];for(std::uint32_t e=b.first_arc.value;e<b.first_arc.value+b.arc_count;++e){q.Step();offer({key.first,topology.edges[e].target.value},bits);}
-        if(const auto* t=std::get_if<TryControlUnit>(&topology.mapping.units[node.value]);t && t->region.value<topology.mapping.regions.size() && topology.mapping.regions[t->region.value]) {
-          const auto& planned=*topology.mapping.regions[t->region.value];offer({key.first,planned.body.value},bits);offer({key.first,planned.handler.value},bits);
-        }
-      }
-    }
+    CheckCachedNext(g, identity, loops, dominance, phase, commit, out.iterations, q);
+    dominance = {};
+    q.memory.Release(dominance_bytes);
     const PhasePredecessors predecessors(g, q);
     GroundReferences(g,identity,owner.Summary(),predecessors,phase,q,reverse,out.references);
     // Every ordinary protected body node must be reached AFTER this iteration's
