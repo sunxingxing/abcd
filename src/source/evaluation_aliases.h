@@ -25,7 +25,8 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
 [[nodiscard]] std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
     const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget,
     const CellEvaluation* literal_cells = nullptr,
-    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {});
+    std::span<const std::optional<analysis::ValueId>> catch_snapshots = {},
+    const analysis::DominatorTree* dominators = nullptr);
 struct CatchSnapshotAliases {
   std::vector<std::optional<analysis::ValueId>> values;
   std::uint64_t work = 0;

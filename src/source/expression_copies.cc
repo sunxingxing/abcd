@@ -241,7 +241,8 @@ class CopyExpressions {
   }
   void CloseStages() {
     const auto& plan = iteration_->close_stages;
-    const auto emit = [&](ControlId unit, std::optional<analysis::OpId> operation) {
+    const auto emit = [&](ControlId unit, std::optional<analysis::OpId> operation,
+                          std::optional<analysis::OpId> execution = {}) {
       const auto& range = plan.entries[unit.value];
       if (!range.count) return;
       const auto& close = *iteration_->closes[unit.value];
@@ -256,10 +257,10 @@ class CopyExpressions {
         else forest_.close_assignments[i] = root;
       }
       if (operation) Push(forest_.throws, ThrowExpressions{
-          {close.edge, *operation, graph_.edges[close.edge.value].target}, *operation, first, range.count});
+          {close.edge, *operation, graph_.edges[close.edge.value].target}, execution.value_or(*operation), first, range.count});
     };
     for (std::uint32_t i = 0; i < plan.before.size(); ++i) {
-      Step(); if (const auto unit = plan.before[i]) emit(*unit, analysis::OpId{i});
+      Step(); if (const auto site = plan.before[i]) emit(site->unit, analysis::OpId{i}, site->execution);
     }
     for (std::uint32_t i = 0; i < plan.transfers.size(); ++i) {
       Step(); if (plan.transfers[i]) emit(ControlId{i}, {});

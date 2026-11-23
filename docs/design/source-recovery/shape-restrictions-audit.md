@@ -5802,3 +5802,29 @@ The census includes guarded reads, Hole transport, concurrent completion and
 all template-site vectors. Work is cumulative across assembly and replay.
 This applies to the original plan and every retry without weakening the
 iterator, Reference, or exception proof.
+
+## Composed exception saves across iterator close (2026-11-24)
+
+A checked exception save can cover several throwing operations inside one
+source expression. Iterator-close projection counts all raw ports of that
+group in one pass. It can reuse the group's Before point when each port
+enters the same close protocol and requires the same ordered writes to
+retained slots. Each operand must be available at Before. A partial group
+or a differing write leaves the original plan intact. Independent tree
+replay still checks the reached definition at each original throw.
+
+An implicit iterator step runs once more on ordinary exhaustion. A pure
+copy of the current header phi that commits within the current activation
+and dominates the advance can read the source phi binding. The normal
+parallel edge copies already update that binding on reentry. The SSA
+availability proof accounts for uses downstream of the advance and after
+exhaustion. The entry is reachable without the copy, which prevents a
+prior activation's copy from supplying a new iteration. Planning and
+verification reuse the dominance evidence from their own phased-value
+checks. The index is sorted by header and looked up once per eligible copy.
+
+The regression exercises empty and repeated iteration, nested optional
+members, a preceding loop, several throwing operations in one expression,
+setter and getter failures, and exceptions from close lookup and invocation.
+Sibling loops and early returns in a second record validate that the selected
+binding follows the current iterator activation.

@@ -134,7 +134,12 @@ struct OriginalStageCoverage {
   analysis::EdgeId edge;
   analysis::WorkBlockId handler;
 };
-struct OriginalCloseStageCoverage { ControlId unit; ExprId assignment; };
+struct OriginalCloseStageCoverage {
+  ControlId unit;
+  ExprId assignment;
+  // The Before port may belong to a composed expression covering this unit.
+  std::optional<analysis::OpId> entry;
+};
 struct OriginalForwardedStageCoverage { ThrowCopies placement; ExprId assignment; };
 struct OriginalEnumerationSteps {
   LoopStepStages plan;

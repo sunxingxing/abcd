@@ -139,8 +139,10 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
     }
   }
   for (std::size_t g = 0; g < evaluation.exception_emission.groups.size(); ++g) {
+    budget.Step();
     const auto& group = evaluation.exception_emission.groups[g];
     const auto& placement = std::get<ThrowCopies>(evaluation.exceptions->placements[group.bundle]);
+    if (original.iterations && original.iterations->view.exit_copies.ReplacesStage(placement.edge)) continue;
     for (std::uint32_t j = 0; j < group.count; ++j) {
       budget.Step();
       if (flow.result_stages && flow.result_stages->saved_slots[evaluation.exception_emission.assignments[group.first + j].slot.value]) continue;

@@ -61,6 +61,63 @@ std::optional<ValueId> EnumerationStepTransport(const EvaluationPlan& plan, OpId
   return plan.for_in && !plan.for_in->step_transports.empty() ?
       plan.for_in->step_transports[operation.value] : std::nullopt;
 }
+std::vector<std::optional<ValueId>> IteratorStepTransports(const ValueProgram& graph,
+    const EvaluationPlan& plan, AliasQuota& quota, const DominatorTree* dominators = nullptr) {
+  std::vector<std::optional<ValueId>> transports;
+  if (!plan.for_of || plan.for_of->identity.loops.empty()) return transports;
+  std::vector<std::pair<ExceptionNodeId, WorkBlockId>> headers;
+  quota.Array(headers, plan.for_of->identity.loops.size());
+  std::size_t count = 0;
+  for (const auto& loop : plan.for_of->identity.loops) {
+    quota.Step(); if (!loop.header) continue;
+    headers[count++] = {*loop.header, graph.ops[loop.advance.value].block};
+  }
+  if (!count) return transports;
+  const auto by_header = [](const auto& item) { return item.first; };
+  auto index = std::span{headers}.first(count);
+  std::ranges::sort(index, [&](const auto& a, const auto& b) { quota.Step(); return a.first < b.first; });
+  DominatorTree local;
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    quota.Step(); const auto& op = graph.ops[i];
+    if (op.life != ValueLife::kLive || !op.result || op.use_count != 1 ||
+        !std::holds_alternative<ValueCopy>(op.operation) || !CanErasePureOp(op)) continue;
+    const auto& use = graph.uses[op.first_use.value];
+    const auto* input = std::get_if<ValueId>(&use.operand);
+    if (!input || use.role != OperandRole::kInput || use.purpose != ReadPurpose::kOperand) continue;
+    const auto& source = graph.values[input->value];
+    const auto* phi = std::get_if<PhiDefinition>(&source.origin);
+    if (!phi || !source.domain.IsLanguage() ||
+        source.domain.Join(graph.values[op.result->value].domain) != graph.values[op.result->value].domain) continue;
+    const auto header = graph.phases[phi->block.value].input;
+    const auto at = std::ranges::lower_bound(index, header,
+        [&](auto a, auto b) { quota.Step(); return a < b; }, by_header);
+    if (at == index.end() || at->first != header ||
+        (at + 1 != index.end() && (at + 1)->first == header)) continue;
+    const auto& result = std::get<OpResult>(graph.values[op.result->value].origin);
+    if (!result.commit || *result.commit == phi->block) continue;
+    if (!dominators) {
+      auto checked = VerifyPhasedValueFlow(graph, quota.Remaining());
+      const auto* proof = std::get_if<PhasedValueFlowProof>(&checked);
+      if (!proof) {
+        const auto error = std::get<ValueAvailabilityError>(checked);
+        throw error == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit :
+            error == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit : Error::kUnavailableValue;
+      }
+      quota.Admit(proof->allocated_bytes); quota.Step(proof->work);
+      local = std::move(std::get<PhasedValueFlowProof>(checked).dominators);
+      dominators = &local;
+    }
+    if (!ValueAvailableAt(graph, *dominators, *input, *result.commit, 0) ||
+        !ValueAvailableAt(graph, *dominators, *op.result, at->second, 0)) continue;
+    // The raw copy executes before every advance, including the exhaustion
+    // step. Source has no statement there. Read the current header phi: its
+    // entry path bypasses this strictly dominated definition and original
+    // uses require the copy again after any re-entry, as in for-in.
+    if (transports.empty()) quota.Array(transports, graph.ops.size());
+    transports[i] = *input;
+  }
+  return transports;
+}
 bool PayloadTransport(const ValueProgram& graph,const EvaluationPlan& plan,OpId id) {
   if(!plan.for_of || !plan.for_of->completion_ports || !ForOfOperation(plan,id))return false;
   const auto& op=graph.ops[id.value];return op.result && !ForOfValue(plan,*op.result) &&
@@ -432,11 +489,13 @@ std::vector<std::optional<analysis::ValueId>> IndexNativePhiAliases(const analys
 
 std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
     const analysis::ValueProgram& graph, EvaluationPlan& plan, analysis::SemanticBudget budget,
-    const CellEvaluation* literal_cells, std::span<const std::optional<ValueId>> catch_snapshots) {
+    const CellEvaluation* literal_cells, std::span<const std::optional<ValueId>> catch_snapshots,
+    const DominatorTree* dominators) {
   try {
     Require(plan.operations.size() == graph.ops.size() &&
         plan.aliases.empty(), Error::kOwnership);
     AliasQuota quota(budget);
+    const auto iterator_transports = IteratorStepTransports(graph, plan, quota, dominators);
     quota.Array(plan.aliases, graph.values.size());
     std::vector<AliasVisit> visits;
     std::vector<ValueId> pending;
@@ -449,6 +508,7 @@ std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
       if (plan.operations[i].kind == EvaluationKind::kElidedPure || (ForOfOperation(plan,{static_cast<std::uint32_t>(i)}) && !PayloadTransport(graph,plan,{static_cast<std::uint32_t>(i)}))) continue;
       const auto& op = graph.ops[i];
       auto source = EnumerationStepTransport(plan, OpId{static_cast<std::uint32_t>(i)});
+      if (!source && !iterator_transports.empty()) source = iterator_transports[i];
       if (!source) source = AliasInput(graph, op);
       if (source) {
         Require(*source != *op.result, Error::kOwnership);
@@ -572,6 +632,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     }
     Require(!plan.phis || plan.phis->identity_roots.empty() || plan.phis->identity_roots.size() == graph.values.size(), Error::kOwnership);
     const bool checked_roots = plan.phis && (verified || plan.for_of);
+    const auto iterator_transports = IteratorStepTransports(graph, plan, quota, dominators);
     std::optional<std::vector<std::optional<ValueId>>> retained;
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
       quota.Step();
@@ -582,6 +643,16 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       }
       Require(root.value < graph.values.size() && plan.aliases[root.value] == root, Error::kOwnership);
       const auto* result = std::get_if<OpResult>(&graph.values[i].origin);
+      if (result && !iterator_transports.empty()) {
+        const auto transport = iterator_transports[result->op.value];
+        const auto kind = plan.operations[result->op.value].kind;
+        if (transport && kind != EvaluationKind::kElidedPure && !ForOfOperation(plan, result->op)) {
+          // An implicit step has no source slot for a second materialization.
+          Require(kind == EvaluationKind::kAlias && plan.aliases[transport->value] == root,
+              Error::kOwnership);
+          continue;
+        }
+      }
       if (std::holds_alternative<PhiDefinition>(graph.values[i].origin)) {
         const ValueId value{static_cast<std::uint32_t>(i)};
         const auto source = checked_roots ?

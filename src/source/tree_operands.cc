@@ -1497,24 +1497,33 @@ class OperandCheck {
     const auto result_copy = [&](std::size_t copy) {
       return flow_.result_stages && flow_.result_stages->copies[copy].has_value();
     };
+    const auto replaced_stage = [&](analysis::EdgeId edge) {
+      return original_.iterations && original_.iterations->view.exit_copies.ReplacesStage(edge);
+    };
     std::size_t shared_coverage = 0, result_coverage = 0;
-    for (const auto& cover : emission.coverage) { budget_.Step(); shared_coverage += !result_copy(cover.copy); }
+    for (const auto& cover : emission.coverage) {
+      budget_.Step(); shared_coverage += !result_copy(cover.copy) && !replaced_stage(cover.edge);
+    }
     if (flow_.result_stages) for (const auto& copy : flow_.result_stages->copies) {
       budget_.Step(); result_coverage += copy.has_value();
     }
     budget_.Array(original_.exception_stages, shared_coverage + local_coverage + result_coverage);
     // Evaluation verification rebuilds equivalence to each original copy.
     // Check each physical write once and preserve every covered throw below.
-    for (std::size_t i = 0; i < emission.assignments.size(); ++i) {
-      budget_.Step(); const auto& assignment = emission.assignments[i];
-      if (flow_.result_stages && flow_.result_stages->saved_slots[assignment.slot.value]) continue;
-      const auto root = flow_.shared_stages[i];
-      origin_ = tree_.expressions[root.value].origin;
-      Input(assignment.source, Node<AssignmentExpr>(root).value);
+    for (const auto& group : emission.groups) {
+      budget_.Step();
+      if (replaced_stage(std::get<ThrowCopies>(evaluation_.exceptions->placements[group.bundle]).edge)) continue;
+      for (auto i = group.first; i < group.first + group.count; ++i) {
+        budget_.Step(); const auto& assignment = emission.assignments[i];
+        if (flow_.result_stages && flow_.result_stages->saved_slots[assignment.slot.value]) continue;
+        const auto root = flow_.shared_stages[i];
+        origin_ = tree_.expressions[root.value].origin;
+        Input(assignment.source, Node<AssignmentExpr>(root).value);
+      }
     }
     std::size_t covered = 0;
     for (const auto& cover : emission.coverage) {
-      budget_.Step(); if (result_copy(cover.copy)) continue;
+      budget_.Step(); if (result_copy(cover.copy) || replaced_stage(cover.edge)) continue;
       const auto root = flow_.shared_stages[cover.assignment];
       const auto& group = emission.groups[cover.group];
       RequireMeaning(flow_.expressions[group.root.value].has_value(), Error::kOperand);
@@ -1706,21 +1715,33 @@ class OperandCheck {
       const auto& plan = original_.iterations->view.close_stages;
       std::size_t count = 0;
       for (const auto at : flow_.close_assignments) { budget_.Step(); count += at.has_value(); }
+      for (const auto& coverage : plan.coverage) {
+        budget_.Step(); count += plan.entries[coverage.owner.value].count;
+      }
       budget_.Array(original_.close_exception_stages, count);
       std::size_t placed = 0;
-      const auto check = [&](ControlId unit) {
-        const auto& range = plan.entries[unit.value];
+      const auto check = [&](ControlId unit, ControlId owner, std::optional<analysis::OpId> entry) {
+        const auto& range = plan.entries[owner.value];
         for (auto i = range.first; i < range.first + range.count; ++i) {
           budget_.Step();
           const auto at = flow_.close_assignments[i];
           RequireMeaning(at.has_value() && placed < count, Error::kOperand);
-          origin_ = tree_.expressions[at->value].origin;
-          Input(plan.assignments[i].source, Node<AssignmentExpr>(*at).value);
-          original_.close_exception_stages[placed++] = {unit, *at};
+          if (unit == owner) {
+            origin_ = tree_.expressions[at->value].origin;
+            Input(plan.assignments[i].source, Node<AssignmentExpr>(*at).value);
+          }
+          original_.close_exception_stages[placed++] = {unit, *at, entry};
         }
       };
-      for (const auto unit : plan.before) { budget_.Step(); if (unit) check(*unit); }
-      for (std::uint32_t i = 0; i < plan.transfers.size(); ++i) { budget_.Step(); if (plan.transfers[i]) check(ControlId{i}); }
+      for (std::uint32_t i = 0; i < plan.before.size(); ++i) {
+        budget_.Step(); if (const auto site = plan.before[i]) check(site->unit, site->unit, analysis::OpId{i});
+      }
+      for (std::uint32_t i = 0; i < plan.transfers.size(); ++i) {
+        budget_.Step(); if (plan.transfers[i]) check(ControlId{i}, ControlId{i}, {});
+      }
+      for (const auto& coverage : plan.coverage) {
+        budget_.Step(); check(coverage.unit, coverage.owner, coverage.entry);
+      }
       RequireMeaning(placed == count, Error::kOperand);
     }
   }
