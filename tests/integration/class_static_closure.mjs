@@ -3,6 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 
 const [structure, compiler] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-static-closure-'));
@@ -68,6 +69,83 @@ console.log(JSON.stringify({
       const emitted = join(directory, `${stem}.mjs`);
       writeFileSync(emitted, recovered);
       assert.equal(run(process.execPath, [harness, emitted]), expected, stem);
+    }
+  }
+  // Branch elimination removes the child's receiver read, but the class
+  // initializer can retain the lexical save used by the field's own base.
+  const withoutCapture = '(value) => { if (false) return this; return value === 7; }';
+  const fixtures = [
+    ['unusedReceiver', withoutCapture],
+    ['effectfulValue', `retain(${withoutCapture})`],
+  ];
+  const receiverOracle = join(directory, 'receiver-oracle.mjs');
+  writeFileSync(receiverOracle, `
+import assert from 'node:assert/strict';
+const events = [];
+globalThis.retain = value => {
+  events.push(value(7), value(8));
+  if (process.argv[3] === 'throw') throw new Error('initialization failed');
+  return value;
+};
+let result;
+try {
+  const {Config} = await import(process.argv[2]);
+  const property = Object.getOwnPropertyDescriptor(Config, 'convert');
+  assert.equal(typeof property.value, 'function');
+  result = {
+    calls: [Config.convert(7), Config.convert.call({}, 8)],
+    descriptor: [property.value.name, property.value.length, property.enumerable,
+      property.configurable, property.writable],
+  };
+} catch (error) {
+  result = {error: error.message};
+}
+console.log(JSON.stringify({events, result}));
+`);
+  for (const [name, expression] of fixtures) {
+    const source = `export class Config { static convert = ${expression}; }`;
+    const input = join(directory, `${name}.ts`);
+    const original = join(directory, `${name}.mjs`);
+    writeFileSync(input, source);
+    writeFileSync(original, source);
+    for (const api of [12, 18]) {
+      const stem = `${name}-API${api}`;
+      const abc = join(directory, `${stem}.abc`);
+      const output = join(directory, stem);
+      run(compiler, ['--module', '--merge-abc', '--extension=ts', `--record-name=${name}`,
+        `--target-api-version=${api}`, '--opt-level=2', '--branch-elimination', `--output=${abc}`, input]);
+      run(structure, [abc, output, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.planned_source === `sources/${name}.mjs`);
+      assert.ok(row?.source_complete, JSON.stringify(row));
+      const emitted = join(output, row.source);
+      assert.match(readFileSync(emitted, 'utf8'), /static convert = /);
+      for (const fault of ['ok', 'throw']) {
+        assert.equal(run(process.execPath, [receiverOracle, pathToFileURL(emitted).href, fault]),
+          run(process.execPath, [receiverOracle, pathToFileURL(original).href, fault]), `${stem}/${fault}`);
+      }
+    }
+  }
+  // A genuine closure read observes the receiver slot after field
+  // publication. If a later projection supports it, require identity in a
+  // detached call. A refused projection must not publish executable source.
+  const liveSource = join(directory, 'liveReceiver.ts');
+  writeFileSync(liveSource, 'export class Config { static convert = () => this; }');
+  for (const level of [0, 2]) {
+    const output = join(directory, `liveReceiver-O${level}`);
+    const abc = output + '.abc';
+    run(compiler, ['--module', '--merge-abc', '--extension=ts', '--record-name=liveReceiver',
+      '--target-api-version=18', `--opt-level=${level}`, `--output=${abc}`, liveSource]);
+    run(structure, [abc, output, '--value-source']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const row = records.find(record => record.planned_source === 'sources/liveReceiver.mjs');
+    assert.ok(row);
+    if (row.source_complete) {
+      const {Config} = await import(pathToFileURL(join(output, row.source)));
+      assert.equal(Config.convert.call({}), Config);
+    } else {
+      assert.equal(row.source_status, 3);
+      assert.equal(row.executable, false);
     }
   }
 } finally {

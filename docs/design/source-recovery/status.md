@@ -18413,3 +18413,32 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 下一条为第 3,795 条 `ConfigUtils`（6860247），已通过记录树构建。
   方法 `static_initializer`（6860650）在记录打印阶段报
   `TreePrintError::kUnsupportedContext`。复查证据见同目录 `next-print.log`。
+
+## 原生字段隐式接收者与词法存储（2026-11-23，Codex）
+
+- 第 3,795 条 `ConfigUtils`（6860247）完整导出 4,742 字节。方法
+  `static_initializer`（6860650）把接收者存入词法槽，再用于
+  `convertBoolValue` 的原生字段定义。独立核对实际字段值闭包没有捕获该槽。
+  字段接收者子树中的闭合本地存储进入已有定义求值、活跃性和异常检查。
+  打印只沿已提交的公共表达式替换恢复同一所有者的 `this`，为省略的
+  观察保留位置边界。直接接收者行为保持一致。实际捕获、受保护快照
+  或未闭合的存储仍须保留，跨字段捕获的原生语法投影仍是独立缺口。
+- 真实输出通过 Node 语法和 112 组行为对照，涵盖静态字段描述符、脱离
+  类调用、热修复分派及配置访问。SDK 拒绝 `.mjs` 的带引号导出别名；
+  五个别名均是合法标识符，仅规范化这五处引号后通过 API 12 beta3、API 18
+  的 O0/O2 复编译。4 组实编译独立样例新增 8 组行为对照，
+  覆盖有副作用的字段初始值、异常及描述符。旧引擎复现打印拒绝，
+  真正捕获接收者的 O0/O2 反例仍守住发布边界。
+- 21 项定向 CTest 中 16 项通过。原版重链接复现
+  `binding_interference_test:385`、`class_initializer_file_test:395`，
+  因此 `static_fields_source_test` 同样受第 395 行影响，
+  `binding_interference_source_test` 因夹具失败未运行。
+  `class_initializer_composition_source_test` 的诊断断言也在基线失败。
+- 前 3,800 条最终复扫为 3,791 完整、9 仅结构，11,370 份既有源码及位置表
+  逐字节一致，最大分段 RSS 229,277,696 字节。按重新读取的元数据实体顺序
+  扩展到前 4,000 条后，为 3,989 完整、2 拒绝、9 仅结构。证据见
+  `build/review/config-fields.I7UWrJ/` 的 `final-prefix/comparison.json`、
+  `next-200/manifest.json`、`real-oracle.log` 和 `ctest.log`。
+- 顺序下一条第 3,942 条 `LocationBridgeExtension`（7008521），方法
+  7008927 的原始 PC 458 报 `CallReferenceError`。第 3,979 条
+  `CacheProcessor`（7031719）仍拒绝。全包和设备验收待完成。

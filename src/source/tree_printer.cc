@@ -1222,11 +1222,20 @@ class TreePrinter {
   }
   void Expression(const FieldDefinitionExpr& node) {
     if (!StaticBody() || static_scope_) throw Error::kUnsupportedContext;
-    // Native static syntax has an implicit receiver. Retained receiver reads
-    // remain representable internally, but need a separate projection proof
-    // before this printer can omit their storage/event.
-    const auto* receiver = std::get_if<ThisExpr>(&Tree().expressions[node.receiver.value].expression);
+    // Only committed expression replacements can remove the explicit
+    // receiver's storage. Native syntax supplies the remaining initialized this.
+    auto projected = node.receiver;
+    for (;;) {
+      Step();
+      if (Initializers().transports[projected.value]) throw Error::kUnsupportedContext;
+      const auto replacement = Initializers().replacements[projected.value];
+      if (!replacement) break;
+      projected = *replacement;
+    }
+    const auto* receiver = std::get_if<ThisExpr>(&Tree().expressions[projected.value].expression);
     if (!receiver || receiver->owner != Tree().owner) throw Error::kUnsupportedContext;
+    if (projected != node.receiver)
+      Push(ProjectedExpression{node.receiver, written_, written_, GeneratedExtent::kBoundary, {}});
     const auto& name = Tree().names[node.name.value];
     if (!instance_fields_) Append("static ");
     if (ClassifyObjectKey(name) == MemberKeySyntax::kIdentifier && name != u"prototype" && name != u"constructor")

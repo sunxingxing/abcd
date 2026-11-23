@@ -42,6 +42,7 @@ struct BindingUses {
   bool escaped = false, outside_body = false;
   bool private_storage = false, module_alias = false, named_creation = false;
   bool required_snapshot = false;
+  bool field_receiver_write = false;
 };
 using DeclarationSite=RecoveryDeclarationSite;
 struct DeclarationEdit { DeclarationSite site; BindingInitializer initializer; StmtId previous; };
@@ -50,6 +51,7 @@ struct ProjectionObservation { SymbolId symbol; StmtId owner; };
 struct ExpressionVisit {
   ExprId expression;
   bool finish = false;
+  bool field_receiver = false;
 };
 struct StatementVisit {
   StmtId statement;
@@ -1024,7 +1026,7 @@ class Initializers {
     budget_.Array(source_bindings,uses_.size());
     budget_.Array(original_bindings,uses_.size());
     for (std::size_t i=0;i<uses_.size();++i) {
-      budget_.Step();private_bindings[i]=tree_.symbols[i].kind==BindingKind::kCompilerTemporary && !uses_[i].escaped;
+      budget_.Step();private_bindings[i]=PrivateDefinitionStorage(i);
       const auto scope=tree_.symbols[i].scope;const auto region=source_scope_regions_[scope.value];
       if(region)source_bindings[i]=OriginalBindingScope{region};
       else switch(tree_.scopes[scope.value].kind) {
@@ -1195,10 +1197,21 @@ class Initializers {
     }
     return *facts.initializations;
   }
+  bool PrivateDefinitionStorage(std::size_t i) const {
+    const auto& use = uses_[i];
+    const auto kind = tree_.symbols[i].kind;
+    // A native field consumes an implicit receiver. Its explicit transport
+    // can leave a lexical store even after correspondence proved the value.
+    // Admit that closed storage to ordinary dead-definition analysis. The
+    // common demand, initialization and exception checks still own elision.
+    return !use.escaped && (kind == BindingKind::kCompilerTemporary ||
+        (original_ && kind == BindingKind::kLocal && use.field_receiver_write &&
+         use.declaration && !use.outside_body && !use.required_snapshot));
+  }
   bool HasPrivateBindings() const {
     bool candidate=false;
     for(std::size_t i=0;i<uses_.size();++i) {
-      budget_.Step();candidate |= tree_.symbols[i].kind==BindingKind::kCompilerTemporary && !uses_[i].escaped;
+      budget_.Step();candidate |= PrivateDefinitionStorage(i);
     }
     return candidate;
   }
@@ -2048,11 +2061,12 @@ class Initializers {
       if (!visit.finish) {
         expression_owners_[visit.expression.value]=projector?projector:container;
         expression_projections_[visit.expression.value]=projector.has_value();
-        expressions_[pending++] = {visit.expression, true};
+        expressions_[pending++] = {visit.expression, true, visit.field_receiver};
         const auto first_child=pending;
+        const auto* field = std::get_if<FieldDefinitionExpr>(&node);
         VisitExpressionChildren(tree_, node, [&](ExprId child) {
           budget_.Step(); RequireTree(pending < expressions_.size(), TreeStructureError::kOwnership);
-          expressions_[pending++] = {child,false};
+          expressions_[pending++] = {child, false, visit.field_receiver || (field && child == field->receiver)};
         });
         // VisitExpressionChildren owns source evaluation order. A LIFO worklist
         // must reverse its pushed children, never evaluate arguments backwards.
@@ -2072,6 +2086,7 @@ class Initializers {
           if (const auto* target = std::get_if<SymbolTarget>(&assignment->target)) {
             Observe(target->symbol, visit.expression, container, projector);
             auto& use=uses_[target->symbol.value];
+            use.field_receiver_write |= visit.field_receiver;
             const auto& rhs = tree_.expressions[assignment->value.value].expression;
             use.named_creation |= std::holds_alternative<FunctionExpr>(rhs) || std::holds_alternative<ClassExpr>(rhs);
           }
