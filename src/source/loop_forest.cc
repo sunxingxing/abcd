@@ -35,7 +35,7 @@ class LoopBuilder {
  public:
   LoopBuilder(ControlGraphView graph, std::span<const ControlNodeId> entries, LoopBudget& budget)
       : graph_(graph), entries_(entries), budget_(budget) {}
-  LoopForest Build() {
+  LoopForest Build(analysis::DominatorTree* dominance) {
     Require(graph_.NodeCount() != 0 && graph_.NodeCount() < std::numeric_limits<std::uint32_t>::max() &&
         graph_.ArcCount() < std::numeric_limits<std::uint32_t>::max(), Error::kInvalidGraph);
     Index();
@@ -80,6 +80,7 @@ class LoopBuilder {
         result_.backedges.capacity() * sizeof(std::optional<LoopId>) +
         result_.forward_order.capacity() * sizeof(ControlNodeId);
     result_.work = budget_.Work();
+    if (dominance) *dominance = std::move(dominators_);
     return std::move(result_);
   }
 
@@ -256,11 +257,12 @@ std::variant<LoopForest, LoopError> BuildLoopForest(
   return BuildLoopForest(ControlGraphView{graph}, std::span{&entry, 1}, budget);
 }
 std::variant<LoopForest, LoopError> BuildLoopForest(
-    ControlGraphView graph, std::span<const ControlNodeId> entries, analysis::SemanticBudget budget) {
+    ControlGraphView graph, std::span<const ControlNodeId> entries, analysis::SemanticBudget budget,
+    analysis::DominatorTree* dominance) {
   try {
     LoopBudget quota(budget);
     quota.Admit(1, sizeof(LoopBuilder));
-    return LoopBuilder(graph, entries, quota).Build();
+    return LoopBuilder(graph, entries, quota).Build(dominance);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

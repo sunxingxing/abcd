@@ -37,6 +37,96 @@ function checkArkSource(file, output, run, name) {
   }
 }
 
+function observeCaches(run, count, empty, fault) {
+  const marker = {};
+  const result = {};
+  const events = [];
+  const at = (site, loop, value) => {
+    events.push([site, loop]);
+    if (fault?.site === site && fault.loop === loop) throw marker;
+    return value;
+  };
+  const inputs = [];
+  for (let loop = 0; loop < count; ++loop) {
+    const iterable = {
+      [Symbol.iterator]() {
+        assert.equal(this, iterable);
+        let step = 0;
+        const iterator = {
+          get next() {
+            return at('read next', loop, function () {
+              assert.equal(this, iterator);
+              const done = step++ !== 0 || loop === empty;
+              return at('advance', loop, {
+                get done() { return at('done', loop, done); },
+                get value() { return at('value', loop, loop + 100); },
+              });
+            });
+          },
+          return() {
+            assert.equal(this, iterator);
+            return at('close', loop, {});
+          },
+        };
+        return at('acquire', loop, iterator);
+      },
+    };
+    Object.defineProperty(inputs, loop, {get: () => at('input', loop, iterable)});
+  }
+  try {
+    const returned = run(inputs, (value, i) => {
+      if (value === marker) at('caught', -i);
+      else {
+        assert.equal(value, i + 100);
+        at('body', i);
+      }
+    }, result);
+    assert.equal(returned, result);
+    return {events, threw: false};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {events, threw: true};
+  }
+}
+
+async function checkManyIterators() {
+  const variants = [
+    {name: 'serial', count: 24, form: loops => loops.join('\n')},
+    {name: 'reacquire', count: 9, form: loops => `for (let pass = 0; pass < 2; ++pass) { ${loops.join('\n')} }`},
+    {name: 'handlers', count: 10, form: loops => loops.map((loop, i) =>
+      `try { ${loop} } catch (error) { collect(error, ${-i}); }`).join('\n')},
+    {name: 'nested', count: 10, form: loops => loops.reduceRight((inner, loop) =>
+      loop.replace('/* nested */', inner), '')},
+  ];
+  for (const {name, count, form} of variants) {
+    const loops = Array.from({length: count}, (_, i) =>
+      `for (const item of args[${i}]) { collect(item, ${i}); /* nested */ }`);
+    const code = `export function run(args, collect, result) { ${form(loops)} return result; }`;
+    const {run: expected} = await import('data:text/javascript,' + encodeURIComponent(code));
+    const input = join(directory, name + '.js');
+    writeFileSync(input, code);
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `${name}-API${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--value-source']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      const middle = count >> 1;
+      const faults = [undefined, ...['input', 'acquire', 'read next', 'advance', 'done', 'value', 'body']
+        .map(site => ({site, loop: middle}))];
+      for (const empty of [undefined, 0, count - 1]) for (const fault of faults) {
+        assert.deepEqual(observeCaches(actual, count, empty, fault), observeCaches(expected, count, empty, fault),
+          `${label}/${empty}/${fault?.site}`);
+      }
+    }
+  }
+}
+
 try {
   for (const {name, body, ark = false, outer = false} of cases) {
     const loop = `for (const x of iterable) { ${body} }`;
@@ -149,6 +239,7 @@ try {
       }
     }
   }
+  if (!disassembler) await checkManyIterators();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

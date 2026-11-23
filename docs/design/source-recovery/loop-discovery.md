@@ -74,6 +74,29 @@ in production. Tests may use a separately bounded three-block slow oracle.
 Performance/RSS measurements remain paused, so asymptotic reasoning is not a
 claim of measured scaling or process-wide 1G compliance.
 
+## Cached iterator method across re-entry
+
+The iterator flow proof reuses the dominator tree of its projected control
+graph. The graph includes independent entries and both successors of each
+retained try fan-out. A successful acquisition Commit must dominate the
+property read. The read's Before dominates its own normal Commit. A simple
+entry path to that Commit therefore contains a path from Before to Commit
+without another acquisition.
+
+A cached value can flow back to Before without a new acquisition precisely
+when both phases belong to a common natural loop whose header is strictly
+dominated by the acquisition Commit. In reducible flow a closed walk is
+contained in a natural loop headed by a backedge target on that walk. Its
+header and members are reachable from one another inside the loop. The deepest
+common loop suffices because outer headers precede inner headers in dominance.
+A linear heavy-chain index answers each common-loop query in O(log L).
+
+The property read Commit must dominate the advance. Because acquisition
+dominates the read and its Commit, a path from acquisition to advance
+bypassing the read Commit would contradict that dominance. These checks cover
+the last successful activation write in O(L + P log(L+1)) work and O(L)
+additional space beyond existing discovery, for L loops and P protocols.
+
 ## Integration and Remaining Gate
 
 ControlPlan invokes discovery when the acyclic attempt encounters a cycle. It
