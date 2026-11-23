@@ -357,7 +357,7 @@ void AnchorBranches() {
   Check(!std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)).next[0]);
 }
 void NestedArrays() {
-  const auto make = [](std::uint32_t depth, bool split, bool observe) {
+  const auto make = [](std::uint32_t depth, bool split, bool observe, bool mixed) {
     Fixture f;
     f.graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
     std::vector<ValueId> arrays;
@@ -368,11 +368,13 @@ void NestedArrays() {
     }
     for (std::uint32_t i = depth; i-- > 0;) {
       const bool has_child = i + 1 < depth;
-      if (has_child) {
+      const bool spread = !mixed || i % 2 == 0;
+      if (has_child || !spread) {
         f.Add(ValueIndexedWrite{0, std::nullopt}, false,
-            {{OperandRole::kBase, arrays[i]}, {OperandRole::kStoredValue, arrays[i + 1]}});
+            {{OperandRole::kBase, arrays[i]}, {OperandRole::kStoredValue, has_child ? arrays[i + 1] : ValueId{0}}});
         f.graph.ops.back().normal = LanguageEffect::kHeapWrite;
       }
+      if (!spread) continue;
       f.Add(ValueArraySpread{}, true, {{OperandRole::kDestination, arrays[i]},
           {OperandRole::kIndex, abcd::analysis::IntegerLiteral{has_child ? 1 : 0}},
           {OperandRole::kSource, ValueId{0}}});
@@ -394,27 +396,34 @@ void NestedArrays() {
     sample.constants.resize(sample.graph.ops.size());
     return sample;
   };
-  for (bool split : {false, true}) {
+  for (bool mixed : {false, true}) for (bool split : {false, true}) {
     for (std::uint32_t depth : {2U, 3U, 200U, 201U, 400U, 800U}) {
-      const auto sample = make(depth, split, false);
+      const auto sample = make(depth, split, false, mixed);
       auto result = BuildArrayInitializations(sample.graph, kSourceContract, sample.Constants(), sample.names);
       Check(std::holds_alternative<ArrayInitializationPlan>(result));
       const auto& proof = std::get<ArrayInitializationPlan>(result);
-      Check(proof.arrays.size() == depth && proof.steps.size() == 2 * depth - 1);
+      const auto spread_count = mixed ? (depth + 1) / 2 : depth;
+      const auto writes = depth - 1 + (mixed && depth % 2 == 0);
+      Check(proof.arrays.size() == depth && proof.steps.size() == spread_count + writes);
       Check(!proof.nested.front());
       for (std::uint32_t i = 1; i < depth; ++i) {
         const auto& store = proof.steps[proof.arrays[i - 1].first];
         Check(store.value && proof.nested[i] == store.value);
       }
+      for (std::uint32_t i = 0; i < depth; ++i)
+        Check(proof.arrays[i].has_spread == (!mixed || i % 2 == 0));
       Check(std::holds_alternative<std::uint64_t>(VerifyArrayInitializations(sample.graph, proof,
           kSourceContract, sample.Constants(), sample.names)));
-      std::cout << depth << " split=" << split << " nested_array_work=" << proof.work << '\n';
+      std::cout << depth << " split=" << split << " mixed=" << mixed
+                << " nested_array_work=" << proof.work << '\n';
     }
   }
-  const auto observed = make(2, false, true);
-  const auto result = BuildArrayInitializations(observed.graph, kSourceContract,
-      observed.Constants(), observed.names);
-  Check(std::get<ArrayInitializationError>(result) == ArrayInitializationError::kSharedOperand);
+  for (bool mixed : {false, true}) {
+    const auto observed = make(2, false, true, mixed);
+    const auto result = BuildArrayInitializations(observed.graph, kSourceContract,
+        observed.Constants(), observed.names);
+    Check(std::get<ArrayInitializationError>(result) == ArrayInitializationError::kSharedOperand);
+  }
 }
 
 void AnchorOrder() {

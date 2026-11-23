@@ -17594,3 +17594,33 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `final-checks.log` 和 `verified-prefix/comparison.json`。
   按顺序下一条为第 3,181 条 `ApplicationManager`，方法 6332815 首个失败
   为数组实参共享证明。全量验收仍暂停。
+
+## 普通内层数组参与展开构造（2026-11-23，Codex）
+
+1. **共同根因。** 第 3,181 条方法 6332815 在 PC 1352 创建外层数组，PC 1392
+   创建普通内层数组，PC 1398 起写入内层数组。PC 1433 展开该数组时，原证明把
+   内层 own write 当作独立观察，报 `kSharedOperand`。真实 O0/O2 编译的普通
+   调用，以及带闭包和 catch 的 async 调用，均复现同一原因。
+2. **相邻情形。** 14 个原拒绝的编译样例覆盖内层元素、缓冲前缀、混合深度、
+   通过 eager 调用传递、内层 await、闭包和 catch。两个提前构造的对照源码
+   逐字节一致。16 个 O0/O2 产物共通过 400 个 Node 源语言对照，核对实参、getter、
+   接收者和任意抛出值。该对照沿用已有数组展开契约。
+3. **复用条件。** 内层 fresh allocation 是外层构造的唯一晚求值输入，其元素
+   定义与占用沿用原验证。其他用法仍是观察，反例保留真正共享的内层数组。
+   回归交替组合普通和展开数组，覆盖逐操作拆块与 200/201/400/800 层。
+4. **统一机制。** 原实参队列通过一次索引纳入内层自身的定义。排序、cursor
+   方程、全路径事件和 catch 校验共同处理内外层。独立 verifier 重建同一
+   归属。普通独立数组走原有计划，无逐层重查全图。
+
+- `ApplicationManager` 从拒绝转为带类型化缺口的部分源码，31,200 字节，
+  API 18 下用 es2abc O0/O2 编译通过。仅缺方法 6333801。默认路径在 PC 183
+  报 `CloseEntryError::kAdvanceIdentity`，归入既有的可变迭代器取步问题。
+  试验性地提供现有三个精确宿主绑定后，越过该门禁，又遇到 PC 473 的内部值
+  合流和后续树流拒绝。该试验未新增 CLI 选项，当前记录仍为部分恢复。
+- 前 3,200 条复扫确认 3,187 完整、2 拒绝、2 部分、9 仅结构。第 3,189 条
+  越过相同的共享误判，仍有独立 `kOperand`。9,561 份完整制品及此前 3 份
+  部分制品逐字节一致。分段进程峰值 RSS 最大 241,827,840 字节。10 项定向
+  CTest 通过。证据见 `build/review/application-manager-next/` 下的
+  `baseline.log`、`fixed-target/manifest.json`、`host-target/manifest.json`、
+  `shapes.log`、`array-mixed-unit.log`、`ctest.log` 和
+  `verified-prefix/comparison.json`。全量与设备验收仍待完成。
