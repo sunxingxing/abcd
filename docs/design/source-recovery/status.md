@@ -18272,3 +18272,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 顺序下一条第 3,665 条 `HCFeedbackActionSheet`（6773074）。`aboutToAppear`
   方法 6774153 / PC 361 是带显式接收者和数组实参的 `apply`。成员读取未内联，
   复现见 `feedback-action-sheet-bytecode.jsonl`。
+
+## 私有数组的实参归属（2026-11-23，Codex）
+
+- 按序复查第 3,665 条 `HCFeedbackActionSheet`。普通值恢复已证明数组的私有
+  初始化，并安全推迟空数组分配。选择分析找到了六条短路出口及正常出口形成的
+  完整合流。原始成员 getter 在选择前执行。新实参索引复用数组初始化步骤，
+  沿唯一外部消费把元素、展开源及嵌套操作数接到成员调用上。未获得构造证据、
+  或有其他数组观察时，该归属不成立。
+- 真记录在 6774153 / PC 361 仍为 `CallReferenceError::kNotInline`。独立的
+  O0/O2 可选链展开复现同类拒绝。跟踪确认普通选择消费者把 `ValueArraySpread`
+  的源当成不支持的协议角色。临时接入该操作数后，调用区间仍未覆盖数组构造。
+  强制使用 phased 路径也不能通过原选择回放。下一步仍在本条，复用数组计划的
+  真实语法操作数和事件区间，在同一证明中核对选择、迭代、getter、接收者与
+  调用顺序。证据见 `build/review/feedback-action-sheet.02dBsZ/`。
+- Release 重建 `abc_structure` 和 `abc_semantic`。数组归属的新增断言在旧
+  头文件上失败，在当前实现通过。6 项定向 CTest 通过 5 项，
+  `logical_reference_routes_test:93` 在旧头文件重新编译后同样失败，
+  日志逐字节一致。
+- 前 3,800 条复扫得到 3,785 完整、6 拒绝、9 仅结构。11,355 份已完成制品的
+  源码及位置表逐字节一致。最大分段 RSS 为 237,879,296 字节。见同目录
+  `prefix/comparison.json`。全包及设备验收待完成。

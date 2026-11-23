@@ -42,7 +42,7 @@ struct ReferenceArguments {
       using Node = std::variant<OpId, ValueId>;
       enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
       std::vector<std::optional<Node>> op_parents, value_parents;
-      std::vector<std::optional<OpId>> fields;
+      std::vector<std::optional<OpId>> definitions;
       std::vector<std::optional<UseId>> sole;
       std::vector<std::optional<ValueId>> keep;
       std::vector<std::uint8_t> multiple, multiple_keeps, literals, indexed;
@@ -50,7 +50,7 @@ struct ReferenceArguments {
       std::vector<Visit> op_state, value_state;
       std::vector<Node> path;
       budget.Array(op_parents,graph.ops.size()); budget.Array(value_parents,graph.values.size());
-      budget.Array(fields,graph.ops.size()); budget.Array(sole,graph.values.size());
+      budget.Array(definitions,graph.ops.size()); budget.Array(sole,graph.values.size());
       budget.Array(keep,graph.values.size()); budget.Array(multiple,graph.values.size());
       budget.Array(multiple_keeps,graph.values.size()); budget.Array(literals,graph.ops.size());
       budget.Array(indexed,graph.ops.size());
@@ -61,7 +61,22 @@ struct ReferenceArguments {
         budget.Step(); literals[object.allocation.value]=1; indexed[object.allocation.value]=object.indexed_first.has_value();
         for(std::uint32_t d=0;d<object.count;++d) {
           budget.Step();const auto field=evaluation.literals->definitions[object.first+d];
-          fields[field.value]=object.allocation;op_parents[field.value]=object.allocation;
+          definitions[field.value]=object.allocation;op_parents[field.value]=object.allocation;
+        }
+      }
+      // The verified array plan owns both element/spread steps and internal
+      // cursor operations. Treat its destination uses like object definition
+      // bases, so only external observations decide whether the allocation
+      // has a unique route to the call. No event moves under this index.
+      if (const auto* arrays = ArrayInitializations(evaluation)) {
+        for (const auto& array : arrays->arrays) {
+          budget.Step();
+          literals[array.allocation.value] = 1;
+          for (const auto& step : std::span(arrays->steps).subspan(array.first, array.count)) {
+            budget.Step();
+            definitions[step.operation.value] = array.allocation;
+            op_parents[step.operation.value] = array.allocation;
+          }
         }
       }
       // Canonical observations exclude only certified identity transports and
@@ -75,7 +90,7 @@ struct ReferenceArguments {
         const auto operand=ResolveEvaluationOperand(evaluation,use.operand);
         const auto* value=std::get_if<ValueId>(&operand);if(!value)continue;
         const auto* origin=std::get_if<OpResult>(&graph.values[value->value].origin);
-        if(owner && origin && fields[owner->value]==origin->op &&
+        if(owner && origin && definitions[owner->value]==origin->op &&
             i==graph.ops[owner->value].first_use.value)continue;
         if(sole[value->value])multiple[value->value]=1;else sole[value->value]=UseId{static_cast<std::uint32_t>(i)};
         if(const auto* phi=std::get_if<ValueId>(&use.owner)) {
@@ -105,7 +120,7 @@ struct ReferenceArguments {
         if(owner && calls[owner->value] && use.role==OperandRole::kArgument)seed(node)=owner->value+1;
       };
       for(std::size_t i=0;i<graph.ops.size();++i) {
-        budget.Step();if(fields[i])continue;
+        budget.Step();if(definitions[i])continue;
         const OpId node{static_cast<std::uint32_t>(i)};const auto& op=graph.ops[i];
         const auto placement=BeforeLogicalFusion(graph,evaluation,i);
         const auto value=op.result?std::optional{ResolveEvaluationValue(evaluation,*op.result)}:std::nullopt;
@@ -119,7 +134,8 @@ struct ReferenceArguments {
         } else if(placement.kind==EvaluationKind::kPredicateSnapshot ||
             (placement.kind==EvaluationKind::kRoot && placement.temporary==TemporaryReason::kMultipleUses)) {
           if(value && keep[value->value] && !multiple_keeps[value->value])parent(node)=*keep[value->value];
-        } else if((placement.kind==EvaluationKind::kInline || placement.kind==EvaluationKind::kPhiInput) && placement.consumer)
+        } else if((placement.kind==EvaluationKind::kInline || placement.kind==EvaluationKind::kPhiInput ||
+            placement.kind==EvaluationKind::kNestedLiteral) && placement.consumer)
           attach(node,*placement.consumer);
       }
       if (member_calls.empty()) for (const auto& object : evaluation.literal_fields.objects) {
