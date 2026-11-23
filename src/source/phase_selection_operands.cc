@@ -406,7 +406,7 @@ class OperandSelections {
         }
       }
       const auto consumer = operands[first].consumer;
-      if (plan_.operations[consumer.value].kind == EvaluationKind::kRoot &&
+      if (BeforeLogicalFusion(graph_, plan_, consumer.value).kind == EvaluationKind::kRoot &&
           std::holds_alternative<ValueInvoke>(graph_.ops[consumer.value].operation)) {
         if (calls.empty()) budget_.Array(calls, graph_.ops.size());
         calls[consumer.value] = groups.size();
@@ -1169,27 +1169,25 @@ class OperandSelections {
     return owner && *owner == call && use.role == OperandRole::kArgument && *input < *limit &&
         operand_count_ < operands_.size() ? input : std::nullopt;
   }
-  std::optional<WorkBlockId> CallPrefix(OpId callee, OpId outer, WorkBlockId end,
-      std::size_t& count) {
+  struct CompletedCall { OpId call; WorkBlockId commit; };
+  std::optional<CompletedCall> CallPrefix(OpId callee, OpId outer, WorkBlockId end) {
     if (prefix_calls_.empty() || !prefix_calls_[callee.value]) return {};
     const auto call = *prefix_calls_[callee.value];
     const auto& inner = graph_.ops[call.value];
     const auto& entry = graph_.phases[graph_.ops[callee.value].block.value];
-    // Prefix emission consumes the call's established root. An already
-    // inline call remains owned by its original expression tree.
+    // Replay starts from the original root even when an enclosing call's
+    // published argument already owns it. An originally inline call remains
+    // owned by its expression tree.
     if (call == outer || entry.phase != ExceptionPhase::kBefore || entry.operation != callee ||
-        plan_.operations[call.value].kind != EvaluationKind::kRoot ||
-        !inner.result || corridors_.NeedsLocalStage(call) || !corridors_.SameCatch(call, outer) ||
-        count >= prefix_.size()) return {};
+        BeforeLogicalFusion(graph_, plan_, call.value).kind != EvaluationKind::kRoot ||
+        !inner.result || corridors_.NeedsLocalStage(call) || !corridors_.SameCatch(call, outer)) return {};
     const auto& result = std::get<OpResult>(graph_.values[inner.result->value].origin);
     if (!result.commit || !ValueAvailableAt(graph_, Availability(), *inner.result, end, 0) ||
         ValueAvailableAt(graph_, Availability(), *inner.result, graph_.ops[callee.value].block,
             graph_.ops[callee.value].order)) return {};
     // The nested reference and selected arguments have their own complete
-    // route. Its result still executes once at the original prefix position,
-    // owned by the enclosing selection's closed-use and catch proof.
-    prefix_[count++] = call;
-    return result.commit;
+    // route. The caller must keep the result in its original evaluation slot.
+    return CompletedCall{call, *result.commit};
   }
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
       std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {}) {
@@ -1239,7 +1237,19 @@ class OperandSelections {
             }
           }
         }
-        if ((completed_call = CallPrefix(id, call, end, count))) break;
+        if (const auto inner = CallPrefix(id, call, end)) {
+          // A completed nested call may be an earlier argument, whose result
+          // is already needed before this selection runs. It must use the
+          // exact earlier operand and the same order check as other roots.
+          if (const auto input = EarlierOperand(inner->call, call, limit, true)) {
+            record(inner->call, *input, true);
+          } else {
+            if (count >= prefix_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, inner->call);
+            prefix_[count++] = inner->call;
+          }
+          completed_call = inner->commit;
+          break;
+        }
         if (kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard ||
             kind == EvaluationKind::kCellGuard) continue;
         // Module loads, including the paired guard when present, must stay

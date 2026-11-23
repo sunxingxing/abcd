@@ -1,0 +1,79 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_earlier_call_argument/api12-o0.abc",
+      "source": "tests/fixtures/isa/phased_earlier_call_argument/source.js",
+      "sha256": "d98fd755cc090d0b9d4b0c8732b8b63df258ac251acbc31c87d375b070c34c95",
+      "source_sha256": "3fbf4cba156b0b3b56991cfb7e755e8df4872481bad67621363b3b99025246ef",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_earlier_call_argument",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_earlier_call_argument/api12-o0.abc",
+        "tests/fixtures/isa/phased_earlier_call_argument/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_earlier_call_argument/api12-o2.abc",
+      "source": "tests/fixtures/isa/phased_earlier_call_argument/source.js",
+      "sha256": "16a4622f88bf3a6a9205138abfa284933b6fe88a72cfa498b6529a6e3d510717",
+      "source_sha256": "3fbf4cba156b0b3b56991cfb7e755e8df4872481bad67621363b3b99025246ef",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_earlier_call_argument",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/phased_earlier_call_argument/api12-o2.abc",
+        "tests/fixtures/isa/phased_earlier_call_argument/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_earlier_call_argument/api18-o0.abc",
+      "source": "tests/fixtures/isa/phased_earlier_call_argument/source.js",
+      "sha256": "00e8d27158e073b7777b6cc2032e8d9fbf939306645b04c2d4e99f6ae90ce46e",
+      "source_sha256": "3fbf4cba156b0b3b56991cfb7e755e8df4872481bad67621363b3b99025246ef",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_earlier_call_argument",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/phased_earlier_call_argument/api18-o0.abc",
+        "tests/fixtures/isa/phased_earlier_call_argument/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phased_earlier_call_argument/api18-o2.abc",
+      "source": "tests/fixtures/isa/phased_earlier_call_argument/source.js",
+      "sha256": "c0f401c0869185cfa4769cac9eb3345b2bf2327f4933c56060243af7db8d7257",
+      "source_sha256": "3fbf4cba156b0b3b56991cfb7e755e8df4872481bad67621363b3b99025246ef",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_earlier_call_argument",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/phased_earlier_call_argument/api18-o2.abc",
+        "tests/fixtures/isa/phased_earlier_call_argument/source.js"
+      ]
+    }
+  ]
+}
