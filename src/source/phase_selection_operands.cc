@@ -130,6 +130,16 @@ class OperandSelections {
     IndexReferences();
     predicates_ = IndexPhasePredicatePrefixes(graph, plan, roots_, budget,
         PrefixRegions(plan, regions));
+    if (!predicates_.operations.empty()) {
+      budget.Array(predicate_owners_, graph.ops.size());
+      for (std::size_t i = 0; i < predicates_.ranges.size(); ++i) {
+        budget.Step(); const auto range = predicates_.ranges[i];
+        for (std::size_t p = 0; p < range.count; ++p) {
+          budget.Step(); const auto op = predicates_.operations[range.first + p];
+          predicate_owners_[op.value] = OpId{static_cast<std::uint32_t>(i)};
+        }
+      }
+    }
   }
 
   struct OperandSelection {
@@ -366,8 +376,11 @@ class OperandSelections {
       if (mode == Mode::kReplay && !committed[regions[i].branch.value]) continue;
       if (auto input = Operand(regions[i], i)) {
         operands.push_back(*input);
-        // A saved selection nests in its guard's tests like a chained test.
-        if (input->saved || ChainedTest(regions[i], input->consumer, &graph_.uses[input->input.value])) {
+        // A selection used inside an enclosing predicate supplies a complete
+        // operand at its original join. Its expression owner can be reached
+        // through any already owned eager operand, including a comparison.
+        const auto root = OperandOwner(*input);
+        if (input->saved || (root != regions[i].branch && selection_branches_[root.value])) {
           chained_join_[regions[i].branch.value] = regions[i].join;
           if (input->transport) chain_prefix_[input->transport->value] = 1;
           const auto range = predicates_.ranges[regions[i].branch.value];
@@ -413,10 +426,22 @@ class OperandSelections {
       }
       groups.push_back({first, end}); first = end;
     }
+    // A nested arm shares the selection's execution root. Index its scalar
+    // predicates too, so an operand of one of those predicates joins the
+    // same dependency family as an operand of the enclosing test.
+    for (std::size_t i = regions.size(); i-- > 0;) {
+      budget_.Step(); const auto& region = regions[i];
+      if (!region.parent || !branches[region.parent->value]) continue;
+      const auto group = branches[region.parent->value];
+      branches[region.branch.value] = group;
+      for (const auto& condition : region.conditions) {
+        budget_.Step(); branches[condition.branch.value] = group;
+      }
+    }
     std::size_t begin = 0, finish = 0;
     for (std::size_t i = 0; i < groups.size(); ++i) {
       budget_.Step(); auto& group = groups[i];
-      group.parent = branches[roots_[operands[group.first].consumer.value].value];
+      group.parent = branches[OperandOwner(operands[group.first]).value];
       if (group.parent) {
         auto& parent = groups[*group.parent];
         const auto consumer = operands[parent.first].consumer;
@@ -546,8 +571,7 @@ class OperandSelections {
     for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step(); const auto& entry = selected[i]; const auto group = publication_groups[i];
       if (!groups[group].parent || regions[*region_indices[entry.branch.value]].parent) continue;
-      const auto consumer = operands[groups[group].first].consumer;
-      const auto parent = owners[roots_[consumer.value].value];
+      const auto parent = owners[OperandOwner(operands[groups[group].first]).value];
       if (!parent) { closed[group] = 0; continue; }
       parents[*region_indices[entry.branch.value]] = parent;
     }
@@ -914,6 +938,10 @@ class OperandSelections {
     std::size_t count = 0, retained = 0;
     for (std::size_t p = 0; p < range.count; ++p) {
       budget_.Step(); const auto id = predicates_.operations[range.first + p];
+      // A proved selection transport already belongs to the exact operand of
+      // this predicate. Replay can see its former root placement, but must
+      // not schedule a second execution as a separate prefix root.
+      if (OwnsTransport(region.branch, id)) continue;
       const auto next = p + 1 == range.count ? region.branch : predicates_.operations[range.first + p + 1];
       const auto& op = graph_.ops[id.value];
       const bool adjacent =
@@ -928,6 +956,7 @@ class OperandSelections {
         for (; retained <= p; ++retained) {
           budget_.Step();
           const auto saved = predicates_.operations[range.first + retained];
+          if (OwnsTransport(region.branch, saved)) continue;
           const auto& root = graph_.ops[saved.value];
           const auto& branch = graph_.ops[region.branch.value];
           if (!root.result ||
@@ -985,6 +1014,7 @@ class OperandSelections {
       const auto range = predicates_.ranges[branch.value];
       for (std::size_t p = 0; p < range.count; ++p) {
         budget_.Step(); const auto id = predicates_.operations[range.first + p];
+        if (OwnsTransport(branch, id)) continue;
         const auto next = p + 1 == range.count ? branch : predicates_.operations[range.first + p + 1];
         const auto& op = graph_.ops[id.value];
         if (predicates_.order.after[id.value] != next ||
@@ -996,6 +1026,7 @@ class OperandSelections {
         selected.condition_prefixes[count++] = {id, branch};
       }
     }
+    selected.condition_prefixes.resize(count);
     return true;
   }
   void Account() {
@@ -1003,6 +1034,20 @@ class OperandSelections {
   }
   void Record(std::vector<std::optional<CallRouteRefusal>>& refusals) { refusals_ = &refusals; }
  private:
+  OpId OperandOwner(const OperandSelection& operand) const {
+    const auto root = roots_[operand.consumer.value];
+    // Move a retained predicate root only inside a proved prefix path. An
+    // ordinary value consumer may independently own its Reference and must
+    // keep that execution scope even when it contributes to a later test.
+    return !regions_[operand.region].prefix_parent || predicate_owners_.empty()
+        ? root : predicate_owners_[root.value].value_or(root);
+  }
+  bool OwnsTransport(OpId branch, OpId operation) const {
+    const auto owner = transport_owners_[operation.value];
+    if (!owner) return false;
+    const auto root = roots_[owner->value];
+    return root == branch || (!predicate_owners_.empty() && predicate_owners_[root.value] == branch);
+  }
   struct ReferencePosition {
     std::optional<WorkBlockId> head;
     std::size_t order = 0, effects = 0, run_start = 0;
@@ -1378,6 +1423,7 @@ class OperandSelections {
   std::vector<std::uint32_t> incoming_;
   std::vector<std::uint8_t> copied_, callees_, ancestor_checked_, reference_bad_catches_;
   std::vector<OpId> prefix_, roots_;
+  std::vector<std::optional<OpId>> predicate_owners_;
   std::vector<PhaseEarlierOperand> operands_;
   std::vector<std::optional<UseId>> root_inputs_;
   std::size_t operand_count_ = 0;

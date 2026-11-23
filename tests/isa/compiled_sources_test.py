@@ -301,6 +301,9 @@ class CompiledSources(unittest.TestCase):
  def test_staged_expression_flow(self):
   self.check_optional_call_fixture('staged_expression_flow')
 
+ def test_conditional_predicate_values(self):
+  self.check_optional_call_fixture('conditional_predicate_values')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 
