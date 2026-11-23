@@ -18075,3 +18075,13 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 顺序下一条是第 3,352 条 `ResultFeedContentView`（6462654）。方法 6462952
   的 PC 1149 为范围成员调用，分阶段引用组合在操作 451 的 `kScope` 检查拒绝。
   复现见 `build/review/result-feed-content.M3uQ43/`。全包和设备验收待完成。
+
+## 构造展开 CLI 迁移提示（2026-11-23，Codex）
+
+- `--value-source` 沿用按构造调用证明自动选择的默认行为。旧命令中的
+  `--host-construct-apply NAME` 在读取输入前收到结构化迁移提示，提示删除参数和
+  绑定名。行为说明见 [object-creators.md](object-creators.md)。
+- 构建及 7 项定向 CTest 通过。当前 CLI 默认导出的 `AntTaskPoolDefinition.ets`
+  和 `TaskPoolDefinitions.ets` 与此前桌面 Ark 验证的版本逐字节一致，清单均无
+  宿主绑定依赖。两份原样输出通过固定 es2abc O0/O2 复编译并生成 `newobjapply`。
+  证据见 `build/review/construct-default-cli.mf9wh2ek/`。
