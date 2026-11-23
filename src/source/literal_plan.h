@@ -82,6 +82,9 @@ struct LiteralPlan {
   // OpId-indexed. A shared immediate copy expands to the same primitive at
   // every source read. Its original operation remains an elision anchor.
   std::vector<std::uint8_t> repeated_immediates;
+  // OpId-indexed, allocated only when reordering a computed property's
+  // key conversion would be observable. Verification rederives every entry.
+  std::vector<std::uint8_t> late_computed_keys;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
@@ -89,6 +92,10 @@ struct LiteralPlan {
     const analysis::ValueProgram&, const LiteralPlan*, const analysis::ValueOperand&);
 inline bool IsStagedLiteral(const LiteralPlan* plan, analysis::OpId id) {
   return plan && id.value < plan->staged.size() && plan->staged[id.value];
+}
+inline bool HasLateComputedKey(const LiteralPlan* plan, analysis::OpId id) {
+  return plan && id.value < plan->late_computed_keys.size() &&
+      plan->late_computed_keys[id.value];
 }
 
 // Initial domain: fresh ordinary object with named definitions, or fresh array

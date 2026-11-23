@@ -1741,6 +1741,7 @@ class TreePrinter {
       Push(BeginFunction{false, std::nullopt, true}); current_ = parent;
       return;
     }
+    if (property.key_coercion == PropertyKeyCoercion::kAfterValue) Result().arkts = true;
     if(property.effect == ObjectPropertyEffect::kSetPrototype)Append("__proto__: ");
     else if(property.computed_key)Append("[");
     else if(!property.key)Append("...");

@@ -131,8 +131,8 @@ class ForestBuilder {
         std::equal(evaluation_.receiver_guards.begin(), evaluation_.receiver_guards.end(), constants_.receiver_guards.begin()), Error::kOwnership);
     Admit(1, sizeof(ExpressionForest));
     auto calls = forest_.bindings.flow == EvaluationFlow::kNormal
-        ? BuildCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, constants_.ark_construct_spread)
-        : BuildPhasedCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, constants_.ark_construct_spread);
+        ? BuildCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, constants_.ark_recompile)
+        : BuildPhasedCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, constants_.ark_recompile);
     auto* call_plan = std::get_if<CallPlan>(&calls);
     if (!call_plan) {
       const auto error = std::get<CallPlanFailure>(calls);
@@ -1210,11 +1210,15 @@ class ForestBuilder {
       Require(forest_.properties.size() < forest_.properties.capacity(), Error::kResourceLimit);
       const PropertyId property{static_cast<std::uint32_t>(forest_.properties.size())};
       const auto* own = std::get_if<analysis::ValueOwnWrite>(&op.operation);
+      const bool late_key = HasLateComputedKey(&*evaluation_.literals, id);
+      Require(!late_key || constants_.ark_recompile, Error::kUnsupportedOperation);
       forest_.properties.push_back({name, value, field_origin,
           own ? own->name_setting : computed ? std::get<analysis::ValueComputedOwnWrite>(op.operation).name_setting : analysis::PropertyNameSetting::kNone,
           std::get_if<analysis::ValueCopyProperties>(&op.operation) &&
           std::get<analysis::ValueCopyProperties>(op.operation).kind == analysis::ObjectMutationKind::kSetPrototype ?
-          ObjectPropertyEffect::kSetPrototype : ObjectPropertyEffect::kDefine, computed_key});
+          ObjectPropertyEffect::kSetPrototype : ObjectPropertyEffect::kDefine, computed_key,
+          ObjectPropertyKind::kData,
+          late_key ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kBeforeValue});
       forest_.initializers[id.value] = property; forest_.operations[id.value] = value;
     }
     return Add(ObjectExpr{range, kind, prefix}, origin);

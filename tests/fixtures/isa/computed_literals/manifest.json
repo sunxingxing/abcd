@@ -39,6 +39,44 @@
     "tests/fixtures/isa/computed_literals/literals.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/computed_literals/ark-order.ts",
+   "path": "tests/fixtures/isa/computed_literals/ark-order-O0.abc",
+   "sha256": "7e77d8a2a3967e500fa2010bad6f25dec7f13f5e48af15bd95f02b9f28d522c5",
+   "source_sha256": "6a4bb55b0701434b8c0fde9b5ad5b97cab25c0dea3ff375219c091619211c21d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=ts",
+    "--target-api-version=18",
+    "--record-name=keys",
+    "--source-file=ark-order.ts",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/computed_literals/ark-order-O0.abc",
+    "tests/fixtures/isa/computed_literals/ark-order.ts"
+   ],
+   "ark_key_order": true
+  },
+  {
+   "source": "tests/fixtures/isa/computed_literals/ark-order.ts",
+   "path": "tests/fixtures/isa/computed_literals/ark-order-O2.abc",
+   "sha256": "6599547b812f894abd29162e26b535457f171fef6b7ad0bc7b3c83a802158724",
+   "source_sha256": "6a4bb55b0701434b8c0fde9b5ad5b97cab25c0dea3ff375219c091619211c21d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=ts",
+    "--target-api-version=18",
+    "--record-name=keys",
+    "--source-file=ark-order.ts",
+    "--opt-level=2",
+    "--output=tests/fixtures/isa/computed_literals/ark-order-O2.abc",
+    "tests/fixtures/isa/computed_literals/ark-order.ts"
+   ],
+   "ark_key_order": true
   }
  ]
 }

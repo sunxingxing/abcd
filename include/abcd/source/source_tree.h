@@ -303,6 +303,7 @@ struct ObjectExpr {
 // keys must equal element ordinals and are implicit in native array syntax.
 enum class ObjectPropertyEffect : std::uint8_t { kDefine, kSetPrototype };
 enum class ObjectPropertyKind : std::uint8_t { kData, kMethod, kGetter, kSetter };
+enum class PropertyKeyCoercion : std::uint8_t { kBeforeValue, kAfterValue };
 struct DataProperty {
   std::optional<NameId> key; ExprId value; TreeOriginId origin;
   // An ordered own definition with native anonymous NamedEvaluation; verified
@@ -316,6 +317,9 @@ struct DataProperty {
   // occupy separate ordered syntax entries; descriptor merging is upstream.
   // Kind never grants capture, name, effect-order or source correspondence.
   ObjectPropertyKind kind = ObjectPropertyKind::kData;
+  // The key expression still executes first. Ark's computed definition
+  // coerces its saved result only after the value completes successfully.
+  PropertyKeyCoercion key_coercion = PropertyKeyCoercion::kBeforeValue;
 };
 // This operation is not [[Set]]. Only a field-definition destination may
 // print it; ordinary function expression output must refuse it.

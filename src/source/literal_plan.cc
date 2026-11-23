@@ -510,7 +510,8 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const std::vector<std::optional<analysis::OpId>>& owners, LiteralBudget& budget, Guards guards, Guards projected,
     const LiteralPath& path, const EvaluationPlan* evaluation,
     std::span<const std::uint8_t> initialized_receivers, EvaluationInputSite* failure,
-    SourceContract contract, LiteralStaging* staging, bool check_key_order) {
+    SourceContract contract, LiteralStaging* staging, bool check_key_order,
+    std::vector<std::uint8_t>& late_computed_keys) {
   if (plan.nested.empty()) return;
   Require(plan.nested.size() == graph.ops.size(), Error::kFlow);
   std::vector<std::optional<analysis::OpId>> ends;
@@ -707,11 +708,11 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
             if (!inert.empty() && ordinal == StoredOrdinal(op)) {
               const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
               if (computed && computed->kind == analysis::OwnWriteKind::kDefineField &&
-                  computed->name_setting == analysis::PropertyNameSetting::kNone) {
-                EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralOrder,
-                    analysis::OpId{static_cast<std::uint32_t>(i)}, rhs, *value});
-                Require(inert[result->op.value] || CoercionPrimitive(graph,
-                    path.Resolve(graph.uses[op.first_use.value + 1].operand)), Error::kDefinition);
+                  computed->name_setting == analysis::PropertyNameSetting::kNone &&
+                  !inert[result->op.value] && !CoercionPrimitive(graph,
+                    path.Resolve(graph.uses[op.first_use.value + 1].operand))) {
+                if (late_computed_keys.empty()) budget.Size(late_computed_keys, graph.ops.size());
+                late_computed_keys[i] = 1;
               }
             }
             Require(first_read[result->op.value] > operand_end, Error::kDefinition);
@@ -945,7 +946,8 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     const analysis::ValueProgram& graph, const LiteralPlan& plan, const EvaluationPlan* evaluation,
     analysis::SemanticBudget allowance, Guards guards, Guards projected,
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure,
-    SourceContract contract, LiteralStaging* staging = nullptr) {
+    SourceContract contract, LiteralStaging* staging = nullptr,
+    std::vector<std::uint8_t>* built_keys = nullptr) {
   LiteralBudget budget(allowance);
   try {
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
@@ -1095,8 +1097,13 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     }
     VerifyStaged(graph, plan, owners, budget, path, failure);
     const auto initialized_receivers = InitializedReceiverChecks(graph, receiver_guards, budget, evaluation);
+    std::vector<std::uint8_t> late_computed_keys;
     VerifyNesting(graph, plan, owners, budget, guards, projected, path, evaluation,
-        initialized_receivers, failure, contract, staging, check_key_order);
+        initialized_receivers, failure, contract, staging, check_key_order, late_computed_keys);
+    if (!built_keys) {
+      budget.Step(late_computed_keys.size());
+      Require(late_computed_keys == plan.late_computed_keys, Error::kDefinition);
+    }
     {
       std::vector<std::optional<std::size_t>> objects;
       budget.Size(objects, graph.values.size());
@@ -1121,6 +1128,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
         EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralUse, std::get_if<analysis::OpId>(&use.owner) ? std::optional{std::get<analysis::OpId>(use.owner)} : std::nullopt, analysis::UseId{static_cast<std::uint32_t>(i)}, value ? std::optional{*value} : std::nullopt});
         Require(path.After(graph.ops[last.value], use), Error::kObserved);
       }
+      if (built_keys) *built_keys = std::move(late_computed_keys);
       return budget.Work();
     }
   } catch (Error error) {
@@ -1306,7 +1314,8 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
       staging->Close(allocation, budget);
       return Error::kObserved;
     }
-    const auto verified = VerifyLiterals(graph, plan, evaluation, budget.Remaining(), guards, projected, receiver_guards, cells, failure, contract, staging);
+    const auto verified = VerifyLiterals(graph, plan, evaluation, budget.Remaining(), guards, projected,
+        receiver_guards, cells, failure, contract, staging, &plan.late_computed_keys);
     if (const auto* error = std::get_if<Error>(&verified)) {
       if (staging && !staging->allocations.empty()) staging->work += budget.Work();
       return *error;
@@ -1317,7 +1326,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         plan.definitions.capacity() * sizeof(analysis::OpId) +
         plan.indexed_commits.capacity() * sizeof(ArrayInitializationStep) +
         plan.nested.capacity() * sizeof(std::optional<analysis::UseId>) +
-        plan.staged.capacity() + plan.repeated_immediates.capacity() +
+        plan.staged.capacity() + plan.repeated_immediates.capacity() + plan.late_computed_keys.capacity() +
         plan.buffers.capacity() * sizeof(std::optional<std::uint32_t>);
     plan.work = budget.Work();
     return plan;
