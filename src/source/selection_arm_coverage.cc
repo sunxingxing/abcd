@@ -221,11 +221,19 @@ bool SelectionArmCoverage::Covers(EdgeId entry, OpId root) const {
       !events_[root.value].native || incoming_[graph_.edges[entry.value].target.value] != 1) return false;
   return CoversSequence(entry, std::span{&root, 1});
 }
+bool SelectionArmCoverage::CoversContinuation(WorkBlockId start, OpId root) const {
+  budget_.Step();
+  return root.value < events_.size() && events_[root.value].native &&
+      CoversRegion(start, std::span{&root, 1});
+}
 bool SelectionArmCoverage::CoversSequence(EdgeId entry, std::span<const OpId> roots) const {
   budget_.Step();
   if (entry.value >= graph_.edges.size() || roots.empty() ||
       graph_.edges[entry.value].kind == FlowEdgeKind::kException) return false;
-  const auto start = graph_.edges[entry.value].target;
+  return CoversRegion(graph_.edges[entry.value].target, roots);
+}
+bool SelectionArmCoverage::CoversRegion(WorkBlockId start, std::span<const OpId> roots) const {
+  if (start.value >= graph_.blocks.size()) return false;
   const auto range = dominators_.nodes[start.value];
   if (!range.begin) return false;
   // The existing native-single-root path stays allocation-free.

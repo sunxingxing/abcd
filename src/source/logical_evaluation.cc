@@ -19,7 +19,8 @@
 
 namespace abcd::source {
 std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget, PredicateCopies copies, SelectionRoots view) {
+    const EvaluationPlan& plan, TreeCheckBudget& budget, PredicateCopies copies, SelectionRoots view,
+    std::span<const std::optional<analysis::OpId>> module_peers) {
   using namespace analysis;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<std::optional<OpId>> roots;
@@ -42,7 +43,12 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
             (op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
              op.exceptional != ExceptionalCompletion::kImpossible)) break;
         std::optional<OpId> owner;
-        if (copies == PredicateCopies::kTransparent && std::holds_alternative<ValueCopy>(op.operation) &&
+        if (view == SelectionRoots::kCandidateExpression && !module_peers.empty() &&
+            plan.operations[at.value].kind == EvaluationKind::kModuleGuard) {
+          // The checked live-binding read owns this exact throwing guard.
+          // An unrelated guard has no expression consumer in this view.
+          owner = module_peers[at.value];
+        } else if (copies == PredicateCopies::kTransparent && std::holds_alternative<ValueCopy>(op.operation) &&
             op.result && op.use_count == 1) {
           // Original SSA identity, independent of a published transport's
           // restored placement. Multiple observations retain the snapshot.

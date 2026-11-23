@@ -299,7 +299,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   }
   const auto predicate_roots = IndexSelectionRoots(graph, evaluation, budget);
   const auto candidate_roots = IndexSelectionRoots(graph, evaluation, budget,
-      PredicateCopies::kRetained, SelectionRoots::kCandidateExpression);
+      PredicateCopies::kRetained, SelectionRoots::kCandidateExpression, modules.peers);
   // The sole branch consumer owns the selected value regardless of whether
   // the condition is a statement or an enclosing expression's predicate.
   // Regional-prefix and consumer proofs retain the original effect order;
@@ -837,7 +837,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             const auto* id = std::get_if<ValueId>(&operand);
             const auto* origin = id ? std::get_if<OpResult>(&graph.values[id->value].origin) : nullptr;
             const auto assignment = AssignmentProducer(evaluation, input);
-            return (assignment || origin) && expression_arms->Covers(arm.entry, assignment.value_or(origin ? origin->op : OpId{}));
+            if (!assignment && !origin) return false;
+            const auto root = assignment.value_or(origin ? origin->op : OpId{});
+            // path() has already bound the selected prefix and the exact
+            // phi occurrence read by this suffix. Its own operand forest
+            // must cover the continuation, not the earlier selection.
+            return arm.suffix && arm.block ? expression_arms->CoversContinuation(*arm.block, root)
+                                          : expression_arms->Covers(arm.entry, root);
           };
           if (!proven(yes, *consequent) || !proven(no, *alternate)) continue;
         }

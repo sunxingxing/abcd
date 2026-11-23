@@ -17477,3 +17477,40 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   带短路可选访问的对象配置和链式构建。O0/O2 对照在简化链式后缀后仍复现，
   简化对象字段或预先求值对象则完整。原始指令和初始用例见
   `build/review/fortune-service-view-tab-next/`。
+
+### 第 3,149 条 FHServiceViewTabItemView 的短路字段和调用引用（2026-11-23）
+
+- 方法 6301319 在 PC 8 读取原方法属性，在 PC 345 使用原接收者调用。
+  对象实参的 `badgeStatus && (第一比较 || 第二比较)` 有三条原始结果边；
+  第二比较在可选链汇合后求值。原先用末端比较的操作树验证整个分支，
+  该树不含已经独立证明的可选链事件，内层候选因此被丢弃。无导入的 O0/O2
+  样例复现同一问题，预先求值实参或简化字段的对照完整。
+- [分支覆盖索引](../../../src/source/selection_arm_coverage.cc) 对实际控制前缀
+  接续块复用同一个支配树事件普查。`path` 保留前缀的原 phi 与精确消费点，
+  末端求值树单独提供接续区间的覆盖，外层区间再证实原效果顺序和调用引用。
+  同时，[选择归属索引](../../../src/source/logical_evaluation.cc) 的候选视图
+  沿[模块读与 guard 的精确配对](../../../src/source/module_evaluation.cc)连接到
+  同一谓词根。原记录在只修接续区间时仍拒绝，导入版回归也复现这个缺口。
+  纯谓词的检查保留不变。接续查询为常数时间，归属索引继续使用线性记忆化。
+- [O0/O2 行为回归](../../../tests/integration/logical_reference_ownership.mjs)
+  加入了普通字段、带模块绑定及链式后缀的字段、计算读取和反向混合短路，
+  共 22,560 组对照，其中新增 3,600 组。覆盖 getter、coercion、真假值、callee
+  被替换、原接收者和异常先后。独立导出的 28 个单因素写法均完整。
+  额外的普通实参、数组、循环体和闭包写法也完整。带显式异常/恢复作用域的对照、
+  计算字段定义以及四路和五路层叠短路仍有拒绝。已定位四路用例在较早的
+  测试并保留值的 phi 上缺少原始使用对应，独立于本轮已修复的末端区间。
+- 第 3,149 条完整导出 29,774 字节并通过 Node 语法检查。实际 `builder`
+  的 1,224 组指令模型对照覆盖三条结果边、调用前的替换、模块属性访问、
+  对象和 `Map` 实参的顺序与抛错。定向 CTest 9/12，三个拒绝在 `484e08aa`
+  重链基线上同一断言复现，分别为 `logical_regions_test:767`、
+  `phase_reference_test:191`、`logical_reference_routes_test:93`。
+- 前 3,200 条复扫为 3,185 条完整、5 条拒绝、1 条部分恢复、9 条仅结构。
+  仅第 3,149 条改变状态，原有 9,552 份完整产物和 3 份部分产物逐字节一致。
+  分段进程峰值 RSS 最大 238,436,352 字节。证据位于
+  `build/review/fortune-service-view-tab-next/`，含 `suffix-red.log`、
+  `guard-red.log`、`oracle.log`、`verified-prefix/comparison.json` 和
+  `baseline-checks.log`。整应用 Ark 与全量验收仍暂停。
+- 下一条第 3,178 条 `AntTaskPoolDefinition` 的方法 6330065 在 PC 69
+  用 `newobjapply` 构造对象。目标来自 PC 32 的模块对象成员读取，拒绝为
+  `CallPlanError::kConstructorIdentity`。现有构造证明只接受已证明直接函数
+  对象身份的值。原始指令见 `build/review/ant-task-pool-definition-next/`。
