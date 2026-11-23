@@ -500,6 +500,7 @@ class FlowCheck {
       budget_.Step();const auto& check=iteration_payloads_[p];LocationScope location(*this,check.location);
       IterationPayload(check.expected,check.expression);
     }
+    if(iteration_) BindCloseTransfers();
     CarriedTransports();
     if (carried_) {
       if (flow_.carried_accesses.empty()) flow_.carried_accesses = std::move(carried_->operations);
@@ -569,6 +570,30 @@ class FlowCheck {
   }
 
  private:
+  void BindCloseTransfers() {
+    for(std::uint32_t index=0;index<iteration_->closes.size();++index) {
+      budget_.Step();
+      const auto& close=iteration_->closes[index];
+      if(!close || !close->transfer)continue;
+      auto& statement=flow_.for_of->closes[index];
+      if(close->transfer->value!=index) {
+        const auto first=flow_.first_control.value;
+        Require(close->transfer->value>=first,Error::kPlacement);
+        const auto offset=close->transfer->value-first;
+        Require(offset<flow_.control_statements.size(),Error::kPlacement);
+        const auto placed=flow_.control_statements[offset];
+        Require(placed.value<tree_.statements.size() &&
+            tree_.statements[placed.value].origin==flow_.controls[offset],Error::kPlacement);
+        Require(!statement || statement==placed,Error::kPlacement);
+        statement=placed;
+      }
+      Require(statement && statement->value<tree_.statements.size(),Error::kPlacement);
+      const auto& syntax=tree_.statements[statement->value].statement;
+      Require(close->pending.kind==analysis::PendingCompletionKind::kBreak
+          ? std::holds_alternative<BreakStmt>(syntax)
+          : std::holds_alternative<ContinueStmt>(syntax),Error::kPlacement);
+    }
+  }
   void Switch(std::uint32_t index, StmtId parent, std::uint32_t& child,
               std::size_t& pending) {
     const auto& proof = *control_.switches;

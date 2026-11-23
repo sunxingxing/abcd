@@ -68,6 +68,9 @@ struct FlowIterationClose {
   FlowPoint target,thrown;
   FlowCompletion completion;
   std::array<FlowCloseOutcome,kCloseOutcomeCount> outcomes;
+  // Ark tests the activation's closed state before reading return. The
+  // taken branch retains this close's incoming completion unchanged.
+  std::optional<FlowPoint> guard_bypass;
 };
 struct FlowIteration {
   StmtId statement;
@@ -438,6 +441,7 @@ struct FlowStatement {
   // control region. Its original scope/handler and expression identity remain.
   std::optional<ExprId> entry_value;
   FlowStatementRetention retention=FlowStatementRetention::kOptional;
+  std::optional<FlowPoint> abrupt;
 };
 // Conditional raw proofs are valid only for an unchanged execution cone.
 // This is adapter provenance, not a claim that projected code is inequivalent

@@ -390,12 +390,14 @@ struct ForInStmt {
 // Assignment form retains the original declaration and its zero-iteration
 // value. Per-iteration lexical activation needs a separate certificate.
 enum class ForOfBinding : std::uint8_t { kAssignment, kPerIterationLet };
+enum class ForOfLowering : std::uint8_t { kLanguage, kArkInlineClose };
 struct ForOfStmt {
   ExprId iterable;
   SymbolId target;
   StmtId body;
   ForOfBinding binding = ForOfBinding::kAssignment;
   std::optional<LabelId> label;
+  ForOfLowering lowering = ForOfLowering::kLanguage;
 };
 // Targets are enclosing syntax owners, never CFG/region IDs. Outer transfers
 // carry a preassigned label; the printer must not infer or retarget a jump.

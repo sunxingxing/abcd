@@ -291,9 +291,29 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     // independently derived body split supplies their exact original extent;
     // count through those arms up to their certified close-entry unit.
     std::pmr::set<Query> body_nodes(&q.memory);
+    std::pmr::vector<Query> body_entries(&q.memory);
+    const auto body_member=[&](Query member) {
+      q.Step();
+      const auto [entry,added]=body_nodes.insert(member);
+      if(!added)return;
+      q.Require(body_nodes.size()<=max_states,ForOfIterationError::kResourceLimit);
+      body_entries.push_back(*entry);
+    };
     for(const auto& region:owner.Summary().regions)for(const auto& range:region.boundary->protected_ranges) {
       q.Step();if(range.role!=ProtectedRangeRole::kLoopBody)continue;
-      for(const auto n:range.ordinary){q.Step();if(raw[n.value])body_nodes.insert({region.protocol.value,raw[n.value]->value});}
+      for(const auto n:range.ordinary){q.Step();if(raw[n.value])body_member({region.protocol.value,raw[n.value]->value});}
+    }
+    // A nested try can head a terminal arm and lie outside the natural loop.
+    // Its protected entry still inherits the enclosing loop's activation
+    // from the verified body split. Index the reverse wrapper relation once.
+    std::pmr::multimap<std::uint32_t,std::uint32_t> wrappers_by_body(&q.memory);
+    for(const auto& projected:topology.mapping.regions) {
+      q.Step();if(projected)wrappers_by_body.emplace(projected->body.value,projected->wrapper.value);
+    }
+    for(std::size_t at=0;at<body_entries.size();++at) {
+      q.Step();const auto [protocol,entry]=body_entries[at];
+      const auto [first,last]=wrappers_by_body.equal_range(entry);
+      for(auto wrapper=first;wrapper!=last;++wrapper)body_member({protocol,wrapper->second});
     }
     std::pmr::set<Query> single_nodes(&q.memory);
     if(control.single_pass) {
@@ -340,7 +360,7 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
       // (and, on a throw, its handler) exactly when its wrapper is reached:
       // those entries carry the wrapper's state, not a fresh root state.
       if(const auto* nested=std::get_if<TryControlUnit>(&topology.mapping.units[n.value]);
-          nested && !(bits&kUnadvanced) && ((proof.loop && inside(proof.loop,n)) || single_nodes.contains(key))) {
+          nested && !(bits&kUnadvanced) && (inside(proof.loop,n) || body_nodes.contains(key) || single_nodes.contains(key))) {
         q.Require(nested->region.value<topology.mapping.regions.size() && topology.mapping.regions[nested->region.value],ForOfIterationError::kCorrespondence);
         const auto& planned=*topology.mapping.regions[nested->region.value];
         q.Require(planned.wrapper.value==n.value,ForOfIterationError::kCorrespondence);
@@ -393,9 +413,10 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     GroundReferences(g,identity,owner.Summary(),phase,q,reverse,out.references);
     // Every ordinary protected body node must be reached AFTER this iteration's
     // value read. The body itself is never made a protocol-owned member.
-    for(const auto& region:owner.Summary().regions)for(const auto& range:region.boundary->protected_ranges) {
-      q.Step();if(range.role!=ProtectedRangeRole::kLoopBody)continue;
-      for(const auto n:range.ordinary){q.Step();if(!raw[n.value])continue;q.witness={ForOfIterationError::kBinding,region.protocol,{},*raw[n.value]};const auto f=counts.find({region.protocol.value,raw[n.value]->value});q.Require(f!=counts.end() && f->second.bits==kValueRead,ForOfIterationError::kBinding);}
+    for(const auto& key:body_nodes) {
+      q.Step();q.witness={ForOfIterationError::kBinding,IteratorProtocolId{key.first},{},ControlNodeId{key.second}};
+      const auto proof=counts.find(key);
+      q.Require(proof!=counts.end() && proof->second.bits==kValueRead,ForOfIterationError::kBinding);
     }
     // The original SSA already separates Commit from every exception edge.
     // Preserve exact key-carrying definitions and incoming phi edges. This is
@@ -410,6 +431,21 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     std::pmr::vector<std::optional<IteratorProtocolId>> current(g.values.size(),{},&q.memory);
     std::pmr::vector<std::uint32_t> incoming(g.values.size(),0,&q.memory),known(g.values.size(),0,&q.memory);
     std::pmr::deque<ValueId> current_queue(&q.memory);
+    std::pmr::set<Query> private_phases(&q.memory);
+    for(const auto& close:owner.Summary().regions)for(const auto& member:close.members) {
+      q.Step();
+      if(!raw[member.node.value])private_phases.insert({close.protocol.value,member.node.value});
+    }
+    const auto after_key=[&](IteratorProtocolId protocol,WorkBlockId block) {
+      if(const auto where=phase[block.value]) {
+        const auto state=counts.find({protocol.value,where->value});
+        return state!=counts.end() && state->second.bits==kValueRead;
+      }
+      // The independently checked close starts after the current key read.
+      // Pure copies and physical phis inside it can restore that value on a
+      // retained catch edge. They never create a source binding commit.
+      return private_phases.contains({protocol.value,g.phases[block.value].input.value});
+    };
     for(const auto& use:g.uses){q.Step();if(use.life==ValueLife::kLive)if(const auto* phi=std::get_if<ValueId>(&use.owner))++incoming[phi->value];}
     const auto current_mark=[&](ValueId value,IteratorProtocolId protocol){q.Step();if(current[value.value]){q.Require(current[value.value]==protocol,ForOfIterationError::kIdentity);return;}current[value.value]=protocol;current_queue.push_back(value);};
     for(const auto& l:identity.loops){q.Step();q.Require(g.ops[l.value.value].result.has_value());current_mark(*g.ops[l.value.value].result,l.protocol);}
@@ -419,13 +455,12 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
         if(const auto* phi=std::get_if<ValueId>(&use.owner)){
           if(keys[canonical[phi->value].value]!=protocol)continue;
           const auto* origin=std::get_if<PhiDefinition>(&g.values[phi->value].origin);q.Require(origin);
-          if(!phase[origin->block.value])continue;
-          const auto f=counts.find({protocol.value,phase[origin->block.value]->value});if(f==counts.end() || f->second.bits!=kValueRead)continue;
+          if(!after_key(protocol,origin->block))continue;
           if(++known[phi->value]==incoming[phi->value])current_mark(*phi,protocol);
         }else{
           const auto o=std::get<OpId>(use.owner);const auto& op=g.ops[o.value];
-          if(!std::holds_alternative<ValueCopy>(op.operation) || !op.result || op.use_count!=1 || !phase[op.block.value])continue;
-          const auto f=counts.find({protocol.value,phase[op.block.value]->value});if(f!=counts.end() && f->second.bits==kValueRead)current_mark(*op.result,protocol);
+          if(!std::holds_alternative<ValueCopy>(op.operation) || !op.result || op.use_count!=1)continue;
+          if(after_key(protocol,op.block))current_mark(*op.result,protocol);
         }
       }
     }

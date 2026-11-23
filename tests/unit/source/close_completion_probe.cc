@@ -2,6 +2,7 @@
 #include "../../../src/source/close_completion.h"
 #include "../../../src/source/exception_control.h"
 #include "../../../src/source/for_of_evaluation.h"
+#include "../../../src/source/for_of_emission.h"
 #include "../../../src/source/forward_control.h"
 #include "../../../src/source/exception_forwarding.h"
 #include "../../../src/analysis/value_edits.h"
@@ -372,6 +373,19 @@ int main(int argc,char**argv) {
         const auto stale=ProveOriginalForOfReferences(mutated,stale_index,summary);
         const auto& failure=std::get<ForOfIterationFailure>(stale);
         test::Check(failure.kind==ForOfIterationError::kIdentity && failure.operation==writer);
+        const auto owner=Take<VerifiedProtocolRegionOwnership>(VerifyProtocolRegionOwnership(
+            body,header.profile,graph,input,plan,keys,scan,summary,{},kSourceContract),"ark-close-owner");
+        const auto control=Take<ExceptionControl>(
+            BuildExceptionControl(body,graph,input,plan,{},&owner),"ark-close-control");
+        const ForOfEvaluationInput source{body,input,plan,control,owner,kSourceContract};
+        const auto evaluation=Take<ForOfEvaluationPlan>(BuildForOfEvaluationPlan(graph,source),"ark-close-evaluation");
+        auto view=Take<ForOfEmissionView>(BuildForOfEmissionView(graph,source,evaluation),"ark-close-view");
+        Take<std::uint64_t>(VerifyForOfEmissionView(graph,source,evaluation,view),"ark-close-view-verify");
+        const auto jump=std::ranges::find_if(view.closes,[](const auto& close){return close && close->transfer;});
+        test::Check(jump!=view.closes.end());
+        (*jump)->transfer.reset();
+        const auto omitted_transfer=VerifyForOfEmissionView(graph,source,evaluation,view);
+        test::Check(std::get<ForOfIterationFailure>(omitted_transfer).kind==ForOfIterationError::kCorrespondence);
         std::cout<<"verified stale advance input\n";
         return 0;
       }

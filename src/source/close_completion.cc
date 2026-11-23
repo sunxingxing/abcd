@@ -392,8 +392,9 @@ class Proof {
       // A resumed compiler loop can already be closed. Check that its raw
       // bypass preserves the pending action, leaving activation to the port
       // proof. The native ownership seal continues to reject mixed advances.
-      const auto activation=replay_==CompletionReplay::kAllProtocols || MixedAdvance(c.protocol)
-          ? CloseActivationProof::kCompletionPorts : CloseActivationProof::kStandalone;
+      const auto activation=MixedAdvance(c.protocol) ? CloseActivationProof::kArkInline :
+          replay_==CompletionReplay::kAllProtocols ? CloseActivationProof::kCompletionPorts :
+          CloseActivationProof::kStandalone;
       for(auto it=first;it!=exits.end() && it->entry==entry;++it) {
         q_.Step();covered=true;
         if(const auto mismatch=ClosePriorityMismatch(pending,*it,activation);mismatch && !missing) {
@@ -540,7 +541,7 @@ std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::Pending
       // A raw guard arm can be present before we know whether this close
       // already ran. The full port graph rejects a reachable non-throw
       // bypass; standalone recovery still has no such activation proof.
-      if(activation!=CloseActivationProof::kCompletionPorts || !outcome.BypassesGuard())
+      if(activation==CloseActivationProof::kStandalone || !outcome.BypassesGuard())
         return ClosePriorityReason::kGuardBypass;
       return leaving.pending==entry?std::nullopt:std::optional{ClosePriorityReason::kExpectedOriginal};
     case CloseOutcomeKind::kUncheckedReturn:case CloseOutcomeKind::kUnproved:

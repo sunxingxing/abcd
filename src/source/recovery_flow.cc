@@ -73,6 +73,7 @@ struct NativeCloseRouteKey {
   analysis::PendingCompletionKind pending;
   Point target;
   FlowCompletion completion;
+  Point thrown;
   auto operator<=>(const NativeCloseRouteKey&) const = default;
 };
 struct NativeCloseRouteLess {
@@ -1442,10 +1443,27 @@ class FlowBuilder {
     for(auto i=end;i>first;--i){budget_.Step();next=Stmt(tree_.children[block.first_child+i-1],context.Child(next,parent));}
     return next;
   }
+  Point CloseFailureTarget(StmtId loop,const Context& context) const {
+    const auto& ports=*result_.iterations[loop.value];
+    const auto& syntax=std::get<ForOfStmt>(tree_.statements[loop.value].statement);
+    if(syntax.lowering==ForOfLowering::kLanguage)return ports.thrown;
+    // An inline close marks the iterator closed even if its getter throws.
+    // Its own implicit catch would only carry the same failure out.
+    const auto implicit=result_.iteration_closes[ports.throw_close].entry;
+    return context.thrown==implicit ? ports.thrown : context.thrown;
+  }
   std::uint32_t Close(StmtId loop,analysis::PendingCompletionKind pending,Point target,Point thrown,FlowCompletion completion) {
     const auto entry=New(),read=New({FlowEventKind::kEvaluation}),missing=New(),call=New({FlowEventKind::kEvaluation}),check=New(),success=New(),getter_error=New(),call_error=New(),primitive=New();
     for(const auto action:{read,call}){events_[action.value].effects=CallbackEffects();events_[action.value].effect=ExpressionEvaluation::kRequired;}
-    Link(entry,read);Link(read,missing);Link(read,getter_error,FlowCompletion::kThrow);
+    const auto& syntax=std::get<ForOfStmt>(tree_.statements[loop.value].statement);
+    std::optional<Point> bypass;
+    if(syntax.lowering==ForOfLowering::kArkInlineClose) {
+      bypass=New();
+      Link(entry,*bypass,FlowCompletion::kTaken);
+      Link(entry,read,FlowCompletion::kNotTaken);
+      Link(*bypass,target,completion);
+    } else Link(entry,read);
+    Link(read,missing);Link(read,getter_error,FlowCompletion::kThrow);
     Link(missing,success,FlowCompletion::kTaken);Link(missing,call,FlowCompletion::kNotTaken);
     Link(call,check);Link(call,call_error,FlowCompletion::kThrow);
     Link(check,success,FlowCompletion::kTaken);Link(check,primitive,FlowCompletion::kNotTaken);
@@ -1454,6 +1472,7 @@ class FlowBuilder {
     for(const auto failure:{getter_error,call_error,primitive})Link(failure,original_throw?target:thrown,FlowCompletion::kThrow);
     const auto id=static_cast<std::uint32_t>(result_.iteration_closes.size());
     FlowIterationClose close{loop,pending,entry,read,missing,call,check,success,getter_error,call_error,primitive,target,thrown,completion};
+    close.guard_bypass=bypass;
     for(std::size_t i=0;i<close.outcomes.size();++i){
       const auto outcome=static_cast<analysis::CloseOutcomeKind>(i+1);
       const bool preserved=original_throw||outcome==analysis::CloseOutcomeKind::kSuccessObject||outcome==analysis::CloseOutcomeKind::kMissingOrNullish;
@@ -1464,6 +1483,11 @@ class FlowBuilder {
     Append(result_.iteration_closes,std::move(close));return id;
   }
   void Abrupt(Point point,Point target,const Context& context,FlowCompletion completion,std::optional<analysis::PendingCompletionKind> transfer={},std::optional<StmtId> destination={}) {
+    if(context.iteration && context.owner && completion!=FlowCompletion::kResumeReturn) {
+      auto& statement=result_.statement_semantics[context.owner->value];
+      RequireTree(statement && !statement->abrupt,Error::kOwnership);
+      statement->abrupt=point;
+    }
     if(context.iteration && result_.original && result_.original->iterations &&
         result_.original->iterations->view.completion_ports && completion!=FlowCompletion::kResumeReturn) {
       RequireTree(!context.finalizer,Error::kUnsupportedSyntax);
@@ -1481,7 +1505,7 @@ class FlowBuilder {
       while(loop && loop!=stop) {
         budget_.Step();RequireTree(loop->value<iteration_scopes_.size() &&
             iteration_scopes_[loop->value] && path.size()<iteration_scopes_.size(),Error::kOwnership);
-        const NativeCloseRouteKey key{*loop,stop,pending,target,completion};
+        const NativeCloseRouteKey key{*loop,stop,pending,target,completion,CloseFailureTarget(*loop,context)};
         if(const auto found=close_routes_.find(key);found!=close_routes_.end()) {
           continuation=found->second;break;
         }
@@ -1490,9 +1514,10 @@ class FlowBuilder {
       for(auto i=path.size();i!=0;--i) {
         budget_.Step();const auto id=path[i-1];
         RequireTree(id.value<result_.iterations.size() && result_.iterations[id.value],Error::kOwnership);
-        const auto c=Close(id,pending,continuation,result_.iterations[id.value]->thrown,completion);
+        const auto thrown=CloseFailureTarget(id,context);
+        const auto c=Close(id,pending,continuation,thrown,completion);
         continuation=result_.iteration_closes[c].entry;
-        close_routes_.emplace(NativeCloseRouteKey{id,stop,pending,target,completion},continuation);
+        close_routes_.emplace(NativeCloseRouteKey{id,stop,pending,target,completion,thrown},continuation);
       }
       Link(point,continuation,completion);return;
     }
@@ -1514,7 +1539,7 @@ class FlowBuilder {
         RequireTree(!context.finalizer,Error::kUnsupportedSyntax);
         RequireTree(loop.value<result_.iterations.size()&&result_.iterations[loop.value].has_value(),Error::kOwnership);
         const auto pending=transfer.value_or(analysis::PendingCompletionKind::kReturn);
-        const auto close=Close(loop,pending,target,result_.iterations[loop.value]->thrown,completion);Link(point,result_.iteration_closes[close].entry,completion);return;
+        const auto close=Close(loop,pending,target,CloseFailureTarget(loop,context),completion);Link(point,result_.iteration_closes[close].entry,completion);return;
       }
     }
     Link(point,target,completion); // Bypass is a may-path, never evidence that cleanup is absent.

@@ -132,6 +132,7 @@ class Derivation {
       auto close=Close(region,out.iterations[region.protocol.value]);out.closes.push_back(std::move(close));
     }
     VerifyUnclosedIterations(out);
+    VerifyArkClosedState();
     if(reverse)std::reverse(out.closes.begin(),out.closes.end());
     q_.Reserve(out.mixed_advances,mixed_advances_.size());q_.Step(mixed_advances_.size());
     out.mixed_advances.assign(mixed_advances_.begin(),mixed_advances_.end());
@@ -763,6 +764,100 @@ class Derivation {
     region_index_.resize(region_offsets_.back());std::pmr::vector<std::uint32_t> cursor(region_offsets_,&q_.memory);
     for(std::uint32_t r=0;r<scan_.regions.size();++r) {
       q_.Step();const auto& value=scan_.regions[r];if(value.role==IteratorRegionRole::kReturnProtection)region_index_[cursor[value.protocol.value]++]=r;
+    }
+  }
+  void VerifyArkClosedState() {
+    if(mixed_advances_.empty())return;
+    std::pmr::vector<std::optional<IteratorProtocolId>> writes(in_.flow.nodes.size(),{},&q_.memory);
+    std::pmr::vector<bool> mixed(scan_.candidates.size(),false,&q_.memory);
+    q_.Step(writes.size()+mixed.size());
+    for(const auto& advance:mixed_advances_) {
+      q_.Step();
+      mixed[advance.protocol.value]=advance.sources==AdvanceCalleeSources::kProtocolReads;
+    }
+    struct Query {
+      IteratorProtocolId protocol;
+      // No operand means trace a false initializer to the fresh acquisition.
+      std::optional<SsaValueId> value;
+      ExceptionNodeId node;
+      auto operator<=>(const Query&) const = default;
+    };
+    std::pmr::set<Query> seen(&q_.memory);
+    std::pmr::vector<Query> pending(&q_.memory);
+    const auto dimension=writes.size()+preds_.size()+in_.ssa.Values().size()+in_.ssa.AllInputs().size();
+    constexpr std::size_t kStatesPerInput=8;
+    q_.Require(dimension<=SIZE_MAX/kStatesPerInput,CloseEntryError::kResourceLimit);
+    const auto limit=dimension*kStatesPerInput;
+    std::size_t traversed=0;
+    const auto add=[&](Query query) {
+      q_.Step();
+      q_.Require(traversed<limit,CloseEntryError::kResourceLimit,query.node);
+      ++traversed;
+      if(seen.insert(query).second)pending.push_back(query);
+    };
+    for(const auto& region:scan_.regions) {
+      q_.Step();
+      if(region.role!=IteratorRegionRole::kReturnProtection || !mixed[region.protocol.value])continue;
+      const auto guard=GuardFor(region.read.before);
+      // A removed store is conceptually executed before the getter. It is
+      // harmless only when no later guard observes the pre-close false.
+      auto& write=writes[guard.write.value_or(region.read.before).value];
+      q_.Require(!write || write==region.protocol,CloseEntryError::kGuard,guard.predicate);
+      write=region.protocol;
+      const auto reads=Reads(guard.first);
+      q_.Require(reads.size()==1,CloseEntryError::kGuard,guard.first);
+      add({region.protocol,reads.front().value,guard.first});
+    }
+    for(std::size_t cursor=0;cursor<pending.size();++cursor) {
+      q_.Step();
+      const auto [protocol,operand,node]=pending[cursor];
+      const auto acquisition=scan_.candidates[protocol.value].acquisition.before;
+      const auto activation=*commit_[Node(acquisition).instruction.value];
+      if(!operand) {
+        if(node==activation)continue;
+        q_.Require(node!=protocol_advance_[protocol.value],CloseEntryError::kGuard,node);
+      } else {
+        const auto value=*operand;
+        const auto& original=in_.ssa.Values()[value.value];
+        if(writes[node.value]==protocol) {
+          q_.Require(deps_[value.value].boolean==true,CloseEntryError::kGuard,node);
+          continue;
+        }
+        q_.Require(node!=activation,CloseEntryError::kGuard,node);
+        if(const auto* def=std::get_if<InstructionValue>(&original.origin);def && def->instruction.value==node.value) {
+          if(std::holds_alternative<abc::RegisterId>(original.slot) &&
+              deps_[value.value].boolean==false && LiteralStore(value)) {
+            // A false definition can dominate the step and still be executed
+            // again by a backedge. Only acquisition may reset the state.
+            add({protocol,{},node});
+            continue;
+          }
+          q_.Require(copy_[value.value].has_value(),CloseEntryError::kGuard,node);
+          add({protocol,*copy_[value.value],*before_[Node(node).instruction.value]});
+          continue;
+        }
+        if(const auto* phi=std::get_if<PhiValue>(&original.origin);phi && phi->block.value==node.value) {
+          const auto inputs=in_.ssa.Inputs(value);
+          q_.Require(!inputs.empty(),CloseEntryError::kGuard,node);
+          for(const auto& arm:inputs) {
+            const auto* edge=std::get_if<SsaEdge>(&arm.edge);
+            q_.Require(edge && edge->successor<Node({edge->source.value}).successor_count &&
+                Node({edge->source.value}).successors[edge->successor].target==node,
+                CloseEntryError::kGuard,node);
+            add({protocol,arm.value,{edge->source.value}});
+          }
+          continue;
+        }
+      }
+      bool incoming=false;
+      for(auto i=pred_offsets_[node.value];i<pred_offsets_[node.value+1];++i) {
+        q_.Step();
+        const auto from=preds_[i].source;
+        if(!dom_.nodes[from.value].begin)continue;
+        incoming=true;
+        add({protocol,operand,from});
+      }
+      q_.Require(incoming,CloseEntryError::kGuard,node);
     }
   }
   void Between(ExceptionNodeId begin,ExceptionNodeId end,abc::RegisterId storage,

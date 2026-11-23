@@ -20,7 +20,14 @@ void Arc(const RecoveryFlow& f,FlowPoint a,FlowPoint b,FlowCompletion k,TreeChec
 // authorize a moved source action, a different native iterator or a new target.
 void Close(const RecoveryFlow& f,const FlowIterationClose& c,TreeCheckBudget& b){
   for(const auto p:{c.entry,c.read,c.missing,c.call,c.check,c.success,c.getter_error,c.call_error,c.primitive,c.target,c.thrown})Need(p.value<f.events.size());
-  Arc(f,c.entry,c.read,FlowCompletion::kNormal,b);Arc(f,c.read,c.missing,FlowCompletion::kNormal,b);Arc(f,c.read,c.getter_error,FlowCompletion::kThrow,b);
+  if(c.guard_bypass) {
+    Arc(f,c.entry,*c.guard_bypass,FlowCompletion::kTaken,b);
+    Arc(f,c.entry,c.read,FlowCompletion::kNotTaken,b);
+    Arc(f,*c.guard_bypass,c.target,c.completion,b);
+    const auto& effect=f.events[c.guard_bypass->value];
+    Need(!effect.effects && !effect.expression && !effect.definition);
+  } else Arc(f,c.entry,c.read,FlowCompletion::kNormal,b);
+  Arc(f,c.read,c.missing,FlowCompletion::kNormal,b);Arc(f,c.read,c.getter_error,FlowCompletion::kThrow,b);
   Arc(f,c.missing,c.success,FlowCompletion::kTaken,b);Arc(f,c.missing,c.call,FlowCompletion::kNotTaken,b);
   Arc(f,c.call,c.check,FlowCompletion::kNormal,b);Arc(f,c.call,c.call_error,FlowCompletion::kThrow,b);
   Arc(f,c.check,c.success,FlowCompletion::kTaken,b);Arc(f,c.check,c.primitive,FlowCompletion::kNotTaken,b);
@@ -35,6 +42,70 @@ void Close(const RecoveryFlow& f,const FlowIterationClose& c,TreeCheckBudget& b)
     else {const auto operation=kind==CloseOutcomeKind::kGetterThrow?c.read:kind==CloseOutcomeKind::kCallThrow?c.call:c.check;Need(outcome.payload==FlowClosePayload{FlowCloseErrorPayload{operation}});}
   }
   for(const auto p:{c.read,c.call})Need(!f.events[p.value].expression&&f.events[p.value].effects&&f.events[p.value].effects->exceptional==ExceptionalCompletion::kMayThrow&&f.events[p.value].effect==ExpressionEvaluation::kRequired);
+}
+void BindArkCloseActions(const FunctionTree& tree,const OriginalIterations& original,
+    const RecoveryFlow& flow,std::span<const std::optional<std::uint32_t>> entries,
+    std::pmr::vector<std::optional<std::uint32_t>>& bound,RecoveryScratch& scratch,TreeCheckBudget& budget) {
+  const auto size=flow.iteration_closes.size();
+  using Index=std::optional<std::uint32_t>;
+  std::pmr::vector<Index> first_query(size,{},&scratch),next_query(bound.size(),{},&scratch);
+  for(std::uint32_t unit=0;unit<bound.size();++unit) {
+    budget.Step();
+    const auto& close=original.view.closes[unit];
+    if(!close || !original.loops[close->protocol.value].advance_callee)continue;
+    const auto loop=original.statements[close->protocol.value];
+    if(close->pending.kind==PendingCompletionKind::kThrow) {
+      bound[unit]=flow.iterations[loop.value]->throw_close;
+      continue;
+    }
+    Need(unit<original.closes.size() && original.closes[unit]);
+    const auto statement=*original.closes[unit];
+    Need(statement.value<tree.statements.size() && flow.statement_semantics[statement.value] &&
+        flow.statement_semantics[statement.value]->abrupt);
+    const auto completion=close->pending.kind==PendingCompletionKind::kReturn
+        ? FlowCompletion::kReturn : FlowCompletion::kJump;
+    const auto entry=ArcTarget(flow,*flow.statement_semantics[statement.value]->abrupt,completion,budget);
+    Need(entry.value<entries.size() && entries[entry.value]);
+    const auto head=*entries[entry.value];
+    Need(flow.iteration_closes[head].pending==close->pending.kind);
+    next_query[unit]=first_query[head];
+    first_query[head]=unit;
+  }
+
+  // The next close is an outer ancestor of the current one. Visit the
+  // reverse forest once to resolve all action/loop queries, including tails
+  // shared by many statements. Each active loop has one close in a chain.
+  std::pmr::vector<Index> first_child(size,{},&scratch),siblings(size,{},&scratch);
+  std::pmr::vector<std::uint32_t> roots(&scratch);
+  for(std::uint32_t index=0;index<size;++index) {
+    budget.Step();const auto& close=flow.iteration_closes[index];
+    if(close.pending==PendingCompletionKind::kThrow)continue;
+    const auto parent=close.target.value<entries.size()?entries[close.target.value]:std::nullopt;
+    if(!parent){roots.push_back(index);continue;}
+    Need(flow.iteration_closes[*parent].pending==close.pending);
+    siblings[index]=first_child[*parent];first_child[*parent]=index;
+  }
+  std::pmr::vector<Index> active(tree.statements.size(),{},&scratch);
+  struct Visit {std::uint32_t index; bool leave;};
+  std::pmr::vector<Visit> pending(&scratch);
+  for(const auto root:roots)pending.push_back({root,false});
+  while(!pending.empty()) {
+    budget.Step();
+    const auto [index,leave]=pending.back();pending.pop_back();
+    const auto loop=flow.iteration_closes[index].loop;
+    if(leave){active[loop.value].reset();continue;}
+    Need(!active[loop.value]);active[loop.value]=index;
+    for(auto query=first_query[index];query;query=next_query[*query]) {
+      budget.Step();
+      const auto& close=*original.view.closes[*query];
+      const auto syntax=original.statements[close.protocol.value];
+      Need(active[syntax.value]);bound[*query]=active[syntax.value];
+    }
+    pending.push_back({index,true});
+    for(auto child=first_child[index];child;child=siblings[*child]) {
+      budget.Step();pending.push_back({*child,false});
+    }
+  }
 }
 }
 void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudget& budget){
@@ -97,6 +168,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     Need(statement.value<tree.statements.size()&&statement.value<f.iterations.size()&&f.iterations[statement.value]);
     Need(!claimed[statement.value]);claimed[statement.value]=1;
     const auto* syntax=std::get_if<ForOfStmt>(&tree.statements[statement.value].statement);Need(syntax&&syntax->binding==ForOfBinding::kAssignment);
+    Need(syntax->lowering==(loop.advance_callee?ForOfLowering::kArkInlineClose:ForOfLowering::kLanguage));
     const auto& binding=native.bindings[l];Need(syntax->target==binding.target&&syntax->iterable==binding.iterable&&syntax->body==binding.body&&tree.statements[statement.value].origin==binding.origin);
     auto& port=*f.iterations[statement.value];
     const auto& copies = native.view.exit_copies;
@@ -166,7 +238,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     // never source-variable reads that can be rebound by a body callback.
     const auto& call=raw.operations[loop.advance.value];bool callee=false,receiver=false;
     for(std::uint32_t u=call.first_use.value;u<call.first_use.value+call.use_count;++u){budget.Step();const auto& use=raw.uses[u];Need(use.life==ValueLife::kLive&&std::get_if<OpId>(&use.owner)&&std::get<OpId>(use.owner)==loop.advance);const auto* value=std::get_if<ValueId>(&use.operand);Need(value);
-      if(use.role==OperandRole::kCallee){Need(!callee&&raw.canonical_values[value->value]==raw.canonical_values[loop.cached_next.value]);callee=true;}
+      if(use.role==OperandRole::kCallee){Need(!callee&&(loop.advance_callee ? *value==*loop.advance_callee :
+          raw.canonical_values[value->value]==raw.canonical_values[loop.cached_next.value]));callee=true;}
       else if(use.role==OperandRole::kReceiver){Need(!receiver&&raw.canonical_values[value->value]==raw.canonical_values[loop.iterator.value]);receiver=true;}}
     Need(callee&&receiver);
   }
@@ -176,7 +249,9 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   std::sort(break_targets.begin(), break_targets.end(), target_less);
   for(const auto& close:f.iteration_closes){
     budget.Step();Need(close.loop.value<f.iterations.size()&&f.iterations[close.loop.value]&&claimed[close.loop.value]);const auto& ports=*f.iterations[close.loop.value];
-    Need(close.thrown==ports.thrown);
+    const auto& syntax=std::get<ForOfStmt>(tree.statements[close.loop.value].statement);
+    Need(close.guard_bypass.has_value()==(syntax.lowering==ForOfLowering::kArkInlineClose));
+    if(!close.guard_bypass || close.pending==PendingCompletionKind::kThrow)Need(close.thrown==ports.thrown);
     if(certificate && close.pending!=PendingCompletionKind::kThrow && close.target.value<close_entries.size() && close_entries[close.target.value]) {
       const auto& next=f.iteration_closes[*close_entries[close.target.value]];
       Need(ports.enclosing && next.loop==*ports.enclosing && next.pending==close.pending);
@@ -271,15 +346,36 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   }
   // B's immutable entry-qualified ports must agree with the standard native
   // completion priority. A close-error identity is not the pending payload.
+  std::pmr::vector<std::optional<std::uint32_t>> ark_closes(&scratch);
+  std::pmr::vector<std::uint8_t> ark_claimed(&scratch);
+  if(std::ranges::any_of(native.loops,[&](const auto& loop){budget.Step();return loop.advance_callee.has_value();})) {
+    budget.Step(native.view.closes.size()+f.iteration_closes.size());
+    ark_closes.resize(native.view.closes.size());
+    ark_claimed.resize(f.iteration_closes.size());
+    BindArkCloseActions(tree,native,f,close_entries,ark_closes,scratch,budget);
+  }
   Need(native.view.throw_routes.empty() || native.view.throw_routes.size() == native.events.ports.size());
   for (std::size_t i = 0; i < native.events.ports.size(); ++i) {
     const auto& port = native.events.ports[i];
     budget.Step();Need(port.protocol.value<native.loops.size()&&port.unit.value<native.view.closes.size()&&native.view.closes[port.unit.value]);
     const auto& original=*native.view.closes[port.unit.value];Need(original.protocol==port.protocol&&original.entry==port.entry&&original.pending==port.pending);
-    const auto& out=port.outcome;Need(!ClosePriorityMismatch(port.pending,out));
+    const auto& loop=*f.iterations[native.statements[port.protocol.value].value];
+    const FlowIterationClose* ark=nullptr;
+    if(native.loops[port.protocol.value].advance_callee) {
+      Need(ark_closes[port.unit.value]);
+      const auto index=*ark_closes[port.unit.value];
+      ark=&f.iteration_closes[index];ark_claimed[index]=1;
+      Need(ark->guard_bypass && ark->loop==loop.statement && ark->pending==port.pending.kind);
+    }
+    const auto& out=port.outcome;
+    Need(!ClosePriorityMismatch(port.pending,out,ark?CloseActivationProof::kArkInline:CloseActivationProof::kStandalone));
+    if(ark && out.outcome.BypassesGuard()) {
+      Need(out.pending==port.pending);
+      if(port.pending.kind==PendingCompletionKind::kThrow)Need(terminal(out.pending)==ark->target);
+      continue;
+    }
     if(out.pending.kind==PendingCompletionKind::kThrow) {
-      const auto statement=native.statements[port.protocol.value];
-      const auto& loop=*f.iterations[statement.value];
+      const auto handler=ark?ark->thrown:loop.thrown;
       if(certificate) {
         const auto e=std::lower_bound(certificate->entries.begin(),certificate->entries.end(),original.entry,
             [&](const auto& entry,auto edge){budget.Step();return entry.original.edge<edge;});
@@ -302,16 +398,16 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
           continue; // The already-closed arm has no read/call/check event.
         }
         const auto target=transition->next?routes[*transition->next]:std::optional{terminal(out.pending)};
-        Need(target && *target==loop.thrown);
+        Need(target && *target==handler);
       } else if (native.view.throw_routes.empty()) {
-        Need(terminal(out.pending) == loop.thrown);
+        Need(terminal(out.pending) == handler);
       } else {
         const auto& route = native.view.throw_routes[i]; Need(route);
         if (const auto block = route->handler) {
           Need(block->value < raw.phases.size() && raw.phases[block->value].phase == ExceptionPhase::kCatch);
-          const auto handler = FindOriginalPhase(f, *block, ExceptionPhase::kCatch);
-          Need(handler && *handler == loop.thrown);
-        } else Need(loop.thrown == f.terminal);
+          const auto mapped = FindOriginalPhase(f, *block, ExceptionPhase::kCatch);
+          Need(mapped && *mapped == handler);
+        } else Need(handler == f.terminal);
       }
     }
     if(port.pending.kind==PendingCompletionKind::kThrow){
@@ -326,6 +422,10 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       case CloseOutcomeKind::kGuardBypass:case CloseOutcomeKind::kUncheckedReturn:
       case CloseOutcomeKind::kUnproved:Need(false);
     }
+  }
+  for(std::uint32_t i=0;i<ark_claimed.size();++i) {
+    budget.Step();const auto& close=f.iteration_closes[i];
+    Need(!close.guard_bypass || close.pending==PendingCompletionKind::kThrow || ark_claimed[i]);
   }
   std::pmr::vector<std::uint8_t> commits(raw.operations.size(),0,&scratch),roots(native.loops.size(),0,&scratch);
   std::pmr::vector<std::optional<IteratorProtocolId>> binding_values(raw.values.size(),{},&scratch);
@@ -459,7 +559,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     const auto pending=continues?PendingCompletionKind::kContinue:PendingCompletionKind::kBreak;
     Need(c.pending==pending);
     if(!certificate) {
-      Need(c.loop==statement && c.target==target && c.thrown==p.thrown);
+      Need(c.loop==statement && c.target==target && (c.guard_bypass || c.thrown==p.thrown));
       continue;
     }
     // The common chain closes each exited iterator in order. A continue to

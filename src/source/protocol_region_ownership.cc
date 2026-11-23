@@ -31,8 +31,12 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
     if (ExternalExceptionNoHole(contract) != ExternalExceptionPolicy::kNoHoleV1 ||
         scan.candidates.empty() || summary.iterations.size()!=scan.candidates.size())
       return CloseCompletionFailure{CloseCompletionError::kInput};
-    if(!summary.mixed_advances.empty())return NativeCloseAdvanceFailure(summary.mixed_advances.front());
     ControlQuota quota(budget);
+    for(const auto& advance:summary.mixed_advances) {
+      quota.Work();
+      if(contract!=SourceContract::kLanguageSourceV10 || advance.sources!=AdvanceCalleeSources::kProtocolReads)
+        return NativeCloseAdvanceFailure(advance);
+    }
     // Occurrence coverage is checked separately from flags: an omitted close
     // or acquisition cannot authorize partial projection of the method.
     std::vector<std::uint8_t> owned, excluded, retained, close_blocks, close_nodes;
