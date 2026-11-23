@@ -894,6 +894,10 @@ class OperandCheck {
           RequireMeaning(property.kind == ObjectPropertyKind::kData, Error::kOperator);
           RequireMeaning(!property.key && property.computed_key && property.effect == ObjectPropertyEffect::kDefine &&
               property.name_setting == operation.name_setting, Error::kOperator);
+          const bool late_key = HasLateComputedKey(evaluation_.literals ? &*evaluation_.literals : nullptr, current_);
+          RequireMeaning(property.key_coercion == (late_key ? PropertyKeyCoercion::kAfterValue :
+                         PropertyKeyCoercion::kBeforeValue) &&
+              (!late_key || (definition && constants_.ark_recompile)), Error::kOperator);
           original_.operations[i].intrinsic_property = property_id;
           const auto previous = input_position_;
           input_position_ = InputPosition::kInitializer;
@@ -1077,7 +1081,7 @@ class OperandCheck {
             return;
           }
           if (ark_spread) {
-            RequireMeaning(constants_.ark_construct_spread &&
+            RequireMeaning(constants_.ark_recompile &&
                 CanRecompileConstructSpread(evaluation_, op, result->op), Error::kOperand);
             InputAt(1, array_arguments->array);
             return;

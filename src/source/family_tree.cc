@@ -686,7 +686,7 @@ class FamilyTrees {
       }
       auto constants = syntax.View();
       constants.host_operations = AvailableHostOperations(globals);
-      constants.ark_construct_spread = globals && IsModuleFamilyDestination(globals->family_destination);
+      constants.ark_recompile = globals && IsModuleFamilyDestination(globals->family_destination);
       if (carried_value_key) constants.carried_cells.emplace(CarriedExpressionCells{
           family.Owner(member_), graph.revision, graph.cfg_revision,
           carried_cells, *carried_value_key, source_carried});

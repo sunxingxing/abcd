@@ -778,6 +778,10 @@ class StructureCheck {
             property.name_setting==analysis::PropertyNameSetting::kNone,Error::kUnsupportedSyntax);
         RequireTree(property.effect == ObjectPropertyEffect::kDefine ||
             (property.effect == ObjectPropertyEffect::kSetPrototype && !property.key && object->kind == AggregateKind::kObject), Error::kUnsupportedSyntax);
+        RequireTree(property.key_coercion == PropertyKeyCoercion::kBeforeValue ||
+            (property.key_coercion == PropertyKeyCoercion::kAfterValue && property.computed_key &&
+             property.kind == ObjectPropertyKind::kData &&
+             property.name_setting == analysis::PropertyNameSetting::kNone), Error::kUnsupportedSyntax);
         // The native grammar permits only one prototype setter per literal.
         // Fold this into the existing single property traversal, never rescan.
         if (property.effect == ObjectPropertyEffect::kSetPrototype) {

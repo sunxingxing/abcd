@@ -1676,9 +1676,10 @@ class FlowBuilder {
         const bool spread=!tree_.properties[property].key && !tree_.properties[property].computed_key;
         const bool prototype = tree_.properties[property].effect == ObjectPropertyEffect::kSetPrototype;
         const auto define=action(prototype ? FlowEventKind::kObjectPrototype : spread ? FlowEventKind::kObjectSpread : FlowEventKind::kAggregateDefinition,next);
-        if(spread){
-          const auto spread_effects=CallbackEffects();
-          events_[define.value].effects=spread_effects;events_[define.value].effect=ExpressionEvaluation::kRequired;
+        // The pinned Ark definition converts the already evaluated key at
+        // this action, after the value. Coercion may call user code or throw.
+        if(spread || tree_.properties[property].key_coercion == PropertyKeyCoercion::kAfterValue){
+          events_[define.value].effects=CallbackEffects();events_[define.value].effect=ExpressionEvaluation::kRequired;
           if(!required)Link(define,context.thrown,FlowCompletion::kThrow);
         }
         result_.property_initializers[property]=FlowAction{define,next,context.Exceptions()};

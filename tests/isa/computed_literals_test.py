@@ -28,6 +28,21 @@ class ComputedLiterals(unittest.TestCase):
     record = json.loads((out / 'manifest.json').read_text())['records'][-1]
     self.assertEqual(record['source_status'], 0, record)
     emitted = out / record['source']
+    if fixture.get('ark_key_order'):
+     self.assertEqual(record['source_language'], 'arkts')
+     self.assertEqual(emitted.suffix, '.ets')
+     self.assertNotIn('host_operations', record)
+     self.assertEqual(sha(Path(manifest['compiler'])), manifest['compiler_sha256'])
+     for level in ('0', '2'):
+      regenerated = Path(temporary) / f'roundtrip-{i}-{level}.abc'
+      assembly = subprocess.check_output([manifest['compiler'], '--module', '--merge-abc',
+          '--extension=ts', '--target-api-version=18', '--record-name=keys',
+          f'--opt-level={level}', f'--output={regenerated}', '--dump-assembly', emitted], text=True)
+      for name in ('direct', 'call', 'caught'):
+       body = assembly.partition(f'keys.#*#{name}(')[2].split('\n}', 1)[0]
+       self.assertRegex(body, r'(?ms)ldobjbyname[^\n]*, key$.*?ldobjbyname[^\n]*, value$'
+                              r'.*?callruntime\.definefieldbyvalue')
+     continue
     subprocess.run(['node', '--check', emitted], check=True, capture_output=True)
     observed = json.loads(subprocess.check_output(['node', HARNESS, source, emitted], text=True))
     self.assertGreaterEqual(observed['cases'], 4)
