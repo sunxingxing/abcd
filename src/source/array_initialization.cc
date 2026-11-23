@@ -206,25 +206,30 @@ class Construction {
       Require(evaluation_ != nullptr, Error::kCatch); phase_budget.emplace(b_.Remaining());
       corridors.emplace(g_, *evaluation_, *phase_budget, PhaseLiteralIntervals::kExclude);
     }
-    for (const auto& array : result.arrays) {
+    std::vector<std::size_t> component;
+    if (!result.selection_inputs.empty()) b_.Array(component, result.arrays.size());
+    for (auto& array : result.arrays) {
       b_.Step();
-      if (!result.nested[array.allocation.value]) Replay(array, result, corridors ? &*corridors : nullptr);
+      if (!result.nested[array.allocation.value]) Replay(array, result, component, corridors ? &*corridors : nullptr);
     }
     if (phase_budget) { b_.Admit(phase_budget->Cost().bytes); b_.Step(phase_budget->Cost().work); }
     Census(result);
     if (supplied) {
       b_.Step(result.arrays.size() + result.steps.size() + result.owners.size() +
-          result.nested.size() + result.guards.size() + result.repeated_immediates.size());
+          result.nested.size() + result.guards.size() + result.repeated_immediates.size() +
+          result.selection_inputs.size());
       Require(supplied->revision == g_.revision && supplied->cfg_revision == g_.cfg_revision &&
           supplied->contract == contract_ && supplied->arrays == result.arrays &&
           supplied->steps == result.steps && supplied->owners == result.owners &&
           supplied->nested == result.nested && supplied->guards == result.guards &&
-          supplied->repeated_immediates == result.repeated_immediates, Error::kCorrespondence);
+          supplied->repeated_immediates == result.repeated_immediates &&
+          supplied->selection_inputs == result.selection_inputs, Error::kCorrespondence);
     }
     result.allocated_bytes = sizeof(result) + result.arrays.capacity() * sizeof(ArrayInitialization) +
         result.steps.capacity() * sizeof(ArrayInitializationStep) + result.owners.capacity() * sizeof(std::optional<OpId>) + result.metadata.buffers.capacity() * sizeof(std::optional<std::uint32_t>) + result.metadata.length_reads.capacity();
     result.allocated_bytes += result.nested.capacity() * sizeof(std::optional<UseId>) +
-        result.guards.capacity() * sizeof(std::optional<OpId>) + result.repeated_immediates.capacity();
+        result.guards.capacity() * sizeof(std::optional<OpId>) + result.repeated_immediates.capacity() +
+        result.selection_inputs.capacity() * sizeof(result.selection_inputs.front());
     result.peak_bytes = b_.Bytes(); result.work = b_.Work(); return result;
   }
  private:
@@ -421,6 +426,28 @@ class Construction {
   bool Receiver(UseId use) const {
     return evaluation_ && IsMemberReceiver(g_, *evaluation_, g_.uses[use.value]);
   }
+  std::optional<ValueId> SelectedInput(UseId use, OpId array) {
+    if (!evaluation_ || g_.phases.empty()) return {};
+    const auto resolved = ResolveEvaluationOperand(*evaluation_, g_.uses[use.value].operand);
+    const auto* input = std::get_if<ValueId>(&resolved);
+    if (!input) return {};
+    auto value = *input;
+    // Alias resolution leaves the first read of mutable phi storage in place.
+    // Discover its actual operand, so the selection proof can own that copy
+    // and its eager use without also assigning it to the literal forest.
+    if (const auto* origin = std::get_if<OpResult>(&g_.values[value.value].origin)) {
+      const auto& copy = g_.ops[origin->op.value];
+      if (!std::holds_alternative<ValueCopy>(copy.operation) || copy.use_count != 1 ||
+          !CanErasePureOp(copy)) return {};
+      const auto carried = ResolveEvaluationOperand(*evaluation_, g_.uses[copy.first_use.value].operand);
+      const auto* phi = std::get_if<ValueId>(&carried);
+      if (!phi) return {};
+      value = *phi;
+    }
+    if (!std::holds_alternative<PhiDefinition>(g_.values[value.value].origin) ||
+        !g_.values[value.value].domain.IsLanguage() || Early(ValueOperand{value}, array)) return {};
+    return value;
+  }
   void Operands(ArrayInitializationPlan& plan) {
     b_.Array(plan.nested, g_.ops.size()); b_.Array(plan.guards, g_.ops.size());
     b_.Array(guard_reads_, g_.ops.size()); b_.Array(operand_arrays_, g_.ops.size());
@@ -449,6 +476,11 @@ class Construction {
     const auto own = [&](UseId use, OpId array) {
       b_.Step(); const auto& input = g_.uses[use.value].operand;
       if (Early(input, array, &plan)) return;
+      if (const auto selected = SelectedInput(use, array)) {
+        if (plan.selection_inputs.empty()) b_.Array(plan.selection_inputs, g_.uses.size());
+        plan.selection_inputs[use.value] = selected;
+        return;
+      }
       const auto* value = std::get_if<ValueId>(&input);
       Require(value != nullptr, Error::kOperand);
       const auto canonical = Canonical(*value);
@@ -545,9 +577,9 @@ class Construction {
     std::optional<OpId> throwing;
     bool share_catch;
   };
-  void Event(OpId id, InitializationOrder& sequence, PhaseCorridors* corridors) {
-    b_.Step(); Require(effects_.after[sequence.previous.value] == id &&
-        effects_.before[id.value] == EffectPredecessor{sequence.previous}, Error::kOrder);
+  void Event(OpId id, InitializationOrder& sequence, PhaseCorridors* corridors, bool selected = false) {
+    b_.Step(); Require(selected || (effects_.after[sequence.previous.value] == id &&
+        effects_.before[id.value] == EffectPredecessor{sequence.previous}), Error::kOrder);
     if (corridors && g_.ops[id.value].exceptional == ExceptionalCompletion::kMayThrow) {
       // For a nonthrowing allocation, the common literal stage planner can
       // save one snapshot before the expression's original first event.
@@ -559,11 +591,12 @@ class Construction {
     }
     sequence.previous = id;
   }
-  void Replay(const ArrayInitialization& root, const ArrayInitializationPlan& plan,
-      PhaseCorridors* corridors) {
+  void Replay(ArrayInitialization& root, ArrayInitializationPlan& plan,
+      std::span<std::size_t> component, PhaseCorridors* corridors) {
     InitializationOrder sequence{root.allocation, {},
         g_.ops[root.allocation.value].exceptional == ExceptionalCompletion::kImpossible};
     std::size_t size = 0;
+    std::size_t nested_count = 0;
     const auto schedule = [&](OpId operation, bool ready) {
       Require(size < stack_.size(), Error::kResourceLimit);
       stack_[size++] = {operation, ready};
@@ -587,17 +620,41 @@ class Construction {
     while (size) {
       b_.Step(); const auto item = stack_[--size]; const auto id = item.operation;
       if (item.finish) {
-        Event(id, sequence, corridors);
+        bool selected = false;
+        if (!plan.selection_inputs.empty()) {
+          const auto& op = g_.ops[id.value];
+          for (std::uint32_t i = 0; i < op.use_count; ++i) {
+            b_.Step();
+            if (!plan.selection_inputs[op.first_use.value + i]) continue;
+            selected = true;
+            ++root.selected_inputs;
+          }
+        }
+        // The phase composer checks this exact gap from the selected join
+        // back to the preceding original event. All other edges still use
+        // the ordinary must-reach and catch equations here.
+        Event(id, sequence, corridors, selected);
         if (plan.guards[id.value]) Event(*plan.guards[id.value], sequence, corridors);
       } else if (arrays_[id.value]) {
         Event(id, sequence, corridors);
-        push_steps(plan.arrays[array_indices_[id.value]]);
+        const auto index = array_indices_[id.value];
+        if (!component.empty()) {
+          Require(nested_count < component.size(), Error::kCorrespondence);
+          component[nested_count++] = index;
+        }
+        push_steps(plan.arrays[index]);
       } else {
         schedule(id, true);
         const auto& op = g_.ops[id.value];
         for (std::uint32_t n = op.use_count; n-- > 0;) {
           b_.Step(); const UseId input{op.first_use.value + n}; if (!Receiver(input)) push(input);
         }
+      }
+    }
+    if (root.selected_inputs) {
+      root.composed = true;
+      for (const auto index : component.first(nested_count)) {
+        b_.Step(); plan.arrays[index].composed = true;
       }
     }
   }

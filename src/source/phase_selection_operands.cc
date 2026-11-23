@@ -316,6 +316,11 @@ class OperandSelections {
     if (!consumer) return {};
     const auto& operation = graph_.ops[consumer->value];
     if (ChainedTest(region, *consumer, &use)) return OperandSelection{index, *consumer, input, transport, saved};
+    // The private spread has no ordinary expression shape. Its proof names
+    // the actual source UseId, and the same selection interval owns the value
+    // whether the consumer is a spread, an own write or a nested eager RHS.
+    if (SelectedArrayInput(plan_, input) == region.merged && IsArrayInitialization(plan_, *consumer))
+      return OperandSelection{index, *consumer, input, transport};
     const auto shape = DescribeEvaluation(operation.operation);
     if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan_, *consumer, use.role) ||
         use.role == OperandRole::kReceiver || PredicateSnapshot(graph_, operation, use.operand)) {
@@ -675,7 +680,9 @@ class OperandSelections {
     // executable incoming-copy RHS, whose original availability, effects and
     // exceptional staging were proved at its original edge.
     if (consumer_kind != EvaluationKind::kRoot && consumer_kind != EvaluationKind::kInline &&
-        consumer_kind != EvaluationKind::kPhiInput) return {};
+        consumer_kind != EvaluationKind::kPhiInput &&
+        !((consumer_kind == EvaluationKind::kInitializer || consumer_kind == EvaluationKind::kNestedLiteral) &&
+          SelectedArrayInput(plan_, input) == region.merged)) return {};
     std::variant<OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner = consumer;
     std::size_t prefix_count = 0;
     if (operation) {

@@ -234,8 +234,8 @@ class Composition {
       // below is unchanged: this span includes every conditional arm, Commit
       // and exception, independently rederived by IndexLiteralReferences.
       auto thrower = atom->thrower;
-      if (atom->linear_events) {
-        const auto interval = LinearLiteral(consumer, *atom);
+      if (atom->ordered_events) {
+        const auto interval = LiteralSpan(consumer, *atom);
         if (!interval) return fail();
         thrower = *interval;
       }
@@ -555,6 +555,16 @@ class Composition {
   std::optional<OpId> LiteralOwner(OpId id) const {
     return id.value < literal_members_.size() ? literal_members_[id.value] : std::nullopt;
   }
+  void VerifyArraySpans() {
+    if (!HasArraySelections(plan_)) return;
+    for (const auto& array : ArrayInitializations(plan_)->arrays) {
+      budget_.Step(); if (!array.selected_inputs) continue;
+      const auto* view = LiteralAtom(array.allocation);
+      Require(view && view->ordered_events && view->selected_inputs == array.selected_inputs);
+      if (!valid_[array.allocation.value])
+        Require(LiteralSpan(array.allocation, *view).has_value());
+    }
+  }
   OpEvaluation Proposed(OpId producer) const { return Placement(producer); }
   void Load(std::span<const ResultSavedOperand> operands) {
     Require(snapshot_reads_.has_value());
@@ -706,15 +716,28 @@ class Composition {
                ? &*literal_atoms_[id.value]
                : nullptr;
   }
-  std::optional<std::optional<OpId>> LinearLiteral(OpId allocation, const LiteralReferenceView& atom) {
+  std::optional<std::optional<OpId>> LiteralSpan(OpId allocation, const LiteralReferenceView& atom) {
     const auto& last = graph_.ops[atom.last.value];
     auto stop = Next({last.block, last.order + 1});
     if (stop.kind != Stop::Kind::kEvent || stop.op != atom.last) return {};
     std::optional<OpId> thrower;
+    auto selections = atom.selected_inputs;
     // Ownership and event count come from the literal's original forest.
-    // Next independently excludes interleaved effects, copies and joins.
-    for (auto remaining = *atom.linear_events; remaining; --remaining) {
+    // Walk the original path across only the joins attached to its operands.
+    for (auto remaining = *atom.ordered_events; remaining; --remaining) {
       budget_.Step();
+      while (stop.kind == Stop::Kind::kJoin) {
+        budget_.Step(); if (!selections) return {};
+        const auto& region = regions_[stop.region];
+        const auto* selected = FindPhaseSelectionOperand(graph_, plan_, region.branch);
+        if (!selected || !selected->input || SelectedArrayInput(plan_, *selected->input) != region.merged ||
+            LiteralOwner(selected->Consumer()) != allocation) return {};
+        const auto* span = SelectionSpan(stop.region);
+        if (!span || (span->thrower && thrower && !corridors_.SameCatch(*span->thrower, *thrower))) return {};
+        if (span->thrower) thrower = span->thrower;
+        --selections;
+        stop = Next(span->begin);
+      }
       if (stop.kind != Stop::Kind::kEvent || literal_members_[stop.op.value] != allocation) return {};
       const auto event = stop.op;
       if (EvaluationMayThrow(graph_, plan_, event)) {
@@ -722,7 +745,7 @@ class Composition {
         thrower = event;
       }
       if (event == allocation) {
-        if (remaining == 1) return std::optional<std::optional<OpId>>{std::in_place, thrower};
+        if (remaining == 1 && !selections) return std::optional<std::optional<OpId>>{std::in_place, thrower};
         return {};
       }
       stop = Next(stop.after);
@@ -829,7 +852,7 @@ class Composition {
          (snapshot_reads_ && placement.kind == EvaluationKind::kPredicateSnapshot)) && placement.consumer == use)
       return {std::nullopt, producer};
     if (const auto* atom = LiteralAtom(producer);
-        atom && atom->consumer == consumer && atom->input == use &&
+        atom && atom->input == use &&
         placement.kind == EvaluationKind::kRoot && build)
       return {std::nullopt, producer, true};
     if (build && Eligible(producer, consumer, use)) return {std::nullopt, producer, true};
@@ -1265,6 +1288,10 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     for (const auto& selected : plan.phase_selections) {
       budget.Step(); Require(!selected.composed_join);
     }
+    if (HasArraySelections(plan)) {
+      Composition proof(graph, plan, budget, false, true);
+      proof.VerifyArraySpans(); proof.Account();
+    }
     return VerifyResultSavedEvaluation(graph, plan, budget);
   }
   Require(plan.flow == EvaluationFlow::kPhased);
@@ -1298,6 +1325,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     }
   }
   Require(replay == plan.phase_reference_replays.end());
+  proof.VerifyArraySpans();
   proof.MaskLiteralMembers(mask);
   proof.Account();
   if (!plan.checked_compositions.empty()) {

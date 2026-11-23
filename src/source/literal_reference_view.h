@@ -6,12 +6,13 @@ namespace abcd::source {
 // A verified literal remains an ordered, potentially throwing forest. This view is
 // a separate composition boundary; ordinary allocation exclusion still holds.
 struct LiteralReferenceView {
-  analysis::OpId last, consumer;
-  analysis::UseId input;
+  analysis::OpId last;
+  std::optional<analysis::UseId> input;
   std::optional<analysis::OpId> thrower;
-  // A linear LiteralPlan expression has this many original ordered events.
-  // The composer must independently match all of them to its path.
-  std::optional<std::size_t> linear_events;
+  // Original ordered events outside separately proved selection regions.
+  // The composer must independently match each to the interval.
+  std::optional<std::size_t> ordered_events;
+  std::uint32_t selected_inputs = 0;
   bool operator==(const LiteralReferenceView&) const = default;
 };
 enum class LiteralReferenceDomain { kMemberCalls, kEagerArguments, kNativeExpressions };

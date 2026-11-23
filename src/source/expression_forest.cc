@@ -23,6 +23,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 
 namespace abcd::source {
@@ -324,7 +325,9 @@ class ForestBuilder {
       else
         forest_.origins.emplace_back(OriginalSite{origin.site, origin.pc, origin.original});
     }
-    NestedTrees();
+    std::vector<DeferredNested> deferred;
+    NestedTrees(deferred);
+    auto deferred_at = deferred.begin();
     // Dependency-free expressions may precede their consumers in execution
     // while following them in the storage array. Build the verified owned
     // leaves once from their original constants/origins, without replaying an
@@ -352,6 +355,9 @@ class ForestBuilder {
     for (const auto operation : sequence.operations) {
       Step(); const auto i = operation.value;
       if (!logical_joins.empty() && logical_joins[i]) LogicalTree(logicals_[*logical_joins[i]]);
+      while (deferred_at != deferred.end() && deferred_at->after == operation) {
+        Step(); LowerNested(deferred_at++->operation);
+      }
       if (partial && (!last_consumer || *last_consumer < i))
         boundary = {i, forest_.expressions.size(), forest_.arguments.size(),
                     forest_.origins.size(), forest_.origin_parts.size()};
@@ -442,6 +448,14 @@ class ForestBuilder {
           for(const auto& port:update->ports){Step();forest_.operations[port.operation.value]=node;if(port.operation.value!=i)Combine(node,{graph_.ops[port.operation.value].origin.value});}
           return;
         }
+        if (HasArraySelections(evaluation_)) {
+          const auto* arrays = ArrayInitializations(evaluation_);
+          if (const auto owner = arrays->owners[i]; owner && !arrays->nested[owner->value]) {
+            const auto* array = ArrayLiteralFor(evaluation_, *owner);
+            if (array && array->composed && arrays->steps[array->first + array->count - 1].operation == operation)
+              LowerNested(*owner);
+          }
+        }
         if (evaluation_.operations[i].kind == EvaluationKind::kInitializer ||
             evaluation_.operations[i].kind == EvaluationKind::kNestedLiteral) return;
         if (evaluation_.operations[i].kind == EvaluationKind::kConcurrentNotification || evaluation_.operations[i].kind == EvaluationKind::kEnvironment ||
@@ -453,7 +467,8 @@ class ForestBuilder {
           Admit(tpl_budget.Bytes(),1);Step(tpl_budget.Work());forest_.operations[i]=Add(TemplateObjectExpr{std::move(quasis)},origin);return;
         }
         if (const auto* array = ArrayLiteralFor(evaluation_, {static_cast<std::uint32_t>(i)})) {
-          forest_.operations[i] = Array(*array, origin); return;
+          if (!array->composed) forest_.operations[i] = Array(*array, origin);
+          return;
         }
         if (GuardedInput(evaluation_, {static_cast<std::uint32_t>(i)})) {
           CheckedLoad({static_cast<std::uint32_t>(i)}, origin);
@@ -571,6 +586,7 @@ class ForestBuilder {
         break;
       }
     }
+    Require(deferred_at == deferred.end(), Error::kOwnership);
     Require(built_functions_ == evaluation_.functions.size(), Error::kOwnership);
     Require(next_module_ == evaluation_.modules.size(), Error::kOwnership);
     for (const auto& region : logicals_) {
@@ -850,7 +866,8 @@ class ForestBuilder {
     forest_.operations[i] = Add(ClassExpr{*definition, absent ? std::nullopt :
         std::optional{Operand(graph_.uses[op.first_use.value].operand, origin)}, keys}, origin);
   }
-  void NestedTrees() {
+  struct DeferredNested { analysis::OpId after, operation; std::size_t order; };
+  void NestedTrees(std::vector<DeferredNested>& deferred) {
     if (!evaluation_.literals || (evaluation_.literals->nested.empty() && !ArrayInitializations(evaluation_))) return;
     // Each checked nested value has one syntax consumer. Redirect own-write
     // consumers to their allocation, then use Kahn's worklist over these
@@ -861,10 +878,15 @@ class ForestBuilder {
     std::vector<std::optional<analysis::OpId>> parents;
     std::vector<std::size_t> pending;
     std::vector<analysis::OpId> ready;
+    std::vector<std::optional<analysis::OpId>> after;
     Reserve(parents, graph_.ops.size()); parents.resize(graph_.ops.size());
     Reserve(pending, graph_.ops.size()); pending.resize(graph_.ops.size());
     Step(graph_.ops.size()); Step(graph_.ops.size());
     Reserve(ready, graph_.ops.size());
+    if (HasArraySelections(evaluation_)) {
+      Reserve(after, graph_.ops.size()); after.resize(graph_.ops.size());
+      Step(graph_.ops.size());
+    }
     std::size_t count = 0;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       Step(); if (evaluation_.operations[i].kind != EvaluationKind::kNestedLiteral) continue;
@@ -896,31 +918,57 @@ class ForestBuilder {
     }
     for (std::size_t at = 0; at < ready.size(); ++at) {
       Step(); const auto id = ready[at]; const auto i = id.value;
-      const auto& op = graph_.ops[i]; const TreeOriginId origin{op.origin.value};
-      Require(!forest_.operations[i], Error::kOwnership);
-      if (GuardedInput(evaluation_, id)) CheckedLoad(id, origin);
-      else if (const auto* array = ArrayLiteralFor(evaluation_, id)) forest_.operations[i] = Array(*array, origin);
-      else if (objects_[i]) forest_.operations[i] = Object(evaluation_.literals->objects[*objects_[i]], origin);
-      else if (!std::holds_alternative<NoCall>(forest_.calls.operations[i]))
-        forest_.operations[i] = Call(op, forest_.calls.operations[i], origin);
-      else if (std::holds_alternative<analysis::ValueObjectRest>(op.operation)) forest_.operations[i]=Rest(op,origin);
-      else if (std::holds_alternative<analysis::ValueModuleRead>(op.operation)) Module(i, op, origin);
-      else if (std::holds_alternative<analysis::ValueClassCreation>(op.operation)) Class(i, op, origin);
-      else {
-        std::array<ExprId, kFixedExpressionOperands> operands{};
-        Require(op.use_count <= operands.size(), Error::kUnsupportedOperation);
-        for (std::uint32_t j = 0; j < op.use_count; ++j) {
-          Step(); operands[j] = Use(analysis::UseId{op.first_use.value + j}, origin);
+      if (!after.empty()) {
+        const auto* arrays = ArrayInitializations(evaluation_);
+        if (const auto* array = ArrayLiteralFor(evaluation_, id); array && array->composed) {
+          const auto last = arrays->steps[array->first + array->count - 1].operation;
+          after[i] = std::max(after[i], std::optional{last});
         }
-        forest_.operations[i] = Lower(id, op, operands, origin, constants_.operations[i]);
+        const auto& op = graph_.ops[i];
+        for (std::uint32_t j = 0; j < op.use_count; ++j) {
+          Step();
+          if (SelectedArrayInput(evaluation_, {op.first_use.value + j}))
+            after[i] = std::max(after[i], std::optional{id});
+        }
       }
+      if (!after.empty() && after[i]) {
+        if (deferred.empty()) Reserve(deferred, count);
+        deferred.push_back({*after[i], id, at});
+      } else LowerNested(id);
       if (parents[i]) {
         const auto parent = *parents[i];
+        if (!after.empty()) after[parent.value] = std::max(after[parent.value], after[i]);
         Require(pending[parent.value] != 0, Error::kOwnership);
         if (--pending[parent.value] == 0) ready.push_back(parent);
       }
     }
     Require(ready.size() == count, Error::kOwnership);
+    // Construct syntax after its phi joins and nested values are ready. This
+    // ordering never changes the original source execution owner or catch.
+    std::sort(deferred.begin(), deferred.end(), [&](const auto& left, const auto& right) {
+      Step(); return std::tie(left.after, left.order) < std::tie(right.after, right.order);
+    });
+  }
+  void LowerNested(analysis::OpId id) {
+    const auto i = id.value;
+    const auto& op = graph_.ops[i]; const TreeOriginId origin{op.origin.value};
+    Require(!forest_.operations[i], Error::kOwnership);
+    if (GuardedInput(evaluation_, id)) CheckedLoad(id, origin);
+    else if (const auto* array = ArrayLiteralFor(evaluation_, id)) forest_.operations[i] = Array(*array, origin);
+    else if (objects_[i]) forest_.operations[i] = Object(evaluation_.literals->objects[*objects_[i]], origin);
+    else if (!std::holds_alternative<NoCall>(forest_.calls.operations[i]))
+      forest_.operations[i] = Call(op, forest_.calls.operations[i], origin);
+    else if (std::holds_alternative<analysis::ValueObjectRest>(op.operation)) forest_.operations[i]=Rest(op,origin);
+    else if (std::holds_alternative<analysis::ValueModuleRead>(op.operation)) Module(i, op, origin);
+    else if (std::holds_alternative<analysis::ValueClassCreation>(op.operation)) Class(i, op, origin);
+    else {
+      std::array<ExprId, kFixedExpressionOperands> operands{};
+      Require(op.use_count <= operands.size(), Error::kUnsupportedOperation);
+      for (std::uint32_t j = 0; j < op.use_count; ++j) {
+        Step(); operands[j] = Use(analysis::UseId{op.first_use.value + j}, origin);
+      }
+      forest_.operations[i] = Lower(id, op, operands, origin, constants_.operations[i]);
+    }
   }
   void CheckedLoad(analysis::OpId read, TreeOriginId origin) {
     const auto guard = *GuardedPeer(evaluation_, read);
