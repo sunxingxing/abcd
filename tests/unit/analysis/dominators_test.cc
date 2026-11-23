@@ -16,7 +16,8 @@ void Edge(NormalFlow& graph, std::uint32_t from, std::uint32_t to) {
                                                FlowEdgeKind::kTaken};
 }
 std::vector<bool> Reach(const NormalFlow& graph, std::uint32_t entry,
-                        std::optional<std::uint32_t> removed = {}) {
+                        std::optional<std::uint32_t> removed = {},
+                        std::optional<DominatorEdge> removed_edge = {}) {
   std::vector<bool> seen(graph.blocks.size());
   std::vector<std::uint32_t> pending;
   if (entry != removed) {
@@ -27,7 +28,8 @@ std::vector<bool> Reach(const NormalFlow& graph, std::uint32_t entry,
     const auto node = pending.back();
     pending.pop_back();
     const auto& block = graph.blocks[node];
-    for (std::size_t i = 0; i < block.successor_count; ++i) {
+    for (std::uint32_t i = 0; i < block.successor_count; ++i) {
+      if (removed_edge == DominatorEdge{{node}, i}) continue;
       const auto target = block.successors[i].target.value;
       if (!seen[target] && target != removed) {
         seen[target] = true;
@@ -46,6 +48,7 @@ void CompareOracle(const NormalFlow& graph, std::uint32_t entry) {
     offsets.push_back(static_cast<std::uint32_t>(successors.size()));
   }
   const auto direct=std::get<DominatorTree>(BuildDominators({offsets,successors},{entry}));
+  const auto edges=std::get<EdgeDominance>(BuildEdgeDominance({offsets,successors},direct,{entry}));
   const auto reachable = Reach(graph, entry);
   const auto count = graph.blocks.size();
   std::vector<std::vector<bool>> dominates(count, std::vector<bool>(count));
@@ -68,6 +71,16 @@ void CompareOracle(const NormalFlow& graph, std::uint32_t entry) {
     }
     Check(tree.nodes[b].parent == expected);
     Check(direct.nodes[b].parent==expected);
+  }
+  for (std::uint32_t from = 0; from < count; ++from) {
+    const auto& block = graph.blocks[from];
+    for (std::uint32_t e = 0; e < block.successor_count; ++e) {
+      const DominatorEdge edge{{from}, e};
+      const auto without = Reach(graph, entry, {}, edge);
+      for (std::uint32_t b = 0; b < count; ++b)
+        Check(edges.Dominates(direct, edge, block.successors[e].target, {b}) ==
+              (reachable[b] && !without[b]));
+    }
   }
 }
 }  // namespace
@@ -105,6 +118,24 @@ int main() {
       Edge(graph, i, i / 2);
     }
     const auto tree = std::get<DominatorTree>(BuildNormalDominators(graph));
+    std::vector<std::uint32_t> offsets{0};
+    std::vector<BlockId> successors;
+    for (const auto& block : graph.blocks) {
+      for (std::size_t e = 0; e < block.successor_count; ++e)
+        successors.push_back(block.successors[e].target);
+      offsets.push_back(static_cast<std::uint32_t>(successors.size()));
+    }
+    const DominatorAdjacency adjacency{offsets, successors};
+    const auto edges = std::get<EdgeDominance>(BuildEdgeDominance(adjacency, tree));
+    Check(edges.work == 3ULL * count + successors.size());
+    Check(std::holds_alternative<EdgeDominance>(BuildEdgeDominance(
+        adjacency, tree, {}, {edges.allocated_bytes, edges.work})));
+    Check(std::get<DominatorError>(BuildEdgeDominance(
+        adjacency, tree, {}, {edges.allocated_bytes, edges.work - 1})) ==
+          DominatorError::kWorkLimit);
+    Check(std::get<DominatorError>(BuildEdgeDominance(
+        adjacency, tree, {}, {edges.allocated_bytes - 1, edges.work})) ==
+          DominatorError::kResourceLimit);
     Check(tree.work.edge_visits <= 10ULL * count);
     Check(tree.work.eval_steps <= 64ULL * count);
     for (std::uint32_t i = 1; i < count; ++i) {

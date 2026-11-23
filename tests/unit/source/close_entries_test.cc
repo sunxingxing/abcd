@@ -15,7 +15,7 @@ ExceptionNodeId Node(const ExceptionFlow& flow, unsigned pc, ExceptionPhase phas
     if(flow.nodes[n].phase==phase && flow.instructions[flow.nodes[n].instruction.value].pc.value==pc) return {n};
   Check(false);return {};
 }
-enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone,kCopyState,kObserveCopiedState };
+enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone,kCopyState,kObserveCopiedState,kBackedgeGuard };
 void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,bool nested=false,unsigned register_shift=0,unsigned copies=0) {
   auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file,file.header.profile,*method.code));
   const bool copy_state=mutation==Mutation::kCopyState || mutation==Mutation::kObserveCopiedState;
@@ -80,6 +80,14 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     body.instructions.insert(pos,inserted.begin(),inserted.end());
   }
   if(mutation!=Mutation::kNone)for(auto& i:body.instructions) {
+    if(mutation==Mutation::kBackedgeGuard && i.offset.value==92) {
+      // The header dominates the read even on paths that never traverse this
+      // backedge. The guard is identifiable; the changed continuation must
+      // still fail the separate pending-break proof.
+      i.branch_target=abc::CodeOffset{37};
+      i.decoded.branch_delta=std::int64_t(i.branch_target->value)-i.offset.value;
+      i.decoded.operands[0].raw_bits=static_cast<std::uint8_t>(*i.decoded.branch_delta);
+    }
     if(mutation==Mutation::kRegisters)for(auto& operand:i.decoded.operands)
       if(operand.kind==abc::OperandKind::kRegister) {
         if(operand.raw_bits==7)operand.raw_bits=15;else if(operand.raw_bits==15)operand.raw_bits=7;
@@ -134,6 +142,10 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
       case Mutation::kReceiver:Check(kind==CloseEntryError::kAcquisition);break;
       case Mutation::kInvertedDone:Check(kind==CloseEntryError::kExternalEntry);break;
       case Mutation::kCycleExit:Check(kind==CloseEntryError::kContinuation);break;
+      case Mutation::kBackedgeGuard:
+        Check(kind==CloseEntryError::kContinuation);
+        Check(std::get<CloseEntryFailure>(result).node==Node(flow,39+padding,ExceptionPhase::kBefore));
+        break;
       case Mutation::kNone:case Mutation::kRegisters:case Mutation::kSplitDone:case Mutation::kCopyDone:
       case Mutation::kCopyState:Check(false);break;
     }
@@ -307,8 +319,11 @@ int main(int argc,char** argv) {
     for(unsigned n:{1,2,200,201,400,800})Method({*file,header,index},method,0,Mutation::kCopyState,false,1,n);
     Method({*file,header,index},method,0,Mutation::kObserveCopiedState,false,1,2);
     for(auto mutation:{Mutation::kInitiallyClosed,Mutation::kReset,Mutation::kReceiver,Mutation::kInvertedDone,Mutation::kCycleExit})Method({*file,header,index},method,0,mutation);
-    if(method.offset.value==423) for(unsigned n:{1,200,201,400,800})
-      Method({*file,header,index},method,0,Mutation::kCopyDone,false,1,n);
+    if(method.offset.value==423) {
+      for(unsigned n:{1,200,201,400,800})
+        Method({*file,header,index},method,0,Mutation::kCopyDone,false,1,n);
+      for(unsigned n:{0,200,201}) Method({*file,header,index},method,n,Mutation::kBackedgeGuard,false,1);
+    }
     if(method.offset.value==451) for(unsigned n:{200,201,400,800}) Method({*file,header,index},method,n);
   }
   Check(tested==2);

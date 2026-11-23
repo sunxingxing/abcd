@@ -149,6 +149,10 @@ class Derivation {
   }
   const SemanticInstruction& Instruction(ExceptionNodeId n) const {return in_.flow.instructions[Node(n).instruction.value];}
   bool Dominates(ExceptionNodeId a,ExceptionNodeId b) const {return dom_.Dominates({a.value},{b.value});}
+  bool EdgeDominates(ExceptionNodeId source,std::uint8_t successor,ExceptionNodeId site) const {
+    const auto target=Node(source).successors[successor].target;
+    return edge_dom_.Dominates(dom_,{{source.value},successor},{target.value},{site.value});
+  }
   std::optional<SsaValueId> Write(ExceptionNodeId n) const {return writes_[n.value];}
   std::span<const SsaRead> Reads(ExceptionNodeId n) const {
     return in_.ssa.AllReads().subspan(read_offsets_[n.value],read_offsets_[n.value+1]-read_offsets_[n.value]);
@@ -223,6 +227,14 @@ class Derivation {
     dom_=std::get<DominatorTree>(std::move(result));
     q_.memory.Observe(dom_.work.allocated_bytes);q_.memory.Retain(dom_.work.allocated_bytes);
     q_.Step(dom_.work.steps+dom_.work.edge_visits+dom_.work.eval_steps);
+    auto indexed=BuildEdgeDominance({offsets,edges},dom_,{0},{q_.Remaining().bytes,q_.left});
+    if(const auto* e=std::get_if<DominatorError>(&indexed))
+      q_.Require(false,*e==DominatorError::kResourceLimit?CloseEntryError::kResourceLimit:
+          *e==DominatorError::kWorkLimit?CloseEntryError::kWorkLimit:CloseEntryError::kInput);
+    edge_dom_=std::get<EdgeDominance>(std::move(indexed));
+    q_.memory.Observe(edge_dom_.allocated_bytes);
+    q_.memory.Retain(edge_dom_.entry_edges.capacity()*sizeof(edge_dom_.entry_edges[0]));
+    q_.Step(edge_dom_.work);
   }
   void Loops() {
     // Normal control and exception entry are distinct. Catch roots have their
@@ -391,7 +403,7 @@ class Derivation {
             std::optional<ExceptionNodeId> bypass;
             unsigned controlling=0;
             for(std::uint8_t e=0;e<b.successor_count;++e) {
-              if(Dominates(b.successors[e].target,id))++controlling;
+              if(EdgeDominates(branch,e,id))++controlling;
               else bypass=b.successors[e].target;
             }
             const auto& predicate=std::get<BranchOperation>(Instruction(branch).operation);
@@ -643,7 +655,7 @@ class Derivation {
                 unsigned controlled=0;std::optional<ExceptionNodeId> bypass;
                 bool taken=false;
                 for(std::uint8_t e=0;e<n.successor_count;++e) {
-                  q_.Step();if(Dominates(n.successors[e].target,write))++controlled;
+                  q_.Step();if(EdgeDominates(branch,e,write))++controlled;
                   else {bypass=n.successors[e].target;taken=n.successors[e].kind==ExceptionArcKind::kTaken;}
                 }
                 if(controlled==1 && bypass && truth && truth->first!=truth->second && truth->second==taken && deps_[input->value].first) {
@@ -681,7 +693,7 @@ class Derivation {
       if(!d.storage || !d.first || !truth || truth->first==truth->second)return {};
       unsigned controlled=0;std::optional<ExceptionNodeId> bypass;bool taken=false;
       for(std::uint8_t e=0;e<n.successor_count;++e) {
-        q_.Step();if(Dominates(n.successors[e].target,read))++controlled;
+        q_.Step();if(EdgeDominates(branch,e,read))++controlled;
         else {bypass=n.successors[e].target;taken=n.successors[e].kind==ExceptionArcKind::kTaken;}
       }
       if(controlled!=1 || !bypass || truth->second!=taken)return {};
@@ -700,7 +712,7 @@ class Derivation {
     const auto& branch=Node(guard.predicate);
     for(std::uint8_t i=0;i<branch.successor_count;++i) {
       q_.Step();const auto target=branch.successors[i].target;
-      if(target!=guard.bypass && Dominates(target,*literal))return literal;
+      if(target!=guard.bypass && EdgeDominates(guard.predicate,i,*literal))return literal;
     }
     return {};
   }
@@ -1207,7 +1219,7 @@ class Derivation {
   }
   const abc::MethodBody& body_;abc::ProfileId profile_;const ValueProgram& g_;
   const PhasedValueInput& in_;const ExceptionPlan& regions_;const IteratorKeys& keys_;const IteratorProtocolScan& scan_;
-  mutable Quota q_;ValueIdentities identities_;DominatorTree dom_;LoopForest loops_;
+  mutable Quota q_;ValueIdentities identities_;DominatorTree dom_;EdgeDominance edge_dom_;LoopForest loops_;
   std::pmr::vector<std::optional<ExceptionNodeId>> before_,commit_,catch_;
   std::pmr::vector<std::optional<SsaValueId>> copy_;
   std::pmr::vector<Dependency> deps_;std::pmr::vector<std::uint8_t> ready_;

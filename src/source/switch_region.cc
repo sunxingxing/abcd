@@ -24,7 +24,8 @@ struct View {
   std::vector<ControlLink> arcs;
   ControlLoopLayout loops;
 };
-DominatorTree Dominators(const ValueProgram& g, bool reverse, ControlQuota& q) {
+DominatorTree Dominators(const ValueProgram& g, bool reverse, ControlQuota& q,
+                         EdgeDominance* edge_dom = nullptr) {
   const auto n = static_cast<std::uint32_t>(g.blocks.size());
   std::vector<std::uint32_t> first, cursor;
   std::vector<BlockId> links;
@@ -57,7 +58,8 @@ DominatorTree Dominators(const ValueProgram& g, bool reverse, ControlQuota& q) {
       q.Work();
       if (!g.blocks[b].edge_count) links[cursor[n]++] = {b};
     }
-  auto r = BuildDominators({first, links}, {reverse ? n : 0},
+  const BlockId entry{reverse ? n : 0};
+  auto r = BuildDominators({first, links}, entry,
                            {q.Remaining().bytes, q.RemainingWork()});
   if (const auto* e = std::get_if<DominatorError>(&r)) {
     if (*e == DominatorError::kWorkLimit) throw Error::kWorkLimit;
@@ -67,43 +69,18 @@ DominatorTree Dominators(const ValueProgram& g, bool reverse, ControlQuota& q) {
   auto tree = std::get<DominatorTree>(std::move(r));
   q.Work(tree.work.steps);
   q.Admit(tree.work.allocated_bytes, 1);
-  return tree;
-}
-DominatorTree EdgeDominators(const ValueProgram& g, ControlQuota& q) {
-  Require(g.blocks.size() <=
-          std::numeric_limits<std::uint32_t>::max() - g.edges.size());
-  const auto n = static_cast<std::uint32_t>(g.blocks.size()),
-             size = static_cast<std::uint32_t>(n + g.edges.size());
-  std::vector<std::uint32_t> first, cursor;
-  std::vector<BlockId> links;
-  q.Size(first, static_cast<std::size_t>(size) + 1);
-  q.Size(cursor, size);
-  q.Size(links, 2 * g.edges.size());
-  for (std::uint32_t e = 0; e < g.edges.size(); ++e) {
-    q.Work();
-    ++first[g.edges[e].source.value + 1];
-    ++first[n + e + 1];
+  if (edge_dom) {
+    auto edges = BuildEdgeDominance({first, links}, tree, entry,
+                                    {q.Remaining().bytes, q.RemainingWork()});
+    if (const auto* e = std::get_if<DominatorError>(&edges)) {
+      if (*e == DominatorError::kWorkLimit) throw Error::kWorkLimit;
+      if (*e == DominatorError::kResourceLimit) throw Error::kResourceLimit;
+      throw Error::kInvalidGraph;
+    }
+    *edge_dom = std::get<EdgeDominance>(std::move(edges));
+    q.Work(edge_dom->work);
+    q.Admit(edge_dom->allocated_bytes, 1);
   }
-  for (std::uint32_t b = 0; b < size; ++b) {
-    q.Work();
-    first[b + 1] += first[b];
-    cursor[b] = first[b];
-  }
-  for (std::uint32_t e = 0; e < g.edges.size(); ++e) {
-    q.Work();
-    links[cursor[g.edges[e].source.value]++] = {n + e};
-    links[cursor[n + e]++] = {g.edges[e].target.value};
-  }
-  auto result = BuildDominators({first, links}, {0},
-                                {q.Remaining().bytes, q.RemainingWork()});
-  if (const auto* e = std::get_if<DominatorError>(&result)) {
-    if (*e == DominatorError::kWorkLimit) throw Error::kWorkLimit;
-    if (*e == DominatorError::kResourceLimit) throw Error::kResourceLimit;
-    throw Error::kInvalidGraph;
-  }
-  auto tree = std::get<DominatorTree>(std::move(result));
-  q.Work(tree.work.steps);
-  q.Admit(tree.work.allocated_bytes, 1);
   return tree;
 }
 bool Inert(const ValueProgram& g, std::uint32_t b, ControlQuota& q) {
@@ -138,8 +115,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
     if (auto* p = std::get_if<ValueId>(&v)) *p = identity.canonical[p->value];
     return v;
   };
-  auto dom = Dominators(g, false, q), post = Dominators(g, true, q);
-  auto edge_dom = EdgeDominators(g, q);
+  EdgeDominance edge_dom;
+  auto dom = Dominators(g, false, q, &edge_dom), post = Dominators(g, true, q);
+  const auto edge_dominates = [&](EdgeId id, BlockId descendant) {
+    const auto& edge = g.edges[id.value];
+    const auto& source = g.blocks[edge.source.value];
+    return edge_dom.Dominates(dom, {{edge.source.value}, id.value - source.first_edge.value},
+                              {edge.target.value}, descendant);
+  };
   auto loop_result = BuildLoopForest(g, q.Remaining());
   if (const auto* e = std::get_if<LoopError>(&loop_result)) {
     if (*e == LoopError::kWorkLimit) throw Error::kWorkLimit;
@@ -262,7 +245,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       q.Work();
       const auto next = ends[g.edges[tests[b]->miss.value].target.value];
       if (next && same(*tests[b], *tests[*next]) &&
-          edge_dom.Dominates({n + tests[b]->miss.value}, {*next})) {
+          edge_dominates(tests[b]->miss, {*next})) {
         if (parents[*next])
           parents[*next] = n;
         else
@@ -275,7 +258,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       q.Work();
       const auto next = ends[g.edges[tests[b]->miss.value].target.value];
       if (next && same(*tests[b], *tests[*next]) &&
-          edge_dom.Dominates({n + tests[b]->miss.value}, {*next}))
+          edge_dominates(tests[b]->miss, {*next}))
         roots[root_count++] = b;
     }
   std::sort(roots.begin(), roots.begin() + root_count, [&](auto a, auto b) {
@@ -327,7 +310,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
         const auto next_test =
             ends[g.edges[tests[test]->miss.value].target.value];
         if (!next_test || !same(*tests[test], *tests[*next_test]) ||
-            !edge_dom.Dominates({n + tests[test]->miss.value}, {*next_test}))
+            !edge_dominates(tests[test]->miss, {*next_test}))
           break;
         test = *next_test;
       }
@@ -354,7 +337,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed,
       auto miss = g.edges[t.miss.value].target.value;
       const auto candidate = ends[miss];
       if (!candidate || !same(t, *tests[*candidate]) ||
-          !edge_dom.Dominates({n + t.miss.value}, {*candidate}) ||
+          !edge_dominates(t.miss, {*candidate}) ||
           (!std::get_if<ValueId>(&tests[*candidate]->operands[0]) ||
            std::get<ValueId>(tests[*candidate]->operands[0]) != *disc) &&
               (!std::get_if<ValueId>(&tests[*candidate]->operands[1]) ||

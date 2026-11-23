@@ -54,5 +54,26 @@ struct DominatorAdjacency {
 };
 [[nodiscard]] DominatorResult BuildDominators(
     DominatorAdjacency graph,BlockId entry = {},DominatorBudget budget = {});
+
+struct DominatorEdge {
+  BlockId source;
+  std::uint32_t successor;
+  auto operator<=>(const DominatorEdge&) const = default;
+};
+struct EdgeDominance {
+  std::vector<std::optional<DominatorEdge>> entry_edges;
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
+  [[nodiscard]] bool Dominates(const DominatorTree& tree, DominatorEdge edge,
+                               BlockId target, BlockId descendant) const;
+};
+// Index original successor ordinals, including parallel edges, against the
+// dominator tree of the same unchanged graph and entry. O(B+E) construction,
+// O(B) storage, O(1) query. Include exceptional arcs in the input when they
+// can bypass an edge. This proves dominance, not control dependence or the
+// freshness of a fact across a cycle.
+[[nodiscard]] std::variant<EdgeDominance, DominatorError> BuildEdgeDominance(
+    DominatorAdjacency graph, const DominatorTree& tree, BlockId entry = {},
+    DominatorBudget budget = {});
 }  // namespace abcd::analysis
 #endif
