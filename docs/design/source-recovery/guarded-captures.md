@@ -114,6 +114,12 @@ load/guard 这一对。子函数原有的 Language 前提和 guard 消除（`Ini
 成功位置、作用域和激活次数。循环和非循环输入使用同一次区域归并，
 查询按 cell 索引完成。
 
+**分阶段输入的合流操作数（2026-11-23）**。混合 phi 的每个输入只在自己的来边
+读取。共用 guard 证明要求成功 Commit 支配该边的起点，普通来边和成功后的
+异常来边应用同一条件。其他前驱可以绕过 guard 或携带其他值。guard 自身的
+失败边不能使用未经检查的值；恒等传递仍沿用已有的下游使用检查。证明复用
+已有的支配索引，每个输入只查询一次，声明位置和 catch 暂存仍由源码独立校验。
+
 **传递与发射**：
 - `CaptureBinding.deferred` 记录 store。
 - `CaptureCells.deferred` 把它解析为父函数的 `CellId` 和 live store `OpId`，由

@@ -1,5 +1,7 @@
 #ifndef ABCD_TEST_GUARDED_FIXTURE_H_
 #define ABCD_TEST_GUARDED_FIXTURE_H_
+#include <utility>
+
 #include "../../../src/analysis/guarded_reads.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "abcd/analysis/exception_captures.h"
@@ -8,6 +10,21 @@ namespace abcd::test {
 using namespace analysis;
 enum class GuardedStoreCase { kPlain, kEffect, kReset, kOutsideCatch };
 enum class GuardedCallCase { kPlain, kForeign, kCatchState, kOutsideCatch, kPureWrapper, kTwoReads, kExtraUse, kSatisfied };
+template<class F> auto WithCapturedExceptionGraph(const abc::MethodBody& body, std::uint32_t registers, F&& inspect) {
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(registers, 0, {}));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
+  IdfQuota quota{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+  const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto captures = std::get<ExceptionCaptures>(PlanExceptionCaptures(flow, environments));
+  IdfQuota value_work{kDefaultSemanticWork};
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, value_work, {},
+      PendingExceptionValues::kLanguage, captures.loads, {}, CallResultValues::kLanguage));
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
+  const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
+  const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
+  return inspect(graph, body, input);
+}
 template<class F> auto WithGuardedGraph(std::size_t count, bool copies, bool split, bool escape, F&& inspect, bool reordered = false, bool calls = false, GuardedCallCase variant = GuardedCallCase::kPlain, bool pure_wrapper = false, bool stores = false, GuardedStoreCase store_case = GuardedStoreCase::kPlain) {
   std::vector<std::uint8_t> bytes;
   const auto opcode = [&](abc::Opcode op) {
@@ -97,19 +114,7 @@ template<class F> auto WithGuardedGraph(std::size_t count, bool copies, bool spl
   abc::TryRegion region; region.offset = {try_begin}; region.length = outside.value_or(end) - try_begin; region.handler_count = 1;
   abc::CatchHandler handler; handler.offset = {end + 1}; handler.length = static_cast<std::uint32_t>(bytes.size()) - end - 1;
   body.tries.push_back(region); body.handlers.push_back(handler);
-  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(calls ? 5 : stores ? 2 : 1, 0, {}));
-  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
-  IdfQuota quota{kDefaultSemanticWork};
-  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
-  const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto captures = std::get<ExceptionCaptures>(PlanExceptionCaptures(flow, environments));
-  IdfQuota value_work{kDefaultSemanticWork};
-  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, value_work, {},
-      PendingExceptionValues::kLanguage, captures.loads, {}, CallResultValues::kLanguage));
-  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
-  const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
-  auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
-  return inspect(graph, body, input);
+  return WithCapturedExceptionGraph(body, calls ? 5 : stores ? 2 : 1, std::forward<F>(inspect));
 }
 }  // namespace abcd::test
 #endif

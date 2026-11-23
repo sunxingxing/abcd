@@ -18026,3 +18026,27 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   创建，所捕获词法槽在 PC 61 提交初始化。子方法 6393213 的 PC 157 读取该槽，
   PC 161 执行 Hole guard。当前父作用域验证在初始化前的创建点拒绝这条捕获。
   复现见 `build/review/encoder.fWvxZ3/`。全包和设备验收待完成。
+
+## TDZ 检查后的合流来边（2026-11-23，Codex）
+
+- 第 3,294 条 `encoder` 的捕获读取（6393213，PC 157）与 PC 161 的 guard
+  已匹配。原检查把来自 guard 成功 Commit 的混合 phi 输入视为未经检查的
+  使用，随后将捕获需求加强到 Language。共用的 `ProveGuardedReads` 现在在
+  各输入所属的来边核对 Commit 支配。普通路径与之后的异常路径使用同一条件，
+  其他分支可以携带不同的值。guard 失败前读到的值不能出现在 catch 暂存中。
+  查询复用既有支配索引，保持每条使用一次遍历。作用域、声明位置和异常状态
+  继续由现有层验证。
+- 六种源码形态的 12 个旧拒绝 O0/O2 制品完整恢复，Node 差分验证了分支、
+  空值回退、多个前驱、循环回边、异常合流及 finally 的值和日志。两个恒等
+  捕获对照产物逐字节一致。新增固定 O0/O2 回归区分 guard 失败时的旧值与
+  成功后再抛错时的新值，且可检出提前声明与删掉检查的变异。分析单测包含
+  guard 失败边与后续抛出边的混合合流反例。9 项定向 CTest 通过。
+- `encoder` 完整导出 6,995 字节并通过语法检查，原样源码在模拟依赖下验证
+  默认和显式 hints、QR 与线性条码、失败记录以及快速路径返回身份。前 3,400 条
+  复扫为 3,385 完整、6 拒绝、9 仅结构。仅新增 `encoder`，既有 10,152 份源码和
+  位置表逐字节一致，分段进程峰值 RSS 最大 239,140,864 字节。证据见
+  `build/review/encoder.fWvxZ3/` 的 `edge.log`、`shape-results.json`、
+  `phi-out/manifest.json`、`encoder-oracle.mjs` 和 `prefix/comparison.json`。
+- 顺序下一条为第 3,343 条 `GroupResultFeedViewModel`（6452377）。
+  `logDominateExposure`（6453677）在求值计划的归属检查失败，复现见
+  `build/review/group-result-feed.y3C40e/`。全包和设备验收待完成。
