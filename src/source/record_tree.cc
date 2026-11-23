@@ -717,9 +717,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if(const auto* failure=std::get_if<CreatorClassFailure>(&finished))
         return class_failure(failure->cause,failure->operation);
       const auto& cost = std::get<CreatorClassCost>(finished);
-      retain(cost.allocated_bytes);
       if (cost.released_input_bytes > class_preparation_bytes) return fail(Error::kRecordBudget);
       budget.bytes += cost.released_input_bytes;
+      retain(cost.allocated_bytes);
     }
     if (!pending_classes.empty()) {
       // The provisional parent check cannot certify bodies. Recheck actual

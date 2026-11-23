@@ -81,13 +81,13 @@ class FamilyTrees {
     }
     auto local_class_bytes = own_classes.allocated_bytes;
     const auto account_finished_classes = [&](const CreatorClassCost& cost) {
-      Account(cost);
       // A borrowed class plan was admitted by its preparation caller.
       if (!prepared_classes) {
         Require(cost.released_input_bytes <= local_class_bytes, FamilyTreeError::kResourceLimit);
         local_class_bytes -= cost.released_input_bytes;
         left_.bytes += cost.released_input_bytes;
       }
+      Account(cost);
     };
     Reserve(syntaxes_, family.members.size()); syntaxes_.resize(family.members.size());
     Reserve(normal_aliases_, family.members.size()); normal_aliases_.resize(family.members.size());

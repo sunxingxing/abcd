@@ -472,7 +472,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     FunctionOwnerId first_owner, const CaptureTree* parent,
     ClassPreparation* preparation, const CaptureStorage* creator_storage,
     ClassStaticFields* certified_initializer) {
-  const auto initial = budget;
+  auto initial = budget;
   try {
     const auto admit = [&](std::size_t count, std::size_t width) {
       if (count > budget.bytes / width) throw ClassTreeFailure{Error::kResourceLimit};
@@ -507,6 +507,15 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
          !tree.phase_binding->Matches(creator, operation)))
       throw ClassTreeFailure{Error::kCreation};
     std::size_t prepared_body = 0;
+    const auto release_input = [&](std::size_t bytes) {
+      if (bytes > std::numeric_limits<std::size_t>::max() - initial.bytes)
+        throw ClassTreeFailure{Error::kResourceLimit};
+      // The caller prepaid the preparation. Only the consumed family's
+      // private arenas are gone. Keep the reported output charge gross so
+      // the caller can reconcile its own preparation charge once.
+      initial.bytes += bytes;
+      budget.bytes += bytes;
+    };
     std::uint64_t next_owner = first_owner.value;
     std::optional<ClassCaptureParent> source_parent;
     if (parent) source_parent.emplace(ClassCaptureParent{*parent, operation});
@@ -537,10 +546,13 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         target.class_family = *family;
         target.class_name = parent->tree.names[parent->tree.class_inner->name.value];
       }
-      return PreparedFamily::Finish(
+      const auto released = body.Input().released_bytes;
+      auto completed = PreparedFamily::Finish(
           file, header, index, lookup,
           std::move(body), target, budget,
           creator, creator_storage);
+      release_input(released);
+      return completed;
     };
     std::optional<ParentModuleInput> modules;
     if (creator.Normal())
@@ -685,9 +697,15 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       if (const auto* error = std::get_if<FamilyPrepareFailure>(&input)) throw ClassTreeFailure{*error};
       auto target = destination();
       target.fragment = FunctionFragment::kStaticFields;
-      auto fields = Take<std::pair<FunctionContext, ConstructedFamily>>(
-          std::move(std::get<FamilyPreparation>(input)).BuildFields(file, header, index,
-              lookup, target, creator, creator_storage, budget));
+      auto& body = std::get<FamilyPreparation>(input);
+      const auto released = body.Input().released_bytes;
+      auto fields = [&] {
+        auto consumed = std::move(body);
+        return Take<std::pair<FunctionContext, ConstructedFamily>>(
+            std::move(consumed).BuildFields(file, header, index, lookup,
+                target, creator, creator_storage, budget));
+      }();
+      release_input(released);
       admit(fields.second.allocated_bytes, 1); step(fields.second.work);
       next_owner += fields.second.OwnerCount();
       return fields;

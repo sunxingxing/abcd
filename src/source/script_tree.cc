@@ -204,9 +204,9 @@ RecordSourceResult BuildScriptTree(
       if (const auto* error = std::get_if<CreatorClassFailure>(&finished))
         return class_failure(*error);
       const auto& cost = std::get<CreatorClassCost>(finished);
-      retain(cost.allocated_bytes);
       if (cost.released_input_bytes > class_preparation_bytes) return fail(E::kRecordBudget);
       budget.bytes += cost.released_input_bytes;
+      retain(cost.allocated_bytes);
     }
     if (!creator.tasks.empty()) {
       auto verified = VerifyTreeSemantics(graph, control, evaluation, root.tree,
