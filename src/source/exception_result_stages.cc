@@ -228,7 +228,10 @@ ExceptionResultStageIndex IndexExceptionResultStages(const analysis::ValueProgra
     const EvaluationPlan& plan, analysis::WorkBlockId entry, const ExceptionResultStages& stages,
     TreeCheckBudget& budget) {
   auto index = IndexResultStages(graph, plan, entry, stages, budget);
-  if (plan.result_saved) {
+  // WithResultStages borrows the evaluation plan's own immutable proposal.
+  // Verify that proposal once. A separately supplied schedule still needs an
+  // independent proof and comparison against the plan.
+  if (plan.result_saved && &stages != &plan.result_saved->stages) {
     const auto& expected = plan.result_saved->stages;
     Need(entry == expected.entry);
     const auto scheduled = IndexResultStages(graph, plan, expected.entry, expected, budget);

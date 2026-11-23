@@ -90,6 +90,13 @@ void Run(abc::ProfileId profile, Variant variant, std::ostream* output) {
   if (!accepted) return;
   auto projected = plan;
   TreeCheckBudget application({}); ApplyResultSavedExpressions(graph, projected, stages, proposal, application);
+  TreeCheckBudget borrowed_budget({}), separate_budget({});
+  const auto borrowed = IndexExceptionResultStages(
+      graph, projected, WorkBlockId{0}, projected.result_saved->stages, borrowed_budget);
+  const auto separate = IndexExceptionResultStages(
+      graph, projected, WorkBlockId{0}, stages, separate_budget);
+  test::Check(borrowed.copies == separate.copies && borrowed.saved_slots == separate.saved_slots);
+  test::Check(borrowed_budget.Work() < separate_budget.Work());
   const auto evaluation_check = VerifyPhasedEvaluationPlan(graph, projected);
   if (const auto* failure = std::get_if<EvaluationFailure>(&evaluation_check))
     std::cerr << "projected evaluation " << unsigned(failure->kind) << std::endl;

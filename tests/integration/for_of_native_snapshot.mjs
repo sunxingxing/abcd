@@ -19,6 +19,10 @@ const cases = [
     body: 'visit(null); for (const item of iterable) {} result = visit(1); for (const item of iterable) {}',
     tail: 'return visit(3);'},
   {name: 'changed-backedge', body: 'for (const item of iterable) { result = item; visit(item); }', varying: true},
+  {name: 'changed-constant', body: 'for (const item of iterable) { result = false; visit(item); }', varying: true},
+  {name: 'changed-after-call', body: 'for (const item of iterable) { visit(item); result = finish(); }', varying: true},
+  {name: 'changed-on-continue',
+    body: 'for (const item of iterable) { if (visit(item)) { result = finish(); continue; } }', varying: true},
 ];
 
 function trace(run, failure, enterLoop, length) {
