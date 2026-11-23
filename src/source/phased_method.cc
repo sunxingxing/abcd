@@ -69,6 +69,7 @@ struct PhasedBody::Storage {
   std::optional<ModuleAliases> aliases;
   ExceptionPlan regions;
   ExceptionControl control;
+  ReceiverUses receiver_uses;
   std::optional<VerifiedProtocolRegionOwnership> protocols;
   std::optional<abc::MethodBody> protocol_body;
   std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
@@ -222,6 +223,7 @@ const PhasedClassSites& PhasedBody::Classes() const {
 const RouteInputIdentity& PhasedBody::Identity() const { return storage_->identity; }
 abc::EntityOffset PhasedBody::Target() const { return storage_->target; }
 const ControlPlan& PhasedBody::Control() const { return continuation_ ? continuation_->control.skeleton : storage_->control.skeleton; }
+ReceiverUses PhasedBody::InvocationReceiverUses() const { return storage_->receiver_uses; }
 const ModuleAliases* PhasedBody::Modules() const { return storage_->aliases ? &*storage_->aliases : nullptr; }
 const analysis::ValueEnvironments* PhasedBody::CellEnvironments() const {
   return storage_->cell_environments ? &*storage_->cell_environments : nullptr;
@@ -994,6 +996,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                           std::move(aliases),
                                           std::move(regions),
                                           std::move(control),
+                                          explicit_iteration ? ReceiverUses::kExplicit : ReceiverUses::kMemberReference,
                                           std::move(protocols),
                                           std::move(protocol_body),
                                           std::move(omission_refusal),
@@ -1029,7 +1032,8 @@ std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::E
         aliases ? std::span<const ModuleEvaluation>(aliases->evaluations) : std::span<const ModuleEvaluation>{},
         {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, for_of ? &*for_of : nullptr,
         nullptr, {}, {}, {}, {},
-        body.Control().forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression);
+        body.Control().forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression,
+        EvaluationPlan::CellCoverage::kAccesses, body.InvocationReceiverUses());
     if (auto* failure = std::get_if<EvaluationFailure>(&evaluated)) {
       failure->evaluation.location.method = body.Target();
       if (failure->kind == EvaluationError::kResourceLimit) return Error::kResourceLimit;

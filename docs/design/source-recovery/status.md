@@ -17624,3 +17624,33 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `baseline.log`、`fixed-target/manifest.json`、`host-target/manifest.json`、
   `shapes.log`、`array-mixed-unit.log`、`ctest.log` 和
   `verified-prefix/comparison.json`。全量与设备验收仍待完成。
+
+## 显式迭代中的接收者求值归属（2026-11-23，Codex）
+
+- 第 3,181 条方法 6333801 的 guarded catch payload 证明通过后，属性读取
+  与后续 PC 488 的显式调用共用一个接收者表达式，构树校验拒绝。求值阶段
+  把显式接收者计为属性引用的一部分。实参在分支中求值时，调用阶段可能需要
+  保留已读取的 callee 并显式传入原接收者，两处语法因此需要独立的读取节点。
+- 已证迭代器取步可变且嵌入目标具备原语时，随方法的控制计划选定显式
+  操作，从求值阶段起保留接收者用法。原有索引、可用性、相位与效果校验
+  处理两处用法，需要时保存一次接收者供两处读取。调用阶段仍可选择通过
+  引用证明的原生成员调用。每次求值构建和独立验证共享同一个用法判定，
+  无新增图扫描。合成 fixture 覆盖跨 getter 和后续调用的已求值接收者。
+- 同根真实编译样例新增 11 个可导出的 O0/O2 产物，覆盖条件实参、模块绑定、
+  catch 内循环、嵌套处理器、switch 合流及寄存器范围实参。200/201/400/800
+  个实参的 O0/O2 产物均可导出。普通实参和 O0 await 对照仍可导出。O2
+  await 对照仍有打印拒绝，O2 循环对照仍有异常区域拒绝，捕获 catch 局部值
+  的闭包在作用域更新阶段拒绝。四组源码的 O0/O2 产物与 SDK 反汇编回放
+  对比通过 216 个场景，核对 getter、接收者、Proxy trap、实参副作用和原抛出值。
+- `ApplicationManager.ets` 用现有嵌入 API 全部导出，共 38,212 字节，
+  清单列出 iterator acquisition、object check 和 receiver call 原语。原样
+  输出通过 es2abc API 18 的 O0/O2 复编译。默认 CLI 的 6333801 仍报
+  `kAdvanceIdentity`。取步槽可以被关闭方法改写，默认源码还需表达这项
+  行为。整记录 Ark 行为和设备验收尚未验证。
+  证据见 `build/review/application-manager-close/` 的 `structure-parent.log`、
+  `forest-detail.log`、`shapes-{before,after,extra,scale}.log`、`receiver-behavior.log`、
+  `host-final-target/manifest.json`、`host-final-performance.log` 及
+  `host-fixed-api18-O{0,2}.abc`。12 项定向 CTest 通过，见 `final-checks.log`。
+- 默认前 3,200 条复扫为 3,187 完整、2 拒绝、2 部分、9 仅结构。9,561 份
+  完整制品与 6 份部分制品逐字节一致，分段进程峰值 RSS 最大
+  238,108,672 字节。证据见 `final-prefix/comparison.json`。全量验收待完成。

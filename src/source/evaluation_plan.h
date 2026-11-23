@@ -103,6 +103,9 @@ struct PhaseSelectionBinding {
 // Every selection verifier independently reconstructs the selected domain.
 enum class PhasePrefixDomain : std::uint8_t { kPredicate, kSelection };
 enum class PhaseSelectionPlacement : std::uint8_t { kExpression, kStatements };
+// An explicit-call surface may need the saved receiver after the property
+// read. Keep that use in the common evaluation census from the start.
+enum class ReceiverUses : std::uint8_t { kMemberReference, kExplicit };
 struct PhaseSelectionOperand {
   // Direct eager operands and member arguments share control ownership. A
   // member Reference additionally retains its original callee/receiver order.
@@ -232,6 +235,7 @@ struct EvaluationPlan {
   std::vector<PhaseSelectionOperand> phase_selections;
   PhasePrefixDomain phase_prefix_domain = PhasePrefixDomain::kPredicate;
   PhaseSelectionPlacement phase_selection_placement = PhaseSelectionPlacement::kExpression;
+  ReceiverUses receiver_uses = ReceiverUses::kMemberReference;
   std::vector<std::optional<analysis::OpId>> phase_children;
   // Direct and ancestor callee references, indexed by original operation.
   // Entries are separately checked; they never license a .call substitution.
@@ -687,7 +691,8 @@ BuildEvaluationPlan(
     std::span<const MemberDefinitionSite> object_definitions = {},
     std::span<const analysis::OpId> receiver_guards = {},
     PhaseSelectionPlacement selection_placement = PhaseSelectionPlacement::kExpression,
-    EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses);
+    EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
+    ReceiverUses receiver_uses = ReceiverUses::kMemberReference);
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* for_of = nullptr);

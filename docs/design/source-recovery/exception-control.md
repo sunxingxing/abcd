@@ -1084,6 +1084,12 @@ destination checks. A proved mixed saved callee refutes native iteration. A
 destination supplying acquisition, object check, and explicit receiver call
 capabilities can then select the original lexical try continuations. Each
 raw operation remains subject to its own operand correspondence check.
+The explicit iteration route retains receiver uses in the common evaluation
+census, including a receiver also consumed by the original property read.
+An eager producer with both uses can be evaluated once and saved. The getter
+and later explicit invocation then read the same saved value through distinct
+syntax nodes. Every schedule proposal and its verifier use the same census.
+Call planning still uses native member syntax when the reference proof closes.
 
 `BuildRecordSource` accepts optional `HostOperationBindings` from the
 embedding. Modules, scripts, and CommonJS pass the same destination
