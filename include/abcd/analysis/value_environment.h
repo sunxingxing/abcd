@@ -15,11 +15,14 @@ struct ValueEnvironments {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   // Present only for phased graphs: entry state of every work block, including
-  // empty Commit/Catch blocks. Operation views above retain OpId coordinates.
+  // empty Commit/Catch blocks. A reachable phase can have no identity when
+  // the shared environment demand proves it unobserved. Operation views
+  // above retain OpId coordinates.
   std::vector<std::optional<EnvironmentRef>> phase_entries;
   // Successful completion state, OpId indexed. Before/exception paths keep
   // flow.before; allocation/pop never change that state prematurely. Absence
-  // denotes unreachable execution or an operation with no normal completion.
+  // denotes unreachable execution, no normal completion, or an unobserved
+  // environment at the successful Commit phase.
   std::vector<std::optional<EnvironmentRef>> normal_after;
 };
 enum class ValueEnvironmentError : std::uint8_t {

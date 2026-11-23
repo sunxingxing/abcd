@@ -105,7 +105,7 @@ std::vector<PhaseReachability> CheckPhaseInput(const PhasedValueInput& input, Ph
     RequirePhase(node.instruction.value < input.flow.instructions.size() &&
         node.successor_count <= node.successors.size(), PhaseError::kInputMismatch);
     const auto& instruction = input.flow.instructions[node.instruction.value];
-    RequirePhase(input.environments.before[i].has_value() ==
+    RequirePhase(input.environments.Reachable(i) ==
         (reachable[i] == PhaseReachability::kReachable), PhaseError::kInputMismatch, instruction.pc);
   }
   return reachable;

@@ -8,7 +8,7 @@
 namespace abcd::analysis {
 std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
     std::span<const EnvironmentSite> sites, const NormalFlow& graph,
-    EnvironmentBudget budget) {
+    EnvironmentBudget budget, const EnvironmentDemand* demand) {
   if (sites.size() > UINT32_MAX)
     return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
   std::size_t covered = 0;
@@ -41,6 +41,9 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
   }
   if (graph.blocks.empty() || covered != sites.size())
     return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, {}};
+  if (demand && (demand->local_pops.size() != sites.size() ||
+                 graph.blocks.size() != sites.size()))
+    return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, {}};
   try {
     std::size_t spent = 0;
     std::size_t pushes = 0, accesses = 0;
@@ -60,6 +63,8 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
     std::vector<EnvironmentDefinition> definitions;
     std::vector<BoundLexicalSite> bindings;
     std::vector<EnvironmentAllocation> allocations;
+    std::vector<std::uint32_t> local_depth;
+    std::vector<std::uint8_t> unobserved;
     const auto reserve = [&]<class T>(std::vector<T>& storage,
                                       std::size_t count) {
       if (count > storage.max_size() ||
@@ -74,11 +79,15 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
         !reserve(pending, graph.blocks.size()) ||
         !reserve(before, sites.size()) ||
         !reserve(definitions, pushes) || !reserve(bindings, accesses) ||
-        !reserve(allocations, pushes))
+        !reserve(allocations, pushes) ||
+        (demand && (!reserve(local_depth, pushes) ||
+                    !reserve(unobserved, sites.size()))))
       return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
     entries.resize(graph.blocks.size());
     before.resize(sites.size());
-    entries[0] = CapturedDepth{0};
+    if (demand) unobserved.resize(sites.size());
+    if (demand && demand->local_pops[0] == 0) unobserved[0] = true;
+    else entries[0] = CapturedDepth{0};
     pending.push_back({0});
     // Flat agreement lattice: unseen -> one environment site -> conflict.
     // A block is scheduled only on the first transition. Matching backedges
@@ -87,6 +96,32 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
     for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
       const auto id = pending[cursor];
       const auto& block = graph.blocks[id.value];
+      if (demand && unobserved[id.value]) {
+        ++visits;
+        const auto bound = *demand->local_pops[id.value];
+        const auto& site = sites[id.value];
+        const bool pop = std::holds_alternative<PopEnvironment>(site.operation);
+        // Discarding identity does not discard execution. Replay the proof's
+        // local inequalities on the supplied edges, including exception arcs.
+        if (site.observes_environment ||
+            (!pop && !std::holds_alternative<std::monostate>(site.operation)) ||
+            bound < pop)
+          return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, site.pc};
+        for (std::size_t i = 0; i < block.successor_count; ++i) {
+          const auto target = block.successors[i].target;
+          const auto next = demand->local_pops[target.value];
+          if (!next || *next > bound - pop)
+            return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, site.pc};
+          if (!unobserved[target.value]) {
+            if (entries[target.value])
+              return EnvironmentFlowFailure{EnvironmentFlowError::kAmbiguousJoin,
+                                            graph.blocks[target.value].begin};
+            unobserved[target.value] = true;
+            pending.push_back(target);
+          }
+        }
+        continue;
+      }
       auto current = *entries[id.value];
       for (std::size_t i = block.first_instruction;
            i < std::size_t(block.first_instruction) + block.instruction_count;
@@ -98,6 +133,10 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
         if (const auto* push = std::get_if<PushEnvironment>(&operation)) {
           const EnvironmentId allocated{
               static_cast<std::uint32_t>(definitions.size())};
+          if (demand) {
+            const auto* parent = std::get_if<EnvironmentId>(&current);
+            local_depth.push_back(parent ? local_depth[parent->value] + 1 : 1);
+          }
           definitions.push_back({current, *push});
           allocations.push_back({static_cast<std::uint32_t>(i), allocated});
           current = allocated;
@@ -118,6 +157,21 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
       for (std::size_t i = 0; i < block.successor_count; ++i) {
         const auto target = block.successors[i].target;
         auto& entry = entries[target.value];
+        if (demand && demand->local_pops[target.value]) {
+          const auto* local = std::get_if<EnvironmentId>(&current);
+          const auto depth = local ? local_depth[local->value] : 0;
+          const bool can_project = depth >= *demand->local_pops[target.value];
+          if (can_project ? entry.has_value() : unobserved[target.value])
+            return EnvironmentFlowFailure{EnvironmentFlowError::kAmbiguousJoin,
+                                          graph.blocks[target.value].begin};
+          if (can_project) {
+            if (!unobserved[target.value]) {
+              unobserved[target.value] = true;
+              pending.push_back(target);
+            }
+            continue;
+          }
+        }
         // A common parent after branch-local pushes/pops can join. Different
         // allocation sites cannot: choosing either would silently bind
         // the other branch's lexical accesses and closures to the wrong scope.
@@ -154,12 +208,14 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
       bindings.push_back(
           {static_cast<std::uint32_t>(i), std::get<LexicalBinding>(bound)});
     }
-    return EnvironmentFlow{std::move(environments),
+    auto result = EnvironmentFlow{std::move(environments),
                            std::move(before),
                            std::move(bindings),
                            std::move(allocations),
                            spent,
                            visits};
+    result.unobserved = std::move(unobserved);
+    return result;
   } catch (const std::length_error&) {
     return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
   } catch (const std::bad_alloc&) {

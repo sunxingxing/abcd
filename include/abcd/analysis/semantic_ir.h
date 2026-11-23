@@ -68,6 +68,12 @@ constexpr LanguageEffect operator|(LanguageEffect left, LanguageEffect right) {
   return static_cast<LanguageEffect>(static_cast<std::uint16_t>(left) |
                                      static_cast<std::uint16_t>(right));
 }
+constexpr bool ObservesCurrentEnvironment(LanguageEffect effects) {
+  constexpr auto kObservers = LanguageEffect::kEnvironmentRead |
+      LanguageEffect::kEnvironmentWrite | LanguageEffect::kSuspension |
+      LanguageEffect::kDebugger;
+  return (static_cast<std::uint16_t>(effects) & static_cast<std::uint16_t>(kObservers)) != 0;
+}
 // A lazy binding read may run dependency code before returning or throwing.
 // This is a semantic effect contract, not permission to erase a Hole guard.
 constexpr LanguageEffect ModuleReadEffects(ModuleLoading loading) {

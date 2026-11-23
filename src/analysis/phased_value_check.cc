@@ -225,7 +225,8 @@ std::variant<PhasedImportProof, ValueImportFailure> VerifyImportedPhases(
     PhaseQuota quota{budget};
     const auto reachable = CheckPhaseInput(input, quota);
     const auto* reset = ResetProjection(input, quota);
-    RequirePhase(graph.environment_renewal == input.environments.renewal,
+    RequirePhase(graph.environment_renewal == input.environments.renewal &&
+                     graph.environment_demand == input.environments.demand,
                  Error::kInputMismatch);
     RequirePhase(graph.guarded_catches == input.proof.guarded, Error::kInputMismatch);
     RequirePhase(graph.revision.value == 0 && graph.cfg_revision.value == 0 &&
