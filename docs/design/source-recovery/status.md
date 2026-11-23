@@ -17595,6 +17595,16 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   按顺序下一条为第 3,181 条 `ApplicationManager`，方法 6332815 首个失败
   为数组实参共享证明。全量验收仍暂停。
 
+### 默认 CLI 构造展开复验
+
+- CTest 将构造展开和规模两项测试绑定到本次构建的 `abc_structure`。源码回归
+  只传 `--value-source`，直接覆盖默认选择。`build/fast` 构建成功，4 项定向
+  CTest 通过。此前失败的两个输入调用的是 `build/regression` 中的旧二进制。
+- 使用新构建的 CLI 默认导出第 3,178 和 3,195 条。两条均完整生成 `.ets`，
+  制品清单无宿主原语依赖，源码与此前通过桌面 Ark VM 验证的制品逐字节一致。
+  两条源码均通过 es2abc O0/O2 复编译并确认生成 `newobjapply`。
+  新证据位于 `build/review/construct-default-final.1tvjd8n5/`。
+
 ## 普通内层数组参与展开构造（2026-11-23，Codex）
 
 1. **共同根因。** 第 3,181 条方法 6332815 在 PC 1352 创建外层数组，PC 1392
