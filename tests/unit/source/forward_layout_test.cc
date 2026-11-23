@@ -452,6 +452,45 @@ std::uint64_t NestedForwardExits(std::uint32_t count, bool reverse) {
   return analysis::SemanticBudget{}.work - build.RemainingWork();
 }
 
+std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
+  constexpr std::uint32_t width = 5;
+  std::vector<Targets> targets(width * count + 1);
+  const auto index = [&](std::uint32_t original) {
+    return reverse && original ? static_cast<std::uint32_t>(targets.size()) - original : original;
+  };
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const auto block = i * width;
+    targets[index(block)] = {index(block + 1), index(block + 2)};
+    targets[index(block + 1)] = {index(block + 3), {}};
+    targets[index(block + 2)] = {index(block + 4), {}};
+    targets[index(block + 3)] = {index(block + 4), {}};
+    targets[index(block + 4)] = {index(block + width), {}};
+  }
+  auto graph = Graph(targets);
+  for (std::uint32_t i = 0; i < count; ++i)
+    graph.values.push_back({analysis::PhiDefinition{{index(i * width + 4)}}, {}, {}});
+  const analysis::SemanticBudget budget{};
+  ControlQuota built(budget);
+  const auto plan = BuildForwardControl(graph, built);
+  Check(plan.forward_regions && plan.forward_regions->value_regions);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const auto block = i * width;
+    const auto& branch = plan.nodes[index(block)];
+    Check(branch.arms && branch.arms->taken == ControlId{index(block + 1)} &&
+        branch.arms->fallthrough == ControlId{index(block + 2)} && branch.next &&
+        plan.nodes[branch.next->value].block.value == index(block + 4));
+  }
+  const auto check = VerifyControlPlan(graph, plan);
+  Check(std::holds_alternative<std::uint64_t>(check));
+  auto moved = plan;
+  moved.nodes.front().next = ControlId{index(2)};
+  Check(std::holds_alternative<ControlError>(VerifyControlPlan(graph, moved)));
+  auto changed = graph;
+  changed.edges[changed.blocks[index(4)].first_edge.value].target = {index(1)};
+  Check(std::holds_alternative<ControlError>(VerifyControlPlan(changed, plan)));
+  return budget.work - built.RemainingWork() + std::get<std::uint64_t>(check);
+}
+
 }
 int main() {
   ReadyCorridors();
@@ -463,6 +502,13 @@ int main() {
   }
   (void)LoopForward(1,true);(void)LoopForward(201,true);
   ForestFailures();
+  std::uint64_t previous_values = 0;
+  for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+    const auto work = ValueRegions(count, false);
+    (void)ValueRegions(count, true);
+    if (count >= 400) Check(work < 3 * previous_values);
+    previous_values = work;
+  }
   std::uint64_t previous_nested = 0;
   for (const auto count : {1U, 3U, 200U, 201U, 400U, 800U}) {
     const auto work = NestedForwardExits(count, false);

@@ -1,4 +1,5 @@
 #include "forward_control.h"
+#include "forward_value_regions.h"
 #include <cstddef>
 #include <limits>
 namespace abcd::source {
@@ -203,10 +204,19 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
 }
 ControlPlan BuildForwardControl(const analysis::ValueProgram& graph,ControlQuota& quota) {
   Require(graph.phases.empty());const ControlNodeId entry{0};
+  try {
+    if (auto structured = BuildForwardValueRegions(graph, quota)) return std::move(*structured);
+  } catch (ControlError error) {
+    if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
+  }
   return BuildForwardControlView(ControlGraphView(graph),{&entry,1},quota);
 }
 void VerifyForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan,ControlQuota& quota) {
   Require(graph.phases.empty());const ControlNodeId entry{0};
+  if (plan.forward_regions && plan.forward_regions->value_regions) {
+    VerifyForwardValueRegions(graph, plan, quota);
+    return;
+  }
   VerifyForwardControlView(ControlGraphView(graph),{&entry,1},plan,quota);
 }
 }

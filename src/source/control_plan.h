@@ -12,6 +12,7 @@ namespace abcd::source {
 struct ControlArms {
   std::optional<ControlId> taken;
   std::optional<ControlId> fallthrough;
+  bool operator==(const ControlArms&) const = default;
 };
 enum class LoopTransferKind : std::uint8_t { kBreak, kContinue };
 struct LoopControl { LoopId loop; bool operator==(const LoopControl&) const = default; };
@@ -62,6 +63,7 @@ struct ControlDecision {
   // top-level continuation explicitly pointing to this predicate boundary.
   std::optional<ControlId> predicate;
   DecisionPrefix prefix = DecisionPrefix::kLinear;
+  bool operator==(const ControlDecision&) const = default;
 };
 struct ControlNode {
   analysis::WorkBlockId block;
@@ -69,6 +71,7 @@ struct ControlNode {
   std::optional<ControlId> next;
   ControlSynthetic synthetic;
   std::optional<ControlDecision> decision;
+  bool operator==(const ControlNode&) const = default;
 };
 struct ControlLoop {
   analysis::WorkBlockId header;
@@ -83,6 +86,7 @@ struct PlacedEdge {
   analysis::EdgeId edge;
   ControlId owner;
   EdgePlacement placement;
+  bool operator==(const PlacedEdge&) const = default;
 };
 struct ControlPlan {
   ControlViewKind view = ControlViewKind::kNormal;

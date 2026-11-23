@@ -1,6 +1,7 @@
 #include "assignment_values.h"
 #include "constructor_event_view.h"
 #include "evaluation_aliases.h"
+#include "forward_control.h"
 #include "selection_construction.h"
 #include "selection_arm_coverage.h"
 #include "literal_arm_view.h"
@@ -69,6 +70,13 @@ bool SameValue(const ValueOperand& operand, ValueId expected) {
 bool Pure(const ValueOp& op) {
   return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
       op.exceptional == ExceptionalCompletion::kImpossible;
+}
+bool SelectionContinuation(const ControlPlan& control, const ControlNode& node) {
+  // The contracted region resumes at the original join. A label whose body
+  // starts there is a lexical boundary, with no operation between the two.
+  return std::holds_alternative<std::monostate>(node.synthetic) ||
+      (control.forward_regions && control.forward_regions->value_regions &&
+       std::holds_alternative<RegionControl>(node.synthetic));
 }
 bool SelectionPrefixAvailable(const EvaluationPlan& plan, OpId branch, ConstructionArmDiscovery mode) {
   // Discovery can propose an expression prefix. Published coverage must
@@ -192,7 +200,7 @@ std::vector<SelectionRegion> FindLogicalRegions(const ValueProgram& graph, const
     const auto* left = std::get_if<ValueId>(&graph.uses[boolean_op.first_use.value].operand);
     if (!left || !graph.values[left->value].domain.IsLanguage()) continue;
     const auto& join_node = control.nodes[node.next->value];
-    if (!std::holds_alternative<std::monostate>(join_node.synthetic)) continue;
+    if (!SelectionContinuation(control, join_node)) continue;
     const auto join = join_node.block;
     const auto& merged = blocks[join.value];
     if (!merged.phi || merged.multiple_phis || phis[merged.phi->value].count != 2 ||
@@ -760,7 +768,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto join = taken->join;
     if (other->join != join || !phis[join.value] || multiple[join.value]) continue;
     if (node.next && (control.nodes[node.next->value].block != join ||
-        !std::holds_alternative<std::monostate>(control.nodes[node.next->value].synthetic))) continue;
+        !SelectionContinuation(control, control.nodes[node.next->value]))) continue;
     const auto merged = *phis[join.value];
     if (inputs[merged.value] < 2 || !graph.values[merged.value].domain.IsLanguage()) continue;
     if (!taken->block || !other->block) {

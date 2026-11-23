@@ -2,12 +2,14 @@
 #define ABCD_SOURCE_FORWARD_CONTROL_H_
 #include "forward_layout.h"
 namespace abcd::source {
+struct ForwardValueRegions;
 struct ForwardRegion {
   ControlId wrapper,body;
   // Absent for each component's outer normal-completion boundary.
   std::optional<analysis::WorkBlockId> target;
   // Only an original executable block can supply a declaration prefix.
   std::optional<analysis::WorkBlockId> prefix;
+  bool operator==(const ForwardRegion&) const = default;
 };
 struct ForwardRegions {
   ForwardLayout layout;
@@ -16,6 +18,10 @@ struct ForwardRegions {
   std::vector<ForwardRegion> regions;
   // First component outer scope; the normal single-entry adapter uses it.
   ForwardScopeId outer;
+  // In normal flow, a single-entry value region can be kept structured inside
+  // the forward layout. Its projected layout and original-edge bindings are
+  // checked before any selection owns these original nodes.
+  std::shared_ptr<const ForwardValueRegions> value_regions;
 };
 // The plan remains qualified by the borrowed view. Projected block/arc
 // indices must be mapped by its owner before normal-source publication.
