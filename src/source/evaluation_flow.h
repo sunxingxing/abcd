@@ -31,6 +31,7 @@ inline std::variant<std::uint64_t, EvaluationFailure> CheckEvaluationFlow(
 // graph into a normal graph by dropping its phase or exception information.
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-    analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* for_of = nullptr);
+    analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* for_of = nullptr,
+    const analysis::ExceptionRegions* exception_regions = nullptr);
 }  // namespace abcd::source
 #endif

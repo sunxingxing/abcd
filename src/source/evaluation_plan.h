@@ -718,6 +718,8 @@ BuildEvaluationPlan(
 // scope and exceptional placement separately.
 // Explicit closure_writes retains the same complete-family write obligation as
 // normal evaluation, including buffered allocations with no child functions.
+// The caller can supply verified original regions to keep ordered phi
+// producers before a lexical boundary when the copy is emitted on its edge.
 [[nodiscard]] std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
     IncomingCells incoming = IncomingCells::kReject,
@@ -732,9 +734,11 @@ BuildEvaluationPlan(
     std::span<const analysis::OpId> receiver_guards = {},
     PhaseSelectionPlacement selection_placement = PhaseSelectionPlacement::kExpression,
     EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
-    ReceiverUses receiver_uses = ReceiverUses::kMemberReference);
+    ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
+    const analysis::ExceptionRegions* exception_regions = nullptr);
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* for_of = nullptr);
+    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* for_of = nullptr,
+    const analysis::ExceptionRegions* exception_regions = nullptr);
 }  // namespace abcd::source
 #endif

@@ -314,9 +314,15 @@ void OldLocal(abc::ProfileId profile, bool normal_handler_entry) {
   test::Check(loaded != plan.regions[0].binding->value);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionPlan(body, graph, input, plan)));
 }
+struct PhiTailRead {
+  abc::CodeOffset read;
+  EvaluationKind placement;
+  bool direct = true;
+};
 void DecodedControl(const abc::MethodBody& body, abc::ProfileId profile,
                     std::optional<ExceptionControlError> expected = {}, std::ostream* output = nullptr,
-                    std::optional<std::uint32_t> backedge_pc = {}, bool normalized = false) {
+                    std::optional<std::uint32_t> backedge_pc = {}, bool normalized = false,
+                    std::optional<PhiTailRead> phi_tail = {}) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 1, {}));
   auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame));
   constexpr std::uint32_t kOriginalPcBase = 1000;
@@ -391,9 +397,30 @@ void DecodedControl(const abc::MethodBody& body, abc::ProfileId profile,
       test::Check(std::get<ExceptionControlError>(rejected) == *expected);
     }
   } else {
-    Control(body, graph, input, regions);
+    if (!phi_tail) Control(body, graph, input, regions);
     const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
-    const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
+    const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject,
+        {}, {}, {}, {}, ClosureWrites::kUnknown, {}, {}, nullptr, nullptr, {}, {}, {}, {},
+        PhaseSelectionPlacement::kExpression, EvaluationPlan::CellCoverage::kAccesses,
+        ReceiverUses::kMemberReference, &regions.layout));
+    std::optional<EvaluationPlan> misplaced;
+    if (phi_tail) {
+      const auto read = std::find_if(graph.ops.begin(), graph.ops.end(), [&](const auto& op) {
+        return std::holds_alternative<ValueNamedRead>(op.operation) && graph.origins[op.origin.value].pc == phi_tail->read;
+      });
+      test::Check(read != graph.ops.end());
+      const auto id = static_cast<std::size_t>(read - graph.ops.begin());
+      test::Check(evaluation.operations[id].kind == phi_tail->placement);
+      if (phi_tail->direct) {
+        auto legacy = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
+        test::Check(legacy.operations[id].kind == EvaluationKind::kPhiInput);
+        if (phi_tail->placement == EvaluationKind::kRoot) {
+          test::Check(std::holds_alternative<EvaluationFailure>(
+              VerifyPhasedEvaluationPlan(graph, legacy, {}, nullptr, &regions.layout)));
+          misplaced = std::move(legacy);
+        }
+      }
+    }
     std::vector<ExpressionConstant> constants(graph.ops.size());
     for (std::size_t op = 0; op < graph.ops.size(); ++op)
       if (std::holds_alternative<ValueNamedRead>(graph.ops[op].operation)) constants[op] = NameId{0};
@@ -401,6 +428,12 @@ void DecodedControl(const abc::MethodBody& body, abc::ProfileId profile,
     syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
     syntax.names = {u"field"}; syntax.parameters.resize(frame.parameters);
     const ExceptionTreeInput context{body, input, regions, control};
+    if (misplaced) {
+      const auto unchecked = BuildExceptionFunctionDraft(graph, context, *misplaced, syntax, {constants, 1});
+      const auto& failure = std::get<FunctionTreeFailure>(unchecked);
+      const auto& semantic = std::get<TreeSemanticFailure>(failure.cause);
+      test::Check(std::get<TreeFlowError>(semantic.cause) == TreeFlowError::kPlacement);
+    }
     const auto built = BuildExceptionFunctionDraft(graph, context, evaluation, syntax, {constants, 1});
     if (const auto* error = std::get_if<FunctionTreeFailure>(&built))
       std::cerr << "control draft error " << static_cast<unsigned>(error->kind) << '\n';
@@ -605,6 +638,60 @@ void DeadPredecessor(abc::ProfileId profile) {
   // nor competes with its live exception payload. Exercise tree verification.
   DecodedControl(body, profile);
 }
+void PhiScopeTail(abc::ProfileId profile, bool outside, bool split, bool from_handler = false, bool wrapper = false) {
+  const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
+  constexpr std::uint8_t kValueRegister = 0;
+  std::vector<std::uint8_t> bytes{op(abc::Opcode::kLDA_V8), kValueRegister,
+      op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0,
+      op(abc::Opcode::kSTA_V8), kValueRegister};
+  const auto jump = [&] {
+    const auto offset = bytes.size();
+    bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 0});
+    return offset;
+  };
+  const auto target = [&](std::size_t edge, std::size_t destination) {
+    bytes[edge + 1] = static_cast<std::uint8_t>(destination - edge);
+  };
+  const auto tail = [&] {
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kValueRegister});
+    if (wrapper) bytes.insert(bytes.end(), {op(abc::Opcode::kTYPEOF_IMM8), 0});
+    bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kValueRegister});
+    if (split) {
+      const auto next = jump();
+      target(next, bytes.size());
+    }
+    return jump();
+  };
+  auto success = outside || from_handler ? jump() : tail();
+  constexpr abc::CodeOffset kProtectedRead{2};
+  auto read = kProtectedRead;
+  const auto handler_begin = bytes.size();
+  if (from_handler) {
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kValueRegister});
+    read = {static_cast<std::uint32_t>(bytes.size())};
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
+  } else {
+    bytes.push_back(op(abc::Opcode::kLDUNDEFINED));
+  }
+  bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kValueRegister});
+  auto caught = !outside && from_handler ? tail() : jump();
+  const auto handler_end = bytes.size();
+  if (outside) {
+    auto& continuation = from_handler ? caught : success;
+    target(continuation, bytes.size());
+    continuation = tail();
+  }
+  const auto join = bytes.size();
+  target(success, join); target(caught, join);
+  bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kValueRegister, op(abc::Opcode::kRETURN)});
+  auto body = test::Body(bytes);
+  abc::TryRegion region; region.length = static_cast<std::uint32_t>(handler_begin); region.handler_count = 1;
+  abc::CatchHandler handler; handler.offset = {static_cast<std::uint32_t>(handler_begin)};
+  handler.length = static_cast<std::uint32_t>(handler_end - handler_begin);
+  body.tries = {region}; body.handlers = {handler};
+  DecodedControl(body, profile, {}, nullptr, {}, false,
+      PhiTailRead{read, outside ? EvaluationKind::kRoot : EvaluationKind::kPhiInput, !wrapper});
+}
 }  // namespace
 int main(int argc, char** argv) {
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
@@ -619,6 +706,11 @@ int main(int argc, char** argv) {
     RetryTry(profile, emit ? &std::cout : nullptr);
     HandlerNestedTry(profile, emit ? &std::cout : nullptr);
     DeadPredecessor(profile);
+    for (const bool outside : {false, true}) for (const bool split : {false, true}) {
+      PhiScopeTail(profile, outside, split);
+      PhiScopeTail(profile, outside, split, true);
+    }
+    PhiScopeTail(profile, true, true, false, true);
   }
   for (const std::uint32_t depth : {200U, 201U, 402U})
     Nested(abc::ProfileId::kDynamic1301, 1, depth);

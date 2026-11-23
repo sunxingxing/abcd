@@ -49,7 +49,8 @@ enum class EvaluationVisit : std::uint8_t { kUnseen, kActive, kDone };
 
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-    analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* for_of) {
+    analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* for_of,
+    const analysis::ExceptionRegions* exception_regions) {
   EvaluationEvidence witness;
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness}; };
   try {
@@ -450,7 +451,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       TreeCheckBudget phi_budget({bytes, work});
       const auto literal_ends = plan.literals ? IndexPhiLiteralEnds(graph, *plan.literals, phi_budget) :
           std::vector<std::optional<analysis::OpId>>{};
-      phi_inputs = IndexPhiExpressionInputs(graph, *plan.phis, module_index.peers, literal_ends, phi_budget, plan.aliases, &plan);
+      phi_inputs = IndexPhiExpressionInputs(graph, *plan.phis, module_index.peers, literal_ends,
+          phi_budget, plan.aliases, &plan, exception_regions);
       admit(phi_budget.Bytes(), 1); step(phi_budget.Work());
     }
     TreeCheckBudget logical_budget({bytes, work});
@@ -997,7 +999,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationPlan(
   return VerifyEvaluationForFlow(graph, plan, budget, EvaluationFlow::kNormal);
 }
 std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
-    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget, const ForOfEvaluationInput* for_of) {
-  return VerifyEvaluationForFlow(graph, plan, budget, EvaluationFlow::kPhased, for_of);
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
+    const ForOfEvaluationInput* for_of, const analysis::ExceptionRegions* exception_regions) {
+  return VerifyEvaluationForFlow(graph, plan, budget, EvaluationFlow::kPhased, for_of, exception_regions);
 }
 }  // namespace abcd::source

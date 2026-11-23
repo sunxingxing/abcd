@@ -223,6 +223,7 @@ const PhasedClassSites& PhasedBody::Classes() const {
 const RouteInputIdentity& PhasedBody::Identity() const { return storage_->identity; }
 abc::EntityOffset PhasedBody::Target() const { return storage_->target; }
 const ControlPlan& PhasedBody::Control() const { return continuation_ ? continuation_->control.skeleton : storage_->control.skeleton; }
+const analysis::ExceptionRegions& PhasedBody::ExceptionLayout() const { return storage_->regions.layout; }
 ReceiverUses PhasedBody::InvocationReceiverUses() const { return storage_->receiver_uses; }
 const ModuleAliases* PhasedBody::Modules() const { return storage_->aliases ? &*storage_->aliases : nullptr; }
 const analysis::ValueEnvironments* PhasedBody::CellEnvironments() const {
@@ -1043,7 +1044,7 @@ std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::E
         {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, for_of ? &*for_of : nullptr,
         nullptr, {}, {}, {}, {},
         body.Control().forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression,
-        EvaluationPlan::CellCoverage::kAccesses, body.InvocationReceiverUses());
+        EvaluationPlan::CellCoverage::kAccesses, body.InvocationReceiverUses(), &body.ExceptionLayout());
     if (auto* failure = std::get_if<EvaluationFailure>(&evaluated)) {
       failure->evaluation.location.method = body.Target();
       if (failure->kind == EvaluationError::kResourceLimit) return Error::kResourceLimit;
