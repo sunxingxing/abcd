@@ -548,7 +548,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/long_forms_test.py)
     add_test(NAME isa_phased_static_fields_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phased_static_fields_test.py)
-    add_test(NAME isa_computed_literals_source_test COMMAND ${Python3_EXECUTABLE}
+    add_test(NAME isa_computed_literals_source_test COMMAND ${CMAKE_COMMAND} -E env
+      "ABCD_COMPUTED_LITERALS_STRUCTURE=$<TARGET_FILE:abc_structure>" ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/computed_literals_test.py)
     add_test(NAME isa_descendant_derived_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/descendant_derived_test.py)
