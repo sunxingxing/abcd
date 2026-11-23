@@ -2429,6 +2429,7 @@ class TreePrinter {
   }
   void StatementNode(ForOfStmt node, Statement at) {
     if (node.binding != ForOfBinding::kAssignment) throw Error::kUnsupportedContext;
+    if (node.lowering == ForOfLowering::kArkInlineClose) Result().arkts = true;
     if (node.label) { Label(*node.label); Append(": "); }
     Append("for (");
     // ECMA-262 ForInOfStatement forbids the unparenthesized identifier async

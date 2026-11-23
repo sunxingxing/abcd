@@ -27,6 +27,9 @@ struct ForOfEmissionClose {
   std::uint32_t first_port, port_count;
   analysis::EdgeId edge;
   std::optional<ForOfExitPayload> payload;
+  // Verified projected jump for an inline Ark close, even when its syntax
+  // origin is a try wrapper and no exit copies are needed.
+  std::optional<ControlId> transfer;
   bool operator==(const ForOfEmissionClose&) const = default;
 };
 struct ForOfThrowRoute {

@@ -699,6 +699,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       std::vector<IteratorRegionCandidate> regions;
     };
     std::optional<MixedAdvanceContext> mixed_advance;
+    bool try_ark_iteration=false;
     bool acquisition=false;
     if(binding && ExternalExceptionNoHole(context.Identity().contract)==ExternalExceptionPolicy::kNoHoleV1) {
       for(const auto& op:imported.graph.ops) {
@@ -721,8 +722,17 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         if(auto* summary=std::get_if<CloseCompletionSummary>(&analyzed)) {
           quota.Step(summary->work);
           if(!summary->mixed_advances.empty()) {
-            mixed_advance.emplace(summary->mixed_advances.front(),std::move(scan->regions));
-          } else {
+            try_ark_iteration=iterator_surface==IteratorSurface::kNative &&
+                context.Identity().contract==SourceContract::kLanguageSourceV10 &&
+                std::ranges::all_of(summary->mixed_advances,[&](const auto& advance) {
+                  quota.Step();return advance.sources==AdvanceCalleeSources::kProtocolReads;
+                });
+            if(try_ark_iteration) {
+              quota.Admit(scan->regions.size(),sizeof(IteratorRegionCandidate));quota.Step(scan->regions.size());
+              mixed_advance.emplace(summary->mixed_advances.front(),scan->regions);
+            } else mixed_advance.emplace(summary->mixed_advances.front(),std::move(scan->regions));
+          }
+          if(!mixed_advance || try_ark_iteration) {
             RetainCloseSummary(quota,*summary);
             auto sealed=VerifyProtocolRegionOwnership(body,binding->header.profile,imported.graph,input,regions,
                 std::move(*keys),std::move(*scan),std::move(*summary),quota.Remaining(),context.Identity().contract);
@@ -741,9 +751,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       } else return PhaseError(std::get<IteratorScanFailure>(scanned),Error::kControl);
     }
     std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
-    // A mixed saved callee disproves native iteration. A destination with
-    // exact raw-operation bindings can retain the original try boundaries and
-    // use the ordinary lexical control verifier.
+    // Embeddings with exact raw-operation bindings can choose explicit
+    // iteration. Ordinary publication proves the pinned Ark lowering.
     const bool explicit_iteration = mixed_advance && iterator_surface == IteratorSurface::kAllowHost;
     const auto exit_mode = acquisition && !explicit_iteration ? TryExitMode::kSingleContinuation : TryExitMode::kLexical;
     auto controlled = BuildExceptionControl(body, imported.graph, input, regions, quota.Remaining(),
@@ -771,12 +780,13 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         }
         result.completion_ports_failure=std::move(failure);return result;
       };
-      if(mixed_advance && std::ranges::any_of(mixed_advance->regions,[&](const auto& region) {
+      if(mixed_advance && (!try_ark_iteration || completion_retry || values.GuardedPayloads()) &&
+          std::ranges::any_of(mixed_advance->regions,[&](const auto& region) {
         quota.Step();return region.protocol==mixed_advance->advance.protocol &&
             region.region==original.region && region.role==IteratorRegionRole::kReturnProtection;
       })) {
-        // Ordinary control found the same raw close scope. Guarded payload
-        // refinement cannot make its mutable invocation a cached next call.
+        // Keep the original refusal after exhausting the guarded payload
+        // refinement for the close's user catch.
         return stop({CompletionPortError::kPriority,{},{},NativeCloseAdvanceFailure(mixed_advance->advance)});
       }
       if(!completion_retry && !values.GuardedPayloads()) {

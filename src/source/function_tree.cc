@@ -2508,7 +2508,10 @@ class TreeBuilder {
       const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
       tree_.scopes.push_back({ScopeKind::kBlock, parent_scope});
       const auto body=Block(scope,origin);
-      const auto statement=Statement(ForOfStmt{*forest_.operations[op.value],*target,drafts_[body].statement},origin);
+      const auto lowering=evaluation_.for_of->identity.loops[i].advance_callee
+          ? ForOfLowering::kArkInlineClose : ForOfLowering::kLanguage;
+      const auto statement=Statement(ForOfStmt{*forest_.operations[op.value],*target,drafts_[body].statement,
+          ForOfBinding::kAssignment,{},lowering},origin);
       iteration_drafts_[member.protocol.value]=body;iteration_parents_[member.protocol.value]=draft;IterationStatement(member.protocol.value)=statement;
     }
     // State shared with an enclosing protocol can be labeled with the inner one

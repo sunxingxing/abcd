@@ -1136,24 +1136,33 @@ does not reach this Commit, so its handler may still resume with the old
 method. The write index includes all closes once per method and is private
 to the mixed-advance worklist.
 
-Before publishing Ark loop syntax, the target flow must distinguish step
-exceptions from inline close exceptions. The same loop can send a failed
-`.return` getter to an inner user catch on break or return while a step
-exception escapes the loop. That catch can re-enter the step. Use the
-original completion-qualified routes to check the projected handler, and
-verify the compiler's close state and method update on the same paths.
-The raw reference proof alone does not authorize that projection.
+The pinned Ark closed-state proof walks physical predecessors and phi
+inputs from the actual guard operand. It stops at the latest close write
+or at a false initializer. Each such initializer must lead back to a
+fresh acquisition without crossing the step of that activation. An elided
+true store still contributes a conceptual write before the getter. A later
+guard must already observe closed on that path. The analysis shares the
+existing raw edge indexes and caps sparse states and transitions per input.
 
-The association must go from a physical close entry to the verified
-projected abrupt action. A synthesized break can carry a `TryOrigin`
-after leaving an ordinary protected region. Its printed origin alone
-cannot recover the close edge. The transfer resolver already used by
-close exit-copy planning follows administrative try-exit units with
-cached suffixes. It can supply the action identity before statement
-correspondence associates it with the exact source statement. This also
-keeps different catches of the same loop separate. A guarded bypass must
-preserve the pending action without executing return-read, call or result
-check events.
+The target flow distinguishes step exceptions from inline close exceptions.
+The same loop can send a failed `.return` getter to an inner user catch
+on break or return while a step exception escapes the loop. The transfer
+resolver shared with exit-copy planning follows administrative try-exit
+units and caches suffixes. Statement correspondence then associates the
+original close entry with the exact verified abrupt statement even when
+its origin is a `TryOrigin`. For shared close chains, a single reverse
+forest walk resolves all statement/loop pairs. The target guard has a
+separate effect-free bypass that preserves the pending action. Validation
+checks its original port and checks each close failure against the handler
+of the bound action. The printer marks the verified inline lowering as
+ArkTS so the compiler uses the same loop semantics.
+
+A nested user try on a terminal arm can be outside the natural loop.
+Its projected wrapper inherits activation through the verified protected
+entry. The iteration proof also follows key copies and physical phi arms
+through independently owned close phases into a retained catch. Those
+copies preserve the current key while the source binding is committed at
+the value read. Both analyses use indexed membership and bounded worklists.
 
 `BuildRecordSource` accepts optional `HostOperationBindings` from the
 embedding. Modules, scripts, and CommonJS pass the same destination

@@ -17761,3 +17761,31 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 前 3,200 条为 3,187 完整、2 拒绝、2 部分、9 仅结构。9,567 份制品逐字节
   一致，分段进程峰值 RSS 最大 230,899,712 字节。见
   `final-prefix/comparison.json` 及同目录进程日志。全量和设备验收待完成。
+
+## 默认 Ark 导出的关闭状态与源语句归属（2026-11-23，Codex）
+
+- 默认路径验证混合取步的完整方法来源和关闭状态。按实际 phi 入边跟踪
+  closed 值，核对最近一次关闭写入。重新置为 false 必须回到新获取边界。
+  优化器省去真实写入时，后续可达 guard 仍须观察已关闭状态。
+- 出口复制规划与树校验共用控制转移解析。原始关闭入口穿过 try-exit 节点
+  找到具体源语句，关闭异常对照该语句所在 catch。目标树流验证无副作用的
+  guard-bypass 保留 pending action。目标语法标记为 ArkTS，CLI 自动选择。
+- 迭代值验证通过已证明的受保护入口归属终止路径上的嵌套 try。原关闭区内
+  的透明复制和物理 phi 可以将本轮 key 还给用户 catch，沿用同一份身份、作用域
+  和边验证。O0/O2 的内层 return、break、continue、嵌套和并列 catch 均完整导出。
+  四种单循环形状的原样导出各用 O0/O2 复编译和行为回放。外部 callee、过期
+  `.next` 和删除已验证的关闭转移均被拒绝。2/3/200/201 个关闭出口的八个
+  制品通过原始边复验。多个兄弟迭代器的四个制品通过原始证明，正式路径仍在
+  多出口控制阶段部分恢复。带标签的跨层 continue 仍在较早的异常或关闭入口
+  阶段拒绝。11 项定向 CTest 通过。
+- `ApplicationManager.ets` 和 `AlogUtil.ets` 由默认 CLI 完整导出，分别为
+  31,986 与 14,262 字节，均原样通过 SDK O0/O2 复编译。实际恢复的
+  `installAppAndFindAppDesc` 和 `getFileName` 在模拟依赖下分别通过桌面 Ark
+  O0/O2 共 12 个场景。证据见 `build/review/application-manager-exact/` 下的
+  `real-roundtrip.log`、`alog-runtime-O{0,2}.log`、`final-ctest.log`、
+  `scale.log` 和 `siblings.log`。异步方法与前轮执行的草稿逐字节一致。
+- 首 3,200 条复扫为 3,189 完整、2 拒绝、9 仅结构。两条旧部分记录转为完整，
+  其余 9,561 份完整制品逐字节一致，分段进程峰值 RSS 最大 228,163,584 字节。
+  见 `published-prefix/comparison.json`。按顺序下一条为第 3,189 条
+  `MicroApplicationContext` 的方法 6340086，首个证明缺口为数组实参。
+  全量及整应用设备验收待完成。

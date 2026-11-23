@@ -5184,3 +5184,17 @@ Builder and verifier recompute the snapshot equations. Literal classification,
 operand correspondence and source placement resolve the same alias. The field
 and its original effects stay in the independent source verification path.
 The final field printer still requires a receiver of the actual syntax owner.
+
+## Inline iterator close and handler re-entry (2026-11-23)
+
+The native Ark path requires the current activation's tested closed value,
+the step's exact callee and receiver, and the original pending completion
+and handler for each close entry. The analyses use physical predecessors
+and phi inputs, pinned lowering semantics, and verified projected action
+identities. They admit register relocation and key transport inside owned
+close regions. Source placement follows administrative try-exit units
+independently of the printed origin or number of entrances. Cache entries,
+indexed membership, and the reverse close forest keep shared topology from
+being scanned per exit. Separate and nested catches, abrupt and continuing
+arms, and 200/201 close exits exercise the shared proofs. Multi-iterator
+wrapper placement still has control coverage gaps.

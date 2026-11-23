@@ -403,11 +403,65 @@ void IndexPhiBundles(const ValueProgram& graph, const PhiCopies& phis,
     if (const auto* edge = std::get_if<EdgeId>(&bundle.incoming)) bundles[edge->value] = &bundle;
   }
 }
+// Close units can share long chains of administrative try-exit ports. Resolve
+// each suffix once for both source action correspondence and copy placement.
+class CloseTransferIndex {
+ public:
+  CloseTransferIndex(const ExceptionControl& control, Quota& quota)
+      : control_(control), quota_(quota), targets_(&quota.memory), path_(&quota.memory) {}
+  std::optional<ControlId> Find(const ForOfEmissionView& view,
+      ControlId close, const ForOfEmissionClose& entry) {
+    if (entry.pending.kind == PendingCompletionKind::kBreak &&
+        view.single_pass && view.single_pass->scopes[entry.protocol.value]) {
+      const auto& scope = *view.single_pass->scopes[entry.protocol.value];
+      if (const auto* target = std::get_if<ExceptionNodeId>(&entry.pending.target);
+          target && (*target == scope.exit || *target == scope.continuation))
+        return close;
+    }
+    const auto& nodes = control_.skeleton.nodes;
+    if (targets_.empty()) {
+      quota_.Step(nodes.size());
+      targets_.resize(nodes.size());
+    }
+    path_.clear();
+    auto cursor = nodes[close.value].next;
+    std::optional<ControlId> transfer;
+    while (cursor) {
+      quota_.Step();
+      quota_.Require(cursor->value < nodes.size());
+      auto& cached = targets_[cursor->value];
+      if (cached.resolved) { transfer = cached.transfer; break; }
+      const auto& node = nodes[cursor->value];
+      if (std::holds_alternative<LoopTransfer>(node.synthetic)) {
+        cached = {*cursor, true};
+        transfer = cursor;
+        break;
+      }
+      if (cursor->value >= control_.units.size() ||
+          !std::holds_alternative<TryExitUnit>(control_.units[cursor->value])) {
+        cached.resolved = true;
+        break;
+      }
+      cached.resolved = true;
+      path_.push_back(*cursor);
+      cursor = node.next;
+    }
+    for (const auto id : path_) { quota_.Step(); targets_[id.value].transfer = transfer; }
+    return transfer;
+  }
+
+ private:
+  struct Target { std::optional<ControlId> transfer; bool resolved = false; };
+  const ExceptionControl& control_;
+  Quota& quota_;
+  std::pmr::vector<Target> targets_;
+  std::pmr::vector<ControlId> path_;
+};
 void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& source,
     const EvaluationPlan& evaluation, std::span<const std::optional<WorkBlockId>> raw_blocks,
     std::span<const ControlId> reverse_order, std::pmr::vector<const PhiBundle*>& bundles,
     std::span<const std::optional<IteratorProtocolId>> nearest,
-    ForOfEmissionView& view, Quota& quota) {
+    ForOfEmissionView& view, CloseTransferIndex& close_transfers, Quota& quota) {
   if (!evaluation.phis) return;
   const auto& phis = *evaluation.phis;
   const auto normal_boundary = [&](EdgeId id) {
@@ -612,41 +666,12 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     });
   };
 
-  // Resolve the projected transfer, including administrative try-exit ports.
-  // Cache suffixes so many entries can share an arbitrarily long corridor.
-  struct TransferTarget { std::optional<ControlId> transfer; bool resolved = false; };
-  std::pmr::vector<TransferTarget> targets(control.skeleton.nodes.size(), {}, &quota.memory);
-  std::pmr::vector<ControlId> path(&quota.memory);
   struct Transfer { ControlId id; std::optional<LoopTransfer> resume; };
   const auto close_transfer = [&](ControlId close, const ForOfEmissionClose& entry)
       -> std::optional<Transfer> {
-    if (entry.pending.kind == PendingCompletionKind::kBreak &&
-        view.single_pass && view.single_pass->scopes[entry.protocol.value]) {
-      const auto& scope = *view.single_pass->scopes[entry.protocol.value];
-      if (const auto* target = std::get_if<ExceptionNodeId>(&entry.pending.target);
-          target && (*target == scope.exit || *target == scope.continuation))
-        return Transfer{close, {}};
-    }
-    path.clear();
-    auto cursor = control.skeleton.nodes[close.value].next;
-    std::optional<ControlId> transfer;
-    while (cursor) {
-      quota.Step();
-      auto& cached = targets[cursor->value];
-      if (cached.resolved) { transfer = cached.transfer; break; }
-      cached.resolved = true;
-      const auto& node = control.skeleton.nodes[cursor->value];
-      if (std::holds_alternative<LoopTransfer>(node.synthetic)) {
-        cached.transfer = transfer = cursor;
-        break;
-      }
-      if (cursor->value >= control.units.size() ||
-          !std::holds_alternative<TryExitUnit>(control.units[cursor->value])) break;
-      path.push_back(*cursor);
-      cursor = node.next;
-    }
-    for (const auto id : path) { quota.Step(); targets[id.value].transfer = transfer; }
+    const auto transfer = entry.transfer ? entry.transfer : close_transfers.Find(view, close, entry);
     if (!transfer) return {};
+    if (*transfer == close) return Transfer{close, {}};
     const auto& jump = std::get<LoopTransfer>(control.skeleton.nodes[transfer->value].synthetic);
     const auto& loop = control.skeleton.loops[jump.loop.value];
     const bool breaking = jump.kind == LoopTransferKind::kBreak;
@@ -924,6 +949,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     const auto i=*out.wrappers[transfer->loop.value];const auto* edge=std::get_if<EdgeId>(&transfer->source);
     if(!edge || edge->value>=control.arcs.size() || control.arcs[edge->value].edge!=out.loops[i].exhausted)out.loops[i].exhaustion_only=false;
   }
+  CloseTransferIndex close_transfers(control,q);
   // A single indexed port census, not a scan of the full table per entry.
   std::uint32_t count=0;
   for(std::uint32_t n=0;n<control.units.size();++n) {
@@ -939,13 +965,20 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     if(const auto* v=std::get_if<SsaValueId>(&unit->pending.payload)){q.Require(v->value<g.input.values.size());payload=g.input.values[v->value];}
     else if(unit->pending.kind==PendingCompletionKind::kReturn && std::holds_alternative<std::monostate>(unit->pending.payload))payload=ForOfUndefined{};
     out.closes[n]=ForOfEmissionClose{unit->protocol,unit->entry,unit->pending,first,count-first,*edge,payload};
+    if (plan.identity.loops[unit->protocol.value].advance_callee &&
+        (unit->pending.kind==PendingCompletionKind::kBreak || unit->pending.kind==PendingCompletionKind::kContinue)) {
+      auto& close=*out.closes[n];
+      close.transfer=close_transfers.Find(out,ControlId{n},close);
+      q.Require(close.transfer);
+    }
+
   }
   q.Require(count==out.ports.size());
   std::pmr::vector<ControlId> reverse_order(&q.memory);
   IndexPrivateThrowRoutes(g, raw_blocks, out, reverse_order, q);
   if (evaluation) {
     std::pmr::vector<const PhiBundle*> bundles(&q.memory);
-    IndexExitCopies(g, source, *evaluation, raw_blocks, reverse_order, bundles, nearest, out, q);
+    IndexExitCopies(g, source, *evaluation, raw_blocks, reverse_order, bundles, nearest, out, close_transfers, q);
     IndexExhaustionCopies(g, source, *evaluation, raw_blocks, bundles, out, q);
   }
   out.allocated_bytes=out.loops.capacity()*sizeof(ForOfEmissionLoop)+out.wrappers.capacity()*sizeof(out.wrappers[0])+out.closes.capacity()*sizeof(out.closes[0])+out.ports.capacity()*sizeof(ForOfClosePort)+out.close_blocks.capacity()+out.forwarding.regions.capacity()*sizeof(out.forwarding.regions[0])+(out.forwarding.blocks.capacity()+out.forwarding.operations.capacity()+out.forwarding.exits.capacity())*sizeof(std::optional<TryId>)+out.forwarding.close_enclosures.capacity()*sizeof(TryId);
