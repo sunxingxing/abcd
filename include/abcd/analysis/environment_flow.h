@@ -11,6 +11,14 @@ using EnvironmentOperation = std::variant<std::monostate, PushEnvironment,
 struct EnvironmentSite {
   abc::CodeOffset pc;
   EnvironmentOperation operation;
+  // Implicit environment users, including creation and suspension.
+  bool observes_environment = false;
+};
+// A finite entry counts the maximum remaining local pops on any path. Every
+// continuation must leave the current frame without observing its environment,
+// or stay indefinitely in code that cannot observe it or exhaust the chain.
+struct EnvironmentDemand {
+  std::vector<std::optional<std::uint32_t>> local_pops;
 };
 struct BoundLexicalSite {
   std::uint32_t instruction = 0;
@@ -22,8 +30,8 @@ struct EnvironmentAllocation {
 };
 struct EnvironmentFlow {
   EnvironmentIndex environments;
-  // Indexed by decoded instruction position, not byte offset. Absence means
-  // unreachable. Site-based callers use their site index, not ABC positions.
+  // Indexed by site. Reachable sites with unobserved environment identity are
+  // recorded separately, so none of the scalar/exception CFG is discarded.
   std::vector<std::optional<EnvironmentRef>> before;
   std::vector<BoundLexicalSite> bindings;
   // Discovery order: parents precede children, not necessarily bytecode order.
@@ -34,6 +42,14 @@ struct EnvironmentFlow {
   // in environments, while renewal->proof.current retains dynamic selection.
   // Consumers must VerifyRenewedEnvironmentFlow before using this projection.
   std::shared_ptr<const EnvironmentRenewalEvidence> renewal;
+  // Demand uses original phase coordinates even in a working operation view.
+  // Only unobserved uses the same coordinates as before.
+  std::shared_ptr<const EnvironmentDemand> demand;
+  std::vector<std::uint8_t> unobserved;
+  [[nodiscard]] bool Reachable(std::size_t site) const {
+    return before[site].has_value() ||
+           (site < unobserved.size() && unobserved[site]);
+  }
 };
 enum class EnvironmentFlowError {
   kExceptionRegions,
@@ -71,9 +87,12 @@ AnalyzeEnvironments(const abc::MethodBody& body, const NormalFlow& graph,
 // Same agreement lattice and ancestry index, over owner-proven effect sites.
 // Graph instruction ranges index sites; edges describe topology only. The
 // owner must preserve exceptional effect timing and reject unsupported frame
-// changes. No synthetic bytecode is required. Results are indexed by sites.
+// changes. With a demand proof, one phase site occupies each block and every
+// omitted identity must satisfy the pop bound on the unchanged site/edge path.
+// No synthetic bytecode is required. Results are indexed by sites.
 [[nodiscard]] std::variant<EnvironmentFlow, EnvironmentFlowFailure>
 AnalyzeEnvironmentSites(std::span<const EnvironmentSite> sites,
-                        const NormalFlow& graph, EnvironmentBudget budget = {});
+                        const NormalFlow& graph, EnvironmentBudget budget = {},
+                        const EnvironmentDemand* demand = nullptr);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_ENVIRONMENT_FLOW_H_

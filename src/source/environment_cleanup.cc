@@ -53,7 +53,8 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
     quota.Admit(flow.allocated_bytes,1); quota.Step(flow.work_units);
     // The upstream environment adapter is byte-bounded, as in phased input
     // preparation. Charge its reported visits plus this pass's indexed work.
-    auto environments = Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow,{quota.Remaining().bytes}));
+    auto environments = Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(
+        flow, {quota.Remaining().bytes}, ExceptionEnvironmentUse::kExact));
     quota.Admit(environments.allocated_bytes,1); quota.Step(environments.instruction_visits);
     std::vector<std::optional<ExceptionNodeId>> before;
     std::vector<std::optional<HandlerId>> owners;

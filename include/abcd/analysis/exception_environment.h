@@ -5,6 +5,7 @@
 #include "abcd/analysis/exception_flow.h"
 
 namespace abcd::analysis {
+enum class ExceptionEnvironmentUse : std::uint8_t { kSource, kExact };
 // Requires unchanged BuildExceptionFlow output. Result indices refer to phase
 // nodes, not original instructions: allocations occur at Commit, accesses at
 // Before. Catch preserves the throwing frame's environment identity. This is
@@ -12,9 +13,12 @@ namespace abcd::analysis {
 // Owner-normalized AwaitValue retains the saved environment identity across
 // normal/rejected resumption. Other suspension effects are still refused.
 // O(N+E+(P+L)log D) time and bounded storage including the site/graph adapter.
-// Unequal environment identities at joins remain an explicit refusal.
+// The source view can omit unobservable identity at a join after proving
+// that any remaining pops only consume method-local frames. Consumers that
+// identify concrete allocations at a pop need the exact view.
 [[nodiscard]] std::variant<EnvironmentFlow, EnvironmentFlowFailure>
 AnalyzeExceptionEnvironments(const ExceptionFlow& flow,
-                             EnvironmentBudget budget = {});
+                             EnvironmentBudget budget = {},
+                             ExceptionEnvironmentUse use = ExceptionEnvironmentUse::kSource);
 }  // namespace abcd::analysis
 #endif

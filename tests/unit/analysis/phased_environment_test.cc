@@ -111,6 +111,116 @@ void Run(abc::ProfileId profile, std::size_t count = 1, Exit exit = Exit::kRetur
     result.phase_entries[b].reset();
   }
 }
+enum class HandlerEnvironment { kCleanup, kNeutralCycle, kRead, kDebugger, kTooManyPops, kPopCycle };
+void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  constexpr std::uint8_t kThrowPrefix = kThrow & 0xff;
+  constexpr std::uint8_t kThrowInstruction = kThrow >> 8;
+  constexpr std::uint8_t kCondition = 3;
+  // Both throws target the same handler. The taken path retains the outer
+  // activation while the fallthrough path adds another local environment.
+  std::vector<std::uint8_t> bytes{
+      byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDA_V8), kCondition, byte(Op::kJEQZ_IMM8), 8,
+      byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDA_V8), kCondition, kThrowPrefix, kThrowInstruction,
+      byte(Op::kLDA_V8), kCondition, kThrowPrefix, kThrowInstruction};
+  const abc::CodeOffset catch_pc{static_cast<std::uint32_t>(bytes.size())};
+  for (std::size_t i = 0; i < copies; ++i) {
+    bytes.insert(bytes.end(), {byte(Op::kSTA_V8), 0, byte(Op::kLDA_V8), 0});
+  }
+  if (handler == HandlerEnvironment::kNeutralCycle || handler == HandlerEnvironment::kPopCycle) {
+    constexpr std::uint8_t kBranchAndJump = 4;
+    const bool pop = handler == HandlerEnvironment::kPopCycle;
+    const auto skip = static_cast<std::uint8_t>(kBranchAndJump + pop);
+    const auto back = static_cast<std::uint8_t>(-skip);
+    bytes.insert(bytes.end(), {byte(Op::kSTA_V8), 0, byte(Op::kLDA_V8), 0,
+                               byte(Op::kJEQZ_IMM8), skip});
+    if (pop) bytes.push_back(byte(Op::kPOPLEXENV));
+    bytes.insert(bytes.end(), {byte(Op::kJMP_IMM8), back});
+  }
+  bytes.push_back(byte(Op::kPOPLEXENV));
+  if (handler == HandlerEnvironment::kRead)
+    bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0});
+  if (handler == HandlerEnvironment::kDebugger)
+    bytes.push_back(byte(Op::kDEBUGGER));
+  if (handler == HandlerEnvironment::kTooManyPops)
+    bytes.push_back(byte(Op::kPOPLEXENV));
+  bytes.insert(bytes.end(), {kThrowPrefix, kThrowInstruction});
+  auto body = test::Body(bytes);
+  abc::TryRegion region;
+  region.offset = {8};
+  region.length = catch_pc.value - region.offset.value;
+  region.handler_count = 1;
+  abc::CatchHandler caught;
+  caught.offset = catch_pc;
+  caught.length = static_cast<std::uint32_t>(bytes.size()) - catch_pc.value;
+  body.tries.push_back(region);
+  body.handlers.push_back(caught);
+  const auto frame = std::get<abc::FrameLayout>(
+      abc::BuildFrameLayout(1, 4, {true, true, false, true}));
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
+  const auto result = AnalyzeExceptionEnvironments(flow);
+  if (handler != HandlerEnvironment::kCleanup && handler != HandlerEnvironment::kNeutralCycle) {
+    const auto* failure = std::get_if<EnvironmentFlowFailure>(&result);
+    test::Check(failure && failure->kind == EnvironmentFlowError::kAmbiguousJoin &&
+                failure->offset == catch_pc);
+    return;
+  }
+  const auto& env = std::get<EnvironmentFlow>(result);
+  test::Check(env.demand != nullptr);
+  const auto exact = AnalyzeExceptionEnvironments(flow, {}, ExceptionEnvironmentUse::kExact);
+  test::Check(std::get<EnvironmentFlowFailure>(exact).offset == catch_pc);
+  std::size_t catches = 0;
+  std::size_t entered = 0;
+  for (std::size_t n = 0; n < flow.nodes.size(); ++n) {
+    const auto& node = flow.nodes[n];
+    if (node.phase == ExceptionPhase::kCatch) {
+      test::Check(env.Reachable(n) && !env.before[n]);
+      test::Check(env.demand->local_pops[n] == 1);
+      ++catches;
+    }
+    for (std::size_t i = 0; i < node.successor_count; ++i) {
+      const auto& edge = node.successors[i];
+      if (edge.kind == ExceptionArcKind::kException) {
+        test::Check(flow.nodes[edge.target.value].phase == ExceptionPhase::kCatch);
+        test::Check(env.Reachable(edge.target.value));
+        ++entered;
+      }
+    }
+  }
+  test::Check(catches == 1 && entered == 2);
+  IdfQuota ssa_work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+  std::vector<EntryValueFact> entries;
+  for (std::uint32_t v = 0; v < ssa.Values().size(); ++v) {
+    const auto& value = ssa.Values()[v];
+    if (std::holds_alternative<MethodEntry>(value.origin) &&
+        std::holds_alternative<abc::RegisterId>(value.slot))
+      entries.push_back({{v}, ValueKinds::Language()});
+  }
+  IdfQuota work{kDefaultSemanticWork};
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      flow, ssa, entries, work, {}, PendingExceptionValues::kLanguage));
+  const auto input = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
+  const auto graph = std::get<ValueProgram>(ImportPhasedValues({flow, ssa, env, values, input, frame}));
+  auto topology = std::get<ValueEnvironments>(BuildPhasedValueEnvironments(graph));
+  test::Check(graph.environment_demand == env.demand && topology.flow.demand == env.demand);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedValueEnvironments(graph, topology)));
+  for (const auto& phase : graph.phases) {
+    if (phase.phase == ExceptionPhase::kCatch) {
+      test::Check(phase.reachability == PhaseReachability::kReachable &&
+                  !topology.phase_entries[phase.input.value]);
+      topology.phase_entries[phase.input.value] = CapturedDepth{0};
+      test::Check(std::get<ValueEnvironmentError>(VerifyPhasedValueEnvironments(graph, topology)) ==
+                  ValueEnvironmentError::kState);
+      topology.phase_entries[phase.input.value].reset();
+    }
+  }
+}
 }  // namespace
 int main() {
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,
@@ -119,4 +229,13 @@ int main() {
     Run(profile, 1, Exit::kThrow);
   }
   for (const std::size_t count : {200, 201, 402}) Run(abcd::abc::ProfileId::kDynamic1301, count);
+  for (const std::size_t copies : {0, 1, 200, 201, 402})
+    CheckHandlerEnvironment(HandlerEnvironment::kCleanup, copies);
+  for (const std::size_t copies : {0, 1}) {
+    CheckHandlerEnvironment(HandlerEnvironment::kNeutralCycle, copies);
+    CheckHandlerEnvironment(HandlerEnvironment::kRead, copies);
+    CheckHandlerEnvironment(HandlerEnvironment::kDebugger, copies);
+    CheckHandlerEnvironment(HandlerEnvironment::kTooManyPops, copies);
+    CheckHandlerEnvironment(HandlerEnvironment::kPopCycle, copies);
+  }
 }

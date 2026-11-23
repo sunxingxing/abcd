@@ -77,10 +77,10 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
     const auto& instruction = flow.instructions[node.instruction.value];
     const auto pc = instruction.pc;
     const bool snapshot = node.phase == ExceptionPhase::kBefore &&
-        environments.before[i] &&
+        environments.Reachable(i) &&
         std::holds_alternative<ArgumentSnapshot>(instruction.operation);
     const bool forwarding = node.phase == ExceptionPhase::kBefore &&
-        environments.before[i] && std::holds_alternative<SuperForward>(instruction.operation);
+        environments.Reachable(i) && std::holds_alternative<SuperForward>(instruction.operation);
     if (snapshot || forwarding) {
       // The count/tail are implicit invocation inputs even when no declared
       // register is read. Never infer ownership from an empty SSA read list.
@@ -126,7 +126,7 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
     while (cursor < reads.size() && reads[cursor].instruction.value == i) {
       if (!charge()) return fail(Error::kResourceLimit, pc, id);
       const auto& read = reads[cursor++];
-      if (node.phase != ExceptionPhase::kBefore || !environments.before[i])
+      if (node.phase != ExceptionPhase::kBefore || !environments.Reachable(i))
         return fail(Error::kMismatchedAnalysis, pc, id, read.value);
       if (read.value.value >= values.Facts().size())
         return fail(Error::kMismatchedAnalysis, pc, id, read.value);
