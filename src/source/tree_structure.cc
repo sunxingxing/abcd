@@ -461,11 +461,7 @@ class StructureCheck {
           RequireTree(expression.lookup == analysis::PropertyLookup::kObject ||
               expression.lookup == analysis::PropertyLookup::kSuper, Error::kUnsupportedSyntax);
           if (expression.lookup == analysis::PropertyLookup::kSuper)
-            RequireTree(LexicalSuperReceiver(tree_, expression.base) || (tree_.home_object == HomeObjectBinding::kClass &&
-                (IsMethodCallable(tree_.callable) || tree_.callable == CallableKind::kBaseConstructor ||
-                 tree_.callable == CallableKind::kDerivedConstructor) &&
-                expression.base.value < tree_.expressions.size() &&
-                std::holds_alternative<ThisExpr>(tree_.expressions[expression.base.value].expression)), Error::kUnsupportedSyntax);
+            RequireTree(SuperReceiverForm(tree_, expression.base).has_value(), Error::kUnsupportedSyntax);
         }
         if constexpr(std::is_same_v<T,DeleteExpr>)RequireTree(tree_.strictness==Strictness::kStrict,Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, UnaryExpr>) {
@@ -613,9 +609,8 @@ class StructureCheck {
           Key(member.key);
           RequireTree(expression.lookup==analysis::PropertyLookup::kObject || expression.lookup==analysis::PropertyLookup::kSuper,Error::kUnsupportedSyntax);
           if(expression.lookup==analysis::PropertyLookup::kSuper)
-            RequireTree(tree_.strictness==Strictness::kStrict && (LexicalSuperReceiver(tree_, member.base) || (tree_.home_object==HomeObjectBinding::kClass &&
-                (IsMethodCallable(tree_.callable)||tree_.callable==CallableKind::kBaseConstructor||tree_.callable==CallableKind::kDerivedConstructor) &&
-                member.base.value<tree_.expressions.size() && std::holds_alternative<ThisExpr>(tree_.expressions[member.base.value].expression))),Error::kUnsupportedSyntax);
+            RequireTree(tree_.strictness == Strictness::kStrict &&
+                SuperReceiverForm(tree_, member.base).has_value(), Error::kUnsupportedSyntax);
         }
       }
     }, node.expression);

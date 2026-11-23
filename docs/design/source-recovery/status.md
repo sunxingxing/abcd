@@ -18535,3 +18535,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 下一条第 4,094 条 `DetailDataLoadManager`（7124704），方法
   `resetFirstPageData`（7125629）进入树结构校验后返回 `kUnsupportedSyntax`。
   全包和设备验收待完成。
+
+## 同帧绑定和闭包捕获的 super 接收者（2026-11-24，Codex）
+
+- 第 4,094 条 `DetailDataLoadManager`（7124704）已完整导出。
+  `resetFirstPageData`（7125629）的 `super` 使用读取词法槽后的保留绑定。
+  树结构和操作数校验共同标记需要身份验证的读，发布时复用跨函数接收者
+  约束，额外核对本地读发生前已初始化。保留原始操作数、getter 与调用
+  接收者、异常及求值顺序。打印优化保留被 `super` 语法吸收的接收者绑定。
+- 8 项定向 CTest 通过。固定编译的 `lexical_super` 和 `super_captured_this`
+  对照通过。本地 SDK 以 API 12 beta3 / 18 的 O0/O2 复编译原始输出。
+  带桩依赖的真实方法行为对照通过 480 组，覆盖热补丁、父原型替换、
+  getter、失败路径和两次异步恢复。实编译的 primitive computed key、
+  局部控制流和闭包组合通过 96 组行为对照。未知对象键及需要额外求值顺序
+  证明的 `super` 写入组合仍保持拒绝。
+- `big.abc` 前 4,200 条复扫为 4,190 完整、1 拒绝、9 仅结构。
+  第 4,096 条 `DetailPersonalDataLoadManager` 和第 4,102 条 `DataLoadManager`
+  也已完整。12,561 份既有源码及位置表逐字节一致，最大分段 RSS 为
+  235,503,616 字节。证据见 `build/review/detail-data.Sogs1Q/` 中
+  `final-prefix/comparison.json`、`ctest-final.log`、`real-oracle.log` 和 `sdk/`。
+- 下一条为第 4,098 条 `DetailRankViewModel`（7127649），首个失败方法
+  为 7128369。全包和设备验收待完成。
