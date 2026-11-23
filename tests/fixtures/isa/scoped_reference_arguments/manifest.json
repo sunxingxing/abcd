@@ -1,0 +1,79 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/scoped_reference_arguments/api12-o0.abc",
+      "source": "tests/fixtures/isa/scoped_reference_arguments/source.js",
+      "sha256": "b8bed5340180447b90399ca11e4e1d94579a9b8b7fd872956703901dd079393b",
+      "source_sha256": "bc422fd086514c4fb9c1e4812679a1cb2335443e37c4679fd203dea3462e3c79",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=scoped_reference_arguments",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/scoped_reference_arguments/api12-o0.abc",
+        "tests/fixtures/isa/scoped_reference_arguments/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/scoped_reference_arguments/api12-o2.abc",
+      "source": "tests/fixtures/isa/scoped_reference_arguments/source.js",
+      "sha256": "840ba55c816ceb6dc09967c33792c5efde9aa4451fbc4a73f9fea91af2102c2c",
+      "source_sha256": "bc422fd086514c4fb9c1e4812679a1cb2335443e37c4679fd203dea3462e3c79",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=scoped_reference_arguments",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/scoped_reference_arguments/api12-o2.abc",
+        "tests/fixtures/isa/scoped_reference_arguments/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/scoped_reference_arguments/api18-o0.abc",
+      "source": "tests/fixtures/isa/scoped_reference_arguments/source.js",
+      "sha256": "07f8edaff9b4515722a886f9a1b83d7b529da070f93b659868b60a3e220c2036",
+      "source_sha256": "bc422fd086514c4fb9c1e4812679a1cb2335443e37c4679fd203dea3462e3c79",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=scoped_reference_arguments",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/scoped_reference_arguments/api18-o0.abc",
+        "tests/fixtures/isa/scoped_reference_arguments/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/scoped_reference_arguments/api18-o2.abc",
+      "source": "tests/fixtures/isa/scoped_reference_arguments/source.js",
+      "sha256": "032cc1232c01b3f532e3026f53ddadda16530c8765cc8104b5ba5f91912bd5eb",
+      "source_sha256": "bc422fd086514c4fb9c1e4812679a1cb2335443e37c4679fd203dea3462e3c79",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=scoped_reference_arguments",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/scoped_reference_arguments/api18-o2.abc",
+        "tests/fixtures/isa/scoped_reference_arguments/source.js"
+      ]
+    }
+  ]
+}

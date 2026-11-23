@@ -271,6 +271,9 @@ class CompiledSources(unittest.TestCase):
  def test_normal_nullish_conditional_argument_boundary(self):
   self.check_optional_call_fixture('normal_nullish_conditional_argument')
 
+ def test_scoped_reference_arguments(self):
+  self.check_optional_call_fixture('scoped_reference_arguments')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 

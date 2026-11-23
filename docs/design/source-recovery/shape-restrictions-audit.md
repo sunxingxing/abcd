@@ -5389,3 +5389,21 @@ unit, all outcome ports and capture lifetimes retain their own checks.
 The pass visits component roots and writes the omission list in linear time.
 The rule applies at shared switch tails, under nested catches and loops,
 and alongside explicit break, continue and return paths.
+
+## Member references after local selection placement (2026-11-24)
+
+A committed local selection can make the enclosing argument's predicate or
+arm discoverable. With outstanding member references, the existing final
+route pass now reads the updated placements when there is either a committed
+local selection or a joint selection proposal. It makes one indexed discovery
+pass and reuses independently verified local prefixes when checking the
+reference interval. The interval still proves receiver identity, exclusive
+use of the method value, argument order, and the absence of displaced effects
+or exception paths. Candidate placement alone does not establish any of these.
+
+Compiled conjunctions, disjunctions, neighboring arguments, returned
+closures and ordinary loops exercise the same rule. Getter replacement,
+coercion and throws distinguish early reference acquisition from a delayed
+lookup. The rule supplies normal-flow evidence. Similar selections that cross
+exception, suspension or iterator-close phases still need the phased planner
+to prove equivalent evidence.
