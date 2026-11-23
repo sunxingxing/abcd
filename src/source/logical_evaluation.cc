@@ -499,22 +499,25 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     std::vector<OpId> scoped_roots;
     for (const auto& region : regions) {
       budget.Step();
-      if (!region.prefix_parent || index.continuations[region.branch.value]) continue;
+      if (!region.prefix_parent) continue;
+      const auto continuation = index.continuations[region.branch.value];
       const auto use = index.consumers[region.branch.value].InlineUse();
       const auto corridor = corridors.corridor[region.join.value];
       const auto end = corridor ? *corridors.tails[corridor->value] : region.join;
       const auto successor = index.headers[end.value];
-      if (!use || !successor || regions[*successor].prefix_parent != region.prefix_parent) continue;
+      if (!use || !successor || (continuation && continuation != successor) ||
+          regions[*successor].prefix_parent != region.prefix_parent) continue;
       const auto& following = regions[*successor];
       const auto later_use = index.consumers[following.branch.value].InlineUse();
       if (!later_use) continue;
       const auto owner = std::get<OpId>(graph.uses[use->value].owner);
       const auto later_owner = std::get<OpId>(graph.uses[later_use->value].owner);
-      // The enclosing arm supplies execution scope. Independent selected
-      // operands can share an eager root even when neither tests the other.
-      // Domain still accounts for each selection and intervening event.
+      // A proved predicate continuation can also belong to the same enclosing
+      // arm. Keep that scope so a tested-and-kept value and its next selection
+      // can seal together. Independent siblings instead need a common eager
+      // root. Domain accounts for every selection and intervening event.
       if (!corridors.Follows(region.join, following.header)) continue;
-      if (expression_roots[owner.value] != expression_roots[later_owner.value]) {
+      if (!continuation && expression_roots[owner.value] != expression_roots[later_owner.value]) {
         if (scoped_roots.empty()) scoped_roots = ScopedExpressionRoots(graph, plan, budget);
         if (scoped_roots[owner.value] != scoped_roots[later_owner.value]) continue;
       }
