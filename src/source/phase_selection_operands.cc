@@ -65,10 +65,15 @@ bool Pure(const ValueOp& op) {
   return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
       op.exceptional == ExceptionalCompletion::kImpossible;
 }
-std::span<const SelectionRegion> PrefixRegions(PhasePrefixDomain domain,
+std::span<const SelectionRegion> PrefixRegions(const EvaluationPlan& plan,
     std::span<const SelectionRegion> regions) {
-  switch (domain) {
-    case PhasePrefixDomain::kPredicate: return {};
+  switch (plan.phase_prefix_domain) {
+    case PhasePrefixDomain::kPredicate:
+      // A late array operand's complete selection owns the value tested by
+      // its predicates and forwarded on its keep edge. Reuse that enclosure
+      // before replaying the array interval. Scope, order and catch checks
+      // still decide if each producer can leave its original root.
+      return HasArraySelections(plan) ? regions : std::span<const SelectionRegion>{};
     case PhasePrefixDomain::kSelection: return regions;
   }
   throw EvaluationError::kOwnership;
@@ -124,7 +129,7 @@ class OperandSelections {
     }
     IndexReferences();
     predicates_ = IndexPhasePredicatePrefixes(graph, plan, roots_, budget,
-        PrefixRegions(plan.phase_prefix_domain, regions));
+        PrefixRegions(plan, regions));
   }
 
   struct OperandSelection {

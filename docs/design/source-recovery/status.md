@@ -18556,3 +18556,26 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `final-prefix/comparison.json`、`ctest-final.log`、`real-oracle.log` 和 `sdk/`。
 - 下一条为第 4,098 条 `DetailRankViewModel`（7127649），首个失败方法
   为 7128369。全包和设备验收待完成。
+
+## 条件展开的读取归属与成员引用边界（2026-11-24，Codex）
+
+- 第 4,098 条 `DetailRankViewModel`（7127649）已完整导出。
+  `saveExt`（7128369）的一次 getter 同时供应判空和 phi 保留边。分相
+  求值复用完整选择范围的已有证明回放数组跨度。`loadNextRankWord` 内
+  的执行器（7128137）把已完成成员调用的结果送入后续可选访问，早先的
+  引用区间在同一索引上独立复核，保留 getter、接收者、条件求值和异常。
+- API 12 beta3 / 18 的 O0/O2 均复编译真实输出。两个真实方法通过
+  1,128 组带桩依赖的行为对照。API 12 beta3 / 18 O2 的新编译回归
+  均由拒绝变为完整，384 组对照覆盖返回值、带 catch 的成员调用、
+  `await`、getter、迭代失败和调用期间的方法替换。对应 O0 用例仍缺少
+  跨合流的选择归属。另有 4 项固定编译对照通过。11 项定向 CTest 通过
+  7 项，4 项失败在本次起点重现（`logical_reference_routes_test:93`、
+  `logical_regions_test:767`、`call_spread_source_test:103`、
+  `guarded_reference_arms_test:249`）。
+- 前 4,200 条为 4,191 完整、9 仅结构、零拒绝。12,570 份既有源码和
+  位置表逐字节一致，最大分段 RSS 为 242,057,216 字节。新增 200 条
+  验证后，前 4,400 条为 4,383 完整、8 拒绝、9 仅结构。证据见
+  `build/review/detail-rank.w3mmBh/` 的 `final-prefix/comparison.json`、
+  `next-200/manifest.json`、`real-oracle.log` 和 `new-compiled.log`。
+- 按顺序下一条是第 4,202 条 `BottomBarLeftView`（7217283），方法 7217988
+  的 PC 227 成员调用读取尚未取得保留引用证明。全包和设备验收待完成。
