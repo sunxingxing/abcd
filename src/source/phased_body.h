@@ -105,6 +105,7 @@ class PhasedBody {
   const RouteInputIdentity& Identity() const;
   abc::EntityOffset Target() const;
   const ControlPlan& Control() const;
+  const analysis::ExceptionRegions& ExceptionLayout() const;
   ReceiverUses InvocationReceiverUses() const;
   const ModuleAliases* Modules() const;
   // Working topology/storage only, not initialization/lifetime permission.

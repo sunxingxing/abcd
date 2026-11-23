@@ -18972,3 +18972,31 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `prefix-spread/comparison.json`、`fixture-final.log`、`adx-oracle.log`、
   `recompile-*.log`、`ctest.log`、`probes-spread.log`、`variants/`、`scale.log` 和
   `trace-cube/scope.log`。整包和设备验收待完成。
+
+## 合流输入保留原异常作用域（2026-11-24，Codex）
+
+- 第 5,246 条 `CubeActionManager`（8053042）完整导出。方法 8053496 的
+  PC 238、246、249 依次读取列表、元素和对象 ID，异常由 PC 257 的处理器接收。
+  原求值计划将读取移到 PC 277 的入边复制。分相规划现在复用已验证的原指令作用域，
+  当有序生产者和复制位置跨越保护体或处理体边界时，保留原处求值并复制结果。
+  同作用域仍可内联，树验证独立核对最终表达式实际落在哪个作用域。
+- 三个动态 ISA 版本共通过 27 组原始字节码变体，覆盖保护体和处理体内外的复制、
+  跳转拆分及跨界的外层纯表达式。实际 `cubeCloseEvent` 通过 3,840 组带桩
+  行为对照，完整源码直接通过 API 12 beta3 / 18 的 O0/O2 复编译。15 项
+  定向 CTest 中 12 项通过，另 3 项在 `bee2253d` 基线复现。
+- 前 5,400 条为 5,385 完整、9 仅结构、6 拒绝。比较 16,152 份既有产物，
+  150 份源码变化，位置表逐字节一致。变化包含临时名以及将部分可选链、更新或
+  挂起表达式改写为等价的分步求值。150 份源码前后均通过 Node 语法解析，
+  其中 ArkTS 的 `import lazy` 按 Node 语法做等价导入拼写处理。API 18 O0
+  将 SDK 不接受的简单引号导出别名改为标识符后，150 份前后均可复编译；
+  两个迭代方法和一个带异常保护的异步方法共通过 180 组前后行为对照。
+  最大分段 RSS 为 228,704,256 字节。
+- 下一个拒绝是第 5,267 条 `AdMisc`（8068514）。创建者 8069072 在 PC 71
+  保存类值，在 PC 86 调用静态初始化方法 8070319。初始化器在 PC 100–
+  110 读取词法槽、执行 TDZ 检查并从类上读取属性以构造静态数组；当前证明在
+  PC 102 的中间值传送处拒绝。
+- 证据见 `build/review/cube-exception-scope.TPV7Od/` 中的
+  `prefix-verifier-streamed/comparison.json`、`cube-ordered-oracle.log`、
+  `cube-recompile-*.log`、`changed-syntax.json`、`changed-ark-normalized.json`、
+  `changed-behavior.log`、`ctest-final.log` 和 `next-admisc*.decoded.txt`。
+  整包和设备验收待完成。

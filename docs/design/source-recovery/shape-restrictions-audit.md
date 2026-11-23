@@ -5722,3 +5722,23 @@ ordinary own definitions, iterator steps and object spread use the same event
 check. Suspended elements work when the corridor verifies their original throw
 state. A suspended arm of a conditional operand still needs its own complete
 selection and continuation proof.
+
+## Exception scope of an incoming phi expression (2026-11-24)
+
+An inert normal continuation can leave a protected body or handler before
+the incoming copy. The phased planner reuses the verified instruction scope
+at the producer, its terminal guard or literal event, and the source of the
+copy edge. If an ordered producer would cross that boundary, its evaluation
+stays before the copy and its result is transported normally. The scope index
+is borrowed from the original body and each candidate adds constant work.
+Existing inert-tail, effect-order and availability checks still apply.
+
+The tree verifier checks the scope at each ordered expression's actual
+source placement. A native control construct can place an operand in its
+original scope even when the physical incoming copy is outside it. At the
+planning stage, the raw instruction scope can conservatively retain a value
+as a statement before native iterator or conditional ownership is known.
+Improving that presentation requires the same verified scope projection
+that the tree uses. Bytecode tests vary copy and block splitting inside and
+outside both protected bodies and handlers, and reject the misplaced getter
+through both scoped planning replay and actual tree verification.

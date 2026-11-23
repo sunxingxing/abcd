@@ -4,6 +4,7 @@
 #include "edge_copies.h"
 #include "for_of_evaluation_plan.h"
 
+namespace abcd::analysis { struct ExceptionRegions; }
 namespace abcd::source {
 struct LiteralPlan;
 struct EvaluationPlan;
@@ -76,7 +77,8 @@ enum class PhiCopyError : std::uint8_t {
     std::span<const std::optional<analysis::OpId>> module_guards,
     std::span<const std::optional<analysis::OpId>> literal_ends, TreeCheckBudget& budget,
     std::span<const analysis::ValueId> aliases = {},
-    const EvaluationPlan* source = nullptr);
+    const EvaluationPlan* source = nullptr,
+    const analysis::ExceptionRegions* exception_regions = nullptr);
 // O(ops + definitions), no per-phi literal inventory scan. Statements/corridors
 // are excluded: only verified same-block native literal expressions qualify.
 [[nodiscard]] std::vector<std::optional<analysis::OpId>> IndexPhiLiteralEnds(

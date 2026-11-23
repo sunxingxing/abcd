@@ -1,4 +1,5 @@
 #include "evaluation_plan.h"
+#include "abcd/analysis/exception_regions.h"
 #include "assignment_values.h"
 #include "phi_copies.h"
 #include "tree_checks.h"
@@ -29,8 +30,9 @@ bool Inert(const ValueOp& op) {
 class PhiTails {
  public:
   PhiTails(const ValueProgram& graph, const PhiCopies& copies,
-           TreeCheckBudget& budget, std::span<const std::uint8_t> guards = {})
-      : graph_(graph), budget_(budget) {
+           TreeCheckBudget& budget, std::span<const std::uint8_t> guards,
+           const ExceptionRegions* exception_regions)
+      : graph_(graph), budget_(budget), exception_regions_(exception_regions) {
     budget.Array(copied_, graph.edges.size());
     budget.Array(last_, graph.blocks.size());
     budget.Array(endpoints_, graph.blocks.size());
@@ -162,9 +164,32 @@ class PhiTails {
     return found;
   }
 
+  bool PreservesScope(OpId first, OpId last, EdgeId target) const {
+    if (!exception_regions_ || graph_.phases.empty()) return true;
+    // Pure transports can complete on either side. Check the original
+    // scope at both ends of an ordered producer's guard/literal interval.
+    if (!OrderedEvaluation(graph_.ops[first.value]) && !OrderedEvaluation(graph_.ops[last.value])) return true;
+    const auto scopes = std::span{exception_regions_->scopes};
+    const auto site = [&](WorkBlockId block) { return graph_.phases[block.value].instruction.value; };
+    const auto destination = site(graph_.edges[target.value].source);
+    const auto begin = site(graph_.ops[first.value].block);
+    const auto end = site(graph_.ops[last.value].block);
+    if (begin >= scopes.size() || end >= scopes.size() || destination >= scopes.size()) return false;
+    const auto& scope = scopes[destination];
+    const auto same = [&](const auto& other) {
+      return other.has_value() == scope.has_value() &&
+          (!other || (other->region == scope->region && other->part == scope->part));
+    };
+    // The copy is emitted at the original incoming edge. A successful inert
+    // tail can still leave a try or catch before reaching that copy. Keep the
+    // producer at its original site across a dispatch boundary.
+    return same(scopes[begin]) && same(scopes[end]);
+  }
+
  private:
   const ValueProgram& graph_;
   TreeCheckBudget& budget_;
+  const ExceptionRegions* exception_regions_;
   std::vector<std::uint8_t> copied_;
   std::vector<std::optional<OpId>> last_;
   std::vector<std::optional<EdgeId>> endpoints_;
@@ -175,9 +200,10 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     std::span<const std::optional<analysis::OpId>> module_guards,
     std::span<const std::optional<analysis::OpId>> literal_ends,
     TreeCheckBudget& budget, std::span<const analysis::ValueId> aliases,
-    std::span<const std::uint8_t> guards = {}, const EvaluationPlan* source = nullptr) {
+    std::span<const std::uint8_t> guards, const EvaluationPlan* source,
+    const ExceptionRegions* exception_regions) {
   using namespace analysis;
-  PhiTails tails(graph, copies, budget, guards);
+  PhiTails tails(graph, copies, budget, guards, exception_regions);
   std::vector<std::uint8_t> identity_inputs;
   budget.Array(identity_inputs,graph.uses.size());
   for (std::size_t i=0;i<copies.inputs.size();++i) {
@@ -266,7 +292,7 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
       last = *module_guards[id.value];
     if (!literal_ends.empty() && literal_ends[id.value])
       last = *literal_ends[id.value];
-    if (tails.Reaches(last, *edge)) inputs[id.value] = input;
+    if (tails.PreservesScope(id, last, *edge) && tails.Reaches(last, *edge)) inputs[id.value] = input;
   }
   return inputs;
 }
@@ -277,7 +303,7 @@ std::vector<std::optional<analysis::UseId>> IndexPhiExpressionInputs(
     std::span<const std::optional<analysis::OpId>> module_guards,
     std::span<const std::optional<analysis::OpId>> literal_ends,
     TreeCheckBudget& budget, std::span<const analysis::ValueId> aliases,
-    const EvaluationPlan* source) {
+    const EvaluationPlan* source, const analysis::ExceptionRegions* exception_regions) {
   if (source && !graph.phases.empty() && source->cells) {
     // Match the phased event projection: independently verified initialized
     // guards are anchors, while their lexical reads stay ordered events.
@@ -292,10 +318,10 @@ std::vector<std::optional<analysis::UseId>> IndexPhiExpressionInputs(
           IsInitializedCellGuard(graph, *source->cells, analysis::OpId{i});
     }
     return IndexPhiInputs(graph, copies, module_guards, literal_ends,
-                          budget, aliases, guards, source);
+                          budget, aliases, guards, source, exception_regions);
   }
   auto result = IndexPhiInputs(graph, copies, module_guards, literal_ends,
-                               budget, aliases, {}, source);
+                               budget, aliases, {}, source, exception_regions);
   if (!source || !graph.phases.empty() || !source->cells) return result;
   const ReferenceArguments references(graph, *source, budget);
   budget.Step(references.calls.size());
@@ -463,7 +489,7 @@ std::vector<std::optional<analysis::UseId>> IndexPhiExpressionInputs(
     mask[guard.value] = 1;
   }
   auto projected = IndexPhiInputs(graph, copies, module_guards, literal_ends,
-                                  budget, aliases, mask, source);
+                                  budget, aliases, mask, source, exception_regions);
   for (std::uint32_t i = 0; i < result.size(); ++i) {
     budget.Step();
     if (!result[i] && guards[i] && mask[guards[i]->value]) result[i] = projected[i];

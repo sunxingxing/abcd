@@ -3114,7 +3114,12 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
       }
       checked.Step(std::get<std::uint64_t>(regions));
     }
-    const auto effects = exceptions ? VerifyPhasedEvaluationPlan(graph,evaluation,checked.Remaining(),exceptions->for_of?&*exceptions->for_of:nullptr) : VerifyEvaluationPlan(graph,evaluation,checked.Remaining());
+    // A tree can consume an incoming expression inside its original scope
+    // even when the physical copy edge is outside. ExpressionScopes checks
+    // the actual producer site once source constructs own the incoming value.
+    const auto effects = exceptions ? VerifyPhasedEvaluationPlan(graph, evaluation,
+        checked.Remaining(), exceptions->for_of ? &*exceptions->for_of : nullptr) :
+        VerifyEvaluationPlan(graph, evaluation, checked.Remaining());
     if (const auto* error = std::get_if<EvaluationFailure>(&effects)) {
       if (*error == EvaluationError::kResourceLimit) return Error::kResourceLimit;
       if (*error == EvaluationError::kWorkLimit) return Error::kWorkLimit;

@@ -482,7 +482,8 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
             family.members[0].children, module_evaluations, cell_demands,
             phase->Phases().Classes().initializers, phase->Locals().writes, arrays, {},
             iteration ? &*iteration : nullptr, phase->SelfOrder(), phase->Phases().Classes().definitions,
-            {}, {}, {}, control.forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression)
+            {}, {}, {}, control.forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression,
+            EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kMemberReference, &phase->Phases().ExceptionLayout())
         : BuildEvaluationPlan(
             graph, q.left, IncomingCells::kConditional, family.members[0].children, module_evaluations, cell_demands,
             {}, ClosureWrites::kLanguage, function.Normal().values.definitions.sites, {},
