@@ -54,6 +54,19 @@ class SourceContractCli(unittest.TestCase):
                     self.assertEqual(failure['value'], REMOVED_OPTION)
                     self.assertEqual(failure['option'], option)
 
+    def test_removed_host_construct_apply(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'must-not-exist'
+            option = '--host-construct-apply'
+            result = run(STRUCTURE, [FIXTURE, output, '--value-source', option, 'oldBinding'])
+            self.assertNotEqual(result.returncode, 0)
+            diagnostics = [json.loads(s) for s in result.stderr.splitlines() if s.startswith('{')]
+            failure = next(d for d in diagnostics if d.get('domain') == 'abcd::tools::SourceOptionError')
+            self.assertEqual(failure['option'], option)
+            self.assertEqual(failure['value'], REMOVED_OPTION)
+            self.assertIn('automatically', failure['message'])
+            self.assertFalse(output.exists())
+
     def test_invalid_selectors(self):
         for tool, prefix in ((STRUCTURE, ['missing.abc', 'unused-output']),
                              (SEMANTIC, ['missing.abc', '300'])):

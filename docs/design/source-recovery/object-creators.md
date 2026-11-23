@@ -189,6 +189,9 @@ getter/setter，核对身份、返回对象、getter 顺序和任意异常值。
 
 ### 默认导出的 Ark 展开构造
 
+使用 `abc_structure INPUT.abc OUTPUT_DIR --value-source` 即可。工具根据字节码和
+求值证明选择构造写法。旧命令中的 `--host-construct-apply NAME` 整段删除。
+
 固定动态前端的 `NewExpression::Compile` 对包含展开的参数列表调用
 `CreateArray`，再由 `PandaGen::NewObjSpread` 生成 `newobjapply`。已证明
 构造器分派等价的调用沿用普通输出。对其余构造，模块导出只在私有数组是该
