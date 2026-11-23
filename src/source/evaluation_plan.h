@@ -98,6 +98,11 @@ struct PhaseCallReference {
   analysis::OpId callee, call;
   bool operator==(const PhaseCallReference&) const = default;
 };
+struct PhaseEarlierOperand {
+  analysis::OpId producer;
+  analysis::UseId argument;
+  bool operator==(const PhaseEarlierOperand&) const = default;
+};
 struct PhaseSelectionArm {
   analysis::OpId parent;
   bool operator==(const PhaseSelectionArm&) const = default;
@@ -136,7 +141,7 @@ struct PhaseSelectionOperand {
   // Earlier operands of the member-call consumer between its callee read and
   // this selection: each is wholly inline in an argument before the selected
   // input (source left-to-right order) and is committed inline like the callee.
-  std::vector<analysis::OpId> operands;
+  std::vector<PhaseEarlierOperand> operands;
   // The selected value is also read after its first test (`($v = a || b)?.c`):
   // that test saves it and the guarded reads use the save.
   bool saved = false;

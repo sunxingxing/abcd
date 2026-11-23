@@ -18085,3 +18085,32 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   和 `TaskPoolDefinitions.ets` 与此前桌面 Ark 验证的版本逐字节一致，清单均无
   宿主绑定依赖。两份原样输出通过固定 es2abc O0/O2 复编译并生成 `newobjapply`。
   证据见 `build/review/construct-default-cli.mf9wh2ek/`。
+
+## 较早模块实参的 TDZ 与求值顺序（2026-11-23，Codex）
+
+- 第 3,352 条 `ResultFeedContentView` 在方法 6462952 的 PC 1027 读取模块值，
+  PC 1032 执行 TDZ 检查。读取是 PC 1149 成员调用的第二个源码实参，早于条件
+  实参。选择规划曾把 guard 用点和调用用点都计作源码值的使用，导致读取落入
+  后面条件的前缀。现在较早模块实参查询既有 `PhaseCorridors::UniqueUse`，它
+  只吸收经模块配对证明的 guard 依赖。前缀仍逐一检查读取、guard 的异常派发和
+  参数从左到右的原始顺序。验证器用同一规则重建生产者和实际调用 UseId。
+  普通调用目标的使用统计保持原有范围。没有新增全图索引或逐实参图扫描。
+- API 12 beta3/18 和 O0/O2 共测 64 个制品，24 个同因 O2 制品完整恢复，6 个
+  已完整制品逐字节一致。此前拒绝的 34 个制品仍有独立的前缀或表示义务。
+  30 个完整制品通过 3,240 组 Node 对照，覆盖普通与惰性导入、多个较早实参、
+  多个选择、短路、循环、箭头闭包、`async`、`finally` 和多引用对照。两份
+  `finally` 输入的清理调用按实际字节码异常边对照。新增固定普通和惰性导入
+  回归均可在旧二进制复现，覆盖 live binding 更新与抛错顺序。12 项定向 CTest
+  通过 11 项，`phase_reference_test:191` 的断言在已有基线也失败。
+- `ResultFeedContentView` 和第 3,361 条 `ResultFeedContentViewModel` 原样
+  `.ets` 分别为 48,255 和 82,021 字节，均通过固定 es2abc O0/O2 复编译。
+  模拟模块依赖下对两份导出执行 200 组行为对照。Node 对照将惰性导入适配为
+  普通导入，实际 Ark 惰性加载仍待运行验证。
+- 前 3,400 条复扫为 3,390 完整、1 拒绝、9 仅结构。既有 10,164 份源码和位置
+  表逐字节一致，分段进程峰值 RSS 最大 230,129,664 字节。证据见
+  `build/review/result-feed-content.M3uQ43/` 的 `prefix-v2/comparison.json`、
+  `shapes-before-after-v2.json`、`shapes-oracle.log` 和 `final-out-v2/manifest.json`。
+  全包和设备验收待完成。
+- 顺序下一条为第 3,393 条 `CustomBaseViewModel`（6524860）。方法 6525357
+  的 PC 1977 复制在 `for…of` 投影上已到达本轮取值之后，但其 SSA 结果尚未
+  获得该轮实际迭代值证明。复现定位见 `build/review/custom-base-view-model.nsC6S2/`。

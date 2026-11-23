@@ -1056,7 +1056,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
              : 0);
     plan.allocated_bytes += plan.numeric_updates.capacity() * sizeof(std::optional<analysis::OpId>);
     plan.allocated_bytes += plan.numeric_successors.capacity() * sizeof(std::optional<analysis::OpId>);
-    for (const auto& call : plan.phase_selections) plan.allocated_bytes += call.prefix.capacity() * sizeof(analysis::OpId) + call.condition_prefixes.capacity() * sizeof(ConditionPrefix) + call.ancestors.capacity() * sizeof(PhaseCallReference);
+    for (const auto& call : plan.phase_selections)
+      plan.allocated_bytes += call.prefix.capacity() * sizeof(analysis::OpId) +
+          call.condition_prefixes.capacity() * sizeof(ConditionPrefix) +
+          call.ancestors.capacity() * sizeof(PhaseCallReference) +
+          call.operands.capacity() * sizeof(PhaseEarlierOperand);
     if (plan.derived_protocol)
       plan.allocated_bytes += plan.derived_protocol->AllocatedBytes();
     if (plan.for_of) plan.allocated_bytes += plan.for_of->allocated_bytes;
