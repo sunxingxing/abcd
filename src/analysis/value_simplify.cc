@@ -468,7 +468,10 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
         std::get_if<OpResult>(&graph.values[value.value].origin);
     if (!result) continue;
     const auto& op = graph.ops[result->op.value];
-    if ((op.block == graph.edges[edge->value].source &&
+    const auto source = graph.edges[edge->value].source;
+    // A constant in a single-successor source already belongs to its phi
+    // edge. At a branch, split the selected edge to create that ownership.
+    if ((op.block == source && graph.blocks[source.value].edge_count == 1 &&
          graph.values[value.value].first_use &&
          !graph.uses[graph.values[value.value].first_use->value].next) ||
         !std::holds_alternative<ValueCopy>(op.operation) ||

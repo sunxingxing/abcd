@@ -9,7 +9,7 @@ namespace {
 using namespace analysis;
 using Node = std::variant<OpId, ValueId>;
 enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
-enum class Role : std::uint8_t { kIgnored, kOperation, kControl, kAllocation, kField, kPhi };
+enum class Role : std::uint8_t { kIgnored, kOperation, kControl, kModuleGuard, kAllocation, kField, kPhi };
 bool ControlOnly(const ValueOp& op) {
   return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
       op.exceptional == ExceptionalCompletion::kImpossible &&
@@ -39,7 +39,7 @@ struct ConstructionDependencies::Impl {
   bool Native(std::size_t at) const {
     if (invalid[at]) return false;
     switch (roles[at]) {
-      case Role::kIgnored: case Role::kControl: return true;
+      case Role::kIgnored: case Role::kControl: case Role::kModuleGuard: return true;
       case Role::kField: return plan.operations[at].kind == EvaluationKind::kInitializer;
       case Role::kPhi: {
         const auto value = at - graph.ops.size();
@@ -87,8 +87,10 @@ struct ConstructionDependencies::Impl {
     return sum;
   }
   Impl(const ValueProgram& graph, const EvaluationPlan& plan, std::span<const SelectionRegion> regions,
-      TreeCheckBudget& budget, std::span<const JointSelectionUse> joints) : graph(graph), plan(plan), budget(budget) {
+      TreeCheckBudget& budget, std::span<const JointSelectionUse> joints,
+      std::span<const std::optional<OpId>> module_peers) : graph(graph), plan(plan), budget(budget) {
     RequireTree(graph.phases.empty(), TreeStructureError::kOwnership);
+    RequireTree(module_peers.empty() || module_peers.size() == graph.ops.size(), TreeStructureError::kOwnership);
     auto flow = VerifyValueFlow(graph, budget.Remaining());
     if (const auto* error = std::get_if<ValueAvailabilityError>(&flow)) {
       if (*error == ValueAvailabilityError::kResourceLimit) throw TreeStructureError::kResourceLimit;
@@ -122,10 +124,17 @@ struct ConstructionDependencies::Impl {
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         budget.Step(); const auto& op = graph.ops[i]; const auto kind = plan.operations[i].kind;
         if (op.life != ValueLife::kLive || kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure) continue;
+        if (kind == EvaluationKind::kCellGuard && plan.cells &&
+            IsInitializedCellGuard(graph, *plan.cells, OpId{static_cast<std::uint32_t>(i)})) continue;
         roles[i] = ControlOnly(op) ? Role::kControl : Role::kOperation;
         if (roles[i] == Role::kOperation) {
           const auto point = dominators.nodes[op.block.value].begin;
           events[i] = {1, point, point}; ++prefix[point + 1];
+        }
+        // Keep the paired guard's original event under the verified module read.
+        if (kind == EvaluationKind::kModuleGuard && !module_peers.empty() && module_peers[i]) {
+          roles[i] = Role::kModuleGuard;
+          parents[i] = *module_peers[i];
         }
       }
       if (plan.literals) for (const auto& object : plan.literals->objects) {
@@ -143,7 +152,7 @@ struct ConstructionDependencies::Impl {
         budget.Step(); const auto& use = graph.uses[i];
         if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
         const auto* owner = std::get_if<OpId>(&use.owner);
-        if (owner && roles[owner->value] == Role::kIgnored) continue;
+        if (owner && (roles[owner->value] == Role::kIgnored || roles[owner->value] == Role::kModuleGuard)) continue;
         const auto operand = ResolveEvaluationOperand(plan, use.operand);
         const auto* value = std::get_if<ValueId>(&operand); if (!value) continue;
         const auto* origin = std::get_if<OpResult>(&graph.values[value->value].origin);
@@ -159,7 +168,7 @@ struct ConstructionDependencies::Impl {
         else if (keep[value.value] && !multiple_keeps[value.value]) parents[at] = *keep[value.value];
       };
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        budget.Step(); if (roles[i] == Role::kIgnored || fields[i]) continue;
+        budget.Step(); if (roles[i] == Role::kIgnored || roles[i] == Role::kModuleGuard || fields[i]) continue;
         const auto& placement = plan.operations[i]; const auto& op = graph.ops[i];
         if (placement.consumer && placement.kind != EvaluationKind::kRoot && placement.kind != EvaluationKind::kLogicalValue)
           parents[i] = graph.uses[placement.consumer->value].owner;
@@ -255,9 +264,11 @@ struct ConstructionDependencies::Impl {
   }
 };
 ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const SelectionRegion> regions, TreeCheckBudget& budget, std::span<const JointSelectionUse> joints) : budget_(budget) {
+    std::span<const SelectionRegion> regions, TreeCheckBudget& budget, std::span<const JointSelectionUse> joints,
+    std::span<const std::optional<OpId>> module_peers) : budget_(budget) {
   const auto retained = budget.ActiveBytes(); budget.Admit(1, sizeof(Impl));
-  impl_ = std::make_unique<Impl>(graph, plan, regions, budget, joints); bytes_ = budget.ActiveBytes() - retained;
+  impl_ = std::make_unique<Impl>(graph, plan, regions, budget, joints, module_peers);
+  bytes_ = budget.ActiveBytes() - retained;
 }
 ConstructionDependencies::~ConstructionDependencies() { impl_.reset(); budget_.Release(bytes_); }
 bool ConstructionDependencies::Ready(const SelectionConstructionArm& arm) const { return impl_->Ready(arm); }

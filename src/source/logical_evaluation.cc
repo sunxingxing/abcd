@@ -2,6 +2,7 @@
 #include "logical_evaluation.h"
 #include "assignment_values.h"
 #include "construction_dependencies.h"
+#include "selection_construction.h"
 #include "selection_dependencies.h"
 #include "evaluation_failure.h"
 #include "evaluation_aliases.h"
@@ -1637,7 +1638,7 @@ std::vector<std::uint8_t> LocalJointDomains(const ValueProgram& graph,
   return eligible;
 }
 void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<const std::uint8_t> local_domains) {
+    std::span<const std::uint8_t> local_domains, std::span<const std::optional<OpId>> module_peers) {
   std::size_t unmet=0;
   for(std::size_t i=0;i<graph.ops.size();++i) {
     budget.Step();const OpId call{static_cast<std::uint32_t>(i)};
@@ -1659,7 +1660,7 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
   std::size_t construction_count = 0;
   for (const auto& region : regions) { budget.Step(); construction_count += !region.constructions.empty(); }
   if (construction_count) {
-    dependencies.emplace(graph, plan, regions, budget, proposals);
+    dependencies.emplace(graph, plan, regions, budget, proposals, module_peers);
     const auto capacity = plan.construction_branches.size() + construction_count;
     budget.Admit(capacity, sizeof(OpId)); plan.construction_branches.reserve(capacity);
     budget.Admit(plan.construction_branches.capacity() - capacity, sizeof(OpId));
@@ -1878,7 +1879,8 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
   }
   return placement;
 }
-void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    std::span<const std::optional<OpId>> module_peers) {
   auto joint_proposals = FindJointSelectionUses(graph, plan, budget);
   std::vector<std::pair<ValueId, std::optional<OpId>>> joint_origins;
   budget.Array(joint_origins, joint_proposals.size());
@@ -1908,7 +1910,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   std::size_t construction_count = 0;
   for (const auto& region : regions) { budget.Step(); construction_count += !region.constructions.empty(); }
   if (construction_count) {
-    construction_dependencies.emplace(graph, plan, regions, budget, joint_proposals);
+    construction_dependencies.emplace(graph, plan, regions, budget, joint_proposals, module_peers);
     budget.Array(construction_published, graph.ops.size());
     budget.Admit(construction_count, sizeof(OpId)); plan.construction_branches.reserve(construction_count);
     budget.Admit(plan.construction_branches.capacity() - construction_count, sizeof(OpId));
@@ -1921,6 +1923,19 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     if (!region.constructions.empty() && !construction_published[region.branch.value]) {
       construction_published[region.branch.value] = 1; plan.construction_branches.push_back(region.branch);
     }
+  };
+  const auto publish_nested_constructions = [&] {
+    if (!construction_count || plan.logical_values.empty()) return;
+    const auto retained = budget.ActiveBytes();
+    {
+      const auto owned = IndexOwnedSelectionBranches(plan, regions, budget);
+      for (std::size_t i = regions.size(); i-- > 0;) {
+        budget.Step();
+        const auto& region = regions[i];
+        if (owned[region.branch.value]) publish_construction(region);
+      }
+    }
+    budget.Release(budget.ActiveBytes() - retained);
   };
   const auto refresh = [&](const auto& object, const auto& route, const auto& selected) {
     if (!construction_dependencies) return;
@@ -2063,7 +2078,10 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     budget.Step(); const OpId call{static_cast<std::uint32_t>(i)};
     if (const auto property=MemberProperty(graph,plan,call); property && !MemberReferenceInline(graph,plan,call,*property)) ++unmet;
   }
-  if (!unmet) return; // Existing successful plans retain every old decision.
+  if (!unmet) {
+    publish_nested_constructions();
+    return;
+  }
   std::vector<std::uint8_t> pending_joint_calls;
   if (!joint_origins.empty()) {
     budget.Array(pending_joint_calls, graph.ops.size());
@@ -2135,24 +2153,9 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     for(const auto& [producer,use]:selected) {budget.Step();plan.operations[producer.value]={EvaluationKind::kInline,use,{}};}
     refresh(object, route, selected);
   }
-  if (construction_count && !plan.logical_values.empty()) {
-    // Discovery is child-before-parent. A same-phi structured child belongs
-    // to the parent's already sealed expression, even when it has no separate
-    // value-map entry. Retain its original construction census so fresh
-    // discovery and arm coverage can verify that exact child, not lose it.
-    std::vector<std::optional<ValueId>> owned;
-    budget.Array(owned, graph.ops.size());
-    for (std::size_t i = regions.size(); i-- > 0;) {
-      budget.Step(); const auto& region = regions[i];
-      const bool direct = plan.logical_values[region.merged.value] == region.branch &&
-          plan.operations[region.branch.value].kind == EvaluationKind::kLogicalValue;
-      if (!direct && (!region.parent || owned[region.parent->value] != region.merged)) continue;
-      owned[region.branch.value] = region.merged;
-      publish_construction(region);
-    }
-  }
+  publish_nested_constructions();
   construction_dependencies.reset();
-  BuildJointReferences(graph,plan,budget,local_domains);
+  BuildJointReferences(graph, plan, budget, local_domains, module_peers);
   PublishJointOwners(plan, budget);
 }
 namespace {

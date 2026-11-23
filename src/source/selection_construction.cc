@@ -1,4 +1,5 @@
 #include "selection_construction.h"
+#include "evaluation_plan.h"
 #include "tree_checks.h"
 namespace abcd::source {
 void BindConstructionPrefixes(const analysis::ValueProgram& graph, const ControlPlan& control,
@@ -83,5 +84,21 @@ void BindConstructionPrefixes(const analysis::ValueProgram& graph, const Control
   }
   }
   budget.Release(scratch);
+}
+std::vector<std::optional<analysis::ValueId>> IndexOwnedSelectionBranches(
+    const EvaluationPlan& plan, std::span<const SelectionRegion> regions, TreeCheckBudget& budget) {
+  std::vector<std::optional<analysis::ValueId>> owned;
+  budget.Array(owned, plan.operations.size());
+  // Discovery stores contained decisions before their owner. A same-phi child
+  // has no separate value-map entry, but its parent still executes its arms.
+  for (std::size_t i = regions.size(); i-- > 0;) {
+    budget.Step();
+    const auto& region = regions[i];
+    const bool direct = plan.logical_values[region.merged.value] == region.branch &&
+        plan.operations[region.branch.value].kind == EvaluationKind::kLogicalValue;
+    if (direct || (region.parent && owned[region.parent->value] == region.merged))
+      owned[region.branch.value] = region.merged;
+  }
+  return owned;
 }
 }

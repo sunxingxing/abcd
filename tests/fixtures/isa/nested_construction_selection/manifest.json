@@ -1,0 +1,49 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/nested_construction_selection/O0.abc",
+      "source": "tests/fixtures/isa/nested_construction_selection/source.js",
+      "sha256": "e1598761a2a8a996bee34ba32b03a331e38d17b59a4397409003e08c58bde687",
+      "source_sha256": "edd5eece66dbfb65b02fb58328c82639aa60256f3e0287858c7cb6e20a597ad5",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested_construction_selection",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/nested_construction_selection/O0.abc",
+        "tests/fixtures/isa/nested_construction_selection/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/nested_construction_selection/O2.abc",
+      "source": "tests/fixtures/isa/nested_construction_selection/source.js",
+      "sha256": "0d1bd5055585d2b6de3f05102af3125906cfaa40a45738429697d3950a379867",
+      "source_sha256": "edd5eece66dbfb65b02fb58328c82639aa60256f3e0287858c7cb6e20a597ad5",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested_construction_selection",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/nested_construction_selection/O2.abc",
+        "tests/fixtures/isa/nested_construction_selection/source.js"
+      ]
+    }
+  ],
+  "oracle_dependencies": [
+    {
+      "path": "tests/fixtures/isa/nested_construction_selection/dependency.js",
+      "sha256": "d1782b5018a063ef4599b0224c5c88807f6945975d1e3de199844c3c2d0bea13"
+    }
+  ]
+}
