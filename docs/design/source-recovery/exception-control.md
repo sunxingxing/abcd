@@ -1091,6 +1091,15 @@ and later explicit invocation then read the same saved value through distinct
 syntax nodes. Every schedule proposal and its verifier use the same census.
 Call planning still uses native member syntax when the reference proof closes.
 
+A mixed advance records whether every live input to its callee traces through
+pure copies and phi inputs to the same iterator's cached next or a return read
+with a verified protection candidate. Literal arms, unrelated definitions and
+unanchored transport inputs leave the callee domain unproved. The origin solver
+propagates that result through its existing worklist. An independently rebuilt
+summary checks it together with the original call and receiver identities.
+Native syntax also needs a separate correspondence proof for close state,
+pending completions and handler dispatch under the target Ark lowering.
+
 `BuildRecordSource` accepts optional `HostOperationBindings` from the
 embedding. Modules, scripts, and CommonJS pass the same destination
 capabilities through family preparation and printing. The existing lexical

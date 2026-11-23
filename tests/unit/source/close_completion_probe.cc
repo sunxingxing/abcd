@@ -18,6 +18,68 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 struct Refused {};
+enum class ExtraAdvanceInput { kParameter, kLiteral };
+void AddAdvanceInput(abc::MethodBody& body, const abc::FrameLayout& frame, ExtraAdvanceInput input) {
+  // This fixture's first zero-argument receiver call is the step. Route the
+  // original choose-false edge through a foreign definition of its callee.
+  // Initial-next and throwing-close paths still reach the same invocation.
+  const auto step=std::find_if(body.instructions.begin(),body.instructions.end(),[](const auto& instruction) {
+    return instruction.decoded.opcode==abc::Opcode::kCALLTHIS0_IMM8_V8;
+  });
+  test::Check(step!=body.instructions.end() && step!=body.instructions.begin());
+  const auto& load=*(step-1);
+  test::Check(load.decoded.opcode==abc::Opcode::kLDA_V8);
+  const auto slot=static_cast<std::uint8_t>(load.decoded.operands[0].raw_bits);
+  const auto choose=std::find_if(step+1,body.instructions.end(),[](const auto& instruction) {
+    return instruction.decoded.opcode==abc::Opcode::kCALLARG1_IMM8_V8;
+  });
+  test::Check(choose!=body.instructions.end() && body.instructions.end()-choose>2);
+  const auto backedge=choose+2;
+  test::Check(backedge->branch_target && (backedge->decoded.opcode==abc::Opcode::kJNEZ_IMM8 ||
+      backedge->decoded.opcode==abc::Opcode::kJNEZ_IMM16));
+  test::Check(backedge+1!=body.instructions.end());
+  const auto destination=*backedge->branch_target;
+  const auto insertion=(backedge+1)->offset.value;
+  auto offset=insertion;
+  test::Check(frame.parameters!=0 && frame.first_parameter.value<=UINT8_MAX);
+  const auto first=static_cast<std::uint8_t>(frame.first_parameter.value);
+  constexpr std::uint8_t kMov=0x45,kLoadUndefined=0x00,kStore=0x61,kJump=0x98;
+  auto tail=input==ExtraAdvanceInput::kParameter
+      ? test::Body({kMov,slot,first,kJump,0,0,0,0})
+      : test::Body({kLoadUndefined,kStore,slot,kJump,0,0,0,0});
+  for(auto& instruction:tail.instructions) {
+    instruction.offset=abc::CodeOffset{offset};
+    offset+=instruction.decoded.size;
+  }
+  const auto shift=[&](std::uint32_t pc){return pc<insertion?pc:pc+offset-insertion;};
+  const auto branch=[](abc::BodyInstruction& instruction,abc::CodeOffset target) {
+    instruction.branch_target=target;
+    const auto delta=std::int64_t(target.value)-instruction.offset.value;
+    auto& operand=instruction.decoded.operands.front();
+    const auto limit=std::int64_t{1}<<(operand.width_bits-1);
+    test::Check(delta>=-limit && delta<limit);
+    instruction.decoded.branch_delta=delta;
+    operand.raw_bits=static_cast<std::uint64_t>(delta)&(static_cast<std::uint64_t>(limit)*2-1);
+  };
+  for(auto& instruction:body.instructions) {
+    instruction.offset={shift(instruction.offset.value)};
+    if(instruction.branch_target)branch(instruction,{shift(instruction.branch_target->value)});
+  }
+  const auto shift_range=[&](auto& range) {
+    const auto end=shift(range.offset.value+range.length);
+    range.offset={shift(range.offset.value)};
+    range.length=end-range.offset.value;
+  };
+  for(auto& region:body.tries)shift_range(region);
+  for(auto& handler:body.handlers)shift_range(handler);
+  // The inverted branch continues to the close. Its fallthrough now has the
+  // inserted definition and the original choose-false continuation.
+  backedge->decoded.opcode=backedge->decoded.opcode==abc::Opcode::kJNEZ_IMM8
+      ?abc::Opcode::kJEQZ_IMM8:abc::Opcode::kJEQZ_IMM16;
+  branch(*backedge,{offset});
+  branch(tail.instructions.back(),{shift(destination.value)});
+  body.instructions.insert(backedge+1,tail.instructions.begin(),tail.instructions.end());
+}
 template<class T,class...U>T Take(std::variant<U...> value,const char* stage) {
   if(auto* p=std::get_if<T>(&value))return std::move(*p);
   std::cout<<"stage="<<stage<<" alternative="<<value.index();
@@ -70,6 +132,9 @@ int main(int argc,char**argv) {
     const auto call=Take<abc::CallType>(abc::ReadCallType(*file,header,index,method->annotations),"calltype");
     const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,method->code->arguments,abc::DecodeCallFlags(call.value)),"frame");
     auto body=Take<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*method->code),"body");
+    const auto probe=argc>3?std::string_view(argv[3]):std::string_view{};
+    if(probe=="--mixed-advance-parameter")AddAdvanceInput(body,frame,ExtraAdvanceInput::kParameter);
+    if(probe=="--mixed-advance-literal")AddAdvanceInput(body,frame,ExtraAdvanceInput::kLiteral);
     std::vector<abc::CodeOffset> origins;std::vector<AwaitSite> awaits;
     if((argc>4 && std::string_view(argv[4])=="--async") || (argc>3 && std::string_view(argv[3])=="--async"))
       body=Take<abc::MethodBody>(ProveAsyncCompletion(body,frame,64*1024*1024,&origins,&awaits,header.profile,ResourceFailureScope::kExcluded),"async");
@@ -195,6 +260,17 @@ int main(int argc,char**argv) {
       }
     }
     auto result=AnalyzeCloseCompletion(body,header.profile,graph,input,plan,keys,scan,{},SourceContract::kLanguageSourceV4);
+    if(probe=="--mixed-advance-parameter" || probe=="--mixed-advance-literal") {
+      if(const auto* failure=std::get_if<CloseCompletionFailure>(&result)) {
+        test::Check(failure->derivation && failure->derivation->kind==CloseEntryError::kAdvanceIdentity);
+        test::Check(failure->derivation->advance_sources==AdvanceCalleeSources::kUnproved);
+      } else {
+        const auto& mixed=std::get<CloseCompletionSummary>(result).mixed_advances;
+        test::Check(mixed.size()==1 && mixed.front().sources==AdvanceCalleeSources::kUnproved);
+      }
+      std::cout<<"verified foreign advance input\n";
+      return 0;
+    }
     if(auto* f=std::get_if<CloseCompletionFailure>(&result)) {
       std::cout<<"failure="<<unsigned(f->kind);
       if(f->derivation) {
@@ -264,10 +340,15 @@ int main(int argc,char**argv) {
       forged.mixed_advances.clear();
       const auto omitted=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
       test::Check(std::get<CloseCompletionFailure>(omitted).kind==CloseCompletionError::kCorrespondence);
+      forged=summary;
+      forged.mixed_advances.front().sources=AdvanceCalleeSources::kUnproved;
+      const auto sources=VerifyCloseCompletion(body,header.profile,graph,input,plan,keys,scan,forged,{},SourceContract::kLanguageSourceV4);
+      test::Check(std::get<CloseCompletionFailure>(sources).kind==CloseCompletionError::kCorrespondence);
       const auto sealed=VerifyProtocolRegionOwnership(body,header.profile,graph,input,plan,keys,scan,summary,{},SourceContract::kLanguageSourceV4);
       const auto& rejected=std::get<CloseCompletionFailure>(sealed);
       test::Check(rejected.derivation && rejected.derivation->kind==CloseEntryError::kAdvanceIdentity);
       for(const auto& mixed:summary.mixed_advances) {
+        test::Check(mixed.sources==AdvanceCalleeSources::kProtocolReads);
         const auto has_bypass=std::ranges::any_of(summary.regions,[&](const auto& r) {
           return r.protocol==mixed.protocol && r.outcomes && std::ranges::any_of(r.outcomes->leaving,[](const auto& exit) {
             return exit.outcome.BypassesGuard();

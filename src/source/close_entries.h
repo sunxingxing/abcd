@@ -9,6 +9,7 @@ enum class CloseEntryError : std::uint8_t {
   kInput, kAcquisition, kLoop, kGuard, kContinuation, kPayload, kCatch,
   kExternalEntry, kCorrespondence, kResourceLimit, kWorkLimit, kAdvanceIdentity
 };
+enum class AdvanceCalleeSources : std::uint8_t { kUnproved, kProtocolReads };
 struct CloseEntryFailure {
   CloseEntryError kind;
   std::optional<IteratorProtocolId> protocol;
@@ -18,6 +19,7 @@ struct CloseEntryFailure {
   // The actual call joins cached next and a close's return value. This
   // occurrence is evidence for a source representation gap, not a step proof.
   std::optional<IteratorOccurrence> advance;
+  AdvanceCalleeSources advance_sources = AdvanceCalleeSources::kUnproved;
 };
 // Original invocation operands for a step whose cached callee can be
 // replaced by a close read. The origin facts do not rewrite either operand.
@@ -26,6 +28,9 @@ struct MixedIteratorAdvance {
   analysis::OpId cached_next;
   IteratorOccurrence call;
   analysis::ValueId callee, receiver;
+  // Protocol reads can close the value inputs of this invocation. This alone
+  // grants neither ownership of the close nor source re-lowering equivalence.
+  AdvanceCalleeSources sources = AdvanceCalleeSources::kUnproved;
   bool operator==(const MixedIteratorAdvance&) const = default;
 };
 [[nodiscard]] CloseEntryFailure NativeAdvanceFailure(const MixedIteratorAdvance&);

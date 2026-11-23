@@ -68,6 +68,10 @@ try {
       if (completionProbe && name === 'inner-return') {
         const raw = execFileSync(completionProbe, [abc, String(gap.method), '--mixed-advance'], {encoding: 'utf8'});
         assert.match(raw, new RegExp(`verified mixed advance pc=${gap.pc}\\b`), label);
+        for (const input of ['parameter', 'literal']) {
+          const changed = execFileSync(completionProbe, [abc, String(gap.method), `--mixed-advance-${input}`], {encoding: 'utf8'});
+          assert.match(changed, /verified foreign advance input/, `${label} ${input}`);
+        }
         const performance = spawnSync(structure, [abc, output + '-performance', '--value-source',
           '--performance-method', String(gap.method)], {encoding: 'utf8'});
         assert.equal(performance.status, 0, label);
