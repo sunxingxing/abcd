@@ -65,6 +65,7 @@ struct PrintedFunction {
   std::optional<ArgumentSnapshotBinding> argument_snapshot_binding;
   std::optional<IteratorBindings> iterator_bindings;
   std::optional<std::u16string> receiver_call_binding;
+  std::optional<std::u16string> construct_apply_binding;
   HostOperationSet host_operations;
   std::optional<ModuleBinding> module_binding;
 };

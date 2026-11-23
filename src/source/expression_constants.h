@@ -99,7 +99,7 @@ struct ExpressionConstants {
   // Borrowed from this method's file-backed receiver analysis. Tree checking
   // binds its original sites to the proposed syntax without rerunning the solver.
   const PhasedDerivedProjection* phased_derived = nullptr;
-  bool host_receiver_calls = false;
+  HostOperationSet host_operations;
 };
 }  // namespace abcd::source
 #endif

@@ -61,6 +61,7 @@ inline SourceEffects CallbackEffects(analysis::LanguageEffect extra=analysis::La
 // scope projection cannot change it; initialization/effects are separate facts.
 enum class LexicalDependency : std::uint8_t { kReferences, kCallableOwner, kEnclosingEnvironment };
 inline LexicalDependency IntrinsicLexicalDependency(const TreeExpression& expression) {
+  if (HostOperationOf(expression)) return LexicalDependency::kEnclosingEnvironment;
   return std::visit([](const auto& node) {
     using T=std::decay_t<decltype(node)>;
     if constexpr(std::is_same_v<T,ThisExpr> || std::is_same_v<T,NewTargetExpr>) return LexicalDependency::kCallableOwner;

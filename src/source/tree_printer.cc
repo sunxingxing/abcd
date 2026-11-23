@@ -745,14 +745,26 @@ class TreePrinter {
       case HostOperation::kCallReceiver:
         if (Result().receiver_call_binding) return *Result().receiver_call_binding;
         break;
+      case HostOperation::kConstructApply:
+        if (Result().construct_apply_binding) return *Result().construct_apply_binding;
+        break;
     }
     throw Error::kUnsupportedContext;
   }
   void RecordHostOperation(HostOperation operation) {
     has_external_binding_ = true;
-    if (operation == HostOperation::kCallReceiver) {
-      if (!Result().receiver_call_binding) Result().receiver_call_binding.emplace();
-    } else if (!Result().iterator_bindings) Result().iterator_bindings.emplace();
+    switch (operation) {
+      case HostOperation::kAcquireIterator:
+      case HostOperation::kCheckObject:
+        if (!Result().iterator_bindings) Result().iterator_bindings.emplace();
+        break;
+      case HostOperation::kCallReceiver:
+        if (!Result().receiver_call_binding) Result().receiver_call_binding.emplace();
+        break;
+      case HostOperation::kConstructApply:
+        if (!Result().construct_apply_binding) Result().construct_apply_binding.emplace();
+        break;
+    }
     auto& stored = HostBinding(operation);
     if (!stored.empty()) return;
     const auto name = ResolveHostOperation(scope_, operation);
@@ -1297,6 +1309,15 @@ class TreePrinter {
     }
   }
   void Expression(const ConstructExpr& node) {
+    if (const auto* arguments = std::get_if<ArrayArguments>(&node.arguments);
+        arguments && arguments->form == ArrayArgumentForm::kHostConstructApply) {
+      BeginHostCall(HostOperation::kConstructApply);
+      Push(std::string_view(")"));
+      Push(ExpressionOperand{arguments->array, {ExpressionGrammar::kAssignmentValue}});
+      Push(std::string_view(", "));
+      Push(ExpressionOperand{node.constructor, {ExpressionGrammar::kAssignmentValue}});
+      return;
+    }
     Append("new ");
     Push(std::string_view(")"));
     if (const auto* arguments = std::get_if<ArgumentRange>(&node.arguments)) Push(ArgumentCursor{*arguments, 0});

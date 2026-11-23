@@ -968,7 +968,8 @@ class OperandCheck {
           constexpr std::uint32_t kValuePrefix = 1;
           constexpr std::uint32_t kMemberPrefix = 2;
           if (const auto* host = std::get_if<HostReceiverCallExpr>(&tree_.expressions[expression.value].expression)) {
-            RequireMeaning(constants_.host_receiver_calls && operation.receiver == analysis::InvokeReceiver::kExplicit &&
+            RequireMeaning(constants_.host_operations.Contains(HostOperation::kCallReceiver) &&
+                operation.receiver == analysis::InvokeReceiver::kExplicit &&
                 operation.form == analysis::CallArgumentForm::kRegisters &&
                 op.use_count >= kMemberPrefix && operation.arguments == op.use_count - kMemberPrefix, Error::kOperand);
             InputAt(0, host->callee);
@@ -1052,12 +1053,18 @@ class OperandCheck {
           original_.operations[i].intrinsic_expression=expression;
           const auto& construct = Node<ConstructExpr>(expression);
           RequireMeaning(op.use_count == 2, Error::kOperand);
-          const auto callee = ResolveEvaluationOperand(evaluation_, input(0));
-          const auto* callee_value = std::get_if<analysis::ValueId>(&callee);
-          RequireMeaning(callee_value && callee_value->value < graph_.values.size(), Error::kOperand);
-          const auto* constructor = std::get_if<analysis::OpResult>(&graph_.values[callee_value->value].origin);
-          RequireMeaning(constructor && constructor->op.value < graph_.ops.size() &&
-              DirectFunctionObject(graph_.ops[constructor->op.value].operation).has_value(), Error::kOperand);
+          const auto* array_arguments = std::get_if<ArrayArguments>(&construct.arguments);
+          const bool hosted = array_arguments && array_arguments->form == ArrayArgumentForm::kHostConstructApply;
+          if (hosted) {
+            RequireMeaning(constants_.host_operations.Contains(HostOperation::kConstructApply), Error::kOperand);
+          } else {
+            const auto callee = ResolveEvaluationOperand(evaluation_, input(0));
+            const auto* callee_value = std::get_if<analysis::ValueId>(&callee);
+            RequireMeaning(callee_value && callee_value->value < graph_.values.size(), Error::kOperand);
+            const auto* constructor = std::get_if<analysis::OpResult>(&graph_.values[callee_value->value].origin);
+            RequireMeaning(constructor && constructor->op.value < graph_.ops.size() &&
+                DirectFunctionObject(graph_.ops[constructor->op.value].operation).has_value(), Error::kOperand);
+          }
           const auto source = ResolveEvaluationOperand(evaluation_, input(1));
           const auto* value = std::get_if<analysis::ValueId>(&source);
           RequireMeaning(value && value->value < graph_.values.size() &&
@@ -1067,6 +1074,14 @@ class OperandCheck {
               std::holds_alternative<analysis::ValueArrayAllocation>(graph_.ops[result->op.value].operation), Error::kOperand);
           const auto& placement = evaluation_.operations[result->op.value];
           InputAt(0, construct.constructor);
+          const bool inline_array = (placement.kind == EvaluationKind::kInline ||
+              placement.kind == EvaluationKind::kNestedLiteral) &&
+              placement.consumer == analysis::UseId{op.first_use.value + 1};
+          if (hosted) {
+            RequireMeaning(inline_array || (placement.kind == EvaluationKind::kRoot && placement.temporary), Error::kOperand);
+            InputAt(1, array_arguments->array);
+            return;
+          }
           if (const auto* arguments = std::get_if<ArgumentRange>(&construct.arguments)) {
             RequireMeaning(placement.kind == EvaluationKind::kRoot && placement.temporary &&
                 flow_.expressions[result->op.value].has_value(), Error::kOperand);
@@ -1084,10 +1099,8 @@ class OperandCheck {
             }
             return;
           }
-          const auto& arguments = std::get<ArrayArguments>(construct.arguments);
-          RequireMeaning((placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral) &&
-              placement.consumer == analysis::UseId{op.first_use.value + 1}, Error::kOperand);
-          InputAt(1, arguments.array);
+          RequireMeaning(array_arguments && array_arguments->form == ArrayArgumentForm::kExpand && inline_array, Error::kOperand);
+          InputAt(1, array_arguments->array);
         } else if constexpr (std::is_same_v<T, analysis::ValueIterResult>) {
           const auto& object = Node<ObjectExpr>(expression);
           const auto* keys = std::get_if<IterResultConstant>(&constants_.operations[i]);

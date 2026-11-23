@@ -221,7 +221,11 @@ struct CallExpr {
 };
 // A private complete array can supply native arguments without invoking its
 // iterator. Keep its original creation/initializer origins as one owned child.
-struct ArrayArguments { ExprId array; };
+enum class ArrayArgumentForm : std::uint8_t { kExpand, kHostConstructApply };
+struct ArrayArguments {
+  ExprId array;
+  ArrayArgumentForm form = ArrayArgumentForm::kExpand;
+};
 using ConstructArguments = std::variant<ArgumentRange, ArrayArguments>;
 struct ConstructExpr { ExprId constructor; ConstructArguments arguments; };
 // The parent constructor and newTarget are supplied by the derived invocation.
@@ -336,6 +340,10 @@ inline std::optional<HostOperation> HostOperationOf(const TreeExpression& expres
     }
   }
   if (std::holds_alternative<HostReceiverCallExpr>(expression)) return HostOperation::kCallReceiver;
+  if (const auto* construct = std::get_if<ConstructExpr>(&expression))
+    if (const auto* arguments = std::get_if<ArrayArguments>(&construct->arguments);
+        arguments && arguments->form == ArrayArgumentForm::kHostConstructApply)
+      return HostOperation::kConstructApply;
   return {};
 }
 struct ExprNode { TreeExpression expression; TreeOriginId origin; };

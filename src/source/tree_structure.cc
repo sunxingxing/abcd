@@ -350,6 +350,13 @@ class StructureCheck {
   }
   void Expression(const ExprNode& node, ExprId id) {
     RequireTree(node.origin.value < tree_.origins.size(), Error::kOrigin);
+    if (destination_) {
+      if (const auto operation = HostOperationOf(node.expression)) {
+        const auto binding = ResolveHostOperation(destination_, *operation);
+        RequireTree(binding.has_value(), Error::kBinding);
+        scopes_.FreeReference(*binding);
+      }
+    }
     std::visit([&](const auto& expression) {
       using T = std::decay_t<decltype(expression)>;
       if constexpr(std::is_same_v<T,DynamicImportExpr>) {
@@ -496,11 +503,6 @@ class StructureCheck {
         if constexpr (std::is_same_v<T, HostReceiverCallExpr>)
           RequireTree(expression.arguments.first <= tree_.arguments.size() &&
               expression.arguments.count <= tree_.arguments.size() - expression.arguments.first, Error::kRange);
-        if (destination_) {
-          const auto binding = ResolveHostOperation(destination_, *operation);
-          RequireTree(binding.has_value(), Error::kBinding);
-          scopes_.FreeReference(*binding);
-        }
       } else if constexpr (std::is_same_v<T, ArgumentSnapshotExpr>) {
         RequireTree(expression.form==ArgumentSnapshotForm::kNativeEntry || expression.form==ArgumentSnapshotForm::kExactFactory,Error::kUnsupportedSyntax);
         if(expression.form==ArgumentSnapshotForm::kNativeEntry) {
@@ -520,8 +522,11 @@ class StructureCheck {
           RequireTree(arguments->first <= tree_.arguments.size() &&
               arguments->count <= tree_.arguments.size() - arguments->first, Error::kRange);
         } else {
-          const auto array = std::get<ArrayArguments>(expression.arguments).array;
+          const auto& carrier = std::get<ArrayArguments>(expression.arguments);
+          const auto array = carrier.array;
           RequireTree(array.value < tree_.expressions.size(), Error::kUnsupportedSyntax);
+          if (carrier.form == ArrayArgumentForm::kHostConstructApply) return;
+          RequireTree(carrier.form == ArrayArgumentForm::kExpand, Error::kUnsupportedSyntax);
           const auto& child = tree_.expressions[array.value].expression;
           const auto* aggregate = std::get_if<ObjectExpr>(&child);
           RequireTree(std::holds_alternative<EmptyArrayExpr>(child) ||

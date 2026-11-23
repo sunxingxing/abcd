@@ -148,3 +148,28 @@ ValueFunctionCreation；不按名称、目标源码或样本路径推断。无�
 Array/iterator、Reflect.construct、Function.prototype.apply 和继承的索引
 getter/setter，核对身份、返回对象、getter 顺序和任意异常值。
 这不是 Ark VM 执行证明，也不表示整个 object creaters 组完成。
+
+### 宿主保留 apply 构造分派（2026-11-23）
+
+成员读取、参数、合流和捕获都可能提供相同的未知构造值。固定版 Ark 通过
+全局对象上的 `requireNapi` 加载原生模块，NAPI 初始化用普通 Set 安装该入口。
+仅有模块请求名和成员名无法证明这条读取链始终交付直接构造器。见
+[Module loader](https://github.com/openharmony/arkcompiler_ets_runtime/blob/f04900cf951c66c2ea18b2bab5b591d5336c34b9/ecmascript/module/js_module_source_text.cpp#L312)
+和 [NAPI engine](https://github.com/openharmony/arkui_napi/blob/464170c9c1faba39f56549a13d232d51740a49d3/native_engine/impl/ark/ark_native_engine.cpp#L485)。
+
+与显式接收者调用相同，嵌入端可给 `BuildRecordSource` 提供原 realm 的不可变
+词法原语 `HostOperationBindings::construct_apply`。原语接收原始构造器值和新建的
+私有参数数组，保持固定版 `RuntimeNewObjApply` 的索引读取、构造派发、
+`new.target` 和异常完成。构造规划仍优先采用已证明的直接函数创建身份。
+需要宿主分派时，`ConstructExpr` 仍使用同一实参所有权证明，但该数组作为一个
+实际值交付原语。已提前求值的数组沿用原临时变量。独立指令对应检查还原两项
+输入和原异常完成，作用域检查验证宿主名称及遮蔽，制品清单按实际使用写入
+`host_operations.construct_apply`。默认 CLI 没有宿主原语时在原 apply PC
+报构造器身份未证。该路径不引入新的源码语义差异，也不以 `Reflect.construct`
+代替 Ark VM 的 Proxy 分派。
+
+原有 canonical 使用普查和求值验证继续覆盖数组所有权。每条构造只增加常数
+时间的能力查询和表达式派发，没有按调用遍历图或重复索引数组。已逃逸数组、
+外部数组和非数组仍由相同的参数证明拒绝。回归覆盖真实 O0/O2 编译产生的成员、
+解构别名、参数、条件合流、闭包捕获、await 后构造和循环内 try/catch。字节码
+单测另覆盖 cache 宽度、先后 getter、内联与保留数组、错误派发和宿主名称冲突。

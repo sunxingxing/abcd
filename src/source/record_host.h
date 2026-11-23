@@ -11,12 +11,13 @@ inline GlobalScope RecordHostScope(const HostOperationBindings* host) {
   if (host) {
     scope.iterator_bindings = &host->iterator;
     scope.receiver_call_binding = &host->receiver_call;
+    scope.construct_apply_binding = &host->construct_apply;
   }
   return scope;
 }
 
 // Count and emission already agree on the actual operation set. Bound just
-// the three owned names, using the remaining allowance with output resident.
+// the owned names, using the remaining allowance with output resident.
 inline std::optional<HostOperationRequirements> RecordHostRequirements(
     HostOperationSet used, const GlobalScope& scope, std::size_t bytes) {
   if (used.Empty()) return {};
@@ -33,6 +34,7 @@ inline std::optional<HostOperationRequirements> RecordHostRequirements(
   copy(HostOperation::kAcquireIterator, requirements.acquire_iterator);
   copy(HostOperation::kCheckObject, requirements.check_object);
   copy(HostOperation::kCallReceiver, requirements.call_receiver);
+  copy(HostOperation::kConstructApply, requirements.construct_apply);
   return requirements;
 }
 }  // namespace abcd::source

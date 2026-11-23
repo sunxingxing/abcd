@@ -129,10 +129,9 @@ class ForestBuilder {
     Require(evaluation_.receiver_guards.size() == constants_.receiver_guards.size() &&
         std::equal(evaluation_.receiver_guards.begin(), evaluation_.receiver_guards.end(), constants_.receiver_guards.begin()), Error::kOwnership);
     Admit(1, sizeof(ExpressionForest));
-    const auto receiver_calls = constants_.host_receiver_calls ? ReceiverCallMode::kAllowHost : ReceiverCallMode::kNative;
     auto calls = forest_.bindings.flow == EvaluationFlow::kNormal
-        ? BuildCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, receiver_calls)
-        : BuildPhasedCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, receiver_calls);
+        ? BuildCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations)
+        : BuildPhasedCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations);
     auto* call_plan = std::get_if<CallPlan>(&calls);
     if (!call_plan) {
       const auto error = std::get<CallPlanFailure>(calls);
@@ -190,7 +189,7 @@ class ForestBuilder {
     bool indexed = false;
     for (const auto& call : forest_.calls.operations) {
       Step(); const auto* construct = std::get_if<ConstructCall>(&call);
-      indexed |= construct && construct->array &&
+      indexed |= construct && construct->constructor && construct->array &&
           evaluation_.operations[construct->array->value].kind == EvaluationKind::kRoot;
     }
     if (indexed) {
@@ -209,7 +208,8 @@ class ForestBuilder {
       }
       for (const auto& call : forest_.calls.operations) {
         Step(); const auto* construct = std::get_if<ConstructCall>(&call);
-        if (!construct || !construct->array || evaluation_.operations[construct->array->value].kind != EvaluationKind::kRoot) continue;
+        if (!construct || !construct->constructor || !construct->array ||
+            evaluation_.operations[construct->array->value].kind != EvaluationKind::kRoot) continue;
         Require(array_sizes[construct->array->value] <= kMaxId - indexed_arguments, Error::kResourceLimit);
         indexed_arguments += array_sizes[construct->array->value];
       }
@@ -1211,6 +1211,10 @@ class ForestBuilder {
       return Add(CallExpr{callee, {}, member ? CallReference::kMember : CallReference::kValue, array}, origin);
     }
     if (const auto* construct = std::get_if<ConstructCall>(&binding); construct && construct->array) {
+      if (!construct->constructor) {
+        const auto array = Use(analysis::UseId{op.first_use.value + 1}, origin);
+        return Add(ConstructExpr{callee, ArrayArguments{array, ArrayArgumentForm::kHostConstructApply}}, origin);
+      }
       if (evaluation_.operations[construct->array->value].kind == EvaluationKind::kRoot) {
         Require(forest_.operations[construct->array->value].has_value(), Error::kOwnership);
         const auto& original = forest_.expressions[forest_.operations[construct->array->value]->value].expression;

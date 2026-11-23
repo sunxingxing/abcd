@@ -27,7 +27,8 @@ inline void CheckAllocationActions(const source::FunctionTree& tree,const source
   }
   std::size_t expected_carriers=0;
   for(const auto& node:tree.expressions)if(const auto* construct=std::get_if<ConstructExpr>(&node.expression))
-    if(const auto* arguments=std::get_if<ArrayArguments>(&construct->arguments)) {
+    if(const auto* arguments=std::get_if<ArrayArguments>(&construct->arguments);
+        arguments && arguments->form==ArrayArgumentForm::kExpand) {
       ++expected_carriers;AllocationCheck(carriers[arguments->array.value]);
     }
   AllocationCheck(expected_carriers==flow.argument_carriers.size());

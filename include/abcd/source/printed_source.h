@@ -97,6 +97,7 @@ struct HostOperationRequirements {
   std::string acquire_iterator;
   std::string check_object;
   std::string call_receiver;
+  std::string construct_apply;
 };
 enum class VmSlotUse : std::uint8_t { kUnknown, kNone, kRequired };
 enum class RegisterUse : std::uint8_t { kUnused, kUsed };
