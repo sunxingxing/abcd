@@ -243,14 +243,18 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const EvaluationPlan& evaluation, const ModuleEvaluationIndex& modules, TreeCheckBudget& budget,
     std::span<const JointSelectionUse> joints, ConstructionArmDiscovery construction_mode) {
   std::vector<SelectionRegion> result;
-  std::vector<std::uint8_t> published;
-  if (construction_mode == ConstructionArmDiscovery::kPublished && !evaluation.construction_branches.empty()) {
+  std::vector<const ConstructionSelection*> published;
+  if (construction_mode == ConstructionArmDiscovery::kPublished && !evaluation.construction_selections.empty()) {
     RequireTree(evaluation.logical_values.size() == graph.values.size() &&
         (evaluation.logical_objects.empty() || evaluation.logical_objects.size() == graph.ops.size()), TreeStructureError::kOwnership);
     budget.Array(published, graph.ops.size());
-    for (const auto branch : evaluation.construction_branches) {
-      budget.Step(); RequireTree(branch.value < graph.ops.size() && !published[branch.value], TreeStructureError::kOwnership);
-      published[branch.value] = 1;
+    for (const auto& selection : evaluation.construction_selections) {
+      budget.Step();
+      RequireTree(selection.branch.value < graph.ops.size() && !published[selection.branch.value] &&
+          selection.arms.front().has_value(), TreeStructureError::kOwnership);
+      if (selection.arms.back())
+        RequireTree(selection.arms.front()->entry != selection.arms.back()->entry, TreeStructureError::kOwnership);
+      published[selection.branch.value] = &selection;
     }
   }
   const ReferenceArguments references(graph, evaluation, budget);
@@ -725,27 +729,31 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (!decision_closed) continue;
     }
     const auto& last = graph.blocks[tail->block.value];
-    auto taken = node.decision
-        ? path(node.arms->taken ? node.arms->taken : node.arms->fallthrough,
-            {block.first_edge.value + (node.arms->taken ? 0U : 1U)})
-        : path(node.arms->taken, block.first_edge);
-    auto other = node.decision
-        ? path(shared_taken ? tail->arms->fallthrough : tail->arms->taken,
-            {last.first_edge.value + (shared_taken ? 1U : 0U)})
-        : path(node.arms->fallthrough, {block.first_edge.value + 1});
-    // Broad proposals retain original output edges. They are deliberately
-    // distinct from ordinary closed arms: no coverage/movement is implied.
-    const bool discover = construction_mode == ConstructionArmDiscovery::kCandidates ||
-        (!published.empty() && published[branch_id.value]);
-    const auto propose = [&](std::optional<Path>& arm, std::optional<ControlId> at, EdgeId entry) {
-      if (arm || !discover) return;
-      const auto candidate = construction(at, entry); if (!candidate) return;
+    // Replay a recorded arm before ordinary discovery can change its owner.
+    // An unrecorded construction remains a proposal until full coverage and
+    // movement have been proved by evaluation planning.
+    const auto* replay = published.empty() ? nullptr : published[branch_id.value];
+    const auto select_arm = [&](std::optional<ControlId> at, EdgeId entry) -> std::optional<Path> {
+      std::optional<UseId> expected;
+      if (replay)
+        for (const auto& input : replay->arms)
+          if (input && input->entry == entry) expected = input->input;
+      if (!expected) {
+        auto ordinary = path(at, entry);
+        if (ordinary || construction_mode != ConstructionArmDiscovery::kCandidates) return ordinary;
+      }
+      const auto candidate = construction(at, entry);
+      if (expected)
+        RequireTree(candidate && candidate->input == *expected, TreeStructureError::kOwnership);
+      if (!candidate) return {};
       const auto& edge = graph.edges[candidate->exit.value];
-      arm = Path{edge.source, edge.target, candidate->exit, {}, false, entry, {}, candidate};
+      return Path{edge.source, edge.target, candidate->exit, {}, false, entry, {}, candidate};
     };
-    propose(taken, node.decision ? (node.arms->taken ? node.arms->taken : node.arms->fallthrough) : node.arms->taken,
+    const auto taken = select_arm(
+        node.decision && !node.arms->taken ? node.arms->fallthrough : node.arms->taken,
         {block.first_edge.value + (node.decision && !node.arms->taken ? 1U : 0U)});
-    propose(other, node.decision ? (shared_taken ? tail->arms->fallthrough : tail->arms->taken) : node.arms->fallthrough,
+    const auto other = select_arm(
+        node.decision && !shared_taken ? tail->arms->taken : tail->arms->fallthrough,
         {last.first_edge.value + (node.decision ? (shared_taken ? 1U : 0U) : 1U)});
     if (!taken || !other) continue;
     const auto join = taken->join;
@@ -1041,19 +1049,26 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
   regions.insert(regions.end(), std::make_move_iterator(conditional.begin()), std::make_move_iterator(conditional.end()));
   ProjectSelectionLogicals(graph, control, evaluation, regions, budget, joints);
   BindConstructionPrefixes(graph, control, regions, budget);
-  if (constructions == ConstructionArmDiscovery::kPublished && !evaluation.construction_branches.empty()) {
+  if (constructions == ConstructionArmDiscovery::kPublished && !evaluation.construction_selections.empty()) {
     const SelectionArmCoverage coverage(graph, evaluation, regions, budget);
     const auto owned = IndexOwnedSelectionBranches(evaluation, regions, budget);
-    std::size_t found = 0;
+    std::size_t found = 0, arms = 0;
     for (const auto& region : regions) {
       budget.Step(); if (region.constructions.empty()) continue;
       ++found;
+      arms += region.constructions.size();
       RequireTree(owned[region.branch.value] == region.merged, TreeStructureError::kOwnership);
       for (const auto& arm : region.constructions) {
         budget.Step(); RequireTree(coverage.Covers(arm.entry, arm.producer), TreeStructureError::kOwnership);
       }
     }
-    RequireTree(found == evaluation.construction_branches.size(), TreeStructureError::kOwnership);
+    std::size_t expected_arms = 0;
+    for (const auto& selection : evaluation.construction_selections) {
+      budget.Step();
+      expected_arms += 1 + selection.arms.back().has_value();
+    }
+    RequireTree(found == evaluation.construction_selections.size() && arms == expected_arms,
+                TreeStructureError::kOwnership);
   }
   return regions;
 }

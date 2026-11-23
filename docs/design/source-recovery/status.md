@@ -18050,3 +18050,28 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 顺序下一条为第 3,343 条 `GroupResultFeedViewModel`（6452377）。
   `logDominateExposure`（6453677）在求值计划的归属检查失败，复现见
   `build/review/group-result-feed.y3C40e/`。全包和设备验收待完成。
+
+## 按原始来边复验构造选择（2026-11-23，Codex）
+
+- 第 3,343 条 `GroupResultFeedViewModel.logDominateExposure`（6453677）在 PC 219
+  的一个分支建立了构造表达式归属。求值计划完成后，同一分支也可以走普通选择
+  识别路径，旧校验重建时因此丢失已登记的构造臂。计划现在保留每个构造臂的
+  原始入口边与 phi 使用。独立校验按该边重建和核对 phi 输入，仍复验完整路径的
+  归属和效果，不用最终布局重新选择已登记臂的表示。未登记的臂沿用普通发现。
+- API 12 beta3/18、O0/O2 的 40 个同因制品完整恢复。4,320 次 Node 对照覆盖
+  普通与惰性导入、分支倒置、嵌套空值回退、多重选择、数组与对象构造、
+  getter、调用接收者和抛错顺序。44 个完整对照制品逐字节一致，另有 spread、
+  try 和赋值场景保留独立的成员引用拒绝。固定回归在旧二进制复现；单测拒绝
+  篡改来边、phi 使用、分支或覆盖证书。6 项定向 CTest 通过，
+  `logical_regions_test:767` 在当前和历史基线都失败。
+- 第 3,343、3,344、3,362 条完整导出，分别为 `GroupResultFeedViewModel`、
+  `GroupResultMoreViewModel`、`ResultFeedViewModel`。三份原样 `.ets` 均通过
+  Ark 前端 O0/O2 复编译。每个导出方法在模拟导入下通过 192 次独立模型对照。
+  Node 按普通导入运行对照，Ark 惰性模块加载时机仍待实际运行验证。
+- 前 3,400 条复扫为 3,388 完整、3 拒绝、9 仅结构，既有 10,155 份源码及
+  位置表逐字节一致。分段进程峰值 RSS 最大 241,139,712 字节。
+  证据在 `build/review/group-result-feed.y3C40e/` 的 `published.log`、
+  `import-oracles.json`、`records-oracle.mjs` 和 `prefix/comparison.json`。
+- 顺序下一条是第 3,352 条 `ResultFeedContentView`（6462654）。方法 6462952
+  的 PC 1149 为范围成员调用，分阶段引用组合在操作 451 的 `kScope` 检查拒绝。
+  复现见 `build/review/result-feed-content.M3uQ43/`。全包和设备验收待完成。

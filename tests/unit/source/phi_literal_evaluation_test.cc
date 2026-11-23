@@ -174,21 +174,29 @@ void Variations() {
   for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7})for(bool retained:{false,true}) {
     const auto graph=Graph(1,copies,split,shift,Barrier::kNone,retained);const auto plan=Plan(graph,1);
     Coverage(graph,plan,1);
-    if(!retained)test::Check(plan.construction_branches.size()==1);
-    if(!plan.construction_branches.empty()) {
-      auto missing=plan;missing.construction_branches.clear();
+    if(!retained)test::Check(plan.construction_selections.size()==1);
+    if(!plan.construction_selections.empty()) {
+      auto missing=plan;missing.construction_selections.clear();
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
-      auto duplicate=plan;duplicate.construction_branches.push_back(plan.construction_branches.front());
+      auto duplicate=plan;duplicate.construction_selections.push_back(plan.construction_selections.front());
       const auto duplicate_result=VerifyEvaluationPlan(graph,duplicate,kBudget);
       test::Check(std::holds_alternative<EvaluationFailure>(duplicate_result));
       // A rejected certificate is an ownership failure, not memory exhaustion.
       test::Check(std::get<EvaluationFailure>(duplicate_result).kind==EvaluationError::kOwnership);
-      auto invalid=plan;invalid.construction_branches.front()=OpId{static_cast<std::uint32_t>(graph.ops.size())};
+      auto invalid=plan;invalid.construction_selections.front().branch=OpId{static_cast<std::uint32_t>(graph.ops.size())};
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,invalid,kBudget)));
+      invalid = plan;
+      invalid.construction_selections.front().arms.front()->entry =
+          EdgeId{static_cast<std::uint32_t>(graph.edges.size())};
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, invalid, kBudget)));
+      invalid = plan;
+      invalid.construction_selections.front().arms.front()->input =
+          UseId{static_cast<std::uint32_t>(graph.uses.size())};
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, invalid, kBudget)));
     }
     const auto prefix=Graph(1,copies,split,shift,Barrier::kBeforeAllocation,retained);
     const auto blocked=Plan(prefix,1);Coverage(prefix,blocked,0);
-    test::Check(blocked.construction_branches.empty());
+    test::Check(blocked.construction_selections.empty());
     const auto at=std::find_if(plan.logical_objects.begin(),plan.logical_objects.end(),[](const auto& value){return value.has_value();})-plan.logical_objects.begin();
     auto wrong=plan;wrong.operations[at].consumer.reset();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));
@@ -204,7 +212,7 @@ void JointConstructions() {
   for(bool condition:{false,true})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}) {
     const auto graph=Graph(1,copies,split,shift,Barrier::kNone,false,true,condition);
     const auto plan=Plan(graph,1);
-    test::Check(plan.local_joint_values.size()==1 && plan.construction_branches.size()==1);
+    test::Check(plan.local_joint_values.size()==1 && plan.construction_selections.size()==1);
     test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget)));
     auto missing=plan;missing.local_joint_values.clear();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
@@ -218,7 +226,7 @@ void JointConstructions() {
   for(unsigned count:{200,201,400,800}) {
     const auto graph=Graph(count,false,true,0,Barrier::kNone,false,true,true);
     const auto plan=Plan(graph,count);
-    test::Check(plan.local_joint_values.size()==count && plan.construction_branches.size()==count);
+    test::Check(plan.local_joint_values.size()==count && plan.construction_selections.size()==count);
     test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget)));
     if(previous)test::Check(plan.work<previous*3);previous=plan.work;
     std::cout<<"joint constructions "<<count<<" work="<<plan.work<<'\n';
@@ -278,7 +286,7 @@ void PrefixDependencies() {
 void PureControlBarrier() {
   const auto graph=Graph(1,false,false,0,Barrier::kLoopBeforeAllocation);
   const auto plan=Plan(graph,1);
-  test::Check(plan.construction_branches.empty());
+  test::Check(plan.construction_selections.empty());
   const auto control=std::get<ControlPlan>(BuildControlPlan(graph,kBudget));
   test::Check(!control.loops.empty());
   TreeCheckBudget budget(kBudget);
@@ -323,8 +331,8 @@ void CoverageBudgets() {
     if(plan.operations[i].kind!=EvaluationKind::kInitializer &&
         plan.operations[i].kind!=EvaluationKind::kLogicalValue)continue;
     auto missing=plan;missing.operations[i]={EvaluationKind::kRoot,{},{}};
-    const bool outer=std::find(plan.construction_branches.begin(),plan.construction_branches.end(),
-        OpId{static_cast<std::uint32_t>(i)})!=plan.construction_branches.end();
+    const bool outer = std::any_of(plan.construction_selections.begin(), plan.construction_selections.end(),
+        [&](const auto& selection) { return selection.branch.value == i; });
     Coverage(graph,missing,outer?1:0);
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
   }

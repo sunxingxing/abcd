@@ -2125,6 +2125,9 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/lazy_import.mjs
       $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/lazy_import)
+    add_test(NAME construction_replay_cli_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/construction_replay.mjs
+      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/construction_replay)
   endif()
   add_executable(lazy_module_test tests/unit/source/lazy_module_test.cc)
   target_include_directories(lazy_module_test PRIVATE tests/support)

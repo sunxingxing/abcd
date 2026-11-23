@@ -1666,6 +1666,16 @@ std::vector<std::uint8_t> LocalJointDomains(const ValueProgram& graph,
   budget.Release(budget.ActiveBytes() - retained);
   return eligible;
 }
+ConstructionSelection SealConstruction(const SelectionRegion& region, TreeCheckBudget& budget) {
+  ConstructionSelection result{region.branch, {}};
+  Require(!region.constructions.empty() && region.constructions.size() <= result.arms.size());
+  for (std::size_t i = 0; i < region.constructions.size(); ++i) {
+    budget.Step();
+    const auto& arm = region.constructions[i];
+    result.arms[i] = ConstructionArmInput{arm.entry, arm.input};
+  }
+  return result;
+}
 void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<const std::uint8_t> local_domains, std::span<const std::optional<OpId>> module_peers) {
   std::size_t unmet=0;
@@ -1685,14 +1695,14 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
   std::optional<ConstructionDependencies> dependencies;
   std::vector<std::uint8_t> constructions, independent, reference_owned;
   budget.Array(constructions, graph.ops.size()); budget.Array(independent, regions.size()); budget.Array(reference_owned, graph.ops.size());
-  for (const auto branch : plan.construction_branches) { budget.Step(); constructions[branch.value] = 1; }
+  for (const auto& selection : plan.construction_selections) { budget.Step(); constructions[selection.branch.value] = 1; }
   std::size_t construction_count = 0;
   for (const auto& region : regions) { budget.Step(); construction_count += !region.constructions.empty(); }
   if (construction_count) {
     dependencies.emplace(graph, plan, regions, budget, proposals, module_peers);
-    const auto capacity = plan.construction_branches.size() + construction_count;
-    budget.Admit(capacity, sizeof(OpId)); plan.construction_branches.reserve(capacity);
-    budget.Admit(plan.construction_branches.capacity() - capacity, sizeof(OpId));
+    const auto capacity = plan.construction_selections.size() + construction_count;
+    budget.Admit(capacity, sizeof(ConstructionSelection)); plan.construction_selections.reserve(capacity);
+    budget.Admit(plan.construction_selections.capacity() - capacity, sizeof(ConstructionSelection));
   }
   for (const auto& prior : plan.logical_reference_routes) {
     for (const auto branch : prior.branches) { budget.Step(); reference_owned[branch.value] = 1; }
@@ -1711,7 +1721,7 @@ void BuildJointReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeC
   };
   const auto publish = [&](const SelectionRegion& region) {
     if (!region.constructions.empty() && !constructions[region.branch.value]) {
-      constructions[region.branch.value] = 1; plan.construction_branches.push_back(region.branch);
+      constructions[region.branch.value] = 1; plan.construction_selections.push_back(SealConstruction(region, budget));
     }
     if (dependencies) { dependencies->Refresh(region.branch); dependencies->Refresh(region.merged); }
   };
@@ -1941,8 +1951,8 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   if (construction_count) {
     construction_dependencies.emplace(graph, plan, regions, budget, joint_proposals, module_peers);
     budget.Array(construction_published, graph.ops.size());
-    budget.Admit(construction_count, sizeof(OpId)); plan.construction_branches.reserve(construction_count);
-    budget.Admit(plan.construction_branches.capacity() - construction_count, sizeof(OpId));
+    budget.Admit(construction_count, sizeof(ConstructionSelection)); plan.construction_selections.reserve(construction_count);
+    budget.Admit(plan.construction_selections.capacity() - construction_count, sizeof(ConstructionSelection));
   }
   const auto construction_ready = [&](const SelectionRegion& region) {
     for (const auto& arm : region.constructions) { budget.Step(); if (!construction_dependencies->Ready(arm)) return false; }
@@ -1950,7 +1960,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   };
   const auto publish_construction = [&](const SelectionRegion& region) {
     if (!region.constructions.empty() && !construction_published[region.branch.value]) {
-      construction_published[region.branch.value] = 1; plan.construction_branches.push_back(region.branch);
+      construction_published[region.branch.value] = 1; plan.construction_selections.push_back(SealConstruction(region, budget));
     }
   };
   const auto publish_nested_constructions = [&] {
@@ -2429,7 +2439,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   if (plan.flow == EvaluationFlow::kPhased) {
     VerifyPredicateSnapshots(graph, plan, budget, class_keys);
     Require(plan.local_joint_values.empty() && plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() &&
-        plan.construction_branches.empty());
+        plan.construction_selections.empty());
     VerifyPhaseSelectionOperands(graph, plan, budget);
     VerifyPhasedObjectOperands(graph, plan, budget); return;
   }
@@ -2437,7 +2447,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   Require(plan.logical_values.empty() || (plan.flow == EvaluationFlow::kNormal && plan.logical_values.size() == graph.values.size()));
   if (plan.logical_values.empty()) {
     VerifyPredicateSnapshots(graph, plan, budget, class_keys);
-    Require(plan.local_joint_values.empty() && plan.construction_branches.empty() && plan.logical_reference_routes.empty() &&
+    Require(plan.local_joint_values.empty() && plan.construction_selections.empty() && plan.logical_reference_routes.empty() &&
         plan.joint_selection_uses.empty() && plan.saved_selections.empty());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
