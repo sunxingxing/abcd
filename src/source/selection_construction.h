@@ -6,5 +6,8 @@ namespace abcd::source {
 // traversal. Ownership here orders candidate proofs; it does not publish them.
 void BindConstructionPrefixes(const analysis::ValueProgram&, const ControlPlan&,
     std::span<SelectionRegion>, TreeCheckBudget&);
+// A sealed selection owns both its direct branch and its same-phi descendants.
+[[nodiscard]] std::vector<std::optional<analysis::ValueId>> IndexOwnedSelectionBranches(
+    const EvaluationPlan&, std::span<const SelectionRegion>, TreeCheckBudget&);
 }
 #endif

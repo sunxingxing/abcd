@@ -1025,16 +1025,7 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
   BindConstructionPrefixes(graph, control, regions, budget);
   if (constructions == ConstructionArmDiscovery::kPublished && !evaluation.construction_branches.empty()) {
     const SelectionArmCoverage coverage(graph, evaluation, regions, budget);
-    // A structured same-phi child has no independent value-map entry. Derive
-    // its actual native owner before trusting any construction registration.
-    std::vector<std::optional<ValueId>> owned; budget.Array(owned, graph.ops.size());
-    for (std::size_t i = regions.size(); i-- > 0;) {
-      budget.Step(); const auto& region = regions[i];
-      const bool direct = evaluation.logical_values[region.merged.value] == region.branch &&
-          evaluation.operations[region.branch.value].kind == EvaluationKind::kLogicalValue;
-      if (direct || (region.parent && owned[region.parent->value] == region.merged))
-        owned[region.branch.value] = region.merged;
-    }
+    const auto owned = IndexOwnedSelectionBranches(evaluation, regions, budget);
     std::size_t found = 0;
     for (const auto& region : regions) {
       budget.Step(); if (region.constructions.empty()) continue;

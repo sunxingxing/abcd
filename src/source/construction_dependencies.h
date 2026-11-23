@@ -7,10 +7,12 @@ namespace abcd::source {
 // Candidate use ancestry is immutable; native readiness changes only after a
 // separately proved evaluation placement is published. Refresh every changed
 // operation/phi before querying. This is neither an effect nor a control proof.
+// Module peers come from the verified pair index for the same graph and plan.
 class ConstructionDependencies {
  public:
   ConstructionDependencies(const analysis::ValueProgram&, const EvaluationPlan&,
-      std::span<const SelectionRegion>, TreeCheckBudget&, std::span<const JointSelectionUse> = {});
+      std::span<const SelectionRegion>, TreeCheckBudget&, std::span<const JointSelectionUse> = {},
+      std::span<const std::optional<analysis::OpId>> module_peers = {});
   ~ConstructionDependencies();
   ConstructionDependencies(const ConstructionDependencies&) = delete;
   ConstructionDependencies& operator=(const ConstructionDependencies&) = delete;
