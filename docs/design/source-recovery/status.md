@@ -17330,3 +17330,28 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `predicate-prefix-verified-variant-oracle.log`、`predicate-prefix-verified-native.log` 和
   `predicate-prefix-changed-methods.log`。下一条证据位于
   `build/review/fortune-tab-content-next/forest-target.log`。
+
+### 第 3,069 条 FortuneTabContent 的类准备存储回收（2026-11-23）
+
+1. **根因是否共用。** 方法 6132405 的 62,449 字节来自记录与类层层传入的
+   可用额度。调用点属于 666 个成员的函数族，其所在类有 195 份准备输入。
+   `PreparedFamily::Finish` 已销毁完成成员的私有准备数据，但旧额度到整个
+   类和创建者都完成后才增加。相同问题在 200 个兄弟类的固定夹具复现。
+2. **哪里还会触发。** 同一类的构造器、普通成员、访问器和字段初始化族，
+   同一创建者的多个类，以及脚本和模块入口均可消费提前准备的输入。
+   新边界测试用同一批已编译类验证原充足额度、可复用已释放内存的额度
+   与真实不足额度。Release 定向 CTest 通过 7/7。
+3. **哪些前提下可复用。** 只归还 `FileFamily` 已证明不会随树或共享证书
+   逃逸的私有区。字段初始化族的准备对象在归还前明确销毁。输出和共享证书
+   仍持有其原收费。调用者必须持有原准备额度，借用外层准备的函数族仍由
+   外层负责原账。
+4. **是否由同一机制覆盖。** 构造、已定义成员和字段沿类完成的共同额度
+   归还路径。同一创建者完成每个类后立即复用这份额度。记录和脚本先核对
+   提前准备的缴费，再接收总输出收费。原记录上限保持 128 MiB。
+
+- 实际大型函数族入口余量从 10,251,350 增至 18,862,182 字节，方法 6132405
+  已越过，记录仍在方法 6139452 的求值规划触发资源限制。前 3,200 条仍为
+  3,181 条完整、9 条仅结构、1 条部分恢复、9 条拒绝。9,543 份旧完整产物
+  和 3 份部分恢复产物逐字节一致。证据见
+  `build/review/fortune-tab-content-next/credit-prefix/comparison.json`、
+  `credit-red.log`、`credit-tests.log` 和 `after-credit-target.log`。

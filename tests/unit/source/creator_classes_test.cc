@@ -92,6 +92,23 @@ void Run(const std::filesystem::path& path,unsigned count,bool depth) {
     plan.tasks[1].owners=range;
   }
   Check(!ValidClassOwnerRange({31,31},31));Check(!ValidClassOwnerRange({31,std::uint64_t{UINT32_MAX}+2},31));
+  if (!depth && count == 200) {
+    const auto finish = [&](analysis::SemanticBudget allowance) {
+      auto fresh = Take<CreatorClasses>(DiscoverCreatorClasses(input));
+      Take<CreatorClassCost>(PrepareCreatorClasses(input, fresh, nullptr, {31}, RecoveryMode::kCompleteOnly));
+      return FinishCreatorClasses(input, fresh, nullptr, {31}, nullptr, RecoveryMode::kCompleteOnly, allowance);
+    };
+    const auto report = Take<CreatorClassCost>(finish({}));
+    Check(report.released_input_bytes > 0 && report.allocated_bytes > 1);
+    // All constructors have the same body. Completed private preparation can
+    // fund later constructors, even when total output charges exceed free
+    // bytes at the start of finishing.
+    const auto recycled = std::min(report.released_input_bytes, report.allocated_bytes) / 2;
+    const auto constrained = Take<CreatorClassCost>(finish({report.allocated_bytes - recycled}));
+    Check(constrained.allocated_bytes == report.allocated_bytes &&
+        constrained.released_input_bytes == report.released_input_bytes);
+    Check(std::holds_alternative<CreatorClassFailure>(finish({0})));
+  }
   // Exercise the production explicit family work stack, not a hand-built task list.
   const auto packaging=Take<abc::FilePackaging>(abc::DetectFilePackaging(*file,header,index));
   const auto record=std::find_if(index.records.begin(),index.records.end(),[&](const auto& r){return r.offset==index.methods[entry->value].owner_offset;});

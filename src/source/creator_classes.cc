@@ -27,6 +27,11 @@ class Quota {
   void Admit(std::size_t count, std::size_t width = 1) {
     Require(width && count <= left_.bytes / width, Error::kResourceLimit); left_.bytes -= count * width;
   }
+  void ReleaseInput(std::size_t bytes) {
+    Require(bytes <= std::numeric_limits<std::size_t>::max() - initial_.bytes, Error::kResourceLimit);
+    initial_.bytes += bytes;
+    left_.bytes += bytes;
+  }
   template<class T> void Reserve(std::vector<T>& values, std::size_t count) {
     Step(count); Admit(count, sizeof(T)); values.reserve(count); Admit(values.capacity() - count, sizeof(T));
   }
@@ -543,7 +548,6 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
       auto definition = q.Take<ClassTree>(std::move(completed));
       q.Require(definition.name==task.tree->name && definition.callable==task.tree->callable &&
           definition.member_sites==task.tree->member_sites && definition.DraftPrepared(),Error::kCreation);
-      q.Admit(definition.allocated_bytes);
       q.Step(definition.work);
       next+=definition.constructor->Family().OwnerCount();
       for(const auto& member:definition.members)
@@ -562,6 +566,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
       // Moved syntax and shared certificates remain charged. The reader's
       // private arenas and the preparation's body slots now die together.
       task.preparation.reset();
+      q.ReleaseInput(consumed);
+      q.Admit(task.tree->allocated_bytes);
       released_input_bytes += consumed;
     }
     if (!plan.enclosing_owner_check) {
