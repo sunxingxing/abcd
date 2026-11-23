@@ -2,6 +2,7 @@
 #include "protocol_performance.h"
 #include "close_boundary.h"
 #include "close_loop_body.h"
+#include "exception_forwarding.h"
 #include "completion_ports.h"
 
 #include "../analysis/idf_scratch.h"
@@ -66,6 +67,15 @@ class Proof {
       q_.Require(false,*f==ValueSimplifyError::kResourceLimit?CloseCompletionError::kResourceLimit:
           *f==ValueSimplifyError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kInput);
     ids_=std::get<ValueIdentities>(std::move(ids));q_.memory.Retain(ids_.allocated_bytes);q_.Step(ids_.work);
+    if (ports_) {
+      auto forwarding=AnalyzeExceptionForwarding(g_,q_.Remaining(),ids_.canonical);
+      if(const auto* error=std::get_if<ForInFailure>(&forwarding))
+        q_.Require(false,error->kind==ForInError::kWorkLimit?CloseCompletionError::kWorkLimit:
+            error->kind==ForInError::kResourceLimit?CloseCompletionError::kResourceLimit:CloseCompletionError::kInput);
+      forwarding_.emplace(std::get<ExceptionForwarding>(std::move(forwarding)));
+      q_.memory.Observe(forwarding_->allocated_bytes);q_.Step(forwarding_->work);
+      q_.memory.Retain(forwarding_->blocks.capacity()*sizeof(forwarding_->blocks[0]));
+    }
     Index();BodyDominance();
   }
   CloseCompletionSummary Run() {
@@ -99,6 +109,7 @@ class Proof {
     body_member_nodes_.erase(std::unique(body_member_nodes_.begin(),body_member_nodes_.end()),body_member_nodes_.end());
     std::pmr::vector<CloseObligationResult> ownerships(&q_.memory);ownerships.reserve(entries_.closes.size());
     for(std::size_t r=0;r<entries_.closes.size();++r){q_.Step();ownerships.push_back(Ownership(entries_.closes[r],out.regions[r]));}
+    ReconcileForwarding(out.regions);
     // True nesting, not acquisition count: a protocol is nested when its
     // acquisition lies in another protocol's independently derived loop body.
     // Sequential loops verify separately; nested CURRENT-completion chaining
@@ -398,7 +409,8 @@ class Proof {
   }
   CloseObligationResult Ownership(const DerivedClose& c,CloseCompletionRegion& r) {
     if(!r.outcomes)return Missing(c,CloseCompletionError::kOwnership);
-    const CloseBodyIndex body_index{&in_.flow,before_,commit_,&body_dom_,body_ports_,body_members_,ports_,replay_,body_member_nodes_};
+    const CloseBodyIndex body_index{&in_.flow,before_,commit_,&body_dom_,body_ports_,body_members_,ports_,replay_,body_member_nodes_,
+        forwarding_?&*forwarding_:nullptr,ids_.canonical};
     auto proof=ProveCloseBoundary(body_,profile_,in_.flow,in_.frame.registers,plan_,scan_,c,r,q_.Remaining(),verify_,&body_index);
     if(const auto* f=std::get_if<CloseCompletionFailure>(&proof))throw *f;
     r.boundary=std::get<CloseBoundaryProof>(std::move(proof));
@@ -406,7 +418,7 @@ class Proof {
     q_.memory.Retain(r.boundary->ports.capacity()*sizeof(CloseOutcomeLeaving)+
         r.boundary->unreachable_entries.capacity()*sizeof(CompletionEdge)+
         r.boundary->private_slots.capacity()*sizeof(ClosePrivateSlot)+
-        (r.boundary->regions.capacity()+r.boundary->enclosures.capacity())*sizeof(TryId)+r.boundary->protected_ranges.capacity()*sizeof(CloseProtectedRange));
+        (r.boundary->regions.capacity()+r.boundary->enclosures.capacity()+r.boundary->forwarding_enclosures.capacity())*sizeof(TryId)+r.boundary->protected_ranges.capacity()*sizeof(CloseProtectedRange));
     for(const auto& p:r.boundary->protected_ranges) {
       q_.Step();q_.memory.Retain(p.ordinary.capacity()*sizeof(ExceptionNodeId)+p.transport.capacity()*sizeof(ExceptionNodeId)+p.protocol.capacity()*sizeof(ExceptionNodeId)+
           p.dispatch.capacity()*sizeof(CompletionEdge)+p.exits.capacity()*sizeof(CompletionEdge));
@@ -421,9 +433,43 @@ class Proof {
     return {CloseProofState::kVerified,{}};
   }
 
+  void ReconcileForwarding(std::span<CloseCompletionRegion> regions) {
+    if (!forwarding_) return;
+    std::pmr::vector<std::uint8_t> forwarded(plan_.regions.size(),0,&q_.memory);
+    q_.Step(forwarded.size());
+    for (const auto& region:regions) if (region.boundary) {
+      q_.Step();
+      for (const auto id:region.boundary->forwarding_enclosures) {
+        q_.Step();forwarded[id.value]=true;
+      }
+    }
+    // A handler has one role in the method. A close wholly inside the range
+    // could initially accept it as an ordinary enclosure; a different close
+    // that crosses the range requires the already-verified forwarding role.
+    for (auto& region:regions) if (region.boundary) {
+      q_.Step();auto& boundary=*region.boundary;
+      const auto is_forwarded=[&](TryId id) { q_.Step();return forwarded[id.value]; };
+      const auto moved=std::count_if(boundary.enclosures.begin(),boundary.enclosures.end(),is_forwarded);
+      if (!moved) continue;
+      auto& enclosures=boundary.forwarding_enclosures;
+      const auto required=enclosures.size()+static_cast<std::size_t>(moved);
+      if (required>enclosures.capacity()) {
+        const auto old_bytes=enclosures.capacity()*sizeof(TryId);
+        q_.Reserve(enclosures,required);q_.memory.Release(old_bytes);
+      }
+      std::erase_if(boundary.enclosures,[&](TryId id) {
+        if (!is_forwarded(id)) return false;
+        enclosures.push_back(id);
+        return true;
+      });
+      std::sort(enclosures.begin(),enclosures.end(),[&](TryId a,TryId b) { q_.Step();return a<b; });
+    }
+  }
+
   const abc::MethodBody& body_;abc::ProfileId profile_;const ValueProgram& g_;const PhasedValueInput& in_;
   const ExceptionPlan& plan_;const IteratorKeys& keys_;const IteratorProtocolScan& scan_;
   Quota q_;CloseEntries entries_;ValueIdentities ids_;DominatorTree body_dom_;
+  std::optional<ExceptionForwarding> forwarding_;
   std::pmr::vector<std::optional<ExceptionNodeId>> before_,commit_;
   std::pmr::vector<std::optional<OpId>> op_;
   struct Calls {std::uint32_t count=0;std::optional<OpId> op;};
@@ -544,6 +590,7 @@ std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const a
           a.boundary->private_state!=b.boundary->private_state || a.boundary->region_coverage!=b.boundary->region_coverage ||
           a.boundary->missing!=b.boundary->missing || a.boundary->ports.size()!=b.boundary->ports.size() ||
           a.boundary->unreachable_entries.size()!=b.boundary->unreachable_entries.size() ||
+          a.boundary->forwarding_enclosures.size()!=b.boundary->forwarding_enclosures.size() ||
           a.boundary->enclosures.size()!=b.boundary->enclosures.size() || a.boundary->private_slots.size()!=b.boundary->private_slots.size() || a.boundary->regions.size()!=b.boundary->regions.size() || a.boundary->protected_ranges.size()!=b.boundary->protected_ranges.size())
         return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
       const auto equal=[&](const auto& x,const auto& y)->std::optional<CloseCompletionFailure> {
@@ -558,6 +605,7 @@ std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const a
       if(const auto f=equal(a.boundary->private_slots,b.boundary->private_slots))return *f;
       if(const auto f=equal(a.boundary->regions,b.boundary->regions))return *f;
       if(const auto f=equal(a.boundary->enclosures,b.boundary->enclosures))return *f;
+      if(const auto f=equal(a.boundary->forwarding_enclosures,b.boundary->forwarding_enclosures))return *f;
       for(std::size_t r=0;r<a.boundary->protected_ranges.size();++r) {
         if(!step())return CloseCompletionFailure{CloseCompletionError::kWorkLimit};
         const auto& x=a.boundary->protected_ranges[r];const auto& y=b.boundary->protected_ranges[r];

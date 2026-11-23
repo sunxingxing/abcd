@@ -175,6 +175,8 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     test::Check(std::holds_alternative<CloseCompletionFailure>(seal(std::move(bad))));
     bad=summary;bad.regions[0].boundary->regions.push_back({999});
     test::Check(std::holds_alternative<CloseCompletionFailure>(seal(std::move(bad))));
+    bad=summary;bad.regions[0].boundary->forwarding_enclosures.push_back({0});
+    test::Check(std::holds_alternative<CloseCompletionFailure>(seal(std::move(bad))));
     auto sealed=seal(summary);
     if(std::holds_alternative<CloseCompletionFailure>(sealed))
       for(const auto& entry:summary.entries)for(const auto& obligation:entry.obligations)

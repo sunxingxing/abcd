@@ -108,6 +108,9 @@ struct CloseBoundaryProof {
   // Ordinary user enclosures retain their wrapper and handler. This is
   // containment evidence, never permission to absorb their protected code.
   std::vector<analysis::TryId> enclosures;
+  // Handler-only forwarding overlap. Original exceptional ports remain
+  // physical until their routes are verified by the protocol owner.
+  std::vector<analysis::TryId> forwarding_enclosures;
   std::vector<CloseProtectedRange> protected_ranges;
   std::optional<CloseCompletionFailure> missing;
   std::size_t peak_bytes = 0;

@@ -139,6 +139,7 @@ std::size_t Retained(const CloseCompletionSummary& s) {
   auto bytes = Bytes(s.entries) + Bytes(s.regions) + Bytes(s.iterations) + Bytes(s.mixed_advances);
   for (const auto& r : s.regions) {
     bytes += Bytes(r.members) + Bytes(r.edges);
+    if (r.boundary) bytes += Bytes(r.boundary->forwarding_enclosures);
     if (r.outcomes) {
       const auto& o = *r.outcomes;
       bytes += Bytes(o.arrivals) + Bytes(o.leaving) + Bytes(o.comparisons) + Bytes(o.catch_payloads) + Bytes(o.events);

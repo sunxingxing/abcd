@@ -5,6 +5,7 @@
 #include <span>
 
 namespace abcd::source {
+struct CloseCompletionSummary;
 struct ForwardedException {
   analysis::ValueId payload;
   std::optional<analysis::ValueHandler> destination;
@@ -16,19 +17,24 @@ struct ExceptionForwarding {
   std::vector<std::optional<ForwardedException>> blocks;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  // Match the universal route against the incoming Catch definition.
+  [[nodiscard]] std::optional<ForwardedException> ForCatch(
+      CatchBinding binding, std::span<const analysis::ValueId> canonical) const;
 };
 // Requires verified availability, use chains, effects and original-flow
 // correspondence; this query is not an input-graph verifier.
 // Original SSA identities and exceptional exits are authoritative. Pure
 // branches/joins are allowed; all paths must terminate by rethrowing the same
 // value to the same destination. No instruction-sequence matching. This query
-// is consumed only by verified enumeration projections and does not rewrite
-// ordinary handlers in already-complete methods.
+// may reuse an identity index already derived for this same graph. This query
+// does not authorize handler erasure or control ownership.
 [[nodiscard]] std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
-    const analysis::ValueProgram&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&, analysis::SemanticBudget = {},
+    std::span<const analysis::ValueId> canonical = {});
 // A forwarding region owns only its handler paths, never protected user ops.
 // Every original incoming exception is indexed separately; no physical Catch
-// or iterator event is invented for a transparent path.
+// or iterator event is invented for a transparent path. A supplied close
+// summary must have independently verified boundaries and completion ports.
 struct ProtocolForwarding {
   std::vector<std::optional<ForwardedException>> regions;
   std::vector<std::optional<analysis::TryId>> blocks, operations, exits;
@@ -43,6 +49,7 @@ struct ProtocolForwarding {
     std::span<const std::uint8_t> owned_regions, std::span<const std::uint8_t> close_blocks,
     analysis::SemanticBudget = {}, std::span<const std::uint8_t> retained_regions = {},
     std::span<const std::uint8_t> entered_regions = {},
-    std::span<const analysis::TryId> loop_bodies = {});
+    std::span<const analysis::TryId> loop_bodies = {},
+    const CloseCompletionSummary* verified_closes = nullptr);
 }  // namespace abcd::source
 #endif

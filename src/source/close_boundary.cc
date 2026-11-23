@@ -2,6 +2,7 @@
 #include "close_boundary.h"
 #include "close_loop_body.h"
 #include "completion_ports.h"
+#include "exception_forwarding.h"
 #include "abcd/analysis/raw_event_graph.h"
 #include <algorithm>
 #include <bit>
@@ -264,6 +265,17 @@ class Boundary {
         // Only the handler holds close code. A try does not protect its own
         // handler, so that close's completion is unaffected by this region.
         if(!overlaps(region.body))continue;
+        if(entry_dominators_ && entry_dominators_->forwarding && !overlaps(region.handler) &&
+            plan_.regions[t].binding && entry_dominators_->forwarding->ForCatch(
+                *plan_.regions[t].binding,entry_dominators_->canonical)) {
+          // Run() already checks each original close exit against the cut.
+          // A transparent handler owns its rethrow path separately from the
+          // protected operations. Retain this overlap for the final seal.
+          if(out_.forwarding_enclosures.size()==out_.forwarding_enclosures.capacity())
+            Reserve(out_.forwarding_enclosures,out_.forwarding_enclosures.empty()?1:out_.forwarding_enclosures.size()*2);
+          out_.forwarding_enclosures.push_back({t});
+          continue;
+        }
         region_ok=false;
         Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kUserTry);
         if(out_.missing && out_.missing->ownership_gap==CloseOwnershipGap::kUserTry && !out_.missing->region)out_.missing->region=TryId{t};
