@@ -376,8 +376,11 @@ class OperandSelections {
     });
     std::vector<PhaseSelectionOperand> selected;
     std::vector<std::size_t> publication_groups;
+    std::vector<UseId> publication_inputs;
     budget_.Admit(regions.size(), sizeof(std::size_t)); publication_groups.reserve(regions.size());
     budget_.Admit(publication_groups.capacity() - regions.size(), sizeof(std::size_t));
+    budget_.Admit(regions.size(), sizeof(UseId)); publication_inputs.reserve(regions.size());
+    budget_.Admit(publication_inputs.capacity() - regions.size(), sizeof(UseId));
     budget_.Admit(regions.size(), sizeof(PhaseSelectionOperand)); selected.reserve(regions.size());
     budget_.Admit(selected.capacity() - regions.size(), sizeof(PhaseSelectionOperand));
     std::vector<Group> groups;
@@ -474,6 +477,7 @@ class OperandSelections {
         }
         previous = region.join; last_selected = selected.size();
         selected.push_back(std::move(*entry)); publication_groups.push_back(group_index);
+        publication_inputs.push_back(operands[i].input);
         std::size_t child_begin = 0, child_end = 1; nested[0] = operands[i].region;
         while (child_begin < child_end && complete) {
           budget_.Step(); const auto& parent = regions[nested[child_begin++]];
@@ -485,6 +489,7 @@ class OperandSelections {
             auto entry = Child(regions[index], *execution);
             if (!entry) { Refuse(operands[first].consumer, CallRouteGate::kNestedArm, regions[index].branch); complete = false; break; }
             nested[child_end++] = index; selected.push_back(std::move(*entry)); publication_groups.push_back(group_index);
+            publication_inputs.push_back(operands[i].input);
           }
         }
       }
@@ -495,7 +500,9 @@ class OperandSelections {
           selected[last_selected].composed_join = previous;
         else complete = LaterOperands(*previous, consumer, last);
       }
-      if (!complete) { selected.resize(base); publication_groups.resize(base); }
+      if (!complete) {
+        selected.resize(base); publication_groups.resize(base); publication_inputs.resize(base);
+      }
       else {
         group.execution = execution;
         if (const auto* reference = std::get_if<PhaseCallReference>(&selected[base].owner)) {
@@ -539,7 +546,7 @@ class OperandSelections {
       if (!parent) { closed[group] = 0; continue; }
       parents[*region_indices[entry.branch.value]] = parent;
     }
-    (void)ClosedScope(selected, parents, failures);
+    (void)ClosedScope(selected, parents, failures, publication_inputs);
     for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step(); if (!failures[selected[i].branch.value]) continue;
       const auto group = publication_groups[i]; closed[group] = 0;
@@ -768,8 +775,44 @@ class OperandSelections {
     }
     return true;
   }
+  using SelectionRead = std::variant<OpId, std::pair<ValueId, EdgeId>>;
+  struct OperandRead {
+    OpId consumer;
+    SelectionRead location;
+    UseId input;
+    auto operator<=>(const OperandRead&) const = default;
+  };
+  std::vector<OperandRead> IndexOperandReads(std::span<const PhaseSelectionOperand> selected,
+      std::span<const UseId> inputs, const SelectionScopeTree& scope,
+      std::span<const SelectionScopeOwner> owned) {
+    std::vector<std::optional<UseId>> by_ordinal;
+    budget_.Array(by_ordinal, regions_.size());
+    std::vector<OperandRead> reads;
+    const auto capacity = owned.size() + selected.size() * 2;
+    budget_.Admit(capacity, sizeof(OperandRead)); reads.reserve(capacity);
+    budget_.Admit(reads.capacity() - capacity, sizeof(OperandRead));
+    const auto add = [&](UseId input, SelectionRead reader) {
+      budget_.Step();
+      reads.emplace_back(std::get<OpId>(graph_.uses[input.value].owner), reader, input);
+    };
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+      budget_.Step();
+      const auto index = scope.indices[selected[i].branch.value] - 1;
+      by_ordinal[scope.intervals[index].first] = inputs[i];
+      const auto& region = regions_[index];
+      for (const auto edge : {region.keep_input, region.evaluate_input})
+        if (edge) add(inputs[i], std::pair{region.merged, *edge});
+    }
+    for (const auto& [op, ordinal] : owned) add(*by_ordinal[ordinal], op);
+    std::sort(reads.begin(), reads.end(), [&](const auto& a, const auto& b) {
+      budget_.Step(); return a < b;
+    });
+    return reads;
+  }
   bool ClosedScope(std::span<const PhaseSelectionOperand> selected,
-      std::span<const std::optional<OpId>> parents = {}, std::span<std::uint8_t> failures = {}) {
+      std::span<const std::optional<OpId>> parents = {}, std::span<std::uint8_t> failures = {},
+      std::span<const UseId> inputs = {}) {
+    Require(inputs.empty() || inputs.size() == selected.size());
     if (!scope_tree_) scope_tree_.emplace(graph_.ops.size(), regions_, budget_);
     std::optional<SelectionScopeTree> projected;
     if (!parents.empty()) projected.emplace(graph_.ops.size(), regions_, budget_, parents);
@@ -807,6 +850,25 @@ class OperandSelections {
     }
     Require(count == capacity);
     std::sort(owned.begin(), owned.end(), [&](const Owned& a, const Owned& b) { budget_.Step(); return a < b; });
+    std::optional<std::vector<OperandRead>> operand_reads;
+    const auto later_operand = [&](const PhaseSelectionOperand& entry, WorkBlockId join,
+        SelectionRead reader, WorkBlockId observation) {
+      if (inputs.empty() || !entry.input ||
+          !Availability().Dominates(BlockId{join.value}, BlockId{observation.value})) return false;
+      if (!operand_reads) operand_reads = IndexOperandReads(selected, inputs, scope, owned);
+      const auto consumer = entry.Consumer();
+      const auto key = std::pair{consumer, reader};
+      const auto found = std::lower_bound(operand_reads->begin(), operand_reads->end(),
+          key, [&](const auto& item, const auto& target) {
+            budget_.Step(); return std::pair{item.consumer, item.location} < target;
+          });
+      // These slots were checked together and publish atomically. An arm
+      // inherits its argument slot, but cannot export a conditional save.
+      // Compare the earliest owner; overlapping claims cannot hide a read
+      // that precedes the save. Use the actual edge source for phi reads.
+      return found != operand_reads->end() && found->consumer == consumer &&
+          found->location == reader && found->input > *entry.input;
+    };
     for (const auto& entry : selected) {
       const auto index = scope.indices[entry.branch.value] - 1;
       const auto& region = regions_[index]; const auto interval = scope.intervals[index];
@@ -814,26 +876,29 @@ class OperandSelections {
         budget_.Step(); const auto value = *graph_.ops[prefix.value].result;
         for (auto at = heads_[value.value]; at; at = next_[at->value]) {
           budget_.Step(); const auto& use = graph_.uses[at->value];
-          if (const auto* owner = std::get_if<OpId>(&use.owner)) {
-            const auto root = roots_[owner->value];
-            if (SelectionOwns(owned, root, interval, budget_)) continue;
-          }
+          const auto* owner = std::get_if<OpId>(&use.owner);
+          if (owner && SelectionOwns(owned, roots_[owner->value], interval, budget_)) continue;
           // Only eager groups name the completed enclosing expression here.
           // Original-control bindings name an entry branch, not completion.
           if (!parents.empty()) {
             if (!snapshot_reads_) snapshot_reads_.emplace(graph_, plan_, WorkBlockId{}, budget_);
             if (snapshot_reads_->CompletedBefore(entry.execution, *at)) continue;
           }
-          // Retain the original selected phi observation, never another phi
-          // or an enclosing consumer's earlier input.
+          // Keep the original phi observation in this selection or at an
+          // indexed port of a jointly checked later operand.
           const auto* merged = std::get_if<ValueId>(&use.owner);
           const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
-          if (!merged || *merged != region.merged || use.role != OperandRole::kPhiInput ||
-              !edge || (*edge != region.keep_input && *edge != region.evaluate_input &&
-                        graph_.edges[edge->value].target != region.join)) {
-            if (failures.empty()) return false;
-            failures[entry.branch.value] = 1; valid = false; break;
+          if (merged && edge && use.role == OperandRole::kPhiInput) {
+            const auto& incoming = graph_.edges[edge->value];
+            if (*merged == region.merged &&
+                (*edge == region.keep_input || *edge == region.evaluate_input || incoming.target == region.join))
+              continue;
+            if (later_operand(entry, region.join, std::pair{*merged, *edge}, incoming.source)) continue;
           }
+          if (owner && later_operand(entry, region.join, roots_[owner->value], graph_.ops[owner->value].block))
+            continue;
+          if (failures.empty()) return false;
+          failures[entry.branch.value] = 1; valid = false; break;
         }
       }
     }
