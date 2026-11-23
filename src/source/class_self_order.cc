@@ -145,7 +145,6 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(
         admit(fields.AllocatedBytes(),1); step(fields.Work());
       }
     };
-    std::size_t read_bytes = 0;
     const auto collect = [&](const ClassInitializerCall& call, const ClassInitializerWitness* witness) {
       step(1);
       require(call.call.value < indexed.size() && indexed[call.call.value] && call.method.value < graph.ops.size(),Error::kInput);
@@ -177,7 +176,6 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(
         const auto before = budget.bytes;
         (*read)(call, check, budget);
         require(budget.bytes <= before, Error::kInput);
-        read_bytes += before - budget.bytes;
         const auto* scoped = creator.Self(call.creation);
         require(closed != (scoped != nullptr), Error::kObservation);
         if (scoped) {
@@ -215,7 +213,7 @@ std::variant<ClassSelfOrder, ClassSelfOrderError> ClassSelfOrder::Build(
       for (const auto& witness : witnesses) collect(witness.call, &witness);
     }
     const auto retained = sizeof(result) + result.stores_.capacity() * sizeof(ClassSelfStore) +
-        result.installations_.capacity() * sizeof(OpId) + read_bytes;
+        result.installations_.capacity() * sizeof(OpId);
     result.operations_ = graph.ops.data(); result.values_ = graph.values.data();
     result.operation_count_ = graph.ops.size(); result.value_count_ = graph.values.size();
     result.revision_ = graph.revision; result.cfg_ = graph.cfg_revision;
@@ -299,7 +297,7 @@ ClassSelfOrder::BindInitialization(
       return Error::kInput;
     }
     const auto cost = std::get<ClassSelfInitializationCost>(verified);
-    admit(cost.bytes, 1);
+    // Verification uses the same allowance and leaves no owned storage.
     step(cost.work);
     const ClassCreator creator = original.creator;
     const auto& graph = creator.Graph();

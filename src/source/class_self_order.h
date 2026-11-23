@@ -39,7 +39,8 @@ class ClassSelfOrder {
       analysis::SemanticBudget = {});
   using CheckWitness = std::function<std::optional<ClassSelfOrderError>(const ClassInitializerWitness&)>;
   // The reader supplies a checked Closed body or retains a scoped proof of
-  // this exact occurrence. It may propagate its own typed file failure.
+  // this exact occurrence. The reader accounts for those retained inputs in
+  // its owner. AllocatedBytes covers only the copyable order certificate.
   using ReadWitness = std::function<void(const ClassInitializerCall&, const CheckWitness&, analysis::SemanticBudget&)>;
   static std::variant<ClassSelfOrder, ClassSelfOrderError> Build(
       const ClassCreator&, analysis::SemanticBudget, const ReadWitness&);
