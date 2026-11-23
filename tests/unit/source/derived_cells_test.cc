@@ -22,7 +22,8 @@ void Check(bool value, const std::source_location& at = std::source_location::cu
 enum class Child { kReadOnly, kWrite, kWriteOtherCell, kEscape };
 enum class CellBranch { kNone, kReceiver, kMixed };
 enum class CaptureScenario { kReceiver, kUndefined, kForwarded, kUninitializedGuard,
-  kInitialUndefined, kEarlyCreation, kBranchInitialization };
+  kInitialUndefined, kEarlyCreation, kBranchInitialization, kBufferedMethod,
+  kBufferedDescendant };
 enum class Layout { kForward, kReversedCapture, kReversedInitialization };
 std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool print,
     CellBranch branch = CellBranch::kNone, bool literal = false, bool reference = false,
@@ -38,6 +39,12 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
       kSuper = 0x32, kCheckPrefix = 0xfe, kSuperCheck = 7;
   constexpr std::uint8_t kReceiver = 6, kArgument = 7, kSavedReceiver = 1, kResult = 0;
   constexpr auto kOtherCell = std::uint8_t{1 << 4}; // slot 1, depth 0.
+  const bool buffered_method = scenario == CaptureScenario::kBufferedMethod;
+  const bool buffered_descendant = scenario == CaptureScenario::kBufferedDescendant;
+  const bool buffered_capture = buffered_method || buffered_descendant;
+  constexpr auto kCreateObject =
+      static_cast<std::uint8_t>(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);
+  constexpr std::uint8_t kObjectSlot = 4;
   std::vector<std::uint8_t> constructor{
       static_cast<std::uint8_t>(abc::Opcode::kNEWLEXENV_IMM8), 1,
       static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8), kSavedReceiver, kReceiver,
@@ -83,7 +90,8 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   if (literal) constructor.insert(constructor.end(), {
       static_cast<std::uint8_t>(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16), 0, 4, 0,
       kStore, 2});
-  if (scenario == CaptureScenario::kEarlyCreation) constructor.insert(constructor.end(), {kLoad, 2});
+  if (buffered_method) constructor.insert(constructor.end(), {kCreateObject, 0, kObjectSlot, 0});
+  else if (scenario == CaptureScenario::kEarlyCreation) constructor.insert(constructor.end(), {kLoad, 2});
   else constructor.insert(constructor.end(), {kDefine, 0, 2, 0, 0});
   if (literal) {
     constructor.insert(constructor.end(), {
@@ -170,7 +178,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   const std::vector<std::uint8_t> caller{kLoad, 4, kStore, 0, 0x35, 0, 0, 0, 1, 0, 1, 0, 0, kReturn};
   const auto child_code = kConstructorCode + static_cast<std::uint32_t>(constructor.size()) + 32;
   const auto grandchild_code = child_code + static_cast<std::uint32_t>(descendant.size()) + 32;
-  const bool forwarded = scenario == CaptureScenario::kForwarded;
+  const bool forwarded = scenario == CaptureScenario::kForwarded || buffered_descendant;
   std::vector<std::uint8_t> bytes(grandchild_code + descendant.size() + 32);
   const auto word = [&](std::size_t at, std::uint32_t value) {
     for (std::size_t i = 0; i < sizeof(value); ++i) bytes[at + i] = value >> (8 * i);
@@ -192,12 +200,15 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   constexpr std::uint32_t kGrandchild = 380;
   if (forwarded) word(kPool + 24, kGrandchild);
   constexpr std::uint32_t kObjectBuffer = 160;
-  if (literal) {
-    word(kPool + 16, kObjectBuffer); word(kObjectBuffer, 4);
+  if (literal || buffered_capture) {
+    word(kPool + 16, kObjectBuffer); word(kObjectBuffer, buffered_capture ? 6 : 4);
     bytes[kObjectBuffer + 4] = static_cast<std::uint8_t>(abc::LiteralTag::kString);
     word(kObjectBuffer + 5, kName);
-    bytes[kObjectBuffer + 9] = static_cast<std::uint8_t>(abc::LiteralTag::kInteger);
-    word(kObjectBuffer + 10, 0);
+    bytes[kObjectBuffer + 9] = static_cast<std::uint8_t>(
+        buffered_capture ? abc::LiteralTag::kMethod : abc::LiteralTag::kInteger);
+    word(kObjectBuffer + 10, buffered_method ? kChild : buffered_descendant ? kGrandchild : 0);
+    if (buffered_capture)
+      bytes[kObjectBuffer + 14] = static_cast<std::uint8_t>(abc::LiteralTag::kMethodAffiliate);
   }
   const auto write_body = [&](std::uint32_t at, std::uint32_t locals, std::uint32_t arguments,
       const std::vector<std::uint8_t>& code) {
@@ -212,6 +223,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   const auto caller_info = write_body(kCallerCode, 1, 4, caller);
   const auto constructor_info = write_body(kConstructorCode, 4, 4, constructor);
   const auto child_info = write_body(child_code, reference && !forwarded ? 4 : 0, 3,
+      buffered_descendant ? std::vector<std::uint8_t>{kCreateObject, 0, kObjectSlot, 0, kReturn} :
       forwarded ? std::vector<std::uint8_t>{kDefine, 0, 6, 0, 0, kReturn} : descendant);
   std::optional<abc::CodeInfo> grandchild_info;
   if (forwarded) grandchild_info = write_body(grandchild_code, 4, 3, descendant);
@@ -223,7 +235,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   header.version = profile == abc::ProfileId::kDynamic1202 ? abc::AbcVersion{12, 0, 2, 0} :
       profile == abc::ProfileId::kDynamic1301 ? abc::AbcVersion{13, 0, 1, 0} : abc::AbcVersion{12, 0, 6, 0};
   header.layout = abc::DynamicLayout{}; header.file_size = bytes.size();
-  abc::MetadataIndex index; index.regions.push_back({kCaller, kCallerCode, {}, {forwarded ? 7U : reference || receiver_literal ? 6U : literal ? 5U : 4U, kPool}, {}, {}});
+  abc::MetadataIndex index; index.regions.push_back({kCaller, kCallerCode, {}, {forwarded ? 7U : reference || receiver_literal ? 6U : literal || buffered_capture ? 5U : 4U, kPool}, {}, {}});
   index.methods.resize(forwarded ? 4 : 3);
   for (auto& method : index.methods) method.owner_offset = {kOwner};
   index.methods[0].offset = {kCaller}; index.methods[0].code = caller_info;
@@ -232,10 +244,13 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   index.methods[2].offset = {kChild}; index.methods[2].code = child_info;
   index.methods[2].name = "#*#"; index.methods[2].name_utf16_length = 3;
   constexpr auto kKindShift = 8;
-  index.methods[2].access_flags = static_cast<std::uint32_t>(abc::FunctionKind::kArrow) << kKindShift;
+  index.methods[2].access_flags = static_cast<std::uint32_t>(
+      buffered_method ? abc::FunctionKind::kNone : abc::FunctionKind::kArrow) << kKindShift;
   if (forwarded) {
     index.methods[3] = index.methods[2]; index.methods[3].offset = {kGrandchild};
     index.methods[3].code = *grandchild_info;
+    if (buffered_descendant)
+      index.methods[3].access_flags = static_cast<std::uint32_t>(abc::FunctionKind::kNone) << kKindShift;
   }
   const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
   const auto roles = std::get<MethodRoleIndex>(MethodRoleIndex::Build(file, header, index, lookup));
@@ -275,6 +290,30 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   }
   const DerivedCaptureInput captures{file, header, index, lookup};
   const auto projected = ProjectDerivedConstructor(function, context, {}, &captures);
+  if (buffered_capture) {
+    MethodConstants constants(file, header, index, context.Target(), {});
+    const auto proof = std::get<CapturePreservations>(
+        ProveCapturePreservation(function.body, constants, &lookup, {}));
+    if (child == Child::kEscape) {
+      Check(proof.sites.empty());
+    } else {
+      Check(proof.sites.size() == 1);
+      const auto& writes = proof.sites.front().writes;
+      if (child == Child::kReadOnly) Check(writes.empty());
+      else {
+        Check(writes.size() == 1 && writes.front().depth.value == 0);
+        Check(writes.front().slot.value == (child == Child::kWrite ? 0 : 1));
+      }
+    }
+    if (child == Child::kReadOnly || child == Child::kWriteOtherCell) {
+      Check(std::holds_alternative<DerivedProjection>(projected));
+      Check(!VerifyDerivedProjection(function, context, std::get<DerivedProjection>(projected), {}, &captures));
+    } else {
+      Check(std::get<DerivedProjectionError>(projected) == DerivedProjectionError::kProtocol);
+    }
+    Check(!file.CheckUnchanged()); Check(unlink(path) == 0);
+    return proof.work_units;
+  }
   if (child == Child::kWrite || child == Child::kEscape || branch == CellBranch::kMixed) {
     if (const auto* error = std::get_if<DerivedProjectionError>(&projected))
       Check(*error == DerivedProjectionError::kProtocol);
@@ -544,6 +583,9 @@ int main(int argc, char** argv) {
     }
     Run(profile, 1, Child::kWrite, false); Run(profile, 1, Child::kEscape, false);
     Run(profile, 1, Child::kWriteOtherCell, false);
+    for (const auto scenario : {CaptureScenario::kBufferedMethod, CaptureScenario::kBufferedDescendant})
+      for (const auto child : {Child::kReadOnly, Child::kWrite, Child::kWriteOtherCell, Child::kEscape})
+        Run(profile, 1, child, false, CellBranch::kNone, false, false, scenario);
     Run(profile, 1, Child::kWriteOtherCell, false, CellBranch::kNone, false, true,
         CaptureScenario::kForwarded);
     Run(profile, 1, Child::kWrite, false, CellBranch::kNone, false, true,

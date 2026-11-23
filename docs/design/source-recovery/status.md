@@ -18672,3 +18672,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   4,325。当前目标为 4,242 的 `CardContentBackComponent`。证据位于
   `build/review/blockinfo-arrays.iFoK52/` 的 `prefix-guard/comparison.json`、
   `real-oracle.log`、`ctest-guard.log` 和 `forward-guard-fixture-release.log`。
+
+## 对象字面量方法的捕获写入（2026-11-24，Codex）
+
+- 第 4,242 条 `CardContentBackComponent` 完整导出。方法 7252512 在 PC 16
+  执行 `supercallspread`，PC 134 创建带方法的对象，PC 147 读取已绑定的接收者。
+  原捕获分析把该字面量视为未知写入。现在从对象描述符取得真实方法实体，复用
+  捕获图传播直接和传递写入。接收者的 SSA 身份、展开实参和初始化证明保持独立。
+- 三种 ISA 上覆盖字面量直接方法、嵌套字面量方法、只读、写接收者、写相邻槽
+  及环境逃逸，共 24 种原生组合。基线在首个字面量方法断言失败，修复后通过。
+  两项派生捕获源码测试仍在基线同一断言失败（`derived_cells.mjs:104`）。
+  61 项固定编译测试保留基线相同的三个失败子用例，未出现新增失败。
+- API 12 beta3 / 18 O0/O2 的普通方法、跨层方法和访问器共 12 份实编译样例，
+  2,904 组行为对照通过。真实源码通过语法检查及 768 组构造器带桩对照，覆盖
+  基类返回替代对象、`new.target`、异常、字段 setter、闭包和热补丁。7 处
+  标识符导出别名使用等价拼写的验证副本通过两版 SDK 的 O0/O2 编译。
+- 前 4,400 条为 4,389 完整、2 拒绝和 9 仅结构。13,164 份既有源码和位置表
+  逐字节一致，最大分段 RSS 为 240,533,504 字节。剩余两条按序为 4,280 的
+  `CardCubeComponent` 和 4,325 的 `LiveTabTopWindowComp`。本批证据位于
+  `build/review/card-content-back.eWZHpU/` 的 `prefix/comparison.json`、
+  `native.log`、`fixture-oracle.log` 和 `real-oracle.log`。全包和设备验收待完成。

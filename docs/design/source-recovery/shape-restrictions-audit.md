@@ -5470,3 +5470,23 @@ disjoint innermost regions with a lexical label exit and a representative
 break. Composition of nested receiver and callee guards remains open. A single
 ownership index and disjoint region visits bound the added work to
 `O((V + E) log V)` and memory to `O(V + E)`.
+
+## Capture writes from buffered object methods (2026-11-24)
+
+The pinned `CREATEOBJECTWITHBUFFER` runtime path calls
+`CreateObjectHavingMethod` with the current environment. Capture preservation
+uses the existing object buffer descriptor decoder to enumerate exact method
+entities, verifies each against the file method index, and puts those methods
+on the same worklist as direct functions and class methods. A buffer's
+`ACCESSOR` entry is an empty descriptor. Its getter or setter enters through
+its own creation. The existing dependency mapping accounts for private
+invocation depths and propagates writes to outer cells through descendants.
+
+Receiver initialization and guard coverage still require the original and
+working SSA checks. A write to an unrelated cell does not invalidate the
+receiver. Unknown targets, unsafe environments and writes to the receiver
+retain the original refusal. The object decoder handles recognized descriptors
+and method triples. Unsupported tags, duplicate names and non-primitive array
+buffers remain conservative within this proof. Object indexing is bounded by
+the decoder's existing work and memory limits. Target lookup is logarithmic
+in the method index, and the capture worklist only inspects reachable targets.
