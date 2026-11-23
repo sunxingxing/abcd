@@ -70,7 +70,7 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
         parent.Identity(), budget, modules.context, initializer, modules.owner,
         FamilyClassMode::kRetainDescendants, input_modules ? &*input_modules : nullptr, {},
         parent.Phase() ? parent : ClassCreator{nullptr}, &classes,
-        nullptr, ClassRootBinding::kRequirements);
+        nullptr, ClassRootBinding::kRequirements, modules.destination, modules.iterator_surface);
     auto* family = std::get_if<FileFamily>(&read);
     require(family, ClassSelfResource(read).value_or(Error::kScope));
     admit(family->allocated_bytes);
@@ -269,6 +269,7 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
                     result, std::move(nested_families), std::move(draft.order));
                 deferred->allocated_bytes = initial.bytes - budget.bytes;
                 deferred->work = initial.work - budget.work;
+                deferred->read_input = modules;
                 self[call.creation.value] = std::move(deferred);
               }
             }

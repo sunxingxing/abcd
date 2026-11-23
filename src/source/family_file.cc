@@ -1,4 +1,5 @@
 #include "family_file.h"
+#include "abcd/source/module_enclosure.h"
 
 #include <algorithm>
 #include <bit>
@@ -718,7 +719,7 @@ class FamilyReader {
     failure.class_self_initialization = ConsumeClassSelfInitialization(
         file_, header_, index_, lookup_, roles_, sites_, *class_sites_,
         parent, call, {*root_, result_.first_owner, {creator.value}},
-        left, {modules_, module_owner_});
+        left, {modules_, module_owner_, result_.destination, iterator_surface_});
     if (!failure.class_self_initialization->recovery) return false;
     const auto& recovery = *failure.class_self_initialization->recovery;
     const auto* self = ClassCreator{parent}.Self(call.creation);
@@ -842,5 +843,15 @@ IteratorSurface SelectIteratorSurface(const GlobalScope* scope) {
       ResolveHostOperation(scope, HostOperation::kCheckObject) &&
       ResolveHostOperation(scope, HostOperation::kCallReceiver)
       ? IteratorSurface::kAllowHost : IteratorSurface::kNative;
+}
+FamilyModuleInput FamilyReadInput(const GlobalScope* scope, FamilyModuleInput input) {
+  if (!scope) return input;
+  if (const auto* enclosure = scope->module_enclosure) {
+    input.context = &enclosure->Context();
+    input.owner = enclosure->Owner();
+    input.destination = scope->family_destination;
+  }
+  input.iterator_surface = SelectIteratorSurface(scope);
+  return input;
 }
 }  // namespace abcd::source

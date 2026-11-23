@@ -21,7 +21,10 @@ enum class ClassTreeError : std::uint8_t;
 struct FamilyModuleInput {
   const RecordModuleContext* context = nullptr;
   ModuleOwnerId owner{};
+  FamilySourceDestination destination = FamilySourceDestination::kUnspecified;
+  IteratorSurface iterator_surface = IteratorSurface::kNative;
 };
+[[nodiscard]] FamilyModuleInput FamilyReadInput(const GlobalScope*, FamilyModuleInput = {});
 struct FamilyCreation {
   FamilyId parent;
   analysis::InstructionId site;

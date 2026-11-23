@@ -6,6 +6,12 @@ export class AsyncEnv {
     await AsyncEnv.echo(value);
     return AsyncEnv.state;
   }
+  static nested(seed) {
+    const offset = seed();
+    return class Nested {
+      read(useGlobal) { return useGlobal ? offset + globalThis.$value1 : AsyncEnv; }
+    };
+  }
 }
 
 export class HandledEnv {

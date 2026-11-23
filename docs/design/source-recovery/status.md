@@ -19027,3 +19027,31 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据见 `build/review/admisc-self.JTgWvB/` 中的 `regions.log`、
   `eval.log`、`owned-trace.log`、`actual-final.log`、`probe-behavior.log`、
   `ctest.log` 和 `prefix-owned/comparison.json`。整包和设备验收待完成。
+
+## 类自身证明复用成员准备（2026-11-24，Codex）
+
+- 第 5,267 条 `AdMisc`（8068514）的 `loadRes`（8069188）越过原内存拒绝点。
+  在相同模块、迭代器选项和真实类创建点上，类树接用创建者已为类自身证明保留
+  的构造器及成员准备。原求值图、默认参数、闭包和嵌套类写入证明在消费前仍可重放。
+  成员捕获和模块父视图接到实际创建者。内层类作用域验证完成后，再为保留的成员
+  和嵌套类分配最终源码所有者。嵌套树共享外部名称的保留表。
+- `--performance-method 8069188` 在提交前基线记录两次读取，约 135 和
+  138 ms。当前生产引擎记录一次，约 139 ms。当前单条输出仍拒绝，峰值 RSS
+  为 169,115,648 字节。内存和超时额度没有调整。
+- API 12 beta3 / 18 O0/O2 的 32 份独立探针中，20 份既有完整保持，
+  8 份带嵌套类的成员由拒绝转为完整，4 份顶层合成名称遮蔽的变体仍拒绝。
+  28 份完整输出通过 196 组 Node 源码行为对照。持久测试核对两个异步类成员
+  在 O0/O2 各只读取一次，并执行捕获外层参数及类身份的嵌套类。25 项定向测试全过，
+  另跑的 `creator_classes_test` 在当前和重建的 `829f09d4` 基线均在宽度
+  800 的第 128 行失败。
+- 前 5,400 条为 5,385 完整、9 仅结构、6 拒绝。16,155 份既有源码和位置表
+  逐字节一致。当前首个失败仍在 `AdMisc`，已转到
+  `downgradeLottieToPic`（8070464）。PC 410 取 `debug` 成员，PC 488
+  读取可选的 `objectId`，PC 497 和 520 完成两次加法，PC 532 调用先前
+  获得的成员引用。这些可抛操作的原派发目标均为 PC 2093。要保留引用的先求值、
+  原接收者以及各抛点的局部存储状态，当前分相组合还未完成证明。
+- 证据见 `build/review/admisc-shared.p7kv0z/` 中的 `actual-final.log`、
+  `prefix-final/comparison.json`、`ctest-verified.log`、
+  `baseline-source/test.log`、`reuse-probes-final.log`、`reuse-oracle.log`、
+  `async-read-baseline-test.log`、`next.decoded.txt` 和 `composition-trace.log`。
+  整包和设备验收待完成。

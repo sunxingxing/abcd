@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -50,7 +50,33 @@ try {
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const [record] = records.filter(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record));
+    const {methods} = JSON.parse(readFileSync(join(output, record.metadata), 'utf8'));
+    const members = methods.filter(method => method.runtime_name === 'run' && method.initial_kind === 'async');
+    assert.equal(members.length, 2);
+    for (const {entity} of members) {
+      const result = spawnSync(engine, [abc, join(directory, `profile-${level}-${entity}`),
+        '--value-source', '--performance-method', String(entity)], {encoding: 'utf8'});
+      assert.equal(result.status, 0, result.stderr);
+      const profile = result.stderr.trim().split('\n').map(line => JSON.parse(line))
+        .find(report => report.method_performance === entity);
+      assert.ok(profile && !profile.dropped);
+      assert.equal(profile.samples.filter(sample => sample.phase === 'read' && sample.caller === 'method').length, 1);
+    }
     const emitted = pathToFileURL(join(output, record.source));
+    const nested = await import(emitted.href + '#nested');
+    const nestedReference = await import('data:text/javascript,' + encodeURIComponent(reference) + '#nested');
+    const runNested = ({AsyncEnv}) => {
+      const events = [];
+      const Child = AsyncEnv.nested(() => { events.push('seed'); return 8; });
+      const child = new Child();
+      return [events, child.read(true), child.read(false) === AsyncEnv];
+    };
+    globalThis.$value1 = 11;
+    try {
+      assert.deepEqual(runNested(nested), runNested(nestedReference));
+    } finally {
+      delete globalThis.$value1;
+    }
     for (const name of ['AsyncEnv', 'HandledEnv']) {
       for (const mode of ['resolve', 'reject', 'getter', 'call']) {
         const query = `#${name}-${mode}`;

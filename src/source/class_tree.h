@@ -233,8 +233,9 @@ using ClassTreeFailure = std::variant<SendableFailure, ClassTreeError, ClassCont
 // Bodies' residual inputs are prepared in the original emission order. No
 // syntax owners/names are allocated here; member count reserves the same range.
 struct ClassPreparation {
+  using Body = std::variant<FamilyPreparation, FamilyPrepareFailure>;
   ClassTree layout;
-  std::vector<std::variant<FamilyPreparation, FamilyPrepareFailure>> bodies;
+  std::vector<Body> bodies;
   RecoveryMode recovery = RecoveryMode::kCompleteOnly;
   std::uint64_t next_owner = 0;
   std::size_t allocated_bytes = 0;
@@ -242,6 +243,11 @@ struct ClassPreparation {
   std::size_t initializer_owners = 0;
   bool static_field_family = false;
   bool instance_field_family = false;
+  // This occurrence's creator retains these inputs and their memory admission.
+  // The final class consumes them only after sealing the original class scope.
+  ClassSelfDeferred* shared_members = nullptr;
+  std::span<Body> MemberBodies();
+  std::span<const Body> MemberBodies() const;
 };
 [[nodiscard]] std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,

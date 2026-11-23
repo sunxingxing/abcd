@@ -300,6 +300,12 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(
     catch (const std::bad_alloc&) { return ClassTreeFailure{Error::kResourceLimit}; }
     catch (const std::length_error&) { return ClassTreeFailure{Error::kResourceLimit}; }
 }
+std::span<ClassPreparation::Body> ClassPreparation::MemberBodies() {
+  return shared_members ? std::span{shared_members->members.bodies} : std::span{bodies};
+}
+std::span<const ClassPreparation::Body> ClassPreparation::MemberBodies() const {
+  return shared_members ? std::span<const Body>{shared_members->members.bodies} : std::span<const Body>{bodies};
+}
 std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -330,6 +336,48 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     result.layout = Take<ClassTree>(BuildClassLayout(file, header, index, lookup, roles, classes,
         creator, operation, identity, budget, initializer, definitions, shared_projection));
     admit(result.layout.allocated_bytes, 1); step(result.layout.work);
+    if (auto* self = creator.Self(operation); initializer && self &&
+        self->initialization.Evidence().call == *initializer) {
+      const auto desired = FamilyReadInput(globals, record_modules);
+      const auto& previous = self->read_input;
+      const auto matching_modules = [&] {
+        if (!desired.context || !previous.context) return desired.context == previous.context;
+        return desired.context->record() == previous.context->record() &&
+            desired.context->ForOwner(file, creator.Record()) ==
+                previous.context->ForOwner(file, creator.Record());
+      };
+      if (previous.owner == desired.owner && matching_modules() &&
+          IsModuleFamilyDestination(previous.destination) == IsModuleFamilyDestination(desired.destination) &&
+          previous.iterator_surface == desired.iterator_surface) {
+        result.shared_members = self;
+        result.instance_field_family = self->members.instance_field_family;
+        result.next_owner = first_owner.value;
+        auto family = std::size_t{1};  // The retained initializer is family zero.
+        for (auto& body : result.MemberBodies()) {
+          step(1);
+          auto* prepared = std::get_if<FamilyPreparation>(&body);
+          if (!prepared || !prepared->RequirementsOnly() ||
+              (!self->nested.owner_counts.empty() && family >= self->nested.owner_counts.size()))
+            throw ClassTreeFailure{Error::kCreation};
+          const auto owners = self->Owners(family++, prepared->MemberCount());
+          if (owners > std::uint64_t{UINT32_MAX} + 1 - result.next_owner)
+            throw ClassTreeFailure{Error::kResourceLimit};
+          result.next_owner += owners;
+          if (root_binding == ClassRootBinding::kBind) {
+            const auto cost = Take<FamilyCellCost>(prepared->BindCreator(file, header, index, lookup,
+                creator, creator_storage, budget));
+            admit(cost.allocated_bytes, 1); step(cost.work);
+          }
+        }
+        const auto owners = self->InitializerOwners();
+        if (owners > SIZE_MAX || owners > std::uint64_t{UINT32_MAX} + 1 - result.next_owner)
+          throw ClassTreeFailure{Error::kResourceLimit};
+        result.initializer_owners = static_cast<std::size_t>(owners);
+        result.next_owner += owners;
+        result.allocated_bytes = initial.bytes - budget.bytes; result.work = initial.work - budget.work;
+        return result;
+      }
+    }
     std::size_t count = 1 + result.layout.member_sites.size() + (initializer != nullptr) + !creator.Instances().empty();
     for (const auto& definition : result.layout.definitions)
       for (const auto& method : definition.site.Methods()) { step(1); count += method.operation.has_value(); }
@@ -507,6 +555,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
          !tree.phase_binding->Matches(creator, operation)))
       throw ClassTreeFailure{Error::kCreation};
     std::size_t prepared_body = 0;
+    const auto bodies = preparation ? preparation->MemberBodies() : std::span<ClassPreparation::Body>{};
     const auto release_input = [&](std::size_t bytes) {
       if (bytes > std::numeric_limits<std::size_t>::max() - initial.bytes)
         throw ClassTreeFailure{Error::kResourceLimit};
@@ -526,9 +575,9 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
           {static_cast<std::uint32_t>(next_owner)}, source_parent ? &*source_parent : nullptr};
     };
     const auto finish = [&]() -> std::variant<PreparedFamily, FamilyPrepareFailure> {
-      if (!preparation || prepared_body >= preparation->bodies.size())
+      if (prepared_body >= bodies.size())
         return FamilyPrepareFailure{FamilyPrepareError::kPlacement};
-      auto& input = preparation->bodies[prepared_body++];
+      auto& input = bodies[prepared_body++];
       if (auto* failure = std::get_if<FamilyPrepareFailure>(&input)) return *failure;
       auto target = destination();
       auto& body = std::get<FamilyPreparation>(input);
@@ -546,7 +595,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         target.class_family = *family;
         target.class_name = parent->tree.names[parent->tree.class_inner->name.value];
       }
-      const auto released = body.Input().released_bytes;
+      const auto released = preparation->shared_members ? 0 : body.Input().released_bytes;
       auto completed = PreparedFamily::Finish(
           file, header, index, lookup,
           std::move(body), target, budget,
@@ -691,9 +740,9 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       }
     }
     const auto finish_fields = [&] {
-      if (!preparation || prepared_body >= preparation->bodies.size())
+      if (prepared_body >= bodies.size())
         throw ClassTreeFailure{Error::kMember};
-      auto& input = preparation->bodies[prepared_body++];
+      auto& input = bodies[prepared_body++];
       if (const auto* error = std::get_if<FamilyPrepareFailure>(&input)) throw ClassTreeFailure{*error};
       auto target = destination();
       target.fragment = FunctionFragment::kStaticFields;
@@ -838,8 +887,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       step(1);
       if (tree.instance_fields) throw ClassTreeFailure{Error::kCreation};
       if (preparation && preparation->instance_field_family) {
-        if (prepared_body >= preparation->bodies.size()) throw ClassTreeFailure{Error::kMember};
-        const auto* prepared = std::get_if<FamilyPreparation>(&preparation->bodies[prepared_body]);
+        if (prepared_body >= bodies.size()) throw ClassTreeFailure{Error::kMember};
+        const auto* prepared = std::get_if<FamilyPreparation>(&bodies[prepared_body]);
         if (!prepared) throw ClassTreeFailure{Error::kMember};
         check_instance_home(instance, prepared->Input().members.front().function.Graph());
         auto [context, family] = finish_fields();
@@ -861,7 +910,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       tree.instance_fields = ClassInstanceFields{instance, std::move(body.context), std::move(built.tree),
           body.function.input.Record(), std::move(*built.flow), std::move(captures)};
     }
-    if (preparation && prepared_body != preparation->bodies.size()) throw ClassTreeFailure{Error::kMember};
+    if (prepared_body != bodies.size()) throw ClassTreeFailure{Error::kMember};
     if (file.CheckUnchanged()) return ClassTreeFailure{abc::MetadataError::kFileChanged};
     tree.initializer = std::move(fields);
     if(tree.sendable) {

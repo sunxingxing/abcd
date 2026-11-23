@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "class_self_deferred.h"
+#include "descendant_classes.h"
 
 namespace abcd::source {
 struct CreatorClassBindingAccess {
@@ -260,6 +261,14 @@ std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
           task.initializer,task.definitions,{static_cast<std::uint32_t>(next)},recovery,input.storage,root_binding,
           plan.initialization_projection ? &*plan.initialization_projection : nullptr, modules, class_mode));
       q.Admit(prepared.allocated_bytes);q.Step(prepared.work);
+      if (auto* shared = prepared.shared_members) {
+        auto names = PrepareClassSelfMemberNames(input.file, input.header, input.index, input.lookup,
+            *shared, globals, q.Left());
+        if (const auto* error = std::get_if<FamilyTreeFailure>(&names))
+          throw CreatorClassFailure{ClassTreeFailure{FamilyPrepareFailure{*error}}, task.operation};
+        const auto cost = std::get<CreatorClassCost>(names);
+        q.Admit(cost.allocated_bytes); q.Step(cost.work);
+      }
       const ClassOwnerRange range{next,prepared.next_owner};
       q.Require(ValidClassOwnerRange(range,next),Error::kCreation);
       task.owners=range;next=range.end;task.preparation.emplace(std::move(prepared));
@@ -282,7 +291,7 @@ std::variant<CreatorClassDemands, CreatorClassFailure> CollectCreatorClassDemand
     std::size_t count=0;
     for(const auto& task:plan.tasks) {
       q.Step();q.operation=task.operation;q.Require(task.preparation.has_value(),Error::kCreation);
-      for(const auto& body:task.preparation->bodies) {
+      for(const auto& body:task.preparation->MemberBodies()) {
         q.Step();if(const auto* family=std::get_if<FamilyPreparation>(&body)) {
           q.Require(family->RootUses().size()<=SIZE_MAX-count,Error::kResourceLimit);
           count+=family->RootUses().size();
@@ -292,7 +301,7 @@ std::variant<CreatorClassDemands, CreatorClassFailure> CollectCreatorClassDemand
     q.Reserve(result.demands,count);
     const auto& instructions = input.creator.Instructions();
     const auto& graph = input.creator.Graph();
-    for(const auto& task:plan.tasks) for(const auto& body:task.preparation->bodies) {
+    for(const auto& task:plan.tasks) for(const auto& body:task.preparation->MemberBodies()) {
       q.Step();q.operation=task.operation;
       const auto* family=std::get_if<FamilyPreparation>(&body);if(!family) continue;
       const auto& context=family->Context();
@@ -331,7 +340,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> BindCreatorClasses(
       q.Step();
       q.operation = task.operation;
       q.Require(task.preparation.has_value(), Error::kCreation);
-      for(auto& body:task.preparation->bodies)
+      for(auto& body:task.preparation->MemberBodies())
         if (auto* family = std::get_if<FamilyPreparation>(&body)) {
           q.Step();
           auto bound = family->BindCreator(file, header, index, lookup, creator,
@@ -364,8 +373,16 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClassOwners(
       q.Step();q.operation=task.operation;
       q.Require(task.preparation && task.owners && ValidClassOwnerRange(*task.owners,next),Error::kCreation);
       const auto& prepared=*task.preparation;
-      for(const auto& body:prepared.bodies) {
-        q.Step();if(const auto* family=std::get_if<FamilyPreparation>(&body)) next+=family->OwnerCount();
+      auto family_index = std::size_t{1};
+      for(const auto& body:prepared.MemberBodies()) {
+        q.Step();
+        if (const auto* family=std::get_if<FamilyPreparation>(&body)) {
+          const auto* shared = prepared.shared_members;
+          q.Require(!shared || shared->nested.owner_counts.empty() ||
+              family_index < shared->nested.owner_counts.size(), Error::kCreation);
+          next += shared ? shared->Owners(family_index, family->MemberCount()) : family->OwnerCount();
+        }
+        ++family_index;
       }
       q.Require((prepared.initializer_owners != 0 || prepared.static_field_family) ==
           (task.initializer != nullptr), Error::kCreation);
@@ -466,6 +483,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
                 Error::kResourceLimit);
       std::optional<ClassStaticFields> certified_initializer;
       std::optional<ClassSelfInitializationDiagnostic> class_diagnostic;
+      q.Require(!preparation.shared_members ||
+          (parent && preparation.shared_members == input.creator.Self(task.operation)), Error::kCreation);
       if (auto* self = input.creator.Self(task.operation); parent && self) {
         auto& retained = *self;
         q.Require(task.preparation->initializer_owners == retained.InitializerOwners() &&
@@ -475,7 +494,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
             input.classes, input.creator, retained,
             *task.tree, {static_cast<std::uint32_t>(task.owners->end - task.preparation->initializer_owners)},
             *parent, input.storage, q.Left(),
-            globals ? globals->module_enclosure : nullptr, globals);
+            globals ? globals->module_enclosure : nullptr, globals,
+            preparation.shared_members ? std::optional{FunctionOwnerId{static_cast<std::uint32_t>(next)}} : std::nullopt);
         if ((retained.family || (retained.flow && retained.initializer.tree.class_scope)) &&
             diagnostic.recovery &&
             diagnostic.recovery->kind ==

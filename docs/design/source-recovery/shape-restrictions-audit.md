@@ -5755,3 +5755,18 @@ an enclosing loop header. The first crossing builds one instruction-effect
 prefix index, so each subsequent tail query takes constant work. Coverage
 includes inferred and recorded handler lengths and effectful tails that
 must retain the crossing-scope refusal.
+
+## One member preparation through class-self recovery (2026-11-24)
+
+The deferred class-self proof and the class tree previously read the same
+member occurrences into separate families. Reuse the creator's prepared
+families when the module input and read policy match. Capture binding uses
+the real creator, including the current normal module parent after a move.
+Scope and enclosure replay examine the original graphs and relative family
+owners before owner placement. The common nested owner walk then attaches the
+already prepared descendant classes and the shared name reservations.
+
+The creator continues to own the charge for the retained families and the
+class task pays for its new bindings and layout. Tests count actual reads
+and compare execution with async methods, nested classes, closures and
+accessors. Retained input memory is charged through the creator's lifetime.

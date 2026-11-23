@@ -591,7 +591,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       std::size_t count = 0;
       if (family) for (const auto& member : family->members)
         if (member.incoming && member.incoming->parent == FileFamily::kRoot) count += member.incoming->cells.deferred.size();
-      for (const auto& pending : pending_classes) for (const auto& body : pending.preparation->bodies)
+      for (const auto& pending : pending_classes) for (const auto& body : pending.preparation->MemberBodies())
         if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
           if (const auto* captures = prepared->RootCapture()) count += captures->deferred.size();
       if (count) {
@@ -600,7 +600,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         if (family) for (const auto& member : family->members)
           if (member.incoming && member.incoming->parent == FileFamily::kRoot)
             deferred.insert(deferred.end(), member.incoming->cells.deferred.begin(), member.incoming->cells.deferred.end());
-        for (const auto& pending : pending_classes) for (const auto& body : pending.preparation->bodies)
+        for (const auto& pending : pending_classes) for (const auto& body : pending.preparation->MemberBodies())
           if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
             if (const auto* captures = prepared->RootCapture())
               deferred.insert(deferred.end(), captures->deferred.begin(), captures->deferred.end());
@@ -634,7 +634,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         if (family) for (const auto& member : family->members)
           if (member.incoming && member.incoming->parent == FileFamily::kRoot)
             locate(member.incoming->cells, member.function.Capture().Input().Captures());
-        for (const auto& pending : pending_classes) for (const auto& body : pending.preparation->bodies)
+        for (const auto& pending : pending_classes) for (const auto& body : pending.preparation->MemberBodies())
           if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
             if (const auto* captures = prepared->RootCapture()) locate(*captures, prepared->RootUses());
         AppendFailureCause(failure.causes, reason);
