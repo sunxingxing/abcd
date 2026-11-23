@@ -25,6 +25,11 @@ struct ModuleDirective {
   DirectiveKind kind;
   std::size_t index;
 };
+struct LazyBinding {
+  abc::ModuleRequestId request;
+  std::u16string imported;
+  std::size_t slot;
+};
 
 // The pinned SourceTextModule loader uses the wire imported name "*" as a
 // namespace import. This is a validated wire-boundary conversion only.
@@ -47,7 +52,9 @@ class ImportWriter {
       throw ModuleImportFailure{ModuleImportError::kRequestPhases, {}, {}};
     if (!IsSourceContract(contract_))
       throw ModuleImportFailure{ModuleImportError::kContract, {}, {}};
-    for (const auto& entry : module_.indirect_exports) RejectLazy(entry.request);
+    bool reexports_lazy_bindings = false;
+    for (const auto& entry : module_.indirect_exports)
+      reexports_lazy_bindings |= Lazy(entry.request);
     for (const auto request : module_.star_exports) RejectLazy(request);
     std::size_t count = 0;
     const auto limit = strings_.bytes / sizeof(ModuleDirective);
@@ -74,6 +81,7 @@ class ImportWriter {
     std::sort(directives.begin(), directives.end(), [](const auto& a, const auto& b) {
       return std::tie(a.request, a.kind, a.index) < std::tie(b.request, b.kind, b.index);
     });
+    const auto lazy_bindings = reexports_lazy_bindings ? IndexLazyBindings() : std::vector<LazyBinding>{};
     // ESM dependency traversal follows first source occurrence, not import
     // binding slot order. Keep ABC requests ordered while retaining every
     // original slot; requests with no import binding keep their bare import.
@@ -96,7 +104,7 @@ class ImportWriter {
     }
     // Preserve reexport table order as well as dependency traversal order,
     // including cyclic star resolution. Reexport-only requests stay bare above.
-    for (std::size_t i = 0; i < module_.indirect_exports.size(); ++i) Reexport(i);
+    for (std::size_t i = 0; i < module_.indirect_exports.size(); ++i) Reexport(i, lazy_bindings);
     for (const auto request : module_.star_exports) {
       Text("export *");
       From(request);
@@ -113,6 +121,32 @@ class ImportWriter {
   }
   void RejectLazy(abc::ModuleRequestId request) const {
     if (Lazy(request)) throw ModuleImportFailure{ModuleImportError::kModuleKind, {}, {}};
+  }
+  std::vector<LazyBinding> IndexLazyBindings() {
+    const auto count = std::ranges::count_if(module_.imports, [&](const auto& entry) {
+      return Lazy(entry.request);
+    });
+    const auto limit = strings_.bytes / sizeof(LazyBinding);
+    if (static_cast<std::size_t>(count) > limit)
+      throw ModuleImportFailure{ModuleImportError::kResourceLimit, {}, {}};
+    std::vector<LazyBinding> bindings;
+    bindings.reserve(static_cast<std::size_t>(count));
+    if (bindings.capacity() > limit)
+      throw ModuleImportFailure{ModuleImportError::kResourceLimit, {}, {}};
+    strings_.bytes -= bindings.capacity() * sizeof(LazyBinding);
+    for (std::size_t slot = 0; slot < module_.imports.size(); ++slot) {
+      const auto& entry = module_.imports[slot];
+      if (!Lazy(entry.request)) continue;
+      auto imported = Read(entry.imported);
+      if (imported.capacity() >= strings_.bytes / sizeof(char16_t))
+        throw ModuleImportFailure{ModuleImportError::kResourceLimit, entry.imported, {}};
+      strings_.bytes -= (imported.capacity() + 1) * sizeof(char16_t);
+      bindings.push_back({entry.request, std::move(imported), slot});
+    }
+    std::sort(bindings.begin(), bindings.end(), [](const auto& a, const auto& b) {
+      return std::tie(a.request, a.imported, a.slot) < std::tie(b.request, b.imported, b.slot);
+    });
+    return bindings;
   }
   void Import(std::size_t slot) {
     const auto& entry = module_.imports[slot];
@@ -149,9 +183,27 @@ class ImportWriter {
     Alias(module_.imports.size() + index);
     From(entry.request);
   }
-  void Reexport(std::size_t index) {
+  void Reexport(std::size_t index, std::span<const LazyBinding> lazy_bindings) {
     const auto& entry = module_.indirect_exports[index];
     const auto imported = Read(entry.imported);
+    if (Lazy(entry.request)) {
+      // The Ark frontend folds an export of an imported local into the same
+      // indirect export entry. A from-clause would introduce an eager request.
+      const auto key = std::tie(entry.request, imported);
+      const auto binding = std::lower_bound(lazy_bindings.begin(), lazy_bindings.end(), key,
+          [](const LazyBinding& item, const auto& target) {
+            return std::tie(item.request, item.imported) < target;
+          });
+      if (binding == lazy_bindings.end() || std::tie(binding->request, binding->imported) != key ||
+          ClassifyImport(imported) == ImportForm::kNamespace)
+        throw ModuleImportFailure{ModuleImportError::kModuleKind, entry.imported, {}};
+      Text("export { ");
+      Alias(binding->slot);
+      Text(" as ");
+      ModuleName(Read(entry.exported), entry.exported);
+      Text(" };\n");
+      return;
+    }
     switch (ClassifyImport(imported)) {
       case ImportForm::kNamespace:
         Text("export * as ");
@@ -186,14 +238,14 @@ class ImportWriter {
     }
   }
   std::u16string Read(abc::EntityOffset offset) const {
-    const auto parsed = abc::ReadStringEntity(file_, header_, offset, strings_);
+    auto parsed = abc::ReadStringEntity(file_, header_, offset, strings_);
     if (const auto* failure = std::get_if<abc::MetadataError>(&parsed))
       throw ModuleImportFailure{
           *failure == abc::MetadataError::kResourceLimit
               ? ModuleImportError::kResourceLimit
               : ModuleImportError::kString,
           offset, *failure};
-    return std::get<std::u16string>(parsed);
+    return std::get<std::u16string>(std::move(parsed));
   }
 
   void Text(std::string_view value) {
