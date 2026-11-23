@@ -164,9 +164,9 @@ getter/setter，核对身份、返回对象、getter 顺序和任意异常值。
 需要宿主分派时，`ConstructExpr` 仍使用同一实参所有权证明，但该数组作为一个
 实际值交付原语。已提前求值的数组沿用原临时变量。独立指令对应检查还原两项
 输入和原异常完成，作用域检查验证宿主名称及遮蔽，制品清单按实际使用写入
-`host_operations.construct_apply`。默认 CLI 没有宿主原语时在原 apply PC
-报构造器身份未证。该路径不引入新的源码语义差异，也不以 `Reflect.construct`
-代替 Ark VM 的 Proxy 分派。
+`host_operations.construct_apply`。该原语保留 Ark VM 的构造分派，包括 Proxy
+的行为。CLI 自动使用下节的原生输出规则。无法证明等价写法时，在原 apply PC
+报告构造分派未能恢复。
 
 原有 canonical 使用普查和求值验证继续覆盖数组所有权。每条构造只增加常数
 时间的能力查询和表达式派发，没有按调用遍历图或重复索引数组。已逃逸数组、

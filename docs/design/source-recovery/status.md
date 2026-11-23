@@ -17865,3 +17865,10 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   190 完整、10 拒绝。按顺序下一个拒绝是第 3,218 条 `AppMarketUtil`，
   方法 6358874 在 PC 437 的异常边产生未归属的表达式。证据见
   `build/review/navigation-helper/`。
+
+## 复核构造展开的 CLI 默认行为（2026-11-23，Codex）
+
+- 当前构建的 CLI 已移除旧宿主选项。仅用 `--value-source` 开启源码导出，
+  `AntTaskPoolDefinition` 和 `TaskPoolDefinitions` 均完整导出为 `.ets`，
+  清单无需宿主原语。两份产物分别经 es2abc O0/O2 复编译，均生成
+  `newobjapply`。构造单测、源码集成和前端往返 3 项 CTest 通过。
