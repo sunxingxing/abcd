@@ -276,6 +276,9 @@ class CompiledSources(unittest.TestCase):
  def test_nested_construction_selection(self):
   self.check_optional_call_fixture('nested_construction_selection')
 
+ def test_forward_cell_lifetime(self):
+  self.check_optional_call_fixture('forward_cell_lifetime')
+
  def test_conditional_numeric_fallback_boundary(self):
   self.check_optional_call_fixture('conditional_numeric_fallback')
 

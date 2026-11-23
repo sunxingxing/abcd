@@ -352,6 +352,20 @@ void ForestFailures() {
   Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(cycle),roots,cyclic);},ControlError::kCycle);
 }
 
+void ReadyCorridors() {
+  // Two arms become ready together. Interleaving them would put a forward
+  // label between independent statements on one uninterrupted path.
+  const auto graph = Graph({{1, 4}, {2, {}}, {3, {}}, {7, {}},
+      {5, {}}, {6, {}}, {7, {}}, {}});
+  ControlQuota build({});
+  const auto layout = BuildForwardLayout(ControlGraphView(graph), {0}, build);
+  for (std::uint32_t i = 0; i < layout.order.size(); ++i)
+    Check(layout.order[i] == ControlNodeId{i});
+  Check(!layout.targets[2] && !layout.targets[3] &&
+      !layout.targets[5] && !layout.targets[6]);
+  VerifyPlan(graph);
+}
+
 std::uint64_t NestedForwardExits(std::uint32_t count, bool reverse) {
   // The nested statement can finish at any member of an ordered suffix.
   // Its body and handler remain separate projection roots.
@@ -440,6 +454,7 @@ std::uint64_t NestedForwardExits(std::uint32_t count, bool reverse) {
 
 }
 int main() {
+  ReadyCorridors();
   NestedLoopForward();
   SharedLoopContinuation();
   std::uint64_t loop_previous=0;

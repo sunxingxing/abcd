@@ -1,0 +1,43 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/forward_cell_lifetime/O0.abc",
+      "source": "tests/fixtures/isa/forward_cell_lifetime/source.js",
+      "sha256": "f52b5ed28e8952be60d0f0976d43da1b881dd97754d06de33f16cc32a8bc11dd",
+      "source_sha256": "3dae3d4225635f325e675db42e88bb67cba563bdd5857ccfff73338a095c7652",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=forward_cell_lifetime",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/forward_cell_lifetime/O0.abc",
+        "tests/fixtures/isa/forward_cell_lifetime/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/forward_cell_lifetime/O2.abc",
+      "source": "tests/fixtures/isa/forward_cell_lifetime/source.js",
+      "sha256": "ffd59cddd570f89a11da916bd91cf583d8ab396df77a91a8d61f0a182132e398",
+      "source_sha256": "3dae3d4225635f325e675db42e88bb67cba563bdd5857ccfff73338a095c7652",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=forward_cell_lifetime",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/forward_cell_lifetime/O2.abc",
+        "tests/fixtures/isa/forward_cell_lifetime/source.js"
+      ]
+    }
+  ]
+}
