@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import vm from 'node:vm';
 
 const poison = {poison: true};
@@ -147,3 +150,41 @@ for (const [late, catches] of [[false, false], [false, true], [true, false], [tr
   cases += 4;
 }
 console.log(`${cases} native and hosted apply cases passed`);
+
+const [structure, fixtures] = process.argv.slice(3);
+if (structure && fixtures) {
+  const dir = mkdtempSync(join(tmpdir(), 'abcd-construct-host-'));
+  try {
+    for (const mode of ['O0', 'default']) {
+      const abc = join(fixtures, `refusal-${mode}.abc`);
+      const portable = join(dir, `portable-${mode}`);
+      execFileSync(structure, [abc, portable, '--value-source']);
+      const refused = JSON.parse(readFileSync(join(portable, 'manifest.json'), 'utf8'))
+          .records.find(record => record.source_status !== 2);
+      assert.equal(refused.source_status, 3);
+      assert.ok(refused.source_failure.causes.some(cause => cause.domain === 'abcd::source::CallPlanError' && cause.value === 9));
+      const hosted = join(dir, `hosted-${mode}`);
+      execFileSync(structure, [abc, hosted, '--value-source', '--host-construct-apply', 'arkConstructApply']);
+      const record = JSON.parse(readFileSync(join(hosted, 'manifest.json'), 'utf8'))
+          .records.find(record => record.source_status !== 2);
+      assert.equal(record.source_status, 0);
+      assert.deepEqual(record.host_operations, {construct_apply: 'arkConstructApply'});
+      const path = join(hosted, record.source);
+      const source = readFileSync(path, 'utf8');
+      assert.match(source, /\(0, arkConstructApply\)\(/);
+      assert.match(source, /export \{ unknown as unknown \}/);
+      execFileSync(process.execPath, ['--check', path]);
+    }
+    for (const options of [
+      ['--value-source', '--host-construct-apply', 'eval'],
+      ['--value-source', '--host-construct-apply', 'not a name'],
+      ['--host-construct-apply', 'arkConstructApply'],
+    ]) {
+      const invalid = spawnSync(structure, [join(dir, 'absent.abc'), join(dir, 'invalid'), ...options], {encoding: 'utf8'});
+      assert.notEqual(invalid.status, 0);
+      assert.match(invalid.stderr, /usage: abc_structure/);
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+}

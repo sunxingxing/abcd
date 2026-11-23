@@ -17542,3 +17542,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `hosted-record-oracle.log`、`hosted-identity-probes.log`、
   `hosted-shapes.log`、`final-checks.log` 和 `verified-prefix/comparison.json`。
   默认导出需要精确宿主原语或可证明的构造分派等价性。全量和 Ark 验收仍暂停。
+
+## 第 3,178 条的桌面 Ark 复编译与执行（2026-11-23，Codex）
+
+- 正式 `abc_structure --value-source --host-construct-apply NAME` 将已声明的
+  原语传给原有记录导出接口，清单记录实际依赖。无此参数的构造分派门禁保持
+  原样。本地 DevEco Previewer 的 Ark VM 运行同一 realm 的引导函数，用
+  `lda` 和 `newobjapply` 直接传递数组。O0/O2 均验证索引 getter、忽略
+  `Symbol.iterator`、Proxy trap 的输入与顺序、`new.target`、抛错和宿主
+  绑定的不可改写性。普通范围构造在相同的非可构造 Proxy 反例中先抛 TypeError。
+- 真实导出原先在 `as "AntTask"` 处被动态 Ark 前端拒绝。原因是普通输出对
+  所有公开名使用字符串，而宿主源码需能复用 Ark 的标识符语法。使用宿主原语的
+  模块对可表示名称用已有 `IdentifierName` 分类写出，任意字符串名称保留精确
+  转义。导出单测覆盖两类名称，CLI 回归用真实 O0 和默认优化的构造展开输入检查
+  原语依赖、普通导出拒绝和无效绑定名。
+- 正式 CLI 导出的第 3,178 条直接用 es2abc O0/O2 复编译，两个制品在桌面 Ark VM
+  各通过 5 个行为场景。依赖模块通过测试加载器提供模拟 `taskpool`，覆盖空与非空
+  rest、Proxy 分派、构造器异常和属性 getter 异常。原记录导出文件未经过文本改写。
+  定向 CTest 共 9 项通过。本次验证没有设备、实装 `taskpool` 或整应用验收。
+- 默认前 3,200 条复扫与上一轮一致，3,185 完整、5 拒绝、1 部分和 9 仅结构，
+  9,555 份完整制品和 3 份部分制品逐字节一致。证据位于
+  `build/review/ant-task-pool-ark/` 的 `cli-host-target/manifest.json`、
+  `record-cli-O{0,2}.log`、`adapter-oracle-O{0,2}.log`、`runtime-identities.txt`、
+  `cli-checks.log` 与 `verified-prefix/comparison.json`。
+- 另外在试验源码中用内联 `new taskpool.Task(first, ...rest)` 替换原语调用，
+  O0/O2 均重新生成 `newobjapply` 并通过相同的桌面行为场景。该无宿主路径
+  尚未接入引擎。需由实际参数展开、原效果与对应 Ark 前端共同证明，尤其要
+  区分内联实参和已经提前建好的数组。全量验收仍暂停。

@@ -19,6 +19,7 @@
 #include "abcd/source/record_module_context.h"
 #include "abcd/source/record_program.h"
 #include "abcd/source/record_source.h"
+#include "abcd/source/global_reference.h"
 #include "abcd/analysis/method_roles.h"
 #include "abcd/source/source_route.h"
 #include "abcd/structure/record_path.h"
@@ -165,7 +166,8 @@ struct MethodPerformanceReport {
 struct Shard { std::size_t index = 0, count = 1; std::vector<std::uint32_t> entities; };
 int Export(const std::filesystem::path& input,
            const std::filesystem::path& output, SourceMode mode, source::SourceContract contract,
-           const tools::ProcessLimit& limit, Shard shard, std::optional<abc::EntityOffset> performance_method) {
+           const tools::ProcessLimit& limit, Shard shard, std::optional<abc::EntityOffset> performance_method,
+           const source::HostOperationBindings* host) {
   // The value-tree route is the only source route; without it only record
   // structure and declarations are exported.
   const bool emit_source = mode == SourceMode::kValueTree;
@@ -456,7 +458,7 @@ int Export(const std::filesystem::path& input,
                 session.emplace(*performance_method, MethodPerformanceReport::Collect, &performance);
               return source::BuildRecordSource(file, *header, *index, *lookup, record, *ready, *roles, {}, identity,
                   functions ? &*functions : nullptr, classes ? &*classes : nullptr,
-                  nullptr, tools::ReportSlowMethod);
+                  nullptr, tools::ReportSlowMethod, host);
             }();
             if (performance_record == record.offset) performance.Write(identity, record.offset, *performance_method, built);
             // Out-of-band process faults stop the export; folded error codes
@@ -600,9 +602,10 @@ int main(int argc, char** argv) {
   SourceMode mode = SourceMode::kNone;
   unsigned modes = 0, source = 0;
   const auto removed = tools::FindRemovedSourceOption(argc, argv);
-  bool valid = argc >= 3 && argc <= 11 && !removed;
+  bool valid = argc >= 3 && argc <= 13 && !removed;
   Shard shard;
   std::optional<abc::EntityOffset> performance_method;
+  std::optional<std::u16string> construct_apply;
   unsigned shards = 0;
   for (int i = 3; valid && i < argc; ++i) {
     const std::string_view option{argv[i]};
@@ -636,14 +639,26 @@ int main(int argc, char** argv) {
       if (valid) performance_method = abc::EntityOffset{method};
       continue;
     }
+    if (option == "--host-construct-apply" && i + 1 < argc && !construct_apply) {
+      const std::string_view name{argv[++i]};
+      construct_apply.emplace(name.begin(), name.end());
+      continue;
+    }
     ++modes;
     if (option == "--value-source") mode = SourceMode::kValueTree;
     else valid = false;
   }
+  const source::HostOperationBindings host{
+      .construct_apply = {construct_apply ? std::u16string_view{*construct_apply} : std::u16string_view{}}};
+  source::GlobalScope host_scope{};
+  host_scope.construct_apply_binding = &host.construct_apply;
   if (!valid || modes > 1 || source > 1 || shards > 1 ||
-      ((source || performance_method) && mode != SourceMode::kValueTree)) {
-    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--value-source [--language-source]] [--shard K/N] [--entities FILE] [--performance-method ID]\n"
-                 "  source recovery defaults to language-source; --language-source is an alias\n";
+      ((source || performance_method || construct_apply) && mode != SourceMode::kValueTree) ||
+      (construct_apply && !source::ResolveHostOperation(&host_scope, source::HostOperation::kConstructApply))) {
+    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--value-source [--language-source]] [--shard K/N] "
+                 "[--entities FILE] [--performance-method ID] [--host-construct-apply NAME]\n"
+                 "  source recovery defaults to language-source; --language-source is an alias\n"
+                 "  NAME must be an immutable NEWOBJAPPLY binding supplied by the destination Ark realm\n";
     if (removed) tools::ReportRemovedSourceOption(std::cerr, *removed);
     return Fail(ExportError::kArguments);
   }
@@ -655,7 +670,8 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
   try {
-    return Export(argv[1], argv[2], mode, contract, limit, shard, performance_method);
+    return Export(argv[1], argv[2], mode, contract, limit, shard, performance_method,
+                  construct_apply ? &host : nullptr);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return EXIT_FAILURE;
