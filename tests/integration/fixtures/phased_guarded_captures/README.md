@@ -22,13 +22,18 @@ Verified with `abc_semantic FILE METHOD --instructions`:
 | forward | 462 | `ldlexvar` PC 10, named hole guard PC 12; guard dispatches to handler PC 23; the middle function 406 forwards without a lexical read |
 | write | 384 | guarded read PCs 13/15, unguarded `stlexvar` PC 25, guarded read PCs 27/29; handler PC 40 |
 
+Build `join-O0.abc` and `join-O2.abc` from `join.js` using
+`--record-name=join --source-file=join.js --extension=js --target-api-version=12`
+and `--opt-level=0` or `--opt-level=2`. The catch retains the previous value
+if the TDZ guard fails and the new value if a later operation throws.
+
 `phased_guarded_captures_cli_test` compares the engine's source with these JS
-files under Node using both numeric+constructors and language-source contracts.
+files under Node using the default route and the compatibility spelling
+`--language-source`.
 It checks before/after-initialization values, exception constructor
 (`ReferenceError`), catch local-state staging, finally log order, and forwarding.
 It detects declaration hoisting, deletion of the checked read, and corrupted
-catch staging. `write` must retain the strict Language capture requirement and
-refuse with `CaptureCellError::kInput > CaptureError::kScope > ScopeError::kInitialization`.
+catch staging.
 
 Message boundary: es2abc lowers native lexical TDZ reads to the same throwing
 hole-check protocol. The Node oracle compares exception constructors and
@@ -42,4 +47,6 @@ SHA-256:
 5c17d2cd7a04f051b021a94ef7aafabd99866aa179d53b98319bab72bbd43cdc  forward.abc
 4dec819560f5177ab1e6985098ffab2985e7e1c8cc4f80b45d5c446672e0a4d1  read.abc
 09388f5ba0aab304a0d3a52c0115cabb3546f0672dbaf3ba709284404a0d9f76  write.abc
+ebde44ba2a09c023f0efd23cbb370f8efac49d5cbb5d3771b22b4d79a9056b72  join-O0.abc
+67330c9edaa4b81c07a6821efddfc9c55710c1f64ba6a1d66603021f2570b096  join-O2.abc
 ```

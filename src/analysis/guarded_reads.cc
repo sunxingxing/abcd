@@ -176,8 +176,16 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
         if (!Event(op) && op.result && identity.canonical[op.result->value] == root) continue;
         if (dom.Dominates({pair.success.value}, {op.block.value})) continue;
       }
-      if (const auto* phi = std::get_if<ValueId>(&use.owner);
-          phi && identity.canonical[phi->value] == root) continue;
+      if (const auto* phi = std::get_if<ValueId>(&use.owner)) {
+        if (identity.canonical[phi->value] == root) continue;
+        // A mixed phi reads this particular operand on its incoming edge.
+        // Another predecessor may bypass the guard or carry a different
+        // value. The guard must have committed before this edge can execute,
+        // including when the transfer goes to a later exception handler.
+        const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+        if (edge && edge->value < graph.edges.size() &&
+            dom.Dominates({pair.success.value}, {graph.edges[edge->value].source.value})) continue;
+      }
       invalid[pair.read.value] = 1;
     }
     GuardedReads proved{graph.revision, graph.cfg_revision};

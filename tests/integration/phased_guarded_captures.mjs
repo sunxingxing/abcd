@@ -14,7 +14,8 @@ const m = await import(process.argv[2]);
 console.log(JSON.stringify({early:m.early,late:m.late,trace:globalThis.trace}));`);
   const run = path => spawnSync(process.execPath, [runner, path], {encoding:'utf8'});
   for (const [flags, label] of [[[], 'default'], [['--language-source'], 'source']]) {
-    for (const name of ['read', 'forward', 'write']) {
+    for (const [name, sourceName] of [['read', 'read'], ['forward', 'forward'],
+      ['write', 'write'], ['join-O0', 'join'], ['join-O2', 'join']]) {
       const output = join(dir, label + '-' + name);
       const exported = spawnSync(structure, [join(fixtures, name + '.abc'), output, '--value-source', ...flags], {encoding:'utf8'});
       assert.equal(exported.status, 0, exported.stderr);
@@ -23,7 +24,7 @@ console.log(JSON.stringify({early:m.early,late:m.late,trace:globalThis.trace}));
       const record = records[0];
       assert.equal(record.source_status, 0, JSON.stringify(record));
       const original = join(dir, label + '-' + name + '.mjs');
-      copyFileSync(join(fixtures, name + '.js'), original);
+      copyFileSync(join(fixtures, sourceName + '.js'), original);
       const expected = run(original); assert.equal(expected.status, 0, expected.stderr);
       assert.ok(expected.stdout.includes('ReferenceError'));
       const source = join(output, record.source);

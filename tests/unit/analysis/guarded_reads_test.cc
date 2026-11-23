@@ -43,6 +43,46 @@ std::pair<std::uint64_t, std::size_t> Run(std::size_t count, bool copies, bool s
   test::Check(std::get<GuardedReadError>(VerifyGuardedReads(graph, plan)) == GuardedReadError::kCorrespondence);
   return {plan.work, plan.allocated_bytes};
 }
+void MixedCatchInput(bool copy_before_guard) {
+  using abc::Opcode;
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](Opcode opcode, std::initializer_list<std::uint8_t> operands = {}) {
+    const auto encoded = static_cast<std::uint16_t>(opcode);
+    bytes.push_back(static_cast<std::uint8_t>(encoded));
+    if (encoded > UINT8_MAX) bytes.push_back(static_cast<std::uint8_t>(encoded >> 8));
+    bytes.insert(bytes.end(), operands);
+  };
+  emit(Opcode::kLDTRUE);
+  emit(Opcode::kSTA_V8, {0});
+  const abc::CodeOffset begin{static_cast<std::uint32_t>(bytes.size())};
+  // This earlier exceptional edge always contributes the old value.
+  emit(Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16, {0, 0, 0});
+  emit(Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+  if (copy_before_guard) emit(Opcode::kSTA_V8, {0});
+  emit(Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16, {0, 0});
+  if (!copy_before_guard) emit(Opcode::kSTA_V8, {0});
+  // The later exceptional edge contributes the checked value.
+  emit(Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16, {0, 0, 0});
+  const auto end = static_cast<std::uint32_t>(bytes.size());
+  emit(Opcode::kRETURNUNDEFINED);
+  const abc::CodeOffset catch_site{static_cast<std::uint32_t>(bytes.size())};
+  emit(Opcode::kLDA_V8, {0});
+  emit(Opcode::kRETURN);
+  auto body = test::Body(bytes);
+  abc::TryRegion region;
+  region.offset = begin;
+  region.length = end - begin.value;
+  region.handler_count = 1;
+  body.tries.push_back(region);
+  abc::CatchHandler handler;
+  handler.offset = catch_site;
+  handler.length = static_cast<std::uint32_t>(bytes.size()) - catch_site.value;
+  body.handlers.push_back(handler);
+  test::WithCapturedExceptionGraph(body, 1, [&](const auto& graph, const auto&, const auto&) {
+    const auto proof = std::get<GuardedReads>(ProveGuardedReads(graph));
+    test::Check(proof.reads.size() == (copy_before_guard ? 0 : 1));
+  });
+}
 }
 int main() {
   std::pair<std::uint64_t, std::size_t> previous{};
@@ -58,4 +98,6 @@ int main() {
   }, true);
   const auto graph = Graph(1, true, false, true);
   test::Check(std::get<GuardedReads>(ProveGuardedReads(graph)).reads.empty());
+  MixedCatchInput(false);
+  MixedCatchInput(true);
 }
