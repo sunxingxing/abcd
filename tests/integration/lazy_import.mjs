@@ -65,4 +65,26 @@ try {
   // A frozen import value must be detected independently of printed spelling.
   const snapshot=`const frozen=value;\n`+text.replace(/return value;/g,'return frozen;');
   assert.notEqual(evaluate('snapshot',snapshot,depText),expected);
+
+  for (const level of ['O0', 'O2']) {
+    const {out, record}=exported(`reexports-${level}`, []);
+    assert.equal(record.source_status,0,JSON.stringify(record));
+    assert.equal(record.source_language,'arkts');
+    const source=readFileSync(join(out,record.source),'utf8');
+    const lazyImports=source.split('\n').filter(line=>line.startsWith('import lazy '));
+    assert.equal(lazyImports.length,4);
+    assert.equal(lazyImports.filter(line=>line.includes('"./dep.mjs"')).length,2);
+    assert.equal(lazyImports.filter(line=>line.includes('"./other.mjs"')).length,2);
+    assert.doesNotMatch(source,/^export .* from "\.\/(dep|other)\.mjs"/m);
+    const dir=join(root,level);mkdirSync(dir);
+    writeFileSync(join(dir,'main.mjs'),source.replaceAll('import lazy ','import '));
+    writeFileSync(join(dir,'dep.mjs'),depText);
+    writeFileSync(join(dir,'other.mjs'),`export let value=10; export default 20;`);
+    writeFileSync(join(dir,'eager.mjs'),`export let value=30;`);
+    writeFileSync(join(dir,'star.mjs'),`export let star=40;`);
+    writeFileSync(join(dir,'run.mjs'),`globalThis.lazyEvents=[];
+      const m=await import('./main.mjs');const first=[m.renamed,m.alias,m.other,m.default,m.eager,m.star];
+      m.changeFirst();console.log(JSON.stringify([first,m.renamed,m.alias,m.other]));`);
+    assert.deepEqual(JSON.parse(run(process.execPath,[join(dir,'run.mjs')])),[[1,1,10,20,30,40],2,2,10]);
+  }
 } finally {rmSync(root,{recursive:true,force:true});}

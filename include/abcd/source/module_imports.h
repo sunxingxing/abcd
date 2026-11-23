@@ -33,11 +33,11 @@ using ModuleImportResult = std::variant<std::size_t, ModuleImportFailure>;
 // this prelude before bodies using the same slot names ($importN by default).
 // v7.0 module-environment slots are regular imports, then namespace imports;
 // declarations are emitted in request order without changing those slots.
-// Requests without import bindings retain bare imports. Indirect and star
-// exports use native ESM reexports to preserve live-binding resolution.
-// Temporary directive capacity shares the caller-admitted strings allowance;
-// string parsing receives the remainder. O(E log E + R + emitted text) for E
-// import entries and R requests, O(E) temporary storage.
+// Eager requests without bindings retain bare imports. Indirect exports of
+// lazy requests use the existing local import slot for the same request and
+// imported name. The Ark frontend emits this as an indirect live binding.
+// Temporary directives and indexed names share the caller-admitted strings
+// allowance. Each lazy export looks up its binding by binary search.
 // Optional names is a record-owned, validated slot plan shared with every
 // consumer. Empty entries keep $importN; nonempty entries must be distinct
 // strict binding identifiers with proven source-scope collision handling.
