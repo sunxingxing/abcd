@@ -349,8 +349,9 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
   budget.Array(index.group_objects, plan.literals->objects.size());
   budget.Array(index.group_fields, plan.literals->definitions.size());
   // Parent allocations precede child allocations. Resolve each ownership edge
-  // once, rather than walking every child's ancestor chain. Both results need
-  // a sole external consumer; the edge must be a parent's actual stored RHS.
+  // once, rather than walking every child's ancestor chain. The edge must be
+  // the parent's actual stored RHS. A staged array can close at its own final
+  // definition even if there is no single consumer of the finished value.
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (!index.objects[i]) continue;
     const auto& object = plan.literals->objects[*index.objects[i]];
@@ -360,7 +361,8 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
       const auto& occurrence = graph.uses[use->value]; const auto* owner = std::get_if<OpId>(&occurrence.owner);
       const auto parent = owner ? index.fields[owner->value] : std::nullopt;
       if (parent && parent->value < i && occurrence.role == OperandRole::kStoredValue &&
-          index.object_consumers[parent->value] &&
+          (index.object_consumers[parent->value] ||
+           plan.literals->objects[*index.objects[parent->value]].indexed_first) &&
           domains[graph.ops[parent->value].block.value] == domains[graph.ops[i].block.value])
         index.object_roots[i] = index.object_roots[parent->value];
     }
@@ -838,6 +840,14 @@ WorkBlockId CorridorTail(const DomainIndex&,WorkBlockId);
 // Follow adjacent complete selections and intervening ordinary definitions in
 // original field order. Only the first-selection candidate visits the object's
 // fields/use chain; no per-field whole-object or whole-CFG search is needed.
+std::optional<SelectedObject> PrivateArrayRoute(const ValueProgram& graph, const EvaluationPlan& plan,
+    const SelectionIndex& index, SelectedObject object) {
+  if (!plan.literals->objects[*index.objects[object.allocation.value]].indexed_first ||
+      BeforeLogicalFusion(graph, plan, object.allocation.value).kind != EvaluationKind::kRoot) return {};
+  object.consumer.reset();
+  object.exit = object.definitions.back();
+  return object;
+}
 std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const SelectionRegion> regions, const SelectionIndex& index,
     const std::vector<SelectionBlock>& used, std::vector<const SelectionRegion*>& route, TreeCheckBudget& budget, const DomainIndex& domain_index) {
@@ -899,24 +909,26 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     budget.Step();
     if (!storage(id) || (id != allocation && !index.object_consumers[id.value])) return {};
   }
-  // A spread has no assignment fallback. Preserve the original allocation
-  // root and prove its initializer only through the final definition. A
-  // later consumer can have independent effects before reading the result.
+  const auto external = index.object_consumers[allocation.value];
+  // Own construction can end at its last definition. Later observations
+  // need no common consumer when the original allocation stays a root.
   if (native_only) {
     if (BeforeLogicalFusion(graph, plan, allocation.value).kind != EvaluationKind::kRoot) return {};
     return SelectedObject{allocation, allocations, definitions, {}, definitions.back()};
   }
-  const auto external = index.object_consumers[allocation.value];
-  if (!external) return {};
+  const auto private_array = [&] {
+    return PrivateArrayRoute(graph, plan, index, {allocation, allocations, definitions, {}, definitions.back()});
+  };
+  if (!external) return private_array();
   const auto& occurrence=graph.uses[external->value];
   std::variant<OpId,EdgeId> exit;
   if(const auto* owner=std::get_if<OpId>(&occurrence.owner)) {
     if(!CorridorAfter(domain_index,route.back()->join,graph.ops[owner->value].block) ||
-        *owner<=definitions.back())return {};
+        *owner<=definitions.back())return private_array();
     exit=*owner;
   } else {
     const auto* edge=occurrence.incoming?std::get_if<EdgeId>(&*occurrence.incoming):nullptr;
-    if(!edge)return {};
+    if(!edge)return private_array();
     const auto& transfer=graph.edges[edge->value];
     const auto& tail=graph.blocks[transfer.source.value];
     // Moving a private construction to its phi input must preserve execution
@@ -924,7 +936,7 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     // proves the equal-count corridor and the entire ordered suffix.
     if(!CorridorAfter(domain_index,route.back()->join,transfer.source) ||
         !tail.op_count || tail.edge_count!=1 || tail.first_edge!=*edge ||
-        (transfer.kind!=FlowEdgeKind::kTaken && transfer.kind!=FlowEdgeKind::kFallthrough))return {};
+        (transfer.kind!=FlowEdgeKind::kTaken && transfer.kind!=FlowEdgeKind::kFallthrough))return private_array();
     exit=*edge;
   }
   return SelectedObject{allocation, allocations, definitions, external, exit};
@@ -1163,7 +1175,7 @@ class Domain {
         const auto count = Event(id); intervals_[id.value] = {count, serial + count};
         if (!index_.needed[id.value]) { serial += count; continue; }
         auto expected = serial;
-        for (auto ordinal = op.use_count; (Inputs(plan_.operations[id.value].kind) || field) && ordinal != 0; --ordinal) {
+        for (auto ordinal = op.use_count; HasInputs(id, field) && ordinal != 0; --ordinal) {
           budget_.Step(); const UseId use{op.first_use.value + ordinal - 1}; const auto& occurrence = graph_.uses[use.value];
           if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
           const auto producer = Producer(occurrence); if (!producer || !Inside(*producer)) continue;
@@ -1222,7 +1234,7 @@ class Domain {
         const auto count = Event(id); intervals_[id.value] = {count, serial + count};
         if (!index_.needed[id.value]) { serial += count; continue; }
         std::optional<Interval> children;
-        for (std::uint32_t ordinal = 0; (Inputs(plan_.operations[id.value].kind) || field) && ordinal < op.use_count; ++ordinal) {
+        for (std::uint32_t ordinal = 0; HasInputs(id, field) && ordinal < op.use_count; ++ordinal) {
           budget_.Step(); const UseId use{op.first_use.value + ordinal}; const auto& occurrence = graph_.uses[use.value];
           if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
           const auto producer = Producer(occurrence); if (!producer || !Inside(*producer)) continue;
@@ -1391,7 +1403,7 @@ class Domain {
               plan_.operations[producer->value].consumer == input)) Needed(*producer);
         }
         if (!index_.needed[id.value]) continue;
-        for (std::uint32_t k = 0; (Inputs(plan_.operations[id.value].kind) || field) && k < op.use_count; ++k) {
+        for (std::uint32_t k = 0; HasInputs(id, field) && k < op.use_count; ++k) {
           budget_.Step(); const UseId use{op.first_use.value + k}; const auto& occurrence = graph_.uses[use.value];
           if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
           const auto producer = Producer(occurrence); if (!producer || !Inside(*producer)) continue;
@@ -1407,6 +1419,12 @@ class Domain {
   }
   const WorkBlock& Block(std::size_t index) const {
     return graph_.blocks[index_.order[index].value];
+  }
+  bool HasInputs(OpId id, bool field) const {
+    // A retained array's final own definition still executes its inline RHS.
+    // Replaying a logical expression ending here must account for that same
+    // operand even after the outer projection publishes the definition.
+    return field || Inputs(plan_.operations[id.value].kind) || RetainedArrayCommitOwner(plan_, id).has_value();
   }
   std::uint32_t Start(std::size_t block) const { return index_.starts[index_.order[block].value]; }
   std::uint32_t Count(std::size_t block) const {
@@ -2216,9 +2234,17 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     // ObjectRoute may extend the initial selection through later fields.
     // Every construction arm in that expanded domain needs its own native
     // dependency proof before any of the route can be published.
-    if (object && (!std::all_of(route.begin(), route.end(),
-            [&](const auto* candidate) { return construction_ready(*candidate); }) ||
-        !Domain(graph, plan, index, route, intervals, domain_index, used, budget, object).Build(selected))) object.reset();
+    if (object && !std::all_of(route.begin(), route.end(),
+            [&](const auto* candidate) { return construction_ready(*candidate); })) object.reset();
+    if (object && !Domain(graph, plan, index, route, intervals, domain_index, used, budget, object).Build(selected)) {
+      // A sole consumer may still execute its own effects between the last
+      // definition and the actual observation. Replay the same assembly
+      // interval at its private boundary without moving it into that use.
+      object = object->consumer ? PrivateArrayRoute(graph, plan, index, *object) : std::nullopt;
+      selected.clear();
+      if (object && !Domain(graph, plan, index, route, intervals, domain_index, used, budget, object).Build(selected))
+        object.reset();
+    }
     if (!object) {
       selected.clear(); route.resize(1);
       if (!attempted_chains[region.branch.value]) {
@@ -2404,6 +2430,14 @@ std::optional<TemporaryReason> RetainIndexedElement(const ValueProgram& graph, c
   return graph.ops[producer.value].block == graph.ops[step.operation.value].block ?
       TemporaryReason::kEffectSnapshot : TemporaryReason::kCrossRegionValue;
 }
+bool KeepsFinalIndexedOperand(const ValueProgram& graph, const EvaluationPlan& plan,
+    const ArrayInitializationStep& step, OpId last, OpId producer) {
+  const auto& placement = plan.operations[producer.value];
+  // A phased expression or a logical domain owns the original final operand.
+  // Keep that interval intact. Independent ordinary operands can be saved.
+  return step.operation == last && placement.kind == EvaluationKind::kInline && placement.consumer == step.value &&
+      (plan.flow == EvaluationFlow::kPhased || CrossLogicalInline(graph, plan, producer));
+}
 
 // LiteralPlan has already checked the dense own-index equations and the full
 // activation lifetime, including observations via copies, phis and exceptions.
@@ -2512,8 +2546,7 @@ std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
         // The final definition keeps its existing expression owner and
         // exception corridor. Only operands of earlier definitions must
         // already have a retained binding when this statement executes.
-        if (phased && id == last && placement.kind == EvaluationKind::kInline &&
-            placement.consumer == step.value) continue;
+        if (KeepsFinalIndexedOperand(graph, plan, step, last, result->op)) continue;
         bool saved = placement.kind == EvaluationKind::kRoot;
         if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer &&
             placement.consumer->value < graph.uses.size()) {
@@ -2559,8 +2592,8 @@ void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, 
     for (std::uint32_t i = 0; i < object.count; ++i) {
       budget.Step();
       const auto& step = plan.literals->indexed_commits[*object.indexed_first + i];
-      const auto producer = !phased || step.operation != last ? IndexedElementProducer(graph, plan, step) : std::nullopt;
-      if (producer) {
+      const auto producer = IndexedElementProducer(graph, plan, step);
+      if (producer && !KeepsFinalIndexedOperand(graph, plan, step, last, *producer)) {
         if (const auto temporary = RetainIndexedElement(graph, plan, step, *producer)) {
           const auto id = producer->value;
           const auto reason = phased ? RootTemporaryReason(graph, *producer, visible[id]) : temporary;
@@ -2814,6 +2847,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     route.clear(); route.push_back(&region);
     auto object = ObjectRoute(graph, plan, regions, index, used, route, budget, domain_index);
     if (object && (plan.logical_objects.empty() || !plan.logical_objects[object->allocation.value])) object.reset();
+    if (object && object->consumer && plan.operations[object->allocation.value].kind == EvaluationKind::kRoot)
+      object = PrivateArrayRoute(graph, plan, index, *object);
     if (!object) {
       route.resize(1);
       while (const auto next = index.continuations[route.back()->branch.value]) {

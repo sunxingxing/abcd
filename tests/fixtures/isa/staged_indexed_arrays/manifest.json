@@ -1,0 +1,79 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/staged_indexed_arrays/api12-o0.abc",
+      "source": "tests/fixtures/isa/staged_indexed_arrays/source.js",
+      "sha256": "b1ad7ee0b31deb49ae45a710bf49ea7b495d0a1ab15ed51318508bc7151f93f5",
+      "source_sha256": "2b674c9afcaa3356f1e5a8e73259796be412ac4acabd95348ed6cbedbe92fd1b",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=staged_indexed_arrays",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/staged_indexed_arrays/api12-o0.abc",
+        "tests/fixtures/isa/staged_indexed_arrays/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/staged_indexed_arrays/api12-o2.abc",
+      "source": "tests/fixtures/isa/staged_indexed_arrays/source.js",
+      "sha256": "54179e8190e11c855adf6346a2d1fe078653a8a3582f9a428e989926236b455e",
+      "source_sha256": "2b674c9afcaa3356f1e5a8e73259796be412ac4acabd95348ed6cbedbe92fd1b",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=staged_indexed_arrays",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/staged_indexed_arrays/api12-o2.abc",
+        "tests/fixtures/isa/staged_indexed_arrays/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/staged_indexed_arrays/api18-o0.abc",
+      "source": "tests/fixtures/isa/staged_indexed_arrays/source.js",
+      "sha256": "4efb592c7c387fd0bdfbcfcf9c5dcafed9e3b24af9647256f2b268b552546a9e",
+      "source_sha256": "2b674c9afcaa3356f1e5a8e73259796be412ac4acabd95348ed6cbedbe92fd1b",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=staged_indexed_arrays",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/staged_indexed_arrays/api18-o0.abc",
+        "tests/fixtures/isa/staged_indexed_arrays/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/staged_indexed_arrays/api18-o2.abc",
+      "source": "tests/fixtures/isa/staged_indexed_arrays/source.js",
+      "sha256": "e92eecd9ddf2b48ed50b3fef4419b3290fa73fc5cc2107a6a9cf7a8b3784b188",
+      "source_sha256": "2b674c9afcaa3356f1e5a8e73259796be412ac4acabd95348ed6cbedbe92fd1b",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=staged_indexed_arrays",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/staged_indexed_arrays/api18-o2.abc",
+        "tests/fixtures/isa/staged_indexed_arrays/source.js"
+      ]
+    }
+  ]
+}
