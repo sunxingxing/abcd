@@ -283,6 +283,9 @@ class CompiledSources(unittest.TestCase):
  def test_for_of_enclosing_break(self):
   self.check_optional_call_fixture('for_of_enclosing_break')
 
+ def test_lazy_receiver_guard(self):
+  self.check_optional_call_fixture('lazy_receiver_guard')
+
  def test_module_guarded_literal_arm(self):
   self.check_optional_call_fixture('module_guarded_literal_arm')
 

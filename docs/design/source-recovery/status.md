@@ -18716,3 +18716,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/card-cube-exit.xhwFCu/` 的 `prefix-index/comparison.json`、
   `final-tests.log`、`prefix-test-repeat.log`、`compiled-bound.log` 和
   `real-oracle.log`。全包和设备验收待完成。
+
+## 惰性条件中的接收者检查（2026-11-24，Codex）
+
+- 第 4,325 条 `LiveTabTopWindowComp` 完整导出。方法 7309576 `onPullDown` 的
+  PC 269 是已证明接收者初始化的检查。统一求值分类将该类指令保留为位置锚点，
+  普通语句和短路前缀共享同一分类。检查本身没有结果，getter 和可能抛出的
+  后续求值仍在原分支执行。
+- API 12 beta3 / 18 O0/O2 的四份编译样例均从基线拒绝变为完整，各通过
+  1,920 组行为对照。用例覆盖闭包的接收者、`&&`、`||`、可选读取、getter
+  抛错和 try/catch 后的值。六个附加 O2 调用样例完整，带 O0 可选调用的
+  变体仍有独立调用引用拒绝。
+- 真实方法通过 1,512 组带桩差分及 `node --check`。5 处标识符导出别名
+  换用等价拼写后，两版 SDK 的 O0/O2 编译通过。三项原生 CTest 和两项真实
+  记录定向测试通过。63 项固定编译测试保留基线相同的三个失败子用例。
+- 前 4,400 条为 4,391 完整、9 仅结构，13,170 份既有源码和位置表逐字节
+  一致，最大分段 RSS 为 238,665,728 字节。按同一输入的原记录顺序扫描
+  第 4,401–4,600 条，有 198 完整、2 拒绝。下一条为第 4,443 条
+  `WidgetFollowVM`（7400986），第 4,511 条 `JSAPIAuthCommunityHelper`
+  （7450746）也有调用引用拒绝。全包和设备验收待完成。
+- 证据见 `build/review/livetab-receiver-guard.s1D49Y/` 的
+  `prefix/comparison.json`、`next-200/manifest.json`、`compiled-fixture.log`、
+  `final-tests.log` 和 `real-oracle.log`。

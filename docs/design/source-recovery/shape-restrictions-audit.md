@@ -5511,3 +5511,14 @@ visited targets, sorting costs `O(E log E)` time with `O(E)` scratch storage,
 and repeated queries use logarithmic lookups. No method or PC selects this
 rule. A continuation containing a user `finally` effect still requires a
 separate proven cleanup region before the transfer can be recovered.
+
+## Proved receiver checks in lazy conditions (2026-11-24)
+
+`EvaluationKind::kReceiverGuard` already requires the verified receiver
+certificate for its exact instruction, with no value producer, consumer or
+temporary. The common disposition table now retains that occurrence as a
+boundary anchor in both statement emission and a lazy condition prefix. The
+predicate, getter and exceptional edges preserve their original owners and
+execution conditions. An unchecked or possibly throwing guard cannot acquire
+this disposition. The regression uses a captured receiver, optional reads,
+two short-circuit forms and a value supplied by a preceding try/catch.
