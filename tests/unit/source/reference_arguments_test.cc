@@ -189,5 +189,51 @@ void ComposedLiteralArgument() {
   f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, value}});
   Check(!owner(stored_value));
 }
+void ArrayArgument(bool spread, bool escape) {
+  Fixture f(0, false);
+  const auto getter = f.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}});
+  f.plan.operations[getter.value].temporary = TemporaryReason::kCrossRegionValue;
+  const auto leaf = f.Add(ValueNamedRead{{1}}, true, {{OperandRole::kBase, ValueId{0}}});
+  f.plan.operations[leaf.value].temporary = TemporaryReason::kCrossRegionValue;
+  const auto allocation = f.Add(ValueArrayAllocation{}, true, {});
+  const auto array = *f.graph.ops[allocation.value].result;
+  const auto value = *f.graph.ops[leaf.value].result;
+  const auto step = spread
+      ? f.Add(ValueArraySpread{}, true, {{OperandRole::kDestination, array},
+            {OperandRole::kIndex, abcd::analysis::IntegerLiteral{0}}, {OperandRole::kSource, value}})
+      : f.Add(ValueIndexedWrite{0, {}}, false, {{OperandRole::kBase, array}, {OperandRole::kStoredValue, value}});
+  const auto& op = f.graph.ops[step.value];
+  const UseId input{op.first_use.value + op.use_count - 1};
+  const auto call = f.Add(ValueInvoke{InvokeReceiver::kExplicit, 1,
+      spread ? CallArgumentForm::kApplyArray : CallArgumentForm::kRegisters}, true,
+      {{OperandRole::kCallee, *f.graph.ops[getter.value].result},
+       {OperandRole::kReceiver, ValueId{0}}, {OperandRole::kArgument, array}});
+  f.plan.operations[allocation.value] = {EvaluationKind::kInline, UseId{f.graph.ops[call.value].first_use.value + 2}, {}};
+  if (escape) f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, array}});
+
+  const auto check = [&](std::optional<OpId> expected) {
+    TreeCheckBudget budget(kBudget);
+    const ReferenceArguments index(f.graph, f.plan, budget);
+    Check(index.ArgumentCall(f.graph.uses[input.value]) == expected);
+    Check(index.arguments[leaf.value] == (expected ? expected->value + 1 : 0));
+  };
+  check({});
+  auto& proof = f.plan.literals->arrays.emplace();
+  proof.arrays.push_back({allocation, 0, 1, 0, spread});
+  proof.steps.push_back({step, spread ? ArrayStepKind::kSpread : ArrayStepKind::kElement, {}, {}, input});
+  const auto expected = escape ? std::nullopt : std::optional{call};
+  check(expected);
+
+  proof.nested.resize(f.graph.ops.size());
+  proof.nested[leaf.value] = input;
+  f.plan.operations[leaf.value] = {EvaluationKind::kNestedLiteral, input, {}};
+  check(expected);
 }
-int main() { Scale(false); Scale(true); Escape(); EffectSnapshot(); ComposedLiteralArgument(); }
+}
+int main() {
+  Scale(false); Scale(true); Escape(); EffectSnapshot(); ComposedLiteralArgument();
+  for (const bool spread : {false, true}) {
+    ArrayArgument(spread, false);
+    ArrayArgument(spread, true);
+  }
+}
