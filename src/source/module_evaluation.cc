@@ -4,6 +4,7 @@
 #include "phase_evaluation.h"
 #include "evaluation_aliases.h"
 #include "for_of_evaluation.h"
+#include "literal_plan.h"
 #include "tree_checks.h"
 #include <bit>
 
@@ -56,10 +57,11 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
         budget.Step(std::bit_width(receiver_guards.size()));
         if (std::binary_search(receiver_guards.begin(),receiver_guards.end(),*owner)) continue;
       }
-      if (literal_allocations[id.value] && use.role == OperandRole::kBase) {
-        const auto& operation = graph.ops[owner->value].operation;
-        if (std::holds_alternative<ValueOwnWrite>(operation) || std::holds_alternative<ValueIndexedWrite>(operation)) continue;
-      }
+      // The verified native literal owns its definition base. A staged write
+      // or a key/RHS that reads the same value is an actual observation.
+      if (literal_allocations[id.value] && use.role == OperandRole::kBase &&
+          IsLiteralDefinition(graph.ops[owner->value].operation) &&
+          !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, *owner)) continue;
     }
     if (IsMemberReceiver(graph,plan,use)) continue;
     auto& occurrence = result[id.value];

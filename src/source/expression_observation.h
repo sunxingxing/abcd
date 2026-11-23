@@ -101,6 +101,11 @@ inline analysis::ValueKinds PrimitiveKinds(const TreeLiteral& literal) {
 inline bool CoercionPrimitive(analysis::ValueKinds kinds) {
   return kinds.IsNumber()||kinds.IsString()||kinds.IsZeroOrOnePrimitive();
 }
+inline bool CoercionPrimitive(const analysis::ValueProgram& graph,
+    const analysis::ValueOperand& operand) {
+  const auto* value = std::get_if<analysis::ValueId>(&operand);
+  return !value || CoercionPrimitive(graph.values[value->value].domain);
+}
 // ToNumeric followed by a numeric operation preserves the numeric category,
 // not a finite/range proof. Unknown input may produce BigInt or invoke hooks;
 // successful value domains do not authorize erasing those effects.

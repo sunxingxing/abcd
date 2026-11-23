@@ -248,7 +248,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       if (projected_op(i) && !class_keys.Definition({static_cast<std::uint32_t>(i)})) if (const auto failure = NameSettingRefusal(graph,
           {static_cast<std::uint32_t>(i)}, true)) return *failure;
       step(); has_definitions |= !projected_op(i) && op.life == analysis::ValueLife::kLive &&
-          (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation));
+          IsLiteralDefinition(op.operation);
       has_cells |= op.life == analysis::ValueLife::kLive && NeedsCellEvaluation(op.operation);
       if (op.life == analysis::ValueLife::kLive &&
           (projection.owners.empty() || !projection.owners[i]) && std::holds_alternative<analysis::ValueFunctionCreation>(op.operation)) {
@@ -673,7 +673,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       if (class_key)
         Require(placement.kind == EvaluationKind::kInline && placement.consumer == class_key->key &&
             !placement.temporary && !pinned[i] && sequence.Before(id, class_key->creation), Error::kOwnership);
-      if (!IsReceiverField(graph, op, plan.aliases) && (!IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {static_cast<std::uint32_t>(i)}) || placement.kind == EvaluationKind::kInitializer) && (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation))) {
+      if (!IsReceiverField(graph, op, plan.aliases) && (!IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {static_cast<std::uint32_t>(i)}) || placement.kind == EvaluationKind::kInitializer) && IsLiteralDefinition(op.operation)) {
         // Fresh LiteralPlan proved these definitions unobservable until complete.
         // They execute in object syntax, not as ordinary ordered heap writes;
         // producer snapshots remain pinned before allocation, never duplicated.

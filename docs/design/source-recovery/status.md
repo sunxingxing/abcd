@@ -18190,3 +18190,32 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   仍要求键在分配前可用。证据见 `build/review/hometab-module-index.p7SBVB/`
   的 `prefix/comparison.json`、`module-diff-O{0,2}.json` 和
   `page-collector-bytecode.jsonl`。全包和设备验收待完成。
+
+## 字面量计算键、右值和成员调用（2026-11-23，Codex）
+
+- 第 3,556 条 `PageCollectorMgr`（6679733）完整导出 6,324 字节。方法
+  6680119 的 PC 144 复用键的内联归属及顺序证明。PC 151 的成员调用用原生
+  字面量的隐式接收者证明，计算定义和属性展开都按共同定义分类计数。调用前
+  的 callee/receiver、较早实参与字面量依序由既有调度和校验重放。
+- 方法 6680293 的 PC 210 用原始字符串键的转换证明保留带方法调用的右值。
+  方法 6680496 的 PC 105 用字面量子树中无效果且不抛出的右值证明保留动态
+  键。右值有用户调用且键可能调用转换钩子时，两个优化等级继续报 `kLiteralOrder`，
+  现在提供原 RHS 的 UseId 和 ValueId。详见 [形状审计](shape-restrictions-audit.md)。
+- 2 份固定制品通过 224 组 Node 源码对照，检查键 getter、原生转换、`__proto__`、
+  符号、描述符、原异常、先取 callee、receiver 及共享对象。独立 O0/O2 样例
+  确认计算定义及展开作为调用实参都由同一用点规则恢复。10 项定向 CTest 中
+  8 项通过。`literal_plan_test:1139` 与 `literal_field_forests.mjs:54` 的
+  两项断言在本轮初始版本也复现。
+- 真记录原样通过 Ark 前端 O0/O2 复编译。适配惰性导入并模拟模块后，通过 25 组
+  Node 行为检查，覆盖记录顺序、接收者、属性描述符、`toString` 抛错和代理派发。
+  实际 Ark VM 惰性执行待验证。
+- 前 3,600 条为 3,588 完整、3 拒绝、9 仅结构。10,761 份既有完整制品中，
+  10,760 份逐字节一致。第 580 条 `html5parser/parse.mjs` 把独立的对象展开
+  内联到原来的调用实参，两份位置表一致，旧版与新版通过 42 组输入、属性读取
+  顺序和异常对照。分段进程最高 RSS 239,468,544 字节。证据见
+  `build/review/hometab-module-index.p7SBVB/` 的 `literal-prefix-final/comparison.json`、
+  `record-checks.log`、`page-collector-fourth/manifest.json`。全包和设备验收待完成。
+- 顺序下一条第 3,557 条 `PageReporter`（6680612）在 6681342 / PC 454 拒绝。
+  动态键经惰性模块读取和属性读取取得，PC 451 的右值调用先于定义操作内的键
+  转换。当前两端都可能执行用户代码，需要独立保留 Ark 的键转换时机。复现见
+  `page-reporter-bytecode.jsonl`。

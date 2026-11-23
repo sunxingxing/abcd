@@ -15,6 +15,12 @@ inline bool IsComputedLiteralDefinition(const analysis::ValueOperation& operatio
   return own && (own->name_setting == analysis::PropertyNameSetting::kPropertyKey ||
                  own->kind == analysis::OwnWriteKind::kDefineField);
 }
+inline bool IsLiteralDefinition(const analysis::ValueOperation& operation) {
+  return IsComputedLiteralDefinition(operation) ||
+      std::holds_alternative<analysis::ValueCopyProperties>(operation) ||
+      std::holds_alternative<analysis::ValueOwnWrite>(operation) ||
+      std::holds_alternative<analysis::ValueIndexedWrite>(operation);
+}
 struct EvaluationPlan;
 struct CellEvaluation;
 // Typed receiver sources in a freshly verified, simplified owner graph. The

@@ -3,13 +3,13 @@
  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
  "disassembler": "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm",
  "disassembler_sha256": "a82e0c92a6726eb5c515f96c1731984e2a3938a6ce98dc540c7b5e7c08860676",
- "note": "Object literals with computed keys (DEFINEFIELDBYVALUE) and index keys (DEFINEFIELDBYINDEX); key and value computed before the allocation.",
+ "note": "Computed and index definitions, saved RHSs, primitive key coercion, key exceptions and member invocation with computed or spread literals.",
  "fixtures": [
   {
    "source": "tests/fixtures/isa/computed_literals/literals.js",
    "path": "tests/fixtures/isa/computed_literals/literals-default.abc",
-   "sha256": "5b14ee0f737e703f28a1ba49a1bfff47186e4652eca7dee73042458fff70d02b",
-   "source_sha256": "491515104b83cf688603eb6c57134d68f9bbb209ce159c5462cb050669c73941",
+   "sha256": "50fa3d95637aec73c1c693748e4fc1870f8fd1a9f1d7864dcec2af7cd7838165",
+   "source_sha256": "3d6154db5a8b3b11c25c70684954945c9b915036d0e4fa5f34a959f1a7afd12d",
    "command": [
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
     "--module",
@@ -25,8 +25,8 @@
   {
    "source": "tests/fixtures/isa/computed_literals/literals.js",
    "path": "tests/fixtures/isa/computed_literals/literals-O0.abc",
-   "sha256": "0298b436ee28ade36b65e360fe53a1c30e3f31cf2cfe3f71e8accb018f1b2e9b",
-   "source_sha256": "491515104b83cf688603eb6c57134d68f9bbb209ce159c5462cb050669c73941",
+   "sha256": "7bd74c4c97feaf313631acd1ac635c08164cac1e9e53ee9e4cc851968929c301",
+   "source_sha256": "3d6154db5a8b3b11c25c70684954945c9b915036d0e4fa5f34a959f1a7afd12d",
    "command": [
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
     "--module",

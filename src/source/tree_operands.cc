@@ -19,6 +19,7 @@
 #include "phased_function_file.h"
 #include "derived_value_states.h"
 #include "environment_renewal_binding.h"
+#include "expression_observation.h"
 #include "function_object.h"
 #include "guarded_catch_verification.h"
 #include "implicit_constructor.h"
@@ -817,13 +818,7 @@ class OperandCheck {
             // Primitive keys make that ordering unobservable. Unknown object
             // coercion needs an independent non-null-base proof, not admission.
             const auto key_operand = ResolveEvaluationOperand(evaluation_, input(1));
-            const bool primitive = std::visit([&](const auto& value) {
-              if constexpr (std::is_same_v<std::decay_t<decltype(value)>, analysis::ValueId>) {
-                const auto kinds = graph_.values[value.value].domain;
-                return kinds.IsNumber() || kinds.IsString() || kinds.IsZeroOrOnePrimitive();
-              } else return true;
-            }, key_operand);
-            RequireMeaning(primitive, Error::kSuperKeyDomain);
+            RequireMeaning(CoercionPrimitive(graph_, key_operand), Error::kSuperKeyDomain);
           }
           const auto* key = std::get_if<ComputedKey>(&member.key);
           RequireMeaning(key != nullptr, Error::kOperator);
@@ -847,13 +842,7 @@ class OperandCheck {
           if (operation.lookup == analysis::PropertyLookup::kSuper) {
             CheckSuperStore(assignment.value, super_rhs);
             const auto operand = ResolveEvaluationOperand(evaluation_, input(1));
-            const bool primitive = std::visit([&](const auto& v) {
-              if constexpr(std::is_same_v<std::decay_t<decltype(v)>,analysis::ValueId>) {
-                const auto kinds=graph_.values[v.value].domain;
-                return kinds.IsString() || kinds.IsNumber() || kinds.IsZeroOrOnePrimitive();
-              } else return true;
-            },operand);
-            RequireMeaning(primitive,Error::kSuperKeyDomain);
+            RequireMeaning(CoercionPrimitive(graph_, operand), Error::kSuperKeyDomain);
           }
           PropertyReceiver(operation.lookup, member->base); InputAt(1, key->expression);
           InputAt(2, assignment.value);
@@ -892,7 +881,8 @@ class OperandCheck {
         } else if constexpr (std::is_same_v<T,
                                             analysis::ValueComputedOwnWrite>) {
           // Either the premise-gated name-setting store, or a plain
-          // CreateDataProperty definition (`[k]: v`, inputs computed early).
+          // CreateDataProperty definition with operand order verified by the
+          // literal plan. Check both original uses against their source nodes.
           const bool naming = operation.kind == analysis::OwnWriteKind::kStore &&
               operation.name_setting == analysis::PropertyNameSetting::kPropertyKey;
           const bool definition = operation.kind == analysis::OwnWriteKind::kDefineField &&

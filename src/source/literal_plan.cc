@@ -10,6 +10,7 @@
 #include "../analysis/value_edits.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
+#include "expression_observation.h"
 #include "phase_corridor.h"
 #include "effect_order.h"
 #include "hole_protocol.h"
@@ -176,8 +177,7 @@ class LiteralPath {
       computed_names_ |= op.life == analysis::ValueLife::kLive && computed &&
           computed->name_setting == analysis::PropertyNameSetting::kPropertyKey;
       if (op.life != analysis::ValueLife::kLive || op.use_count != (computed ? 3U : 2U) ||
-          !(IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) ||
-            std::holds_alternative<analysis::ValueIndexedWrite>(op.operation))) continue;
+          !IsLiteralDefinition(op.operation)) continue;
       const auto base = Resolve(graph.uses[op.first_use.value].operand);
       const auto* value = std::get_if<analysis::ValueId>(&base);
       const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
@@ -510,7 +510,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const std::vector<std::optional<analysis::OpId>>& owners, LiteralBudget& budget, Guards guards, Guards projected,
     const LiteralPath& path, const EvaluationPlan* evaluation,
     std::span<const std::uint8_t> initialized_receivers, EvaluationInputSite* failure,
-    SourceContract contract, LiteralStaging* staging) {
+    SourceContract contract, LiteralStaging* staging, bool check_key_order) {
   if (plan.nested.empty()) return;
   Require(plan.nested.size() == graph.ops.size(), Error::kFlow);
   std::vector<std::optional<analysis::OpId>> ends;
@@ -590,9 +590,15 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     staging->Close(value_owners, budget);
     throw Error::kObserved;
   }
+  // Only needed when a computed definition would move a possible coercion
+  // ahead of an inlined RHS. Prove its entire operand tree in the existing
+  // postorder visit. External operands are available snapshots checked below.
+  std::vector<std::uint8_t> inert;
+  if (check_key_order) budget.Size(inert, graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (!plan.nested[i] || Aggregate(graph.ops[i].operation)) continue;
     const auto& op = graph.ops[i];
+    if (!inert.empty()) inert[i] = analysis::CanErasePureOp(op);
     const auto shape = DescribeEvaluation(op.operation);
     Require(shape.has_value(), Error::kDefinition);
     std::optional<std::size_t> previous;
@@ -617,6 +623,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
             (!previous || *previous < first_read[result->op.value]), Error::kDefinition);
         first_read[i] = std::min(first_read[i], first_read[result->op.value]);
         previous = finish;
+        if (!inert.empty()) inert[i] &= inert[result->op.value];
       } else Require(result->op.value < value_owners[i]->value, Error::kLateValue);
     }
   }
@@ -697,6 +704,16 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
           if (plan.nested[result->op.value] != rhs)
             Require(result->op.value < stack[0].value, Error::kLateValue);
           else {
+            if (!inert.empty() && ordinal == StoredOrdinal(op)) {
+              const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
+              if (computed && computed->kind == analysis::OwnWriteKind::kDefineField &&
+                  computed->name_setting == analysis::PropertyNameSetting::kNone) {
+                EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralOrder,
+                    analysis::OpId{static_cast<std::uint32_t>(i)}, rhs, *value});
+                Require(inert[result->op.value] || CoercionPrimitive(graph,
+                    path.Resolve(graph.uses[op.first_use.value + 1].operand)), Error::kDefinition);
+              }
+            }
             Require(first_read[result->op.value] > operand_end, Error::kDefinition);
             operand_end = ends[result->op.value] ? ends[result->op.value]->value : result->op.value;
           }
@@ -956,6 +973,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     budget.Admit(1, sizeof(owners) + sizeof(allocations));
     budget.Size(owners, graph.ops.size()); budget.Size(allocations, graph.ops.size());
     std::size_t next = 0, indexed_next = 0;
+    bool check_key_order = false;
     for (const auto& object : plan.objects) {
       budget.Step();
       Require(object.allocation.value < graph.ops.size() && !allocations[object.allocation.value] &&
@@ -1039,25 +1057,27 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
               std::holds_alternative<analysis::ValueClassCreation>(graph.ops[result->op.value].operation)),
               Error::kNameSettingProof);
         }
-        if (const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
-            computed && computed->name_setting == analysis::PropertyNameSetting::kNone) {
-          // DEFINEFIELDBYVALUE converts its key after the value is evaluated;
-          // `{[k]: v}` converts it first. Both inputs must already be computed
-          // before the allocation, so no effect lies between the two orders.
-          Require(computed->kind == analysis::OwnWriteKind::kDefineField && !nested, Error::kDefinition);
+        if (const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation)) {
           const analysis::UseId key_use{op.first_use.value + 1};
-          EarlyValue(graph, plan, allocation, path.Resolve(graph.uses[key_use.value].operand), path, id, key_use, failure);
-        } else if (const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation)) {
-          Require(ComputedFunctionNames(contract) && computed->kind == analysis::OwnWriteKind::kStore &&
-              computed->name_setting == analysis::PropertyNameSetting::kPropertyKey && nested &&
-              std::holds_alternative<analysis::ValueFunctionCreation>(graph.ops[result->op.value].operation), Error::kNameSettingProof);
-          const analysis::UseId key_use{op.first_use.value+1};
           const auto key = path.Resolve(graph.uses[key_use.value].operand);
           const auto* key_id = std::get_if<analysis::ValueId>(&key);
           const auto* key_origin = key_id ? std::get_if<analysis::OpResult>(&graph.values[key_id->value].origin) : nullptr;
-          if (key_origin && !plan.nested.empty() && plan.nested[key_origin->op.value] == key_use)
-            Require(path.Before(graph.ops[key_origin->op.value], graph.ops[result->op.value]), Error::kDefinition);
-          else EarlyValue(graph, plan, allocation, key, path, id, key_use, failure);
+          const bool nested_key = key_origin && !plan.nested.empty() && plan.nested[key_origin->op.value] == key_use;
+          if (computed->name_setting == analysis::PropertyNameSetting::kNone) {
+            // DEFINEFIELDBYVALUE converts the key at the write. Native syntax
+            // converts it before the RHS. Available RHSs only read snapshots,
+            // and primitive keys cannot call user code. Otherwise the nesting
+            // proof must show that the entire inlined RHS is inert.
+            Require(computed->kind == analysis::OwnWriteKind::kDefineField, Error::kDefinition);
+            check_key_order |= nested && !CoercionPrimitive(graph, key);
+          } else {
+            Require(ComputedFunctionNames(contract) && computed->kind == analysis::OwnWriteKind::kStore &&
+                computed->name_setting == analysis::PropertyNameSetting::kPropertyKey && nested &&
+                std::holds_alternative<analysis::ValueFunctionCreation>(graph.ops[result->op.value].operation), Error::kNameSettingProof);
+            if (nested_key)
+              Require(path.Before(graph.ops[key_origin->op.value], graph.ops[result->op.value]), Error::kDefinition);
+          }
+          if (!nested_key) EarlyValue(graph, plan, allocation, key, path, id, key_use, failure);
         }
         if (nested) Require(path.Before(allocation, graph.ops[result->op.value]), Error::kLateValue);
         else EarlyValue(graph, plan, allocation, operand, path, id, rhs, failure);
@@ -1070,12 +1090,13 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step();
       const bool own = (projected.empty() || !projected[i]) && graph.ops[i].life == analysis::ValueLife::kLive && !path.ReceiverField(graph.ops[i]) &&
-          (IsComputedLiteralDefinition(graph.ops[i].operation) || std::holds_alternative<analysis::ValueCopyProperties>(graph.ops[i].operation) || std::holds_alternative<analysis::ValueOwnWrite>(graph.ops[i].operation) || std::holds_alternative<analysis::ValueIndexedWrite>(graph.ops[i].operation));
+          IsLiteralDefinition(graph.ops[i].operation);
       Require(owners[i].has_value() == own && (!IsStagedLiteral(&plan, {static_cast<std::uint32_t>(i)}) || own), Error::kCoverage);
     }
     VerifyStaged(graph, plan, owners, budget, path, failure);
     const auto initialized_receivers = InitializedReceiverChecks(graph, receiver_guards, budget, evaluation);
-    VerifyNesting(graph, plan, owners, budget, guards, projected, path, evaluation, initialized_receivers, failure, contract, staging);
+    VerifyNesting(graph, plan, owners, budget, guards, projected, path, evaluation,
+        initialized_receivers, failure, contract, staging, check_key_order);
     {
       std::vector<std::optional<std::size_t>> objects;
       budget.Size(objects, graph.values.size());
@@ -1137,7 +1158,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
     std::size_t count = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const auto& op = graph.ops[i];
-      count += (projected.empty() || !projected[i]) && op.life == analysis::ValueLife::kLive && !path.ReceiverField(op) && (IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation));
+      count += (projected.empty() || !projected[i]) && op.life == analysis::ValueLife::kLive && !path.ReceiverField(op) && IsLiteralDefinition(op.operation);
     }
     std::vector<FieldOwner> fields;
     LiteralPlan plan{graph.revision, graph.cfg_revision};
@@ -1147,7 +1168,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step();
       const auto& op = graph.ops[i];
-      if ((!projected.empty() && projected[i]) || op.life != analysis::ValueLife::kLive || path.ReceiverField(op) || !(IsComputedLiteralDefinition(op.operation) || std::holds_alternative<analysis::ValueCopyProperties>(op.operation) || std::holds_alternative<analysis::ValueOwnWrite>(op.operation) || std::holds_alternative<analysis::ValueIndexedWrite>(op.operation))) continue;
+      if ((!projected.empty() && projected[i]) || op.life != analysis::ValueLife::kLive || path.ReceiverField(op) || !IsLiteralDefinition(op.operation)) continue;
       const analysis::OpId id{static_cast<std::uint32_t>(i)};
       fields[next++] = {Allocation(graph, id, path, false, failure), id};
     }
