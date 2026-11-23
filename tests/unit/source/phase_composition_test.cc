@@ -152,12 +152,12 @@ void SelectionScopeDomains() {
   }
 }
 void PredicateAncestry() {
-  enum class Boundary { kBranch, kCycle, kRetained, kEffect, kThrow, kSnapshot };
+  enum class Boundary { kBranch, kPhiArm, kCycle, kRetained, kEffect, kThrow, kSnapshot };
   for (const auto flow : {EvaluationFlow::kNormal, EvaluationFlow::kPhased})
   for (const bool reverse : {false, true}) {
     std::uint64_t previous = 0;
     for (const std::uint32_t count : {200U, 201U, 400U, 800U}) {
-      for (const auto boundary : {Boundary::kBranch, Boundary::kCycle, Boundary::kRetained,
+      for (const auto boundary : {Boundary::kBranch, Boundary::kPhiArm, Boundary::kCycle, Boundary::kRetained,
                                   Boundary::kEffect, Boundary::kThrow, Boundary::kSnapshot}) {
         ValueProgram graph; EvaluationPlan plan;
         graph.ops.resize(count); graph.uses.resize(count); plan.operations.resize(count);
@@ -175,13 +175,20 @@ void PredicateAncestry() {
           plan.operations[index] = {EvaluationKind::kInline, UseId{index}, {}};
         }
         const auto terminal = id(count - 1);
-        if (boundary != Boundary::kCycle) {
+        if (boundary == Boundary::kPhiArm) {
+          graph.values.resize(1);
+          graph.values[0].origin = PhiDefinition{{1}};
+          graph.uses[terminal].owner = ValueId{0};
+          graph.uses[terminal].role = OperandRole::kPhiInput;
+          graph.uses[terminal].incoming = EdgeId{0};
+          plan.operations[terminal] = {EvaluationKind::kPhiInput, UseId{terminal}, {}};
+        } else if (boundary != Boundary::kCycle) {
           graph.ops[terminal].operation = ValueBranch{UnaryOperator::kToBoolean};
           plan.operations[terminal] = {EvaluationKind::kRoot, {}, {}};
         }
         const auto middle = id(count / 2);
         switch (boundary) {
-          case Boundary::kBranch: case Boundary::kCycle: break;
+          case Boundary::kBranch: case Boundary::kPhiArm: case Boundary::kCycle: break;
           case Boundary::kRetained:
             plan.operations[middle] = {EvaluationKind::kRoot, {}, {}};
             graph.ops[middle].operation = ValueCopy{};
@@ -193,42 +200,41 @@ void PredicateAncestry() {
           case Boundary::kSnapshot: plan.operations[middle].kind = EvaluationKind::kPredicateSnapshot; break;
         }
         TreeCheckBudget budget{SemanticBudget{}};
-        const auto roots = IndexPredicateRoots(graph, plan, budget);
+        const auto roots = IndexSelectionRoots(graph, plan, budget);
         for (std::uint32_t i = 0; i < count; ++i) {
-          const bool owned = boundary != Boundary::kCycle &&
+          const bool owned = boundary != Boundary::kCycle && boundary != Boundary::kPhiArm &&
               (boundary == Boundary::kBranch || i > count / 2);
           test::Check(roots[id(i)] == (owned ? std::optional{OpId{terminal}} : std::nullopt));
         }
         TreeCheckBudget candidate_budget{SemanticBudget{}};
-        const auto candidates = IndexPredicateRoots(graph, plan, candidate_budget,
-            PredicateCopies::kRetained, PredicateEffects::kCandidate);
+        const auto candidates = IndexSelectionRoots(graph, plan, candidate_budget,
+            PredicateCopies::kRetained, SelectionRoots::kCandidateExpression);
         for (std::uint32_t i = 0; i < count; ++i) {
           const bool owned = boundary != Boundary::kCycle &&
-              (boundary == Boundary::kBranch || boundary == Boundary::kEffect ||
-               boundary == Boundary::kThrow || i > count / 2);
+              (boundary != Boundary::kRetained || i > count / 2);
           test::Check(candidates[id(i)] == (owned ? std::optional{OpId{terminal}} : std::nullopt));
         }
         TreeCheckBudget candidate_exact{{candidate_budget.Bytes(), candidate_budget.Work()}};
-        test::Check(IndexPredicateRoots(graph, plan, candidate_exact,
-            PredicateCopies::kRetained, PredicateEffects::kCandidate) == candidates);
+        test::Check(IndexSelectionRoots(graph, plan, candidate_exact,
+            PredicateCopies::kRetained, SelectionRoots::kCandidateExpression) == candidates);
         test::Check(candidate_budget.Work() <= budget.Work() * 2);
         TreeCheckBudget transparent_budget{SemanticBudget{}};
-        const auto transparent = IndexPredicateRoots(graph, plan, transparent_budget, PredicateCopies::kTransparent);
+        const auto transparent = IndexSelectionRoots(graph, plan, transparent_budget, PredicateCopies::kTransparent);
         if (boundary == Boundary::kRetained) {
           for (const auto root : transparent) test::Check(root == OpId{terminal});
           graph.uses[middle].next = UseId{static_cast<std::uint32_t>(graph.uses.size())};
           graph.uses.push_back(graph.uses[middle]); graph.uses.back().next.reset();
           TreeCheckBudget multiple_budget{SemanticBudget{}};
-          test::Check(IndexPredicateRoots(graph, plan, multiple_budget, PredicateCopies::kTransparent) == roots);
+          test::Check(IndexSelectionRoots(graph, plan, multiple_budget, PredicateCopies::kTransparent) == roots);
           graph.uses.pop_back(); graph.uses[middle].next.reset();
         } else test::Check(transparent == roots);
         test::Check(budget.ActiveBytes() == roots.capacity() * sizeof(roots.front()));
         TreeCheckBudget exact{{budget.Bytes(), budget.Work()}};
-        test::Check(IndexPredicateRoots(graph, plan, exact) == roots);
+        test::Check(IndexSelectionRoots(graph, plan, exact) == roots);
         for (const bool bytes : {false, true}) {
           TreeCheckBudget short_budget{{budget.Bytes() - (bytes ? 1 : 0), budget.Work() - (bytes ? 0 : 1)}};
           bool refused = false;
-          try { (void)IndexPredicateRoots(graph, plan, short_budget); }
+          try { (void)IndexSelectionRoots(graph, plan, short_budget); }
           catch (TreeStructureError error) {
             refused = error == (bytes ? TreeStructureError::kResourceLimit : TreeStructureError::kWorkLimit);
           }

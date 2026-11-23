@@ -70,6 +70,12 @@ bool Pure(const ValueOp& op) {
   return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
       op.exceptional == ExceptionalCompletion::kImpossible;
 }
+bool SelectionPrefixAvailable(const EvaluationPlan& plan, OpId branch, ConstructionArmDiscovery mode) {
+  // Discovery can propose an expression prefix. Published coverage must
+  // still leave a statement-owned selection in its original control region.
+  return mode == ConstructionArmDiscovery::kCandidates ||
+      plan.operations[branch.value].kind == EvaluationKind::kLogicalValue;
+}
 bool OwnedGuard(const ValueProgram& graph, const EvaluationPlan& evaluation,
     const ModuleEvaluationIndex& modules, std::size_t id) {
   // The common initialization proof discharges the guard, not the cell read.
@@ -291,9 +297,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto& joint=joints[i];
     budget.Step(); value_uses[joint.value.value]={joint.keep,false}; joint_values[joint.value.value]=i;
   }
-  const auto predicate_roots = IndexPredicateRoots(graph, evaluation, budget);
-  const auto candidate_roots = IndexPredicateRoots(graph, evaluation, budget,
-      PredicateCopies::kRetained, PredicateEffects::kCandidate);
+  const auto predicate_roots = IndexSelectionRoots(graph, evaluation, budget);
+  const auto candidate_roots = IndexSelectionRoots(graph, evaluation, budget,
+      PredicateCopies::kRetained, SelectionRoots::kCandidateExpression);
   // The sole branch consumer owns the selected value regardless of whether
   // the condition is a statement or an enclosing expression's predicate.
   // Regional-prefix and consumer proofs retain the original effect order;
@@ -310,9 +316,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (sole.role == OperandRole::kStoredValue &&
         IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *decider) &&
         std::holds_alternative<ValueCopyProperties>(graph.ops[decider->value].operation)) return true;
-    // Original uniquely owned consumer ancestry, not a unary opcode pattern,
-    // establishes the predicate owner. The enclosing domain still proves
-    // effects, availability and execution count before publishing movement.
+    // The same operand ownership can end at a predicate or at the value
+    // produced by an enclosing arm. This proposes the nested selection only.
+    // The enclosing domain still proves its original effects and edges.
     return candidate_roots[decider->value].has_value();
   };
   const auto retained = [&](std::optional<WorkBlockId> block, const ValueOperand& input) {
@@ -544,7 +550,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         // order, single evaluation and the assignment's surviving reads.
         while(following && control.nodes[following->value].arms) {
           budget.Step();const auto& bridge=control.nodes[following->value];
-          if(!selected[following->value] || !current->complete_phi || current->parent || current->prefix_parent) return {};
+          if (!selected[following->value] || !current->complete_phi || current->parent || current->prefix_parent ||
+              !SelectionPrefixAvailable(evaluation, current->branch, construction_mode)) return {};
           const auto next=*selected[following->value];const auto& later=result[next];
           const auto& header=graph.blocks[bridge.block.value];
           const auto predicate_contains = [&](OpId id) {
@@ -587,17 +594,20 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           if (placement.kind == EvaluationKind::kInline ||
               placement.kind == EvaluationKind::kPredicateSnapshot ||
               OwnedGuard(graph, evaluation, modules, id)) continue;
-          // An exclusive original argument occurrence supplies a deferred
-          // operand owner across this child selection. This is a proposal:
-          // Domain must cover its original effect/throw interval in both
-          // directions before publishing movement. Unowned header statements
-          // and literal construction groups retain their separate contracts.
+          // A saved operand may precede this selection, including the member
+          // read of a call whose argument is selected here. Preserve its exact
+          // occurrence. Domain still proves the full evaluation interval
+          // before any operation can move into the enclosing expression.
           const auto* use = op.result && !value_uses[op.result->value].multiple &&
               value_uses[op.result->value].use ?
               &graph.uses[value_uses[op.result->value].use->value] : nullptr;
           if (placement.kind != EvaluationKind::kRoot ||
               placement.temporary != TemporaryReason::kCrossRegionValue ||
-              !use || !references.Contains(*use)) return {};
+              !use) return {};
+          if (references.Contains(*use)) continue;
+          const auto* consumer = std::get_if<OpId>(&use->owner);
+          if (!consumer || use->role != OperandRole::kCallee ||
+              MemberProperty(graph, evaluation, *consumer) != OpId{id}) return {};
         }
         if (!following) return Path{node.block, region.join, {}, child, false, original_entry,prefixes};
         // Distinct joins remain distinct in the CFG/SSA. Only an exclusively
@@ -613,6 +623,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           budget.Step(); const auto& op = graph.ops[tail.first_op.value + i];
           if (op.life == ValueLife::kLive && (!std::holds_alternative<ValueJump>(op.operation) || !Pure(op))) suffix = true;
         }
+        if (suffix && !SelectionPrefixAvailable(evaluation, region.branch, construction_mode)) return {};
         return Path{bridge.block, graph.edges[tail.first_edge.value].target, tail.first_edge, child, suffix, original_entry,prefixes};
       }
       if (block.edge_count != 1) return {};
@@ -673,6 +684,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             if (!part.next || !selected[next.value]) { decision_closed = false; break; }
             const auto& prefix = result[*selected[next.value]];
             if (!prefix.complete_phi || prefix.parent || prefix.prefix_parent ||
+                !SelectionPrefixAvailable(evaluation, prefix.branch, construction_mode) ||
                 prefix.join != control.nodes[part.next->value].block) { decision_closed = false; break; }
             for (std::uint32_t j = 0; j < source.op_count; ++j) {
               budget.Step(); const auto id = source.first_op.value + j; const auto& operation = graph.ops[id];
@@ -745,7 +757,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (!taken->block || !other->block) {
       // A bare arm has no block for a retained assignment statement. Admit it
       // only where one expression owns the selected value's single use: an
-      // unmet member Reference's argument, or the condition it decides.
+      // member argument, a predicate, or the result of an enclosing arm.
       if ((joint_values.empty() || !joint_values[merged.value]) && !expression_owned(merged)) continue;
     }
     const auto yes = (node.decision || positive) ? *taken : *other, no = (node.decision || positive) ? *other : *taken;
@@ -978,11 +990,7 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
         const auto& child = conditional[*selected[branch->value]];
         if (!child.complete_phi || child.parent || child.prefix_parent ||
             child.join != control.nodes[node.next->value].block) { closed = false; break; }
-        if (constructions == ConstructionArmDiscovery::kPublished &&
-            evaluation.operations[branch->value].kind != EvaluationKind::kLogicalValue) {
-          // This arm may contain a separate selection statement. Until its
-          // value is owned by the expression forest, it cannot be consumed by
-          // this logical expression. Ordinary control retains its evaluation.
+        if (!SelectionPrefixAvailable(evaluation, *branch, constructions)) {
           closed = false;
           break;
         }

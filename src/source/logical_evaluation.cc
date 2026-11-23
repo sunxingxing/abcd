@@ -18,8 +18,8 @@
 #include "../analysis/value_flow.h"
 
 namespace abcd::source {
-std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget, PredicateCopies copies, PredicateEffects effects) {
+std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget, PredicateCopies copies, SelectionRoots view) {
   using namespace analysis;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<std::optional<OpId>> roots;
@@ -38,7 +38,7 @@ std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::V
         budget.Step(); state[at.value] = Visit::kActive; path[count++] = at;
         const auto original = BeforeLogicalFusion(graph, plan, at.value);
         const auto& op = graph.ops[at.value];
-        if (effects == PredicateEffects::kPure &&
+        if (view == SelectionRoots::kPurePredicate &&
             (op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
              op.exceptional != ExceptionalCompletion::kImpossible)) break;
         std::optional<OpId> owner;
@@ -59,7 +59,7 @@ std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::V
           const auto& placement = plan.operations[at.value];
           // Follow the assignment occurrence in the candidate expression.
           // Other snapshot uses read its binding and own no evaluation event.
-          const auto consumer = effects == PredicateEffects::kCandidate && placement.kind == EvaluationKind::kPredicateSnapshot
+          const auto consumer = view == SelectionRoots::kCandidateExpression && placement.kind == EvaluationKind::kPredicateSnapshot
               ? placement.consumer : original.kind == EvaluationKind::kInline ? original.consumer : std::nullopt;
           if (consumer && consumer->value < graph.uses.size())
             if (const auto* reader = std::get_if<OpId>(&graph.uses[consumer->value].owner)) owner = *reader;
@@ -67,8 +67,10 @@ std::vector<std::optional<analysis::OpId>> IndexPredicateRoots(const analysis::V
         if (!owner) break;
         at = *owner;
       }
+      const bool boundary = std::holds_alternative<ValueBranch>(graph.ops[at.value].operation) ||
+          (view == SelectionRoots::kCandidateExpression && plan.operations[at.value].kind == EvaluationKind::kPhiInput);
       const auto root = state[at.value] == Visit::kDone ? roots[at.value] :
-          std::holds_alternative<ValueBranch>(graph.ops[at.value].operation) ? std::optional{at} : std::nullopt;
+          boundary ? std::optional{at} : std::nullopt;
       while (count) {
         budget.Step(); const auto id = path[--count]; roots[id.value] = root; state[id.value] = Visit::kDone;
       }
