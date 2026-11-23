@@ -1380,10 +1380,15 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
     // VerifyPhasedValueFlow's imported ABI has its invocation at block zero.
     // Arbitrarily numbered explicit proposals supply their entry separately.
     constexpr analysis::WorkBlockId kImportedEntry{};
-    const auto stages = BuildExceptionResultStages(graph, plan, kImportedEntry, checked);
-    const auto proposal = PlanResultSavedExpressions(graph, plan, stages, checked);
-    if (!proposal.roots.empty()) {
-      ApplyResultSavedExpressions(graph, plan, stages, proposal, checked);
+    {
+      const auto stages = BuildExceptionResultStages(graph, plan, kImportedEntry, checked);
+      const auto proposal = PlanResultSavedExpressions(graph, plan, stages, checked);
+      if (!proposal.roots.empty()) ApplyResultSavedExpressions(graph, plan, stages, proposal, checked);
+    }
+    if (plan.result_saved) {
+      // The published plan retains only its checked schedule. The proposal
+      // and its proof scratch have gone out of scope before full replay.
+      checked.Release(checked.ActiveBytes() - (plan.allocated_bytes - base_bytes));
       const auto verified = VerifyPhasedEvaluationPlan(graph, plan, checked.Remaining(), for_of, exception_regions);
       if (const auto* failure = std::get_if<EvaluationFailure>(&verified)) throw *failure;
       checked.Step(std::get<std::uint64_t>(verified));
@@ -1518,9 +1523,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       {}, {}, cell_coverage, receiver_uses, exception_regions);
   if (auto* plan = std::get_if<EvaluationPlan>(&staged)) {
     plan->work = budget.work - remaining.work + plan->work * 2;
-    const auto bytes = budget.bytes - prior->allocated_bytes;
     *prior = EvaluationPlan{};  // Release the previous arena.
-    auto current = FinishResultSavedEvaluation(graph, std::move(*plan), {bytes, budget.work}, for_of, exception_regions);
+    auto current = FinishResultSavedEvaluation(graph, std::move(*plan), budget, for_of, exception_regions);
     auto* existing = std::get_if<EvaluationPlan>(&current);
     if (!existing) return current;
 

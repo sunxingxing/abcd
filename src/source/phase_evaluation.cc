@@ -283,10 +283,15 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
     TreeCheckBudget selected_budget(allowance);
     if (!plan.phase_children.empty() || !plan.phase_selections.empty() || !plan.phase_transports.empty() || !plan.phase_prefixes.empty() || !plan.phase_references.empty() || !plan.logical_values.empty() || !plan.phase_compositions.empty())
       VerifyPhaseSelectionOperands(graph, plan, selected_budget);
+    selected_budget.Release(selected_budget.ActiveBytes());
     VerifyLiteralFieldForests(graph, plan, selected_budget);
+    selected_budget.Release(selected_budget.ActiveBytes());
     // Composed trees are proved whole by their own ordered-event equations;
     // ordinary corridor coordinates are never mixed into the same equation.
     const auto composed = VerifyPhaseCompositions(graph, plan, selected_budget);
+    // Only coverage survives composition replay. Charge sequential proof
+    // peaks separately while keeping the mask live for the corridor check.
+    selected_budget.Release(selected_budget.ActiveBytes() - composed.capacity() * sizeof(composed.front()));
     const auto in_composition = [&](std::size_t op) { return !composed.empty() && composed[op]; };
     PhaseBudget budget(selected_budget.Remaining());
     PhaseCorridors corridors(graph, plan, budget);
@@ -364,7 +369,9 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
         Require(catches.SameCatch(id, roots[i]), Error::kOrder);
     }
     const auto cost = budget.Cost();
-    return PhaseEvaluationCost{selected_budget.Bytes() + cost.bytes, selected_budget.Work() + cost.work};
+    return PhaseEvaluationCost{
+        std::max(selected_budget.Bytes(), selected_budget.ActiveBytes() + cost.bytes),
+        selected_budget.Work() + cost.work};
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
   } catch (LiteralEventError) {

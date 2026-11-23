@@ -19055,3 +19055,33 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `baseline-source/test.log`、`reuse-probes-final.log`、`reuse-oracle.log`、
   `async-read-baseline-test.log`、`next.decoded.txt` 和 `composition-trace.log`。
   整包和设备验收待完成。
+
+## 分相调用之前的已保存值与异常暂存（2026-11-24，Codex）
+
+- 第 5,267 条 `AdMisc`（8068514）中，`downgradeLottieToPic`（8070464）
+  的条件输入来自 PC 379 的 `pop()`。当 PC 410 的成员读取并入 PC 532
+  的调用时，条件重放曾把原本先于两者执行的 `pop()` 误选为前缀。求值
+  顺序索引现在保留外层组合中各操作的原执行事件，条件仍通过原绑定读值。
+- PC 389、399、410、488、497、520 和 532 的异常边共享同一派发和暂存
+  值。方法后部独立的 `StringUtil` 读取与 guard 使用同一值的两份寄存器
+  复制。独立模块读取保留原保存点，仍由模块异常复制校验验证两处值的等价。
+- 分相验证中，顺序执行的临时证明复用空闲内存额度。结果暂存方案提交后，
+  完整重放只计仍保留的方案数据。同一方法已通过 PC 532 的成员组合和两处
+  结果暂存的重放。随后 PC 1576 的 `StringUtil.isEmpty` 调用仍缺引用
+  证明。尝试复制等价方案时，整份迭代器证明的复验收到 1,129,820 字节
+  剩余额度，返回内存拒绝。该记录仍未完整输出。
+- 新增循环体内成员调用源码对照。API 12 beta3 / 18、O0/O2、普通及 lazy
+  模块绑定共 8 组编译配置和 192 次 Node 对照，验证副作用顺序、原接收者、
+  两次迭代、null/undefined 分支、转换异常和 catch 可见状态。Node 对照
+  使用已初始化的模块绑定。22 项定向 CTest 中 20 项通过，
+  `phase_reference_test` 和 `phased_decision_prefix_test` 在当前与原提交
+  均于相同行失败。
+- 复扫前 5,400 条，得到 5,385 完整、9 仅结构、6 拒绝。16,155 份既有
+  源码和位置表中 16,154 份逐字节一致。第 2,519 条 `ChatMsg251Item` 的
+  `initConfig` 只改变了 9 个合成局部名称；双射替换后源码逐字节相同，
+  两份位置表一致，当前源码通过 Node 语法检查。最大单进程分段 RSS 为
+  238,501,888 字节。整包和设备验收待完成。
+- 证据见 `build/review/admisc-reference.5eDJUA/` 中的 `prefix-trace.log`、
+  `catch3.log`、`candidate7.log`、`verifier8.log`、`ctest-candidate7.log`、
+  `phase-reference-baseline.log`、`phased-decision-baseline.log` 和
+  `prefix-candidate7/comparison.json`。

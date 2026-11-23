@@ -224,20 +224,38 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     anchors[i] = anchors[branch.value] = ExecutionAnchor::kRequired;
   }
   if (!count) return result;
+  std::vector<OpId> effect_roots;
+  if (!plan.phase_compositions.empty() || (discharge_cell_guards && plan.cells)) {
+    budget.Array(effect_roots, roots.size()); budget.Step(roots.size());
+    std::copy(roots.begin(), roots.end(), effect_roots.begin());
+  }
+  if (!plan.phase_compositions.empty()) {
+    std::vector<std::uint8_t> intervals;
+    budget.Array(intervals, roots.size());
+    for (const auto root : plan.phase_compositions) {
+      budget.Step(); Require(root.value < roots.size()); intervals[root.value] = 1;
+    }
+    // A composed expression owns the effects of its operands at their
+    // original occurrences. A foreign interval must still separate an
+    // earlier retained value from a later test, even when its final root
+    // is after that test. Contract only trees owned by the predicate here.
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+      budget.Step(); const auto root = roots[i];
+      if (intervals[root.value] && anchors[root.value] != ExecutionAnchor::kRequired)
+        effect_roots[i] = OpId{static_cast<std::uint32_t>(i)};
+    }
+  }
   // A discharged lexical guard is not a separate source effect. Contract it
   // with the proven load for the expanded selection interval; the original
   // graph and its exception/cell verifier still retain the guard occurrence.
-  std::vector<OpId> effect_roots;
   if (discharge_cell_guards && plan.cells) {
-    budget.Array(effect_roots, roots.size()); budget.Step(roots.size());
-    std::copy(roots.begin(), roots.end(), effect_roots.begin());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId guard{static_cast<std::uint32_t>(i)};
       if (plan.operations[i].kind != EvaluationKind::kCellGuard) continue;
       const auto input = InitializedCellGuardInput(graph, *plan.cells, guard);
       if (input) {
         const auto& load = std::get<OpResult>(graph.values[input->value].origin);
-        effect_roots[i] = roots[load.op.value];
+        effect_roots[i] = effect_roots[load.op.value];
       }
     }
   }
