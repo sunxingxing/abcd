@@ -5842,3 +5842,19 @@ successful object result. The exit must cross the verified close boundary.
 Its normalized writes and destination must agree with the transfer's other
 outcomes, and the independent recovery still checks close activation and
 exception priority. Multiple outcomes may name the same original edge.
+
+## Checked lexical reads in call prefixes (2026-11-24)
+
+The verified load and TDZ guard represent one lexical read. A call's
+selection prefix can own that read when its original interval visits both
+members, the guard has the call's dispatch, and neither member has a local
+stage requiring its own source boundary. The producer remains the binding
+read. Its guard supplies the abrupt-completion site. The prefix uses the
+same corridor and exception checks as other captured operand effects.
+
+Both operations keep their original correspondence. Statement and decision
+emission defer to the expression owner, while tree replay checks the
+original scopes for both operations against their shared source expression.
+The corpus test exercises a captured TDZ failure and a parameter getter
+that replaces the saved callee. These paths require the original
+member-reference order and receiver even when the optional operand is absent.

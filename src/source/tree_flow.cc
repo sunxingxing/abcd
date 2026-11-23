@@ -1823,11 +1823,19 @@ class FlowCheck {
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step();
       const auto kind = evaluation_.operations[i].kind;
+      const bool phase_prefix = i < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[i];
       if ((kind == EvaluationKind::kPhiInput || kind == EvaluationKind::kInline ||
-          ((!original_prefixes_.empty() && original_prefixes_[i]) ||
-           (i < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[i]))) && OrderedEvaluation(graph_.ops[i])) {
-        Require(flow_.expressions[i].has_value(), Error::kPlacement);
-        check({static_cast<std::uint32_t>(i)}, *flow_.expressions[i]);
+          (!original_prefixes_.empty() && original_prefixes_[i]) || phase_prefix) &&
+          OrderedEvaluation(graph_.ops[i])) {
+        const analysis::OpId id{static_cast<std::uint32_t>(i)};
+        const auto expression = flow_.expressions[i];
+        Require(expression.has_value(), Error::kPlacement);
+        check(id, *expression);
+        if (phase_prefix && GuardedInput(evaluation_, id)) {
+          const auto guard = EvaluationThrowSite(evaluation_, id);
+          Require(flow_.expressions[guard.value] == expression, Error::kPlacement);
+          check(guard, *expression);
+        }
       }
     }
     if (!evaluation_.literals) return;
@@ -2288,7 +2296,8 @@ class FlowCheck {
               (evaluation_.operations[id.value].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[id.value].kind == EvaluationKind::kMemberProjection) ||
               evaluation_.operations[id.value].kind == EvaluationKind::kModuleGuard || GuardedInput(evaluation_, id) ||
               (evaluation_.operations[id.value].kind == EvaluationKind::kGuardedCellRead &&
-               CheckedReadPlacement(evaluation_, *GuardedPeer(evaluation_, id)) != CheckedReadOwner::kRoot)) continue;
+               (CheckedReadPlacement(evaluation_, *GuardedPeer(evaluation_, id)) != CheckedReadOwner::kRoot ||
+                OwnedExpressionPrefix(*GuardedPeer(evaluation_, id))))) continue;
           const auto& placement = tree_.operations[*placements_[id.value]].node;
           if (evaluation_.operations[id.value].kind == EvaluationKind::kConcurrentNotification || IsReceiverGuard(tree_, id) || evaluation_.operations[id.value].kind == EvaluationKind::kCellGuard || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
               std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
