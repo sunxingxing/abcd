@@ -1181,6 +1181,9 @@ if(BUILD_TESTING)
     add_test(NAME for_of_multiple_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_multiple.mjs"
       $<TARGET_FILE:abc_structure> "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple")
+    add_test(NAME for_of_nested_key_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_nested_key.mjs"
+      $<TARGET_FILE:abc_structure> "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_nested_key")
   endif()
   add_test(NAME for_of_user_try_member_draft_test COMMAND for_of_draft_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/member.abc" 425)

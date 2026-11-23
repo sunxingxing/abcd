@@ -32,6 +32,151 @@ struct Count {std::uint8_t bits=0;};
 constexpr std::uint8_t kUnadvanced=1, kAdvanced=2, kValueRead=4;
 // Resource admission for sparse query pairs, not a semantic selection limit.
 constexpr std::size_t kSparseQueriesPerNode=8;
+class PhasePredecessors {
+ public:
+  PhasePredecessors(const ValueProgram& graph, Quota& quota)
+      : offsets_(graph.blocks.size() + 1, 0, &quota.memory),
+        edges_(graph.edges.size(), {}, &quota.memory) {
+    for (const auto& edge : graph.edges) {
+      quota.Step();
+      ++offsets_[edge.target.value + 1];
+    }
+    for (std::size_t i = 1; i < offsets_.size(); ++i) {
+      quota.Step();
+      offsets_[i] += offsets_[i - 1];
+    }
+    auto cursor = std::pmr::vector<std::uint32_t>(offsets_, &quota.memory);
+    quota.Step(cursor.size());
+    for (std::uint32_t i = 0; i < graph.edges.size(); ++i) {
+      quota.Step();
+      edges_[cursor[graph.edges[i].target.value]++] = EdgeId{i};
+    }
+  }
+  std::span<const EdgeId> Into(WorkBlockId block) const {
+    const auto begin = offsets_[block.value];
+    return std::span{edges_}.subspan(begin, offsets_[block.value + 1] - begin);
+  }
+
+ private:
+  std::pmr::vector<std::uint32_t> offsets_;
+  std::pmr::vector<EdgeId> edges_;
+};
+
+// Projection removes sealed close code and transparent forwarding handlers.
+// Their scalar transport inherits the iterator state on original incoming
+// edges. A different iterator's close cannot establish that state itself.
+class IterationKeyPhases {
+ public:
+  IterationKeyPhases(const ValueProgram& graph, const PhasePredecessors& predecessors,
+      std::span<const std::optional<ControlNodeId>> phase,
+      std::span<const std::optional<ControlNodeId>> raw,
+      const std::pmr::map<Query, Count>& counts,
+      const VerifiedProtocolRegionOwnership& ownership, Quota& quota)
+      : graph_(graph), predecessors_(predecessors), phase_(phase), counts_(counts), quota_(quota),
+        forwarding_(ownership.Forwarding()),
+        close_members_(&quota.memory), proven_(&quota.memory),
+        pending_(&quota.memory), invalid_(&quota.memory) {
+    for (const auto& close : ownership.Summary().regions) for (const auto& member : close.members) {
+      quota_.Step();
+      if (!raw[member.node.value]) close_members_.emplace(member.node.value, close.protocol.value);
+    }
+  }
+
+  bool TransportOnly(OpId id) const {
+    return InsideClose(graph_.ops[id.value].block) ||
+        (!forwarding_.operations.empty() && forwarding_.operations[id.value]);
+  }
+
+  bool AfterKey(IteratorProtocolId protocol, WorkBlockId block) {
+    if (const auto known = Boundary(protocol, block)) return *known;
+    if (const auto found = proven_.find({protocol.value, block.value}); found != proven_.end())
+      return found->second == State::kCurrent;
+    pending_.clear();
+    invalid_.clear();
+    Discover(protocol, block);
+    for (std::size_t i = 0; i < pending_.size(); ++i) {
+      const auto node = pending_[i];
+      bool incoming = false;
+      for (const auto edge : predecessors_.Into(node)) {
+        quota_.Step();
+        const auto from = graph_.edges[edge.value].source;
+        if (graph_.phases[from.value].reachability == PhaseReachability::kUnreachable) continue;
+        incoming = true;
+        if (const auto value = Boundary(protocol, from)) {
+          if (!*value) Invalidate(protocol, node);
+          continue;
+        }
+        const auto found = proven_.find({protocol.value, from.value});
+        if (found == proven_.end()) Discover(protocol, from);
+        else if (found->second == State::kInvalid) Invalidate(protocol, node);
+      }
+      if (!incoming) Invalidate(protocol, node);
+    }
+    // Propagate bad ingress through the discovered slice, including cycles.
+    // Every (protocol, phase) and original edge is visited at most once in
+    // each direction across all queries. Exhaustion cannot certify a subset.
+    for (std::size_t i = 0; i < invalid_.size(); ++i) {
+      const auto& source = graph_.blocks[invalid_[i].value];
+      for (std::uint32_t e = 0; e < source.edge_count; ++e) {
+        quota_.Step();
+        Invalidate(protocol, graph_.edges[source.first_edge.value + e].target);
+      }
+    }
+    for (const auto node : pending_) {
+      quota_.Step();
+      auto& state = proven_.at({protocol.value, node.value});
+      if (state == State::kPending) state = State::kCurrent;
+    }
+    return proven_.at({protocol.value, block.value}) == State::kCurrent;
+  }
+
+ private:
+  enum class State : std::uint8_t { kPending, kInvalid, kCurrent };
+
+  bool InsideClose(WorkBlockId block) const {
+    const auto node = graph_.phases[block.value].input.value;
+    const auto owner = close_members_.lower_bound({node, 0});
+    return owner != close_members_.end() && owner->first == node;
+  }
+
+  std::optional<bool> Boundary(IteratorProtocolId protocol, WorkBlockId block) const {
+    if (const auto where = phase_[block.value]) {
+      const auto state = counts_.find({protocol.value, where->value});
+      return state != counts_.end() && state->second.bits == kValueRead;
+    }
+    // The original owner is already certified to enter its close after its
+    // key read. Other owners must inherit the fact from their physical edges.
+    if (close_members_.contains({graph_.phases[block.value].input.value, protocol.value})) return true;
+    if (!InsideClose(block) && (forwarding_.blocks.empty() || !forwarding_.blocks[block.value])) return false;
+    return std::nullopt;
+  }
+
+  void Discover(IteratorProtocolId protocol, WorkBlockId node) {
+    quota_.Step();
+    quota_.Require(proven_.size() / kSparseQueriesPerNode < graph_.blocks.size(),
+        ForOfIterationError::kResourceLimit);
+    proven_.emplace(Query{protocol.value, node.value}, State::kPending);
+    pending_.push_back(node);
+  }
+
+  void Invalidate(IteratorProtocolId protocol, WorkBlockId node) {
+    const auto found = proven_.find({protocol.value, node.value});
+    if (found == proven_.end() || found->second != State::kPending) return;
+    found->second = State::kInvalid;
+    invalid_.push_back(node);
+  }
+
+  const ValueProgram& graph_;
+  const PhasePredecessors& predecessors_;
+  std::span<const std::optional<ControlNodeId>> phase_;
+  const std::pmr::map<Query, Count>& counts_;
+  Quota& quota_;
+  const ProtocolForwarding& forwarding_;
+  std::pmr::set<Query> close_members_;
+  std::pmr::map<Query, State> proven_;
+  std::pmr::vector<WorkBlockId> pending_, invalid_;
+};
+
 WorkBlockId ResultCommit(const ValueProgram& g,OpId operation,Quota& q) {
   const auto& op=g.ops[operation.value];
   q.Require(op.result.has_value(),ForOfIterationError::kIdentity);
@@ -46,14 +191,9 @@ WorkBlockId ResultCommit(const ValueProgram& g,OpId operation,Quota& q) {
 // Crossing a fresh acquisition while carrying an older definition refuses;
 // a matching canonical SCC alone cannot establish the activation epoch.
 void GroundReferences(const ValueProgram& g,const ForOfIdentityIndex& identity,const CloseCompletionSummary& summary,
-    std::span<const std::optional<ControlNodeId>> phase,Quota& q,bool reverse,std::vector<ForOfReference>& references) {
-  std::pmr::vector<std::uint32_t> offsets(g.blocks.size()+1,0,&q.memory);
-  std::pmr::vector<EdgeId> predecessors(g.edges.size(),{},&q.memory);
+    const PhasePredecessors& predecessors, std::span<const std::optional<ControlNodeId>> phase,
+    Quota& q,bool reverse,std::vector<ForOfReference>& references) {
   std::pmr::vector<std::optional<UseId>> phi_first(g.values.size(),{},&q.memory), phi_next(g.uses.size(),{},&q.memory);
-  for(const auto& e:g.edges){q.Step();++offsets[e.target.value+1];}
-  for(std::size_t n=1;n<offsets.size();++n){q.Step();offsets[n]+=offsets[n-1];}
-  auto cursor=std::pmr::vector<std::uint32_t>(offsets,&q.memory);
-  for(std::uint32_t e=0;e<g.edges.size();++e){q.Step();predecessors[cursor[g.edges[e].target.value]++]={e};}
   for(std::uint32_t u=0;u<g.uses.size();++u){q.Step();const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;if(const auto* phi=std::get_if<ValueId>(&use.owner)){phi_next[u]=phi_first[phi->value];phi_first[phi->value]=UseId{u};}}
   using State=std::tuple<std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t>;
   std::pmr::set<State> seen(&q.memory);std::pmr::deque<State> worklist(&q.memory);
@@ -152,7 +292,7 @@ void GroundReferences(const ValueProgram& g,const ForOfIdentityIndex& identity,c
           q.Require(incoming,ForOfIterationError::kIdentity);continue;
         }
         bool incoming=false;
-        for(auto n=offsets[node.value];n<offsets[node.value+1];++n){charge();const auto from=g.edges[predecessors[n].value].source;if(g.phases[from.value].reachability==PhaseReachability::kUnreachable)continue;incoming=true;offer({seed->value,root.value,current.value,from.value});}
+        for(const auto edge:predecessors.Into(node)){charge();const auto from=g.edges[edge.value].source;if(g.phases[from.value].reachability==PhaseReachability::kUnreachable)continue;incoming=true;offer({seed->value,root.value,current.value,from.value});}
         q.Require(incoming,ForOfIterationError::kIdentity);
       }
       q.Require(grounded && (!mixed || references.size()!=extra_begin),ForOfIterationError::kIdentity);
@@ -410,7 +550,8 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
         }
       }
     }
-    GroundReferences(g,identity,owner.Summary(),phase,q,reverse,out.references);
+    const PhasePredecessors predecessors(g, q);
+    GroundReferences(g,identity,owner.Summary(),predecessors,phase,q,reverse,out.references);
     // Every ordinary protected body node must be reached AFTER this iteration's
     // value read. The body itself is never made a protocol-owned member.
     for(const auto& key:body_nodes) {
@@ -431,21 +572,7 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     std::pmr::vector<std::optional<IteratorProtocolId>> current(g.values.size(),{},&q.memory);
     std::pmr::vector<std::uint32_t> incoming(g.values.size(),0,&q.memory),known(g.values.size(),0,&q.memory);
     std::pmr::deque<ValueId> current_queue(&q.memory);
-    std::pmr::set<Query> private_phases(&q.memory);
-    for(const auto& close:owner.Summary().regions)for(const auto& member:close.members) {
-      q.Step();
-      if(!raw[member.node.value])private_phases.insert({close.protocol.value,member.node.value});
-    }
-    const auto after_key=[&](IteratorProtocolId protocol,WorkBlockId block) {
-      if(const auto where=phase[block.value]) {
-        const auto state=counts.find({protocol.value,where->value});
-        return state!=counts.end() && state->second.bits==kValueRead;
-      }
-      // The independently checked close starts after the current key read.
-      // Pure copies and physical phis inside it can restore that value on a
-      // retained catch edge. They never create a source binding commit.
-      return private_phases.contains({protocol.value,g.phases[block.value].input.value});
-    };
+    IterationKeyPhases key_phases(g, predecessors, phase, raw, counts, owner, q);
     for(const auto& use:g.uses){q.Step();if(use.life==ValueLife::kLive)if(const auto* phi=std::get_if<ValueId>(&use.owner))++incoming[phi->value];}
     const auto current_mark=[&](ValueId value,IteratorProtocolId protocol){q.Step();if(current[value.value]){q.Require(current[value.value]==protocol,ForOfIterationError::kIdentity);return;}current[value.value]=protocol;current_queue.push_back(value);};
     for(const auto& l:identity.loops){q.Step();q.Require(g.ops[l.value.value].result.has_value());current_mark(*g.ops[l.value.value].result,l.protocol);}
@@ -455,12 +582,12 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
         if(const auto* phi=std::get_if<ValueId>(&use.owner)){
           if(keys[canonical[phi->value].value]!=protocol)continue;
           const auto* origin=std::get_if<PhiDefinition>(&g.values[phi->value].origin);q.Require(origin);
-          if(!after_key(protocol,origin->block))continue;
+          if(!key_phases.AfterKey(protocol,origin->block))continue;
           if(++known[phi->value]==incoming[phi->value])current_mark(*phi,protocol);
         }else{
           const auto o=std::get<OpId>(use.owner);const auto& op=g.ops[o.value];
           if(!std::holds_alternative<ValueCopy>(op.operation) || !op.result || op.use_count!=1)continue;
-          if(after_key(protocol,op.block))current_mark(*op.result,protocol);
+          if(key_phases.AfterKey(protocol,op.block))current_mark(*op.result,protocol);
         }
       }
     }
@@ -470,6 +597,10 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
       q.witness={ForOfIterationError::kBinding,*p,OpId{o},{},{},op.result};
       const auto where=phase[op.block.value];
       if(!where && identity.operations[o] && identity.operations[o]->role==ForOfRole::kClose)continue;
+      // Projected-away scalar transport can feed an original phi edge. The
+      // copy has no native binding of its own.
+      if (!where && current[op.result->value] == p && key_phases.TransportOnly(OpId{o}) &&
+          std::holds_alternative<ValueCopy>(op.operation)) continue;
       q.Require(where.has_value(),ForOfIterationError::kBinding);
       const auto state=counts.find({p->value,where->value});
       // Post-loop copies are ordinary live-out uses, not per-iteration binding
@@ -533,7 +664,8 @@ std::variant<std::vector<ForOfReference>,ForOfIterationFailure> ProveOriginalFor
     q.Require(g.revision==identity.revision && g.cfg_revision==identity.cfg_revision &&
         g.revision==summary.revision && g.cfg_revision==summary.cfg_revision,ForOfIterationError::kIdentity);
     std::vector<ForOfReference> references;
-    GroundReferences(g,identity,summary,{},q,false,references);
+    const PhasePredecessors predecessors(g, q);
+    GroundReferences(g,identity,summary,predecessors,{},q,false,references);
     return references;
   } catch(const ForOfIterationFailure& f){return f;}
     catch(const std::bad_alloc&){return ForOfIterationFailure{ForOfIterationError::kResourceLimit};}
