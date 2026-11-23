@@ -538,18 +538,19 @@ class Derivation {
   void FindMixedAdvances() {
     struct Origins {
       std::optional<IteratorProtocolId> protocol;
-      bool next=false,close=false,conflicting=false;
+      bool next=false,close=false,conflicting=false,unproved=false;
       bool operator==(const Origins&) const = default;
     };
     std::pmr::vector<Origins> origins(g_.values.size(),{},&q_.memory);
     std::pmr::vector<std::optional<IteratorProtocolId>> iterators(g_.values.size(),{},&q_.memory);
+    std::pmr::vector<std::optional<IteratorProtocolId>> protected_reads(g_.ops.size(),{},&q_.memory);
     std::pmr::vector<ValueId> pending(&q_.memory);
-    q_.Step(g_.values.size()*2);
+    q_.Step(g_.values.size()*2+g_.ops.size());
     const auto offer=[&](ValueId value,Origins incoming) {
       auto& fact=origins[value.value];
       if(fact.conflicting)return;
       if(incoming.conflicting || (fact.protocol && fact.protocol!=incoming.protocol))incoming={.conflicting=true};
-      else {incoming.next|=fact.next;incoming.close|=fact.close;}
+      else {incoming.next|=fact.next;incoming.close|=fact.close;incoming.unproved|=fact.unproved;}
       if(fact!=incoming){fact=incoming;pending.push_back(value);}
     };
     for(const auto& protocol:scan_.candidates) {
@@ -557,6 +558,11 @@ class Derivation {
       if(protocol_advance_[protocol.id.value] || !protocol.next)continue;
       iterators[protocol.iterator.value]=protocol.id;
       offer(*g_.ops[protocol.next->value].result,{protocol.id,true,false});
+    }
+    for(const auto& region:scan_.regions) {
+      q_.Step();
+      if(region.role==IteratorRegionRole::kReturnProtection)
+        protected_reads[region.read.operation.value]=region.protocol;
     }
     for(const auto& named:keys_.uses) {
       q_.Step();
@@ -567,26 +573,48 @@ class Derivation {
         q_.Step();const auto& use=g_.uses[read.first_use.value+i];
         const auto* base=std::get_if<ValueId>(&use.operand);
         if(use.role==OperandRole::kBase && base)
-          if(const auto protocol=iterators[Canonical({base->value}).value])offer(*read.result,{protocol,false,true});
+          if(const auto protocol=iterators[Canonical({base->value}).value])
+            offer(*read.result,{.protocol=protocol,.close=true,
+                .unproved=protected_reads[named.operation.value]!=protocol});
       }
     }
+    const auto transport=[&](const OperandUse& use)->std::optional<ValueId> {
+      if(use.life!=ValueLife::kLive)return {};
+      if(const auto* join=std::get_if<ValueId>(&use.owner))
+        return use.role==OperandRole::kPhiInput?std::optional{*join}:std::nullopt;
+      const auto& op=g_.ops[std::get<OpId>(use.owner).value];
+      if(use.role==OperandRole::kInput && std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op))
+        return op.result;
+      return {};
+    };
     // Each value grows from one origin to both or to conflicting owners.
     // A shared copy/phi suffix is visited a bounded number of times for the
     // entire method. Another iterator's result cannot certify this receiver.
-    for(std::size_t i=0;i<pending.size();++i) {
-      q_.Step();const auto value=pending[i];const auto fact=origins[value.value];
-      for(auto u=g_.values[value.value].first_use;u;u=g_.uses[u->value].next) {
-        q_.Step();const auto& use=g_.uses[u->value];
-        if(use.life!=ValueLife::kLive)continue;
-        if(const auto* join=std::get_if<ValueId>(&use.owner)) {
-          if(use.role==OperandRole::kPhiInput)offer(*join,fact);
-        } else {
-          const auto& op=g_.ops[std::get<OpId>(use.owner).value];
-          if(use.role==OperandRole::kInput && op.result && std::holds_alternative<ValueCopy>(op.operation))
-            offer(*op.result,fact);
+    std::size_t cursor=0;
+    const auto propagate=[&] {
+      for(;cursor<pending.size();++cursor) {
+        q_.Step();const auto value=pending[cursor];const auto fact=origins[value.value];
+        for(auto u=g_.values[value.value].first_use;u;u=g_.uses[u->value].next) {
+          q_.Step();
+          if(const auto owner=transport(g_.uses[u->value]))offer(*owner,fact);
         }
       }
+    };
+    propagate();
+    // A may-origin match only finds the protocol. Check every live incoming
+    // copy/phi edge of its cone, including literal arms and unseeded SCCs.
+    // Propagate a missing premise through the same bounded worklist.
+    for(const auto& use:g_.uses) {
+      q_.Step();const auto owner=transport(use);
+      if(!owner)continue;
+      auto fact=origins[owner->value];
+      if(!fact.protocol || fact.unproved)continue;
+      const auto* input=std::get_if<ValueId>(&use.operand);
+      if(input && origins[input->value].protocol==fact.protocol)continue;
+      fact.unproved=true;
+      offer(*owner,fact);
     }
+    propagate();
     for(std::uint32_t i=0;i<g_.ops.size();++i) {
       q_.Step();const auto& op=g_.ops[i];const auto* call=std::get_if<ValueInvoke>(&op.operation);
       if(op.life!=ValueLife::kLive || !call || call->receiver!=InvokeReceiver::kExplicit)continue;
@@ -607,7 +635,8 @@ class Derivation {
       const auto& site=Instruction(before);
       RegisterAdvance(*fact.protocol,before);
       mixed_advances_.push_back({*fact.protocol,*scan_.candidates[fact.protocol->value].next,
-          IteratorOccurrence{{i},before,site.origin,site.pc},*callee,*receiver});
+          IteratorOccurrence{{i},before,site.origin,site.pc},*callee,*receiver,
+          fact.unproved?AdvanceCalleeSources::kUnproved:AdvanceCalleeSources::kProtocolReads});
     }
     std::sort(mixed_advances_.begin(),mixed_advances_.end(),[&](const auto& a,const auto& b){
       q_.Step();return a.protocol<b.protocol;
@@ -1274,7 +1303,7 @@ std::variant<CloseEntries,CloseEntryFailure> Build(const abc::MethodBody& body,
 }
 }
 CloseEntryFailure NativeAdvanceFailure(const MixedIteratorAdvance& mixed) {
-  return {CloseEntryError::kAdvanceIdentity,mixed.protocol,mixed.cached_next,mixed.call.before,{},mixed.call};
+  return {CloseEntryError::kAdvanceIdentity,mixed.protocol,mixed.cached_next,mixed.call.before,{},mixed.call,mixed.sources};
 }
 std::variant<CloseEntries,CloseEntryFailure> DeriveCloseEntries(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& graph,const PhasedValueInput& input,
