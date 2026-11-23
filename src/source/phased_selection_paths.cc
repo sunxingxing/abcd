@@ -20,7 +20,9 @@ bool InertSelectionOperation(const ValueOp& op) {
 // execution/catch admission remains with the common operand analysis.
 }  // namespace
 std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
-    const EvaluationPlan& plan, std::span<const SelectionRegion> candidates, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan, std::span<const SelectionRegion> candidates,
+    std::span<const std::uint8_t> staged, TreeCheckBudget& budget) {
+  RequireTree(staged.size() == graph.ops.size(), TreeStructureError::kOwnership);
   struct Path {
     ValueId value;
     std::optional<WorkBlockId> tail;  // absent for a bare branch edge into the join
@@ -85,6 +87,11 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
       budget.Step(); const OpId id{range.first_op.value + i}; const auto& op = graph.ops[id.value];
       if (op.life != ValueLife::kLive) continue;
       const auto kind = BeforeLogicalFusion(graph, plan, id.value).kind;
+      // Use the same initialized-cell evidence as flat arm discovery.
+      // The guard supplies no source action; the lexical read still belongs
+      // to its actual expression and a staged catch snapshot stays in place.
+      if (kind == EvaluationKind::kCellGuard && !staged[id.value] && plan.cells &&
+          IsInitializedCellGuard(graph, *plan.cells, id)) continue;
       if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
           IsForOfTransport(graph, plan, id) || IsForInTransport(graph, plan, id) ||
           std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) {

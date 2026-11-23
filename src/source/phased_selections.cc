@@ -513,7 +513,7 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
   // walk decides which families cover every incoming edge.
   const auto candidates = evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
       ? std::span<const SelectionRegion>{result} : std::span<const SelectionRegion>{};
-  auto nested = NestedPhaseSelections(graph, evaluation, candidates, budget);
+  auto nested = NestedPhaseSelections(graph, evaluation, candidates, staged, budget);
   {
     std::size_t kept = 0;
     for (std::size_t i = 0; i < result.size(); ++i) {

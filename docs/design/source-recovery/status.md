@@ -18442,3 +18442,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 顺序下一条第 3,942 条 `LocationBridgeExtension`（7008521），方法
   7008927 的原始 PC 458 报 `CallReferenceError`。第 3,979 条
   `CacheProcessor`（7031719）仍拒绝。全包和设备验收待完成。
+
+## 嵌套条件与词法初始化证明（2026-11-23，Codex）
+
+- 第 3,942 条 `LocationBridgeExtension`（7008521）完整导出 35,759 字节，
+  通过 Node 语法检查。方法 `onLocationResult`（7008927）的两个词法守卫
+  都已有初始化证明。嵌套选值路径沿用平坦路径的公共证明和原始异常快照索引，
+  允许三条入边共同形成成员调用的实参，并保留读取、调用和异常的执行顺序。
+  每次查询仅访问既有索引。确实可能触发 TDZ 的读取和需要保存异常快照的操作
+  仍受相应的证明约束。
+- API 12/18 的 O0/O2 新增 640 组行为对照，覆盖 `let`、`const`、四层条件、
+  多个汇聚入边和可变捕获，包括 getter、接收者、异常及序列化顺序。提前调用
+  闭包的四种编译配置继续安全拒绝，源程序确实捕获 TDZ。基线复现第一个新增
+  正例的成员调用拒绝。14 项定向 CTest 中 13 项通过，既有
+  `phase_reference_test:191` 失败也在基线复现。
+- 按记录顺序复扫前 4,000 条，3,990 完整、1 拒绝、9 仅结构。11,967 份
+  既有源码及位置表逐字节一致，最大分段 RSS 为 234,553,344 字节。
+  证据见 `build/review/location-selection.A46jtV/` 的 `real-final/manifest.json`、
+  `final-prefix/comparison.json`、`ctest-final.log` 和 `captured-baseline.log`。
+- 顺序下一条第 3,979 条 `CacheProcessor`（7031719），方法 7032041 的
+  原始 PC 251 在条件路径报缺少表达式所有者。全包和设备验收待完成。

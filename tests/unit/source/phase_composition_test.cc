@@ -50,7 +50,7 @@ void SparseNestedSelectionStorage() {
     // Dense path bookkeeping fits in the space previously reserved for even
     // an empty region result. A longer transparent corridor adds no region.
     TreeCheckBudget budget({count * sizeof(SelectionRegion)});
-    test::Check(NestedPhaseSelections(graph, plan, {}, budget).empty());
+    test::Check(NestedPhaseSelections(graph, plan, {}, {}, budget).empty());
   }
 }
 void SelectionMeets() {
