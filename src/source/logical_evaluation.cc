@@ -663,10 +663,17 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   // so ordinary prefix/suffix fields do not cause a whole-object retry at each
   // later selection. All selections of one RHS share the same field owner;
   // the complete domain proves their effects and execution order together.
+  // Lowering an independently selected expression can expose a new field
+  // candidate. Replay indexes only published selection ownership, then
+  // rechecks the operands and original construction interval independently.
+  const auto owns_field = [&](const SelectionRegion& region) {
+    return constructions != ConstructionArmDiscovery::kPublished ||
+        plan.logical_values[region.merged.value] == region.branch;
+  };
   for (std::size_t i = 0; i < regions.size(); ++i) {
     budget.Step(); const auto& region = regions[i];
     const auto use = index.consumers[region.branch.value].InlineUse();
-    if (!use) continue;
+    if (!use || !owns_field(region)) continue;
     const auto owner = std::get<OpId>(graph.uses[use->value].owner);
     const auto field = index.expressions[owner.value];
     if (!field || !index.fields[field->value]) continue;
@@ -677,10 +684,12 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   std::vector<std::optional<OpId>> candidate_roots;
   for (std::size_t i = graph.ops.size(); i-- > 0;) {
     budget.Step();
+    const auto header = index.headers[graph.ops[i].block.value];
+    if (constructions == ConstructionArmDiscovery::kPublished &&
+        (!header || regions[*header].branch.value != i || !owns_field(regions[*header]))) continue;
     if (!index.selection_fields[i] && index.continuations[i])
       index.selection_fields[i] = index.selection_fields[regions[*index.continuations[i]].branch.value];
     if (!index.selection_fields[i] && index.consumers[i].InlineUse() && plan.literals) {
-      const auto header = index.headers[graph.ops[i].block.value];
       if (header && regions[*header].branch.value == i) {
         const auto following = index.headers[regions[*header].join.value];
         if (following && regions[*following].branch.value > i) {
