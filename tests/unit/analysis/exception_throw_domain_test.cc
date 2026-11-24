@@ -171,6 +171,48 @@ void UnguardedHole() {
   const auto* refused=std::get_if<ExceptionInputFailure>(&checked);
   test::Check(refused && refused->kind==ExceptionInputError::kInternalValue && refused->pc.value==1 && !refused->throw_domain);
 }
+void FixedHoleOperands() {
+  // Compare two independently loaded Hole values, with both choices of
+  // payload and branch polarity. A generic runtime exception in the same
+  // region still reaches its catch even when the explicit throw cannot run.
+  for (bool equal : {false, true}) for (bool strict : {false, true})
+      for (bool unequal_path : {false, true}) for (std::uint8_t payload : {0, 1}) {
+    const auto compare = equal ? (strict ? abc::Opcode::kSTRICTEQ_IMM8_V8 : abc::Opcode::kEQ_IMM8_V8)
+                               : (strict ? abc::Opcode::kSTRICTNOTEQ_IMM8_V8 : abc::Opcode::kNOTEQ_IMM8_V8);
+    const auto skip = equal == unequal_path ? abc::Opcode::kJNEZ_IMM8 : abc::Opcode::kJEQZ_IMM8;
+    auto body = test::Body({Byte(abc::Opcode::kLDA_V8), 2, Byte(abc::Opcode::kTONUMERIC_IMM8), 0,
+        Byte(abc::Opcode::kLDHOLE), Byte(abc::Opcode::kSTA_V8), 0,
+        Byte(abc::Opcode::kLDHOLE), Byte(abc::Opcode::kSTA_V8), 1,
+        Byte(abc::Opcode::kLDA_V8), 0, Byte(compare), 0, 1, Byte(skip), 6,
+        Byte(abc::Opcode::kLDA_V8), payload, 0xfe, 0,
+        Byte(abc::Opcode::kRETURNUNDEFINED), Byte(abc::Opcode::kRETURN)});
+    abc::TryRegion region;
+    region.offset = {2}; region.length = 19; region.handler_count = 1;
+    abc::CatchHandler handler;
+    handler.offset = {22}; handler.length = 1;
+    body.tries.push_back(region); body.handlers.push_back(handler);
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, 3));
+    IdfQuota work{kDefaultSemanticWork};
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 3, work));
+    RawEventArena arena{{}};
+    const auto domains = DeriveExceptionThrowDomains(flow, ssa, arena);
+    test::Check(domains.size() == static_cast<std::size_t>(unequal_path));
+    for (auto refinement : {ExceptionThrowRefinement::kGuardedNonHole,
+                            ExceptionThrowRefinement::kGuardedCatchPayload}) {
+      const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, work, {},
+          PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage, FrameReceiver::kUnknown,
+          ArithmeticSemantics::kPinnedRuntime, refinement));
+      bool caught = false;
+      for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) if (flow.nodes[n].phase == ExceptionPhase::kCatch) {
+        const auto domain = values.Facts()[ssa.Write({n})->value];
+        test::Check(domain.Contains(VmValueKind::kLanguage));
+        test::Check(domain.Contains(VmValueKind::kHole) != unequal_path);
+        caught = true;
+      }
+      test::Check(caught);
+    }
+  }
+}
 void CatchTransport() {
   auto body=Body(0);
   std::vector<std::uint8_t> bytes;
@@ -420,6 +462,7 @@ int main(int argc, char** argv) {
   PhiTransport();
   CatchTransport();
   UnguardedHole();
+  FixedHoleOperands();
   for (auto n : {200u, 201u, 400u, 800u}) Width(n);
   test::Check(argc == 2); Fixture(argv[1]);
 }
