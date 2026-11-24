@@ -20807,3 +20807,28 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `regions.log`、`comparison.json`、`ctest.log`、`unit-red.log` 和
   `native/comparison.json`。具有独立 try 记录的相近输入仍有范围合并
   证明缺口，复现见同目录的 `shapes2/manifest.json`。
+
+### 第 8,170 条的成员调用与条件字段（2026-11-25，Codex）
+
+- `TabBarItem`（10287954）的箭头回调（10288197）在 PC 754 获取
+  更新方法，在 PC 1439 使用同一接收者调用。两个字段的可选链先选择值，
+  再沿空值回退的保留边直接进入该字段的外层合流。独立前缀校验看不到尚未
+  提交的外层归属，因此整条引用区间失败。
+- `ReferencePrefixIndex` 复用原包含索引绑定前缀与外层选择。外层调用
+  的区间成立后，同一次规划和独立校验核对前缀的实际保留边和外层 phi。
+  可保留的值仍在实际条件臂求值，读取、字段赋值、异常和调用顺序继续用
+  原区间验证。每个前缀的额外查询为 O(1)。
+- 目标方法 304 条原始位置映射，完整制品 10,271 字节。独立样例对
+  API 12 beta3、API 18 的 O0/O2 做 4,160 次行为比较。Ark VM 使用
+  固定组件与皮肤替身，原始回调和 O0/O2 回编译稿各执行 896 个场景，
+  更新、首次创建和延迟参数、getter、接收者以及异常顺序均一致。
+- 定向 CTest 8/10。对 `a29ff689` 独立重链接，两个失败分别在
+  `phase_reference_test:191` 和 `logical_reference_routes_test:93`
+  重现。新增实编译样例在基线的 API 12 beta3 O2 复现原拒绝。
+- 第 8,101 至 8,400 条由 294/300 增至 295/300 完整。仅第 8,170 条改变
+  状态，已有 1,484 份产物逐字节一致，峰值 RSS 为 205,914,112 字节。
+  证据见 `build/review/ordered-8170/` 的 `comparison.json`、
+  `native/comparison.json`、`fixture-ctest.log` 与基线日志。
+- 下一条第 8,171 条 `SkinCenterBridgeExtension` 的独立探针定位到
+  原始 PC 415 到 PC 2889 的普通边。PC 2889 被另一个 catch 范围包入，
+  见 `build/review/ordered-8171/entry.log`。

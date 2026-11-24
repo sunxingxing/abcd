@@ -128,6 +128,83 @@ async function runEager(compute, first, arm, fail) {
     [result[0], result[1] === state] : result};
 }
 
+function armFixture(fields, lazy) {
+  const choices = fields.map(field => `
+      ${field}: owner.remote(owner.item.${field})
+        ? skin(owner.skinKey, owner)?.${field} ?? owner.item.${field}
+        : owner.item.${field},`).join("");
+  return `import ${lazy ? "lazy " : ""}{ skin } from "demo-skin";
+export function render(owner, key) {
+  return owner.accept(key, {
+    item: {id: owner.item.id, title: owner.item.title,${choices}
+    },
+    active: owner.active, large: owner.large,
+  });
+}
+`;
+}
+
+function loadArmFixture(text) {
+  // Bind the same test dependency at the module boundary of both programs.
+  assert.match(text, /^import (?:lazy )?\{ skin \} from "demo-skin";/m);
+  const script = text.replace(/^import .*;$/gm, "")
+    .replace(/^export \{.*\};$/gm, "").replace("export function", "function");
+  return new Function("skin", '"use strict";\n' + script + "\nreturn render;");
+}
+
+function runArm(make, fields, remote, selected, fault, replace) {
+  const events = [];
+  const marker = {};
+  function touch(event, value) {
+    events.push(event);
+    if (events.length === fault) throw marker;
+    return value;
+  }
+  const item = { get id() { return touch("id", 1); }, get title() { return touch("title", "Title"); } };
+  for (const field of fields) {
+    Object.defineProperty(item, field, {get() { return touch("item " + field, field); }});
+  }
+  const owner = {
+    get item() { return touch("item", item); },
+    get skinKey() { return touch("skin key", "key"); },
+    get active() { return touch("active", true); },
+    get large() { return touch("large", false); },
+    get remote() {
+      return touch("remote lookup", function (field) {
+        assert.equal(this, owner);
+        return touch("remote " + field, remote);
+      });
+    },
+    get accept() {
+      return touch("lookup", function (key, object) {
+        assert.equal(this, owner);
+        assert.equal(key, "first");
+        return touch("invoke", object);
+      });
+    },
+  };
+  const render = make(function (key, receiver) {
+    assert.equal(key, "key");
+    assert.equal(receiver, owner);
+    touch("skin");
+    if (replace) Object.defineProperty(owner, "accept", {
+      value() { return touch("wrong callee", null); }, configurable: true,
+    });
+    if (selected === null) return null;
+    const result = {};
+    for (const field of fields) {
+      Object.defineProperty(result, field, {get() { return touch("skin " + field, selected); }});
+    }
+    return result;
+  });
+  try {
+    return {events, value: render(owner, "first")};
+  } catch (error) {
+    if (error !== marker) throw error;
+    return {events, error: "marker"};
+  }
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "abcd-nested-reference-"));
 try {
   for (const count of [1, 2, 3, 6]) for (const construct of [true, false]) {
@@ -185,6 +262,38 @@ try {
       }
     }
   }
+  let armComparisons = 0;
+  for (const [fields, lazy] of [
+    [["selected", "unselected"], true],
+    [["selected", "unselected", "transition"], false],
+  ]) {
+    const source = armFixture(fields, lazy);
+    const original = loadArmFixture(source);
+    const input = join(scratch, `arm-${lazy}.ts`);
+    writeFileSync(input, source);
+    for (const api of [12, 18]) for (const opt of [0, 2]) {
+      const output = join(scratch, `arm-${lazy}-${api}-${opt}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=ts",
+        `--target-api-version=${api}`, ...(api === 12 ? ["--target-api-sub-version=beta3"] : []),
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--value-source"]);
+      const {records} = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const actual = loadArmFixture(readFileSync(join(output, record.source), "utf8"));
+      for (const remote of [false, true]) for (const value of [null, undefined, false, 0, "image"])
+        for (const replace of [false, true]) {
+          const successful = runArm(original, fields, remote, value, 0, replace);
+          for (let fault = 0; fault <= successful.events.length; ++fault) {
+            assert.deepEqual(runArm(actual, fields, remote, value, fault, replace),
+              runArm(original, fields, remote, value, fault, replace), `${output}/${fault}`);
+            ++armComparisons;
+          }
+        }
+    }
+  }
+  console.log(`${armComparisons} scoped reference behavior comparisons`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

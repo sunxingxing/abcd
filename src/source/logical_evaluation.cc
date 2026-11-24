@@ -1195,8 +1195,8 @@ class Domain {
     }
     for (const auto owner : chain_) index_.owners[owner.value] = 0;
   }
-  bool Build(std::vector<std::pair<OpId, UseId>>& selected) {
-    if (!OwnsConstructionConsumers() || !OwnsKeepEdges()) return false;
+  bool Build(std::vector<std::pair<OpId, UseId>>& selected, const SelectionRegion* enclosing = nullptr) {
+    if (!OwnsConstructionConsumers() || !OwnsKeepEdges(enclosing)) return false;
     std::size_t serial = 0, definition = 0, objects_consumed = 0, selections_consumed = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
@@ -1252,8 +1252,8 @@ class Domain {
     return selections_consumed == route_.size() &&
         (!object_ || (objects_consumed == object_->allocations.size() && definition == object_->definitions.size()));
   }
-  void Verify(std::vector<std::uint8_t>& consumed) {
-    Require(OwnsConstructionConsumers() && OwnsKeepEdges());
+  void Verify(std::vector<std::uint8_t>& consumed, const SelectionRegion* enclosing = nullptr) {
+    Require(OwnsConstructionConsumers() && OwnsKeepEdges(enclosing));
     std::size_t serial = 0, definition = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
@@ -1328,16 +1328,21 @@ class Domain {
  private:
   EvaluationEvidence witness_;
   void Require(bool ok) const { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness_}; }
-  bool OwnsKeepEdges() {
+  bool OwnsKeepEdges(const SelectionRegion* enclosing) {
     for (const auto* region : route_) {
       budget_.Step();
-      const auto keep = selections_.consumers[region->branch.value].keep;
-      if (!keep) continue;
-      const auto* phi = std::get_if<ValueId>(&graph_.uses[keep->value].owner);
+      const auto& consumer = selections_.consumers[region->branch.value];
+      if (!consumer.keep) continue;
+      const auto* phi = std::get_if<ValueId>(&graph_.uses[consumer.keep->value].owner);
+      // An arm can forward the kept result directly into its enclosing
+      // selection's phi. The checked consumer supplies the exact keep edge.
+      // The enclosing reference and all its prefix intervals commit together.
+      const bool enclosed = phi && enclosing && consumer.edge &&
+          region->prefix_parent == enclosing->branch && *phi == enclosing->merged;
       // A native logical continuation supplies the kept value itself. If
       // its original phi still owns the transfer, preserve the evaluated
       // selection and its binding rather than move just the predicate read.
-      if (phi && !index_.values[phi->value] &&
+      if (phi && !enclosed && !index_.values[phi->value] &&
           (plan_.logical_values.empty() || !plan_.logical_values[phi->value])) return false;
     }
     return true;
@@ -1859,12 +1864,12 @@ void BuildLinearArrayReferences(const ValueProgram& graph, EvaluationPlan& plan,
 // arm's getter to the unconditional call corridor.
 struct ReferencePrefixIndex {
   std::vector<std::size_t> starts, members;
+  std::vector<std::optional<std::size_t>> branches;
   ReferencePrefixIndex(const ValueProgram& graph, std::span<const SelectionRegion> regions,
       const ReferenceRouteIndex& references, TreeCheckBudget& budget) {
     bool needed=false;
     for(const auto& region:regions) {budget.Step(); if(region.prefix_parent) needed=true;}
     if(!needed)return;
-    std::vector<std::optional<std::size_t>> branches;
     std::vector<std::optional<OpId>> calls;
     budget.Array(branches, graph.ops.size()); budget.Array(calls, regions.size());
     budget.Array(starts, graph.ops.size()+1);
@@ -1886,6 +1891,10 @@ struct ReferencePrefixIndex {
   std::span<const std::size_t> For(OpId call) const {
     if(starts.empty())return {};
     return std::span(members).subspan(starts[call.value],starts[call.value+1]-starts[call.value]);
+  }
+  const SelectionRegion* Enclosing(std::span<const SelectionRegion> regions, const SelectionRegion& prefix) const {
+    Require(prefix.prefix_parent && branches[prefix.prefix_parent->value]);
+    return &regions[*branches[prefix.prefix_parent->value]];
   }
 };
 // A local joint domain cannot consume a phi reached without evaluating its
@@ -2004,12 +2013,14 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
       if(!Domain(graph,plan,index,route,intervals,domain_index,used,budget,object,references.Owners(call),call).Build(selected))continue;
       if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;}))continue;
       bool closed=true;
-      for(const auto r:(through?literal_prefixes:plain_prefixes).For(call)) {
+      const auto& prefixes = through ? literal_prefixes : plain_prefixes;
+      for(const auto r:prefixes.For(call)) {
         budget.Step(); const auto& prefix=regions[r];
         if(!prefix.complete_phi || !index.consumers[prefix.branch.value].InlineUse() || !ready(prefix)) {closed=false;break;}
         if (independent[r]) continue;
         const std::array<const SelectionRegion*,1> scoped{&prefix};
-        if(!Domain(graph,plan,index,scoped,intervals,domain_index,used,budget).Build(selected)) {closed=false;break;}
+        if(!Domain(graph,plan,index,scoped,intervals,domain_index,used,budget).Build(
+            selected, prefixes.Enclosing(regions, prefix))) {closed=false;break;}
       }
       if(!closed)continue;
       literal=through;found=true;break;
@@ -2844,7 +2855,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
           linear ? property : std::nullopt).Verify(consumed);
       if (linear) continue;
       for (const auto* member : route) { budget.Step(); prefix_domains.Publish(*member); }
-      const auto prefixes=(proof.literal?*literal_prefixes:*plain_prefixes).For(proof.call);
+      const auto& prefix_index = proof.literal ? *literal_prefixes : *plain_prefixes;
+      const auto prefixes = prefix_index.For(proof.call);
       Require(prefixes.size()==proof.prefixes.size()+proof.independent_prefixes.size());
       std::size_t owned = 0, separate = 0;
       for (const auto r : prefixes) {
@@ -2863,7 +2875,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
         Require(placement.kind==EvaluationKind::kLogicalValue &&
             placement.consumer==index.consumers[prefix.branch.value].InlineUse() && !placement.temporary);
         const std::array<const SelectionRegion*,1> scoped{&prefix};
-        Domain(graph,plan,index,scoped,intervals,domain_index,used,budget).Verify(consumed);
+        Domain(graph,plan,index,scoped,intervals,domain_index,used,budget).Verify(
+            consumed, prefix_index.Enclosing(regions, prefix));
         prefix_domains.Publish(prefix);
       }
       Require(owned == proof.prefixes.size() && separate == proof.independent_prefixes.size());
