@@ -36,6 +36,34 @@ export function nestedLoops(take, alternate, items, visit) {
   }
   return visit("tail");
 }
+export function closeReturn(take, alternate, items, visit) {
+  for (const x of items.outer) {
+    for (const y of items.inner) return visit(y);
+    visit(x);
+  }
+  return visit("tail");
+}
+export function closeLabel(take, alternate, items, visit) {
+  finish: for (const x of items.outer) {
+    for (const y of items.inner) {
+      visit(y);
+      break finish;
+    }
+    visit(x);
+  }
+  return visit("tail");
+}
+export function closeCaught(take, alternate, items, visit) {
+  try {
+    for (const x of items.outer) {
+      for (const y of items.inner) return visit(y);
+      visit(x);
+    }
+  } catch (error) {
+    return visit(error);
+  }
+  return visit("tail");
+}
 export function consecutive(take, alternate, items, visit) {
   for (const x of items) { visit(x); break; }
   for (const y of items) { visit(y); break; }
@@ -67,36 +95,41 @@ const load = text => import('data:text/javascript,' + encodeURIComponent(text));
 
 async function observe(fn, take, alternate, empty, failure, suspends) {
   const events = [];
-  const marker = Symbol('iterator fault');
+  const faults = Array.isArray(failure) ? failure : [failure];
+  const markers = new Map(faults.filter(Boolean).map(fault => [fault, Symbol(fault)]));
+  const thrown = new Map(Array.from(markers, ([fault, marker]) => [marker, fault]));
   const record = event => {
     events.push(event);
-    if (event === failure) throw marker;
+    if (markers.has(event)) throw markers.get(event);
   };
-  const items = {
+  const iterable = (prefix, empty) => ({
     [Symbol.iterator]() {
-      record('acquire');
+      record(prefix + 'acquire');
       let done = empty;
       const iterator = {
         next() {
           assert.equal(this, iterator);
-          record('next');
+          record(prefix + 'next');
           const result = {done, value: 'item'};
           done = true;
           return result;
         },
         get return() {
-          record('get return');
+          record(prefix + 'get return');
           return function close() {
             assert.equal(this, iterator);
-            record('return');
-            return failure === 'primitive close' ? null : {};
+            record(prefix + 'return');
+            return faults.includes(prefix + 'primitive close') ? null : {};
           };
         },
       };
       return iterator;
     },
-  };
-  const describe = value => value === marker ? 'caught' : value instanceof TypeError ? 'TypeError' : value;
+  });
+  const items = Object.assign(iterable('', empty),
+    {outer: iterable('outer ', empty), inner: iterable('inner ', alternate)});
+  const describe = value => thrown.has(value) ? `caught ${thrown.get(value)}` :
+    value instanceof TypeError ? 'TypeError' : value;
   const visit = value => {
     record(describe(value));
     if (suspends && value === 'item') return Promise.resolve().then(() => record('resume'));
@@ -105,7 +138,8 @@ async function observe(fn, take, alternate, empty, failure, suspends) {
   try {
     return {result: await fn(take, alternate, items, visit), events};
   } catch (error) {
-    if (error !== marker) assert.ok(error instanceof TypeError && failure === 'primitive close');
+    if (!thrown.has(error))
+      assert.ok(error instanceof TypeError && faults.some(fault => fault?.endsWith('primitive close')));
     return {threw: describe(error), events};
   }
 }
@@ -127,10 +161,16 @@ try {
     assert.deepEqual(Object.keys(actual), Object.keys(original));
     let count = 0;
     for (const name of Object.keys(original)) {
+      const failures = name.startsWith('close')
+        ? [undefined, 'item', 'tail', 'outer acquire', 'inner acquire', 'outer next', 'inner next',
+          'outer get return', 'inner get return', 'outer return', 'inner return',
+          'outer primitive close', 'inner primitive close',
+          ['inner return', 'outer return'], ['item', 'inner return', 'outer return']]
+        : [undefined, 'acquire', 'next', 'item', 'get return', 'return',
+          'primitive close', 'inside', 'bypass', 'resume', 'tail'];
       for (const take of [false, true]) for (const alternate of [false, true]) {
         for (const empty of [false, true]) {
-          for (const failure of [undefined, 'acquire', 'next', 'item', 'get return', 'return',
-            'primitive close', 'inside', 'bypass', 'resume', 'tail']) {
+          for (const failure of failures) {
             const args = [take, alternate, empty, failure, name === 'suspended'];
             assert.deepEqual(await observe(actual[name], ...args), await observe(original[name], ...args),
               JSON.stringify({name, take, alternate, empty, failure}));
