@@ -179,7 +179,7 @@ class Boundary {
     for(const auto& region:scan_.regions) {
       arena_.Step();Require(region.region.value<associated.size());
       if(entry_dominators_ && entry_dominators_->completion_ports &&
-          entry_dominators_->completion_ports->wrappers[region.region.value])
+          entry_dominators_->completion_ports->enclosing_handlers[region.region.value])
         body_wrapper[region.region.value]=true;
       if(region.protocol==c_.protocol && region.role==IteratorRegionRole::kEnclosingHandler) {
         body_wrapper[region.region.value]=true;

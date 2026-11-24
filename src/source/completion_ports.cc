@@ -366,7 +366,7 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   // happens before either allocation or the legacy control query.
   CompletionPorts out{keys.method, graph.revision, graph.cfg_revision,
       refused.region, refused.exits};
-  q.Size(out.wrappers, plan.regions.size());
+  q.Size(out.enclosing_handlers, plan.regions.size());
   q.Size(out.protection, 1 + 2 * plan.regions.size());
   q.Size(out.contexts, input.flow.nodes.size());
   // Exit witnesses may name an effect-free jump AFTER the protected range.
@@ -451,8 +451,8 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
     }
   }
   for (const auto& r : scan.regions) if (r.role == IteratorRegionRole::kEnclosingHandler) {
-    q.Step(); auto& owner = out.wrappers[r.region.value];
-    Need(!owner || *owner == r.protocol, Error::kProtection); owner = r.protocol;
+    q.Step();
+    out.enclosing_handlers[r.region.value] = 1;
   }
   ControlQuota projection(q.Remaining());
   auto scopes = ProjectExceptionScopes(graph, plan, {}, projection);
@@ -657,7 +657,7 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   }
   const auto bytes = [](const auto& v) { return v.capacity() * sizeof(typename std::decay_t<decltype(v)>::value_type); };
   out.allocated_bytes = bytes(out.protection) + bytes(out.contexts) + bytes(out.entries) +
-      bytes(out.range_members) + bytes(out.exits) + bytes(out.resumes) + bytes(out.wrappers) + bytes(out.members) + bytes(out.definitions) + bytes(out.payloads) + bytes(out.first_exit) + bytes(out.order) + bytes(out.gates) + bytes(out.closed) + bytes(out.qualified) + bytes(out.transitions) + bytes(out.roots);
+      bytes(out.range_members) + bytes(out.exits) + bytes(out.resumes) + bytes(out.enclosing_handlers) + bytes(out.members) + bytes(out.definitions) + bytes(out.payloads) + bytes(out.first_exit) + bytes(out.order) + bytes(out.gates) + bytes(out.closed) + bytes(out.qualified) + bytes(out.transitions) + bytes(out.roots);
   out.work = q.Work();
   performance.Measure({}, out.allocated_bytes, out.work);
   return out;
@@ -687,13 +687,13 @@ namespace {
 std::variant<std::uint64_t, CompletionPortFailure> VerifyProjection(const CompletionPorts& supplied,
     const CompletionPorts& expected, SemanticBudget budget) {
   const auto fail = [](Error e) { return CompletionPortFailure{e}; };
-  const auto cost = supplied.protection.size() + supplied.contexts.size() + supplied.wrappers.size() +
+  const auto cost = supplied.protection.size() + supplied.contexts.size() + supplied.enclosing_handlers.size() +
       supplied.range_members.size()+supplied.entries.size() + supplied.exits.size() + supplied.resumes.size() + supplied.members.size() + supplied.definitions.size() + supplied.payloads.size()+supplied.first_exit.size()+supplied.order.size()+supplied.gates.size()+supplied.closed.size()+supplied.qualified.size()+supplied.transitions.size()+supplied.roots.size();
   if (cost > budget.work - expected.work) return fail(Error::kWorkLimit);
   if (supplied.method != expected.method || supplied.revision != expected.revision ||
       supplied.cfg_revision != expected.cfg_revision || supplied.activation!=expected.activation) return fail(Error::kInput);
   if (supplied.protection != expected.protection || supplied.contexts != expected.contexts ||
-      supplied.wrappers != expected.wrappers) return fail(Error::kProtection);
+      supplied.enclosing_handlers != expected.enclosing_handlers) return fail(Error::kProtection);
   if (supplied.entries != expected.entries) return fail(Error::kEntry);
   if (supplied.exits != expected.exits) return fail(Error::kPayload);
   if (supplied.definitions != expected.definitions || supplied.payloads != expected.payloads) return fail(Error::kPayload);
