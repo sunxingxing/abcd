@@ -3098,7 +3098,22 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
       if (*error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;
       if (census && census->kind == TreeCensusError::kOrphanExpression &&
           census->origin.value < tree.origins.size()) {
-        const auto& origin = tree.origins[census->origin.value];
+        // A census can fail before origin-table validation. Follow the
+        // expression's preserved first anchor with bounds and order checks.
+        // Keep the full origin in the failure. Continuation recovery still
+        // has to prove the raw CFG scope.
+        auto anchor = census->origin;
+        while (const auto* combined = std::get_if<CombinedOrigin>(&tree.origins[anchor.value])) {
+          if (census->work >= budget.work) return Error::kWorkLimit;
+          ++census->work;
+          if (combined->part_count < 2 || combined->first_part >= tree.origin_parts.size() ||
+              combined->part_count > tree.origin_parts.size() - combined->first_part)
+            return Error::kStructure;
+          const auto first = tree.origin_parts[combined->first_part];
+          if (first.value >= anchor.value) return Error::kStructure;
+          anchor = first;
+        }
+        const auto& origin = tree.origins[anchor.value];
         const auto* site = std::get_if<OriginalSite>(&origin);
         if (site) {
           if (graph.ops.size() > budget.work - std::min(budget.work, census->work))

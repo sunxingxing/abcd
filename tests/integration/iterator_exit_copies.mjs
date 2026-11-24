@@ -52,6 +52,20 @@ programs.scalarExhaustion = `export function select(values) {
   }
   return completed;
 }`;
+const checkedExhaustion = (tail) => `
+const owner = { accept(value, finish) { return finish(this === owner, value); } };
+export function select(values, finish) {
+  let fallback = 1;
+  for (const key of values) {
+    if (key === 'return' || typeof key === 'object') {
+      const value = +key;
+      return value >= 1 ? value : fallback;
+    }
+  }
+  return ${tail};
+}`;
+programs.checkedExhaustion = checkedExhaustion('owner.accept(fallback, finish)');
+programs.checkedExhaustionPredicate = checkedExhaustion('!owner.accept(fallback, finish)');
 
 function observe(select, keys, outcome, enabled, name) {
   const events = [];
@@ -90,12 +104,13 @@ function observe(select, keys, outcome, enabled, name) {
   try {
     const finish = function (...args) {
       events.push(['finish', this === finish, this === undefined, args]);
+      if (outcome === 'finish throws') throw bodyError;
       return args;
     };
     finish.accept = finish;
     let argument = enabled;
     if (name === 'callback') argument = callback => callback();
-    if (name === 'spreadCall' || name === 'spreadMethod') argument = finish;
+    if (name === 'spreadCall' || name === 'spreadMethod' || name.startsWith('checkedExhaustion')) argument = finish;
     return {result: select(values, argument), events};
   } catch (error) {
     return {thrown: error === bodyError ? 'body' : error === closeError ? 'close' : error.name, events};
@@ -121,7 +136,8 @@ try {
       const actual = (await import(pathToFileURL(join(out, record.source)))).select;
       for (const keys of [[], ['a', 'b'], [''], ['a', ''], ['a', 'stop'], ['a', 'leave'],
         ['a', 'return'], ['a', 'bodyError'], ['bodyError', '']])
-        for (const outcome of ['object', 'missing', 'null', 'primitive', 'getter throws', 'call throws'])
+        for (const outcome of ['object', 'missing', 'null', 'primitive', 'getter throws', 'call throws',
+          ...(name.startsWith('checkedExhaustion') ? ['finish throws'] : [])])
           for (const enabled of (name === 'bypass' ? [true, false] : [true])) {
             assert.deepEqual(observe(actual, keys, outcome, enabled, name), observe(expected, keys, outcome, enabled, name),
               `${name}/api${api}/O${level}/${JSON.stringify(keys)}/${outcome}/${enabled}`);
