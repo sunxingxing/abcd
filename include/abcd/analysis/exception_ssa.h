@@ -32,6 +32,11 @@ class ExceptionSsa {
   [[nodiscard]] const SsaWork& Work() const { return registers_.work; }
   [[nodiscard]] std::size_t AllocatedBytes() const { return registers_.AllocatedBytes(); }
  private:
+  friend class EnvironmentFrames;
+  using PhaseRegisters = std::optional<RegisterEffect> (*)(const SemanticInstruction&, ExceptionPhase);
+  // State owners share the original phased topology and edge ordinals.
+  static std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
+  BuildRegisters(const ExceptionFlow&, std::uint64_t slots, PhaseRegisters, IdfQuota&, IdfBudget);
   explicit ExceptionSsa(RegisterSsa registers) : registers_(std::move(registers)) {}
   RegisterSsa registers_;
 };

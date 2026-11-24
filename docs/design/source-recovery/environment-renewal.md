@@ -330,3 +330,21 @@ without a compiler-specific close expression, but still needs verified call
 receivers and named TDZ effects. The regression's executable model establishes
 the observed semantics for its three fixtures. Production recovery of the
 observable frame alternatives is pending.
+
+`EnvironmentFrames` now builds and validates the frame graph for unequal-depth
+joins reached by the phased source route. It uses the same phase-to-SSA
+adapter as scalar registers and places one synthetic state slot. A push or
+pop defines this slot on Commit. The pop definition retains its input frame,
+so parent selection stays symbolic through loops. The graph stores a phi input
+for every incoming successor ordinal, including parallel edges and a method
+entry combined with a backedge. Catch phases keep the incoming frame. The
+separate validator checks reachability, updates and the phi inputs against
+the original phases without running SSA placement again.
+
+Storage is linear in phases, definitions and phi inputs. SSA placement uses
+the existing dominator and IDF algorithms. The builder and validator share
+the method's existing memory allowance. The older single-depth route
+builds this proof only after finding a depth conflict and releasing its
+scratch. Observable access and closure capture still need to consume the
+selected frame and resolve the encoded ancestor and slot when emitting
+source.

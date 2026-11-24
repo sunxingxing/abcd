@@ -1,4 +1,6 @@
 #include "abcd/analysis/environment_renewal.h"
+#include "abcd/analysis/detail/prepaid_shared.h"
+#include "abcd/analysis/environment_frames.h"
 
 #include <algorithm>
 #include <bit>
@@ -10,6 +12,10 @@
 namespace abcd::analysis {
 namespace {
 using Error = EnvironmentRenewalError;
+struct FrameDepthConflict {
+  ExceptionNodeId join;
+  std::uint64_t work;
+};
 void Need(bool yes, Error error, abc::CodeOffset pc = {}) {
   if (!yes) throw EnvironmentRenewalFailure{error, pc};
 }
@@ -191,8 +197,8 @@ struct Builder {
       for (std::uint8_t e = 0; e < graph.blocks[n].successor_count; ++e) {
         q.Step();
         const auto target = graph.blocks[n].successors[e].target.value;
-        Need(!depth[target] || *depth[target] == after, Error::kException,
-             Pc(target));
+        if (depth[target] && *depth[target] != after)
+          throw FrameDepthConflict{{target}, q.Work()};
         if (!depth[target]) {
           depth[target] = after;
           pending.push_back(target);
@@ -1137,7 +1143,30 @@ std::variant<EnvironmentRenewal, EnvironmentRenewalFailure>
 ProveEnvironmentRenewal(const ExceptionFlow& f, const ExceptionSsa& s,
                         EnvironmentRenewalResources r, SemanticBudget budget) {
   try {
-    return Builder(f, s, r, budget).Run();
+    try {
+      return Builder(f, s, r, budget).Run();
+    } catch (const FrameDepthConflict& conflict) {
+      const auto pc = f.instructions[f.nodes[conflict.join.value].instruction.value].pc;
+      if (budget.bytes < sizeof(EnvironmentFrames))
+        return EnvironmentRenewalFailure{Error::kResourceLimit};
+      // The previous builder has released its scratch. Preserve the full
+      // original frame graph, including resource and exception inputs, so
+      // later source projection can use the same edges as value import.
+      auto result = EnvironmentFrames::Build(f,
+          {budget.bytes - sizeof(EnvironmentFrames), budget.work - conflict.work});
+      if (auto* frames = std::get_if<EnvironmentFrames>(&result)) {
+        const auto frame = frames->Before(conflict.join);
+        if (!frame || !std::holds_alternative<EnvironmentFramePhi>(frames->Definition(*frame)))
+          return EnvironmentRenewalFailure{Error::kTopology, pc};
+        detail::IdfScratch memory{budget.bytes - frames->AllocatedBytes()};
+        std::size_t bytes = 0;
+        auto proof = std::allocate_shared<const EnvironmentFrames>(
+            detail::PrepaidSharedAllocator<EnvironmentFrames>{memory, bytes}, std::move(*frames));
+        return EnvironmentRenewalFailure{Error::kException, pc,
+            EnvironmentFrameJoin{conflict.join, std::move(proof)}};
+      }
+      return EnvironmentRenewalFailure{Cause(std::get<EnvironmentFrameError>(result), Error::kTopology), pc};
+    }
   } catch (const EnvironmentRenewalFailure& e) {
     return e;
   } catch (const std::bad_alloc&) {
