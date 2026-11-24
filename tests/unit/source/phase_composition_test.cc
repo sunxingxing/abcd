@@ -10,6 +10,7 @@
 #include "../../../src/source/exception_stage_recovery.h"
 #include "../../../src/source/logical_evaluation.h"
 #include "../../../src/source/phased_selection_paths.h"
+#include "../../../src/source/reference_arguments.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/arithmetic_semantics.h"
 
@@ -50,7 +51,8 @@ void SparseNestedSelectionStorage() {
     // Dense path bookkeeping fits in the space previously reserved for even
     // an empty region result. A longer transparent corridor adds no region.
     TreeCheckBudget budget({count * sizeof(SelectionRegion)});
-    test::Check(NestedPhaseSelections(graph, plan, {}, {}, budget).empty());
+    const ReferenceArguments references(graph, plan, budget);
+    test::Check(NestedPhaseSelections(graph, plan, {}, {}, references, budget).empty());
   }
 }
 void SelectionMeets() {

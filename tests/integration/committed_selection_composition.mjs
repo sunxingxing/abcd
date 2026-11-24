@@ -206,6 +206,67 @@ function observeCall(run, bind, mode, fault) {
   }
 }
 
+const nestedReferences = {
+  fallback: `export function make(service, value) {
+    return () => {
+      try { return service.send(value?.branch?.left ?? value?.branch?.right, value?.tail); }
+      catch (error) { return error; }
+    };
+  }`,
+  choice: `export function make(service, value) {
+    return () => {
+      try { return service.send(value?.flag ? value?.branch?.left : value?.branch?.right, value?.tail); }
+      catch (error) { return error; }
+    };
+  }`,
+  awaited: `export function make(service, value, prepare) {
+    return async () => {
+      try {
+        const earlier = await prepare();
+        return service.send(value?.branch?.left ?? value?.branch?.right, earlier, value?.tail);
+      } catch (error) { return error; }
+    };
+  }`,
+};
+
+async function observeNestedReference(make, mode, fault) {
+  const events = [];
+  const failure = {};
+  const record = (name, result) => {
+    events.push(name);
+    if (fault === name) throw failure;
+    return result;
+  };
+  const selected = {
+    get left() { return record('left', mode === 'falsy' ? 0 : mode === 'left' ? 11 : null); },
+    get right() { return record('right', 23); },
+  };
+  let reads = 0;
+  const value = {
+    get flag() { return record('flag', mode === 'left'); },
+    get branch() {
+      // Changes after the call's lookup and between the two optional chains
+      // expose either a reacquired callee or a wrongly shared branch getter.
+      Object.defineProperty(service, 'send', {get() { return record('reacquired'); }});
+      if (mode === 'changing' && reads++ === 0) return record('branch', null);
+      return record('branch', mode === 'empty' ? undefined : selected);
+    },
+    get tail() { return record('tail', 37); },
+  };
+  const service = {get send() {
+    return record('lookup', fault === 'noncallable' ? 9 : function (...args) {
+      return record('call', [this === service, ...args]);
+    });
+  }};
+  const classify = result => result === failure ? 'sentinel' : result instanceof TypeError ? 'TypeError' : result;
+  try {
+    const result = await make(service, mode === 'absent' ? null : value, () => record('prepare', 43))();
+    return {events, returned: classify(result)};
+  } catch (thrown) {
+    return {events, thrown: classify(thrown)};
+  }
+}
+
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-committed-selection-'));
 let compared = 0;
 try {
@@ -261,6 +322,28 @@ try {
           assert.deepEqual(observeCall(actual, bind, mode, fault), observeCall(expected, bind, mode, fault),
             `${name}/API${api} ${mode} ${fault}`);
           ++compared;
+        }
+      }
+    }
+  }
+  for (const [name, source] of Object.entries(nestedReferences)) {
+    const input = join(scratch, `nested-${name}.js`);
+    writeFileSync(input, source);
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).make;
+    for (const api of [12, 18]) {
+      const out = join(scratch, `nested-${name}-api${api}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        '--opt-level=2', `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `nested-${name}/API${api} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(out, record.source)))).make;
+      for (const mode of ['left', 'falsy', 'fallback', 'changing', 'empty', 'absent']) {
+        for (const fault of [undefined, 'lookup', 'flag', 'branch', 'left', 'right', 'tail', 'prepare', 'call', 'noncallable']) {
+          assert.deepEqual(await observeNestedReference(actual, mode, fault),
+            await observeNestedReference(expected, mode, fault), `nested-${name}/API${api} ${mode} ${fault}`);
+          compared++;
         }
       }
     }
