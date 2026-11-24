@@ -20253,3 +20253,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/vc-data-helper-ordered/` 下的
   `conditional-frame-forwarding-O0.log`、`conditional-frame-forwarding-O2.log`、
   `frame-forwarding-ctest.log` 和 `6201-6500-frame-forwarding/manifest.json`。
+
+### 在部分源码中保留已解析的类成员（2026-11-24，Codex）
+
+- 正式部分输出从已验证的类创建或属性安装点打印缺失成员的名称、种类、
+  放置位置与函数 length。计算属性保留动态键标记。单行缺口注释对
+  属性文本使用已有的字符串转义，涵盖属性名中的换行和块注释结束符。
+  字段来自缺失成员根的上下文，后代方法的失败位置单独保留。
+- 第 6,463 条正式导出已指明静态异步方法 filterVerifiableCredentials
+  的 length 为 6。清单为 source_status 4，方法体仍缺失，原始失败
+  PC 5560。覆盖普通和动态安装的成员、访问器、嵌套失败及完整样本。
+  class_member_gap_test、class_member_omissions_source_test 和
+  class_omissions_cli_test 通过。实际产物见
+  build/review/vc-data-helper-ordered/partial-member-identity/manifest.json。
+- 针对原始方法与保帧回编译稿，沿三个导致帧改变的异常来边追到
+  下一次外层循环头。若该次迭代抵达已核对的属性异常，三版的关闭
+  条件均为 true，并选择转抛已有异常。原始转抛 PC 23365，
+  O0 PC 4287，O2 PC 30628。此次验证只覆盖上述有条件的执行。证据见
+  build/review/vc-data-helper-ordered/outer-state-O{0,2}.log。
+  正式恢复仍需要能表达异常来边上不同的词法绑定并验证生成的方法体。
+- 已在同一输入上独立复现下一条既有失败，第 6,503 条 ConditionUtil
+  的 matchCondition（实体 9120591）在树的绑定校验阶段被拒绝。
+  见 build/review/condition-util-ordered/baseline/manifest.json。

@@ -12,6 +12,10 @@ for (const result of results) {
   assert.equal(result.incomplete, true);
   assert.match(result.source, /INCOMPLETE class/);
   assert.equal((result.source.match(/UNRECOVERED class definition/g) ?? []).length, 2);
+  const getter = result.static ? 'static get "value"; length 0' : 'get "value"; length 0';
+  const gaps = result.source.split('\n').filter(line => line.includes('// UNRECOVERED class definition'));
+  assert.equal(gaps.length, 2);
+  for (const gap of gaps) assert.ok(gap.includes(' | ' + getter + ';'));
   assert.doesNotMatch(result.source, /get value\(/);
   const create = vm.runInNewContext(`"use strict"; ${result.source}`);
   // This independent reference describes only the retained descriptor halves.

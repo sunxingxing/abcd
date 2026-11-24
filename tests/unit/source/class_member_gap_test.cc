@@ -29,7 +29,7 @@ abc::CodeInfo Append(std::vector<std::uint8_t>& bytes, std::span<const std::uint
   return {{offset}, {start}, locals, args, static_cast<std::uint32_t>(code.size()), caught ? 1U : 0U};
 }
 void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint32_t depth = 0, bool defined = false,
-    abc::ProfileId profile = abc::ProfileId::kDynamic1206) {
+    abc::ProfileId profile = abc::ProfileId::kDynamic1206, std::string_view name = "body") {
   const bool nested = depth != 0;
   const auto children = std::max(depth, 1U);
   const auto key_slot = 4 + children;
@@ -49,7 +49,8 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
     bytes[at++] = static_cast<std::uint8_t>(abc::LiteralTag::kString); word(at, kKey); at += sizeof(std::uint32_t);
     bytes[at++] = static_cast<std::uint8_t>(abc::LiteralTag::kMethod); word(at, i == 1 ? kAccepted : kRejected); at += sizeof(std::uint32_t);
     bytes[at++] = static_cast<std::uint8_t>(abc::LiteralTag::kMethodAffiliate); bytes[at++] = i == 1 ? 0 : 1; bytes[at++] = 0;
-    bytes[kKey] = 9; std::copy_n("body", 4, bytes.begin() + kKey + 1);
+    bytes[kKey] = static_cast<std::uint8_t>((name.size() << 1) | 1);
+    std::copy(name.begin(), name.end(), bytes.begin() + kKey + 1);
   }
   bytes[at++] = static_cast<std::uint8_t>(abc::LiteralTag::kInteger); word(at, count);
   if (defined) {word(kLiteral, 2); bytes[kLiteral + 4] = static_cast<std::uint8_t>(abc::LiteralTag::kInteger);
@@ -101,7 +102,7 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
   for (std::uint32_t i = 0; i < children; ++i) offsets.push_back(kChild + i * kMethodStride);
   for (std::size_t i = 0; i < index.methods.size(); ++i) {
     auto& method = index.methods[i]; method.offset = {offsets[i]}; method.owner_offset = {128}; method.code = code[i];
-    method.name = i == 1 ? "Known" : "body"; method.name_utf16_length = method.name.size();
+    method.name = i == 1 ? "Known" : name; method.name_utf16_length = method.name.size();
     method.access_flags = static_cast<std::uint32_t>(i < 2 || i >= 4 ? abc::FunctionKind::kBaseConstructor : abc::FunctionKind::kNone) << kKindShift;
   }
   const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
@@ -164,6 +165,9 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
     test::Check(output.str().find(gap_label) < output.str().find("return 42;"));
     test::Check(output.str().rfind(gap_label) > output.str().find("return 42;"));
     test::Check(output.str().find("failed method " + std::to_string(failed_method)) != std::string::npos);
+    const auto member_summary = name != "body" ? "\"b*/\\u000a\"; length 1" :
+        defined ? "static \"body\"; length 1" : "\"body\"; length 1";
+    test::Check(output.str().find(member_summary) != std::string::npos);
     const auto memory_limited = BuildClassTree(*file, header, index, lookup, roles, functions, classes, creator, creation,
         identity, nullptr, {tree.allocated_bytes - 1}, nullptr, definitions, RecoveryMode::kAllowPartial);
     test::Check(std::holds_alternative<ClassTreeFailure>(memory_limited));
@@ -198,6 +202,7 @@ void Run(bool caught, bool malformed = false, std::uint32_t count = 3, std::uint
 }
 }
 int main() {
+  Run(false, false, 3, 0, false, abc::ProfileId::kDynamic1206, "b*/\n");
   Run(true); Run(false); Run(true, true); Run(true, false, 200); Run(false, false, 201);
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
     for (const bool caught : {false, true}) for (const bool defined : {false, true}) {

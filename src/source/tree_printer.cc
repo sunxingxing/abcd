@@ -3174,10 +3174,10 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (!output) throw Failure::kWrite;
       result.bytes += text.size();
     };
-    const auto name = [&] {
-      if (tree.name.size() > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,tree.name.size(),budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
-      budget.work -= tree.name.size();
-      const auto printed = WriteStringLiteral(tree.name, output, {limit.bytes - result.bytes});
+    const auto quoted = [&](std::u16string_view text) {
+      if (text.size() > budget.work) {PrintCharge(TreePrintBudgetKind::kWork,text.size(),budget.work,initial.work);throw trace.Capture(Failure::kWorkLimit);}
+      budget.work -= text.size();
+      const auto printed = WriteStringLiteral(text, output, {limit.bytes - result.bytes});
       if (const auto* bytes = std::get_if<std::size_t>(&printed)) result.bytes += *bytes;
       else {
         switch (std::get<EmitError>(printed)) {
@@ -3214,7 +3214,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     // inventing an immutable class-name binding that shadows a mutable module
     // export read inside a method. The wrapper is never exposed to user code.
     if (member_gaps) append("/* INCOMPLETE class: unrecovered members */\n");
-    if (form == ClassPrintForm::kExpression) { append("({["); name(); append("]: class {\n"); }
+    if (form == ClassPrintForm::kExpression) { append("({["); quoted(tree.name); append("]: class {\n"); }
     else if (form == ClassPrintForm::kNamedExpression || form == ClassPrintForm::kBareNamedExpression || form == ClassPrintForm::kDeclaration) {
       append(form == ClassPrintForm::kNamedExpression ? "(class " : "class ");
       for (const auto unit : tree.name) {
@@ -3290,6 +3290,20 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     }
     member(*tree.constructor);
     const auto omitted_member = [&](const ClassMemberOmission& omitted) {
+      // The creation occurrence owns placement, property key, callable kind and
+      // function.length even when the body fails. Write keys in a line comment
+      // with all line terminators escaped, including for quoted property names.
+      const auto& context = omitted.context;
+      const auto* defined = context.DefinedMember();
+      append(" | ");
+      if (context.Placement() == abc::ClassPlacement::kStatic) append("static ");
+      if (IsAsyncCallable(context.Callable())) append("async ");
+      if (IsGeneratorCallable(context.Callable())) append("*");
+      if (defined && defined->kind == abc::ClassMethodKind::kGetter) append("get ");
+      if (defined && defined->kind == abc::ClassMethodKind::kSetter) append("set ");
+      if (defined && defined->computed_key) append("[computed]");
+      else quoted(context.Name());
+      append("; length "); number(context.Length());
       append("; method "); number(omitted.context.Target().value);
       append("; failed method "); number(omitted.method.value);
       if (omitted.parent) {
@@ -3302,16 +3316,14 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         append(std::holds_alternative<PhasedControlFailure>(omitted.failure) ? "; control proof PC " : "; input proof PC ");
         number(pc->value);
       }
-      append(" */\n"); result.incomplete = true;
+      append("\n"); result.incomplete = true;
     };
     std::size_t gap = 0;
     for (std::size_t i = 0; i < tree.members.size(); ++i) {
       if (!tree.members[i]) {
         const auto& omitted = tree.omissions[gap++];
-        // Only numeric identities enter this diagnostic comment. No unknown
-        // body/signature, user-controlled comment text or source span is faked.
         for (std::size_t level = 0; level <= indent; ++level) append("  ");
-        append("/* UNRECOVERED class member "); number(i);
+        append("// UNRECOVERED class member "); number(i);
         omitted_member(omitted);
         continue;
       }
@@ -3363,7 +3375,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         if (accessor.bodies[i]) emit_member(*accessor.bodies[i], methods[i].kind);
         else if (accessor.omissions[i]) {
           for (std::size_t level = 0; level <= indent; ++level) append("  ");
-          append("/* UNRECOVERED class definition "); number(accessor.site.definition.value);
+          append("// UNRECOVERED class definition "); number(accessor.site.definition.value);
           append("; slot "); number(i);
           omitted_member(*accessor.omissions[i]);
         }
@@ -3438,7 +3450,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     }
     for (std::size_t i = 0; i < indent; ++i) append("  ");
     append("}");
-    if (form == ClassPrintForm::kExpression) { append("})["); name(); append("]"); }
+    if (form == ClassPrintForm::kExpression) { append("})["); quoted(tree.name); append("]"); }
     else if (form == ClassPrintForm::kNamedExpression) append(")");
     result.allocated_bytes = initial.bytes - budget.bytes;
     result.work = initial.work - budget.work;
