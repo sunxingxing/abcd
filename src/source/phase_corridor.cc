@@ -38,6 +38,9 @@ bool PhaseCorridors::Expression(const ValueOperation& operation) {
       // Cell evaluation proves initialization; the read remains ordered so
       // callbacks, cell writes and catch snapshots still prevent relocation.
       std::holds_alternative<ValueLexicalLoad>(operation) ||
+      // The tree independently binds the physical SFunctionEnv read to the
+      // actual class name. Scheduling still preserves its ordered read.
+      std::holds_alternative<SendableClassLoad>(operation) ||
       std::holds_alternative<ValueModuleRead>(operation) ||
       std::holds_alternative<ValueGlobalRead>(operation) ||
       std::holds_alternative<ValueNamedRead>(operation) ||

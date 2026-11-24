@@ -37,6 +37,13 @@ try {
       const read = () => value;
       return async () => { await read(); return Owner; };
     }
+    static log(sink, value) {
+      try {
+        return sink.record(Owner.name, "value=" + value);
+      } catch (error) {
+        return error;
+      }
+    }
   }`);
   for (const api of [12, 18]) for (const opt of [0, 2]) {
     const label = `named-${api}-${opt}`;
@@ -67,6 +74,22 @@ try {
     const {Owner} = await import(pathToFileURL(module));
     assert.equal(Owner.identity.call({}), Owner);
     assert.equal(await Owner.delayed(3)(), Owner);
+    const order = [];
+    const abrupt = {};
+    const value = {[Symbol.toPrimitive]() { order.push('value'); return 7; }};
+    const sink = {get record() {
+      order.push('get');
+      return function(...args) {
+        assert.equal(this, sink);
+        order.push('call');
+        return args;
+      };
+    }};
+    assert.deepEqual(Owner.log(sink, value), ['Owner', 'value=7']);
+    assert.deepEqual(order, ['get', 'value', 'call']);
+    order.length = 0;
+    assert.equal(Owner.log({get record() { order.push('get'); throw abrupt; }}, value), abrupt);
+    assert.deepEqual(order, ['get']);
     const recompiled = join(dir, label + '-recovered.abc');
     run(compiler, [...options, `--output=${recompiled}`, module]);
     assert.deepEqual(JSON.parse(run(probe, [recompiled])), JSON.parse(run(probe, [binary])));
