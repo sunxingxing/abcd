@@ -25,7 +25,8 @@ enum class OperandError : std::uint8_t {
 // the independent register-effect contract. Equal slots remain distinct uses.
 [[nodiscard]] std::variant<ValueOperands, OperandError> DescribeValueOperands(
     const SemanticInstruction& instruction);
-[[nodiscard]] ValueOperation ImportValueOperation(const SemanticOperation& operation);
+[[nodiscard]] ValueOperation ImportValueOperation(const SemanticOperation& operation,
+    std::optional<abc::CodeOffset> pc = {});
 [[nodiscard]] EntryDefinition ImportEntryValue(const ScalarSlot& slot, const abc::FrameLayout& frame);
 [[nodiscard]] bool MatchesEntryValue(const EntryDefinition& entry, const ScalarSlot& slot,
                                     const abc::FrameLayout& frame);

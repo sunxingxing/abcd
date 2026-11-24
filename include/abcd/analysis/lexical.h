@@ -28,6 +28,18 @@ struct PushEnvironment {
 };
 struct PopEnvironment {};
 struct CurrentEnvironment {};
+// Sendable slots belong to SourceTextModule::SendableEnv. The frame's
+// ordinary lexical environment can have a different depth and the same slot.
+struct SendableAddress {
+  LexicalDepth depth;
+  LexicalSlot slot;
+};
+struct PushSendableEnvironment { std::uint16_t slots; };
+struct SendableLoad { SendableAddress address; };
+struct SendableStore { SendableAddress address; };
+// Traverses ordinary frame parents to an SFunctionEnv and reads its
+// constructor. This does not look up a module slot or read frame.function.
+struct SendableClassLoad { LexicalDepth depth; };
 enum class LexicalError {
   kUnsupportedOpcode,
   kMalformedInstruction,
@@ -35,7 +47,8 @@ enum class LexicalError {
 };
 using LexicalResult =
     std::variant<LexicalLoad, LexicalStore, PushEnvironment, PopEnvironment,
-                 CurrentEnvironment, LexicalError>;
+                 CurrentEnvironment, PushSendableEnvironment, SendableLoad,
+                 SendableStore, SendableClassLoad, LexicalError>;
 
 // Requires DecodeInstruction output. Load writes acc; store preserves acc;
 // push installs a new child env AND writes its internal identity to acc; pop
@@ -44,6 +57,8 @@ using LexicalResult =
 // imply a JS TDZ check. Depth zero selects current env, not its parent.
 // No allocation/traversal. Scope is a regional literal-array slot. Environment
 // bounds, captures, sentinel flow and source variable binding remain separate.
+// Sendable allocation installs a module environment only on success, and
+// writes its internal identity to acc in both pinned interpreters.
 [[nodiscard]] LexicalResult LiftLexicalInstruction(
     const abc::DecodedInstruction& instruction, std::uint64_t frame_size);
 }  // namespace abcd::analysis

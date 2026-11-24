@@ -9,7 +9,11 @@ enum class Action {
   kPush,
   kNamedPush,
   kPop,
-  kCurrent
+  kCurrent,
+  kPushSendable,
+  kLoadSendable,
+  kStoreSendable,
+  kLoadSendableClass
 };
 struct Spec {
   Action action;
@@ -52,6 +56,24 @@ std::optional<Spec> Describe(abc::Opcode opcode) {
       return Spec{Action::kPop, 0};
     case Opcode::kDEPRECATED_LDLEXENV_PREF_NONE:
       return Spec{Action::kCurrent, 0};
+    case Opcode::kCALLRUNTIME_NEWSENDABLEENV_PREF_IMM8:
+      return Spec{Action::kPushSendable, kByteMax};
+    case Opcode::kCALLRUNTIME_WIDENEWSENDABLEENV_PREF_IMM16:
+      return Spec{Action::kPushSendable, kWordMax};
+    case Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4:
+      return Spec{Action::kLoadSendable, kNibbleMax};
+    case Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM8_IMM8:
+      return Spec{Action::kLoadSendable, kByteMax};
+    case Opcode::kCALLRUNTIME_WIDELDSENDABLEVAR_PREF_IMM16_IMM16:
+      return Spec{Action::kLoadSendable, kWordMax};
+    case Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM4_IMM4:
+      return Spec{Action::kStoreSendable, kNibbleMax};
+    case Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM8_IMM8:
+      return Spec{Action::kStoreSendable, kByteMax};
+    case Opcode::kCALLRUNTIME_WIDESTSENDABLEVAR_PREF_IMM16_IMM16:
+      return Spec{Action::kStoreSendable, kWordMax};
+    case Opcode::kCALLRUNTIME_LDSENDABLECLASS_PREF_IMM16:
+      return Spec{Action::kLoadSendableClass, kWordMax};
     default:
       return std::nullopt;
   }
@@ -69,6 +91,8 @@ LexicalResult LiftLexicalInstruction(const abc::DecodedInstruction& instruction,
   switch (action) {
     case Action::kLoad:
     case Action::kStore:
+    case Action::kLoadSendable:
+    case Action::kStoreSendable:
     case Action::kNamedPush:
       count = kAddressOperands;
       break;
@@ -76,6 +100,8 @@ LexicalResult LiftLexicalInstruction(const abc::DecodedInstruction& instruction,
       count = kAddressOperands + 1;
       break;
     case Action::kPush:
+    case Action::kPushSendable:
+    case Action::kLoadSendableClass:
       count = 1;
       break;
     case Action::kPop:
@@ -104,6 +130,8 @@ LexicalResult LiftLexicalInstruction(const abc::DecodedInstruction& instruction,
   if (action == Action::kCurrent) return CurrentEnvironment{};
   const auto first =
       static_cast<std::uint16_t>(instruction.operands[0].raw_bits);
+  if (action == Action::kPushSendable) return PushSendableEnvironment{first};
+  if (action == Action::kLoadSendableClass) return SendableClassLoad{{first}};
   if (action == Action::kPush || action == Action::kNamedPush) {
     PushEnvironment push{first, {}};
     if (action == Action::kNamedPush)
@@ -111,15 +139,17 @@ LexicalResult LiftLexicalInstruction(const abc::DecodedInstruction& instruction,
           static_cast<std::uint32_t>(instruction.operands[1].raw_bits)};
     return push;
   }
-  const LexicalAddress address{
-      {first}, {static_cast<std::uint16_t>(instruction.operands[1].raw_bits)}};
-  if (action == Action::kLoad) return LexicalLoad{address};
+  const LexicalDepth depth{first};
+  const LexicalSlot slot{static_cast<std::uint16_t>(instruction.operands[1].raw_bits)};
+  if (action == Action::kLoad) return LexicalLoad{{depth, slot}};
+  if (action == Action::kLoadSendable) return SendableLoad{{depth, slot}};
+  if (action == Action::kStoreSendable) return SendableStore{{depth, slot}};
   // Deprecated stores read the explicit register, not the accumulator. Keep
   // this choice typed even when a later optimization proves values identical.
   ScalarSlot value = Accumulator{};
   if (action == Action::kRegisterStore)
     value = abc::RegisterId{static_cast<std::uint32_t>(
         instruction.operands[kStoreRegisterOperand].raw_bits)};
-  return LexicalStore{address, value};
+  return LexicalStore{{depth, slot}, value};
 }
 }  // namespace abcd::analysis

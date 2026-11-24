@@ -127,11 +127,12 @@ std::variant<ValueOperands, OperandError> DescribeValueOperands(
                          std::is_same_v<T, ModuleLoad>) {
       plan.write = Accumulator{};
     } else if constexpr (std::is_same_v<T, LexicalLoad> || std::is_same_v<T, PushEnvironment> ||
-                         std::is_same_v<T, CurrentEnvironment>) {
+                         std::is_same_v<T, CurrentEnvironment> || std::is_same_v<T, SendableLoad> ||
+                         std::is_same_v<T, PushSendableEnvironment> || std::is_same_v<T, SendableClassLoad>) {
       plan.write = Accumulator{};
     } else if constexpr (std::is_same_v<T, LexicalStore>) {
       Append(plan, OperandRole::kStoredValue, SlotValue(op.value));
-    } else if constexpr (std::is_same_v<T, ModuleStore>) {
+    } else if constexpr (std::is_same_v<T, ModuleStore> || std::is_same_v<T, SendableStore>) {
       Append(plan, OperandRole::kStoredValue, Accumulator{});
     } else if constexpr (std::is_same_v<T, PopEnvironment>) {
       // The implicit environment changes; the accumulator does not.

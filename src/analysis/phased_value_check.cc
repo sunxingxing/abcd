@@ -164,7 +164,7 @@ void CheckOperands(const ValueProgram& graph, const PhaseImportInput& input,
     }
     RequirePhase(op.life == (projected ? ValueLife::kRemoved : ValueLife::kLive) &&
         (!projected || instruction.effects.exceptional == ExceptionalCompletion::kImpossible) &&
-        op.operation == ImportValueOperation(instruction.operation) &&
+        op.operation == ImportValueOperation(instruction.operation, instruction.pc) &&
         op.normal == instruction.effects.normal && op.before_throw == instruction.effects.before_throw &&
         op.exceptional == instruction.effects.exceptional && op.exception_cause == instruction.effects.exception_cause && op.first_use.value == uses,
         Error::kInputMismatch, instruction.pc);

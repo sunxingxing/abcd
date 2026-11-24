@@ -228,9 +228,13 @@ std::variant<ValueRule, ScalarError> DescribeRegisterValue(
   if (std::holds_alternative<ArraySpread>(LiftArraySpread(instruction, frame_size)))
     // Empty iteration returns index; other normal paths return a Number.
     return ValueRule{ValueRuleKind::kArrayCursor, {}, arithmetic, ArraySpread::kCursorRead};
-  if (std::holds_alternative<PushEnvironment>(
-          LiftLexicalInstruction(instruction, frame_size)))
+  const auto lexical = LiftLexicalInstruction(instruction, frame_size);
+  if (std::holds_alternative<PushEnvironment>(lexical))
     return ValueRule{ValueRuleKind::kFixed, ValueKinds::Environment()};
+  if (std::holds_alternative<PushSendableEnvironment>(lexical))
+    return ValueRule{ValueRuleKind::kFixed, ValueKinds::OtherInternal()};
+  if (std::holds_alternative<SendableClassLoad>(lexical))
+    return ValueRule{ValueRuleKind::kFixed, ValueKinds::Defined()};
   const auto iterator = LiftIteratorInstruction(instruction, frame_size);
   if (const auto* acquire = std::get_if<AcquireIterator>(&iterator))
     return IteratorAcquisitionRule(acquire->mode, CallResultValues::kUnknown);

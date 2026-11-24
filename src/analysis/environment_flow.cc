@@ -251,11 +251,16 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironments(
                       std::is_same_v<T, LexicalStore>) {
           operation = value;
         } else {
+          // Module-owned Sendable storage (and reading its separate class
+          // owner through SFunctionEnv) never changes this ordinary chain.
           static_assert(std::is_same_v<T, CurrentEnvironment> ||
+                        std::is_same_v<T, PushSendableEnvironment> ||
+                        std::is_same_v<T, SendableLoad> || std::is_same_v<T, SendableStore> ||
+                        std::is_same_v<T, SendableClassLoad> ||
                         std::is_same_v<T, LexicalError>);
         }
       }, lifted);
-      sites.push_back({instruction.offset, operation});
+      sites.push_back({instruction.offset, operation, std::holds_alternative<SendableClassLoad>(lifted)});
     }
     const auto retained = sites.capacity() * sizeof(EnvironmentSite);
     auto result = AnalyzeEnvironmentSites(sites, graph, {budget.bytes - retained});
