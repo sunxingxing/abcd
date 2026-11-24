@@ -596,7 +596,9 @@ void VerifyParameterExpressionTree(const FunctionTree& tree,
              actual->loading == module->loading &&
              actual->domain == module->domain);
       else
-        Need(binding.kind == BindingKind::kCapture);
+        Need(binding.kind == BindingKind::kCapture ||
+             (binding.kind == BindingKind::kClassInner && tree.class_scope && tree.class_inner &&
+              binding.scope == tree.class_inner->scope));
     } else if (const auto* invoke = std::get_if<ValueInvoke>(&op.operation)) {
       const auto* actual = std::get_if<CallExpr>(&syntax);
       const bool member = invoke->receiver == InvokeReceiver::kExplicit;

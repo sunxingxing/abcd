@@ -112,7 +112,7 @@ struct Check {
         Edges(*boundaries[d.parameter - 1].commit,
               {{p.argument, FlowCompletion::kNormal}});
       } else
-        Edges(flow.entry, {{p.argument, FlowCompletion::kNormal}});
+        VerifyParameterEntry(flow, p.argument, q);
       if (d.parameter + 1 < c.formals) {
         const auto next = boundaries[d.parameter + 1].start;
         Need(next);

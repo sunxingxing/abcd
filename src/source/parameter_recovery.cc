@@ -11,6 +11,28 @@ template<class E> void Failure(E error, E resource, E work) {
   throw error==resource?TreeStructureError::kResourceLimit:error==work?TreeStructureError::kWorkLimit:kInvalid;
 }
 }
+void VerifyParameterEntry(const RecoveryFlow& flow, FlowPoint argument, TreeCheckBudget& budget) {
+  // Both callable self and the enclosing class name are made available before
+  // formal initialization. A default cannot skip a body effect or a branch.
+  Require(argument.value < flow.events.size() && argument != flow.entry);
+  auto point = flow.entry;
+  for (std::size_t visited = 0; point != argument; ++visited) {
+    budget.Step();
+    Require(visited < flow.events.size() && point.value < flow.events.size());
+    const auto& event = flow.events[point.value];
+    if (point != flow.entry) {
+      Require(event.kind == FlowEventKind::kDefinition && event.definition &&
+          event.definition->value < flow.definitions.size());
+      const auto& definition = flow.definitions[event.definition->value];
+      Require(definition.point == point && (definition.kind == FlowDefinitionKind::kFunctionSelf ||
+          definition.kind == FlowDefinitionKind::kClassInner));
+    }
+    Require(event.outgoing && *event.outgoing < flow.edges.size());
+    const auto& edge = flow.edges[*event.outgoing];
+    Require(edge.from == point && edge.completion == FlowCompletion::kNormal && !edge.outgoing);
+    point = edge.to;
+  }
+}
 std::vector<ParameterFlowBoundary> IndexParameterFlow(
     const FunctionTree& tree, const RecoveryFlow& flow, TreeCheckBudget& budget) {
   std::vector<std::optional<std::uint32_t>> ordinals;
@@ -277,7 +299,7 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
     }
     const auto ordinal=port.parameter.value;
     if(ordinal){Require(boundaries[ordinal-1].commit.has_value());edges(*boundaries[ordinal-1].commit,{{port.argument,FlowCompletion::kNormal}});}
-    else edges(flow.entry,{{port.argument,FlowCompletion::kNormal}});
+    else VerifyParameterEntry(flow, port.argument, budget);
     if(ordinal+1<boundaries.size()){Require(boundaries[ordinal+1].start.has_value());edges(port.initialized,{{*boundaries[ordinal+1].start,FlowCompletion::kNormal}});}
     else edges(port.initialized,{{flow.statements[tree.body.value],FlowCompletion::kNormal}});
     edges(port.argument,{{port.decision,FlowCompletion::kNormal}});

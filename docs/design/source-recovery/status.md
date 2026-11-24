@@ -20600,3 +20600,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   状态变化，1,487 份原有产物逐字节一致。峰值 RSS 172,769,280 字节。
   证据位于 `build/review/ordered-7389/` 的 `retain-target/manifest.json`、
   `retain-comparison.json`、`native-comparison.json` 和 `retain-ctest.log`。
+
+### 原生默认参数中的类内名称读取（2026-11-24，Codex）
+
+- 第 7,400 条 `WebRtcAudioRecord` 的构造器将两个类内名称读取移到签名。
+  剩余函数体不再持有这两个位置，旧的捕获校验只数函数体读取，导致同一个类的
+  静态初始化也被拒绝。签名与函数体现在共用原始捕获位置校验；验证读取的原始
+  槽地址、指令来源和剩余操作的删除记录。类作用域另外验证签名实际写出的
+  表达式对应同一操作。三个签名校验共用从类内或函数自身名称定义到第一个形参
+  的顺序证明。
+- 回归在 SDK API 18 O0/O2 下分别编译样例并对照原源码执行。新增 24 个场景
+  覆盖构造器和实例方法默认值、静态初始化期间构造实例、重新绑定外部类名，
+  以及 getter 访问顺序和异常身份。旧构建拒绝两种优化级别的样例，当前构建的
+  27 项定向 CTest 全部通过。
+- 第 7,201 至 7,500 条复扫从 296/300 提升到 298/300 完整。第 7,409 条
+  `CustomAudioSource` 和第 7,490 条 `ImageFileType` 完整导出并通过 Node
+  语法检查；1,490 份此前的文件逐字节一致。峰值 RSS 为 174,374,912 字节。
+  第 7,400 条的诊断推进至 `readCapturer`（9786402）原始 PC 312 的成员调用；
+  第 7,267 条仍保留部分源码及词法槽范围诊断。证据位于
+  `build/review/ordered-7400/` 下的 `signature-final-7201-7500/manifest.json`、
+  `signature-final-comparison.json` 和 `signature-final-ctest.log`。

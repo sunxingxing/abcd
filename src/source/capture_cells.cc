@@ -5,6 +5,7 @@
 #include "capture_requirement.h"
 #include "phased_function_file.h"
 #include "function_file.h"
+#include "function_captures.h"
 
 #include <algorithm>
 #include <bit>
@@ -222,40 +223,19 @@ analysis::OpId Operation(const analysis::ValueProgram& graph,
 // ordinary reads must continue through the live-operation map below.
 std::optional<CellId> SignatureCell(CaptureChild child, analysis::InstructionId site, Quota& quota) {
   const auto* body = child.Defaults();
-  if(body)if(const auto* joint=body->CaptureAt(site)) {
-    quota.Step();const auto& graph=child.Graph();
-    Require(graph.revision==body->Graph().revision&&graph.cfg_revision==body->Graph().cfg_revision,Error::kRevision);
-    Require(joint->read.value<graph.ops.size()&&child.Cells(),Error::kCell);
-    const auto& op=graph.ops[joint->read.value];Require(op.origin.value<graph.origins.size(),Error::kCell);
-    const auto& origin=graph.origins[op.origin.value];const auto input=child.Input().Instructions();
-    Require(site.value<input.size()&&origin.site.value==site.value&&origin.pc==input[site.value].pc&&origin.original==input[site.value].origin&&
-        origin.disposition==analysis::OriginDisposition::kRetained&&op.life==analysis::ValueLife::kRemoved&&std::holds_alternative<analysis::ValueNop>(op.operation),Error::kCell);
-    const auto* load=std::get_if<analysis::LexicalLoad>(&input[site.value].operation);
-    Require(load&&load->address.depth.value==joint->address.depth.value&&load->address.slot.value==joint->address.slot.value,Error::kCell);
-    quota.Step(std::bit_width(child.Cells()->cells.size())+1);
-    const auto cell=FindCell(*child.Cells(),joint->storage);Require(cell.has_value(),Error::kCell);return cell;
-  }
-  const auto* capture = body ? body->Capture() : nullptr;
-  if (!capture) return {};
-  quota.Step();
+  if (!body) return {};
   const auto& graph = child.Graph();
-  Require(graph.revision == body->Graph().revision && graph.cfg_revision == body->Graph().cfg_revision, Error::kRevision);
-  const auto id = capture->candidate.shape.initializer;
-  Require(id.value < graph.ops.size() && id.value < body->Graph().ops.size(), Error::kCell);
-  const auto& op = graph.ops[id.value];
-  Require(op.origin.value < graph.origins.size(), Error::kCell);
-  const auto& origin = graph.origins[op.origin.value];
-  if (origin.site.value != site.value) return {};
-  const auto instructions = child.Input().Instructions();
-  Require(site.value < instructions.size() && op.life == analysis::ValueLife::kRemoved &&
-      std::holds_alternative<analysis::ValueNop>(op.operation) &&
-      origin.pc == instructions[site.value].pc && origin.original == instructions[site.value].origin &&
-      origin.disposition == analysis::OriginDisposition::kRetained, Error::kCell);
-  const auto* load = std::get_if<analysis::LexicalLoad>(&instructions[site.value].operation);
-  Require(load && load->address.depth.value == capture->candidate.address.depth.value &&
-      load->address.slot.value == capture->candidate.address.slot.value && child.Cells(), Error::kCell);
+  if (body->Capture() || !body->SignatureCaptures().empty())
+    Require(graph.revision == body->Graph().revision && graph.cfg_revision == body->Graph().cfg_revision,
+            Error::kRevision);
+  quota.Step(std::bit_width(body->SignatureCaptures().size()) + 1);
+  const auto checked = CheckSignatureCapture(*body, graph, child.Input().Instructions(), site);
+  const auto* storage = std::get_if<std::optional<IncomingCell>>(&checked);
+  Require(storage, Error::kCell);
+  if (!*storage) return {};
+  Require(child.Cells(), Error::kCell);
   quota.Step(std::bit_width(child.Cells()->cells.size()) + 1);
-  const auto cell = FindCell(*child.Cells(), capture->storage);
+  const auto cell = FindCell(*child.Cells(), **storage);
   Require(cell.has_value(), Error::kCell);
   return cell;
 }

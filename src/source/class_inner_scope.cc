@@ -5,8 +5,10 @@
 
 #include "family_file.h"
 #include "evaluation_liveness.h"
+#include "parameter_expression_tree.h"
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <tuple>
 #include "recovery_scratch.h"
 namespace abcd::source {
@@ -117,7 +119,7 @@ std::variant<std::shared_ptr<const ClassInnerScopeProof>, TreeStructureError>
 ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
     std::uint32_t family, std::uint32_t member,
     const analysis::ValueProgram& graph, TreeCheckBudget& q,
-    const EvaluationPlan* evaluation) {
+    const EvaluationPlan* evaluation, const DefaultBody* defaults) {
   const auto need = [](bool ok) { RequireTree(ok, TreeStructureError::kBinding); };
   try {
     need(bool(root));
@@ -185,6 +187,29 @@ ClassInnerScopeProof::Select(std::shared_ptr<const ClassInnerScopeProof> root,
       }
       view.reads_[n++] = {{graph.origins[read.origin.value].site.value},
                          {graph.origins[guard.origin.value].site.value}, elided};
+    }
+    if (defaults && defaults->Expressions()) {
+      const auto input = defaults->ExpressionInput();
+      need(input && input->graph && defaults->Graph().revision == graph.revision &&
+           defaults->Graph().cfg_revision == graph.cfg_revision);
+      const auto& original = *input->graph;
+      q.Array(view.signature_reads_, defaults->SignatureCaptures().size());
+      std::size_t count = 0;
+      for (const auto& capture : defaults->SignatureCaptures()) {
+        q.Step(std::bit_width(scope.requirements.size()) + 1);
+        if (!view.SelfStorage(capture.storage)) continue;
+        const auto site = capture.site.value;
+        need(site < graph.input.sites.size() && !graph.input.sites[site] &&
+             site < original.input.sites.size() && original.input.sites[site] == capture.read &&
+             capture.read.value < graph.ops.size() && capture.read.value < original.ops.size());
+        const auto& read = graph.ops[capture.read.value];
+        need(read.life == analysis::ValueLife::kRemoved &&
+             std::holds_alternative<analysis::ValueNop>(read.operation) &&
+             read.origin == original.ops[capture.read.value].origin &&
+             read.origin.value < graph.origins.size() && graph.origins[read.origin.value].site.value == site);
+        view.signature_reads_[count++] = {{site}, capture.read};
+      }
+      view.signature_reads_.resize(count);
     }
     auto sealed = std::allocate_shared<ClassInnerScopeProof>(
         RecoveryAllocator<ClassInnerScopeProof>{q}, std::move(view));
@@ -276,7 +301,9 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
   q.Array(sites, site_count_);
   q.Array(origins, tree.origins.size());
   std::vector<std::uint32_t> seen;
-  q.Array(seen, reads_.size());
+  RequireTree(signature_reads_.size() <= std::numeric_limits<std::size_t>::max() - reads_.size(),
+              TreeStructureError::kResourceLimit);
+  q.Array(seen, reads_.size() + signature_reads_.size());
   bool has_elided = false;
   for (std::size_t r = 0; r < reads_.size(); ++r) {
     has_elided |= reads_[r].elided.has_value();
@@ -288,6 +315,11 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
     }
     sites[reads_[r].read.value].load = true;
     sites[reads_[r].guard.value].guard = true;
+  }
+  for (std::size_t i = 0; i < signature_reads_.size(); ++i) {
+    q.Step(); const auto site = signature_reads_[i].site.value;
+    need(site < sites.size() && !sites[site].read);
+    sites[site] = {reads_.size() + i, true, false, false};
   }
   for (std::size_t i = 0; i < tree.origins.size(); ++i) {
     q.Step();
@@ -315,8 +347,9 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
       }
     }
   }
-  for (const auto& expression : tree.expressions) {
+  for (std::uint32_t i = 0; i < tree.expressions.size(); ++i) {
     q.Step();
+    const auto& expression = tree.expressions[i];
     if (const auto* value = std::get_if<SymbolExpr>(&expression.expression)) {
       need(value->symbol.value < tree.symbols.size());
       if (tree.symbols[value->symbol.value].kind != BindingKind::kClassInner)
@@ -328,6 +361,14 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
       // separately reconstructs both physical operations and the throw exit.
       need(origin.read && (origin.load || origin.guard) && !origin.mixed &&
            ++seen[*origin.read] == 1);
+      if (*origin.read >= reads_.size()) {
+        // A signature-owned read is absent from the residual. Once attached,
+        // the signature must supply its exact verified source expression.
+        need(bool(tree.parameter_expressions));
+        const auto& operations = tree.parameter_expressions->Operations();
+        const auto op = signature_reads_[*origin.read - reads_.size()].operation;
+        need(op.value < operations.size() && operations[op.value] == ExprId{i});
+      }
     }
     if (const auto* assignment =
             std::get_if<AssignmentExpr>(&expression.expression))
@@ -358,13 +399,16 @@ void ClassInnerScopeProof::Verify(const FunctionTree& tree,
       operation = placement.operation;
     }
   }
-  for (std::size_t i = 0; i < seen.size(); ++i) {
+  for (std::size_t i = 0; i < reads_.size(); ++i) {
     q.Step();
     const auto& ref = reads_[i];
     if (ref.elided)
       need(seen[i] == 0 && anchored[ref.read.value] == ref.elided->first &&
           anchored[ref.guard.value] == ref.elided->second);
     else need(seen[i] == 1);
+  }
+  for (const auto count : std::span(seen).subspan(reads_.size())) {
+    q.Step(); need(count == static_cast<std::uint32_t>(bool(tree.parameter_expressions)));
   }
 }
 void VerifyClassInnerScope(const FunctionTree& tree, TreeCheckBudget& q) {

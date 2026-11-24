@@ -10,6 +10,7 @@ struct ParameterFlowBoundary {
 // binding commit. All default checks use the same invocation boundaries.
 std::vector<ParameterFlowBoundary> IndexParameterFlow(
     const FunctionTree&, const RecoveryFlow&, TreeCheckBudget&);
+void VerifyParameterEntry(const RecoveryFlow&, FlowPoint argument, TreeCheckBudget&);
 std::variant<DefaultSignatureProof, DefaultSignatureError> RetainParameterDefaults(
     const DefaultBody&, const FunctionTree&, TreeFlow&, const DefaultSignatureContext&,
     analysis::SemanticBudget);

@@ -676,9 +676,11 @@ class FamilyTrees {
       verify_deferred();
       if (incoming && ((external && external->class_inner) || initializer) && function.Cells()) {
         TreeCheckBudget q(left_);
+        const auto& defaults = function.Defaults();
         auto selected = ClassInnerScopeProof::Select(
             initializer ? trees.front().tree.class_scope : external->class_inner,
-            initializer ? 0 : external->class_family, static_cast<std::uint32_t>(i), graph, q, &evaluation);
+            initializer ? 0 : external->class_family, static_cast<std::uint32_t>(i), graph, q,
+            &evaluation, defaults ? &*defaults : nullptr);
         if (const auto* error = std::get_if<TreeStructureError>(&selected)) {
           if (*error == TreeStructureError::kResourceLimit) Fail(FamilyTreeError::kResourceLimit);
           if (*error == TreeStructureError::kWorkLimit) Fail(FamilyTreeError::kWorkLimit);
