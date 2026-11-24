@@ -134,12 +134,62 @@ export class Child extends Parent {
     assert.throws(()=>new Child(-1),{name:'RangeError',message:'base'});
   }
 
-  const staticFile=join(dir,'static.ts'),staticAbc=join(dir,'static.abc'),staticOut=join(dir,'static-out');
-  writeFileSync(staticFile,'export class Static { static extra:number; constructor(){ "use sendable"; } }');
-  run(compiler,['--module','--merge-abc','--extension=ts','--opt-level=0',`--output=${staticAbc}`,staticFile]);
-  run(structure,[staticAbc,staticOut,'--value-source','--language-source']);
-  const staticRefusal=JSON.parse(readFileSync(join(staticOut,'manifest.json'))).records.find(r=>r.source_sendable);
-  assert.equal(staticRefusal.source_complete,false);assert.equal(staticRefusal.source_sendable.kind,1);
+  const staticFile=join(dir,'static.ts'), staticEmitted=join(dir,'static-emitted.ets');
+  writeFileSync(staticFile,`
+export class Static {
+  static label: string = "seed";
+  value: number;
+  static count: number;
+  static "odd-key": boolean | null = true;
+  constructor() { "use sendable"; this.value = 7; }
+}
+`);
+  for (const api of [12,18]) for (const opt of [0,2]) {
+    const label=`static-${api}-O${opt}`;
+    const binary=join(dir,label+'.abc'), output=join(dir,label+'-out');
+    const again=join(dir,label+'-roundtrip.abc');
+    const options=['--module','--merge-abc','--extension=ts',
+      `--target-api-version=${api}`,`--opt-level=${opt}`,`--record-name=${label}`];
+    run(compiler,[...options,`--output=${binary}`,staticFile]);
+    run(structure,[binary,output,'--value-source']);
+    const entry=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status!==2);
+    assert.equal(entry.source_complete,true,JSON.stringify(entry));
+    const code=readFileSync(join(output,entry.source),'utf8');
+    assert.match(code,/static label: string = "seed";/);
+    assert.match(code,/static count: number;/);
+    assert.match(code,/static "odd-key": boolean \| null = true;/);
+    assert.equal((code.match(/\bstatic\s+(?:label|count|"odd-key"):/g)||[]).length,3);
+    writeFileSync(staticEmitted,code);
+    run(compiler,[...options,`--output=${again}`,staticEmitted]);
+    const before=JSON.parse(run(probe,[binary]));
+    assert.deepEqual(JSON.parse(run(probe,[again])),before);
+    assert.deepEqual(before[0].classes[0].fields,[
+      {name:'value',mask:1,placement:0}, {name:'label',mask:2,placement:1},
+      {name:'count',mask:1,placement:1}, {name:'odd-key',mask:68,placement:1}]);
+    if (metadataProbe && api===18 && opt===2) {
+      const {methods}=JSON.parse(readFileSync(join(output,entry.metadata)));
+      const creator=methods.find(m=>m.class_sites?.some(s=>s.form==='sendable'));
+      const site=creator.class_sites.find(s=>s.form==='sendable');
+      const location=JSON.parse(run(metadataProbe,[binary,String(creator.entity),String(site.pc)]));
+      const bytes=readFileSync(binary);
+      // Swap the first two static keys in the descriptor only. The own
+      // definitions in the initializer still execute in their original order.
+      const first=location.field_types+5+10*location.instance_count, second=first+10;
+      assert.equal(bytes.readUInt32LE(first),location.fields[1].key);
+      assert.equal(bytes.readUInt32LE(second),location.fields[2].key);
+      bytes.writeUInt32LE(location.fields[2].key,first);
+      bytes.writeUInt32LE(location.fields[1].key,second);
+      const ADLER_MOD=65521; let a=1,b=0;
+      for (let i=12;i<bytes.length;++i) { a=(a+bytes[i])%ADLER_MOD; b=(b+a)%ADLER_MOD; }
+      bytes.writeUInt32LE(((b<<16)|a)>>>0,8);
+      const changed=join(dir,label+'-wrong-field-order.abc'), refused=join(dir,label+'-refused');
+      writeFileSync(changed,bytes);
+      run(structure,[changed,refused,'--value-source']);
+      const record=JSON.parse(readFileSync(join(refused,'manifest.json'))).records.find(r=>r.source_status!==2);
+      assert.equal(record.source_complete,false);
+      assert.equal(record.source,undefined);
+    }
+  }
   // Valid wire-level ModuleExportName strings can lack a spelling in the
   // pinned TS parser. Keep a typed gate; never dereference a concurrent-only
   // witness in a Sendable-only module or publish invalid ArkTS.
