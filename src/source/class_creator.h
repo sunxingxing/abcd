@@ -84,6 +84,7 @@ class ClassCreator {
   const ClassSelfOrder* SelfOrder() const;
   ClassSelfDeferred* Self(analysis::OpId creation) const;
   const analysis::ValueEnvironments* Environments() const;
+  const analysis::ValueEnvironments* SendableEnvironments() const;
   const CellPlan* Cells() const;
   std::optional<analysis::InstructionId> FindSite(
       abc::CodeOffset original) const;

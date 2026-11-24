@@ -102,7 +102,7 @@ std::variant<CreatorClasses, CreatorClassFailure> DiscoverCreatorClasses(
     if (!creator.Initializers().empty() && !creator.Definitions().empty()) {
       auto proof = q.Take<ClassProjection>(ProjectClassMembers(
           creator.Graph(), creator.Initializers(), q.Left(),
-          creator.Definitions(), input.creator.SelfOrder()));
+          creator.Definitions(), creator.SelfOrder(), {}, creator.SendableEnvironments()));
       q.Admit(proof.allocated_bytes); q.Step(proof.work);
       result.initialization_projection.emplace(std::move(proof));
     }
@@ -166,7 +166,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClasses(
         !input.creator.Definitions().empty()) {
       projection.emplace(q.Take<ClassProjection>(ProjectClassMembers(
           graph, input.creator.Initializers(), q.Left(),
-          input.creator.Definitions(), input.creator.SelfOrder())));
+          input.creator.Definitions(), input.creator.SelfOrder(), {}, input.creator.SendableEnvironments())));
       q.Admit(projection->allocated_bytes);
       q.Step(projection->work);
     }

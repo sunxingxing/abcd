@@ -2,14 +2,16 @@
 #include "../analysis/value_edits.h"
 #include "class_self_order.h"
 #include "effect_order.h"
+#include "abcd/analysis/value_environment.h"
 #include <algorithm>
+#include <limits>
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
 std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram& graph, std::span<const ClassInitializerCall> requested,
     analysis::SemanticBudget budget, std::span<const ClassDefinitionSite> definitions, const ClassSelfOrder* self_order,
-    std::span<const ClassPrototypeRead> prototype_reads) {
+    std::span<const ClassPrototypeRead> prototype_reads, const analysis::ValueEnvironments* sendable) {
   using namespace analysis;
   using Error = ClassInitializerError;
   const auto initial = budget;
@@ -21,6 +23,9 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const auto admit = [&](std::size_t n, std::size_t width) {
       require(n <= budget.bytes / width, Error::kResourceLimit); budget.bytes -= n * width;
     };
+    require(!sendable || (!graph.phases.empty() && sendable->space == ValueEnvironmentSpace::kSendableModule &&
+        sendable->revision == graph.revision && sendable->cfg_revision == graph.cfg_revision &&
+        sendable->flow.before.size() == graph.ops.size()));
     ClassProjection result;
     // Stored instance initializers are discovered from this same graph, so
     // every projection consumer sees them; class syntax must then print them.
@@ -104,10 +109,13 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     }
     const auto& order = std::get<EffectOrder>(available);
     admit(order.allocated_bytes, 1); step(order.work);
-    auto found = FindClassInitializerCalls(graph, budget);
-    if (const auto* error = std::get_if<Error>(&found)) return *error;
-    const auto& candidates = std::get<ClassInitializerCalls>(found);
-    admit(candidates.allocated_bytes, 1); step(candidates.work);
+    if (!discovered) {
+      auto found = FindClassInitializerCalls(graph, budget);
+      if (const auto* error = std::get_if<Error>(&found)) return *error;
+      discovered.emplace(std::get<ClassInitializerCalls>(std::move(found)));
+      admit(discovered->allocated_bytes, 1); step(discovered->work);
+    }
+    const auto& candidates = *discovered;
     // The same effect-predecessor identities used by member definitions prove
     // one private creation-to-call chain. Pure CFG splits are transparent;
     // different histories, repeated calls and early escapes cannot be fused.
@@ -247,11 +255,13 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       for (auto use = graph.values[aliases[next_alias].value].first_use; use; use = graph.uses[use->value].next) {
         step(); const auto& occurrence = graph.uses[use->value];
         const auto* owner = std::get_if<OpId>(&occurrence.owner);
-        if (owner && graph.ops[owner->value].result && std::holds_alternative<ValueCopy>(graph.ops[owner->value].operation) &&
-            !graph.phases.empty()) {
-          std::uint64_t hops = 0;
-          if (CopyRoot(graph, *graph.ops[owner->value].result, hops) == *creation.result) {
-            step(hops); admit(1, sizeof(ValueId)); aliases.push_back(*graph.ops[owner->value].result); continue;
+        if (owner && !graph.phases.empty()) {
+          const auto& copy = graph.ops[owner->value];
+          // Availability was checked above. This use already comes from the
+          // class. Follow each pure copy without rewalking its ancestors.
+          if (copy.result && copy.use_count == 1 && copy.first_use == *use &&
+              std::holds_alternative<ValueCopy>(copy.operation) && CanErasePureOp(copy)) {
+            admit(1, sizeof(ValueId)); aliases.push_back(*copy.result); continue;
           }
         }
         if (!owner) {
@@ -282,6 +292,24 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
         // must occur after the call on all paths. Numeric placement says nothing
         // about an observer in a bypass arm or an earlier loop iteration.
         if (order.Before(graph, call.call, op.block, op.order)) continue;
+        const auto* shared_store = std::get_if<SendableStore>(&op.operation);
+        if (shared_store && sendable && occurrence.role == OperandRole::kStoredValue &&
+            std::get<ValueClassCreation>(creation.operation).kind == abc::ClassKind::kSendable) {
+          const auto& head = sendable->flow.before[call.creation.value];
+          require(head && head == sendable->flow.before[owner->value], Error::kFlow);
+          step(std::numeric_limits<std::uint32_t>::digits);
+          const auto bound = sendable->flow.environments.Resolve(
+              *head, {shared_store->address.depth, shared_store->address.slot});
+          const auto* binding = std::get_if<LexicalBinding>(&bound);
+          require(binding && std::holds_alternative<EnvironmentId>(binding->environment) &&
+              op.use_count == 1 && HasOrderedEffect(op) && !effects[owner->value] &&
+              order.Before(graph, call.creation, op.block, op.order) &&
+              order.Before(graph, *owner, invoke.block, invoke.order), Error::kFlow);
+          // Preserve the store in the effect chain and outside the projected
+          // owners. A static initializer may read this exact module slot.
+          effects[owner->value] = call.creation;
+          continue;
+        }
         require(std::holds_alternative<ValueNamedRead>(op.operation) &&
             std::get<ValueNamedRead>(op.operation).lookup == PropertyLookup::kObject && op.use_count == 1 &&
             occurrence.role == OperandRole::kBase && op.result && unobserved(*op.result), Error::kFlow);

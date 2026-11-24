@@ -33,7 +33,10 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
   if(source.members.kind!=kind || !source.members.field_types ||
       source.members.properties.size()!=tree.member_sites.size())
     return fail(SendableError::kCorrespondence);
-  if(tree.callable!=CallableKind::kBaseConstructor)return fail(SendableError::kHeritage);
+  // ResolveConstructor ties this kind to the actual heritage operand.
+  // Derived bodies still pass the common super/receiver protocol checks.
+  if(tree.callable!=CallableKind::kBaseConstructor &&
+      tree.callable!=CallableKind::kDerivedConstructor)return fail(SendableError::kHeritage);
   if(tree.initializer_site || !tree.definitions.empty())return fail(SendableError::kPreparationGate);
   for(std::size_t i=0;i<source.fields.fields.size();++i) {
     at.field=static_cast<std::uint32_t>(i);at.mask=source.fields.fields[i].type.bits;
@@ -64,7 +67,7 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
   const auto& root=constructor.members[constructor.root.value].tree;
   const SendableConstructorDirective expected{tree.creation.target,tree.creation.creator,tree.creation.pc,
       tree.creation.creation.constructor,tree.creation.creation.literal};
-  if(root.sendable!=expected || root.callable!=CallableKind::kBaseConstructor || root.ImplicitConstructor())
+  if(root.sendable!=expected || root.callable!=tree.callable || root.ImplicitConstructor())
     return fail(SendableError::kCorrespondence);
   const auto closed=[&](const PreparedFamily& prepared,bool ctor)->std::optional<SendableFailure> {
     const auto& family=prepared.Family();

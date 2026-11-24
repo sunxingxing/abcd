@@ -6,6 +6,7 @@
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/analysis/value_edits.h"
 #include "abcd/analysis/value_import.h"
+#include "abcd/analysis/value_environment.h"
 #include "abcd/analysis/value_simplify.h"
 #include "analysis/ssa_fixture.h"
 #include <array>
@@ -36,6 +37,64 @@ ValueProgram ImportKeyPhases(const abc::MethodBody& body, abc::ProfileId profile
   auto imported = ImportPhasedValues({flow, ssa, std::get<EnvironmentFlow>(scopes), facts, std::get<ExceptionInputProof>(verified), frame});
   test::Check(std::holds_alternative<ValueProgram>(imported));
   return std::get<ValueProgram>(std::move(imported));
+}
+enum class SendableOrderCase { kDirect, kCopies, kWrongValue, kPublished, kReplacedHead, kInheritedSlot };
+void SendableInitializerOrder(SendableOrderCase kind) {
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](abc::Opcode code, std::initializer_list<std::uint8_t> args = {}) {
+    const auto wire = static_cast<std::uint16_t>(code);
+    bytes.push_back(static_cast<std::uint8_t>(wire));
+    if (wire > UINT8_MAX) bytes.push_back(static_cast<std::uint8_t>(wire >> 8));
+    bytes.insert(bytes.end(), args);
+  };
+  const auto push = [&] { emit(abc::Opcode::kCALLRUNTIME_NEWSENDABLEENV_PREF_IMM8, {2}); };
+  push();
+  if (kind == SendableOrderCase::kInheritedSlot) push();
+  emit(abc::Opcode::kLDHOLE);
+  emit(abc::Opcode::kSTA_V8, {0});
+  emit(abc::Opcode::kCALLRUNTIME_DEFINESENDABLECLASS_PREF_IMM16_ID16_ID16_IMM16_V8,
+      {0, 0, 7, 0, 9, 0, 0, 0, 0});
+  emit(abc::Opcode::kSTA_V8, {1});
+  if (kind == SendableOrderCase::kPublished) emit(abc::Opcode::kSTMODULEVAR_IMM8, {0});
+  if (kind == SendableOrderCase::kReplacedHead) {
+    push();
+    emit(abc::Opcode::kLDA_V8, {1});
+  }
+  if (kind == SendableOrderCase::kCopies) {
+    emit(abc::Opcode::kJMP_IMM8, {2});
+    emit(abc::Opcode::kLDA_V8, {1});
+    emit(abc::Opcode::kSTA_V8, {2});
+    emit(abc::Opcode::kLDA_V8, {2});
+  }
+  if (kind == SendableOrderCase::kWrongValue) emit(abc::Opcode::kLDUNDEFINED);
+  const auto store_pc = bytes.size();
+  emit(abc::Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM4_IMM4,
+      {static_cast<std::uint8_t>(kind == SendableOrderCase::kInheritedSlot ? 0x11 : 0x10)});
+  emit(abc::Opcode::kLDA_V8, {1});
+  emit(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8, {0, 11, 0, 0});
+  emit(abc::Opcode::kCALLTHIS0_IMM8_V8, {0, 1});
+  emit(abc::Opcode::kRETURNUNDEFINED);
+
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3, 0, {}));
+  const auto graph = ImportKeyPhases(test::Body(bytes), abc::ProfileId::kDynamic1206, frame);
+  const auto found = std::get<ClassInitializerCalls>(FindClassInitializerCalls(graph));
+  test::Check(found.calls.size() == 1);
+  const auto modules = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
+  test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, found.calls)) ==
+      ClassInitializerError::kFlow);
+  const auto projected = ProjectClassMembers(graph, found.calls, {}, {}, nullptr, {}, &modules);
+  if (kind == SendableOrderCase::kWrongValue || kind == SendableOrderCase::kPublished ||
+      kind == SendableOrderCase::kReplacedHead) {
+    test::Check(std::get<ClassInitializerError>(projected) == ClassInitializerError::kFlow);
+    return;
+  }
+  test::Check(std::holds_alternative<ClassProjection>(projected));
+  const auto& owners = std::get<ClassProjection>(projected).owners;
+  test::Check(owners[found.calls[0].method.value] == found.calls[0].creation &&
+      owners[found.calls[0].call.value] == found.calls[0].creation);
+  for (std::size_t i = 0; i < graph.ops.size(); ++i)
+    if (graph.origins[graph.ops[i].origin.value].pc.value == store_pc)
+      test::Check(!owners[i]);
 }
 void PhasedPrototypeObservations() {
   enum class Publication { kNone, kBeforeInstallation, kAfterInstallation };
@@ -766,6 +825,10 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
 }
 int main(int argc, char** argv) {
   if (argc == 1) {
+    for (const auto change : {SendableOrderCase::kDirect, SendableOrderCase::kCopies,
+        SendableOrderCase::kWrongValue, SendableOrderCase::kPublished,
+        SendableOrderCase::kReplacedHead, SendableOrderCase::kInheritedSlot})
+      SendableInitializerOrder(change);
     PhasedPrototypeObservations();
     for (const auto change : {KeyCase::kCopies, KeyCase::kBranchEffects, KeyCase::kLoop, KeyCase::kReversed,
         KeyCase::kObserved, KeyCase::kShared, KeyCase::kImplicit, KeyCase::kBypass, KeyCase::kProtected}) ComputedKeys(change);
