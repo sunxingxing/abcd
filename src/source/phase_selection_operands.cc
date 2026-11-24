@@ -550,6 +550,8 @@ class OperandSelections {
                 prefix_calls_[reference->callee.value] == reference->call);
             prefix_calls_[reference->callee.value] = reference->call;
           }
+        } else if (!calls.empty() && !group.parent) {
+          IndexEarlierSelection(*execution, group_index, std::span(selected).subspan(base), region_indices);
         }
       }
       for (auto child = group.child; child; child = groups[*child].sibling) {
@@ -638,12 +640,21 @@ class OperandSelections {
       if (child) add(*child, *parent);
       else closed[*parent] = 0;
     }
-    if (!prefix_calls_.empty()) for (std::size_t i = 0; i < selected.size(); ++i) {
+    if (!prefix_calls_.empty() || !earlier_groups_.empty()) for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step();
       for (const auto prefix : selected[i].prefix) {
         budget_.Step();
         if (const auto call = calls[prefix.value]; call && groups[*call].execution)
           add(*call, publication_groups[i]);
+      }
+      for (const auto& operand : selected[i].operands) {
+        budget_.Step();
+        if (const auto call = calls[operand.producer.value]; call && groups[*call].execution)
+          add(*call, publication_groups[i]);
+        if (!earlier_groups_.empty()) {
+          for (auto entry = earlier_groups_[operand.producer.value]; entry; entry = earlier_next_[*entry])
+            add(*entry, publication_groups[i]);
+        }
       }
     }
     std::size_t read = 0, write = 0;
@@ -1320,6 +1331,42 @@ class OperandSelections {
         operand_count_ < operands_.size() ? input : std::nullopt;
   }
   struct CompletedCall { OpId call; WorkBlockId commit; };
+  struct EarlierSelectionStep {
+    OpId argument;
+    std::optional<WorkBlockId> join;
+  };
+  void IndexEarlierSelection(OpId root, std::size_t group,
+      std::span<const PhaseSelectionOperand> selected,
+      std::span<const std::optional<std::size_t>> region_indices) {
+    const auto value = graph_.ops[root.value].result;
+    if (!value || uses_[value->value].multiple || !uses_[value->value].first) return;
+    const auto& use = graph_.uses[uses_[value->value].first->value];
+    const auto* call = std::get_if<OpId>(&use.owner);
+    if (!call || use.role != OperandRole::kArgument ||
+        !std::holds_alternative<ValueInvoke>(graph_.ops[call->value].operation)) return;
+    if (earlier_steps_.empty()) {
+      budget_.Array(earlier_steps_, graph_.ops.size());
+      budget_.Array(earlier_groups_, graph_.ops.size());
+      budget_.Array(earlier_next_, regions_.size());
+    }
+    earlier_next_[group] = earlier_groups_[root.value];
+    earlier_groups_[root.value] = group;
+    // These predicates and arms have their own selection proof. The caller
+    // still has to reach the unique, complete argument and preserve its order.
+    const auto record = [&](OpId step, std::optional<WorkBlockId> join = {}) {
+      budget_.Step();
+      Require(!earlier_steps_[step.value] || earlier_steps_[step.value]->argument == root);
+      earlier_steps_[step.value] = EarlierSelectionStep{root, join};
+    };
+    for (const auto& selection : selected) {
+      budget_.Step();
+      if (std::holds_alternative<PhaseSelectionArm>(selection.owner)) continue;
+      Require(region_indices[selection.branch.value].has_value());
+      record(selection.branch, regions_[*region_indices[selection.branch.value]].join);
+      if (selection.transport) record(*selection.transport);
+      for (const auto prefix : selection.prefix) record(prefix);
+    }
+  }
   struct LiteralPrefix {
     OpId allocation;
     const LiteralReferenceView* view;
@@ -1367,6 +1414,7 @@ class OperandSelections {
     bool ordered = true, checked_operand = false;
     std::optional<LiteralPrefix> literal;
     std::optional<OpId> prefix_guard;
+    std::optional<OpId> earlier_result;
     const auto record = [&](OpId id, UseId input, bool checked) {
       // The original corridor must visit complete earlier operands in source
       // order, before the first event owned by this selection's predicate.
@@ -1380,7 +1428,7 @@ class OperandSelections {
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       budget_.Step();
-      if (at == end) return (!literal && !prefix_guard && (!checked_operand || ordered)) ||
+      if (at == end) return (!literal && !prefix_guard && !earlier_result && (!checked_operand || ordered)) ||
           Refuse(call, CallRouteGate::kPrefixEvent);
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
       chain_entry = false;
@@ -1417,6 +1465,21 @@ class OperandSelections {
           }
           continue;
         }
+        if (!earlier_steps_.empty() && earlier_steps_[id.value]) {
+          const auto& step = *earlier_steps_[id.value];
+          if (EarlierOperand(step.argument, call, limit, true)) {
+            if ((earlier_result && *earlier_result != step.argument) ||
+                corridors_.NeedsLocalStage(id) ||
+                (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, call)))
+              return Refuse(call, CallRouteGate::kPrefixEvent, id);
+            earlier_result = step.argument;
+            if (step.join) chained = step.join;
+            continue;
+          }
+        }
+        if (earlier_result && id != *earlier_result && roots_[id.value] != *earlier_result &&
+            (!Pure(op) || chained_join_[id.value] || chain_prefix_[id.value]))
+          return Refuse(call, CallRouteGate::kPrefixEvent, id);
         if (chained_join_[id.value]) { chained = chained_join_[id.value]; continue; }
         if (chain_prefix_[id.value]) continue;
         // Family receiver proof has discharged this check. Its VM anchor is
@@ -1460,8 +1523,10 @@ class OperandSelections {
             kind == EvaluationKind::kCellGuard) continue;
         // Module loads, including the paired guard when present, must stay
         // among the earlier arguments in their original evaluation order.
-        const bool checked = checked_root(id) || std::holds_alternative<ValueModuleRead>(op.operation);
+        const bool checked = earlier_result == id || checked_root(id) || std::holds_alternative<ValueModuleRead>(op.operation);
         if (const auto input = EarlierOperand(id, call, limit, checked)) {
+          if (earlier_result && earlier_result != id) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+          earlier_result.reset();
           record(id, *input, checked); continue;
         }
         if (kind != EvaluationKind::kRoot || !op.result ||
@@ -1610,6 +1675,8 @@ class OperandSelections {
   std::span<const SelectionRegion> regions_;
   std::vector<std::uint32_t> headers_;  // region index + 1 by header block
   std::vector<std::optional<WorkBlockId>> chained_join_;
+  std::vector<std::optional<EarlierSelectionStep>> earlier_steps_;
+  std::vector<std::optional<std::size_t>> earlier_groups_, earlier_next_;
 };
 }
 std::vector<PhaseSelectionOperand> FindPhaseSelectionBindings(const ValueProgram& graph,
