@@ -20,7 +20,7 @@ struct ForOfIdentityFailure {
 };
 enum class ForOfRole : std::uint8_t {
   kAcquisition, kCachedNext, kAdvance, kObjectCheck, kDone, kDecision,
-  kValue, kTransport, kClose, kForwarded, kAdvanceCallee
+  kValue, kTransport, kClose, kForwarded, kAdvanceCallee, kAdvanceAwait
 };
 struct ForOfMember {
   IteratorProtocolId protocol;
@@ -36,6 +36,7 @@ struct ForOfLoop {
   std::optional<analysis::ExceptionNodeId> header;
   // Present when an independently checked close can update the step method.
   std::optional<analysis::ValueId> advance_callee;
+  std::optional<analysis::OpId> await;
   bool operator==(const ForOfLoop&) const = default;
 };
 // Identity/use index only, NOT a ForOfPlan or evaluation admission certificate.

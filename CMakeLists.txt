@@ -1045,6 +1045,23 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc" 395)
   set_tests_properties(close_completion_nested_gap_test PROPERTIES
     PASS_REGULAR_EXPRESSION "protocol=1 read=169 entry=149 completion=3 payload=V60 obligation0=1 obligation1=1 obligation2=1 obligation3=1 obligation4=0:8")
+  foreach(api IN ITEMS 12 18)
+    if(api EQUAL 12)
+      set(awaited_methods 367 395 423 451)
+    else()
+      set(awaited_methods 412 440 468 496)
+    endif()
+    foreach(opt IN ITEMS 0 2)
+      foreach(method IN LISTS awaited_methods)
+        set(test_name "iterator_awaited_api${api}_o${opt}_${method}")
+        add_test(NAME ${test_name} COMMAND close_completion_probe
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/awaited_iteration/api${api}-o${opt}.abc"
+          ${method} --awaited-iteration --async)
+        set_tests_properties(${test_name} PROPERTIES PASS_REGULAR_EXPRESSION
+          "awaited iteration verified steps=1 closes=[1-9][0-9]* rejections=[1-9][0-9]* preserved-throws=[1-9]")
+      endforeach()
+    endforeach()
+  endforeach()
   add_executable(single_pass_test tests/unit/source/single_pass_test.cc)
   target_link_libraries(single_pass_test PRIVATE abcd_source abcd_json)
   target_include_directories(single_pass_test PRIVATE tests/support)

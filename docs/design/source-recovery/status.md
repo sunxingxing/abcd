@@ -21022,3 +21022,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   调用及其 `await` 成功结果、关闭调用及拒绝边纳入统一的迭代协议证明。证据见
   `build/review/ordered-8185/` 的 `instructions-typed.jsonl`、`skin-manager-final/manifest.json`、
   `final-range-comparison.json` 和 `decision-regression.log`。
+
+### 第 8,185 条的异步推进和关闭证明（2026-11-25，Codex）
+
+- 同步和异步共享迭代器候选、SSA 身份、原始异常区和完成关系。对异步候选，
+  按规范 SSA 输入索引已归一化的 `await`，用调用成功提交的支配关系验证该输入
+  来自缓存方法调用。推进结果在 `await` 的成功提交后才供对象检查及 `done`、
+  `value` 读取。迭代值身份核对单独约束未等待的调用结果和恢复后的值的使用。
+  同步方法无需建等待索引。新增索引对 A 个等待输入排序为 O(A log A)，
+  后续每个调用查找为 O(log A)，空间 O(A)。
+- 关闭完成重放区分 getter 失败、调用同步失败、等待拒绝和恢复结果是原始值。
+  等待拒绝的 payload 来自该等待的原始异常边。已有 Throw 进入关闭时保持原异常，
+  正常 Break 或 Return 则可被该拒绝替换。等待前的调用结果不能用于最终对象检查，
+  成功调用后的绕过路径不能取得异步关闭证明。
+- 实际 `applySkinForScenes` 中，推进调用 PC 1093 的结果由 PC 1096 等待，PC 1139
+  读取已恢复值。关闭 PC 1212 调用 `return`，PC 1215 等待。原始分析与独立验证均确认
+  三条等待拒绝路径继续携带各自进入关闭时的异常。API 12 beta3 和 API 18 的 O0/O2
+  共 16 个样例，覆盖耗尽、提前返回、break、外层 catch、循环体独立等待与同步迭代
+  嵌套异步迭代。突变验证拒绝删除推进等待和替换为无关的关闭等待。
+- 正式源码事件模型仍需为 `for await` 提供推进和关闭各自的挂起、恢复与拒绝位置。
+  现有同步区域所有权校验在此之前拒绝异步投影。只打开该入口的实验构建中，API 18 O2
+  样例和真实方法均通过区域控制及现有求值计划；未构建或发布源码。后续应复用原始
+  证明，以源码回编译和运行结果确认恢复位置、显式循环体等待和异常路由。证据位于
+  `build/review/ordered-8185/awaited-protocol/` 的 `skin-manager-final-proof.log`、
+  `next-stage/skin-manager.log`、`ctest.log` 和 `final-ctest.log`。
+- 定向 CTest 36/36 通过，最终重新编译后重跑相关核心测试 26/26。第 8,101 至
+  8,400 条为 298 条完整和 2 条拒绝，记录清单及 1,494 对产物全部一致，峰值 RSS
+  为 224,428,032 字节。见 `final-range-comparison.json`。

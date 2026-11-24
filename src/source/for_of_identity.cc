@@ -135,7 +135,6 @@ class Proof {
           ReadOperand(advance,OperandRole::kReceiver)==mixed.receiver && Canon(mixed.receiver)==Canon(c.iterator),
           ForOfIdentityError::kIdentity);
       calls[p]=advance;
-      results[Result(advance).value]=p;
       plan.loops[p].advance_callee=mixed.callee;
     }
     for(std::uint32_t o=0;o<g.ops.size();++o) {
@@ -144,7 +143,28 @@ class Proof {
       const auto p=*nexts[callee->value];const auto& c=scan.candidates[p];q.witness.acquisition=c.acquisition.operation;q.witness.operation=OpId{o};
       q.Require(!calls[p],ForOfIdentityError::kAdvance);q.Require(std::get<ValueInvoke>(op.operation).arguments==0 &&
           Operand({o},OperandRole::kReceiver)==Canon(c.iterator),ForOfIdentityError::kIdentity);
-      q.Require(Before(*c.next,{o}),ForOfIdentityError::kCachedNext);calls[p]=OpId{o};results[Result({o}).value]=p;
+      q.Require(Before(*c.next,{o}),ForOfIdentityError::kCachedNext);calls[p]=OpId{o};
+    }
+    for (const auto& candidate : scan.candidates) {
+      q.Step(); const auto p = candidate.id.value;
+      q.witness.acquisition = candidate.acquisition.operation;
+      q.Require(calls[p].has_value(), ForOfIdentityError::kAdvance);
+      const auto* acquisition = std::get_if<ValueIteratorAcquire>(&g.ops[candidate.acquisition.operation.value].operation);
+      q.Require(acquisition, ForOfIdentityError::kAcquisitionSemantics);
+      const auto await = iterations[p].await;
+      q.Require(await.has_value() == (acquisition->mode == IteratorMode::kAsync), ForOfIdentityError::kAdvance);
+      auto result = *calls[p];
+      if (await) {
+        result = Original(*await);
+        q.Require(std::holds_alternative<ValueAwait>(g.ops[result.value].operation) &&
+            g.phases[g.ops[result.value].block.value].input == *await &&
+            Operand(result, OperandRole::kInput) == Result(*calls[p]) && Before(*calls[p], result),
+            ForOfIdentityError::kAdvance);
+        plan.loops[p].await = result;
+      }
+      auto& entry = results[Result(result).value];
+      q.Require(!entry, ForOfIdentityError::kIdentity);
+      entry = p;
     }
     for(std::uint32_t o=0;o<g.ops.size();++o) {
       q.Step();const auto& op=g.ops[o];if(op.life!=ValueLife::kLive)continue;
@@ -167,19 +187,28 @@ class Proof {
       const auto& b=iterations[p];
       q.Require(b.value.has_value(),ForOfIdentityError::kValueOrder);
       const auto advance=Original(b.advance),decision=Original(b.exhausted.source),value=Original(*b.value);
-      q.Require(advance==*calls[p] && keys[value.value]==IteratorKey::kValue && Operand(value,OperandRole::kBase)==Result(advance),ForOfIdentityError::kIdentity);
-      q.Require(Before(advance,*checks[p]) && Before(*checks[p],*done[p]),ForOfIdentityError::kObjectCheck);
+      const auto await = plan.loops[p].await;
+      const auto result = await.value_or(advance);
+      q.Require(advance==*calls[p] && keys[value.value]==IteratorKey::kValue && Operand(value,OperandRole::kBase)==Result(result),ForOfIdentityError::kIdentity);
+      q.Require(Before(result,*checks[p]) && Before(*checks[p],*done[p]),ForOfIdentityError::kObjectCheck);
       q.Require(Before(*done[p],decision) && Before(decision,value),ForOfIdentityError::kDone);
       q.Require(b.success.value<phases.size() && phases[b.success.value] &&
           Dominates(*phases[b.success.value],g.ops[value.value].block),ForOfIdentityError::kValueOrder);
       const auto advance_callee=plan.loops[p].advance_callee;
       plan.loops[p]={c.id,c.acquisition.operation,*c.next,advance,*checks[p],*done[p],decision,value,
-        Canon(c.iterator),Result(*c.next),Result(advance),Result(value),b.exhausted,b.success,b.loop_header,advance_callee};
+        Canon(c.iterator),Result(*c.next),Result(result),Result(value),b.exhausted,b.success,b.loop_header,advance_callee,await};
       const auto& l=plan.loops[p];
       for(const auto [o,role]:{std::pair{l.acquisition,ForOfRole::kAcquisition},{l.next,ForOfRole::kCachedNext},{l.advance,ForOfRole::kAdvance},
           {l.check,ForOfRole::kObjectCheck},{l.done,ForOfRole::kDone},{l.decision,ForOfRole::kDecision},{l.value,ForOfRole::kValue}})Mark(plan,o,c.id,role);
-      for(const auto [v,role]:{std::pair{l.iterator,ForOfRole::kAcquisition},{l.cached_next,ForOfRole::kCachedNext},{l.result,ForOfRole::kAdvance}}) {
+      const auto mark_value = [&](ValueId v, ForOfRole role) {
         q.Require(!plan.values[v.value],ForOfIdentityError::kIdentity);plan.values[v.value]=ForOfMember{c.id,role};
+      };
+      mark_value(l.iterator, ForOfRole::kAcquisition);
+      mark_value(l.cached_next, ForOfRole::kCachedNext);
+      mark_value(Result(advance), ForOfRole::kAdvance);
+      if (await) {
+        Mark(plan, *await, c.id, ForOfRole::kAdvanceAwait);
+        mark_value(l.result, ForOfRole::kAdvanceAwait);
       }
     }
     if(!summary.mixed_advances.empty()) ClaimMixedMethod(plan,summary);
@@ -217,10 +246,13 @@ class Proof {
           supported=std::holds_alternative<ValueCopy>(g.ops[owner.value].operation);
         q.Require(supported,ForOfIdentityError::kEscape);
         const auto role=plan.operations[owner.value]->role;
+        const auto result_role = plan.loops[member.protocol.value].await
+            ? ForOfRole::kAdvanceAwait : ForOfRole::kAdvance;
         q.Require(role==ForOfRole::kTransport || role==ForOfRole::kClose ||
           (member.role==ForOfRole::kAcquisition && ((role==ForOfRole::kCachedNext && use.role==OperandRole::kBase)||(role==ForOfRole::kAdvance && use.role==OperandRole::kReceiver))) ||
           (StepMethod(member.role) && role==ForOfRole::kAdvance && use.role==OperandRole::kCallee) ||
-          (member.role==ForOfRole::kAdvance && ((role==ForOfRole::kObjectCheck && use.role==OperandRole::kGuardValue)||((role==ForOfRole::kDone || role==ForOfRole::kValue)&&use.role==OperandRole::kBase))),ForOfIdentityError::kEscape);
+          (member.role==ForOfRole::kAdvance && role==ForOfRole::kAdvanceAwait && use.role==OperandRole::kInput) ||
+          (member.role==result_role && ((role==ForOfRole::kObjectCheck && use.role==OperandRole::kGuardValue)||((role==ForOfRole::kDone || role==ForOfRole::kValue)&&use.role==OperandRole::kBase))),ForOfIdentityError::kEscape);
       }
       plan.uses[u]=member;
     }

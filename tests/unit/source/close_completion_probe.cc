@@ -103,11 +103,12 @@ int main(int argc,char**argv) {
     auto file=Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]),"file");
     auto hash=Take<corpus::FileFingerprint>(file->Fingerprint(),"fingerprint");
     auto header=Take<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size),hash.size),"header");
-    const bool nested_control = argc > 3 && std::string_view(argv[3]) == "--nested-control";
+    const auto probe=argc>3?std::string_view(argv[3]):std::string_view{};
+    const bool nested_control = probe == "--nested-control";
     abc::MetadataBudget metadata_budget;
     // The sample method is tiny compared with the whole file's metadata.
     constexpr std::size_t kCorpusIndexBytes = 256 * 1024 * 1024;
-    if (nested_control) metadata_budget.bytes = kCorpusIndexBytes;
+    if (nested_control || probe == "--awaited-iteration") metadata_budget.bytes = kCorpusIndexBytes;
     auto index=Take<abc::MetadataIndex>(abc::BuildMetadataIndex(*file,header,metadata_budget),"metadata");
     if(std::string_view(argv[2])=="--acquisitions") {
       std::size_t methods=0,refused=0,acquisitions=0;
@@ -134,7 +135,6 @@ int main(int argc,char**argv) {
     const auto call=Take<abc::CallType>(abc::ReadCallType(*file,header,index,method->annotations),"calltype");
     const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,method->code->arguments,abc::DecodeCallFlags(call.value)),"frame");
     auto body=Take<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*method->code),"body");
-    const auto probe=argc>3?std::string_view(argv[3]):std::string_view{};
     if(probe=="--mixed-advance-parameter")AddAdvanceInput(body,frame,ExtraAdvanceInput::kParameter);
     if(probe=="--mixed-advance-literal")AddAdvanceInput(body,frame,ExtraAdvanceInput::kLiteral);
     std::vector<abc::CodeOffset> origins;std::vector<AwaitSite> awaits;
@@ -220,6 +220,87 @@ int main(int argc,char**argv) {
     auto keys=Take<IteratorKeys>(ResolveIteratorKeys({*file,header,index},method->offset,graph),"keys");
     auto scan=Take<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,plan,keys),"scan");
     std::cout<<"method="<<entity<<" acquisitions="<<scan.candidates.size()<<" regions="<<plan.regions.size()<<'\n';
+    if (probe == "--awaited-iteration") {
+      const auto entries = Take<CloseEntries>(DeriveCloseEntries(body, header.profile,
+          graph, input, plan, keys, scan), "awaited-entries");
+      (void)Take<std::uint64_t>(VerifyCloseEntries(body, header.profile, graph, input, plan,
+          keys, scan, entries), "awaited-entries-verifier");
+      const auto pc = [&](ExceptionNodeId node) {
+        const auto& site = flow.instructions[flow.nodes[node.value].instruction.value];
+        return site.origin.value_or(site.pc).value;
+      };
+      unsigned async_steps = 0;
+      for (const auto& candidate : scan.candidates) {
+        const auto& acquisition = std::get<ValueIteratorAcquire>(graph.ops[candidate.acquisition.operation.value].operation);
+        const auto& step = entries.iterations[candidate.id.value];
+        test::Check(step.await.has_value() == (acquisition.mode == IteratorMode::kAsync));
+        if (step.await) {
+          ++async_steps;
+          test::Check(step.value.has_value());
+          std::cout << "advance call=" << pc(step.advance) << " await=" << pc(*step.await)
+                    << " value=" << pc(*step.value) << '\n';
+        }
+      }
+      test::Check(async_steps > 0);
+      auto forged = entries;
+      const auto suspended = std::ranges::find_if(forged.iterations,
+          [](const auto& step) { return step.await.has_value(); });
+      suspended->await.reset();
+      test::Check(std::holds_alternative<CloseEntryFailure>(VerifyCloseEntries(
+          body, header.profile, graph, input, plan, keys, scan, forged)));
+      const auto summary = Take<CloseCompletionSummary>(AnalyzeCloseCompletion(body, header.profile,
+          graph, input, plan, keys, scan, {}, SourceContract::kLanguageSourceV4), "awaited-summary");
+      const auto identity = Take<ForOfIdentityIndex>(IndexOriginalForOfValues(graph, input, keys, scan,
+          summary), "awaited-advance-identity");
+      for (const auto& loop : identity.loops) {
+        const auto& step = entries.iterations[loop.protocol.value];
+        test::Check(loop.await.has_value() == step.await.has_value());
+        if (loop.await) {
+          test::Check(graph.phases[graph.ops[loop.await->value].block.value].input == *step.await);
+          test::Check(identity.values[loop.result.value] == ForOfMember{loop.protocol, ForOfRole::kAdvanceAwait});
+        }
+      }
+      unsigned async_closes = 0, close_rejections = 0, preserved_throws = 0, replaced_completions = 0;
+      for (const auto& close : entries.closes) {
+        if (!close.await) continue;
+        ++async_closes;
+        const auto region = std::ranges::find_if(summary.regions,
+            [&](const auto& value) { return value.read == close.read; });
+        test::Check(region != summary.regions.end() && region->call && region->outcomes);
+        const auto before = [&](OpId op) { return graph.phases[graph.ops[op.value].block.value].input; };
+        const CloseOutcomeQuery query{before(close.read), before(*region->call),
+            ExternalExceptionPolicy::kNoHoleV1, close.guard_bypass, close.await};
+        std::cout << "close call=" << pc(query.call) << " await=" << pc(*query.await) << '\n';
+        std::vector<CompletionEntry> incoming;
+        for (const auto& entry : close.entries) incoming.push_back(entry.entry);
+        const auto relation = Take<CloseOutcomeRelation>(AnalyzeCloseOutcomeRelation(body, header.profile,
+            frame.registers, flow, ssa, query, incoming, close.exits), "awaited-outcomes");
+        test::Check(std::ranges::any_of(relation.events, [&](const auto& event) {
+          return event.node == close.await && event.kind == CloseEventKind::kReturnAwait && event.proved;
+        }));
+        (void)Take<CompletionRelationCost>(VerifyCloseOutcomeRelation(body, header.profile,
+            frame.registers, flow, ssa, query, incoming, close.exits, relation), "awaited-outcomes-verifier");
+        auto other_await = query;
+        other_await.await = close.iteration.await;
+        test::Check(std::holds_alternative<CompletionRelationFailure>(VerifyCloseOutcomeRelation(body,
+            header.profile, frame.registers, flow, ssa, other_await, incoming, close.exits, relation)));
+        for (const auto& exit : relation.leaving) {
+          if (exit.outcome.kind != CloseOutcomeKind::kAwaitReject) continue;
+          ++close_rejections;
+          test::Check(exit.outcome.event == close.await && exit.outcome.exception ==
+              CompletionPayload{CompletionExceptionValue{*close.await}});
+          const auto& entry = incoming[exit.entry].pending;
+          test::Check(!ClosePriorityMismatch(entry, exit));
+          if (entry.kind == PendingCompletionKind::kThrow) ++preserved_throws;
+          else ++replaced_completions;
+        }
+      }
+      test::Check(!async_closes || close_rejections);
+      std::cout << "awaited iteration verified steps=" << async_steps << " closes=" << async_closes
+                << " rejections=" << close_rejections << " preserved-throws=" << preserved_throws
+                << " replaced-completions=" << replaced_completions << '\n';
+      return 0;
+    }
     if(argc>3 && (std::string_view(argv[3])=="--members" || std::string_view(argv[3])=="--boundary"))for(const auto& r:scan.regions) {
       const auto& x=plan.layout.regions[r.region.value];
       std::cout<<"try="<<r.region.value<<" protocol="<<r.protocol.value<<" role="<<unsigned(r.role)<<" body="<<flow.instructions[x.body.begin.value].pc.value<<" handler="<<flow.instructions[x.handler.begin.value].pc.value<<" body-end-site="<<x.body.end.value<<" handler-end-site="<<x.handler.end.value<<" read="<<r.read.working_pc.value<<'\n';

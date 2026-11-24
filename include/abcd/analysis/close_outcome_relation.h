@@ -7,10 +7,10 @@
 namespace abcd::analysis {
 enum class CloseOutcomeKind : std::uint8_t {
   kUnproved, kSuccessObject, kMissingOrNullish, kGetterThrow, kCallThrow, kPrimitiveResult,
-  kGuardBypass, kUncheckedReturn
+  kGuardBypass, kUncheckedReturn, kAwaitReject
 };
 enum class CloseOutcomeGap : std::uint8_t {
-  kNone, kNotObserved, kOtherException, kRepeatedEvent, kUnprovedResult, kSentinelPath
+  kNone, kNotObserved, kOtherException, kRepeatedEvent, kUnprovedResult, kSentinelPath, kMissingAwait
 };
 struct CloseOutcome {
   CloseOutcomeKind kind = CloseOutcomeKind::kUnproved;
@@ -30,6 +30,8 @@ struct CloseOutcomeQuery {
   // The caller proves the guard's state. Replay proves which entry-qualified
   // paths actually traverse this original arm before any read or call.
   std::optional<CompletionEdge> guard_bypass;
+  // An async return result is observed only after this normalized suspension.
+  std::optional<ExceptionNodeId> await;
   bool operator==(const CloseOutcomeQuery&) const = default;
 };
 struct CloseOutcomeLeaving {
@@ -53,7 +55,7 @@ struct NonThrowingComparison {
 };
 // Conjunction over every visited relational state at an original Before node.
 // Absence is infeasibility only relative to the complete, verified entry set.
-enum class CloseEventKind : std::uint8_t { kScalar, kComparison, kResultCheck, kOther };
+enum class CloseEventKind : std::uint8_t { kScalar, kComparison, kResultCheck, kOther, kReturnAwait };
 struct CloseEventFact {
   ExceptionNodeId node;
   CloseEventKind kind;
@@ -69,7 +71,7 @@ struct CloseOutcomeRelation {
   std::size_t peak_bytes = 0, states = 0;
   std::uint64_t work = 0;
 };
-// Original synchronous inputs and an observed read/call pair. This query
+// Original inputs and an observed read/call pair, optionally with await. This query
 // observes outcomes; it grants no iterator identity, entries or region ownership.
 // Nullish evidence follows the read's SSA value through copies and edge phis,
 // loose equality with null/undefined and typed Boolean predicates. A check is
