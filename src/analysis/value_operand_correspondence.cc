@@ -61,6 +61,94 @@ bool SameLiteral(const ValueOperand& a, const ValueOperand& b) {
   throw Error::kInput;
 }
 
+bool SameOperand(const ValueOperand& a, const ValueOperand& b) {
+  if (const auto* value = std::get_if<ValueId>(&a)) {
+    const auto* peer = std::get_if<ValueId>(&b);
+    return peer && *value == *peer;
+  }
+  return SameLiteral(a, b);
+}
+
+// Index operands by phi and case once. A case may have more than one
+// physical edge after a split or a merge, but must denote one local value.
+class JoinInputs {
+ public:
+  JoinInputs(const ValueOperandLayout& layout, std::pmr::memory_resource* memory,
+             std::span<const ValueJoinPair> joins, bool original, auto step)
+      : layout_(layout), labels_(memory), head_(memory), next_(memory), cases_(memory), joins_(memory) {
+    if (joins.empty()) return;
+    const auto& graph = layout_.graph;
+    step(graph.blocks.size());
+    joins_.resize(graph.blocks.size());
+    step(graph.edges.size());
+    labels_.resize(graph.edges.size());
+    for (const auto& join : joins) {
+      step(1);
+      const auto block = original ? join.original : join.lowered;
+      const auto cases = original ? join.original_cases : join.lowered_cases;
+      if (block.value >= joins_.size() || joins_[block.value] || !join.case_count || join.case_count > cases.size())
+        throw Error::kInput;
+      joins_[block.value] = &join;
+      for (const auto& row : cases) {
+        step(1);
+        if (row.index >= join.case_count) throw Error::kInput;
+        if (row.edge && (row.edge->value >= graph.edges.size() || graph.edges[row.edge->value].target != block))
+          throw Error::kInput;
+        if (!row.edge && block.value != 0) throw Error::kInput;
+        auto& label = row.edge ? labels_[row.edge->value] : method_entry_;
+        if (label) throw Error::kInput;
+        label = row.index;
+      }
+    }
+    step(graph.values.size());
+    head_.resize(graph.values.size());
+    step(graph.uses.size());
+    next_.resize(graph.uses.size());
+    for (std::size_t u = 0; u < graph.uses.size(); ++u) {
+      step(1);
+      const auto& use = graph.uses[u];
+      const auto* value = std::get_if<ValueId>(&use.owner);
+      if (!value || use.life != ValueLife::kLive) continue;
+      if (value->value >= head_.size()) throw Error::kInput;
+      const auto* phi = std::get_if<PhiDefinition>(&graph.values[value->value].origin);
+      if (!phi || !Pair(phi->block)) continue;
+      next_[u] = head_[value->value];
+      head_[value->value] = u;
+    }
+  }
+
+  const ValueJoinPair* Pair(WorkBlockId block) const {
+    return block.value < joins_.size() ? joins_[block.value] : nullptr;
+  }
+
+  std::span<const std::optional<ValueOperand>> Select(ValueId phi, std::uint32_t count, auto step) {
+    step(count);
+    cases_.assign(count, std::nullopt);
+    for (auto i = head_[phi.value]; i; i = next_[*i]) {
+      step(1);
+      const auto& use = layout_.graph.uses[*i];
+      if (!use.incoming) throw Error::kInput;
+      const auto* edge = std::get_if<EdgeId>(&*use.incoming);
+      if (edge && edge->value >= labels_.size()) throw Error::kInput;
+      const auto label = edge ? labels_[edge->value] : method_entry_;
+      if (!label || *label >= count) throw Error::kUnpairedSource;
+      auto& case_value = cases_[*label];
+      const auto value = Normalize(layout_, use.operand);
+      if (case_value && !SameOperand(*case_value, value)) throw Error::kValue;
+      case_value = value;
+    }
+    return cases_;
+  }
+
+ private:
+  const ValueOperandLayout& layout_;
+  std::optional<std::uint32_t> method_entry_;
+  std::pmr::vector<std::optional<std::uint32_t>> labels_;
+  std::pmr::vector<std::optional<std::size_t>> head_, next_;
+  std::pmr::vector<std::optional<ValueOperand>> cases_;
+  std::pmr::vector<const ValueJoinPair*> joins_;
+};
+
 bool ScalarEquation(const ValueOp& a, const ValueOp& b) {
   if (!Pure(a) || !Pure(b)) return false;
   if (const auto* unary = std::get_if<ValueUnary>(&a.operation)) {
@@ -93,7 +181,7 @@ const ValueOp* Event(const ValueOperandLayout& layout, ExceptionNodeId id) {
 std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperandCorrespondence(
     const ValueOperandLayout& original, const ValueOperandLayout& lowered,
     std::span<const ValueOperandPair> operands, std::span<const ValueSourcePair> sources,
-    SemanticBudget budget) {
+    SemanticBudget budget, std::span<const ValueJoinPair> joins) {
   std::optional<ValueOperandPair> at;
   try {
     if (original.identities.size() != original.graph.values.size() ||
@@ -104,6 +192,8 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperan
       quota -= count;
     };
     detail::IdfScratch memory(budget.bytes);
+    JoinInputs left_inputs(original, &memory, joins, true, step);
+    JoinInputs right_inputs(lowered, &memory, joins, false, step);
     step(original.identities.size());
     // One peer per original identity prevents a repeated or cyclic value
     // equation from expanding the product of the two operand graphs.
@@ -133,6 +223,21 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperan
         if (*peer != *right) throw Error::kValue;
         return;
       }
+      const auto* phi = std::get_if<PhiDefinition>(&Definition(original, *left).origin);
+      if (phi) {
+        const auto* other = std::get_if<PhiDefinition>(&Definition(lowered, *right).origin);
+        const auto* join = left_inputs.Pair(phi->block);
+        if (!join || !other || right_inputs.Pair(other->block) != join) throw Error::kUnpairedSource;
+        const auto xs = left_inputs.Select(*left, join->case_count, step);
+        const auto ys = right_inputs.Select(*right, join->case_count, step);
+        peer = *right;
+        for (std::uint32_t k = 0; k < join->case_count; ++k) {
+          step();
+          if (!xs[k] || !ys[k]) throw Error::kUnpairedSource;
+          pending.push_back({*xs[k], *ys[k]});
+        }
+        return;
+      }
       const auto* x = Producer(original, *left);
       const auto* y = Producer(lowered, *right);
       if (!x || !y) throw Error::kUnpairedSource;
@@ -160,7 +265,7 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperan
 std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyFrameRouteOperands(
     const ValueOperandLayout& original, const ValueOperandLayout& lowered,
     std::span<const EnvironmentFrameRouteAnchor> anchors, std::span<const ValueSourcePair> sources,
-    SemanticBudget budget) {
+    SemanticBudget budget, std::span<const ValueJoinPair> joins) {
   try {
     auto quota = budget.work;
     const auto step = [&] {
@@ -185,7 +290,7 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyFrameRouteO
         operands.push_back({a[n].operand, b[n].operand});
       }
     }
-    auto result = VerifyValueOperandCorrespondence(original, lowered, operands, sources, {memory.Available(), quota});
+    auto result = VerifyValueOperandCorrespondence(original, lowered, operands, sources, {memory.Available(), quota}, joins);
     if (auto* work = std::get_if<std::uint64_t>(&result)) *work += budget.work - quota;
     return result;
   } catch (Error error) { return ValueOperandCorrespondenceFailure{error, {}}; }
