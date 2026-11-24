@@ -717,6 +717,71 @@ void CheckCaptureAfterReplacingEntry() {
   test::Check(check() == EnvironmentCaptureAncestry::kPreserveChain);
 }
 
+std::uint64_t CheckCaptureTransition(std::size_t padding) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes(padding, byte(Op::kNOP));
+  const auto read = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0});
+  const auto gate = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
+  const auto call = static_cast<std::uint32_t>(bytes.size());
+  constexpr std::uint32_t kCallBytes = 2;
+  bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0, byte(Op::kCALLARG0_IMM8), 0,
+      byte(Op::kRETURNUNDEFINED)});
+  const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
+  bytes.push_back(byte(Op::kPOPLEXENV));
+  const auto back = static_cast<std::uint16_t>(0 - bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), static_cast<std::uint8_t>(back),
+      static_cast<std::uint8_t>(back >> 8)});
+  auto body = test::Body(bytes);
+  abc::TryRegion region;
+  region.offset = {call};
+  region.length = 2 * kCallBytes;
+  region.handler_count = 1;
+  abc::CatchHandler handler;
+  handler.offset = {catch_pc};
+  handler.length = static_cast<std::uint32_t>(bytes.size()) - catch_pc;
+  body.tries.push_back(region);
+  body.handlers.push_back(handler);
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto phase = [&](std::uint32_t pc, ExceptionPhase kind) {
+    const auto found = std::ranges::find_if(flow.nodes, [&](const auto& node) {
+      return node.phase == kind && flow.instructions[node.instruction.value].pc.value == pc;
+    });
+    test::Check(found != flow.nodes.end());
+    return ExceptionNodeId{static_cast<std::uint32_t>(found - flow.nodes.begin())};
+  };
+  const auto on_throw = [&](std::uint32_t pc) {
+    const auto throwing = phase(pc, ExceptionPhase::kBefore);
+    const auto& node = flow.nodes[throwing.value];
+    const auto edges = std::span(node.successors).first(node.successor_count);
+    const auto handler_edge = std::ranges::find(edges, ExceptionArcKind::kException, &ExceptionArc::kind);
+    test::Check(handler_edge != edges.end());
+    return EnvironmentFrameEdge{throwing, static_cast<std::uint8_t>(handler_edge - edges.begin()),
+        ExceptionArcKind::kException};
+  };
+  const EnvironmentFrameEdge transitions[]{on_throw(call), on_throw(call + kCallBytes)};
+  const ExceptionNodeId commits[]{phase(gate, ExceptionPhase::kCommit)};
+  const ExceptionNodeId sites[]{phase(read, ExceptionPhase::kBefore), transitions[0].source};
+  const auto result = ProveEnvironmentCaptureTransition(flow, transitions, commits, sites);
+  const auto& proof = std::get<EnvironmentCaptureTransitionProof>(result);
+  test::Check(proof.sites.size() == 2 && proof.sites[0].phase == sites[0]);
+  test::Check(proof.sites[0].before_transition && proof.sites[0].before_transition->outer == CapturedDepth{0});
+  test::Check(proof.sites[0].after_transition && proof.sites[0].after_transition->outer == CapturedDepth{1});
+  test::Check(proof.sites[1].before_transition && !proof.sites[1].after_transition);
+  test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow, transitions, {}, sites)) ==
+      EnvironmentFrameError::kCorrespondence);
+  test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow,
+      std::span(transitions).first(1), commits, sites)) == EnvironmentFrameError::kCorrespondence);
+  const ExceptionNodeId not_commit[]{sites[0]};
+  test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow, transitions, not_commit, sites)) ==
+      EnvironmentFrameError::kInput);
+  test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow, transitions, commits, sites,
+      {SemanticBudget{}.bytes, proof.work - 1})) == EnvironmentFrameError::kWorkLimit);
+  return proof.work;
+}
+
 void CheckFrameEntryAndParallelEdges() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -1430,6 +1495,9 @@ int main() {
   for (const auto count : {3U, 200U, 201U, 402U}) CheckManyBindingArrivals(count);
   CheckCapturePastEntry();
   CheckCaptureAfterReplacingEntry();
+  const auto capture_200 = CheckCaptureTransition(200);
+  const auto capture_201 = CheckCaptureTransition(201);
+  test::Check(CheckCaptureTransition(402) < 3 * std::max(capture_200, capture_201));
   for (const auto padding : {0U, 200U, 201U, 402U}) {
     for (const int delta : {-1, 0, 1}) CheckCaptureRouteCycle(padding, delta);
   }
