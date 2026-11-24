@@ -19702,3 +19702,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据见 `build/review/vc-data-helper-ordered/` 的
   `frame-slot-writes-audit.log`、`frame-slot-writes-tests.log`、
   `slot-overwrite-vm.log` 和 `6201-6500-slot-writes/manifest.json`。
+
+### 逐完成边比较弹栈路径（2026-11-24，Codex）
+
+- 新增对齐事件间的帧操作校验。各个事件的出边分别核对弹栈次数和下一事件，
+  原始异常分派及调用者出口保留。逆向索引允许多条边共用尾部，只分析一次。
+  未配对的可观察操作、分歧及无匹配事件的循环继续拒绝。初始化和实际帧选择
+  由各自的证明负责，事件和分支条件的对应须由调用方建立。
+- 诊断审计覆盖方法 9099169 原始 10 处弹栈及回编译 O0/O2 各 7 处的
+  下一事件。各版的结束、传播异常、取迭代器、关闭读取和重取步路径签名
+  一致。解密及 JSON 解析结果为假时分别重放两条提前退出，均弹一层后
+  回到外层取步。另核对三个日志调用成功后的重入路径与关闭 getter 抛出的
+  双弹栈路径。这些对照是切点证据，整方法的原始事件对应仍待完成。
+- 定向 CTest 8/8。原生用例覆盖普通和异常出口共用尾部、分支翻转、漏弹栈、
+  弹栈移到槽读取之后、漏配对观察点及 200/201/402 个中性相位。
+  桌面 Ark VM 原有重入对照 288/288。第 6,201–6,500 条复扫 299 完整、
+  1 部分，1,501 份产物逐字节一致，峰值 RSS 161,497,088 字节。
+- 证据见 `build/review/vc-data-helper-ordered/` 的
+  `all-frame-exits-audit.log`、`frame-branch-results.log`、
+  `frame-route-tests.log`、`frame-route-native.log` 和
+  `6201-6500-frame-routes/manifest.json`。

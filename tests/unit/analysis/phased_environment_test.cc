@@ -1,5 +1,6 @@
 #include "../../../src/analysis/phased_value_import.h"
 #include "abcd/analysis/environment_frames.h"
+#include "abcd/analysis/environment_frame_routes.h"
 #include "abcd/analysis/environment_renewal.h"
 #include "abcd/analysis/value_environment.h"
 #include "analysis/ssa_fixture.h"
@@ -475,6 +476,131 @@ void CheckSlotOverwrites(std::size_t count, bool throws) {
       EnvironmentFrameError::kResourceLimit);
 }
 
+enum class FrameCleanup { kSeparate, kShared, kMissing, kLate, kInverted };
+void CheckFrameCleanupRoutes(std::size_t padding) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto build = [&](FrameCleanup cleanup) {
+    constexpr std::uint8_t kCondition = 3;
+    std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDA_V8), kCondition};
+    const auto branch = bytes.size();
+    bytes.insert(bytes.end(), {byte(cleanup == FrameCleanup::kInverted ? Op::kJNEZ_IMM16 : Op::kJEQZ_IMM16), 0, 0});
+    bytes.insert(bytes.end(), padding, byte(Op::kNOP));
+    if (cleanup == FrameCleanup::kSeparate || cleanup == FrameCleanup::kMissing)
+      bytes.push_back(byte(Op::kPOPLEXENV));
+    const auto jump = bytes.size();
+    bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), 0, 0});
+    const auto other = bytes.size();
+    bytes.insert(bytes.end(), padding, byte(Op::kNOP));
+    if (cleanup == FrameCleanup::kSeparate || cleanup == FrameCleanup::kInverted)
+      bytes.push_back(byte(Op::kPOPLEXENV));
+    const auto join = bytes.size();
+    if (cleanup == FrameCleanup::kShared) bytes.push_back(byte(Op::kPOPLEXENV));
+    const auto read = bytes.size();
+    bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0});
+    if (cleanup == FrameCleanup::kLate) bytes.push_back(byte(Op::kPOPLEXENV));
+    bytes.push_back(byte(Op::kRETURN));
+    const auto target = [&](std::size_t from, std::size_t to) {
+      const auto displacement = static_cast<std::uint16_t>(to - from);
+      bytes[from + 1] = static_cast<std::uint8_t>(displacement);
+      bytes[from + 2] = static_cast<std::uint8_t>(displacement >> 8);
+    };
+    target(branch, other);
+    target(jump, join);
+    auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
+    const auto phase = [&](std::size_t pc, ExceptionPhase kind) {
+      for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+        const auto& node = flow.nodes[n];
+        if (flow.instructions[node.instruction.value].pc.value == pc && node.phase == kind) return ExceptionNodeId{n};
+      }
+      std::abort();
+    };
+    const std::array cuts{phase(0, ExceptionPhase::kBefore), phase(0, ExceptionPhase::kCommit),
+        phase(branch, ExceptionPhase::kCommit), phase(read, ExceptionPhase::kBefore)};
+    return std::pair{std::move(flow), cuts};
+  };
+  const auto [original, raw] = build(FrameCleanup::kSeparate);
+  const auto check = [&](FrameCleanup form, bool invert = false, SemanticBudget budget = {}) {
+    const auto [lowered, projection] = build(form);
+    std::vector<EnvironmentFrameRouteAnchor> anchors;
+    for (std::size_t i = 0; i < raw.size(); ++i)
+      anchors.push_back({raw[i], projection[i], invert && i == 2});
+    return VerifyEnvironmentFrameRoutes(original, lowered, anchors, budget);
+  };
+  const auto shared = check(FrameCleanup::kShared);
+  test::Check(std::holds_alternative<std::uint64_t>(shared));
+  const auto work = std::get<std::uint64_t>(shared);
+  test::Check(std::get<std::uint64_t>(check(FrameCleanup::kShared, false, {SemanticBudget{}.bytes, work})) == work);
+  test::Check(std::get<EnvironmentFrameError>(check(FrameCleanup::kShared, false, {SemanticBudget{}.bytes, work - 1})) ==
+      EnvironmentFrameError::kWorkLimit);
+  test::Check(std::get<EnvironmentFrameError>(check(FrameCleanup::kShared, false, {0})) ==
+      EnvironmentFrameError::kResourceLimit);
+  for (const auto bad : {FrameCleanup::kLate, FrameCleanup::kMissing, FrameCleanup::kInverted})
+    test::Check(std::get<EnvironmentFrameError>(check(bad)) == EnvironmentFrameError::kCorrespondence);
+
+  const auto [asymmetric, first] = build(FrameCleanup::kMissing);
+  const auto [inverted, second] = build(FrameCleanup::kInverted);
+  std::vector<EnvironmentFrameRouteAnchor> anchors;
+  for (std::size_t i = 0; i < first.size(); ++i)
+    anchors.push_back({first[i], second[i], i == 2});
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEnvironmentFrameRoutes(asymmetric, inverted, anchors)));
+  anchors[2].inverted_branch = false;
+  test::Check(std::get<EnvironmentFrameError>(VerifyEnvironmentFrameRoutes(asymmetric, inverted, anchors)) ==
+      EnvironmentFrameError::kCorrespondence);
+}
+
+void CheckFrameExceptionRoutes() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto build = [&](FrameCleanup cleanup) {
+    constexpr std::uint8_t kCondition = 3;
+    constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+    std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDA_V8), kCondition,
+        byte(Op::kJEQZ_IMM8), 0};
+    if (cleanup != FrameCleanup::kShared) bytes.push_back(byte(Op::kPOPLEXENV));
+    const auto jump = bytes.size();
+    bytes.insert(bytes.end(), {byte(Op::kJMP_IMM8), 0});
+    const auto raising = bytes.size();
+    bytes.insert(bytes.end(), {static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)});
+    const auto handler = bytes.size();
+    bytes.push_back(byte(cleanup == FrameCleanup::kSeparate ? Op::kPOPLEXENV : Op::kNOP));
+    const auto join = bytes.size();
+    if (cleanup == FrameCleanup::kShared) bytes.push_back(byte(Op::kPOPLEXENV));
+    const auto read = bytes.size();
+    bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURN)});
+    bytes[5] = static_cast<std::uint8_t>(raising - 4);
+    bytes[jump + 1] = static_cast<std::uint8_t>(join - jump);
+    auto body = test::Body(bytes);
+    abc::TryRegion region;
+    region.offset = {static_cast<std::uint32_t>(raising)}; region.length = 2; region.handler_count = 1;
+    abc::CatchHandler catcher; catcher.offset = {static_cast<std::uint32_t>(handler)}; catcher.length = 1;
+    body.tries.push_back(region); body.handlers.push_back(catcher);
+    auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+    const auto phase = [&](std::size_t pc, ExceptionPhase kind) {
+      for (std::uint32_t n = 0; n < flow.nodes.size(); ++n)
+        if (flow.instructions[flow.nodes[n].instruction.value].pc.value == pc && flow.nodes[n].phase == kind)
+          return ExceptionNodeId{n};
+      std::abort();
+    };
+    const std::array cuts{phase(0, ExceptionPhase::kBefore), phase(0, ExceptionPhase::kCommit),
+        phase(4, ExceptionPhase::kCommit), phase(raising, ExceptionPhase::kBefore),
+        phase(handler, ExceptionPhase::kCatch), phase(read, ExceptionPhase::kBefore)};
+    return std::pair{std::move(flow), cuts};
+  };
+  const auto [original, from] = build(FrameCleanup::kSeparate);
+  const auto check = [&](FrameCleanup cleanup, bool include_read = true) {
+    const auto [projected, to] = build(cleanup);
+    std::vector<EnvironmentFrameRouteAnchor> anchors;
+    for (std::size_t i = 0; i < from.size() - !include_read; ++i)
+      anchors.push_back({from[i], to[i]});
+    return VerifyEnvironmentFrameRoutes(original, projected, anchors);
+  };
+  test::Check(std::holds_alternative<std::uint64_t>(check(FrameCleanup::kShared)));
+  test::Check(std::get<EnvironmentFrameError>(check(FrameCleanup::kMissing)) == EnvironmentFrameError::kCorrespondence);
+  test::Check(std::get<EnvironmentFrameError>(check(FrameCleanup::kShared, false)) ==
+      EnvironmentFrameError::kCorrespondence);
+}
+
 void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -594,6 +720,8 @@ int main() {
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckRebasedFrameSelection(padding);
   for (const auto count : {1U, 200U, 201U, 402U})
     for (const bool throws : {false, true}) CheckSlotOverwrites(count, throws);
+  for (const auto padding : {0U, 200U, 201U, 402U}) CheckFrameCleanupRoutes(padding);
+  CheckFrameExceptionRoutes();
   for (const std::uint16_t count : {200, 201, 402}) CheckFrameAncestorIndex(count);
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,
                             abcd::abc::ProfileId::kDynamic1301}) {
