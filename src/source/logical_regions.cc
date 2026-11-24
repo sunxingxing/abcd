@@ -324,11 +324,15 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (references.Contains(sole)) return true;
     const auto* decider = std::get_if<OpId>(&sole.owner);
     if (!decider) return false;
-    // The spread definition also has a native expression slot for this
-    // selection. A staged spread still needs complete literal ownership.
-    if (sole.role == OperandRole::kStoredValue &&
-        IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *decider) &&
-        std::holds_alternative<ValueCopyProperties>(graph.ops[decider->value].operation)) return true;
+    // A staged construction can supply an expression slot on a bare arm.
+    // Its selection is provisional until the aggregate owns the complete
+    // key/value/definition interval and both original incoming edges.
+    const auto& operation = graph.ops[decider->value].operation;
+    if (IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *decider) &&
+        ((IsComputedDataDefinition(operation) &&
+          (sole.role == OperandRole::kKey || sole.role == OperandRole::kStoredValue)) ||
+         (std::holds_alternative<ValueCopyProperties>(operation) &&
+          sole.role == OperandRole::kStoredValue))) return true;
     // The same operand ownership can end at a predicate or at the value
     // produced by an enclosing arm. This proposes the nested selection only.
     // The enclosing domain still proves its original effects and edges.

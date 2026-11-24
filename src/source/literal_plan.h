@@ -7,6 +7,11 @@
 #include "array_initialization.h"
 
 namespace abcd::source {
+inline bool IsComputedDataDefinition(const analysis::ValueOperation& operation) {
+  const auto* write = std::get_if<analysis::ValueComputedOwnWrite>(&operation);
+  return write && write->kind == analysis::OwnWriteKind::kDefineField &&
+      write->name_setting == analysis::PropertyNameSetting::kNone;
+}
 // A computed object-literal member: the name-setting store
 // (STOWNBYVALUEWITHNAMESET) or a CreateDataProperty definition
 // (DEFINEFIELDBYVALUE). Literal planning proves each one's evaluation order.

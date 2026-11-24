@@ -19497,3 +19497,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `DIDResult`（9084055），方法 9084369 的字面量证明拒绝。证据位于
   `build/review/tiny-navigator-ordered/` 的 `6201-6500/manifest.json`、
   `6201-6500-comparison.json`、`ctest.log` 和 `production-final/`。
+
+## 条件键和值归入同一个对象构造证明（2026-11-24，Codex）
+
+- 第 6,433 条 `DIDResult`（9084055）完整导出为 `.ets`。
+  `toRecord`（9084369）在 PC 25 和 68 执行 `definefieldbyvalue`。
+  构造证明完整拥有分支、键和值的读取以及每次属性定义，动态键在定义相位
+  转换。原样产物通过 Ark API 18 O0/O2 重编译并核对属性定义和操作顺序。
+- API 12/18 O0/O2 新增 1,920 项差分比较，覆盖条件键、条件值、两者组合、
+  短路、可选链和空值合并。桌面 Ark VM 另通过 1,188 项比较，核对对象键
+  转换、异常、重复键、Symbol 和属性描述符。定向 CTest 14/16，
+  `literal_plan_test:1139` 和 `logical_regions_test:767` 延续基线失败。
+  用户 catch 内的条件计算属性探针仍有求值归属拒绝。
+- 第 5,901–6,200 条重跑 300/300 完整。第 6,201–6,500 条重跑 298 完整、
+  2 拒绝。两段此前完整的 597 条记录共 1,791 份源码与位置表逐字节一致，
+  峰值分别为 169,017,344 和 169,656,320 字节。证据位于
+  `build/review/did-result-ordered/` 的两份 `*-comparison.json`、
+  `*-reviewed/manifest.json`、`ctest-reviewed.log` 和 `native-compare-reviewed.log`。
+- 下一条是第 6,447 条 `DIDServiceEntry`（9091790）。`didProcessCmd`
+  （9092084）在 PC 2226 读取成员，在 PC 2254 调用，条件实参的一条入边
+  同时更新后续活跃的寄存器。O0/O2 的实参内局部值更新探针复现同一成员引用
+  拒绝，带 catch 与 await 的变体也复现。证据位于
+  `build/review/did-service-entry-ordered/`。

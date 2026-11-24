@@ -152,7 +152,8 @@ bool FieldValue(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) 
       placement.consumer->value >= graph.uses.size()) return false;
   const auto& use = graph.uses[placement.consumer->value];
   const auto* owner = std::get_if<OpId>(&use.owner);
-  return owner && owner->value < graph.ops.size() && use.role == OperandRole::kStoredValue &&
+  return owner && owner->value < graph.ops.size() &&
+      (use.role == OperandRole::kStoredValue || use.role == OperandRole::kKey) &&
       graph.ops[owner->value].block == graph.ops[id.value].block &&
       plan.operations[owner->value].kind == EvaluationKind::kInitializer &&
       IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, *owner);
@@ -190,6 +191,7 @@ struct SelectionIndex {
   std::vector<std::optional<OpId>> fields, expressions;
   std::vector<std::optional<std::size_t>> continuations;
   std::vector<std::uint8_t> scoped_continuations;
+  std::vector<std::uint8_t> construction_consumers;
   std::vector<std::optional<OpId>> selection_fields;
   std::vector<std::optional<OpId>> first_selections;
   std::vector<std::optional<UseId>> object_consumers;
@@ -204,6 +206,9 @@ struct SelectionIndex {
   }
   bool IsScopedContinuation(OpId branch) const {
     return !scoped_continuations.empty() && scoped_continuations[branch.value];
+  }
+  bool RequiresConstruction(OpId branch) const {
+    return !construction_consumers.empty() && construction_consumers[branch.value];
   }
 };
 struct CanonicalUses {
@@ -405,6 +410,14 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     if (region.parent || !region.complete_phi) continue;
     Require(!index.headers[region.header.value]); index.headers[region.header.value] = i;
   }
+  if (plan.literals) for (std::size_t i = 0; i < plan.literals->objects.size(); ++i) {
+    budget.Step(); const auto& object = plan.literals->objects[i];
+    if (object.form != LiteralForm::kStatements) continue;
+    index.objects[object.allocation.value] = i;
+    for (std::uint32_t j = 0; j < object.count; ++j) {
+      budget.Step(); index.fields[plan.literals->definitions[object.first + j].value] = object.allocation;
+    }
+  }
   std::vector<WorkBlockId> terminals;
   if(!joints.empty()) {
   // Empty sole-entry corridors preserve the occurrence and execution count;
@@ -487,6 +500,26 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
         }
       }
     }
+    if (consumer.reason == SelectionExitReason::kCrossBlock && consumer.witness && !consumer.use) {
+      const auto& use = graph.uses[consumer.witness->value];
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      // A selected field key can stay live across a later selected value.
+      // This proposes the original operand only. The complete construction
+      // domain must own both selections and the effects between them.
+      if (owner && index.fields[owner->value] &&
+          IsComputedDataDefinition(graph.ops[owner->value].operation) &&
+          (use.role == OperandRole::kKey || use.role == OperandRole::kStoredValue) &&
+          ReferenceArguments::SoleUse(graph, region.merged, budget) == &use) {
+        const auto& definition = graph.ops[owner->value];
+        const auto shape = DescribeEvaluation(definition.operation);
+        if (shape && !shape->NeedsSnapshot(plan, *owner, use.role) &&
+            !PredicateSnapshot(graph, definition, use.operand)) {
+          if (index.construction_consumers.empty()) budget.Array(index.construction_consumers, graph.ops.size());
+          index.construction_consumers[region.branch.value] = 1;
+          consumer = {SelectionExitKind::kUnique, SelectionExitReason::kNone, consumer.witness, {}, {}, {}};
+        }
+      }
+    }
     if(!joints.empty() && consumer.reason==SelectionExitReason::kCrossBlock && consumer.witness && !consumer.use) {
       const auto owner=std::get<OpId>(graph.uses[consumer.witness->value].owner);
       if(terminals[region.join.value]==graph.ops[owner.value].block) {
@@ -547,14 +580,6 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     index.consumers[region.branch.value]={SelectionExitKind::kPredicateKeep,SelectionExitReason::kNone,later.logical->input,{},proof.keep,*edge};
   }
   }
-  if (plan.literals) for (std::size_t i = 0; i < plan.literals->objects.size(); ++i) {
-    budget.Step(); const auto& object = plan.literals->objects[i];
-    if (object.form != LiteralForm::kStatements) continue;
-    index.objects[object.allocation.value] = i;
-    for (std::uint32_t j = 0; j < object.count; ++j) {
-      budget.Step(); index.fields[plan.literals->definitions[object.first + j].value] = object.allocation;
-    }
-  }
   IndexObjectGroups(graph, plan, regions, corridors, index, budget, constructions);
   std::vector<OpId> expression_roots; budget.Array(expression_roots, graph.ops.size());
   for (std::size_t i = graph.ops.size(); i-- > 0;) {
@@ -608,14 +633,15 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   }
   budget.Release(scoped_bytes);
   // Reverse value order propagates field ownership through existing local
-  // inline trees and the sole pinned RHS root. Each operand is visited once.
+  // inline trees and pinned key/value roots. Each operand is visited once.
   for (std::size_t i = graph.ops.size(); i-- > 0;) {
     budget.Step(); const auto& op = graph.ops[i];
     if (index.fields[i]) index.expressions[i] = OpId{static_cast<std::uint32_t>(i)};
     if (!index.expressions[i]) continue;
     for (std::uint32_t j = 0; j < op.use_count; ++j) {
       budget.Step(); const UseId use{op.first_use.value + j};
-      if (index.fields[i] && graph.uses[use.value].role != OperandRole::kStoredValue) continue;
+      if (index.fields[i] && graph.uses[use.value].role != OperandRole::kStoredValue &&
+          graph.uses[use.value].role != OperandRole::kKey) continue;
       const auto* value = std::get_if<ValueId>(&graph.uses[use.value].operand);
       const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
       if (!result || result->op.value >= i || graph.ops[result->op.value].block != op.block) continue;
@@ -867,7 +893,7 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   const auto storage = [&](OpId id) {
     const auto* object =
         std::get_if<ValueObjectAllocation>(&graph.ops[id.value].operation);
-    return (object && object->literal) ||
+    return object ||
            (index.objects[id.value] &&
             plan.literals->objects[*index.objects[id.value]].indexed_first);
   };
@@ -884,8 +910,9 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
         plan.literals->objects[*index.objects[owner->value]].indexed_first &&
         std::holds_alternative<ValueIndexedWrite>(field.operation);
     const bool spread = std::holds_alternative<ValueCopyProperties>(field.operation);
-    if (field.use_count != 2 ||
-        (!std::holds_alternative<ValueOwnWrite>(field.operation) && !indexed && !spread)) return {};
+    const bool computed = IsComputedDataDefinition(field.operation);
+    if (field.use_count != (computed ? 3U : 2U) ||
+        (!std::holds_alternative<ValueOwnWrite>(field.operation) && !indexed && !spread && !computed)) return {};
     native_only |= spread;
     // Domain includes the proven linear prefix before the first conditional.
     // Its original definitions participate in the same effect interval.
@@ -952,7 +979,7 @@ bool LiteralAllocation(const ValueProgram& graph, const EvaluationPlan& plan, co
   // Nested aggregates (`[[k, v]]`) share the root's group, as in ObjectRoute.
   if (!group.field_count || !group.object_count) return false;
   const auto* object = std::get_if<ValueObjectAllocation>(&graph.ops[id.value].operation);
-  return (object && object->literal) ||
+  return object ||
          (index.objects[id.value] && plan.literals->objects[*index.objects[id.value]].indexed_first);
 }
 // Own the disjoint aggregate groups in one reference operand forest. The
@@ -979,7 +1006,9 @@ std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const E
       const auto base = index.fields[field.value].value_or(owner);
       const bool indexed = index.objects[base.value] && plan.literals->objects[*index.objects[base.value]].indexed_first &&
           std::holds_alternative<ValueIndexedWrite>(op.operation);
-      if (op.use_count != 2 || (!std::holds_alternative<ValueOwnWrite>(op.operation) && !indexed) ||
+      const bool computed = IsComputedDataDefinition(op.operation);
+      if (op.use_count != (computed ? 3U : 2U) ||
+          (!std::holds_alternative<ValueOwnWrite>(op.operation) && !indexed && !computed) ||
           !std::binary_search(owners.begin(), owners.end(), field, [&](OpId left, OpId right) {
             budget.Step(); return left < right;
           })) return {};
@@ -1158,7 +1187,7 @@ class Domain {
     for (const auto owner : chain_) index_.owners[owner.value] = 0;
   }
   bool Build(std::vector<std::pair<OpId, UseId>>& selected) {
-    if (!OwnsKeepEdges()) return false;
+    if (!OwnsConstructionConsumers() || !OwnsKeepEdges()) return false;
     std::size_t serial = 0, definition = 0, objects_consumed = 0, selections_consumed = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
@@ -1215,7 +1244,7 @@ class Domain {
         (!object_ || (objects_consumed == object_->allocations.size() && definition == object_->definitions.size()));
   }
   void Verify(std::vector<std::uint8_t>& consumed) {
-    Require(OwnsKeepEdges());
+    Require(OwnsConstructionConsumers() && OwnsKeepEdges());
     std::size_t serial = 0, definition = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
@@ -1321,7 +1350,8 @@ class Domain {
         (placement.temporary == TemporaryReason::kCrossRegionValue || placement.temporary == TemporaryReason::kEffectSnapshot))
       return true;
     const auto shape = DescribeEvaluation(op.operation);
-    const bool field_value = field && occurrence.role == OperandRole::kStoredValue &&
+    const bool field_value = field &&
+        (occurrence.role == OperandRole::kStoredValue || occurrence.role == OperandRole::kKey) &&
         graph_.ops[producer.value].block == op.block && placement.temporary == TemporaryReason::kEffectSnapshot;
     return index_.owners[id.value] && placement.kind == EvaluationKind::kRoot &&
         (placement.temporary == TemporaryReason::kCrossRegionValue || field_value ||
@@ -1442,6 +1472,17 @@ class Domain {
     // Replaying a logical expression ending here must account for that same
     // operand even after the outer projection publishes the definition.
     return field || Inputs(plan_.operations[id.value].kind) || RetainedArrayCommitOwner(plan_, id).has_value();
+  }
+  bool OwnsConstructionConsumers() const {
+    if (selections_.construction_consumers.empty()) return true;
+    for (const auto* region : route_) {
+      budget_.Step();
+      if (!selections_.RequiresConstruction(region->branch)) continue;
+      const auto field = selections_.selection_fields[region->branch.value];
+      const auto allocation = field ? selections_.fields[field->value] : std::nullopt;
+      if (!object_ || !allocation || !index_.constructed[allocation->value]) return false;
+    }
+    return true;
   }
   std::uint32_t Start(std::size_t block) const { return index_.starts[index_.order[block].value]; }
   std::uint32_t Count(std::size_t block) const {
