@@ -1027,7 +1027,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (flow == EvaluationFlow::kNormal && plan.phis) {
       TreeCheckBudget logical_budget({bytes, work});
       witness = {}; witness.obligation = EvaluationObligation::kProjection;
-      BuildLogicalValues(graph, plan, logical_budget, module_index.peers);
+      BuildLogicalValues(graph, plan, logical_budget, module_index.peers, class_keys);
       admit(logical_budget.Bytes(), 1); step(logical_budget.Work());
     }
     if (flow == EvaluationFlow::kNormal) {

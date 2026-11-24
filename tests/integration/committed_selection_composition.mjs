@@ -113,6 +113,52 @@ const composedCalls = {
   afterCatch: `if (early()) { try { return input.read?.(); } catch (error) { throw error; } } ${selectedArgument}`,
 };
 
+const snapshots = `
+export function bitwise(input) {
+  const saved = input.read();
+  const mask = saved > 0 ? 4 : 8;
+  return saved & mask;
+}
+export function binary(input) {
+  const saved = input.read();
+  const sign = saved > 0 ? input.pos() : input.neg();
+  return saved + sign;
+}
+export function hash(input) {
+  let value = 0;
+  for (let i = 0; i < input.length; i++) {
+    value = (value << 5) - value + input.charCodeAt(i);
+    value &= value > 0 ? 2147483647 : 4294967295;
+  }
+  return value + '';
+}`;
+
+function observeSnapshot(run, number, fault) {
+  const events = [];
+  const failure = new Error('snapshot');
+  const mark = (event, value) => {
+    events.push(event);
+    if (event === fault) throw failure;
+    return value;
+  };
+  let conversions = 0;
+  const saved = {[Symbol.toPrimitive](hint) {
+    events.push(hint);
+    return mark(`convert ${++conversions}`, number);
+  }};
+  const input = {
+    get read() { return mark('read getter', () => mark('read call', saved)); },
+    pos() { return mark('positive', 7); },
+    neg() { return mark('negative', 5); },
+  };
+  try {
+    return {events, value: run(input)};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {events, thrown: true};
+  }
+}
+
 function observeCall(run, bind, mode, fault) {
   const events = [];
   const error = new Error('sentinel');
@@ -217,6 +263,28 @@ try {
           ++compared;
         }
       }
+    }
+  }
+  const snapshotInput = join(scratch, 'snapshots.js');
+  writeFileSync(snapshotInput, snapshots);
+  const expected = await import('data:text/javascript,' + encodeURIComponent(snapshots));
+  for (const level of [0, 2]) {
+    const out = join(scratch, `snapshots-O${level}`);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${out}.abc`, snapshotInput]);
+    execFileSync(engine, [`${out}.abc`, out, '--value-source']);
+    const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+    const record = manifest.records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `snapshots/O${level}: ${JSON.stringify(record?.source_failure)}`);
+    const actual = await import(pathToFileURL(join(out, record.source)));
+    for (const name of ['bitwise', 'binary']) for (const number of [-13, 0, 11])
+      for (const fault of [undefined, 'read getter', 'read call', 'convert 1', 'convert 2', 'positive', 'negative']) {
+        assert.deepEqual(observeSnapshot(actual[name], number, fault), observeSnapshot(expected[name], number, fault));
+        compared++;
+      }
+    for (const input of ['', 'abc', '字节', '😀', 'abcdefgh'.repeat(40)]) {
+      assert.equal(actual.hash(input), expected.hash(input));
+      compared++;
     }
   }
 } finally {

@@ -693,6 +693,20 @@ void CommitPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, T
   rejected.resize(count);
   if (!rejected.empty()) RetainSnapshotInputs(graph, plan, rejected, budget, class_keys);
 }
+void RetainProjectedSnapshotInputs(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    const ClassKeyOperands& class_keys, std::span<const SelectionRegion> regions) {
+  if (plan.logical_values.empty()) return;
+  for (const auto& placement : plan.operations) {
+    budget.Step();
+    if (placement.kind != EvaluationKind::kPredicateSnapshot) continue;
+    // Moving a selection into a later operand can put a read ahead of the
+    // snapshot assignment in its test. Restore the original definition and
+    // affected inputs before independent verification of the final forest.
+    const auto rejected = UninitializedSnapshots(graph, plan, budget, &class_keys, regions);
+    if (!rejected.empty()) RetainSnapshotInputs(graph, plan, rejected, budget, &class_keys);
+    return;
+  }
+}
 void VerifyPredicateSnapshots(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
     const ClassKeyOperands* class_keys, std::span<const SelectionRegion> regions) {
   EvaluationEvidence witness; witness.obligation = EvaluationObligation::kProjection;
