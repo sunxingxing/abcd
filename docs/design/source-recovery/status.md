@@ -21406,3 +21406,27 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   169,705,472 字节。证据见 `build/review/ordered-9704/` 的
   `static-record/manifest.json`、`static-ctest.log`、`static-scale.json`、
   `static-runtime-matrix.json` 和 `static-range-comparison.json`。
+
+### Sendable 创建语境与第 9,706 条已完整导出（2026-11-25，Codex）
+
+- 提交 `3b5c32f4` 沿已核对的创建点继承模块域，并将模块域纳入方法输入
+  的创建身份。普通函数、对象字面量方法、普通类成员及静态初始化器使用
+  创建者模块。Sendable 类构造器和字面量成员使用生成的模块域。每条读
+  仍由现有槽、守卫和域校验决定能否通过。
+- 编译回归覆盖两层闭包、异步闭包的异常、普通嵌套类和对象字面量方法，
+  以及同记录的普通函数。API 12/18 的 O0/O2 均完整导出、重新编译。
+  每组 Ark 预览原生对照的六个返回项一致，含导入调用成功和抛异常路径。
+  另用已编译样例验证本地模块槽读取。
+- 第 9,704 条通过 `getCards` 闭包的模块所有权校验，当前停在入口
+  11390083 的求值归属检查。定向探针在同一值图上确认，类初始化顺序
+  校验可保留 PC 35 写槽，现有求值与发射仍缺少该槽及 PC 3 分配的原生
+  源码绑定。锁定版运行时还会缓存生成的模块对象，跨方法读槽须核对后续
+  对同一模块环境头的写入。
+- 第 9,706 条 `CLConcurrentContext`（11390806）由同一修复恢复完整。
+  生成 2,344 字节 ArkTS，API 12/18 的 O0/O2 均回编译成功。真实模块
+  与 Harmony 系统依赖的原生行为未在本轮对照。
+- 11 项定向 CTest 全部通过。第 9,301 至 9,900 条由 595/600 增至
+  596/600，2,985 份已有产物逐字节一致。进程峰值 RSS 169,803,776 字节。
+  证据见 `build/review/ordered-9704/` 的 `sendable-context-order.json`、
+  `sendable-context-runtime-matrix.json`、`sendable-child-final-ctest.log`、
+  `sendable-child-range-comparison.json` 和 `CLConcurrentContext.ets`。
