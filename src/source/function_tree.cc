@@ -1375,6 +1375,7 @@ class TreeBuilder {
       WitnessScope witness(*this, TreeObligation::kExpressionOwnership, At(id));
       witness_.actual_owner = TreeLocation{}; witness_.actual_owner->statement = drafts_[draft].statement;
       const auto& op = graph_.ops[id.value];
+      if (iteration_ && iteration_->exit_copies.ExhaustionRoot(id)) continue;
       if (forest_.recovery_stop && id == *forest_.recovery_stop) {
         Grow(tree_.recovery_issues, 1);
         tree_.recovery_issues.push_back({RecoveryReason::kUnsupportedOperation,
@@ -1496,8 +1497,7 @@ class TreeBuilder {
             evaluation.kind == EvaluationKind::kPhiInput ||
             evaluation.kind == EvaluationKind::kLogicalLeft)
           continue;
-        const auto evaluated = RootExpression(id, *expression);
-        Append(draft, Statement(ExpressionStmt{evaluated}, origin));
+        EmitRootStatement(id, *expression, draft);
       }
     }
     // A straight edge executes after the source block's operations and before
@@ -1511,6 +1511,10 @@ class TreeBuilder {
         EmitEdge(edge, draft);
       }
     }
+  }
+  void EmitRootStatement(analysis::OpId id, ExprId expression, std::size_t draft) {
+    const auto evaluated = RootExpression(id, expression);
+    Append(draft, Statement(ExpressionStmt{evaluated}, {graph_.ops[id.value].origin.value}));
   }
   ExprId RootExpression(analysis::OpId id, ExprId expression) {
     if (!evaluation_.operations[id.value].temporary) return expression;
@@ -2489,7 +2493,19 @@ class TreeBuilder {
     }
     Append(target, *IterationStatement(i));
     EmitEdge(iteration_->loops[i].exhausted, target);
-    for (const auto edge : exits.Exhaustion(i)) EmitEdge(edge, target, true);
+    for (const auto& step : exits.Exhaustion(i)) {
+      Step();
+      if (const auto* edge = std::get_if<analysis::EdgeId>(&step)) {
+        EmitEdge(*edge, target, true);
+      } else {
+        const auto op = std::get<analysis::OpId>(step);
+        Require(!throw_ranges_[op.value] && !OwnedExpressionPrefix(op) &&
+            !forest_.initializations[op.value] && forest_.operations[op.value], Error::kOwnership);
+        const auto expression = *forest_.operations[op.value];
+        tree_.operations.push_back({op, expression});
+        EmitRootStatement(op, expression, target);
+      }
+    }
     // A normal completion executes its own program and skips every other
     // continuation. A labelled break reaches its program after native close.
     const auto loop = *IterationStatement(i);

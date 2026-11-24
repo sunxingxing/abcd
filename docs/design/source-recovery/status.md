@@ -19448,3 +19448,20 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `MtopHeadUtils`（8906217），方法 8906504 的 PC 698。证据位于
   `build/review/start-app-service-ordered/` 的 `production/`、`ctest.log`、
   `5901-6200-comparison.json`、`baseline-native/` 和 `four.log`。
+
+## 按原相位重放迭代耗尽时的值传递（2026-11-24，Codex）
+
+- 第 6,160 条 `MtopHeadUtils`（8906217）的 `genMtopHead` 在自然耗尽后
+  有两次活跃的纯值快照，原相位为 PC 976、981，同一份耗尽程序现在按顺序
+  保留快照和 φ 边复制。显式 `break` 只执行自己的关闭和续接。
+  同一修复使第 6,199 条 `MtopExtension`（8938041）从部分输出变为完整输出。
+- 定向 CTest 16/16。API 12/18 O0/O2 新增 6,912 项差分比较，覆盖空输入、
+  多次推进、两个显式退出、循环携带值与交换、旁路、关闭失败。
+  旧引擎在 O2 的携带值探针中复现拒绝。两条完整源码原始输出通过 Node 语法
+  检查，Ark API 18 O0/O2 重编译使用等价标识符导出别名的验证副本。
+- 第 5,901–6,200 条重跑 299 完整。原版 297 条完整记录的 891 份
+  源码和位置表逐字节一致，峰值 167,755,776 字节。证据位于
+  `build/review/mtop-head-utils-ordered/` 的 `5901-6200-final/`、
+  `5901-6200-comparison.json`、`ctest-final.log` 和 `regression-baseline.log`。
+  下一条是第 6,170 条 `BeehiveGetChannelIcon`（8918316），脚本 8918587 的
+  PC 43 在类成员名校验中拒绝。
