@@ -317,6 +317,95 @@ void CheckFrameEntryAndParallelEdges() {
   test::Check(parallel == 2);
 }
 
+void CheckRebasedFrameSelection(std::size_t padding) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  constexpr std::uint8_t kCondition = 3;
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 2,
+      byte(Op::kLDA_V8), kCondition, byte(Op::kJEQZ_IMM16), 0, 0,
+      byte(Op::kNEWLEXENV_IMM8), 1};
+  bytes.insert(bytes.end(), padding, byte(Op::kNOP));
+  const auto read = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 2,
+      byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0,
+      byte(Op::kLDA_V8), kCondition});
+  const auto branch = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kJEQZ_IMM16), 0, 0,
+      byte(Op::kPOPLEXENV), byte(Op::kLDA_V8), kCondition});
+  const auto throws = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)});
+  const auto cleanup = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kPOPLEXENV), byte(Op::kJMP_IMM16), 0, 0,
+      byte(Op::kRETURNUNDEFINED)});
+  const auto done = static_cast<std::uint32_t>(bytes.size() - 1);
+  const auto target = [&](std::uint32_t pc, std::uint32_t destination) {
+    const auto displacement = static_cast<std::uint16_t>(destination - pc);
+    bytes[pc + 1] = static_cast<std::uint8_t>(displacement);
+    bytes[pc + 2] = static_cast<std::uint8_t>(displacement >> 8);
+  };
+  target(4, done);
+  target(branch, cleanup);
+  target(cleanup + 1, 2);
+  auto body = test::Body(bytes);
+  abc::TryRegion region; region.offset = {throws}; region.length = 2; region.handler_count = 1;
+  abc::CatchHandler handler; handler.offset = {cleanup}; handler.length = done - cleanup;
+  body.tries.push_back(region); body.handlers.push_back(handler);
+  auto lifted = BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5);
+  test::Check(std::holds_alternative<ExceptionFlow>(lifted));
+  const auto& flow = std::get<ExceptionFlow>(lifted);
+  const auto original = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  test::Check(original.Observations().size() == 2);
+  auto rewritten = flow;
+  rewritten.instructions[0].operation = NoOperation{};
+  rewritten.instructions[0].effects = {};
+  auto access = std::find_if(rewritten.instructions.begin(), rewritten.instructions.end(),
+      [&](const auto& instruction) { return instruction.pc == abc::CodeOffset{read}; });
+  std::get<LexicalLoad>(access->operation).address.depth.value = 1;
+  const auto projected = std::get<EnvironmentFrames>(EnvironmentFrames::Build(rewritten));
+  const auto check = [&](const EnvironmentFrames& other, SemanticBudget budget = {}) {
+    const auto capture = [](const EnvironmentFrames& frames) {
+      const auto& creation = frames.Observations().back();
+      test::Check(std::get<EnvironmentFrameObserver>(creation.operation) == EnvironmentFrameObserver::kCreateFunction);
+      return std::get<EnvironmentFrameAncestor>(frames.ResolveCell(creation.ancestor, {}, {0}));
+    };
+    const EnvironmentFrameSelectionPair inputs[]{
+        {original.Observations().front().ancestor, other.Observations().front().ancestor},
+        {capture(original), capture(other)}};
+    return original.VerifySelectionProjection(other, inputs, budget);
+  };
+  // A return-close analogue can pop twice before entering the next iteration.
+  // The incoming normal and exceptional frames are not statically uniform.
+  // Erasing the entry allocation and compensating every selected ancestor
+  // still denotes the same cell, even after repeated exceptional arrivals.
+  const auto comparison = check(projected);
+  test::Check(std::holds_alternative<std::uint64_t>(comparison));
+  const auto work = std::get<std::uint64_t>(comparison);
+  test::Check(std::get<std::uint64_t>(check(projected, {SemanticBudget{}.bytes, work})) == work);
+  test::Check(std::get<EnvironmentFrameError>(check(projected, {SemanticBudget{}.bytes, work - 1})) ==
+      EnvironmentFrameError::kWorkLimit);
+  test::Check(std::get<EnvironmentFrameError>(check(projected, {0})) == EnvironmentFrameError::kResourceLimit);
+
+  std::get<LexicalLoad>(access->operation).address.depth.value = 2;
+  const auto wrong_depth = std::get<EnvironmentFrames>(EnvironmentFrames::Build(rewritten));
+  test::Check(std::get<EnvironmentFrameError>(check(wrong_depth)) == EnvironmentFrameError::kCorrespondence);
+  std::get<LexicalLoad>(access->operation).address.depth.value = 1;
+  auto wrong_edge = rewritten;
+  const auto input = projected.Inputs(projected.Observations().front().ancestor.frame).front();
+  const auto edge = std::get<EnvironmentFrameEdge>(input.edge);
+  wrong_edge.nodes[edge.source.value].successors[edge.ordinal].kind =
+      edge.kind == ExceptionArcKind::kNormal ? ExceptionArcKind::kTaken : ExceptionArcKind::kNormal;
+  const auto different_edge = std::get<EnvironmentFrames>(EnvironmentFrames::Build(wrong_edge));
+  test::Check(std::get<EnvironmentFrameError>(check(different_edge)) == EnvironmentFrameError::kCorrespondence);
+  // The same lexical offsets cannot authorize erasing a pop on one path.
+  auto premature = std::find_if(rewritten.instructions.begin(), rewritten.instructions.end(),
+      [&](const auto& instruction) { return instruction.pc == abc::CodeOffset{branch + 3}; });
+  premature->operation = NoOperation{};
+  premature->effects = {};
+  const auto missing_pop = std::get<EnvironmentFrames>(EnvironmentFrames::Build(rewritten));
+  test::Check(std::get<EnvironmentFrameError>(check(missing_pop)) == EnvironmentFrameError::kCorrespondence);
+}
+
 void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -433,6 +522,7 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
 }  // namespace
 int main() {
   CheckFrameEntryAndParallelEdges();
+  for (const auto padding : {0U, 200U, 201U, 402U}) CheckRebasedFrameSelection(padding);
   for (const std::uint16_t count : {200, 201, 402}) CheckFrameAncestorIndex(count);
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,
                             abcd::abc::ProfileId::kDynamic1301}) {

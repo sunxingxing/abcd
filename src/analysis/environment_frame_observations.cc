@@ -23,19 +23,29 @@ EnvironmentFrameAncestor Extend(EnvironmentFrameAncestor ancestor, std::uint32_t
 
 std::variant<EnvironmentFrameAncestor, EnvironmentFrameError> EnvironmentFrames::ResolveCell(
     EnvironmentFrameAncestor base, CapturedDepth distance, LexicalSlot slot) const {
+  auto resolved = SelectAncestor(base, distance);
+  if (const auto* owner = std::get_if<EnvironmentFrameAncestor>(&resolved))
+    if (const auto* push = std::get_if<EnvironmentFramePush>(&Definition(owner->frame));
+        push && slot.value >= push->slots)
+      return Error::kBinding;
+  return resolved;
+}
+
+std::variant<EnvironmentFrameAncestor, EnvironmentFrameError> EnvironmentFrames::SelectAncestor(
+    EnvironmentFrameAncestor base, CapturedDepth distance) const {
   if (base.frame.value >= anchors_.size() || !ancestry_ ||
       distance.value > UINT32_MAX - base.depth.value) return Error::kBinding;
   distance.value += base.depth.value;
   const auto& frame = anchors_[base.frame.value];
   try {
     if (!frame.local) return Extend(frame.ancestor, distance.value);
-    const auto bound = ancestry_->ResolveCapture(*frame.local, distance, slot);
-    const auto* binding = std::get_if<LexicalBinding>(&bound);
+    const auto bound = ancestry_->AncestorAt(*frame.local, distance);
+    const auto* binding = std::get_if<EnvironmentRef>(&bound);
     if (!binding) return Error::kBinding;
-    if (const auto* owner = std::get_if<EnvironmentId>(&binding->environment))
+    if (const auto* owner = std::get_if<EnvironmentId>(binding))
       return EnvironmentFrameAncestor{local_frames_[owner->value].frame, {}};
     return Extend(local_frames_[frame.local->value].tail,
-        std::get<CapturedDepth>(binding->environment).value);
+        std::get<CapturedDepth>(*binding).value);
   } catch (Error error) {
     return error;
   }

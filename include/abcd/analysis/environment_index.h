@@ -75,6 +75,9 @@ class EnvironmentIndex {
       EnvironmentBudget budget = {});
   [[nodiscard]] std::variant<EnvironmentRef, EnvironmentError> Ancestor(
       EnvironmentRef current, LexicalDepth distance) const;
+  // Capture composition can exceed the ISA operand width.
+  [[nodiscard]] std::variant<EnvironmentRef, EnvironmentError> AncestorAt(
+      EnvironmentRef current, CapturedDepth distance) const;
   [[nodiscard]] std::variant<LexicalBinding, EnvironmentError> Resolve(
       EnvironmentRef current, LexicalAddress address) const;
   // Reinterpret a callee entry-chain depth relative to its creation environment
@@ -93,8 +96,6 @@ class EnvironmentIndex {
   EnvironmentIndex() = default;
   static constexpr std::size_t kAncestorLevels =
       std::numeric_limits<decltype(CapturedDepth{}.value)>::digits;
-  [[nodiscard]] std::variant<EnvironmentRef, EnvironmentError> AncestorAt(
-      EnvironmentRef current, CapturedDepth distance) const;
   struct Node {
     EnvironmentDefinition definition;
     std::array<std::optional<EnvironmentId>, kAncestorLevels> ancestors;
