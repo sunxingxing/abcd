@@ -798,6 +798,29 @@ void CheckRebasedFrameSelection(std::size_t padding) {
   test::Check(std::holds_alternative<std::uint64_t>(aligned));
   test::Check(std::get<EnvironmentFrameError>(original.VerifyAlignedSelections(split_frames, paired,
       alignment, {SemanticBudget{}.bytes, std::get<std::uint64_t>(aligned) - 1})) == EnvironmentFrameError::kWorkLimit);
+  test::Check(std::get<EnvironmentFrameError>(original.VerifyAlignedAncestorChains(
+      split_frames, std::span(paired).last(1), alignment)) == EnvironmentFrameError::kCorrespondence);
+  const EnvironmentFrameSelectionPair creators[]{{local, local}};
+  const EnvironmentFrameAllocationPair creator_allocations[]{{{1}, {1}}, {owner, owner}};
+  std::array creator_joins{
+      EnvironmentFrameJoinPair{first_join, first_join, 2, original_cases, original_cases},
+      EnvironmentFrameJoinPair{first_cleanup, first_cleanup, 2, original_cleanup, original_cleanup}};
+  std::ranges::sort(creator_joins, {}, &EnvironmentFrameJoinPair::original);
+  const EnvironmentFrameSelectionAlignment creator_alignment{creator_allocations, creator_joins};
+  const auto ancestry = original.VerifyAlignedAncestorChains(original, creators, creator_alignment);
+  test::Check(std::holds_alternative<std::uint64_t>(ancestry));
+  test::Check(std::get<EnvironmentFrameError>(original.VerifyAlignedAncestorChains(original, creators,
+      creator_alignment, {SemanticBudget{}.bytes, std::get<std::uint64_t>(ancestry) - 1})) ==
+      EnvironmentFrameError::kWorkLimit);
+
+  auto enlarged = flow;
+  ++std::get<PushEnvironment>(enlarged.instructions.front().operation).slots;
+  const auto different_parent = std::get<EnvironmentFrames>(EnvironmentFrames::Build(enlarged));
+  const EnvironmentFrameSelectionPair changed[]{{local, capture(different_parent)}};
+  test::Check(std::holds_alternative<std::uint64_t>(original.VerifyAlignedSelections(
+      different_parent, changed, creator_alignment)));
+  test::Check(std::get<EnvironmentFrameError>(original.VerifyAlignedAncestorChains(
+      different_parent, changed, creator_alignment)) == EnvironmentFrameError::kCorrespondence);
   // Corrupt one split edge's case. It can no longer denote the same frame as
   // the initial arrival even though the other split edge remains covered.
   *std::find(split_cases.begin(), split_cases.end(), 1) = 0;

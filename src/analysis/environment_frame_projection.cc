@@ -70,18 +70,24 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyAllo
 std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifySelectionProjection(
     const EnvironmentFrames& projected, std::span<const EnvironmentFrameSelectionPair> observations,
     SemanticBudget budget) const {
-  return CompareSelections(projected, observations, nullptr, budget);
+  return CompareSelections(projected, observations, nullptr, SelectionExtent::kFrame, budget);
 }
 
 std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyAlignedSelections(
     const EnvironmentFrames& projected, std::span<const EnvironmentFrameSelectionPair> observations,
     const EnvironmentFrameSelectionAlignment& alignment, SemanticBudget budget) const {
-  return CompareSelections(projected, observations, &alignment, budget);
+  return CompareSelections(projected, observations, &alignment, SelectionExtent::kFrame, budget);
+}
+
+std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyAlignedAncestorChains(
+    const EnvironmentFrames& projected, std::span<const EnvironmentFrameSelectionPair> observations,
+    const EnvironmentFrameSelectionAlignment& alignment, SemanticBudget budget) const {
+  return CompareSelections(projected, observations, &alignment, SelectionExtent::kAncestors, budget);
 }
 
 std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::CompareSelections(
     const EnvironmentFrames& projected, std::span<const EnvironmentFrameSelectionPair> observations,
-    const EnvironmentFrameSelectionAlignment* alignment, SemanticBudget budget) const {
+    const EnvironmentFrameSelectionAlignment* alignment, SelectionExtent extent, SemanticBudget budget) const {
   using Error = EnvironmentFrameError;
   if (!alignment && phases_.size() != projected.phases_.size()) return Error::kCorrespondence;
   if (observations.empty()) return std::uint64_t{0};
@@ -162,6 +168,17 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::CompareSel
           const auto* match = peer(alignment->allocations, push->phase);
           if (!match || match->projected != lowered->phase) return Error::kCorrespondence;
         } else if (push->phase != lowered->phase) return Error::kCorrespondence;
+        if (extent == SelectionExtent::kAncestors) {
+          if (push->slots != lowered->slots) return Error::kCorrespondence;
+          auto& pair = matched[a->frame.value];
+          if (pair && pair->projected.frame != b->frame) return Error::kCorrespondence;
+          if (!pair) {
+            // Shared parent suffixes are verified once even if many creators
+            // or selected descendants refer to them.
+            pair = EnvironmentFrameSelectionPair{*a, *b};
+            pending.push_back({{push->parent, {}}, {lowered->parent, {}}});
+          }
+        }
         continue;
       }
       const auto* phi = std::get_if<EnvironmentFramePhi>(&original);
