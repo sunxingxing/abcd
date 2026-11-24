@@ -29,6 +29,23 @@ export function ${name}(first, next, consume, x) {
 }`;
 const source = Object.entries(cases).map(([name, body]) => catchCase(name, body)).join('\n');
 const crossingSource = catchCase('crossing', 'return [x, state = first(), next()];');
+const objectSnapshotsSource = `
+export function flat(input) {
+  let state = 0;
+  try {
+    return {left: input.left, right: (state = 1, input.right), tail: (state = 2, input.tail)};
+  } catch (error) {
+    return [state, error];
+  }
+}
+export function nested(input) {
+  let state = input;
+  try {
+    return {head: input.head, inner: {left: input.left, right: (state = input.next, input.right)}};
+  } catch (error) {
+    return [state, error];
+  }
+}`;
 const spreadCases = {
   spread: 'return [...input.values()];',
   mixed: 'return [input.head(), ...input.values(), input.tail()];',
@@ -100,6 +117,22 @@ function observe(fn, value, failure, inheritedSetter) {
     return {events, state: result.state, same: consumed !== undefined && result.state === consumed};
   }
   return {events, result, descriptors: Object.getOwnPropertyDescriptors(result), same: result === consumed};
+}
+
+function observeObject(fn, fault) {
+  const error = new Error('initializer');
+  const events = [];
+  const next = {};
+  const input = new Proxy({}, {get(target, key) {
+    events.push(key);
+    if (key === fault) throw error;
+    return key === 'next' ? next : key;
+  }});
+  const result = fn(input);
+  if (!Array.isArray(result)) return {events, result};
+  const [state, caught] = result;
+  assert.equal(caught, error);
+  return {events, state: state === input ? 'input' : state === next ? 'next' : state};
 }
 
 function observeSpread(fn, mode, fault, shadowIterator) {
@@ -197,9 +230,10 @@ function decompile(name, text, api, optimize) {
 try {
   const oracle = await import('data:text/javascript,' + encodeURIComponent(source));
   const crossingOracle = await import('data:text/javascript,' + encodeURIComponent(crossingSource));
+  const objectOracle = await import('data:text/javascript,' + encodeURIComponent(objectSnapshotsSource));
   const spreadOracle = await import('data:text/javascript,' + encodeURIComponent(spreadSource));
   const crossingSpreadOracle = await import('data:text/javascript,' + encodeURIComponent(crossingSpreadSource));
-  let comparisons = 0, spreadComparisons = 0;
+  let comparisons = 0, spreadComparisons = 0, objectComparisons = 0;
   for (const api of [12, 18]) for (const optimize of [0, 2]) {
     const {output, row} = decompile('literals', source, api, optimize);
     assert.ok(row?.source_complete && row.method_positions, JSON.stringify(row));
@@ -231,6 +265,17 @@ try {
       const literalStagedStorage = 8; // EvaluationInputCheck::kLiteralStagedStorage
       assert.equal(crossing.row?.source_failure?.evaluation?.input_check,
         literalStagedStorage, JSON.stringify(crossing.row));
+    }
+
+    const objects = decompile('object-snapshots', objectSnapshotsSource, api, optimize);
+    assert.ok(objects.row?.source_complete, JSON.stringify(objects.row));
+    const objectActual = await import(pathToFileURL(join(objects.output, objects.row.source)).href);
+    for (const [name, keys] of [['flat', ['left', 'right', 'tail']], ['nested', ['head', 'left', 'next', 'right']]]) {
+      for (const fault of [undefined, ...keys]) {
+        assert.deepEqual(observeObject(objectActual[name], fault), observeObject(objectOracle[name], fault),
+          `${name} API${api} O${optimize} ${fault}`);
+        ++objectComparisons;
+      }
     }
 
     const spreads = decompile('spreads', spreadSource, api, optimize);
@@ -266,6 +311,7 @@ try {
   }
   console.log(`${comparisons} native literal catch comparisons and four crossing snapshot checks`);
   console.log(`${spreadComparisons} native spread catch comparisons`);
+  console.log(`${objectComparisons} staged object catch comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

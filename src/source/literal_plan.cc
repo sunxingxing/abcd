@@ -686,11 +686,18 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
       // independently checked by TreeFlow against actual expression scopes.
       // The common exception emission proof saves a uniform snapshot before
       // evaluating the aggregate and covers each of its original throw edges.
+      if (!phases->SameCatch(site, catch_site.value_or(site))) {
+        // Different snapshots require independent execution sites for the
+        // initializer. Rebuild through the staged storage and lifetime proof.
+        EvaluationInputScope input(failure, {EvaluationInputCheck::kLiteralNesting, site});
+        Require(staging != nullptr, Error::kObserved);
+        staging->Preserve(stack[0], graph.ops.size(), budget);
+      }
       if (!catch_site) {
-        Require(graph.ops[stack[0].value].exceptional == analysis::ExceptionalCompletion::kImpossible &&
-            phases->SameCatch(site, site), Error::kObserved);
+        Require(graph.ops[stack[0].value].exceptional == analysis::ExceptionalCompletion::kImpossible,
+            Error::kObserved);
         catch_site = site;
-      } else Require(phases->SameCatch(site, *catch_site), Error::kObserved);
+      }
     }
     if (Aggregate(op.operation) && (ends[i] || plan.nested[i])) {
       if (depth) {
