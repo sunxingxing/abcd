@@ -21090,3 +21090,20 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   经 PC 1882 的传递进入 PC 1886。独立迭代器获取在 PC 214。普通词法控制的构建和
   验证探针通过；正式迭代投影仍在该 try 的完成端口对应处拒绝。应核对每条边各自需要
   的读写和汇合后的继续位置。原始指令见 `build/review/ordered-8376/instructions.jsonl`。
+
+### 第 8,376 条的普通异常区多出口（2026-11-25，Codex）
+
+- `UcdpViewModel.generateUcdpViewModel`（10458916）由正常记录导出完整恢复。
+  已证明关闭归属后，保留的普通 try 复用词法出口规划。迭代状态及支配分析
+  沿该规划的转移继续求值，条件臂和 catch 各自保留原边上的赋值。真正需要
+  多出口关闭的协议仍用原始完成端口证明。实现提交 `33c751f8`，适用范围见
+  `shape-restrictions-audit.md` 的“迭代器与普通 try 的多个词法出口”。
+- 第 8,376 条的正式 ArkTS 为 24,745 字节。`--function-source` 在所属记录
+  出具逐字节相同的源码和目标方法的 777 条位置映射。原样源码通过 Ark SDK
+  API 18 O0/O2 回编译。四种实编译布局共完成 1,920 次 Node 行为对比，
+  定向 CTest 23/23 通过，含真实关闭和性能回归。真实记录未执行完整应用运行时差分。
+- 第 8,101 至 8,400 条由 299/300 增至 300/300。仅第 8,376 条状态变化，
+  1,497 份已有产物逐字节一致，批次峰值 RSS 为 230,752,256 字节。
+  证据见 `build/review/ordered-8376/` 的 `UcdpViewModel.ets`、
+  `final-comparison.json`、`final-8101-8400/manifest.json`、
+  `final-ctest.log` 和 `final-range.log`。全量目标继续按原记录顺序处理。
