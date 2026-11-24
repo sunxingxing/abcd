@@ -461,7 +461,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     TreeCheckBudget fusion_budget({bytes, work});
     VerifyLogicalValues(graph, plan, fusion_budget, &class_keys, retained_order);
     release_order();
-    // Indexed definitions and object mutations cannot publish as Set
+    // Indexed and computed definitions and object mutations cannot publish as Set
     // statements. The complete native aggregate projection must own every
     // original property commit, including those after a conditional.
     if (plan.literals)
@@ -472,7 +472,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         for (std::uint32_t i = 0; !native_only && i < object.count; ++i) {
           fusion_budget.Step();
           const auto definition = plan.literals->definitions[object.first + i];
-          native_only = std::holds_alternative<analysis::ValueCopyProperties>(graph.ops[definition.value].operation);
+          const auto& op = graph.ops[definition.value].operation;
+          native_only = std::holds_alternative<analysis::ValueCopyProperties>(op) ||
+              IsComputedDataDefinition(op);
         }
         if (!native_only) continue;
         if (plan.logical_objects.empty() ||

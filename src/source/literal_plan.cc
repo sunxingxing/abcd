@@ -887,7 +887,7 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const auto* buffer = std::get_if<analysis::ValueObjectAllocation>(&allocation.operation);
     const auto* array =
         std::get_if<analysis::ValueArrayAllocation>(&allocation.operation);
-    Require((buffer && buffer->literal && !object.indexed_first) ||
+    Require((buffer && !object.indexed_first) ||
                 (array && object.indexed_first),
             Error::kDefinition);
     auto last = object.allocation;
@@ -898,6 +898,7 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
               ? std::holds_alternative<analysis::ValueIndexedWrite>(
                     op.operation)
               : (std::holds_alternative<analysis::ValueOwnWrite>(op.operation) ||
+                 IsComputedDataDefinition(op.operation) ||
                  std::holds_alternative<analysis::ValueCopyProperties>(op.operation)),
           Error::kDefinition);
       if (cyclic) {
@@ -990,6 +991,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     budget.Size(owners, graph.ops.size()); budget.Size(allocations, graph.ops.size());
     std::size_t next = 0, indexed_next = 0;
     bool check_key_order = false;
+    std::vector<std::uint8_t> late_computed_keys;
     std::optional<analysis::OpId> previous_allocation;
     for (const auto& object : plan.objects) {
       budget.Step();
@@ -1051,7 +1053,17 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
           previous_index = indexed->index;
         }
         if (object.form == LiteralForm::kStatements) {
-          Require(!std::holds_alternative<analysis::ValueComputedOwnWrite>(op.operation), Error::kNameSettingProof);
+          if (std::holds_alternative<analysis::ValueComputedOwnWrite>(op.operation)) {
+            // Provisional storage identity only. The completed evaluation
+            // must absorb this definition into a native aggregate. Its
+            // dynamic key still coerces at the original Ark property write.
+            Require(IsComputedDataDefinition(op.operation), Error::kNameSettingProof);
+            const auto key = path.Resolve(graph.uses[op.first_use.value + 1].operand);
+            if (!CoercionPrimitive(graph, key)) {
+              if (late_computed_keys.empty()) budget.Size(late_computed_keys, graph.ops.size());
+              late_computed_keys[id.value] = 1;
+            }
+          }
           const auto* named = std::get_if<analysis::ValueOwnWrite>(&op.operation);
           Require(!named || named->name_setting == analysis::PropertyNameSetting::kNone,
               Error::kNameSettingProof);
@@ -1114,7 +1126,6 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     }
     VerifyStaged(graph, plan, owners, budget, path, failure);
     const auto initialized_receivers = InitializedReceiverChecks(graph, receiver_guards, budget, evaluation);
-    std::vector<std::uint8_t> late_computed_keys;
     VerifyNesting(graph, plan, owners, budget, guards, projected, path, evaluation,
         initialized_receivers, failure, contract, staging, check_key_order, late_computed_keys);
     if (!built_keys) {
