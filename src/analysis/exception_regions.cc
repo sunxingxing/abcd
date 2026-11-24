@@ -3,13 +3,21 @@
 #include <algorithm>
 #include <bit>
 #include <new>
+#include <set>
 #include <stdexcept>
+
+#include "idf_scratch.h"
 
 namespace abcd::analysis {
 namespace {
 bool Contains(InstructionRange range, std::size_t instruction) {
   return range.begin.value <= instruction && instruction < range.end.value;
 }
+struct EncodedRegion {
+  TryId id;
+  InstructionRange body;
+  InstructionId handler;
+};
 }
 
 std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
@@ -19,7 +27,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     return CatchRegionFailure{kind, pc, region};
   };
   const auto count = body.instructions.size();
-  if (!count || count > UINT32_MAX || body.tries.size() > UINT32_MAX ||
+  if (!count || count > UINT32_MAX || body.tries.size() > UINT32_MAX || flow.nodes.size() > UINT32_MAX ||
       count != flow.instructions.size()) return fail(Error::kInvalidFlow);
   try {
     ExceptionRegions result;
@@ -75,26 +83,33 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       return {static_cast<std::uint32_t>(found - body.instructions.begin())};
     };
     // es2abc may record a catch handler's code_size as 0; the pinned
-    // interpreter uses only its start. Its extent is then the code that only
-    // the catch entry reaches: from the handler start to the first
-    // instruction reachable from the method entry without an exceptional arc
-    // (the normal join), or the end of the code. Computed only when needed.
+    // interpreter uses only its start. The shared method-entry reachability
+    // gives the first cut for the code reached from a handler. Each protected
+    // region can contribute its own further normal completions below.
     std::vector<std::uint8_t> normal;
     // Targets of a non-exceptional arc from any instruction. A catch start
     // that ordinary code also jumps to (es2abc shares the rethrow after an
     // iterator close inside another handler) is a join too: an empty catch.
     std::vector<std::uint8_t> joined;
+    std::vector<std::uint8_t> live_regions;
     std::vector<std::optional<ExceptionNodeId>> before_of;
     const bool inferred = std::any_of(body.handlers.begin(), body.handlers.end(),
         [](const auto& handler) { return handler.length == 0; });
     if (inferred) {
       reserve(normal, flow.nodes.size()); normal.resize(flow.nodes.size());
       reserve(joined, flow.nodes.size()); joined.resize(flow.nodes.size());
+      reserve(live_regions, body.tries.size()); live_regions.resize(body.tries.size());
       reserve(before_of, count); before_of.resize(count);
       for (std::size_t n = 0; n < flow.nodes.size(); ++n) {
         charge(); const auto& node = flow.nodes[n];
-        if (node.instruction.value >= count) return fail(Error::kInvalidFlow);
+        if (node.instruction.value >= count || node.successor_count > node.successors.size())
+          return fail(Error::kInvalidFlow);
         if (node.phase == ExceptionPhase::kBefore) before_of[node.instruction.value] = ExceptionNodeId{static_cast<std::uint32_t>(n)};
+        if (reachable[n] && node.phase == ExceptionPhase::kBefore && node.exception && node.exception->target) {
+          const auto region = node.exception->target->region;
+          if (region.value >= live_regions.size()) return fail(Error::kInvalidFlow);
+          live_regions[region.value] = 1;
+        }
         if (node.phase == ExceptionPhase::kCommit)
           for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
             charge();
@@ -118,45 +133,81 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     // A try that starts inside the handler's own code is nested in it, so its
     // catch (reached only by an exceptional arc) belongs to the handler too.
     std::vector<std::uint32_t> mark, own;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> nested;  // try start, catch start
+    std::vector<EncodedRegion> nested;
+    std::vector<InstructionId> enclosing_end;
     std::uint32_t generation = 0;
     if (inferred) {
       reserve(mark, flow.nodes.size()); mark.resize(flow.nodes.size());
       reserve(own, flow.nodes.size()); own.resize(flow.nodes.size());
       reserve(nested, body.tries.size());
-      for (const auto& region : body.tries) {
+      reserve(enclosing_end, body.tries.size());
+      enclosing_end.resize(body.tries.size(), {static_cast<std::uint32_t>(count)});
+      for (std::uint32_t r = 0; r < body.tries.size(); ++r) {
+        const auto& region = body.tries[r];
         charge();
         if (region.handler_count != 1 || region.first_handler >= body.handlers.size()) continue;
-        nested.emplace_back(boundary(region.offset.value).value,
-                            boundary(body.handlers[region.first_handler].offset.value).value);
+        const auto begin = boundary(region.offset.value);
+        const auto end = boundary(std::uint64_t(region.offset.value) + region.length);
+        const auto handler = boundary(body.handlers[region.first_handler].offset.value);
+        if (begin > end || end > handler || handler.value >= count)
+          return fail(Error::kHandlerShape, body.handlers[region.first_handler].offset, TryId{r});
+        nested.push_back({{r}, {begin, end}, handler});
       }
-      std::sort(nested.begin(), nested.end());
-      charge(nested.size() * std::bit_width(nested.size()));
+      const auto begin = [](const EncodedRegion& region) { return region.body.begin; };
+      std::ranges::sort(nested, [&](const auto& a, const auto& b) {
+        charge(); return std::pair{begin(a), a.handler} < std::pair{begin(b), b.handler};
+      });
+      // An inferred handler starting inside an enclosing protected range
+      // can leave it normally, but its source scope ends at that boundary.
+      // Sweep starts once and query the nearest enclosing end by position;
+      // simultaneous starts are all visible, regardless of try-table order.
+      detail::IdfScratch scratch{budget.bytes - spent};
+      std::pmr::set<InstructionId> ends(&scratch);
+      auto add = nested.begin();
+      for (const auto& region : nested) {
+        charge();
+        while (add != nested.end() && begin(*add) <= begin(region)) {
+          charge(1 + std::bit_width(ends.size()));
+          ends.insert(add->body.end); ++add;
+        }
+        charge(1 + std::bit_width(ends.size()));
+        if (const auto end = ends.upper_bound(region.handler); end != ends.end())
+          enclosing_end[region.id.value] = *end;
+      }
     }
-    // The try's own protected body reaches its normal join as well: inside
-    // another handler nothing is reachable from the method entry, so code the
-    // body reaches without an exceptional arc (its completion path, e.g. a
-    // gap jump past a nested iterator-close catch) is the join there too.
-    const auto handler_extent = [&](InstructionId begin, InstructionId protect) -> std::uint32_t {
+    // Normal completions from the protected body include the normal successors
+    // of catches that dispatch INSIDE it. This matters even if the method's
+    // ordinary entry never reaches that continuation without an exception.
+    const auto nested_in = [&](InstructionId entry) {
+      charge(1 + std::bit_width(nested.size()));
+      return std::ranges::lower_bound(nested, entry, {},
+          [](const auto& region) { return region.body.begin; });
+    };
+    const auto handler_extent = [&](InstructionId begin, InstructionRange protect) -> std::uint32_t {
       ++generation;
       auto end = begin.value;
       pending.clear();
       const auto start = before_of[begin.value];
       if (!start || normal[start->value] || joined[start->value]) return end;  // empty catch at the join
-      if (protect.value < count) if (const auto entry = before_of[protect.value]; entry && !normal[entry->value]) {
-        own[entry->value] = generation; pending.push_back(*entry);
-        for (std::size_t head = 0; head < pending.size(); ++head) {
-          charge(); const auto& node = flow.nodes[pending[head].value];
-          for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
-            charge();
-            if (arc.kind == ExceptionArcKind::kException || arc.target.value >= own.size() ||
-                normal[arc.target.value] || own[arc.target.value] == generation) continue;
-            own[arc.target.value] = generation; pending.push_back(arc.target);
-          }
-        }
-        pending.clear();
-        if (own[start->value] == generation) return end;
+      const auto complete = [&](ExceptionNodeId target) {
+        if (normal[target.value] || own[target.value] == generation) return;
+        own[target.value] = generation; pending.push_back(target);
+      };
+      if (const auto entry = before_of[protect.begin.value]) complete(*entry);
+      for (auto at = nested_in(protect.begin); at != nested.end() && at->body.begin < protect.end; ++at) {
+        charge();
+        if (at->handler >= protect.end || !live_regions[at->id.value]) continue;
+        if (const auto entry = before_of[at->handler.value]) complete(*entry);
       }
+      for (std::size_t head = 0; head < pending.size(); ++head) {
+        charge(); const auto& node = flow.nodes[pending[head].value];
+        for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
+          charge();
+          if (arc.kind != ExceptionArcKind::kException && arc.target.value < own.size()) complete(arc.target);
+        }
+      }
+      pending.clear();
+      if (own[start->value] == generation) return end;
       mark[start->value] = generation; pending.push_back(*start);
       const auto visit = [&](ExceptionNodeId target) {
         if (target.value >= mark.size() || normal[target.value] || mark[target.value] == generation ||
@@ -167,11 +218,10 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         charge(); const auto& node = flow.nodes[pending[head].value];
         end = std::max(end, node.instruction.value + 1);
         if (node.phase == ExceptionPhase::kBefore) {
-          charge(std::bit_width(nested.size()) + 1);
-          for (auto at = std::lower_bound(nested.begin(), nested.end(), std::pair{node.instruction.value, 0U});
-               at != nested.end() && at->first == node.instruction.value; ++at) {
+          for (auto at = nested_in(node.instruction);
+               at != nested.end() && at->body.begin == node.instruction; ++at) {
             charge();
-            if (const auto entry = before_of[at->second]) visit(*entry);
+            if (const auto entry = before_of[at->handler.value]) visit(*entry);
           }
         }
         for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
@@ -191,6 +241,8 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       // never selects it. It is admitted only as an inactive region below.
       if (handler.type)
         return fail(Error::kHandlerShape, handler.offset, TryId{static_cast<std::uint32_t>(i)});
+      const InstructionRange protect{boundary(region.offset.value),
+          boundary(std::uint64_t(region.offset.value) + region.length)};
       const auto handler_begin = boundary(handler.offset.value);
       InstructionId handler_end = handler_begin;
       if (handler.length) handler_end = boundary(std::uint64_t(handler.offset.value) + handler.length);
@@ -201,37 +253,12 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         // Bounded by O(R*I) when inferred handlers nest (O(n^2) ceiling).
         if (handler_begin.value >= count)
           return fail(Error::kHandlerShape, handler.offset, TryId{static_cast<std::uint32_t>(i)});
-        handler_end = InstructionId{handler_extent(handler_begin, boundary(region.offset.value))};
-        // The inferred extent may take in the catch's own exit just past an
-        // enclosing protected range (a finally's catch arm ends with
-        // `try_end: [mov ...;] jmp`). By the table that code is not protected
-        // by the enclosing try; jumps and effect-free moves cannot throw, so
-        // they belong to the gap (pure corridors later rejoin their arm).
-        for (const auto& outer : body.tries) {
-          charge();
-          const auto begin = boundary(outer.offset.value);
-          const auto end = boundary(std::uint64_t(outer.offset.value) + outer.length);
-          // Only a try enclosing the catching try itself; a try that begins
-          // inside this handler is nested in it and never truncates it.
-          const auto own = boundary(region.offset.value);
-          if (!(begin <= own && own < end && begin <= handler_begin && handler_begin < end &&
-                end < handler_end)) continue;
-          bool jumps = true;
-          for (auto k = end.value; k < handler_end.value && jumps; ++k) {
-            charge();
-            const auto& decoded = body.instructions[k].decoded;
-            const auto& effects = flow.instructions[k].effects;
-            jumps = (decoded.jump && !decoded.conditional) ||
-                (!decoded.jump && effects.normal == LanguageEffect::kNone &&
-                 effects.before_throw == LanguageEffect::kNone &&
-                 effects.exceptional == ExceptionalCompletion::kImpossible);
-          }
-          if (jumps) handler_end = end;
-        }
+        const InstructionId extent{handler_extent(handler_begin, protect)};
+        // The cut leaves the entire normal edge and its effects in the graph.
+        // Replay normal entry and original dispatch on the resulting layout.
+        handler_end = std::min(extent, enclosing_end[i]);
       }
-      CatchRegion candidate{{boundary(region.offset.value),
-                             boundary(std::uint64_t(region.offset.value) + region.length)},
-                            {handler_begin, handler_end},
+      CatchRegion candidate{protect, {handler_begin, handler_end},
                             HandlerId{region.first_handler}, {}, {}};
       if (candidate.body.begin > candidate.body.end || (candidate.body.begin == candidate.body.end && region.length) ||
           candidate.body.end > candidate.handler.begin ||
