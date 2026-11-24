@@ -21227,3 +21227,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `final-range-comparison.json` 和 `APSHMetroJsApiService.ets`。
 - 该批次的下一条为第 9,259 条 `setUpAttributes`（11102897）。分阶段
   成员调用在原始 PC 168 仍报 `CallReferenceError::kNotInline`。
+
+### 第 9,259 条的后续条件实参（2026-11-25，Codex）
+
+- `ApCustomSkinWidgetComponent.setUpAttributes`（11102897）及记录
+  11100798 完整导出。内联树沿原始消费边索引实际实参，后续选择保留自己的
+  直接消费者，引用区间重放真实实参顺序。跨其他条件实参的暂存结果在同一
+  区间内先经验证再提交。实现提交 `ab1e2b72`。
+- 56,701 字节源码通过 Node 语法检查。Ark API 18 O0/O2 使用等价副本将
+  八处带引号导出名写成标识符后通过。按方法入口返回逐字节相同的记录及
+  106 条位置映射。本轮未运行真实记录的运行时差分。
+- 定向 CTest 14/15，唯一失败为已有的 `phase_reference_test.cc:191`，
+  基线见 `build/review/ordered-9213/baseline-unit.log`。扩展的 3,864 次
+  Node 行为对比覆盖三处条件实参、计算键、比较转换、用户 catch、成员替换和
+  等待拒绝。100、200、201 个后续条件实参的探针完整导出。400 个实参的探针
+  在新旧构建均拒绝于异步处理器的异常保存 `kCatchStore`。
+- 第 8,701 至 9,300 条由 599/600 提升到 600/600。只有第 9,259 条改变
+  状态，3,594 份已有产物逐字节一致。批次峰值 RSS 179,535,872 字节。
+  证据在 `build/review/ordered-9259/` 的 `argument-range-comparison.json`、
+  `argument-ctest.log` 和 `setUpAttributes-source.ets`。
+- 第 9,301 至 9,900 条的新分段基线为 593/600，顺序上的首个失败是
+  第 9,391 条 `FileUtil.fileRead`（11170024），异常控制返回 `kStructure`。
+  证据在 `build/review/ordered-9301/summary.json`。
