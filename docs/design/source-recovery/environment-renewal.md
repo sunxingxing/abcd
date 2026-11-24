@@ -345,6 +345,22 @@ Storage is linear in phases, definitions and phi inputs. SSA placement uses
 the existing dominator and IDF algorithms. The builder and validator share
 the method's existing memory allowance. The older single-depth route
 builds this proof only after finding a depth conflict and releasing its
-scratch. Observable access and closure capture still need to consume the
-selected frame and resolve the encoded ancestor and slot when emitting
-source.
+scratch.
+
+The proof now indexes reads, writes, closure creation and other environment
+observations at their original Before phases. It cancels a pop of a known
+push and keeps a phi as an operand when the path must choose the frame.
+The existing `EnvironmentIndex` jumps over the known allocation prefix.
+At its boundary the recorded SSA operand supplies the rest of the chain.
+An observer retains a typed frame and relative depth. A slot use additionally
+retains its encoded address and checks bounds on a known allocation.
+Child capture addresses can compose with the creator's selector through the
+same index. The work is linear in the frame definitions plus the common
+ancestry-index cost per allocation and indexed slot lookup. There is no
+walk of the phi graph for each access or captured cell.
+
+The real method has 16 observations. The reads at PC 562 and PC 10032 both
+select slot zero above the frame chosen by the loop re-entry phi at PC 132.
+The function created at PC 22993 captures the current PC 180 allocation.
+The working value graph and source output still need to materialize these
+references with the corresponding frame lifetime and slot effects.

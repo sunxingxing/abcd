@@ -66,7 +66,11 @@ std::span<const EnvironmentFrameInput> EnvironmentFrames::Inputs(EnvironmentFram
 std::size_t EnvironmentFrames::AllocatedBytes() const {
   return phases_.capacity() * sizeof(Phase) +
       definitions_.capacity() * sizeof(EnvironmentFrameDefinition) +
-      inputs_.capacity() * sizeof(EnvironmentFrameInput);
+      inputs_.capacity() * sizeof(EnvironmentFrameInput) +
+      anchors_.capacity() * sizeof(Anchor) +
+      local_frames_.capacity() * sizeof(LocalFrame) +
+      (ancestry_ ? ancestry_->AllocatedBytes() : 0) +
+      observations_.capacity() * sizeof(EnvironmentFrameObservation);
 }
 
 std::variant<EnvironmentFrames, EnvironmentFrameError> EnvironmentFrames::Build(
@@ -110,7 +114,8 @@ std::variant<EnvironmentFrames, EnvironmentFrameError> EnvironmentFrames::Build(
           auto& phase = frames.phases_[id.value];
           if (!phase.before || !change || *change == FrameTransition::kRetain) return Error::kCorrespondence;
           definition = *change == FrameTransition::kPush
-              ? EnvironmentFrameDefinition{EnvironmentFramePush{id, *phase.before}}
+              ? EnvironmentFrameDefinition{EnvironmentFramePush{id, *phase.before,
+                    std::get<PushEnvironment>(flow.instructions[node.instruction.value].operation).slots}}
               : EnvironmentFrameDefinition{EnvironmentFramePop{id, *phase.before}};
           phase.after = EnvironmentFrameId{v};
         }
@@ -131,7 +136,9 @@ std::variant<EnvironmentFrames, EnvironmentFrameError> EnvironmentFrames::Build(
       if (frames.AllocatedBytes() > budget.bytes - ssa->AllocatedBytes())
         return Error::kResourceLimit;
     }
-    const auto verified = frames.Verify(flow, {budget.bytes, work});
+    const auto observed = frames.BuildObservations(flow, {budget.bytes, work});
+    if (const auto* failure = std::get_if<Error>(&observed)) return *failure;
+    const auto verified = frames.Verify(flow, {budget.bytes, work - std::get<std::uint64_t>(observed)});
     if (const auto* failure = std::get_if<Error>(&verified)) return *failure;
     return frames;
   } catch (const std::bad_alloc&) {
@@ -209,7 +216,9 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::Verify(
           break;
         case FrameTransition::kPush: {
           const auto* push = std::get_if<EnvironmentFramePush>(&Definition(*after));
-          if (!push || push->phase != phase || push->parent != before) return Error::kCorrespondence;
+          const auto& allocation = std::get<PushEnvironment>(flow.instructions[node.instruction.value].operation);
+          if (!push || push->phase != phase || push->parent != before || push->slots != allocation.slots)
+            return Error::kCorrespondence;
           break;
         }
         case FrameTransition::kPop: {
@@ -238,11 +247,19 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::Verify(
         }
       }
     }
+    std::size_t observation = 0;
     for (std::uint32_t n = 0; n < count; ++n) {
       if (!TakeWork(work)) return Error::kWorkLimit;
       if (bool(seen[n]) != Before({n}).has_value() || bool(seen[n]) != After({n}).has_value())
         return Error::kCorrespondence;
+      if (!seen[n] || flow.nodes[n].phase != ExceptionPhase::kBefore) continue;
+      const auto operation = Observe(flow.instructions[flow.nodes[n].instruction.value].operation);
+      if (!operation) continue;
+      if (observation >= observations_.size() || observations_[observation].phase != ExceptionNodeId{n} ||
+          observations_[observation].operation != *operation) return Error::kCorrespondence;
+      ++observation;
     }
+    if (observation != observations_.size()) return Error::kCorrespondence;
     return budget.work - work;
   } catch (const std::bad_alloc&) {
     return Error::kResourceLimit;

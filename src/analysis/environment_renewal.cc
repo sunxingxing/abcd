@@ -1165,7 +1165,9 @@ ProveEnvironmentRenewal(const ExceptionFlow& f, const ExceptionSsa& s,
         return EnvironmentRenewalFailure{Error::kException, pc,
             EnvironmentFrameJoin{conflict.join, std::move(proof)}};
       }
-      return EnvironmentRenewalFailure{Cause(std::get<EnvironmentFrameError>(result), Error::kTopology), pc};
+      const auto error = std::get<EnvironmentFrameError>(result);
+      return EnvironmentRenewalFailure{error == EnvironmentFrameError::kBinding ? Error::kSlotMap :
+          Cause(error, Error::kTopology), pc};
     }
   } catch (const EnvironmentRenewalFailure& e) {
     return e;

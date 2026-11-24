@@ -1,0 +1,166 @@
+#include "abcd/analysis/environment_frames.h"
+
+#include <algorithm>
+
+#include "abcd/analysis/detail/idf_scratch.h"
+
+namespace abcd::analysis {
+namespace {
+using Error = EnvironmentFrameError;
+enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
+std::optional<EnvironmentFrameId> Dependency(const EnvironmentFrameDefinition& definition) {
+  if (const auto* push = std::get_if<EnvironmentFramePush>(&definition)) return push->parent;
+  if (const auto* pop = std::get_if<EnvironmentFramePop>(&definition)) return pop->frame;
+  return {};
+}
+
+EnvironmentFrameAncestor Extend(EnvironmentFrameAncestor ancestor, std::uint32_t distance) {
+  if (distance > UINT32_MAX - ancestor.depth.value) throw Error::kBinding;
+  ancestor.depth.value += distance;
+  return ancestor;
+}
+}  // namespace
+
+std::variant<EnvironmentFrameAncestor, EnvironmentFrameError> EnvironmentFrames::ResolveCell(
+    EnvironmentFrameAncestor base, CapturedDepth distance, LexicalSlot slot) const {
+  if (base.frame.value >= anchors_.size() || !ancestry_ ||
+      distance.value > UINT32_MAX - base.depth.value) return Error::kBinding;
+  distance.value += base.depth.value;
+  const auto& frame = anchors_[base.frame.value];
+  try {
+    if (!frame.local) return Extend(frame.ancestor, distance.value);
+    const auto bound = ancestry_->ResolveCapture(*frame.local, distance, slot);
+    const auto* binding = std::get_if<LexicalBinding>(&bound);
+    if (!binding) return Error::kBinding;
+    if (const auto* owner = std::get_if<EnvironmentId>(&binding->environment))
+      return EnvironmentFrameAncestor{local_frames_[owner->value].frame, {}};
+    return Extend(local_frames_[frame.local->value].tail,
+        std::get<CapturedDepth>(binding->environment).value);
+  } catch (Error error) {
+    return error;
+  }
+}
+
+std::optional<EnvironmentFrameOperation> EnvironmentFrames::Observe(const SemanticOperation& operation) {
+  using Kind = EnvironmentFrameAccessKind;
+  using Observer = EnvironmentFrameObserver;
+  if (const auto* load = std::get_if<LexicalLoad>(&operation))
+    return EnvironmentFrameCellAccess{Kind::kRead, load->address};
+  if (const auto* store = std::get_if<LexicalStore>(&operation))
+    return EnvironmentFrameCellAccess{Kind::kWrite, store->address};
+  if (std::holds_alternative<FunctionCreation>(operation)) return Observer::kCreateFunction;
+  if (std::holds_alternative<ClassCreation>(operation)) return Observer::kCreateClass;
+  if (std::holds_alternative<BufferedObjectCreation>(operation)) return Observer::kCreateObject;
+  if (std::holds_alternative<BufferedArrayCreation>(operation)) return Observer::kCreateArray;
+  if (std::holds_alternative<AwaitValue>(operation)) return Observer::kAwait;
+  if (std::holds_alternative<YieldValue>(operation)) return Observer::kYield;
+  if (std::holds_alternative<CurrentEnvironment>(operation)) return Observer::kCurrentEnvironment;
+  if (std::holds_alternative<DebuggerOperation>(operation)) return Observer::kDebugger;
+  return {};
+}
+
+std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::BuildObservations(
+    const ExceptionFlow& flow, SemanticBudget budget) {
+  auto work = budget.work;
+  const auto charge = [&](std::uint64_t steps = 1) {
+    if (steps > work) throw Error::kWorkLimit;
+    work -= steps;
+  };
+  try {
+    detail::IdfScratch memory{budget.bytes};
+    memory.Retain(AllocatedBytes());
+    std::size_t observation_count = 0;
+    for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+      charge();
+      const auto& node = flow.nodes[n];
+      if (node.phase == ExceptionPhase::kBefore && Before({n}) &&
+          Observe(flow.instructions[node.instruction.value].operation))
+        ++observation_count;
+    }
+    const auto count = definitions_.size();
+    charge(count);
+    const auto allocations = static_cast<std::size_t>(std::count_if(definitions_.begin(), definitions_.end(),
+        [](const auto& definition) { return std::holds_alternative<EnvironmentFramePush>(definition); }));
+    const auto reserve = [&]<class T>(std::vector<T>& values, std::size_t size) {
+      if (size > memory.Available() / sizeof(T)) throw Error::kResourceLimit;
+      values.reserve(size);
+      memory.Retain(values.capacity() * sizeof(T));
+    };
+    std::pmr::vector<Visit> visit(count, Visit::kUnseen, &memory);
+    std::pmr::vector<EnvironmentFrameId> path(&memory);
+    std::pmr::vector<EnvironmentDefinition> layouts(&memory);
+    reserve(anchors_, count);
+    anchors_.resize(count);
+    reserve(local_frames_, allocations);
+    layouts.reserve(allocations);
+    // A phi is a source operand, not a static parent. Removing only these
+    // dependencies leaves a DAG. Every pop of a known push cancels in one
+    // step, including when a previous pop exposed that same definition.
+    for (std::uint32_t v = 0; v < count; ++v) {
+      charge();
+      auto next = std::optional{EnvironmentFrameId{v}};
+      while (next && visit[next->value] != Visit::kDone) {
+        charge();
+        if (visit[next->value] == Visit::kActive) return Error::kCorrespondence;
+        visit[next->value] = Visit::kActive;
+        path.push_back(*next);
+        next = Dependency(Definition(*next));
+      }
+      while (!path.empty()) {
+        charge();
+        const auto id = path.back();
+        path.pop_back();
+        const auto& definition = Definition(id);
+        Anchor value{{id, {}}, {}};
+        if (const auto* push = std::get_if<EnvironmentFramePush>(&definition)) {
+          const auto& parent = anchors_[push->parent.value];
+          value.local = EnvironmentId{static_cast<std::uint32_t>(layouts.size())};
+          layouts.push_back({parent.local ? EnvironmentRef{*parent.local} : EnvironmentRef{CapturedDepth{}},
+              {push->slots, {}}});
+          local_frames_.push_back({id, parent.local ? local_frames_[parent.local->value].tail : parent.ancestor});
+        } else if (const auto* pop = std::get_if<EnvironmentFramePop>(&definition)) {
+          const auto& frame = anchors_[pop->frame.value];
+          if (const auto* push = std::get_if<EnvironmentFramePush>(&Definition(frame.ancestor.frame)))
+            value = anchors_[push->parent.value];
+          else value.ancestor = Extend(frame.ancestor, 1);
+        }
+        anchors_[id.value] = value;
+        visit[id.value] = Visit::kDone;
+      }
+    }
+    // The common ancestry index jumps over the known prefix only. Its
+    // CapturedDepth marks a boundary; local_frames keeps the actual SSA
+    // operand at that boundary, including any preceding pop depth.
+    constexpr auto kAncestryWork = std::numeric_limits<std::uint32_t>::digits;
+    charge(layouts.size() * std::uint64_t{kAncestryWork});
+    auto indexed = EnvironmentIndex::Build(layouts, {memory.Available()});
+    auto* index = std::get_if<EnvironmentIndex>(&indexed);
+    if (!index) return std::get<EnvironmentError>(indexed) == EnvironmentError::kResourceLimit
+        ? Error::kResourceLimit : Error::kCorrespondence;
+    memory.Retain(index->AllocatedBytes());
+    ancestry_.emplace(std::move(*index));
+    reserve(observations_, observation_count);
+    for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+      charge();
+      const auto& node = flow.nodes[n];
+      const auto current = Before({n});
+      if (node.phase != ExceptionPhase::kBefore || !current) continue;
+      const auto operation = Observe(flow.instructions[node.instruction.value].operation);
+      if (!operation) continue;
+      const auto& frame = anchors_[current->value];
+      auto ancestor = frame.ancestor;
+      if (const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&*operation)) {
+        if (frame.local) charge(kAncestryWork);
+        const auto resolved = ResolveCell({*current, {}}, {cell->address.depth.value}, cell->address.slot);
+        const auto* owner = std::get_if<EnvironmentFrameAncestor>(&resolved);
+        if (!owner) return std::get<Error>(resolved);
+        ancestor = *owner;
+      }
+      observations_.push_back({{n}, *operation, ancestor});
+    }
+    return budget.work - work;
+  } catch (Error error) {
+    return error;
+  }
+}
+}  // namespace abcd::analysis

@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_ENVIRONMENT_FRAMES_H_
 #define ABCD_ANALYSIS_ENVIRONMENT_FRAMES_H_
 
+#include "abcd/analysis/environment_index.h"
 #include "abcd/analysis/exception_flow.h"
 
 namespace abcd::analysis {
@@ -12,6 +13,7 @@ struct EnvironmentFrameEntry {};
 struct EnvironmentFramePush {
   ExceptionNodeId phase;
   EnvironmentFrameId parent;
+  std::uint16_t slots;
 };
 struct EnvironmentFramePop {
   ExceptionNodeId phase;
@@ -33,7 +35,33 @@ struct EnvironmentFrameInput {
   std::variant<EnvironmentFrameEntry, EnvironmentFrameEdge> edge;
   EnvironmentFrameId value;
 };
-enum class EnvironmentFrameError { kInput, kCorrespondence, kResourceLimit, kWorkLimit };
+struct EnvironmentFrameAncestor {
+  EnvironmentFrameId frame;
+  CapturedDepth depth;
+  auto operator<=>(const EnvironmentFrameAncestor&) const = default;
+};
+enum class EnvironmentFrameAccessKind { kRead, kWrite };
+struct EnvironmentFrameCellAccess {
+  EnvironmentFrameAccessKind kind;
+  LexicalAddress address;
+  bool operator==(const EnvironmentFrameCellAccess& other) const {
+    return kind == other.kind && address.depth.value == other.address.depth.value &&
+        address.slot.value == other.address.slot.value;
+  }
+};
+enum class EnvironmentFrameObserver {
+  kCreateFunction, kCreateClass, kCreateObject, kCreateArray, kAwait, kYield,
+  kCurrentEnvironment, kDebugger
+};
+using EnvironmentFrameOperation = std::variant<EnvironmentFrameCellAccess, EnvironmentFrameObserver>;
+struct EnvironmentFrameObservation {
+  ExceptionNodeId phase;
+  EnvironmentFrameOperation operation;
+  // The normalized selector may still depend on a runtime phi. A local
+  // allocation value denotes the instance selected by the original SSA use.
+  EnvironmentFrameAncestor ancestor;
+};
+enum class EnvironmentFrameError { kInput, kCorrespondence, kResourceLimit, kWorkLimit, kBinding };
 
 // The current frame is one SSA value, independent of absolute lexical depth.
 // Push defines a fresh frame over its input on Commit. Pop selects the actual
@@ -56,6 +84,12 @@ class EnvironmentFrames {
     return definitions_[id.value];
   }
   [[nodiscard]] std::span<const EnvironmentFrameInput> Inputs(EnvironmentFrameId) const;
+  [[nodiscard]] std::span<const EnvironmentFrameObservation> Observations() const { return observations_; }
+  // Rebase an encoded slot address or a callee's entry-relative capture
+  // over an observed creator frame. Returns a selector, not a value kind
+  // or a proof that a runtime-selected frame contains an initialized slot.
+  [[nodiscard]] std::variant<EnvironmentFrameAncestor, EnvironmentFrameError>
+  ResolveCell(EnvironmentFrameAncestor, CapturedDepth, LexicalSlot) const;
   [[nodiscard]] std::size_t AllocatedBytes() const;
 
  private:
@@ -64,9 +98,24 @@ class EnvironmentFrames {
   struct Phase {
     State before, after;
   };
+  struct Anchor {
+    EnvironmentFrameAncestor ancestor;
+    std::optional<EnvironmentId> local;
+  };
+  struct LocalFrame {
+    EnvironmentFrameId frame;
+    EnvironmentFrameAncestor tail;
+  };
   std::vector<Phase> phases_;
   std::vector<EnvironmentFrameDefinition> definitions_;
   std::vector<EnvironmentFrameInput> inputs_;
+  std::vector<Anchor> anchors_;
+  std::vector<LocalFrame> local_frames_;
+  std::optional<EnvironmentIndex> ancestry_;
+  std::vector<EnvironmentFrameObservation> observations_;
+  [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
+  BuildObservations(const ExceptionFlow&, SemanticBudget);
+  [[nodiscard]] static std::optional<EnvironmentFrameOperation> Observe(const SemanticOperation&);
 };
 }  // namespace abcd::analysis
 #endif
