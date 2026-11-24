@@ -421,6 +421,32 @@ void ForwardingPaths() {
   Check(std::holds_alternative<ExceptionForwarding>(result));
   Check(!std::get<ExceptionForwarding>(result).blocks[handler.value]);
 }
+
+void ForwardingFramePops(bool unequal) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  const auto pop = byte(Op::kPOPLEXENV);
+  const auto load = byte(Op::kLDA_V8);
+  constexpr std::uint8_t kCaught = 4;
+  const std::vector<std::uint8_t> rethrow{
+      byte(Op::kSTA_V8), kCaught, load, 0, byte(Op::kJNEZ_IMM8), 7,
+      pop, load, kCaught, static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8),
+      unequal ? byte(Op::kNOP) : pop, load, kCaught,
+      static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)};
+  const auto graph = Import(Body(1, true, true, rethrow, false, false, true),
+      0, 5, abc::ProfileId::kDynamic1206, true);
+  const auto caught = std::ranges::find_if(graph.values, [](const auto& value) {
+    return std::holds_alternative<CatchDefinition>(value.origin);
+  });
+  Check(caught != graph.values.end());
+  const auto handler = std::get<CatchDefinition>(caught->origin).block;
+  const auto summary = std::get<ExceptionForwarding>(
+      AnalyzeExceptionForwarding(graph, {}, {}, ForwardingFrames::kCountPops));
+  Check(summary.blocks[handler.value].has_value());
+  Check(summary.frame_pops[handler.value] == (unequal ? std::nullopt : std::optional<std::uint32_t>{1}));
+}
+
 void Normal() {
   const auto body = Body(1, false, true);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 5, {}));
@@ -691,4 +717,6 @@ int main(int argc, char** argv) {
     Check(plan.forwarding.size() == static_cast<unsigned>(caught));
   }
   Normal(); Mutations(); Adverse(); ForwardingPaths(); Scales();
+  ForwardingFramePops(false);
+  ForwardingFramePops(true);
 }

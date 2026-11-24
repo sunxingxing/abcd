@@ -26,7 +26,8 @@ std::optional<ForwardedException> ExceptionForwarding::ForCatch(
   return {};
 }
 std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
-    const ValueProgram& graph, SemanticBudget budget, std::span<const ValueId> canonical) {
+    const ValueProgram& graph, SemanticBudget budget, std::span<const ValueId> canonical,
+    ForwardingFrames frames) {
   detail::ForInQuota quota{budget};
   try {
     std::optional<ValueIdentities> owned;
@@ -43,6 +44,24 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
     const auto count = graph.blocks.size();
     ExceptionForwarding result;
     quota.Reserve(result.blocks, count); result.blocks.resize(count);
+    struct Pops {
+      std::uint32_t local = 0;
+      std::optional<std::uint32_t> tail;
+      bool varying = false;
+    };
+    const bool count_frames = frames == ForwardingFrames::kCountPops;
+    std::pmr::vector<Pops> pops(&quota.memory);
+    if (count_frames) {
+      quota.Array(result.frame_pops, count);
+      pops.resize(count);
+    }
+    const auto finish_pops = [&](std::uint32_t block) {
+      if (!count_frames || !result.blocks[block]) return;
+      const auto& count = pops[block];
+      const auto tail = count.tail.value_or(0);
+      if (!count.varying && tail <= UINT32_MAX - count.local)
+        result.frame_pops[block] = count.local + tail;
+    };
     std::pmr::vector<std::optional<ValueExceptionalExit>> exits(graph.ops.size(), {}, &quota.memory);
     std::pmr::vector<std::uint32_t> pending(count, 0, &quota.memory), offsets(count + 1, 0, &quota.memory);
     std::pmr::vector<WorkBlockId> predecessors(graph.edges.size(), {}, &quota.memory), queue(&quota.memory);
@@ -79,9 +98,13 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
             terminal[b] = 1;
           } else possible[b] = 0;
         } else if (!(detail::Inert(op) || ScopePop(op)) || terminal[b]) possible[b] = 0;
+        else if (count_frames && ScopePop(op)) ++pops[b].local;
       }
       if (!possible[b]) result.blocks[b].reset();
-      if (terminal[b] || pending[b] == 0) queue.push_back({b});
+      if (terminal[b] || pending[b] == 0) {
+        finish_pops(b);
+        queue.push_back({b});
+      }
     }
     // Reverse Kahn: a cycle never acquires a terminating summary. No repeated
     // handler walks; each ordinary arc participates once, including joins.
@@ -94,8 +117,15 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
         if (!result.blocks[b]) possible[pred] = 0;
         else if (result.blocks[pred] && result.blocks[pred] != result.blocks[b]) possible[pred] = 0;
         else result.blocks[pred] = result.blocks[b];
+        if (count_frames) {
+          const auto tail = result.frame_pops[b];
+          auto& summary = pops[pred];
+          if (!tail || (summary.tail && summary.tail != tail)) summary.varying = true;
+          else summary.tail = tail;
+        }
         if (--pending[pred] == 0) {
           if (!possible[pred]) result.blocks[pred].reset();
+          finish_pops(pred);
           queue.push_back({pred});
         }
       }

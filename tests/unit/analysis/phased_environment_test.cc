@@ -782,6 +782,85 @@ std::uint64_t CheckCaptureTransition(std::size_t padding) {
   return proof.work;
 }
 
+void CheckConditionalFrameRoutes(std::size_t padding) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto make = [&](bool debugger, bool pop) {
+    std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1};
+    const abc::CodeOffset access{static_cast<std::uint32_t>(bytes.size())};
+    bytes.insert(bytes.end(), {byte(Op::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
+    if (debugger) bytes.push_back(byte(Op::kDEBUGGER));
+    bytes.push_back(byte(Op::kRETURNUNDEFINED));
+    const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), padding, byte(Op::kNOP));
+    bytes.push_back(byte(pop ? Op::kPOPLEXENV : Op::kNOP));
+    bytes.push_back(byte(Op::kRETURNUNDEFINED));
+    auto body = test::Body(bytes);
+    abc::TryRegion region;
+    region.offset = access;
+    region.length = catch_pc - access.value;
+    region.handler_count = 1;
+    abc::CatchHandler handler;
+    handler.offset = {catch_pc};
+    handler.length = static_cast<std::uint32_t>(bytes.size()) - catch_pc;
+    body.tries.push_back(region);
+    body.handlers.push_back(handler);
+    auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+    const auto commit = std::ranges::find_if(flow.nodes, [&](const auto& node) {
+      return node.phase == ExceptionPhase::kCommit && flow.instructions[node.instruction.value].pc == access;
+    });
+    test::Check(commit != flow.nodes.end());
+    const ExceptionNodeId id{static_cast<std::uint32_t>(commit - flow.nodes.begin())};
+    const auto before = std::ranges::find_if(flow.nodes, [&](const auto& node) {
+      return node.phase == ExceptionPhase::kBefore && flow.instructions[node.instruction.value].pc == access;
+    });
+    test::Check(before != flow.nodes.end());
+    const ExceptionNodeId event{static_cast<std::uint32_t>(before - flow.nodes.begin())};
+    return std::tuple{std::move(flow), id, event};
+  };
+  const auto [original, original_commit, original_event] = make(false, true);
+  const auto [candidate, candidate_commit, candidate_event] = make(true, true);
+  const auto [lost_pop, lost_pop_commit, lost_pop_event] = make(true, false);
+  const auto [changed_handler, handler_commit, handler_event] = make(false, false);
+  const auto prove = [&](const ExceptionFlow& target, EnvironmentFrameRouteConditions conditions = {}) {
+    const EnvironmentFrameEventMatch match = [&](ExceptionNodeId a, ExceptionNodeId b)
+        -> std::optional<EnvironmentFrameBranchOrder> {
+      const auto& left = original.nodes[a.value];
+      const auto& right = target.nodes[b.value];
+      if (original.instructions[left.instruction.value].operation.index() !=
+          target.instructions[right.instruction.value].operation.index()) return {};
+      return EnvironmentFrameBranchOrder::kSame;
+    };
+    return ProveEnvironmentFrameRoutes(original, target, std::span<const EnvironmentFrameRouteAnchor>{},
+        match, {}, conditions);
+  };
+  const auto original_block = std::span(&original_commit, 1);
+  const auto candidate_block = std::span(&candidate_commit, 1);
+  const EnvironmentFrameRouteConditions conditions{original_block, candidate_block};
+  const auto matched = prove(candidate, conditions);
+  const auto& proof = std::get<EnvironmentFrameRouteProof>(matched);
+  test::Check(std::holds_alternative<std::uint64_t>(
+      VerifyEnvironmentFrameRoutes(original, candidate, proof.anchors, {}, conditions)));
+  test::Check(std::get<EnvironmentFrameError>(prove(candidate)) == EnvironmentFrameError::kCorrespondence);
+  test::Check(std::get<EnvironmentFrameError>(prove(candidate, {{}, candidate_block})) ==
+      EnvironmentFrameError::kCorrespondence);
+  test::Check(std::get<EnvironmentFrameError>(prove(lost_pop, {original_block, std::span(&lost_pop_commit, 1)})) ==
+      EnvironmentFrameError::kCorrespondence);
+  const ExceptionNodeId not_commit[]{ExceptionNodeId{0}};
+  test::Check(std::get<EnvironmentFrameError>(prove(candidate, {not_commit, candidate_block})) ==
+      EnvironmentFrameError::kInput);
+  const auto original_nonthrowing = std::span(&original_event, 1);
+  const auto handler_nonthrowing = std::span(&handler_event, 1);
+  const EnvironmentFrameRouteConditions succeeds{{}, {}, original_nonthrowing, handler_nonthrowing};
+  const auto normal = prove(changed_handler, succeeds);
+  test::Check(std::holds_alternative<EnvironmentFrameRouteProof>(normal));
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyEnvironmentFrameRoutes(original, changed_handler,
+      std::get<EnvironmentFrameRouteProof>(normal).anchors, {}, succeeds)));
+  test::Check(std::get<EnvironmentFrameError>(prove(changed_handler)) == EnvironmentFrameError::kCorrespondence);
+  test::Check(std::get<EnvironmentFrameError>(prove(candidate, {original_block, candidate_block,
+      original_nonthrowing, std::span(&candidate_event, 1)})) == EnvironmentFrameError::kInput);
+}
+
 void CheckFrameEntryAndParallelEdges() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -1498,6 +1577,7 @@ int main() {
   const auto capture_200 = CheckCaptureTransition(200);
   const auto capture_201 = CheckCaptureTransition(201);
   test::Check(CheckCaptureTransition(402) < 3 * std::max(capture_200, capture_201));
+  for (const auto padding : {0U, 200U, 201U, 402U}) CheckConditionalFrameRoutes(padding);
   for (const auto padding : {0U, 200U, 201U, 402U}) {
     for (const int delta : {-1, 0, 1}) CheckCaptureRouteCycle(padding, delta);
   }

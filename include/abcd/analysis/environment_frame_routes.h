@@ -14,6 +14,18 @@ struct EnvironmentFrameRouteAnchor {
   EnvironmentFrameRoutePosition position = EnvironmentFrameRoutePosition::kEvent;
 };
 
+struct EnvironmentFrameRouteConditions {
+  // The caller proves these successful instruction commits impossible from
+  // the corresponding entries. The Before event and all exceptional ports
+  // still execute. IDs belong to the original physical graphs.
+  std::span<const ExceptionNodeId> original_blocked_commits = {};
+  std::span<const ExceptionNodeId> lowered_blocked_commits = {};
+  // Conversely, these Before events cannot throw from these entries. Their
+  // successful port still executes, and the caller must compare their values.
+  std::span<const ExceptionNodeId> original_nonthrowing = {};
+  std::span<const ExceptionNodeId> lowered_nonthrowing = {};
+};
+
 // The caller pairs corresponding observable events and establishes scalar
 // effects and branch tests. Both flows already express the proposed physical
 // layout. Between anchors, only frame pops and effect-free transport may
@@ -27,7 +39,8 @@ struct EnvironmentFrameRouteAnchor {
 // method entry and does not admit explicit exits.
 [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
 VerifyEnvironmentFrameRoutes(const ExceptionFlow& original, const ExceptionFlow& lowered,
-    std::span<const EnvironmentFrameRouteAnchor>, SemanticBudget = {});
+    std::span<const EnvironmentFrameRouteAnchor>, SemanticBudget = {},
+    const EnvironmentFrameRouteConditions& = {});
 
 enum class EnvironmentFrameBranchOrder : std::uint8_t { kSame, kInverted };
 using EnvironmentFrameEventMatch = std::function<std::optional<EnvironmentFrameBranchOrder>(
@@ -48,7 +61,7 @@ struct EnvironmentFrameRouteProof {
 [[nodiscard]] std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError>
 ProveEnvironmentFrameRoutes(const ExceptionFlow& original, const ExceptionFlow& lowered,
     std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch&,
-    SemanticBudget = {});
+    SemanticBudget = {}, const EnvironmentFrameRouteConditions& = {});
 
 using EnvironmentFrameExitMatch = std::function<bool(ExceptionNodeId original, ExceptionNodeId lowered)>;
 struct EnvironmentFrameEntryReachability {
@@ -70,6 +83,6 @@ struct EnvironmentFrameRouteCuts {
 [[nodiscard]] std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError>
 ProveEnvironmentFrameRoutes(const ExceptionFlow& original, const ExceptionFlow& lowered,
     const EnvironmentFrameRouteCuts&, const EnvironmentFrameEventMatch&,
-    const EnvironmentFrameExitMatch&, SemanticBudget = {});
+    const EnvironmentFrameExitMatch&, SemanticBudget = {}, const EnvironmentFrameRouteConditions& = {});
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_ENVIRONMENT_FRAME_ROUTES_H_

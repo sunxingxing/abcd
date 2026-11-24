@@ -20227,3 +20227,29 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   逐字节一致，峰值 RSS 190,464,000 字节。证据见
   `build/review/vc-data-helper-ordered/` 的 `capture-transition-*.log`
   和 `6201-6500-capture-transition/manifest.json`。
+
+### 按重入状态核对异常路径（2026-11-24，Codex）
+
+- 帧路线的推导和回放复用同一套相位索引。可按配对入口传入独立证明
+  的成功或异常端口限制。只忽略在该状态下不可行的端口，保留操作执行、
+  可达异常落点和弹帧。矛盾条件、错误相位、删掉仍需执行的弹帧都会
+  被拒绝。覆盖 200/201/402 相位及异常和正常两种结果。
+- 第 6,463 条原始方法 9099169 与保帧稿 API 18 O0/O2 核对了实际类
+  创建时父帧槽 0 的唯一到达写入。原始方法选择模块入口
+  `new.target`，回编译稿选择 `undefined`，都得到 `undefined`。
+  因此可将关闭失败后的捕获读取、TDZ 检查、同名成员访问及第一个
+  `catch` 放在同一条条件路线中比较，同时回放对应的 SSA 操作数。
+  改换父槽、成员名、移除捕获对应或允许属性读成功的变体均被拒绝。
+- 转抛分析可在同一次反向传播中核对各路径的实际弹帧次数。负载和派发
+  相同、弹帧次数不同的分支仍有普通转抛证据，物理次数保持未决。
+  原始属性异常经一个转抛处理器进入外层关闭处理器，O0/O2 各经两个，
+  三版均原样转发负载并弹帧一次。已核对外层处理器到读取
+  迭代器 `return` 或绕过关闭的路线。绕过时的显式抛出使用已配对的
+  负载，选择两条路线的关闭状态合流仍待来边操作数证明。正式输出继续
+  省略 `filterVerifiableCredentials`。
+- 定向 CTest 38/39，唯一失败仍为基线 `logical_regions_test:767`。
+  第 6,201–6,500 条复扫 299 完整、1 部分，1,500 份记录产物及清单
+  逐字节一致，峰值 RSS 177,258,496 字节。证据见
+  `build/review/vc-data-helper-ordered/` 下的
+  `conditional-frame-forwarding-O0.log`、`conditional-frame-forwarding-O2.log`、
+  `frame-forwarding-ctest.log` 和 `6201-6500-frame-forwarding/manifest.json`。
