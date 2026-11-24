@@ -19952,3 +19952,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   RSS 190,414,848 字节。证据位于 `build/review/vc-data-helper-ordered/`
   的 `close-ingress-compressed-roundtrip.log`、
   `close-ingress-compressed-ctest.log` 和 `6201-6500-close-ingress/manifest.json`。
+
+### 校验关闭事件的标量操作数（2026-11-24，Codex）
+
+- 将事件的接收者、实参、比较操作数和分支条件接入共享 SSA 身份分析。
+  值校验复用已有复制和同值合流的身份，逐项检查字面量位值、角色及无副作用
+  的标量表达式。分支在 Commit 被配对时，仍会校验 Before 读取的条件。每个
+  原始身份至多展开一次，遇到依赖不同来边的合流、词法槽或外部结果，需要
+  调用方提供独立的动态来源对应。当前校验保留一对一的身份关系。
+- 第 6,463 条方法 9099169 的实际 API 18 O0/O2 回编译，在三个迭代器入口值
+  对应的前提下，每版均核对七处 `return` 属性读取、七次关闭调用、七组空值
+  比较和七条使用比较结果的分支。替换关闭调用接收者的变体被拒绝。全路径
+  审计还列出了 21 对首个未核对来源，包含返回数组的分配、异常负载与合流
+  输入以及日志操作数。完整的操作数与作用域等价仍待证明，正式输出继续
+  省略 `filterVerifiableCredentials`。
+- 定向 CTest 26/26，覆盖复制重排、比较字面量变化、正负零、缺失来源、
+  Commit 分支条件变化和 200/201/402 级的依赖链。第 6,201–6,500 条正式
+  复扫为 299 完整、1 部分，1,500 个生成产物及清单记录与上轮一致，峰值 RSS
+  190,988,288 字节。证据位于 `build/review/vc-data-helper-ordered/` 的
+  `close-operands-roundtrip.log`、`close-operands-audit.log`、
+  `close-operands-final-ctest.log` 和 `6201-6500-close-operands/manifest.json`。
