@@ -42,6 +42,16 @@ programs.spreadMethod = `export function select(values, finish) {
   for (var key of values) out.push('-' + key);
   try { return finish.accept(...out); } catch (error) { return error.name; }
 }`;
+programs.scalarExhaustion = `export function select(values) {
+  let completed;
+  exit: {
+    for (const key of values) {
+      if (!key || key === 'stop') { completed = false; break exit; }
+    }
+    completed = true;
+  }
+  return completed;
+}`;
 
 function observe(select, keys, outcome, enabled, name) {
   const events = [];

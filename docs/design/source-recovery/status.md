@@ -19812,3 +19812,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据见 `build/review/vc-data-helper-ordered/` 下的
   `framed-close-production/manifest.json`、`framed-close-final-ctest.log`、
   `framed-close-recompile-detail.log` 和 `6201-6500-framed-close/manifest.json`。
+
+### 保留耗尽分支的标量写入和共享续接（2026-11-24，Codex）
+
+- 正常耗尽可以在与 `break` 汇合前初始化标量。关闭分析在无可观察副作用的
+  标量赋值后继续寻找第一个共享边界，耗尽边仍拥有原始赋值和 SSA 用途。
+  原生回归覆盖 0/200/201 个填充指令，旧实现拒绝新用例。API 12/18 O0/O2
+  的带标号循环验证了正常耗尽写入与提前退出写入的行为，包含关闭抛出路径。
+- 第 6,463 条的 API 18 O0/O2 回编译版均自动证明七个关闭区间和 72 个完成
+  入口。原始及两份回编译清单各定位两条关闭失败和一条不可抛比较；帧诊断使用
+  清单生成用户捕获的来边分组，两版各 9 个帧选择通过。恢复旧深度、漏弹栈或
+  错归关闭异常仍会失败。包含这些结果的日志为 `manifest-frame-selections.log`。
+- 诊断性词法绑定视图以生产清单推导的三条来边生成 34,013 字节候选，与既有
+  可回编译候选逐字节相同。这个视图只用于确定源码中的变量绑定，实验仍需正式
+  绑定发射后的词法作用域及所有补偿帧操作。生产复扫第 6,201–6,500 条为
+  299 完整、1 部分，清单和源码产物逐字节相同，峰值 RSS 175,915,008 字节。
+- 定向 CTest 18/18。证据位于 `build/review/vc-data-helper-ordered/` 下的
+  `scalar-exhaustion-ctest.log`、`scalar-exhaustion-red.log`、
+  `framed-close-recompile-boundary.log`、`derived-nominal-lexical-view/probe.log`
+  及 `6201-6500-scalar-exhaustion/manifest.json`。
