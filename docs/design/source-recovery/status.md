@@ -21116,3 +21116,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   下一个按序失败是第 8,816 条 `GiftBackpackItemView`（10751387），方法
   10752399 在原始 PC 352 报成员调用引用需要临时值。复扫结果见
   `build/review/ordered-8401/summary.json` 和 `build/review/ordered-8701/summary.json`。
+
+### 第 8,816 条的短路实参与嵌套函数入口（2026-11-25，Codex）
+
+- `GiftBackpackItemView`（10751387）的箭头函数（10752399）在 PC 117 读取
+  `Text.backgroundColor`，在 PC 352 调用。实参包括两个只在前序谓词未命中时
+  求值的可选链和空值回退。选择分析已拥有全部标量测试，联合读取索引只记录
+  了首个测试。现消费完整的标量测试归属，保留右侧条件求值和原始保留边，
+  继续由已有区间证明核对属性读取、实参、接收者及调用。实现提交 `d74be421`。
+- API 12 和 API 18 的 O0/O2 实编译用例共完成 2,016 次 Node 行为对比。
+  旧构建在右侧变体复现拒绝。定向 CTest 15/16，唯一失败
+  `logical_reference_routes_test.cc:93` 用修复前的对象重链后同样复现。
+  混合短路和异常阶段变体的前置证明缺口见 `shape-restrictions-audit.md`。
+- 批量导出和 `--record-source` 的 19,371 字节 JS 逐字节相同，原样通过
+  Node 语法检查。Ark SDK 拒绝六处带引号的合法 JS 导出名。仅将回编译副本
+  的这六处导出名写为等价标识符后，实际记录通过 API 18 O0、O2 回编译。
+  第 8,701 至 9,300 条由 595/600 改为 596/600，原有 2,985 个文件逐字节
+  一致，峰值 RSS 177,356,800 字节。只有第 8,816 条改变状态。
+- `--function-source` 为独立准备未闭合且具有唯一创建点的函数复用完整记录。
+  类成员和创建函数共用同一条源码位置检查，借用已经建立的索引。第 8,816 条
+  按方法出具完整记录和该方法的 97 条位置映射，与批量产物一致。定向 CLI
+  测试 5/5。仍无法完整输出的异步闭包 O0/O2 保留拒绝。实现提交 `bcc1e431`。
+- 证据位于 `build/review/ordered-8816/` 的 `range-comparison.json`、
+  `GiftBackpackItemView.mjs`、`contextual.json`、`final-ctest.log`、
+  `context-ctest.log` 和 `baseline-unit.log`。按序下一条为第 9,213 条
+  `product_antui/Index.ets` 的 `openPage`（11047977）。API 18 独立样例把
+  可选调用、空值回退和数组构造实参放在被等待的成员调用中，O0/O2 都复现。
+  无等待对照在两种构建均完整。初步范围见 `build/review/ordered-9213/`。
