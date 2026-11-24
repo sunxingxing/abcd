@@ -909,9 +909,12 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const auto operand = path.Resolve(use.operand);
     const auto* value = std::get_if<analysis::ValueId>(&operand);
     if (!value || !finals[value->value]) continue;
+    const auto* user = std::get_if<analysis::OpId>(&use.owner);
+    EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralStagedStorage,
+        user ? std::optional{*user} : std::nullopt, analysis::UseId{static_cast<std::uint32_t>(i)}, *value});
     const auto& final = graph.ops[finals[value->value]->value];
     analysis::WorkBlockId block; std::size_t position;
-    if (const auto* user = std::get_if<analysis::OpId>(&use.owner)) {
+    if (user) {
       const auto& op = graph.ops[user->value];
       if (op.life != analysis::ValueLife::kLive || path.Alias(*user) || path.Elided(*user)) continue;
       if (owners[user->value] == allocations[value->value] && i == op.first_use.value) continue;
@@ -919,8 +922,8 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     } else {
       Require(use.incoming && std::holds_alternative<analysis::EdgeId>(*use.incoming), Error::kObserved);
       const auto& edge = graph.edges[std::get<analysis::EdgeId>(*use.incoming).value];
-      // A before-throw snapshot does not prove completion of the final write.
-      Require(edge.kind != analysis::FlowEdgeKind::kException, Error::kObserved);
+      // An exceptional input is read at the throwing operation's Before
+      // phase. The final write's successful Commit must already dominate it.
       block = edge.source; position = graph.blocks[block.value].op_count;
     }
     auto completed = final.block;
