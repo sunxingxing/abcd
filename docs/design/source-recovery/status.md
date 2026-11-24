@@ -21312,3 +21312,29 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   证据位于 `build/review/ordered-9520/` 的 `ChatMediaCallImpl.mjs`、
   `final-range-comparison.json`、`changed-source-verification.json`、
   `final-ctest.log` 和 `reference-red.log`。
+
+### 第 9,704 条的 Sendable 环境语义（2026-11-25，Codex）
+
+- 提交 `ad94da86` 提升 Sendable 环境分配、槽读写和构造器自引用。
+  读取模块槽与读取 `SFunctionEnv` 构造器使用不同的语义类型。分配仅
+  在成功边写入累加器和模块环境头。槽写入保留累加器，槽读保留可能的
+  Hole。普通词法环境分析不把这些模块槽当成普通局部变量。
+- `CLCardDataBase.ts`（11389704）入口 11390083 的 PC 3 分配 1 槽，
+  PC 35 向槽 0 写入；构造器与成员扫描得到 11 处 `ldsendableclass`。
+  PC 22 的类字面量证实实例字段 `enableExpire`、`validTime` 和
+  静态字段 `TAG`。创建的基类输入来自模块导入 0 的 `CLBase`，
+  构造器 PC 14 是 `supercallthisrange`。
+- 真实记录的失败从原始语义提升推进到 PC 3 的值导入，仍待完整源码。
+  需要用模块与类创建身份核对共享槽绑定和构造器来源，再接到已有
+  派生构造器和静态初始化证明。类生成的模块可能保留旧环境头，所以
+  绑定证据须保留创建时的环境身份。
+- 定向 CTest 11/11，通过既有 Sendable 回编译及第 6,463、9,520 条
+  的回归。API 12/18 的 O0/O2 实编译样例验证四种操作；同一 SDK 在
+  200、201、256、400 槽样例中保持实际分配容量及全部槽读写。Ark
+  预览运行器执行独立源码编译的原始样例，验证跨类读取、闭包类自引用
+  以及派生类的静态和实例字段。真实记录未完成回编译与运行时验证。
+- 第 9,301 至 9,900 条仍为 595/600，3,580 份已有产物逐字节一致。
+  第 9,704 和 9,712 条的诊断推进到值导入，记录状态未变化。批次峰值
+  RSS 171,671,552 字节。证据位于 `build/review/ordered-9704/` 的
+  `final/manifest.json`、`class-fields.json`、`fixture-verification.json`、
+  `final-ctest.log` 和 `final-range-comparison.json`。
