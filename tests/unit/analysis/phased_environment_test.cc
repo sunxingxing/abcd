@@ -163,6 +163,25 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
     }
   }
   test::Check(scoped_pops >= 1);
+  if (!handler_loop) {
+    const auto references = frames.Observations();
+    test::Check(references.size() == 3);
+    const auto& cell = std::get<EnvironmentFrameCellAccess>(references[0].operation);
+    test::Check(cell.kind == EnvironmentFrameAccessKind::kRead &&
+        cell.address.depth.value == 0 && cell.address.slot.value == 0);
+    test::Check(references[0].ancestor.frame == joined &&
+        references[0].ancestor.depth.value == 1);
+    const auto& write = std::get<EnvironmentFrameCellAccess>(references[1].operation);
+    test::Check(write.kind == EnvironmentFrameAccessKind::kWrite && write.address.slot.value == 0);
+    test::Check(std::get<EnvironmentFrameObserver>(references[2].operation) ==
+        EnvironmentFrameObserver::kCreateFunction);
+    test::Check(references[1].ancestor == references[0].ancestor);
+    test::Check(references[2].ancestor == references[0].ancestor);
+    const auto captured = frames.ResolveCell(references[2].ancestor, {2}, {0});
+    test::Check(std::get<EnvironmentFrameAncestor>(captured) == EnvironmentFrameAncestor{joined, {3}});
+    test::Check(std::get<EnvironmentFrameError>(
+        frames.ResolveCell({{UINT32_MAX}, {}}, {0}, {0})) == EnvironmentFrameError::kBinding);
+  }
   test::Check(std::holds_alternative<std::uint64_t>(frames.Verify(flow)));
   auto wrong = flow;
   const auto& edge = std::get<EnvironmentFrameEdge>(inputs[0].edge);
@@ -173,6 +192,17 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
   allocation.operation = NoOperation{};
   allocation.effects = {};
   test::Check(std::holds_alternative<EnvironmentFrameError>(frames.Verify(wrong)));
+  wrong = flow;
+  auto& layout = std::get<PushEnvironment>(wrong.instructions[wrong.nodes[inner_push.value].instruction.value].operation);
+  ++layout.slots;
+  test::Check(std::holds_alternative<EnvironmentFrameError>(frames.Verify(wrong)));
+  if (!handler_loop) {
+    wrong = flow;
+    const auto read = frames.Observations().front().phase;
+    auto& load = std::get<LexicalLoad>(wrong.instructions[wrong.nodes[read.value].instruction.value].operation);
+    ++load.address.depth.value;
+    test::Check(std::holds_alternative<EnvironmentFrameError>(frames.Verify(wrong)));
+  }
   test::Check(std::get<EnvironmentFrameError>(EnvironmentFrames::Build(flow, {0})) ==
       EnvironmentFrameError::kResourceLimit);
   const auto work = std::get<std::uint64_t>(frames.Verify(flow));
@@ -188,6 +218,34 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
   const auto& evidence = *failed.frame_join->frames;
   test::Check(std::holds_alternative<std::uint64_t>(evidence.Verify(flow)) &&
       evidence.Inputs(*evidence.Before(handler)).size() == 2);
+}
+
+void CheckFrameAncestorIndex(std::uint16_t count) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto wide = static_cast<std::uint16_t>(Op::kWIDE_LDLEXVAR_PREF_IMM16_IMM16);
+  std::vector<std::uint8_t> bytes;
+  for (std::uint16_t i = 0; i < count; ++i)
+    bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
+  const auto depth = static_cast<std::uint16_t>(count - 1);
+  bytes.insert(bytes.end(), {static_cast<std::uint8_t>(wide), static_cast<std::uint8_t>(wide >> 8),
+      static_cast<std::uint8_t>(depth), static_cast<std::uint8_t>(depth >> 8), 0, 0});
+  for (std::uint16_t i = 0; i < count; ++i) bytes.push_back(byte(Op::kPOPLEXENV));
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURN)});
+  const auto body = test::Body(bytes);
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto observations = frames.Observations();
+  test::Check(observations.size() == 2);
+  const auto outer = *frames.After({1});
+  const auto entry = *frames.Before({0});
+  test::Check(observations[0].ancestor == EnvironmentFrameAncestor{outer, {}});
+  test::Check(observations[1].ancestor == EnvironmentFrameAncestor{entry, {}});
+  const auto last = *frames.Before(observations[0].phase);
+  test::Check(std::get<EnvironmentFrameAncestor>(frames.ResolveCell({last, {}}, {count}, {0})) ==
+      EnvironmentFrameAncestor{entry, {}});
+  test::Check(std::get<EnvironmentFrameError>(frames.ResolveCell({last, {}}, {depth}, {1})) ==
+      EnvironmentFrameError::kBinding);
 }
 
 void CheckFrameEntryAndParallelEdges() {
@@ -271,7 +329,9 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
   }
   bytes.push_back(byte(Op::kPOPLEXENV));
   if (handler == HandlerEnvironment::kRead)
-    bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0});
+    bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+        byte(Op::kSTLEXVAR_IMM4_IMM4), 0,
+        byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0});
   if (handler == HandlerEnvironment::kDebugger)
     bytes.push_back(byte(Op::kDEBUGGER));
   if (handler == HandlerEnvironment::kTooManyPops)
@@ -354,6 +414,7 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
 }  // namespace
 int main() {
   CheckFrameEntryAndParallelEdges();
+  for (const std::uint16_t count : {200, 201, 402}) CheckFrameAncestorIndex(count);
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,
                             abcd::abc::ProfileId::kDynamic1301}) {
     Run(profile);

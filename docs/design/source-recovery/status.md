@@ -19579,3 +19579,20 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   逐字节一致，进程峰值 164,610,048 字节。证据见
   `build/review/vc-data-helper-ordered/` 的 `checked-frames.log`、
   `frames-final-test.log` 和 `6201-6500-frames/manifest.json`。
+
+### 从逐边环境选择词法槽（2026-11-24，Codex）
+
+- 帧证明现在记录 Before 上的槽读写、闭包创建及挂起所使用的祖先帧。
+  已知分配前缀使用现有 `EnvironmentIndex`，到运行时合流时保留帧操作数和
+  剩余祖先深度。闭包入口相对深度可直接复用索引。独立校验核对原始相位、
+  地址及已知分配的槽数。
+- `filterVerifiableCredentials` 的 16 处观察中，PC 562 和 PC 10032 的
+  读属于 PC 132 重入合流所选父帧的槽 0。PC 22993 创建的闭包使用
+  PC 180 当轮分配的帧。工作值图与发射仍需实现逐边选中的帧和真实槽效果，
+  `VCDataHelper.ts` 仍待完整输出。
+- 定向 CTest 6/6。新增原生覆盖包括读写共享选择、子闭包深度合成、
+  200/201/402 层的宽指令、已知槽越界及修改原始槽地址。桌面 Ark VM 独立
+  模型复跑 288 项一致。第 6,201–6,500 条 299/300 完整，清单和 897 份
+  产物逐字节一致，进程峰值 167,903,232 字节。证据见
+  `build/review/vc-data-helper-ordered/` 下的 `checked-frame-operands.log`、
+  `frame-observations-final-test.log` 与 `6201-6500-frame-operands/manifest.json`。
