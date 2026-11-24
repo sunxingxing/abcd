@@ -59,6 +59,9 @@ VerifyValueOperandCorrespondence(const ValueOperandLayout& original, const Value
 // transport is checked through its consumers. The route owner still checks
 // non-branch operation/effect descriptors and resolves layout-dependent pool
 // references. Branch predicates also prove the polarity of the paired exits.
+// A folded Boolean phi must account for each physical incoming edge from
+// its controlling decision. Its original observable events still belong to
+// the route proof.
 [[nodiscard]] std::variant<std::uint64_t, ValueOperandCorrespondenceFailure>
 VerifyFrameRouteOperands(const ValueOperandLayout& original, const ValueOperandLayout& lowered,
     std::span<const EnvironmentFrameRouteAnchor>, std::span<const ValueSourcePair>, SemanticBudget = {},
