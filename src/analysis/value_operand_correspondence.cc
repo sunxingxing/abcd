@@ -1,5 +1,6 @@
 #include "value_operand_correspondence.h"
 
+#include <array>
 #include <stdexcept>
 
 #include "idf_scratch.h"
@@ -316,37 +317,198 @@ struct Decision {
   bool inverted = false;
 };
 
+std::optional<std::array<ValueOperandPair, 2>> ComplementaryComparisons(
+    const ValueOperandLayout& original, const ValueOperandLayout& lowered,
+    const Decision& a, const Decision& b) {
+  if (a.test != UnaryOperator::kToBoolean || b.test != UnaryOperator::kToBoolean) return {};
+  const auto* x = std::get_if<ValueId>(&a.input);
+  const auto* y = std::get_if<ValueId>(&b.input);
+  if (!x || !y) return {};
+  const auto* lhs = Producer(original, *x);
+  const auto* rhs = Producer(lowered, *y);
+  if (!lhs || !rhs || !Pure(*lhs) || !Pure(*rhs)) return {};
+  const auto* first = std::get_if<ValueBinary>(&lhs->operation);
+  const auto* second = std::get_if<ValueBinary>(&rhs->operation);
+  using B = BinaryOperator;
+  if (!first || !second ||
+      !((first->op == B::kStrictEqual && second->op == B::kStrictNotEqual) ||
+        (first->op == B::kStrictNotEqual && second->op == B::kStrictEqual))) return {};
+  const auto xs = Operands(original, *lhs), ys = Operands(lowered, *rhs);
+  if (xs.size() != 2 || ys.size() != 2 || xs[0].role != OperandRole::kLeft ||
+      xs[1].role != OperandRole::kRight || xs[0].role != ys[0].role || xs[1].role != ys[1].role ||
+      xs[0].purpose != ys[0].purpose || xs[1].purpose != ys[1].purpose) return {};
+  return std::array<ValueOperandPair, 2>{{{xs[0].operand, ys[0].operand}, {xs[1].operand, ys[1].operand}}};
+}
+
+// Recover a Boolean SSA value from the physical branch edges supplying it.
+// We can pass any length of straight, effect-free transport. A second entry
+// or an exceptional edge needs its own control proof before it can be folded.
+class BooleanPhi {
+ public:
+  BooleanPhi(const ValueOperandLayout& layout, std::pmr::memory_resource* memory)
+      : layout_(layout), entries_(memory), heads_(memory), next_(memory), visited_(memory), path_(memory) {}
+
+  std::optional<Decision> Describe(ValueId id, WorkBlockId block, auto step) {
+    const auto& graph = layout_.graph;
+    if (graph.phases.size() != graph.blocks.size() || block.value >= graph.blocks.size()) return {};
+    Index(step);
+    std::optional<WorkBlockId> branch;
+    std::array<std::optional<bool>, 2> result{};
+    std::size_t count = 0;
+    for (auto i = heads_[id.value]; i; i = next_[*i]) {
+      step(1);
+      const auto& use = graph.uses[*i];
+      const auto* incoming = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+      if (!incoming || incoming->value >= graph.edges.size() || graph.edges[incoming->value].target != block ||
+          visited_[incoming->value] == id) return {};
+      visited_[incoming->value] = id;
+      ++count;
+      const auto input = Normalize(layout_, use.operand);
+      const auto* literal = std::get_if<SpecialValue>(&input);
+      if (!literal || (*literal != SpecialValue::kTrue && *literal != SpecialValue::kFalse)) return {};
+      const auto frontier = Frontier(*incoming, step);
+      if (!frontier) return {};
+      const auto& edge = graph.edges[frontier->value];
+      if (edge.source == block || (branch && *branch != edge.source)) return {};
+      branch = edge.source;
+      auto& selected = result[edge.kind == FlowEdgeKind::kTaken ? 0 : 1];
+      const bool truth = *literal == SpecialValue::kTrue;
+      if (selected && *selected != truth) return {};
+      selected = truth;
+    }
+    if (count != entries_[block.value].count || !branch || !result[0] || !result[1] ||
+        *result[0] == *result[1]) return {};
+    const auto* operation = Operation(*branch);
+    const auto uses = Operands(layout_, *operation);
+    if (uses.size() != 1 || uses.front().role != OperandRole::kCondition) return {};
+    return Decision{uses.front().operand, std::get<ValueBranch>(operation->operation).predicate, !*result[0]};
+  }
+
+ private:
+  struct Entry {
+    EdgeId incoming;
+    std::size_t count = 0;
+    std::optional<EdgeId> frontier;
+    bool indexed = false;
+  };
+
+  void Index(auto step) {
+    if (!entries_.empty()) return;
+    const auto& graph = layout_.graph;
+    step(graph.blocks.size());
+    step(graph.edges.size());
+    step(graph.uses.size());
+    step(graph.values.size());
+    entries_.resize(graph.blocks.size());
+    visited_.resize(graph.edges.size());
+    heads_.resize(graph.values.size());
+    next_.resize(graph.uses.size());
+    for (std::uint32_t i = 0; i < graph.edges.size(); ++i) {
+      const auto target = graph.edges[i].target.value;
+      if (target >= entries_.size()) throw Error::kInput;
+      auto& info = entries_[target];
+      ++info.count;
+      info.incoming = EdgeId{i};
+    }
+    for (std::size_t i = 0; i < graph.uses.size(); ++i) {
+      const auto& use = graph.uses[i];
+      const auto* owner = std::get_if<ValueId>(&use.owner);
+      if (!owner || use.life != ValueLife::kLive || use.role != OperandRole::kPhiInput) continue;
+      if (owner->value >= heads_.size()) throw Error::kInput;
+      next_[i] = heads_[owner->value];
+      heads_[owner->value] = i;
+    }
+  }
+
+  const ValueOp* Operation(WorkBlockId id) const {
+    if (id.value >= layout_.graph.phases.size()) throw Error::kInput;
+    const auto& phase = layout_.graph.phases[id.value];
+    if (phase.input.value != id.value || phase.reachability != PhaseReachability::kReachable ||
+        phase.phase == ExceptionPhase::kCatch || !phase.operation) return nullptr;
+    if (phase.operation->value >= layout_.graph.ops.size()) throw Error::kInput;
+    const auto& op = layout_.graph.ops[phase.operation->value];
+    return op.life == ValueLife::kLive && Pure(op) ? &op : nullptr;
+  }
+
+  std::optional<EdgeId> Frontier(EdgeId incoming, auto step) {
+    const auto& graph = layout_.graph;
+    std::optional<EdgeId> result;
+    path_.clear();
+    for (auto id = incoming;;) {
+      step(1);
+      const auto& edge = graph.edges[id.value];
+      if (edge.kind != FlowEdgeKind::kTaken && edge.kind != FlowEdgeKind::kFallthrough) break;
+      const auto* operation = Operation(edge.source);
+      if (!operation) break;
+      const auto block = edge.source.value;
+      if (graph.phases[block].phase == ExceptionPhase::kCommit &&
+          std::holds_alternative<ValueBranch>(operation->operation)) {
+        if (graph.blocks[block].edge_count == 2) result = id;
+        break;
+      }
+      auto& entry = entries_[block];
+      if (graph.blocks[block].edge_count != 1 || entry.count != 1) break;
+      if (entry.indexed) {
+        result = entry.frontier;
+        break;
+      }
+      entry.indexed = true;
+      path_.push_back(edge.source);
+      id = entry.incoming;
+    }
+    for (auto block : path_) {
+      step(1);
+      entries_[block.value].frontier = result;
+    }
+    return result;
+  }
+
+  const ValueOperandLayout& layout_;
+  std::pmr::vector<Entry> entries_;
+  std::pmr::vector<std::optional<std::size_t>> heads_, next_;
+  std::pmr::vector<std::optional<ValueId>> visited_;
+  std::pmr::vector<WorkBlockId> path_;
+};
+
 class TruthInputs {
  public:
   TruthInputs(const ValueOperandLayout& layout, std::span<const ValueSourcePair> sources,
       bool original, std::pmr::memory_resource* memory)
-      : layout_(layout), sources_(sources), original_(original), cached_(memory), path_(memory) {}
+      : layout_(layout), sources_(sources), original_(original), phis_(layout, memory), cached_(memory), path_(memory) {}
 
   Decision Describe(UnaryOperator predicate, ValueOperand operand, auto step) {
+    const auto initial = Test(predicate, Normalize(layout_, operand));
+    if (initial.test != UnaryOperator::kToBoolean) return initial;
+    auto result = Resolve(initial.input, step);
+    result.inverted ^= initial.inverted;
+    return result;
+  }
+
+ private:
+  Decision Test(UnaryOperator predicate, ValueOperand operand) const {
     using U = UnaryOperator;
-    operand = Normalize(layout_, operand);
     if (predicate == U::kFalseOrZero || predicate == U::kTrueOrNonzeroNumber) {
       // JEQZ/JNEZ use the VM's Boolean-or-number tests. They form a
       // truthiness decision here only with a proved Boolean input.
       if (!IsBooleanValue(layout_.graph, operand)) return {operand, predicate};
       predicate = predicate == U::kFalseOrZero ? U::kLogicalNot : U::kToBoolean;
     }
-    if (predicate != U::kToBoolean && predicate != U::kLogicalNot) return {operand, predicate};
-    auto result = Resolve(operand, step);
-    result.inverted ^= predicate == U::kLogicalNot;
-    return result;
+    if (predicate == U::kLogicalNot) return {operand, U::kToBoolean, true};
+    return {operand, predicate};
   }
 
- private:
   Decision Resolve(ValueOperand operand, auto step) {
     using U = UnaryOperator;
     path_.clear();
     Decision result{operand, U::kToBoolean};
-    while (const auto* value = std::get_if<ValueId>(&result.input)) {
+    while (result.test == U::kToBoolean) {
+      const auto* value = std::get_if<ValueId>(&result.input);
+      if (!value) break;
       step(1);
+      const auto* phi = std::get_if<PhiDefinition>(&Definition(layout_, *value).origin);
       const auto* op = Producer(layout_, *value);
       const auto* unary = op ? std::get_if<ValueUnary>(&op->operation) : nullptr;
-      if (!unary || !Pure(*op) || (unary->op != U::kLogicalNot && unary->op != U::kToBoolean)) break;
+      if (!phi && (!unary || !Pure(*op) || (unary->op != U::kLogicalNot && unary->op != U::kToBoolean))) break;
       if (cached_.empty()) {
         step(layout_.identities.size());
         cached_.resize(layout_.identities.size());
@@ -356,33 +518,52 @@ class TruthInputs {
           if (const auto* id = std::get_if<ValueId>(&input)) cached_[id->value].source = true;
         }
       }
-      const auto& row = cached_[value->value];
+      auto& row = cached_[value->value];
       if (row.source) break;
       if (const auto& saved = row.decision) {
         result = *saved;
         break;
       }
-      if (path_.size() == cached_.size()) throw Error::kInput;
-      const auto uses = Operands(layout_, *op);
-      if (uses.size() != 1) throw Error::kInput;
-      path_.push_back({*value, unary->op == U::kLogicalNot});
-      result.input = Normalize(layout_, uses.front().operand);
+      if (row.active) throw Error::kInput;
+      std::optional<Decision> next;
+      if (phi) {
+        next = phis_.Describe(*value, phi->block, step);
+      } else {
+        const auto uses = Operands(layout_, *op);
+        if (uses.size() != 1) throw Error::kInput;
+        next = Decision{uses.front().operand, unary->op};
+      }
+      if (!next) {
+        row.decision = result;
+        break;
+      }
+      const auto test = Test(next->test, Normalize(layout_, next->input));
+      row.active = true;
+      path_.push_back({*value, test.inverted != next->inverted});
+      result = {test.input, test.test};
     }
     // Compress common Boolean chains once, even when their results feed
     // several decisions. Effectful producers remain ordinary SSA operands.
     for (auto it = path_.rbegin(); it != path_.rend(); ++it) {
       step(1);
       result.inverted ^= it->inverted;
-      cached_[it->value.value].decision = result;
+      auto& row = cached_[it->value.value];
+      row.decision = result;
+      row.active = false;
     }
     return result;
   }
 
   struct Link { ValueId value; bool inverted; };
-  struct Cached { std::optional<Decision> decision; bool source = false; };
+  struct Cached {
+    std::optional<Decision> decision;
+    bool source = false;
+    bool active = false;
+  };
   const ValueOperandLayout& layout_;
   std::span<const ValueSourcePair> sources_;
   bool original_;
+  BooleanPhi phis_;
   std::pmr::vector<Cached> cached_;
   std::pmr::vector<Link> path_;
 };
@@ -527,7 +708,15 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyFrameRouteO
           operands.push_back({a.front().operand, b.front().operand});
           continue;
         }
-        if (x.test != y.test || (x.inverted != y.inverted) != anchor.inverted_branch) throw Error::kValue;
+        if (x.test != y.test) throw Error::kValue;
+        if ((x.inverted != y.inverted) != anchor.inverted_branch) {
+          // Strict equality and inequality are exact complements on the
+          // same already evaluated operands. Coercing tests stay separate.
+          const auto comparisons = ComplementaryComparisons(original, lowered, x, y);
+          if (!comparisons) throw Error::kValue;
+          operands.insert(operands.end(), comparisons->begin(), comparisons->end());
+          continue;
+        }
         operands.push_back({x.input, y.input});
         continue;
       }

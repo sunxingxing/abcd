@@ -313,10 +313,80 @@ void CheckFrameDecisionCorrespondence() {
   Check(std::get<ValueOperandCorrespondenceFailure>(check(test_false, test_true, false)).kind == Error::kValue);
   const auto addition = comparison(U::kTrueOrNonzeroNumber, BinaryOperator::kAdd);
   Check(std::get<ValueOperandCorrespondenceFailure>(check(test_false, addition, true)).kind == Error::kValue);
+  auto equal = comparison(U::kTrueOrNonzeroNumber, BinaryOperator::kStrictEqual);
+  Check(std::holds_alternative<std::uint64_t>(check(test_true, equal, true)));
+  Check(std::holds_alternative<ValueOperandCorrespondenceFailure>(check(test_true, equal, false)));
+  equal.ops.front().normal = LanguageEffect::kUserCode;
+  Check(std::holds_alternative<ValueOperandCorrespondenceFailure>(check(test_true, equal, true)));
+  equal.ops.front().normal = LanguageEffect::kNone;
+  equal.uses[1].operand = SpecialValue::kNull;
+  Check(std::get<ValueOperandCorrespondenceFailure>(check(test_true, equal, true)).kind == Error::kValue);
   auto observable = FrameDecisions(1, 1, U::kTrueOrNonzeroNumber);
   observable.ops.front().normal = LanguageEffect::kUserCode;
   const auto plain = FrameDecisions(0, 1, U::kToBoolean);
   Check(std::holds_alternative<ValueOperandCorrespondenceFailure>(check(observable, plain, true)));
+}
+
+void CheckBooleanPhiDecision() {
+  using U = UnaryOperator;
+  const auto original = FrameDecisions(0, 1, U::kToBoolean);
+  const ValueId left_ids[]{{0}}, right_ids[]{{0}, {1}};
+  const ValueSourcePair source[]{{{0}, {0}}};
+  const auto run = [&](std::uint32_t length, std::uint32_t count) {
+    ValueProgram graph;
+    const WorkBlockId join{length + 2};
+    graph.values = {{EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}},
+                    {PhiDefinition{join}, ValueKinds::Boolean(), {}}};
+    const auto append = [&](ValueOperation operation, ExceptionPhase phase, std::uint8_t successors,
+                            std::optional<ValueId> input = {}) {
+      const auto index = static_cast<std::uint32_t>(graph.blocks.size());
+      graph.blocks.push_back({{index}, 1, {static_cast<std::uint32_t>(graph.edges.size())}, successors});
+      graph.phases.push_back({{index}, {index}, phase, OpId{index}});
+      graph.ops.push_back({operation, {index}, 0, {static_cast<std::uint32_t>(graph.uses.size())},
+          input ? 1U : 0U, {}, LanguageEffect::kNone, LanguageEffect::kNone,
+          ExceptionalCompletion::kImpossible, {index}});
+      if (input) Append(graph, {OpId{index}, OperandRole::kCondition, ReadPurpose::kOperand, *input});
+    };
+    append(ValueBranch{U::kToBoolean}, ExceptionPhase::kCommit, 2, ValueId{0});
+    graph.edges = {{{0}, {1}, FlowEdgeKind::kTaken, 0}, {{0}, {length + 1}, FlowEdgeKind::kFallthrough, 1}};
+    for (std::uint32_t i = 1; i <= length; ++i) {
+      append(ValueNop{}, ExceptionPhase::kBefore, 1);
+      graph.edges.push_back({{i}, i == length ? join : WorkBlockId{i + 1}, FlowEdgeKind::kFallthrough, 0});
+    }
+    append(ValueNop{}, ExceptionPhase::kBefore, 1);
+    graph.edges.push_back({{length + 1}, join, FlowEdgeKind::kFallthrough, 0});
+    const auto phi_uses = graph.uses.size();
+    graph.uses.push_back({ValueId{1}, OperandRole::kPhiInput, ReadPurpose::kOperand, SpecialValue::kTrue,
+                          EdgeId{length + 1}});
+    graph.uses.push_back({ValueId{1}, OperandRole::kPhiInput, ReadPurpose::kOperand, SpecialValue::kFalse,
+                          EdgeId{length + 2}});
+    std::vector<EnvironmentFrameRouteAnchor> route;
+    for (std::uint32_t i = 0; i < count; ++i) {
+      append(ValueBranch{U::kTrueOrNonzeroNumber}, ExceptionPhase::kCommit, 0, ValueId{1});
+      route.push_back({{0}, {join.value + i}});
+    }
+    const auto check = [&] {
+      return VerifyFrameRouteOperands({original, left_ids}, {graph, right_ids}, route, source);
+    };
+    const auto result = check();
+    Check(std::holds_alternative<std::uint64_t>(result));
+    for (auto& anchor : route) anchor.inverted_branch = true;
+    Check(std::holds_alternative<ValueOperandCorrespondenceFailure>(check()));
+    std::swap(graph.uses[phi_uses].operand, graph.uses[phi_uses + 1].operand);
+    Check(std::holds_alternative<std::uint64_t>(check()));
+    graph.ops[1].normal = LanguageEffect::kUserCode;
+    Check(std::holds_alternative<ValueOperandCorrespondenceFailure>(check()));
+    graph.ops[1].normal = LanguageEffect::kNone;
+    graph.edges.push_back({{0}, join, FlowEdgeKind::kFallthrough, 2});
+    Check(std::holds_alternative<ValueOperandCorrespondenceFailure>(check()));
+    graph.edges.pop_back();
+    graph.uses[phi_uses + 1].incoming = graph.uses[phi_uses].incoming;
+    Check(std::holds_alternative<ValueOperandCorrespondenceFailure>(check()));
+    return std::get<std::uint64_t>(result);
+  };
+  Check(run(1, 1) > 0);
+  const auto work_200 = run(200, 200), work_201 = run(201, 201);
+  Check(work_201 <= 2 * work_200 && run(402, 402) <= 3 * work_201);
 }
 
 ValueProgram ReplicatedCase(bool split, bool wrong_input) {
@@ -401,6 +471,7 @@ int main() {
   ReadOnlyIdentities();
   CheckOperandCorrespondence();
   CheckFrameDecisionCorrespondence();
+  CheckBooleanPhiDecision();
   CheckJoinOperandCorrespondence();
   TrivialPhiInsideVaryingCycle();
   constexpr std::array<std::uint32_t, 4> kSizes{1, 200, 201, 4096};
