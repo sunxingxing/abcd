@@ -265,7 +265,7 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
     }
 
     std::pmr::vector<Selection> selections(&quota.memory);
-    std::pmr::vector<ExceptionNodeId> retained_creations(&quota.memory);
+    std::pmr::vector<ExceptionNodeId> retained_chains(&quota.memory);
     std::pmr::vector<EnvironmentFrameId> ancestor_frames(&quota.memory);
     std::pmr::vector<bool> seen_frames(&quota.memory);
     const auto retain = [&](EnvironmentFrameId frame) {
@@ -273,6 +273,14 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       if (seen_frames[frame.value]) return;
       seen_frames[frame.value] = true;
       ancestor_frames.push_back(frame);
+    };
+    const auto retain_chain = [&](ExceptionNodeId phase, EnvironmentFrameId current) {
+      if (retained_chains.empty()) {
+        quota.Step(frames.Size());
+        seen_frames.resize(frames.Size());
+      }
+      retained_chains.push_back(phase);
+      retain(current);
     };
     bool opaque = false;
     std::size_t creation = 0;
@@ -298,23 +306,25 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
             cell->kind == EnvironmentFrameAccessKind::kRead ? UseKind::kRead : UseKind::kStore);
         continue;
       }
+      if (std::holds_alternative<SendableClassLoad>(observation.operation)) {
+        // The encoded depth counts intervening frames. Retain the chain from
+        // the read's head until an owner proof can authorize rebasing it.
+        const auto current = frames.Before(phase);
+        Require(current.has_value(), Error::kBinding);
+        retain_chain(phase, *current);
+        continue;
+      }
       const auto observer = std::get<EnvironmentFrameObserver>(observation.operation);
       opaque |= observer == EnvironmentFrameObserver::kCurrentEnvironment || observer == EnvironmentFrameObserver::kDebugger;
       if (!CapturesCells(observer)) continue;
       Require(creation < captures.size() && captures[creation].creation == phase, Error::kBinding);
       const auto& demand = captures[creation++];
       for (const auto& cell : demand.cells) observe(phase, cell, UseKind::kCapture);
-      if (demand.ancestry == EnvironmentCaptureAncestry::kPreserveChain) {
-        if (retained_creations.empty()) {
-          quota.Step(frames.Size());
-          seen_frames.resize(frames.Size());
-        }
-        retained_creations.push_back(phase);
-        retain(observation.ancestor.frame);
-      }
+      if (demand.ancestry == EnvironmentCaptureAncestry::kPreserveChain)
+        retain_chain(phase, observation.ancestor.frame);
     }
     Require(creation == captures.size(), Error::kBinding);
-    // Visit each participating SSA frame once across all creations. At an
+    // Visit each participating SSA frame once across all preserved chains. At an
     // unresolved pop, keeping the input chain is conservative. The physical
     // comparison below checks the selected parent on every original edge.
     for (std::size_t i = 0; i < ancestor_frames.size(); ++i) {
@@ -456,10 +466,10 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
     const auto checked = frames.VerifySelectionProjection(projected, compared, quota.Remaining());
     if (const auto* failure = std::get_if<Error>(&checked)) return *failure;
     quota.Step(std::get<std::uint64_t>(checked));
-    if (!retained_creations.empty()) {
+    if (!retained_chains.empty()) {
       std::pmr::vector<EnvironmentFrameSelectionPair> ancestor_pairs(&quota.memory);
-      ancestor_pairs.reserve(retained_creations.size());
-      for (const auto phase : retained_creations) {
+      ancestor_pairs.reserve(retained_chains.size());
+      for (const auto phase : retained_chains) {
         quota.Step();
         const auto original = frames.Before(phase);
         const auto replacement = projected.Before(phase);

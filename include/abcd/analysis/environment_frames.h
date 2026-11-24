@@ -78,12 +78,15 @@ enum class EnvironmentFrameObserver {
   kCreateFunction, kCreateClass, kCreateObject, kCreateArray, kAwait, kYield,
   kCurrentEnvironment, kDebugger
 };
-using EnvironmentFrameOperation = std::variant<EnvironmentFrameCellAccess, EnvironmentFrameObserver>;
+// A Sendable class read selects an ancestor without addressing a lexical slot.
+using EnvironmentFrameOperation = std::variant<EnvironmentFrameCellAccess, EnvironmentFrameObserver,
+    SendableClassLoad>;
 struct EnvironmentFrameObservation {
   ExceptionNodeId phase;
   EnvironmentFrameOperation operation;
   // The normalized selector may still depend on a runtime phi. A local
   // allocation value denotes the instance selected by the original SSA use.
+  // A Sendable class read still needs an invocation owner for its SFunctionEnv.
   EnvironmentFrameAncestor ancestor;
 };
 enum class EnvironmentFrameError { kInput, kCorrespondence, kResourceLimit, kWorkLimit, kBinding };

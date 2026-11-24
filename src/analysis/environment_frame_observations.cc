@@ -67,6 +67,7 @@ std::optional<EnvironmentFrameOperation> EnvironmentFrames::Observe(const Semant
     return EnvironmentFrameCellAccess{Kind::kRead, load->address};
   if (const auto* store = std::get_if<LexicalStore>(&operation))
     return EnvironmentFrameCellAccess{Kind::kWrite, store->address};
+  if (const auto* load = std::get_if<SendableClassLoad>(&operation)) return *load;
   if (std::holds_alternative<FunctionCreation>(operation)) return Observer::kCreateFunction;
   if (std::holds_alternative<ClassCreation>(operation)) return Observer::kCreateClass;
   if (std::holds_alternative<BufferedObjectCreation>(operation)) return Observer::kCreateObject;
@@ -171,6 +172,12 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::BuildObser
       if (const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&*operation)) {
         if (frame.local) charge(kAncestryWork);
         const auto resolved = ResolveCell({*current, {}}, {cell->address.depth.value}, cell->address.slot);
+        const auto* owner = std::get_if<EnvironmentFrameAncestor>(&resolved);
+        if (!owner) return std::get<Error>(resolved);
+        ancestor = *owner;
+      } else if (const auto* load = std::get_if<SendableClassLoad>(&*operation)) {
+        if (frame.local) charge(kAncestryWork);
+        const auto resolved = SelectAncestor({*current, {}}, {load->depth.value});
         const auto* owner = std::get_if<EnvironmentFrameAncestor>(&resolved);
         if (!owner) return std::get<Error>(resolved);
         ancestor = *owner;
