@@ -280,20 +280,25 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     const auto operands = ssa.Reads(*before[c.instruction.value]); arena.Step();
     if (operands.size() != 2) continue;
     const auto left = roots[operands[0].value.value], right = roots[operands[1].value.value];
-    const bool a = hole(left), b = hole(right);
-    if (a == b) continue;
-    const auto value = a ? right : left;
-    const auto def = definition(value);
-    if (def && (*def >= nn || (!certificate && component[*def] == component[n]))) continue;
-    if (certificate && def && !dominates(*def, *comparison)) continue;
-    for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      arena.Step(); const auto kind = node.successors[e].kind;
-      if (kind != ExceptionArcKind::kTaken && kind != ExceptionArcKind::kFallthrough) continue;
-      const auto true_result = kind == ExceptionArcKind::kTaken ? taken_true : !taken_true;
-      if (true_result == equality) continue;
-      const auto& interval = dom->nodes[nn + offsets[n] + e];
-      if (interval.begin) guards.push_back({{value}, {*comparison}, {n}, e, interval.begin, interval.end});
-    }
+    const auto add_guards = [&](std::uint32_t value) {
+      const auto def = definition(value);
+      if (def && (*def >= nn || (!certificate && component[*def] == component[n]))) return;
+      if (certificate && def && !dominates(*def, *comparison)) return;
+      for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+        arena.Step(); const auto kind = node.successors[e].kind;
+        if (kind != ExceptionArcKind::kTaken && kind != ExceptionArcKind::kFallthrough) continue;
+        const auto true_result = kind == ExceptionArcKind::kTaken ? taken_true : !taken_true;
+        if (true_result == equality) continue;
+        const auto& interval = dom->nodes[nn + offsets[n] + e];
+        if (interval.begin) guards.push_back({{value}, {*comparison}, {n}, e, interval.begin, interval.end});
+      }
+    };
+    // Pinned FastEqual/FastStrictEqual compare identical Hole tags as equal.
+    // Either fixed Hole operand proves its counterpart excludes Hole on the
+    // unequal edge, including when that edge has an empty payload domain.
+    const bool left_is_hole = hole(left);
+    if (left_is_hole) add_guards(right);
+    if (hole(right) && (!left_is_hole || left != right)) add_guards(left);
   }
   std::sort(guards.begin(), guards.end(), [&](const auto& a, const auto& b) {
     arena.Step(); return std::tuple(a.value, a.begin) < std::tuple(b.value, b.begin);

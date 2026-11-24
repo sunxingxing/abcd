@@ -5911,3 +5911,19 @@ Whole-binding and capture checks still apply to uncertified uses. Mixed SSA
 inputs, changed occurrences and other homes cannot use this certificate.
 The phased path produces the proof. Ordinary constructor projections and
 combined operations without a retained base continue through existing proofs.
+
+## Hole comparisons and exception payloads (2026-11-24)
+
+The pinned FastEqual and FastStrictEqual paths compare identical Hole tags as
+equal. For each fixed Hole operand, the unequal edge excludes Hole from the
+other operand at that comparison. Both operands can supply this fact. A pair
+of fixed Hole operands yields an empty payload domain on an impossible
+explicit-throw path. The exceptional join still includes every other incoming
+payload. Both exception-domain refinements use the same guard derivation and
+retain edge dominance, copy identity, and current-activation requirements.
+
+The regression exercises strict and loose equality and inequality, both branch
+polarities, and either of two independently loaded Hole operands as the throw
+payload. The real `EventReportUtils` loop combines the impossible throw with
+genuine outer catch inputs. Compile-time reachability, removal of source-token
+comparisons, and lexical TDZ checks remain separate concerns.

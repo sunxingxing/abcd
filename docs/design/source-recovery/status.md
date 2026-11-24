@@ -19273,3 +19273,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   证据见 `build/review/ad-float-view-model-ordered/` 的 `production/`、
   `ctest.log`、`next-200-final-comparison.json` 和两个 SDK 编译产物。整包和
   设备验收仍待完成。
+
+## 双 Hole 比较的异常值域（2026-11-24，Codex）
+
+- 第 5,478 条 `EventReportUtils`（8287799）由拒绝转为完整。方法 8288670
+  在 PC 301 的比较两侧均为固定 Hole。PC 308 的显式抛出只可能从不相等边
+  到达。旧分析对两侧均为 Hole 的比较不生成证明，将这个不可能的异常值
+  合并到 PC 323 的外层 `catch`。
+- 两种异常值域求解共用同一份比较证明。每个固定 Hole 操作数都能证明另一侧
+  在不相等边上的值域排除 Hole。证明只约束受该边支配的同一动态值，保留真实
+  的异常输入、等值侧的抛出和原有词法 TDZ 检查。原生测试覆盖严格及宽松
+  相等/不等、两个分支和两个载荷选择，共 16 个组合。
+- Release 定向 CTest 12/12。实际输出通过 Node 语法检查，注入依赖后的
+  `realTimeReport` 与字节码控制流参考比对 10 个行为轨迹，并能检测错误抛出
+  的变异。Ark API 18 SDK 拒绝原输出的引号导出名，等价改写验证副本中的
+  7 个普通标识符导出名后，O0/O2 均可重编译。
+- 第 5,401–5,600 条重跑 196 完整、4 拒绝。旧 195 条完整记录的 585 份
+  源码及位置表逐字节一致。分段进程峰值 205,029,376 字节。下一个拒绝是第
+  5,499 条 `AOFConfigCenter`（8300058）的方法 8300890，`LiteralError::kObserved`。
+  证据见 `build/review/event-report-utils-ordered/` 的 `baseline/`、`first/`、
+  `ctest.log`、`oracle.mjs`、`next-200-comparison.json`。
