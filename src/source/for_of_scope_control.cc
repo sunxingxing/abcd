@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <memory_resource>
+#include <tuple>
 
 #include "../analysis/idf_scratch.h"
 #include "for_of_scope.h"
@@ -53,12 +54,18 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
     }
   using Member = std::pair<std::uint32_t, std::uint32_t>;
   std::pmr::vector<Member> members(&memory);
+  std::pmr::vector<std::size_t> nesting(count, 0, &memory);
   members.reserve(proof.coverage.size() + c.units.size());
   for (const auto& m : proof.coverage) {
     q.Work();
     need(m.node.value < raw.size());
-    if (raw[m.node.value])
-      members.push_back({raw[m.node.value]->value, *slots[m.protocol.value]});
+    if (const auto unit = raw[m.node.value]) {
+      const auto slot = *slots[m.protocol.value];
+      members.emplace_back(unit->value, slot);
+      if (const auto wrapper = replacements[unit->value];
+          wrapper && wrapper->value != original + slot)
+        ++nesting[wrapper->value - original];
+    }
   }
   // Synthetic close/try/loop entries inherit the original source member, not
   // an interval overlap or a borrowed natural-loop header.
@@ -98,18 +105,26 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
       members.push_back({n, slot});
     }
   }
-  std::sort(members.begin(), members.end(), [&](auto a, auto b) {
+  // For overlapping activations, original coverage at the inner entry includes
+  // its enclosing scopes. Transfer a common tail to the outermost owner first.
+  std::sort(members.begin(), members.end(), [&](Member a, Member b) {
     q.Work();
-    return a < b;
+    return std::tie(a.first, nesting[a.second], a.second) <
+           std::tie(b.first, nesting[b.second], b.second);
   });
-  // Cut the lexical continuation only inside this logical activation. The
-  // body cannot fall out here: raw coverage proves every such path terminal.
+  // Move only lexical links removed from the checked tree. An exhaustion edge
+  // can reach a join already owned by an enclosing branch. Its physical target
+  // stays in SinglePassControl even when the wrapper owns no next statement.
+  std::pmr::vector<std::optional<ControlId>> successors(count, {}, &memory);
   for (const auto [n, s] : members) {
     q.Work();
     auto& node = c.skeleton.nodes[n];
     const auto follow = c.iterator_scopes[s].continuation;
     const auto cut = [&](std::optional<ControlId>& p) {
-      if (p == follow) p.reset();
+      if (p == follow) {
+        successors[s] = follow;
+        p.reset();
+      }
     };
     cut(node.next);
     if (node.arms) {
@@ -172,10 +187,12 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
   q.Admit(original + count, sizeof(ControlNode));
   c.skeleton.nodes.reserve(original + count);
   q.Admit(c.skeleton.nodes.capacity() - original - count, sizeof(ControlNode));
-  for (const auto& s : c.iterator_scopes) {
+  for (std::size_t i = 0; i < c.iterator_scopes.size(); ++i) {
     q.Work();
+    const auto& s = c.iterator_scopes[i];
+    replace(successors[i]);
     c.skeleton.nodes.push_back(
-        {{}, {}, s.continuation, IteratorScopeControl{s.protocol}, {}});
+        {{}, {}, successors[i], IteratorScopeControl{s.protocol}, {}});
   }
   c.allocated_bytes += c.skeleton.nodes.capacity() * sizeof(ControlNode) +
                        c.iterator_scopes.capacity() * sizeof(SinglePassControl);
