@@ -284,3 +284,49 @@ before publishing this source.
 Nested iterator-close completion ports, including the service and DataDriver
 records, are separate work. No iterator ownership or completion policy is
 changed here.
+
+## Catch re-entry with observable frame ancestry
+
+The demand proof for unobserved environments applies to a suffix that can exit
+without using the frame. A handler that pops an environment and continues the
+loop can leave a different parent for the next allocation. The next lexical
+read, write, or closure creation may then observe a different cell.
+
+For `VCDataHelper.ts` method 9099169, the original catch starts at PC 5557.
+Body exceptions such as PC 4418 enter with two local frames. The return path
+pops at PC 4470. Its iterator-close rethrow at PC 5406 and result check at
+PC 5455 enter the same catch with one local frame. PC 5732 pops again before
+the backedge to PC 130. The subsequent allocation at PC 180 installs a fresh
+frame over that path's actual parent. A read at PC 562 requests depth 2, slot 0.
+The pinned interpreter's `EXCEPTION` preserves the current frame environment
+when dispatching to a handler in that frame.
+
+The regression in `tests/integration/lexical_close_reentry.mjs` compares an
+independent model with the merged-module SDK bytecode in the desktop Ark VM.
+A throwing iterator `return` getter leaves the earlier advance function in
+place. The catch pop makes the next captured write target the module slot. In
+the fixture this turns the module's object into `NaN`, which a later invocation
+also observes. A return call or result check that throws after the getter
+succeeds leaves the new advance function installed. Past closures keep their
+previous cells, including a writable iteration binding. Running the ordinary
+source in Node and running the pinned ABC in Ark therefore produce distinct
+traces. The fixture supplies the host call intrinsic to the executable model.
+
+An environment proof for this case needs the current frame as a value selected
+by original phase edges. Entry, successful push, parent selection on pop, and
+phi inputs are distinct definitions. An exception uses the frame at its Before
+port. Closure creation captures the selected frame at its creation, including
+when the closure outlives one or more pops. A lexical access needs the ancestor
+at the encoded depth and slot along that path. The identity of a synthetic
+source declaration alone cannot prove those operands. Using the same
+edge-qualified evidence in the bytecode and working value graphs avoids
+solving two different environment topologies.
+
+Ark-native iterator-close recovery already checks the call cache and completion
+ports. Extending it to this case requires preserving the layout and ancestry
+of the reachable frames, including retained slot order and escaped cell
+identity. An explicit frame representation could preserve the same evidence
+without a compiler-specific close expression, but still needs verified call
+receivers and named TDZ effects. The regression's executable model establishes
+the observed semantics for its three fixtures. Production recovery of the
+observable frame alternatives is pending.
