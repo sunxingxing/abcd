@@ -47,7 +47,7 @@ struct SelectionLogical {
 inline SelectionOperand SelectionLeaf(const analysis::ValueOperand& value) {
   return std::visit([](const auto& input) -> SelectionOperand { return input; }, value);
 }
-enum class ConstructionArmDiscovery : std::uint8_t { kExisting, kCandidates, kPublished };
+enum class ConstructionArmDiscovery : std::uint8_t { kExisting, kCandidates, kPendingReferences, kPublished };
 // An original expression output, not a native-expression certificate.
 // Candidate discovery is private to evaluation planning. Existing source
 // consumers see only explicitly published, independently checked proposals.
@@ -89,6 +89,9 @@ struct SelectionRegion {
   // never a copied CFG or an unconditional evaluation of the RHS.
   std::vector<SelectionCondition> conditions;
   std::vector<ControlId> condition_blocks;
+  // Candidate discovery records the exact References whose member reads
+  // must be inline before their containing decision can be published.
+  std::vector<analysis::OpId> pending_references;
   // A complete child phi may feed exactly one parent phi through its own
   // pure jump-only join. Preserve that actual edge use, not an alias between
   // the two phi identities or permission to move a join's effects.

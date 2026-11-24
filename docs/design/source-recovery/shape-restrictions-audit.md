@@ -6325,3 +6325,18 @@ argument/receiver correspondence and the ordered effects in each interval.
 The proof applies to a subsequent argument, conversion or receiver equally.
 Regression variants exercise separate calls across a join and actually
 nested calls, including mutation, thrown getters and effect order.
+
+## 短路路径内的成员调用与联合读取（2026-11-25）
+
+短路右侧的成员读取可能需要先恢复内层调用的实参，外层才能闭合自己的求值
+区间。候选发现沿实际调用的 callee 使用记录依赖，通过待完成调用到外层的
+索引安排构建顺序。外层提交前核对依赖的精确内联位置。内层实参的选择区间
+保留原归属，外层使用封存后的结果，在原短路边内核对接收者、实参和可观察
+事件顺序。发布后的区域重放仍要求实际成员读取已经内联。依赖遍历与调用、
+选择和依赖项数量成线性关系，循环依赖保留未证明状态。
+
+联合读取的候选祖先用于发现。发布用实际覆盖选择的引用区间标记所有者，
+局部选择使用独立的区间证明。选择放置记录是否采用联合读取，校验按该记录
+逐项核对同一值、原测试、保留边和求值位置。普通选择仍由原生消费者证明
+校验，同一组原始观察可以具备两种证明途径。这个改动适用于正常求值路径，
+异常和挂起分阶段区间仍由对应证明负责。

@@ -8,6 +8,7 @@
 #include "control_plan.h"
 #include "logical_regions.h"
 #include "reference_arguments.h"
+#include <algorithm>
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -77,23 +78,17 @@ std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph
   return *base;
 }
 }  // namespace
-std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
-    const EvaluationPlan& plan,TreeCheckBudget& budget) {
+static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget,
+    std::optional<std::span<const JointSelectionUse>> published = {}) {
   using namespace analysis;
   struct Uses {std::optional<UseId> only,keep,base,receiver_use;std::size_t predicates=0;bool other=false,invalid=false,receiver=false,repeated_receiver=false;};
   std::vector<Uses> uses;
-  std::vector<std::optional<ValueId>> parents;
-  std::vector<std::optional<decltype(JointSelectionUse::owner)>> roots;
-  std::vector<ValueId> path;
-  enum class Visit : std::uint8_t {kUnseen,kActive,kDone};
-  std::vector<Visit> visited;
   std::vector<std::uint8_t> indexed;budget.Array(indexed,graph.ops.size());
-  std::vector<std::optional<OpId>> deciders;
   if(plan.literals) for(const auto& object:plan.literals->objects) {
     budget.Step();if(object.indexed_first)indexed[object.allocation.value]=1;
   }
-  budget.Array(uses,graph.values.size()); budget.Array(parents,graph.values.size());
-  budget.Array(roots,graph.values.size()); budget.Array(path,graph.values.size());budget.Array(visited,graph.values.size());
+  budget.Array(uses,graph.values.size());
   for(std::size_t i=0;i<graph.uses.size();++i) {
     budget.Step();const auto& use=graph.uses[i];if(use.life!=ValueLife::kLive || IsIdentityPhiInput(plan,use))continue;
     if(const auto* owner=std::get_if<OpId>(&use.owner)) {
@@ -127,99 +122,132 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     return property && graph.uses[set.base->value].owner==decltype(receiver.owner){*property} &&
         graph.ops[property->value].first_use==*set.base;
   };
-  for(std::size_t i=0;i<uses.size();++i) {
-    budget.Step();const auto& set=uses[i];
-    // A tested-and-kept operation result (`o[k] ?? d`) routes like a joint phi;
-    // only phis are published below.
-    const auto* produced=std::get_if<OpResult>(&graph.values[i].origin);
-    const bool kept_root=produced && Kept(BeforeLogicalFusion(graph,plan,produced->op.value));
-    const bool phi=std::holds_alternative<PhiDefinition>(graph.values[i].origin);
-    const bool joint=(phi || kept_root) && set.keep && !set.base && !set.receiver && set.predicates && !set.invalid;
-    const bool guarded=phi && ((!set.keep && set.base && set.predicates && !set.invalid) || member_reference(set));
-    const auto use=joint?set.keep:guarded?set.base:!set.other?set.only:std::nullopt;if(!use)continue;
-    const auto& occurrence=graph.uses[use->value];
-    if(const auto* phi=std::get_if<ValueId>(&occurrence.owner)) parents[i]=*phi;
-    else {
-      const auto owner=std::get<OpId>(occurrence.owner);
-      if(const auto property=MemberProperty(graph,plan,owner);property && BeforeLogicalFusion(graph,plan,property->value).kind==EvaluationKind::kRoot && BeforeLogicalFusion(graph,plan,property->value).temporary==TemporaryReason::kCrossRegionValue) roots[i]=JointReferenceOwner{owner};
-      const auto placement=BeforeLogicalFusion(graph,plan,owner.value);
-      if(graph.ops[owner.value].result && (placement.kind==EvaluationKind::kInline || placement.kind==EvaluationKind::kPhiInput || Kept(placement) || Saved(placement)))
-        parents[i]=graph.ops[owner.value].result;
-      // A value stored by a literal field belongs to that literal.
-      else if(const auto base=LiteralBase(graph,plan,owner,indexed); base && occurrence.role==OperandRole::kStoredValue) {
-        parents[i]=*base;
-        const auto allocation=std::get<OpResult>(graph.values[base->value].origin).op;
-        if (indexed[allocation.value]) roots[i]=JointLiteralOwner{allocation};
-      }
-      // A tested value belongs to the selection its branch decides
-      // (`!(a || b)?.c`, `(a || b)?.c ? x : y`); resolved below.
-      else if(std::holds_alternative<ValueBranch>(graph.ops[owner.value].operation)) {
-        if(deciders.empty())budget.Array(deciders,graph.values.size());
-        deciders[i]=owner;
-      }
-    }
-  }
-  if(!deciders.empty()) {
-    auto built=BuildControlPlan(graph,budget.Remaining());
-    if(const auto* control=std::get_if<ControlPlan>(&built)) {
-      budget.Admit(control->allocated_bytes,1);budget.Step(control->work);
-      std::vector<std::optional<ValueId>> decided;budget.Array(decided,graph.ops.size());
-      // This is use ancestry discovery, not published expression ownership.
-      // A condition selecting a construction may still await its inner domain.
-      for(const auto& region:FindSelectionExpressions(graph,*control,plan,budget,nullptr,{},false,ConstructionArmDiscovery::kCandidates)) {
-        budget.Step();if(!region.complete_phi)continue;
-        decided[region.branch.value]=region.merged;
-        // All scalar tests of a verified shared-arm decision can lead to
-        // its selected value. The RHS tests retain their conditional prefix.
-        for(const auto& condition:region.conditions) {
-          budget.Step();decided[condition.branch.value]=region.merged;
+  const auto observed = [&](std::size_t i) {
+    const auto& set = uses[i];
+    return std::holds_alternative<PhiDefinition>(graph.values[i].origin) && (set.keep || set.base) &&
+        !(set.keep && (set.base || set.receiver)) && !set.invalid &&
+        (set.predicates || member_reference(set));
+  };
+  const auto listed = [&](std::size_t i) {
+    budget.Step(1 + std::bit_width(published->size()));
+    const auto found = std::ranges::lower_bound(*published, ValueId{static_cast<std::uint32_t>(i)},
+        {}, &JointSelectionUse::value);
+    return found != published->end() && found->value.value == i;
+  };
+  using Owner = decltype(JointSelectionUse::owner);
+  std::vector<std::optional<Owner>> roots;
+  if (!published) {
+    budget.Array(roots,graph.values.size());
+    const auto retained = budget.ActiveBytes();
+    std::vector<std::optional<ValueId>> parents;
+    std::vector<ValueId> path;
+    enum class Visit : std::uint8_t {kUnseen,kActive,kDone};
+    std::vector<Visit> visited;
+    std::vector<std::optional<OpId>> deciders;
+    budget.Array(parents,graph.values.size());
+    budget.Array(path,graph.values.size());budget.Array(visited,graph.values.size());
+    for(std::size_t i=0;i<uses.size();++i) {
+      budget.Step();const auto& set=uses[i];
+      // A tested-and-kept operation result (`o[k] ?? d`) routes like a joint phi;
+      // only phis are published below.
+      const auto* produced=std::get_if<OpResult>(&graph.values[i].origin);
+      const bool kept_root=produced && Kept(BeforeLogicalFusion(graph,plan,produced->op.value));
+      const bool phi=std::holds_alternative<PhiDefinition>(graph.values[i].origin);
+      const bool joint=(phi || kept_root) && set.keep && !set.base && !set.receiver && set.predicates && !set.invalid;
+      const bool guarded=phi && ((!set.keep && set.base && set.predicates && !set.invalid) || member_reference(set));
+      const auto use=joint?set.keep:guarded?set.base:!set.other?set.only:std::nullopt;if(!use)continue;
+      const auto& occurrence=graph.uses[use->value];
+      if(const auto* phi=std::get_if<ValueId>(&occurrence.owner)) parents[i]=*phi;
+      else {
+        const auto owner=std::get<OpId>(occurrence.owner);
+        if(const auto property=MemberProperty(graph,plan,owner);property && BeforeLogicalFusion(graph,plan,property->value).kind==EvaluationKind::kRoot && BeforeLogicalFusion(graph,plan,property->value).temporary==TemporaryReason::kCrossRegionValue) roots[i]=JointReferenceOwner{owner};
+        const auto placement=BeforeLogicalFusion(graph,plan,owner.value);
+        if(graph.ops[owner.value].result && (placement.kind==EvaluationKind::kInline || placement.kind==EvaluationKind::kPhiInput || Kept(placement) || Saved(placement)))
+          parents[i]=graph.ops[owner.value].result;
+        // A value stored by a literal field belongs to that literal.
+        else if(const auto base=LiteralBase(graph,plan,owner,indexed); base && occurrence.role==OperandRole::kStoredValue) {
+          parents[i]=*base;
+          const auto allocation=std::get<OpResult>(graph.values[base->value].origin).op;
+          if (indexed[allocation.value]) roots[i]=JointLiteralOwner{allocation};
+        }
+        // A tested value belongs to the selection its branch decides
+        // (`!(a || b)?.c`, `(a || b)?.c ? x : y`); resolved below.
+        else if(std::holds_alternative<ValueBranch>(graph.ops[owner.value].operation)) {
+          if(deciders.empty())budget.Array(deciders,graph.values.size());
+          deciders[i]=owner;
         }
       }
-      for(std::size_t i=0;i<deciders.size();++i) {
-        budget.Step();if(deciders[i] && !parents[i])parents[i]=decided[deciders[i]->value];
-      }
     }
-  }
-  // Compress the value-use forest, including phi keep edges. A completed
-  // Reference owns its inputs even if its result feeds a later call.
-  // Other nested inputs inherit the outer owner. Cycles prove no owner.
-  const auto retained = budget.ActiveBytes();
-  {
-    CallCompletionOrder completion(graph, plan, budget);
-    for (std::size_t i = 0; i < parents.size(); ++i) {
-      budget.Step();
-      if (visited[i] == Visit::kDone) continue;
-      ValueId at{static_cast<std::uint32_t>(i)};
-      std::size_t count = 0;
-      while (visited[at.value] == Visit::kUnseen) {
-        budget.Step(); visited[at.value] = Visit::kActive; path[count++] = at;
-        if (!parents[at.value]) break;
-        at = *parents[at.value];
-      }
-      const bool cycle = parents[at.value] && visited[at.value] != Visit::kDone;
-      auto root = cycle ? std::nullopt : roots[at.value];
-      while (count) {
-        budget.Step(); const auto id = path[--count];
-        const auto seed = roots[id.value];
-        if (!cycle && seed) {
-          const auto* call = std::get_if<JointReferenceOwner>(&*seed);
-          const auto* enclosing = root ? std::get_if<JointReferenceOwner>(&*root) : nullptr;
-          if (!root || (call && enclosing && call->call != enclosing->call &&
-              completion.BeforeReference(call->call, enclosing->call))) root = seed;
+    if(!deciders.empty()) {
+      auto built=BuildControlPlan(graph,budget.Remaining());
+      if(const auto* control=std::get_if<ControlPlan>(&built)) {
+        budget.Admit(control->allocated_bytes,1);budget.Step(control->work);
+        std::vector<std::optional<ValueId>> decided;budget.Array(decided,graph.ops.size());
+        // This is use ancestry discovery, not published expression ownership.
+        // A condition selecting a construction may still await its inner domain.
+        for(const auto& region:FindSelectionExpressions(graph,*control,plan,budget,nullptr,{},false,ConstructionArmDiscovery::kCandidates)) {
+          budget.Step();if(!region.complete_phi)continue;
+          decided[region.branch.value]=region.merged;
+          // All scalar tests of a verified shared-arm decision can lead to
+          // its selected value. The RHS tests retain their conditional prefix.
+          for(const auto& condition:region.conditions) {
+            budget.Step();decided[condition.branch.value]=region.merged;
+          }
         }
-        roots[id.value] = root; visited[id.value] = Visit::kDone;
+        for(std::size_t i=0;i<deciders.size();++i) {
+          budget.Step();if(deciders[i] && !parents[i])parents[i]=decided[deciders[i]->value];
+        }
       }
     }
+    // Compress the value-use forest, including phi keep edges. A completed
+    // Reference owns its inputs even if its result feeds a later call.
+    // Other nested inputs inherit the outer owner. Cycles prove no owner.
+    {
+      CallCompletionOrder completion(graph, plan, budget);
+      for (std::size_t i = 0; i < parents.size(); ++i) {
+        budget.Step();
+        if (visited[i] == Visit::kDone) continue;
+        ValueId at{static_cast<std::uint32_t>(i)};
+        std::size_t count = 0;
+        while (visited[at.value] == Visit::kUnseen) {
+          budget.Step(); visited[at.value] = Visit::kActive; path[count++] = at;
+          if (!parents[at.value]) break;
+          at = *parents[at.value];
+        }
+        const bool cycle = parents[at.value] && visited[at.value] != Visit::kDone;
+        auto root = cycle ? std::nullopt : roots[at.value];
+        while (count) {
+          budget.Step(); const auto id = path[--count];
+          const auto seed = roots[id.value];
+          if (!cycle && seed) {
+            const auto* call = std::get_if<JointReferenceOwner>(&*seed);
+            const auto* enclosing = root ? std::get_if<JointReferenceOwner>(&*root) : nullptr;
+            if (!root || (call && enclosing && call->call != enclosing->call &&
+                completion.BeforeReference(call->call, enclosing->call))) root = seed;
+          }
+          roots[id.value] = root; visited[id.value] = Visit::kDone;
+        }
+      }
+    }
+    budget.Release(budget.ActiveBytes() - retained);
   }
-  budget.Release(budget.ActiveBytes() - retained);
   std::vector<JointSelectionUse> result;
-  budget.Admit(graph.values.size(),sizeof(JointSelectionUse));result.reserve(graph.values.size());
-  budget.Admit(result.capacity()-graph.values.size(),sizeof(JointSelectionUse));
+  const auto capacity = published ? published->size() : graph.values.size();
+  budget.Admit(capacity,sizeof(JointSelectionUse));result.reserve(capacity);
+  budget.Admit(result.capacity()-capacity,sizeof(JointSelectionUse));
   std::vector<std::optional<std::size_t>> indices;budget.Array(indices,graph.values.size());
   for(std::size_t i=0;i<uses.size();++i) {
     budget.Step();const auto& set=uses[i];
-    if(!roots[i] || !std::holds_alternative<PhiDefinition>(graph.values[i].origin) || !(set.keep || set.base) || (set.keep && (set.base || set.receiver)) || (!set.predicates && !member_reference(set)) || set.invalid)continue;
-    indices[i]=result.size();result.push_back({ValueId{static_cast<std::uint32_t>(i)},(set.keep ? *set.keep : *set.base),*roots[i],{},!set.keep});
+    if (!observed(i)) continue;
+    std::optional<Owner> owner;
+    if (published) {
+      if (!listed(i)) continue;
+      // Interval verification reconstructs the placement. This replay only
+      // compares the original observations and their multiplicity.
+      owner = JointLocalOwner{};
+    } else owner = roots[i];
+    if (!owner) continue;
+    indices[i]=result.size();result.push_back({ValueId{static_cast<std::uint32_t>(i)},(set.keep ? *set.keep : *set.base),*owner,{},!set.keep});
     auto& predicates=result.back().predicates;budget.Admit(set.predicates,sizeof(UseId));predicates.reserve(set.predicates);
     budget.Admit(predicates.capacity()-set.predicates,sizeof(UseId));
   }
@@ -232,14 +260,38 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
   for(auto& proof:result) if(proof.snapshot && !proof.predicates.empty()) proof.keep=proof.predicates.front();
   return result;
 }
+std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  return DeriveJointSelectionUses(graph, plan, budget);
+}
 void VerifyJointSelectionUses(const analysis::ValueProgram& graph,const EvaluationPlan& plan,
     std::span<const JointSelectionUse> proofs,TreeCheckBudget& budget) {
-  if(proofs.empty())return;
-  const auto fresh=FindJointSelectionUses(graph,plan,budget);
-  std::size_t next=0;
-  for(const auto& proof:proofs) {
-    budget.Step(1+proof.predicates.size());while(next<fresh.size() && fresh[next].value<proof.value){budget.Step();++next;}
-    RequireTree(next<fresh.size() && fresh[next]==proof,TreeStructureError::kOwnership);++next;
+  RequireTree(plan.logical_values.size() == graph.values.size(), TreeStructureError::kOwnership);
+  std::size_t required = 0;
+  for (const auto& placement : plan.operations) {
+    budget.Step();
+    if (placement.logical_observations == LogicalObservations::kJoint) ++required;
+  }
+  RequireTree(required == proofs.size(), TreeStructureError::kOwnership);
+  if (!required) return;
+  std::optional<ValueId> previous;
+  for (const auto& proof : proofs) {
+    budget.Step();
+    RequireTree(proof.value.value < plan.logical_values.size() &&
+        (!previous || *previous < proof.value), TreeStructureError::kOwnership);
+    const auto branch = plan.logical_values[proof.value.value];
+    RequireTree(branch && branch->value < plan.operations.size() &&
+        plan.operations[branch->value].logical_observations == LogicalObservations::kJoint, TreeStructureError::kOwnership);
+    previous = proof.value;
+  }
+  const auto fresh=DeriveJointSelectionUses(graph,plan,budget,proofs);
+  RequireTree(fresh.size() == proofs.size(), TreeStructureError::kOwnership);
+  for(std::size_t i=0;i<proofs.size();++i) {
+    const auto& proof = proofs[i];
+    const auto& observed = fresh[i];
+    budget.Step(1+proof.predicates.size());
+    RequireTree(observed.value == proof.value && observed.keep == proof.keep &&
+        observed.predicates == proof.predicates && observed.snapshot == proof.snapshot, TreeStructureError::kOwnership);
   }
 }
 }

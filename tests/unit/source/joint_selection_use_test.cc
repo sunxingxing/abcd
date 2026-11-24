@@ -8,6 +8,7 @@
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
+#include <algorithm>
 using namespace abcd;using namespace abcd::analysis;using namespace abcd::source;
 namespace {
 constexpr SemanticBudget kBudget{256ULL*1024*1024,100000000};
@@ -123,17 +124,23 @@ void Mutations(bool nullish=false) {
   const auto graph=Graph(1,false,false,0,false,false,nullish);const auto plan=Plan(graph,1);
   const auto reject=[&](const EvaluationPlan& wrong){test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));};
   auto wrong=plan;wrong.joint_selection_uses.clear();reject(wrong);
+  const auto branch=*plan.logical_values[plan.joint_selection_uses.front().value.value];
+  wrong=plan;wrong.operations[branch.value].logical_observations=LogicalObservations::kOrdinary;reject(wrong);
   wrong=plan;wrong.joint_selection_uses.push_back(wrong.joint_selection_uses.front());reject(wrong);
   wrong=plan;++wrong.joint_selection_uses.front().keep.value;reject(wrong);
   wrong=plan;wrong.joint_selection_uses.front().keep={UINT32_MAX};reject(wrong);
   wrong=plan;wrong.joint_selection_uses.front().value={UINT32_MAX};reject(wrong);
   wrong=plan;wrong.joint_selection_uses.front().predicates.clear();reject(wrong);
-  wrong=plan;++std::get<JointReferenceOwner>(wrong.joint_selection_uses.front().owner).call.value;reject(wrong);
+  wrong=plan;wrong.joint_selection_uses.front().owner=JointReferenceOwner{OpId{UINT32_MAX}};reject(wrong);
   wrong=plan;++wrong.joint_selection_uses.front().predicates.front().value;reject(wrong);
   auto different=graph;const auto& proof=plan.joint_selection_uses.front();
   test::Check(!ReplaceUse(different,proof.keep,ValueId{0}));
   auto observed=graph;
-  const auto call=std::get<JointReferenceOwner>(proof.owner).call;
+  const auto invoke=std::find_if(graph.ops.rbegin(), graph.ops.rend(), [](const auto& operation) {
+    return std::holds_alternative<ValueInvoke>(operation.operation);
+  });
+  test::Check(invoke!=graph.ops.rend());
+  const OpId call{static_cast<std::uint32_t>(invoke.base()-graph.ops.begin()-1)};
   test::Check(!ReplaceUse(observed,UseId{graph.ops[call.value].first_use.value+1},proof.value));
   TreeCheckBudget observed_budget(kBudget);bool observed_rejected=false;
   try{VerifyJointSelectionUses(observed,plan,plan.joint_selection_uses,observed_budget);}catch(TreeStructureError){observed_rejected=true;}test::Check(observed_rejected);
@@ -199,15 +206,13 @@ void Scoped() {
     const auto graph=Graph(1,copies,split,7,false,false,nullish,false,true);
     const auto plan=Plan(graph,1);Tree(graph,plan);
     const auto reject=[&](const EvaluationPlan& wrong){test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,wrong,kBudget)));};
-    if (!plan.local_joint_values.empty()) {
-      test::Check(plan.local_joint_values.size()==1);
-      auto wrong=plan;wrong.local_joint_values.clear();reject(wrong);
-      wrong=plan;wrong.local_joint_values.push_back(wrong.local_joint_values.front());reject(wrong);
-      wrong=plan;wrong.local_joint_values.front()={UINT32_MAX};reject(wrong);
-      wrong=plan;wrong.local_joint_values.front()={0};reject(wrong);
-      wrong=plan;const auto value=wrong.local_joint_values.front();
+    const auto& proof = plan.joint_selection_uses.front();
+    if (std::holds_alternative<JointLocalOwner>(proof.owner)) {
+      auto wrong=plan;wrong.joint_selection_uses.front().owner=JointReferenceOwner{OpId{UINT32_MAX}};reject(wrong);
+      wrong=plan;const auto value=proof.value;
       wrong.operations[wrong.logical_values[value.value]->value]={EvaluationKind::kRoot,{},{}};reject(wrong);
     } else {
+      auto false_local=plan;false_local.joint_selection_uses.front().owner=JointLocalOwner{};reject(false_local);
       test::Check(plan.logical_reference_routes.size()==1 && !plan.logical_reference_routes.front().prefixes.empty());
       auto wrong=plan;wrong.logical_reference_routes.front().prefixes.clear();reject(wrong);
       wrong=plan;wrong.logical_reference_routes.front().prefixes.front()={UINT32_MAX};reject(wrong);

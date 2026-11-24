@@ -1865,6 +1865,7 @@ void BuildLinearArrayReferences(const ValueProgram& graph, EvaluationPlan& plan,
 struct ReferencePrefixIndex {
   std::vector<std::size_t> starts, members;
   std::vector<std::optional<std::size_t>> branches;
+  std::vector<std::optional<OpId>> routed;
   ReferencePrefixIndex(const ValueProgram& graph, std::span<const SelectionRegion> regions,
       const ReferenceRouteIndex& references, TreeCheckBudget& budget) {
     bool needed=false;
@@ -1872,7 +1873,14 @@ struct ReferencePrefixIndex {
     if(!needed)return;
     std::vector<std::optional<OpId>> calls;
     budget.Array(branches, graph.ops.size()); budget.Array(calls, regions.size());
+    budget.Array(routed, regions.size());
     budget.Array(starts, graph.ops.size()+1);
+    for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step(); const OpId call{i};
+      for (const auto region : references.Regions(call)) {
+        budget.Step(); routed[region] = call;
+      }
+    }
     for(std::size_t i=0;i<regions.size();++i) {budget.Step(); branches[regions[i].branch.value]=i;}
     const auto order=SelectionOrder(graph,regions,budget);
     for(auto it=order.rbegin();it!=order.rend();++it) {
@@ -1896,7 +1904,82 @@ struct ReferencePrefixIndex {
     Require(prefix.prefix_parent && branches[prefix.prefix_parent->value]);
     return &regions[*branches[prefix.prefix_parent->value]];
   }
+  std::optional<OpId> Nested(std::size_t region, OpId call) const {
+    const auto owner = routed[region];
+    return owner == call ? std::nullopt : owner;
+  }
 };
+std::vector<std::optional<OpId>> ReferenceBranchOwners(const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  std::vector<std::optional<OpId>> owners;
+  if (plan.logical_reference_routes.empty()) return owners;
+  budget.Array(owners, plan.operations.size());
+  for (const auto& route : plan.logical_reference_routes) {
+    budget.Step();
+    for (const auto branches : {std::span(route.branches), std::span(route.prefixes)})
+      for (const auto branch : branches) {
+        budget.Step();
+        Require(branch.value < owners.size() && !owners[branch.value]);
+        owners[branch.value] = route.call;
+      }
+  }
+  return owners;
+}
+std::vector<OpId> ReferenceSchedule(const ValueProgram& graph, std::span<const SelectionRegion> regions,
+    const ReferenceRouteIndex& plain, const ReferenceRouteIndex& literals,
+    const ReferencePrefixIndex& plain_prefixes, const ReferencePrefixIndex& literal_prefixes,
+    TreeCheckBudget& budget) {
+  std::vector<OpId> order;
+  budget.Array(order, graph.ops.size()); order.clear();
+  if (std::ranges::none_of(regions, [&](const auto& region) {
+        budget.Step(); return !region.pending_references.empty();
+      })) {
+    for (std::uint32_t i = 0; i < graph.ops.size(); ++i) { budget.Step(); order.push_back({i}); }
+    return order;
+  }
+  const auto active = budget.ActiveBytes();
+  {
+    // Count and index the actual callee prerequisites once. A nested route
+    // can finish before every dependent call without rescanning control or
+    // relying on operation IDs to encode execution order.
+    const auto each_dependency = [&](const auto& visit) {
+      for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+        budget.Step(); const OpId call{i};
+        for (const auto members : {plain.Regions(call), literals.Regions(call),
+                                   plain_prefixes.For(call), literal_prefixes.For(call)})
+          for (const auto member : members) {
+            budget.Step();
+            for (const auto dependency : regions[member].pending_references) {
+              budget.Step(); visit(call, dependency);
+            }
+          }
+      }
+    };
+    std::vector<std::size_t> incoming, offsets, next;
+    budget.Array(incoming, graph.ops.size());
+    budget.Array(offsets, graph.ops.size() + 1);
+    budget.Array(next, graph.ops.size());
+    each_dependency([&](OpId call, OpId dependency) {
+      ++incoming[call.value]; ++offsets[dependency.value + 1];
+    });
+    for (std::size_t i = 0; i < incoming.size(); ++i) {
+      budget.Step();
+      next[i] = offsets[i]; offsets[i + 1] += offsets[i];
+      if (!incoming[i]) order.push_back({static_cast<std::uint32_t>(i)});
+    }
+    std::vector<OpId> dependents;
+    budget.Array(dependents, offsets.back());
+    each_dependency([&](OpId call, OpId dependency) { dependents[next[dependency.value]++] = call; });
+    for (std::size_t i = 0; i < order.size(); ++i) {
+      budget.Step(); const auto call = order[i];
+      for (std::size_t edge = offsets[call.value]; edge < offsets[call.value + 1]; ++edge) {
+        budget.Step(); const auto dependent = dependents[edge];
+        if (!--incoming[dependent.value]) order.push_back(dependent);
+      }
+    }
+  }
+  budget.Release(budget.ActiveBytes() - active);
+  return order;
+}
 // A local joint domain cannot consume a phi reached without evaluating its
 // tested value. Such a partial partition belongs to an enclosing call/control
 // domain instead. Use dominance of original phi definitions, not block layout.
@@ -1949,7 +2032,7 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
   // Reference argument even when no phi has a joint predicate/keep use.
   // Discover on the updated placements once, with either source of evidence.
   if (proposals.empty() && local_domains.empty()) return;
-  const auto regions=Regions(graph,plan,budget,proposals,ConstructionArmDiscovery::kCandidates);
+  const auto regions=Regions(graph,plan,budget,proposals,ConstructionArmDiscovery::kPendingReferences);
   DomainIndex domain_index(graph,budget);
   const auto index=IndexSelections(graph,plan,regions,budget,domain_index,proposals);
   const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget,true);
@@ -1957,8 +2040,10 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
   const ReferencePrefixIndex plain_prefixes(graph,regions,plain_references,budget);
   const ReferencePrefixIndex literal_prefixes(graph,regions,literal_references,budget);
   std::optional<ConstructionDependencies> dependencies;
-  std::vector<std::uint8_t> constructions, independent, reference_owned;
-  budget.Array(constructions, graph.ops.size()); budget.Array(independent, regions.size()); budget.Array(reference_owned, graph.ops.size());
+  auto reference_owned = ReferenceBranchOwners(plan, budget);
+  if (reference_owned.empty()) budget.Array(reference_owned, graph.ops.size());
+  std::vector<std::uint8_t> constructions, independent;
+  budget.Array(constructions, graph.ops.size()); budget.Array(independent, regions.size());
   for (const auto& selection : plan.construction_selections) { budget.Step(); constructions[selection.branch.value] = 1; }
   std::size_t construction_count = 0;
   for (const auto& region : regions) { budget.Step(); construction_count += !region.constructions.empty(); }
@@ -1967,10 +2052,6 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
     const auto capacity = plan.construction_selections.size() + construction_count;
     budget.Admit(capacity, sizeof(ConstructionSelection)); plan.construction_selections.reserve(capacity);
     budget.Admit(plan.construction_selections.capacity() - capacity, sizeof(ConstructionSelection));
-  }
-  for (const auto& prior : plan.logical_reference_routes) {
-    for (const auto branch : prior.branches) { budget.Step(); reference_owned[branch.value] = 1; }
-    for (const auto branch : prior.prefixes) { budget.Step(); reference_owned[branch.value] = 1; }
   }
   for (std::size_t i = 0; i < regions.size(); ++i) {
     budget.Step(); const auto& region = regions[i];
@@ -1981,6 +2062,10 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
   }
   const auto ready = [&](const SelectionRegion& region) {
     for (const auto& arm : region.constructions) { budget.Step(); if (!dependencies->Ready(arm)) return false; }
+    for (const auto call : region.pending_references) {
+      budget.Step(); const auto property = MemberProperty(graph, plan, call);
+      if (!property || !MemberReferenceInline(graph, plan, call, *property)) return false;
+    }
     return true;
   };
   const auto publish = [&](const SelectionRegion& region) {
@@ -1997,8 +2082,10 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
   budget.Admit(route_capacity,sizeof(LogicalReferenceRoute));plan.logical_reference_routes.reserve(route_capacity);
   budget.Admit(plan.logical_reference_routes.capacity()-route_capacity,sizeof(LogicalReferenceRoute));
   std::vector<std::uint8_t> committed,owned_branches;budget.Array(committed,graph.values.size());budget.Array(owned_branches,graph.ops.size());
-  for(std::size_t i=0;i<graph.ops.size();++i) {
-    budget.Step();const OpId call{static_cast<std::uint32_t>(i)};
+  const auto order = ReferenceSchedule(graph, regions, plain_references, literal_references,
+      plain_prefixes, literal_prefixes, budget);
+  for (const auto call : order) {
+    budget.Step(); const auto i = call.value;
     const auto property=MemberProperty(graph,plan,call);
     if(!property || MemberReferenceInline(graph,plan,call,*property))continue;
     ConstructionMembers construction;
@@ -2016,8 +2103,15 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
       const auto& prefixes = through ? literal_prefixes : plain_prefixes;
       for(const auto r:prefixes.For(call)) {
         budget.Step(); const auto& prefix=regions[r];
+        const auto owner = reference_owned[prefix.branch.value];
+        if (owner) {
+          if (owner != prefixes.Nested(r, call)) { closed = false; break; }
+          continue;
+        }
         if(!prefix.complete_phi || !index.consumers[prefix.branch.value].InlineUse() || !ready(prefix)) {closed=false;break;}
         if (independent[r]) continue;
+        const auto consumer = LogicalOwner(graph, plan, index.consumers[prefix.branch.value].InlineUse(), prefix.branch);
+        if (!domain_index.Follows(prefix.join, graph.ops[consumer.value].block)) { closed = false; break; }
         const std::array<const SelectionRegion*,1> scoped{&prefix};
         if(!Domain(graph,plan,index,scoped,intervals,domain_index,used,budget).Build(
             selected, prefixes.Enclosing(regions, prefix))) {closed=false;break;}
@@ -2043,18 +2137,28 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
       plan.operations[region.branch.value]={EvaluationKind::kLogicalValue,index.consumers[region.branch.value].InlineUse(),{}};
       publish(region);
     }
-    const auto prefixes=(literal?literal_prefixes:plain_prefixes).For(call);
-    std::size_t separate = 0; for (const auto r : prefixes) { budget.Step(); separate += independent[r]; }
-    budget.Array(proof.prefixes,prefixes.size() - separate); budget.Array(proof.independent_prefixes, separate);
-    std::size_t owned = 0; separate = 0;
+    const auto& prefix_index=literal?literal_prefixes:plain_prefixes;
+    const auto prefixes=prefix_index.For(call);
+    std::size_t separate = 0, owned = 0;
+    for (const auto r : prefixes) {
+      budget.Step();
+      if (reference_owned[regions[r].branch.value]) continue;
+      if (independent[r]) ++separate;
+      else ++owned;
+    }
+    budget.Array(proof.prefixes,owned); budget.Array(proof.independent_prefixes, separate);
+    owned = 0; separate = 0;
     for (const auto r : prefixes) {
       budget.Step(); const auto& prefix=regions[r];
+      if (reference_owned[prefix.branch.value]) continue;
       if (independent[r]) { proof.independent_prefixes[separate++] = prefix.branch; continue; }
       proof.prefixes[owned++]=prefix.branch; committed[prefix.merged.value]=1; owned_branches[prefix.branch.value]=1;
       plan.logical_values[prefix.merged.value]=prefix.branch;
       plan.operations[prefix.branch.value]={EvaluationKind::kLogicalValue,index.consumers[prefix.branch.value].InlineUse(),{}};
       publish(prefix);
     }
+    for (const auto branches : {std::span(proof.branches), std::span(proof.prefixes)})
+      for (const auto branch : branches) { budget.Step(); reference_owned[branch.value] = call; }
     plan.logical_reference_routes.push_back(std::move(proof));
     for(const auto& [producer,use]:selected){budget.Step();plan.operations[producer.value]={EvaluationKind::kInline,use,{}}; if (dependencies) dependencies->Refresh(producer);}
     if (dependencies && object) {
@@ -2097,23 +2201,29 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
   std::sort(plan.logical_reference_routes.begin(),plan.logical_reference_routes.end(),[](const auto& a,const auto& b){return a.call<b.call;});
 }
 
-void PublishJointOwners(EvaluationPlan& plan, TreeCheckBudget& budget) {
-  if (plan.local_joint_values.empty() || plan.logical_reference_routes.empty()) return;
+void PublishJointOwners(EvaluationPlan& plan, std::span<const ValueId> local_values, TreeCheckBudget& budget) {
+  if (plan.joint_selection_uses.empty()) return;
   // Either reference builder can absorb an already sealed local selection.
   // The final routes own that selection; independent prefixes stay local.
   const auto active = budget.ActiveBytes();
   {
-    std::vector<std::uint8_t> reference_branches;
-    budget.Array(reference_branches, plan.operations.size());
-    for (const auto& route : plan.logical_reference_routes) {
+    const auto reference_branches = ReferenceBranchOwners(plan, budget);
+    auto local = local_values.begin();
+    for (auto& proof : plan.joint_selection_uses) {
       budget.Step();
-      for (const auto& branches : {std::span(route.branches), std::span(route.prefixes)})
-        for (const auto branch : branches) { budget.Step(); reference_branches[branch.value] = 1; }
+      while (local != local_values.end() && *local < proof.value) { budget.Step(); ++local; }
+      const auto branch = *plan.logical_values[proof.value.value];
+      auto& placement = plan.operations[branch.value];
+      Require(placement.kind == EvaluationKind::kLogicalValue &&
+          placement.logical_observations == LogicalObservations::kOrdinary);
+      placement.logical_observations = LogicalObservations::kJoint;
+      const auto call = reference_branches.empty() ? std::nullopt : reference_branches[branch.value];
+      if (call) proof.owner = JointReferenceOwner{*call};
+      else {
+        Require(local != local_values.end() && *local == proof.value);
+        proof.owner = JointLocalOwner{};
+      }
     }
-    std::erase_if(plan.local_joint_values, [&](ValueId value) {
-      budget.Step();
-      return reference_branches[plan.logical_values[value.value]->value] != 0;
-    });
   }
   budget.Release(budget.ActiveBytes() - active);
 }
@@ -2379,12 +2489,13 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   }
   // Only selections actually sealed above may publish a local joint census.
   // Candidate discovery and native readiness alone are not movement evidence.
+  std::vector<ValueId> local_joint_values;
   if (!joint_proposals.empty() && !local_domains.empty()) {
     budget.Admit(joint_proposals.size(), sizeof(JointSelectionUse));
     plan.joint_selection_uses.reserve(joint_proposals.size());
     budget.Admit(plan.joint_selection_uses.capacity() - joint_proposals.size(), sizeof(JointSelectionUse));
-    budget.Admit(joint_proposals.size(), sizeof(ValueId)); plan.local_joint_values.reserve(joint_proposals.size());
-    budget.Admit(plan.local_joint_values.capacity() - joint_proposals.size(), sizeof(ValueId));
+    budget.Admit(joint_proposals.size(), sizeof(ValueId)); local_joint_values.reserve(joint_proposals.size());
+    budget.Admit(local_joint_values.capacity() - joint_proposals.size(), sizeof(ValueId));
     budget.Admit(joint_proposals.size(), sizeof(ValueId)); plan.saved_selections.reserve(joint_proposals.size());
     budget.Admit(plan.saved_selections.capacity() - joint_proposals.size(), sizeof(ValueId));
     for (const auto& proof : joint_proposals) {
@@ -2393,7 +2504,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       if (index.consumers[branch.value].keep != proof.keep) continue;
       budget.Admit(proof.predicates.size(), sizeof(UseId)); plan.joint_selection_uses.push_back(proof);
       budget.Admit(plan.joint_selection_uses.back().predicates.capacity() - proof.predicates.size(), sizeof(UseId));
-      plan.local_joint_values.push_back(proof.value);
+      local_joint_values.push_back(proof.value);
       if (proof.snapshot) plan.saved_selections.push_back(proof.value);
     }
   }
@@ -2404,6 +2515,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   }
   if (!unmet) {
     publish_nested_constructions();
+    PublishJointOwners(plan, local_joint_values, budget);
     RetainProjectedSnapshotInputs(graph, plan, budget, class_keys, regions);
     return;
   }
@@ -2411,8 +2523,8 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   if (!joint_origins.empty()) {
     budget.Array(pending_joint_calls, graph.ops.size());
     for (const auto& [value, call] : joint_origins) {
-      budget.Step(1 + std::bit_width(plan.local_joint_values.size()));
-      if (call && !std::binary_search(plan.local_joint_values.begin(), plan.local_joint_values.end(), value)) pending_joint_calls[call->value] = 1;
+      budget.Step(1 + std::bit_width(local_joint_values.size()));
+      if (call && !std::binary_search(local_joint_values.begin(), local_joint_values.end(), value)) pending_joint_calls[call->value] = 1;
     }
   }
   const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget);
@@ -2481,7 +2593,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   publish_nested_constructions();
   construction_dependencies.reset();
   CompleteReferenceRoutes(graph, plan, budget, local_domains, module_peers);
-  PublishJointOwners(plan, budget);
+  PublishJointOwners(plan, local_joint_values, budget);
   RetainProjectedSnapshotInputs(graph, plan, budget, class_keys, regions);
 }
 namespace {
@@ -2732,7 +2844,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   }
   if (plan.flow == EvaluationFlow::kPhased) {
     VerifyPredicateSnapshots(graph, plan, budget, class_keys);
-    Require(plan.local_joint_values.empty() && plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() &&
+    Require(plan.logical_reference_routes.empty() && plan.joint_selection_uses.empty() &&
         plan.construction_selections.empty());
     VerifyPhaseSelectionOperands(graph, plan, budget);
     VerifyPhasedObjectOperands(graph, plan, budget); return;
@@ -2741,7 +2853,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   Require(plan.logical_values.empty() || (plan.flow == EvaluationFlow::kNormal && plan.logical_values.size() == graph.values.size()));
   if (plan.logical_values.empty()) {
     VerifyPredicateSnapshots(graph, plan, budget, class_keys);
-    Require(plan.local_joint_values.empty() && plan.construction_selections.empty() && plan.logical_reference_routes.empty() &&
+    Require(plan.construction_selections.empty() && plan.logical_reference_routes.empty() &&
         plan.joint_selection_uses.empty() && plan.saved_selections.empty());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
@@ -2754,17 +2866,14 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     }
     return;
   }
-  // Validate the untrusted certificate census before any region view indexes
-  // its value/keep identities. Range/owner mutations must be typed refusals.
+  // Validate original observations before indexing their value/keep IDs.
+  // The local or member interval checks below establish their placement.
   VerifyJointSelectionUses(graph, plan, plan.joint_selection_uses, budget);
-  const auto local_eligible = plan.local_joint_values.empty() ? std::vector<std::uint8_t>{} :
-      LocalJointDomains(graph, plan.joint_selection_uses, budget);
-  std::vector<std::uint8_t> local_joints; budget.Array(local_joints, graph.values.size());
-  std::optional<ValueId> previous_local;
-  for (const auto value : plan.local_joint_values) {
-    budget.Step(); Require(value.value < graph.values.size() && (!previous_local || *previous_local < value));
-    local_joints[value.value] = 1; previous_local = value;
-  }
+  const bool has_local = std::ranges::any_of(plan.joint_selection_uses, [&](const auto& proof) {
+    budget.Step(); return std::holds_alternative<JointLocalOwner>(proof.owner);
+  });
+  const auto local_eligible = has_local ? LocalJointDomains(graph, plan.joint_selection_uses, budget) :
+      std::vector<std::uint8_t>{};
   const auto regions = Regions(graph, plan, budget); DomainIndex domain_index(graph, budget);
   const auto index = IndexSelections(graph, plan, regions, budget, domain_index, plan.joint_selection_uses,
       ConstructionArmDiscovery::kPublished);
@@ -2779,6 +2888,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
   budget.Admit(route.capacity() - regions.size(), sizeof(const SelectionRegion*));
   std::vector<const LogicalReferenceRoute*> reference_branches; budget.Array(reference_branches,graph.ops.size());
   {
+    const auto published_owners = ReferenceBranchOwners(plan, budget);
     std::optional<ReferenceRouteIndex> plain_references, literal_references, linear_references;
     std::optional<ReferencePrefixIndex> plain_prefixes, literal_prefixes;
     if (std::any_of(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(),
@@ -2857,10 +2967,14 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       for (const auto* member : route) { budget.Step(); prefix_domains.Publish(*member); }
       const auto& prefix_index = proof.literal ? *literal_prefixes : *plain_prefixes;
       const auto prefixes = prefix_index.For(proof.call);
-      Require(prefixes.size()==proof.prefixes.size()+proof.independent_prefixes.size());
       std::size_t owned = 0, separate = 0;
       for (const auto r : prefixes) {
         budget.Step(); const auto& prefix=regions[r];
+        if (const auto child = published_owners[prefix.branch.value]; child && child != proof.call) {
+          Require(child == prefix_index.Nested(r, proof.call) &&
+              plan.logical_values[prefix.merged.value] == prefix.branch);
+          continue;
+        }
         if (separate < proof.independent_prefixes.size() && proof.independent_prefixes[separate] == prefix.branch) {
           ++separate;
           Require(prefix.complete_phi && prefix.prefix_parent && !independent_required[prefix.merged.value] &&
@@ -2886,15 +3000,10 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       Require(proof.value.value < plan.logical_values.size() && plan.logical_values[proof.value.value].has_value());
       const auto branch = *plan.logical_values[proof.value.value];
       Require(index.consumers[branch.value].keep == proof.keep);
-      if (local_joints[proof.value.value]) continue;
+      if (std::holds_alternative<JointLocalOwner>(proof.owner)) continue;
       const auto* owner = std::get_if<JointReferenceOwner>(&proof.owner);
       const auto* reference = reference_branches[branch.value];
-      Require(owner && reference);
-      // The original call is the anchor for this use. Verify that its
-      // one-consumer ancestry belongs to the same proven reference interval,
-      // including when an enclosing call owns that interval.
-      const auto& references = reference->literal ? *literal_references : *plain_references;
-      Require(owner->call.value < references.roots.size() && references.roots[owner->call.value] == reference->call);
+      Require(owner && reference && owner->call == reference->call);
     }
   }
   std::size_t saved=0;
@@ -2987,21 +3096,19 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
         placement.consumer == region.forwarded && !placement.temporary);
     values[region.merged.value] = 1; consumed[region.branch.value] = 1;
   }
-  std::size_t local_count = 0;
   for (std::size_t i = 0; i < plan.joint_selection_uses.size(); ++i) {
-    budget.Step(); const auto& proof = plan.joint_selection_uses[i]; if (!local_joints[proof.value.value]) continue;
+    budget.Step(); const auto& proof = plan.joint_selection_uses[i];
+    if (!std::holds_alternative<JointLocalOwner>(proof.owner)) continue;
     const auto branch = *plan.logical_values[proof.value.value];
     witness = EvaluationAt(graph, plan, branch, EvaluationObligation::kLogicalCoverage);
     witness.value = proof.value; witness.expected_consumer = proof.keep;
     Require(local_eligible[i]);
-    ++local_count;
     Require(!local_domains.empty() && local_domains[proof.value.value] && !reference_branches[branch.value]);
     if (!proof.snapshot) {
       const auto target = std::get<ValueId>(graph.uses[proof.keep.value].owner);
       Require(values[target.value] && plan.logical_values[target.value].has_value());
     }
   }
-  Require(local_count == plan.local_joint_values.size());
   for (std::size_t i = 0; i < values.size(); ++i) {
     budget.Step(); witness = {}; witness.obligation = EvaluationObligation::kLogicalCoverage;
     if (plan.logical_values[i]) witness = EvaluationAt(graph, plan, *plan.logical_values[i], EvaluationObligation::kLogicalCoverage);
