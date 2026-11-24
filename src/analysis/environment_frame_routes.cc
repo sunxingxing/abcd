@@ -46,14 +46,16 @@ bool CanMove(const ExceptionNode& node, const SemanticInstruction& instruction, 
                             : LanguageEffect::kNone);
 }
 Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRouteAnchor> anchors,
-    bool original, detail::IdfScratch& memory, std::uint64_t& work, bool discover = false) {
+    bool original, detail::IdfScratch& memory, std::uint64_t& work, bool discover = false,
+    std::span<const ExceptionNodeId> exits = {}) {
   const auto step = [&](std::uint64_t count = 1) {
     if (count > work) throw Error::kWorkLimit;
     work -= count;
   };
   const auto count = flow.nodes.size();
   if (count == 0) throw Error::kInput;
-  if (count >= UINT32_MAX || anchors.size() > count) throw Error::kResourceLimit;
+  if (count >= UINT32_MAX || anchors.size() > count || exits.size() > count - anchors.size())
+    throw Error::kResourceLimit;
   step(count);
   std::pmr::vector<std::optional<Route>> routes(count, {}, &memory);
   std::pmr::vector<std::optional<std::uint32_t>> cuts(count, {}, &memory);
@@ -78,6 +80,13 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
     }
     has_exit |= anchors[i].position == Position::kExit;
   }
+  for (const auto id : exits) {
+    step();
+    if (id.value >= count || cuts[id.value]) throw Error::kInput;
+    cuts[id.value] = static_cast<std::uint32_t>(result.cuts.size());
+    result.cuts.push_back(Cut{.node = id, .position = Position::kExit});
+  }
+  has_exit |= !exits.empty();
   if (!bounded) {
     if (has_exit) throw Error::kInput;
     reachable.push_back({0});
@@ -241,10 +250,11 @@ std::variant<std::uint64_t, EnvironmentFrameError> VerifyEnvironmentFrameRoutes(
   }
 }
 
-std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironmentFrameRoutes(
+static std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveRoutes(
     const ExceptionFlow& original, const ExceptionFlow& lowered,
     std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch& match,
-    SemanticBudget budget) {
+    const EnvironmentFrameExitMatch* match_exit, std::span<const ExceptionNodeId> original_exits,
+    std::span<const ExceptionNodeId> lowered_exits, SemanticBudget budget) {
   try {
     if (!match) return Error::kInput;
     auto work = budget.work;
@@ -252,10 +262,11 @@ std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironment
     for (const auto& boundary : boundaries) {
       if (!work) return Error::kWorkLimit;
       --work;
-      if (boundary.position == Position::kEvent || boundary.inverted_branch) return Error::kInput;
+      if (boundary.position == Position::kEvent || boundary.inverted_branch ||
+          (match_exit && boundary.position != Position::kEntry)) return Error::kInput;
     }
-    const auto left = IndexRoutes(original, boundaries, true, memory, work, true);
-    const auto right = IndexRoutes(lowered, boundaries, false, memory, work, true);
+    const auto left = IndexRoutes(original, boundaries, true, memory, work, true, original_exits);
+    const auto right = IndexRoutes(lowered, boundaries, false, memory, work, true, lowered_exits);
     if (left.cuts.size() != right.cuts.size()) return Error::kCorrespondence;
     const auto count = left.cuts.size();
     std::pmr::vector<std::optional<std::uint32_t>> matched(count, {}, &memory);
@@ -293,7 +304,10 @@ std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironment
       const auto& a = left.cuts[id];
       const auto& b = right.cuts[*matched[id]];
       bool inverted = false;
-      if (a.position != Position::kExit) {
+      if (a.position == Position::kExit) {
+        if (b.position != Position::kExit || (match_exit && !(*match_exit)(a.node, b.node)))
+          return Error::kCorrespondence;
+      } else {
         const auto order = match(a.node, b.node);
         if (!order) return Error::kCorrespondence;
         inverted = *order == EnvironmentFrameBranchOrder::kInverted;
@@ -311,5 +325,21 @@ std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironment
   } catch (const std::length_error&) {
     return Error::kResourceLimit;
   }
+}
+
+std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironmentFrameRoutes(
+    const ExceptionFlow& original, const ExceptionFlow& lowered,
+    std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch& match,
+    SemanticBudget budget) {
+  return ProveRoutes(original, lowered, boundaries, match, nullptr, {}, {}, budget);
+}
+
+std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironmentFrameRoutes(
+    const ExceptionFlow& original, const ExceptionFlow& lowered, const EnvironmentFrameRouteCuts& bounds,
+    const EnvironmentFrameEventMatch& match, const EnvironmentFrameExitMatch& match_exit,
+    SemanticBudget budget) {
+  if (!match_exit) return Error::kInput;
+  return ProveRoutes(original, lowered, bounds.entries, match, &match_exit,
+      bounds.original_exits, bounds.lowered_exits, budget);
 }
 }  // namespace abcd::analysis

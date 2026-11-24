@@ -19890,3 +19890,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据位于 `build/review/vc-data-helper-ordered/` 下的
   `derived-frame-routes-roundtrip.log`、`derived-frame-routes-ctest.log` 和
   `6201-6500-derived-frame-routes/manifest.json`。
+
+### 从完成端口确定帧校验区间（2026-11-24，Codex）
+
+- 帧校验从已对应的迭代器关闭和完成来边确定入口，从各侧验证过的完成端口
+  确定出口。实际相位走向和端口角色建立出口对应。一个共享 `catch` 只需
+  一个边界，已对应的续接可纳入同一条查询。区间仍检查物理异常边、弹栈
+  次数和传输。关闭发生点、来边语义、标量操作数及区间外的目标语义属于
+  调用方义务。
+- 第 6,463 条方法 9099169 在 API 18 O0/O2 的实际回编译中，七个关闭区间
+  连同其状态检查、跳过关闭的分支以及用户 `catch` 重入合并到同一次校验。
+  每版从完成证据得到 8 对入口、3 对出口和 69 对内部事件。错报关闭结果、
+  缺失端口覆盖及删除重入时的弹栈均被拒绝。当前证据仍从关闭入口开始，
+  其前置弹栈、原始与生成源码的作用域及标量操作数等价仍待正式准入。
+- 定向 CTest 25/25，通过了入口前移、出口端口重排、共享退出和重复续接的
+  fixture。第 6,201–6,500 条正式复扫为 299 完整、1 部分，清单记录和 1,500
+  个产物逐字节一致，峰值 RSS 177,815,552 字节。
+- 证据位于 `build/review/vc-data-helper-ordered/` 下的
+  `close-frame-activation-roundtrip.log`、`close-frame-activation-ctest.log`
+  和 `6201-6500-close-frame-activation/manifest.json`。

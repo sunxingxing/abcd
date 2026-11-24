@@ -49,5 +49,20 @@ struct EnvironmentFrameRouteProof {
 ProveEnvironmentFrameRoutes(const ExceptionFlow& original, const ExceptionFlow& lowered,
     std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch&,
     SemanticBudget = {});
+
+using EnvironmentFrameExitMatch = std::function<bool(ExceptionNodeId original, ExceptionNodeId lowered)>;
+struct EnvironmentFrameRouteCuts {
+  std::span<const EnvironmentFrameRouteAnchor> entries;
+  std::span<const ExceptionNodeId> original_exits;
+  std::span<const ExceptionNodeId> lowered_exits;
+};
+// Each layout independently names the first phase outside the region on its
+// exit paths. Synchronizing the physical routes pairs these phases; exit_match
+// discharges their semantic continuation identities. An exit is never inferred
+// by its offset, enumeration order, or ordinal in the two exit lists.
+[[nodiscard]] std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError>
+ProveEnvironmentFrameRoutes(const ExceptionFlow& original, const ExceptionFlow& lowered,
+    const EnvironmentFrameRouteCuts&, const EnvironmentFrameEventMatch&,
+    const EnvironmentFrameExitMatch&, SemanticBudget = {});
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_ENVIRONMENT_FRAME_ROUTES_H_
