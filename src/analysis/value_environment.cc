@@ -12,6 +12,7 @@ namespace abcd::analysis {
 namespace {
 using Error = ValueEnvironmentError;
 enum class EnvironmentGraph { kNormal, kPhased };
+enum class FlowCheck { kValidate, kAlreadyValidated };
 void Require(bool condition, Error error) { if (!condition) throw error; }
 class Quota {
  public:
@@ -79,9 +80,21 @@ void Flow(const ValueProgram& graph, Quota& quota, EnvironmentGraph kind) {
 bool SameBinding(const LexicalBinding& a, const LexicalBinding& b) {
   return a.environment == b.environment && a.slot.value == b.slot.value;
 }
-EnvironmentOperation Operation(const ValueOp& op) {
+EnvironmentOperation Operation(const ValueOp& op,
+    ValueEnvironmentSpace space = ValueEnvironmentSpace::kFrame) {
   if (op.life != ValueLife::kLive) {
     Require(CanErasePureOp(op), Error::kFlow);
+    return std::monostate{};
+  }
+  if (space == ValueEnvironmentSpace::kSendableModule) {
+    // Reuse the chain equations, keeping this projection's IDs separate from
+    // frame storage. A class self-read is an SFunctionEnv access on the frame.
+    if (const auto* push = std::get_if<PushSendableEnvironment>(&op.operation))
+      return PushEnvironment{push->slots, {}};
+    if (const auto* load = std::get_if<SendableLoad>(&op.operation))
+      return LexicalLoad{{load->address.depth, load->address.slot}};
+    if (const auto* store = std::get_if<SendableStore>(&op.operation))
+      return LexicalStore{{store->address.depth, store->address.slot}, Accumulator{}};
     return std::monostate{};
   }
   if (const auto* push = std::get_if<ValueEnvironmentPush>(&op.operation)) return PushEnvironment{push->slots, push->scope};
@@ -91,9 +104,10 @@ EnvironmentOperation Operation(const ValueOp& op) {
     return LexicalStore{store->address, Accumulator{}}; // Topology never consumes the scalar RHS.
   return std::monostate{};
 }
-EnvironmentOperation PhaseOperation(const ValueProgram& graph, const ValuePhaseSite& phase) {
+EnvironmentOperation PhaseOperation(const ValueProgram& graph, const ValuePhaseSite& phase,
+    ValueEnvironmentSpace space) {
   if (!phase.operation || phase.phase == ExceptionPhase::kCatch) return std::monostate{};
-  auto operation = Operation(graph.ops[phase.operation->value]);
+  auto operation = Operation(graph.ops[phase.operation->value], space);
   const bool changes_environment = std::holds_alternative<PushEnvironment>(operation) ||
       std::holds_alternative<PopEnvironment>(operation);
   // Allocation/pop change the active chain only on successful Commit. Lexical
@@ -265,12 +279,15 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
 }
 std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
     const ValueProgram& graph, const ValueEnvironments& environments, SemanticBudget budget,
-    EnvironmentGraph kind) {
+    EnvironmentGraph kind, ValueEnvironmentSpace space = ValueEnvironmentSpace::kFrame,
+    FlowCheck flow_check = FlowCheck::kValidate) {
   try {
     Quota quota(budget);
     Require(environments.revision == graph.revision && environments.cfg_revision == graph.cfg_revision, Error::kRevision);
-    Flow(graph, quota, kind);
-    if (graph.environment_renewal) {
+    Require(environments.space == space, Error::kState);
+    const bool frame = space == ValueEnvironmentSpace::kFrame;
+    if (flow_check == FlowCheck::kValidate) Flow(graph, quota, kind);
+    if (frame && graph.environment_renewal) {
       Require(kind == EnvironmentGraph::kPhased &&
                   environments.flow.renewal == graph.environment_renewal,
               Error::kState);
@@ -309,10 +326,10 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
       return quota.Work();
     }
     const auto& flow = environments.flow;
-    const auto* demand = PopDemand(graph, kind);
+    const auto* demand = frame ? PopDemand(graph, kind) : nullptr;
     Require(flow.before.size() == graph.ops.size() &&
         environments.normal_after.size() == graph.ops.size(), Error::kState);
-    Require(flow.demand == graph.environment_demand &&
+    Require(flow.demand == (frame ? graph.environment_demand : nullptr) &&
         (demand ? flow.unobserved.size() == graph.ops.size()
                 : flow.unobserved.empty()), Error::kState);
     Require(flow.allocations.size() == flow.environments.Size(), Error::kAllocation);
@@ -323,7 +340,8 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
       quota.Step();
       Require(allocation.instruction < allocations.size() && !allocations[allocation.instruction] &&
           allocation.environment.value < seen.size() && !seen[allocation.environment.value], Error::kAllocation);
-      Require(std::holds_alternative<PushEnvironment>(Operation(graph.ops[allocation.instruction])), Error::kAllocation);
+      Require(std::holds_alternative<PushEnvironment>(
+          Operation(graph.ops[allocation.instruction], space)), Error::kAllocation);
       allocations[allocation.instruction] = allocation.environment; seen[allocation.environment.value] = 1;
     }
     std::size_t next_binding = 0;
@@ -362,7 +380,7 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
         flow.before[0] == EnvironmentRef{CapturedDepth{0}}, Error::kState);
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
       quota.Step(); const auto& block = graph.blocks[b];
-      const auto alternatives = AlternativeArrivals(graph, b, block);
+      const auto alternatives = frame ? AlternativeArrivals(graph, b, block) : std::uint8_t{0};
       if (kind == EnvironmentGraph::kNormal) Require(block.op_count != 0, Error::kState);
       const auto& entry = kind == EnvironmentGraph::kPhased ? phases[b] : flow.before[block.first_op.value];
       if (kind == EnvironmentGraph::kPhased) {
@@ -375,7 +393,7 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
         }
         if (!entry && demand) {
           const auto bound = demand->local_pops[b];
-          const auto operation = PhaseOperation(graph, phase);
+          const auto operation = PhaseOperation(graph, phase, space);
           const bool pop = std::holds_alternative<PopEnvironment>(operation);
           Require(bound && *bound >= pop && !PhaseObservesEnvironment(graph, phase) &&
               (pop || std::holds_alternative<std::monostate>(operation)), Error::kState);
@@ -402,7 +420,7 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
         quota.Step(); const auto id = block.first_op.value + order;
         Require(flow.before[id] == current && (!demand || !flow.unobserved[id]), Error::kState);
         if (kind == EnvironmentGraph::kNormal) {
-          apply(id, Operation(graph.ops[id]), current);
+          apply(id, Operation(graph.ops[id], space), current);
           const auto expected = graph.ops[id].life != ValueLife::kLive ||
               graph.ops[id].exceptional == ExceptionalCompletion::kAlwaysThrow
               ? std::optional<EnvironmentRef>{} : std::optional{current};
@@ -410,7 +428,7 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
         }
       }
       if (kind == EnvironmentGraph::kPhased && graph.phases[b].operation)
-        apply(graph.phases[b].operation->value, PhaseOperation(graph, graph.phases[b]), current);
+        apply(graph.phases[b].operation->value, PhaseOperation(graph, graph.phases[b], space), current);
       if (kind == EnvironmentGraph::kPhased && graph.phases[b].phase == ExceptionPhase::kCommit &&
           graph.phases[b].operation) {
         const auto id = graph.phases[b].operation->value;
@@ -445,14 +463,16 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
 }
 
 std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
-    const ValueProgram& graph, SemanticBudget budget, EnvironmentGraph kind) {
+    const ValueProgram& graph, SemanticBudget budget, EnvironmentGraph kind,
+    ValueEnvironmentSpace space = ValueEnvironmentSpace::kFrame) {
   try {
     Quota quota(budget); Flow(graph, quota, kind);
-    if (graph.environment_renewal) {
+    const bool frame = space == ValueEnvironmentSpace::kFrame;
+    if (frame && graph.environment_renewal) {
       Require(kind == EnvironmentGraph::kPhased, Error::kState);
       return Renewed(graph, quota);
     }
-    const auto* demand = PopDemand(graph, kind);
+    const auto* demand = frame ? PopDemand(graph, kind) : nullptr;
     quota.Admit(1, sizeof(ValueEnvironments));
     std::vector<EnvironmentSite> sites;
     NormalFlow topology;
@@ -461,7 +481,7 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
     if (kind == EnvironmentGraph::kNormal) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       quota.Step(); const auto& op = graph.ops[i];
       Require(op.origin.value < graph.origins.size(), Error::kOrigin);
-      sites[i] = {graph.origins[op.origin.value].pc, Operation(op)};
+      sites[i] = {graph.origins[op.origin.value].pc, Operation(op, space)};
     }
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
       quota.Step(); const auto& block = graph.blocks[b]; auto& adapted = topology.blocks[b];
@@ -472,7 +492,7 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
         const auto& op = graph.ops[graph.input.sites[phase.instruction.value]->value];
         Require(op.origin.value < graph.origins.size(), Error::kOrigin);
         Require(!demand || phase.input.value == b, Error::kOrigin);
-        sites[b] = {graph.origins[op.origin.value].pc, PhaseOperation(graph, phase),
+        sites[b] = {graph.origins[op.origin.value].pc, PhaseOperation(graph, phase, space),
                     demand && PhaseObservesEnvironment(graph, phase)};
         adapted.begin = sites[b].pc; adapted.first_instruction = static_cast<std::uint32_t>(b);
         adapted.instruction_count = 1;
@@ -482,7 +502,7 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
         adapted.first_instruction = block.first_op.value; adapted.instruction_count = block.op_count;
       }
       Require(block.edge_count <= adapted.successors.size(), Error::kFlow);
-      const auto alternatives = AlternativeArrivals(graph, b, block);
+      const auto alternatives = frame ? AlternativeArrivals(graph, b, block) : std::uint8_t{0};
       for (std::uint8_t e = 0; e < block.edge_count; ++e) {
         quota.Step(); const auto& edge = graph.edges[block.first_edge.value + e];
         // Draft ports affect only the declaration picker, not graph.edges.
@@ -508,11 +528,12 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
     auto flow = std::get<EnvironmentFlow>(std::move(built));
     quota.Admit(flow.allocated_bytes, 1);
     ValueEnvironments result{graph.revision, graph.cfg_revision, std::move(flow)};
+    result.space = space;
     if (kind == EnvironmentGraph::kPhased) {
       result.phase_entries = std::move(result.flow.before);
       quota.Size(result.flow.before, graph.ops.size());
       auto unobserved = std::move(result.flow.unobserved);
-      result.flow.demand = graph.environment_demand;
+      if (frame) result.flow.demand = graph.environment_demand;
       if (demand) {
         quota.Size(result.flow.unobserved, graph.ops.size());
       }
@@ -539,7 +560,7 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
       if (!result.flow.before[i] || graph.ops[i].life != ValueLife::kLive ||
           graph.ops[i].exceptional == ExceptionalCompletion::kAlwaysThrow) continue;
       result.normal_after[i] = result.flow.before[i];
-      if (std::holds_alternative<PopEnvironment>(Operation(graph.ops[i]))) {
+      if (std::holds_alternative<PopEnvironment>(Operation(graph.ops[i], space))) {
         quota.Step(kAncestrySteps);
         const auto parent = result.flow.environments.Ancestor(*result.flow.before[i], LexicalDepth{1});
         const auto* state = std::get_if<EnvironmentRef>(&parent);
@@ -556,7 +577,10 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
       if (phase.phase == ExceptionPhase::kCommit && phase.operation && !result.phase_entries[b])
         result.normal_after[phase.operation->value].reset();
     }
-    const auto checked = VerifyEnvironments(graph, result, quota.Remaining(), kind);
+    // The graph is unchanged since the check on entry. Independently verify
+    // the topology transitions without recomputing its value availability.
+    const auto checked = VerifyEnvironments(
+        graph, result, quota.Remaining(), kind, space, FlowCheck::kAlreadyValidated);
     if (const auto* error = std::get_if<Error>(&checked)) return *error;
     quota.Step(std::get<std::uint64_t>(checked));
     // Upstream charge includes scratch; retaining it is conservative, not RSS.
@@ -587,5 +611,9 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildPhasedValueEnvironme
 std::variant<std::uint64_t, ValueEnvironmentError> VerifyPhasedValueEnvironments(
     const ValueProgram& graph, const ValueEnvironments& environments, SemanticBudget budget) {
   return VerifyEnvironments(graph, environments, budget, EnvironmentGraph::kPhased);
+}
+std::variant<ValueEnvironments, ValueEnvironmentError> BuildPhasedSendableEnvironments(
+    const ValueProgram& graph, SemanticBudget budget) {
+  return BuildEnvironments(graph, budget, EnvironmentGraph::kPhased, ValueEnvironmentSpace::kSendableModule);
 }
 }  // namespace abcd::analysis

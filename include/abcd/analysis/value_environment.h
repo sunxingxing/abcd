@@ -5,6 +5,7 @@
 #include "abcd/analysis/value_ir.h"
 
 namespace abcd::analysis {
+enum class ValueEnvironmentSpace : std::uint8_t { kFrame, kSendableModule };
 struct ValueEnvironments {
   IrRevision revision;
   CfgRevision cfg_revision;
@@ -24,6 +25,7 @@ struct ValueEnvironments {
   // denotes unreachable execution, no normal completion, or an unobserved
   // environment at the successful Commit phase.
   std::vector<std::optional<EnvironmentRef>> normal_after;
+  ValueEnvironmentSpace space = ValueEnvironmentSpace::kFrame;
 };
 enum class ValueEnvironmentError : std::uint8_t {
   kRevision, kFlow, kOrigin, kState, kAllocation, kBinding, kResourceLimit, kWorkLimit
@@ -45,5 +47,12 @@ enum class ValueEnvironmentError : std::uint8_t {
     const ValueProgram& graph, SemanticBudget budget = {});
 [[nodiscard]] std::variant<std::uint64_t, ValueEnvironmentError> VerifyPhasedValueEnvironments(
     const ValueProgram& graph, const ValueEnvironments& environments, SemanticBudget budget = {});
+// Same topology proof for explicit SendableEnv effects. The index is separate
+// from frame environments and no lexical catch projection applies to it.
+// At Sendable class creation, flow.before describes the captured module head
+// under this method's explicit effects. Hidden writes through invoked functions,
+// dynamic instances, initialization and source binding still need proof.
+[[nodiscard]] std::variant<ValueEnvironments, ValueEnvironmentError> BuildPhasedSendableEnvironments(
+    const ValueProgram& graph, SemanticBudget budget = {});
 }  // namespace abcd::analysis
 #endif

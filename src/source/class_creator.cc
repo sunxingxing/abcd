@@ -154,6 +154,15 @@ std::optional<PhasedClassPoint> ClassCreator::Point(analysis::OpId id) const {
       committed.phase != analysis::ExceptionPhase::kCommit ||
       committed.instruction != node.instruction)
     return {};
+  std::optional<analysis::EnvironmentRef> sendable_environment;
+  if (std::get<analysis::ValueClassCreation>(op.operation).kind == abc::ClassKind::kSendable) {
+    const auto* module = Phase()->Phases().SendableEnvironments();
+    if (!module || module->space != analysis::ValueEnvironmentSpace::kSendableModule ||
+        module->revision != graph.revision || module->cfg_revision != graph.cfg_revision ||
+        id.value >= module->flow.before.size() || !module->flow.before[id.value])
+      return {};
+    sendable_environment = module->flow.before[id.value];
+  }
   return PhasedClassPoint{
       id,
       {origin.site.value},
@@ -162,7 +171,8 @@ std::optional<PhasedClassPoint> ClassCreator::Point(analysis::OpId id) const {
       phase.input,
       commit.input,
       *input.environments.before[phase.input.value],
-      node.exception ? node.exception->target : std::nullopt};
+      node.exception ? node.exception->target : std::nullopt,
+      sendable_environment};
 }
 bool PhasedClassBinding::Matches(ClassCreator c, analysis::OpId op) const {
   return c.Phase() && c.Identity() == identity_ && c.Method() == method_ &&

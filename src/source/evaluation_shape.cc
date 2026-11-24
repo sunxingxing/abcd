@@ -209,6 +209,8 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
                     std::is_same_v<T, analysis::ValueLexicalLoad> || std::is_same_v<T, analysis::ValueLexicalStore> ||
                     std::is_same_v<T, analysis::ValueEnvironmentPush> || std::is_same_v<T, analysis::ValueEnvironmentPop> ||
                     std::is_same_v<T, analysis::ValueCurrentEnvironment> ||
+                    std::is_same_v<T, analysis::PushSendableEnvironment> || std::is_same_v<T, analysis::SendableLoad> ||
+                    std::is_same_v<T, analysis::SendableStore> || std::is_same_v<T, analysis::SendableClassLoad> ||
                     std::is_same_v<T, analysis::ValueNop>);
       return {};
     }
@@ -305,6 +307,8 @@ bool OrderedEvaluation(const analysis::ValueOp& op) {
                     std::is_same_v<T, analysis::ValueLexicalLoad> || std::is_same_v<T, analysis::ValueLexicalStore> ||
                     std::is_same_v<T, analysis::ValueEnvironmentPush> || std::is_same_v<T, analysis::ValueEnvironmentPop> ||
                     std::is_same_v<T, analysis::ValueCurrentEnvironment> ||
+                    std::is_same_v<T, analysis::PushSendableEnvironment> || std::is_same_v<T, analysis::SendableLoad> ||
+                    std::is_same_v<T, analysis::SendableStore> || std::is_same_v<T, analysis::SendableClassLoad> ||
                     std::is_same_v<T, analysis::ValueGlobalRead> ||
                     std::is_same_v<T, analysis::ValuePropertyRead> ||
                     std::is_same_v<T, analysis::ValuePropertyWrite> || std::is_same_v<T, analysis::ValuePropertyDelete> || std::is_same_v<T, analysis::ValueIteratorAcquire> || std::is_same_v<T, analysis::ValueArrayPattern> || std::is_same_v<T, analysis::ValueObjectCheck> || std::is_same_v<T, analysis::ValueEnumeration> ||

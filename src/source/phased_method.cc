@@ -84,6 +84,7 @@ struct PhasedBody::Storage {
   analysis::ValueProgram graph;
   PhasedClassSites classes;
   std::optional<analysis::ValueEnvironments> cell_environments;
+  std::optional<analysis::ValueEnvironments> sendable_environments;
   std::optional<CellPlan> cells;
   std::optional<ModuleGuards> modules;
   std::optional<ModuleAliases> aliases;
@@ -439,6 +440,9 @@ ReceiverUses PhasedBody::InvocationReceiverUses() const { return storage_->recei
 const ModuleAliases* PhasedBody::Modules() const { return storage_->aliases ? &*storage_->aliases : nullptr; }
 const analysis::ValueEnvironments* PhasedBody::CellEnvironments() const {
   return storage_->cell_environments ? &*storage_->cell_environments : nullptr;
+}
+const analysis::ValueEnvironments* PhasedBody::SendableEnvironments() const {
+  return storage_->sendable_environments ? &*storage_->sendable_environments : nullptr;
 }
 const CellPlan* PhasedBody::Cells() const { return storage_->cells ? &*storage_->cells : nullptr; }
 ExceptionTreeInput PhasedBody::TreeInput(const abc::MethodBody& body) const {
@@ -941,6 +945,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     quota.Admit(classes.allocated_bytes);
     quota.Step(classes.work);
     bool needs_cells = false;
+    bool needs_sendable_environment = false;
     for (const auto& op : imported.graph.ops) {
       quota.Step();
       needs_cells |= std::holds_alternative<ValueEnvironmentPush>(op.operation) ||
@@ -948,6 +953,19 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           std::holds_alternative<ValueLexicalLoad>(op.operation) ||
           std::holds_alternative<ValueLexicalStore>(op.operation) ||
           CapturesEnvironment(op.operation);
+      if (op.life == ValueLife::kLive && !needs_sendable_environment) {
+        const auto* creation = std::get_if<ValueClassCreation>(&op.operation);
+        needs_sendable_environment = (creation && creation->kind == abc::ClassKind::kSendable) ||
+            std::holds_alternative<PushSendableEnvironment>(op.operation) ||
+            std::holds_alternative<SendableLoad>(op.operation) ||
+            std::holds_alternative<SendableStore>(op.operation);
+      }
+    }
+    std::optional<ValueEnvironments> sendable_environments;
+    if (needs_sendable_environment) {
+      sendable_environments = PhaseResult<ValueEnvironments>(BuildPhasedSendableEnvironments(
+          imported.graph, quota.Remaining()), Error::kEnvironment);
+      quota.Admit(sendable_environments->allocated_bytes); quota.Step(sendable_environments->work);
     }
     std::optional<ValueEnvironments> cell_environments;
     std::optional<CellPlan> cells;
@@ -1304,6 +1322,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                           std::move(imported.graph),
                                           std::move(classes),
                                           std::move(cell_environments),
+                                          std::move(sendable_environments),
                                           std::move(cells),
                                           std::move(guards),
                                           std::move(aliases),
