@@ -16,6 +16,8 @@ constexpr auto R = static_cast<std::uint8_t>(abc::Opcode::kRETURN);
 constexpr auto J = static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM8);
 constexpr auto G = static_cast<std::uint8_t>(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16);
 constexpr auto S = static_cast<std::uint8_t>(abc::Opcode::kSTA_V8);
+constexpr auto B = static_cast<std::uint8_t>(abc::Opcode::kJNEZ_IMM8);
+constexpr auto N = static_cast<std::uint8_t>(abc::Opcode::kNOP);
 
 void Region(abc::MethodBody& body, unsigned start, unsigned size, unsigned handler, unsigned length) {
   body.tries.push_back({{start}, size, static_cast<std::uint32_t>(body.handlers.size()), 1});
@@ -157,6 +159,47 @@ void FirstDispatchedHandler(abc::ProfileId profile, bool written_extent) {
   test::Check(other && other->regions[0].handler == InstructionRange{{4}, {4}});
   test::Check(!other->scopes[3] && !other->scopes[4]);
 }
+void OutlinedHandlerCopies(abc::ProfileId profile, bool split, bool effectful) {
+  // Two sibling catches arrive at the same follow through four interleaved
+  // edge blocks. Each normal and exceptional arrival has its own register
+  // copy. A lexical hull for the first catch would enclose the second try.
+  std::vector<std::uint8_t> bytes{
+      T, B, 14, G, 0, 0, 0, J, 20, G, 0, 0, 0, J, 20,
+      G, 0, 0, 0, J, 20, G, 0, 0, 0, J, 20,
+      S, 0, N, N, J, 20, S, 0, N, N, J, 14,
+      S, 0, N, N, J, 8, S, 0, N, N, J, 2, G, 0, 0, 0, R};
+  constexpr unsigned kFirstArm = 3, kSecondArm = 15;
+  constexpr unsigned kFirstCatch = 9, kSecondCatch = 21;
+  constexpr unsigned kFirstCatchTransfer = 33;
+  constexpr unsigned kTrySize = 4, kCatchSize = 6;
+  if (split) {
+    // Replace the padding with another edge without changing either arrival.
+    bytes[kFirstCatchTransfer + 2] = J;
+    bytes[kFirstCatchTransfer + 3] = 2;
+  }
+  if (effectful) {
+    // An observable read cannot leave the contiguous catch proof as transport.
+    const std::uint8_t getter[]{G, 0, 0, 0};
+    std::copy(std::begin(getter), std::end(getter), bytes.begin() + kFirstCatchTransfer);
+  }
+  auto inferred = test::Body(bytes);
+  Region(inferred, kFirstArm, kTrySize, kFirstCatch, 0);
+  Region(inferred, kSecondArm, kTrySize, kSecondCatch, 0);
+  const auto actual = InferRegions(inferred, profile);
+  if (effectful) {
+    const auto* failure = std::get_if<CatchRegionFailure>(&actual);
+    test::Check(failure && (failure->kind == CatchRegionError::kCrossingScopes ||
+                            failure->kind == CatchRegionError::kNormalEntry));
+    return;
+  }
+  auto recorded = inferred;
+  recorded.handlers[0].length = kCatchSize;
+  recorded.handlers[1].length = kCatchSize;
+  const auto expected = InferRegions(recorded, profile);
+  const auto* layout = std::get_if<ExceptionRegions>(&actual);
+  test::Check(layout && std::holds_alternative<ExceptionRegions>(expected));
+  Same(*layout, std::get<ExceptionRegions>(expected));
+}
 }  // namespace
 
 int main() {
@@ -192,6 +235,8 @@ int main() {
   test::Check(enclosing.regions[0].handler.begin.value == 2 && enclosing.regions[0].handler.end.value == 6);
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
     for (const bool written_extent : {false, true}) FirstDispatchedHandler(profile, written_extent);
+    for (const bool split : {false, true}) for (const bool effectful : {false, true})
+      OutlinedHandlerCopies(profile, split, effectful);
     for (const bool split : {false, true}) for (const bool written_extent : {false, true}) {
       NestedHandlerExit(profile, split, written_extent, false);
       NestedHandlerExit(profile, split, written_extent, true);
