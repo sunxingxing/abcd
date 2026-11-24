@@ -235,6 +235,72 @@ void CheckOperandCorrespondence() {
       layout, layout, signed_zero, {})).kind == Error::kValue);
 }
 
+ValueProgram FrameDecisions(std::uint32_t negations, std::uint32_t decisions, UnaryOperator test,
+                            ValueKinds parameter = ValueKinds::Language()) {
+  ValueProgram graph;
+  graph.values.push_back({EntryDefinition{ParameterEntry{0}}, parameter, {}});
+  ValueId condition{0};
+  const auto append = [&](ValueOperation operation, OperandRole role, std::optional<ValueId> result) {
+    const OpId op{static_cast<std::uint32_t>(graph.ops.size())};
+    graph.ops.push_back({std::move(operation), {0}, op.value, {static_cast<std::uint32_t>(graph.uses.size())},
+        1, result, LanguageEffect::kNone, LanguageEffect::kNone, ExceptionalCompletion::kImpossible, {op.value}});
+    Append(graph, {op, role, ReadPurpose::kOperand, condition});
+    return op;
+  };
+  for (std::uint32_t i = 0; i < negations; ++i) {
+    const ValueId result{i + 1};
+    const auto op = append(ValueUnary{UnaryOperator::kLogicalNot}, OperandRole::kInput, result);
+    graph.values.push_back({OpResult{op, {}}, ValueKinds::Boolean(), {}});
+    condition = result;
+  }
+  for (std::uint32_t i = 0; i < decisions; ++i) {
+    const auto branch = append(ValueBranch{test}, OperandRole::kCondition, {});
+    graph.phases.push_back({{i}, {branch.value}, ExceptionPhase::kCommit, branch});
+  }
+  return graph;
+}
+
+void CheckFrameDecisionCorrespondence() {
+  using U = UnaryOperator;
+  using Error = ValueOperandCorrespondenceError;
+  const ValueSourcePair parameters[]{{{0}, {0}}};
+  const auto check = [&](const ValueProgram& original, const ValueProgram& lowered, bool inverted) {
+    const auto identities = [](const ValueProgram& graph) {
+      std::vector<ValueId> result;
+      for (std::uint32_t i = 0; i < graph.values.size(); ++i) result.push_back({i});
+      return result;
+    };
+    const auto left = identities(original);
+    const auto right = identities(lowered);
+    std::vector<EnvironmentFrameRouteAnchor> route;
+    for (std::uint32_t i = 0; i < original.phases.size(); ++i) route.push_back({{i}, {i}, inverted});
+    return VerifyFrameRouteOperands({original, left}, {lowered, right}, route, parameters);
+  };
+  std::uint64_t work_at_201 = 0;
+  for (const auto count : {1U, 200U, 201U, 402U}) {
+    const auto original = FrameDecisions(count, count, U::kTrueOrNonzeroNumber);
+    const auto lowered = FrameDecisions(0, count, U::kToBoolean);
+    const bool inverted = count % 2 != 0;
+    const auto result = check(original, lowered, inverted);
+    Check(std::holds_alternative<std::uint64_t>(result));
+    const auto work = std::get<std::uint64_t>(result);
+    if (count == 201) work_at_201 = work;
+    if (count == 402) Check(work <= 3 * work_at_201);
+    Check(std::get<ValueOperandCorrespondenceFailure>(check(original, lowered, !inverted)).kind ==
+        Error::kValue);
+  }
+  const auto positive = FrameDecisions(0, 1, U::kTrueOrNonzeroNumber, ValueKinds::Boolean());
+  const auto negative = FrameDecisions(0, 1, U::kFalseOrZero, ValueKinds::Boolean());
+  Check(std::holds_alternative<std::uint64_t>(check(positive, negative, true)));
+  const auto unknown = FrameDecisions(0, 1, U::kFalseOrZero);
+  Check(std::get<ValueOperandCorrespondenceFailure>(check(positive, unknown, true)).kind == Error::kValue);
+  Check(std::holds_alternative<std::uint64_t>(check(negative, unknown, false)));
+  auto observable = FrameDecisions(1, 1, U::kTrueOrNonzeroNumber);
+  observable.ops.front().normal = LanguageEffect::kUserCode;
+  const auto plain = FrameDecisions(0, 1, U::kToBoolean);
+  Check(std::holds_alternative<ValueOperandCorrespondenceFailure>(check(observable, plain, true)));
+}
+
 ValueProgram ReplicatedCase(bool split, bool wrong_input) {
   ValueProgram graph;
   const WorkBlockId join{split ? 3U : 2U};
@@ -316,6 +382,7 @@ void CheckJoinOperandCorrespondence() {
 int main() {
   ReadOnlyIdentities();
   CheckOperandCorrespondence();
+  CheckFrameDecisionCorrespondence();
   CheckJoinOperandCorrespondence();
   TrivialPhiInsideVaryingCycle();
   constexpr std::array<std::uint32_t, 4> kSizes{1, 200, 201, 4096};

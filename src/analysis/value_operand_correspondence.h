@@ -57,7 +57,8 @@ VerifyValueOperandCorrespondence(const ValueOperandLayout& original, const Value
 // Consume an already paired route. Compare all operand roles at executed
 // observable events, including branch predicates at their Commit cuts. Pure
 // transport is checked through its consumers. The route owner still checks
-// operation/effect descriptors and resolves layout-dependent pool references.
+// non-branch operation/effect descriptors and resolves layout-dependent pool
+// references. Branch predicates also prove the polarity of the paired exits.
 [[nodiscard]] std::variant<std::uint64_t, ValueOperandCorrespondenceFailure>
 VerifyFrameRouteOperands(const ValueOperandLayout& original, const ValueOperandLayout& lowered,
     std::span<const EnvironmentFrameRouteAnchor>, std::span<const ValueSourcePair>, SemanticBudget = {},

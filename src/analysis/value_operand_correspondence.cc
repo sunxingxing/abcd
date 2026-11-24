@@ -308,6 +308,87 @@ const ValueOp* Event(const ValueOperandLayout& layout, ExceptionNodeId id) {
       std::holds_alternative<ValueJump>(op.operation))) return nullptr;
   return &op;
 }
+
+struct Decision {
+  ValueOperand input;
+  UnaryOperator test;
+  bool inverted = false;
+};
+
+class TruthInputs {
+ public:
+  TruthInputs(const ValueOperandLayout& layout, std::span<const ValueSourcePair> sources,
+      bool original, std::pmr::memory_resource* memory)
+      : layout_(layout), sources_(sources), original_(original), cached_(memory), path_(memory) {}
+
+  Decision Describe(UnaryOperator predicate, ValueOperand operand, auto step) {
+    using U = UnaryOperator;
+    operand = Normalize(layout_, operand);
+    if (predicate == U::kFalseOrZero || predicate == U::kTrueOrNonzeroNumber) {
+      // JEQZ/JNEZ use the VM's Boolean-or-number tests. They form a
+      // truthiness decision here only with a proved Boolean input.
+      const auto* id = std::get_if<ValueId>(&operand);
+      const auto* literal = std::get_if<SpecialValue>(&operand);
+      if (!(id && Definition(layout_, *id).domain.IsBoolean()) &&
+          !(literal && (*literal == SpecialValue::kTrue || *literal == SpecialValue::kFalse)))
+        return {operand, predicate};
+      predicate = predicate == U::kFalseOrZero ? U::kLogicalNot : U::kToBoolean;
+    }
+    if (predicate != U::kToBoolean && predicate != U::kLogicalNot) return {operand, predicate};
+    auto result = Resolve(operand, step);
+    result.inverted ^= predicate == U::kLogicalNot;
+    return result;
+  }
+
+ private:
+  Decision Resolve(ValueOperand operand, auto step) {
+    using U = UnaryOperator;
+    path_.clear();
+    Decision result{operand, U::kToBoolean};
+    while (const auto* value = std::get_if<ValueId>(&result.input)) {
+      step(1);
+      const auto* op = Producer(layout_, *value);
+      const auto* unary = op ? std::get_if<ValueUnary>(&op->operation) : nullptr;
+      if (!unary || !Pure(*op) || (unary->op != U::kLogicalNot && unary->op != U::kToBoolean)) break;
+      if (cached_.empty()) {
+        step(layout_.identities.size());
+        cached_.resize(layout_.identities.size());
+        for (const auto& source : sources_) {
+          step(1);
+          const auto input = Normalize(layout_, original_ ? source.original : source.lowered);
+          if (const auto* id = std::get_if<ValueId>(&input)) cached_[id->value].source = true;
+        }
+      }
+      const auto& row = cached_[value->value];
+      if (row.source) break;
+      if (const auto& saved = row.decision) {
+        result = *saved;
+        break;
+      }
+      if (path_.size() == cached_.size()) throw Error::kInput;
+      const auto uses = Operands(layout_, *op);
+      if (uses.size() != 1) throw Error::kInput;
+      path_.push_back({*value, unary->op == U::kLogicalNot});
+      result.input = Normalize(layout_, uses.front().operand);
+    }
+    // Compress common Boolean chains once, even when their results feed
+    // several decisions. Effectful producers remain ordinary SSA operands.
+    for (auto it = path_.rbegin(); it != path_.rend(); ++it) {
+      step(1);
+      result.inverted ^= it->inverted;
+      cached_[it->value.value].decision = result;
+    }
+    return result;
+  }
+
+  struct Link { ValueId value; bool inverted; };
+  struct Cached { std::optional<Decision> decision; bool source = false; };
+  const ValueOperandLayout& layout_;
+  std::span<const ValueSourcePair> sources_;
+  bool original_;
+  std::pmr::vector<Cached> cached_;
+  std::pmr::vector<Link> path_;
+};
 }  // namespace
 
 std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperandCorrespondence(
@@ -416,12 +497,15 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyFrameRouteO
     SemanticBudget budget, std::span<const ValueJoinPair> joins) {
   try {
     auto quota = budget.work;
-    const auto step = [&] {
-      if (!quota) throw Error::kWorkLimit;
-      --quota;
+    const auto step = [&](std::uint64_t count = 1) {
+      if (count > quota) throw Error::kWorkLimit;
+      quota -= count;
     };
+    if (original.identities.size() != original.graph.values.size() ||
+        lowered.identities.size() != lowered.graph.values.size()) throw Error::kInput;
     detail::IdfScratch memory(budget.bytes);
     std::pmr::vector<ValueOperandPair> operands(&memory);
+    TruthInputs left_truth(original, sources, true, &memory), right_truth(lowered, sources, false, &memory);
     for (const auto& anchor : anchors) {
       step();
       if (anchor.position == EnvironmentFrameRoutePosition::kExit) continue;
@@ -432,6 +516,24 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyFrameRouteO
       const auto a = Operands(original, *left);
       const auto b = Operands(lowered, *right);
       if (a.size() != b.size()) throw Error::kValue;
+      const auto* left_branch = std::get_if<ValueBranch>(&left->operation);
+      const auto* right_branch = std::get_if<ValueBranch>(&right->operation);
+      if (left_branch || right_branch) {
+        if (!left_branch || !right_branch || !Pure(*left) || !Pure(*right) || a.size() != 1 ||
+            a.front().role != OperandRole::kCondition || b.front().role != OperandRole::kCondition ||
+            a.front().purpose != b.front().purpose) throw Error::kValue;
+        const auto x = left_truth.Describe(left_branch->predicate, a.front().operand, step);
+        const auto y = right_truth.Describe(right_branch->predicate, b.front().operand, step);
+        if (x.test != y.test && left_branch->predicate == right_branch->predicate && !anchor.inverted_branch) {
+          // Phase-derived Boolean facts may be more precise on one side.
+          // Two identical VM tests also agree on equal unprojected inputs.
+          operands.push_back({a.front().operand, b.front().operand});
+          continue;
+        }
+        if (x.test != y.test || (x.inverted != y.inverted) != anchor.inverted_branch) throw Error::kValue;
+        operands.push_back({x.input, y.input});
+        continue;
+      }
       for (std::size_t n = 0; n < a.size(); ++n) {
         step();
         if (a[n].role != b[n].role || a[n].purpose != b[n].purpose) throw Error::kValue;

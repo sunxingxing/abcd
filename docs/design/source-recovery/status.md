@@ -20040,3 +20040,29 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   RSS 176,259,072 字节。证据位于 `build/review/vc-data-helper-ordered/`
   的 `close-slot-visibility.log`、`private-slot-alias-ctest.log` 和
   `6201-6500-slot-alias/manifest.json`。
+
+### 核对重排分支的极性和迭代体异常来边（2026-11-24，Codex）
+
+- 路线操作数校验同时核对条件语义和出口配对。沿 SSA 身份复用纯
+  ToBoolean 和逻辑非的输入，记录两侧条件的相对极性。只有具有布尔证据的
+  操作数才能把 JEQZ/JNEZ 当作布尔互补测试。普通 VM 谓词保留自己的语义。
+  显式对应的动态值继续作为证明边界。共享布尔转换链只解析一次，保留
+  getter、调用和转换事件的原有操作数、执行位置及异常义务。
+- 第 6,463 条方法 9099169 的两个内层循环都有独立的原始入口、迭代回边
+  和关闭边界。用实际 API 18 O0/O2 回编译核对一份实验稿，稿中连续
+  可选访问保持为一条链，带否定的条件选择调整了两臂顺序。第二个循环体
+  每版有 35 对路线锚点，覆盖 29 条派发到对应处理器的异常边。32 个中间
+  事件的操作数中，有 23 个通过定向条件校验，含按两条来边核对的字符串
+  拼接输入。剩余 9 个引用循环入口之前定义的合流值或 await 结果。第一个
+  循环仍有组合空值分支需要归一。调换 getter 所在分支的变体在两版均被拒绝。
+  实验稿与原稿的两个表达式通过 89 个 Node 差分场景，比较返回值、接收者、
+  getter 与类型转换顺序及异常类型，显式抛出的消息也纳入比较。
+- 之前的关闭路径仍通过每版 93 个条件操作数切点。定向 CTest 26/26，含
+  分支极性错误、未知值、分侧布尔证据、可观察转换及 200/201/402 的共享
+  SSA 输入。第 6,201–6,500 条正式复扫为 299 完整、1 部分，1,500 个
+  生成产物和清单记录逐字节一致，峰值 RSS 177,897,472 字节。
+  `filterVerifiableCredentials` 仍仅有实验稿，正式记录保持部分源码。
+  证据位于 `build/review/vc-data-helper-ordered/` 的
+  `canonical-condition-arrivals-O0.log`、`canonical-condition-arrivals-O2.log`、
+  `condition-behavior.log`、`branch-decision-ctest.log` 和
+  `6201-6500-branch-decisions-final/manifest.json`。
