@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间 2026-11-23。本页只记录当前事实、阻塞项和证据索引。
+更新时间 2026-11-24。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
@@ -19198,3 +19198,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `cnk-oracle.log`，以及
   `build/review/admisc-close-groups/prefix-checked-call/comparison.json`。
   整包和设备验收待完成。
+
+## 前向标签内的选值与共享迭代器关闭出口（2026-11-24，Codex）
+
+- 第 5,315 条 `FloatViewManager`（8108624）和第 5,372 条
+  `StartParamsRules`（8202481）完整输出。两条记录均用 Ark API 18
+  O0/O2 重编译通过。已验证的局部值区域允许前向标签内的条件实参使用
+  现有表达式证明，同时保留原接收者和异常边。多个经历同一原始退出、
+  恢复动作与复制程序一致的迭代器关闭转移共用一份关闭后写入。
+- Release 定向回归 37/37（39.44 秒）。扩展套件的 5 个失败和 1 个
+  依赖跳过均在重建的 `0354d1c7` 基线复现。新增真实 `FloatViewManager`
+  方法对照验证两条原关闭路径、耗尽与异常优先级，原基线在该 record
+  的源清单断言失败。局部布局回归验证多入口、三个嵌套退出、块拆分、
+  编号反转、外部进入分支以及 200/201 和几何规模。
+- 前 5,400 条为 5,390 完整、9 仅结构、1 拒绝，分段最大 RSS 为
+  241,303,552 字节。相对 `0354d1c7` 的完整记录中，7 份源码布局变化，
+  两种位置表逐字节一致。5 份变更的 mjs 通过语法检查，另 2 份 ArkTS
+  通过 API 18 O0/O2 重编译。设备和整包验收待完成。
+- 下一个拒绝是第 5,363 条 `AdSpaceBehaviorManager`（8198150）。
+  方法 8199421 的 PC 330 仍缺少关闭区域覆盖证明。关闭边界追踪定位到
+  `CloseOwnershipGap::kUserTry`。两个原有普通出口分别从 PC 370 到 387、
+  从 PC 457 到 468。四种带跨层 `continue` 的 O0/O2 探针拒绝在完成
+  端口入口。真实记录的追踪见 `build/review/ad-space-behavior-ordered/boundary.log`。
+- 证据位于 `build/review/float-view-ordered/` 的 `production-final/`、
+  `ordered-next/`、`final-ctest.log`、`production-ctest.log`、
+  `baseline-ctest.log`、`compatibility-comparison.json` 和
+  `scoped-close-variants.log`，以及
+  `build/review/admisc-close-groups/prefix-float-verified/comparison.json`。

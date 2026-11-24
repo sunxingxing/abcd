@@ -1,3 +1,4 @@
+#include "forward_value_regions.h"
 #include "object_rest_plan.h"
 #include "recovery_scratch.h"
 #include "numeric_update.h"
@@ -55,7 +56,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const ForOfEvaluationInput* for_of = nullptr,
     const DerivedNativeProtocol* derived = nullptr,
     PhasePrefixDomain phased_prefixes = PhasePrefixDomain::kPredicate,
-    PhaseSelectionPlacement selection_placement = PhaseSelectionPlacement::kExpression,
+    PhaseSelectionDomain selection_placement = PhaseSelectionPlacement::kExpression,
     ExceptionStageDomain staging = ExceptionStageDomain::kOriginal,
     std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
     bool postfix = false, bool* postfix_marked = nullptr,
@@ -114,7 +115,36 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.cell_coverage = cell_coverage;
     plan.flow = flow;
     plan.phase_prefix_domain = phased_prefixes;
-    plan.phase_selection_placement = selection_placement;
+    plan.phase_selection_placement = selection_placement.placement;
+    if (const auto* projection = selection_placement.projection;
+        projection && projection->skeleton.forward_regions) {
+      const auto& skeleton = projection->skeleton;
+      const auto local = LocalForwardValueRegions(*skeleton.forward_regions);
+      plan.phase_selection_placement = local.empty() ?
+          PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kValueRegions;
+      if (!local.empty()) {
+        const auto phase_block = [&](ControlId id) -> std::optional<analysis::WorkBlockId> {
+          if (id.value >= projection->units.size() ||
+              !std::holds_alternative<std::monostate>(skeleton.nodes[id.value].synthetic)) return {};
+          const auto* unit = std::get_if<PhaseControlUnit>(&projection->units[id.value]);
+          return unit ? std::optional{unit->block} : std::nullopt;
+        };
+        auto& placements = plan.phase_selection_controls;
+        admit(graph.blocks.size(), sizeof(placements[0]));
+        step(graph.blocks.size());
+        placements.resize(graph.blocks.size());
+        admit(placements.capacity() - placements.size(), sizeof(placements[0]));
+        for (const auto& region : local) for (const auto original : std::span(region.blocks).first(region.blocks.size() - 1)) {
+          step();
+          const ControlId id{original.value};
+          const auto block = phase_block(id);
+          const auto& node = skeleton.nodes[id.value];
+          if (!block || !node.arms) continue;
+          const auto join = node.next ? phase_block(*node.next) : std::nullopt;
+          if (!node.next || join) placements[block->value] = PhaseSelectionControl{join};
+        }
+      }
+    }
     plan.receiver_uses = receiver_uses;
     plan.exception_stage_domain = staging;
     plan.call_spread_contract = array_source.contract;
@@ -1149,6 +1179,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.assignment_consumers.capacity() *
             sizeof(std::optional<analysis::UseId>) +
         plan.phase_children.capacity() * sizeof(std::optional<analysis::OpId>) +
+        plan.phase_selection_controls.capacity() * sizeof(std::optional<PhaseSelectionControl>) +
         plan.normal_expressions.capacity() * sizeof(std::optional<analysis::UseId>) +
         plan.closed_expressions.capacity() *
             sizeof(std::optional<analysis::UseId>) +
@@ -1280,7 +1311,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     const ForOfEvaluationInput* for_of = nullptr,
     const DerivedNativeProtocol* derived = nullptr,
     PhasePrefixDomain phased_prefixes = PhasePrefixDomain::kPredicate,
-    PhaseSelectionPlacement selection_placement = PhaseSelectionPlacement::kExpression,
+    PhaseSelectionDomain selection_placement = PhaseSelectionPlacement::kExpression,
     ExceptionStageDomain staging = ExceptionStageDomain::kOriginal,
     std::uint64_t* spent = nullptr, bool* exact_cost = nullptr,
     std::span<const CellStorage> binding_demands = {},
@@ -1466,7 +1497,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     std::span<const DeferredCellInitialization> declarations,
     std::span<const MemberDefinitionSite> object_definitions,
     std::span<const analysis::OpId> receiver_guards,
-    PhaseSelectionPlacement selection_placement, EvaluationPlan::CellCoverage cell_coverage, ReceiverUses receiver_uses,
+    PhaseSelectionDomain selection_placement, EvaluationPlan::CellCoverage cell_coverage, ReceiverUses receiver_uses,
     const analysis::ExceptionRegions* exception_regions) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   auto remaining = budget;

@@ -923,7 +923,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     });
   };
 
-  struct Transfer { ControlId id; std::optional<LoopTransfer> resume; };
+  struct Transfer { ControlId id; std::optional<ForOfLoopResume> resume; };
   const auto close_transfer = [&](ControlId close, const ForOfEmissionClose& entry)
       -> std::optional<Transfer> {
     const auto transfer = entry.transfer ? entry.transfer : close_transfers.Find(view, close, entry);
@@ -951,13 +951,39 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     const auto* phase = std::get_if<PhaseControlUnit>(&control.units[destination->value]);
     if (!phase || entry.pending.target != CompletionTarget{graph.phases[phase->block.value].input})
       return {};
-    return Transfer{*transfer, jump};
+    return Transfer{*transfer, ForOfLoopResume{jump.kind, jump.loop}};
   };
-  struct Route { IteratorProtocolId protocol; ForOfTransferCopies copies; };
+  struct Route {
+    IteratorProtocolId protocol;
+    ForOfTransferCopies copies;
+    std::uint32_t parent, first, count = 1;
+  };
   std::pmr::vector<Route> routes(&quota.memory);
+  const auto root = [&](std::uint32_t id) {
+    while (routes[id].parent != id) {
+      quota.Step();
+      routes[id].parent = routes[routes[id].parent].parent;
+      id = routes[id].parent;
+    }
+    return id;
+  };
+  const auto merge = [&](std::uint32_t a, std::uint32_t b) {
+    a = root(a);
+    b = root(b);
+    if (a == b) return a;
+    const auto& left = routes[routes[a].first];
+    const auto& right = routes[routes[b].first];
+    quota.Require(left.protocol == right.protocol && left.copies.resume == right.copies.resume &&
+        equivalent(left.copies.edge, right.copies.edge));
+    if (routes[a].count < routes[b].count) std::swap(a, b);
+    routes[b].parent = a;
+    routes[a].count += routes[b].count;
+    routes[a].first = std::min(routes[a].first, routes[b].first);
+    return a;
+  };
   std::pmr::vector<EdgeId> outcomes(&quota.memory);
   std::pmr::vector<std::uint8_t> empty_transfers(result.transfers.size(), 0, &quota.memory);
-  std::pmr::vector<std::optional<EdgeId>> represented(graph.edges.size(), {}, &quota.memory);
+  std::pmr::vector<std::optional<std::uint32_t>> represented(graph.edges.size(), {}, &quota.memory);
   for (std::uint32_t c = 0; c < view.closes.size(); ++c) {
     quota.Step();
     const auto& close = view.closes[c];
@@ -991,33 +1017,49 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     }
     quota.Require(modeled && transfer && !empty_transfers[transfer->id.value]);
     auto& index = result.transfers[transfer->id.value];
+    // Each transfer keeps its original jump. Overlapping certified outcomes
+    // share one route only when their copies and post-close resume agree.
+    // Merge equivalence classes before choosing the single physical owner.
+    for (const auto edge : outcomes) {
+      quota.Step();
+      if (const auto existing = represented[edge.value])
+        index = index ? merge(*index, *existing) : root(*existing);
+    }
     if (index) {
-      quota.Require(routes[*index].protocol == close->protocol);
-      representative = routes[*index].copies.edge;
+      const auto& route = routes[routes[root(*index)].first];
+      quota.Require(route.protocol == close->protocol && route.copies.resume == transfer->resume);
+      representative = route.copies.edge;
+    } else {
+      index = static_cast<std::uint32_t>(routes.size());
+      routes.push_back({close->protocol, {*representative, transfer->resume}, *index, *index});
     }
     const auto input = bundles[representative->value]->expression_input;
     quota.Require(!input || !AssignmentProducer(evaluation, *input));
     for (const auto edge : outcomes) {
       quota.Step();
-      auto& previous = represented[edge.value];
-      if (previous) {
-        quota.Require(previous == representative);
-        continue;
-      }
+      auto& owner = represented[edge.value];
+      if (owner) continue; // Its route was merged above.
       quota.Require(equivalent(*representative, edge));
-      previous = representative;
-      auto& placement = result.edges[edge.value];
-      const auto expected = edge == *representative ? ForOfCopyPlacement::kAfterClose :
-          ForOfCopyPlacement::kEquivalentExit;
-      quota.Require(placement == ForOfCopyPlacement::kOriginal || placement == expected);
-      placement = expected;
+      owner = *index;
     }
-    if (index) continue;
-    index = static_cast<std::uint32_t>(routes.size());
-    routes.push_back({close->protocol, {transfer->id, *representative, transfer->resume}});
-    ++result.offsets[close->protocol.value + 1];
   }
-  quota.Array(result.routes, routes.size());
+  for (std::size_t i = 0; i < represented.size(); ++i) {
+    quota.Step();
+    if (const auto owner = represented[i]) {
+      auto& placement = result.edges[i];
+      const auto edge = routes[routes[root(*owner)].first].copies.edge;
+      quota.Require(placement == ForOfCopyPlacement::kOriginal);
+      placement = i == edge.value ? ForOfCopyPlacement::kAfterClose : ForOfCopyPlacement::kEquivalentExit;
+    }
+  }
+  std::size_t count = 0;
+  for (std::uint32_t r = 0; r < routes.size(); ++r) {
+    quota.Step();
+    if (routes[root(r)].first != r) continue;
+    ++result.offsets[routes[r].protocol.value + 1];
+    ++count;
+  }
+  quota.Array(result.routes, count);
   for (std::size_t i = 1; i < result.offsets.size(); ++i) {
     quota.Step(); result.offsets[i] += result.offsets[i - 1];
   }
@@ -1025,12 +1067,17 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
   std::pmr::vector<std::uint32_t> ordered(routes.size(), 0, &quota.memory);
   for (std::uint32_t r = 0; r < routes.size(); ++r) {
     quota.Step();
+    const auto owner = root(r);
+    if (routes[owner].first != r) continue;
     const auto& route = routes[r];
     const auto index = next[route.protocol.value]++;
     result.routes[index] = route.copies;
-    ordered[r] = index;
+    ordered[owner] = index;
   }
-  for (auto& index : result.transfers) { quota.Step(); if (index) index = ordered[*index]; }
+  for (auto& index : result.transfers) {
+    quota.Step();
+    if (index) index = ordered[root(*index)];
+  }
 }
 // A native loop has a source position before acquisition and one at each
 // ordinary incoming edge of the next iteration. A carried phi can supply

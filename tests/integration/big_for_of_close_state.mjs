@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const entities = [8068514, 8073008];
+const entities = [8068514, 8073008, 8108624];
 const sampleSha256 = 'd22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242';
 
 function recoverRecords(engine, sample) {
@@ -35,7 +35,7 @@ function extractMethod(source, indent, signature) {
   return source.slice(head, tail + end.length);
 }
 
-const [source, integrator] = recoverRecords(process.argv[2], process.argv[3]);
+const [source, integrator, float] = recoverRecords(process.argv[2], process.argv[3]);
 const method = extractMethod(source, '    ', 'static downgradeLottieToPic');
 const actual = new Function('_qf_a5244', 'StringUtil', 'AdConstant', 'AdLogUtil', 'ObjectPrinter',
   `return (class { ${method} }).downgradeLottieToPic;`);
@@ -300,3 +300,80 @@ for (const close of ['missing', 'nullish', 'call']) {
   assert.deepEqual(events, ['next absent', 'get absent', 'parse absent', 'has absent', 'next broken',
     'get broken', 'parse broken', 'error', 'next good', 'get good', 'parse good', 'has good', 'match true', ...suffix]);
 }
+
+// The original matched-key paths both close the inner iterator before the
+// outer iterator advances. Preserve the result on the path that skips the
+// member call, and propagate the original abrupt completion through close.
+const floatMethod = extractMethod(float, '    ', 'showOrHideFloatViewByTabId');
+const floatView = new Function('_qf_1b7d3', 'StringUtil', 'AdDBCacheSingleton',
+  `return (class { ${floatMethod} }).prototype.showOrHideFloatViewByTabId;`);
+const compareError = Error('compare');
+const closeError = Error('close');
+
+function floatTrace(rows, expectedEvents, expectedResult, expectedError) {
+  const events = [];
+  let row = 0;
+  const receiver = {
+    showingFloatViews: {entries() { return {next() {
+      const index = row++;
+      const input = rows[index];
+      events.push(`outer ${index}`);
+      if (!input) return {done: true};
+      const keys = {[Symbol.iterator]() {
+        events.push(`iterator ${index}`);
+        let pos = 0;
+        return {
+          next() { events.push(`next ${index} ${pos}`); return {
+            done: pos >= input.keys.length, value: input.keys[pos++],
+          }; },
+          get return() {
+            events.push(`lookup ${index}`);
+            if (input.close === 'lookup') throw closeError;
+            return () => {
+              events.push(`close ${index}`);
+              if (input.close === 'call') throw closeError;
+              return {};
+            };
+          },
+        };
+      }};
+      const info = {index, spaceInfo: {harmonyOsViewId: {
+        indexOf(split) { assert.equal(split, '|'); return 1; },
+        split(split) {
+          assert.equal(split, '|');
+          return ['prefix', {split(separator) { assert.equal(separator, ','); return keys; }}];
+        },
+      }}};
+      return {done: false, value: [index, info]};
+    }}; }},
+    showOrHideFloatViewWithInfo(first, second, info, visible) {
+      assert.equal(this, receiver);
+      assert.deepEqual([first, second, visible], [1, 2, true]);
+      events.push(`apply ${info.index}`);
+      return rows[info.index].result;
+    },
+  };
+  const text = {
+    isEmpty: value => value == null || value === '',
+    equals(wanted, key) {
+      if (key === 'throw') throw compareError;
+      return wanted === key;
+    },
+  };
+  const run = () => floatView(null, text, {SPLIT: '|'}).call(receiver, 1, 2, 'target', true);
+  if (expectedError) assert.throws(run, error => error === expectedError);
+  else assert.equal(run(), expectedResult);
+  assert.deepEqual(events, expectedEvents);
+}
+floatTrace([{keys: ['none']}, {keys: ['target'], result: false}, {keys: ['*'], result: true}],
+  ['outer 0', 'iterator 0', 'next 0 0', 'next 0 1',
+    'outer 1', 'iterator 1', 'next 1 0', 'apply 1', 'lookup 1', 'close 1',
+    'outer 2', 'iterator 2', 'next 2 0', 'lookup 2', 'close 2', 'outer 3'], false);
+floatTrace([{keys: ['target'], result: true}, {keys: ['*'], result: 'updated'}],
+  ['outer 0', 'iterator 0', 'next 0 0', 'apply 0', 'lookup 0', 'close 0',
+    'outer 1', 'iterator 1', 'next 1 0', 'apply 1', 'lookup 1', 'close 1', 'outer 2'], 'updated');
+floatTrace([{keys: ['target'], result: false}, {keys: ['*'], close: 'lookup'}],
+  ['outer 0', 'iterator 0', 'next 0 0', 'apply 0', 'lookup 0', 'close 0',
+    'outer 1', 'iterator 1', 'next 1 0', 'lookup 1'], undefined, closeError);
+floatTrace([{keys: ['throw'], close: 'call'}],
+  ['outer 0', 'iterator 0', 'next 0 0', 'lookup 0', 'close 0'], undefined, compareError);

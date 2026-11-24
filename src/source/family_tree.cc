@@ -620,7 +620,7 @@ class FamilyTrees {
                                           for_of ? &*for_of : nullptr,
                                           phase->SelfOrder(),
                                           phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
-                                          control.forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression,
+                                          phase->Phases().ExceptionControlPlan(),
                                           cell_coverage, phase->Phases().InvocationReceiverUses(), &phase->Phases().ExceptionLayout())
               : BuildEvaluationPlan(
                     graph, left_,
@@ -739,7 +739,7 @@ class FamilyTrees {
                   i == 0 && !family.root_capture ? IncomingCells::kReject : IncomingCells::kConditional,
                   body_functions,module_evaluations,demands,{},phase->Locals().writes,array_source,guarded,
                   for_of ? &*for_of : nullptr, nullptr, {}, deferred[i], {}, guards,
-                  phase->Phases().Control().forward_regions ? PhaseSelectionPlacement::kStatements : PhaseSelectionPlacement::kExpression,
+                  phase->Phases().ExceptionControlPlan(),
                   EvaluationPlan::CellCoverage::kAccesses, phase->Phases().InvocationReceiverUses(), &phase->Phases().ExceptionLayout());
               auto replacement = Take<EvaluationPlan, EvaluationFailure>(std::move(rebuilt));
               Account(replacement);

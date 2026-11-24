@@ -261,8 +261,13 @@ class OperandSelections {
     const auto& at = graph_.ops[read->op.value];
     return ValueAvailableAt(graph_, Availability(), region.merged, at.block, at.order);
   }
+  bool ControlOwns(const SelectionRegion& region) const {
+    if (plan_.phase_selection_placement != PhaseSelectionPlacement::kValueRegions) return true;
+    const auto& control = plan_.phase_selection_controls[region.header.value];
+    return control && (control->join == region.join || (region.parent && !control->join));
+  }
   std::optional<OperandSelection> Operand(const SelectionRegion& region, std::size_t index) {
-    if (region.parent || !region.complete_phi) return {};
+    if (region.parent || !region.complete_phi || !ControlOwns(region)) return {};
     const auto& users = uses_[region.merged.value];
     if (!users.first) return {};
     auto input = *users.first;
@@ -995,6 +1000,7 @@ class OperandSelections {
   }
   std::optional<PhaseSelectionOperand> Child(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer) {
     Require(region.parent.has_value());
+    if (placement == Placement::kConsumer && !ControlOwns(region)) return {};
     const auto count = PredicatePrefix(region, execution, placement);
     if (!count || !ArmScope(region, execution, placement)) return {};
     PhaseSelectionOperand result{PhaseSelectionArm{*region.parent}, region.branch, region.merged, {}, {}, execution};
@@ -1742,8 +1748,9 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
   return true;
 }
 void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
-  Require(plan.phase_selection_placement == PhaseSelectionPlacement::kExpression ||
-      (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements && plan.phase_selections.empty()));
+  Require(plan.phase_selection_placement != PhaseSelectionPlacement::kStatements || plan.phase_selections.empty());
+  Require(plan.phase_selection_placement == PhaseSelectionPlacement::kValueRegions ?
+      plan.phase_selection_controls.size() == graph.blocks.size() : plan.phase_selection_controls.empty());
   Require(plan.logical_values.empty() || plan.logical_values.size() == graph.values.size());
   {
     std::vector<ValueId> saved;
