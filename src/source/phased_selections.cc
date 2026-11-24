@@ -733,7 +733,7 @@ std::size_t SelectionRegionsBytes(const std::vector<SelectionRegion>& regions, T
   auto retained = VectorBytes(regions);
   for (const auto& region : regions) {
     budget.Step();
-    retained += VectorBytes(region.conditions) + VectorBytes(region.condition_blocks) +
+    retained += VectorBytes(region.conditions) + VectorBytes(region.condition_blocks) + VectorBytes(region.pending_references) +
         VectorBytes(region.prefix_regions) + VectorBytes(region.arm_prefixes) + VectorBytes(region.condition_phases) +
         VectorBytes(region.original_condition_prefixes) + VectorBytes(region.tests) + VectorBytes(region.constructions);
     if (region.original_prefix) retained += VectorBytes(*region.original_prefix);

@@ -54,10 +54,14 @@ struct ConstructionSelection {
 // kArrayCursor is a non-observable cursor/length step discharged by the
 // current ArrayInitializationPlan, never a general-purpose pure elision.
 enum class EvaluationFlow : std::uint8_t { kNormal, kPhased };
+enum class LogicalObservations : std::uint8_t { kOrdinary, kJoint };
 struct OpEvaluation {
   EvaluationKind kind = EvaluationKind::kRemoved;
   std::optional<analysis::UseId> consumer;
   std::optional<TemporaryReason> temporary;
+  // A selected phi can use either the ordinary consumer proof or the
+  // joint test/keep census. Replay must check the proof actually used.
+  LogicalObservations logical_observations = LogicalObservations::kOrdinary;
   bool operator==(const OpEvaluation&) const = default;
 };
 // Ordered roots whose values are discarded before an exact eager argument.
@@ -309,9 +313,6 @@ struct EvaluationPlan {
   // member argument together with a verified native literal.
   std::vector<std::optional<analysis::UseId>> linear_reference_operands;
   std::vector<JointSelectionUse> joint_selection_uses;
-  // Joint uses sealed by a local evaluation domain rather than a call route.
-  // Sorted original phi identities; verification must reconstruct that domain.
-  std::vector<analysis::ValueId> local_joint_values;
   // Ascending selection phis saved by their first test (`($v = a || b)?.c`).
   // The owning route (joint uses, or phased selection operands) re-proves it.
   std::vector<analysis::ValueId> saved_selections;

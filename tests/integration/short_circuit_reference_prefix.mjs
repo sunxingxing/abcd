@@ -15,6 +15,13 @@ const cases = [
   {name: 'and', predicate: tests.join(' && ')},
   {name: 'computed', predicate: tests.slice(0, 2).join(' || '), callee: 'widget[input.key]'},
   {name: 'closure', predicate: tests.slice(0, 3).join(' || '), deferred: true},
+  {name: 'right-call', predicate: 'input.leading && input.accept(input.read()?.a ?? 0)'},
+  {name: 'right-call-two-inputs', predicate: 'input.leading && input.accept(input.read()?.a ?? 0, input.read()?.b ?? 0)'},
+  {name: 'right-computed-call', predicate: 'input.leading && input[input.innerKey](input.read()?.a ?? 0, input.read()?.b ?? 0)'},
+  {name: 'right-call-closure', predicate: 'input.leading && input.accept(input.read()?.a ?? 0, input.read()?.b ?? 0)', deferred: true},
+  {name: 'right-call-three-levels', predicate: `input.leading && input.accept(
+    input.ready && input.accept(input.read()?.a ?? 0, input.read()?.b ?? 0) ? input.yes : input.no,
+    input.read()?.c ?? 0)`},
 ];
 
 function observe(run, values, fault, deferred) {
@@ -41,6 +48,7 @@ function observe(run, values, fault, deferred) {
       const value = values[index++];
       step(`read ${index}`);
       if (fault === 'replace') Object.defineProperty(widget, 'render', {value() { step('replacement'); }});
+      if (fault === 'replace inner') Object.defineProperty(input, 'accept', {value() { step('inner replacement'); }});
       if (value === null || value === undefined) return value;
       const source = {};
       for (const key of ['a', 'b', 'c', 'd']) Object.defineProperty(source, key, {get() {
@@ -50,7 +58,17 @@ function observe(run, values, fault, deferred) {
       }});
       return source;
     },
-    get leading() { step('leading'); return values[0] === 0; },
+    get leading() { step('leading'); return values[4] ?? (values[0] === 0); },
+    get ready() { step('ready'); return values[1] !== 1; },
+    get accept() {
+      step('inner callee');
+      return function (left, right) {
+        assert.equal(this, input);
+        step('inner call');
+        return left <= 0 && (right === undefined || right <= 0);
+      };
+    },
+    get innerKey() { step('inner key'); return 'accept'; },
     get key() { step('key'); return 'render'; },
     get yes() { step('yes'); return 'selected'; },
     get no() { step('no'); return 'fallback'; },
@@ -98,9 +116,11 @@ try {
         assert.deepEqual(contextual.method_positions, positions.filter(span => span.method === target));
       }
       for (const values of [[1, 1, 1, 1], [0, 0, 0, 0], [null, undefined, 1, 0],
-        [1, 1, 1, 0], [1, 0, 1, 0], ['undefined property', 1, 1, 1]])
-        for (const fault of [undefined, 'callee', 'noncallable', 'leading', 'key', 'read 2',
-          'get b', 'coerce b', 'coerce d', 'replace', 'yes', 'no', 'tail', 'call'])
+        [1, 1, 1, 0], [1, 0, 1, 0], [0, 1, 1, 1], ['undefined property', 1, 1, 1],
+        [null, undefined, 1, 0, true], ['undefined property', 0, 1, 0, true]])
+        for (const fault of [undefined, 'callee', 'noncallable', 'leading', 'key', 'read 1', 'read 2',
+          'get a', 'get b', 'coerce a', 'coerce b', 'coerce d', 'replace', 'replace inner', 'yes', 'no',
+          'tail', 'call', 'ready', 'inner key', 'inner callee', 'inner call'])
           assert.deepEqual(observe(run, values, fault, deferred), observe(original, values, fault, deferred),
             `${label} ${values} ${fault}`);
     }

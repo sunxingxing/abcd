@@ -577,6 +577,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       step();
       const auto& op = graph.ops[i];
       witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kPlan);
+      const auto& published = plan.operations[i];
+      Require(published.logical_observations == LogicalObservations::kOrdinary ||
+          (published.logical_observations == LogicalObservations::kJoint && flow == EvaluationFlow::kNormal &&
+           !plan.logical_values.empty() && published.kind == EvaluationKind::kLogicalValue), Error::kOwnership);
       const auto placement = BeforeLogicalFusion(graph, plan, i);
       const bool repeated = plan.literals && i < plan.literals->repeated_immediates.size() &&
           plan.literals->repeated_immediates[i];

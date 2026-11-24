@@ -212,13 +212,14 @@ void JointConstructions() {
   for(bool condition:{false,true})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}) {
     const auto graph=Graph(1,copies,split,shift,Barrier::kNone,false,true,condition);
     const auto plan=Plan(graph,1);
-    test::Check(plan.local_joint_values.size()==1 && plan.construction_selections.size()==1);
+    test::Check(plan.joint_selection_uses.size()==1 && plan.construction_selections.size()==1);
+    test::Check(std::holds_alternative<JointLocalOwner>(plan.joint_selection_uses.front().owner));
     test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget)));
-    auto missing=plan;missing.local_joint_values.clear();
+    auto missing=plan;missing.joint_selection_uses.front().owner=JointLiteralOwner{OpId{UINT32_MAX}};
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
     missing=plan;missing.joint_selection_uses.clear();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
-    const auto value=plan.local_joint_values.front();
+    const auto value=plan.joint_selection_uses.front().value;
     missing=plan;missing.operations[missing.logical_values[value.value]->value]={EvaluationKind::kRoot,{},{}};
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,missing,kBudget)));
   }
@@ -226,7 +227,10 @@ void JointConstructions() {
   for(unsigned count:{200,201,400,800}) {
     const auto graph=Graph(count,false,true,0,Barrier::kNone,false,true,true);
     const auto plan=Plan(graph,count);
-    test::Check(plan.local_joint_values.size()==count && plan.construction_selections.size()==count);
+    test::Check(plan.joint_selection_uses.size()==count && plan.construction_selections.size()==count);
+    test::Check(std::ranges::all_of(plan.joint_selection_uses, [](const auto& proof) {
+      return std::holds_alternative<JointLocalOwner>(proof.owner);
+    }));
     test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget)));
     if(previous)test::Check(plan.work<previous*3);previous=plan.work;
     std::cout<<"joint constructions "<<count<<" work="<<plan.work<<'\n';

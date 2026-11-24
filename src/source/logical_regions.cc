@@ -78,10 +78,13 @@ bool SelectionContinuation(const ControlPlan& control, const ControlNode& node) 
       (control.forward_regions && control.forward_regions->value_regions &&
        std::holds_alternative<RegionControl>(node.synthetic));
 }
+bool DiscoversCandidates(ConstructionArmDiscovery mode) {
+  return mode == ConstructionArmDiscovery::kCandidates || mode == ConstructionArmDiscovery::kPendingReferences;
+}
 bool SelectionPrefixAvailable(const EvaluationPlan& plan, OpId branch, ConstructionArmDiscovery mode) {
   // Discovery can propose an expression prefix. Published coverage must
   // still leave a statement-owned selection in its original control region.
-  return mode == ConstructionArmDiscovery::kCandidates ||
+  return DiscoversCandidates(mode) ||
       plan.operations[branch.value].kind == EvaluationKind::kLogicalValue;
 }
 bool OwnedGuard(const ValueProgram& graph, const EvaluationPlan& evaluation,
@@ -313,6 +316,35 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   const auto predicate_roots = IndexSelectionRoots(graph, evaluation, budget);
   const auto candidate_roots = IndexSelectionRoots(graph, evaluation, budget,
       PredicateCopies::kRetained, SelectionRoots::kCandidateExpression, modules.peers);
+  struct CalleeOwners { std::optional<OpId> call; bool multiple = false; };
+  std::vector<CalleeOwners> callee_owners;
+  std::vector<OpId> pending_references;
+  if (construction_mode == ConstructionArmDiscovery::kPendingReferences) {
+    budget.Array(callee_owners, graph.ops.size());
+    budget.Array(pending_references, graph.ops.size());
+    pending_references.clear();
+    for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+      budget.Step(); const OpId call{i};
+      const auto read = MemberProperty(graph, evaluation, call);
+      if (!read) continue;
+      auto& owner = callee_owners[read->value];
+      if (owner.call) owner.multiple = true;
+      else owner.call = call;
+    }
+  }
+  const auto pending_callee = [&](OpId id) {
+    if (callee_owners.empty()) return false;
+    const auto& placement = evaluation.operations[id.value];
+    if (placement.kind != EvaluationKind::kRoot ||
+        placement.temporary != TemporaryReason::kCrossRegionValue) return false;
+    const auto& owner = callee_owners[id.value];
+    // Discover the containing decision while its nested Reference is open.
+    // Published discovery still requires the exact callee to be inline.
+    if (!owner.call || owner.multiple) return false;
+    RequireTree(pending_references.size() < pending_references.capacity(), TreeStructureError::kOwnership);
+    pending_references.push_back(*owner.call);
+    return true;
+  };
   // The sole branch consumer owns the selected value regardless of whether
   // the condition is a statement or an enclosing expression's predicate.
   // Regional-prefix and consumer proofs retain the original effect order;
@@ -718,6 +750,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (!BooleanEvaluation(graph, graph.uses[op.first_use.value].operand)) continue;
     const auto* unary = std::get_if<ValueUnary>(&graph.ops[producer->op.value].operation);
     std::size_t condition_count = 0, condition_block_count = 0, prefix_count = 0;
+    pending_references.clear();
     const auto* tail = &node;
     bool shared_taken = node.arms->taken.has_value();
     bool decision_closed = true;
@@ -750,7 +783,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
               const auto kind = evaluation.operations[id].kind;
               if (kind != EvaluationKind::kInline && kind != EvaluationKind::kPredicateSnapshot &&
                   kind != EvaluationKind::kAlias && kind != EvaluationKind::kElidedPure &&
-                  !OwnedGuard(graph, evaluation, modules, id)) decision_closed = false;
+                  !OwnedGuard(graph, evaluation, modules, id) && !pending_callee(OpId{id})) decision_closed = false;
             }
             if (!decision_closed) break;
             prefix_regions[prefix_count++] = next; prefix_value = prefix.merged;
@@ -764,7 +797,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
                 std::holds_alternative<ValueJump>(operation.operation)) continue;
             const auto kind = evaluation.operations[id].kind;
             if (kind != EvaluationKind::kInline && kind != EvaluationKind::kAlias &&
-                kind != EvaluationKind::kElidedPure && !OwnedGuard(graph, evaluation, modules, id)) decision_closed = false;
+                kind != EvaluationKind::kElidedPure && !OwnedGuard(graph, evaluation, modules, id) &&
+                !pending_callee(OpId{id})) decision_closed = false;
           }
           if (!decision_closed) break;
           condition_blocks[condition_block_count++] = next;
@@ -794,7 +828,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           if (input && input->entry == entry) expected = input->input;
       if (!expected) {
         auto ordinary = path(at, entry);
-        if (ordinary || construction_mode != ConstructionArmDiscovery::kCandidates) return ordinary;
+        if (ordinary || !DiscoversCandidates(construction_mode)) return ordinary;
       }
       const auto candidate = construction(at, entry);
       if (expected)
@@ -983,9 +1017,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       budget.Array(region.conditions, condition_count);
       budget.Array(region.condition_blocks, condition_block_count);
       budget.Array(region.prefix_regions, prefix_count);
+      budget.Array(region.pending_references, pending_references.size());
       std::copy_n(conditions.begin(), condition_count, region.conditions.begin());
       std::copy_n(condition_blocks.begin(), condition_block_count, region.condition_blocks.begin());
       std::copy_n(prefix_regions.begin(), prefix_count, region.prefix_regions.begin());
+      std::ranges::copy(pending_references, region.pending_references.begin());
       for (const auto prefix : region.prefix_regions) {
         budget.Step(); result[*selected[prefix.value]].prefix_parent = branch_id;
       }
