@@ -131,6 +131,7 @@ struct OmittedClassMember {
   std::optional<std::chrono::milliseconds> elapsed;
   std::vector<FrameCloseArrival> frame_close_arrivals;
   std::optional<std::size_t> frame_binding_candidates;
+  bool frame_capture_ancestry_required = false;
 };
 struct PrintedSource {
   SourceText text;

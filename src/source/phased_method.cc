@@ -330,7 +330,7 @@ std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
   // ExceptionBindingView shares the imported graph's phase coordinates. Its
   // chosen declarations cannot certify the physical slot selected on a close
   // failure. The exact frame graph and its slot facts stay with framed_values.
-  constexpr auto kVisitsPerPhase = 5 + 2 * std::numeric_limits<std::uint32_t>::digits;
+  constexpr auto kVisitsPerPhase = 10 + 2 * (std::numeric_limits<std::uint32_t>::digits + kMaxNormalSuccessors);
   if (framed.flow.nodes.size() > quota.Remaining().work / kVisitsPerPhase)
     return {};
   auto built = ExceptionBindingView::Build(framed.flow, *framed.frames, alternatives,

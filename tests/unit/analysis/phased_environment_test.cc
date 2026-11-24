@@ -314,6 +314,7 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
     const auto bind = [&](auto arrivals) { return ExceptionBindingView::Build(flow, frames, arrivals); };
     const auto selected = bind(std::span(alternatives).last(1));
     const auto& source_bindings = std::get<ExceptionBindingView>(selected);
+    test::Check(source_bindings.CaptureAncestry() == EnvironmentCaptureAncestry::kPreserveChain);
     test::Check(source_bindings.Before()[handler.value] == EnvironmentRef{EnvironmentId{1}});
     test::Check(source_bindings.Bindings().size() == 2 && source_bindings.Allocations().size() == 2);
     for (const auto& binding : source_bindings.Bindings()) {
@@ -322,7 +323,9 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
       test::Check(site.phase == ExceptionPhase::kBefore && site.input.value == binding.instruction);
     }
     const auto other = bind(std::span(alternatives).first(1));
-    test::Check(std::get<ExceptionBindingView>(other).Bindings()[0].binding.environment ==
+    const auto& other_bindings = std::get<ExceptionBindingView>(other);
+    test::Check(other_bindings.CaptureAncestry() == EnvironmentCaptureAncestry::kPreserveChain);
+    test::Check(other_bindings.Bindings()[0].binding.environment ==
         EnvironmentRef{CapturedDepth{0}});
     test::Check(std::get<EnvironmentFlowFailure>(bind(alternatives)).kind == EnvironmentFlowError::kInvalidGraph);
     auto duplicate = alternatives;
@@ -645,6 +648,73 @@ void CheckManyBindingArrivals(std::uint32_t count) {
   alternatives.pop_back();
   test::Check(std::get<EnvironmentFlowFailure>(ExceptionBindingView::Build(
       flow, frames, alternatives)).kind == EnvironmentFlowError::kAmbiguousJoin);
+}
+
+void CheckCaptureRouteCycle(std::size_t padding, int delta) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr std::uint8_t kArgument = 3;
+  const auto nop = byte(Op::kNOP);
+  const auto push = byte(Op::kNEWLEXENV_IMM8);
+  const auto pop = byte(Op::kPOPLEXENV);
+  std::vector<std::uint8_t> bytes{byte(Op::kLDA_V8), kArgument, byte(Op::kJEQZ_IMM8), 7,
+      delta < 0 ? nop : push, delta < 0 ? nop : std::uint8_t{1},
+      delta > 0 ? nop : pop, byte(Op::kJMP_IMM8), static_cast<std::uint8_t>(-7)};
+  bytes.insert(bytes.end(), padding, nop);
+  const auto read_pc = bytes.size();
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURN)});
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
+  const auto phase = std::ranges::find_if(flow.nodes, [&](const auto& node) {
+    return node.phase == ExceptionPhase::kBefore && flow.instructions[node.instruction.value].pc.value == read_pc;
+  });
+  test::Check(phase != flow.nodes.end());
+  const BoundLexicalSite bindings[]{{static_cast<std::uint32_t>(phase - flow.nodes.begin()),
+                                    {CapturedDepth{}, {0}}}};
+  const auto checked = AnalyzeEnvironmentCaptureRoutes(flow, bindings);
+  const auto& proof = std::get<EnvironmentCaptureRoutes>(checked);
+  test::Check(proof.ancestry == (delta == 0 ? EnvironmentCaptureAncestry::kRebaseCells
+                                         : EnvironmentCaptureAncestry::kPreserveChain));
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentCaptureRoutes(flow, bindings,
+      {SemanticBudget{}.bytes, proof.work - 1})) == EnvironmentFrameError::kWorkLimit);
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentCaptureRoutes(flow, bindings, {0})) ==
+      EnvironmentFrameError::kResourceLimit);
+}
+
+void CheckCapturePastEntry() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto body = test::Body({byte(Op::kPOPLEXENV), byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURN)});
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto phase = std::ranges::find_if(flow.nodes, [&](const auto& node) {
+    return node.phase == ExceptionPhase::kBefore && flow.instructions[node.instruction.value].pc.value == 1;
+  });
+  test::Check(phase != flow.nodes.end());
+  BoundLexicalSite binding{static_cast<std::uint32_t>(phase - flow.nodes.begin()), {CapturedDepth{1}, {0}}};
+  const auto check = [&] {
+    return std::get<EnvironmentCaptureRoutes>(AnalyzeEnvironmentCaptureRoutes(flow, std::span(&binding, 1))).ancestry;
+  };
+  test::Check(check() == EnvironmentCaptureAncestry::kRebaseCells);
+  binding.binding.environment = CapturedDepth{0};
+  test::Check(check() == EnvironmentCaptureAncestry::kPreserveChain);
+}
+
+void CheckCaptureAfterReplacingEntry() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto body = test::Body({byte(Op::kPOPLEXENV), byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kLDLEXVAR_IMM4_IMM4), 1, byte(Op::kRETURN)});
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto observations = frames.Observations();
+  test::Check(observations.size() == 2);
+  BoundLexicalSite bindings[]{{observations[0].phase.value, {EnvironmentId{0}, {0}}},
+                            {observations[1].phase.value, {CapturedDepth{1}, {0}}}};
+  const auto check = [&] {
+    return std::get<EnvironmentCaptureRoutes>(AnalyzeEnvironmentCaptureRoutes(flow, bindings)).ancestry;
+  };
+  test::Check(check() == EnvironmentCaptureAncestry::kRebaseCells);
+  bindings[0].binding.environment = CapturedDepth{0};
+  test::Check(check() == EnvironmentCaptureAncestry::kPreserveChain);
 }
 
 void CheckFrameEntryAndParallelEdges() {
@@ -1358,6 +1428,11 @@ int main() {
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckSlotWriterProvenance(padding);
   CheckFrameEntryAndParallelEdges();
   for (const auto count : {3U, 200U, 201U, 402U}) CheckManyBindingArrivals(count);
+  CheckCapturePastEntry();
+  CheckCaptureAfterReplacingEntry();
+  for (const auto padding : {0U, 200U, 201U, 402U}) {
+    for (const int delta : {-1, 0, 1}) CheckCaptureRouteCycle(padding, delta);
+  }
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckRebasedFrameSelection(padding);
   for (const auto count : {1U, 200U, 201U, 402U})
     for (const bool throws : {false, true}) CheckSlotOverwrites(count, throws);
