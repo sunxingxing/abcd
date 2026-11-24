@@ -56,7 +56,7 @@ class Check {
           Require(homes[id.value].has_value(), Error::kHomeObject);
       }
       if (tree.home_object == HomeObjectBinding::kClass) homes[id.value] = tree.owner;
-      if (homes[id.value]) Collect(tree, *homes[id.value], receivers);
+      if (homes[id.value]) Collect(tree, family.members[id.value].flow.original.get(), *homes[id.value], receivers);
     }
     if (obligations_.empty()) return {budget_.Bytes(), budget_.Work()};
     for (const auto& member : family.members) AddTree(member.tree, member.flow.original.get());
@@ -64,7 +64,7 @@ class Check {
   }
   analysis::SemanticBudget Run(const FunctionTree& tree, const OriginalFlow* original) {
     Require(tree.home_object != HomeObjectBinding::kLexicalClass, Error::kHomeObject);
-    if (tree.home_object == HomeObjectBinding::kClass) Collect(tree, tree.owner, {});
+    if (tree.home_object == HomeObjectBinding::kClass) Collect(tree, original, tree.owner, {});
     if (obligations_.empty()) return {budget_.Bytes(), budget_.Work()};
     for (const auto& node : tree.expressions) {
       budget_.Step();
@@ -74,12 +74,36 @@ class Check {
     return Solve();
   }
  private:
-  void Collect(const FunctionTree& tree, FunctionOwnerId home,
+  void Collect(const FunctionTree& tree, const OriginalFlow* original, FunctionOwnerId home,
       std::span<const CapturedReceiverIdentity> receivers) {
     if (tree.home_object == HomeObjectBinding::kNone) return;
-    for (const auto& node : tree.expressions) {
+    const auto proven = original ? std::span<const OriginalSuperReceiver>(original->super_receivers) :
+        std::span<const OriginalSuperReceiver>{};
+    if (!proven.empty()) {
+      Require(tree.callable == CallableKind::kDerivedConstructor && home == tree.owner &&
+          tree.identity == original->identity && tree.method == original->method &&
+          tree.value_revision == original->value_revision && tree.cfg_revision == original->cfg_revision,
+          Error::kSuperReceiver);
+    }
+    auto proof = proven.begin();
+    for (std::uint32_t i = 0; i < tree.expressions.size(); ++i) {
       budget_.Step();
-      const auto receiver = SuperPropertyBase(node.expression);
+      const ExprId property{i};
+      const auto receiver = SuperPropertyBase(tree.expressions[i].expression);
+      if (proof != proven.end() && proof->property == property) {
+        Require(receiver && proof->base == receiver && SuperReceiverForm(tree, *receiver) &&
+            proof->occurrence.value < original->uses.size(), Error::kSuperReceiver);
+        const auto& use = original->uses[proof->occurrence.value];
+        const auto* operation = std::get_if<analysis::OpId>(&use.owner);
+        Require(operation && operation->value < original->operations.size() &&
+            use.life == analysis::ValueLife::kLive && use.role == analysis::OperandRole::kBase &&
+            use.purpose == analysis::ReadPurpose::kOperand, Error::kSuperReceiver);
+        const auto& op = original->operations[operation->value];
+        Require(op.life == analysis::ValueLife::kLive && op.use_count != 0 &&
+            op.first_use == proof->occurrence && op.intrinsic_expression == property, Error::kSuperReceiver);
+        ++proof;
+        continue;
+      }
       if (!receiver) continue;
       const auto form = SuperReceiverForm(tree, *receiver);
       Require(form.has_value(), Error::kSuperReceiver);
@@ -96,6 +120,7 @@ class Check {
       }
       Push(obligations_, Obligation{tree.owner, home, *receiver, *form});
     }
+    Require(proof == proven.end(), Error::kSuperReceiver);
   }
   analysis::SemanticBudget Solve() {
     // Classes own separately prepared families. Include their writes, not just

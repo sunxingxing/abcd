@@ -23,6 +23,15 @@ void Require(bool ok, Error error) {
   if (!ok) throw error;
 }
 
+bool IsSuperProperty(const SemanticOperation& operation) {
+  if (const auto* read = std::get_if<NamedRead>(&operation)) return read->lookup == PropertyLookup::kSuper;
+  if (const auto* write = std::get_if<NamedWrite>(&operation)) return write->lookup == PropertyLookup::kSuper;
+  if (const auto* write = std::get_if<ValueWrite>(&operation)) return write->lookup == PropertyLookup::kSuper;
+  const auto* assignment = std::get_if<ScalarAssignment>(&operation);
+  const auto* read = assignment ? std::get_if<PropertyRead>(&assignment->expression) : nullptr;
+  return read && read->lookup == PropertyLookup::kSuper;
+}
+
 void Reserve(auto& values, std::size_t count, TreeCheckBudget& budget) {
   using T = typename std::decay_t<decltype(values)>::value_type;
   budget.Admit(count, sizeof(T));
@@ -368,19 +377,22 @@ class ReceiverProof {
     }
   }
 
-  DerivedProjection Check(std::vector<ReceiverCapture>& receiver_captures) {
+  DerivedProjection Check(std::vector<ReceiverCapture>& receiver_captures,
+                          std::vector<UseId>& property_receivers) {
     const auto& flow = input_.flow;
     DerivedProjection result{graph_.revision, graph_.cfg_revision, {}};
-    std::size_t calls = 0, guards = 0;
+    std::size_t calls = 0, guards = 0, properties = 0;
     for (const auto& instruction : flow.instructions) {
       budget_.Step();
       calls += std::holds_alternative<SuperRange>(instruction.operation) ||
           std::holds_alternative<SuperSpread>(instruction.operation);
       guards += std::holds_alternative<SuperCheck>(instruction.operation);
+      properties += IsSuperProperty(instruction.operation);
     }
     Require(calls != 0, Error::kForwardingMissing);
     Reserve(result.calls, calls, budget_);
     Reserve(result.guards, guards, budget_);
+    Reserve(property_receivers, properties, budget_);
     auto identity = AnalyzeValueIdentities(graph_, budget_.Remaining());
     if (const auto* error = std::get_if<ValueSimplifyError>(&identity))
       throw *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
@@ -388,34 +400,41 @@ class ReceiverProof {
     const auto& canonical = std::get<ValueIdentities>(identity);
     budget_.Step(canonical.work);
     budget_.Admit(canonical.allocated_bytes, 1);
-    const auto actual = [&](std::size_t site) {
-      Require(graph_.input.sites[site].has_value(), Error::kOrigin);
-      const auto id = *graph_.input.sites[site];
-      Require(id.value < graph_.ops.size(), Error::kOrigin);
-      const auto& op = graph_.ops[id.value];
+    const auto retained = [&](std::size_t site) -> std::optional<OpId> {
+      const auto id = graph_.input.sites[site];
+      if (!id || id->value >= graph_.ops.size()) return std::nullopt;
+      const auto& op = graph_.ops[id->value];
       const auto& instruction = flow.instructions[site];
-      Require(op.life == ValueLife::kLive && op.origin.value < graph_.origins.size() &&
-          op.first_use.value <= graph_.uses.size() && op.use_count <= graph_.uses.size() - op.first_use.value,
-          Error::kOrigin);
+      if (op.life != ValueLife::kLive || op.origin.value >= graph_.origins.size() ||
+          op.first_use.value > graph_.uses.size() || op.use_count > graph_.uses.size() - op.first_use.value)
+        return std::nullopt;
       const auto& origin = graph_.origins[op.origin.value];
-      Require(origin.site.value == site && origin.pc == instruction.pc && origin.original == instruction.origin &&
+      if (origin.site.value == site && origin.pc == instruction.pc && origin.original == instruction.origin &&
           origin.disposition == OriginDisposition::kRetained && op.normal == instruction.effects.normal &&
           op.before_throw == instruction.effects.before_throw && op.exceptional == instruction.effects.exceptional &&
-          op.exception_cause == instruction.effects.exception_cause,
-          Error::kOrigin);
-      return id;
+          op.exception_cause == instruction.effects.exception_cause) return id;
+      return std::nullopt;
     };
-    const auto operand = [&](OpId id, std::uint32_t ordinal, SsaValueId original, OperandRole role,
-                             ReadPurpose purpose = ReadPurpose::kOperand) {
+    const auto actual = [&](std::size_t site) {
+      const auto id = retained(site);
+      Require(id.has_value(), Error::kOrigin);
+      return *id;
+    };
+    const auto matches_operand = [&](OpId id, std::uint32_t ordinal, SsaValueId original, OperandRole role,
+                                    ReadPurpose purpose) {
       const auto& op = graph_.ops[id.value];
-      Require(ordinal < op.use_count && original.value < graph_.input.values.size(), Error::kOperand);
+      if (ordinal >= op.use_count || original.value >= graph_.input.values.size()) return false;
       const auto& use = graph_.uses[op.first_use.value + ordinal];
       const auto* value = std::get_if<ValueId>(&use.operand);
       const auto expected = graph_.input.values[original.value];
-      Require(use.owner == decltype(use.owner){id} && use.role == role && use.purpose == purpose &&
+      return use.owner == decltype(use.owner){id} && use.role == role && use.purpose == purpose &&
           use.life == ValueLife::kLive &&
           value && value->value < canonical.canonical.size() && expected.value < canonical.canonical.size() &&
-          canonical.canonical[value->value] == canonical.canonical[expected.value], Error::kOperand);
+          canonical.canonical[value->value] == canonical.canonical[expected.value];
+    };
+    const auto operand = [&](OpId id, std::uint32_t ordinal, SsaValueId original, OperandRole role,
+                             ReadPurpose purpose = ReadPurpose::kOperand) {
+      Require(matches_operand(id, ordinal, original, role, purpose), Error::kOperand);
     };
     for (std::size_t site = 0; site < flow.instructions.size(); ++site) {
       budget_.Step();
@@ -468,11 +487,19 @@ class ReceiverProof {
             (check->kind == SuperCheckKind::kRequireInitialized && state == State::kSuper) ||
             (check->kind == SuperCheckKind::kRequireUninitialized && state == State::kUndefined), Error::kOperand);
         result.guards.push_back(id);
+      } else if (before_[site] && IsSuperProperty(op)) {
+        const auto reads = Reads(site);
+        if (reads.empty() || states_[reads.front().value.value] != State::kSuper) continue;
+        const auto id = retained(site);
+        // A combined or eliminated property still goes through the ordinary tree check.
+        if (id && matches_operand(*id, 0, reads.front().value, OperandRole::kBase, ReadPurpose::kOperand))
+          property_receivers.push_back(graph_.ops[id->value].first_use);
       }
     }
     ProvePaths(receiver_captures);
     std::sort(result.calls.begin(), result.calls.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
     std::sort(result.guards.begin(), result.guards.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
+    std::sort(property_receivers.begin(), property_receivers.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
     result.call = result.calls.front();
     return result;
   }
@@ -633,9 +660,10 @@ std::variant<PhasedDerivedProjection, DerivedProjectionError> PhasedDerivedProje
     ReceiverProof proof(graph, input, budget);
     proof.Index(preserved.sites, cells, children);
     std::vector<ReceiverCapture> receivers;
-    auto result = proof.Check(receivers);
+    std::vector<UseId> property_receivers;
+    auto result = proof.Check(receivers, property_receivers);
     result.work = budget.Work();
-    return PhasedDerivedProjection(function, std::move(result), std::move(receivers));
+    return PhasedDerivedProjection(function, std::move(result), std::move(receivers), std::move(property_receivers));
   } catch (Error error) { return error; }
     catch (TreeStructureError error) {
       return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;

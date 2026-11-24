@@ -28,6 +28,9 @@ class PhasedDerivedProjection {
   bool Matches(const FilePhasedFunction&, const analysis::ValueProgram&) const;
   std::span<const analysis::OpId> Calls() const { return calls_; }
   std::span<const analysis::OpId> Guards() const { return guards_; }
+  // These original property-base occurrences read this invocation's receiver.
+  // The working operand and phase SSA value were checked at the same site.
+  std::span<const analysis::UseId> PropertyReceivers() const { return property_receivers_; }
   // A capture observes this allocation's initialized receiver, at this
   // creation. Neither a CellId alone nor generic Language grants that fact.
   bool CapturesReceiver(ReceiverCapture capture) const {
@@ -35,22 +38,26 @@ class PhasedDerivedProjection {
   }
   std::size_t AllocatedBytes() const {
     return sizeof(*this) + (calls_.capacity() + guards_.capacity()) * sizeof(analysis::OpId) +
-        captures_.capacity() * sizeof(ReceiverCapture);
+        captures_.capacity() * sizeof(ReceiverCapture) +
+        property_receivers_.capacity() * sizeof(analysis::UseId);
   }
   std::uint64_t Work() const { return work_; }
 
  private:
   PhasedDerivedProjection(const FilePhasedFunction& owner, DerivedProjection projection,
-                         std::vector<ReceiverCapture> captures)
+                         std::vector<ReceiverCapture> captures,
+                         std::vector<analysis::UseId> property_receivers)
       : owner_(&owner), revision_(projection.revision), cfg_(projection.cfg_revision),
         calls_(std::move(projection.calls)), guards_(std::move(projection.guards)),
         captures_(std::move(captures)),
+        property_receivers_(std::move(property_receivers)),
         work_(projection.work) {}
   const FilePhasedFunction* owner_;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_;
   std::vector<analysis::OpId> calls_, guards_;
   std::vector<ReceiverCapture> captures_;
+  std::vector<analysis::UseId> property_receivers_;
   std::uint64_t work_;
 };
 }  // namespace abcd::source

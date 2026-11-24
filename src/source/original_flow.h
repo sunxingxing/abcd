@@ -352,9 +352,17 @@ struct OriginalNumericUpdate {
   UpdateExpr syntax;
   NumericReadOrder reads;
 };
+struct OriginalSuperReceiver {
+  ExprId property;
+  ExprId base;
+  analysis::UseId occurrence;
+};
 struct OriginalFlow {
   std::shared_ptr<const PhasedParameterDefaults> phased_defaults;
   std::vector<ExprId> derived_bindings;
+  // Operand verification matched the property and its base to the initialized
+  // receiver at this exact original occurrence. Sorted by property expression.
+  std::vector<OriginalSuperReceiver> super_receivers;
   std::shared_ptr<const OriginalTemplates> templates;
   std::vector<ObjectRestSurface> object_rests;
   std::vector<OriginalMemberUpdate> member_updates;

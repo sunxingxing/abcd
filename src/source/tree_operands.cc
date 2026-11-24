@@ -269,6 +269,10 @@ class OperandCheck {
       RequireMeaning(phase && phased_derived && phased_derived->Matches(*phase, graph_) &&
           tree_.identity == phase->Phases().Identity() && tree_.method == phase->Phases().Target() &&
           std::ranges::equal(phased_derived->Guards(), tree_.receiver_guards), Error::kOperand);
+      const auto count = phased_derived->PropertyReceivers().size();
+      budget_.Admit(count, sizeof(OriginalSuperReceiver));
+      original_.super_receivers.reserve(count);
+      budget_.Admit(original_.super_receivers.capacity() - count, sizeof(OriginalSuperReceiver));
     } else RequireMeaning(!phased_derived, Error::kOperand);
     std::optional<DerivedValueStates> derived_states;
     for (std::size_t i = 0; !phased_derived && i < graph_.ops.size(); ++i) {
@@ -800,7 +804,7 @@ class OperandCheck {
           RequireMeaning(member.lookup == operation.lookup, Error::kOperator);
           RequireMeaning(operation.lookup == analysis::PropertyLookup::kSuper ||
               operation.lookup == analysis::PropertyLookup::kObject, Error::kOperator);
-          PropertyReceiver(operation.lookup, member.base);
+          PropertyReceiver(operation.lookup, expression, member.base);
         } else if constexpr (std::is_same_v<T, analysis::ValueNamedWrite>) {
           original_.operations[i].intrinsic_expression=expression;
           const auto& assigned = Node<AssignmentExpr>(expression);
@@ -810,7 +814,7 @@ class OperandCheck {
           RequireMeaning(assigned.lookup == operation.lookup, Error::kOperator);
           if (operation.lookup == analysis::PropertyLookup::kSuper)
             CheckSuperStore(assigned.value, super_rhs);
-          PropertyReceiver(operation.lookup, member->base); InputAt(1, assigned.value);
+          PropertyReceiver(operation.lookup, expression, member->base); InputAt(1, assigned.value);
         } else if constexpr (std::is_same_v<T, analysis::ValuePropertyRead>) {
           original_.operations[i].intrinsic_expression=expression;
           const auto& member = Node<MemberExpr>(expression);
@@ -825,7 +829,7 @@ class OperandCheck {
           }
           const auto* key = std::get_if<ComputedKey>(&member.key);
           RequireMeaning(key != nullptr, Error::kOperator);
-          PropertyReceiver(operation.lookup, member.base); InputAt(1, key->expression);
+          PropertyReceiver(operation.lookup, expression, member.base); InputAt(1, key->expression);
         } else if constexpr (std::is_same_v<T, analysis::ValuePropertyDelete>) {
           original_.operations[i].intrinsic_expression=expression;
           RequireMeaning(tree_.strictness==Strictness::kStrict,Error::kDeleteStrictness);
@@ -847,7 +851,7 @@ class OperandCheck {
             const auto operand = ResolveEvaluationOperand(evaluation_, input(1));
             RequireMeaning(CoercionPrimitive(graph_, operand), Error::kSuperKeyDomain);
           }
-          PropertyReceiver(operation.lookup, member->base); InputAt(1, key->expression);
+          PropertyReceiver(operation.lookup, expression, member->base); InputAt(1, key->expression);
           InputAt(2, assignment.value);
         } else if constexpr (std::is_same_v<T, analysis::ValueIndexedWrite>) {
           RequireMeaning(operation.kind==analysis::IndexedDefinition::kOwnStore || operation.kind==analysis::IndexedDefinition::kDefineField,Error::kOperator);
@@ -1340,15 +1344,24 @@ class OperandCheck {
     RequireMeaning(binding.creation == allocation && binding.property != analysis::kNoLiteralProperty, Error::kOperand);
     ConsumeFunction(allocation, binding.property, expression);
   }
-  void PropertyReceiver(analysis::PropertyLookup lookup, ExprId base) {
+  void PropertyReceiver(analysis::PropertyLookup lookup, ExprId access, ExprId base) {
     if (lookup == analysis::PropertyLookup::kSuper) {
       RequireMeaning(tree_.home_object == HomeObjectBinding::kClass ||
           tree_.home_object == HomeObjectBinding::kLexicalClass, Error::kSuperHomeObject);
       RequireMeaning(SuperReceiverForm(tree_, base).has_value(), Error::kSuperReceiver);
     }
-    // The original use establishes receiver identity. Constructor flow proves
-    // successful initialization and family verification closes lexical captures.
+    // Only publish an occurrence after the normal operand check ties the
+    // printed base to the original use. Capture/symbol identity alone is weaker.
     InputAt(0, base);
+    if (lookup != analysis::PropertyLookup::kSuper || !constants_.phased_derived) return;
+    const auto use = graph_.ops[current_.value].first_use;
+    const auto receivers = constants_.phased_derived->PropertyReceivers();
+    if (!std::binary_search(receivers.begin(), receivers.end(), use, [&](auto a, auto b) {
+          budget_.Step();
+          return a < b;
+        })) return;
+    RequireMeaning(original_.super_receivers.size() < original_.super_receivers.capacity(), Error::kOperand);
+    original_.super_receivers.push_back({access, base, use});
   }
   void CheckSuperStore(ExprId rhs, std::span<const std::uint8_t> safety) {
     RequireMeaning(tree_.strictness == Strictness::kStrict, Error::kSuperHomeObject);
@@ -2336,5 +2349,9 @@ void CheckTreeOperands(const analysis::ValueProgram& graph,
   }
   budget.Admit(1, sizeof(OperandCheck));
   OperandCheck(graph, evaluation, tree, flow, constants, budget, original).Run();
+  std::sort(original.super_receivers.begin(), original.super_receivers.end(), [&](const auto& a, const auto& b) {
+    budget.Step();
+    return a.property < b.property;
+  });
 }
 }  // namespace abcd::source

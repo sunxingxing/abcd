@@ -93,14 +93,9 @@ for (const {source} of reports) {
         assert.deepEqual(exercise(source, kind, setter, value, proxy),
           exercise(reference, kind, setter, value, proxy)); ++scenarios;
       }
-  // Preserve the actual super invocation and its saved result while corrupting
-  // only the captured receiver. Eager use-site saving may be nested in the
-  // receiver assignment; neither valid representation can evade the mutant.
-  // The save is either an assignment `($localN = ...)` or, once the receiver
-  // storage is reused natively, the declaration `let $localN = super(...);`.
-  const changed = source.replace(
-    /(\(\$local\d+ = )(\(\$value\d+ = super\([^)]*\)\)|\$value\d+)(\);)/,
-    '$1($2, null)$3').replace(/(let \$local\d+ = )(super\([^)]*\))(;)/, '$1($2, null)$3');
+  // Corrupt the read inside the arrow. The constructor still calls super and
+  // uses its result for the property assignment and constructor return.
+  const changed = source.replace(/(\(\)\s*=>\s*\{\s*return\s+)[^;]+;/, '$1null;');
   assert.notEqual(changed, source);
   assert.doesNotThrow(() => new vm.Script(`(class Type extends Parent { ${changed} })`));
   assert.throws(() => exercise(changed, 'ordinary', 'none', {}, false));
