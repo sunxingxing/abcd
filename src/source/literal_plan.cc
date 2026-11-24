@@ -746,16 +746,29 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         }
       } else if (nested_guard) {
         Require(value_owners[guard_read->value] == stack[depth - 1], Error::kObserved);
-      } else Require((!initialized_receivers.empty() && initialized_receivers[i]) ||
-          (class_heritage && std::holds_alternative<analysis::ValueHole>(op.operation) &&
-           op.normal == analysis::LanguageEffect::kNone && op.before_throw == analysis::LanguageEffect::kNone &&
-           op.exceptional == analysis::ExceptionalCompletion::kImpossible) ||
-          analysis::CanErasePureOp(op), Error::kObserved);
+      } else {
+        const bool initialized_receiver = !initialized_receivers.empty() && initialized_receivers[i];
+        const bool heritage_hole = class_heritage && std::holds_alternative<analysis::ValueHole>(op.operation) &&
+            op.normal == analysis::LanguageEffect::kNone && op.before_throw == analysis::LanguageEffect::kNone &&
+            op.exceptional == analysis::ExceptionalCompletion::kImpossible;
+        if (!initialized_receiver && !heritage_hole && !analysis::CanErasePureOp(op)) {
+          // The event has its own execution site. Keep the surrounding
+          // construction's stores there so evaluation order is preserved.
+          EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralNesting,
+              analysis::OpId{static_cast<std::uint32_t>(i)}});
+          Require(staging != nullptr, Error::kObserved);
+          staging->Preserve(stack[depth - 1], graph.ops.size(), budget);
+        }
+      }
     }
     if (depth && ends[stack[depth - 1].value] == analysis::OpId{static_cast<std::uint32_t>(i)}) --depth;
   }
   Require(depth == 0, Error::kDefinition);
   budget.Step(phase_budget.Cost().work);
+  if (staging && !staging->allocations.empty()) {
+    staging->Close(value_owners, budget);
+    throw Error::kObserved;
+  }
 }
 // Dominator subtrees isolate an activation: allocation subtree minus successful
 // final Commit subtree is unfinished. DFS feedback-edge range censuses exclude
