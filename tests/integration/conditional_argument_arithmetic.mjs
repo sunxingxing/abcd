@@ -126,6 +126,67 @@ function observeCapturedArgument(setup, count, selected, fault) {
   return {events, early, result: result((made.run ?? made)(input))};
 }
 
+async function checkPredicateKeeps(root) {
+  const variants = {
+    chain: '!flag.one && !flag.two && !flag.three',
+    alternating: '(!flag.one && !flag.two) || !flag.three',
+  };
+  const observe = (make, equal, enabled, fault) => {
+    const events = [];
+    const failure = {};
+    const at = (name, result) => {
+      events.push(name);
+      if (name === fault) throw failure;
+      return result;
+    };
+    const truth = {valueOf() { assert.fail('Boolean tests must not coerce their operand'); }};
+    const service = {get send() {
+      return at('lookup', function (...args) { return at('call', [this === service, ...args]); });
+    }};
+    const flag = {};
+    for (const name of ['one', 'two', 'three']) Object.defineProperty(flag, name, {get() {
+      if (name === 'three')
+        Object.defineProperty(service, 'send', {get() { return at('repeated lookup'); }});
+      return at(name, name === enabled ? truth : 0);
+    }});
+    try {
+      const run = make(service, 11, 23, 37, 1, equal ? 1 : 2, flag);
+      return {events, returned: run()};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {events, threw: true};
+    }
+  };
+  let checked = 0;
+  for (const [name, condition] of Object.entries(variants)) {
+    const source = `export function make(service, first, second, third, a, b, flag) {
+      let one = flag.one, two = flag.two;
+      return () => service.send(first, second, third, a === b ? 0 : ${condition} ? 0 : 200, true);
+    }`;
+    const input = join(root, `predicate-keep-${name}.js`);
+    writeFileSync(input, source);
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).make;
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const out = join(root, `predicate-keep-${name}-${api}-${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `predicate-keep-${name}/API${api}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(out, record.source)))).make;
+      for (const equal of [false, true]) for (const enabled of [undefined, 'one', 'two', 'three']) {
+        for (const fault of [undefined, 'lookup', 'one', 'two', 'three', 'call']) {
+          assert.deepEqual(observe(actual, equal, enabled, fault), observe(expected, equal, enabled, fault),
+            `predicate-keep-${name}/API${api}/O${level} ${equal} ${enabled} ${fault}`);
+          checked++;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkGuardedSelectionInputs(root) {
   const variants = {
     optional: '"before " + input.id + ", value " + captured.value?.id',
@@ -463,6 +524,7 @@ try {
   }
   checked += await checkCapturedArguments(root);
   checked += await checkGuardedSelectionInputs(root);
+  checked += await checkPredicateKeeps(root);
   console.log(JSON.stringify({checked}));
 } finally {
   rmSync(root, {recursive: true, force: true});

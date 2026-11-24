@@ -19431,3 +19431,20 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `StartAppService`（8893696），方法 8894365 的 PC 192 成员调用。证据位于
   `build/review/city-selector-ordered/` 的 `production/`、`ctest.log`、
   `baseline-native/`、`probe-baseline.log` 和 `5901-6200-comparison.json`。
+
+## 先发现谓词与保留边，再证明外层实参（2026-11-24，Codex）
+
+- 第 6,145 条 `StartAppService`（8893696）完整输出。方法 8894365 在 PC 85
+  读取成员，PC 192 调用，第 4 个实参中的前一段条件值既被下一段谓词读取，
+  又沿原 φ 入边保留。现按原始使用链发现这段关系，再用既有真值、效果顺序和
+  保留边校验提交外层选择。原始产物通过 Node 语法检查，Ark API 18 O0/O2
+  重编译使用等价标识符导出别名的验证副本。
+- API 12/18 O0/O2 新增 384 个差分场景，覆盖多段 `&&`、`&&`/`||` 混合、
+  getter 异常、布尔测试的副作用、绑定接收者和成员替换。三段短路探针在
+  API 18 O0/O2 的基线中复现拒绝。四段 O2 探针仍缺中间选择，已记录边界。
+  定向 CTest 11/12，`logical_reference_routes_test:93` 在基线同样失败。
+- 第 5,901–6,200 条重跑 297 完整、3 失败。原版 296 条完整记录的 888 份
+  源码及位置表逐字节一致。峰值 167,559,168 字节。下一条是第 6,160 条
+  `MtopHeadUtils`（8906217），方法 8906504 的 PC 698。证据位于
+  `build/review/start-app-service-ordered/` 的 `production/`、`ctest.log`、
+  `5901-6200-comparison.json`、`baseline-native/` 和 `four.log`。
