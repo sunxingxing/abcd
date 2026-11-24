@@ -1456,8 +1456,8 @@ class TreeBuilder {
       if (evaluation.kind == EvaluationKind::kConcurrentNotification || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
           disposition == EvaluationDisposition::kAnchor || disposition == EvaluationDisposition::kEnclosingAnchor ||
           disposition == EvaluationDisposition::kEnvironment) {
-        // A projected pure elision keeps its PC at this lexical boundary, not
-        // on an unrelated expression or a fabricated executable statement.
+        // Pure elisions and effects supplied by enclosing syntax keep their
+        // original lexical boundary for position and flow correspondence.
         const AnchorId anchor{static_cast<std::uint32_t>(tree_.anchors.size())};
         tree_.anchors.push_back({BlockBoundary{drafts_[draft].statement, drafts_[draft].count}, origin});
         tree_.operations.push_back({id, anchor});

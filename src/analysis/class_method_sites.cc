@@ -145,23 +145,41 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
       return ClassSiteFailure{abc::MetadataError::kFileChanged};
     SiteBudget budget(allowance);
     budget.Admit(1, sizeof(ClassMethodSites) + sizeof(std::vector<ClassReference>));
-    std::size_t references_count = 0;
-    ScanClasses(file, header, index, budget, [&](auto, auto, auto) {
+    std::size_t references_count = 0, sendable_creators_count = 0;
+    std::optional<abc::EntityOffset> previous_sendable_creator;
+    ScanClasses(file, header, index, budget, [&](auto method, auto, auto creation) {
       if (references_count >= budget.Bytes() / sizeof(ClassReference))
         throw ClassSiteFailure{ClassSiteError::kResourceLimit};
       ++references_count;
+      if (creation.kind == abc::ClassKind::kSendable && previous_sendable_creator != method) {
+        previous_sendable_creator = method;
+        ++sendable_creators_count;
+      }
     });
     budget.Admit(references_count, sizeof(ClassReference));
     std::vector<ClassReference> references;
     references.reserve(references_count);
     budget.Admit(references.capacity() - references_count, sizeof(ClassReference));
+    ClassMethodSites result;
+    budget.Admit(sendable_creators_count, sizeof(abc::EntityOffset));
+    result.sendable_creators_.reserve(sendable_creators_count);
+    budget.Admit(result.sendable_creators_.capacity() - sendable_creators_count, sizeof(abc::EntityOffset));
     ScanClasses(file, header, index, budget, [&](auto method, auto pc, auto creation) {
       if (references.size() == references_count) throw ClassSiteFailure{abc::MetadataError::kFileChanged};
       const auto target = Take<abc::PoolReference>(abc::ResolvePoolReference(
           file, header, index, method, creation.literal, abc::PoolEntityKind::kLiteralArray));
       references.push_back({method, pc, target.offset, creation});
+      auto& creators = result.sendable_creators_;
+      if (creation.kind == abc::ClassKind::kSendable && (creators.empty() || creators.back() != method)) {
+        if (creators.size() == sendable_creators_count) throw ClassSiteFailure{abc::MetadataError::kFileChanged};
+        creators.push_back(method);
+      }
     });
-    if (references.size() != references_count) throw ClassSiteFailure{abc::MetadataError::kFileChanged};
+    if (references.size() != references_count || result.sendable_creators_.size() != sendable_creators_count)
+      throw ClassSiteFailure{abc::MetadataError::kFileChanged};
+    std::sort(result.sendable_creators_.begin(), result.sendable_creators_.end(), [&](auto a, auto b) {
+      budget.Step(); return a < b;
+    });
     std::sort(references.begin(), references.end(), [&](const auto& a, const auto& b) {
       budget.Step(); return std::tuple{a.literal, a.creation.kind, a.creator, a.pc} < std::tuple{b.literal, b.creation.kind, b.creator, b.pc};
     });
@@ -176,7 +194,6 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
             throw ClassSiteFailure{ClassSiteError::kResourceLimit};
           count += sites.size();
         });
-    ClassMethodSites result;
     budget.Admit(count, sizeof(ClassMethodSite));
     result.sites_.reserve(count);
     budget.Admit(result.sites_.capacity() - count, sizeof(ClassMethodSite));
@@ -256,7 +273,9 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
           IndexedSendableLiteral{reference.literal,std::move(members),std::move(fields),std::move(names),field_failure,field_mask});
       result.sendable_.push_back(std::move(original));
     }
-    result.allocated_bytes_ += result.sites_.capacity()*sizeof(ClassMethodSite) + result.sendable_.capacity()*sizeof(decltype(result.sendable_)::value_type);
+    result.allocated_bytes_ += result.sites_.capacity()*sizeof(ClassMethodSite) +
+        result.sendable_.capacity()*sizeof(decltype(result.sendable_)::value_type) +
+        result.sendable_creators_.capacity()*sizeof(abc::EntityOffset);
     for (const auto& literal : result.sendable_) {
       result.allocated_bytes_ +=
           literal->members.properties.capacity()*sizeof(abc::ClassProperty) + literal->fields.fields.capacity()*sizeof(abc::SendableField) +

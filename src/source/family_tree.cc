@@ -649,6 +649,9 @@ class FamilyTrees {
       // contribute their external demands before syntax is constructed.
       const auto cell_coverage = !has_descendant_classes || recovery_ == RecoveryMode::kCompleteOnly
           ? EvaluationPlan::CellCoverage::kFamily : EvaluationPlan::CellCoverage::kAccesses;
+      const auto class_storage = i == 0 && context.IsModuleEntry() && globals &&
+          IsModuleFamilyDestination(globals->family_destination)
+          ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit;
       auto evaluated =
           phase
               ? BuildPhasedEvaluationPlan(graph, left_,
@@ -664,7 +667,7 @@ class FamilyTrees {
                                           phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
                                           phase->Phases().ExceptionControlPlan(),
                                           cell_coverage, phase->Phases().InvocationReceiverUses(),
-                                          &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments())
+                                          &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage)
               : BuildEvaluationPlan(
                     graph, left_,
                     i == 0 && !family.root_capture
@@ -798,7 +801,7 @@ class FamilyTrees {
                   for_of ? &*for_of : nullptr, nullptr, {}, deferred[i], {}, guards,
                   phase->Phases().ExceptionControlPlan(),
                   EvaluationPlan::CellCoverage::kAccesses, phase->Phases().InvocationReceiverUses(),
-                  &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments());
+                  &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage);
               auto replacement = Take<EvaluationPlan, EvaluationFailure>(std::move(rebuilt));
               Account(replacement);
               evaluation = std::move(replacement);
@@ -829,6 +832,23 @@ class FamilyTrees {
         auto finished=FinishDescendantClasses(file_,header_,index_,*lookup_,family,member_,*class_plans.creators[i],globals,parent,recovery_,left_);
         if(const auto* error=std::get_if<FamilyTreeFailure>(&finished))throw *error;
         account_finished_classes(std::get<CreatorClassCost>(finished));
+        if (evaluation.class_projection.sendable_allocation) {
+          // Construction reserved the original storage effects. Now require
+          // that each is provided by the actual emitted native class name.
+          std::size_t native_names = 0;
+          for (const auto& task : class_plans.creators[i]->tasks) {
+            Step(1);
+            if (task.tree && task.tree->sendable_needs_name) ++native_names;
+          }
+          const auto& stores = evaluation.class_projection.sendable_stores;
+          Require(native_names == stores.size(), FamilyTreeError::kContext);
+          for (const auto& store : stores) {
+            Step(1);
+            const auto* definition = std::get_if<std::shared_ptr<const ClassTree>>(&constants.operations[store.creation.value]);
+            Require(definition && *definition && (*definition)->sendable_needs_name &&
+                (*definition)->BodiesPrepared(), FamilyTreeError::kContext);
+          }
+        }
         auto checked = Take<TreeSemantics, TreeSemanticError>(
             phase ? VerifyExceptionTreeSemantics(
                         graph, phase->Phases().TreeInput(phase->Body()),
@@ -836,7 +856,7 @@ class FamilyTrees {
                   : VerifyTreeSemantics(graph, control, evaluation,
                                         constructed.tree, constants, left_));
         Account(checked);constructed.flow=std::move(checked.flow);
-      }
+      } else Require(!evaluation.class_projection.sendable_allocation, FamilyTreeError::kContext);
       // Naming evidence is creation-specific and must survive arena growth and
       // capture/module alias insertion. The runtime name stays creation-proven
       // even when a private self binding has a distinct synthetic spelling.

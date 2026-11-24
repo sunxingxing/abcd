@@ -137,7 +137,7 @@ void SendableInitializerOrder(SendableOrderCase kind) {
   placement.kind = EvaluationKind::kElidedPure;
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, schedule)));
 }
-std::uint64_t SendableClassStoreScale(std::uint16_t count) {
+std::uint64_t SendableClassStoreScale(std::uint16_t count, bool early_read = false) {
   std::vector<std::uint8_t> bytes;
   const auto emit = [&](abc::Opcode code, std::initializer_list<std::uint8_t> args = {}) {
     const auto wire = static_cast<std::uint16_t>(code);
@@ -147,6 +147,7 @@ std::uint64_t SendableClassStoreScale(std::uint16_t count) {
   };
   const auto lo = [](std::uint16_t value) { return static_cast<std::uint8_t>(value); };
   const auto hi = [](std::uint16_t value) { return static_cast<std::uint8_t>(value >> 8); };
+  if (early_read) emit(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16, {0, 11, 0});
   emit(abc::Opcode::kCALLRUNTIME_WIDENEWSENDABLEENV_PREF_IMM16, {lo(count), hi(count)});
   for (std::uint16_t slot = 0; slot < count; ++slot) {
     emit(abc::Opcode::kLDHOLE);
@@ -160,13 +161,17 @@ std::uint64_t SendableClassStoreScale(std::uint16_t count) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 0, {}));
   const auto graph = ImportKeyPhases(test::Body(bytes), abc::ProfileId::kDynamic1206, frame);
   const auto topology = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
-  const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, {}, nullptr, {}, &topology));
+  const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, {}, nullptr, {},
+      &topology, ClassStorageSource::kModulePrologue));
   test::Check(projection.sendable_stores.size() == count);
+  if (early_read) test::Check(!projection.sendable_allocation);
+  else test::Check(projection.sendable_allocation == OpId{topology.flow.allocations.front().instruction});
   for (std::uint16_t slot = 0; slot < count; ++slot) {
     const auto& store = projection.sendable_stores[slot];
     const auto& creation = std::get<ValueClassCreation>(graph.ops[store.creation.value].operation);
     test::Check(store.slot == LexicalSlot{slot} && creation.constructor.value == slot &&
         !store.initializer_call);
+    if (!early_read) test::Check(projection.owners[store.store.value] == store.creation);
   }
   return projection.work;
 }
@@ -931,6 +936,7 @@ int main(int argc, char** argv) {
         SendableOrderCase::kNoInitializer, SendableOrderCase::kNoInitializerWrongValue})
       SendableInitializerOrder(change);
     const auto sendable_store_work = SendableClassStoreScale(200);
+    SendableClassStoreScale(1, true);
     test::Check(SendableClassStoreScale(201) < 2 * sendable_store_work);
     test::Check(SendableClassStoreScale(402) < 3 * sendable_store_work);
     SendableReadSchedule();

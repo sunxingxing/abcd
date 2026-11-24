@@ -66,12 +66,16 @@ class ClassMethodSites {
     return site.value < sites_.size() ? &sites_[site.value] : nullptr;
   }
   [[nodiscard]] std::shared_ptr<const IndexedSendableLiteral> SendableLiteral(abc::EntityOffset literal) const;
+  [[nodiscard]] bool CreatesSendableClass(abc::EntityOffset method) const {
+    return std::binary_search(sendable_creators_.begin(), sendable_creators_.end(), method);
+  }
   [[nodiscard]] std::size_t AllocatedBytes() const { return allocated_bytes_; }
   [[nodiscard]] std::uint64_t Work() const { return work_; }
  private:
   ClassMethodSites() = default;
   std::vector<ClassMethodSite> sites_;
   std::vector<std::shared_ptr<const IndexedSendableLiteral>> sendable_;
+  std::vector<abc::EntityOffset> sendable_creators_;
   std::size_t allocated_bytes_ = 0;
   std::uint64_t work_ = 0;
 };

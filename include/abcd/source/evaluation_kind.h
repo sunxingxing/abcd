@@ -9,7 +9,9 @@ enum class EvaluationKind : std::uint8_t {
   kPostfixUpdate,
   // `o.m(x++)` on a captured binding: the load, update and store that the
   // conversion's native `x++` performs.
-  kCellUpdate
+  kCellUpdate,
+  // Implicit allocation at the native module's entry, with class-owned writes.
+  kModulePrologue
 };
 enum class TemporaryReason : std::uint8_t {
   kMultipleUses, kEffectSnapshot, kPhiJoin, kParallelCopyCycle,

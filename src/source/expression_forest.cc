@@ -494,6 +494,7 @@ class ForestBuilder {
         if (evaluation_.operations[i].kind == EvaluationKind::kInitializer ||
             evaluation_.operations[i].kind == EvaluationKind::kNestedLiteral) return;
         if (evaluation_.operations[i].kind == EvaluationKind::kConcurrentNotification || evaluation_.operations[i].kind == EvaluationKind::kEnvironment ||
+            evaluation_.operations[i].kind == EvaluationKind::kModulePrologue ||
             evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kMemberProjection ||
             evaluation_.operations[i].kind == EvaluationKind::kArrayCursor) return;
         if(const auto* site=TemplateSite(evaluation_,{static_cast<std::uint32_t>(i)})) {

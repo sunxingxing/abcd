@@ -3,6 +3,7 @@
 #include "../analysis/value_phi.h"
 #include "class_self_order.h"
 #include "effect_order.h"
+#include "tree_checks.h"
 #include "abcd/analysis/value_environment.h"
 #include <algorithm>
 #include <limits>
@@ -67,12 +68,92 @@ void FindSendableClassStores(const analysis::ValueProgram& graph,
     step(); return a.store < b.store;
   });
 }
+
+// The pinned frontend creates the module environment in InitializeLexEnv,
+// after its ordinary frame, and initializes each lexical class name after
+// class creation and before its static initializer. Accept only that source
+// timing. Allocation/use coverage is independent of register and block layout.
+// The family must still verify the named class syntax that owns every store.
+void ProjectNativeModuleStorage(const analysis::ValueProgram& graph,
+    const analysis::ValueEnvironments& topology, const EffectOrder& order,
+    ClassProjection& result, TreeCheckBudget& budget) {
+  using namespace analysis;
+  const auto& flow = topology.flow;
+  if (flow.allocations.size() != 1 || result.sendable_stores.empty() ||
+      flow.bindings.size() != result.sendable_stores.size()) return;
+  const auto& allocation = flow.allocations.front();
+  const auto* storage = flow.environments.Find(allocation.environment);
+  const OpId push{allocation.instruction};
+  if (!storage || storage->allocation.slots != result.sendable_stores.size() ||
+      !std::holds_alternative<CapturedDepth>(storage->parent) ||
+      push.value >= graph.ops.size()) return;
+  const auto& operation = graph.ops[push.value];
+  if (!std::holds_alternative<PushSendableEnvironment>(operation.operation) ||
+      !operation.result || graph.values[operation.result->value].first_use ||
+      !HasOrderedEffect(operation)) return;
+  if (!order.first || !std::holds_alternative<EntryEffect>(order.before[order.first->value])) return;
+  if (order.first != push) {
+    if (!std::holds_alternative<ValueEnvironmentPush>(graph.ops[order.first->value].operation) ||
+        order.after[order.first->value] != push ||
+        order.before[push.value] != EffectPredecessor{*order.first}) return;
+  }
+  for (const auto& exit : graph.exceptional_exits) {
+    budget.Step();
+    if (exit.handler && (exit.op == push || exit.op == *order.first)) return;
+  }
+  {
+    // Effect order ignores catch arrivals. Traverse the original graph as
+    // well so a handler or a pure backedge cannot re-enter the entry allocation.
+    const auto entry = graph.ops[order.first->value].block;
+    std::vector<WorkBlockId> pending;
+    std::vector<std::uint8_t> seen;
+    budget.Array(pending, graph.blocks.size());
+    budget.Array(seen, graph.blocks.size());
+    std::size_t tail = 1;
+    pending.front() = operation.block;
+    seen[operation.block.value] = 1;
+    for (std::size_t head = 0; head < tail; ++head) {
+      budget.Step();
+      const auto& block = graph.blocks[pending[head].value];
+      for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+        budget.Step();
+        const auto target = graph.edges[block.first_edge.value + i].target;
+        if (target == entry || target == operation.block) return;
+        if (seen[target.value]) continue;
+        seen[target.value] = 1;
+        pending[tail++] = target;
+      }
+    }
+  }
+  std::vector<std::uint8_t> slots, classes;
+  budget.Array(slots, result.sendable_stores.size());
+  budget.Array(classes, graph.ops.size());
+  for (const auto& store : result.sendable_stores) {
+    budget.Step();
+    const auto& creation = graph.ops[store.creation.value];
+    if (store.environment != allocation.environment || store.slot.value >= slots.size() ||
+        slots[store.slot.value] || classes[store.creation.value] ||
+        !order.Before(graph, push, creation.block, creation.order) ||
+        order.before[store.store.value] != EffectPredecessor{store.creation} ||
+        order.after[store.creation.value] != store.store ||
+        (!result.owners.empty() && result.owners[store.store.value])) return;
+    slots[store.slot.value] = 1;
+    classes[store.creation.value] = 1;
+  }
+  // Mark the class-owned writes only after the complete slot inventory passes.
+  if (result.owners.empty()) budget.Array(result.owners, graph.ops.size());
+  for (const auto& store : result.sendable_stores) {
+    budget.Step(); result.owners[store.store.value] = store.creation;
+  }
+  result.sendable_allocation = push;
+}
 }  // namespace
 
 std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram& graph, std::span<const ClassInitializerCall> requested,
     analysis::SemanticBudget budget, std::span<const ClassDefinitionSite> definitions, const ClassSelfOrder* self_order,
-    std::span<const ClassPrototypeRead> prototype_reads, const analysis::ValueEnvironments* sendable) {
+    std::span<const ClassPrototypeRead> prototype_reads, const analysis::ValueEnvironments* sendable,
+    ClassStorageSource storage) {
   using namespace analysis;
   using Error = ClassInitializerError;
   const auto initial = budget;
@@ -120,7 +201,9 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     result.owners = std::move(member_projection.owners);
     result.prototypes = std::move(member_projection.prototypes);
     result.key_evaluations = std::move(member_projection.key_evaluations);
-    const auto finish = [&]() {
+    const bool native_storage = storage == ClassStorageSource::kModulePrologue &&
+        !result.sendable_stores.empty();
+    const auto finish = [&](const EffectOrder* effects = nullptr) {
       if (!prototype_reads.empty()) {
         auto discovered = FindClassPrototypeReads(graph, budget);
         if (const auto* error = std::get_if<ClassPrototypeError>(&discovered)) {
@@ -158,10 +241,17 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
           owner = site.creation; result.prototypes.push_back(site.read);
         }
       }
+      if (native_storage && effects) {
+        TreeCheckBudget checked(budget);
+        const auto capacity = result.owners.capacity();
+        ProjectNativeModuleStorage(graph, *sendable, *effects, result, checked);
+        step(checked.Work());
+        admit(result.owners.capacity() - capacity, sizeof(std::optional<OpId>));
+      }
       result.allocated_bytes = initial.bytes - budget.bytes; result.work = initial.work - budget.work;
       return std::move(result);
     };
-    if (requested.empty() && instances.empty()) {
+    if (!native_storage && requested.empty() && instances.empty()) {
       return finish();
     }
     const auto available = BuildEffectOrder(graph,budget);
@@ -172,6 +262,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     }
     const auto& order = std::get<EffectOrder>(available);
     admit(order.allocated_bytes, 1); step(order.work);
+    if (requested.empty() && instances.empty()) return finish(&order);
     if (!discovered) {
       auto found = FindClassInitializerCalls(graph, budget);
       if (const auto* error = std::get_if<Error>(&found)) return *error;
@@ -391,7 +482,11 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
           !successors[predecessor->value], Error::kFlow);
       successors[predecessor->value] = 1;
     }
-    return finish();
+    return finish(&order);
+  } catch (TreeStructureError error) {
+    if (error == TreeStructureError::kResourceLimit) return Error::kResourceLimit;
+    if (error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;
+    return Error::kFlow;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
