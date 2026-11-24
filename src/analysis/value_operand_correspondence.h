@@ -12,6 +12,15 @@ struct ValueOperandPair {
 struct ValueSourcePair {
   ValueId original, lowered;
 };
+struct ValueArrivalCase {
+  std::optional<EdgeId> edge;  // Absent for method entry.
+  std::uint32_t index;
+};
+struct ValueJoinPair {
+  WorkBlockId original, lowered;
+  std::span<const ValueArrivalCase> original_cases, lowered_cases;
+  std::uint32_t case_count;
+};
 struct ValueOperandLayout {
   const ValueProgram& graph;
   std::span<const ValueId> identities;
@@ -28,11 +37,14 @@ struct ValueOperandCorrespondenceFailure {
 // the value owner. Source pairs attest equality/identity at corresponding
 // dynamic executions. This proof follows effect-free scalar equations and
 // exact literals from those sources. The caller still owns execution order,
-// effectful results, lexical cells, and the arrival correspondence of phis
-// that retain more than one identity. A missing source fails closed.
+// effectful results and lexical cells. Join pairs attest matching dynamic
+// arrivals, including across repeated executions. Every incoming edge must
+// be covered, and each replicated case must select the same operand locally.
+// An unpaired source or arrival fails closed.
 [[nodiscard]] std::variant<std::uint64_t, ValueOperandCorrespondenceFailure>
 VerifyValueOperandCorrespondence(const ValueOperandLayout& original, const ValueOperandLayout& lowered,
-    std::span<const ValueOperandPair>, std::span<const ValueSourcePair>, SemanticBudget = {});
+    std::span<const ValueOperandPair>, std::span<const ValueSourcePair>, SemanticBudget = {},
+    std::span<const ValueJoinPair> = {});
 
 // Consume an already paired route. Compare all operand roles at executed
 // observable events, including branch predicates at their Commit cuts. Pure
@@ -40,7 +52,8 @@ VerifyValueOperandCorrespondence(const ValueOperandLayout& original, const Value
 // operation/effect descriptors and resolves layout-dependent pool references.
 [[nodiscard]] std::variant<std::uint64_t, ValueOperandCorrespondenceFailure>
 VerifyFrameRouteOperands(const ValueOperandLayout& original, const ValueOperandLayout& lowered,
-    std::span<const EnvironmentFrameRouteAnchor>, std::span<const ValueSourcePair>, SemanticBudget = {});
+    std::span<const EnvironmentFrameRouteAnchor>, std::span<const ValueSourcePair>, SemanticBudget = {},
+    std::span<const ValueJoinPair> = {});
 
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_VALUE_OPERAND_CORRESPONDENCE_H_

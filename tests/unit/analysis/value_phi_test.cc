@@ -234,11 +234,89 @@ void CheckOperandCorrespondence() {
   Check(std::get<ValueOperandCorrespondenceFailure>(VerifyValueOperandCorrespondence(
       layout, layout, signed_zero, {})).kind == Error::kValue);
 }
+
+ValueProgram ReplicatedCase(bool split, bool wrong_input) {
+  ValueProgram graph;
+  const WorkBlockId join{split ? 3U : 2U};
+  graph.edges = {{{0}, {1}, FlowEdgeKind::kTaken, 0}, {{0}, join, FlowEdgeKind::kFallthrough, 1}};
+  if (split) {
+    graph.edges.push_back({{1}, {2}, FlowEdgeKind::kTaken, 0});
+    graph.edges.push_back({{1}, join, FlowEdgeKind::kFallthrough, 1});
+    graph.edges.push_back({{2}, join, FlowEdgeKind::kTaken, 0});
+  } else graph.edges.push_back({{1}, join, FlowEdgeKind::kTaken, 0});
+  graph.values = {{EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}},
+                  {EntryDefinition{ParameterEntry{1}}, ValueKinds::Language(), {}},
+                  {PhiDefinition{join}, ValueKinds::Language(), {}}};
+  const auto block = [&](ValueOperation op, std::optional<OperandRole> role, ValueId input,
+                         std::uint8_t count, EdgeId first) {
+    const auto id = static_cast<std::uint32_t>(graph.ops.size());
+    graph.blocks.push_back({{id}, 1, first, count});
+    graph.origins.push_back({{id}, {id}, {}});
+    graph.ops.push_back({std::move(op), {id}, 0, {static_cast<std::uint32_t>(graph.uses.size())},
+        role ? 1U : 0U, {}, LanguageEffect::kNone, LanguageEffect::kNone,
+        ExceptionalCompletion::kImpossible, {id}});
+    if (role) Append(graph, {OpId{id}, *role, ReadPurpose::kOperand, input});
+  };
+  block(ValueBranch{UnaryOperator::kToBoolean}, OperandRole::kCondition, {0}, 2, {0});
+  if (split) block(ValueBranch{UnaryOperator::kToBoolean}, OperandRole::kCondition, {1}, 2, {2});
+  block(ValueJump{}, {}, {}, 1, {split ? 4U : 2U});
+  block(ValueReturn{}, OperandRole::kReturnValue, {2}, 0, {split ? 5U : 3U});
+  Append(graph, {ValueId{2}, OperandRole::kPhiInput, ReadPurpose::kOperand, ValueId{0}, EdgeId{1}});
+  if (split)
+    Append(graph, {ValueId{2}, OperandRole::kPhiInput, ReadPurpose::kOperand, ValueId{1}, EdgeId{3}});
+  Append(graph, {ValueId{2}, OperandRole::kPhiInput, ReadPurpose::kOperand, ValueId{wrong_input ? 0U : 1U},
+      EdgeId{split ? 4U : 2U}});
+  return graph;
+}
+
+void CheckJoinOperandCorrespondence() {
+  using Error = ValueOperandCorrespondenceError;
+  const ValueSourcePair parameters[]{{{0}, {0}}, {{1}, {1}}};
+  const auto original = ReplicatedCase(false, false);
+  const ValueArrivalCase left[]{{EdgeId{1}, 0}, {EdgeId{2}, 1}};
+  // Physical edge order is irrelevant, and both split edges must agree.
+  const ValueArrivalCase right[]{{EdgeId{4}, 1}, {EdgeId{1}, 0}, {EdgeId{3}, 1}};
+  const ValueJoinPair joins[]{{{2}, {3}, left, right, 2}};
+  const ValueOperandPair values[]{{ValueId{2}, ValueId{2}}};
+  const auto lhs = std::get<ValueIdentities>(AnalyzeValueIdentities(original));
+  Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(original)));
+  for (const bool different : {false, true}) {
+    const auto lowered = ReplicatedCase(true, different);
+    Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(lowered)));
+    const auto rhs = std::get<ValueIdentities>(AnalyzeValueIdentities(lowered));
+    const auto verify = [&](std::span<const ValueJoinPair> layout) {
+      return VerifyValueOperandCorrespondence({original, lhs.canonical}, {lowered, rhs.canonical},
+          values, parameters, {}, layout);
+    };
+    if (different) {
+      Check(std::get<ValueOperandCorrespondenceFailure>(verify(joins)).kind == Error::kValue);
+      continue;
+    }
+    Check(std::holds_alternative<std::uint64_t>(verify(joins)));
+    const ValueJoinPair incomplete[]{{{2}, {3}, left, std::span(right).first(2), 2}};
+    Check(std::get<ValueOperandCorrespondenceFailure>(verify(incomplete)).kind == Error::kUnpairedSource);
+    const ValueArrivalCase shifted[]{{EdgeId{4}, 0}, {EdgeId{1}, 1}, {EdgeId{3}, 0}};
+    const ValueJoinPair swapped[]{{{2}, {3}, left, shifted, 2}};
+    Check(std::get<ValueOperandCorrespondenceFailure>(verify(swapped)).kind == Error::kValue);
+  }
+
+  const ValueArrivalCase entry[]{{{}, 0}, {EdgeId{0}, 1}};
+  const ValueJoinPair loop[]{{{0}, {0}, entry, entry, 2}};
+  for (const auto count : {2U, 200U, 201U, 402U}) {
+    const auto graph = LoopPhis(count, PhiShape::kRing, true);
+    Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(graph)));
+    const auto ids = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+    const ValueOperandLayout layout{graph, ids.canonical};
+    Check(std::holds_alternative<std::uint64_t>(VerifyValueOperandCorrespondence(layout, layout,
+        values, parameters, {}, loop)));
+  }
+}
 }  // namespace
 
 int main() {
   ReadOnlyIdentities();
   CheckOperandCorrespondence();
+  CheckJoinOperandCorrespondence();
   TrivialPhiInsideVaryingCycle();
   constexpr std::array<std::uint32_t, 4> kSizes{1, 200, 201, 4096};
   for (const auto count : kSizes) {
