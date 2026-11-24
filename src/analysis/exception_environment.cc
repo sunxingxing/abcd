@@ -1,5 +1,6 @@
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_binding_view.h"
+#include "abcd/analysis/detail/idf_scratch.h"
 #include "phase_environment.h"
 
 #include <algorithm>
@@ -239,6 +240,100 @@ AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget
   return AnalyzeBindings(flow, budget, use, {});
 }
 
+std::variant<EnvironmentCaptureRoutes, EnvironmentFrameError> AnalyzeEnvironmentCaptureRoutes(
+    const ExceptionFlow& flow, std::span<const BoundLexicalSite> bindings, SemanticBudget budget) {
+  using Error = EnvironmentFrameError;
+  using detail::FrameTransition;
+  auto work = budget.work;
+  const auto step = [&](std::uint64_t count = 1) {
+    if (count > work) throw Error::kWorkLimit;
+    work -= count;
+  };
+  const auto result = [&](EnvironmentCaptureAncestry ancestry) {
+    return EnvironmentCaptureRoutes{ancestry, budget.work - work};
+  };
+  try {
+    if (bindings.empty()) return result(EnvironmentCaptureAncestry::kRebaseCells);
+
+    enum class State : std::uint8_t { kUnreached, kFixed, kVarying };
+    struct Depth {
+      std::uint32_t local = 0;
+      std::uint32_t ambient = 0;
+      State state = State::kUnreached;
+    };
+    const auto count = flow.nodes.size();
+    if (!count || count >= UINT32_MAX) return Error::kInput;
+    step(count);
+    detail::IdfScratch memory{budget.bytes};
+    std::pmr::vector<Depth> before(count, {}, &memory);
+    std::pmr::vector<ExceptionNodeId> pending(&memory);
+    before.front().state = State::kFixed;
+    pending.push_back({0});
+    // A phase changes on its first arrival and at most once on disagreement.
+    // A stack-changing backedge becomes varying without being unfolded.
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      step();
+      const auto phase = pending[i];
+      const auto& node = flow.nodes[phase.value];
+      if (node.instruction.value >= flow.instructions.size() ||
+          node.successor_count > node.successors.size()) return Error::kInput;
+      auto outgoing = before[phase.value];
+      const auto transition = detail::EnvironmentTransition(flow.instructions[node.instruction.value], node.phase);
+      if (!transition) return Error::kInput;
+      if (outgoing.state == State::kFixed) {
+        // A new allocation cannot restore a consumed entry frame, even if it
+        // returns the stack to the same numeric height.
+        if (*transition == FrameTransition::kPush) ++outgoing.local;
+        if (*transition == FrameTransition::kPop) {
+          if (outgoing.local) --outgoing.local;
+          else ++outgoing.ambient;
+        }
+      }
+      for (std::size_t j = 0; j < node.successor_count; ++j) {
+        step();
+        const auto target = node.successors[j].target;
+        if (target.value >= before.size()) return Error::kInput;
+        auto& incoming = before[target.value];
+        if (incoming.state == State::kUnreached) {
+          incoming = outgoing;
+        } else if (incoming.state == State::kFixed &&
+            (outgoing.state == State::kVarying || incoming.local != outgoing.local ||
+             incoming.ambient != outgoing.ambient)) {
+          incoming.state = State::kVarying;
+        } else {
+          continue;
+        }
+        pending.push_back(target);
+      }
+    }
+
+    auto ancestry = EnvironmentCaptureAncestry::kRebaseCells;
+    for (const auto& binding : bindings) {
+      step();
+      const auto* expected = std::get_if<CapturedDepth>(&binding.binding.environment);
+      if (binding.instruction >= count) return Error::kInput;
+      const auto& node = flow.nodes[binding.instruction];
+      const auto depth = before[binding.instruction];
+      if (depth.state == State::kUnreached || node.phase != ExceptionPhase::kBefore) return Error::kInput;
+      const auto& operation = flow.instructions[node.instruction.value].operation;
+      const auto* load = std::get_if<LexicalLoad>(&operation);
+      const auto* store = std::get_if<LexicalStore>(&operation);
+      if (!load && !store) return Error::kInput;
+      const auto& address = load ? load->address : store->address;
+      if (address.slot.value != binding.binding.slot.value) return Error::kBinding;
+      const bool selects_local = address.depth.value < depth.local;
+      const bool matches = expected
+          ? !selects_local && std::uint64_t{depth.ambient} + address.depth.value - depth.local == expected->value
+          : selects_local;
+      if (depth.state != State::kFixed || !matches)
+        ancestry = EnvironmentCaptureAncestry::kPreserveChain;
+    }
+    return result(ancestry);
+  } catch (Error error) { return error; }
+    catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
 std::variant<ExceptionBindingView, EnvironmentFlowFailure> ExceptionBindingView::Build(
     const ExceptionFlow& flow, const EnvironmentFrames& frames,
     std::span<const EnvironmentFrameEdge> alternative_arrivals, EnvironmentBudget budget) {
@@ -258,6 +353,15 @@ std::variant<ExceptionBindingView, EnvironmentFlowFailure> ExceptionBindingView:
           flow.instructions[flow.nodes[n].instruction.value].pc};
   }
   bindings.instruction_visits += bindings.before.size() + alternative_arrivals.size();
-  return ExceptionBindingView(std::move(bindings));
+  if (bindings.allocated_bytes > budget.bytes)
+    return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
+  const auto routes = AnalyzeEnvironmentCaptureRoutes(flow, bindings.bindings,
+      {budget.bytes - bindings.allocated_bytes, UINT64_MAX});
+  if (const auto* error = std::get_if<EnvironmentFrameError>(&routes))
+    return EnvironmentFlowFailure{*error == EnvironmentFrameError::kResourceLimit ?
+        EnvironmentFlowError::kResourceLimit : EnvironmentFlowError::kInvalidGraph, {}};
+  const auto& capture = std::get<EnvironmentCaptureRoutes>(routes);
+  bindings.instruction_visits += capture.work;
+  return ExceptionBindingView(std::move(bindings), capture.ancestry);
 }
 }  // namespace abcd::analysis

@@ -20180,3 +20180,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `layout-retention-constructor-*.log`、`layout-retention-writes-*.log`、
   `layout-retention-prototype-*.log`、`layout-retention-ctest.log`
   和 `6201-6500-layout-retention/manifest.json`。
+
+### 从物理来边推导捕获的父帧需求（2026-11-24，Codex）
+
+- 临时绑定视图现在用未删减的物理相位图检查直接词法读写。分别记录
+  当前调用分配的帧数和已消耗的入口父帧数，避免把弹出入口后重新分配
+  误判为恢复了原帧。各相位只处理首次来边和有分歧的更新，正负深度
+  循环均无需逐圈展开。结果保守地标记需要保留创建者祖先链的绑定，
+  可传给布局投影。槽值、初始化和进一步创建的传递捕获仍需独立证明。
+- 第 6,463 条方法 9099169 的 10 个临时绑定中，有物理来边使捕获
+  不能按固定深度重定位。正式清单的遗漏诊断现在给出该需求。把实际
+  分析结果传给模块入口 9098995 的投影后，保留了 PC 1 的分配和
+  PC 5、9 的写入。诊断稿源码和位置映射与上一版一致。正式发射仍缺
+  将保帧布局实现为语法并覆盖完整效果的证明，本条仍是部分恢复。
+- 测试覆盖两种异常来边绑定、正负和净零的循环变化、弹帧后重新分配、
+  200/201/402 相位，以及 API 12/18 的 O0/O2 同步、异步及可写闭包。
+  定向 CTest 36/37，唯一失败为基线 `logical_regions_test:767`。
+  第 6,201–6,500 条复扫 299 完整、1 部分，1,500 份记录产物逐字节
+  一致，只有清单新增捕获诊断，峰值 RSS 180,109,312 字节。
+  证据见 `build/review/vc-data-helper-ordered/` 的
+  `class-capture-ancestry-orig.log`、`capture-ancestry-exact-ctest.log`
+  和 `6201-6500-capture-ancestry-final/manifest.json`。

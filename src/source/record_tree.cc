@@ -942,8 +942,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             retain(proof->frame_close_arrivals.size() * sizeof(FrameCloseArrival));
             item.frame_close_arrivals = proof->frame_close_arrivals;
             retain((item.frame_close_arrivals.capacity() - item.frame_close_arrivals.size()) * sizeof(FrameCloseArrival));
-            if (proof->frame_bindings)
+            if (proof->frame_bindings) {
               item.frame_binding_candidates = proof->frame_bindings->Bindings().size();
+              item.frame_capture_ancestry_required = proof->frame_bindings->CaptureAncestry() ==
+                  analysis::EnvironmentCaptureAncestry::kPreserveChain;
+            }
             append_causes(*proof->renewal);
           }
           if (const auto* proof = std::get_if<PhasedControlFailure>(&gap.failure)) {
