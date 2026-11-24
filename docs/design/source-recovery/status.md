@@ -21207,3 +21207,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   只有一条原始入边，但结构树将其挂在更早的条件之后。证据在
   `build/review/ordered-9256/` 的 `protected-body-real/manifest.json`、
   `new-single-pass.log` 和 `success-ingress-real.log`。
+
+### 第 9,256 条的单次迭代器控制放置（2026-11-25，Codex）
+
+- `APSHMetroJsApiService.getCardNo`（11097397）及其记录 11096899
+  完整导出。已验证的取得、推进和耗尽判定沿用控制树的语句边界，防止外层
+  短路条件接管单次迭代器体。原成功边和耗尽边由原有控制校验重放。
+  实现提交 `d32c0185`。
+- 11,642 字节原样通过 Node 语法校验。当前 Ark SDK 拒绝带引号的五个合法
+  JS 导出名，将回编译副本中的这些名称写为等价标识符后，API 18 的 O0/O2
+  均通过。按方法入口返回逐字节相同的记录和 1,870 条方法映射。本轮未运行
+  真实记录的运行时差分。
+- 定向 CTest 15/15。扩展回归在 O0/O2 共核对 2,960 次行为，包含有条件
+  进入、带标签退出、异常及迭代器独立失败。双层均无回边与在外层循环体内
+  放置用户 catch 的探针仍在单次迭代器树恢复校验拒绝。
+- 第 8,701 至 9,300 条由 598/600 提升到 599/600。只有第 9,256 条改变
+  状态，3,590 份已有产物逐字节一致。峰值 RSS 176,029,696 字节。证据在
+  `build/review/ordered-9256/` 的 `final-ctest.log`、
+  `final-range-comparison.json` 和 `APSHMetroJsApiService.ets`。
+- 该批次的下一条为第 9,259 条 `setUpAttributes`（11102897）。分阶段
+  成员调用在原始 PC 168 仍报 `CallReferenceError::kNotInline`。
