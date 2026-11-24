@@ -201,6 +201,14 @@ class Boundary {
     bool region_ok=true;
     std::optional<InstructionRange> required_protection;
     std::optional<InstructionRange> inline_protection;
+    const auto protects_close = [&](InstructionRange body) {
+      if (prefix[body.end.value] - prefix[body.begin.value] == prefix.back()) return true;
+      // Only independently proved, nonthrowing transport can finish outside
+      // the enclosing try. Preserve the scope of every observable close event.
+      if (!required_protection) required_protection = RequiredProtection();
+      return required_protection->begin == required_protection->end ||
+          (body.begin <= required_protection->begin && required_protection->end <= body.end);
+    };
     for(std::uint32_t t=0;t<plan_.layout.regions.size();++t) {
       arena_.Step();const auto& region=plan_.layout.regions[t];
       if(!overlaps(region.body) && !overlaps(region.handler))continue;
@@ -237,9 +245,7 @@ class Boundary {
             // An exit tail can be laid out on either side of the wrapper.
             // Its proved control and register transport do not need coverage
             // by this protection range. Other close events still do.
-            if(!required_protection)required_protection=RequiredProtection();
-            if(required_protection->begin==required_protection->end ||
-                (region.body.begin<=required_protection->begin && required_protection->end<=region.body.end))continue;
+            if (protects_close(region.body)) continue;
           }
         }
         // A user try may surround a whole sealed close statement. Its
@@ -259,7 +265,7 @@ class Boundary {
             region.body.begin<=*body_begin && *body_end<=region.body.end &&
             contains(r_.iteration.advance) && contains(r_.iteration.exhausted.source) &&
             (!r_.iteration.value || contains(*r_.iteration.value)) &&
-            prefix[region.body.end.value]-prefix[region.body.begin.value]==prefix.back()) {
+            protects_close(region.body)) {
           out_.enclosures.push_back({t});
           continue;
         }

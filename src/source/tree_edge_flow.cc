@@ -460,16 +460,46 @@ void TreeEdgeFlow::EmbeddedStages() {
       parents[child.value] = ExprId{i};
     });
   }
+  bool staged_reference = false;
   const auto recover = [&](analysis::OpId operation, analysis::OpId entry,
                            analysis::EdgeId edge, std::size_t count) {
     budget_.Step(); const auto root = flow_.expressions[operation.value]; if (!root || !count) return false;
     auto outer = *root;
+    const auto prefix = [&](ExprId id) -> const SequenceExpr* {
+      const auto& syntax = tree_.expressions[id.value];
+      const auto* sequence = std::get_if<SequenceExpr>(&syntax.expression);
+      if (!sequence || syntax.origin.value != graph_.ops[operation.value].origin.value) return nullptr;
+      const auto* origin = std::get_if<EdgeOrigin>(&tree_.origins[tree_.expressions[sequence->left.value].origin.value]);
+      return origin && origin->edge == edge ? sequence : nullptr;
+    };
     const auto parent = parents[outer.value];
     if (!parent) return false;
-    const auto* first = std::get_if<SequenceExpr>(&tree_.expressions[parent->value].expression);
-    if (!first || first->right != outer || tree_.expressions[parent->value].origin.value != graph_.ops[operation.value].origin.value) return false;
-    const auto* origin = std::get_if<EdgeOrigin>(&tree_.origins[tree_.expressions[first->left.value].origin.value]);
-    if (!origin || origin->edge != edge) return false;
+    const auto* call = std::get_if<CallExpr>(&tree_.expressions[parent->value].expression);
+    if (call && call->reference == CallReference::kMember && call->callee == root) {
+      const auto* member = std::get_if<MemberExpr>(&tree_.expressions[root->value].expression);
+      if (!member || member->lookup != analysis::PropertyLookup::kObject || !prefix(member->base)) return false;
+      auto base = member->base;
+      for (std::size_t i = 0; i < count; ++i) {
+        budget_.Step();
+        const auto* sequence = prefix(base);
+        Require(sequence && !repeated[base.value] && !flow_.staged_values[base.value], TreeFlowError::kSequence);
+        base = sequence->right;
+      }
+      auto staged = member->base;
+      while (staged != base) {
+        budget_.Step();
+        flow_.staged_values[staged.value] = base;
+        staged = std::get<SequenceExpr>(tree_.expressions[staged.value].expression).right;
+      }
+      std::uint32_t child = 0;
+      auto value = member->base;
+      Stage(entry, BlockStmt{}, child, &value);
+      Require(value == base && child == 0, TreeFlowError::kSequence);
+      staged_reference = true;
+      return true;
+    }
+    const auto* first = prefix(*parent);
+    if (!first || first->right != outer) return false;
     for (std::size_t i = 0; i < count; ++i) {
       budget_.Step(); Require(parents[outer.value] && !repeated[outer.value], TreeFlowError::kPlacement);
       const auto enclosing = *parents[outer.value];
@@ -514,6 +544,29 @@ void TreeEdgeFlow::EmbeddedStages() {
     if (!site) continue;
     if (recover(site->execution, analysis::OpId{i}, iteration_->closes[site->unit.value]->edge,
         iteration_->close_stages.entries[site->unit.value].count)) embedded_closes_[site->unit.value] = 1;
+  }
+  if (staged_reference) {
+    // A member base can itself begin with an independently staged operand.
+    // Every alias follows a syntax descendant. Compress the paths so a
+    // consumer can recover its unstaged value with one lookup.
+    auto& values = flow_.staged_values;
+    for (auto& value : values) {
+      budget_.Step();
+      if (!value) continue;
+      auto base = *value;
+      while (values[base.value]) {
+        budget_.Step();
+        base = *values[base.value];
+      }
+      auto next = *value;
+      value = base;
+      while (next != base && values[next.value] != base) {
+        budget_.Step();
+        const auto id = next;
+        next = *values[id.value];
+        values[id.value] = base;
+      }
+    }
   }
 }
 

@@ -489,8 +489,13 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       }
       if (!cycles->cyclic[flow.definitions[input->value].point.value]) return true;
     }
-    if (actual && order.Dominates(right.point, left.point)) {
-      const auto from = input_read(right), to = input_read(left);
+    // Original stages sharing a native action can be enumerated in either
+    // order. Reaching writes still need the expected stage to dominate them.
+    const bool right_before = order.Dominates(right.point, left.point);
+    const bool left_before = !actual && !right_before && order.Dominates(left.point, right.point);
+    if (right_before || left_before) {
+      const auto from = input_read(right_before ? right : left);
+      const auto to = input_read(right_before ? left : right);
       if (from && to && from->binding == to->binding && !flow.bindings[from->binding.value].MayBeChangedByUserCode()) {
         if (!versions) {
           std::vector<std::uint8_t> bindings;

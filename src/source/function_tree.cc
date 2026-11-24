@@ -1617,13 +1617,18 @@ class TreeBuilder {
   void EmbedSelectionStages() {
     if (!exceptions_ || forest_.throw_assignments.empty() || logicals_.empty()) return;
     const auto size = tree_.expressions.size();
-    std::vector<std::uint8_t> selected, expanded;
+    enum class Selection : std::uint8_t { kOutside, kSelected, kStaged };
+    std::vector<Selection> selected;
+    std::vector<std::uint8_t> expanded;
     std::vector<ExprId> pending;
     Grow(selected, size); selected.resize(size);
     Grow(expanded, size); expanded.resize(size);
     Grow(pending, size);
     const auto admit = [&](ExprId id) { Step(); Require(id.value < size, Error::kOwnership);
-      if (!selected[id.value]) { selected[id.value] = 1; pending.push_back(id); } };
+      if (selected[id.value] == Selection::kOutside) {
+        selected[id.value] = Selection::kSelected;
+        pending.push_back(id);
+      } };
     for (const auto& region : logicals_) {
       Step(); if (const auto expression = forest_.operations[region.branch.value]; expression && !expanded[expression->value]) {
         expanded[expression->value] = 1;
@@ -1637,6 +1642,20 @@ class TreeBuilder {
     }
     std::vector<std::optional<ExprId>> replacements;
     Grow(replacements, size); replacements.resize(size);
+    struct MemberStage { ExprId member, first, last; };
+    std::vector<MemberStage> member_stages;
+    const auto reference_base = [&](analysis::OpId operation, ExprId root) -> std::optional<ExprId> {
+      const auto* member = std::get_if<MemberExpr>(&tree_.expressions[root.value].expression);
+      const auto use = evaluation_.operations[operation.value].consumer;
+      if (!member || member->lookup != analysis::PropertyLookup::kObject || !use) return {};
+      const auto& input = graph_.uses[use->value];
+      const auto* owner = std::get_if<analysis::OpId>(&input.owner);
+      if (!owner || input.role != analysis::OperandRole::kCallee) return {};
+      const auto call = forest_.operations[owner->value];
+      const auto* syntax = call ? std::get_if<CallExpr>(&tree_.expressions[call->value].expression) : nullptr;
+      if (!syntax || syntax->reference != CallReference::kMember || syntax->callee != root) return {};
+      return member->base;
+    };
     Grow(embedded_stage_entries_, graph_.ops.size()); embedded_stage_entries_.resize(graph_.ops.size());
     Grow(tree_.expressions, size + forest_.throw_assignments.size());
     // The forest publishes only writes that require syntax. The exception
@@ -1646,20 +1665,35 @@ class TreeBuilder {
       const auto entry = range.placement.operation;
       const auto operation = range.root;
       const auto root = forest_.operations[operation.value];
-      if (!root || !selected[root->value]) continue;
-      Require(range.count != 0 && !replacements[root->value], Error::kOwnership);
-      auto expression = *root;
+      if (!root || selected[root->value] == Selection::kOutside) continue;
+      Require(range.count != 0 && selected[root->value] == Selection::kSelected, Error::kOwnership);
+      selected[root->value] = Selection::kStaged;
+      const auto base = reference_base(operation, *root);
+      auto expression = base.value_or(*root);
+      const ExprId last{static_cast<std::uint32_t>(tree_.expressions.size())};
       for (auto i = range.count; i != 0; --i) {
         Step(); const ExprId next{static_cast<std::uint32_t>(tree_.expressions.size())};
         tree_.expressions.push_back({SequenceExpr{forest_.throw_assignments[range.first + i - 1], expression},
             TreeOriginId{graph_.ops[operation.value].origin.value}}); expression = next;
       }
-      replacements[root->value] = expression; embedded_stage_entries_[entry.value] = 1;
+      if (base) {
+        if (member_stages.empty()) Grow(member_stages, forest_.throws.size());
+        member_stages.push_back({*root, expression, last});
+      } else replacements[root->value] = expression;
+      embedded_stage_entries_[entry.value] = 1;
     }
     for (std::size_t i = 0; i < size; ++i) {
       Step(); VisitExpressionChildren(tree_, tree_.expressions[i].expression, [&](ExprId& child) {
         Step(); if (child.value < size && replacements[child.value]) child = *replacements[child.value];
       });
+    }
+    // A comma before the member would turn the callee Reference into a
+    // value. The base starts the same evaluation and preserves the receiver.
+    for (const auto& stage : member_stages) {
+      Step();
+      auto& member = std::get<MemberExpr>(tree_.expressions[stage.member.value].expression);
+      std::get<SequenceExpr>(tree_.expressions[stage.last.value].expression).right = member.base;
+      member.base = stage.first;
     }
   }
   void EmitAssignments(const std::vector<ExprId>& roots, std::uint32_t first,
