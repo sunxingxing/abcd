@@ -81,6 +81,11 @@ struct AwaitConsumer { ValueId input; OpId operation; };
 struct AliasRange {std::uint32_t first=0,count=0;};
 struct ExitWitness {std::uint32_t position;std::int64_t count;};
 struct ExitWitnessRange {std::size_t first,count;};
+struct ProtectedIteration {
+  IteratorProtocolId protocol;
+  InstructionId begin, end;
+  auto operator<=>(const ProtectedIteration&) const = default;
+};
 class Derivation {
  public:
   Derivation(const abc::MethodBody& body,abc::ProfileId profile,const ValueProgram& graph,
@@ -93,7 +98,7 @@ class Derivation {
         stamps_(&q_.memory),loop_begin_(&q_.memory),loop_end_(&q_.memory),header_loop_(&q_.memory),
         exhausted_(&q_.memory),success_(&q_.memory),value_read_(&q_.memory),value_ambiguous_(&q_.memory),calls_(&q_.memory),state_checked_(&q_.memory),
         value_stamps_(&q_.memory),guard_owner_(&q_.memory),region_offsets_(&q_.memory),region_index_(&q_.memory),
-        close_guards_(&q_.memory),branch_aliases_(&q_.memory),alias_slots_(&q_.memory),boundaries_(&q_.memory),
+        close_guards_(&q_.memory),protected_iterations_(&q_.memory),branch_aliases_(&q_.memory),alias_slots_(&q_.memory),boundaries_(&q_.memory),
         continuation_arrivals_(&q_.memory),exit_witnesses_(&q_.memory),exit_witness_ranges_(&q_.memory),
         writes_(&q_.memory),read_offsets_(&q_.memory),phi_offsets_(&q_.memory),phi_values_(&q_.memory),
         mixed_advances_(&q_.memory),verify_(verify),replay_(replay) {
@@ -817,6 +822,45 @@ class Derivation {
     for(std::uint32_t r=0;r<scan_.regions.size();++r) {
       q_.Step();const auto& value=scan_.regions[r];if(value.role==IteratorRegionRole::kReturnProtection)region_index_[cursor[value.protocol.value]++]=r;
     }
+    if (replay_ != CompletionReplay::kAllProtocols ||
+        std::ranges::none_of(protocol_loop_, [&](const auto& loop) { q_.Step(); return !loop; })) return;
+    for (const auto& region : scan_.regions) {
+      q_.Step();
+      if (region.role != IteratorRegionRole::kEnclosingHandler) continue;
+      const auto& body = regions_.layout.regions[region.region.value];
+      if (!body.inactive)
+        protected_iterations_.push_back({region.protocol, body.body.begin, body.body.end});
+    }
+    std::sort(protected_iterations_.begin(), protected_iterations_.end(), [&](const auto& a, const auto& b) {
+      q_.Step(); return a < b;
+    });
+    // Multiple close copies can name the same body. For a protocol only
+    // the union of verified protected instruction ranges is queried here.
+    std::size_t count = 0;
+    for (const auto range : protected_iterations_) {
+      q_.Step();
+      if (count && protected_iterations_[count - 1].protocol == range.protocol &&
+          range.begin < protected_iterations_[count - 1].end) {
+        auto& prior = protected_iterations_[count - 1];
+        prior.end = std::max(prior.end, range.end);
+      } else protected_iterations_[count++] = range;
+    }
+    protected_iterations_.resize(count);
+  }
+  bool NestedInProtectedIteration(IteratorProtocolId inner, IteratorProtocolId outer) {
+    const auto value = value_read_[outer.value];
+    if (!value || value_ambiguous_[outer.value] || !success_[outer.value]) return false;
+    const auto commit = commit_[Node(*value).instruction.value];
+    const auto acquisition = scan_.candidates[inner.value].acquisition.before;
+    if (!commit || !Dominates(*success_[outer.value], *commit) || !Dominates(*commit, acquisition)) return false;
+    const auto instruction = Node(acquisition).instruction;
+    const auto found = std::upper_bound(protected_iterations_.begin(), protected_iterations_.end(),
+        std::pair{outer, instruction}, [&](const auto& key, const auto& range) {
+          q_.Step(); return key < std::pair{range.protocol, range.begin};
+        });
+    if (found == protected_iterations_.begin()) return false;
+    const auto& range = *std::prev(found);
+    return range.protocol == outer && instruction < range.end;
   }
   void VerifyArkClosedState() {
     if(mixed_advances_.empty())return;
@@ -1149,9 +1193,15 @@ class Derivation {
       // occurrence must still verify before a method can obtain ownership.
       if(const auto* next=close_guards_[n.value]) {
         const auto outer=protocol_loop_[next->protocol.value];
-        q_.Require(next->protocol!=*current_protocol_ && loop && outer &&
-            loop_begin_[outer->value]<loop_begin_[loop->value] &&
-            loop_begin_[loop->value]<loop_end_[outer->value],CloseEntryError::kContinuation,n);
+        // An always-abrupt activation has no latch to classify. Use the
+        // enclosing iteration's original protection and successful binding
+        // to propose the same cut. Completion ports still replay closure,
+        // priority and the exact original bypass before source admission.
+        const auto inner = *current_protocol_;
+        const bool nested = loop && outer ?
+            loop_begin_[outer->value]<loop_begin_[loop->value] && loop_begin_[loop->value]<loop_end_[outer->value] :
+            NestedInProtectedIteration(inner, next->protocol);
+        q_.Require(next->protocol != inner && nested, CloseEntryError::kContinuation, n);
         if(!continuation)continuation=n;
         if(replay_==CompletionReplay::kAllProtocols) {
           q_.Require(exhausted_[next->protocol.value].has_value(),CloseEntryError::kContinuation,n);
@@ -1457,6 +1507,7 @@ class Derivation {
   std::pmr::vector<Dependency> deps_;std::pmr::vector<std::uint8_t> ready_;
   std::pmr::vector<std::optional<ControlNodeId>> normal_;std::pmr::vector<ExceptionNodeId> original_;
   std::pmr::vector<const IteratorRegionCandidate*> close_guards_;
+  std::pmr::vector<ProtectedIteration> protected_iterations_;
   std::pmr::vector<std::optional<Guard>> guards_;std::pmr::vector<std::optional<LoopId>> protocol_loop_;
   std::pmr::vector<std::optional<ExceptionNodeId>> protocol_advance_,advance_await_;
   std::pmr::vector<AwaitConsumer> awaits_;
