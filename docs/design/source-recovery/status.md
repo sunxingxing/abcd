@@ -20410,3 +20410,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `6742-ctest.log`、`capture-activation-ctest.log` 和
   `class-deferred-parent.log`。最终构建单独导出的两个记录均完整，
   源码与批量清单指向的已验证源码逐字节一致。
+
+### 第 6,800 条普通 catch 内的迭代器关闭（2026-11-24，Codex）
+
+- `AopConfigMananger.invoke` 的普通 catch 从 PC 588 开始，内部的迭代器
+  关闭从 PC 909 开始读取 `return`。异常转发分析发现关闭成员出现在
+  catch 范围内后要求证明该 catch 原样重抛，虽然它执行日志与配置匹配。
+- 已验证的关闭代码可以位于普通 catch 的执行范围。当关闭只进入该处理器
+  的代码范围时，转发分析保留有自身行为的处理器。普通控制构建使用原始
+  catch 入口和关闭来边投影完整的语句范围，继续校验关闭优先级和原始异常去向。
+- 正式导出为 `source_status=0`、`source_complete=true`。方法保留 405
+  条 PC 映射，在依赖替身下通过 18 个 Node 用例。独立 API 18 样例在
+  O0、O2 各比较 900 次执行，涵盖嵌套循环、继续迭代、捕获异常的闭包、
+  await 恢复、向外层重抛及关闭异常优先级。14 项定向 CTest 全部通过。
+- 第 6,620 至 6,920 条复扫为 299/301 完整。本次仅新增第 6,800 条的
+  完整源码和位置表，其余 300 个清单项与 1,494 份已有产物逐字节相同。
+  峰值 RSS 为 159,793,152 字节。下一条失败为第 6,862 条的成员调用。
+- 在独立探针中，catch 内的嵌套循环直接从内层 return 仍可触发独立的
+  完成保护证明拒绝。证据位于 `build/review/ordered-6800/` 的
+  `6620-6920/manifest.json`、`batch-comparison.json`、`fixture.log`、
+  `invoke-probe.log` 和 `ctest.log`。

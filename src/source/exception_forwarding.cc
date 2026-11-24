@@ -232,8 +232,12 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       const auto& region=plan.regions[r];q.witness.block=region.handler;
       const auto& layout = plan.layout.regions[r];
       const auto route=region.binding?summary.ForCatch(*region.binding,ids.canonical):std::nullopt;
-      if((nested(r) || (disjoint(layout.body) && disjoint(layout.handler))) &&
-          !route)continue;
+      // A catch does not protect its own instructions. A sealed close may
+      // execute there under ordinary catch ownership. Keep an effectful
+      // handler for the ordinary control builder, which proves its entry
+      // and projects the close ports inside the catch.
+      if (!route && (nested(r) || (disjoint(layout.body) &&
+          (disjoint(layout.handler) || verified_closes)))) continue;
       q.Require(region.binding && route,ForInError::kExceptionCorrespondence);
       const auto handler=region.binding->block;
       const auto& f=*route;
