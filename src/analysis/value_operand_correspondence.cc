@@ -69,19 +69,24 @@ bool SameOperand(const ValueOperand& a, const ValueOperand& b) {
   return SameLiteral(a, b);
 }
 
+struct PairedPendingException {};
+using SelectedValue = std::variant<ValueOperand, PairedPendingException>;
+
 // Index operands by phi and case once. A case may have more than one
 // physical edge after a split or a merge, but must denote one local value.
 class JoinInputs {
  public:
   JoinInputs(const ValueOperandLayout& layout, std::pmr::memory_resource* memory,
              std::span<const ValueJoinPair> joins, bool original, auto step)
-      : layout_(layout), labels_(memory), head_(memory), next_(memory), cases_(memory), joins_(memory) {
+      : layout_(layout), labels_(memory), head_(memory), next_(memory), catch_head_(memory),
+        catch_next_(memory), forwarded_(memory), cases_(memory), joins_(memory) {
     if (joins.empty()) return;
     const auto& graph = layout_.graph;
     step(graph.blocks.size());
     joins_.resize(graph.blocks.size());
     step(graph.edges.size());
     labels_.resize(graph.edges.size());
+    bool catches = false;
     for (const auto& join : joins) {
       step(1);
       const auto block = original ? join.original : join.lowered;
@@ -89,15 +94,19 @@ class JoinInputs {
       if (block.value >= joins_.size() || joins_[block.value] || !join.case_count || join.case_count > cases.size())
         throw Error::kInput;
       joins_[block.value] = &join;
+      catches |= IsCatch(block);
       for (const auto& row : cases) {
         step(1);
         if (row.index >= join.case_count) throw Error::kInput;
         if (row.edge && (row.edge->value >= graph.edges.size() || graph.edges[row.edge->value].target != block))
           throw Error::kInput;
         if (!row.edge && block.value != 0) throw Error::kInput;
+        if (row.paired_pending_exception &&
+            (!row.edge || !IsCatch(block) || graph.edges[row.edge->value].kind != FlowEdgeKind::kException))
+          throw Error::kInput;
         auto& label = row.edge ? labels_[row.edge->value] : method_entry_;
         if (label) throw Error::kInput;
-        label = row.index;
+        label = Label{row.index, row.paired_pending_exception};
       }
     }
     step(graph.values.size());
@@ -115,13 +124,34 @@ class JoinInputs {
       next_[u] = head_[value->value];
       head_[value->value] = u;
     }
+    if (catches) {
+      step(graph.blocks.size());
+      catch_head_.resize(graph.blocks.size());
+      step(graph.edges.size());
+      catch_next_.resize(graph.edges.size());
+      for (std::size_t i = 0; i < graph.edges.size(); ++i) {
+        step(1);
+        const auto target = graph.edges[i].target;
+        if (!IsCatch(target)) continue;
+        catch_next_[i] = catch_head_[target.value];
+        catch_head_[target.value] = i;
+      }
+      IndexForwarding(memory, step);
+    }
   }
 
   const ValueJoinPair* Pair(WorkBlockId block) const {
     return block.value < joins_.size() ? joins_[block.value] : nullptr;
   }
 
-  std::span<const std::optional<ValueOperand>> Select(ValueId phi, std::uint32_t count, auto step) {
+  ValueOperand Resolve(const ValueOperand& operand) const {
+    const auto normal = Normalize(layout_, operand);
+    const auto block = CaughtAt(normal);
+    if (block && block->value < forwarded_.size() && forwarded_[block->value]) return *forwarded_[block->value];
+    return normal;
+  }
+
+  std::span<const std::optional<SelectedValue>> SelectPhi(ValueId phi, std::uint32_t count, auto step) {
     step(count);
     cases_.assign(count, std::nullopt);
     for (auto i = head_[phi.value]; i; i = next_[*i]) {
@@ -130,22 +160,124 @@ class JoinInputs {
       if (!use.incoming) throw Error::kInput;
       const auto* edge = std::get_if<EdgeId>(&*use.incoming);
       if (edge && edge->value >= labels_.size()) throw Error::kInput;
-      const auto label = edge ? labels_[edge->value] : method_entry_;
-      if (!label || *label >= count) throw Error::kUnpairedSource;
-      auto& case_value = cases_[*label];
-      const auto value = Normalize(layout_, use.operand);
-      if (case_value && !SameOperand(*case_value, value)) throw Error::kValue;
-      case_value = value;
+      Add(edge ? labels_[edge->value] : method_entry_, Resolve(use.operand));
+    }
+    return cases_;
+  }
+
+  std::span<const std::optional<SelectedValue>> SelectCatch(WorkBlockId block, std::uint32_t count, auto step) {
+    if (!IsCatch(block) || block.value >= catch_head_.size()) throw Error::kInput;
+    step(count);
+    cases_.assign(count, std::nullopt);
+    for (auto i = catch_head_[block.value]; i; i = catch_next_[*i]) {
+      step(1);
+      const auto label = labels_[*i];
+      if (const auto thrown = ThrownOperand(*i)) {
+        if (label && label->paired_pending_exception) throw Error::kInput;
+        Add(label, Resolve(*thrown));
+      } else {
+        if (!label || !label->paired_pending_exception) throw Error::kUnpairedSource;
+        Add(label, PairedPendingException{});
+      }
     }
     return cases_;
   }
 
  private:
+  struct Label { std::uint32_t index; bool paired_pending_exception; };
+
+  bool IsCatch(WorkBlockId block) const {
+    return block.value < layout_.graph.phases.size() &&
+        layout_.graph.phases[block.value].phase == ExceptionPhase::kCatch;
+  }
+
+  std::optional<WorkBlockId> CaughtAt(const ValueOperand& value) const {
+    const auto* id = std::get_if<ValueId>(&value);
+    if (!id) return {};
+    if (const auto* caught = std::get_if<CatchDefinition>(&Definition(layout_, *id).origin)) return caught->block;
+    return {};
+  }
+
+  std::optional<ValueOperand> ThrownOperand(std::size_t index) const {
+    const auto& edge = layout_.graph.edges[index];
+    if (edge.kind != FlowEdgeKind::kException || edge.source.value >= layout_.graph.phases.size()) throw Error::kInput;
+    const auto& phase = layout_.graph.phases[edge.source.value];
+    if (phase.phase != ExceptionPhase::kBefore || !phase.operation ||
+        phase.operation->value >= layout_.graph.ops.size()) throw Error::kInput;
+    const auto& op = layout_.graph.ops[phase.operation->value];
+    const auto* thrown = std::get_if<ValueThrow>(&op.operation);
+    if (!thrown || thrown->kind != ThrowKind::kValue) return {};
+    const auto uses = Operands(layout_, op);
+    if (uses.size() != 1 || uses.front().role != OperandRole::kThrownValue ||
+        uses.front().purpose != ReadPurpose::kOperand) throw Error::kInput;
+    return uses.front().operand;
+  }
+
+  void IndexForwarding(std::pmr::memory_resource* memory, auto step) {
+    step(catch_head_.size());
+    forwarded_.resize(catch_head_.size());
+    for (std::size_t b = 0; b < catch_head_.size(); ++b) {
+      step(1);
+      auto& value = forwarded_[b];
+      for (auto i = catch_head_[b]; i; i = catch_next_[*i]) {
+        step(1);
+        const auto thrown = ThrownOperand(*i);
+        if (!thrown) { value.reset(); break; }
+        const auto candidate = Normalize(layout_, *thrown);
+        if (value && !SameOperand(*value, candidate)) { value.reset(); break; }
+        value = candidate;
+      }
+    }
+    // Recompiled code can introduce a catch that only forwards a value
+    // already caught by an outer source scope. Collapse that payload alias
+    // once along its explicit-throw dependencies; dispatch stays unchanged.
+    enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
+    step(forwarded_.size());
+    std::pmr::vector<Visit> visits(forwarded_.size(), Visit::kUnseen, memory);
+    std::pmr::vector<std::size_t> chain(memory);
+    for (std::size_t i = 0; i < forwarded_.size(); ++i) {
+      step(1);
+      if (!forwarded_[i] || visits[i] != Visit::kUnseen) continue;
+      auto site = i;
+      std::optional<ValueOperand> terminal;
+      for (;;) {
+        step(1);
+        if (visits[site] == Visit::kActive) { terminal.reset(); break; }
+        terminal = forwarded_[site];
+        if (visits[site] == Visit::kDone) break;
+        visits[site] = Visit::kActive;
+        chain.push_back(site);
+        const auto next = CaughtAt(*terminal);
+        if (!next || next->value >= forwarded_.size() || !forwarded_[next->value]) break;
+        site = next->value;
+      }
+      for (const auto member : chain) {
+        step(1);
+        forwarded_[member] = terminal;
+        visits[member] = Visit::kDone;
+      }
+      chain.clear();
+    }
+  }
+
+  void Add(std::optional<Label> label, const SelectedValue& value) {
+    if (!label || label->index >= cases_.size()) throw Error::kUnpairedSource;
+    auto& stored = cases_[label->index];
+    if (stored) {
+      if (stored->index() != value.index()) throw Error::kValue;
+      if (const auto* operand = std::get_if<ValueOperand>(&value);
+          operand && !SameOperand(std::get<ValueOperand>(*stored), *operand)) throw Error::kValue;
+    }
+    stored = value;
+  }
+
   const ValueOperandLayout& layout_;
-  std::optional<std::uint32_t> method_entry_;
-  std::pmr::vector<std::optional<std::uint32_t>> labels_;
+  std::optional<Label> method_entry_;
+  std::pmr::vector<std::optional<Label>> labels_;
   std::pmr::vector<std::optional<std::size_t>> head_, next_;
-  std::pmr::vector<std::optional<ValueOperand>> cases_;
+  std::pmr::vector<std::optional<std::size_t>> catch_head_, catch_next_;
+  std::pmr::vector<std::optional<ValueOperand>> forwarded_;
+  std::pmr::vector<std::optional<SelectedValue>> cases_;
   std::pmr::vector<const ValueJoinPair*> joins_;
 };
 
@@ -200,18 +332,24 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperan
     std::pmr::vector<std::optional<ValueId>> paired(original.identities.size(), {}, &memory);
     for (const auto& source : sources) {
       step();
-      const auto left = Identity(original, source.original);
-      const auto right = Identity(lowered, source.lowered);
-      auto& peer = paired[left.value];
-      if (peer && *peer != right) throw Error::kInput;
-      peer = right;
+      const auto a = left_inputs.Resolve(source.original);
+      const auto b = right_inputs.Resolve(source.lowered);
+      const auto* left = std::get_if<ValueId>(&a);
+      const auto* right = std::get_if<ValueId>(&b);
+      if (!left || !right) {
+        if (!SameLiteral(a, b)) throw Error::kInput;
+        continue;
+      }
+      auto& peer = paired[left->value];
+      if (peer && *peer != *right) throw Error::kInput;
+      peer = *right;
     }
     std::pmr::vector<ValueOperandPair> pending(&memory);
     const auto compare = [&](const ValueOperandPair& item) {
       step();
       at = item;
-      const auto a = Normalize(original, at->original);
-      const auto b = Normalize(lowered, at->lowered);
+      const auto a = left_inputs.Resolve(at->original);
+      const auto b = right_inputs.Resolve(at->lowered);
       const auto* left = std::get_if<ValueId>(&a);
       const auto* right = std::get_if<ValueId>(&b);
       if (!left || !right) {
@@ -224,17 +362,27 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperan
         return;
       }
       const auto* phi = std::get_if<PhiDefinition>(&Definition(original, *left).origin);
-      if (phi) {
-        const auto* other = std::get_if<PhiDefinition>(&Definition(lowered, *right).origin);
-        const auto* join = left_inputs.Pair(phi->block);
-        if (!join || !other || right_inputs.Pair(other->block) != join) throw Error::kUnpairedSource;
-        const auto xs = left_inputs.Select(*left, join->case_count, step);
-        const auto ys = right_inputs.Select(*right, join->case_count, step);
+      const auto* catcher = std::get_if<CatchDefinition>(&Definition(original, *left).origin);
+      if (phi || catcher) {
+        const auto& other = Definition(lowered, *right).origin;
+        const auto* right_phi = std::get_if<PhiDefinition>(&other);
+        const auto* right_catch = std::get_if<CatchDefinition>(&other);
+        if ((phi && !right_phi) || (catcher && !right_catch)) throw Error::kUnpairedSource;
+        const auto block = phi ? phi->block : catcher->block;
+        const auto other_block = phi ? right_phi->block : right_catch->block;
+        const auto* join = left_inputs.Pair(block);
+        if (!join || right_inputs.Pair(other_block) != join) throw Error::kUnpairedSource;
+        const auto xs = phi ? left_inputs.SelectPhi(*left, join->case_count, step)
+                            : left_inputs.SelectCatch(block, join->case_count, step);
+        const auto ys = phi ? right_inputs.SelectPhi(*right, join->case_count, step)
+                            : right_inputs.SelectCatch(other_block, join->case_count, step);
         peer = *right;
         for (std::uint32_t k = 0; k < join->case_count; ++k) {
           step();
           if (!xs[k] || !ys[k]) throw Error::kUnpairedSource;
-          pending.push_back({*xs[k], *ys[k]});
+          if (xs[k]->index() != ys[k]->index()) throw Error::kValue;
+          if (const auto* operand = std::get_if<ValueOperand>(&*xs[k]))
+            pending.push_back({*operand, std::get<ValueOperand>(*ys[k])});
         }
         return;
       }

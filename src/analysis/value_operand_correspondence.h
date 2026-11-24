@@ -15,6 +15,9 @@ struct ValueSourcePair {
 struct ValueArrivalCase {
   std::optional<EdgeId> edge;  // Absent for method entry.
   std::uint32_t index;
+  // Implicit exceptions need an independent payload identity premise for
+  // this dynamic case. Explicit throws always resolve their operand.
+  bool paired_pending_exception = false;
 };
 struct ValueJoinPair {
   WorkBlockId original, lowered;
@@ -40,7 +43,12 @@ struct ValueOperandCorrespondenceFailure {
 // effectful results and lexical cells. Join pairs attest matching dynamic
 // arrivals, including across repeated executions. Every incoming edge must
 // be covered, and each replicated case must select the same operand locally.
-// An unpaired source or arrival fails closed.
+// Catch inputs resolve explicit throws through the same value equations.
+// Unanimous explicit forwarding can collapse extra catch payload aliases;
+// the caller still verifies dispatch and the order of the throwing events.
+// A paired exception case attests identity of the implicit pending payload,
+// even if multiple physical arrivals represent that case. An unpaired
+// source or arrival fails closed.
 [[nodiscard]] std::variant<std::uint64_t, ValueOperandCorrespondenceFailure>
 VerifyValueOperandCorrespondence(const ValueOperandLayout& original, const ValueOperandLayout& lowered,
     std::span<const ValueOperandPair>, std::span<const ValueSourcePair>, SemanticBudget = {},
