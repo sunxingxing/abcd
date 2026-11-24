@@ -47,6 +47,24 @@ struct EnvironmentFrameSelectionPair {
   EnvironmentFrameAncestor original;
   EnvironmentFrameAncestor projected;
 };
+struct EnvironmentFrameAllocationPair {
+  ExceptionNodeId original;
+  ExceptionNodeId projected;
+};
+struct EnvironmentFrameJoinPair {
+  EnvironmentFrameId original;
+  EnvironmentFrameId projected;
+  std::uint32_t case_count;
+  // One entry per Inputs() row. The caller has proved that corresponding
+  // executions enter the same case, even if the physical edges were split.
+  std::span<const std::uint32_t> original_cases;
+  std::span<const std::uint32_t> projected_cases;
+};
+struct EnvironmentFrameSelectionAlignment {
+  // Sorted by original identity, with no duplicate original identities.
+  std::span<const EnvironmentFrameAllocationPair> allocations;
+  std::span<const EnvironmentFrameJoinPair> joins;
+};
 enum class EnvironmentFrameAccessKind { kRead, kWrite };
 struct EnvironmentFrameCellAccess {
   EnvironmentFrameAccessKind kind;
@@ -105,6 +123,13 @@ class EnvironmentFrames {
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   VerifySelectionProjection(const EnvironmentFrames& projected,
       std::span<const EnvironmentFrameSelectionPair>, SemanticBudget = {}) const;
+  // For independently aligned layouts. Each visited join must cover all its
+  // inputs on both sides. The solver checks that each case selects one ancestor
+  // on each side, then compares those ancestors under the supplied alignment.
+  [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
+  VerifyAlignedSelections(const EnvironmentFrames& projected,
+      std::span<const EnvironmentFrameSelectionPair>, const EnvironmentFrameSelectionAlignment&,
+      SemanticBudget = {}) const;
   [[nodiscard]] std::size_t AllocatedBytes() const;
   [[nodiscard]] std::uint64_t Work() const { return work_; }
 
@@ -135,6 +160,9 @@ class EnvironmentFrames {
   [[nodiscard]] static std::optional<EnvironmentFrameOperation> Observe(const SemanticOperation&);
   [[nodiscard]] std::variant<EnvironmentFrameAncestor, EnvironmentFrameError>
   SelectAncestor(EnvironmentFrameAncestor, CapturedDepth) const;
+  [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
+  CompareSelections(const EnvironmentFrames&, std::span<const EnvironmentFrameSelectionPair>,
+      const EnvironmentFrameSelectionAlignment*, SemanticBudget) const;
 };
 }  // namespace abcd::analysis
 #endif
