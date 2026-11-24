@@ -19933,3 +19933,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   177,586,176 字节。证据位于 `build/review/vc-data-helper-ordered/` 的
   `native-layout-verified-projection.log`、`frame-layout-verified-ctest.log`
   和 `6201-6500-native-layout-projection-final/manifest.json`。
+
+### 将关闭前的路径纳入同一次帧校验（2026-11-24，Codex）
+
+- 从已经对应的源码事件增加关闭前入口，和关闭守卫、旁路、异常端口、
+  捕获后的续接在同一张物理路线图上校验。每个新增入口都必须能到达至少
+  一个选定的关闭入口。连通性检查复用已配对的事件及其后继，且遵守已有
+  出口。它只反向遍历一次事件图，不按入口数重扫原始相位图。
+- 第 6,463 条方法 9099169 的实际 API 18 O0/O2 回编译均检查了四段前置
+  路径，其中一段是返回前的弹栈，三段是分支决定 `break` 后的路径。与
+  七处关闭及捕获后重入合并后，每版都有 12 对入口、3 对出口和 69 对
+  内部事件。单独删除前置弹栈或重入弹栈均被拒绝。定向 SSA 检查确认
+  返回负载与关闭前最后一次数组写入的目标同一。各操作数和分支条件的
+  跨布局等价、原始帧投影与实际源码作用域的完整对应仍待正式发射接入。
+- 定向 CTest 25/25，新增覆盖三条来边共用弹栈、重复入口、不可达关闭的
+  入口、删除前置弹栈及 200/201/402 条指令填充。第 6,201–6,500 条正式
+  复扫为 299 完整、1 部分，1,500 个生成产物及清单记录与上轮一致，峰值
+  RSS 190,414,848 字节。证据位于 `build/review/vc-data-helper-ordered/`
+  的 `close-ingress-compressed-roundtrip.log`、
+  `close-ingress-compressed-ctest.log` 和 `6201-6500-close-ingress/manifest.json`。

@@ -1,5 +1,6 @@
 #include "abcd/analysis/environment_frame_routes.h"
 
+#include <limits>
 #include <stdexcept>
 
 #include "abcd/analysis/detail/idf_scratch.h"
@@ -223,6 +224,56 @@ bool MatchCut(const Cut& a, const Cut& b, bool inverted, Match match) {
   }
   return true;
 }
+
+void VerifyEntryReachability(const Routes& routes, std::size_t entry_count,
+    const EnvironmentFrameEntryReachability& query, detail::IdfScratch& memory, std::uint64_t& work) {
+  if (query.starts.empty()) return;
+  if (!query.destination_count || query.destination_count > entry_count) throw Error::kInput;
+  const auto step = [&](std::uint64_t count = 1) {
+    if (count > work) throw Error::kWorkLimit;
+    work -= count;
+  };
+  // The paired graphs have already matched. Reverse reachability over their
+  // shared event topology checks all starts without another raw phase walk.
+  constexpr auto kNoPredecessor = std::numeric_limits<std::size_t>::max();
+  struct Predecessor { std::uint32_t source; std::size_t next; };
+  step(routes.cuts.size());
+  std::pmr::vector<std::size_t> head(routes.cuts.size(), kNoPredecessor, &memory);
+  std::pmr::vector<Predecessor> predecessors(&memory);
+  for (std::uint32_t from = 0; from < routes.cuts.size(); ++from) {
+    step();
+    const auto& cut = routes.cuts[from];
+    for (std::uint8_t e = 0; e < cut.successors; ++e) {
+      step();
+      const auto target = cut.ports[e].route.anchor;
+      if (!target) continue;
+      predecessors.push_back({from, head[*target]});
+      head[*target] = predecessors.size() - 1;
+    }
+  }
+  step(routes.cuts.size());
+  std::pmr::vector<std::uint8_t> seen(routes.cuts.size(), 0, &memory);
+  std::pmr::vector<std::uint32_t> pending(&memory);
+  const auto add = [&](std::uint32_t id) {
+    if (seen[id]) return;
+    seen[id] = true;
+    pending.push_back(id);
+  };
+  for (std::uint32_t i = 0; i < query.destination_count; ++i) {
+    step(); add(i);
+  }
+  for (std::size_t i = 0; i < pending.size(); ++i) {
+    step();
+    for (auto p = head[pending[i]]; p != kNoPredecessor; p = predecessors[p].next) {
+      step(); add(predecessors[p].source);
+    }
+  }
+  for (const auto start : query.starts) {
+    step();
+    if (start >= entry_count) throw Error::kInput;
+    if (!seen[start]) throw Error::kCorrespondence;
+  }
+}
 }  // namespace
 
 std::variant<std::uint64_t, EnvironmentFrameError> VerifyEnvironmentFrameRoutes(
@@ -254,7 +305,8 @@ static std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveRout
     const ExceptionFlow& original, const ExceptionFlow& lowered,
     std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch& match,
     const EnvironmentFrameExitMatch* match_exit, std::span<const ExceptionNodeId> original_exits,
-    std::span<const ExceptionNodeId> lowered_exits, SemanticBudget budget) {
+    std::span<const ExceptionNodeId> lowered_exits, const EnvironmentFrameEntryReachability& reachability,
+    SemanticBudget budget) {
   try {
     if (!match) return Error::kInput;
     auto work = budget.work;
@@ -316,6 +368,10 @@ static std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveRout
       proof.anchors.push_back({a.node, b.node, inverted, a.position});
     }
     if (pending.size() != count) return Error::kCorrespondence;
+    if (!reachability.starts.empty()) {
+      memory.Retain(proof.anchors.capacity() * sizeof(EnvironmentFrameRouteAnchor));
+      VerifyEntryReachability(left, boundaries.size(), reachability, memory, work);
+    }
     proof.work = budget.work - work;
     return proof;
   } catch (Error error) {
@@ -331,7 +387,7 @@ std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironment
     const ExceptionFlow& original, const ExceptionFlow& lowered,
     std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch& match,
     SemanticBudget budget) {
-  return ProveRoutes(original, lowered, boundaries, match, nullptr, {}, {}, budget);
+  return ProveRoutes(original, lowered, boundaries, match, nullptr, {}, {}, {}, budget);
 }
 
 std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironmentFrameRoutes(
@@ -340,6 +396,6 @@ std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironment
     SemanticBudget budget) {
   if (!match_exit) return Error::kInput;
   return ProveRoutes(original, lowered, bounds.entries, match, &match_exit,
-      bounds.original_exits, bounds.lowered_exits, budget);
+      bounds.original_exits, bounds.lowered_exits, bounds.reachability, budget);
 }
 }  // namespace abcd::analysis

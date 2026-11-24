@@ -18,6 +18,51 @@ ExceptionNodeId Node(const ExceptionFlow& flow, unsigned pc, ExceptionPhase phas
 }
 enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,
   kFrameCarry,kChangingCarry };
+void CheckCloseFrameIngress(std::size_t padding) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1};
+  bytes.insert(bytes.end(), padding, byte(Op::kNOP));
+  // Both taken edges and the fallthrough reach the same pop before the
+  // close. Ingress coverage also includes a third, disconnected return.
+  bytes.insert(bytes.end(), {byte(Op::kLDA_V8), 3, byte(Op::kJEQZ_IMM8), 7,
+      byte(Op::kLDA_V8), 4, byte(Op::kJEQZ_IMM8), 3, byte(Op::kNOP),
+      byte(Op::kPOPLEXENV), byte(Op::kLDOBJBYNAME_IMM8_ID16), 0, 1, 0,
+      byte(Op::kRETURNUNDEFINED), byte(Op::kRETURNUNDEFINED)});
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
+  const auto pop = Node(flow, padding + 11, ExceptionPhase::kCommit);
+  const auto read = Node(flow, padding + 12, ExceptionPhase::kBefore);
+  const auto disconnected = Node(flow, padding + 17, ExceptionPhase::kBefore);
+  CloseCompletionRegion region;
+  region.members.push_back({read, CloseMemberRole::kReturnRead});
+  region.outcomes.emplace();
+  region.boundary.emplace();
+  region.boundary->entry_coverage = CloseProofState::kVerified;
+  region.boundary->port_coverage = CloseProofState::kVerified;
+  const CloseFrameRegionPair pairs[]{{region, region}};
+  const CloseFrameIngressPair ingress[]{{{0}, {0}}, {{0}, {0}}};
+  const auto match = [](ExceptionNodeId a, ExceptionNodeId b) -> std::optional<EnvironmentFrameBranchOrder> {
+    if (a != b) return {};
+    return EnvironmentFrameBranchOrder::kSame;
+  };
+  const auto exit = [](ExceptionNodeId a, ExceptionNodeId b) { return a == b; };
+  const auto verified = ProveCloseFrameRoutes(flow, flow, {pairs, {}, ingress}, match, exit);
+  const auto& proof = std::get<EnvironmentFrameRouteProof>(verified);
+  Check(std::ranges::count_if(proof.anchors, [](const auto& cut) {
+    return cut.position == EnvironmentFrameRoutePosition::kEntry;
+  }) == 2);
+  Check(std::holds_alternative<std::uint64_t>(VerifyEnvironmentFrameRoutes(flow, flow, proof.anchors)));
+  auto changed = flow;
+  auto& removed_pop = changed.instructions[changed.nodes[pop.value].instruction.value];
+  removed_pop.operation = NoOperation{};
+  removed_pop.effects = {};
+  Check(std::holds_alternative<EnvironmentFrameRouteProof>(ProveCloseFrameRoutes(flow, changed, {pairs}, match, exit)));
+  Check(std::get<EnvironmentFrameError>(ProveCloseFrameRoutes(flow, changed, {pairs, {}, ingress}, match, exit)) ==
+      EnvironmentFrameError::kCorrespondence);
+  const CloseFrameIngressPair outside[]{{disconnected, disconnected}};
+  Check(std::get<EnvironmentFrameError>(ProveCloseFrameRoutes(flow, flow, {pairs, {}, outside}, match, exit)) ==
+      EnvironmentFrameError::kCorrespondence);
+}
 void CheckCloseFramePorts(const ExceptionFlow& flow, const CloseCompletionSummary& summary) {
   auto reordered = summary.regions;
   std::vector<CloseFrameRegionPair> pairs;
@@ -345,6 +390,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
 }
 }
 int main(int argc,char** argv) {
+  for (const auto padding : {0U, 200U, 201U, 402U}) CheckCloseFrameIngress(padding);
   Check(argc==2);
   const auto file=std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
   const auto hash=std::get<corpus::FileFingerprint>(file->Fingerprint());

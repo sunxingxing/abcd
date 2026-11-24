@@ -51,10 +51,17 @@ ProveEnvironmentFrameRoutes(const ExceptionFlow& original, const ExceptionFlow& 
     SemanticBudget = {});
 
 using EnvironmentFrameExitMatch = std::function<bool(ExceptionNodeId original, ExceptionNodeId lowered)>;
+struct EnvironmentFrameEntryReachability {
+  // Each indexed entry must reach at least one of the first destination_count
+  // entries without crossing an exit. Indices refer to cuts.entries.
+  std::span<const std::uint32_t> starts;
+  std::size_t destination_count = 0;
+};
 struct EnvironmentFrameRouteCuts {
   std::span<const EnvironmentFrameRouteAnchor> entries;
   std::span<const ExceptionNodeId> original_exits;
   std::span<const ExceptionNodeId> lowered_exits;
+  EnvironmentFrameEntryReachability reachability = {};
 };
 // Each layout independently names the first phase outside the region on its
 // exit paths. Synchronizing the physical routes pairs these phases; exit_match
