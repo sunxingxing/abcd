@@ -266,7 +266,8 @@ class Preparation {
             input.roles, input.functions, input.classes, input.creator, task.operation,
             input.identity, globals, left, task.initializer, task.definitions,
             {static_cast<std::uint32_t>(task_start)}, recovery, input.storage, ClassRootBinding::kRequirements,
-            plan.initialization_projection ? &*plan.initialization_projection : nullptr, {},
+            plan.initialization_projection ? &*plan.initialization_projection : nullptr,
+            {.lexical_bindings = family.lexical_bindings},
             FamilyClassMode::kRetainDescendants));
         Account(prepared);
         PrepareMembers(result, prepared);

@@ -185,7 +185,7 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, sites, root.Position(), root.Identity(),
         budget.Left(), modules, &root, module_owner, class_mode, root_modules, destination.first_owner,
         creator, class_sites, creator_storage, root_binding,
-        read_input.destination, read_input.iterator_surface);
+        read_input.destination, read_input.iterator_surface, read_input.lexical_bindings);
     if (auto* failed = std::get_if<FamilyFileFailure>(&read)) {
       if (auto* phase = std::get_if<PhasedFileFailure>(&failed->cause)) {
         if (auto* input = std::get_if<PhasedInputFailure>(phase)) {

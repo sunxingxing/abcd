@@ -171,7 +171,7 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
   if (method == index->methods.end() || !method->code)
     return Fail(InspectError::kMethod);
   if (scope == ValueSourceScope::kRecordPrintBudget || scope == ValueSourceScope::kConditionalValues || scope == ValueSourceScope::kConditionalFamily ||
-      scope == ValueSourceScope::kFamilyDraft)
+      scope == ValueSourceScope::kFamilyDraft || scope == ValueSourceScope::kRecordDraft)
     return InspectValueSource(file, *header, *index, *method,
         identity, std::cout, scope);
   const auto& code = *method->code;
@@ -379,9 +379,11 @@ int main(int argc, char** argv) {
                                   "       abc_semantic INPUT.abc METHOD_ENTITY --conditional-values\n"
                  "       abc_semantic INPUT.abc METHOD_ENTITY --conditional-family\n"
                  "       abc_semantic INPUT.abc METHOD_ENTITY --family-source-draft\n"
+                 "       abc_semantic INPUT.abc METHOD_ENTITY --record-source-draft\n"
                  "  every source form uses the unified value-tree route; --value-source is\n"
                  "  accepted for compatibility and changes nothing\n"
                  "  --family-source-draft retains supported body prefixes with marked gaps, not executable source\n"
+                 "  --record-source-draft inspects provisional lexical bindings in a record, not executable source\n"
                  "  --conditional-values inspects open capture obligations; it emits no source\n"
                  "  --conditional-family follows actual child creations; it emits no source\n"
                  "  exactly one source form or view per invocation; duplicates and conflicting\n"
@@ -401,11 +403,12 @@ int main(int argc, char** argv) {
   std::optional<source::SourceForm> form;
   unsigned forms = 0, instructions = 0, value_routes = 0;
   unsigned language_source = 0;
-  unsigned conditional_values = 0, conditional_families = 0, family_drafts = 0, print_budget = 0;
+  unsigned conditional_values = 0, conditional_families = 0, family_drafts = 0, record_drafts = 0, print_budget = 0;
   for (int i = 3; i < argc; ++i) {
     const std::string_view option{argv[i]};
     if (option == "--language-source") ++language_source;
     else if (option == "--family-source-draft") ++family_drafts;
+    else if (option == "--record-source-draft") ++record_drafts;
     else if (option == "--conditional-family") ++conditional_families;
     else if (option == "--conditional-values") ++conditional_values;
     else if (option == "--value-source") ++value_routes;
@@ -415,7 +418,7 @@ int main(int argc, char** argv) {
     else if (option == "--record-source") { ++forms; form = source::SourceForm::kRecord; }
     else return Fail(InspectError::kArguments);
   }
-  const unsigned views = conditional_values + conditional_families + family_drafts;
+  const unsigned views = conditional_values + conditional_families + family_drafts + record_drafts;
   const bool contract_options = language_source != 0;
   if (forms > 1 || instructions > 1 || value_routes > 1 || views > 1 ||
       language_source > 1 ||
@@ -430,7 +433,8 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
   g_process_limit = &limit;
-  const auto view = family_drafts ? ValueSourceScope::kFamilyDraft
+  const auto view = record_drafts ? ValueSourceScope::kRecordDraft
+      : family_drafts ? ValueSourceScope::kFamilyDraft
       : conditional_families ? ValueSourceScope::kConditionalFamily
       : conditional_values ? ValueSourceScope::kConditionalValues : ValueSourceScope::kMember;
   if (views) return RunWithProcessReport(limit, [&] {

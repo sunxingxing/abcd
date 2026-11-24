@@ -198,4 +198,21 @@ bool RecordFailureIsFatal(const source::RecordSourceResult& result,
   const auto* failure = std::get_if<source::RecordProgramFailure>(&result);
   return failure && failure->kind == source::RecordProgramError::kAllocationFailure;
 }
+
+void WriteRecordMethodSpans(std::ostream& output, std::span<const source::MethodGeneratedSpan> spans,
+                           std::optional<abc::EntityOffset> method) {
+  output << '[';
+  bool comma = false;
+  for (const auto& mapped : spans) {
+    if (method && mapped.method != *method) continue;
+    if (comma) output << ',';
+    comma = true;
+    const auto& span = mapped.span;
+    output << nlohmann::json{{"method", mapped.method.value}, {"pc", span.pc.value},
+        {"origin_kind", source::SpanOriginName(span.origin)},
+        {"begin", {span.begin.byte, span.begin.line, span.begin.column}},
+        {"end", {span.end.byte, span.end.line, span.end.column}}};
+  }
+  output << ']';
+}
 }  // namespace abcd::tools

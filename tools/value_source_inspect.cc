@@ -209,7 +209,8 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
   const auto* lookup = std::get_if<abc::MethodLookup>(&looked_up);
   if (!lookup) return Refused(output, receipt, InspectionError::kLookup,
       IndexClass(std::get<abc::MethodLookupError>(looked_up)));
-  if (scope == ValueSourceScope::kRecordTree || scope == ValueSourceScope::kRecordPrintBudget) {
+  if (scope == ValueSourceScope::kRecordTree || scope == ValueSourceScope::kRecordPrintBudget ||
+      scope == ValueSourceScope::kRecordDraft) {
     const auto owner = std::find_if(index.records.begin(), index.records.end(),
         [&](const abc::RecordInfo& record) { return record.offset == method.owner_offset; });
     if (owner == index.records.end()) return Refused(output, receipt, InspectionError::kLookup);
@@ -228,10 +229,26 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
     const auto* class_sites = std::get_if<analysis::ClassMethodSites>(&classes);
     if (!function_sites || !class_sites) return Refused(output, receipt, InspectionError::kSites);
     RecordPrintDiagnostics diagnostics;
+    const auto mode = scope == ValueSourceScope::kRecordDraft ? RecordSourceMode::kBindingDraft : RecordSourceMode::kVerified;
     auto built = BuildRecordSource(file, header, index, *lookup, *owner, *ready, *role_index,
         {}, identity, function_sites, class_sites,
         scope == ValueSourceScope::kRecordPrintBudget ? &diagnostics : nullptr,
-        tools::ReportSlowMethod);
+        tools::ReportSlowMethod, nullptr, mode);
+    if (scope == ValueSourceScope::kRecordDraft) {
+      nlohmann::json report{{"record", owner->offset.value}, {"source_complete", false}, {"executable", false}};
+      abcd::tools::DescribeRecordFailure(built, report);
+      if (const auto* source = std::get_if<PrintedSource>(&built); source && source->incomplete) {
+        report["draft_source"] = source->text.View();
+        report["draft_publication_pending"] = {"native-lexical-frames"};
+        output << "{\"draft_method_positions\":";
+        abcd::tools::WriteRecordMethodSpans(output, source->method_spans, method.offset);
+        const auto fields = report.dump();
+        output << ',' << std::string_view(fields).substr(1) << '\n';
+      } else {
+        output << report << '\n';
+      }
+      return EXIT_FAILURE;
+    }
     if(scope==ValueSourceScope::kRecordPrintBudget) {
       nlohmann::json report{{"record",owner->offset.value},{"reached_print",diagnostics.reached_print},
         {"reservation",diagnostics.reservation},{"printer_scratch",diagnostics.printer_scratch},{"available",diagnostics.available},

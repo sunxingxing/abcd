@@ -349,7 +349,8 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       };
       if (previous.owner == desired.owner && matching_modules() &&
           IsModuleFamilyDestination(previous.destination) == IsModuleFamilyDestination(desired.destination) &&
-          previous.iterator_surface == desired.iterator_surface) {
+          previous.iterator_surface == desired.iterator_surface &&
+          previous.lexical_bindings == desired.lexical_bindings) {
         result.shared_members = self;
         result.instance_field_family = self->members.instance_field_family;
         result.next_owner = first_owner.value;

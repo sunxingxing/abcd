@@ -74,6 +74,7 @@ bool IsOmittablePhasedControl(const PhasedControlFailure&);
 bool IsOmittablePhasedFrame(const PhasedFlowFailure&);
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal&);
 enum class IteratorSurface : std::uint8_t { kNative, kAllowHost };
+enum class LexicalBindingMode : std::uint8_t { kStrict, kDraft };
 // Owns original exception analyses and the checked working body before child
 // evaluation. Family discovery must inspect actual creation operations here,
 // then discharge child/capture obligations before constructing source trees.
@@ -102,7 +103,8 @@ class PhasedBody {
       const ExceptionControlRegionFailure* completion_retry = nullptr,
       std::size_t retained_bytes = 0, std::uint64_t retained_work = 0,
       analysis::EnvironmentCarryMode carry = analysis::EnvironmentCarryMode::kReject,
-      IteratorSurface iterator_surface = IteratorSurface::kNative);
+      IteratorSurface iterator_surface = IteratorSurface::kNative,
+      LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict);
   // One certified placement transition before family publication. Raw owned
   // analyses stay immutable; every subsequent view selects the same retry.
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(

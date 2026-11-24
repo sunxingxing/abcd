@@ -19,6 +19,8 @@ namespace abcd::tools {
 void DescribeRecordFailure(const source::RecordSourceResult& result,
                            nlohmann::json& record);
 void DescribeModuleContextFailure(const source::RecordModuleFailure&, nlohmann::json&);
+void WriteRecordMethodSpans(std::ostream&, std::span<const source::MethodGeneratedSpan>,
+                           std::optional<abc::EntityOffset> method = {});
 void ReportSlowMethod(abc::EntityOffset, std::chrono::milliseconds);
 // Process-level failures stop the export. They are decided out of band, not
 // from the record's error code, because stages fold unrelated errors into
