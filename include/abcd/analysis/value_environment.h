@@ -54,5 +54,7 @@ enum class ValueEnvironmentError : std::uint8_t {
 // dynamic instances, initialization and source binding still need proof.
 [[nodiscard]] std::variant<ValueEnvironments, ValueEnvironmentError> BuildPhasedSendableEnvironments(
     const ValueProgram& graph, SemanticBudget budget = {});
+[[nodiscard]] std::variant<std::uint64_t, ValueEnvironmentError> VerifyPhasedSendableEnvironments(
+    const ValueProgram& graph, const ValueEnvironments& environments, SemanticBudget budget = {});
 }  // namespace abcd::analysis
 #endif

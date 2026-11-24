@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_CLASS_INITIALIZERS_H_
 #define ABCD_SOURCE_CLASS_INITIALIZERS_H_
+#include "abcd/analysis/environment_index.h"
 #include "abcd/analysis/value_ir.h"
 #include <span>
 #include "class_definitions.h"
@@ -53,15 +54,22 @@ enum class ClassInitializerError : std::uint8_t { kInput, kFlow, kResourceLimit,
 // Prototype reads with surviving later uses remain ordinary operations; this
 // list also carries their spelling obligation. Initializer/accessor interleaving
 // within one class remains rejected until their common ordering is proved.
-// Discovery may supply the creator's Sendable module topology to recognize
-// retained class binding stores inside the interval. They remain independent
-// effects. Evaluation requires a separate source-level binding proof.
+// A retained effect in the initializer corridor. The environment identity is
+// relative to the creator's checked Sendable module topology. Source syntax
+// still has to reproduce the write before any possible initializer read.
+struct SendableClassStore {
+  analysis::OpId creation, initializer_call, store;
+  analysis::EnvironmentId environment;
+  analysis::LexicalSlot slot;
+  bool operator==(const SendableClassStore&) const = default;
+};
 struct ClassProjection {
   std::vector<std::optional<analysis::OpId>> owners;
   std::vector<analysis::OpId> prototypes;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   std::vector<ClassKeyEvaluation> key_evaluations;
+  std::vector<SendableClassStore> sendable_stores;
 };
 [[nodiscard]] std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram&, std::span<const ClassInitializerCall>, analysis::SemanticBudget = {},
