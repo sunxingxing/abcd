@@ -19831,3 +19831,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `scalar-exhaustion-ctest.log`、`scalar-exhaustion-red.log`、
   `framed-close-recompile-boundary.log`、`derived-nominal-lexical-view/probe.log`
   及 `6201-6500-scalar-exhaustion/manifest.json`。
+
+### 根据关闭来边推导词法声明候选（2026-11-24，Codex）
+
+- 相位准备复用关闭完成关系给出的来边，以原始相位和后继序号推导词法声明
+  候选。词法分析中的代表路径必须覆盖每个物理可达相位。绑定候选沿用已校验
+  工作图的相位坐标，真实异常边、动态帧和槽值仍由物理图持有。候选类型
+  不能作为可执行源码的输入证据。
+- 第 6,463 条 `VCDataHelper.ts` 的方法 9099169 得到 10 个词法读写绑定候选。
+  同一分析在 API 18 的 O0 和 O2 回编译方法上均得到 10 个候选。正式发射仍
+  需逐条验证源码声明、关闭后的动态帧和槽初始化，因此该方法继续省略。单记录
+  测量中，该方法约 221 ms，包含约 97 ms 的关闭完成分析。
+- 定向 CTest 19/19。原生分析测试覆盖多个来边、封闭捕获、切换代表路径、
+  保留一条歧义来边、错误边种类、重复边、失去捕获可达性，以及 200、201、
+  402 条来边。编译集成测试覆盖 API 12/18、O0/O2 的同步、挂起和可写捕获。
+  第 6,201–6,500 条复扫为 299 完整、1 部分。1,500 个产物逐字节一致，清单
+  仅为目标方法补充候选数量。复扫峰值 RSS 176,504,832 字节。
+- 证据位于 `build/review/vc-data-helper-ordered/` 下的
+  `binding-view-final-ctest.log`、`binding-view-production.log`、
+  `binding-view-O0/manifest.json`、`binding-view-O2/manifest.json` 和
+  `6201-6500-binding-view/manifest.json`。

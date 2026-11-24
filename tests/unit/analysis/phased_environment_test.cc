@@ -2,6 +2,7 @@
 #include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/environment_frame_routes.h"
 #include "abcd/analysis/environment_renewal.h"
+#include "abcd/analysis/exception_binding_view.h"
 #include "abcd/analysis/value_environment.h"
 #include "analysis/ssa_fixture.h"
 
@@ -232,6 +233,40 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
   test::Check(std::get<ValueImportFailure>(BuildFramedValues(stale)).kind ==
       ValueImportError::kInputMismatch);
   if (!handler_loop) {
+    std::array<EnvironmentFrameEdge, 2> alternatives{
+        std::get<EnvironmentFrameEdge>(inputs[0].edge),
+        std::get<EnvironmentFrameEdge>(inputs[1].edge)};
+    std::ranges::sort(alternatives);
+    const auto bind = [&](auto arrivals) { return ExceptionBindingView::Build(flow, frames, arrivals); };
+    const auto selected = bind(std::span(alternatives).last(1));
+    const auto& source_bindings = std::get<ExceptionBindingView>(selected);
+    test::Check(source_bindings.Before()[handler.value] == EnvironmentRef{EnvironmentId{1}});
+    test::Check(source_bindings.Bindings().size() == 2 && source_bindings.Allocations().size() == 2);
+    for (const auto& binding : source_bindings.Bindings()) {
+      test::Check(binding.binding.environment == EnvironmentRef{EnvironmentId{0}});
+      const auto& site = graph.phases[binding.instruction];
+      test::Check(site.phase == ExceptionPhase::kBefore && site.input.value == binding.instruction);
+    }
+    const auto other = bind(std::span(alternatives).first(1));
+    test::Check(std::get<ExceptionBindingView>(other).Bindings()[0].binding.environment ==
+        EnvironmentRef{CapturedDepth{0}});
+    test::Check(std::get<EnvironmentFlowFailure>(bind(alternatives)).kind == EnvironmentFlowError::kInvalidGraph);
+    auto duplicate = alternatives;
+    duplicate[1] = duplicate[0];
+    test::Check(std::get<EnvironmentFlowFailure>(bind(duplicate)).kind == EnvironmentFlowError::kInvalidGraph);
+    auto wrong_kind = alternatives[1];
+    wrong_kind.kind = ExceptionArcKind::kNormal;
+    test::Check(std::get<EnvironmentFlowFailure>(bind(std::span(&wrong_kind, 1))).kind ==
+        EnvironmentFlowError::kInvalidGraph);
+    test::Check(std::get<EnvironmentFlowFailure>(ExceptionBindingView::Build(
+        flow, frames, std::span(alternatives).last(1), {0})).kind == EnvironmentFlowError::kResourceLimit);
+    // Both original catch edges still appear in the working graph. A binding
+    // candidate does not upgrade even the read at the same original phase.
+    for (const auto& edge : alternatives) {
+      const auto& block = graph.blocks[edge.source.value];
+      const auto& arc = graph.edges[block.first_edge.value + edge.ordinal];
+      test::Check(arc.kind == FlowEdgeKind::kException && arc.target.value == handler.value);
+    }
     const auto& access = working.Frames()->Observations().front();
     const auto operation = *graph.phases[access.phase.value].operation;
     test::Check(graph.ops[operation.value].block == WorkBlockId{access.phase.value} &&
@@ -267,6 +302,50 @@ void CheckFrameAncestorIndex(std::uint16_t count) {
       EnvironmentFrameAncestor{entry, {}});
   test::Check(std::get<EnvironmentFrameError>(frames.ResolveCell({last, {}}, {depth}, {1})) ==
       EnvironmentFrameError::kBinding);
+}
+
+void CheckManyBindingArrivals(std::uint32_t count) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1};
+  const auto protected_start = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0, byte(Op::kNEWLEXENV_IMM8), 1});
+  const auto inner_start = static_cast<std::uint32_t>(bytes.size());
+  for (std::uint32_t i = 0; i < count; ++i)
+    bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
+  bytes.push_back(byte(Op::kRETURNUNDEFINED));
+  const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURN)});
+  auto body = test::Body(bytes);
+  abc::TryRegion region;
+  region.offset = {protected_start};
+  region.length = catch_pc - protected_start;
+  region.handler_count = 1;
+  abc::CatchHandler handler;
+  handler.offset = {catch_pc};
+  handler.length = static_cast<std::uint32_t>(bytes.size()) - catch_pc;
+  body.tries.push_back(region);
+  body.handlers.push_back(handler);
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  std::vector<EnvironmentFrameEdge> alternatives;
+  for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+    const auto& node = flow.nodes[n];
+    const auto pc = flow.instructions[node.instruction.value].pc.value;
+    if (pc < inner_start || pc >= catch_pc) continue;
+    for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+      const auto& arc = node.successors[e];
+      if (arc.kind == ExceptionArcKind::kException) alternatives.push_back({{n}, e, arc.kind});
+    }
+  }
+  test::Check(alternatives.size() == count);
+  const auto built = ExceptionBindingView::Build(flow, frames, alternatives);
+  const auto& view = std::get<ExceptionBindingView>(built);
+  test::Check(view.Bindings().size() == 1 && view.Bindings()[0].binding.environment ==
+      EnvironmentRef{EnvironmentId{0}});
+  alternatives.pop_back();
+  test::Check(std::get<EnvironmentFlowFailure>(ExceptionBindingView::Build(
+      flow, frames, alternatives)).kind == EnvironmentFlowError::kAmbiguousJoin);
 }
 
 void CheckFrameEntryAndParallelEdges() {
@@ -820,6 +899,7 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
 }  // namespace
 int main() {
   CheckFrameEntryAndParallelEdges();
+  for (const auto count : {3U, 200U, 201U, 402U}) CheckManyBindingArrivals(count);
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckRebasedFrameSelection(padding);
   for (const auto count : {1U, 200U, 201U, 402U})
     for (const bool throws : {false, true}) CheckSlotOverwrites(count, throws);

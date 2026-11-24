@@ -86,6 +86,8 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
         if (member.creation_pc) item["creation_pc"] = member.creation_pc->value;
         if (member.node) item["exception_node"] = member.node->value;
         if (member.value) item["value"] = member.value->value;
+        if (member.frame_binding_candidates)
+          item["frame_binding_candidates"] = *member.frame_binding_candidates;
         if (!member.frame_close_arrivals.empty()) {
           auto& arrivals = item["frame_close_arrivals"] = nlohmann::json::array();
           for (const auto& arrival : member.frame_close_arrivals) {
