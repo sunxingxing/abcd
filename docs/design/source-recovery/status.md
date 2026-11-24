@@ -21067,3 +21067,26 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   结果，API 18 的 O0/O2 独立样例均复现。正式记录仍未导出。证据位于
   `build/review/ordered-8185/awaited-protocol/native/` 的 `ctest.log`、`restored-o{0,2}.log`、
   `counter-argument-o{0,2}/manifest.json` 和 `final-range-comparison.json`。
+
+### 第 8,185 条完整导出（2026-11-25，Codex）
+
+- 捕获变量的后置更新分析统一使用求值计划已证明的传递和消除结果。初始化证明负责
+  区分可消除的 TDZ 检查与真实的抛错读取。已证明无效的检查既不算作旧值的额外消费，
+  也不形成读、数值转换、更新和写回之间的额外效果。现有原位置、绑定身份及求值顺序
+  校验继续约束整个更新，不增加与寄存器、指令地址或样本名相关的条件。
+- API 12 beta3 和 API 18 的 O0/O2 都完整导出闭包实参样例。504 个 Node 对比覆盖
+  递增和递减、Number 和 BigInt、`valueOf`、成员 getter 抛错、实参求值时替换方法、
+  调用抛错后的计数器，以及后续调用观察到的旧值。相关定向 CTest 33/33 通过。
+- 第 8,185 条正式产物 `SkinManager.ets` 为 105,907 字节，完整清单包含 `applySkinForScenes`
+  的 870 条位置映射与方法 10317705 的 28 条位置映射。SDK API 18 O0/O2 回编译通过。
+  按方法实体请求 `--record-source` 与批量源码逐字节一致；`--function-source` 仍返回
+  `tree_stage`，该入口的独立上下文覆盖尚待扩展。
+- 第 8,101 至 8,400 条为 299 条完整和 1 条拒绝，修复前已有的 1,494 对产物逐字节一致，
+  峰值 RSS 225,624,064 字节。仅第 8,185 条状态变化。证据位于
+  `build/review/ordered-8185/awaited-protocol/native/` 的 `SkinManager.ets`、
+  `postfix-regression.log` 和 `recovered-range-comparison.json`。
+- 下一条第 8,376 条 `UcdpViewModel.generateUcdpViewModel`（10458916）在普通 try 的
+  原始 PC 1773 报两个正常出口。PC 1872 和 1886 之间只有寄存器传递和跳转，另一个出口
+  经 PC 1882 的传递进入 PC 1886。独立迭代器获取在 PC 214。普通词法控制的构建和
+  验证探针通过；正式迭代投影仍在该 try 的完成端口对应处拒绝。应核对每条边各自需要
+  的读写和汇合后的继续位置。原始指令见 `build/review/ordered-8376/instructions.jsonl`。
