@@ -66,6 +66,22 @@ console.log(JSON.stringify({
       const row = manifest.records.find(r => r.planned_source === 'sources/static_closure.mjs');
       assert.ok(row?.source_complete && row.method_positions && row.entry_positions, JSON.stringify(row));
       const recovered = readFileSync(join(output, row.source), 'utf8');
+      const entry = JSON.parse(readFileSync(join(output, row.entry_positions))).positions;
+      const methods = JSON.parse(readFileSync(join(output, row.method_positions))).positions;
+      const bytes = Buffer.from(recovered);
+      assert.ok(entry.length && methods.length, stem);
+      for (const {begin, end} of [...entry, ...methods]) {
+        assert.ok(begin[0] >= bytes.indexOf('\n') + 1 && begin[0] <= end[0] && end[0] <= bytes.length, stem);
+        for (const [offset, line, column] of [begin, end]) {
+          const lines = bytes.subarray(0, offset).toString().split('\n');
+          assert.equal(line, lines.length, stem);
+          assert.equal(column, Buffer.byteLength(lines.at(-1)), stem);
+        }
+      }
+      const located = text => methods.find(({begin, end}) => bytes.subarray(begin[0], end[0]).toString() === text);
+      const initializer = located('"choice"');
+      const closure = located('"yes"');
+      assert.ok(initializer && closure && initializer.method !== closure.method, stem);
       const emitted = join(directory, `${stem}.mjs`);
       writeFileSync(emitted, recovered);
       assert.equal(run(process.execPath, [harness, emitted]), expected, stem);
