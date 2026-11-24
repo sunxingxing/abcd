@@ -79,6 +79,11 @@ const analysis::ValueEnvironments* ClassCreator::Environments() const {
 const analysis::ValueEnvironments* ClassCreator::SendableEnvironments() const {
   return Phase() ? Phase()->Phases().SendableEnvironments() : nullptr;
 }
+analysis::ModuleDomain ClassCreator::ModuleDomain() const {
+  if (const auto* phased = Phase()) return phased->ModuleDomain();
+  if (const auto* normal = Normal()) return normal->input.ModuleDomain();
+  return analysis::ModuleDomain::kOrdinary;
+}
 const CellPlan* ClassCreator::Cells() const {
   return Phase()                  ? Phase()->Phases().Cells()
          : Normal()->values.cells ? &*Normal()->values.cells

@@ -74,6 +74,7 @@ class ClassCreator {
   const RouteInputIdentity& Identity() const;
   abc::EntityOffset Method() const;
   abc::EntityOffset Record() const;
+  analysis::ModuleDomain ModuleDomain() const;
   const abc::MethodBody& Body() const;
   std::span<const analysis::SemanticInstruction> Instructions() const;
   std::span<const analysis::ValueClassHeritage> Classes() const;

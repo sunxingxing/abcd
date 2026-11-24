@@ -59,6 +59,9 @@ class FunctionInput {
       analysis::GlobalReadValues globals = analysis::GlobalReadValues::kUnknown,
       const InheritedModuleInput* inherited = nullptr);
   bool HasOwner() const { return owner_.has_value(); }
+  analysis::ModuleDomain ModuleDomain() const {
+    return owner_ ? owner_->module_domain : analysis::ModuleDomain::kOrdinary;
+  }
   bool MatchesOwner(const FunctionContext& owner) const;
   const RouteInputIdentity& Identity() const { return identity_; }
   abc::EntityOffset Method() const { return method_; }

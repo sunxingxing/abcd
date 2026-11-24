@@ -353,7 +353,12 @@ class FamilyReader {
         auto context = std::get<CreationTreeContext>(std::move(result));
         Admit(context.AllocatedBytes(), 1); Step(context.Work()); return context;
       };
-      FunctionContext context{resolve()};
+      // Ordinary DEFINEFUNC/DEFINEMETHOD and literal members retain the
+      // creator's module. The occurrence has already been checked above.
+      // In particular, a regular closure inside a shared class method reads
+      // the same cloned Sendable module as that method.
+      const auto creator = parent.Phase() ? ClassCreator{*parent.Phase()} : ClassCreator{parent.Normal()};
+      FunctionContext context{resolve(), creator.ModuleDomain()};
       Require(index_.methods[target.value].code.has_value(), Error::kMethod);
       const auto module_input = !parent.Phase()
           ? std::optional<ParentModuleInput>{{parent.Normal().input, site}} : std::nullopt;

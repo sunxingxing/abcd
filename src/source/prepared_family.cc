@@ -98,7 +98,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::PrepareClass(
         file, header, index, lookup, roles, classes, site, identity, resolution_budget,
         FamilyReadInput(destination.globals).destination));
     return Prepare(file, header, index, lookup, roles, functions,
-        FunctionContext{std::move(context)}, destination, allowance, recovery, modules, creator);
+        FunctionContext{std::move(context), creator.ModuleDomain()}, destination, allowance, recovery, modules, creator);
   } catch (const FamilyPrepareFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
@@ -117,7 +117,7 @@ PreparedFamily::PrepareDefinedMember(
     auto resolution = allowance; resolution.bytes -= sizeof(Storage);
     auto context = Take<ClassTreeContext, ClassContextFailure>(ClassTreeContext::ResolveDefinedMember(
         file, header, index, lookup, roles, functions, creator, definition, kind, identity, resolution));
-    FunctionContext owner{std::move(context)};
+    FunctionContext owner{std::move(context), creator.ModuleDomain()};
     const auto modules = ModuleInputAt(creator, owner);
     return Prepare(file, header, index, lookup, roles, functions,
                    std::move(owner), destination, allowance, recovery,
@@ -141,7 +141,7 @@ PreparedFamily::PrepareConstructor(
     auto resolution = allowance; resolution.bytes -= sizeof(Storage);
     auto context = Take<ClassTreeContext, ClassContextFailure>(ClassTreeContext::ResolveConstructor(
         file, header, index, lookup, roles, creator, creation, identity, resolution));
-    FunctionContext owner{std::move(context)};
+    FunctionContext owner{std::move(context), creator.ModuleDomain()};
     const auto modules = ModuleInputAt(creator, owner);
     return Prepare(file, header, index, lookup, roles, functions,
                    std::move(owner), destination, allowance, recovery,

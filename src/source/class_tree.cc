@@ -389,7 +389,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const auto read = [&](ClassTreeContext context, bool member = true) {
       if (result.next_owner > UINT32_MAX) throw ClassTreeFailure{Error::kResourceLimit};
       const auto method = context.Target();
-      FunctionContext root{std::move(context)};
+      FunctionContext root{std::move(context), creator.ModuleDomain()};
       step(std::bit_width(creator.Instructions().size()) + 1);
       const auto site = creator.Site(root);
       if (!site) throw ClassTreeFailure{Error::kCreation};
