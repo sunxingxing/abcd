@@ -64,12 +64,50 @@ class FamilyTrees {
   } catch (const MethodTimeout& timeout) { Fail(timeout); }
   ConstructedFamily Build(FileFamily& family, const FunctionContext* root, std::optional<FamilyMember> entry = {},
       const ExternalFamilyCapture* external = nullptr, const GlobalScope* globals = nullptr,
-      DescendantClasses* prepared_classes = nullptr, const ClassInitializerFamilyRoot* initializer = nullptr) try {
+      DescendantClasses* prepared_classes = nullptr, const ClassInitializerFamilyRoot* initializer = nullptr,
+      std::u16string_view sendable_class_name = {}) try {
     Require(!family.members.empty() && (root != nullptr) != entry.has_value(), FamilyTreeError::kContext);
     Require(!family.root_capture || (external && root && root->HasClassCaptureRoot() && lookup_), FamilyTreeError::kContext);
     Require(family.members.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
     Require(family.members.size() - 1 <= std::numeric_limits<std::uint32_t>::max() - family.first_owner.value,
         FamilyTreeError::kResourceLimit);
+    std::optional<SendableClassBinding> sendable_class;
+    std::vector<std::optional<analysis::CapturedDepth>> sendable_entries;
+    if (root && !sendable_class_name.empty()) {
+      const auto bind = [&](const auto* site) {
+        if (site && site->creation.kind == abc::ClassKind::kSendable)
+          sendable_class = SendableClassBinding{site->creator, [&] {
+            if constexpr (requires { site->original_pc; }) return site->original_pc.value_or(site->pc);
+            else return site->pc;
+          }(), site->creation.constructor, site->creation.literal};
+      };
+      bind(root->ConstructorSite());
+      bind(root->ClassSite());
+    }
+    if (sendable_class) {
+      // The pinned runtime installs SFunctionEnv on the constructor and its
+      // buffered members. Only an ordinary creation retains that frame chain.
+      Reserve(sendable_entries, family.members.size());
+      sendable_entries.resize(family.members.size());
+      sendable_entries.front() = analysis::CapturedDepth{};
+      for (std::size_t i = 1; i < family.members.size(); ++i) {
+        Step(1);
+        const auto& incoming = family.members[i].incoming;
+        Require(incoming && incoming->parent.value < i, FamilyTreeError::kContext);
+        const auto depth = sendable_entries[incoming->parent.value];
+        const auto* capture = std::get_if<analysis::OrdinaryCapture>(&incoming->creation.capture);
+        if (!depth || !capture) continue;
+        const auto& parent = family.members[incoming->parent.value].function;
+        const auto& env = parent.Phase()
+            ? parent.Phase()->Phases().TreeInput(parent.Body()).input.environments
+            : parent.Normal().input.Proof().environments;
+        if (env.renewal || (env.demand && !env.demand->alternative_arrivals.empty())) continue;
+        const auto chain = env.environments.Chain(capture->environment);
+        if (!chain || chain->outer.value > depth->value) continue;
+        const auto total = std::uint64_t{depth->value - chain->outer.value} + chain->locals;
+        if (total <= UINT32_MAX) sendable_entries[i] = analysis::CapturedDepth{static_cast<std::uint32_t>(total)};
+      }
+    }
     const auto prebuilt_entry_bytes = entry ? entry->flow.RetainedBytes() : 0;
     DescendantClasses own_classes;
     auto& class_plans=prepared_classes?*prepared_classes:own_classes;
@@ -692,6 +730,18 @@ class FamilyTrees {
         Admit(q.Bytes(), 1); Step(q.Work());
       }
       auto constants = syntax.View();
+      if (sendable_class && sendable_entries[i]) {
+        TreeCheckBudget q(left_);
+        auto scope = ClassInnerScopeProof::SelectSendable(*sendable_class, function, *sendable_entries[i], q);
+        if (const auto* error = std::get_if<TreeStructureError>(&scope)) {
+          if (*error == TreeStructureError::kWorkLimit) Fail(FamilyTreeError::kWorkLimit);
+          if (*error == TreeStructureError::kResourceLimit) Fail(FamilyTreeError::kResourceLimit);
+          Fail(FamilyTreeError::kContext);
+        }
+        constants.sendable_class_scope = std::get<std::shared_ptr<const ClassInnerScopeProof>>(std::move(scope));
+        constants.sendable_class_name = sendable_class_name;
+        Admit(q.Bytes(), 1); Step(q.Work());
+      }
       constants.host_operations = AvailableHostOperations(globals);
       constants.ark_recompile = globals && IsModuleFamilyDestination(globals->family_destination);
       if (carried_value_key) constants.carried_cells.emplace(CarriedExpressionCells{
@@ -1830,10 +1880,10 @@ std::variant<ConstructedFamily, FamilyTreeFailure> FamilyTreeInput::Build(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const FunctionContext& root, analysis::SemanticBudget budget, const RecordModuleContext* modules,
     ModuleOwnerId owner, const abc::MethodLookup* lookup, RecoveryMode recovery,
-    const ExternalFamilyCapture* external, const GlobalScope* globals) && {
+    const ExternalFamilyCapture* external, const GlobalScope* globals, std::u16string_view sendable_class_name) && {
   if (deferred_classes_) return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kContext};
   FamilyTrees builder(file,header,index,budget,modules,owner,lookup,recovery);
-  try { return builder.Build(family_, &root, {}, external, globals, classes_.get());
+  try { return builder.Build(family_, &root, {}, external, globals, classes_.get(), nullptr, sendable_class_name);
   } catch (const FamilyTreeFailure& error) {
     auto located = error;
     const auto member = std::get_if<FamilyWriteFailure>(&error.cause)

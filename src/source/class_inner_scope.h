@@ -7,6 +7,7 @@ namespace abcd::source {
 struct TreeFlow;
 struct EvaluationPlan;
 class DefaultBody;
+class FamilyFunction;
 // A sealed lexical scope, not permission to publish a class. Creation/cleanup
 // and public publication still require the creator's joint port relation.
 class ClassInnerScopeProof {
@@ -27,6 +28,14 @@ class ClassInnerScopeProof {
          std::uint32_t member, const analysis::ValueProgram&, TreeCheckBudget&,
          const EvaluationPlan* evaluation = nullptr,
          const DefaultBody* defaults = nullptr);
+  static std::variant<std::shared_ptr<const ClassInnerScopeProof>, TreeStructureError>
+  SelectSendable(SendableClassBinding, const FamilyFunction&, analysis::CapturedDepth,
+                 TreeCheckBudget&);
+  const SendableClassBinding* Sendable() const {
+    return std::get_if<SendableClassBinding>(&scope_);
+  }
+  ClassNameBinding Binding() const { if (const auto* shared = Sendable()) return *shared; return Scope().binding; }
+  void DeclareSendable(FunctionTree&, std::u16string_view, TreeCheckBudget&) const;
   bool SelfStorage(IncomingCell) const;
   bool SameClass(const ClassInnerScopeProof&) const;
   bool Inherits(const FunctionTree&, const TreeSymbol&) const;
@@ -46,7 +55,8 @@ class ClassInnerScopeProof {
  private:
   bool NeedsSelfBinding(TreeCheckBudget&) const;
   struct Read {
-    analysis::InputSiteId read, guard;
+    analysis::InputSiteId read;
+    std::optional<analysis::InputSiteId> guard;
     std::optional<std::pair<analysis::OpId, analysis::OpId>> elided;
   };
   struct SignatureRead {
@@ -57,7 +67,8 @@ class ClassInnerScopeProof {
       : scope_(std::move(proof)) {}
   explicit ClassInnerScopeProof(std::shared_ptr<const ClassInnerScopeProof> root)
       : scope_(std::move(root)) {}
-  std::variant<ClassSelfScopeProof, std::shared_ptr<const ClassInnerScopeProof>> scope_;
+  explicit ClassInnerScopeProof(SendableClassBinding binding) : scope_(binding) {}
+  std::variant<ClassSelfScopeProof, std::shared_ptr<const ClassInnerScopeProof>, SendableClassBinding> scope_;
   RouteInputIdentity identity_;
   ClassSelfFamilyStamp owner_;
   abc::EntityOffset creator_;

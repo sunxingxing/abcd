@@ -1686,6 +1686,12 @@ class ForestBuilder {
         Require(forest_.bindings.self.has_value(), Error::kBinding);
         return Add(SymbolExpr{*forest_.bindings.self}, origin);
       }
+      else if constexpr (std::is_same_v<T, analysis::SendableClassLoad>) {
+        Require(bool(constants_.sendable_class_scope), Error::kUnsupportedOperation);
+        const auto next = forest_.bindings.symbols.size() + modules_.size();
+        Require(next < UINT32_MAX, Error::kResourceLimit);
+        return Add(SymbolExpr{SymbolId{static_cast<std::uint32_t>(next)}}, origin);
+      }
       else if constexpr (std::is_same_v<T, analysis::ValueRestArguments>) {
         Require(operation.first_argument < forest_.bindings.parameter_count && op.use_count == 0 && op.result, Error::kBinding);
         return Add(SymbolExpr{SymbolId{operation.first_argument}}, origin);
@@ -1912,7 +1918,7 @@ class ForestBuilder {
                       std::is_same_v<T, analysis::ValueEnvironmentPush> || std::is_same_v<T, analysis::ValueEnvironmentPop> ||
                       std::is_same_v<T, analysis::ValueCurrentEnvironment> ||
                       std::is_same_v<T, analysis::PushSendableEnvironment> || std::is_same_v<T, analysis::SendableLoad> ||
-                      std::is_same_v<T, analysis::SendableStore> || std::is_same_v<T, analysis::SendableClassLoad> ||
+                      std::is_same_v<T, analysis::SendableStore> ||
                       std::is_same_v<T, analysis::ValueInvoke> || std::is_same_v<T, analysis::ValueSuperCall> || std::is_same_v<T, analysis::ValueSuperSpread> || std::is_same_v<T, analysis::ValueSuperCheck> || std::is_same_v<T, analysis::ValueConstruct> || std::is_same_v<T, analysis::ValueConstructApply> ||
                       std::is_same_v<T, analysis::ValueNop>);
         throw Error::kUnsupportedOperation;

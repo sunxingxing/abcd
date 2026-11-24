@@ -1501,7 +1501,13 @@ class FlowCheck {
       VerifyClassInnerScope(tree_, budget_);
       for (std::uint32_t s = 0; s < tree_.symbols.size(); ++s) {
         budget_.Step();
-        if (tree_.symbols[s].kind == BindingKind::kClassInner) {
+        if (tree_.symbols[s].kind != BindingKind::kClassInner) continue;
+        // The VM-provided class name has no ordinary capture cell. Its
+        // declaration belongs to the enclosing native class expression.
+        if (tree_.class_scope->Sendable()) {
+          Require(!declared_[s], Error::kPlacement);
+          declared_[s] = 1;
+        } else {
           Require(!inner, Error::kPlacement);
           inner = SymbolId{s};
         }

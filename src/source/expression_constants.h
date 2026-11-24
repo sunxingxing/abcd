@@ -101,6 +101,8 @@ struct ExpressionConstants {
   const PhasedDerivedProjection* phased_derived = nullptr;
   HostOperationSet host_operations;
   bool ark_recompile = false;
+  std::shared_ptr<const ClassInnerScopeProof> sendable_class_scope;
+  std::u16string_view sendable_class_name;
 };
 }  // namespace abcd::source
 #endif

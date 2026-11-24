@@ -944,6 +944,10 @@ class TreeBuilder {
   bool EnclosingName(std::u16string_view text) {
     if (class_input_ && tree_.names[class_input_->name.value] == text)
       return true;
+    if (constants_.sendable_class_scope) {
+      Step(std::min(text.size(), constants_.sendable_class_name.size()) + 1);
+      if (text == constants_.sendable_class_name) return true;
+    }
     return constants_.name_reservations && constants_.name_reservations->Contains(text, [&](std::uint64_t count) { Step(count); });
   }
   bool UniqueReservedName(NameId candidate) {
@@ -1249,6 +1253,12 @@ class TreeBuilder {
       tree_.symbols.push_back({alias.local ? kBodyScope : *tree_.module_scope, alias.name,
           alias.local ? BindingKind::kLocal : BindingKind::kModule, declaration, alias.evidence, {}});
       tree_.modules.push_back({symbol, alias.target, alias.access, alias.local});
+    }
+    if (constants_.sendable_class_scope) {
+      TreeCheckBudget q({bytes_, work_});
+      constants_.sendable_class_scope->DeclareSendable(tree_, constants_.sendable_class_name, q);
+      tree_.class_scope = constants_.sendable_class_scope;
+      Admit(q.Bytes(), 1); Step(q.Work());
     }
   }
   TreeOriginId BodyOrigin() {

@@ -509,7 +509,7 @@ class PhasedParameterDefaults;
 struct FunctionTree {
   std::shared_ptr<const PhasedParameterDefaults> phased_defaults;
   struct ClassScope {
-    ClassInnerBinding binding;
+    ClassNameBinding binding;
     ScopeId scope;
     NameId name;
   };

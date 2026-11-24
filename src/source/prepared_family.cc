@@ -1,5 +1,7 @@
 #include "prepared_family.h"
 #include "borrowed_print_trees.h"
+#include "class_inner_scope.h"
+#include "class_tree.h"
 #include "abcd/analysis/detail/prepaid_shared.h"
 
 #include <new>
@@ -321,7 +323,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     }
     auto built=std::move(preparation.input_).Build(
         file, header, index, root, budget.Left(), modules, module_owner, &lookup, recovery,
-        external ? &*external : nullptr, destination.globals);
+        external ? &*external : nullptr, destination.globals, destination.class_name);
     if(auto* failure=std::get_if<FamilyTreeFailure>(&built);
         failure && failure->omission_refusal && failure->method &&
         recovery==RecoveryMode::kAllowPartial && root.ClassContext() && !root.ClassContext()->Constructor() &&
@@ -450,6 +452,23 @@ std::variant<FamilyEnclosure, FamilyPrepareFailure> PreparedFamily::CheckDestina
     return FamilyPrepareFailure{Error::kStrictness};
   const auto expected = storage_->context.ClassContext() ? FunctionFragment::kClassMember : FunctionFragment::kFunctionExpression;
   if (destination.fragment != expected) return FamilyPrepareFailure{Error::kPlacement};
+  std::uint64_t class_work = 0;
+  if (storage_->context.ClassContext() &&
+      storage_->context.ModuleDomain() == analysis::ModuleDomain::kSendable) {
+    for (const auto& member : storage_->family.members) {
+      if (class_work == budget.work) return FamilyPrepareFailure{Error::kWorkLimit};
+      ++class_work;
+      const auto& scope = member.tree.class_scope;
+      if (!scope || !scope->Sendable()) continue;
+      const auto* cls = destination.sendable_class;
+      if (!cls || !cls->sendable_needs_name || cls->identity != scope->Identity() ||
+          *scope->Sendable() != SendableClassBinding{cls->creation.creator,
+              cls->creation.original_pc.value_or(cls->creation.pc),
+              cls->creation.creation.constructor, cls->creation.creation.literal})
+        return FamilyPrepareFailure{Error::kPlacement};
+    }
+  }
+  budget.work -= class_work;
   std::uint64_t capture_work = 0;
   if (storage_->family.root_capture) {
     if (!destination.enclosure) return FamilyPrepareFailure{Error::kPlacement};
@@ -464,7 +483,7 @@ std::variant<FamilyEnclosure, FamilyPrepareFailure> PreparedFamily::CheckDestina
   if (const auto* failure = std::get_if<FamilyEnclosureFailure>(&result))
     return FamilyPrepareFailure{*failure};
   auto enclosure = std::get<FamilyEnclosure>(std::move(result));
-  enclosure.work += capture_work;
+  enclosure.work += capture_work + class_work;
   return enclosure;
 }
 std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> PreparedFamily::PrintDraft(

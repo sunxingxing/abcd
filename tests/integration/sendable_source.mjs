@@ -29,6 +29,33 @@ try {
   try {new Closed(4);assert.deepEqual(trace,[0,4]);}finally{delete Object.prototype.value;}
   const original=JSON.parse(run(probe,[input]));
   assert.deepEqual(JSON.parse(run(probe,[abc])),original);
+  const named = join(dir, 'named.ts');
+  writeFileSync(named, `export class Owner {
+    constructor() { "use sendable"; }
+    static identity() { return Owner; }
+    static delayed(value) {
+      const read = () => value;
+      return async () => { await read(); return Owner; };
+    }
+  }`);
+  for (const api of [12, 18]) for (const opt of [0, 2]) {
+    const label = `named-${api}-${opt}`;
+    const binary = join(dir, label + '.abc');
+    const options = ['--module', '--merge-abc', '--extension=ts',
+      `--target-api-version=${api}`, `--opt-level=${opt}`, `--record-name=${label}`];
+    run(compiler, [...options, `--output=${binary}`, named]);
+    const body = run(unit, [binary, '--print-named-class']);
+    assert.match(body, /class Owner\b/);
+    const path = join(dir, label + '.mjs');
+    writeFileSync(path, `export let binding = ${body};\nexport function replace() { binding = class Other {}; }`);
+    const {binding, replace} = await import(pathToFileURL(path));
+    const identity = binding.identity;
+    const read = binding.delayed(3);
+    replace();
+    assert.equal(identity.call(class Other {}), binding);
+    assert.equal(await read(), binding);
+    run(compiler, [...options, `--output=${join(dir, label + '-again.abc')}`, path]);
+  }
   function roundtripMutation(label,changed) {
     assert.notEqual(changed,text,label+' mutation located');
     const file=join(dir,label+'.ets'),abc=join(dir,label+'.abc');writeFileSync(file,changed);

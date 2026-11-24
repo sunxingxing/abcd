@@ -93,7 +93,7 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput& input,
                                     input.families[0].family.Owner({0})) &&
                   tree.value_revision == graph.revision &&
                   tree.cfg_revision == graph.cfg_revision && tree.class_inner &&
-                  tree.class_inner->binding == scope.binding &&
+                  tree.class_inner->binding == ClassNameBinding{scope.binding} &&
                   tree.class_inner->name.value < tree.names.size() &&
                   tree.names[tree.class_inner->name.value] == layout.name,
               Error::kName);

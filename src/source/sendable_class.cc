@@ -1,4 +1,5 @@
 #include "sendable_class.h"
+#include "class_inner_scope.h"
 #include "sendable_types.h"
 #include <bit>
 namespace abcd::source {
@@ -81,6 +82,9 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
       tree.creation.creation.constructor,tree.creation.creation.literal};
   if(root.sendable!=expected || root.callable!=tree.callable || root.ImplicitConstructor())
     return fail(SendableError::kCorrespondence);
+  bool needs_name = false;
+  const SendableClassBinding expected_name{tree.creation.creator, tree.creation.original_pc.value_or(tree.creation.pc),
+      tree.creation.creation.constructor, tree.creation.creation.literal};
   const auto closed=[&](const PreparedFamily& prepared,bool ctor)->std::optional<SendableFailure> {
     const auto& family=prepared.Family();
     if(family.root.value>=family.members.size())return fail(SendableError::kCorrespondence);
@@ -90,6 +94,15 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
     for(const auto& member:family.members) {
       if(!step())return fail(SendableError::kWorkLimit);
       if(!member.tree.recovery_issues.empty())return fail(SendableError::kPreparationGate);
+      if (member.tree.class_scope && member.tree.class_scope->Sendable()) {
+        needs_name = true;
+        const auto& scope = member.tree.class_inner;
+        if (!step(tree.name.size())) return fail(SendableError::kWorkLimit);
+        if (*member.tree.class_scope->Sendable() != expected_name || !scope ||
+            scope->name.value >= member.tree.names.size() || member.tree.names[scope->name.value] != tree.name ||
+            member.tree.class_scope->Identity() != tree.identity)
+          return fail(SendableError::kCorrespondence);
+      }
       for(const auto& alias:member.tree.modules) {
         if(!step())return fail(SendableError::kWorkLimit);
         if(alias.local || alias.access!=ModuleAccess::kReadOnly || alias.symbol.value>=member.tree.symbols.size() ||
@@ -110,6 +123,6 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
     if(!method || family.members[family.root.value].tree.method!=method->target)
       return fail(SendableError::kCorrespondence);
   }
-  return {};
+  return needs_name == tree.sendable_needs_name ? std::nullopt : fail(SendableError::kCorrespondence);
 }
 }

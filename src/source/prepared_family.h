@@ -26,6 +26,7 @@ struct FamilyDestination {
   std::shared_ptr<const ClassInnerScopeProof> class_inner;
   std::uint32_t class_family = 0;
   std::u16string_view class_name;
+  const ClassTree* sendable_class = nullptr;
 };
 enum class FamilyPrepareError : std::uint8_t {
   kStrictness, kCallable, kModules, kAbi, kFileChanged, kResourceLimit, kWorkLimit,

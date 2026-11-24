@@ -201,6 +201,7 @@ struct ClassTree {
   // no consumers run; publication/printing requires every occurrence below.
   CallableKind callable = CallableKind::kMethod;
   std::shared_ptr<const analysis::IndexedSendableLiteral> sendable;
+  bool sendable_needs_name = false;
   std::vector<analysis::ClassSiteId> member_sites;
   std::vector<SendableTypeSpelling> sendable_types;
   std::optional<ClassInitializerCall> initializer_site;

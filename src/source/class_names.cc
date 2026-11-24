@@ -192,8 +192,10 @@ class NamePlan {
     for (const auto& member : family.members) {
       budget_.Step();
       const auto& tree = member.tree;
-      const bool declared = enclosing && enclosing->class_self && enclosing->class_self->certificate &&
-          tree.class_scope && tree.class_scope->SameClass(*enclosing->class_self->certificate);
+      const bool declared = enclosing && tree.class_scope &&
+          ((enclosing->class_self && enclosing->class_self->certificate &&
+            tree.class_scope->SameClass(*enclosing->class_self->certificate)) ||
+           (enclosing->sendable_needs_name && tree.class_scope->Sendable()));
       if (declared) {
         RequireTree(tree.class_inner && tree.class_inner->name.value < tree.names.size(), Error::kBinding);
         budget_.Step(enclosing->name.size());

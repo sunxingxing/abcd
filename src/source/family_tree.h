@@ -96,7 +96,7 @@ class FamilyTreeInput {
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const FunctionContext&, analysis::SemanticBudget, const RecordModuleContext*,
       ModuleOwnerId, const abc::MethodLookup*, RecoveryMode, const ExternalFamilyCapture*,
-      const GlobalScope* globals = nullptr) &&;
+      const GlobalScope* globals = nullptr, std::u16string_view sendable_class_name = {}) &&;
  private:
   FamilyTreeInput(FileFamily, std::size_t, std::uint64_t, std::unique_ptr<DescendantClasses>, bool);
   std::unique_ptr<DescendantClasses> classes_;

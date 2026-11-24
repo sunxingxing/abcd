@@ -13,6 +13,7 @@
 #include "receiver_cell.h"
 #include "class_tree.h"
 #include "class_key_operands.h"
+#include "class_inner_scope.h"
 #include "derived_projection.h"
 #include "derived_native_protocol.h"
 #include "phased_derived_projection.h"
@@ -546,6 +547,13 @@ class OperandCheck {
           RequireMeaning(op.result && op.result->value < graph_.values.size() &&
               graph_.values[op.result->value].domain.IsLanguage() && tree_.self &&
               Node<SymbolExpr>(expression).symbol == tree_.self, Error::kOperand);
+        } else if constexpr (std::is_same_v<T, analysis::SendableClassLoad>) {
+          const auto symbol = Node<SymbolExpr>(expression).symbol;
+          RequireMeaning(tree_.class_scope && tree_.class_scope->Sendable() &&
+              tree_.class_scope == constants_.sendable_class_scope && tree_.class_inner &&
+              symbol.value < tree_.symbols.size() &&
+              tree_.symbols[symbol.value].kind == BindingKind::kClassInner, Error::kOperand);
+          original_.operations[i].intrinsic_expression = expression;
         } else if constexpr (std::is_same_v<T, analysis::ValueGlobalObject>) {
           original_.operations[i].intrinsic_expression=expression;
           RequireMeaning(op.use_count == 0 && op.result && op.result->value < graph_.values.size() &&
@@ -1289,7 +1297,7 @@ class OperandCheck {
               std::is_same_v<T, analysis::ValueEnvironmentPop> ||
               std::is_same_v<T, analysis::ValueCurrentEnvironment> ||
               std::is_same_v<T, analysis::PushSendableEnvironment> || std::is_same_v<T, analysis::SendableLoad> ||
-              std::is_same_v<T, analysis::SendableStore> || std::is_same_v<T, analysis::SendableClassLoad> ||
+              std::is_same_v<T, analysis::SendableStore> ||
               std::is_same_v<T, analysis::ValueNop> ||
               std::is_same_v<T, analysis::ValueConcurrentNotification> ||
               std::is_same_v<T, analysis::ValueDebugger> ||
