@@ -267,6 +267,49 @@ async function observeNestedReference(make, mode, fault) {
   }
 }
 
+const differs = 'a.one !== b.one || a.two !== b.two || a.three !== b.three';
+const selectionKeeps = {
+  returnValue: `return ${differs} || a.more?.next !== b.more?.next;`,
+  retainedValue: `const value = ${differs} || a.more?.next + b.more?.next > 10;
+    observe(value);
+    return value;`,
+  predicate: `if (${differs} || a.more?.next + b.more?.next > 10 || a.four !== b.four) return observe(true);
+    return observe(false);`,
+  conjunction: `return a.one === b.one && a.two === b.two && a.three === b.three &&
+    (a.more?.next ?? 0) === (b.more?.next ?? 0);`,
+};
+
+function observeSelectionKeep(run, mode, fault) {
+  const events = [];
+  const failure = {};
+  const record = (name, value) => {
+    events.push(name);
+    if (fault === name) throw failure;
+    return value;
+  };
+  const make = tag => {
+    const result = {};
+    for (const name of ['one', 'two', 'three', 'four']) {
+      Object.defineProperty(result, name, {get() { return record(`${tag}.${name}`, tag === 'b' && mode === name ? 2 : 1); }});
+    }
+    Object.defineProperty(result, 'more', {get() {
+      const item = mode === 'absent' && tag === 'a' ? null : {get next() {
+        const value = mode === 'coercion'
+          ? {valueOf() { return record(`${tag}.numeric`, 7); }}
+          : mode === 'equal' ? 2 : tag === 'a' ? 3 : 9;
+        return record(`${tag}.next`, value);
+      }};
+      return record(`${tag}.more`, item);
+    }});
+    return result;
+  };
+  try {
+    return {events, returned: run(make('a'), make('b'), value => record(`observe:${value}`, value))};
+  } catch (error) {
+    return {events, thrown: error === failure ? 'sentinel' : String(error)};
+  }
+}
+
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-committed-selection-'));
 let compared = 0;
 try {
@@ -343,6 +386,29 @@ try {
         for (const fault of [undefined, 'lookup', 'flag', 'branch', 'left', 'right', 'tail', 'prepare', 'call', 'noncallable']) {
           assert.deepEqual(await observeNestedReference(actual, mode, fault),
             await observeNestedReference(expected, mode, fault), `nested-${name}/API${api} ${mode} ${fault}`);
+          compared++;
+        }
+      }
+    }
+  }
+  for (const [name, body] of Object.entries(selectionKeeps)) {
+    const source = `export function run(a, b, observe) { ${body} }`;
+    const input = join(scratch, `keep-${name}.js`);
+    writeFileSync(input, source);
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const out = join(scratch, `keep-${name}-api${api}-O${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `keep-${name}/API${api}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(out, record.source)))).run;
+      for (const mode of ['one', 'two', 'three', 'four', 'absent', 'equal', 'coercion']) {
+        for (const fault of [undefined, 'a.one', 'b.three', 'a.more', 'b.more', 'a.next', 'b.next', 'a.numeric', 'b.numeric']) {
+          assert.deepEqual(observeSelectionKeep(actual, mode, fault), observeSelectionKeep(expected, mode, fault),
+            `keep-${name}/API${api}/O${level} ${mode} ${fault}`);
           compared++;
         }
       }

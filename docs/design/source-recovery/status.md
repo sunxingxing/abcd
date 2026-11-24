@@ -19395,3 +19395,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   的条件求值归属失败。证据位于 `build/review/cplgs-lottie-widget-ordered/`
   的 `production/`、`5601-5900-comparison.json`、`ctest.log`、
   `probe-chain.log` 和重编译日志。
+
+## 条件回退时保留 φ 入边（2026-11-24，Codex）
+
+- 第 5,887 条 `CPLGSMediaWidgetComponentProvider`（8638234）完整输出。
+  `setupAnimationPlayerIfNeed`（8641345）在 PC 115 形成的值同时供 PC 138
+  的谓词和原始 φ 边读取。较大的条件域被拒后，旧版仍发布单段内联，导致原
+  φ 边失去有效生产者。求值区间构建和校验现同时检查保留边的归属；后继仍
+  由物理 φ 传递时，保留原绑定。原始产物通过 Ark API 18 O0/O2 重编译。
+- API 12/18 O0/O2 新增 1,008 个差分场景，覆盖 `||`、`&&`、谓词、返回、
+  后续观察、短路、getter 与数值转换失败。旧版在 API 18 O0/O2 的最小
+  返回值和留值探针复现同类拒绝。定向 CTest 13/13。
+- 第 5,601–5,900 条重跑 300/300 完整。原先 299 条完整记录的 897 份源码
+  和位置表中，889 份逐字节一致，另 8 份源码仅有生成局部名的编号变化。
+  按词法绑定解析并统一编号后，8 份正文逐字节一致。峰值 165,314,560 字节。
+- 第 5,901–6,200 条复扫 295 完整、5 失败。下一条为第 6,067 条
+  `CitySelectorPageModel`（8832698）的方法 8833297，PC 259 的成员调用引用
+  尚待证明。证据位于 `build/review/cplgs-media-provider-ordered/` 的
+  `production/`、`ctest.log`、`verify-renames.log`、`5601-5900-comparison.json`
+  和 `5901-6200/manifest.json`。
