@@ -141,6 +141,13 @@ class EnvironmentFrames {
   VerifyAlignedSelections(const EnvironmentFrames& projected,
       std::span<const EnvironmentFrameSelectionPair>, const EnvironmentFrameSelectionAlignment&,
       SemanticBudget = {}) const;
+  // Compare each selected frame and every parent, including slot capacity.
+  // A creator can use this when a descendant selects deeper ancestors on
+  // reentry. The caller owns slot values and the shared ambient environment.
+  [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
+  VerifyAlignedAncestorChains(const EnvironmentFrames& projected,
+      std::span<const EnvironmentFrameSelectionPair>, const EnvironmentFrameSelectionAlignment&,
+      SemanticBudget = {}) const;
   [[nodiscard]] std::size_t AllocatedBytes() const;
   [[nodiscard]] std::uint64_t Work() const { return work_; }
 
@@ -171,9 +178,10 @@ class EnvironmentFrames {
   [[nodiscard]] static std::optional<EnvironmentFrameOperation> Observe(const SemanticOperation&);
   [[nodiscard]] std::variant<EnvironmentFrameAncestor, EnvironmentFrameError>
   SelectAncestor(EnvironmentFrameAncestor, CapturedDepth) const;
+  enum class SelectionExtent { kFrame, kAncestors };
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   CompareSelections(const EnvironmentFrames&, std::span<const EnvironmentFrameSelectionPair>,
-      const EnvironmentFrameSelectionAlignment*, SemanticBudget) const;
+      const EnvironmentFrameSelectionAlignment*, SelectionExtent, SemanticBudget) const;
 };
 }  // namespace abcd::analysis
 #endif
