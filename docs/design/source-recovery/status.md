@@ -20683,3 +20683,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   条状态变化，原有 1,494 份产物逐字节一致。峰值 RSS 162,152,448 字节。
   证据位于 `build/review/ordered-7657/` 的 `final-target/manifest.json`、
   `comparison.json`、`native/comparison.json` 和 `final-ctest.log`。
+
+### 第 7,790 条类方法的保留字键（2026-11-24，Codex）
+
+- `Task`（10039557）的 `Pipe.await` 在字面量类模板中携带名称 `await`。
+  旧打印器用 BindingIdentifier 判断并添加引号。锁定 Ark 前端对该引号语法
+  生成空运行时名称，因而模块里的延迟导入和旧名字语法无法共同导出。
+- 模板方法沿用 MethodDefinition 键分类，合法的非绑定名称以原生标识符写出。
+  模板方法按构造器之后的顺序发射。前一类成员后的分号使 es2panda 读入下一键
+  时使用 `KEYWORD_TO_IDENT`，也覆盖 `yield` 等严格模式词法。原始空运行时名称
+  继续使用字面量键分支。API 12/18、O0/O2 回编译核对类模板的键、运行时名称、
+  静态放置和参数长度。旧构建在同一测试上拒绝导出。
+- 第 7,790 条完整导出，`Pipe.await` 有 19 条字节码位置映射，正式 `.ets`
+  通过 API 18 O0/O2 回编译。Ark VM 对原始方法和两份回编译稿各执行 64 个
+  场景，名称、长度、属性描述符和调用顺序一致。原始模块的日志依赖绑定到替身。
+- 定向 CTest 10/10。第 7,501 至 7,800 条复扫 300/300 完整，只有第 7,790
+  条状态变化。已有产物中 1,496 份逐字节一致，第 7,695 条 `LRUCache` 只有
+  `delete` 方法头改用原生键。峰值 RSS 163,643,392 字节。证据位于
+  `build/review/ordered-7790/` 的 `final-target/manifest.json`、
+  `comparison.json`、`native/comparison.json` 和 `final-ctest.log`。

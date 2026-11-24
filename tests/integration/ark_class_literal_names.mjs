@@ -8,11 +8,17 @@ const [structure, compiler, disassemble] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-ark-class-literal-names-'));
 const source = `export class Example {
   run(value) { return value; }
+  await(value) { return value; }
+  return(value) { return value; }
+  ; yield(value) { return value; }
   "dot.name"(value) { return value; }
   "plain"(value) { return value; }
+  "class"(value) { return value; }
   static "two words"(value) { return value; }
+  static static(value) { return value; }
 }`;
-const expected = [['run', 'run', 1], ['dot.name', '', 1], ['plain', '', 1], ['two words', '', 1]];
+const expected = [['run', 'run', 1], ['await', 'await', 1], ['return', 'return', 1], ['yield', 'yield', 1],
+  ['dot.name', '', 1], ['plain', '', 1], ['class', '', 1], ['two words', '', 1], ['static', 'static', 1]];
 
 function compile(input, output, api, optimization, extension) {
   execFileSync(compiler, ['--module', '--merge-abc', `--extension=${extension}`,
@@ -27,7 +33,7 @@ function members(abc) {
   const buffer = readFileSync(assembly, 'utf8').split('\n').find(line =>
     line.includes('string:"dot.name", method:'));
   assert.ok(buffer, abc);
-  assert.match(buffer, /i32:3,/);  // Three prototype slots, one static slot.
+  assert.match(buffer, /i32:7,/);  // Seven prototype slots, two static slots.
   return Array.from(buffer.matchAll(/string:"([^"]*)", method:([^,]+), method_affiliate:(\d+)/g),
     ([, key, encoded, length]) => [key, encoded.startsWith('#') ?
       encoded.slice(encoded.lastIndexOf('#') + 1).split('^')[0] : encoded, Number(length)]);
