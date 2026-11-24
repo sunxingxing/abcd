@@ -2646,7 +2646,8 @@ class TreeBuilder {
       tree_.scopes.push_back({ScopeKind::kBlock, parent_scope});
       const auto body=Block(scope,origin);
       const auto statement=Statement(ForOfStmt{*forest_.operations[op.value],*target,drafts_[body].statement,
-          ForOfBinding::kAssignment,{},view.lowering},origin);
+          ForOfBinding::kAssignment,{},view.lowering,
+          evaluation_.for_of->identity.loops[i].await ? analysis::IteratorMode::kAsync : analysis::IteratorMode::kSync},origin);
       iteration_drafts_[member.protocol.value]=body;iteration_parents_[member.protocol.value]=draft;IterationStatement(member.protocol.value)=statement;
     }
     // State shared with an enclosing protocol can be labeled with the inner one

@@ -21,6 +21,17 @@ void Arc(const RecoveryFlow& f,FlowPoint a,FlowPoint b,FlowCompletion k,TreeChec
 }
 // Replayed for initial and every trial flow. Immutable original ports do not
 // authorize a moved source action, a different native iterator or a new target.
+void VerifyIteratorAwait(const RecoveryFlow& flow, const FlowIteratorAwait& await, TreeCheckBudget& budget) {
+  for (const auto point : {await.before, await.resumed, await.rejected}) Need(point.value < flow.events.size());
+  const auto& event = flow.events[await.before.value];
+  const auto expected = CallbackEffects(LanguageEffect::kSuspension);
+  Need(event.kind == FlowEventKind::kSuspend && !event.expression && !event.definition &&
+      event.effect == ExpressionEvaluation::kRequired && event.effects &&
+      event.effects->normal == expected.normal && event.effects->before_throw == expected.before_throw &&
+      event.effects->exceptional == expected.exceptional);
+  Arc(flow, await.before, await.resumed, FlowCompletion::kResumeNext, budget);
+  Arc(flow, await.before, await.rejected, FlowCompletion::kResumeThrow, budget);
+}
 void Close(const RecoveryFlow& f,const FlowIterationClose& c,TreeCheckBudget& b){
   for(const auto p:{c.entry,c.read,c.missing,c.call,c.check,c.success,c.getter_error,c.call_error,c.primitive,c.target,c.thrown})Need(p.value<f.events.size());
   if(c.guard_bypass) {
@@ -32,10 +43,22 @@ void Close(const RecoveryFlow& f,const FlowIterationClose& c,TreeCheckBudget& b)
   } else Arc(f,c.entry,c.read,FlowCompletion::kNormal,b);
   Arc(f,c.read,c.missing,FlowCompletion::kNormal,b);Arc(f,c.read,c.getter_error,FlowCompletion::kThrow,b);
   Arc(f,c.missing,c.success,FlowCompletion::kTaken,b);Arc(f,c.missing,c.call,FlowCompletion::kNotTaken,b);
-  Arc(f,c.call,c.check,FlowCompletion::kNormal,b);Arc(f,c.call,c.call_error,FlowCompletion::kThrow,b);
+  Arc(f,c.call,c.await ? c.await->port.before : c.check,FlowCompletion::kNormal,b);
+  Arc(f,c.call,c.call_error,FlowCompletion::kThrow,b);
   Arc(f,c.check,c.success,FlowCompletion::kTaken,b);Arc(f,c.check,c.primitive,FlowCompletion::kNotTaken,b);
   Arc(f,c.success,c.target,c.completion,b);
   const auto original=c.pending==PendingCompletionKind::kThrow;
+  if (c.await) {
+    const auto& [port, outcome] = *c.await;
+    VerifyIteratorAwait(f, port, b);
+    Need(port.resumed == c.check);
+    const auto destination = original ? c.target : c.thrown;
+    Arc(f, port.rejected, destination, FlowCompletion::kThrow, b);
+    Need(outcome.outcome == CloseOutcomeKind::kAwaitReject &&
+        outcome.completion == PendingCompletionKind::kThrow && outcome.target == destination);
+    Need(outcome.payload == (original ? FlowClosePayload{FlowPendingPayload{c.entry}} :
+        FlowClosePayload{FlowCloseErrorPayload{port.before}}));
+  }
   for(const auto p:{c.getter_error,c.call_error,c.primitive})Arc(f,p,original?c.target:c.thrown,FlowCompletion::kThrow,b);
   for(std::size_t i=0;i<c.outcomes.size();++i){
     b.Step();const auto& outcome=c.outcomes[i];const auto kind=static_cast<CloseOutcomeKind>(i+1);
@@ -252,6 +275,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     Need(!claimed[statement.value]);claimed[statement.value]=1;
     const auto* syntax=std::get_if<ForOfStmt>(&tree.statements[statement.value].statement);Need(syntax&&syntax->binding==ForOfBinding::kAssignment);
     Need(syntax->lowering == native.view.loops[l].lowering);
+    Need(syntax->mode == (loop.await ? IteratorMode::kAsync : IteratorMode::kSync));
     const auto& binding=native.bindings[l];Need(syntax->target==binding.target&&syntax->iterable==binding.iterable&&syntax->body==binding.body&&tree.statements[statement.value].origin==binding.origin);
     auto& port=*f.iterations[statement.value];
     const auto& copies = native.view.exit_copies;
@@ -291,10 +315,9 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     Need(port.throw_close<f.iteration_closes.size());const auto& close=f.iteration_closes[port.throw_close];
     Need(close.loop==statement&&close.pending==PendingCompletionKind::kThrow&&close.target==port.thrown&&close.thrown==port.thrown);Close(f,close,budget);
     Need(f.statement_semantics[statement.value]&&f.statement_semantics[statement.value]->repeat_point==port.events[2].before);
-    for(std::uint32_t kind=0;kind<port.events.size();++kind){
-      budget.Step();const auto& p=port.events[kind];Need(p.kind==static_cast<ForOfEventKind>(kind)&&p.thrown==port.thrown);
+    const auto verify_event = [&](ForOfEventKind kind, OpId op, const FlowIterationEvent& p) {
+      budget.Step();Need(p.kind==kind&&p.thrown==port.thrown);
       for(const auto point:{p.before,p.commit,p.thrown})Need(point.value<f.events.size());
-      const auto op=kind==0?loop.acquisition:kind==1?loop.next:kind==2?loop.advance:kind==3?loop.check:kind==4?loop.done:kind==5?loop.decision:loop.value;
       Need(op.value<events.size()&&events[op.value]);const auto& event=native.events.events[*events[op.value]];
       Need(event.protocol==loop.protocol&&event.kind==p.kind&&event.before==raw.operations[op.value].block&&event.result==raw.operations[op.value].result&&event.exception_exit==exits[op.value]);
       Need(event.before.value<raw.phases.size()&&event.commit.value<raw.phases.size());
@@ -306,13 +329,32 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         if(edge.kind==FlowEdgeKind::kException){Need(!raised&&event.exception_exit&&raw.exceptional_exits[*event.exception_exit].handler&&raw.exceptional_exits[*event.exception_exit].handler->entry==edge.target);raised=true;}
         else {Need(!normal&&edge.kind==FlowEdgeKind::kFallthrough&&edge.target==event.commit);normal=true;}}
       Need(normal&&raised==(event.exception_exit&&raw.exceptional_exits[*event.exception_exit].handler.has_value()));
-      Arc(f,p.before,p.commit,FlowCompletion::kNormal,budget);
-      if(kind!=5){Need(!f.events[p.before.value].expression&&f.events[p.before.value].effects&&f.events[p.before.value].effects->exceptional==ExceptionalCompletion::kMayThrow);Arc(f,p.before,p.thrown,FlowCompletion::kThrow,budget);}
+      if (kind == ForOfEventKind::kNextAwait) VerifyIteratorAwait(f, {p.before, p.commit, p.thrown}, budget);
+      else {
+        Arc(f,p.before,p.commit,FlowCompletion::kNormal,budget);
+        if(kind!=ForOfEventKind::kDoneDecision){Need(!f.events[p.before.value].expression&&f.events[p.before.value].effects&&f.events[p.before.value].effects->exceptional==ExceptionalCompletion::kMayThrow);Arc(f,p.before,p.thrown,FlowCompletion::kThrow,budget);}
+      }
       f.original_actions[op.value]=FlowOriginalAction{p.before,p.commit,{p.thrown,{}}};
       f.original_phases[event.before.value]=p.before;f.original_phases[event.commit.value]=p.commit;
       if(event.exception_exit){const auto id=*event.exception_exit;Need(id<f.original_exceptions.size());const auto& exit=raw.exceptional_exits[id];Need(exit.op==op&&exit.origin==event.origin);f.original_exceptions[id]=FlowIterationException{loop.protocol,id,p.before,p.thrown};}
+    };
+    const std::array step_operations{loop.acquisition, loop.next, loop.advance, loop.check, loop.done, loop.decision, loop.value};
+    for (std::uint32_t i = 0; i < step_operations.size(); ++i)
+      verify_event(static_cast<ForOfEventKind>(i), step_operations[i], port.events[i]);
+    Need(port.await.has_value() == loop.await.has_value());
+    if (port.await) {
+      const auto& await = *port.await;
+      verify_event(ForOfEventKind::kNextAwait, *loop.await,
+          {ForOfEventKind::kNextAwait, await.before, await.resumed, await.rejected});
     }
-    for(std::uint32_t i=0;i<static_cast<std::uint32_t>(ForOfEventKind::kDoneDecision);++i)Arc(f,port.events[i].commit,port.events[i+1].before,FlowCompletion::kNormal,budget);
+    for(std::uint32_t i=0;i<static_cast<std::uint32_t>(ForOfEventKind::kDoneDecision);++i) {
+      auto source = port.events[i].commit;
+      if (port.events[i].kind == ForOfEventKind::kNextCall && port.await) {
+        Arc(f, source, port.await->before, FlowCompletion::kNormal, budget);
+        source = port.await->resumed;
+      }
+      Arc(f, source, port.events[i+1].before, FlowCompletion::kNormal, budget);
+    }
     Need(port.done==port.events[5].commit);Arc(f,port.done,port.exit,FlowCompletion::kTaken,budget);Arc(f,port.done,port.events[6].before,FlowCompletion::kNotTaken,budget);
     Arc(f,port.events[6].commit,port.write,FlowCompletion::kNormal,budget);Arc(f,port.write,port.commit,FlowCompletion::kNormal,budget);Arc(f,port.commit,port.body,FlowCompletion::kNormal,budget);Arc(f,port.write,close.entry,FlowCompletion::kThrow,budget);
     Need(f.events[port.commit.value].definition.has_value());const auto& definition=f.definitions[f.events[port.commit.value].definition->value];Need(definition.iteration==statement&&definition.binding==syntax->target&&!definition.value&&!definition.original&&!definition.input);
@@ -390,6 +432,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     const auto& close=f.iteration_closes[index];
     budget.Step();Need(close.loop.value<f.iterations.size()&&f.iterations[close.loop.value]&&claimed[close.loop.value]);const auto& ports=*f.iterations[close.loop.value];
     const auto& syntax=std::get<ForOfStmt>(tree.statements[close.loop.value].statement);
+    Need(close.await.has_value() == (syntax.mode == IteratorMode::kAsync));
     Need(close.guard_bypass.has_value()==(syntax.lowering==ForOfLowering::kArkInlineClose));
     if(!close.guard_bypass || close.pending==PendingCompletionKind::kThrow)Need(close.thrown==ports.thrown);
     if(certificate && close.pending!=PendingCompletionKind::kThrow && close.target.value<close_entries.size() && close_entries[close.target.value]) {
@@ -613,9 +656,12 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     else switch(out.outcome.kind){
       case CloseOutcomeKind::kSuccessObject:case CloseOutcomeKind::kMissingOrNullish:Need(out.pending==port.pending);break;
       case CloseOutcomeKind::kGetterThrow:case CloseOutcomeKind::kCallThrow:Need(out.outcome.exception&&out.pending.kind==PendingCompletionKind::kThrow&&out.pending.payload==*out.outcome.exception);break;
+      case CloseOutcomeKind::kAwaitReject:
+        Need(native.loops[port.protocol.value].await && out.outcome.exception &&
+            out.pending.kind==PendingCompletionKind::kThrow && out.pending.payload==*out.outcome.exception);break;
       case CloseOutcomeKind::kPrimitiveResult:Need(out.pending.kind==PendingCompletionKind::kThrow);break;
       case CloseOutcomeKind::kGuardBypass:case CloseOutcomeKind::kUncheckedReturn:
-      case CloseOutcomeKind::kAwaitReject:case CloseOutcomeKind::kUnproved:Need(false);
+      case CloseOutcomeKind::kUnproved:Need(false);
     }
   }
   for(std::uint32_t i=0;i<ark_claimed.size();++i) {
@@ -670,7 +716,10 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         case CloseMemberRole::kReturnRead:before=source_close.read;thrown=source_close.getter_error;kind=FlowIterationFailureKind::kCloseRead;break;
         case CloseMemberRole::kReturnCall:before=source_close.call;thrown=source_close.call_error;kind=FlowIterationFailureKind::kCloseCall;break;
         case CloseMemberRole::kResultCheck:before=source_close.check;thrown=source_close.primitive;kind=FlowIterationFailureKind::kCloseCheck;break;
-        case CloseMemberRole::kReturnAwait:case CloseMemberRole::kUnproved:Need(false);break;
+        case CloseMemberRole::kReturnAwait:
+          Need(source_close.await);
+          before=source_close.await->port.before;thrown=source_close.await->port.rejected;kind=FlowIterationFailureKind::kCloseAwait;break;
+        case CloseMemberRole::kUnproved:Need(false);break;
         case CloseMemberRole::kScalar:case CloseMemberRole::kCatch:case CloseMemberRole::kCompletion:case CloseMemberRole::kComparison:case CloseMemberRole::kInfeasible:break;
       }
       f.original_exceptions[e]=FlowIterationException{source_owner,e,before,thrown,kind};

@@ -33,9 +33,10 @@ std::variant<ForOfEvents,ForOfIterationFailure> Project(
     for(std::uint32_t b=0;b<g.phases.size();++b){q.Step();const auto& p=g.phases[b];if(p.phase==ExceptionPhase::kCommit && p.operation){q.Require(p.operation->value<commits.size() && !commits[p.operation->value]);commits[p.operation->value]=WorkBlockId{b};}}
     for(std::uint32_t e=0;e<g.exceptional_exits.size();++e){q.Step();const auto o=g.exceptional_exits[e].op;q.Require(o.value<exits.size() && !exits[o.value],Error::kCorrespondence);exits[o.value]=e;}
     ForOfEvents out{g.revision,g.cfg_revision};
-    constexpr std::size_t kEventsPerLoop=7;
-    q.Require(identity.loops.size()<=UINT32_MAX/kEventsPerLoop,Error::kResourceLimit);
-    q.Reserve(out.events,identity.loops.size()*kEventsPerLoop);
+    q.Require(identity.loops.size()<=UINT32_MAX/(kForOfEventCount+1),Error::kResourceLimit);
+    std::size_t event_count = identity.loops.size() * kForOfEventCount;
+    for (const auto& loop : identity.loops) { q.Step(); event_count += loop.await.has_value(); }
+    q.Reserve(out.events,event_count);
     q.Reserve(out.commits,iteration.definitions.size());q.Reserve(out.ports,control.protocol_ports.size());
     const auto event=[&](IteratorProtocolId protocol,ForOfEventKind kind,OpId id){
       q.Step();q.witness={Error::kCorrespondence,protocol,id};q.Require(id.value<g.ops.size());const auto& op=g.ops[id.value];q.Require(op.life==ValueLife::kLive && commits[id.value]);
@@ -54,6 +55,7 @@ std::variant<ForOfEvents,ForOfIterationFailure> Project(
     };
     for(const auto& l:identity.loops){
       event(l.protocol,ForOfEventKind::kAcquire,l.acquisition);event(l.protocol,ForOfEventKind::kNextRead,l.next);event(l.protocol,ForOfEventKind::kNextCall,l.advance);event(l.protocol,ForOfEventKind::kObjectCheck,l.check);event(l.protocol,ForOfEventKind::kDoneRead,l.done);event(l.protocol,ForOfEventKind::kDoneDecision,l.decision);event(l.protocol,ForOfEventKind::kValueRead,l.value);
+      if (l.await) event(l.protocol, ForOfEventKind::kNextAwait, *l.await);
     }
     for(const auto& d:iteration.definitions){q.Step();q.witness={Error::kBinding,d.protocol,d.operation};q.Require(d.protocol.value<identity.loops.size() && commits[d.operation.value]);const auto& loop=identity.loops[d.protocol.value];const auto decision=commits[loop.decision.value];q.Require(decision);std::optional<CompletionEdge> success;
       const auto& block=g.blocks[decision->value];for(std::uint32_t n=0;n<block.edge_count;++n){q.Step();const auto& edge=g.edges[block.first_edge.value+n];if(g.phases[edge.target.value].input==loop.success){q.Require(!success);success=CompletionEdge{g.phases[decision->value].input,edge.successor};}}

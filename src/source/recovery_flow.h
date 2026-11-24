@@ -48,6 +48,7 @@ using FlowOriginalPhase =
                  FlowInvocationPhase, FlowGuardPhase, FlowDerivedBindingPhase,
                  FlowForwardedPhase, FlowForwardedTryPhase, FlowIterationPhase>;
 struct FlowIterationEvent {ForOfEventKind kind;FlowPoint before,commit,thrown;};
+struct FlowIteratorAwait { FlowPoint before, resumed, rejected; };
 // A native close is effectful and has completion-dependent exception priority.
 // It is never a transparent handler forwarding record.
 enum class FlowCompletion : std::uint8_t;
@@ -60,6 +61,7 @@ struct FlowCloseOutcome {
   FlowClosePayload payload;
   FlowPoint target;
 };
+struct FlowCloseAwait { FlowIteratorAwait port; FlowCloseOutcome outcome; };
 inline constexpr std::size_t kCloseOutcomeCount=static_cast<std::size_t>(analysis::CloseOutcomeKind::kPrimitiveResult);
 struct FlowIterationClose {
   StmtId loop;
@@ -71,6 +73,7 @@ struct FlowIterationClose {
   // Ark tests the activation's closed state before reading return. The
   // taken branch retains this close's incoming completion unchanged.
   std::optional<FlowPoint> guard_bypass;
+  std::optional<FlowCloseAwait> await;
 };
 struct FlowIteration {
   StmtId statement;
@@ -79,6 +82,7 @@ struct FlowIteration {
   std::array<FlowIterationEvent,kForOfEventCount> events;
   std::uint32_t throw_close;
   std::optional<StmtId> enclosing;
+  std::optional<FlowIteratorAwait> await;
 };
 // Native ports are separate even when a VM result has no source expression.
 struct FlowEnumeration {
@@ -329,7 +333,7 @@ struct FlowExcludedGuardFailure {ExprId value;FlowPoint input,target;};
 // Conditional on the original Number input's value AND completion provenance,
 // not an unconditional nonthrowing flag for a changed recovery projection.
 struct FlowExcludedNumberFailure {ExprId value;std::optional<FlowPoint> input;FlowPoint target;};
-enum class FlowIterationFailureKind : std::uint8_t { kStep, kCloseRead, kCloseCall, kCloseCheck, kPrivate };
+enum class FlowIterationFailureKind : std::uint8_t { kStep, kCloseRead, kCloseCall, kCloseCheck, kPrivate, kCloseAwait };
 struct FlowIterationException {IteratorProtocolId protocol;std::uint32_t original_exit;std::optional<FlowPoint> before;FlowPoint thrown;FlowIterationFailureKind kind=FlowIterationFailureKind::kStep;};
 struct FlowForwardedTryDispatch {std::uint32_t exit;analysis::TryId region;};
 using FlowOriginalFailure=std::variant<FlowOriginalException,FlowForwardedException,FlowForwardedTryDispatch,FlowExcludedResourceFailure,FlowExcludedGuardFailure,FlowIterationException,FlowExcludedNumberFailure,FlowExcludedArrayCursorFailure,FlowExcludedEnumerationTestFailure,FlowExcludedReceiverCheckFailure>;

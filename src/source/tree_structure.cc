@@ -699,6 +699,9 @@ class StructureCheck {
     } else if (const auto* iteration = std::get_if<ForOfStmt>(&node.statement)) {
       RequireBlock(iteration->body);
       RequireTree(iteration->binding == ForOfBinding::kAssignment, Error::kUnsupportedSyntax);
+      RequireTree(iteration->mode == analysis::IteratorMode::kSync ||
+          (iteration->mode == analysis::IteratorMode::kAsync && IsAsyncCallable(tree_.callable)),
+          Error::kUnsupportedSyntax);
       scopes_.Reference(iteration->target, true);
       if (iteration->label) RequireTree(iteration->label->value < tree_.labels.size() &&
           tree_.labels[iteration->label->value] == id, Error::kTarget);
