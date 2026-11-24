@@ -1,4 +1,5 @@
 #include "../../../src/analysis/value_phi.h"
+#include "../../../src/analysis/value_operand_correspondence.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_flow.h"
 
@@ -172,10 +173,72 @@ void TrivialPhiInsideVaryingCycle() {
     }
   }
 }
+ValueProgram ScalarEquations(std::uint32_t count, bool copy, IntegerLiteral literal) {
+  ValueProgram graph;
+  graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+  ValueId current{0};
+  const auto op = [&](ValueOperation kind, OperandRole role, bool result,
+                      std::optional<IntegerLiteral> right = {}) {
+    const OpId id{static_cast<std::uint32_t>(graph.ops.size())};
+    const ValueId output{static_cast<std::uint32_t>(graph.values.size())};
+    graph.origins.push_back({{id.value}, {id.value}, {}});
+    graph.ops.push_back({std::move(kind), {0}, id.value, {static_cast<std::uint32_t>(graph.uses.size())},
+        right ? 2U : 1U, result ? std::optional{output} : std::nullopt, LanguageEffect::kNone,
+        LanguageEffect::kNone, ExceptionalCompletion::kImpossible, {id.value}});
+    Append(graph, {id, role, ReadPurpose::kOperand, current});
+    if (right) graph.uses.push_back({id, OperandRole::kRight, ReadPurpose::kOperand, *right});
+    if (result) {
+      graph.values.push_back({OpResult{id, {}}, ValueKinds::Language(), {}});
+      current = output;
+    }
+  };
+  if (copy) op(ValueCopy{}, OperandRole::kInput, true);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    op(ValueBinary{BinaryOperator::kStrictEqual}, OperandRole::kLeft, true, literal);
+    if (copy) op(ValueCopy{}, OperandRole::kInput, true);
+  }
+  op(ValueReturn{}, OperandRole::kReturnValue, false);
+  graph.blocks.push_back({{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0});
+  return graph;
+}
+
+void CheckOperandCorrespondence() {
+  using Error = ValueOperandCorrespondenceError;
+  const auto check = [](const ValueProgram& original, const ValueProgram& lowered,
+                       std::span<const ValueSourcePair> sources) {
+    Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(original)));
+    Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(lowered)));
+    const auto left = std::get<ValueIdentities>(AnalyzeValueIdentities(original));
+    const auto right = std::get<ValueIdentities>(AnalyzeValueIdentities(lowered));
+    const ValueOperandPair operands[]{{original.uses.back().operand, lowered.uses.back().operand}};
+    return VerifyValueOperandCorrespondence({original, left.canonical}, {lowered, right.canonical}, operands, sources);
+  };
+  const ValueSourcePair parameters[]{{{0}, {0}}};
+  std::uint64_t work_at_201 = 0;
+  for (const auto count : {1U, 200U, 201U, 402U}) {
+    const auto original = ScalarEquations(count, false, {1});
+    const auto lowered = ScalarEquations(count, true, {1});
+    const auto work = std::get<std::uint64_t>(check(original, lowered, parameters));
+    if (count == 201) work_at_201 = work;
+    if (count == 402) Check(work <= 3 * work_at_201);
+    const auto unknown = std::get<ValueOperandCorrespondenceFailure>(check(original, lowered, {}));
+    Check(unknown.kind == Error::kUnpairedSource && unknown.at.has_value());
+    const auto changed = std::get<ValueOperandCorrespondenceFailure>(check(original,
+        ScalarEquations(count, true, {2}), parameters));
+    Check(changed.kind == Error::kValue && changed.at.has_value());
+  }
+  const auto empty = ScalarEquations(0, false, {0});
+  const auto identity = std::get<ValueIdentities>(AnalyzeValueIdentities(empty));
+  const ValueOperandLayout layout{empty, identity.canonical};
+  const ValueOperandPair signed_zero[]{{Float64Bits{0}, Float64Bits{UINT64_C(1) << 63}}};
+  Check(std::get<ValueOperandCorrespondenceFailure>(VerifyValueOperandCorrespondence(
+      layout, layout, signed_zero, {})).kind == Error::kValue);
+}
 }  // namespace
 
 int main() {
   ReadOnlyIdentities();
+  CheckOperandCorrespondence();
   TrivialPhiInsideVaryingCycle();
   constexpr std::array<std::uint32_t, 4> kSizes{1, 200, 201, 4096};
   for (const auto count : kSizes) {

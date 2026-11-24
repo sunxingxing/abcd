@@ -1,0 +1,46 @@
+#ifndef ABCD_ANALYSIS_VALUE_OPERAND_CORRESPONDENCE_H_
+#define ABCD_ANALYSIS_VALUE_OPERAND_CORRESPONDENCE_H_
+
+#include "value_phi.h"
+#include "abcd/analysis/environment_frame_routes.h"
+
+namespace abcd::analysis {
+
+struct ValueOperandPair {
+  ValueOperand original, lowered;
+};
+struct ValueSourcePair {
+  ValueId original, lowered;
+};
+struct ValueOperandLayout {
+  const ValueProgram& graph;
+  std::span<const ValueId> identities;
+};
+enum class ValueOperandCorrespondenceError : std::uint8_t {
+  kInput, kValue, kUnpairedSource, kWorkLimit, kResourceLimit
+};
+struct ValueOperandCorrespondenceFailure {
+  ValueOperandCorrespondenceError kind;
+  std::optional<ValueOperandPair> at;
+};
+
+// The input graphs and their read-only identities must have been verified by
+// the value owner. Source pairs attest equality/identity at corresponding
+// dynamic executions. This proof follows effect-free scalar equations and
+// exact literals from those sources. The caller still owns execution order,
+// effectful results, lexical cells, and the arrival correspondence of phis
+// that retain more than one identity. A missing source fails closed.
+[[nodiscard]] std::variant<std::uint64_t, ValueOperandCorrespondenceFailure>
+VerifyValueOperandCorrespondence(const ValueOperandLayout& original, const ValueOperandLayout& lowered,
+    std::span<const ValueOperandPair>, std::span<const ValueSourcePair>, SemanticBudget = {});
+
+// Consume an already paired route. Compare all operand roles at executed
+// observable events, including branch predicates at their Commit cuts. Pure
+// transport is checked through its consumers. The route owner still checks
+// operation/effect descriptors and resolves layout-dependent pool references.
+[[nodiscard]] std::variant<std::uint64_t, ValueOperandCorrespondenceFailure>
+VerifyFrameRouteOperands(const ValueOperandLayout& original, const ValueOperandLayout& lowered,
+    std::span<const EnvironmentFrameRouteAnchor>, std::span<const ValueSourcePair>, SemanticBudget = {});
+
+}  // namespace abcd::analysis
+#endif  // ABCD_ANALYSIS_VALUE_OPERAND_CORRESPONDENCE_H_

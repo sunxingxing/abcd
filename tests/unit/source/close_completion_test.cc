@@ -1,5 +1,7 @@
 #include "../../../src/source/close_completion.h"
 #include "../../../src/source/close_frame_routes.h"
+#include "../../../src/analysis/value_edits.h"
+#include "../../../src/analysis/value_operand_correspondence.h"
 #include "abcd/corpus/abc_file.h"
 #include "analysis/ssa_fixture.h"
 #include <algorithm>
@@ -63,7 +65,8 @@ void CheckCloseFrameIngress(std::size_t padding) {
   Check(std::get<EnvironmentFrameError>(ProveCloseFrameRoutes(flow, flow, {pairs, {}, outside}, match, exit)) ==
       EnvironmentFrameError::kCorrespondence);
 }
-void CheckCloseFramePorts(const ExceptionFlow& flow, const CloseCompletionSummary& summary) {
+void CheckCloseFramePorts(const ExceptionFlow& flow, const CloseCompletionSummary& summary,
+                         const ValueProgram& values) {
   auto reordered = summary.regions;
   std::vector<CloseFrameRegionPair> pairs;
   for (std::size_t i = 0; i < reordered.size(); ++i) {
@@ -96,6 +99,27 @@ void CheckCloseFramePorts(const ExceptionFlow& flow, const CloseCompletionSummar
   const auto including_guards = ProveCloseFrameRoutes(flow, flow, {guarded_pairs}, match, same_exit);
   const auto& guarded = std::get<EnvironmentFrameRouteProof>(including_guards);
   Check(std::holds_alternative<std::uint64_t>(VerifyEnvironmentFrameRoutes(flow, flow, guarded.anchors)));
+  const auto branch = std::ranges::find_if(guarded.anchors, [&](const auto& anchor) {
+    const auto& phase = values.phases[anchor.original.value];
+    return phase.phase == ExceptionPhase::kCommit && phase.operation &&
+        std::holds_alternative<ValueBranch>(values.ops[phase.operation->value].operation);
+  });
+  Check(branch != guarded.anchors.end());
+  const auto& branch_op = values.ops[values.phases[branch->original.value].operation->value];
+  Check(branch_op.use_count == 1);
+  const auto& condition = values.uses[branch_op.first_use.value].operand;
+  const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(values));
+  const ValueOperandLayout layout{values, identities.canonical};
+  std::vector<ValueSourcePair> inputs;
+  if (const auto* value = std::get_if<ValueId>(&condition)) inputs.push_back({*value, *value});
+  const auto route = std::span(&*branch, 1);
+  Check(std::holds_alternative<std::uint64_t>(VerifyFrameRouteOperands(layout, layout, route, inputs)));
+  auto changed = values;
+  // The route and opcode are identical. Only the value consumed by the
+  // branch differs, so the check must inspect the use at the Commit cut.
+  Check(!ReplaceLiteralUse(changed, branch_op.first_use, IntegerLiteral{27}));
+  const auto bad_condition = VerifyFrameRouteOperands(layout, {changed, identities.canonical}, route, inputs);
+  Check(std::get<ValueOperandCorrespondenceFailure>(bad_condition).kind == ValueOperandCorrespondenceError::kValue);
   for (const auto& arrival : summary.entries) {
     const auto& node = flow.nodes[arrival.source.source.value];
     const auto target = node.successors[arrival.source.successor].target;
@@ -254,7 +278,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     std::cerr<<"failure="<<unsigned(f->kind)<<" method="<<method.offset.value<<'\n';Check(false);
   }
   const auto& summary=std::get<CloseCompletionSummary>(result);
-  if (mutation == Mutation::kNone && contract == kSourceContract) CheckCloseFramePorts(flow, summary);
+  if (mutation == Mutation::kNone && contract == kSourceContract) CheckCloseFramePorts(flow, summary, graph);
   if(carry) {
     const auto entry=std::find_if(summary.entries.begin(),summary.entries.end(),
         [](const auto& e){return e.pending.kind==PendingCompletionKind::kReturn;});
