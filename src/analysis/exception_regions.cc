@@ -13,6 +13,16 @@ namespace {
 bool Contains(InstructionRange range, std::size_t instruction) {
   return range.begin.value <= instruction && instruction < range.end.value;
 }
+bool IsHandlerTransport(const SemanticInstruction& instruction) {
+  const auto& effects = instruction.effects;
+  // The pattern-record predicate recognizes plain slot copies, including
+  // values the VM may carry without reading or changing an environment.
+  return effects.normal == LanguageEffect::kNone && effects.before_throw == LanguageEffect::kNone &&
+      effects.exceptional == ExceptionalCompletion::kImpossible &&
+      (AcceptsPatternRecordCopy(instruction.operation) ||
+       std::holds_alternative<JumpOperation>(instruction.operation) ||
+       std::holds_alternative<NoOperation>(instruction.operation));
+}
 struct EncodedRegion {
   TryId id;
   InstructionRange body;
@@ -203,6 +213,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     const auto handler_extent = [&](InstructionId begin, InstructionRange protect) -> std::uint32_t {
       ++generation;
       auto end = begin.value;
+      auto required_end = begin.value;
       pending.clear();
       const auto start = before_of[begin.value];
       if (!start || normal[start->value] || joined[start->value]) return end;  // empty catch at the join
@@ -235,6 +246,8 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         charge(); const auto& node = flow.nodes[pending[head].value];
         end = std::max(end, node.instruction.value + 1);
         if (node.phase == ExceptionPhase::kBefore) {
+          if (!IsHandlerTransport(flow.instructions[node.instruction.value]))
+            required_end = std::max(required_end, node.instruction.value + 1);
           for (auto at = nested_in(node.instruction);
                at != nested.end() && at->body.begin == node.instruction; ++at) {
             charge();
@@ -246,7 +259,18 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           if (arc.kind != ExceptionArcKind::kException) visit(arc.target);
         }
       }
-      return end;
+      // Outlined copies can be interleaved with other arms' code. Keep all
+      // reached effects and the contiguous forwarding suffix in this scope.
+      // Later pure transfers stay on their original CFG edges. The topology
+      // proof assigns their lexical owner and the SSA proof checks their uses.
+      // Charge only marked instructions plus the first gap.
+      while (required_end < end) {
+        charge();
+        const auto next = before_of[required_end];
+        if (!next || mark[next->value] != generation) break;
+        ++required_end;
+      }
+      return required_end;
     };
     for (std::size_t i = 0; i < result.regions.size(); ++i) {
       charge();
