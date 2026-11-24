@@ -429,6 +429,10 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_close_frame_slot.mjs
       $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
     set_tests_properties(big_close_frame_slot_test PROPERTIES TIMEOUT 90)
+    add_test(NAME big_aix_feature_info_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_aix_feature_info.mjs
+      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
+    set_tests_properties(big_aix_feature_info_test PROPERTIES TIMEOUT 90)
     add_test(NAME big_for_of_close_state_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_for_of_close_state.mjs
       $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)

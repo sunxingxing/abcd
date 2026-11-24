@@ -78,6 +78,58 @@ void NestedHandlerExit(abc::ProfileId profile, bool split, bool written_extent, 
     test::Check(scope && scope->region == TryId{0} && scope->part == CatchPart::kHandler);
   }
 }
+std::uint64_t SharedExceptionalFollow(std::size_t copies, bool reverse_groups) {
+  // The ordinary path skips the suffix. The inner catch can raise into the
+  // outer catch or reach the suffix normally, bypassing that outer catch.
+  // The shared effect at byte 14 belongs to neither handler.
+  constexpr std::uint8_t bytes[]{G, 0, 0, 0, J, 16, G, 0, 0, 0, J, 4, S, 0, G, 0, 0, 0, J, 2};
+  constexpr unsigned inner_body = 4, inner_handler = 6, outer_body = 10, outer_handler = 12, follow = 14;
+  std::vector<std::uint8_t> input;
+  for (std::size_t i = 0; i < copies; ++i) input.insert(input.end(), std::begin(bytes), std::end(bytes));
+  input.insert(input.end(), {U, R});
+  auto inferred = test::Body(input);
+  auto recorded = test::Body(input);
+  for (std::size_t i = 0; i < copies; ++i) {
+    // Independent groups may change table order. Preserve each overlapping
+    // pair's encoded dispatch priority when renumbering the regions.
+    const auto group = reverse_groups ? copies - 1 - i : i;
+    const auto pc = static_cast<unsigned>(group * sizeof(bytes));
+    Region(inferred, pc, inner_body, pc + inner_handler, 0);
+    Region(recorded, pc, inner_body, pc + inner_handler, outer_body - inner_handler);
+    Region(inferred, pc, outer_body, pc + outer_handler, 0);
+    Region(recorded, pc, outer_body, pc + outer_handler, follow - outer_handler);
+  }
+  const auto actual = Regions(inferred);
+  Same(Regions(recorded), actual);
+  for (std::size_t r = 0; r < actual.regions.size(); r += 2) {
+    const auto inner = static_cast<std::uint32_t>(r);
+    const auto outer = static_cast<std::uint32_t>(r + 1);
+    const auto& region = actual.regions[inner];
+    test::Check(region.parent && region.parent->region == TryId{outer});
+    test::Check(!actual.scopes[actual.regions[outer].handler.end.value]);
+  }
+  return actual.work_units;
+}
+void ThreeExceptionalArrivals() {
+  // Each handler can leave normally for the same effect, while another raise
+  // is dispatched to the next enclosing handler. The entry path skips it.
+  const std::initializer_list<std::uint8_t> bytes{
+      G, 0, 0, 0, J, 22, G, 0, 0, 0, J, 10, G, 0, 0, 0, J, 4, S, 0, G, 0, 0, 0, J, 2, U, R};
+  auto inferred = test::Body(bytes);
+  auto recorded = test::Body(bytes);
+  Region(inferred, 0, 4, 6, 0);
+  Region(inferred, 0, 10, 12, 0);
+  Region(inferred, 0, 16, 18, 0);
+  Region(recorded, 0, 4, 6, 4);
+  Region(recorded, 0, 10, 12, 4);
+  Region(recorded, 0, 16, 18, 2);
+  for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
+    const auto actual = InferRegions(inferred, profile);
+    const auto expected = InferRegions(recorded, profile);
+    test::Check(std::holds_alternative<ExceptionRegions>(actual) && std::holds_alternative<ExceptionRegions>(expected));
+    Same(std::get<ExceptionRegions>(actual), std::get<ExceptionRegions>(expected));
+  }
+}
 }  // namespace
 
 int main() {
@@ -116,5 +168,11 @@ int main() {
       NestedHandlerExit(profile, split, written_extent, false);
       NestedHandlerExit(profile, split, written_extent, true);
     }
+  SharedExceptionalFollow(1, false);
+  SharedExceptionalFollow(3, true);
+  ThreeExceptionalArrivals();
+  const auto work200 = SharedExceptionalFollow(200, false);
+  const auto work201 = SharedExceptionalFollow(201, false);
+  test::Check(SharedExceptionalFollow(400, false) < 3 * std::max(work200, work201));
   std::cout << "handler extents ok\n";
 }

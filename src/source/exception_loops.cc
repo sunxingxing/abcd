@@ -408,6 +408,14 @@ class Composition {
 }  // namespace
 void ComposeExceptionLoops(ExceptionTopology& topology, TryLoopLayout regions,
     const ValueProgram& graph, ControlQuota& quota, TryExitMode mode) {
+  // Standalone try and protocol-enclosed try share the same statement
+  // boundary. A wrapper or its exit can never become a linear condition.
+  for (std::size_t n = 0; n < topology.mapping.units.size(); ++n) {
+    quota.Work();
+    const auto& unit = topology.mapping.units[n];
+    if (std::holds_alternative<TryControlUnit>(unit) || std::holds_alternative<TryExitUnit>(unit))
+      topology.blocks[n].prefix = ControlPrefixPlacement::kExcluded;
+  }
   Composition(topology, regions, graph, quota, mode).Run();
 }
 }  // namespace abcd::source
